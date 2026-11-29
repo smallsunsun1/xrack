@@ -16,6 +16,7 @@ use xrack_layout::{
     SearchGeometry, SplitHandleRange, Target, TextPosition, swipe_view_selection, tooltip_text,
 };
 use xrack_renderer_femtovg::TextSystem;
+use xrack_runtime::ItemKind;
 use xrack_runtime::{
     AccessibleLive, CalendarAction, CalendarState, CheckState, ControlAction, DecimalSpinRange,
     DialogRole, IndicatorState, InputType, ListMetrics, Node, Orientation, RangeAction, RowKey,
@@ -92,7 +93,7 @@ fn overlay_row(scene: &Node, path: &[usize]) -> Option<(RowKey, usize)> {
 pub(crate) enum Route {
     Element {
         target: Target,
-        kind: &'static str,
+        kind: ItemKind,
         standard_kind: Option<StandardButtonKind>,
     },
     SplitHandle {
@@ -142,6 +143,7 @@ enum Location {
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 struct Key {
     location: Location,
+    mounted_item: Option<xrack_runtime::MountedItemId>,
     kind: &'static str,
     id: Option<std::borrow::Cow<'static, str>>,
     option: Option<(usize, String)>,
@@ -167,7 +169,8 @@ impl Key {
         };
         Self {
             location,
-            kind: node.kind,
+            mounted_item: node.mounted_item().map(xrack_runtime::MountedItem::id),
+            kind: node.kind.name(),
             id: node.element_id_owned(),
             option: node
                 .standard_button_kind()
@@ -217,10 +220,10 @@ struct IosListScroll {
     backward: bool,
 }
 
-fn ios_list_kind(kind: &str) -> bool {
+fn ios_list_kind(kind: ItemKind) -> bool {
     matches!(
         kind,
-        "ListView" | "GridView" | "StandardListView" | "TreeView"
+        ItemKind::ListView | ItemKind::GridView | ItemKind::StandardListView | ItemKind::TreeView
     )
 }
 
@@ -277,7 +280,7 @@ impl Projection {
             .copied()
             .unwrap_or(source);
         self.ios_list_scroll = matches!(self.routes.get(&list), Some(Route::Element { kind, .. })
-            if ios_list_kind(kind))
+            if ios_list_kind(*kind))
         .then_some(IosListScroll {
             list,
             source,
@@ -472,7 +475,7 @@ impl Projection {
                 })
                 .into_iter()
                 .collect()
-        } else if scene.kind == "Window" {
+        } else if scene.kind == ItemKind::Window {
             builder.children(scene, layout, &mut Vec::new(), None, None, &mut Vec::new())
         } else {
             builder
@@ -649,6 +652,11 @@ impl Builder<'_> {
             component,
             row.filter(|(_, depth)| *depth <= component.len()),
         );
+        key.mounted_item = self
+            .scene
+            .at_path(component)
+            .and_then(Node::mounted_item)
+            .map(xrack_runtime::MountedItem::id);
         key.kind = "AttachedButtonGroup";
         key.id = Some(member.group.key.clone());
         if let Some(&id) = self.ids.get(&key) {
@@ -677,10 +685,10 @@ impl Builder<'_> {
         item: &LayoutNode,
         path: &mut Vec<usize>,
         row: Option<(RowKey, usize)>,
-        view: Option<&'static str>,
+        view: Option<ItemKind>,
         siblings: &mut Vec<NodeId>,
     ) -> Vec<NodeId> {
-        if node.kind == "SplitHandle" {
+        if node.kind == ItemKind::SplitHandle {
             return Vec::new();
         }
         let mut headings = item.list_section_headers().iter().peekable();
@@ -696,7 +704,7 @@ impl Builder<'_> {
                 continue;
             };
             if is_window_overlay(child.kind)
-                || child.kind == "CalendarCells"
+                || child.kind == ItemKind::CalendarCells
                 || child.is_control_part()
             {
                 continue;
@@ -704,7 +712,7 @@ impl Builder<'_> {
             path.push(index);
             let mut id = self.visit(child, layout, path, row, view);
             if let Some(content) = id
-                && node.kind == "TableRow"
+                && node.kind == ItemKind::TableRow
                 && child.boolean("table-delegate-cell", false)
             {
                 id = self
@@ -713,8 +721,8 @@ impl Builder<'_> {
             }
             path.pop();
             if self.ios
-                && node.kind == "SwipeDelegate"
-                && matches!(child.kind, "SwipeLeft" | "SwipeRight")
+                && node.kind == ItemKind::SwipeDelegate
+                && matches!(child.kind, ItemKind::SwipeLeft | ItemKind::SwipeRight)
             {
                 siblings.extend(id);
             } else {
@@ -792,7 +800,7 @@ impl Builder<'_> {
         item: &LayoutNode,
         path: &mut Vec<usize>,
         row: Option<(RowKey, usize)>,
-        view: Option<&'static str>,
+        view: Option<ItemKind>,
     ) -> Option<NodeId> {
         if !node.scene_texture_only() {
             return self.visit_node(node, item, path, row, view);
@@ -817,20 +825,20 @@ impl Builder<'_> {
         item: &LayoutNode,
         path: &mut Vec<usize>,
         row: Option<(RowKey, usize)>,
-        view: Option<&'static str>,
+        view: Option<ItemKind>,
     ) -> Option<NodeId> {
         let rect = item.visible_window_bounds(
             item.tab_header
                 .or_else(|| item.visible.then_some(item.bounds))?,
         );
         let has_bounds = rect.width > 0.0 && rect.height > 0.0;
-        if !has_bounds && !item.allows_overflow() && !(node.kind == "Tab" && item.visible)
+        if !has_bounds && !item.allows_overflow() && !(node.kind == ItemKind::Tab && item.visible)
             || matches!(
                 node.kind,
-                "Tooltip" | "StandardListItem" | "ScrollIndicator"
+                ItemKind::Tooltip | ItemKind::StandardListItem | ItemKind::ScrollIndicator
             )
-            || node.kind == "ScrollBar" && item.scroll_control_geometry(node).is_none()
-            || matches!(node.kind, "SwipeLeft" | "SwipeRight") && !item.enabled
+            || node.kind == ItemKind::ScrollBar && item.scroll_control_geometry(node).is_none()
+            || matches!(node.kind, ItemKind::SwipeLeft | ItemKind::SwipeRight) && !item.enabled
         {
             return None;
         }
@@ -839,11 +847,11 @@ impl Builder<'_> {
             .filter(|_| !path.is_empty())
             .map(|key| (key, path.len()))
             .or(row);
-        let split = (node.kind == "SplitHandle")
+        let split = (node.kind == ItemKind::SplitHandle)
             .then(|| self.layout.split_handle_range(path))
             .flatten();
         let page_count =
-            (self.ios && node.kind == "PageIndicator").then(|| page_indicator_count(node));
+            (self.ios && node.kind == ItemKind::PageIndicator).then(|| page_indicator_count(node));
         if page_count == Some(0) {
             return None;
         }
@@ -851,7 +859,7 @@ impl Builder<'_> {
             page_count.is_some() && item.enabled && page_indicator_step(node, forward).is_some()
         });
         let heading = match node.kind {
-            "Text" | "Label" => node
+            ItemKind::Text | ItemKind::Label => node
                 .int("accessible-heading-level")
                 .filter(|level| (1..=6).contains(level))
                 .and_then(|level| {
@@ -866,10 +874,10 @@ impl Builder<'_> {
         };
         let role = match (self.ios, node.kind) {
             _ if heading.is_some() => Role::Heading,
-            (true, "Tumbler") => Role::SpinButton,
-            (true, "PageIndicator") if page_adjustments.contains(&true) => Role::SpinButton,
+            (true, ItemKind::Tumbler) => Role::SpinButton,
+            (true, ItemKind::PageIndicator) if page_adjustments.contains(&true) => Role::SpinButton,
             // AccessKit maps SpinButton to UIKit's Adjustable trait.
-            (true, "PathView")
+            (true, ItemKind::PathView)
                 if item
                     .tumbler
                     .as_ref()
@@ -878,13 +886,13 @@ impl Builder<'_> {
                 Role::SpinButton
             }
             // UIKit's AccessKit adapter derives Adjustable from the slider role.
-            (true, "SplitHandle")
+            (true, ItemKind::SplitHandle)
                 if item.enabled
                     && split.is_some_and(|range| range.can_increase() || range.can_decrease()) =>
             {
                 Role::Slider
             }
-            (true, "SplitHandle") => Role::Splitter,
+            (true, ItemKind::SplitHandle) => Role::Splitter,
             _ => role(node, view),
         };
         let primary_pane = split.and_then(|split| {
@@ -893,20 +901,22 @@ impl Builder<'_> {
             Some((self.scene.at_path(&pane_path)?, pane_path))
         });
         let child_view = match node.kind {
-            "ListView" | "GridView" | "StandardListView" | "TreeView" | "TableView" => {
-                Some(node.kind)
-            }
+            ItemKind::ListView
+            | ItemKind::GridView
+            | ItemKind::StandardListView
+            | ItemKind::TreeView
+            | ItemKind::TableView => Some(node.kind),
             _ => view,
         };
         let first_child_node = self.nodes.len();
         let mut siblings = Vec::new();
         let mut children = self.children(node, item, path, row, child_view, &mut siblings);
         let ios_context_container = self.ios
-            && node.kind == "ContextMenuArea"
+            && node.kind == ItemKind::ContextMenuArea
             && self.nodes[first_child_node..]
                 .iter()
                 .any(|(_, child)| child.supports_action(Action::ShowContextMenu));
-        if node.kind == "StyledText" {
+        if node.kind == ItemKind::StyledText {
             children.extend(self.text_links(node, item, path, row));
         }
         let ios_tree_controls = self.ios
@@ -928,25 +938,30 @@ impl Builder<'_> {
                 Role::Button | Role::CheckBox | Role::Switch | Role::RadioButton => {
                     Some(button_text(node))
                 }
-                Role::Tab if node.kind == "TabButton" => node.text("text"),
-                Role::Group if node.kind == "Calendar" => Some("Calendar"),
-                Role::Group if self.ios && node.kind == "SwipeView" => Some("Pages"),
+                Role::Tab if node.kind == ItemKind::TabButton => node.text("text"),
+                Role::Group if node.kind == ItemKind::Calendar => Some("Calendar"),
+                Role::Group if self.ios && node.kind == ItemKind::SwipeView => Some("Pages"),
                 _ if page_count.is_some() => Some("Pages"),
-                Role::Group if node.kind == "MonthGrid" => Some("Month grid"),
-                Role::Group if node.kind == "DayOfWeekRow" => Some("Days of week"),
-                Role::Group if node.kind == "WeekNumberColumn" => Some("Week numbers"),
-                Role::Group if node.kind == "StyledText" => node.text("text"),
-                Role::Group if matches!(node.kind, "GroupBox" | "Expander" | "Page") => {
+                Role::Group if node.kind == ItemKind::MonthGrid => Some("Month grid"),
+                Role::Group if node.kind == ItemKind::DayOfWeekRow => Some("Days of week"),
+                Role::Group if node.kind == ItemKind::WeekNumberColumn => Some("Week numbers"),
+                Role::Group if node.kind == ItemKind::StyledText => node.text("text"),
+                Role::Group
+                    if matches!(
+                        node.kind,
+                        ItemKind::GroupBox | ItemKind::Expander | ItemKind::Page
+                    ) =>
+                {
                     node.text("title")
                 }
-                Role::ProgressIndicator if node.kind == "BusyIndicator" => Some("Loading"),
+                Role::ProgressIndicator if node.kind == ItemKind::BusyIndicator => Some("Loading"),
                 Role::ProgressIndicator => Some("Progress"),
                 Role::ScrollBar => Some("Scroll bar"),
-                Role::SpinButton if node.kind == "PathView" => Some("Path selection"),
-                Role::ListBoxOption if view == Some("StandardListView") => {
+                Role::SpinButton if node.kind == ItemKind::PathView => Some("Path selection"),
+                Role::ListBoxOption if view == Some(ItemKind::StandardListView) => {
                     node.children.first().and_then(|label| label.text("text"))
                 }
-                Role::ListItem if view == Some("GridView") => node
+                Role::ListItem if view == Some(ItemKind::GridView) => node
                     .children
                     .first()
                     .and_then(|delegate| delegate.text("accessible-name")),
@@ -964,7 +979,7 @@ impl Builder<'_> {
             && label.is_none()
             && description.is_none()
             && !node.group_checkable()
-            && node.kind != "Expander"
+            && node.kind != ItemKind::Expander
         {
             return None;
         }
@@ -979,8 +994,10 @@ impl Builder<'_> {
         });
         let id = self.id(key);
         let mut accessible = AccessibleNode::new(role);
-        if matches!(node.kind, "StandardListView" | "ListView" | "GridView")
-            && node.table_selection.is_some()
+        if matches!(
+            node.kind,
+            ItemKind::StandardListView | ItemKind::ListView | ItemKind::GridView
+        ) && node.table_selection.is_some()
         {
             accessible.set_multiselectable();
         }
@@ -1031,7 +1048,10 @@ impl Builder<'_> {
                 accessible.set_value(calendar.selected.to_string());
             }
             children.extend(self.calendar_parts(node, item, path, row));
-        } else if matches!(node.kind, "DayOfWeekRow" | "WeekNumberColumn") {
+        } else if matches!(
+            node.kind,
+            ItemKind::DayOfWeekRow | ItemKind::WeekNumberColumn
+        ) {
             children.extend(self.calendar_labels(node, item, path, row));
         }
         let mut has_row_header = false;
@@ -1094,14 +1114,16 @@ impl Builder<'_> {
                     Toggled::False
                 });
             }
-            Role::Button if node.kind == "DelayButton" || node.boolean("checkable", false) => {
+            Role::Button
+                if node.kind == ItemKind::DelayButton || node.boolean("checkable", false) =>
+            {
                 let checked = node.boolean("checked", false);
                 accessible.set_toggled(if checked {
                     Toggled::True
                 } else {
                     Toggled::False
                 });
-                if node.kind == "DelayButton" {
+                if node.kind == ItemKind::DelayButton {
                     let confirmation = self
                         .input
                         .delay_accessibility()
@@ -1133,19 +1155,22 @@ impl Builder<'_> {
             }
             Role::Dialog if node.is_modal() => accessible.set_modal(),
             Role::MenuItem => accessible.set_expanded(self.input.menu_header_open(path)),
-            Role::Tab if node.kind == "TabButton" => {
+            Role::Tab if node.kind == ItemKind::TabButton => {
                 accessible.set_selected(path.split_last().is_some_and(|(&index, parent)| {
                     self.scene.at_path(parent).and_then(group_index) == Some(index)
                 }));
             }
             Role::Tab => accessible.set_selected(item.visible),
-            Role::TabList if node.kind == "TabBar" => accessible.set_clips_children(),
+            Role::TabList if node.kind == ItemKind::TabBar => accessible.set_clips_children(),
             Role::ListBox | Role::List
-                if matches!(node.kind, "ListView" | "StandardListView" | "GridView") =>
+                if matches!(
+                    node.kind,
+                    ItemKind::ListView | ItemKind::StandardListView | ItemKind::GridView
+                ) =>
             {
                 if let Some(list) = node.list {
                     accessible.set_size_of_set(list.row_count);
-                    if node.kind == "GridView" {
+                    if node.kind == ItemKind::GridView {
                         let columns = item.grid_view_columns(node);
                         accessible.set_row_count(list.row_count.div_ceil(columns));
                         accessible.set_column_count(columns);
@@ -1153,7 +1178,7 @@ impl Builder<'_> {
                 }
             }
             Role::ListBoxOption | Role::ListItem
-                if matches!(view, Some("StandardListView" | "GridView")) =>
+                if matches!(view, Some(ItemKind::StandardListView | ItemKind::GridView)) =>
             {
                 accessible.set_selected(node.boolean("selected", false));
                 if let Some((&slot, parent)) = path.split_last()
@@ -1161,7 +1186,7 @@ impl Builder<'_> {
                 {
                     let index = list.first_row + slot;
                     accessible.set_position_in_set(index);
-                    if view == Some("GridView")
+                    if view == Some(ItemKind::GridView)
                         && let Some(columns) = self
                             .layout
                             .at_path(parent)
@@ -1186,7 +1211,7 @@ impl Builder<'_> {
                 if let Some((&slot, parent)) = path.split_last()
                     && let Some(list) = self.scene.at_path(parent).and_then(|view| view.list)
                 {
-                    if role == Role::Row && view == Some("TableView") {
+                    if role == Role::Row && view == Some(ItemKind::TableView) {
                         accessible.set_row_index(list.first_row + slot);
                         if let Some(header) =
                             self.table_row_header(node, path, row, list.first_row + slot)
@@ -1195,7 +1220,7 @@ impl Builder<'_> {
                             has_row_header = true;
                         }
                     } else if role == Role::TreeItem
-                        || role == Role::ListItem && view == Some("ListView")
+                        || role == Role::ListItem && view == Some(ItemKind::ListView)
                     {
                         accessible.set_position_in_set(list.first_row + slot);
                     }
@@ -1220,7 +1245,7 @@ impl Builder<'_> {
                     children.splice(..0, self.table_headers(node, item, path, row));
                 }
             }
-            Role::Cell if view == Some("TableView") => {
+            Role::Cell if view == Some(ItemKind::TableView) => {
                 if let [table @ .., slot, 0, column] = path.as_slice()
                     && let Some(list) = self.scene.at_path(table).and_then(|table| table.list)
                 {
@@ -1259,7 +1284,7 @@ impl Builder<'_> {
                 if node.text_read_only() {
                     accessible.set_read_only();
                 }
-                if node.kind == "SearchField" {
+                if node.kind == ItemKind::SearchField {
                     accessible.set_has_popup(HasPopup::Listbox);
                     accessible.set_expanded(self.input.choice_is_open_for(path));
                 }
@@ -1275,7 +1300,7 @@ impl Builder<'_> {
                 accessible.set_expanded(self.input.choice_is_open_for(path));
             }
             Role::ProgressIndicator => {
-                let bounds = (node.kind == "ProgressIndicator")
+                let bounds = (node.kind == ItemKind::ProgressIndicator)
                     .then(|| xrack_runtime::ProgressRange::from_node(node));
                 accessible.set_min_numeric_value(bounds.map_or(0.0, |bounds| bounds.minimum));
                 accessible.set_max_numeric_value(bounds.map_or(1.0, |bounds| bounds.maximum));
@@ -1295,14 +1320,16 @@ impl Builder<'_> {
                     _ => {}
                 }
             }
-            Role::ListBox | Role::SpinButton if matches!(node.kind, "Tumbler" | "PathView") => {
+            Role::ListBox | Role::SpinButton
+                if matches!(node.kind, ItemKind::Tumbler | ItemKind::PathView) =>
+            {
                 let wheel = Tumbler::from_node(node);
                 if let Some(value) = wheel.selected().and_then(|index| wheel.label(index)) {
                     accessible.set_value(value);
                 }
             }
             Role::SpinButton => {
-                let (min, max, value, step) = if node.kind == "DoubleSpinBox" {
+                let (min, max, value, step) = if node.kind == ItemKind::DoubleSpinBox {
                     let range = DecimalSpinRange::from_node(node);
                     let (min, max) = range.limits();
                     (min, max, range.value(), range.step())
@@ -1333,7 +1360,7 @@ impl Builder<'_> {
             }
             Role::ScrollBar => {
                 if let Some(bar) = item.scroll_control_geometry(node) {
-                    let (value, maximum, step, page) = if node.scroll_target.is_none() {
+                    let (value, maximum, step, page) = if node.scroll_target().is_none() {
                         let range = ScrollBarRange::from_node(node);
                         (range.position, range.maximum(), range.step, range.size)
                     } else {
@@ -1353,7 +1380,7 @@ impl Builder<'_> {
                     accessible.set_numeric_value(value);
                     accessible.set_numeric_value_step(step);
                     accessible.set_numeric_value_jump(page);
-                    if self.ios && node.scroll_target.is_some() {
+                    if self.ios && node.scroll_target().is_some() {
                         // Format viewport offsets at their original layout precision.
                         accessible.set_value(bar.scroll.offset.to_string());
                     }
@@ -1362,7 +1389,7 @@ impl Builder<'_> {
                     }
                 }
             }
-            Role::Splitter | Role::Slider if node.kind == "SplitHandle" => {
+            Role::Splitter | Role::Slider if node.kind == ItemKind::SplitHandle => {
                 if let Some(split) = split {
                     if role == Role::Slider {
                         accessible.set_role_description("splitter");
@@ -1389,7 +1416,7 @@ impl Builder<'_> {
                 }
             }
             Role::Slider => {
-                let range_node = if node.kind == "RangeThumb" {
+                let range_node = if node.kind == ItemKind::RangeThumb {
                     self.scene
                         .at_path(&path[..path.len().saturating_sub(1)])
                         .unwrap_or(node)
@@ -1398,7 +1425,7 @@ impl Builder<'_> {
                 };
                 let min = range_node.number("minimum").unwrap_or(0.0);
                 let max = range_node.number("maximum").unwrap_or(100.0).max(min);
-                let (min, max, value) = if node.kind == "RangeThumb" {
+                let (min, max, value) = if node.kind == ItemKind::RangeThumb {
                     let index = path.last().copied().unwrap_or(0).min(1);
                     accessible.set_label(if index == 0 {
                         "Lower value"
@@ -1491,7 +1518,7 @@ impl Builder<'_> {
         } else {
             false
         };
-        if node.group_checkable() || node.kind == "Expander" {
+        if node.group_checkable() || node.kind == ItemKind::Expander {
             if self.ios {
                 // The header carries the group name and UIKit traverses the controls below it.
                 accessible.clear_label();
@@ -1506,14 +1533,17 @@ impl Builder<'_> {
             && (matches!(role, Role::Dialog | Role::Table | Role::TabList)
                 || matches!(
                     node.kind,
-                    "FocusScope" | "Loader" | "StackView" | "SwipeView"
+                    ItemKind::FocusScope
+                        | ItemKind::Loader
+                        | ItemKind::StackView
+                        | ItemKind::SwipeView
                 )
                 || is_calendar_control(node.kind)
                 || ios_context_container
                 || has_row_header)
             && !children.is_empty();
-        if !matches!(node.kind, "GroupBox" | "Expander")
-            && (!self.input.menu_open() || node.kind == "Menu")
+        if !matches!(node.kind, ItemKind::GroupBox | ItemKind::Expander)
+            && (!self.input.menu_open() || node.kind == ItemKind::Menu)
             && let Some(target) = self
                 .input
                 .accessibility_target(self.scene, self.layout, path)
@@ -1689,7 +1719,7 @@ impl Builder<'_> {
             }
             if role == Role::Slider && split.is_none()
                 || supports_text_value(node)
-                || node.kind == "DoubleSpinBox" && spin_editable(node)
+                || node.kind == ItemKind::DoubleSpinBox && spin_editable(node)
             {
                 accessible.add_action(Action::SetValue);
             }
@@ -1740,7 +1770,7 @@ impl Builder<'_> {
                 }
             }
             scroll_actions(&mut accessible, item, self.scale);
-            if self.ios && node.kind == "SwipeView" {
+            if self.ios && node.kind == ItemKind::SwipeView {
                 for action in SCROLL_DIRECTIONS {
                     if swipe_scroll_selection(action, node, item).is_some() {
                         accessible.add_action(action);
@@ -1750,7 +1780,7 @@ impl Builder<'_> {
             if !ios_container && self.input.focused.as_ref() == Some(&target) {
                 self.focus = id;
             }
-            if node.kind == "SearchField" {
+            if node.kind == ItemKind::SearchField {
                 let parts = self.search_parts(node, item, &target, row);
                 if self.ios && !parts.is_empty() {
                     // UIKit traverses the editor and its buttons as siblings.
@@ -1775,7 +1805,7 @@ impl Builder<'_> {
                     children.extend(self.tumbler_parts(node, item, &target, row));
                 }
             }
-            if matches!(node.kind, "ComboBox" | "SearchField")
+            if matches!(node.kind, ItemKind::ComboBox | ItemKind::SearchField)
                 && self.input.choice_is_open_for(path)
                 && let Some((options, highlight)) = self.choice_popup(node, &target, row)
             {
@@ -1786,7 +1816,7 @@ impl Builder<'_> {
                 }
                 accessible.set_controls(options);
                 if let Some(highlight) = highlight {
-                    if node.kind == "SearchField" {
+                    if node.kind == ItemKind::SearchField {
                         accessible.set_active_descendant(highlight);
                     } else {
                         self.focus = highlight;
@@ -1832,7 +1862,7 @@ impl Builder<'_> {
         }
         if self.ios
             && (matches!(role, Role::Table | Role::TabList | Role::Tab)
-                || role == Role::Row && view == Some("TableView") && !has_row_header
+                || role == Role::Row && view == Some(ItemKind::TableView) && !has_row_header
                 || ios_tree_controls)
         {
             // UIKit traverses the controls alongside their selectable container.
@@ -1859,11 +1889,8 @@ impl Builder<'_> {
             self.lists.push(id);
         }
         self.nodes.push((id, accessible));
-        let refresh = (self.ios && node.boolean("pull-to-refresh", false)).then(|| {
-            self.input
-                .refresh_viewport(self.scene, self.layout, path)
-                .cloned()
-        });
+        let refresh = (self.ios && node.boolean("pull-to-refresh", false))
+            .then(|| self.input.refresh_viewport(self.scene, self.layout, path));
         if siblings.is_empty() {
             if let Some(refresh) = refresh {
                 self.refresh_viewports.insert(id, refresh);
@@ -1877,7 +1904,7 @@ impl Builder<'_> {
             Role::TreeItem => "TreeRowGroup",
             Role::TabList => "TabListGroup",
             Role::Tab => "TabGroup",
-            Role::Button if node.kind == "SwipeDelegate" => "SwipeDelegateGroup",
+            Role::Button if node.kind == ItemKind::SwipeDelegate => "SwipeDelegateGroup",
             _ => "SearchFieldGroup",
         };
         let group_id = self.id(key);
@@ -1902,7 +1929,7 @@ impl Builder<'_> {
                 .input
                 .resolve_spin_action(self.scene, path, action)
                 .is_some_and(|action| {
-                    if node.kind == "DoubleSpinBox" {
+                    if node.kind == ItemKind::DoubleSpinBox {
                         decimal_spin_value_after(node, action).is_some()
                     } else {
                         spin_value_after(node, action).is_some()
@@ -1914,7 +1941,7 @@ impl Builder<'_> {
         } else {
             RangeAction::Decrease
         };
-        if node.kind == "RangeThumb" {
+        if node.kind == ItemKind::RangeThumb {
             path.split_last()
                 .and_then(|(&thumb, parent)| {
                     SliderInterval::from_node(self.scene.at_path(parent)?).apply(thumb, action)
@@ -2033,7 +2060,7 @@ impl Builder<'_> {
                 continue;
             };
             let viewport = matches!(self.routes.get(&id), Some(Route::Element { kind, .. })
-                if !matches!(*kind, "TabBar" | "TabWidget"));
+                if !matches!(*kind, ItemKind::TabBar | ItemKind::TabWidget));
             for (action, parent) in SCROLL_DIRECTIONS.into_iter().zip(&mut parents) {
                 if node.supports_action(action) {
                     if viewport && !self.scroll_owners.contains_key(&(id, action)) {
@@ -2146,7 +2173,13 @@ impl Builder<'_> {
         let mut close = AccessibleNode::new(Role::Button);
         let title = node
             .text("accessible-name")
-            .or_else(|| node.text(if node.kind == "Tab" { "title" } else { "text" }))
+            .or_else(|| {
+                node.text(if node.kind == ItemKind::Tab {
+                    "title"
+                } else {
+                    "text"
+                })
+            })
             .filter(|title| !title.is_empty());
         close.set_label(
             title.map_or_else(|| "Close tab".to_owned(), |title| format!("Close {title}")),
@@ -2438,7 +2471,7 @@ impl Builder<'_> {
             return None;
         }
         let mut key = Key::element(node, path, row);
-        let expander = node.kind == "Expander";
+        let expander = node.kind == ItemKind::Expander;
         key.kind = if expander {
             "ExpanderHeader"
         } else {
@@ -2574,7 +2607,14 @@ impl Builder<'_> {
                         Some(CalendarAction::Browse(month)) => month.to_string(),
                         _ => label.clone(),
                     };
-                    key.option = Some((if node.kind == "MonthGrid" { 0 } else { index }, identity));
+                    key.option = Some((
+                        if node.kind == ItemKind::MonthGrid {
+                            0
+                        } else {
+                            index
+                        },
+                        identity,
+                    ));
                     let id = self.id(key);
                     let mut part = AccessibleNode::new(if selected.is_some() {
                         Role::RadioButton
@@ -2689,7 +2729,7 @@ impl Builder<'_> {
                     return None;
                 }
                 let mut key = Key::element(node, &target.path, row);
-                key.kind = if node.kind == "PathView" {
+                key.kind = if node.kind == ItemKind::PathView {
                     "PathViewOption"
                 } else {
                     "TumblerOption"
@@ -2775,7 +2815,7 @@ impl Builder<'_> {
                 choice.as_ref().and_then(|choice| choice.record.as_ref())
             {
                 (0, format!("{row:?}\0{key:?}\0{value}"))
-            } else if node.kind == "SearchField" {
+            } else if node.kind == ItemKind::SearchField {
                 (index, format!("{}\0{value}", text_input_value(node)))
             } else {
                 (index, value.clone())
@@ -2821,7 +2861,7 @@ impl Builder<'_> {
         }
         // A page can consist entirely of disabled options. Keep the reading
         // cursor in the popup without creating a keyboard selection.
-        if self.ios && node.kind == "ComboBox" && highlight.is_none() {
+        if self.ios && node.kind == ItemKind::ComboBox && highlight.is_none() {
             highlight = options.first().copied();
         }
         // UIKit treats the combo box as a leaf. Its popup rows are exposed
@@ -3043,12 +3083,12 @@ fn visible_tree_label<'a>(node: &'a Node, item: &LayoutNode) -> Option<&'a str> 
         })
 }
 
-fn role(node: &Node, view: Option<&str>) -> Role {
+fn role(node: &Node, view: Option<ItemKind>) -> Role {
     if xrack_runtime::is_exclusive_push_option(node) {
         return Role::RadioButton;
     }
     match node.kind {
-        "CustomItem" => match node
+        ItemKind::CustomItem => match node
             .custom_item()
             .map(|item| item.role(node.custom_item_data()))
         {
@@ -3056,58 +3096,67 @@ fn role(node: &Node, view: Option<&str>) -> Role {
             Some(xrack_runtime::CustomItemRole::Image) => Role::Image,
             _ => Role::Group,
         },
-        "Button" | "ToolButton" | "RoundButton" | "DelayButton" | "DialogButton" | "TouchArea"
-        | "SwipeDelegate" => Role::Button,
-        "CheckBox" => Role::CheckBox,
-        "Switch" => Role::Switch,
-        "RadioButton" => Role::RadioButton,
-        "RadioGroup" => Role::RadioGroup,
-        "StyledText" if node.selectable_styled_text() => Role::MultilineTextInput,
-        "StyledText"
+        ItemKind::Button
+        | ItemKind::ToolButton
+        | ItemKind::RoundButton
+        | ItemKind::DelayButton
+        | ItemKind::DialogButton
+        | ItemKind::TouchArea
+        | ItemKind::SwipeDelegate => Role::Button,
+        ItemKind::CheckBox => Role::CheckBox,
+        ItemKind::Switch => Role::Switch,
+        ItemKind::RadioButton => Role::RadioButton,
+        ItemKind::RadioGroup => Role::RadioGroup,
+        ItemKind::StyledText if node.selectable_styled_text() => Role::MultilineTextInput,
+        ItemKind::StyledText
             if node
                 .styled_text("text")
                 .is_some_and(|text| !text.links().is_empty()) =>
         {
             Role::Group
         }
-        "Text" | "Label" | "StyledText" => Role::Label,
-        "Image" | "AnimatedImage" | "MediaPlayer"
+        ItemKind::Text | ItemKind::Label | ItemKind::StyledText => Role::Label,
+        ItemKind::Image | ItemKind::AnimatedImage | ItemKind::MediaPlayer
             if ["accessible-name", "accessible-description"]
                 .iter()
                 .any(|name| node.text(name).is_some_and(|value| !value.is_empty())) =>
         {
             Role::Image
         }
-        "TextInput" | "LineEdit" if node.is_password() => Role::PasswordInput,
-        "TextInput" | "LineEdit" if node.input_type() == InputType::Search => Role::SearchInput,
-        "TextInput" | "LineEdit" => Role::TextInput,
-        "SearchField" => Role::SearchInput,
-        "TextEdit" | "TextArea" => Role::MultilineTextInput,
-        "ComboBox" if combo_editable(node) => Role::EditableComboBox,
-        "ComboBox" => Role::ComboBox,
-        "Slider" | "Dial" | "RangeThumb" => Role::Slider,
+        ItemKind::TextInput | ItemKind::LineEdit if node.is_password() => Role::PasswordInput,
+        ItemKind::TextInput | ItemKind::LineEdit if node.input_type() == InputType::Search => {
+            Role::SearchInput
+        }
+        ItemKind::TextInput | ItemKind::LineEdit => Role::TextInput,
+        ItemKind::SearchField => Role::SearchInput,
+        ItemKind::TextEdit | ItemKind::TextArea => Role::MultilineTextInput,
+        ItemKind::ComboBox if combo_editable(node) => Role::EditableComboBox,
+        ItemKind::ComboBox => Role::ComboBox,
+        ItemKind::Slider | ItemKind::Dial | ItemKind::RangeThumb => Role::Slider,
         // AccessKit's Windows range provider treats Splitter as read-only.
-        "SplitHandle" if cfg!(target_os = "windows") => Role::Slider,
-        "SplitHandle" => Role::Splitter,
-        "SpinBox" | "DoubleSpinBox" => Role::SpinButton,
-        "ProgressIndicator" | "Spinner" | "BusyIndicator" => Role::ProgressIndicator,
-        "MenuBar" => Role::MenuBar,
-        "Menu" => Role::MenuItem,
-        "ToolBar" => Role::Toolbar,
-        "Dialog" | "Drawer" | "PopupWindow" => Role::Dialog,
-        "TabWidget" | "TabBar" => Role::TabList,
-        "Tab" | "TabButton" => Role::Tab,
-        "Tumbler" | "PathView" | "StandardListView" => Role::ListBox,
-        "ListView" | "GridView" => Role::List,
-        "ScrollView" | "Flickable" => Role::ScrollView,
-        "ScrollBar" => Role::ScrollBar,
-        "TableView" => Role::Table,
-        "TreeView" => Role::Tree,
-        "ListRow" if view == Some("TableView") => Role::Row,
-        "ListRow" if view == Some("TreeView") => Role::TreeItem,
-        "ListRow" if view == Some("StandardListView") => Role::ListBoxOption,
-        "ListRow" => Role::ListItem,
-        "TableCell" | "TreeCell" => Role::Cell,
+        ItemKind::SplitHandle if cfg!(target_os = "windows") => Role::Slider,
+        ItemKind::SplitHandle => Role::Splitter,
+        ItemKind::SpinBox | ItemKind::DoubleSpinBox => Role::SpinButton,
+        ItemKind::ProgressIndicator | ItemKind::Spinner | ItemKind::BusyIndicator => {
+            Role::ProgressIndicator
+        }
+        ItemKind::MenuBar => Role::MenuBar,
+        ItemKind::Menu => Role::MenuItem,
+        ItemKind::ToolBar => Role::Toolbar,
+        ItemKind::Dialog | ItemKind::Drawer | ItemKind::PopupWindow => Role::Dialog,
+        ItemKind::TabWidget | ItemKind::TabBar => Role::TabList,
+        ItemKind::Tab | ItemKind::TabButton => Role::Tab,
+        ItemKind::Tumbler | ItemKind::PathView | ItemKind::StandardListView => Role::ListBox,
+        ItemKind::ListView | ItemKind::GridView => Role::List,
+        ItemKind::ScrollView | ItemKind::Flickable => Role::ScrollView,
+        ItemKind::ScrollBar => Role::ScrollBar,
+        ItemKind::TableView => Role::Table,
+        ItemKind::TreeView => Role::Tree,
+        ItemKind::ListRow if view == Some(ItemKind::TableView) => Role::Row,
+        ItemKind::ListRow if view == Some(ItemKind::TreeView) => Role::TreeItem,
+        ItemKind::ListRow if view == Some(ItemKind::StandardListView) => Role::ListBoxOption,
+        ItemKind::ListRow => Role::ListItem,
+        ItemKind::TableCell | ItemKind::TreeCell => Role::Cell,
         _ => Role::Group,
     }
 }
@@ -3299,30 +3348,30 @@ pub(crate) fn requested_standalone_scroll(
 }
 
 pub(crate) fn supports_click(node: &Node) -> bool {
-    if node.kind == "CustomItem" {
+    if node.kind == ItemKind::CustomItem {
         return node.custom_item().is_some_and(|item| {
             item.role(node.custom_item_data()) == xrack_runtime::CustomItemRole::Button
         });
     }
     matches!(
         node.kind,
-        "Button"
-            | "ToolButton"
-            | "RoundButton"
-            | "DelayButton"
-            | "GroupBox"
-            | "Expander"
-            | "DialogButton"
-            | "TouchArea"
-            | "SwipeDelegate"
-            | "CheckBox"
-            | "Switch"
-            | "RadioButton"
-            | "ComboBox"
-            | "Menu"
-            | "Tab"
-            | "TabButton"
-            | "ListRow"
+        ItemKind::Button
+            | ItemKind::ToolButton
+            | ItemKind::RoundButton
+            | ItemKind::DelayButton
+            | ItemKind::GroupBox
+            | ItemKind::Expander
+            | ItemKind::DialogButton
+            | ItemKind::TouchArea
+            | ItemKind::SwipeDelegate
+            | ItemKind::CheckBox
+            | ItemKind::Switch
+            | ItemKind::RadioButton
+            | ItemKind::ComboBox
+            | ItemKind::Menu
+            | ItemKind::Tab
+            | ItemKind::TabButton
+            | ItemKind::ListRow
     )
 }
 
@@ -3985,7 +4034,7 @@ mod tests {
             assert!(matches!(
                 projection.route(*id),
                 Some(Route::Element {
-                    kind: "Expander",
+                    kind: ItemKind::Expander,
                     ..
                 })
             ));
@@ -4458,12 +4507,14 @@ mod tests {
             .properties
             .insert("accessible-name", "Channel".to_owned().into());
         wheel.properties.insert("visible-item-count", 1_i64.into());
-        wheel.tumbler_items = Some(xrack_runtime::TumblerItems::new(VecModel::from(vec![
-            "One".to_owned(),
-            "Two".to_owned(),
-            "Three".to_owned(),
-            "Four".to_owned(),
-        ])));
+        wheel.set_tumbler_source(Some(xrack_runtime::TumblerItems::new(VecModel::from(
+            vec![
+                "One".to_owned(),
+                "Two".to_owned(),
+                "Three".to_owned(),
+                "Four".to_owned(),
+            ],
+        ))));
         window.children.push(wheel);
 
         let scene = Rc::new(window);
@@ -4619,7 +4670,7 @@ mod tests {
                 assert!(matches!(
                     projection.route(id),
                     Some(Route::Element {
-                        kind: "ScrollBar",
+                        kind: ItemKind::ScrollBar,
                         ..
                     })
                 ));
@@ -4647,7 +4698,7 @@ mod tests {
         let mut window = Node::new("Window", None);
         let handle = xrack_runtime::ViewportHandle::default();
         let mut view = Node::new("ScrollView", Some("view"));
-        view.viewport_handle = Some(handle.clone());
+        view.set_viewport_handle(&handle);
         length(&mut view, "width", 100.0);
         length(&mut view, "height", 100.0);
         length(&mut view, "content-height", 300.0);
@@ -4657,7 +4708,7 @@ mod tests {
             ("ScrollIndicator", "Indicator", 140.0),
         ] {
             let mut control = Node::new(kind, Some(label));
-            control.scroll_target = Some(handle.clone());
+            control.set_scroll_target(&handle);
             if kind == "ScrollBar" {
                 control.properties.insert("step-size", 0.25_f64.into());
             }
@@ -5288,7 +5339,10 @@ mod tests {
                 let (button, _) = named(&update, shown);
                 assert!(matches!(
                     projection.route(button),
-                    Some(Route::Element { kind: "Button", .. })
+                    Some(Route::Element {
+                        kind: ItemKind::Button,
+                        ..
+                    })
                 ));
                 let panel = group.children()[1];
                 assert!(
@@ -5699,7 +5753,7 @@ mod tests {
                 assert!(matches!(
                     projection.route(id),
                     Some(Route::Element {
-                        kind: "PageIndicator",
+                        kind: ItemKind::PageIndicator,
                         ..
                     })
                 ));
@@ -5779,7 +5833,7 @@ mod tests {
         assert!(matches!(
             projection.route(minute),
             Some(Route::Element {
-                kind: "Tumbler",
+                kind: ItemKind::Tumbler,
                 ..
             })
         ));
@@ -5796,11 +5850,9 @@ mod tests {
             .insert("accessible-name", "Route cards".to_owned().into());
         cards.properties.insert("current-index", 1_i64.into());
         cards.properties.insert("wrap", false.into());
-        cards.tumbler_items = Some(xrack_runtime::TumblerItems::new(VecModel::from(vec![
-            "Port".to_owned(),
-            "Buoy".to_owned(),
-            "Reef".to_owned(),
-        ])));
+        cards.set_tumbler_source(Some(xrack_runtime::TumblerItems::new(VecModel::from(
+            vec!["Port".to_owned(), "Buoy".to_owned(), "Reef".to_owned()],
+        ))));
         window.children.push(cards);
 
         let input = Interaction::default();
@@ -5843,7 +5895,7 @@ mod tests {
                 assert!(matches!(
                     projection.route_for_action(id, Action::Focus),
                     Some(Route::Element {
-                        kind: "PathView",
+                        kind: ItemKind::PathView,
                         ..
                     })
                 ));
@@ -5902,7 +5954,7 @@ mod tests {
         });
         view.list_sections =
             Some(ListSectionProjection::default().snapshot(&model, None, |row| row.0));
-        view.list_section_renderer = Some(ListSectionRenderer::new(|input| {
+        view.set_list_section_renderer(ListSectionRenderer::new(|input| {
             let mut header = Node::new("SectionHeader", None);
             let prefix = if input.pinned { "Pinned " } else { "" };
             header.properties.insert(
@@ -5926,7 +5978,7 @@ mod tests {
                 row
             })
             .collect();
-        view.list_row_renderer = Some(ListRowRenderer::new(move |range| rows[range].to_vec()));
+        view.set_list_row_renderer(ListRowRenderer::new(move |range| rows[range].to_vec()));
         window.children.push(view);
         let base = Rc::new(window);
         let size = Size::new(220.0, 120.0);
@@ -5984,14 +6036,14 @@ mod tests {
             .insert("layout-direction", LayoutDirection::RightToLeft.into());
         let mut view = Node::new("ScrollView", Some("canvas"));
         let handle = ViewportHandle::with_scroll_notifications();
-        view.viewport_handle = Some(handle.clone());
+        view.set_viewport_handle(&handle);
         view.properties
             .insert("accessible-name", "Canvas".to_owned().into());
         length(&mut view, "width", 120.0);
         length(&mut view, "height", 80.0);
         length(&mut view, "content-width", 360.0);
         let mut bar = Node::new("ScrollBar", Some("bar"));
-        bar.scroll_target = Some(handle);
+        bar.set_scroll_target(&handle);
         bar.properties
             .insert("accessible-name", "Position".to_owned().into());
         bar.properties
@@ -6782,12 +6834,12 @@ mod tests {
         assert!(item.supports_action(Action::ScrollDown));
         assert!(matches!(
             projection.route_for_action(valve, Action::Click),
-            Some(Route::Element { target, kind: "Button", .. }) if target.row_key == model.row_key(1)
+            Some(Route::Element { target, kind: ItemKind::Button, .. }) if target.row_key == model.row_key(1)
         ));
         assert!(matches!(
             projection.route_for_action(valve, Action::ScrollDown),
             Some(Route::Element {
-                kind: "ListView",
+                kind: ItemKind::ListView,
                 ..
             })
         ));
@@ -7088,7 +7140,7 @@ mod tests {
         use xrack_runtime::ControlAction;
 
         let mut confirm = button("confirm", "Confirm", 10.0);
-        confirm.kind = "DelayButton";
+        confirm.kind = ItemKind::DelayButton;
         confirm.properties.insert("delay", 200_i64.into());
         let mut root = Node::new("Window", None);
         root.children.push(confirm);
@@ -7401,7 +7453,7 @@ mod tests {
 
     #[test]
     fn ios_refresh_actions_keep_viewport_children_and_target_the_nearest_viewport() {
-        let make_viewport = |id, label: &str, y, width, height| {
+        let make_viewport = |id, label: &str, y, width, height, handle: &ViewportHandle| {
             let mut node = Node::new("ScrollView", Some(id));
             length(&mut node, "y", y);
             length(&mut node, "width", width);
@@ -7409,12 +7461,14 @@ mod tests {
             node.properties
                 .insert("accessible-name", label.to_owned().into());
             node.properties.insert("pull-to-refresh", true.into());
-            node.viewport_handle = Some(ViewportHandle::default());
+            node.set_viewport_handle(handle);
             node
         };
-        let mut outer = make_viewport("outer", "Outer list", 0.0, 240.0, 190.0);
+        let outer_handle = ViewportHandle::default();
+        let mut outer = make_viewport("outer", "Outer list", 0.0, 240.0, 190.0, &outer_handle);
         outer.children.push(button("outer-row", "Outer row", 0.0));
-        let mut inner = make_viewport("inner", "Inner list", 48.0, 200.0, 70.0);
+        let inner_handle = ViewportHandle::default();
+        let mut inner = make_viewport("inner", "Inner list", 48.0, 200.0, 70.0, &inner_handle);
         inner.children.push(button("inner-row", "Inner row", 0.0));
         outer.children.push(inner);
         let mut root = Node::new("Window", None);
@@ -7449,13 +7503,13 @@ mod tests {
             &projection,
             &update,
             "Outer row",
-            idle.children[0].viewport_handle.as_ref(),
+            idle.children[0].viewport_handle().as_ref(),
         );
         expect_action(
             &projection,
             &update,
             "Inner row",
-            idle.children[0].children[1].viewport_handle.as_ref(),
+            idle.children[0].children[1].viewport_handle().as_ref(),
         );
         expect_action(&projection, &update, "Outside both lists", None);
         assert_eq!(named(&update, "Outer list").1.children().len(), 2);
@@ -7472,7 +7526,7 @@ mod tests {
             &projection,
             &update,
             "Outer row",
-            busy.children[0].viewport_handle.as_ref(),
+            busy.children[0].viewport_handle().as_ref(),
         );
         expect_action(&projection, &update, "Inner row", None);
         assert!(named(&update, "Inner list").1.is_busy());
@@ -7515,7 +7569,7 @@ mod tests {
         assert!(matches!(
             projection.route_for_action(*heading_id, Action::ScrollDown),
             Some(Route::Element {
-                kind: "ScrollView",
+                kind: ItemKind::ScrollView,
                 ..
             })
         ));
@@ -7576,7 +7630,7 @@ mod tests {
             assert!(matches!(
                 projection.route_for_action(details, Action::ScrollDown),
                 Some(Route::Element {
-                    kind: "ScrollView",
+                    kind: ItemKind::ScrollView,
                     ..
                 })
             ));
@@ -7585,7 +7639,7 @@ mod tests {
                 assert!(matches!(
                     projection.route_for_action(details, forward),
                     Some(Route::Element {
-                        kind: "SwipeView",
+                        kind: ItemKind::SwipeView,
                         ..
                     })
                 ));
@@ -7606,7 +7660,7 @@ mod tests {
             assert!(matches!(
                 projection.route_for_action(details, forward),
                 Some(Route::Element {
-                    kind: "SwipeView",
+                    kind: ItemKind::SwipeView,
                     ..
                 })
             ));

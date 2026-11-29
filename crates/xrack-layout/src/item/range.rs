@@ -1,6 +1,7 @@
 use super::{ItemPaint, paint as item_paint};
 use crate::{LayoutNode, Point, Rect, Size, scroll_gesture::DRAG_THRESHOLD};
 use std::f64::consts::{PI, TAU};
+use xrack_runtime::ItemKind;
 use xrack_runtime::{
     DialInputMode, IndicatorState, LayoutDirection, Node, Orientation, RangeAction, SliderInterval,
     SliderRange,
@@ -92,7 +93,7 @@ impl SliderGeometry {
         let parts = if matches!(item_paint(node), ItemPaint::RangeSlider) {
             Node::RANGE_HANDLE_PARTS
         } else {
-            ["SliderHandle"; 2]
+            [ItemKind::SliderHandle; 2]
         };
         let thumbs = parts.map(|kind| {
             let part = node.control_part(kind);

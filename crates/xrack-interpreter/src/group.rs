@@ -1,5 +1,6 @@
 use crate::{Element, Error, Instance, Member, Repeat, Result, Visual};
 use std::{collections::BTreeMap, rc::Rc};
+use xrack_runtime::ItemKind;
 use xrack_runtime::{
     ButtonGroupOptions, ButtonGroupSelection, CheckState, ListModel, Node, RowContext, Value,
 };
@@ -16,7 +17,7 @@ pub(crate) struct Members {
 
 impl Element {
     pub(crate) fn is_exclusive_push_option(&self) -> bool {
-        matches!(self.visual, Visual::Builtin(kind) if xrack_syntax::builtins::push_button(kind))
+        matches!(self.visual, Visual::Builtin(kind) if matches!(kind, ItemKind::Button | ItemKind::ToolButton | ItemKind::RoundButton))
             && self
                 .button_group
                 .as_ref()
@@ -139,6 +140,7 @@ impl Instance {
                 index: repeat.index.clone(),
                 context,
                 sampled: true,
+                mounted: false,
             },
         )
     }
@@ -152,8 +154,8 @@ impl Instance {
     ) -> Result<Node> {
         let sample = self.sample_group_option(page, repeat, model, slot)?;
         let kind = match page.visual {
-            Visual::Builtin("Tab") => "Tab",
-            Visual::Builtin("StackItem") => "StackItem",
+            Visual::Builtin(ItemKind::Tab) => "Tab",
+            Visual::Builtin(ItemKind::StackItem) => "StackItem",
             _ => "SwipePage",
         };
         let mut header = Node::new(kind, None);
@@ -170,7 +172,7 @@ impl Instance {
             "accessible-description",
             "closable",
         ];
-        if kind == "StackItem" {
+        if kind == ItemKind::StackItem {
             properties.extend([
                 "width",
                 "height",
@@ -219,12 +221,12 @@ impl Instance {
             .or_default()
             .clone();
         cache.try_get(|| {
-            if matches!(group.visual, Visual::Builtin("SwipeView"))
+            if matches!(group.visual, Visual::Builtin(ItemKind::SwipeView))
                 && !self.visual_flag(group, "visible", true)?
             {
                 return Ok(None);
             }
-            let layout = matches!(group.visual, Visual::Builtin("StackLayout"));
+            let layout = matches!(group.visual, Visual::Builtin(ItemKind::StackLayout));
             if group.selection_property() == "current-value" {
                 let ButtonGroupSelection::Value(requested) = self.group_selection(group)? else {
                     return Err(Error::Evaluation("invalid navigation value".into()));
@@ -260,7 +262,7 @@ impl Instance {
                 );
             }
             let requested = self.current_index(group)?;
-            if layout || matches!(group.visual, Visual::Builtin("TabWidget")) {
+            if layout || matches!(group.visual, Visual::Builtin(ItemKind::TabWidget)) {
                 let Some(index) = usize::try_from(requested).ok() else {
                     return Ok(None);
                 };
@@ -360,13 +362,17 @@ impl Instance {
                 &element.children[index - element.synthetic_child_count()]
             };
             let mounted = match element.visual {
-                Visual::Builtin("TabWidget") => self.current_index(element)? == index as i64,
-                Visual::Builtin("StackLayout") => self.navigation_choice(element)? == Some(index),
-                Visual::Builtin("StackView") => {
+                Visual::Builtin(ItemKind::TabWidget) => {
+                    self.current_index(element)? == index as i64
+                }
+                Visual::Builtin(ItemKind::StackLayout) => {
+                    self.navigation_choice(element)? == Some(index)
+                }
+                Visual::Builtin(ItemKind::StackView) => {
                     self.visual_flag(element, "visible", true)?
                         && self.stack_snapshot_for(element)?.current() == Some(child.id.as_ref())
                 }
-                Visual::Builtin("SwipeView") => {
+                Visual::Builtin(ItemKind::SwipeView) => {
                     self.visual_flag(element, "visible", true)?
                         && xrack_runtime::try_resolve_swipe_index(
                             Some(self.current_index(element)?),
@@ -391,7 +397,7 @@ impl Instance {
             }
             if matches!(
                 element.visual,
-                Visual::Builtin("Tab" | "StackPage" | "SwipePage")
+                Visual::Builtin(ItemKind::Tab | ItemKind::StackPage | ItemKind::SwipePage)
             ) && !(self.visual_flag(element, "visible", true)?
                 && self.visual_flag(element, "enabled", true)?)
             {
@@ -530,7 +536,7 @@ impl Instance {
                 .find_key(&member.owner)
                 .is_some_and(|element| {
                     element.non_exclusive
-                        && matches!(element.visual, Visual::Builtin("ButtonGroup"))
+                        && matches!(element.visual, Visual::Builtin(ItemKind::ButtonGroup))
                 })
     }
 
@@ -677,7 +683,7 @@ impl Instance {
                     let Some(repeat) = template.live_option_repeat() else {
                         return Ok(None);
                     };
-                    let row = if node.kind == "TabWidget" {
+                    let row = if node.kind == ItemKind::TabWidget {
                         self.sample_group_option(template, repeat, model, slot)?
                     } else {
                         let Some(key) = node.child_at(slot).and_then(|item| item.row_key) else {
@@ -754,7 +760,7 @@ impl Instance {
                 )
             },
             |slot| {
-                if node.kind == "TabWidget" {
+                if node.kind == ItemKind::TabWidget {
                     return Ok(self
                         .sample_navigation_option(template, repeat, &model, slot, false)?
                         .is_some());
@@ -803,7 +809,7 @@ impl Instance {
             self.set_control_value(element, "current-index", next.into())?;
         }
         if let Visual::Builtin(kind) = element.visual
-            && let Some(event) = xrack_syntax::builtins::navigation_move_event(kind)
+            && let Some(event) = xrack_syntax::builtins::item_navigation_move_event(kind)
         {
             self.handler(
                 element,
@@ -822,7 +828,7 @@ impl Instance {
         input: xrack_runtime::InputRoute<'_>,
     ) -> Result<bool> {
         let property = element.selection_property();
-        let label = if node.kind == "RadioGroup"
+        let label = if node.kind == ItemKind::RadioGroup
             && element.children.iter().any(|child| child.repeat.is_some())
         {
             self.prepare_radio_group_selection(element, node, index, input)?
@@ -845,7 +851,7 @@ impl Instance {
                         let repeat = template.repeat.as_ref().ok_or_else(|| {
                             Error::Invalid("missing repeated group option".into())
                         })?;
-                        if matches!(node.kind, "SwipeView" | "TabWidget") {
+                        if matches!(node.kind, ItemKind::SwipeView | ItemKind::TabWidget) {
                             return self
                                 .sample_navigation_option(template, repeat, source, index, label);
                         }
@@ -896,7 +902,7 @@ impl Instance {
                 index.clone()
             },
         )?;
-        if node.kind == "RadioGroup" {
+        if node.kind == ItemKind::RadioGroup {
             self.handler(element, "selected", &[label])?;
         } else {
             self.handler(element, "changed", &[index])?;

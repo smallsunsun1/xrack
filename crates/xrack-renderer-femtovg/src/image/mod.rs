@@ -21,6 +21,7 @@ use std::{
 };
 use xrack_assets::{MAX_IMAGE_DIMENSION, Raster, decode_png, rasterize_svg_region};
 use xrack_layout::{ImagePresentation, ImageRegion, LayoutNode, Point, Rect, Size, Transform2D};
+use xrack_runtime::ItemKind;
 use xrack_runtime::{
     Color as UiColor, ImageAsset, ImageFit, ImageFormat, ImageHorizontalAlignment, ImageIdentity,
     ImagePixels, ImageRendering, ImageVerticalAlignment, MediaFrame, Node, Value,
@@ -36,7 +37,7 @@ pub(super) struct PlainImage<'a> {
 
 impl<'a> PlainImage<'a> {
     pub(super) fn from_node(node: &'a Node, layout: &LayoutNode) -> Option<Self> {
-        if node.kind != "Image"
+        if node.kind != ItemKind::Image
             || node.opacity() != 1.0
             || !node.children.is_empty()
             || !layout.local_transform().is_identity()

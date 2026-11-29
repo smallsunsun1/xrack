@@ -56,12 +56,7 @@ struct PathLayout {
 }
 
 impl TumblerGeometry {
-    pub(crate) fn new(
-        wheel: &Tumbler<'_>,
-        bounds: Rect,
-        offset: f32,
-        row_height: Option<f32>,
-    ) -> Self {
+    pub(crate) fn new(wheel: &Tumbler, bounds: Rect, offset: f32, row_height: Option<f32>) -> Self {
         let visible = row_height.map_or(wheel.visible(), |height| {
             let fit = ((bounds.height / height) as usize).clamp(1, wheel.visible());
             // Keep a centered row with the same number of slots on either side.
@@ -100,7 +95,7 @@ impl TumblerGeometry {
 
     pub(crate) fn along_path(
         node: &Node,
-        wheel: &Tumbler<'_>,
+        wheel: &Tumbler,
         bounds: Rect,
         offset: f32,
         direction: LayoutDirection,
@@ -199,7 +194,7 @@ impl TumblerGeometry {
 }
 
 pub(crate) fn scaled_row_height(node: &Node, text: &(impl TextMeasurer + ?Sized)) -> Option<f32> {
-    (text.text_scale() > 1.0 && node.combo_option_renderer.is_none())
+    (text.text_scale() > 1.0 && node.combo_option_renderer().is_none())
         .then(|| (text.font_size(node) * 1.6 + 4.0).max(44.0))
 }
 
@@ -211,7 +206,7 @@ pub(crate) fn preferred_size(node: &Node, text: &(impl TextMeasurer + ?Sized)) -
 }
 
 fn visible_options<'a>(
-    wheel: &'a Tumbler<'a>,
+    wheel: &'a Tumbler,
     visible: usize,
     offset: f32,
 ) -> impl Iterator<Item = (usize, f32)> + 'a {
@@ -233,7 +228,7 @@ fn visible_options<'a>(
 }
 
 fn option_row(
-    wheel: &Tumbler<'_>,
+    wheel: &Tumbler,
     index: usize,
     bounds: Rect,
     displacement: f32,
@@ -260,7 +255,7 @@ struct Configuration {
 }
 
 impl Configuration {
-    fn new(wheel: &Tumbler<'_>) -> Option<Self> {
+    fn new(wheel: &Tumbler) -> Option<Self> {
         Some(Self {
             structure: wheel.structure_stamp(),
             projection_revision: wheel.projection_revision(),
@@ -298,13 +293,13 @@ impl TumblerDrag {
             step,
             path: geometry.path.clone(),
             transform: item.world_transform(),
-            motion: node.viewport_handle.clone(),
+            motion: node.viewport_handle(),
             dragging: false,
             offset: 0.0,
         })
     }
 
-    pub fn offset_for(&self, wheel: &Tumbler<'_>, path: &[usize]) -> f32 {
+    pub fn offset_for(&self, wheel: &Tumbler, path: &[usize]) -> f32 {
         if self.target.path == path && Configuration::new(wheel) == Some(self.config) {
             self.offset
         } else {
@@ -312,7 +307,7 @@ impl TumblerDrag {
         }
     }
 
-    fn resolve<'a>(&self, scene: &'a Node, layout: &LayoutNode) -> Option<Tumbler<'a>> {
+    fn resolve<'a>(&self, scene: &'a Node, layout: &LayoutNode) -> Option<Tumbler> {
         let item = layout.at_path(&self.target.path)?;
         let node = scene.at_path(&self.target.path)?;
         let geometry = item.tumbler.as_ref()?;
@@ -321,7 +316,7 @@ impl TumblerDrag {
             || geometry.step_size() != self.step
             || geometry.path != self.path
             || item.world_transform() != self.transform
-            || node.viewport_handle != self.motion
+            || node.viewport_handle() != self.motion
         {
             return None;
         }
@@ -346,7 +341,7 @@ impl TumblerDrag {
         along.abs() > across.abs()
     }
 
-    fn bounded_offset(&self, wheel: &Tumbler<'_>, offset: f32) -> f32 {
+    fn bounded_offset(&self, wheel: &Tumbler, offset: f32) -> f32 {
         let limit = (wheel.count() - 1) as f32;
         let index = self.config.selected as f32;
         if wheel.wraps() {
@@ -508,7 +503,7 @@ pub enum TumblerScroll {
 pub(crate) fn scroll(
     accumulation: &mut Option<TumblerWheel>,
     target: &Target,
-    wheel: &Tumbler<'_>,
+    wheel: &Tumbler,
     height: f32,
     delta: f32,
     lines: bool,

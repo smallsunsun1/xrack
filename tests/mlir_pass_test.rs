@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use xrack_compiler::mlir::ItemKind;
 use xrack_compiler::{
     codegen,
     mlir::{self, Module, OperationRef},
@@ -618,7 +619,7 @@ fn window_layers_are_planned_only_when_the_stacking_band_is_known() {
     let view_effect = |name, property| {
         let view = root(name)
             .children()
-            .find(|op| op.attribute("kind") == Some("SceneView3D"))
+            .find(|op| op.item_kind() == Some(ItemKind::SceneView3D))
             .unwrap();
         member(view, "xr.bind", property).attribute("xr.update_effect")
     };
@@ -1332,7 +1333,7 @@ fn simplify_visuals_removes_disabled_timing_and_preserves_delayed_jumps() {
         .unwrap();
     let item = window
         .children()
-        .find(|op| op.attribute("kind") == Some("Rectangle"))
+        .find(|op| op.item_kind() == Some(ItemKind::Rectangle))
         .unwrap();
     let animations: Vec<_> = item
         .children()
@@ -1533,7 +1534,7 @@ fn scene_plans_share_constant_table_columns_without_freezing_live_bindings() {
         .unwrap();
     let columns: Vec<_> = table
         .children()
-        .filter(|op| op.attribute("kind") == Some("TableColumn"))
+        .filter(|op| op.item_kind() == Some(ItemKind::TableColumn))
         .collect();
     assert_eq!(columns.len(), 3);
     assert_eq!(columns[0].attribute("xr.static_subtree"), Some("true"));
@@ -2220,11 +2221,11 @@ fn changing_viewport_capture_names_and_display_controls_only_invalidates_paint()
         .unwrap();
     let window = component
         .children()
-        .find(|op| op.attribute("kind") == Some("Window"))
+        .find(|op| op.item_kind() == Some(ItemKind::Window))
         .unwrap();
     let viewport = window
         .children()
-        .find(|op| op.attribute("kind") == Some("SceneView3D"))
+        .find(|op| op.item_kind() == Some(ItemKind::SceneView3D))
         .unwrap();
     for name in [
         "scene-captures",

@@ -15,13 +15,14 @@ use xrack_layout::{
     TextPosition, ToggleGeometry, VisualTextLine, selection_drag_axis, text_editor_line_bounds,
     text_editor_viewport,
 };
+use xrack_runtime::ItemKind;
 use xrack_runtime::{
     CheckState, Color as UiColor, LayoutDirection, MouseSelectionMode, Node, combo_editable,
     is_multiline_text_input, is_spin_box, spin_editable, text_input_value,
 };
 
 fn editor_text<'a>(input: &Interaction, node: &'a Node) -> Cow<'a, str> {
-    if is_spin_box(node.kind) || matches!(node.kind, "TableCell" | "TreeCell") {
+    if is_spin_box(node.kind) || matches!(node.kind, ItemKind::TableCell | ItemKind::TreeCell) {
         Cow::Owned(input.editor_value(node).into_owned())
     } else {
         Cow::Borrowed(text_input_value(node))
@@ -33,7 +34,7 @@ fn editor_part(node: &Node, layout: &LayoutNode) -> Option<Rect> {
         Some(SpinGeometry::for_layout(layout, node).text)
     } else if combo_editable(node) {
         Some(ComboGeometry::for_control(node, layout.bounds, layout.layout_direction).entry)
-    } else if node.kind == "SearchField" {
+    } else if node.kind == ItemKind::SearchField {
         Some(SearchGeometry::for_layout(layout).entry)
     } else {
         None
@@ -88,7 +89,7 @@ impl TextSystem {
     /// Use the same row-constrained font size for the cell value and its editor.
     #[doc(hidden)]
     pub fn entry_font_size(&self, node: &Node, bounds: Rect) -> f32 {
-        if matches!(node.kind, "TableCell" | "TreeCell") {
+        if matches!(node.kind, ItemKind::TableCell | ItemKind::TreeCell) {
             self.row_label_font_size(node, bounds.height)
         } else {
             self.font_size(node)
@@ -1346,7 +1347,7 @@ pub(crate) fn draw(
     let y = text_editor_line_bounds(area, height).y;
     let foreground = theme.editor_foreground(node, placeholder, enabled);
     let paint = text_system.paint_node_at_size(node, size, color(foreground), false);
-    if matches!(node.kind, "TableCell" | "TreeCell")
+    if matches!(node.kind, ItemKind::TableCell | ItemKind::TreeCell)
         && text_system.text_scale() > 1.0
         && text.editor.is_none()
         && !text.active
@@ -1575,7 +1576,7 @@ pub(crate) fn toggle(
     let enabled = layout.enabled;
     let geometry = ToggleGeometry::new(node, bounds, direction);
     if node.control_part("ToggleIndicator").is_none() {
-        if node.kind == "RadioButton" {
+        if node.kind == ItemKind::RadioButton {
             crate::controls::radio_indicator(canvas, theme, node, geometry.indicator, enabled);
         } else {
             toggle_indicator(canvas, theme, node, &geometry, layout);
@@ -1594,7 +1595,7 @@ pub(crate) fn toggle(
         text_system,
         node,
         geometry.label,
-        node.text(if node.kind == "GroupBox" {
+        node.text(if node.kind == ItemKind::GroupBox {
             "title"
         } else {
             "text"
@@ -1624,7 +1625,7 @@ fn toggle_indicator(
         return;
     }
     let box_size = height.min(width);
-    let state = if node.kind == "GroupBox" {
+    let state = if node.kind == ItemKind::GroupBox {
         node.boolean("checked", true).into()
     } else {
         node.check_state()
@@ -1643,14 +1644,14 @@ fn toggle_indicator(
         y,
         width,
         height,
-        if node.kind == "Switch" {
+        if node.kind == ItemKind::Switch {
             box_size * 0.5
         } else {
             4.0
         },
     );
     canvas.fill_path(&frame, &Paint::color(color(background)));
-    if node.kind == "Switch" {
+    if node.kind == ItemKind::Switch {
         if theme.switch_labels {
             switch_label(canvas, bounds, layout.layout_direction, checked, background);
         }

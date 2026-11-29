@@ -2,7 +2,7 @@ use crate::{Length, ListModel, Orientation, Property, RangeAction, RowKey, Value
 use std::{
     cell::{Cell, OnceCell, RefCell},
     fmt,
-    rc::Rc,
+    rc::{Rc, Weak},
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -307,6 +307,27 @@ pub enum ViewportMotion {
 #[derive(Clone, Default)]
 pub struct ViewportHandle(Rc<ViewportProperties>);
 
+/// A projected viewport endpoint. Frames and queued input do not own its state.
+#[doc(hidden)]
+#[derive(Clone, Debug)]
+pub struct ViewportTarget(Weak<ViewportProperties>);
+
+impl PartialEq for ViewportTarget {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.ptr_eq(&other.0)
+    }
+}
+
+impl ViewportTarget {
+    pub fn resolve(&self) -> Option<ViewportHandle> {
+        self.0.upgrade().map(ViewportHandle)
+    }
+
+    pub fn matches(&self, handle: &ViewportHandle) -> bool {
+        self.0.as_ptr() == Rc::as_ptr(&handle.0)
+    }
+}
+
 #[derive(Default)]
 struct ViewportProperties {
     scroll_notifications: bool,
@@ -381,6 +402,11 @@ impl fmt::Debug for ViewportHandle {
 }
 
 impl ViewportHandle {
+    #[doc(hidden)]
+    pub fn downgrade(&self) -> ViewportTarget {
+        ViewportTarget(Rc::downgrade(&self.0))
+    }
+
     #[doc(hidden)]
     pub fn identity(&self) -> usize {
         Rc::as_ptr(&self.0) as usize
@@ -592,10 +618,7 @@ impl ViewportHandle {
     pub fn request(&self, action: ScrollAction) {
         ACTIVE.with(|active| {
             if let Some(requests) = &*active.borrow() {
-                requests.0.borrow_mut().push(ScrollRequest {
-                    target: self.clone(),
-                    action,
-                });
+                requests.0.borrow_mut().push((self.downgrade(), action));
             }
         });
     }
@@ -608,7 +631,7 @@ pub struct ScrollRequest {
 
 /// Commands are resolved against the window's newly prepared scene.
 #[derive(Clone, Default)]
-pub struct ScrollRequests(Rc<RefCell<Vec<ScrollRequest>>>);
+pub struct ScrollRequests(Rc<RefCell<Vec<(ViewportTarget, ScrollAction)>>>);
 
 thread_local! {
     static ACTIVE: RefCell<Option<ScrollRequests>> = const { RefCell::new(None) };
@@ -623,6 +646,9 @@ impl ScrollRequests {
 
     pub fn drain(&self) -> Vec<ScrollRequest> {
         std::mem::take(&mut *self.0.borrow_mut())
+            .into_iter()
+            .filter_map(|(target, action)| Some(ScrollRequest { target: target.resolve()?, action }))
+            .collect()
     }
 
     pub fn is_empty(&self) -> bool {

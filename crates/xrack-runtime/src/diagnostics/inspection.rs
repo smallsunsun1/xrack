@@ -523,7 +523,9 @@ pub struct RenderSample {
 
 fn stable_id(scene: &Node, path: &[usize], kinds: &[&str]) -> Option<String> {
     let node = scene.at_path(path)?;
-    let id = node.element_id().filter(|_| kinds.contains(&node.kind))?;
+    let id = node
+        .element_id()
+        .filter(|_| kinds.contains(&node.kind.name()))?;
     (named_path(scene, id).as_deref() == Some(path)).then(|| id.to_owned())
 }
 

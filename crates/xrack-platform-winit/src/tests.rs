@@ -10,6 +10,7 @@ use std::{
     task::{Context, Poll, Waker},
     thread,
 };
+use xrack_runtime::ItemKind;
 use xrack_runtime::Value;
 
 mod keyboard_touch;
@@ -112,12 +113,12 @@ fn native_cursor_resolution_prefers_resize_then_explicit_shapes_then_text() {
     };
     let mut scene = Node::new("Window", None);
     let mut outer = rect("HoverHandler", 0.0, 0.0, 280.0, 160.0);
-    outer.hover_handle = Some(HoverHandle::default());
+    outer.set_hover_handle(Some(HoverHandle::default()));
     outer
         .properties
         .insert("cursor-shape", CursorShape::Crosshair.into());
     let mut inner = rect("HoverHandler", 12.0, 12.0, 110.0, 44.0);
-    inner.hover_handle = Some(HoverHandle::default());
+    inner.set_hover_handle(Some(HoverHandle::default()));
     inner
         .properties
         .insert("cursor-shape", CursorShape::Pointer.into());
@@ -179,7 +180,7 @@ fn native_cursor_resolution_prefers_resize_then_explicit_shapes_then_text() {
         .unwrap()
         .children
         .iter()
-        .position(|node| node.kind == "SplitHandle")
+        .position(|node| node.kind == ItemKind::SplitHandle)
         .unwrap();
     let bounds = app
         .frame
@@ -287,7 +288,7 @@ fn a_deferred_focus_command_is_consumed_with_an_unchanged_scene() {
     let handle = FocusHandle::default();
     let mut scene = Node::new("Window", None);
     let mut target = Node::new("Button", Some("target"));
-    target.focus_handle = Some(handle.clone());
+    target.set_focus_handle(&handle);
     target.properties.insert("width", Length(100.0).into());
     target.properties.insert("height", Length(48.0).into());
     scene.children.push(target);
@@ -322,7 +323,7 @@ fn native_text_replacements_keep_focus_and_leave_ime_preedit_intact() {
     impl Component for View {
         fn render(&self) -> Node {
             let mut input = Node::new("LineEdit", Some("editor"));
-            input.focus_handle = Some(self.handle.clone());
+            input.set_focus_handle(&self.handle);
             input.properties.insert("width", Length(180.0).into());
             input.properties.insert("height", Length(34.0).into());
             input.properties.insert("text", self.text.clone().into());
@@ -422,7 +423,7 @@ fn a_deferred_scroll_command_is_consumed_with_an_unchanged_scene() {
     }
     let handle = ViewportHandle::default();
     let mut scene = Node::new("ScrollView", Some("viewport"));
-    scene.viewport_handle = Some(handle.clone());
+    scene.set_viewport_handle(&handle);
     scene
         .properties
         .insert("content-height", Length(320.0).into());
@@ -466,7 +467,7 @@ fn bound_scroll_offsets_invalidate_layout_without_rebuilding_the_scene() {
         move |value| writer.set_if_changed(value),
     );
     let mut node = Node::new("ScrollView", Some("viewport"));
-    node.viewport_handle = Some(handle);
+    node.set_viewport_handle(&handle);
     node.properties
         .insert("content-height", Length(320.0).into());
     let scene = Rc::new(node);
@@ -586,7 +587,7 @@ fn tumbler_frame_tracks_visible_labels_only() {
     }
     let model = VecModel::from((0..50_000).map(|row| row.to_string()).collect::<Vec<_>>());
     let mut node = Node::new("Tumbler", None);
-    node.tumbler_items = Some(TumblerItems::new(model.clone()));
+    node.set_tumbler_source(Some(TumblerItems::new(model.clone())));
     let scene = Rc::new(node);
     let input = Interaction::default();
     let viewport = Size::new(140.0, 160.0);
@@ -1702,7 +1703,7 @@ fn native_split_drag_uses_one_touch_contact_and_cancels_without_a_tap() {
             split
                 .properties
                 .insert("handle-hit-size", Length(24.0).into());
-            split.split_resize_handle = Some(self.resizing.clone());
+            split.set_split_resize_handle(Some(self.resizing.clone()));
             for id in ["left", "right"] {
                 let mut pane = Node::new("Button", Some(id));
                 pane.properties
@@ -1962,7 +1963,7 @@ fn native_pointer_delivers_release_clicks_double_click_and_pan_cancel_in_order()
             let mut area = Node::new("TouchArea", Some("area"));
             area.properties.insert("width", Length(150.0).into());
             area.properties.insert("height", Length(80.0).into());
-            area.pointer_handle = Some(self.pointer.clone());
+            area.set_pointer_handle(Some(self.pointer.clone()));
             area.press_and_hold_handler = true;
             area.properties
                 .insert("press-and-hold-interval", 120_i64.into());
@@ -2261,11 +2262,11 @@ fn native_swipe_routes_mouse_touch_scroll_and_callback_cancellation() {
     swipe.properties.insert("width", Length(180.0).into());
     swipe.properties.insert("height", Length(400.0).into());
     swipe.properties.insert("handle-swipe-right", true.into());
-    swipe.swipe_handle = Some(handle.clone());
+    swipe.set_swipe_handle(Some(handle.clone()));
     let mut area = Node::new("TouchArea", Some("tap"));
     area.properties.insert("width", Length(100.0).into());
     area.properties.insert("height", Length(80.0).into());
-    area.pointer_handle = Some(Default::default());
+    area.set_pointer_handle(Some(Default::default()));
     swipe.children.push(area);
     view.children.push(swipe);
     let mut app = Application::new(
@@ -2435,7 +2436,7 @@ fn native_multi_touch_keeps_contact_ids_and_releases_each_contact_independently(
     }
     let handle = PointerHandle::default();
     let mut area = Node::new("TouchArea", Some("area"));
-    area.pointer_handle = Some(handle.clone());
+    area.set_pointer_handle(Some(handle.clone()));
     area.properties.insert("width", Length(180.0).into());
     area.properties.insert("height", Length(140.0).into());
     area.properties.insert("multi-touch", true.into());
@@ -2550,7 +2551,7 @@ fn native_scale_rotate_arbitrates_touch_and_combines_trackpad_channels() {
                 return false;
             }
             assert_eq!(id, "gesture");
-            let handle = self.node.children[0].scale_rotate_handle.as_ref().unwrap();
+            let handle = self.node.children[0].scale_rotate_handle().unwrap();
             self.events.push((
                 event.to_owned(),
                 handle.active(),
@@ -2565,7 +2566,7 @@ fn native_scale_rotate_arbitrates_touch_and_combines_trackpad_channels() {
         }
     }
     let mut area = Node::new("ScaleRotateGestureHandler", Some("gesture"));
-    area.scale_rotate_handle = Some(ScaleRotateHandle::default());
+    area.set_scale_rotate_handle(Some(ScaleRotateHandle::default()));
     for (name, value) in [
         ("x", 20.0),
         ("y", 10.0),
@@ -2575,7 +2576,7 @@ fn native_scale_rotate_arbitrates_touch_and_combines_trackpad_channels() {
         area.properties.insert(name, Length(value).into());
     }
     let mut button = Node::new("TouchArea", Some("tap"));
-    button.pointer_handle = Some(PointerHandle::default());
+    button.set_pointer_handle(Some(PointerHandle::default()));
     for (name, value) in [("width", 100.0), ("height", 80.0)] {
         button.properties.insert(name, Length(value).into());
     }
@@ -2583,7 +2584,7 @@ fn native_scale_rotate_arbitrates_touch_and_combines_trackpad_channels() {
     let mut window = Node::new("Window", None);
     window.children.push(area);
     let mut independent = Node::new("TouchArea", Some("independent"));
-    independent.pointer_handle = Some(PointerHandle::default());
+    independent.set_pointer_handle(Some(PointerHandle::default()));
     independent.properties.insert("multi-touch", true.into());
     for (name, value) in [("x", 230.0), ("width", 40.0), ("height", 80.0)] {
         independent.properties.insert(name, Length(value).into());
@@ -2805,7 +2806,7 @@ fn native_scroll_bar_touch_release_snaps_and_cancellation_keeps_the_dragged_posi
     }
     let handle = ViewportHandle::default();
     let mut view = Node::new("ScrollView", Some("view"));
-    view.viewport_handle = Some(handle.clone());
+    view.set_viewport_handle(&handle);
     for (name, value) in [
         ("width", 100.0),
         ("height", 100.0),
@@ -2814,7 +2815,7 @@ fn native_scroll_bar_touch_release_snaps_and_cancellation_keeps_the_dragged_posi
         view.properties.insert(name, Length(value).into());
     }
     let mut bar = Node::new("ScrollBar", Some("bar"));
-    bar.scroll_target = Some(handle);
+    bar.set_scroll_target(&handle);
     bar.properties.insert("x", Length(120.0).into());
     bar.properties.insert("width", Length(12.0).into());
     bar.properties.insert("height", Length(100.0).into());
@@ -3474,6 +3475,7 @@ fn window_timer_schedule_tracks_the_active_component_layout() {
     }
     let mut app = Application::new(TestUi::default(), LocalExecutor::new(|| {}));
     let slot = TimerSlot::default();
+    let mounts = xrack_runtime::ItemMounts::default();
     let start = Instant::now();
     let at = |millis| start + Duration::from_millis(millis);
     for (visible, time, expected) in [
@@ -3484,9 +3486,11 @@ fn window_timer_schedule_tracks_the_active_component_layout() {
         let mut window = Node::new("Window", None);
         let mut child = Node::new("Rectangle", None);
         child.properties.insert("visible", visible.into());
-        child
-            .timers
-            .push(slot.register(TimerConfig::new(80, true, false).unwrap(), |_| true));
+        child.set_item_mount(&mounts, "timer-owner");
+        child.set_window_registrations(xrack_runtime::WindowRegistrations {
+            timers: vec![slot.register(TimerConfig::new(80, true, false).unwrap(), |_| true)],
+            ..xrack_runtime::WindowRegistrations::default()
+        });
         window.children.push(child);
         app.set_test_scene(Rc::new(window));
         app.set_test_layout(Rc::new(layout(
@@ -3511,7 +3515,8 @@ fn elastic_displacement_invalidates_prepared_geometry_without_offset_changes() {
         }
     }
     let mut scene = Node::new("Flickable", None);
-    scene.viewport_handle = Some(ViewportHandle::for_flickable(false));
+    let viewport = ViewportHandle::for_flickable(false);
+    scene.set_viewport_handle(&viewport);
     scene.properties.insert(
         "bounds-behavior",
         FlickBoundsBehavior::DragOverBounds.into(),
@@ -4028,6 +4033,7 @@ fn image_playback_wakes_the_window_only_at_visible_frame_boundaries() {
     );
     struct View {
         slot: ImagePlaybackSlot,
+        mounts: xrack_runtime::ItemMounts,
         x: f64,
     }
     impl Component for View {
@@ -4039,7 +4045,12 @@ fn image_playback_wakes_the_window_only_at_visible_frame_boundaries() {
             image
                 .properties
                 .insert("x", xrack_runtime::Length(self.x).into());
-            self.slot.populate(&mut image, || false);
+            image.set_item_mount(&self.mounts, "image");
+            let playback = self.slot.populate(&mut image, || false);
+            image.set_window_registrations(xrack_runtime::WindowRegistrations {
+                image_playback: Some(playback),
+                ..xrack_runtime::WindowRegistrations::default()
+            });
             let mut window = Node::new("Window", None);
             window.children.push(image);
             window
@@ -4057,6 +4068,7 @@ fn image_playback_wakes_the_window_only_at_visible_frame_boundaries() {
     let mut app = Application::new(
         View {
             slot: ImagePlaybackSlot::default(),
+            mounts: xrack_runtime::ItemMounts::default(),
             x: 0.0,
         },
         LocalExecutor::new(|| {}),

@@ -2,7 +2,7 @@ load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_static_library.bzl", "cc_static_library")
 load("@llvm-project//mlir:tblgen.bzl", "gentbl_cc_library")
-load("@rules_rust//rust:defs.bzl", "rust_library")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library")
 load("@rules_rust_bindgen//:defs.bzl", "rust_bindgen", "rust_bindgen_toolchain")
 load("//bazel:xrack.bzl", "rust_generated_source")
 
@@ -19,9 +19,27 @@ toolchain(
     toolchain_type = "@rules_rust_bindgen//:toolchain_type",
 )
 
+rust_binary(
+    name = "item_kind_tablegen",
+    srcs = ["item_kind_tablegen.rs"],
+    edition = "2024",
+    deps = ["//crates/xrack-syntax:xrack_syntax"],
+)
+
+genrule(
+    name = "item_kind_td",
+    outs = ["XrackItemKinds.td"],
+    cmd = "$(location :item_kind_tablegen) > $@",
+    tools = [":item_kind_tablegen"],
+)
+
 gentbl_cc_library(
     name = "xrack_inc_gen",
     tbl_outs = {
+        "XrackAttrs.cpp.inc": ["-gen-attrdef-defs", "-attrdefs-dialect=xr"],
+        "XrackAttrs.h.inc": ["-gen-attrdef-decls", "-attrdefs-dialect=xr"],
+        "XrackEnums.cpp.inc": ["-gen-enum-defs"],
+        "XrackEnums.h.inc": ["-gen-enum-decls"],
         "XrackDialect.cpp.inc": [
             "-gen-dialect-defs",
             "-dialect=xr",
@@ -43,6 +61,10 @@ gentbl_cc_library(
     },
     tblgen = "@llvm-project//mlir:mlir-tblgen",
     td_file = "Xrack.td",
+    td_srcs = [
+        ":item_kind_td",
+        "@llvm-project//mlir:include/mlir/IR/EnumAttr.td",
+    ],
     deps = [
         "@llvm-project//mlir:OpBaseTdFiles",
         "@llvm-project//mlir:SideEffectInterfacesTdFiles",

@@ -11,6 +11,7 @@ use crate::{
     transform::TransformSpace,
 };
 use std::rc::Rc;
+use xrack_runtime::ItemKind;
 use xrack_runtime::{
     ControlAction, LayoutDirection, ListMetrics, Node, RowSelection, SelectionTarget,
     TableSelectionAction, TreeAction, TreeSelectionAction,
@@ -183,7 +184,7 @@ pub(crate) fn arrange_row(
         .iter()
         .map(|child| {
             if let Some(geometry) = tree
-                && child.kind == "TreeRow"
+                && child.kind == ItemKind::TreeRow
                 && child.control_part("TreeDisclosure").is_some()
             {
                 Placement {
@@ -325,7 +326,7 @@ impl VisibleRows<'_> {
             .iter()
             .enumerate()
             .map(|(slot, row)| {
-                if list.row_count == 0 && row.kind == "EmptyState" {
+                if list.row_count == 0 && row.kind == ItemKind::EmptyState {
                     return Placement::plain(viewport);
                 }
                 let bounds = cells.bounds(list.first_row + slot, viewport, offset);
@@ -334,7 +335,7 @@ impl VisibleRows<'_> {
                 } else {
                     bounds
                 };
-                let delegate = if row.kind == "ListRow" {
+                let delegate = if row.kind == ItemKind::ListRow {
                     row.children.first()
                 } else {
                     Some(row)

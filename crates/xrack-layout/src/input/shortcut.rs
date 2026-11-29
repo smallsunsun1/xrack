@@ -5,6 +5,7 @@ use std::{
     str::FromStr,
     time::{Duration, Instant},
 };
+use xrack_runtime::ItemKind;
 use xrack_runtime::{ActionKey, ControlAction, Node, RowKey};
 
 const MAX_STROKES: usize = 4;
@@ -167,8 +168,8 @@ pub(crate) fn bindings(
     let mut bindings = Vec::new();
     crate::menu::visit_shortcut_presentations(scene, layout, scope, popup, |node, path| {
         let action = match node.kind {
-            "Shortcut" => ControlAction::ActivateShortcut,
-            "MenuItem" => ControlAction::ActivateMenuItem,
+            ItemKind::Shortcut => ControlAction::ActivateShortcut,
+            ItemKind::MenuItem => ControlAction::ActivateMenuItem,
             _ => ControlAction::ActivateAction,
         };
         if node.boolean("focus-within", false)

@@ -1,6 +1,7 @@
 use crate::Program;
 use std::{collections::BTreeMap, path::Path};
 use xrack_runtime::{ExternalSource, LoadedExternal};
+use xrack_syntax::builtins::ItemKind;
 
 /// Enable file and HTTP(S) sources for Loaders in the current process.
 pub fn install_external_loader() {
@@ -122,8 +123,8 @@ fn load(source: ExternalSource) -> Result<LoadedExternal, String> {
         .and_then(|component| component.children().find(|op| op.name() == "xr.element"))
         .ok_or_else(|| format!("external Loader source does not export {selected}"))?;
     if matches!(
-        root.attribute("kind"),
-        Some("Window" | "ApplicationWindow" | "SecondaryWindow")
+        root.item_kind(),
+        Some(ItemKind::Window | ItemKind::ApplicationWindow | ItemKind::SecondaryWindow)
     ) {
         return Err("external Loader requires an embeddable component".into());
     }

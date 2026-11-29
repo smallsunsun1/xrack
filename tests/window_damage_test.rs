@@ -4,6 +4,7 @@ use std::rc::Rc;
 use window_damage_ui::{DamageDemo, FixedCaptionDemo, MixedDamageDemo};
 use xrack_layout::{FrameCache, Interaction, Point, Size, StackTransitions, TextAreaMotion};
 use xrack_renderer_femtovg::{RenderDevice, Renderer, WindowDamage};
+use xrack_runtime::ItemKind;
 use xrack_runtime::{Component, Length, Node};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -991,7 +992,7 @@ fn an_idle_scroll_view_repaints_after_programmatic_scroll_and_a_late_child_edit(
         |_| {},
     );
     let mut view = Node::new("ScrollView", None);
-    view.viewport_handle = Some(viewport);
+    view.set_viewport_handle(&viewport);
     view.properties.insert("width", Length(96.0).into());
     view.properties.insert("height", Length(64.0).into());
     for name in ["horizontal-scroll-bar-policy", "vertical-scroll-bar-policy"] {
@@ -1177,12 +1178,12 @@ fn prepared_geometry_reuse_keeps_disjoint_damage_out_of_idle_viewports() -> Test
             let split = pane
                 .children
                 .iter()
-                .position(|node| node.kind == "SplitView")
+                .position(|node| node.kind == ItemKind::SplitView)
                 .unwrap();
             let handle = pane.children[split]
                 .children
                 .iter()
-                .position(|node| node.kind == "SplitHandle")
+                .position(|node| node.kind == ItemKind::SplitHandle)
                 .unwrap();
             let bounds = relaid.at_path(&[0, split, handle]).unwrap().bounds;
             input.pointer_move(
@@ -1200,7 +1201,7 @@ fn prepared_geometry_reuse_keeps_disjoint_damage_out_of_idle_viewports() -> Test
             let drop_index = pane
                 .children
                 .iter()
-                .position(|node| node.kind == "DropArea")
+                .position(|node| node.kind == ItemKind::DropArea)
                 .unwrap();
             let drop_path = [0, drop_index];
             let drop_node = scene.at_path(&drop_path).unwrap();
@@ -1276,7 +1277,7 @@ fn prepared_geometry_reuse_keeps_disjoint_damage_out_of_idle_viewports() -> Test
             // scroll repaint.
             let mut touching = scene.as_ref().clone();
             let children = &mut touching.children[0].children;
-            children.retain(|node| node.kind == "ScrollView");
+            children.retain(|node| node.kind == ItemKind::ScrollView);
             let mut adjacent = Node::new("Pane", None);
             for (name, value) in [
                 ("x", 0.0),

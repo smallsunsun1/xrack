@@ -4,6 +4,7 @@ use expressions_ui::{
     SharedVisuals,
 };
 use std::{cell::Cell, rc::Rc};
+use xrack_runtime::ItemKind;
 use xrack_runtime::{
     Color, Component, ControlAction, Length, Value, VecModel, combo_index, group_index,
 };
@@ -33,18 +34,8 @@ fn anonymous_static_scenes_and_gradient_stops_share_storage() {
         stops(&first.children[2]),
         stops(&second.children[3])
     ));
-    let before = first
-        .find("observed")
-        .unwrap()
-        .geometry_handle
-        .as_ref()
-        .unwrap();
-    let after = second
-        .find("observed")
-        .unwrap()
-        .geometry_handle
-        .as_ref()
-        .unwrap();
+    let before = first.find("observed").unwrap().geometry_target().unwrap();
+    let after = second.find("observed").unwrap().geometry_target().unwrap();
     assert_ne!(before, after);
 }
 
@@ -103,7 +94,7 @@ fn empty_repeats_keep_slots_and_skip_rows_without_changing_dynamic_or_virtual_vi
     assert!(
         initial.children[..4]
             .iter()
-            .all(|child| child.kind == "Empty")
+            .all(|child| child.kind == ItemKind::Empty)
     );
     assert_eq!(initial.children[4].list.unwrap().row_count, 0);
     assert!(initial.children[5].has_natural_paint_order());
@@ -191,7 +182,10 @@ fn shared_visual_bindings_invalidate_and_keep_repeat_rows_independent() {
         "shared".into()
     });
     ui.set_items(Vec::new());
-    assert_eq!(ui.render_shared().at_path(&[2]).unwrap().kind, "Empty");
+    assert_eq!(
+        ui.render_shared().at_path(&[2]).unwrap().kind,
+        ItemKind::Empty
+    );
     assert_eq!(reads.get(), 0);
     ui.set_items(vec!["A".into(), "B".into()]);
 
@@ -210,7 +204,7 @@ fn shared_visual_bindings_invalidate_and_keep_repeat_rows_independent() {
             );
             assert_eq!(row.children[2].text("text"), Some(caption));
         }
-        assert_eq!(scene.at_path(&[3]).unwrap().kind, "Empty");
+        assert_eq!(scene.at_path(&[3]).unwrap().kind, ItemKind::Empty);
         assert_eq!(scene.at_path(&[4]).unwrap().id, Some("tail"));
     };
     check(&ui, "Count 0", ["Row A", "Row B"], "Caption shared");

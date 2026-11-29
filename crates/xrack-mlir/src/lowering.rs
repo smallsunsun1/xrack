@@ -6,7 +6,7 @@ use std::{
 };
 use xrack_ir::{
     self as ir,
-    semantic::{LoweredMember, for_each_component},
+    semantic::{LoweredElementKind, LoweredMember, for_each_component},
 };
 use xrack_syntax::ast::{Component, Diagnostic, Document, Span, Type};
 
@@ -669,25 +669,33 @@ impl Builder<'_> {
                     delegate,
                     id,
                     key,
-                    instance,
                     span,
                 } => {
                     let mut attrs = self.strings(&[("id", id.unwrap_or_default()), ("key", &key)]);
-                    let op = if instance {
-                        let target = unsafe {
-                            ffi::mlirFlatSymbolRefAttrGet(self.context, string_ref(kind))
-                        };
-                        attrs.push(self.attr("component", target));
-                        "instance"
-                    } else {
-                        attrs.extend(self.strings(&[("kind", kind)]));
-                        if toggle_targets.contains(&key) {
-                            attrs.extend(self.strings(&[("toggle_storage", "true")]));
+                    let op = match kind {
+                        LoweredElementKind::Component(symbol) => {
+                            let target = unsafe {
+                                ffi::mlirFlatSymbolRefAttrGet(self.context, string_ref(symbol))
+                            };
+                            attrs.push(self.attr("component", target));
+                            "instance"
                         }
-                        if let Some(delegate) = delegate {
-                            attrs.extend(self.strings(&[("delegate", delegate)]));
+                        LoweredElementKind::Builtin(kind) => {
+                            let kind_id = kind.builtin_id().ok_or_else(|| Diagnostic {
+                                span,
+                                message: format!("unknown built-in item {kind}"),
+                            })?;
+                            let kind_attr =
+                                unsafe { ffi::xrackMlirItemKindAttrGet(self.context, kind_id) };
+                            attrs.push(self.attr("kind", kind_attr));
+                            if toggle_targets.contains(&key) {
+                                attrs.extend(self.strings(&[("toggle_storage", "true")]));
+                            }
+                            if let Some(delegate) = delegate {
+                                attrs.extend(self.strings(&[("delegate", delegate)]));
+                            }
+                            "element"
                         }
-                        "element"
                     };
                     self.open(op, span, &attrs)?;
                 }

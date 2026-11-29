@@ -15,6 +15,7 @@ use xrack_layout::{
     StyledGlyph, StyledGlyphFont, StyledGlyphRun, StyledTextLayout, TextMeasurer, VisualGrapheme,
     VisualTextLine,
 };
+use xrack_runtime::ItemKind;
 
 pub(crate) fn clip_range(canvas: &Canvas<WGPURenderer>, layout: &LayoutNode) -> Option<(f32, f32)> {
     let clip = layout.clip.intersect(layout.bounds);
@@ -469,7 +470,7 @@ impl Cache {
     }
 
     fn prepare(&mut self, system: &TextSystem, node: &Node, width: f32) -> Option<&mut Document> {
-        if node.kind != "StyledText"
+        if node.kind != ItemKind::StyledText
             || width <= 0.0
             || width.is_nan()
             || node.int("max-lines").is_some_and(|count| count > 0)

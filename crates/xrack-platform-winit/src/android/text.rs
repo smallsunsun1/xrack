@@ -14,6 +14,7 @@ use std::{
     },
 };
 use xrack_layout::Target;
+use xrack_runtime::ItemKind;
 use xrack_runtime::{InputType, Node, ReturnKey, is_multiline_text_input};
 
 static NEXT_TOKEN: AtomicI64 = AtomicI64::new(1);
@@ -230,9 +231,9 @@ impl Drop for TextInput {
 fn input_mode(node: &Node, return_key: ReturnKey) -> (i32, i32) {
     let (input_type, default_action) = match (node.kind, node.input_type()) {
         (_, InputType::Password) => (1 | 0x80, 6),
-        ("SpinBox", _) | (_, InputType::Number) => (2 | 0x1000, 6),
-        ("DoubleSpinBox", _) | (_, InputType::Decimal) => (2 | 0x1000 | 0x2000, 6),
-        ("SearchField", _) | (_, InputType::Search) => (1, 3),
+        (ItemKind::SpinBox, _) | (_, InputType::Number) => (2 | 0x1000, 6),
+        (ItemKind::DoubleSpinBox, _) | (_, InputType::Decimal) => (2 | 0x1000 | 0x2000, 6),
+        (ItemKind::SearchField, _) | (_, InputType::Search) => (1, 3),
         (_, InputType::Email) => (1 | 0x20, 6),
         (_, InputType::Url) => (1 | 0x10, 6),
         (_, InputType::Tel) => (3, 6),

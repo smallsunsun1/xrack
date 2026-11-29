@@ -1,4 +1,5 @@
 use super::*;
+use xrack_runtime::ItemKind;
 use xrack_runtime::{CrossAxisAlignment, LayoutAlignment, Length, Node, Value};
 
 mod stack_back;
@@ -1055,8 +1056,8 @@ fn focus_scope_enters_radio_group_on_the_selected_option() {
     group.children.push(node("RadioButton", "second"));
     group.properties.insert("current-index", 1_i64.into());
     let handle = xrack_runtime::FocusHandle::default();
-    group.focus_handle = Some(handle.clone());
-    scope.initial_focus = Some(handle);
+    group.set_focus_handle(&handle);
+    scope.set_initial_focus(&handle);
     scope.children.push(group);
     root.children.push(scope);
     let size = Size::new(260.0, 200.0);
@@ -1095,7 +1096,7 @@ fn radio_group_measures_its_title_in_both_orientations() {
 fn inspector_picks_a_disabled_front_element_and_the_view_over_its_virtual_rows() {
     let mut root = node("Window", "root");
     let mut field = button("back");
-    field.kind = "SearchField";
+    field.kind = ItemKind::SearchField;
     root.children.push(field);
     let mut front = button("front");
     boolean(&mut front, "enabled", false);
@@ -1500,7 +1501,7 @@ fn preparing_virtual_rows_keeps_unrelated_shared_branches_intact() {
     });
     length(&mut list, "height", 48.0);
     length(&mut list, "row-height", 24.0);
-    list.list_row_renderer = Some(ListRowRenderer::new(|range| {
+    list.set_list_row_renderer(ListRowRenderer::new(|range| {
         range.map(|_| button("virtual-row")).collect()
     }));
     let mut panel = content.clone();
@@ -2013,7 +2014,7 @@ fn scrolling_reuses_unchanged_row_layouts_and_recomputes_entering_rows() {
         first_row: 0,
     });
     length(&mut list, "row-height", 24.0);
-    list.list_row_renderer = Some(ListRowRenderer::new(move |range| {
+    list.set_list_row_renderer(ListRowRenderer::new(move |range| {
         range
             .map(|index| {
                 let mut row = Node::new("HorizontalLayout", None);
@@ -2106,7 +2107,7 @@ fn wide_table_stores_only_the_materialized_scene_and_layout_cells() {
         sort: None,
         column_widths: Vec::new(),
     }));
-    table.list_row_renderer = Some(ListRowRenderer::with_columns(
+    table.set_list_row_renderer(ListRowRenderer::with_columns(
         move |range, columns: &TableColumnWindow| {
             let mut projected = project_standard_table_rows(
                 &rows,
@@ -2337,7 +2338,7 @@ fn fractional_interior_flick_keeps_inertia_without_elastic_residue() {
     use xrack_runtime::{FlickBoundsBehavior, Orientation, ViewportHandle};
     let handle = ViewportHandle::for_flickable(false);
     let mut root = node("Flickable", "view");
-    root.viewport_handle = Some(handle.clone());
+    root.set_viewport_handle(&handle);
     root.properties.insert(
         "bounds-behavior",
         FlickBoundsBehavior::DragAndOvershootBounds.into(),
@@ -2370,14 +2371,14 @@ fn elastic_drag_bubbles_first_and_rebounds_on_the_outer_viewport() {
     let outer = ViewportHandle::for_flickable(true);
     let inner = ViewportHandle::for_flickable(true);
     let mut root = node("Flickable", "outer");
-    root.viewport_handle = Some(outer.clone());
+    root.set_viewport_handle(&outer);
     root.properties.insert(
         "bounds-behavior",
         FlickBoundsBehavior::DragAndOvershootBounds.into(),
     );
     length(&mut root, "content-height", 190.0);
     let mut child = node("Flickable", "inner");
-    child.viewport_handle = Some(inner.clone());
+    child.set_viewport_handle(&inner);
     child.properties.insert(
         "bounds-behavior",
         FlickBoundsBehavior::DragAndOvershootBounds.into(),
@@ -2450,7 +2451,7 @@ fn rtl_flickable_keeps_the_physical_elastic_motion_and_reports_logical_overshoot
 
     let handle = ViewportHandle::for_flickable(true);
     let mut view = node("Flickable", "rtl");
-    view.viewport_handle = Some(handle.clone());
+    view.set_viewport_handle(&handle);
     view.properties
         .insert("layout-direction", LayoutDirection::RightToLeft.into());
     view.properties.insert(
@@ -2520,7 +2521,7 @@ fn flick_only_overshoot_starts_at_the_inertial_boundary() {
     ] {
         let handle = ViewportHandle::for_flickable(false);
         let mut root = node("Flickable", "view");
-        root.viewport_handle = Some(handle.clone());
+        root.set_viewport_handle(&handle);
         root.properties.insert("bounds-behavior", behavior.into());
         length(&mut root, "content-height", 300.0);
         let viewport = Size::new(120.0, 100.0);
@@ -2660,10 +2661,10 @@ fn flickable_motion_follows_nested_handoff_and_cancel_targets_the_owner() {
     let outer = ViewportHandle::for_flickable(true);
     let inner = ViewportHandle::for_flickable(true);
     let mut root = node("Flickable", "outer");
-    root.viewport_handle = Some(outer.clone());
+    root.set_viewport_handle(&outer);
     length(&mut root, "content-height", 420.0);
     let mut child = node("Flickable", "inner");
-    child.viewport_handle = Some(inner.clone());
+    child.set_viewport_handle(&inner);
     child
         .properties
         .insert("flick-direction", FlickDirection::Vertical.into());
@@ -2751,7 +2752,7 @@ fn frozen_columns_follow_visual_order_and_leave_room_for_the_scrollable_pane() {
 
     let mut table = node("TableView", "table");
     let handle = ViewportHandle::default();
-    table.viewport_handle = Some(handle.clone());
+    table.set_viewport_handle(&handle);
     table.properties.insert("frozen-columns", 2_i64.into());
     boolean(&mut table, "resizable-columns", true);
     let columns = (0..4)
@@ -2899,7 +2900,7 @@ fn table_positioning_uses_the_scrollable_pane_and_latest_queued_offset() {
     };
     let mut table = node("TableView", "table");
     let handle = ViewportHandle::with_scroll_notifications();
-    table.viewport_handle = Some(handle.clone());
+    table.set_viewport_handle(&handle);
     table.list = Some(ListMetrics {
         row_count: 50_000,
         first_row: 0,
@@ -3094,7 +3095,7 @@ fn prepared_table_rows_survive_scroll_and_refresh_when_their_inputs_change() {
         column_widths: Vec::new(),
         sort: None,
     }));
-    table.list_row_renderer = Some(ListRowRenderer::with_columns(move |range, columns| {
+    table.set_list_row_renderer(ListRowRenderer::with_columns(move |range, columns| {
         projection.render(
             || rows.clone(),
             range,
@@ -3182,7 +3183,7 @@ fn table_cell_positioning_updates_bound_offsets_and_ignores_hidden_targets() {
         );
     }
     let mut table = node("TableView", "table");
-    table.viewport_handle = Some(handle.clone());
+    table.set_viewport_handle(&handle);
     table.list = Some(ListMetrics {
         row_count: 200,
         first_row: 0,
@@ -3632,7 +3633,7 @@ fn tab_reflow_reveals_the_selection_after_the_system_text_size_changes() {
     assert!(short.children[3].bounds.height >= 38.0);
 
     let mut bar = tabs.clone();
-    bar.kind = "TabBar";
+    bar.kind = ItemKind::TabBar;
     assert!(
         selection::preferred_tab_view_size(&bar, &Scaled(2.75)).height
             > selection::preferred_tab_view_size(&bar, &Scaled(1.0)).height
@@ -4068,7 +4069,8 @@ fn scroll_bar_captures_drag_and_preserves_focus_when_policy_changes() {
     let mut root = node("Window", "root");
     root.children.push(button("opener"));
     let mut view = node("ScrollView", "view");
-    view.viewport_handle = Some(ViewportHandle::with_scroll_notifications());
+    let viewport = ViewportHandle::with_scroll_notifications();
+    view.set_viewport_handle(&viewport);
     length(&mut view, "x", 20.0);
     length(&mut view, "y", 30.0);
     length(&mut view, "width", 100.0);
@@ -4332,7 +4334,8 @@ fn an_ancestor_consumes_scroll_before_a_nested_view_can_refresh() {
     let mut outer = node("ScrollView", "outer");
     length(&mut outer, "content-height", 640.0);
     let mut inner = node("ScrollView", "inner");
-    inner.viewport_handle = Some(xrack_runtime::ViewportHandle::default());
+    let inner_viewport = xrack_runtime::ViewportHandle::default();
+    inner.set_viewport_handle(&inner_viewport);
     length(&mut inner, "y", 140.0);
     length(&mut inner, "width", 240.0);
     length(&mut inner, "height", 180.0);
@@ -4453,8 +4456,10 @@ fn nested_scroll_views_pass_only_unconsumed_motion_to_the_parent() {
 
     let mut outer = node("ScrollView", "outer");
     let mut inner = node("ScrollView", "inner");
-    outer.viewport_handle = Some(ViewportHandle::with_scroll_notifications());
-    inner.viewport_handle = Some(ViewportHandle::with_scroll_notifications());
+    let outer_viewport = ViewportHandle::with_scroll_notifications();
+    outer.set_viewport_handle(&outer_viewport);
+    let inner_viewport = ViewportHandle::with_scroll_notifications();
+    inner.set_viewport_handle(&inner_viewport);
     for (property, value) in [
         ("width", 100.0),
         ("height", 80.0),
@@ -4582,13 +4587,15 @@ fn accessibility_scroll_delivery_does_not_follow_a_replaced_viewport() {
     use xrack_runtime::{Orientation, ViewportHandle};
 
     let mut view = node("ScrollView", "view");
-    view.viewport_handle = Some(ViewportHandle::with_scroll_notifications());
+    let first_viewport = ViewportHandle::with_scroll_notifications();
+    view.set_viewport_handle(&first_viewport);
     length(&mut view, "content-height", 320.0);
     let viewport = Size::new(160.0, 120.0);
     let mut input = Interaction::default();
     let frame = layout_with_input(&view, viewport, &mut Text, &input);
     assert!(input.accessibility_scroll_to(&frame, &[], Orientation::Vertical, 40.0));
-    view.viewport_handle = Some(ViewportHandle::with_scroll_notifications());
+    let second_viewport = ViewportHandle::with_scroll_notifications();
+    view.set_viewport_handle(&second_viewport);
     let frame = layout_with_input(&view, viewport, &mut Text, &input);
     assert!(input.take_scroll_events(&view, &frame).is_empty());
 
@@ -5280,15 +5287,12 @@ fn retained_selection_follows_its_row_and_clears_when_removed() {
     length(&mut list, "height", 70.0);
     length(&mut list, "row-height", 30.0);
     let selected = FocusHandle::with_text_selection();
+    let other = FocusHandle::default();
     for index in 0..2 {
         let mut row = Node::new("ListRow", None);
         row.set_row_key(model.row_key(index));
         let mut editor = node("LineEdit", "editor");
-        editor.focus_handle = Some(if index == 0 {
-            selected.clone()
-        } else {
-            FocusHandle::default()
-        });
+        editor.set_focus_handle(if index == 0 { &selected } else { &other });
         editor.properties.insert("text", "same".to_owned().into());
         boolean(&mut editor, "persistent-selection", true);
         length(&mut editor, "width", 120.0);
@@ -5848,8 +5852,8 @@ fn removing_an_opted_in_drag_source_cancels_against_the_live_row_model() {
         row_count: 1,
         first_row: 0,
     });
-    list.row_locator = Some(ListRowLocator::new(model.clone()));
-    list.list_row_renderer = Some(ListRowRenderer::new(|_| Vec::new()));
+    list.set_row_locator(Some(ListRowLocator::new(model.clone())));
+    list.set_list_row_renderer(ListRowRenderer::new(|_| Vec::new()));
     let mut row = node("ListRow", "pump");
     row.row_key = model.row_key(0);
     let mut source = node("DragArea", "source");
@@ -6021,7 +6025,8 @@ fn rotating_a_scroll_view_maps_pan_and_inertia_to_its_local_axis() {
 
     let mut root = node("Window", "root");
     let mut scroller = node("ScrollView", "scroller");
-    scroller.viewport_handle = Some(ViewportHandle::with_scroll_notifications());
+    let scroller_viewport = ViewportHandle::with_scroll_notifications();
+    scroller.set_viewport_handle(&scroller_viewport);
     for (name, value) in [
         ("x", 150.0),
         ("y", 20.0),
@@ -6265,14 +6270,14 @@ fn scroll_activity_tracks_each_axis_and_expires_without_a_layout_change() {
     ] {
         length(&mut view, name, value);
     }
-    view.viewport_handle = Some(viewport.clone());
+    view.set_viewport_handle(&viewport);
     scene.children.push(view);
     let make_control = |kind, axis: Orientation, x, y| {
         let mut bar = Node::new(kind, None);
         let handle = GeometryHandle::default();
         assert!(!handle.scroll_active());
-        bar.geometry_handle = Some(handle.clone());
-        bar.scroll_target = Some(viewport.clone());
+        bar.set_geometry_handle(&handle);
+        bar.set_scroll_target(&viewport);
         bar.properties.insert("orientation", axis.into());
         length(&mut bar, "x", x);
         length(&mut bar, "y", y);
@@ -6350,7 +6355,7 @@ fn relative_scroll_batch_uses_committed_unbound_offsets_and_clamps_each_step() {
     use xrack_runtime::{ScrollAction, ScrollBarStep, ScrollRequest, ViewportHandle};
     let mut view = node("ScrollView", "view");
     let handle = ViewportHandle::default();
-    view.viewport_handle = Some(handle.clone());
+    view.set_viewport_handle(&handle);
     length(&mut view, "content-width", 500.0);
     length(&mut view, "content-height", 400.0);
     let mut input = Interaction::default();
@@ -6402,7 +6407,7 @@ fn reserved_scroll_view_gutters_fit_both_axes_and_mirror_the_vertical_lane() {
     use xrack_runtime::{ScrollBarPolicy, ViewportHandle};
     let mut view = node("ScrollView", "view");
     let handle = ViewportHandle::default();
-    view.viewport_handle = Some(handle.clone());
+    view.set_viewport_handle(&handle);
     boolean(&mut view, "reserve-scroll-bar-space", true);
     length(&mut view, "content-width", 176.0);
     length(&mut view, "content-height", 150.0);
@@ -6564,13 +6569,13 @@ fn positioning_a_child_resolves_pending_offsets_and_the_current_instance() {
     };
     let mut view = node("ScrollView", "view");
     let viewport = ViewportHandle::default();
-    view.viewport_handle = Some(viewport.clone());
+    view.set_viewport_handle(&viewport);
     length(&mut view, "content-height", 320.0);
     let mut field = button("target");
     length(&mut field, "y", 45.0);
     let geometry = GeometryHandle::default();
     let original = geometry.scroll_target_id();
-    field.set_instance_geometry_handle(geometry);
+    field.set_instance_geometry_handle(&geometry);
     view.children.push(field.clone());
 
     let size = Size::new(100.0, 100.0);
@@ -6605,7 +6610,7 @@ fn positioning_a_child_resolves_pending_offsets_and_the_current_instance() {
 
     let replacement_handle = GeometryHandle::default();
     let replacement = replacement_handle.scroll_target_id();
-    field.set_instance_geometry_handle(replacement_handle);
+    field.set_instance_geometry_handle(&replacement_handle);
     length(&mut field, "y", 125.0);
     view.children[0] = field;
     let frame = layout_with_input(&view, size, &mut Text, &input);

@@ -442,7 +442,7 @@ mod tests {
         ui.set_file_mention_open(true);
         ui.set_skill_mention(true);
         let scene = ui.render_shared();
-        let focus = scene.find("input").unwrap().focus_handle.as_ref().unwrap();
+        let focus = scene.find("input").unwrap().focus_handle().unwrap();
         focus.publish(true, true);
         let caret = draft.len();
         focus.publish_text_selection(caret, caret..caret, "");
@@ -486,7 +486,7 @@ mod tests {
         ui.set_file_mention_draft(draft.into());
         ui.set_file_mention_caret(caret as i64);
         let scene = ui.render_shared();
-        let focus = scene.find("input").unwrap().focus_handle.as_ref().unwrap();
+        let focus = scene.find("input").unwrap().focus_handle().unwrap();
         focus.publish(true, true);
         focus.publish_text_selection(caret, caret..caret, "");
 

@@ -2,7 +2,7 @@
 
 /// Compatibility level expected by the Rust code emitted by xrackc.
 #[doc(hidden)]
-pub const CODEGEN_ABI_VERSION: u32 = 69;
+pub const CODEGEN_ABI_VERSION: u32 = 73;
 
 mod component;
 mod controls;
@@ -143,8 +143,8 @@ pub use external_loader::{
 pub use focus::{ButtonAnimationDelivery, ButtonAnimations};
 #[doc(hidden)]
 pub use focus::{
-    ButtonPressHandle, FocusCommandMethod, FocusHandler, QueuedFocusRequest, TextReplacement,
-    is_focus_handler,
+    ButtonPressHandle, FocusCommandMethod, FocusHandler, FocusTarget, FocusTargetId,
+    PendingFocusRequest, QueuedFocusRequest, TextReplacement, is_focus_handler,
 };
 pub use focus::{
     FocusAction, FocusContext, FocusEvent, FocusHandle, FocusReason, FocusRequest, FocusRequests,
@@ -154,7 +154,9 @@ pub use font_picker::Font;
 #[doc(hidden)]
 pub use font_picker::{FontPopupState, is_font_family_choice, set_font_family_choices};
 #[doc(hidden)]
-pub use geometry::{CustomItemUpdater, GeometryHandle, GeometryMetric, SceneTouchRequest};
+pub use geometry::{
+    CustomItemUpdater, GeometryHandle, GeometryMetric, GeometryTarget, SceneTouchRequest,
+};
 pub use hover::{CursorShape, HoverHandle};
 pub use image_animation::{ImageAnimation, ImageAnimationFrame};
 #[doc(hidden)]
@@ -171,8 +173,6 @@ pub use inspection::{
     WindowInspector,
 };
 pub use keyboard::{EventResult, KeyEvent, KeyModifiers, KeyPhase, WheelEvent};
-#[doc(hidden)]
-pub use list::ViewIndex;
 pub use list::{ListMetrics, RowKey};
 #[doc(hidden)]
 pub use list::{
@@ -183,6 +183,8 @@ pub use list::{
     standard_table_rows_with_header, try_project_standard_table_rows, try_render_rows_from_source,
     try_render_standard_table_rows,
 };
+#[doc(hidden)]
+pub use list::{ListRowSource, ViewIndex};
 #[doc(hidden)]
 pub use list_keys::ListSelectionKeys;
 pub use list_sections::{
@@ -227,6 +229,7 @@ pub use pointer::{
 };
 pub use property::ComponentLifetime;
 pub use property::{ChangeSignal, InputProperty, Property};
+pub use property::{ItemMounts, MountedItem, MountedItemId};
 pub use range::{
     DialInputMode, IndicatorState, ProgressRange, RangeAction, ScrollBarRange, ScrollSnapMode,
     SliderInterval, SliderRange, indicator_state, progress_value,
@@ -247,7 +250,7 @@ pub use scale_rotate::{ScaleRotateHandle, ScaleRotateSample};
 pub use scene::custom_item::{
     CustomItem, CustomItemChange, CustomItemContext, CustomItemData, CustomItemDrawing,
     CustomItemEvent, CustomItemId, CustomItemPlacement, CustomItemRect, CustomItemRegistration,
-    CustomItemRole, CustomItemUpdate, register_custom_item,
+    CustomItemRole, CustomItemUpdate, register_custom_item, register_custom_item_factory,
 };
 #[doc(hidden)]
 pub use scene_plan::{
@@ -341,11 +344,14 @@ pub use viewport::{
     ViewportMotion,
 };
 #[doc(hidden)]
-pub use viewport::{ScrollBarStep, ScrollCommand, ScrollCommandMethod, SourceScroll};
+pub use viewport::{
+    ScrollBarStep, ScrollCommand, ScrollCommandMethod, SourceScroll, ViewportTarget,
+};
 pub use visual_transform::{Point2D, Transform2D, Vector2D};
 pub use window_status::{WindowCommand, WindowStatus};
 #[doc(hidden)]
 pub use window_status::{WindowCommandMethod, WindowLifecycle, WindowMetric, WindowStatusBinding};
+pub use xrack_syntax::builtins::ItemKind;
 
 /// The backend-independent interface implemented by generated UI components.
 pub trait Component {
@@ -851,7 +857,7 @@ impl<'a> InputRoute<'a> {
 
     pub fn can_open_drawer(self, node: &Node, is_target: bool) -> bool {
         is_target
-            && node.kind == "Drawer"
+            && node.kind == ItemKind::Drawer
             && matches!(
                 self.event,
                 RoutedEvent::Control(ControlAction::Drawer(true))
@@ -948,15 +954,15 @@ impl RoutedEvent<'_> {
             Self::Control(action) => scene.control_target(path, *action),
             Self::Range(_) => scene.range_target(path),
             Self::CommitCell { original, .. } => scene.table_cell_commit_target(path, original),
-            Self::PasteTable(_) => scene
-                .interactive_at_path(path)
-                .filter(|node| node.kind == "TableView" && node.boolean("pasteable", false)),
+            Self::PasteTable(_) => scene.interactive_at_path(path).filter(|node| {
+                node.kind == ItemKind::TableView && node.boolean("pasteable", false)
+            }),
             Self::ReplayTable { .. } => {
                 scene.table_edit_history_model(path)?;
                 scene.at_path(path)
             }
             Self::QueryTable(query) => scene.interactive_at_path(path).filter(|node| {
-                node.kind == "TableView"
+                node.kind == ItemKind::TableView
                     && node.boolean(
                         match query {
                             TableQuery::Copy(_) => "copyable",
@@ -967,7 +973,7 @@ impl RoutedEvent<'_> {
             }),
             Self::ResizeSplit(_) | Self::ResizeSplitSizes(_) => scene
                 .interactive_at_path(path)
-                .filter(|node| node.kind == "SplitView"),
+                .filter(|node| node.kind == ItemKind::SplitView),
             Self::Edit(text) => scene
                 .interactive_at_path(path)
                 .filter(|node| node.accepts_editor_update(text)),
@@ -976,7 +982,7 @@ impl RoutedEvent<'_> {
             Self::Wheel(_) => scene
                 .interactive_at_path(path)
                 .filter(|node| node.handles_wheel()),
-            Self::Pointer(_) => target().filter(|node| node.pointer_handle.is_some()),
+            Self::Pointer(_) => target().filter(|node| node.pointer_handle().is_some()),
             Self::Drag(event) => target().filter(|node| node.kind == event.target_kind()),
         }
     }
@@ -987,7 +993,10 @@ impl RoutedEvent<'_> {
         path: &[usize],
         route: impl FnOnce(InputRoute<'_>) -> T,
     ) -> Option<T> {
-        self.input_target(scene, path)?;
+        let node = self.input_target(scene, path)?;
+        if node.mounted_item().is_some_and(|item| !item.is_live()) {
+            return None;
+        }
         let input = InputRoute {
             event: self,
             reads: None,
@@ -2013,13 +2022,14 @@ pub enum SceneFeature {
     PageTransition = 8192,
     CustomItem = 16384,
     ScaleRotateGesture = 1024,
+    MountedItem = 32768,
 }
 
 /// Scene data shared by clones of a node. Mutating a node detaches its data.
 #[doc(hidden)]
 #[derive(Clone, Debug, PartialEq)]
 pub struct NodeData {
-    pub kind: &'static str,
+    pub kind: ItemKind,
     #[doc(hidden)]
     pub application_window: bool,
     pub id: Option<&'static str>,
@@ -2088,90 +2098,149 @@ pub struct NodeMetadata {
     pub split_fill_index: Option<usize>,
     #[doc(hidden)]
     pub split_sizes: Option<Arc<[Option<f32>]>>,
-    runtime: NodeRuntime,
-}
-
-/// Component-owned state, event routing and registrations referenced by a node.
-///
-/// These objects can outlive a frame. Copying scene data copies these references.
-#[doc(hidden)]
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct NodeRuntime {
-    #[doc(hidden)]
-    pub loader_mount: Option<LoaderMount>,
-    #[doc(hidden)]
-    pub loader_frame: Option<LoaderFrame>,
-    #[doc(hidden)]
-    pub external_component: Option<ExternalComponent>,
-    pub tumbler_items: Option<TumblerItems>,
-    #[doc(hidden)]
-    pub timers: Vec<TimerRegistration>,
-    #[doc(hidden)]
-    pub image_playback: Option<Rc<ImagePlaybackRegistration>>,
-    #[doc(hidden)]
-    pub media: Option<MediaRegistration>,
-    #[doc(hidden)]
-    pub sound_effects: Vec<MediaRegistration>,
-    #[doc(hidden)]
-    pub native_dialogs: Vec<NativeDialogRegistration>,
-    #[doc(hidden)]
-    pub focus_handle: Option<FocusHandle>,
-    #[doc(hidden)]
-    pub button_press_handle: Option<ButtonPressHandle>,
-    #[doc(hidden)]
-    pub range_position_handle: Option<RangePositionHandle>,
-    #[doc(hidden)]
-    pub combo_popup_handle: Option<ComboPopupHandle>,
-    #[doc(hidden)]
-    pub scale_rotate_handle: Option<ScaleRotateHandle>,
-    #[doc(hidden)]
-    pub swipe_handle: Option<SwipeHandle>,
+    mounted_item: Option<MountedItem>,
+    viewport: Option<ViewportTarget>,
+    attached_viewport: Option<ViewportTarget>,
+    window_registrations: Option<WindowRegistrationSource>,
+    media_key: Option<usize>,
+    // Hand-built scenes can supply a service directly when there is no component owner.
+    list_row_renderer: Option<ListRowRenderer>,
+    list_section_renderer: Option<ListSectionRenderer>,
+    combo_option_renderer: Option<ComboOptionRenderer>,
+    focus_target: Option<FocusTarget>,
+    initial_focus_target: Option<FocusTarget>,
+    geometry_target: Option<GeometryTarget>,
+    instance_geometry_target: Option<GeometryTarget>,
+    button_press_handle: Option<ItemBinding<ButtonPressHandle>>,
+    range_position_handle: Option<ItemBinding<RangePositionHandle>>,
+    combo_popup_handle: Option<ItemBinding<ComboPopupHandle>>,
+    scale_rotate_handle: Option<ItemBinding<ScaleRotateHandle>>,
+    swipe_handle: Option<ItemBinding<SwipeHandle>>,
+    hover_handle: Option<ItemBinding<HoverHandle>>,
+    pointer_handle: Option<ItemBinding<PointerHandle>>,
+    table_selection_drag: Option<ItemBinding<TableSelectionDragHandle>>,
+    split_resize_handle: Option<ItemBinding<SplitResizeHandle>>,
+    tumbler_items: Option<ItemBinding<TumblerItems>>,
+    row_locator: Option<ItemBinding<ListRowLocator>>,
+    list_text_search: Option<ItemBinding<ListTextSearch>>,
+    swipe_preview_handle: Option<ItemBinding<SwipePreviewHandle>>,
+    loader_mount: Option<loader::LoaderMountTarget>,
+    loader_frame: Option<LoaderFrame>,
+    external_component: Option<ExternalComponent>,
     #[doc(hidden)]
     pub swipe_preview: Option<Box<SwipePreview>>,
-    #[doc(hidden)]
-    pub hover_handle: Option<HoverHandle>,
-    #[doc(hidden)]
-    pub pointer_handle: Option<PointerHandle>,
-    #[doc(hidden)]
-    pub viewport_handle: Option<ViewportHandle>,
-    #[doc(hidden)]
-    pub scroll_target: Option<ViewportHandle>,
-    #[doc(hidden)]
-    pub geometry_handle: Option<GeometryHandle>,
-    #[doc(hidden)]
-    pub instance_geometry_handle: Option<GeometryHandle>,
-    #[doc(hidden)]
-    pub initial_focus: Option<FocusHandle>,
-    #[doc(hidden)]
-    pub row_locator: Option<ListRowLocator>,
-    #[doc(hidden)]
-    pub list_row_renderer: Option<ListRowRenderer>,
-    #[doc(hidden)]
-    pub list_section_renderer: Option<ListSectionRenderer>,
-    #[doc(hidden)]
-    pub combo_option_renderer: Option<ComboOptionRenderer>,
-    #[doc(hidden)]
-    pub list_text_search: Option<ListTextSearch>,
-    #[doc(hidden)]
-    pub table_selection_drag: Option<TableSelectionDragHandle>,
-    #[doc(hidden)]
-    pub split_resize_handle: Option<SplitResizeHandle>,
 }
 
-// Keep field access for generated components while distinguishing the two kinds
-// of metadata in the scene representation.
-impl std::ops::Deref for NodeMetadata {
-    type Target = NodeRuntime;
+/// Registrations projected by a component for scheduling by a window.
+#[doc(hidden)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WindowRegistrations {
+    pub timers: Vec<TimerRegistration>,
+    pub image_playback: Option<Rc<ImagePlaybackRegistration>>,
+    pub media: Option<MediaRegistration>,
+    pub sound_effects: Vec<MediaRegistration>,
+    pub native_dialogs: Vec<NativeDialogRegistration>,
+}
 
-    fn deref(&self) -> &Self::Target {
-        &self.runtime
+impl WindowRegistrations {
+    fn is_empty(&self) -> bool {
+        self.timers.is_empty()
+            && self.image_playback.is_none()
+            && self.media.is_none()
+            && self.sound_effects.is_empty()
+            && self.native_dialogs.is_empty()
     }
 }
 
-impl std::ops::DerefMut for NodeMetadata {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.runtime
+#[derive(Clone, Debug)]
+struct WindowRegistrationSource(std::rc::Weak<WindowRegistrations>);
+
+impl PartialEq for WindowRegistrationSource {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.ptr_eq(&other.0)
     }
+}
+
+// Authored items borrow bindings from their mounted instance. A synthesized
+// item can carry an explicitly supplied binding for its local behavior.
+#[derive(Clone, Debug)]
+enum ItemBinding<T> {
+    Mounted(std::rc::Weak<T>),
+    Inline(Rc<T>),
+}
+
+impl<T: PartialEq> PartialEq for ItemBinding<T> {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Mounted(left), Self::Mounted(right)) => left.ptr_eq(right),
+            (Self::Inline(left), Self::Inline(right)) => left == right,
+            _ => false,
+        }
+    }
+}
+
+impl<T: Clone> ItemBinding<T> {
+    fn get(&self) -> Option<T> {
+        match self {
+            Self::Mounted(value) => value.upgrade().map(|value| value.as_ref().clone()),
+            Self::Inline(value) => Some(value.as_ref().clone()),
+        }
+    }
+}
+
+macro_rules! item_bindings {
+    ($($field:ident, $setter:ident: $ty:ty;)*) => {
+        #[derive(Default)]
+        pub(crate) struct ItemInputBindings {
+            $($field: Option<Rc<$ty>>,)*
+        }
+
+        impl Node {
+            $(
+                #[doc(hidden)]
+                pub fn $field(&self) -> Option<$ty> {
+                    self.$field.as_ref()?.get()
+                }
+
+                #[doc(hidden)]
+                pub fn $setter(&mut self, value: Option<$ty>) {
+                    let binding = match self.mounted_item() {
+                        Some(item) => item.owner().and_then(|owner| {
+                            if owner.input.get().is_none() && value.is_none() {
+                                return None;
+                            }
+                            let mut inputs = owner.input.get_or_init(Box::default).borrow_mut();
+                            let slot = &mut inputs.$field;
+                            if slot.as_deref() != value.as_ref() {
+                                *slot = value.map(Rc::new);
+                            }
+                            slot.as_ref().map(|value| ItemBinding::Mounted(Rc::downgrade(value)))
+                        }),
+                        None => value.map(|value| ItemBinding::Inline(Rc::new(value))),
+                    };
+                    if binding != self.$field {
+                        self.data_mut().$field = binding;
+                    }
+                }
+            )*
+        }
+    }
+}
+
+item_bindings! {
+    button_press_handle, set_button_press_handle: ButtonPressHandle;
+    range_position_handle, set_range_position_handle: RangePositionHandle;
+    combo_popup_handle, set_combo_popup_handle: ComboPopupHandle;
+    scale_rotate_handle, set_scale_rotate_handle: ScaleRotateHandle;
+    swipe_handle, set_swipe_handle: SwipeHandle;
+    hover_handle, set_hover_handle: HoverHandle;
+    pointer_handle, set_pointer_handle: PointerHandle;
+    table_selection_drag, set_table_selection_drag: TableSelectionDragHandle;
+    split_resize_handle, set_split_resize_handle: SplitResizeHandle;
+    tumbler_items, set_tumbler_source: TumblerItems;
+    row_locator, set_row_locator: ListRowLocator;
+    list_text_search, set_list_text_search: ListTextSearch;
+    swipe_preview_handle, set_swipe_preview_handle: SwipePreviewHandle;
 }
 
 thread_local! {
@@ -2250,35 +2319,38 @@ impl NodeData {
     }
 }
 
-pub fn is_text_input(kind: &str) -> bool {
-    matches!(kind, "TextInput" | "LineEdit" | "SearchField") || is_multiline_text_input(kind)
+pub fn is_text_input(kind: ItemKind) -> bool {
+    matches!(
+        kind,
+        ItemKind::TextInput | ItemKind::LineEdit | ItemKind::SearchField
+    ) || is_multiline_text_input(kind)
 }
 
 pub fn editable_table_cell(node: &Node) -> bool {
-    matches!(node.kind, "TableCell" | "TreeCell")
+    matches!(node.kind, ItemKind::TableCell | ItemKind::TreeCell)
         && node.boolean("editable", false)
         && !node.boolean("read-only", false)
 }
 
-pub fn is_multiline_text_input(kind: &str) -> bool {
-    matches!(kind, "TextEdit" | "TextArea")
+pub fn is_multiline_text_input(kind: ItemKind) -> bool {
+    matches!(kind, ItemKind::TextEdit | ItemKind::TextArea)
 }
 
-pub fn is_toggle(kind: &str) -> bool {
-    matches!(kind, "CheckBox" | "Switch")
+pub fn is_toggle(kind: ItemKind) -> bool {
+    matches!(kind, ItemKind::CheckBox | ItemKind::Switch)
 }
 
 /// Whether a handler can be invoked through dispatch without an event payload.
 #[doc(hidden)]
-pub fn supports_untyped_dispatch(kind: &str, event: &str) -> bool {
-    if kind == "CustomItem" {
+pub fn supports_untyped_dispatch(kind: ItemKind, event: &str) -> bool {
+    if kind == ItemKind::CustomItem {
         return matches!(
             event,
             "clicked" | "moved" | "double-clicked" | "press-and-hold"
         );
     }
     if matches!(event, "scrolled" | "flicked" | "refresh-requested")
-        || (kind == "SwipeDelegate" && event == "clicked")
+        || (kind == ItemKind::SwipeDelegate && event == "clicked")
     {
         return true;
     }
@@ -2292,52 +2364,52 @@ pub fn supports_untyped_dispatch(kind: &str, event: &str) -> bool {
     ) && !is_multiline_text_input(kind)
         && !matches!(
             kind,
-            "Slider"
-                | "WheelHandler"
-                | "Dial"
-                | "ScrollBar"
-                | "RangeSlider"
-                | "SpinBox"
-                | "DoubleSpinBox"
-                | "SearchField"
-                | "ComboBox"
-                | "RadioGroup"
-                | "ButtonGroup"
-                | "TabWidget"
-                | "TabBar"
-                | "SwipeView"
-                | "SwipeDelegate"
-                | "StackView"
-                | "StackPage"
-                | "PageIndicator"
-                | "Tumbler"
-                | "PathView"
-                | "Calendar"
-                | "MonthGrid"
-                | "TimePicker"
-                | "TimePickerPopup"
-                | "DatePickerPopup"
-                | "ColorPickerPopup"
-                | "FontPickerPopup"
-                | "ListView"
-                | "GridView"
-                | "StandardListView"
-                | "TableView"
-                | "StandardTableView"
-                | "SplitView"
-                | "TreeView"
-                | "Dialog"
-                | "Drawer"
-                | "PopupWindow"
-                | "MenuItem"
-                | "Shortcut"
-                | "DelayButton"
-                | "FocusScope"
-                | "StyledText"
-                | "AnimatedImage"
-                | "DragArea"
-                | "DropArea"
-                | "GroupBox"
+            ItemKind::Slider
+                | ItemKind::WheelHandler
+                | ItemKind::Dial
+                | ItemKind::ScrollBar
+                | ItemKind::RangeSlider
+                | ItemKind::SpinBox
+                | ItemKind::DoubleSpinBox
+                | ItemKind::SearchField
+                | ItemKind::ComboBox
+                | ItemKind::RadioGroup
+                | ItemKind::ButtonGroup
+                | ItemKind::TabWidget
+                | ItemKind::TabBar
+                | ItemKind::SwipeView
+                | ItemKind::SwipeDelegate
+                | ItemKind::StackView
+                | ItemKind::StackPage
+                | ItemKind::PageIndicator
+                | ItemKind::Tumbler
+                | ItemKind::PathView
+                | ItemKind::Calendar
+                | ItemKind::MonthGrid
+                | ItemKind::TimePicker
+                | ItemKind::TimePickerPopup
+                | ItemKind::DatePickerPopup
+                | ItemKind::ColorPickerPopup
+                | ItemKind::FontPickerPopup
+                | ItemKind::ListView
+                | ItemKind::GridView
+                | ItemKind::StandardListView
+                | ItemKind::TableView
+                | ItemKind::StandardTableView
+                | ItemKind::SplitView
+                | ItemKind::TreeView
+                | ItemKind::Dialog
+                | ItemKind::Drawer
+                | ItemKind::PopupWindow
+                | ItemKind::MenuItem
+                | ItemKind::Shortcut
+                | ItemKind::DelayButton
+                | ItemKind::FocusScope
+                | ItemKind::StyledText
+                | ItemKind::AnimatedImage
+                | ItemKind::DragArea
+                | ItemKind::DropArea
+                | ItemKind::GroupBox
         )
 }
 
@@ -2380,7 +2452,7 @@ impl Node {
     pub fn calendar_cells(&self) -> Option<&[Node]> {
         self.children
             .last()
-            .filter(|child| child.kind == "CalendarCells")
+            .filter(|child| child.kind == ItemKind::CalendarCells)
             .map(|child| child.children.as_slice())
     }
 
@@ -2399,17 +2471,17 @@ impl Node {
             || !(is_drag_area(self.kind)
                 || matches!(
                     self.kind,
-                    "WindowMoveArea"
-                        | "ScaleRotateGestureHandler"
-                        | "SwipeGestureHandler"
-                        | "WheelHandler"
-                        | "HoverHandler"
-                        | "TouchArea"
+                    ItemKind::WindowMoveArea
+                        | ItemKind::ScaleRotateGestureHandler
+                        | ItemKind::SwipeGestureHandler
+                        | ItemKind::WheelHandler
+                        | ItemKind::HoverHandler
+                        | ItemKind::TouchArea
                 ))
     }
     pub fn check_state(&self) -> CheckState {
         match self.properties.get("check-state") {
-            Some(Value::CheckState(state)) if self.kind == "CheckBox" => *state,
+            Some(Value::CheckState(state)) if self.kind == ItemKind::CheckBox => *state,
             _ => self.boolean("checked", false).into(),
         }
     }
@@ -2428,9 +2500,9 @@ impl Node {
         }
     }
 
-    pub fn new(kind: &'static str, id: Option<&'static str>) -> Self {
+    pub fn new(kind: impl Into<ItemKind>, id: Option<&'static str>) -> Self {
         let data = NodeData {
-            kind,
+            kind: kind.into(),
             application_window: false,
             id,
             owned_id: None,
@@ -2524,22 +2596,26 @@ impl Node {
             // enclosing height. Containers propagate height to their children.
             if matches!(
                 self.kind,
-                "Rectangle"
-                    | "Path"
-                    | "TouchArea"
-                    | "Label"
-                    | "Text"
-                    | "StyledText"
-                    | "Image"
-                    | "AnimatedImage"
-                    | "Empty"
+                ItemKind::Rectangle
+                    | ItemKind::Path
+                    | ItemKind::TouchArea
+                    | ItemKind::Label
+                    | ItemKind::Text
+                    | ItemKind::StyledText
+                    | ItemKind::Image
+                    | ItemKind::AnimatedImage
+                    | ItemKind::Empty
             ) || (self.length("width").is_some() && self.length("height").is_some())
             {
                 return true;
             }
             matches!(
                 self.kind,
-                "HorizontalLayout" | "VerticalLayout" | "Pane" | "Button" | "ButtonContent"
+                ItemKind::HorizontalLayout
+                    | ItemKind::VerticalLayout
+                    | ItemKind::Pane
+                    | ItemKind::Button
+                    | ItemKind::ButtonContent
             ) && self.children.iter().all(Self::intrinsic_height_independent)
         })
     }
@@ -2569,6 +2645,9 @@ impl Node {
         use SceneFeature::*;
 
         let mut features = 0;
+        if self.mounted_item.is_some() {
+            features |= MountedItem as u16;
+        }
         if self.scene_texture_source().is_some() {
             features |= SceneTextureSource as u16;
         }
@@ -2578,10 +2657,10 @@ impl Node {
         if self.scale_rotate_handle.is_some() {
             features |= ScaleRotateGesture as u16;
         }
-        if self.kind == "SceneView3D" {
+        if self.kind == ItemKind::SceneView3D {
             features |= SceneViewport as u16;
         }
-        if self.kind == "CustomItem" {
+        if self.kind == ItemKind::CustomItem {
             features |= CustomItem as u16;
         }
         if self.properties.contains_key("preload-model") {
@@ -2604,29 +2683,23 @@ impl Node {
         if is_window_overlay(self.kind) {
             features |= WindowOverlay as u16;
         }
-        if self.scroll_target.is_some() {
+        if self.attached_viewport.is_some() {
             features |= AttachedScrollBar as u16 | ScrollEndpoint as u16;
         }
-        if self.viewport_handle.is_some() {
+        if self.viewport.is_some() {
             features |= ScrollEndpoint as u16;
         }
-        if self.button_press_handle.is_some()
-            || !self.timers.is_empty()
-            || !self.native_dialogs.is_empty()
-            || self.image_playback.is_some()
-            || self.media.is_some()
-            || !self.sound_effects.is_empty()
-        {
+        if self.button_press_handle.is_some() || self.window_registrations.is_some() {
             features |= WindowEffects as u16;
         }
-        if self.viewport_handle.is_some()
+        if self.viewport.is_some()
             || self.range_position_handle.is_some()
-            || self.geometry_handle.is_some()
-            || self.instance_geometry_handle.is_some()
+            || self.geometry_target.is_some()
+            || self.instance_geometry_target.is_some()
         {
             features |= GeometryObservation as u16;
         }
-        if matches!(self.kind, "StackView" | "SwipeView") {
+        if matches!(self.kind, ItemKind::StackView | ItemKind::SwipeView) {
             features |= PageTransition as u16;
         }
         self.children.iter().fold(features, |features, child| {
@@ -2657,11 +2730,6 @@ impl Node {
     }
 
     /// Live objects referenced by the scene, including delegate renderers and host registrations.
-    #[doc(hidden)]
-    pub fn runtime(&self) -> &NodeRuntime {
-        &self.metadata.runtime
-    }
-
     fn data_mut(&mut self) -> &mut NodeData {
         let node = Rc::make_mut(&mut self.0);
         node.scene_features.take();
@@ -2742,7 +2810,7 @@ impl Node {
 
     #[doc(hidden)]
     pub fn observe_custom_item_updates(&mut self) {
-        if let Some(handle) = &self.geometry_handle {
+        if let Some(handle) = self.geometry_handle() {
             let [paint, layout] = handle.custom_item_revisions();
             self.properties
                 .insert("__custom-paint-revision", Value::Int(paint));
@@ -2753,13 +2821,13 @@ impl Node {
 
     fn paint_only_bit(&self, property: &str) -> u8 {
         match (self.kind, property) {
-            ("Rectangle", "background") => 1,
-            ("Text" | "Label" | "StyledText", "color") => 2,
-            ("Text" | "Label", "text") => 4,
-            ("Image", "source") => 8,
-            ("StyledText", "link-color") => 64,
+            (ItemKind::Rectangle, "background") => 1,
+            (ItemKind::Text | ItemKind::Label | ItemKind::StyledText, "color") => 2,
+            (ItemKind::Text | ItemKind::Label, "text") => 4,
+            (ItemKind::Image, "source") => 8,
+            (ItemKind::StyledText, "link-color") => 64,
             (
-                "SceneView3D",
+                ItemKind::SceneView3D,
                 "model"
                 | "preload-model"
                 | "lod-fade-width"
@@ -2934,9 +3002,15 @@ impl Node {
                 | "accessible-heading-level"
                 | "accessible-live",
             ) => 128,
-            ("Image", "texture-input") => 16,
-            (kind, "flat") if is_button(kind) || kind == "StandardButton" => 16,
-            ("Button" | "ToolButton" | "RoundButton" | "DelayButton", "primary") => 32,
+            (ItemKind::Image, "texture-input") => 16,
+            (kind, "flat") if is_button(kind) || kind == ItemKind::StandardButton => 16,
+            (
+                ItemKind::Button
+                | ItemKind::ToolButton
+                | ItemKind::RoundButton
+                | ItemKind::DelayButton,
+                "primary",
+            ) => 32,
             _ => 0,
         }
     }
@@ -2997,7 +3071,7 @@ impl Node {
             return true;
         }
         let fixed_text_children = self.fixed_text_children();
-        let window = matches!(self.kind, "Window" | "ApplicationWindow");
+        let window = matches!(self.kind, ItemKind::Window | ItemKind::ApplicationWindow);
         self.children
             .iter()
             .zip(&other.children)
@@ -3015,19 +3089,19 @@ impl Node {
         // Keep specialized controls on their existing invalidation paths.
         matches!(
             self.kind,
-            "Window"
-                | "ApplicationWindow"
-                | "Rectangle"
-                | "Pane"
-                | "ControlFrame"
-                | "HorizontalLayout"
-                | "VerticalLayout"
-                | "HorizontalBox"
-                | "VerticalBox"
-                | "GridLayout"
-                | "FlexboxLayout"
-                | "FlowLayout"
-                | "Row"
+            ItemKind::Window
+                | ItemKind::ApplicationWindow
+                | ItemKind::Rectangle
+                | ItemKind::Pane
+                | ItemKind::ControlFrame
+                | ItemKind::HorizontalLayout
+                | ItemKind::VerticalLayout
+                | ItemKind::HorizontalBox
+                | ItemKind::VerticalBox
+                | ItemKind::GridLayout
+                | ItemKind::FlexboxLayout
+                | ItemKind::FlowLayout
+                | ItemKind::Row
         )
     }
 
@@ -3039,8 +3113,10 @@ impl Node {
         fixed_text_child: bool,
     ) -> bool {
         let paint_only = self.paint_only & other.paint_only;
-        let ignore_frame = self.kind == "AnimatedImage" && other.kind == "AnimatedImage";
-        let is_image = matches!(self.kind, "Image" | "AnimatedImage") && self.kind == other.kind;
+        let ignore_frame =
+            self.kind == ItemKind::AnimatedImage && other.kind == ItemKind::AnimatedImage;
+        let is_image = matches!(self.kind, ItemKind::Image | ItemKind::AnimatedImage)
+            && self.kind == other.kind;
         // The source contributes intrinsic dimensions. Explicit sizes
         // override both axes, and the remaining layout properties are still
         // compared below, including any source clip.
@@ -3063,11 +3139,11 @@ impl Node {
                 && absolute_box(self)
                 && absolute_box(other))
                 || (fixed_text_child
-                    && matches!(self.kind, "Text" | "Label")
+                    && matches!(self.kind, ItemKind::Text | ItemKind::Label)
                     && fixed_plain_text(self)
                     && fixed_plain_text(other))
         };
-        let custom_paint_only = self.kind == "CustomItem"
+        let custom_paint_only = self.kind == ItemKind::CustomItem
             && other.kind == self.kind
             && self.text("implementation") == other.text("implementation")
             && ["data", "revision"]
@@ -3079,14 +3155,14 @@ impl Node {
             });
         let relevant = |name: &str| match name {
             "data" | "revision" if custom_paint_only => false,
-            "__custom-paint-revision" if self.kind == "CustomItem" => false,
+            "__custom-paint-revision" if self.kind == ItemKind::CustomItem => false,
             "x" | "y" if local => false,
             name if ignore_transform && (name == "transform" || name.starts_with("transform-")) => {
                 false
             }
             "source" if is_image => !ignore_image_source,
             "text" => !ignore_text(),
-            "render-mode" if self.kind == "SceneView3D" => false,
+            "render-mode" if self.kind == ItemKind::SceneView3D => false,
             "texture-source"
                 if self.boolean("texture-only", false) || other.boolean("texture-only", false) =>
             {
@@ -3104,7 +3180,7 @@ impl Node {
             | "inner-shadow-color"
             | "inner-shadow-offset-x"
             | "inner-shadow-offset-y"
-            | "inner-shadow-spread" => self.kind != "Rectangle",
+            | "inner-shadow-spread" => self.kind != ItemKind::Rectangle,
             "current-frame" => !ignore_frame,
             "colorize" => !is_image,
             _ => true,
@@ -3220,7 +3296,7 @@ impl Node {
     }
     /// An empty slot keeps the generated event paths stable across conditional renders.
     pub fn hidden() -> Self {
-        let mut node = Self::new("Empty", None);
+        let mut node = Self::new(ItemKind::Empty, None);
         node.properties.insert("visible", Value::Bool(false));
         node
     }
@@ -3261,7 +3337,12 @@ impl Node {
 
     #[doc(hidden)]
     pub fn set_loader_mount(&mut self, mount: LoaderMount) {
-        self.data_mut().loader_mount = Some(mount);
+        self.data_mut().loader_mount = Some(mount.downgrade());
+    }
+
+    #[doc(hidden)]
+    pub fn loader_mount(&self) -> Option<LoaderMount> {
+        self.loader_mount.as_ref()?.resolve()
     }
 
     #[doc(hidden)]
@@ -3272,8 +3353,246 @@ impl Node {
     }
 
     #[doc(hidden)]
-    pub fn set_instance_geometry_handle(&mut self, handle: GeometryHandle) {
-        self.data_mut().instance_geometry_handle = Some(handle);
+    pub fn set_item_mount(&mut self, owner: &ItemMounts, slot: &str) {
+        if self.mounted_item.is_none() {
+            self.data_mut().mounted_item = Some(owner.item(slot));
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn mounted_item(&self) -> Option<&MountedItem> {
+        self.mounted_item.as_ref()
+    }
+
+    #[doc(hidden)]
+    pub fn set_list_row_renderer(&mut self, renderer: ListRowRenderer) {
+        if let Some(item) = self.mounted_item() {
+            if let Some(owner) = item.owner() {
+                owner
+                    .services
+                    .get_or_init(Box::default)
+                    .borrow_mut()
+                    .list_rows = Some(renderer);
+            }
+        } else {
+            self.data_mut().list_row_renderer = Some(renderer);
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn list_row_renderer(&self) -> Option<ListRowRenderer> {
+        match self.mounted_item() {
+            Some(item) => item.owner()?.services.get()?.borrow().list_rows.clone(),
+            None => self.list_row_renderer.clone(),
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn set_list_section_renderer(&mut self, renderer: ListSectionRenderer) {
+        if let Some(item) = self.mounted_item() {
+            if let Some(owner) = item.owner() {
+                owner
+                    .services
+                    .get_or_init(Box::default)
+                    .borrow_mut()
+                    .list_sections = Some(renderer);
+            }
+        } else {
+            self.data_mut().list_section_renderer = Some(renderer);
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn list_section_renderer(&self) -> Option<ListSectionRenderer> {
+        match self.mounted_item() {
+            Some(item) => item.owner()?.services.get()?.borrow().list_sections.clone(),
+            None => self.list_section_renderer.clone(),
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn set_combo_option_renderer(&mut self, renderer: ComboOptionRenderer) {
+        if let Some(item) = self.mounted_item() {
+            if let Some(owner) = item.owner() {
+                owner
+                    .services
+                    .get_or_init(Box::default)
+                    .borrow_mut()
+                    .choice_options = Some(renderer);
+            }
+        } else {
+            self.data_mut().combo_option_renderer = Some(renderer);
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn combo_option_renderer(&self) -> Option<ComboOptionRenderer> {
+        match self.mounted_item() {
+            Some(item) => item
+                .owner()?
+                .services
+                .get()?
+                .borrow()
+                .choice_options
+                .clone(),
+            None => self.combo_option_renderer.clone(),
+        }
+    }
+
+    /// Static projections are shared between unrelated owners.
+    #[doc(hidden)]
+    pub fn clear_item_mounts(&mut self) {
+        if self.contains_scene_feature(SceneFeature::MountedItem) {
+            let data = self.data_mut();
+            data.mounted_item = None;
+            for child in &mut data.children {
+                child.clear_item_mounts();
+            }
+        }
+    }
+
+    pub(crate) fn set_media_key(&mut self, key: usize) {
+        self.data_mut().media_key = Some(key);
+    }
+
+    #[doc(hidden)]
+    pub fn media_key(&self) -> Option<usize> {
+        self.media_key
+    }
+
+    #[doc(hidden)]
+    pub fn set_window_registrations(&mut self, registrations: WindowRegistrations) {
+        let Some(owner) = self.mounted_item().and_then(MountedItem::owner) else {
+            return;
+        };
+        let source = if registrations.is_empty() {
+            if let Some(slot) = owner.window.get() {
+                slot.borrow_mut().take();
+            }
+            None
+        } else {
+            let slot = owner.window.get_or_init(Box::default);
+            let mut current = slot.borrow_mut();
+            if current.as_deref() != Some(&registrations) {
+                *current = Some(Rc::new(registrations));
+            }
+            current
+                .as_ref()
+                .map(|value| WindowRegistrationSource(Rc::downgrade(value)))
+        };
+        if source != self.window_registrations {
+            self.data_mut().window_registrations = source;
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn window_registrations(&self) -> Option<Rc<WindowRegistrations>> {
+        let source = self.window_registrations.as_ref()?;
+        let owner = self.mounted_item()?.owner()?;
+        let current = owner.window.get()?.borrow();
+        let current = current.as_ref()?;
+        (source.0.as_ptr() == Rc::as_ptr(current)).then(|| current.clone())
+    }
+
+    #[doc(hidden)]
+    pub fn timers(&self) -> Vec<TimerRegistration> {
+        self.window_registrations()
+            .map_or_else(Vec::new, |source| source.timers.clone())
+    }
+
+    #[doc(hidden)]
+    pub fn native_dialogs(&self) -> Vec<NativeDialogRegistration> {
+        self.window_registrations()
+            .map_or_else(Vec::new, |source| source.native_dialogs.clone())
+    }
+
+    #[doc(hidden)]
+    pub fn image_playback(&self) -> Option<Rc<ImagePlaybackRegistration>> {
+        self.window_registrations()?.image_playback.clone()
+    }
+
+    #[doc(hidden)]
+    pub fn set_viewport_handle(&mut self, handle: &ViewportHandle) {
+        self.data_mut().viewport = Some(handle.downgrade());
+    }
+
+    #[doc(hidden)]
+    pub fn set_scroll_target(&mut self, handle: &ViewportHandle) {
+        self.data_mut().attached_viewport = Some(handle.downgrade());
+    }
+
+    #[doc(hidden)]
+    pub fn viewport_target(&self) -> Option<&ViewportTarget> {
+        self.viewport
+            .as_ref()
+            .filter(|_| self.mounted_item().is_none_or(MountedItem::is_live))
+    }
+
+    #[doc(hidden)]
+    pub fn viewport_handle(&self) -> Option<ViewportHandle> {
+        self.viewport_target()?.resolve()
+    }
+
+    #[doc(hidden)]
+    pub fn scroll_target(&self) -> Option<ViewportHandle> {
+        self.attached_viewport.as_ref()?.resolve()
+    }
+
+    #[doc(hidden)]
+    pub fn set_focus_handle(&mut self, handle: &FocusHandle) {
+        self.data_mut().focus_target = Some(handle.target());
+    }
+
+    #[doc(hidden)]
+    pub fn focus_target(&self) -> Option<&FocusTarget> {
+        self.focus_target.as_ref()
+    }
+
+    #[doc(hidden)]
+    pub fn focus_target_id(&self) -> Option<FocusTargetId> {
+        self.focus_target()?.identity()
+    }
+
+    #[doc(hidden)]
+    pub fn focus_handle(&self) -> Option<FocusHandle> {
+        self.focus_target()?.resolve()
+    }
+
+    #[doc(hidden)]
+    pub fn set_initial_focus(&mut self, handle: &FocusHandle) {
+        self.data_mut().initial_focus_target = Some(handle.target());
+    }
+
+    #[doc(hidden)]
+    pub fn initial_focus_handle(&self) -> Option<FocusHandle> {
+        self.initial_focus_target.as_ref()?.resolve()
+    }
+
+    #[doc(hidden)]
+    pub fn set_geometry_handle(&mut self, handle: &GeometryHandle) {
+        self.data_mut().geometry_target = Some(handle.target());
+    }
+
+    #[doc(hidden)]
+    pub fn set_instance_geometry_handle(&mut self, handle: &GeometryHandle) {
+        self.data_mut().instance_geometry_target = Some(handle.target());
+    }
+
+    #[doc(hidden)]
+    pub fn geometry_target(&self) -> Option<&GeometryTarget> {
+        self.geometry_target.as_ref()
+    }
+
+    #[doc(hidden)]
+    pub fn geometry_handle(&self) -> Option<GeometryHandle> {
+        self.geometry_target()?.resolve()
+    }
+
+    #[doc(hidden)]
+    pub fn geometry_targets(&self) -> impl Iterator<Item = &GeometryTarget> {
+        self.geometry_target
+            .iter()
+            .chain(self.instance_geometry_target.iter())
     }
 
     /// Set the instance's placement in its parent without invalidating the
@@ -3319,7 +3638,7 @@ impl Node {
 
     #[doc(hidden)]
     pub fn scene_texture_source(&self) -> Option<&str> {
-        if matches!(self.kind, "Rectangle" | "SceneView3D") {
+        if matches!(self.kind, ItemKind::Rectangle | ItemKind::SceneView3D) {
             self.text("texture-source").filter(|name| !name.is_empty())
         } else {
             None
@@ -3328,7 +3647,7 @@ impl Node {
 
     #[doc(hidden)]
     pub fn image_texture_input(&self) -> Option<&str> {
-        if self.kind == "Image" {
+        if self.kind == ItemKind::Image {
             self.text("texture-input").filter(|name| !name.is_empty())
         } else {
             None
@@ -3338,7 +3657,7 @@ impl Node {
     /// Keep this named source in its texture instead of the 2D window.
     #[doc(hidden)]
     pub fn scene_texture_only(&self) -> bool {
-        matches!(self.kind, "Rectangle" | "SceneView3D")
+        matches!(self.kind, ItemKind::Rectangle | ItemKind::SceneView3D)
             && self.boolean("texture-only", false)
             && self.scene_texture_source().is_some()
     }
@@ -3372,12 +3691,12 @@ impl Node {
 
     #[doc(hidden)]
     pub fn selectable_styled_text(&self) -> bool {
-        self.kind == "StyledText" && self.boolean("selectable", false)
+        self.kind == ItemKind::StyledText && self.boolean("selectable", false)
     }
 
     #[doc(hidden)]
     pub fn text_read_only(&self) -> bool {
-        self.kind == "StyledText" || self.boolean("read-only", false)
+        self.kind == ItemKind::StyledText || self.boolean("read-only", false)
     }
 
     pub fn styled_text(&self, name: &str) -> Option<&StyledText> {
@@ -3451,7 +3770,7 @@ impl Node {
         *self.0.clipped_layout_group.get_or_init(|| {
             matches!(
                 self.kind,
-                "HorizontalLayout" | "VerticalLayout" | "GridLayout"
+                ItemKind::HorizontalLayout | ItemKind::VerticalLayout | ItemKind::GridLayout
             ) && self.opacity() == 1.0
                 && !self.boolean("cache-rendering-hint", false)
         })
@@ -3467,7 +3786,7 @@ impl Node {
 
     #[doc(hidden)]
     pub fn scene_view_render_mode(&self) -> SceneViewRenderMode {
-        if self.kind != "SceneView3D" {
+        if self.kind != ItemKind::SceneView3D {
             return SceneViewRenderMode::Offscreen;
         }
         match self.text("render-mode") {
@@ -3480,7 +3799,7 @@ impl Node {
 
     #[doc(hidden)]
     pub fn scene_internal_passes_disabled(&self) -> bool {
-        self.kind == "SceneView3D"
+        self.kind == ItemKind::SceneView3D
             && self.text("render-overrides") == Some("disable-internal-passes")
     }
 
@@ -3494,7 +3813,11 @@ impl Node {
     pub fn orientation(&self) -> Orientation {
         match self.properties.get("orientation") {
             Some(Value::Orientation(value)) => *value,
-            _ if matches!(self.kind, "ScrollBar" | "ScrollIndicator" | "ToolSeparator") => {
+            _ if matches!(
+                self.kind,
+                ItemKind::ScrollBar | ItemKind::ScrollIndicator | ItemKind::ToolSeparator
+            ) =>
+            {
                 Orientation::Vertical
             }
             _ => Orientation::Horizontal,
@@ -3551,7 +3874,7 @@ impl Node {
 
     pub fn standard_button_kind(&self) -> Option<StandardButtonKind> {
         match (self.kind, self.properties.get("kind")) {
-            ("Button", Some(Value::StandardButtonKind(kind))) => Some(*kind),
+            (ItemKind::Button, Some(Value::StandardButtonKind(kind))) => Some(*kind),
             _ => None,
         }
     }
@@ -3613,8 +3936,9 @@ impl Node {
 
     #[doc(hidden)]
     pub fn handles_wheel(&self) -> bool {
-        self.kind == "WheelHandler"
-            || matches!(self.kind, "TouchArea" | "CustomItem") && self.scroll_event_handler
+        self.kind == ItemKind::WheelHandler
+            || matches!(self.kind, ItemKind::TouchArea | ItemKind::CustomItem)
+                && self.scroll_event_handler
     }
 
     #[doc(hidden)]
@@ -3633,7 +3957,8 @@ impl Node {
     }
 
     pub fn is_modal(&self) -> bool {
-        is_modal_overlay(self.kind) || self.kind == "PopupWindow" && self.boolean("modal", false)
+        is_modal_overlay(self.kind)
+            || self.kind == ItemKind::PopupWindow && self.boolean("modal", false)
     }
 
     pub fn stack_page_index(&self) -> Option<usize> {
@@ -3745,7 +4070,8 @@ impl Node {
     }
 
     #[doc(hidden)]
-    pub fn control_part(&self, kind: &str) -> Option<&Self> {
+    pub fn control_part(&self, kind: impl Into<ItemKind>) -> Option<&Self> {
+        let kind = kind.into();
         self.children.iter().find(|child| child.kind == kind)
     }
 
@@ -3762,36 +4088,36 @@ impl Node {
     pub fn is_control_part(&self) -> bool {
         matches!(
             self.kind,
-            "ButtonContent"
-                | "SliderHandle"
-                | "RangeLowerHandle"
-                | "RangeUpperHandle"
-                | "ProgressTrack"
-                | "ProgressFill"
-                | "ScrollTrack"
-                | "ScrollThumb"
-                | "ToggleIndicator"
-                | "SwitchThumb"
-                | "SpinUpIndicator"
-                | "SpinDownIndicator"
-                | "ComboContent"
-                | "ComboIndicator"
-                | "ComboPopup"
-                | "TreeDisclosure"
-                | "SelectionStartHandle"
-                | "SelectionEndHandle"
+            ItemKind::ButtonContent
+                | ItemKind::SliderHandle
+                | ItemKind::RangeLowerHandle
+                | ItemKind::RangeUpperHandle
+                | ItemKind::ProgressTrack
+                | ItemKind::ProgressFill
+                | ItemKind::ScrollTrack
+                | ItemKind::ScrollThumb
+                | ItemKind::ToggleIndicator
+                | ItemKind::SwitchThumb
+                | ItemKind::SpinUpIndicator
+                | ItemKind::SpinDownIndicator
+                | ItemKind::ComboContent
+                | ItemKind::ComboIndicator
+                | ItemKind::ComboPopup
+                | ItemKind::TreeDisclosure
+                | ItemKind::SelectionStartHandle
+                | ItemKind::SelectionEndHandle
         )
     }
 
     #[doc(hidden)]
-    pub const PROGRESS_PARTS: [&str; 2] = ["ProgressTrack", "ProgressFill"];
+    pub const PROGRESS_PARTS: [ItemKind; 2] = [ItemKind::ProgressTrack, ItemKind::ProgressFill];
 
     #[doc(hidden)]
-    pub const SCROLL_PARTS: [&str; 2] = ["ScrollTrack", "ScrollThumb"];
+    pub const SCROLL_PARTS: [ItemKind; 2] = [ItemKind::ScrollTrack, ItemKind::ScrollThumb];
 
     #[doc(hidden)]
     pub fn has_scroll_parts(&self) -> bool {
-        matches!(self.kind, "ScrollBar" | "ScrollIndicator")
+        matches!(self.kind, ItemKind::ScrollBar | ItemKind::ScrollIndicator)
             && self
                 .children
                 .iter()
@@ -3800,7 +4126,7 @@ impl Node {
 
     #[doc(hidden)]
     pub fn has_progress_parts(&self) -> bool {
-        self.kind == "ProgressIndicator"
+        self.kind == ItemKind::ProgressIndicator
             && self
                 .children
                 .iter()
@@ -3831,10 +4157,12 @@ impl Node {
         let Some(child) = child else {
             return Ok(true);
         };
-        if self.kind == "GroupBox" && checkable()? && !checked()? {
+        if self.kind == ItemKind::GroupBox && checkable()? && !checked()? {
             return Ok(false);
         }
-        if self.kind == "SwipeDelegate" && matches!(child.kind, "SwipeLeft" | "SwipeRight") {
+        if self.kind == ItemKind::SwipeDelegate
+            && matches!(child.kind, ItemKind::SwipeLeft | ItemKind::SwipeRight)
+        {
             return Ok(swipe_side()?.panel() == Some(child.kind));
         }
         Ok(true)
@@ -3882,11 +4210,13 @@ impl Node {
             if !node.scene_input_scope_available(Some(child)) {
                 return None;
             }
-            let has_page_content = depth + 1 < path.len() || node.kind != "TabWidget";
+            let has_page_content = depth + 1 < path.len() || node.kind != ItemKind::TabWidget;
             if has_page_content {
                 let active = match node.kind {
-                    "TabWidget" | "SwipeView" | "StackLayout" => group_index(node),
-                    "StackView" => node.stack_page_index(),
+                    ItemKind::TabWidget | ItemKind::SwipeView | ItemKind::StackLayout => {
+                        group_index(node)
+                    }
+                    ItemKind::StackView => node.stack_page_index(),
                     _ => Some(*index),
                 };
                 if active != Some(*index) {
@@ -3925,11 +4255,14 @@ impl Node {
     fn terminal_dispatch(&self, event: &str) -> bool {
         matches!(
             (self.kind, event),
-            ("ScaleRotateGestureHandler", "ended" | "cancelled")
-                | ("SwipeGestureHandler", "swiped" | "cancelled")
-                | ("HoverHandler", "exited")
-                | ("Loader", "loaded")
-                | ("Button" | "ToolButton" | "RoundButton", "canceled")
+            (ItemKind::ScaleRotateGestureHandler, "ended" | "cancelled")
+                | (ItemKind::SwipeGestureHandler, "swiped" | "cancelled")
+                | (ItemKind::HoverHandler, "exited")
+                | (ItemKind::Loader, "loaded")
+                | (
+                    ItemKind::Button | ItemKind::ToolButton | ItemKind::RoundButton,
+                    "canceled"
+                )
         )
     }
 
@@ -3941,19 +4274,19 @@ impl Node {
             self.interactive_at_path(path)
         };
         node.filter(|node| {
-            matches!(node.kind, "FocusScope" | "CustomItem")
+            matches!(node.kind, ItemKind::FocusScope | ItemKind::CustomItem)
                 || matches!(event, FocusEvent::Lost(_))
-                    && (is_text_input(node.kind) || node.kind == "ComboBox")
+                    && (is_text_input(node.kind) || node.kind == ItemKind::ComboBox)
                     && node
-                        .focus_handle
-                        .as_ref()
-                        .is_some_and(FocusHandle::has_editor_changes)
+                        .focus_handle()
+                        .is_some_and(|handle| handle.has_editor_changes())
         })
     }
 
     #[doc(hidden)]
     pub fn handles_key_phase(&self, phase: KeyPhase) -> bool {
-        matches!(self.kind, "FocusScope" | "CustomItem") && self.key_handlers & phase.mask() != 0
+        matches!(self.kind, ItemKind::FocusScope | ItemKind::CustomItem)
+            && self.key_handlers & phase.mask() != 0
     }
 
     #[doc(hidden)]
@@ -3963,11 +4296,11 @@ impl Node {
     }
 
     pub fn group_checkable(&self) -> bool {
-        self.kind == "GroupBox" && self.boolean("checkable", false)
+        self.kind == ItemKind::GroupBox && self.boolean("checkable", false)
     }
 
     pub fn expander_collapsed(&self) -> bool {
-        self.kind == "Expander" && !self.boolean("expanded", false)
+        self.kind == ItemKind::Expander && !self.boolean("expanded", false)
     }
 
     pub fn group_content_enabled(&self) -> bool {
@@ -3978,7 +4311,7 @@ impl Node {
     pub fn control_target(&self, path: &[usize], action: ControlAction) -> Option<&Self> {
         if action != ControlAction::Drawer(true) {
             return self.interactive_at_path(path).filter(|node| {
-                !matches!(action, ControlAction::SetSwitch(_)) || node.kind == "Switch"
+                !matches!(action, ControlAction::SetSwitch(_)) || node.kind == ItemKind::Switch
             });
         }
         let node = match path.split_last() {
@@ -3991,8 +4324,10 @@ impl Node {
             }
             None => self,
         };
-        (node.kind == "Drawer" && node.boolean("visible", true) && node.boolean("enabled", true))
-            .then_some(node)
+        (node.kind == ItemKind::Drawer
+            && node.boolean("visible", true)
+            && node.boolean("enabled", true))
+        .then_some(node)
     }
 
     /// Identity of the materialized row in its view, for routing and focus.
@@ -4016,9 +4351,11 @@ impl Node {
             if let Some(mount) = &node.loader_mount {
                 mount_key = Some(mount.key);
             }
-            if node.kind == "ListRow"
-                || matches!(node.kind, "TabButton" | "Tab" | "StackItem" | "SwipePage")
-                    && node.row_key.is_some()
+            if node.kind == ItemKind::ListRow
+                || matches!(
+                    node.kind,
+                    ItemKind::TabButton | ItemKind::Tab | ItemKind::StackItem | ItemKind::SwipePage
+                ) && node.row_key.is_some()
             {
                 key = node.routing_row_key();
             }
@@ -4031,8 +4368,7 @@ impl Node {
         if let Some(tree) = &self.tree {
             tree.position_of_source_key(key, source_index)
         } else {
-            self.row_locator
-                .as_ref()?
+            self.row_locator()?
                 .position_of_source_key(key, source_index)
         }
     }
@@ -4041,6 +4377,20 @@ impl Node {
 #[cfg(test)]
 mod node_storage_tests {
     use super::*;
+
+    #[test]
+    fn scene_kinds_preserve_names_and_distinguish_internal_items() {
+        let builtin = Node::new("ComboBox", None);
+        assert_eq!(builtin.kind, ItemKind::ComboBox);
+
+        let internal = Node::new("ListRow", None);
+        assert_eq!(internal.kind, ItemKind::ListRow);
+        assert_eq!(ItemKind::from_builtin_name(internal.kind.name()), None);
+
+        let external = Node::new("ExternalSceneNode", None);
+        assert_eq!(external.kind, ItemKind::Other("ExternalSceneNode"));
+        assert_eq!(external.kind.name(), "ExternalSceneNode");
+    }
 
     #[test]
     fn clipped_group_classification_tracks_snapshot_edits() {
@@ -4059,7 +4409,7 @@ mod node_storage_tests {
         assert!(!edited.can_skip_clipped_layout_group());
         edited.properties.remove("opacity");
         assert!(edited.can_skip_clipped_layout_group());
-        edited.kind = "Rectangle";
+        edited.kind = ItemKind::Rectangle;
         assert!(!edited.can_skip_clipped_layout_group());
         assert!(original.can_skip_clipped_layout_group());
     }
@@ -4080,7 +4430,7 @@ mod node_storage_tests {
 
         edited.properties.insert("visible", true.into());
         assert!(edited.is_visible());
-        edited.kind = "PopupWindow";
+        edited.kind = ItemKind::PopupWindow;
         assert!(!edited.is_visible());
         edited.properties.insert("open", true.into());
         assert!(edited.is_visible());
@@ -4140,12 +4490,12 @@ mod node_storage_tests {
             assert!(!changed.same_frame_inputs(&resized));
 
             for scene in [&mut parent, &mut changed] {
-                scene.kind = "TabWidget";
+                scene.kind = ItemKind::TabWidget;
             }
             assert!(!parent.same_frame_inputs(&changed));
 
             for scene in [&mut parent, &mut changed] {
-                scene.kind = "Rectangle";
+                scene.kind = ItemKind::Rectangle;
                 scene.children[0].properties.remove("height");
             }
             assert!(!parent.same_frame_inputs(&changed));
@@ -4214,6 +4564,98 @@ mod node_storage_tests {
     }
 
     #[test]
+    fn retained_scene_cannot_keep_a_viewport_or_window_registrations_alive() {
+        let requests = ScrollRequests::default();
+        let (retained, active) = {
+            let mounts = ItemMounts::default();
+            let viewport = ViewportHandle::default();
+            let timer = TimerSlot::default();
+            let mut node = Node::new(ItemKind::ScrollView, None);
+            node.set_item_mount(&mounts, "viewport");
+            node.set_viewport_handle(&viewport);
+            node.set_scroll_target(&viewport);
+            let registration = timer.register(TimerConfig::new(16, true, false).unwrap(), |_| true);
+            node.set_window_registrations(WindowRegistrations {
+                timers: vec![registration.clone()],
+                ..WindowRegistrations::default()
+            });
+            let retained = node.clone();
+            node.set_window_registrations(WindowRegistrations {
+                timers: vec![registration],
+                ..WindowRegistrations::default()
+            });
+            assert!(Rc::ptr_eq(
+                &retained.window_registrations().unwrap(),
+                &node.window_registrations().unwrap(),
+            ));
+            {
+                let _context = requests.enter();
+                viewport.request(ScrollAction::CancelFlick);
+            }
+            let old_registrations = retained.window_registrations().unwrap();
+            node.set_window_registrations(WindowRegistrations::default());
+            assert!(retained.window_registrations().is_none());
+            assert_eq!(old_registrations.timers.len(), 1);
+            node.set_window_registrations(WindowRegistrations {
+                timers: vec![timer.register(TimerConfig::frame(), |_| true)],
+                ..WindowRegistrations::default()
+            });
+            assert!(node.window_registrations().is_some());
+            (retained, node)
+        };
+
+        assert!(active.window_registrations().is_none());
+        assert!(retained.viewport_handle().is_none());
+        assert!(retained.scroll_target().is_none());
+        assert!(requests.drain().is_empty());
+    }
+
+    #[test]
+    fn mounted_virtualization_services_follow_the_instance_lifetime() {
+        let item = {
+            let owner = ItemMounts::default();
+            let mut node = Node::new(ItemKind::ListView, None);
+            node.set_item_mount(&owner, "view");
+            node.set_list_row_renderer(ListRowRenderer::new(|_| Vec::new()));
+            let source = node.list_row_renderer().unwrap().downgrade();
+            assert!(source.resolve().is_some());
+            (node, source)
+        };
+        assert!(item.0.list_row_renderer().is_none());
+        assert!(item.1.resolve().is_none());
+    }
+
+    #[test]
+    fn scene_snapshot_does_not_keep_focus_or_geometry_alive() {
+        let (snapshot, id) = {
+            let focus = FocusHandle::default();
+            let geometry = GeometryHandle::default();
+            let mut node = Node::new(ItemKind::CustomItem, Some("editor"));
+            node.set_focus_handle(&focus);
+            node.set_initial_focus(&focus);
+            node.set_geometry_handle(&geometry);
+            node.set_instance_geometry_handle(&geometry);
+            let snapshot = node.into_shared();
+            assert_eq!(snapshot.focus_handle(), Some(focus.clone()));
+            assert_eq!(snapshot.initial_focus_handle(), Some(focus));
+            assert_eq!(snapshot.geometry_handle(), Some(geometry));
+            assert_eq!(snapshot.geometry_targets().count(), 2);
+            let id = snapshot.custom_item_data().id;
+            assert!(id.is_some());
+            (snapshot, id)
+        };
+
+        assert_eq!(snapshot.custom_item_data().id, id);
+        assert!(snapshot.focus_handle().is_none());
+        assert!(snapshot.initial_focus_handle().is_none());
+        assert!(
+            snapshot
+                .geometry_targets()
+                .all(|target| target.resolve().is_none())
+        );
+    }
+
+    #[test]
     fn snapshot_identity_tracks_unfrozen_nodes_without_retaining_them() {
         let mut node = Node::new("Flickable", None);
         let identity = node.snapshot_identity();
@@ -4259,10 +4701,12 @@ mod node_storage_tests {
         panel.children[1]
             .properties
             .insert("__font-picker-field", Value::String("family".into()));
-        panel.children[2].kind = "Drawer";
-        panel.children[3].scroll_target = Some(ViewportHandle::for_flickable(false));
-        panel.children[0].button_press_handle = Some(ButtonPressHandle::animated());
-        panel.children[3].viewport_handle = Some(ViewportHandle::default());
+        panel.children[2].kind = ItemKind::Drawer;
+        let linked_viewport = ViewportHandle::for_flickable(false);
+        panel.children[3].set_scroll_target(&linked_viewport);
+        panel.children[0].set_button_press_handle(Some(ButtonPressHandle::animated()));
+        let panel_viewport = ViewportHandle::default();
+        panel.children[3].set_viewport_handle(&panel_viewport);
         panel.children.push(Node::new("SwipeView", None));
         for feature in features {
             assert!(edited.contains_scene_feature(feature));

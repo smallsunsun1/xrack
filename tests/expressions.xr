@@ -3449,3 +3449,31 @@ export component OrdinaryRowSceneCache inherits Window {
         }
     }
 }
+
+component FrameMountedEditor inherits Rectangle {
+    in property <string> label;
+    out property <length> measured-width <- editor.layout-width;
+    callback submitted(string);
+
+    editor := LineEdit {
+        width <- 120px;
+        height <- 24px;
+        text <- root.label;
+        accepted => { root.submitted(root.label); }
+    }
+}
+
+export component FrameMountParity inherits Window {
+    in-out property <[string]> labels: ["A", "B", "C", "D", "E", "F", "G", "H"];
+    out property <string> events: "";
+
+    ListView {
+        width <- 220px;
+        height <- 100px;
+        row-height <- 28px;
+        for label[index] in root.labels : FrameMountedEditor {
+            label <- label;
+            submitted(value) => { root.events += value + "@" + index + ";"; }
+        }
+    }
+}

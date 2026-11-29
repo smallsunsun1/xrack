@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use xrack_runtime::ItemKind;
 
 use wavefront_ui::WavefrontDemo;
 use xrack_renderer_femtovg::{RenderDevice, Renderer, preview::PreviewScene};
@@ -327,7 +328,7 @@ fn declarative_loader_updates_the_scene_and_ignores_replaced_requests() -> TestR
     let scene = app.render();
     let view = scene
         .materialized_children()
-        .find_map(|(_, node)| (node.kind == "SceneView3D").then_some(node))
+        .find_map(|(_, node)| (node.kind == ItemKind::SceneView3D).then_some(node))
         .ok_or("missing scene view")?;
     let camera = xrack_runtime::scene3d::SceneCamera::for_view(view, [540.0, 244.0])
         .ok_or("invalid fitted camera")?;

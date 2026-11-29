@@ -6,7 +6,10 @@ use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -179,10 +182,30 @@ pub fn open_media_session(
 }
 
 #[doc(hidden)]
-#[derive(Default)]
 pub struct MediaSlot {
+    key: usize,
     state: Property<MediaState>,
     commands: RefCell<Vec<MediaCommand>>,
+}
+
+impl Default for MediaSlot {
+    #[expect(
+        clippy::expect_used,
+        reason = "video texture keys must remain unique after a slot is dropped"
+    )]
+    fn default() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(1);
+        let key = NEXT
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |key| {
+                key.checked_add(1)
+            })
+            .expect("media identities exhausted");
+        Self {
+            key,
+            state: Property::default(),
+            commands: RefCell::default(),
+        }
+    }
 }
 
 impl MediaSlot {
@@ -293,9 +316,10 @@ impl MediaSlot {
         self.commands.borrow_mut().push(command);
     }
 
-    pub fn populate(self: &Rc<Self>, node: &mut Node, file: &str) {
+    pub fn populate(self: &Rc<Self>, node: &mut Node, file: &str) -> MediaRegistration {
         let state = self.state.get(MediaState::default);
         node.media_frame = state.frame;
+        node.set_media_key(self.key);
         let source = node.text("source").unwrap_or_default();
         let path = if source.starts_with("https://") || source.starts_with("http://") {
             Some(PathBuf::from(source))
@@ -304,7 +328,7 @@ impl MediaSlot {
         };
         let rate = node.number("playback-rate").unwrap_or(1.0);
         let volume = node.number("volume").unwrap_or(1.0);
-        node.media = Some(MediaRegistration {
+        MediaRegistration {
             slot: self.clone(),
             path,
             sound_effect: false,
@@ -327,7 +351,7 @@ impl MediaSlot {
                     .and_then(|source| local_source(file, source)),
             },
             volume: effective_volume(volume, node.boolean("muted", false)),
-        });
+        }
     }
 
     pub fn sound_effect(
@@ -393,7 +417,7 @@ impl MediaRegistration {
     }
 
     pub fn key(&self) -> usize {
-        Rc::as_ptr(&self.slot) as usize
+        self.slot.key
     }
 }
 
@@ -436,7 +460,7 @@ impl MediaQueue {
         let mut changed = false;
         let mut old = std::mem::take(&mut self.entries);
         for registration in registrations {
-            let key = Rc::as_ptr(&registration.slot) as usize;
+            let key = registration.key();
             let previous = old.remove(&key);
             let mut entry = match previous {
                 Some(entry)

@@ -40,22 +40,27 @@ void clearMarker(Operation *op, StringAttr name) {
     op->removeDiscardableAttr(name);
 }
 
-bool passiveElement(llvm::StringRef kind) {
-  return llvm::StringSwitch<bool>(kind)
-      .Cases({"Rectangle", "Text", "Label", "StyledText", "Image", "Path", "HorizontalBox",
-              "VerticalBox", "HorizontalLayout", "VerticalLayout", "GridLayout",
-              "FlowLayout", "FlexboxLayout", "Row"},
-             true)
-      .Default(false);
+bool passiveElement(ItemKind kind) {
+  return llvm::is_contained(
+      std::initializer_list{
+          ItemKind::Rectangle, ItemKind::Text, ItemKind::Label,
+          ItemKind::StyledText, ItemKind::Image, ItemKind::Path,
+          ItemKind::HorizontalBox, ItemKind::VerticalBox,
+          ItemKind::HorizontalLayout, ItemKind::VerticalLayout,
+          ItemKind::GridLayout, ItemKind::FlowLayout, ItemKind::FlexboxLayout,
+          ItemKind::Row},
+      kind);
 }
 
-bool ordinaryRepeatContainer(llvm::StringRef kind) {
-  return llvm::StringSwitch<bool>(kind)
-      .Cases({"Window", "ApplicationWindow", "Rectangle", "Pane", "ControlFrame",
-              "HorizontalLayout", "VerticalLayout", "HorizontalBox", "VerticalBox",
-              "GridLayout", "FlowLayout", "FlexboxLayout", "ScrollView", "Flickable"},
-             true)
-      .Default(false);
+bool ordinaryRepeatContainer(ItemKind kind) {
+  return llvm::is_contained(
+      std::initializer_list{
+          ItemKind::Window, ItemKind::ApplicationWindow, ItemKind::Rectangle,
+          ItemKind::Pane, ItemKind::ControlFrame, ItemKind::HorizontalLayout,
+          ItemKind::VerticalLayout, ItemKind::HorizontalBox,
+          ItemKind::VerticalBox, ItemKind::GridLayout, ItemKind::FlowLayout,
+          ItemKind::FlexboxLayout, ItemKind::ScrollView, ItemKind::Flickable},
+      kind);
 }
 
 std::optional<int> literalWindowLayer(Value value) {
@@ -93,60 +98,202 @@ struct SceneAnalysis {
       auto element = dyn_cast_or_null<ElementOp>(binding->getParentOp());
       if (!element)
         return;
-      auto kind = element.getKind();
+      auto kind = element.getItemKind();
       auto name = binding.getName();
-      bool ordinaryButton = kind == "Button" || kind == "ToolButton" ||
-                            kind == "RoundButton" || kind == "DelayButton";
-      bool sceneViewport = kind == "SceneView3D" &&
-          llvm::StringSwitch<bool>(name)
-              .Cases({"model", "preload-model", "lod-fade-width", "texture-mipmaps", "render-format", "render-overrides", "lights", "ambient-color", "ambient-intensity", "light-yaw",
-                      "light-elevation", "scene-background", "shadows", "imported-lights", "shadow-map-size", "shadow-map-precision", "material-debug", "oit-method",
-                      "scene-grid", "scene-grid-axes", "scene-grid-color", "scene-grid-height", "scene-grid-spacing", "render-stats-revision",
-                      "scissor-rect", "depth-prepass", "debug-wireframe", "shadow-debug-cascades", "shadow-debug-light-volumes", "shadow-debug-casters",
-                      "shadow-debug-receivers", "shadow-debug-intersections", "shadow-freeze-camera",
-                      "shadow-bias", "shadow-cascades", "shadow-distance", "shadow-cascade-blend",
-                      "shadow-split-balance", "camera", "auto-camera", "camera-yaw", "camera-pitch", "camera-distance", "camera-fit", "camera-fit-margin",
-                      "selected-object", "environment", "environment-sky", "reflection-probes", "environment-yaw", "environment-intensity",
-                      "environment-pitch", "environment-roll", "environment-horizon",
-                      "environment-skybox", "frustum-culling", "scene-exposure", "multisampling", "supersampling",
-                      "skybox-source", "skybox-sky", "skybox-yaw", "skybox-pitch", "skybox-roll", "skybox-intensity", "skybox-blur",
-                      "progressive-aa", "temporal-aa", "temporal-aa-mode", "temporal-aa-strength",
-                      "fxaa", "fxaa-edge-threshold", "fxaa-min-threshold", "fxaa-subpixel", "fxaa-strength", "fxaa-search-steps",
-                      "reflection-faces-per-frame", "reflection-filter-passes-per-frame",
-                      "reflection-filter-texels-per-frame", "bake-denoise-passes", "bake-indirect-factor",
-                      "screen-space-reflections", "ssr-strength", "ssr-distance", "ssr-thickness",
-                      "ssr-steps", "ssr-roughness-cutoff", "ssr-scale",
-                      "screen-space-global-illumination", "ssgi-strength", "ssgi-occlusion",
-                      "ssgi-radius", "ssgi-thickness", "ssgi-scale", "ssgi-rays", "ssgi-steps",
-                      "texture-width", "texture-height", "render-scale", "layer-mask", "cache-rendering",
-                      "specular-aa", "order-independent-transparency", "fog-color", "fog-near", "fog-far", "fog-density",
-                      "particle-emitters", "particle-instance-models", "particle-affectors", "particle-time", "fog-volumes", "fog-depth-enabled", "fog-depth-curve", "fog-height-enabled", "fog-height-start",
-                      "fog-height-end", "fog-height-curve", "fog-transmit-enabled", "fog-transmit-curve",
-                      "fog-volume-scattering", "fog-volume-anisotropy", "fog-volume-samples", "fog-volume-density-samples",
-                      "ambient-occlusion", "ao-strength", "ao-distance", "ao-bias",
-                      "scene-hdr", "bloom", "bloom-strength", "bloom-threshold", "bloom-levels",
-                      "lens-flare", "lens-flare-strength", "lens-flare-threshold", "lens-flare-ghost-count",
-                      "lens-flare-ghost-dispersal", "lens-flare-halo-width", "lens-flare-halo-strength",
-                      "lens-flare-distortion", "lens-flare-rotation", "lens-flare-aspect-corrected",
-                      "lens-flare-blur-levels", "lens-flare-color-map", "lens-flare-dirt-map", "lens-flare-starburst-map",
-                      "depth-of-field", "dof-blur-radius", "dof-focus-distance", "dof-focus-range",
-                      "scene-tone-map", "scene-white-point", "scene-brightness", "scene-contrast",
-                      "scene-saturation", "scene-lut", "scene-lut-size", "scene-lut-strength",
-                      "scene-vignette-strength", "scene-vignette-radius", "scene-vignette-color",
-                      "scene-sharpness", "scene-dithering",
-                      "scene-effect", "scene-effect-strength", "scene-effect-depth", "scene-effects", "scene-captures",
-                      "scene-color-capture", "scene-depth-capture",
-                      "scene-effect-history-revision", "scene-effect-animate"}, true)
-              .Default(false);
-      if ((kind == "Rectangle" && (name == "background" || name == "texture-source" ||
-                                    name == "texture-mipmaps")) ||
-          ((kind == "Text" || kind == "Label" || kind == "StyledText") && name == "color") ||
-          (kind == "StyledText" && name == "link-color") ||
-          (kind == "Image" && name == "texture-input") ||
+      bool ordinaryButton =
+          kind == ItemKind::Button || kind == ItemKind::ToolButton ||
+          kind == ItemKind::RoundButton || kind == ItemKind::DelayButton;
+      bool sceneViewport = kind == ItemKind::SceneView3D &&
+                           llvm::StringSwitch<bool>(name)
+                               .Cases({"model",
+                                       "preload-model",
+                                       "lod-fade-width",
+                                       "texture-mipmaps",
+                                       "render-format",
+                                       "render-overrides",
+                                       "lights",
+                                       "ambient-color",
+                                       "ambient-intensity",
+                                       "light-yaw",
+                                       "light-elevation",
+                                       "scene-background",
+                                       "shadows",
+                                       "imported-lights",
+                                       "shadow-map-size",
+                                       "shadow-map-precision",
+                                       "material-debug",
+                                       "oit-method",
+                                       "scene-grid",
+                                       "scene-grid-axes",
+                                       "scene-grid-color",
+                                       "scene-grid-height",
+                                       "scene-grid-spacing",
+                                       "render-stats-revision",
+                                       "scissor-rect",
+                                       "depth-prepass",
+                                       "debug-wireframe",
+                                       "shadow-debug-cascades",
+                                       "shadow-debug-light-volumes",
+                                       "shadow-debug-casters",
+                                       "shadow-debug-receivers",
+                                       "shadow-debug-intersections",
+                                       "shadow-freeze-camera",
+                                       "shadow-bias",
+                                       "shadow-cascades",
+                                       "shadow-distance",
+                                       "shadow-cascade-blend",
+                                       "shadow-split-balance",
+                                       "camera",
+                                       "auto-camera",
+                                       "camera-yaw",
+                                       "camera-pitch",
+                                       "camera-distance",
+                                       "camera-fit",
+                                       "camera-fit-margin",
+                                       "selected-object",
+                                       "environment",
+                                       "environment-sky",
+                                       "reflection-probes",
+                                       "environment-yaw",
+                                       "environment-intensity",
+                                       "environment-pitch",
+                                       "environment-roll",
+                                       "environment-horizon",
+                                       "environment-skybox",
+                                       "frustum-culling",
+                                       "scene-exposure",
+                                       "multisampling",
+                                       "supersampling",
+                                       "skybox-source",
+                                       "skybox-sky",
+                                       "skybox-yaw",
+                                       "skybox-pitch",
+                                       "skybox-roll",
+                                       "skybox-intensity",
+                                       "skybox-blur",
+                                       "progressive-aa",
+                                       "temporal-aa",
+                                       "temporal-aa-mode",
+                                       "temporal-aa-strength",
+                                       "fxaa",
+                                       "fxaa-edge-threshold",
+                                       "fxaa-min-threshold",
+                                       "fxaa-subpixel",
+                                       "fxaa-strength",
+                                       "fxaa-search-steps",
+                                       "reflection-faces-per-frame",
+                                       "reflection-filter-passes-per-frame",
+                                       "reflection-filter-texels-per-frame",
+                                       "bake-denoise-passes",
+                                       "bake-indirect-factor",
+                                       "screen-space-reflections",
+                                       "ssr-strength",
+                                       "ssr-distance",
+                                       "ssr-thickness",
+                                       "ssr-steps",
+                                       "ssr-roughness-cutoff",
+                                       "ssr-scale",
+                                       "screen-space-global-illumination",
+                                       "ssgi-strength",
+                                       "ssgi-occlusion",
+                                       "ssgi-radius",
+                                       "ssgi-thickness",
+                                       "ssgi-scale",
+                                       "ssgi-rays",
+                                       "ssgi-steps",
+                                       "texture-width",
+                                       "texture-height",
+                                       "render-scale",
+                                       "layer-mask",
+                                       "cache-rendering",
+                                       "specular-aa",
+                                       "order-independent-transparency",
+                                       "fog-color",
+                                       "fog-near",
+                                       "fog-far",
+                                       "fog-density",
+                                       "particle-emitters",
+                                       "particle-instance-models",
+                                       "particle-affectors",
+                                       "particle-time",
+                                       "fog-volumes",
+                                       "fog-depth-enabled",
+                                       "fog-depth-curve",
+                                       "fog-height-enabled",
+                                       "fog-height-start",
+                                       "fog-height-end",
+                                       "fog-height-curve",
+                                       "fog-transmit-enabled",
+                                       "fog-transmit-curve",
+                                       "fog-volume-scattering",
+                                       "fog-volume-anisotropy",
+                                       "fog-volume-samples",
+                                       "fog-volume-density-samples",
+                                       "ambient-occlusion",
+                                       "ao-strength",
+                                       "ao-distance",
+                                       "ao-bias",
+                                       "scene-hdr",
+                                       "bloom",
+                                       "bloom-strength",
+                                       "bloom-threshold",
+                                       "bloom-levels",
+                                       "lens-flare",
+                                       "lens-flare-strength",
+                                       "lens-flare-threshold",
+                                       "lens-flare-ghost-count",
+                                       "lens-flare-ghost-dispersal",
+                                       "lens-flare-halo-width",
+                                       "lens-flare-halo-strength",
+                                       "lens-flare-distortion",
+                                       "lens-flare-rotation",
+                                       "lens-flare-aspect-corrected",
+                                       "lens-flare-blur-levels",
+                                       "lens-flare-color-map",
+                                       "lens-flare-dirt-map",
+                                       "lens-flare-starburst-map",
+                                       "depth-of-field",
+                                       "dof-blur-radius",
+                                       "dof-focus-distance",
+                                       "dof-focus-range",
+                                       "scene-tone-map",
+                                       "scene-white-point",
+                                       "scene-brightness",
+                                       "scene-contrast",
+                                       "scene-saturation",
+                                       "scene-lut",
+                                       "scene-lut-size",
+                                       "scene-lut-strength",
+                                       "scene-vignette-strength",
+                                       "scene-vignette-radius",
+                                       "scene-vignette-color",
+                                       "scene-sharpness",
+                                       "scene-dithering",
+                                       "scene-effect",
+                                       "scene-effect-strength",
+                                       "scene-effect-depth",
+                                       "scene-effects",
+                                       "scene-captures",
+                                       "scene-color-capture",
+                                       "scene-depth-capture",
+                                       "scene-effect-history-revision",
+                                       "scene-effect-animate"},
+                                      true)
+                               .Default(false);
+      if ((kind == ItemKind::Rectangle &&
+           (name == "background" || name == "texture-source" ||
+            name == "texture-mipmaps")) ||
+          ((kind == ItemKind::Text || kind == ItemKind::Label ||
+            kind == ItemKind::StyledText) &&
+           name == "color") ||
+          (kind == ItemKind::StyledText && name == "link-color") ||
+          (kind == ItemKind::Image && name == "texture-input") ||
           (ordinaryButton && (name == "primary" || name == "flat")) ||
-          ((kind == "DialogButton" || kind == "StandardButton") && name == "flat") ||
+          ((kind == ItemKind::DialogButton ||
+            kind == ItemKind::StandardButton) &&
+           name == "flat") ||
           sceneViewport ||
-          (kind == "SceneView3D" && name == "render-mode" &&
+          (kind == ItemKind::SceneView3D && name == "render-mode" &&
            knownWindowLayer(binding.getInput()).has_value()))
         paintOnly.insert(binding);
       if (name == "accessible-name" || name == "accessible-description" ||
@@ -162,9 +309,9 @@ struct SceneAnalysis {
     module->walk([&](ElementOp element) {
       if (auto order = staticZOrder(element))
         zOrders.try_emplace(element, std::move(*order));
-      auto kind = element.getKind();
-      if (kind != "ListView" && kind != "GridView" && kind != "TableView" &&
-          kind != "TreeView")
+      auto kind = element.getItemKind();
+      if (kind != ItemKind::ListView && kind != ItemKind::GridView &&
+          kind != ItemKind::TableView && kind != ItemKind::TreeView)
         return;
       for (auto &child : element.getBody().front())
         if (isa<ElementOp, InstanceOp>(child))
@@ -175,7 +322,7 @@ struct SceneAnalysis {
       if (!isa<ElementOp, InstanceOp>(row))
         return;
       auto parent = dyn_cast_or_null<ElementOp>(row->getParentOp());
-      if (parent && ordinaryRepeatContainer(parent.getKind()))
+      if (parent && ordinaryRepeatContainer(parent.getItemKind()))
         if (auto index = cacheableOrdinaryRow(row))
           repeatRows.try_emplace(row, *index);
     });
@@ -184,9 +331,10 @@ struct SceneAnalysis {
 private:
 
   static std::optional<llvm::SmallVector<int64_t>> staticZOrder(ElementOp parent) {
-    if (!passiveElement(parent.getKind()) && parent.getKind() != "Window")
+    if (!passiveElement(parent.getItemKind()) &&
+        parent.getItemKind() != ItemKind::Window)
       return {};
-    bool window = parent.getKind() == "Window";
+    bool window = parent.getItemKind() == ItemKind::Window;
     llvm::SmallVector<std::pair<int, double>> stacking;
     for (auto &op : parent.getBody().front()) {
       if (isa<InstanceOp>(op))
@@ -194,9 +342,10 @@ private:
       auto child = dyn_cast<ElementOp>(op);
       if (!child)
         continue;
-      bool layeredViewport = window && child.getKind() == "SceneView3D";
-      if (!passiveElement(child.getKind()) && child.getKind() != "Button" &&
-          !layeredViewport)
+      bool layeredViewport =
+          window && child.getItemKind() == ItemKind::SceneView3D;
+      if (!passiveElement(child.getItemKind()) &&
+          child.getItemKind() != ItemKind::Button && !layeredViewport)
         return {};
       double value = 0;
       int layer = 0;
@@ -247,10 +396,11 @@ private:
       if (isa<InstanceOp>(op))
         hasInstance = true;
       if (auto element = dyn_cast<ElementOp>(op);
-          element && !passiveElement(element.getKind()) &&
-          !llvm::StringSwitch<bool>(element.getKind())
-               .Cases({"TableRow", "TableCell", "TreeRow", "TreeCell"}, true)
-               .Default(false))
+          element && !passiveElement(element.getItemKind()) &&
+          !llvm::is_contained(
+              std::initializer_list{ItemKind::TableRow, ItemKind::TableCell,
+                                    ItemKind::TreeRow, ItemKind::TreeCell},
+              element.getItemKind()))
         return WalkResult::interrupt();
       if (isa<CallOp, AnimateOp, ShowIfOp, StateSelectOp>(op) ||
           (isa<RepeatOp>(op) && op != repeat.getOperation()))
@@ -277,10 +427,11 @@ private:
       if (isa<HandlerOp, CallbackOp>(op))
         return WalkResult::skip();
       if (auto element = dyn_cast<ElementOp>(op)) {
-        if (passiveElement(element.getKind()) ||
-            llvm::StringSwitch<bool>(element.getKind())
-                .Cases({"Button", "ButtonContent", "Pane"}, true)
-                .Default(false))
+        if (passiveElement(element.getItemKind()) ||
+            llvm::is_contained(std::initializer_list{ItemKind::Button,
+                                                     ItemKind::ButtonContent,
+                                                     ItemKind::Pane},
+                               element.getItemKind()))
           return WalkResult::advance();
         return WalkResult::interrupt();
       }
@@ -316,12 +467,15 @@ bool emptyModel(Value model) {
 
 bool ordinaryPassiveRepeat(ElementOp element) {
   auto parent = dyn_cast_or_null<ElementOp>(element->getParentOp());
-  if (!parent ||
-      !llvm::StringSwitch<bool>(parent.getKind())
-           .Cases({"Window", "ApplicationWindow", "Rectangle", "Pane", "ControlFrame",
-                   "HorizontalLayout", "VerticalLayout", "HorizontalBox", "VerticalBox",
-                   "GridLayout", "FlowLayout", "FlexboxLayout"}, true)
-           .Default(false))
+  if (!parent || !llvm::is_contained(
+                     std::initializer_list{
+                         ItemKind::Window, ItemKind::ApplicationWindow,
+                         ItemKind::Rectangle, ItemKind::Pane,
+                         ItemKind::ControlFrame, ItemKind::HorizontalLayout,
+                         ItemKind::VerticalLayout, ItemKind::HorizontalBox,
+                         ItemKind::VerticalBox, ItemKind::GridLayout,
+                         ItemKind::FlowLayout, ItemKind::FlexboxLayout},
+                     parent.getItemKind()))
     return false;
 
   // The subtree must have no external addressing or state registration.
@@ -329,7 +483,8 @@ bool ordinaryPassiveRepeat(ElementOp element) {
   auto valid = element->walk([&](Operation *op) -> WalkResult {
     if (auto child = dyn_cast<ElementOp>(op)) {
       if (!child.getId().empty() || child.getDelegateAttr() ||
-          !(passiveElement(child.getKind()) || child.getKind() == "Label"))
+          !(passiveElement(child.getItemKind()) ||
+            child.getItemKind() == ItemKind::Label))
         return WalkResult::interrupt();
     } else if (!isa<RepeatOp, BindOp, ShowIfOp, EndOp>(op) &&
                op->getNumResults() != 1) {
@@ -383,11 +538,15 @@ struct PlanUpdateEffects : impl::XrPlanUpdateEffectsBase<PlanUpdateEffects> {
 bool fixedVisualBox(ElementOp element) {
   auto parent = dyn_cast_or_null<ElementOp>(element->getParentOp());
   if (!parent ||
-      !llvm::StringSwitch<bool>(parent.getKind())
-           .Cases({"Window", "ApplicationWindow", "Rectangle", "Pane", "ControlFrame",
-                   "HorizontalLayout", "VerticalLayout", "HorizontalBox", "VerticalBox",
-                   "GridLayout", "FlexboxLayout", "FlowLayout", "Row"}, true)
-           .Default(false))
+      !llvm::is_contained(
+          std::initializer_list{
+              ItemKind::Window, ItemKind::ApplicationWindow,
+              ItemKind::Rectangle, ItemKind::Pane, ItemKind::ControlFrame,
+              ItemKind::HorizontalLayout, ItemKind::VerticalLayout,
+              ItemKind::HorizontalBox, ItemKind::VerticalBox,
+              ItemKind::GridLayout, ItemKind::FlexboxLayout,
+              ItemKind::FlowLayout, ItemKind::Row},
+          parent.getItemKind()))
     return false;
 
   bool width = false, height = false;
@@ -416,8 +575,8 @@ struct PlanFixedTextUpdates
     auto name = StringAttr::get(&getContext(), "xr.update_effect");
     auto paint = StringAttr::get(&getContext(), "paint");
     getOperation()->walk([&](ElementOp element) {
-      auto kind = element.getKind();
-      if (kind != "Text" && kind != "Label")
+      auto kind = element.getItemKind();
+      if (kind != ItemKind::Text && kind != ItemKind::Label)
         return;
       for (auto binding : element.getBody().front().getOps<BindOp>()) {
         if (binding.getName() != "text")
@@ -437,7 +596,8 @@ struct PlanFixedImageUpdates
     auto paint = StringAttr::get(&getContext(), "paint");
     getOperation()->walk([&](BindOp binding) {
       auto element = dyn_cast_or_null<ElementOp>(binding->getParentOp());
-      if (!element || element.getKind() != "Image" || binding.getName() != "source")
+      if (!element || element.getItemKind() != ItemKind::Image ||
+          binding.getName() != "source")
         return;
       clearMarker(binding, name);
       if (!binding.getInput().getDefiningOp<ImageUrlOp>() && fixedVisualBox(element))
@@ -487,8 +647,11 @@ struct PrecompileStaticPaths
     getOperation()->walk([&](BindOp binding) {
       clearMarker(binding, name);
       auto element = dyn_cast_or_null<ElementOp>(binding->getParentOp());
-      if (element && ((element.getKind() == "Path" && binding.getName() == "commands") ||
-                      (element.getKind() == "PathView" && binding.getName() == "path")) &&
+      if (element &&
+          ((element.getItemKind() == ItemKind::Path &&
+            binding.getName() == "commands") ||
+           (element.getItemKind() == ItemKind::PathView &&
+            binding.getName() == "path")) &&
           isa<StringType>(binding.getInput().getType()) &&
           binding.getInput().getDefiningOp<LiteralOp>())
         binding->setDiscardableAttr(name, marker);
@@ -502,10 +665,11 @@ bool gridTrack(llvm::StringRef name) {
 }
 
 bool fixedGridChild(ElementOp element, bool allowRow) {
-  auto kind = element.getKind();
-  if ((kind == "Row" && !allowRow) ||
-      (!passiveElement(kind) && kind != "Button" && kind != "CheckBox" &&
-       kind != "TextInput" && kind != "LineEdit" && kind != "Slider"))
+  auto kind = element.getItemKind();
+  if ((kind == ItemKind::Row && !allowRow) ||
+      (!passiveElement(kind) && kind != ItemKind::Button &&
+       kind != ItemKind::CheckBox && kind != ItemKind::TextInput &&
+       kind != ItemKind::LineEdit && kind != ItemKind::Slider))
     return false;
   for (auto &op : element.getBody().front()) {
     if (isa<ShowIfOp, RepeatOp>(op))
@@ -524,7 +688,7 @@ bool fixedGridChild(ElementOp element, bool allowRow) {
     if (auto binding = dyn_cast<StateSetOp>(op);
         binding && gridTrack(binding.getName()))
       return false;
-    if (kind == "Row" && isa<ElementOp, InstanceOp>(op)) {
+    if (kind == ItemKind::Row && isa<ElementOp, InstanceOp>(op)) {
       auto child = dyn_cast<ElementOp>(op);
       if (!child || !fixedGridChild(child, false))
         return false;
@@ -539,7 +703,7 @@ struct PlanStaticGrid : impl::XrPlanStaticGridBase<PlanStaticGrid> {
     auto marker = StringAttr::get(&getContext(), "true");
     getOperation()->walk([&](ElementOp element) {
       clearMarker(element, name);
-      if (element.getKind() != "GridLayout")
+      if (element.getItemKind() != ItemKind::GridLayout)
         return;
       auto &body = element.getBody().front();
       auto children = body.getOps<ElementOp>();
@@ -699,7 +863,8 @@ struct StaticSceneAnalysis {
     module->walk<WalkOrder::PostOrder>([&](ElementOp element) {
       // TableColumn is immutable header metadata when all bindings are
       // constant. Both backends can then share it across table snapshots.
-      if (!passiveElement(element.getKind()) && element.getKind() != "TableColumn")
+      if (!passiveElement(element.getItemKind()) &&
+          element.getItemKind() != ItemKind::TableColumn)
         return;
       auto component = observed.find(element->getParentOfType<ComponentOp>());
       auto key = element.getKey().value_or(element.getId());

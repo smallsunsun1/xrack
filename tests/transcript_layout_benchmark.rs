@@ -100,7 +100,7 @@ fn transcript_layout_benchmark() -> Result<(), Box<dyn std::error::Error>> {
         move || Length(-position.get(|| 0.0)),
         move |position| write.set(-position.0),
     );
-    viewport.viewport_handle = Some(handle.clone());
+    viewport.set_viewport_handle(&handle);
 
     let mut scene = Node::new("Window", None);
     scene

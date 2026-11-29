@@ -1,8 +1,9 @@
 //! Resolve a geometric hit to the window-local 2D material source.
 use std::sync::Arc;
+use xrack_runtime::ItemKind;
 
 use xrack_runtime::{
-    Component, FIRST_SCENE_TOUCH_FINGER_ID, GeometryHandle, KeyModifiers, Length, Node, Point2D,
+    Component, FIRST_SCENE_TOUCH_FINGER_ID, GeometryTarget, KeyModifiers, Length, Node, Point2D,
     PointerButton, PointerEvent, PointerEventKind, RangeAction, RangePositionHandle, SceneFeature,
     SceneTouchRequest, Value,
     scene_effect::SceneScissor,
@@ -39,7 +40,7 @@ pub(crate) fn viewport_hit(
     item: &LayoutNode,
     local: Point,
 ) -> Option<Option<SceneTextureHit>> {
-    if node.kind != "SceneView3D" || !node.boolean("texture-input", false) {
+    if node.kind != ItemKind::SceneView3D || !node.boolean("texture-input", false) {
         return None;
     }
     let Some(Value::SceneObjects(model)) = node.properties.get("model") else {
@@ -168,7 +169,7 @@ pub fn scene_texture_source_active(
         {
             return false;
         }
-        if node.kind == "SceneView3D"
+        if node.kind == ItemKind::SceneView3D
             && node.boolean("texture-input", false)
             && matches!(node.properties.get("model"), Some(Value::SceneObjects(_)))
             && let Some(camera) =
@@ -214,7 +215,7 @@ pub(crate) fn focus_allowed(scene: &Node, layout: &LayoutNode, path: &[usize]) -
 
 fn can_use_source(node: &Node, item: &LayoutNode) -> bool {
     item.enabled
-        && node.kind == "Rectangle"
+        && node.kind == ItemKind::Rectangle
         && !node.contains_scene_feature(SceneFeature::SceneViewport)
 }
 
@@ -278,12 +279,11 @@ impl Capture {
                 .at_path(path)
                 .is_some_and(|item| item.visible && item.enabled)
         };
-        self.view
-            .node_in(scene)
-            .is_some_and(|node| node.kind == "SceneView3D" && node.boolean("texture-input", false))
-            && visible(self.view_path())
+        self.view.node_in(scene).is_some_and(|node| {
+            node.kind == ItemKind::SceneView3D && node.boolean("texture-input", false)
+        }) && visible(self.view_path())
             && self.source.node_in(scene).is_some_and(|node| {
-                node.kind == "Rectangle" && node.text("texture-source") == Some(&self.name)
+                node.kind == ItemKind::Rectangle && node.text("texture-source") == Some(&self.name)
             })
             && visible(self.source_path())
     }
@@ -298,7 +298,7 @@ pub struct SceneTouches {
 }
 
 struct SceneTouch {
-    view: GeometryHandle,
+    view: GeometryTarget,
     id: i64,
     name: String,
     source: Target,
@@ -314,7 +314,7 @@ enum SceneContact {
     Button {
         target: Target,
         finger: i64,
-        kind: &'static str,
+        kind: ItemKind,
         handle: Option<xrack_runtime::ButtonPressHandle>,
     },
     Range(SceneRange),
@@ -323,7 +323,7 @@ enum SceneContact {
 struct SceneRange {
     target: Target,
     finger: i64,
-    kind: &'static str,
+    kind: ItemKind,
     thumb: Option<usize>,
     motion: RangePointerMotion,
     preview: Option<f64>,
@@ -346,11 +346,11 @@ struct TouchContext<'a> {
 }
 
 impl TouchContext<'_> {
-    fn source(&self, view: &GeometryHandle, name: &str) -> Option<Target> {
+    fn source(&self, view: &GeometryTarget, name: &str) -> Option<Target> {
         fn find_view<'a>(
             node: &'a Node,
             item: &'a LayoutNode,
-            view: &GeometryHandle,
+            view: &GeometryTarget,
             path: &mut Vec<usize>,
         ) -> Option<(&'a Node, &'a LayoutNode)> {
             if !item.visible
@@ -359,7 +359,7 @@ impl TouchContext<'_> {
             {
                 return None;
             }
-            if node.kind == "SceneView3D" && node.geometry_handle.as_ref() == Some(view) {
+            if node.kind == ItemKind::SceneView3D && node.geometry_target() == Some(view) {
                 return Some((node, item));
             }
             for (index, child, layout) in item.children_in_scene_order(node) {
@@ -375,6 +375,7 @@ impl TouchContext<'_> {
         if self.input.menu_open() || self.input.choice_open() {
             return None;
         }
+        let _geometry = view.resolve()?;
         let source = source_target(self.scene, self.layout, name)?;
         let mut path = Vec::new();
         let (view, item) = find_view(self.scene, self.layout, view, &mut path)?;
@@ -406,10 +407,15 @@ impl TouchContext<'_> {
     }
 }
 
-fn scene_button(kind: &str) -> bool {
+fn scene_button(kind: ItemKind) -> bool {
     matches!(
         kind,
-        "Button" | "RoundButton" | "ToolButton" | "CheckBox" | "RadioButton" | "Switch"
+        ItemKind::Button
+            | ItemKind::RoundButton
+            | ItemKind::ToolButton
+            | ItemKind::CheckBox
+            | ItemKind::RadioButton
+            | ItemKind::Switch
     )
 }
 
@@ -433,7 +439,7 @@ impl SceneRange {
             thumb: None,
             motion,
             preview: None,
-            handle: node.range_position_handle.clone(),
+            handle: node.range_position_handle(),
         };
         context
             .input
@@ -537,7 +543,7 @@ impl SceneContact {
                 scene_control_live(target, context.scene, context.layout)
                     && !context.input.physical_button_pressed(target)
                     && target.node_in(context.scene).is_some_and(|node| {
-                        node.kind == *kind && &node.button_press_handle == handle
+                        node.kind == *kind && &node.button_press_handle() == handle
                     })
             }
             Self::Range(drag) => {
@@ -548,7 +554,7 @@ impl SceneContact {
                         context.layout,
                     )
                     && drag.target.node_in(context.scene).is_some_and(|node| {
-                        node.kind == drag.kind && node.range_position_handle == drag.handle
+                        node.kind == drag.kind && node.range_position_handle() == drag.handle
                     })
             }
         }
@@ -705,7 +711,7 @@ impl SceneTouch {
                 if let Some(input) = action {
                     component.control_at(context.scene, &input.path, input.action);
                 } else if click && tap {
-                    if kind == "RadioButton"
+                    if kind == ItemKind::RadioButton
                         && let Some(input) = context.input.select_group_option(
                             context.scene,
                             context.layout,
@@ -802,7 +808,7 @@ impl SceneTouches {
             if !context.input.scene_control_available(&target) {
                 return active.is_some();
             }
-            let handle = node.button_press_handle.clone();
+            let handle = node.button_press_handle();
             context
                 .input
                 .begin_scene_control(scene, target.clone(), finger, Some((layout, point)));
@@ -845,7 +851,7 @@ impl SceneTouches {
                 return active.is_some();
             };
             let shared = node
-                .pointer_handle
+                .pointer_handle()
                 .as_ref()
                 .is_some_and(|handle| handle.active_touch_count() > 0);
             if shared && !node.boolean("multi-touch", false) {

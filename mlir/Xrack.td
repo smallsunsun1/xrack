@@ -1,5 +1,6 @@
 include "mlir/IR/OpBase.td"
 include "mlir/IR/AttrTypeBase.td"
+include "mlir/IR/EnumAttr.td"
 include "mlir/IR/SymbolInterfaces.td"
 include "mlir/Interfaces/SideEffectInterfaces.td"
 
@@ -8,7 +9,10 @@ def Xrack_Dialect : Dialect {
   let cppNamespace = "::xrack::dialect";
   let summary = "Typed declarative UI operations for XRack";
   let useDefaultTypePrinterParser = 1;
+  let useDefaultAttributePrinterParser = 1;
 }
+
+include "mlir/XrackItemKinds.td"
 
 class XR_Type<string name, string spelling> : TypeDef<Xrack_Dialect, name> {
   let mnemonic = spelling;
@@ -149,8 +153,12 @@ def XR_TranslationCatalogOp : XR_Op<"translation_catalog", [HasParent<"::mlir::M
   let arguments = (ins StrAttr:$path);
 }
 def XR_ElementOp : XR_ScopeOp<"element"> {
-  let arguments = (ins StrAttr:$kind, StrAttr:$id, OptionalAttr<StrAttr>:$key,
+  let arguments = (ins AnyAttrOf<[XR_ItemKindAttr, StrAttr]>:$kind,
+                       StrAttr:$id, OptionalAttr<StrAttr>:$key,
                        OptionalAttr<StrAttr>:$delegate, OptionalAttr<StrAttr>:$toggle_storage);
+  let extraClassDeclaration = [{
+    ItemKind getItemKind();
+  }];
   let hasVerifier = 1;
 }
 def XR_InstanceOp : XR_ScopeOp<"instance", [HasParent<"ElementOp">]> {

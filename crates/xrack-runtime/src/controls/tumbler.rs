@@ -91,7 +91,7 @@ impl Eq for TumblerItems {}
 impl Node {
     #[doc(hidden)]
     pub fn set_tumbler_items(&mut self, items: TumblerItems) {
-        self.tumbler_items = Some(items);
+        self.set_tumbler_source(Some(items));
     }
 }
 
@@ -101,18 +101,18 @@ impl fmt::Debug for TumblerItems {
     }
 }
 
-pub struct Tumbler<'a> {
-    items: Option<&'a TumblerItems>,
+pub struct Tumbler {
+    items: Option<TumblerItems>,
     count: usize,
     selected: Option<usize>,
     visible: usize,
     wrap: bool,
 }
 
-impl<'a> Tumbler<'a> {
-    pub fn from_node(node: &'a Node) -> Self {
-        let items = node.tumbler_items.as_ref();
-        let count = items.map_or_else(
+impl Tumbler {
+    pub fn from_node(node: &Node) -> Self {
+        let items = node.tumbler_items();
+        let count = items.as_ref().map_or_else(
             || node.int("count").unwrap_or(0).row_count(),
             TumblerItems::count,
         );
@@ -146,12 +146,13 @@ impl<'a> Tumbler<'a> {
 
     pub fn structure_stamp(&self) -> (u64, u64) {
         self.items
+            .as_ref()
             .map_or((0, self.count as u64), TumblerItems::structure_stamp)
     }
 
     #[doc(hidden)]
     pub fn projection_revision(&self) -> u64 {
-        match self.items.map(|items| &items.0) {
+        match self.items.as_ref().map(|items| &items.0) {
             Some(Items::Records { revision, .. }) => *revision,
             _ => 0,
         }
@@ -161,7 +162,7 @@ impl<'a> Tumbler<'a> {
         if index >= self.count {
             return None;
         }
-        self.items.map_or_else(
+        self.items.as_ref().map_or_else(
             || Some((self.count as i64).row_key(index)),
             |items| items.row_key(index),
         )
@@ -172,6 +173,7 @@ impl<'a> Tumbler<'a> {
             return None;
         }
         self.items
+            .as_ref()
             .map_or_else(|| Some(index.to_string()), |items| items.label(index))
     }
 
@@ -183,7 +185,7 @@ impl<'a> Tumbler<'a> {
         displacement: f64,
         enabled: bool,
     ) -> ComboOptionInput {
-        let records = match self.items.map(|items| &items.0) {
+        let records = match self.items.as_ref().map(|items| &items.0) {
             Some(Items::Records { items, .. }) => Some(items),
             _ => None,
         };
@@ -239,7 +241,7 @@ impl<'a> Tumbler<'a> {
             return None;
         };
         let current_items = TumblerItems::records(items.clone());
-        if node.tumbler_items.as_ref() != Some(&current_items)
+        if node.tumbler_items().as_ref() != Some(&current_items)
             || index >= current_items.count()
             || items.row_key(index) != Some(row)
         {
@@ -256,7 +258,7 @@ impl<'a> Tumbler<'a> {
     /// Resolve a row from an input scene against the control's current bindings.
     #[doc(hidden)]
     pub fn try_prepare_selection<E>(
-        node: &'a Node,
+        node: &Node,
         action: ControlAction,
         available: impl FnOnce() -> Result<bool, E>,
         items: impl FnOnce() -> Result<Option<TumblerItems>, E>,
@@ -270,7 +272,7 @@ impl<'a> Tumbler<'a> {
             index,
             available,
             |_| {
-                if items()? != node.tumbler_items {
+                if items()? != node.tumbler_items() {
                     return Ok(false);
                 }
                 let wheel = Self::from_node(node);
@@ -283,7 +285,7 @@ impl<'a> Tumbler<'a> {
 
     #[doc(hidden)]
     pub fn prepare_selection(
-        node: &'a Node,
+        node: &Node,
         action: ControlAction,
         available: impl FnOnce() -> bool,
         items: impl FnOnce() -> Option<TumblerItems>,

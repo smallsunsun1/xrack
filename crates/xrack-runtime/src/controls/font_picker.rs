@@ -1,3 +1,4 @@
+use crate::ItemKind;
 use crate::{
     ControlAction, Length, Node, TextHorizontalAlignment, TextOverflow, TextVerticalAlignment,
     TextWrap, combo_label, decimal_spin_value_after,
@@ -209,7 +210,7 @@ impl FontPopupState {
 }
 
 pub fn is_font_family_choice(node: &Node) -> bool {
-    node.kind == "ComboBox" && node.text(FIELD) == Some("family")
+    node.kind == ItemKind::ComboBox && node.text(FIELD) == Some("family")
 }
 
 pub fn set_font_family_choices(node: &mut Node, available: &[String]) {

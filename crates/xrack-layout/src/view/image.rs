@@ -1,4 +1,5 @@
 use crate::{Rect, Size};
+use xrack_runtime::ItemKind;
 use xrack_runtime::{
     ImageFit, ImageHorizontalAlignment as Horizontal, ImageRendering, ImageTileMode,
     ImageVerticalAlignment as Vertical, NineSlice, Node, Value,
@@ -131,12 +132,13 @@ impl ImagePresentation {
         };
         Self::whole_with_style(
             size,
-            node.image_fit("image-fit")
-                .unwrap_or(if in_layout || node.kind == "MediaPlayer" {
+            node.image_fit("image-fit").unwrap_or(
+                if in_layout || node.kind == ItemKind::MediaPlayer {
                     ImageFit::Contain
                 } else {
                     ImageFit::Fill
-                }),
+                },
+            ),
             rendering,
             horizontal,
             vertical,

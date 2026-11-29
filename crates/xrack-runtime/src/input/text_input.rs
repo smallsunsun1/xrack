@@ -1,3 +1,4 @@
+use crate::ItemKind;
 use crate::{
     ControlAction, InputMask, InputRoute, InputValidity, Node, SpinDecimal, Value, combo_editable,
     decimal_separator, is_text_input, search_suggestion, spin_text_is_valid, text_input_value,
@@ -200,16 +201,20 @@ impl SearchInput {
 impl Node {
     pub fn input_type(&self) -> InputType {
         match (self.kind, self.properties.get("input-type")) {
-            ("TextInput" | "LineEdit", Some(Value::InputType(mode))) => *mode,
-            ("ComboBox", Some(Value::InputType(mode))) if combo_editable(self) => *mode,
+            (ItemKind::TextInput | ItemKind::LineEdit, Some(Value::InputType(mode))) => *mode,
+            (ItemKind::ComboBox, Some(Value::InputType(mode))) if combo_editable(self) => *mode,
             _ => InputType::Text,
         }
     }
 
     pub fn input_purpose(&self) -> InputPurpose {
         match (self.kind, self.properties.get("input-purpose")) {
-            ("TextInput" | "LineEdit", Some(Value::InputPurpose(purpose))) => *purpose,
-            ("ComboBox", Some(Value::InputPurpose(purpose))) if combo_editable(self) => *purpose,
+            (ItemKind::TextInput | ItemKind::LineEdit, Some(Value::InputPurpose(purpose))) => {
+                *purpose
+            }
+            (ItemKind::ComboBox, Some(Value::InputPurpose(purpose))) if combo_editable(self) => {
+                *purpose
+            }
             _ => InputPurpose::Auto,
         }
     }
@@ -223,8 +228,8 @@ impl Node {
 
     pub fn return_key(&self) -> ReturnKey {
         match (self.kind, self.properties.get("return-key")) {
-            ("TextInput" | "LineEdit", Some(Value::ReturnKey(key))) => *key,
-            ("ComboBox", Some(Value::ReturnKey(key))) if combo_editable(self) => *key,
+            (ItemKind::TextInput | ItemKind::LineEdit, Some(Value::ReturnKey(key))) => *key,
+            (ItemKind::ComboBox, Some(Value::ReturnKey(key))) if combo_editable(self) => *key,
             _ => ReturnKey::Auto,
         }
     }

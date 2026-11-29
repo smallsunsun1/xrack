@@ -1,5 +1,6 @@
 use crate::{LayoutNode, Point, Rect, TableGeometry, Target, input::ElementId};
 use std::{rc::Rc, time::Instant};
+use xrack_runtime::ItemKind;
 use xrack_runtime::{
     Node, Orientation, RowKey, SelectionGesture, SelectionTarget, TableColumnOrder,
     TableSelectionAction, TableSelectionDrag, TableSelectionDragHandle,
@@ -59,7 +60,7 @@ impl TableDragSelection {
             scroll_capture: false,
             gesture: node.selection_gesture(),
             hold_interval: node.selection_hold_interval(),
-            drag_handle: node.table_selection_drag.clone(),
+            drag_handle: node.table_selection_drag(),
             presentation: None,
             scroll_wake: None,
             parent_row,
@@ -95,7 +96,7 @@ impl TableDragSelection {
             && (self.adjusted_range.is_some()
                 || (self.gesture == node.selection_gesture()
                     && self.hold_interval == node.selection_hold_interval()))
-            && node.table_selection_drag == self.drag_handle
+            && node.table_selection_drag() == self.drag_handle
             && node.table_column_order == self.order
             && item.scroll_axis_reversed(Orientation::Horizontal) == self.mirrored
             && item.visible
@@ -355,7 +356,8 @@ fn visible_rows<'a>(
         .enumerate()
         .filter_map(move |(slot, (row, item))| {
             let rect = item.bounds.intersect(body);
-            (row.kind == "ListRow" && item.visible && rect.height > 0.0).then_some((slot, rect))
+            (row.kind == ItemKind::ListRow && item.visible && rect.height > 0.0)
+                .then_some((slot, rect))
         })
 }
 

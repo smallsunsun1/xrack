@@ -1,13 +1,43 @@
 use crate::{
-    Interaction, LayoutNode, OverscrollFrame, Rect, Size,
+    Interaction, LayoutNode, OverscrollFrame, Rect, Size, Target,
     frame_projection::{absolute_rectangle_changes, reproject},
+    item::ItemRef,
 };
 use std::{
+    borrow::Cow,
+    cell::OnceCell,
     collections::BTreeMap,
     rc::{Rc, Weak},
     sync::atomic::{AtomicU64, Ordering},
+    time::Instant,
 };
-use xrack_runtime::{ChangeSignal, Node, Property, RowKey};
+use xrack_runtime::{
+    ChangeSignal, Component, MountedItemId, Node, Property, RoutedEvent, RowKey, SceneFeature,
+};
+
+type MountedPaths = BTreeMap<MountedItemId, Option<Vec<usize>>>;
+
+/// The host work remaining after applying a queued command to a prepared frame.
+#[doc(hidden)]
+pub enum FrameRequestOutcome {
+    Skipped,
+    Focus {
+        command: Option<xrack_runtime::TextCommand>,
+        scrolled: bool,
+    },
+    TextEdited {
+        focused: bool,
+    },
+    SceneTouch,
+}
+
+/// One resolved node and its matching layout in a prepared frame.
+#[doc(hidden)]
+pub struct FrameItem<'a> {
+    pub path: Cow<'a, [usize]>,
+    pub node: &'a Node,
+    pub layout: &'a LayoutNode,
+}
 
 struct FrameInput {
     scene: Rc<Node>,
@@ -85,8 +115,8 @@ pub enum FramePreparation {
 
 /// The final scene and geometry for one frame.
 ///
-/// This pairs scene nodes with their matching layout. Live handles inside
-/// the scene still refer to their runtime state.
+/// This pairs scene nodes with their matching layout. Focus and geometry
+/// bindings resolve through weak references to component state.
 #[derive(Clone)]
 pub struct PreparedFrame {
     scene: Rc<Node>,
@@ -95,6 +125,7 @@ pub struct PreparedFrame {
     generation: u64,
     preparation: FramePreparation,
     uses_base_scene: bool,
+    mounted_paths: Rc<OnceCell<MountedPaths>>,
 }
 
 impl PreparedFrame {
@@ -108,6 +139,149 @@ impl PreparedFrame {
 
     pub fn parts(&self) -> (&Rc<Node>, &Rc<LayoutNode>) {
         (&self.scene, &self.layout)
+    }
+
+    /// Look up a path in this frame's prepared scene and layout. Paths may
+    /// change across frames. An unmaterialized child returns `None`.
+    pub fn item_at(&self, path: &[usize]) -> Option<ItemRef<'_, '_>> {
+        path.iter().try_fold(
+            ItemRef {
+                node: &self.scene,
+                layout: &self.layout,
+            },
+            |item, &index| item.child_at(index),
+        )
+    }
+
+    /// Resolve a captured target at its current position in this frame.
+    pub fn resolve_target<'a>(&'a self, target: &'a Target) -> Option<FrameItem<'a>> {
+        if let Some((node, layout)) = target
+            .node_in(&self.scene)
+            .zip(self.layout.at_path(&target.path))
+        {
+            return Some(FrameItem {
+                path: Cow::Borrowed(&target.path),
+                node,
+                layout,
+            });
+        }
+        if let Some(id) = target.mounted_item() {
+            let item = self.resolve_item(id)?;
+            target.node_at(&self.scene, &item.path)?;
+            return Some(item);
+        }
+        let moved = crate::input::moved_row_target(target, &self.scene, &self.layout)?;
+        let ItemRef { node, layout } = self.item_at(&moved.path)?;
+        Some(FrameItem {
+            path: Cow::Owned(moved.path),
+            node,
+            layout,
+        })
+    }
+
+    /// Look up a live item independently of the path stored by a caller.
+    pub fn resolve_item(&self, id: MountedItemId) -> Option<FrameItem<'_>> {
+        fn collect(
+            node: &Node,
+            layout: &LayoutNode,
+            path: &mut Vec<usize>,
+            paths: &mut MountedPaths,
+        ) {
+            if node.shared_subtree_excludes(SceneFeature::MountedItem) {
+                return;
+            }
+            if let Some(item) = node.mounted_item() {
+                paths
+                    .entry(item.id())
+                    .and_modify(|path| *path = None)
+                    .or_insert_with(|| Some(path.clone()));
+            }
+            for (index, child, placed) in layout.children_in_scene_order(node) {
+                path.push(index);
+                collect(child, placed, path, paths);
+                path.pop();
+            }
+        }
+
+        let paths = self.mounted_paths.get_or_init(|| {
+            let mut paths = BTreeMap::new();
+            collect(&self.scene, &self.layout, &mut Vec::new(), &mut paths);
+            paths
+        });
+        let path = paths.get(&id)?.as_deref()?;
+        let ItemRef { node, layout } = self.item_at(path)?;
+        if !node.mounted_item()?.is_live() {
+            return None;
+        }
+        Some(FrameItem {
+            path: Cow::Borrowed(path),
+            node,
+            layout,
+        })
+    }
+
+    /// Deliver to the live instance after resolving it in this frame.
+    pub fn dispatch(
+        &self,
+        component: &mut impl Component,
+        target: &Target,
+        event: RoutedEvent<'_>,
+    ) -> bool {
+        self.resolve_target(target).is_some_and(|item| {
+            item.layout.visible
+                && item.layout.enabled
+                && event.deliver_input(component, &self.scene, &item.path)
+        })
+    }
+
+    /// Resolve and apply one command before the host advances to the next.
+    pub fn apply_input_request(
+        &self,
+        component: &mut impl Component,
+        input: &mut Interaction,
+        scene_touches: &mut crate::SceneTouches,
+        request: xrack_runtime::QueuedFocusRequest,
+    ) -> FrameRequestOutcome {
+        use xrack_runtime::QueuedFocusRequest;
+        match request {
+            QueuedFocusRequest::Focus(request) => {
+                let Some(request) = request.resolve() else {
+                    return FrameRequestOutcome::Skipped;
+                };
+                let (command, scrolled) =
+                    input.apply_focus_request_with_scroll(&self.scene, &self.layout, request);
+                FrameRequestOutcome::Focus { command, scrolled }
+            }
+            QueuedFocusRequest::SceneTouch(request) => {
+                if scene_touches.apply(input, component, &self.scene, &self.layout, request) {
+                    FrameRequestOutcome::SceneTouch
+                } else {
+                    FrameRequestOutcome::Skipped
+                }
+            }
+            QueuedFocusRequest::ReplaceText {
+                target,
+                replacement,
+            } => input
+                .apply_text_replacement(
+                    component,
+                    &self.scene,
+                    &self.layout,
+                    &target,
+                    &replacement,
+                    Instant::now(),
+                )
+                .map_or(FrameRequestOutcome::Skipped, |target| {
+                    FrameRequestOutcome::TextEdited {
+                        focused: input.focused.as_ref() == Some(&target),
+                    }
+                }),
+        }
+    }
+
+    /// Resolve window schedulers' registrations against this prepared scene.
+    pub fn window_effects(&self) -> crate::WindowEffects {
+        crate::WindowEffects::collect(&self.scene, &self.layout)
     }
 
     pub fn into_parts(self) -> (Rc<Node>, Rc<LayoutNode>) {
@@ -146,6 +320,7 @@ pub struct FrameCache {
     generation: u64,
     layout: Weak<LayoutNode>,
     recyclable: Option<Rc<LayoutNode>>,
+    mounted_paths: Rc<OnceCell<MountedPaths>>,
     retired_positions: Option<RetiredPositions>,
 }
 
@@ -368,6 +543,7 @@ impl FrameCache {
         if changed_scene || !reused {
             static NEXT_FRAME: AtomicU64 = AtomicU64::new(1);
             self.generation = NEXT_FRAME.fetch_add(1, Ordering::Relaxed);
+            self.mounted_paths = Rc::default();
         }
         PreparedFrame {
             scene: prepared.unwrap_or(scene),
@@ -376,6 +552,7 @@ impl FrameCache {
             generation: self.generation,
             preparation,
             uses_base_scene: self.uses_base_scene,
+            mounted_paths: self.mounted_paths.clone(),
         }
     }
 }

@@ -208,7 +208,7 @@ impl Captures {
         let Some(handle) = cx
             .scene
             .at_path(&target.path)
-            .and_then(|node| node.pointer_handle.clone())
+            .and_then(|node| node.pointer_handle())
         else {
             return;
         };

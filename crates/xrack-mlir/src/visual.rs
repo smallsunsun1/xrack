@@ -5,12 +5,14 @@ use crate::{
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use xrack_ir::ownership::{Access, blocked_write, operand_reachability};
 use xrack_ir::semantic::{
-    LOADER_ASYNC, LOADER_REPEAT_ITEM, LOADER_SELECTED, LOADER_SOURCE, animation_target_error,
-    builtin_event, builtin_property, control_binding_conflict, dependency_cycle, event_parameters,
-    event_return_type, is_builtin, is_reserved_identifier, qualify_global_dependency,
-    relative_size, rust_name, state_property, visual_state_target,
+    LOADER_ASYNC, LOADER_REPEAT_ITEM, LOADER_SELECTED, LOADER_SOURCE, dependency_cycle,
+    is_reserved_identifier, item_animation_target_error, item_builtin_event, item_builtin_property,
+    item_control_binding_conflict, item_event_parameters, item_event_return_type,
+    item_relative_size, item_state_property, item_visual_state_target, qualify_global_dependency,
+    rust_name,
 };
 use xrack_syntax::ast::{Parameter, Type};
+use xrack_syntax::builtins::ItemKind;
 
 /// Check element interfaces against the same rules used to lower XR source.
 pub(crate) fn verify_element_interfaces(module: &Module) -> Result<(), String> {
@@ -22,11 +24,11 @@ pub(crate) fn verify_element_interfaces(module: &Module) -> Result<(), String> {
                 let name = if matches!(name, LOADER_SELECTED | LOADER_SOURCE | LOADER_ASYNC)
                     && child.name() == "xr.property"
                     && child.attribute("visibility") == Some("private")
-                    && (op.attribute("kind") == Some("Loader")
+                    && (op.item_kind() == Some(ItemKind::Loader)
                         || op.name() == "xr.component"
                             && op
                                 .children()
-                                .any(|item| item.attribute("kind") == Some("Loader")))
+                                .any(|item| item.item_kind() == Some(ItemKind::Loader)))
                 {
                     name.to_owned()
                 } else {
@@ -45,11 +47,11 @@ pub(crate) fn verify_element_interfaces(module: &Module) -> Result<(), String> {
             return Err(at(op, &format!("invalid element key `{key}`")));
         }
         if op.name() == "xr.element" {
-            let kind = op.attr("kind")?;
-            if !is_builtin(kind) {
-                return Err(at(op, &format!("unknown element kind `{kind}`")));
-            }
-            let source_kind = op.attribute("delegate").unwrap_or(kind);
+            let kind = op.require_item_kind()?;
+            let source_kind = op
+                .attribute("delegate")
+                .and_then(ItemKind::from_name)
+                .unwrap_or(kind);
             let record_combo = crate::RecordComboRef::from_operation(op)?.is_some();
             let mut bindings = BTreeSet::new();
             for child in op.children() {
@@ -58,18 +60,18 @@ pub(crate) fn verify_element_interfaces(module: &Module) -> Result<(), String> {
                     "xr.bind" | "xr.control_link" | "xr.row_link" => {
                         bindings.insert(child.attr("name")?);
                         if let Some(message) =
-                            control_binding_conflict(kind, |name| bindings.contains(name))
+                            item_control_binding_conflict(kind, |name| bindings.contains(name))
                         {
                             return Err(at(child, &message));
                         }
                         if child.name() == "xr.bind" {
-                            verify_binding(source_kind, child, 0, record_combo)?;
+                            verify_binding(kind, source_kind, child, 0, record_combo)?;
                         }
                     }
-                    "xr.state_set" => verify_binding(source_kind, child, 1, record_combo)?,
+                    "xr.state_set" => verify_binding(kind, source_kind, child, 1, record_combo)?,
                     "xr.animate" => {
                         let name = child.attr("name")?;
-                        if let Some(message) = animation_target_error(kind, name, root) {
+                        if let Some(message) = item_animation_target_error(kind, name, root) {
                             return Err(at(child, &message));
                         }
                     }
@@ -83,7 +85,7 @@ pub(crate) fn verify_element_interfaces(module: &Module) -> Result<(), String> {
                 "xr.element" | "xr.instance" => verify(
                     child,
                     op.name() == "xr.component",
-                    child.name() == "xr.instance" && op.attribute("kind") == Some("Loader"),
+                    child.name() == "xr.instance" && op.item_kind() == Some(ItemKind::Loader),
                 )?,
                 "xr.callback" => {
                     verify_parameters(child)?;
@@ -124,7 +126,8 @@ pub(crate) fn verify_element_interfaces(module: &Module) -> Result<(), String> {
     }
 
     fn verify_binding(
-        kind: &str,
+        kind: ItemKind,
+        source_kind: ItemKind,
         op: OperationRef<'_>,
         operand: usize,
         record_combo: bool,
@@ -132,18 +135,18 @@ pub(crate) fn verify_element_interfaces(module: &Module) -> Result<(), String> {
         let name = op.attr("name")?;
         // Native verification checks the direct TableRow scope.
         let expected = if op.name() == "xr.state_set" {
-            if !visual_state_target(kind) {
+            if !item_visual_state_target(source_kind) {
                 return Err(at(
                     op,
                     "state targets must be visual elements or component instances",
                 ));
             }
-            state_property(kind, name)
+            item_state_property(source_kind, name)
                 .ok_or_else(|| at(op, &format!("state cannot override `{kind}.{name}`")))?
         } else if name == "clipboard-text" {
             Type::String
         } else {
-            builtin_property(kind, name)
+            item_builtin_property(source_kind, name)
                 .ok_or_else(|| at(op, &format!("unknown property `{kind}.{name}`")))?
         };
         let actual = op
@@ -153,25 +156,29 @@ pub(crate) fn verify_element_interfaces(module: &Module) -> Result<(), String> {
             .map_err(|error| at(op, &error))?;
         // Record roles and their concrete value types are verified natively.
         let record_role = operand == 0
-            && (matches!(kind, "ComboBox" | "Tumbler" | "PathView")
-                && record_combo
+            && (matches!(
+                kind,
+                ItemKind::ComboBox | ItemKind::Tumbler | ItemKind::PathView
+            ) && record_combo
                 && name == "current-value"
                 || name == "model"
                     && matches!(
                         kind,
-                        "ComboBox"
-                            | "Tumbler"
-                            | "PathView"
-                            | "StandardListView"
-                            | "StandardTableView"
-                            | "SceneView3D"
+                        ItemKind::ComboBox
+                            | ItemKind::Tumbler
+                            | ItemKind::PathView
+                            | ItemKind::StandardListView
+                            | ItemKind::StandardTableView
+                            | ItemKind::SceneView3D
                     )
                     && matches!(actual, Type::RecordList(_))
-                || kind == "SceneView3D" && name == "model" && actual == Type::SceneModel3D
-                || kind == "SceneView3D"
+                || kind == ItemKind::SceneView3D
+                    && name == "model"
+                    && actual == Type::SceneModel3D
+                || kind == ItemKind::SceneView3D
                     && matches!(name, "environment-sky" | "skybox-sky" | "scissor-rect")
                     && matches!(actual, Type::Record(_))
-                || kind == "SceneView3D"
+                || kind == ItemKind::SceneView3D
                     && matches!(
                         name,
                         "lights"
@@ -185,7 +192,7 @@ pub(crate) fn verify_element_interfaces(module: &Module) -> Result<(), String> {
                     )
                     && matches!(actual, Type::RecordList(_)));
         if actual == expected
-            || actual == Type::Percent && relative_size(kind, name, &expected)
+            || actual == Type::Percent && item_relative_size(source_kind, name, &expected)
             || actual == Type::Color && expected == Type::Brush
             || record_role
         {
@@ -216,17 +223,20 @@ pub(crate) fn verify_element_interfaces(module: &Module) -> Result<(), String> {
         Ok(params)
     }
 
-    fn verify_handler(kind: &str, handler: OperationRef<'_>) -> Result<(), String> {
+    fn verify_handler(kind: ItemKind, handler: OperationRef<'_>) -> Result<(), String> {
         let name = handler.attr("name")?;
-        if !builtin_event(kind, name) {
+        if !item_builtin_event(kind, name) {
             return Err(at(handler, &format!("unknown event `{kind}.{name}`")));
         }
         let params = verify_parameters(handler)?;
         if !matches!(
             (kind, name),
-            ("ComboBox" | "Tumbler" | "PathView", "value-selected")
+            (
+                ItemKind::ComboBox | ItemKind::Tumbler | ItemKind::PathView,
+                "value-selected"
+            )
         ) {
-            let expected = event_parameters(kind, name, None, handler.span())
+            let expected = item_event_parameters(kind, name, None, handler.span())
                 .map_err(|error| at(handler, &error.message))?;
             if !params.iter().map(|param| &param.ty).eq(expected) {
                 let types: Vec<_> = expected.iter().map(Type::name).collect();
@@ -244,7 +254,7 @@ pub(crate) fn verify_element_interfaces(module: &Module) -> Result<(), String> {
             .map(|operand| operand.xr_type())
             .transpose()
             .map_err(|error| at(handler, &error))?;
-        let expected = event_return_type(kind, name);
+        let expected = item_event_return_type(kind, name);
         if result != expected {
             return Err(at(
                 handler,
@@ -685,8 +695,8 @@ impl<'m> ComponentDependencies<'m> {
         };
         if scope.name() == "xr.element"
             && scope
-                .attribute("kind")
-                .is_some_and(|kind| xrack_ir::semantic::view_count_property(kind, "row-count"))
+                .item_kind()
+                .is_some_and(|kind| xrack_ir::semantic::item_view_count_property(kind, "row-count"))
         {
             let mut source = Vec::new();
             let mut rows = vec![qualify(owner, "@view-source")];
@@ -711,8 +721,8 @@ impl<'m> ComponentDependencies<'m> {
                 .insert(qualify(owner, "@view-rows"), (scope, rows));
         }
         if matches!(
-            scope.attribute("kind"),
-            Some("ComboBox" | "Tumbler" | "PathView")
+            scope.item_kind(),
+            Some(ItemKind::ComboBox | ItemKind::Tumbler | ItemKind::PathView)
         ) {
             let has_control = |name| {
                 scope.children().any(|binding| {
@@ -745,10 +755,7 @@ impl<'m> ComponentDependencies<'m> {
                 .edges
                 .insert(qualify(owner, "@combo-draft"), (scope, vec![draft_source]));
         }
-        if scope
-            .attribute("kind")
-            .is_some_and(xrack_syntax::builtins::navigation_group)
-        {
+        if scope.item_kind().is_some_and(ItemKind::is_navigation_group) {
             let mut inputs = Vec::new();
             for option in scene_children(scope) {
                 for member in option
@@ -762,9 +769,7 @@ impl<'m> ComponentDependencies<'m> {
                 .edges
                 .insert(qualify(owner, "@navigation-count"), (scope, inputs));
         }
-        if scope
-            .attribute("kind")
-            .is_some_and(xrack_syntax::builtins::navigation_group)
+        if scope.item_kind().is_some_and(ItemKind::is_navigation_group)
             && scope.children().any(|binding| {
                 matches!(binding.name(), "xr.bind" | "xr.control_link")
                     && binding.attribute("name") == Some("current-value")
@@ -777,8 +782,8 @@ impl<'m> ComponentDependencies<'m> {
             ];
             for option in scene_children(scope).filter(|option| {
                 option
-                    .attribute("kind")
-                    .is_some_and(xrack_syntax::builtins::navigation_option)
+                    .item_kind()
+                    .is_some_and(ItemKind::is_navigation_option)
             }) {
                 let Some(key) = option
                     .attribute("key")
@@ -804,7 +809,7 @@ impl<'m> ComponentDependencies<'m> {
             }
             bindings.edges.insert(choice, (scope, inputs));
         }
-        if scope.attribute("kind") == Some("ProgressIndicator") {
+        if scope.item_kind() == Some(ItemKind::ProgressIndicator) {
             let mut inputs = ["minimum", "maximum", "progress"]
                 .map(|name| qualify(owner, &format!("@control:{name}")))
                 .to_vec();
@@ -877,7 +882,7 @@ impl<'m> ComponentDependencies<'m> {
                         member,
                         prefix,
                         key,
-                        scope.attribute("kind") == Some("TableRow"),
+                        scope.item_kind() == Some(ItemKind::TableRow),
                         bindings,
                     )?;
                     continue;
@@ -1083,26 +1088,26 @@ pub fn scene_children(op: OperationRef<'_>) -> impl Iterator<Item = OperationRef
     op.children().filter(|child| {
         matches!(child.name(), "xr.element" | "xr.instance")
             && !matches!(
-                child.attribute("kind"),
+                child.item_kind(),
                 Some(
-                    "Action"
-                        | "ActionGroup"
-                        | "ButtonGroup"
-                        | "Timer"
-                        | "FrameAnimation"
-                        | "SoundEffect"
-                        | "MeshLoader3D"
-                        | "SecondaryWindow"
-                        | "DayCell"
-                        | "SplitHandle"
-                        | "SectionHeader"
-                        | "SelectionStartHandle"
-                        | "SelectionEndHandle"
-                        | "ComboOption"
-                        | "TumblerOption"
-                        | "PathViewOption"
-                        | "FileDialog"
-                        | "MessageDialog"
+                    ItemKind::Action
+                        | ItemKind::ActionGroup
+                        | ItemKind::ButtonGroup
+                        | ItemKind::Timer
+                        | ItemKind::FrameAnimation
+                        | ItemKind::SoundEffect
+                        | ItemKind::MeshLoader3D
+                        | ItemKind::SecondaryWindow
+                        | ItemKind::DayCell
+                        | ItemKind::SplitHandle
+                        | ItemKind::SectionHeader
+                        | ItemKind::SelectionStartHandle
+                        | ItemKind::SelectionEndHandle
+                        | ItemKind::ComboOption
+                        | ItemKind::TumblerOption
+                        | ItemKind::PathViewOption
+                        | ItemKind::FileDialog
+                        | ItemKind::MessageDialog
                 )
             )
     })
@@ -1110,9 +1115,7 @@ pub fn scene_children(op: OperationRef<'_>) -> impl Iterator<Item = OperationRef
 
 /// Ordinary push buttons allocate check state only when the declaration opts in.
 pub fn has_button_check_state(element: OperationRef<'_>) -> bool {
-    element
-        .attribute("kind")
-        .is_some_and(xrack_syntax::builtins::push_button)
+    element.item_kind().is_some_and(ItemKind::is_push_button)
         && !element
             .children()
             .any(|child| child.name() == "xr.radio_group_ref")
@@ -1125,7 +1128,7 @@ pub fn has_button_check_state(element: OperationRef<'_>) -> bool {
 }
 
 pub fn has_text_link_handler(element: OperationRef<'_>) -> bool {
-    element.attribute("kind") == Some("StyledText")
+    element.item_kind() == Some(ItemKind::StyledText)
         && element.children().any(|child| {
             child.name() == "xr.handler" && child.attribute("name") == Some("link-activated")
         })
@@ -1133,7 +1136,10 @@ pub fn has_text_link_handler(element: OperationRef<'_>) -> bool {
 
 /// Determine whether a repeated scene needs state that follows model row keys.
 pub fn repeat_uses_row_identity(template: OperationRef<'_>, use_visual_plan: bool) -> bool {
-    if matches!(template.attribute("kind"), Some("SwipePage" | "Tab")) {
+    if matches!(
+        template.item_kind(),
+        Some(ItemKind::SwipePage | ItemKind::Tab)
+    ) {
         return true;
     }
     if use_visual_plan
@@ -1145,7 +1151,22 @@ pub fn repeat_uses_row_identity(template: OperationRef<'_>, use_visual_plan: boo
         return false;
     }
     template.name() == "xr.instance"
-        || template.attribute("kind") == Some("GroupBox")
+        || matches!(
+            template.item_kind(),
+            Some(ItemKind::GroupBox | ItemKind::MediaPlayer | ItemKind::AnimatedImage)
+        )
+        || template.children().any(|child| {
+            matches!(
+                child.item_kind(),
+                Some(
+                    ItemKind::Timer
+                        | ItemKind::FrameAnimation
+                        | ItemKind::SoundEffect
+                        | ItemKind::FileDialog
+                        | ItemKind::MessageDialog
+                )
+            )
+        })
         || has_button_check_state(template)
         || has_text_link_handler(template)
         || scene_children(template).any(|child| repeat_uses_row_identity(child, use_visual_plan))
@@ -1210,7 +1231,7 @@ impl<'m> TableClipboardRef<'m> {
         {
             return Some(Self::Value(value));
         }
-        if matches!(cell.attribute("kind"), Some("Text" | "TableCell")) {
+        if matches!(cell.item_kind(), Some(ItemKind::Text | ItemKind::TableCell)) {
             let text = binding("text");
             if text.is_some()
                 || cell
@@ -1667,8 +1688,8 @@ impl<'m> ComponentAnalysis<'m> {
                         && (action_presentation
                             && matches!(op.attribute("name"), Some("enabled" | "visible"))
                             || matches!(
-                                element.attribute("kind"),
-                                Some("TableView" | "StandardTableView")
+                                element.item_kind(),
+                                Some(ItemKind::TableView | ItemKind::StandardTableView)
                             ) && matches!(
                                 op.attribute("name"),
                                 Some("enabled" | "visible" | "pasteable" | "undoable")
@@ -1692,7 +1713,7 @@ impl<'m> ComponentAnalysis<'m> {
                     callback_aliases,
                     repeated,
                     use_visual_plan,
-                    element.attribute("kind") == Some("TableRow"),
+                    element.item_kind() == Some(ItemKind::TableRow),
                 )?;
             }
         }

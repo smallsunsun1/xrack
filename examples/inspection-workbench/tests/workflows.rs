@@ -42,7 +42,7 @@ fn select_and_start(ui: &mut TestUi, index: usize) {
 fn choose_file(ui: &mut TestUi, mode: FileDialogMode, path: &Path) {
     let scene = ui.component().render_shared();
     let mut queue = NativeDialogQueue::default();
-    queue.sync(&scene.native_dialogs.iter().collect::<Vec<_>>());
+    queue.sync(&scene.native_dialogs().iter().collect::<Vec<_>>());
     let request = queue.begin_next().expect("file dialog");
     assert!(
         matches!(request.options.as_ref(), NativeDialogOptions::File(options) if options.mode == mode)

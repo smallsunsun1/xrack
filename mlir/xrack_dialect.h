@@ -13,6 +13,11 @@
 #define GET_TYPEDEF_CLASSES
 #include "mlir/XrackTypes.h.inc"
 
+#include "mlir/XrackEnums.h.inc"
+
+#define GET_ATTRDEF_CLASSES
+#include "mlir/XrackAttrs.h.inc"
+
 #define GET_OP_CLASSES
 #include "mlir/XrackOps.h.inc"
 

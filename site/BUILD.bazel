@@ -6,7 +6,6 @@ rust_binary(
     compile_data = [
         "reference-template.html",
         "//crates/xrack-lsp:src/catalog.rs",
-        "//crates/xrack-syntax:src/builtins.rs",
         "//docs:controls.md",
         "//docs:desktop.md",
         "//docs:editor.md",

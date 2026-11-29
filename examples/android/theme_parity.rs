@@ -265,7 +265,7 @@ fn exercise_images<C: Component>(component: C) {
     let sync = |ui: &mut UiDriver<C>, playback: &mut ImagePlaybackQueue, ms| {
         playback.sync(
             at(ms),
-            WindowEffects::collect(ui.scene(), ui.layout()).playback,
+            WindowEffects::collect(ui.scene(), ui.layout()).playback(),
         );
         ui.update(|_| {});
     };

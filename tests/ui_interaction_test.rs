@@ -37,6 +37,7 @@ use xrack_layout::{
     TableGeometry, TableSelectionKey, TextMeasurer, TreeRowGeometry, layout_tooltip, prepare_scene,
     prepare_scene_with_input,
 };
+use xrack_runtime::ItemKind;
 use xrack_runtime::{
     CalendarAction, CheckState, Color, Component, ControlAction, Date, DialogRole, Orientation,
     Property, RangeAction, RowSelection, SelectionTarget, SpinAction, StandardButtonKind,
@@ -340,7 +341,7 @@ fn overlapping_touch_areas_route_middle_and_secondary_to_different_targets() {
         area.properties.insert("height", Length(45.0).into());
         area.properties
             .insert("accepted-buttons", PointerButtons::from([button]).into());
-        area.pointer_handle = Some(Default::default());
+        area.set_pointer_handle(Some(Default::default()));
         scene.children.push(area);
     }
     let mut input = Interaction::default();
@@ -611,8 +612,8 @@ fn generated_tray_menu_reuses_action_bindings_and_callback_routes() {
     let opened_by_menu = opened.clone();
     tray.on_open_window(move || opened_by_menu.set(true));
     let scene = tray.render_shared();
-    assert_eq!(scene.kind, "SystemTrayIcon");
-    assert_eq!(scene.children[0].kind, "Menu");
+    assert_eq!(scene.kind, ItemKind::SystemTrayIcon);
+    assert_eq!(scene.children[0].kind, ItemKind::Menu);
     assert!(!scene.children[0].children[0].boolean("checked", false));
     assert!(tray.control_at(&scene, &[0, 0], ControlAction::ActivateMenuItem));
     assert!(tray.get_paused());
@@ -1820,6 +1821,7 @@ fn hiding_the_column_with_a_standard_table_draft_cancels_that_edit() {
 fn wide_table_projects_only_visible_cells_and_copies_offscreen_columns() {
     use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
     use table_ui::WideTableDemo;
+    use xrack_layout::FrameCache;
     use xrack_runtime::{ControlAction, Orientation, RowSelection, TableSelectionAction};
 
     let mut ui = WideTableDemo::new();
@@ -1832,11 +1834,15 @@ fn wide_table_projects_only_visible_cells_and_copies_offscreen_columns() {
     let table = [1];
     let viewport = Size::new(620.0, 320.0);
     let mut input = Interaction::default();
-    let prepare = |ui: &WideTableDemo, input: &Interaction| {
-        prepare_scene_with_input(ui, ui.render_shared(), viewport, &mut FixedText, input)
+    let mut cache = FrameCache::default();
+    let mut prepare = |ui: &WideTableDemo, input: &Interaction| {
+        cache.prepare(ui.render_shared(), viewport, input, |base| {
+            prepare_scene_with_input(ui, base, viewport, &mut FixedText, input)
+        })
     };
-    let (scene, layout) = prepare(&ui, &input);
-    let sheet = scene.at_path(&table).unwrap();
+    let frame = prepare(&ui, &input);
+    let layout = frame.layout();
+    let sheet = frame.item_at(&table).unwrap().node;
     let first = &sheet.children[0].children[0];
     let visible = first
         .children
@@ -1863,23 +1869,25 @@ fn wide_table_projects_only_visible_cells_and_copies_offscreen_columns() {
         .unwrap()
         .horizontal
         .max_offset;
-    assert!(input.accessibility_scroll_to(&layout, &table, Orientation::Horizontal, maximum));
-    let (scene, layout) = prepare(&ui, &input);
-    let first = scene.at_path(&[1, 0, 0]).unwrap();
-    assert_eq!(first.child_at(0).unwrap().text("text"), Some("0:0"));
-    assert!(first.child_at(1).is_none());
-    assert_eq!(first.child_at(11).unwrap().text("text"), Some("0:11"));
+    assert!(input.accessibility_scroll_to(layout, &table, Orientation::Horizontal, maximum));
+    let frame = prepare(&ui, &input);
+    let first = frame.item_at(&[1, 0, 0]).unwrap();
+    assert_eq!(first.child_at(0).unwrap().node.text("text"), Some("0:0"));
+    assert!(frame.item_at(&[1, 0, 0, 1]).is_none());
+    let last = frame.item_at(&[1, 0, 0, 11]).unwrap();
+    assert_eq!(last.node.text("text"), Some("0:11"));
+    assert!(last.layout.visible);
     assert_eq!(calls.borrow()[&(0, 0)], 1);
 
-    assert!(input.accessibility_scroll_to(&layout, &table, Orientation::Horizontal, 0.0));
-    let (scene, _) = prepare(&ui, &input);
+    assert!(input.accessibility_scroll_to(frame.layout(), &table, Orientation::Horizontal, 0.0));
+    let frame = prepare(&ui, &input);
     assert_eq!(
-        scene.at_path(&[1, 0, 0, 1]).unwrap().text("text"),
+        frame.item_at(&[1, 0, 0, 1]).unwrap().node.text("text"),
         Some("0:1")
     );
     assert_eq!(calls.borrow()[&(0, 1)], 1);
     assert!(ui.control_at(
-        &scene,
+        frame.scene(),
         &table,
         ControlAction::TableSelection(TableSelectionAction::Cell {
             row: 400,
@@ -1887,23 +1895,24 @@ fn wide_table_projects_only_visible_cells_and_copies_offscreen_columns() {
             operation: RowSelection::Replace
         })
     ));
-    let (scene, _) = prepare(&ui, &input);
+    let frame = prepare(&ui, &input);
     assert_eq!(
-        ui.copy_table_at(&scene, &table, &[11]).as_deref(),
+        ui.copy_table_at(frame.scene(), &table, &[11]).as_deref(),
         Some("400:11")
     );
     assert_eq!(
         ui.list_rows(&table, 0..1)[0].children[11].text("text"),
         Some("0:11")
     );
-    let (scene, _) = prepare(&ui, &input);
-    assert!(scene.at_path(&[1, 0, 0, 11]).is_none());
+    let frame = prepare(&ui, &input);
+    assert!(frame.item_at(&[1, 0, 0, 11]).is_none());
     assert!(ui.control_at(
-        &scene,
+        frame.scene(),
         &table,
         ControlAction::MoveColumn { from: 11, to: 1 }
     ));
-    let (scene, layout) = prepare(&ui, &input);
+    let frame = prepare(&ui, &input);
+    let (scene, layout) = frame.parts();
     let columns = layout.at_path(&table).unwrap().table.as_ref().unwrap();
     assert_eq!(
         columns.visual_columns().take(2).collect::<Vec<_>>(),
@@ -1917,8 +1926,8 @@ fn wide_table_projects_only_visible_cells_and_copies_offscreen_columns() {
     let far = [1, 0, 0, 11];
     let cell = layout.at_path(&far).unwrap().bounds;
     input.pointer_move(
-        &scene,
-        &layout,
+        scene,
+        layout,
         Point {
             x: cell.x + 10.0,
             y: cell.y + 8.0,
@@ -2810,7 +2819,7 @@ fn application_window_places_chrome_around_scrollable_content_and_keeps_modal_ge
         )
     };
     let (scene, layout) = prepare(&ui, &input, 340.0);
-    assert_eq!(scene.kind, "Window");
+    assert_eq!(scene.kind, ItemKind::Window);
     assert!(scene.application_window);
     observers.sync(&scene, &layout);
     assert_eq!(
@@ -3142,7 +3151,7 @@ fn editor_commands_select_utf8_ranges_and_share_edit_history() {
     let editor_path = input.focused.as_ref().unwrap().path.clone();
     let node = scene.at_path(&editor_path).unwrap();
     let original = ui.get_document();
-    let handle = node.focus_handle.clone().unwrap();
+    let handle = node.focus_handle().unwrap();
     assert_eq!(input.editor.as_ref().unwrap().selection(&original), 0..9);
 
     let mut observations = xrack_layout::FocusObservers::default();
@@ -3821,7 +3830,7 @@ fn a_close_guard_can_keep_the_window_open_and_retry_after_confirmation() {
 
     let mut ui = CloseGuardDemo::new();
     assert!(ui.close_requested());
-    assert!(ui.render_shared().native_dialogs.is_empty());
+    assert!(ui.render_shared().native_dialogs().is_empty());
     ui.set_dirty(true);
     ui.set_draft("草稿".into());
 
@@ -3833,7 +3842,7 @@ fn a_close_guard_can_keep_the_window_open_and_retry_after_confirmation() {
 
     let mut queue = NativeDialogQueue::default();
     let scene = ui.render_shared();
-    queue.sync(&[&scene.native_dialogs[0]]);
+    queue.sync(&[&scene.native_dialogs()[0]]);
     let request = queue.begin_next().unwrap();
     assert!(queue.complete(
         request.id,
@@ -3845,7 +3854,7 @@ fn a_close_guard_can_keep_the_window_open_and_retry_after_confirmation() {
 
     assert!(!ui.close_requested());
     let scene = ui.render_shared();
-    queue.sync(&[&scene.native_dialogs[0]]);
+    queue.sync(&[&scene.native_dialogs()[0]]);
     let request = queue.begin_next().unwrap();
     assert!(queue.complete(
         request.id,
@@ -3855,7 +3864,7 @@ fn a_close_guard_can_keep_the_window_open_and_retry_after_confirmation() {
     assert!(ui.take_window_close_request());
     assert!(ui.close_requested());
     assert_eq!(ui.get_requests(), 4);
-    assert!(ui.render_shared().native_dialogs.is_empty());
+    assert!(ui.render_shared().native_dialogs().is_empty());
 }
 
 #[test]
@@ -3866,27 +3875,27 @@ fn native_dialogs_snapshot_options_serialize_panels_and_discard_abandoned_result
 
     let mut first = FileDialogDemo::new();
     let mut second = FileDialogDemo::new();
-    assert!(first.render_shared().native_dialogs.is_empty());
+    assert!(first.render_shared().native_dialogs().is_empty());
     first.set_start_directory("/workspace".into());
     first.invoke_choose(FileDialogMode::OpenFiles);
     let initial = first.render_shared();
     first.set_start_directory("/changed".into());
     first.invoke_choose(FileDialogMode::SaveFile);
     let first_scene = first.render_shared();
-    assert_eq!(first_scene.native_dialogs, initial.native_dialogs);
+    assert_eq!(first_scene.native_dialogs(), initial.native_dialogs());
     assert!(
         first_scene
             .children
             .iter()
-            .all(|node| node.kind != "FileDialog")
+            .all(|node| node.kind != ItemKind::FileDialog)
     );
 
     second.invoke_choose(FileDialogMode::SaveFile);
     let second_scene = second.render_shared();
     let mut queue = NativeDialogQueue::default();
     queue.sync(&[
-        &first_scene.native_dialogs[0],
-        &second_scene.native_dialogs[0],
+        &first_scene.native_dialogs()[0],
+        &second_scene.native_dialogs()[0],
     ]);
     let request = queue.begin_next().unwrap();
     let NativeDialogOptions::File(options) = request.options.as_ref() else {
@@ -3896,14 +3905,14 @@ fn native_dialogs_snapshot_options_serialize_panels_and_discard_abandoned_result
     assert_eq!(options.directory, "/workspace");
     assert!(options.file_name.is_empty());
     assert!(queue.is_active_request_live(request.id));
-    assert!(!queue.is_active_request_live(second_scene.native_dialogs[0].id()));
+    assert!(!queue.is_active_request_live(second_scene.native_dialogs()[0].id()));
     assert!(queue.begin_next().is_none());
     assert!(!queue.complete(
-        second_scene.native_dialogs[0].id(),
+        second_scene.native_dialogs()[0].id(),
         NativeDialogResult::Canceled
     ));
 
-    queue.sync(&[&second_scene.native_dialogs[0]]);
+    queue.sync(&[&second_scene.native_dialogs()[0]]);
     assert!(request.is_abandoned());
     assert!(!queue.is_active_request_live(request.id));
     assert!(queue.complete(
@@ -3911,7 +3920,7 @@ fn native_dialogs_snapshot_options_serialize_panels_and_discard_abandoned_result
         NativeDialogResult::Files(vec!["/stale.txt".into()])
     ));
     assert!(first.get_paths().is_empty());
-    assert!(first.render_shared().native_dialogs.is_empty());
+    assert!(first.render_shared().native_dialogs().is_empty());
 
     let saving = queue.begin_next().unwrap();
     let NativeDialogOptions::File(options) = saving.options.as_ref() else {
@@ -3930,7 +3939,7 @@ fn native_dialogs_snapshot_options_serialize_panels_and_discard_abandoned_result
 
     second.invoke_choose(FileDialogMode::SelectFolder);
     let scene = second.render_shared();
-    queue.sync(&[&scene.native_dialogs[0]]);
+    queue.sync(&[&scene.native_dialogs()[0]]);
     let folder = queue.begin_next().unwrap();
     assert_ne!(folder.id, saving.id);
     assert!(!queue.complete(saving.id, NativeDialogResult::Canceled));
@@ -3952,7 +3961,7 @@ fn file_dialog_commits_paths_before_callbacks_and_preserves_the_last_accepted_re
     ui.invoke_choose(FileDialogMode::SelectFolders);
     assert!(ui.get_pending());
     let scene = ui.render_shared();
-    let registration = scene.native_dialogs[0].clone();
+    let registration = scene.native_dialogs()[0].clone();
     queue.sync(&[&registration]);
     let request = queue.begin_next().unwrap();
     let NativeDialogOptions::File(options) = request.options.as_ref() else {
@@ -3983,7 +3992,7 @@ fn file_dialog_commits_paths_before_callbacks_and_preserves_the_last_accepted_re
         );
         assert!(ui.get_pending());
         let scene = ui.render_shared();
-        queue.sync(&[&scene.native_dialogs[0]]);
+        queue.sync(&[&scene.native_dialogs()[0]]);
         let request = queue.begin_next().unwrap();
         assert!(queue.complete(request.id, result));
         assert!(!ui.get_pending());
@@ -3991,7 +4000,7 @@ fn file_dialog_commits_paths_before_callbacks_and_preserves_the_last_accepted_re
     }
     ui.invoke_choose(FileDialogMode::SelectFolders);
     let scene = ui.render_shared();
-    queue.sync(&[&scene.native_dialogs[0]]);
+    queue.sync(&[&scene.native_dialogs()[0]]);
     let request = queue.begin_next().unwrap();
     queue.sync(&[]);
     assert!(queue.complete(
@@ -4012,7 +4021,7 @@ fn messages_and_file_panels_share_request_order_and_preserve_each_button_result(
     let mut message = MessageDialogDemo::new();
     message.set_confirm_enabled(false);
     message.invoke_ask();
-    assert!(message.render_shared().native_dialogs.is_empty());
+    assert!(message.render_shared().native_dialogs().is_empty());
     message.set_confirm_enabled(true);
     message.invoke_ask();
     let message_scene = message.render_shared();
@@ -4022,8 +4031,8 @@ fn messages_and_file_panels_share_request_order_and_preserve_each_button_result(
     let file_scene = files.render_shared();
     let mut queue = NativeDialogQueue::default();
     queue.sync(&[
-        &file_scene.native_dialogs[0],
-        &message_scene.native_dialogs[0],
+        &file_scene.native_dialogs()[0],
+        &message_scene.native_dialogs()[0],
     ]);
     let prompt = queue.begin_next().unwrap();
     let NativeDialogOptions::Message(options) = prompt.options.as_ref() else {
@@ -4050,7 +4059,7 @@ fn messages_and_file_panels_share_request_order_and_preserve_each_button_result(
     for button in [StandardButtonKind::Yes, StandardButtonKind::Cancel] {
         message.invoke_ask();
         let scene = message.render_shared();
-        queue.sync(&[&scene.native_dialogs[0]]);
+        queue.sync(&[&scene.native_dialogs()[0]]);
         let current = queue.begin_next().unwrap();
         assert!(queue.complete(current.id, NativeDialogResult::Button(button)));
         assert_eq!(message.get_answer(), button);
@@ -4061,11 +4070,11 @@ fn messages_and_file_panels_share_request_order_and_preserve_each_button_result(
 
     message.invoke_ask();
     let scene = message.render_shared();
-    queue.sync(&[&scene.native_dialogs[0]]);
+    queue.sync(&[&scene.native_dialogs()[0]]);
     let closing = queue.begin_next().unwrap();
     queue.close();
     assert!(closing.is_abandoned());
-    assert!(message.render_shared().native_dialogs.is_empty());
+    assert!(message.render_shared().native_dialogs().is_empty());
     assert!(!queue.complete(
         closing.id,
         NativeDialogResult::Button(StandardButtonKind::Yes)
@@ -4262,8 +4271,13 @@ fn compiled_timer_restarts_pauses_and_stops_single_shots() {
     let mut queue = TimerQueue::default();
     let sync = |queue: &mut TimerQueue, ui: &TimerDemo, millis| {
         let scene = ui.render_shared();
-        assert!(scene.children.iter().all(|node| node.kind != "Timer"));
-        queue.sync(at(millis), &scene.timers);
+        assert!(
+            scene
+                .children
+                .iter()
+                .all(|node| node.kind != ItemKind::Timer)
+        );
+        queue.sync(at(millis), &scene.timers());
     };
     sync(&mut queue, &ui, 0);
     assert_eq!(queue.deadline(), Some(at(250)));
@@ -7107,7 +7121,7 @@ fn tooltip_delay_timeout_and_edge_placement_use_the_same_layout() {
     assert!(!input.update_tooltip(&scene, &layout, tick(4100)));
     assert!(input.update_tooltip(&scene, &layout, tick(4400)));
     let popup = input.tooltip_popup(&scene, &layout).unwrap();
-    assert_eq!(popup.node.children[0].kind, "VerticalLayout");
+    assert_eq!(popup.node.children[0].kind, ItemKind::VerticalLayout);
     let viewport = Rect::new(0.0, 0.0, viewport.width, viewport.height);
     let (surface, popup_layout) = layout_tooltip(popup, viewport, &mut FixedText);
     assert_eq!(
@@ -13079,7 +13093,7 @@ fn action_shares_state_across_presentations_and_rejects_stale_activation() {
         1,
         "Action does not occupy a scene slot"
     );
-    assert_eq!(ui.node("grid-button").kind, "ToolButton");
+    assert_eq!(ui.node("grid-button").kind, ItemKind::ToolButton);
     assert!(ui.node("grid-button").image("icon").is_some());
     let identity = ui.node("grid-button").action.unwrap();
     assert_eq!(ui.node("grid-item").action, Some(identity));
@@ -13838,7 +13852,7 @@ fn touch_area_keeps_pointer_coordinates_and_cancels_when_disabled() {
         .begin_pointer_sequence(&scene, &layout, point, event, Instant::now())
         .unwrap();
     let mut replacement = scene.as_ref().clone();
-    replacement.children[1].children[0].children[0].pointer_handle = Some(Default::default());
+    replacement.children[1].children[0].children[0].set_pointer_handle(Some(Default::default()));
     assert!(!sequence.cancel(modifiers).apply(&mut ui, &replacement));
     assert_eq!(ui.get_events(), 5);
     ui.set_area_enabled(true);

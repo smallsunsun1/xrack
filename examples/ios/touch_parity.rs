@@ -11,6 +11,7 @@ use xrack_layout::{
     ActivationKey, CalendarGeometry, EditAction, Interaction, MenuKey, NavigationKey, Rect,
     ScrollGestureEnd, ScrollGestureKind, TextMeasurer, layout_with_input, set_window_safe_area,
 };
+use xrack_runtime::ItemKind;
 use xrack_runtime::{
     CalendarAction, Color, Component, ControlAction, Date, DialogRole, DragEvent, FileDialogMode,
     MessageButtons, NativeDialogOptions, NativeDialogQueue, NativeDialogResult, SceneTransition,
@@ -951,7 +952,7 @@ fn exercise_folder_dialog<C: Component>(component: C) {
     ] {
         ui.click(button);
         let scene = ui.component().render_shared();
-        queue.sync(&[&scene.native_dialogs[0]]);
+        queue.sync(&[&scene.native_dialogs()[0]]);
         let request = queue.begin_next().unwrap();
         let NativeDialogOptions::File(options) = request.options.as_ref() else {
             panic!("expected a folder dialog");
@@ -1001,7 +1002,7 @@ fn import_notes<C: Component>(component: C) {
         ui.click("import-note");
         assert!(!ui.node("import-note").boolean("enabled", true));
         let scene = ui.component().render_shared();
-        queue.sync(&[&scene.native_dialogs[0]]);
+        queue.sync(&[&scene.native_dialogs()[0]]);
         let request = queue.begin_next().unwrap();
         let NativeDialogOptions::File(options) = request.options.as_ref() else {
             panic!("expected a file dialog");
@@ -1013,7 +1014,7 @@ fn import_notes<C: Component>(component: C) {
         if let Some(button) = button {
             assert!(!ui.node("import-note").boolean("enabled", true));
             let scene = ui.component().render_shared();
-            queue.sync(&[&scene.native_dialogs[0]]);
+            queue.sync(&[&scene.native_dialogs()[0]]);
             let request = queue.begin_next().unwrap();
             let NativeDialogOptions::Message(options) = request.options.as_ref() else {
                 panic!("expected a message dialog");
@@ -1160,7 +1161,7 @@ fn choose_note_folder<C: Component>(
     assert!(!ui.node("reload-folder").boolean("enabled", true));
     let mut queue = NativeDialogQueue::default();
     let scene = ui.component().render_shared();
-    queue.sync(&[&scene.native_dialogs[0]]);
+    queue.sync(&[&scene.native_dialogs()[0]]);
     let request = queue.begin_next().unwrap();
     assert!(queue.complete(request.id, NativeDialogResult::Canceled));
     ui.update(|_| {});
@@ -1269,7 +1270,7 @@ fn queue_native_panels<C: Component>(
     assert!(calls.borrow().is_empty());
     let mut dialogs = NativeDialogQueue::default();
     let scene = ui.component().render_shared();
-    dialogs.sync(&[&scene.native_dialogs[0]]);
+    dialogs.sync(&[&scene.native_dialogs()[0]]);
     let notice = dialogs.begin_next().unwrap();
     assert!(
         matches!(notice.options.as_ref(), NativeDialogOptions::Message(options) if options.title == "System panel queue")
@@ -1291,7 +1292,7 @@ fn queue_native_panels<C: Component>(
     assert!(!ui.can_hit("start"));
     ui.advance_time(Duration::from_millis(6500));
     assert_eq!(*calls.borrow(), [("queue", true), ("abort", true)]);
-    assert!(ui.scene().native_dialogs.is_empty());
+    assert!(ui.scene().native_dialogs().is_empty());
     ui.advance_time(Duration::from_millis(6500));
     assert_eq!(
         *calls.borrow(),
@@ -1299,7 +1300,7 @@ fn queue_native_panels<C: Component>(
     );
     ui.update(complete);
     assert!(!ui.can_hit("start"));
-    dialogs.sync(&[&ui.scene().native_dialogs[0]]);
+    dialogs.sync(&[&ui.scene().native_dialogs()[0]]);
     let notice = dialogs.begin_next().unwrap();
     assert!(dialogs.complete(
         notice.id,
@@ -1351,7 +1352,7 @@ fn remove_page_with_panel<C: Component>(component: C) {
         ui.click(button);
         ui.click("show-inspection-dialog");
         let mut queue = NativeDialogQueue::default();
-        queue.sync(&xrack_layout::WindowEffects::collect(ui.scene(), ui.layout()).dialogs);
+        queue.sync(&xrack_layout::WindowEffects::collect(ui.scene(), ui.layout()).dialogs());
         let page = queue
             .begin_next()
             .unwrap_or_else(|| panic!("No dialog from {button}"));
@@ -1361,7 +1362,7 @@ fn remove_page_with_panel<C: Component>(component: C) {
         );
 
         ui.advance_time(Duration::from_millis(7500));
-        queue.sync(&xrack_layout::WindowEffects::collect(ui.scene(), ui.layout()).dialogs);
+        queue.sync(&xrack_layout::WindowEffects::collect(ui.scene(), ui.layout()).dialogs());
         assert!(page.is_abandoned(), "{button} left an active dialog");
         assert!(queue.begin_next().is_none());
         let stale = if is_file {
@@ -2229,7 +2230,7 @@ fn exercise_pointer_styles<C: Component>(component: C) {
             ui.node(id)
                 .children
                 .iter()
-                .position(|child| child.kind == "SplitHandle")
+                .position(|child| child.kind == ItemKind::SplitHandle)
                 .unwrap(),
         );
         let point = point_for(&ui, &path);
@@ -4232,7 +4233,7 @@ fn exercise_edge_drag<C: Component>(app: C, previews: impl Fn(&C) -> i64) {
     };
     let first = marker(0);
     ui.click_at_path(&first);
-    assert!(ui.node("check-queue").row_locator.is_some());
+    assert!(ui.node("check-queue").row_locator().is_some());
     let bounds = ui.layout_at(&first).unwrap().bounds;
     let viewport = ui.layout_at(&queue).unwrap().bounds;
     let start = Point {

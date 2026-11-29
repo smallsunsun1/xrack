@@ -154,7 +154,7 @@ jobs:
           bazel test --config=media --lockfile_mode=update --nocache_test_results --keep_going
           //crates/xrack-media:media_test //tests:media_player_test //tests:sound_effect_test
           //examples/voice:voice
-      - name: Test compiler, MLIR passes, and generated Rust
+      - name: Test language, runtime, and desktop behavior
         # Bazel extension digests can differ between the local installation and hosted runners.
         run: >-
           bazel test --announce_rc --lockfile_mode=update
@@ -164,6 +164,14 @@ jobs:
           //tests:ui_motion_timeline_test
           //crates/xrack-interpreter:interpreter_test
           //crates/xrack-preview:preview_test //crates/xrack-lsp:xrack_lsp_test
+          //crates/xrack-parser:parser_test //crates/xrack-runtime:property_test
+          //crates/xrack-layout:layout_test //crates/xrack-platform-winit:async_test
+      - name: Measure headless table preparation on macOS
+        if: runner.os == 'macOS'
+        run: >-
+          bazel test --lockfile_mode=update --nocache_test_results --test_output=all
+          --test_arg=headless_table_preparation_work_stays_bounded --test_arg=--exact --test_arg=--nocapture
+          //tests:ui_frame_benchmark
       - name: Run Clippy through Bazel
         run: bazel build --config=lint --lockfile_mode=error //... //tests:gpu_test //tests:ui_frame_benchmark
       - name: Run Clippy on the media backend

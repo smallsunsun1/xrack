@@ -9,6 +9,7 @@ use std::{
     rc::Rc,
 };
 use xrack_mlir::OperationRef;
+use xrack_runtime::ItemKind;
 use xrack_runtime::WindowInspector;
 
 const MAX_ROWS: usize = 12;
@@ -99,7 +100,7 @@ impl<'a> Tree<'a> {
             self.truncated = true;
             return;
         }
-        if node.kind == "Empty" && !node.is_visible() {
+        if node.kind == ItemKind::Empty && !node.is_visible() {
             return;
         }
         let name = node.element_id();
@@ -108,7 +109,7 @@ impl<'a> Tree<'a> {
             same_id
                 && match &element.visual {
                     Visual::Builtin(kind) => {
-                        xrack_resources::visual::scene_element(kind).0 == node.kind
+                        xrack_resources::visual::scene_element(*kind).0 == node.kind
                     }
                     Visual::Instance { .. } => true,
                 }
@@ -139,9 +140,9 @@ impl<'a> Tree<'a> {
         };
         let kind = target
             .as_ref()
-            .map_or(node.kind, |(_, element)| match &element.visual {
+            .map_or(node.kind.name(), |(_, element)| match &element.visual {
                 Visual::Instance { component, .. } => component,
-                Visual::Builtin(kind) => kind,
+                Visual::Builtin(kind) => kind.name(),
             });
         let component_source = component
             .as_ref()

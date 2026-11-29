@@ -16,6 +16,7 @@ use xrack_layout::{
     LayoutNode, Point, Size, StyledFragment, StyledSelectionSpans, StyledTextLayout,
     StyledTextLineIndex, StyledTextMeasurements, TextMeasurer, VisualTextLine,
 };
+use xrack_runtime::ItemKind;
 use xrack_runtime::{
     Node, StyledLink, StyledRun, StyledText, TextHorizontalAlignment, TextOverflow, TextStyle,
     TextVerticalAlignment, TextWrap, Value,
@@ -33,7 +34,7 @@ struct LayoutKey {
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct LayoutSettings {
-    kind: &'static str,
+    kind: ItemKind,
     available: [u32; 2],
     font: LayoutFont,
     wrap: u8,
@@ -384,7 +385,9 @@ impl LayoutCache {
         let (family, weight, italic) = system.font_attributes(Some(node));
         let horizontal = match node.properties.get("horizontal-alignment") {
             Some(Value::TextHorizontalAlignment(value)) => *value,
-            _ if matches!(node.kind, "Label" | "StyledText") => TextHorizontalAlignment::Start,
+            _ if matches!(node.kind, ItemKind::Label | ItemKind::StyledText) => {
+                TextHorizontalAlignment::Start
+            }
             _ => TextHorizontalAlignment::Left,
         };
         let vertical = match node.properties.get("vertical-alignment") {
@@ -393,7 +396,7 @@ impl LayoutCache {
         };
         let wrap = match node.properties.get("wrap") {
             Some(Value::TextWrap(value)) => *value,
-            _ if node.kind == "Label" => TextWrap::NoWrap,
+            _ if node.kind == ItemKind::Label => TextWrap::NoWrap,
             _ => TextWrap::WordWrap,
         };
         let overflow = match node.properties.get("overflow") {

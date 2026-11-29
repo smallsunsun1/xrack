@@ -5,6 +5,7 @@ use winit::{
     window::{ResizeDirection, Window},
 };
 use xrack_layout::WindowResizeEdge;
+use xrack_runtime::ItemKind;
 use xrack_runtime::Node;
 
 const MAX_WINDOW_EXTENT: f64 = 16384.0;
@@ -26,7 +27,7 @@ fn window_length(scene: &Node, name: &str) -> Option<f64> {
 
 impl WindowChrome {
     pub fn read(scene: &Node) -> Self {
-        if scene.kind != "Window" {
+        if scene.kind != ItemKind::Window {
             return Self {
                 decorated: true,
                 resizable: true,

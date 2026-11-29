@@ -12,6 +12,9 @@ extern "C" {
 #endif
 
 MLIR_DECLARE_CAPI_DIALECT_REGISTRATION(Xrack, xr);
+MlirAttribute xrackMlirItemKindAttrGet(MlirContext context, uint32_t kind);
+uint32_t xrackMlirGetElementKind(MlirOperation operation);
+void xrackMlirNormalizeElementKinds(MlirModule module);
 MlirType xrackMlirGetType(MlirContext context, MlirStringRef mnemonic,
                           MlirStringRef recordName);
 MlirOperation xrackMlirBuildOp(MlirBlock block, MlirLocation location,

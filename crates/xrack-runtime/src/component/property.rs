@@ -1,8 +1,9 @@
 //! Lazy property bindings with dynamically tracked dependencies.
 use std::{
     cell::{Cell, OnceCell, RefCell},
-    collections::{HashMap, hash_map::Entry},
+    collections::{BTreeMap, HashMap, hash_map::Entry},
     rc::{Rc, Weak},
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 thread_local! {
@@ -493,16 +494,105 @@ impl ChangeSignal {
     }
 }
 
+/// Identity of an element slot for the lifetime of its owning instance.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct MountedItemId(u64);
+
+#[doc(hidden)]
+#[derive(Clone, Debug)]
+pub struct MountedItem {
+    id: MountedItemId,
+    owner: Weak<ItemOwner>,
+}
+
+impl PartialEq for MountedItem {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct ItemLayoutServices {
+    pub(crate) list_rows: Option<crate::ListRowRenderer>,
+    pub(crate) list_sections: Option<crate::ListSectionRenderer>,
+    pub(crate) choice_options: Option<crate::ComboOptionRenderer>,
+}
+
+pub(crate) struct ItemOwner {
+    id: MountedItemId,
+    pub(crate) services: OnceCell<Box<RefCell<ItemLayoutServices>>>,
+    pub(crate) input: OnceCell<Box<RefCell<crate::ItemInputBindings>>>,
+    pub(crate) window: OnceCell<Box<RefCell<Option<Rc<crate::WindowRegistrations>>>>>,
+}
+
+impl MountedItem {
+    pub(crate) fn owner(&self) -> Option<Rc<ItemOwner>> {
+        self.owner.upgrade()
+    }
+
+    pub fn id(&self) -> MountedItemId {
+        self.id
+    }
+
+    pub fn is_live(&self) -> bool {
+        self.owner.strong_count() != 0
+    }
+
+    pub fn publishes(&self, registrations: &Rc<crate::WindowRegistrations>) -> bool {
+        self.owner().is_some_and(|owner| {
+            owner.window.get().is_some_and(|slot| {
+                slot.borrow()
+                    .as_ref()
+                    .is_some_and(|current| Rc::ptr_eq(current, registrations))
+            })
+        })
+    }
+}
+
+/// Owns element identities for a component instance or repeated row.
+#[doc(hidden)]
+#[derive(Default)]
+pub struct ItemMounts(RefCell<BTreeMap<Box<str>, Rc<ItemOwner>>>);
+
+impl ItemMounts {
+    pub(crate) fn item(&self, slot: &str) -> MountedItem {
+        let entry = |owner: &Rc<ItemOwner>| MountedItem {
+            id: owner.id,
+            owner: Rc::downgrade(owner),
+        };
+        if let Some(owner) = self.0.borrow().get(slot) {
+            return entry(owner);
+        }
+        static NEXT_ITEM: AtomicU64 = AtomicU64::new(1);
+        let owner = Rc::new(ItemOwner {
+            id: MountedItemId(NEXT_ITEM.fetch_add(1, Ordering::Relaxed)),
+            services: OnceCell::new(),
+            input: OnceCell::new(),
+            window: OnceCell::new(),
+        });
+        let item = entry(&owner);
+        self.0.borrow_mut().insert(slot.into(), owner);
+        item
+    }
+}
+
 /// A dependency on the lifetime of a component that owns a weak binding.
 #[doc(hidden)]
 #[derive(Default)]
 pub struct ComponentLifetime {
+    item_mounts: ItemMounts,
     loader_mount: OnceCell<crate::LoaderMount>,
     signal: OnceCell<ChangeSignal>,
     pub(crate) weak: crate::event_loop::WeakRegistration,
 }
 
 impl ComponentLifetime {
+    #[doc(hidden)]
+    pub fn item_mounts(&self) -> &ItemMounts {
+        &self.item_mounts
+    }
+
     #[doc(hidden)]
     pub fn loader_mount(&self) -> &crate::LoaderMount {
         self.loader_mount.get_or_init(crate::LoaderMount::default)

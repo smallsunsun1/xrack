@@ -1321,7 +1321,7 @@ impl TableSelection {
             .map_or(0, |header| header.columns.len());
         let multiple = table.boolean("multi-select", false);
         if multiple && table.boolean("drag-select", false) {
-            table.table_selection_drag = Some(self.drag_handle().clone());
+            table.set_table_selection_drag(Some(self.drag_handle().clone()));
         }
         let snapshot = self
             .snapshot(model, current, target, columns, multiple)

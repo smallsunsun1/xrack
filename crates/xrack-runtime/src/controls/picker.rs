@@ -1,3 +1,4 @@
+use crate::ItemKind;
 use crate::{DialogRole, InputRoute, Length, Node, Property};
 use std::cell::{Cell, RefCell};
 
@@ -155,7 +156,7 @@ impl<T: Clone> PickerSession<T> {
 
 pub(crate) fn append_picker_dialog(dialog: &mut Node, picker: Node, can_accept: bool) {
     let mut footer = Node::new("DialogButtonBox", None);
-    let date_or_time = matches!(picker.kind, "Calendar" | "TimePicker");
+    let date_or_time = matches!(picker.kind, ItemKind::Calendar | ItemKind::TimePicker);
     footer.properties.insert("__picker-actions", true.into());
     for (role, property) in [
         (DialogRole::Reject, "cancel-text"),

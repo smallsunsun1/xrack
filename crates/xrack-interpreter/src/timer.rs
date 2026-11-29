@@ -1,4 +1,5 @@
 use crate::*;
+use xrack_runtime::ItemKind;
 use xrack_runtime::{TimerCommand, TimerConfig, TimerRegistration, TimerTick};
 
 impl Instance {
@@ -7,7 +8,7 @@ impl Instance {
     }
 
     fn timer_config(&self, timer: &Element) -> Result<Option<TimerConfig>> {
-        if matches!(timer.visual, Visual::Builtin("FrameAnimation")) {
+        if matches!(timer.visual, Visual::Builtin(ItemKind::FrameAnimation)) {
             return Ok(self.timer_running(timer)?.then(TimerConfig::frame));
         }
         TimerConfig::try_read(

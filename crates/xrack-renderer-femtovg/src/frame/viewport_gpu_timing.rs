@@ -304,12 +304,10 @@ fn sum_passes(frame: u64, passes: Passes, bytes: &[u8], period: f32) -> (Viewpor
                 passes,
             };
             for sample in viewport.samples {
-                sampled |= sample.handle.publish_render_stats_gpu(
-                    sample.revision,
-                    frame,
-                    &stats,
-                    truncated,
-                );
+                if let Some(handle) = sample.target.resolve() {
+                    sampled |=
+                        handle.publish_render_stats_gpu(sample.revision, frame, &stats, truncated);
+                }
             }
             stats
         })

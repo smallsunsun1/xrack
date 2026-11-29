@@ -819,7 +819,7 @@ struct Repeat {
 }
 
 enum Visual {
-    Builtin(&'static str),
+    Builtin(xrack_runtime::ItemKind),
     Instance {
         component: String,
         inputs: BTreeMap<String, Input>,

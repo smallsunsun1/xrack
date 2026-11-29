@@ -8,6 +8,7 @@ use xrack_layout::{
     text_editor_line_bounds, text_editor_viewport,
 };
 use xrack_renderer_femtovg::TextSystem;
+use xrack_runtime::ItemKind;
 use xrack_runtime::{
     LayoutDirection, Node, TextCommand, TextCommandAvailability, TextWrap, combo_editable,
     is_multiline_text_input, is_text_input, spin_editable, text_input_value,
@@ -263,7 +264,7 @@ pub(crate) fn project_text(
     let scroll = input.text_scroll(path);
     let rect = if combo_editable(node) {
         ComboGeometry::for_control(node, rect, direction.unwrap_or_default()).entry
-    } else if node.kind == "SearchField" {
+    } else if node.kind == ItemKind::SearchField {
         xrack_layout::SearchGeometry::with_layout_direction(rect, direction.unwrap_or_default())
             .entry
     } else {

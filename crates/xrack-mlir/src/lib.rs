@@ -43,3 +43,5 @@ pub use aliases::{AliasGraph, AliasGraphs, PropertyEndpoint, canonical_input};
 
 mod operator;
 pub use operator::{BinaryOperator, UnaryOperator};
+
+pub use xrack_syntax::builtins::ItemKind;

@@ -4,6 +4,7 @@ use xrack_renderer_femtovg::{
     Renderer,
     preview::{PointerContact, PreviewScene},
 };
+use xrack_runtime::ItemKind;
 use xrack_runtime::{
     Component, Node, Value, VecModel,
     scene3d::{Mesh3D, SceneCamera},
@@ -40,7 +41,7 @@ fn output_format_supported(gpu: &Renderer, format: wgpu::TextureFormat, blended:
 }
 
 fn viewport<'a>(node: &'a Node, layout: &'a LayoutNode) -> Option<(&'a Node, &'a LayoutNode)> {
-    if node.kind == "SceneView3D" {
+    if node.kind == ItemKind::SceneView3D {
         return Some((node, layout));
     }
     layout
@@ -7418,7 +7419,7 @@ fn authored_morph_surface_updates_sampling_coverage_and_binormals_in_both_backen
             let view = node
                 .children
                 .iter_mut()
-                .find(|child| child.kind == "SceneView3D")
+                .find(|child| child.kind == ItemKind::SceneView3D)
                 .ok_or("missing surface morph viewport")?;
             view.properties.insert("temporal-aa", Value::Bool(true));
             view.properties
@@ -7462,7 +7463,7 @@ fn prepared_scene_models_supply_instanced_particles_and_keep_posed_surface_data(
         let view = node
             .children
             .iter()
-            .find(|child| child.kind == "SceneView3D")
+            .find(|child| child.kind == ItemKind::SceneView3D)
             .ok_or("missing particle viewport")?;
         let Some(Value::SceneParticleEmitters(emitters)) = view.properties.get("particle-emitters")
         else {
@@ -7562,7 +7563,7 @@ fn prepared_scene_models_supply_instanced_particles_and_keep_posed_surface_data(
         let view = node
             .children
             .iter()
-            .find(|child| child.kind == "SceneView3D")
+            .find(|child| child.kind == ItemKind::SceneView3D)
             .ok_or("missing particle viewport")?;
         let Some(Value::SceneParticleEmitters(emitters)) = view.properties.get("particle-emitters")
         else {
@@ -7597,7 +7598,7 @@ fn multiple_particle_instance_models_share_one_stream_in_both_backends() -> Test
         let view = node
             .children
             .iter()
-            .find(|child| child.kind == "SceneView3D")
+            .find(|child| child.kind == ItemKind::SceneView3D)
             .ok_or("missing particle viewport")?;
         let Some(Value::SceneParticleEmitters(emitters)) = view.properties.get("particle-emitters")
         else {
@@ -7618,7 +7619,7 @@ fn multiple_particle_instance_models_share_one_stream_in_both_backends() -> Test
         let view = node
             .children
             .iter_mut()
-            .find(|child| child.kind == "SceneView3D")
+            .find(|child| child.kind == ItemKind::SceneView3D)
             .ok_or("missing particle viewport")?;
         view.prepare_scene_view(true);
         assert_eq!(
@@ -25553,7 +25554,7 @@ fn motion_vectors_track_gltf_skin_and_morph_poses() -> TestResult {
     let input = Interaction::default();
 
     fn configure_view(node: &mut Node, wireframe: bool) -> bool {
-        if node.kind == "SceneView3D" {
+        if node.kind == ItemKind::SceneView3D {
             node.properties.insert("temporal-aa", Value::Bool(true));
             node.properties
                 .insert("temporal-aa-mode", Value::String("motion-vectors".into()));
@@ -28348,7 +28349,7 @@ fn exercise_frustum_culling(
     let view_of = |root: &Node| {
         root.children
             .iter()
-            .find(|node| node.kind == "SceneView3D")
+            .find(|node| node.kind == ItemKind::SceneView3D)
             .cloned()
     };
     paired

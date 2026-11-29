@@ -32,7 +32,8 @@ impl Delivery {
     pub fn matches(&self, scene: &Node) -> bool {
         scene
             .at_path(&self.target.path)
-            .and_then(|node| node.scale_rotate_handle.as_ref())
+            .and_then(|node| node.scale_rotate_handle())
+            .as_ref()
             == Some(&self.target.handle)
     }
 

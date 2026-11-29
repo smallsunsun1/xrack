@@ -1,5 +1,6 @@
 use crate::{LayoutNode, scroll_gesture::SCROLL_FRAME_INTERVAL};
 use std::time::{Duration, Instant};
+use xrack_runtime::ItemKind;
 use xrack_runtime::{
     FlickBoundsBehavior, FlickBoundsMovement, Node, Orientation, Value, ViewportHandle,
 };
@@ -19,7 +20,7 @@ pub(crate) struct ElasticOptions {
 
 impl ElasticOptions {
     pub fn from_node(node: &Node) -> Option<Self> {
-        if node.kind != "Flickable" {
+        if node.kind != ItemKind::Flickable {
             return None;
         }
         let Some(Value::FlickBoundsBehavior(behavior)) = node.properties.get("bounds-behavior")
@@ -228,7 +229,7 @@ impl Overscroll {
         let slot = &mut self.axes[index(axis)];
         let reversed = item.scroll_axis_reversed(axis);
         if slot.as_ref().is_some_and(|lane| {
-            &lane.owner != owner || lane.reversed != reversed || lane.refresh != refresh
+            lane.owner != owner || lane.reversed != reversed || lane.refresh != refresh
         }) && let Some(lane) = slot.take()
         {
             lane.owner.publish_overshoot(axis, 0.0, false);
@@ -316,7 +317,7 @@ impl Overscroll {
             if !item.visible || !item.enabled {
                 return None;
             }
-            if item.viewport_handle() == Some(&lane.owner) {
+            if item.viewport_handle().as_ref() == Some(&lane.owner) {
                 if lane.refresh {
                     return (item.pull_to_refresh
                         && axis == Orientation::Vertical

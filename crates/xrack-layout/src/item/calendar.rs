@@ -1,6 +1,7 @@
 use super::{ArrangeContext, Item, ItemAction, ItemEvent, ItemPaint, ItemRef, MeasureContext};
 use crate::grid::Placement;
 use crate::{LayoutNode, NavigationKey, Point, Rect, Size, TextMeasurer, place_in_direction};
+use xrack_runtime::ItemKind;
 use xrack_runtime::{
     CalendarAction, CalendarHighlight, CalendarHighlightDay, CalendarState, ControlAction, Date,
     LayoutDirection, Node, is_calendar_control,
@@ -28,9 +29,9 @@ impl CalendarPart {
 
     fn from_node(node: &Node) -> Self {
         match node.kind {
-            "MonthGrid" => Self::MonthGrid,
-            "DayOfWeekRow" => Self::DayOfWeekRow,
-            "WeekNumberColumn" => Self::WeekNumberColumn,
+            ItemKind::MonthGrid => Self::MonthGrid,
+            ItemKind::DayOfWeekRow => Self::DayOfWeekRow,
+            ItemKind::WeekNumberColumn => Self::WeekNumberColumn,
             _ => Self::Calendar,
         }
     }
@@ -390,7 +391,7 @@ impl Item for Calendar {
     }
 
     fn arrange(&self, cx: &mut ArrangeContext<'_>) -> Option<Vec<Placement>> {
-        if cx.node.kind != "MonthGrid" {
+        if cx.node.kind != ItemKind::MonthGrid {
             return None;
         }
         cx.node.calendar_cells()?;
@@ -399,7 +400,7 @@ impl Item for Calendar {
                 .children
                 .iter()
                 .map(|child| {
-                    Placement::plain(if child.kind == "CalendarCells" {
+                    Placement::plain(if child.kind == ItemKind::CalendarCells {
                         cx.bounds
                     } else {
                         cx.layout.absolute_child(child, cx.bounds)

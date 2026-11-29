@@ -5,6 +5,7 @@ use std::{
     rc::Rc,
     time::{Duration, Instant},
 };
+use xrack_runtime::ItemKind;
 use xrack_runtime::{LayoutDirection, Node, Orientation, PageIdentity, group_index};
 
 const MAX_INTERRUPTED_LAYERS: usize = 32;
@@ -190,11 +191,10 @@ impl StackTransitions {
             let can_slide = duration > 0
                 && old_layout.bounds == bounds
                 && old_layout.clip == new_layout.clip
-                && (new.kind != "SwipeView"
+                && (new.kind != ItemKind::SwipeView
                     || (old.orientation(), old_layout.layout_direction)
                         == (new.orientation(), new_layout.layout_direction)
-                        && old.swipe_preview.as_ref().map(|preview| &preview.handle)
-                            == new.swipe_preview.as_ref().map(|preview| &preview.handle))
+                        && old.swipe_preview_handle() == new.swipe_preview_handle())
                 && viewport.width > 0.0
                 && viewport.height > 0.0;
             if change.changed {
@@ -249,7 +249,7 @@ struct PageChange {
 impl PageChange {
     fn between(old: &Node, new: &Node, layout: &LayoutNode) -> Option<Self> {
         match new.kind {
-            "StackView" => {
+            ItemKind::StackView => {
                 let (before, after) = old.stack.as_ref().zip(new.stack.as_ref())?;
                 let backward =
                     after.depth() < before.depth() && before.routes().starts_with(after.routes());
@@ -260,7 +260,7 @@ impl PageChange {
                     orientation: Orientation::Horizontal,
                 })
             }
-            "SwipeView" => {
+            ItemKind::SwipeView => {
                 let from = group_index(old);
                 let to = group_index(new);
                 let identity = |node: &Node, slot: Option<usize>| {

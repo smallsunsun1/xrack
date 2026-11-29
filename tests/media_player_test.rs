@@ -2,6 +2,7 @@
 
 use std::{path::Path, time::Instant};
 use xrack_layout::{Interaction, Point, Size, TextMeasurer, layout};
+use xrack_runtime::ItemKind;
 use xrack_runtime::{
     Component, MediaCommand, MediaOptions, MediaQueue, MediaSession, MediaState, Value,
 };
@@ -82,7 +83,12 @@ fn open(path: &Path, autoplay: bool, _: f64) -> Result<Box<dyn MediaSession>, St
 fn tick(queue: &mut MediaQueue, component: &impl Component) {
     let scene = component.render_shared();
     let player = scene.find("player").unwrap();
-    queue.sync(player.media.as_ref());
+    let registrations = player.window_registrations();
+    queue.sync(
+        registrations
+            .as_deref()
+            .and_then(|source| source.media.as_ref()),
+    );
     queue.advance(Instant::now());
 }
 
@@ -372,7 +378,7 @@ fn standalone_mlir_resolves_media_sources_and_subtitles_without_locations() {
                 .chain(root.children())
                 .find(|op| op.attribute("id") == Some(id))
                 .unwrap();
-            assert_eq!(player.attribute("kind"), Some("MediaPlayer"));
+            assert_eq!(player.item_kind(), Some(ItemKind::MediaPlayer));
             assert_eq!(
                 player.exported_runtime_asset_source_file(),
                 Some(declaration)
@@ -434,7 +440,10 @@ fn repeated_media_requires_a_component_for_both_source_and_text_mlir() {
 
     let document = xrack_compiler::parse(source).unwrap();
     let raw = xrack_compiler::mlir::lower(&document, file).unwrap();
-    let malformed = raw.replace("kind = \"Rectangle\"", "kind = \"MediaPlayer\"");
+    let malformed = raw.replace(
+        "kind = #xr.item_kind<Rectangle>",
+        "kind = #xr.item_kind<MediaPlayer>",
+    );
     assert_ne!(raw, malformed);
     let error = xrack_compiler::mlir::Module::parse(&malformed).unwrap_err();
     assert!(error.contains(expected), "{error}");
@@ -459,8 +468,10 @@ fn repeated_media_requires_a_component_for_both_source_and_text_mlir() {
     let app = program.create("App").unwrap();
     let rows = app.list_rows(&[0], 0..2);
     assert_eq!(rows.len(), 2);
-    let first = rows[0].media.as_ref().unwrap();
-    let second = rows[1].media.as_ref().unwrap();
+    let first = rows[0].window_registrations().unwrap();
+    let second = rows[1].window_registrations().unwrap();
+    let first = first.media.as_ref().unwrap();
+    let second = second.media.as_ref().unwrap();
     assert_ne!(first, second);
 }
 
@@ -655,8 +666,8 @@ fn sound_effect_preloads_and_plays_from_button_and_shortcut_in_both_backends() {
                     "sound occupies a scene slot"
                 );
                 let effects = WindowEffects::collect(&scene, &laid_out);
-                assert_eq!(effects.media.len(), 1);
-                queue.sync(effects.media);
+                assert_eq!(effects.media().count(), 1);
+                queue.sync(effects.media());
                 let now = Instant::now();
                 queue.advance(now);
                 let (ready, playing, error, remaining) = state(ui);
@@ -695,7 +706,7 @@ fn sound_effect_preloads_and_plays_from_button_and_shortcut_in_both_backends() {
         // Stop cancels a play queued before the host publishes its first sample.
         let scene = ui.render_shared();
         let laid_out = layout(&scene, size, &mut Text);
-        queue.sync(WindowEffects::collect(&scene, &laid_out).media);
+        queue.sync(WindowEffects::collect(&scene, &laid_out).media());
         assert_eq!(state(ui), (false, false, String::new(), 0));
         assert!(ui.dispatch("confirm", "clicked"));
         assert!(ui.dispatch("cancel", "clicked"));
@@ -706,7 +717,7 @@ fn sound_effect_preloads_and_plays_from_button_and_shortcut_in_both_backends() {
         let layout_index = scene
             .children
             .iter()
-            .position(|node| node.kind == "VerticalLayout")
+            .position(|node| node.kind == ItemKind::VerticalLayout)
             .unwrap();
         let bounds = laid_out.at_path(&[layout_index, 0]).unwrap().bounds;
         input.pointer_move(

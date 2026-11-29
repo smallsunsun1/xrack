@@ -88,7 +88,7 @@ fn surface_node(node: &Node, layout: &LayoutNode) -> bool {
         xrack_layout::item::paint(node),
         xrack_layout::item::ItemPaint::Rectangle
     ) && node.list.is_none()
-        && node.scroll_target.is_none()
+        && node.scroll_target().is_none()
         && layout.table.is_none()
         && !layout.allows_overflow()
 }

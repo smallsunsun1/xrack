@@ -34,6 +34,7 @@ use std::{
 };
 use winit::window::Window;
 use xrack_layout::{Target, TextEdit, TextPosition};
+use xrack_runtime::ItemKind;
 use xrack_runtime::{
     InputPurpose, InputType, KeyboardCapitalization, Node, ReturnKey, TableCellEditor, TextCommand,
     TextCommandAvailability, Value, is_multiline_text_input,
@@ -94,16 +95,18 @@ impl Mode {
             return Self::SignedNumber;
         }
         match (node.kind, node.input_type()) {
-            ("SpinBox", _) if node.int("minimum").is_some_and(|minimum| minimum < 0) => {
+            (ItemKind::SpinBox, _) if node.int("minimum").is_some_and(|minimum| minimum < 0) => {
                 Self::SignedNumber
             }
-            ("DoubleSpinBox", _) if node.number("minimum").is_some_and(|minimum| minimum < 0.0) => {
+            (ItemKind::DoubleSpinBox, _)
+                if node.number("minimum").is_some_and(|minimum| minimum < 0.0) =>
+            {
                 Self::SignedNumber
             }
-            ("SpinBox", _) | (_, InputType::Number) => Self::Integer,
-            ("DoubleSpinBox", _) => Self::Decimal,
+            (ItemKind::SpinBox, _) | (_, InputType::Number) => Self::Integer,
+            (ItemKind::DoubleSpinBox, _) => Self::Decimal,
             (_, InputType::Decimal) => Self::SignedNumber,
-            ("SearchField", _) | (_, InputType::Search) => Self::Search,
+            (ItemKind::SearchField, _) | (_, InputType::Search) => Self::Search,
             (_, InputType::Password) => Self::Password,
             (_, InputType::Email) => Self::Email,
             (_, InputType::Url) => Self::Url,

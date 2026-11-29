@@ -1,5 +1,6 @@
 use crate::label::{LabelPlan, TitleLayout};
 use crate::{LayoutNode, Point, Rect, Size, TextMeasurer, font_size, linear, place_in_direction};
+use xrack_runtime::ItemKind;
 use xrack_runtime::{DrawerEdge, LayoutDirection, Node, is_modal_overlay, is_window_overlay};
 
 const MIN_SCROLLABLE_DIALOG_BODY_HEIGHT: f32 = 44.0;
@@ -91,7 +92,7 @@ pub(crate) fn measured_title_height(
 }
 
 pub(crate) fn bounds(node: &Node, viewport: Rect, text: &mut impl TextMeasurer) -> Rect {
-    if node.kind == "Drawer" {
+    if node.kind == ItemKind::Drawer {
         return drawer_bounds(node, viewport);
     }
     let mut area = viewport.inset(16.0);
@@ -152,7 +153,7 @@ fn picker_width(node: &Node, area: Rect, text: &mut impl TextMeasurer) -> f32 {
     let Some((picker, footer)) = picker_parts(node) else {
         return DEFAULT;
     };
-    if !matches!(picker.kind, "Calendar" | "TimePicker") {
+    if !matches!(picker.kind, ItemKind::Calendar | ItemKind::TimePicker) {
         return DEFAULT;
     }
 
@@ -236,9 +237,12 @@ fn scrollable_dialog_parts(node: &Node) -> Option<(&Node, &Node)> {
     let [body, actions] = node.children.as_slice() else {
         return None;
     };
-    if node.kind != "Dialog"
-        || !matches!(body.kind, "ScrollView" | "Flickable")
-        || !matches!(actions.kind, "DialogButton" | "DialogButtonBox")
+    if node.kind != ItemKind::Dialog
+        || !matches!(body.kind, ItemKind::ScrollView | ItemKind::Flickable)
+        || !matches!(
+            actions.kind,
+            ItemKind::DialogButton | ItemKind::DialogButtonBox
+        )
         || !body.is_visible()
         || !actions.is_visible()
         || linear::item_order(node, body) > linear::item_order(node, actions)
@@ -275,7 +279,7 @@ pub(crate) fn scrollable_dialog_children(
         || body_size.x.max < minimum_width
         || action_width < actions_size.x.min
         || action_width <= 0.0
-        || actions.kind == "DialogButtonBox"
+        || actions.kind == ItemKind::DialogButtonBox
             && !crate::flow::uses_flow(actions)
             && action_width < actions_size.x.preferred
     {
@@ -401,7 +405,7 @@ pub(crate) fn drawer_margin(node: &Node, bounds: Rect) -> f32 {
 
 /// Visual handle within the swipe-sensitive inner edge of an open drawer.
 pub fn drawer_grip(node: &Node, bounds: Rect) -> Option<Rect> {
-    if node.kind != "Drawer" {
+    if node.kind != ItemKind::Drawer {
         return None;
     }
     let margin = drawer_margin(node, bounds);
@@ -472,7 +476,7 @@ pub(crate) fn index_overlays(
         {
             return;
         }
-        if scene.kind == "Drawer"
+        if scene.kind == ItemKind::Drawer
             && scene.boolean("visible", true)
             && layout.enabled
             && scene

@@ -1,3 +1,4 @@
+use crate::ItemKind;
 use crate::{
     Date, ListSelectionKeys, Node, Orientation, Property, TableRows, Time, Value, VecModel,
 };
@@ -156,6 +157,22 @@ struct RowRenderer {
 #[derive(Clone)]
 pub struct ListRowRenderer(Rc<RowRenderer>);
 
+#[doc(hidden)]
+#[derive(Clone, Debug)]
+pub struct ListRowSource(Weak<RowRenderer>);
+
+impl PartialEq for ListRowSource {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.ptr_eq(&other.0)
+    }
+}
+
+impl ListRowSource {
+    pub fn resolve(&self) -> Option<ListRowRenderer> {
+        self.0.upgrade().map(ListRowRenderer)
+    }
+}
+
 impl Node {
     /// Render rows through the virtual view at this path in the current base scene.
     #[doc(hidden)]
@@ -166,11 +183,9 @@ impl Node {
         let end = node
             .list
             .map_or(rows.end, |list| rows.end.min(list.row_count));
-        node.list_row_renderer
-            .as_ref()
-            .map_or_else(Vec::new, |renderer| {
-                renderer.render_in_scene(node, rows.start..end, &TableColumnWindow::default())
-            })
+        node.list_row_renderer().map_or_else(Vec::new, |renderer| {
+            renderer.render_in_scene(node, rows.start..end, &TableColumnWindow::default())
+        })
     }
 
     /// Recover the visual index, source key and delegate from a prepared row.
@@ -183,6 +198,10 @@ impl Node {
 }
 
 impl ListRowRenderer {
+    pub fn downgrade(&self) -> ListRowSource {
+        ListRowSource(Rc::downgrade(&self.0))
+    }
+
     pub fn new(rows: impl Fn(Range<usize>) -> Vec<Node> + 'static) -> Self {
         Self::with_columns(move |range, _| rows(range))
     }
@@ -420,7 +439,7 @@ impl ListMetrics {
                 .visible_index(node.int("current-key")?)
                 .map(|index| index as i64);
         }
-        node.int(if node.kind == "TableView" {
+        node.int(if node.kind == ItemKind::TableView {
             "current-row"
         } else {
             "current-index"
@@ -678,7 +697,7 @@ fn standard_list_rows_at<T: Clone + PartialEq>(
         .filter_map(|index| {
             let value = model.row(index)?;
             let key = model.row_key(index)?;
-            let mut item = Node::new("StandardListItem", None);
+            let mut item = Node::new(ItemKind::StandardListItem, None);
             item.set_row_key(Some(key));
             item.properties.insert("text", label(value).into());
             Some(item)
@@ -1152,7 +1171,7 @@ fn standard_table_rows_at<T, const COLUMNS: usize>(
 }
 
 fn projected_table_row(key: RowKey, header: Option<String>) -> Node {
-    let mut row = Node::new("TableRow", None);
+    let mut row = Node::new(ItemKind::TableRow, None);
     row.set_row_key(Some(key));
     if let Some(header) = header {
         row.properties.insert("row-header-text", header.into());
@@ -1161,7 +1180,7 @@ fn projected_table_row(key: RowKey, header: Option<String>) -> Node {
 }
 
 fn projected_table_cell(text: String, editor: Option<TableCellEditor>) -> Node {
-    let mut cell = Node::new("TableCell", None);
+    let mut cell = Node::new(ItemKind::TableCell, None);
     cell.properties.insert("text", text.into());
     if editor.is_some() {
         cell.properties.insert("editable", true.into());
@@ -1343,7 +1362,7 @@ mod tests {
         let model = VecModel::from(vec![1_i64, 2, 3]);
         let stamp = model.structure_stamp();
         let render = |index| {
-            let mut node = Node::new("Label", None);
+            let mut node = Node::new(ItemKind::Label, None);
             node.properties.insert("value", model.item(index).into());
             Ok::<_, std::convert::Infallible>(node)
         };

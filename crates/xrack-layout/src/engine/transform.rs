@@ -1,6 +1,7 @@
 use crate::{Point, Rect};
 use nalgebra::{Matrix2, Vector2};
 use std::marker::PhantomData;
+use xrack_runtime::ItemKind;
 use xrack_runtime::{Length, Node, Point2D, Value, is_window_overlay};
 
 /// The logical coordinates in which a node's layout geometry was calculated.
@@ -188,14 +189,14 @@ impl Transform2D<LayoutSpace, LayoutSpace> {
         if is_window_overlay(node.kind)
             || matches!(
                 node.kind,
-                "Window"
-                    | "Menu"
-                    | "MenuItem"
-                    | "MenuSeparator"
-                    | "Tooltip"
-                    | "Tab"
-                    | "TabButton"
-                    | "TableColumn"
+                ItemKind::Window
+                    | ItemKind::Menu
+                    | ItemKind::MenuItem
+                    | ItemKind::MenuSeparator
+                    | ItemKind::Tooltip
+                    | ItemKind::Tab
+                    | ItemKind::TabButton
+                    | ItemKind::TableColumn
             )
         {
             return Self::IDENTITY;

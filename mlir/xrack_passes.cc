@@ -1718,9 +1718,10 @@ bool canMaterializeState(StateSetOp state) {
   auto element = dyn_cast<ElementOp>(owner);
   if (!element)
     return false;
-  auto kind = element.getKind();
-  return (kind == "Rectangle" && name == "background") ||
-         ((kind == "Text" || kind == "Label") && (name == "text" || name == "color"));
+  auto kind = element.getItemKind();
+  return (kind == ItemKind::Rectangle && name == "background") ||
+         ((kind == ItemKind::Text || kind == ItemKind::Label) &&
+          (name == "text" || name == "color"));
 }
 
 template <typename Binding>

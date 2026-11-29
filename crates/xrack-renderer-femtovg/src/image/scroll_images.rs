@@ -7,6 +7,7 @@ use crate::{
 use femtovg::{ImageId, Quad};
 use std::rc::Rc;
 use xrack_layout::{LayoutNode, Rect};
+use xrack_runtime::ItemKind;
 use xrack_runtime::{Node, SharedNodeIdentity};
 
 const MAX_PLACEMENT_DEPTH: usize = 8;
@@ -106,10 +107,15 @@ impl ScrollImages {
     pub(crate) fn has_layered_viewport(&mut self, root: &Node) -> bool {
         fn contains_viewport(node: &Node, depth: usize) -> bool {
             match node.kind {
-                "Flickable" | "ScrollView" => {
+                ItemKind::Flickable | ItemKind::ScrollView => {
                     (MIN_IMAGE_INSTANCES..=MAX_IMAGE_INSTANCES).contains(&node.children.len())
                 }
-                "Rectangle" | "HorizontalLayout" | "VerticalLayout" | "GridLayout" if depth > 0 => {
+                ItemKind::Rectangle
+                | ItemKind::HorizontalLayout
+                | ItemKind::VerticalLayout
+                | ItemKind::GridLayout
+                    if depth > 0 =>
+                {
                     node.children
                         .iter()
                         .any(|child| contains_viewport(child, depth - 1))
@@ -124,7 +130,7 @@ impl ScrollImages {
             return *candidate;
         }
         // A sole viewport still uses the direct window image path.
-        let candidate = !matches!(root.children.as_slice(), [node] if matches!(node.kind, "ScrollView" | "Flickable"))
+        let candidate = !matches!(root.children.as_slice(), [node] if matches!(node.kind, ItemKind::ScrollView | ItemKind::Flickable))
             && root
                 .children
                 .iter()
@@ -233,7 +239,7 @@ impl Capture {
             {
                 return Ok(false);
             }
-            let image = child.kind == "Image";
+            let image = child.kind == ItemKind::Image;
             let background = child.color("background").filter(|_| {
                 crate::rectangle::plain_surface(child, item)
                     && child.opacity() == 1.0

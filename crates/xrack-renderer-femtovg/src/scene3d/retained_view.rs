@@ -5,7 +5,7 @@ use std::{
     sync::{Arc, Weak},
 };
 
-use xrack_runtime::{GeometryHandle, Node, RowKey, SharedNodeIdentity, Value};
+use xrack_runtime::{GeometryTarget, Node, RowKey, SharedNodeIdentity, Value};
 
 use crate::transient_textures::{bytes, create_render_texture, render_bytes};
 
@@ -55,25 +55,24 @@ pub(crate) struct ViewSize {
 
 #[derive(Default)]
 pub(crate) struct TextureSizeObservations {
-    pending: Vec<(GeometryHandle, [u32; 2], bool)>,
-    exported: Vec<GeometryHandle>,
+    pending: Vec<(GeometryTarget, [u32; 2], bool)>,
+    exported: Vec<GeometryTarget>,
 }
 
 impl TextureSizeObservations {
     pub fn record(&mut self, node: &Node, size: [u32; 2], exported: bool) {
-        for handle in node
-            .geometry_handle
-            .iter()
-            .chain(node.instance_geometry_handle.iter())
-        {
-            if !handle.observes_scene_texture_size() {
+        for target in node.geometry_targets() {
+            if !target
+                .resolve()
+                .is_some_and(|handle| handle.observes_scene_texture_size())
+            {
                 continue;
             }
-            if let Some(entry) = self.pending.iter_mut().find(|entry| &entry.0 == handle) {
+            if let Some(entry) = self.pending.iter_mut().find(|entry| &entry.0 == target) {
                 entry.1 = size;
                 entry.2 = exported;
             } else {
-                self.pending.push((handle.clone(), size, exported));
+                self.pending.push((target.clone(), size, exported));
             }
         }
     }
@@ -90,15 +89,20 @@ impl TextureSizeObservations {
             |old| match self.pending.iter().find(|entry| &entry.0 == old) {
                 Some((_, _, exported)) => *exported,
                 None => {
-                    changed |= old.publish_scene_texture_size([0; 2]);
+                    changed |= old
+                        .resolve()
+                        .is_some_and(|handle| handle.publish_scene_texture_size([0; 2]));
                     false
                 }
             },
         );
-        for (handle, extent, exported) in self.pending.drain(..) {
+        for (target, extent, exported) in self.pending.drain(..) {
+            let Some(handle) = target.resolve() else {
+                continue;
+            };
             changed |= handle.publish_scene_texture_size(extent);
-            if exported && !self.exported.contains(&handle) {
-                self.exported.push(handle);
+            if exported && !self.exported.contains(&target) {
+                self.exported.push(target);
             }
         }
         changed

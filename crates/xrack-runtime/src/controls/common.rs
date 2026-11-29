@@ -1,3 +1,4 @@
+use crate::ItemKind;
 use crate::{
     DecimalSpinRange, InputRoute, ListModel, Node, Property, RoutedEvent, RowKey, SpinDecimal,
     TableRows, Value,
@@ -479,12 +480,12 @@ pub enum ControlAction {
     },
 }
 
-pub fn is_modal_overlay(kind: &str) -> bool {
-    matches!(kind, "Dialog" | "Drawer")
+pub fn is_modal_overlay(kind: ItemKind) -> bool {
+    matches!(kind, ItemKind::Dialog | ItemKind::Drawer)
 }
 
-pub fn is_window_overlay(kind: &str) -> bool {
-    is_modal_overlay(kind) || kind == "PopupWindow"
+pub fn is_window_overlay(kind: ItemKind) -> bool {
+    is_modal_overlay(kind) || kind == ItemKind::PopupWindow
 }
 
 /// A swipe may reveal a panel only if it was visible in the displayed scene
@@ -495,7 +496,7 @@ pub fn try_prepare_swipe_side<E>(
     side: SwipeSide,
     input: InputRoute<'_>,
     current: impl FnOnce() -> Result<SwipeSide, E>,
-    panel_visible: impl FnOnce(&str) -> Result<bool, E>,
+    panel_visible: impl FnOnce(ItemKind) -> Result<bool, E>,
 ) -> Result<bool, E> {
     crate::property::watch_reads(|reads| {
         if !input.is_current()
@@ -520,7 +521,7 @@ pub fn prepare_swipe_side(
     side: SwipeSide,
     input: InputRoute<'_>,
     current: impl FnOnce() -> SwipeSide,
-    panel_visible: impl FnOnce(&str) -> bool,
+    panel_visible: impl FnOnce(ItemKind) -> bool,
 ) -> bool {
     try_prepare_swipe_side(
         node,
@@ -577,8 +578,8 @@ pub fn set_overlay_open(
 }
 
 #[doc(hidden)]
-pub fn is_pane(kind: &str) -> bool {
-    matches!(kind, "Pane" | "ControlFrame")
+pub fn is_pane(kind: ItemKind) -> bool {
+    matches!(kind, ItemKind::Pane | ItemKind::ControlFrame)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -886,11 +887,11 @@ pub enum SwipeSide {
 }
 
 impl SwipeSide {
-    pub fn panel(self) -> Option<&'static str> {
+    pub fn panel(self) -> Option<ItemKind> {
         match self {
             Self::Closed => None,
-            Self::Left => Some("SwipeLeft"),
-            Self::Right => Some("SwipeRight"),
+            Self::Left => Some(ItemKind::SwipeLeft),
+            Self::Right => Some(ItemKind::SwipeRight),
         }
     }
 }
@@ -1051,17 +1052,21 @@ impl StandardButtonKind {
 }
 
 pub fn dialog_button_action(node: &Node) -> Option<ControlAction> {
-    if node.kind == "DialogButton" {
+    if node.kind == ItemKind::DialogButton {
         return Some(ControlAction::Dialog(node.dialog_role()));
     }
     node.standard_button_kind()
         .map(StandardButtonKind::dialog_action)
 }
 
-pub fn is_button(kind: &str) -> bool {
+pub fn is_button(kind: ItemKind) -> bool {
     matches!(
         kind,
-        "Button" | "ToolButton" | "RoundButton" | "DialogButton" | "DelayButton"
+        ItemKind::Button
+            | ItemKind::ToolButton
+            | ItemKind::RoundButton
+            | ItemKind::DialogButton
+            | ItemKind::DelayButton
     )
 }
 
@@ -1117,8 +1122,8 @@ pub fn button_text(node: &Node) -> &str {
             return kind.label();
         }
         match (node.kind, node.dialog_role()) {
-            ("DialogButton", DialogRole::Accept) => "OK",
-            ("DialogButton", DialogRole::Reject) => "Cancel",
+            (ItemKind::DialogButton, DialogRole::Accept) => "OK",
+            (ItemKind::DialogButton, DialogRole::Reject) => "Cancel",
             _ => "",
         }
     })
@@ -1266,7 +1271,7 @@ pub fn try_prepare_spin_view<T, E>(
     mut read: impl FnMut(&str) -> Result<Option<Value>, E>,
     prepare: impl FnOnce() -> Result<Option<T>, E>,
 ) -> Result<Option<T>, E> {
-    let decimal = node.kind == "DoubleSpinBox";
+    let decimal = node.kind == ItemKind::DoubleSpinBox;
     let commit = matches!(
         action,
         SpinAction::Commit(_)
@@ -1345,8 +1350,8 @@ pub fn prepare_spin_view<T>(
     .unwrap_or_else(|error| match error {})
 }
 
-pub fn is_spin_box(kind: &str) -> bool {
-    matches!(kind, "SpinBox" | "DoubleSpinBox")
+pub fn is_spin_box(kind: ItemKind) -> bool {
+    matches!(kind, ItemKind::SpinBox | ItemKind::DoubleSpinBox)
 }
 
 pub fn spin_editable(node: &Node) -> bool {
@@ -1354,7 +1359,7 @@ pub fn spin_editable(node: &Node) -> bool {
 }
 
 pub fn spin_text(node: &Node) -> String {
-    if node.kind == "DoubleSpinBox" {
+    if node.kind == ItemKind::DoubleSpinBox {
         DecimalSpinRange::from_node(node).display()
     } else {
         SpinRange::from_node(node).value().to_string()
@@ -1362,7 +1367,7 @@ pub fn spin_text(node: &Node) -> String {
 }
 
 pub fn combo_editable(node: &Node) -> bool {
-    node.kind == "ComboBox" && node.boolean("editable", false)
+    node.kind == ItemKind::ComboBox && node.boolean("editable", false)
 }
 
 pub fn text_input_value(node: &Node) -> &str {
@@ -1377,7 +1382,7 @@ pub fn text_input_value(node: &Node) -> &str {
 /// Suggestions can be tagged with the query that produced them.
 pub fn search_suggestions(node: &Node) -> &[String] {
     let text = text_input_value(node);
-    if node.kind != "SearchField"
+    if node.kind != ItemKind::SearchField
         || node.boolean("read-only", false)
         || text.is_empty()
         || node
@@ -1423,22 +1428,22 @@ pub fn page_indicator_step(node: &Node, forward: bool) -> Option<usize> {
 }
 
 /// Resolve an eligible option without giving each option independent selection state.
-fn navigation_item_kind(kind: &str) -> Option<&'static str> {
+fn navigation_item_kind(kind: ItemKind) -> Option<ItemKind> {
     match kind {
-        "TabWidget" => Some("Tab"),
-        "TabBar" => Some("TabButton"),
-        "SwipeView" => Some("SwipePage"),
+        ItemKind::TabWidget => Some(ItemKind::Tab),
+        ItemKind::TabBar => Some(ItemKind::TabButton),
+        ItemKind::SwipeView => Some(ItemKind::SwipePage),
         _ => None,
     }
 }
 
-fn group_item_available(item: &Node, expected: &str) -> bool {
+fn group_item_available(item: &Node, expected: ItemKind) -> bool {
     item.kind == expected && item.boolean("visible", true) && item.boolean("enabled", true)
 }
 
 pub fn group_item(node: &Node, index: usize) -> Option<&Node> {
-    let expected = if node.kind == "RadioGroup" {
-        "RadioButton"
+    let expected = if node.kind == ItemKind::RadioGroup {
+        ItemKind::RadioButton
     } else {
         navigation_item_kind(node.kind)?
     };
@@ -1448,12 +1453,12 @@ pub fn group_item(node: &Node, index: usize) -> Option<&Node> {
 }
 
 fn navigation_index(
-    kind: &str,
+    kind: ItemKind,
     requested: Option<&str>,
     index: Option<i64>,
     items: &[Node],
 ) -> Option<usize> {
-    if kind == "StackLayout" {
+    if kind == ItemKind::StackLayout {
         return match requested {
             Some(value) => {
                 resolve_navigation_value(value, items.iter().map(|item| item.text("value")))
@@ -1473,7 +1478,7 @@ fn navigation_index(
                 .map(|item| eligible(item).then(|| item.text("value")).flatten()),
         );
     }
-    if kind == "TabWidget" {
+    if kind == ItemKind::TabWidget {
         let slot = usize::try_from(index.unwrap_or(0)).ok()?;
         return items.get(slot).filter(|item| eligible(item)).map(|_| slot);
     }
@@ -1484,7 +1489,7 @@ fn navigation_index(
 pub fn tab_is_closable(group: &Node, item: &Node) -> bool {
     matches!(
         (group.kind, item.kind),
-        ("TabBar", "TabButton") | ("TabWidget", "Tab")
+        (ItemKind::TabBar, ItemKind::TabButton) | (ItemKind::TabWidget, ItemKind::Tab)
     ) && item.boolean("closable", group.boolean("tabs-closable", false))
 }
 
@@ -1597,7 +1602,7 @@ impl TabMove {
 impl Node {
     #[doc(hidden)]
     pub fn tab_move(&self, from: usize, to: usize) -> Option<TabMove> {
-        if !matches!(self.kind, "TabBar" | "TabWidget")
+        if !matches!(self.kind, ItemKind::TabBar | ItemKind::TabWidget)
             || !self.boolean("reorderable", false)
             || from == to
         {
@@ -1681,7 +1686,7 @@ impl Node {
         let scope = blocks.len() as u64 + 1;
         Rc::make_mut(blocks).push(RadioOptionBlock { end, stamp });
         for (row, option) in self.children[start..end].iter_mut().enumerate() {
-            if option.kind == "RadioButton" {
+            if option.kind == ItemKind::RadioButton {
                 // Keep both anonymous fixed options and repeat rows identifiable after a reflow.
                 option.row_key.get_or_insert(crate::RowKey {
                     model: 0,
@@ -1757,9 +1762,11 @@ pub fn try_prepare_group_selection_with_model<M, E>(
     let Some(shown) = group_item(node, index) else {
         return Ok(None);
     };
-    let by_navigation_value = matches!(node.kind, "TabBar" | "TabWidget" | "SwipeView")
-        && node.text("current-value").is_some();
-    let read_value = node.kind == "RadioGroup" || by_navigation_value;
+    let by_navigation_value = matches!(
+        node.kind,
+        ItemKind::TabBar | ItemKind::TabWidget | ItemKind::SwipeView
+    ) && node.text("current-value").is_some();
+    let read_value = node.kind == ItemKind::RadioGroup || by_navigation_value;
     let mut sample = None;
     if !route.checks_availability() {
         sample = model()?;
@@ -1797,7 +1804,7 @@ pub fn try_prepare_group_selection_with_model<M, E>(
             let current = usize::try_from(current).ok();
             if current == Some(index) {
                 true
-            } else if matches!(node.kind, "TabBar" | "SwipeView") {
+            } else if matches!(node.kind, ItemKind::TabBar | ItemKind::SwipeView) {
                 let mut selected = false;
                 let valid_current = if let Some(current) = current {
                     option(current, false)?.is_some()
@@ -1867,7 +1874,7 @@ pub fn prepare_group_selection(
 pub enum PageIdentity {
     Row(RowKey),
     Named(Arc<str>),
-    Slot(usize, &'static str),
+    Slot(usize, ItemKind),
 }
 
 impl PageIdentity {
@@ -1923,7 +1930,8 @@ impl SwipePreviewHandle {
         let request = self.0.get(|| None)?;
         let available = |(slot, id): &(usize, PageIdentity)| {
             pages.get(*slot).is_some_and(|page| {
-                group_item_available(page, "SwipePage") && PageIdentity::of(page, *slot) == *id
+                group_item_available(page, ItemKind::SwipePage)
+                    && PageIdentity::of(page, *slot) == *id
             })
         };
         (active == Some(request.from.0)
@@ -1937,14 +1945,14 @@ impl SwipePreviewHandle {
 #[doc(hidden)]
 #[derive(Clone, Debug, PartialEq)]
 pub struct SwipePreview {
-    pub handle: SwipePreviewHandle,
     pub page: Option<(usize, Node)>,
 }
 
 impl Node {
     #[doc(hidden)]
     pub fn enable_swipe_preview(&mut self, handle: SwipePreviewHandle) {
-        self.swipe_preview = Some(Box::new(SwipePreview { handle, page: None }));
+        self.set_swipe_preview_handle(Some(handle));
+        self.swipe_preview = Some(Box::new(SwipePreview { page: None }));
     }
 }
 
@@ -1955,7 +1963,7 @@ impl Node {
         source: impl FnOnce() -> Result<Rc<M>, E>,
         render: impl FnOnce(&Rc<M>) -> Result<Vec<Node>, E>,
     ) -> Result<(), E> {
-        let radio = self.kind == "RadioGroup";
+        let radio = self.kind == ItemKind::RadioGroup;
         let mut stamp = None;
         let options = crate::try_render_rows_from_source(
             || {
@@ -2029,10 +2037,7 @@ impl Node {
         let visible = self.is_visible();
         let kind = self.kind;
         let mut stamp = None;
-        let preview_handle = self
-            .swipe_preview
-            .as_ref()
-            .map(|preview| preview.handle.clone());
+        let preview_handle = self.swipe_preview_handle();
         let mut painted = None;
         let pages = crate::try_render_rows_from_source(
             || {
@@ -2115,7 +2120,7 @@ impl Node {
 }
 
 pub fn group_index(node: &Node) -> Option<usize> {
-    if node.kind == "StackLayout" || navigation_item_kind(node.kind).is_some() {
+    if node.kind == ItemKind::StackLayout || navigation_item_kind(node.kind).is_some() {
         return navigation_index(
             node.kind,
             node.text("current-value"),
@@ -2123,7 +2128,7 @@ pub fn group_index(node: &Node) -> Option<usize> {
             &node.children,
         );
     }
-    if node.kind == "RadioGroup" {
+    if node.kind == ItemKind::RadioGroup {
         let mut selection = node.text("current-value").map_or_else(
             || crate::ButtonGroupSelection::Index(node.int("current-index").unwrap_or(-1)),
             |value| crate::ButtonGroupSelection::Value(value.to_owned()),
@@ -2143,7 +2148,7 @@ impl Node {
         &mut self,
         mount: impl FnOnce(usize, &mut Node) -> T,
     ) -> Option<T> {
-        if self.kind != "SwipeView" || !self.is_visible() {
+        if self.kind != ItemKind::SwipeView || !self.is_visible() {
             return None;
         }
         let index = group_index(self)?;
@@ -2160,9 +2165,8 @@ impl Node {
         let active = self.is_visible().then(|| group_index(self)).flatten();
         let mut painted = None;
         if let Some(slot) = self
-            .swipe_preview
-            .as_ref()
-            .and_then(|preview| preview.handle.slot(active, &self.children))
+            .swipe_preview_handle()
+            .and_then(|handle| handle.slot(active, &self.children))
             && let Some(mut page) = self.children.get(slot).cloned()
         {
             mount(slot, &mut page)?;

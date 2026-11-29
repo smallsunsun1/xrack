@@ -1,8 +1,8 @@
-// RAW: "xr.element"() <{{.*}}kind = "FrameAnimation"
+// RAW: "xr.element"() <{{.*}}kind = #xr.item_kind<FrameAnimation>
 // RAW: "xr.handler"() <{name = "triggered"
 // CHECK: "xr.callback"() <{name = "restart-motion"
 // CHECK: "xr.timer_command"() <{command = "restart"
-// CHECK: "xr.element"() <{{.*}}kind = "FrameAnimation"
+// CHECK: "xr.element"() <{{.*}}kind = #xr.item_kind<FrameAnimation>
 // CHECK: "xr.handler"() <{name = "triggered"
 // CHECK: "xr.param"() <{value = "delta"}> : () -> !xr.float
 // CHECK: "xr.physics_function"{{.*}}value = "advance"{{.*}} -> !xr.int

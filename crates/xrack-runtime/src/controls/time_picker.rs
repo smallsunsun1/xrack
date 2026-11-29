@@ -1,3 +1,4 @@
+use crate::ItemKind;
 use crate::{
     ControlAction, DialogRole, InputRoute, Node, Tumbler, TumblerItems, VecModel,
     picker::{PickerSession, append_picker_dialog},
@@ -146,7 +147,7 @@ impl TimePickerOptions {
         for slot in 0..4 {
             let wheel = if let Some((label, model, index)) = self.wheel(time, slot) {
                 let mut wheel = Node::new("Tumbler", None);
-                wheel.tumbler_items = Some(model);
+                wheel.set_tumbler_source(Some(model));
                 wheel
                     .properties
                     .insert("accessible-name", label.to_owned().into());
@@ -172,8 +173,8 @@ impl TimePickerOptions {
         let time = time.normalized();
         let (_, model, current) = self.wheel(time, slot)?;
         let index_value = i64::try_from(index).ok()?;
-        if node.kind != "Tumbler"
-            || node.tumbler_items.as_ref() != Some(&model)
+        if node.kind != ItemKind::Tumbler
+            || node.tumbler_items().as_ref() != Some(&model)
             || node.int("current-index") != Some(current)
             || Tumbler::from_node(node).row_key(index) != Some(row)
             || index_value == current
@@ -218,7 +219,7 @@ impl TimePickerOptions {
         let ControlAction::PickTumbler { index, row } = action else {
             return Ok(None);
         };
-        if node.kind != "Tumbler"
+        if node.kind != ItemKind::Tumbler
             || Tumbler::from_node(node).row_key(index) != Some(row)
             || !input.is_current()
         {

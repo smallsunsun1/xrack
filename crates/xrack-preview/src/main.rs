@@ -16,6 +16,7 @@ use xrack_renderer_femtovg::{
     Renderer,
     preview::{PointerContact, PreviewScene},
 };
+use xrack_runtime::ItemKind;
 use xrack_runtime::{CursorShape, KeyEvent, KeyModifiers, PointerButton, PointerEvent};
 
 #[derive(Deserialize)]
@@ -358,7 +359,7 @@ fn inspect_nodes(
         }
         let rect = layout.visible_window_bounds(bounds);
         elements.push(InspectedElement {
-            kind: node.kind,
+            kind: node.kind.name(),
             id: node.element_id().map(str::to_owned),
             bounds: [rect.x, rect.y, rect.width, rect.height],
             tab_close_bounds: layout.tab_close.and_then(|close| {
@@ -375,7 +376,13 @@ fn inspect_nodes(
             label: (!node.is_password())
                 .then(|| {
                     node.text("accessible-name")
-                        .or_else(|| node.text(if node.kind == "Tab" { "title" } else { "text" }))
+                        .or_else(|| {
+                            node.text(if node.kind == ItemKind::Tab {
+                                "title"
+                            } else {
+                                "text"
+                            })
+                        })
                         .map(|text| text.chars().take(160).collect())
                 })
                 .flatten(),

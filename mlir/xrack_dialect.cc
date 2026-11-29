@@ -23,6 +23,11 @@
 #define GET_TYPEDEF_CLASSES
 #include "mlir/XrackTypes.cpp.inc"
 
+#include "mlir/XrackEnums.cpp.inc"
+
+#define GET_ATTRDEF_CLASSES
+#include "mlir/XrackAttrs.cpp.inc"
+
 #define GET_OP_CLASSES
 #include "mlir/XrackOps.cpp.inc"
 
@@ -30,6 +35,10 @@ namespace xrack::dialect {
 using namespace ::mlir;
 
 void XrackDialect::initialize() {
+  addAttributes<
+#define GET_ATTRDEF_LIST
+#include "mlir/XrackAttrs.cpp.inc"
+      >();
   addTypes<
 #define GET_TYPEDEF_LIST
 #include "mlir/XrackTypes.cpp.inc"
@@ -144,26 +153,29 @@ static bool geometryProperty(llvm::StringRef name) {
       .Default(false);
 }
 
-static bool isPane(llvm::StringRef kind) {
-  return kind == "Pane" || kind == "ControlFrame";
+static bool isPane(ItemKind kind) {
+  return kind == ItemKind::Pane || kind == ItemKind::ControlFrame;
 }
 
-static bool isTextSubmissionRule(llvm::StringRef kind, llvm::StringRef name) {
-  bool singleLine = kind == "TextInput" || kind == "LineEdit";
-  return ((singleLine || kind == "TextEdit" || kind == "TextArea") &&
+static bool isTextSubmissionRule(ItemKind kind, llvm::StringRef name) {
+  bool singleLine = kind == ItemKind::TextInput || kind == ItemKind::LineEdit;
+  return ((singleLine || kind == ItemKind::TextEdit ||
+           kind == ItemKind::TextArea) &&
           (name == "minimum-length" || name == "submit-when")) ||
          (singleLine && (name == "minimum-value" || name == "maximum-value" ||
                          name == "decimals"));
 }
 
-static bool isTextEditor(llvm::StringRef kind) {
-  return llvm::StringSwitch<bool>(kind)
-      .Cases({"TextInput", "LineEdit", "TextEdit", "TextArea", "SearchField", "ComboBox"}, true)
-      .Default(false);
+static bool isTextEditor(ItemKind kind) {
+  return llvm::is_contained(
+      std::initializer_list{ItemKind::TextInput, ItemKind::LineEdit,
+                            ItemKind::TextEdit, ItemKind::TextArea,
+                            ItemKind::SearchField, ItemKind::ComboBox},
+      kind);
 }
 
-static bool validTextEditorAppearance(llvm::StringRef kind,
-                                      llvm::StringRef name, Type type) {
+static bool validTextEditorAppearance(ItemKind kind, llvm::StringRef name,
+                                      Type type) {
   if (name == "placeholder-text-color")
     return isTextEditor(kind) && isa<ColorType>(type);
   if (isTextEditor(kind) &&
@@ -175,8 +187,8 @@ static bool validTextEditorAppearance(llvm::StringRef kind,
   return true;
 }
 
-static bool isTextCommandProperty(llvm::StringRef kind, llvm::StringRef name) {
-  if (kind == "StyledText")
+static bool isTextCommandProperty(ItemKind kind, llvm::StringRef name) {
+  if (kind == ItemKind::StyledText)
     return name == "can-copy";
   return isTextEditor(kind) &&
          llvm::StringSwitch<bool>(name)
@@ -184,33 +196,40 @@ static bool isTextCommandProperty(llvm::StringRef kind, llvm::StringRef name) {
              .Default(false);
 }
 
-static bool isTextSelectionProperty(llvm::StringRef kind, llvm::StringRef name) {
-  return (isTextEditor(kind) || kind == "StyledText") &&
+static bool isTextSelectionProperty(ItemKind kind, llvm::StringRef name) {
+  return (isTextEditor(kind) || kind == ItemKind::StyledText) &&
          llvm::StringSwitch<bool>(name)
-             .Cases({"cursor-offset", "selection-start-offset", "selection-end-offset", "selected-text"}, true)
+             .Cases({"cursor-offset", "selection-start-offset",
+                     "selection-end-offset", "selected-text"},
+                    true)
              .Default(false);
 }
 
-static bool isWindow(llvm::StringRef kind) {
-  return kind == "Window" || kind == "ApplicationWindow";
+static bool isWindow(ItemKind kind) {
+  return kind == ItemKind::Window || kind == ItemKind::ApplicationWindow;
 }
 
-static bool validApplicationWindowBinding(llvm::StringRef kind, llvm::StringRef name, Type type) {
-  return kind != "ApplicationWindow" ||
-      !llvm::StringSwitch<bool>(name)
-          .Cases({"padding", "padding-left", "padding-right", "padding-top", "padding-bottom", "spacing"}, true)
-          .Default(false) ||
-      isa<LengthType>(type);
+static bool validApplicationWindowBinding(ItemKind kind, llvm::StringRef name,
+                                          Type type) {
+  return kind != ItemKind::ApplicationWindow ||
+         !llvm::StringSwitch<bool>(name)
+              .Cases({"padding", "padding-left", "padding-right", "padding-top",
+                      "padding-bottom", "spacing"},
+                     true)
+              .Default(false) ||
+         isa<LengthType>(type);
 }
 
-static bool isPushButton(llvm::StringRef kind) {
-  return kind == "Button" || kind == "ToolButton" || kind == "RoundButton";
+static bool isPushButton(ItemKind kind) {
+  return kind == ItemKind::Button || kind == ItemKind::ToolButton ||
+         kind == ItemKind::RoundButton;
 }
 
-static bool validButtonGeometryBinding(llvm::StringRef kind, llvm::StringRef name, Type type) {
+static bool validButtonGeometryBinding(ItemKind kind, llvm::StringRef name,
+                                       Type type) {
   if (name == "radius")
-    return kind == "RoundButton" && isa<LengthType>(type);
-  if (kind != "ToolSeparator")
+    return kind == ItemKind::RoundButton && isa<LengthType>(type);
+  if (kind != ItemKind::ToolSeparator)
     return true;
   if (name == "orientation")
     return isa<OrientationType>(type);
@@ -221,7 +240,7 @@ static bool validButtonGeometryBinding(llvm::StringRef kind, llvm::StringRef nam
   return true;
 }
 
-static bool validPaneBinding(llvm::StringRef kind, llvm::StringRef name, Type type) {
+static bool validPaneBinding(ItemKind kind, llvm::StringRef name, Type type) {
   if (!isPane(kind))
     return true;
   if (name == "background" || name == "border-color")
@@ -470,69 +489,72 @@ LogicalResult FontFieldOp::verify() {
   return valid ? success() : emitOpError("incorrect font field or type");
 }
 
-static bool usesListTemplate(llvm::StringRef kind) {
-  return kind == "ListView" || kind == "GridView";
+static bool usesListTemplate(ItemKind kind) {
+  return kind == ItemKind::ListView || kind == ItemKind::GridView;
 }
 
-static bool isSwipeSlot(llvm::StringRef kind) {
-  return kind == "SwipeContent" || kind == "SwipeLeft" || kind == "SwipeRight";
+static bool isSwipeSlot(ItemKind kind) {
+  return kind == ItemKind::SwipeContent || kind == ItemKind::SwipeLeft ||
+         kind == ItemKind::SwipeRight;
 }
 
-static bool isTableView(llvm::StringRef kind) {
-  return kind == "TableView" || kind == "StandardTableView";
+static bool isTableView(ItemKind kind) {
+  return kind == ItemKind::TableView || kind == ItemKind::StandardTableView;
 }
 
-static bool isSelectionList(llvm::StringRef kind) {
-  return usesListTemplate(kind) || kind == "StandardListView";
+static bool isSelectionList(ItemKind kind) {
+  return usesListTemplate(kind) || kind == ItemKind::StandardListView;
 }
 
-static bool isRowSelectionView(llvm::StringRef kind) {
-  return isSelectionList(kind) || kind == "TreeView";
+static bool isRowSelectionView(ItemKind kind) {
+  return isSelectionList(kind) || kind == ItemKind::TreeView;
 }
 
-static bool isRowKeyView(llvm::StringRef kind) {
+static bool isRowKeyView(ItemKind kind) {
   return isSelectionList(kind) || isTableView(kind);
 }
 
 static bool isKeyedRowView(ElementOp view) {
-  return view && isRowKeyView(view.getKind()) &&
-      llvm::any_of(view.getBody().front().getOps<BindOp>(), [](BindOp binding) {
-        return binding.getName() == "row-key-field";
-      });
+  return view && isRowKeyView(view.getItemKind()) &&
+         llvm::any_of(view.getBody().front().getOps<BindOp>(),
+                      [](BindOp binding) {
+                        return binding.getName() == "row-key-field";
+                      });
 }
 
-static bool isSelectedIndexProperty(llvm::StringRef kind, llvm::StringRef name) {
+static bool isSelectedIndexProperty(ItemKind kind, llvm::StringRef name) {
   return isSelectionList(kind) && name == "selected-view-index";
 }
 
-static bool isVirtualView(llvm::StringRef kind) {
-  return usesListTemplate(kind) || kind == "StandardListView" ||
-         isTableView(kind) || kind == "TreeView";
+static bool isVirtualView(ItemKind kind) {
+  return usesListTemplate(kind) || kind == ItemKind::StandardListView ||
+         isTableView(kind) || kind == ItemKind::TreeView;
 }
 
-static bool isContentViewport(llvm::StringRef kind) {
-  return kind == "ScrollView" || kind == "Flickable";
+static bool isContentViewport(ItemKind kind) {
+  return kind == ItemKind::ScrollView || kind == ItemKind::Flickable;
 }
 
-static bool isViewCountProperty(llvm::StringRef kind, llvm::StringRef name) {
+static bool isViewCountProperty(ItemKind kind, llvm::StringRef name) {
   return isVirtualView(kind) && (name == "row-count" || name == "source-row-count");
 }
 
-static bool isViewport(llvm::StringRef kind) {
+static bool isViewport(ItemKind kind) {
   return isVirtualView(kind) || isContentViewport(kind);
 }
 
-static bool isScrollControl(llvm::StringRef kind) {
-  return kind == "ScrollBar" || kind == "ScrollIndicator";
+static bool isScrollControl(ItemKind kind) {
+  return kind == ItemKind::ScrollBar || kind == ItemKind::ScrollIndicator;
 }
 
 static bool isScrollThumbMetric(llvm::StringRef name) {
   return name == "visual-position" || name == "visual-size";
 }
 
-static bool isScrollStateMetric(llvm::StringRef kind, llvm::StringRef name) {
+static bool isScrollStateMetric(ItemKind kind, llvm::StringRef name) {
   return (isScrollControl(kind) && name == "active") ||
-         (kind == "ScrollBar" && (name == "pressed" || name == "hovered"));
+         (kind == ItemKind::ScrollBar &&
+          (name == "pressed" || name == "hovered"));
 }
 
 static Type scaleRotateType(MLIRContext *context, llvm::StringRef name) {
@@ -559,7 +581,7 @@ static bool isViewportProperty(llvm::StringRef name) {
          name == "visible-width" || name == "visible-height" || isScrollBarExtent(name);
 }
 
-static bool isViewportOffset(llvm::StringRef kind, llvm::StringRef name) {
+static bool isViewportOffset(ItemKind kind, llvm::StringRef name) {
   return (name == "content-y" && isViewport(kind)) ||
          (name == "content-x" && (isContentViewport(kind) || isTableView(kind)));
 }
@@ -572,13 +594,15 @@ static bool isStaticViewport(ElementOp target) {
 }
 
 static ReadOp writableNavigationModelRead(ElementOp target) {
-  auto kind = target.getKind();
-  auto templateKind = kind == "TabBar" ? "TabButton"
-      : kind == "TabWidget" ? "Tab" : kind == "SwipeView" ? "SwipePage" : "";
-  if (llvm::StringRef(templateKind).empty())
+  auto kind = target.getItemKind();
+  const auto templateKind = kind == ItemKind::TabBar      ? ItemKind::TabButton
+                            : kind == ItemKind::TabWidget ? ItemKind::Tab
+                            : kind == ItemKind::SwipeView ? ItemKind::SwipePage
+                                                          : ItemKind::Invalid;
+  if (templateKind == ItemKind::Invalid)
     return {};
   for (auto item : target.getBody().front().getOps<ElementOp>()) {
-    if (item.getKind() != templateKind)
+    if (item.getItemKind() != templateKind)
       continue;
     auto repeats = item.getBody().front().getOps<RepeatOp>();
     if (!llvm::hasSingleElement(repeats))
@@ -590,21 +614,24 @@ static ReadOp writableNavigationModelRead(ElementOp target) {
   return {};
 }
 
-static bool isTimePicker(llvm::StringRef kind) {
-  return kind == "TimePicker" || kind == "TimePickerPopup";
+static bool isTimePicker(ItemKind kind) {
+  return kind == ItemKind::TimePicker || kind == ItemKind::TimePickerPopup;
 }
 
-static bool isPickerPopup(llvm::StringRef kind) {
-  return kind == "TimePickerPopup" || kind == "DatePickerPopup" ||
-         kind == "ColorPickerPopup" || kind == "FontPickerPopup";
+static bool isPickerPopup(ItemKind kind) {
+  return kind == ItemKind::TimePickerPopup ||
+         kind == ItemKind::DatePickerPopup ||
+         kind == ItemKind::ColorPickerPopup ||
+         kind == ItemKind::FontPickerPopup;
 }
 
-static bool isWindowOverlay(llvm::StringRef kind) {
-  return kind == "Dialog" || kind == "Drawer" || kind == "PopupWindow" || isPickerPopup(kind);
+static bool isWindowOverlay(ItemKind kind) {
+  return kind == ItemKind::Dialog || kind == ItemKind::Drawer ||
+         kind == ItemKind::PopupWindow || isPickerPopup(kind);
 }
 
-static bool isNativeDialog(llvm::StringRef kind) {
-  return kind == "FileDialog" || kind == "MessageDialog";
+static bool isNativeDialog(ItemKind kind) {
+  return kind == ItemKind::FileDialog || kind == ItemKind::MessageDialog;
 }
 
 static llvm::StringRef comboValueTypeName(Type type) {
@@ -632,7 +659,7 @@ static LogicalResult verifyStackRoute(Operation *op, ElementOp view,
   auto route = parsed->getAsString();
   if (route)
     for (auto page : view.getBody().front().getOps<ElementOp>())
-      if (page.getKind() == "StackPage" && page.getId() == *route) {
+      if (page.getItemKind() == ItemKind::StackPage && page.getId() == *route) {
         if (seen && !seen->insert(*route).second)
           return op->emitOpError("duplicate StackPage route ") << *route;
         return success();
@@ -642,12 +669,14 @@ static LogicalResult verifyStackRoute(Operation *op, ElementOp view,
 
 static bool staticPropertyOwner(Operation *op);
 
-static bool isNavigationGroup(llvm::StringRef kind) {
-  return kind == "TabBar" || kind == "TabWidget" || kind == "SwipeView" || kind == "StackLayout";
+static bool isNavigationGroup(ItemKind kind) {
+  return kind == ItemKind::TabBar || kind == ItemKind::TabWidget ||
+         kind == ItemKind::SwipeView || kind == ItemKind::StackLayout;
 }
 
 static bool hasNavigationValue(ElementOp element) {
-  return element && isNavigationGroup(element.getKind()) && !element.getBody().empty() &&
+  return element && isNavigationGroup(element.getItemKind()) &&
+         !element.getBody().empty() &&
          llvm::any_of(element.getBody().front(), [](Operation &child) {
            auto name = child.getAttrOfType<StringAttr>("name");
            return isa<BindOp, ControlLinkOp>(child) && name && name.getValue() == "current-value";
@@ -657,10 +686,13 @@ static bool hasNavigationValue(ElementOp element) {
 static ElementOp enclosingVisualTemplate(Operation *op) {
   for (auto element = op->getParentOfType<ElementOp>(); element;
        element = element->getParentOfType<ElementOp>())
-    if (element.getKind() == "DayCell" || element.getKind() == "SplitHandle" ||
-        element.getKind() == "TreeDisclosure" || element.getKind() == "SectionHeader" ||
-        element.getKind() == "ComboOption" || element.getKind() == "TumblerOption" ||
-        element.getKind() == "PathViewOption")
+    if (element.getItemKind() == ItemKind::DayCell ||
+        element.getItemKind() == ItemKind::SplitHandle ||
+        element.getItemKind() == ItemKind::TreeDisclosure ||
+        element.getItemKind() == ItemKind::SectionHeader ||
+        element.getItemKind() == ItemKind::ComboOption ||
+        element.getItemKind() == ItemKind::TumblerOption ||
+        element.getItemKind() == ItemKind::PathViewOption)
       return element;
   return {};
 }
@@ -668,13 +700,15 @@ static ElementOp enclosingVisualTemplate(Operation *op) {
 static bool isVirtualItemDelegate(ElementOp element) {
   auto view = dyn_cast<ElementOp>(element->getParentOp());
   return element.getDelegate() && view &&
-         (view.getKind() == "ListView" || view.getKind() == "GridView") &&
+         (view.getItemKind() == ItemKind::ListView ||
+          view.getItemKind() == ItemKind::GridView) &&
          !element.getBody().front().getOps<RepeatOp>().empty();
 }
 
-static bool isVirtualSwitchPart(llvm::StringRef owner, ElementOp part) {
-  if (owner != "Switch" ||
-      (part.getKind() != "ToggleIndicator" && part.getKind() != "SwitchThumb"))
+static bool isVirtualSwitchPart(ItemKind owner, ElementOp part) {
+  if (owner != ItemKind::Switch ||
+      (part.getItemKind() != ItemKind::ToggleIndicator &&
+       part.getItemKind() != ItemKind::SwitchThumb))
     return false;
   auto &body = part.getBody().front();
   return part.getId().empty() && body.getOps<ElementOp>().empty() &&
@@ -683,22 +717,24 @@ static bool isVirtualSwitchPart(llvm::StringRef owner, ElementOp part) {
          body.getOps<ControlLinkOp>().empty() && body.getOps<RowLinkOp>().empty();
 }
 
-static bool isTypedRowEditor(llvm::StringRef kind) {
-  return kind == "SpinBox" || kind == "DoubleSpinBox" || kind == "Slider" || kind == "Dial" ||
-         kind == "CheckBox" || kind == "Switch";
+static bool isTypedRowEditor(ItemKind kind) {
+  return kind == ItemKind::SpinBox || kind == ItemKind::DoubleSpinBox ||
+         kind == ItemKind::Slider || kind == ItemKind::Dial ||
+         kind == ItemKind::CheckBox || kind == ItemKind::Switch;
 }
 
 static ElementOp enclosingTreeRow(ElementOp element) {
   for (auto parent = dyn_cast<ElementOp>(element->getParentOp()); parent;
        parent = dyn_cast<ElementOp>(parent->getParentOp()))
-    if (parent.getKind() == "TreeRow")
+    if (parent.getItemKind() == ItemKind::TreeRow)
       return parent;
   return {};
 }
 
 static bool hasStaticEditorPath(ElementOp element, ElementOp row) {
   for (; element != row; element = cast<ElementOp>(element->getParentOp())) {
-    if (element.getKind() == "Tooltip" || element.getBody().empty() ||
+    if (element.getItemKind() == ItemKind::Tooltip ||
+        element.getBody().empty() ||
         !element.getBody().front().getOps<RepeatOp>().empty())
       return false;
   }
@@ -742,9 +778,10 @@ static bool validTreeRoles(ElementOp row) {
   return true;
 }
 
-static bool forbiddenInTooltip(llvm::StringRef kind) {
-  return isVirtualView(kind) || kind == "Tooltip" || isWindowOverlay(kind) ||
-         kind == "Menu" || kind == "MenuBar";
+static bool forbiddenInTooltip(ItemKind kind) {
+  return isVirtualView(kind) || kind == ItemKind::Tooltip ||
+         isWindowOverlay(kind) || kind == ItemKind::Menu ||
+         kind == ItemKind::MenuBar;
 }
 
 LogicalResult ComponentOp::verify() {
@@ -755,10 +792,10 @@ LogicalResult ComponentOp::verify() {
   unsigned roots = 0;
   for (Operation &child : getBody().front()) {
     if (auto root = dyn_cast<ElementOp>(child)) {
-      if (getGlobal() &&
-          (root.getKind() != "Rectangle" || !llvm::hasSingleElement(root.getBody()) ||
-           !llvm::hasSingleElement(root.getBody().front()) ||
-           !isa<EndOp>(root.getBody().front().front())))
+      if (getGlobal() && (root.getItemKind() != ItemKind::Rectangle ||
+                          !llvm::hasSingleElement(root.getBody()) ||
+                          !llvm::hasSingleElement(root.getBody().front()) ||
+                          !isa<EndOp>(root.getBody().front().front())))
         return child.emitOpError("global requires an empty Rectangle root");
       ++roots;
     } else if (!isa<PropertyOp, CallbackOp, EndOp>(child) && !isExpression(child))
@@ -769,33 +806,54 @@ LogicalResult ComponentOp::verify() {
   return success();
 }
 
-static bool focusTargetKind(llvm::StringRef kind);
+static bool focusTargetKind(ItemKind kind);
 
-static bool validCompositionBinding(llvm::StringRef kind, llvm::StringRef name,
+static bool validCompositionBinding(ItemKind kind, llvm::StringRef name,
                                     Type type) {
   if (name != "z" && name != "opacity" && name != "cache-rendering-hint")
     return true;
   return (name == "cache-rendering-hint" ? isa<BoolType>(type)
                                          : isa<FloatType>(type)) &&
-      !llvm::StringSwitch<bool>(kind)
-          .Cases({"Action", "ActionGroup", "ButtonGroup", "Timer", "FrameAnimation", "SoundEffect",
-                  "FileDialog", "MessageDialog",
-                  "SecondaryWindow", "SystemTrayIcon", "Shortcut", "MenuItem",
-                  "MenuSeparator", "TableColumn"}, true)
-          .Default(false);
+         !llvm::is_contained(
+             std::initializer_list{
+                 ItemKind::Action, ItemKind::ActionGroup, ItemKind::ButtonGroup,
+                 ItemKind::Timer, ItemKind::FrameAnimation,
+                 ItemKind::SoundEffect, ItemKind::FileDialog,
+                 ItemKind::MessageDialog, ItemKind::SecondaryWindow,
+                 ItemKind::SystemTrayIcon, ItemKind::Shortcut,
+                 ItemKind::MenuItem, ItemKind::MenuSeparator,
+                 ItemKind::TableColumn},
+             kind);
 }
 
-static bool validTransformBinding(llvm::StringRef kind, llvm::StringRef name,
+static bool validTransformBinding(ItemKind kind, llvm::StringRef name,
                                   Type type) {
   if (name != "transform" && !name.starts_with("transform-"))
     return true;
-  if (llvm::StringSwitch<bool>(kind)
-          .Cases({"Action", "Timer", "FrameAnimation", "FileDialog", "MessageDialog", "Shortcut",
-                  "Window", "ApplicationWindow", "Dialog", "Drawer", "PopupWindow", "SecondaryWindow",
-                  "TimePickerPopup", "DatePickerPopup", "ColorPickerPopup", "FontPickerPopup",
-                  "Menu", "MenuItem", "MenuSeparator", "Tooltip", "Tab", "TabButton",
-                  "TableColumn"}, true)
-          .Default(false))
+  if (llvm::is_contained(std::initializer_list{ItemKind::Action,
+                                               ItemKind::Timer,
+                                               ItemKind::FrameAnimation,
+                                               ItemKind::FileDialog,
+                                               ItemKind::MessageDialog,
+                                               ItemKind::Shortcut,
+                                               ItemKind::Window,
+                                               ItemKind::ApplicationWindow,
+                                               ItemKind::Dialog,
+                                               ItemKind::Drawer,
+                                               ItemKind::PopupWindow,
+                                               ItemKind::SecondaryWindow,
+                                               ItemKind::TimePickerPopup,
+                                               ItemKind::DatePickerPopup,
+                                               ItemKind::ColorPickerPopup,
+                                               ItemKind::FontPickerPopup,
+                                               ItemKind::Menu,
+                                               ItemKind::MenuItem,
+                                               ItemKind::MenuSeparator,
+                                               ItemKind::Tooltip,
+                                               ItemKind::Tab,
+                                               ItemKind::TabButton,
+                                               ItemKind::TableColumn},
+                         kind))
     return false;
   if (name == "transform")
     return isa<Transform2DType>(type);
@@ -819,21 +877,21 @@ static bool validAnchorBinding(llvm::StringRef name, Type type) {
   return name != "anchor-margin" || isa<LengthType>(type);
 }
 
-static bool validBoxShadowBinding(llvm::StringRef kind, llvm::StringRef name,
+static bool validBoxShadowBinding(ItemKind kind, llvm::StringRef name,
                                   Type type) {
   if (name == "drop-shadow-color" || name == "inner-shadow-color")
-    return kind == "Rectangle" && isa<ColorType>(type);
+    return kind == ItemKind::Rectangle && isa<ColorType>(type);
   if (llvm::StringSwitch<bool>(name)
           .Cases({"drop-shadow-blur", "drop-shadow-offset-x", "drop-shadow-offset-y",
                   "drop-shadow-spread", "inner-shadow-blur", "inner-shadow-offset-x",
                   "inner-shadow-offset-y", "inner-shadow-spread"}, true)
           .Default(false))
-    return kind == "Rectangle" && isa<LengthType>(type);
+    return kind == ItemKind::Rectangle && isa<LengthType>(type);
   return true;
 }
 
-static bool validImageBinding(llvm::StringRef kind, llvm::StringRef name, Type type) {
-  bool image = kind == "Image" || kind == "AnimatedImage";
+static bool validImageBinding(ItemKind kind, llvm::StringRef name, Type type) {
+  bool image = kind == ItemKind::Image || kind == ItemKind::AnimatedImage;
   if (name == "horizontal-tile-mode" || name == "vertical-tile-mode")
     return image && isa<ImageTileModeType>(type);
   if (name == "image-rendering")
@@ -862,69 +920,145 @@ static bool nonExclusiveGroup(ElementOp element) {
 }
 
 static bool nonExclusiveButtonGroup(ElementOp element) {
-  return element && element.getKind() == "ButtonGroup" && nonExclusiveGroup(element);
+  return element && element.getItemKind() == ItemKind::ButtonGroup &&
+         nonExclusiveGroup(element);
+}
+
+ItemKind ElementOp::getItemKind() {
+  auto attr = getKindAttr();
+  if (auto typed = dyn_cast_or_null<ItemKindAttr>(attr))
+    return typed.getValue();
+  if (auto legacy = dyn_cast_or_null<StringAttr>(attr))
+    return symbolizeItemKind(legacy.getValue()).value_or(ItemKind::Invalid);
+  return ItemKind::Invalid;
 }
 
 LogicalResult ElementOp::verify() {
   const bool root = isa<ComponentOp>((*this)->getParentOp());
   if (!root && !isa<ElementOp>((*this)->getParentOp()))
     return emitOpError("requires an xr.component or xr.element parent");
-  auto kind = getKind();
+  const auto kind = getItemKind();
+  if (kind == ItemKind::Invalid) {
+    if (auto legacy = dyn_cast_or_null<StringAttr>(getKindAttr())) {
+      auto diagnostic = emitOpError("unknown element kind `");
+      diagnostic << legacy.getValue() << "`";
+      if (auto location = dyn_cast<FileLineColLoc>(getLoc()))
+        diagnostic << " at " << location.getFilename().getValue() << ":"
+                   << location.getLine() << ":" << location.getColumn();
+      return failure();
+    }
+    return emitOpError("requires a recognized built-in item kind");
+  }
   if (auto storage = getToggleStorage(); storage && (!isPushButton(kind) || *storage != "true"))
     return emitOpError("toggle storage must be true on a push button");
   auto parent = dyn_cast<ElementOp>((*this)->getParentOp());
-  auto parentKind = parent ? parent.getKind() : llvm::StringRef{};
+  auto parentKind = parent ? parent.getItemKind() : ItemKind::Invalid;
   auto &body = getBody().front();
-  if (kind == "StackLayout" && !isStaticViewport(*this))
+  if (kind == ItemKind::StackLayout && !isStaticViewport(*this))
     return emitOpError("StackLayout in a repeated scope requires a component delegate");
-  auto partParents = [](llvm::StringRef part) {
-    return llvm::StringSwitch<llvm::StringRef>(part)
-        .Case("ButtonContent", "Button, ToolButton, RoundButton, DelayButton or TabButton")
-        .Case("EmptyState", "virtual view")
-        .Case("SliderHandle", "Slider")
-        .Cases({"RangeLowerHandle", "RangeUpperHandle"}, "RangeSlider")
-        .Cases({"ProgressTrack", "ProgressFill"}, "ProgressIndicator")
-        .Cases({"ScrollTrack", "ScrollThumb"}, "ScrollBar or ScrollIndicator")
-        .Case("ToggleIndicator", "CheckBox or RadioButton or Switch")
-        .Case("SwitchThumb", "Switch")
-        .Cases({"SpinUpIndicator", "SpinDownIndicator"}, "SpinBox or DoubleSpinBox")
-        .Cases({"ComboContent", "ComboIndicator", "ComboOption", "ComboPopup"}, "ComboBox")
-        .Case("TumblerOption", "Tumbler")
-        .Case("PathViewOption", "PathView")
-        .Case("TreeDisclosure", "TreeRow")
-        .Case("SectionHeader", "ListView or StandardListView")
-        .Cases({"SelectionStartHandle", "SelectionEndHandle"}, "TableView or StandardTableView")
-        .Default("");
+  auto partParents = [](ItemKind part) {
+    return ([&]() -> llvm::StringRef {
+      switch (part) {
+      case ItemKind::ButtonContent:
+        return "Button, ToolButton, RoundButton, DelayButton or TabButton";
+      case ItemKind::EmptyState:
+        return "virtual view";
+      case ItemKind::SliderHandle:
+        return "Slider";
+      case ItemKind::RangeLowerHandle:
+      case ItemKind::RangeUpperHandle:
+        return "RangeSlider";
+      case ItemKind::ProgressTrack:
+      case ItemKind::ProgressFill:
+        return "ProgressIndicator";
+      case ItemKind::ScrollTrack:
+      case ItemKind::ScrollThumb:
+        return "ScrollBar or ScrollIndicator";
+      case ItemKind::ToggleIndicator:
+        return "CheckBox or RadioButton or Switch";
+      case ItemKind::SwitchThumb:
+        return "Switch";
+      case ItemKind::SpinUpIndicator:
+      case ItemKind::SpinDownIndicator:
+        return "SpinBox or DoubleSpinBox";
+      case ItemKind::ComboContent:
+      case ItemKind::ComboIndicator:
+      case ItemKind::ComboOption:
+      case ItemKind::ComboPopup:
+        return "ComboBox";
+      case ItemKind::TumblerOption:
+        return "Tumbler";
+      case ItemKind::PathViewOption:
+        return "PathView";
+      case ItemKind::TreeDisclosure:
+        return "TreeRow";
+      case ItemKind::SectionHeader:
+        return "ListView or StandardListView";
+      case ItemKind::SelectionStartHandle:
+      case ItemKind::SelectionEndHandle:
+        return "TableView or StandardTableView";
+      default:
+        return "";
+      }
+    })();
   };
-  auto acceptsPart = [](llvm::StringRef control, llvm::StringRef part) {
-    if (part == "EmptyState")
+  auto acceptsPart = [](ItemKind control, ItemKind part) {
+    if (part == ItemKind::EmptyState)
       return isVirtualView(control);
-    return llvm::StringSwitch<bool>(control)
-        .Cases({"Button", "ToolButton", "RoundButton", "DelayButton", "TabButton"}, part == "ButtonContent")
-        .Case("Slider", part == "SliderHandle")
-        .Case("RangeSlider", part == "RangeLowerHandle" || part == "RangeUpperHandle")
-        .Case("ProgressIndicator", part == "ProgressTrack" || part == "ProgressFill")
-        .Cases({"ScrollBar", "ScrollIndicator"}, part == "ScrollTrack" || part == "ScrollThumb")
-        .Cases({"CheckBox", "RadioButton"}, part == "ToggleIndicator")
-        .Case("Switch", part == "ToggleIndicator" || part == "SwitchThumb")
-        .Cases({"SpinBox", "DoubleSpinBox"},
-               part == "SpinUpIndicator" || part == "SpinDownIndicator")
-        .Case("ComboBox", part == "ComboContent" || part == "ComboIndicator" ||
-                          part == "ComboOption" || part == "ComboPopup")
-        .Case("Tumbler", part == "TumblerOption")
-        .Case("PathView", part == "PathViewOption")
-        .Case("TreeRow", part == "TreeDisclosure")
-        .Cases({"ListView", "StandardListView"}, part == "SectionHeader")
-        .Cases({"TableView", "StandardTableView"},
-               part == "SelectionStartHandle" || part == "SelectionEndHandle")
-        .Default(false);
+    switch (control) {
+    case ItemKind::Button:
+    case ItemKind::ToolButton:
+    case ItemKind::RoundButton:
+    case ItemKind::DelayButton:
+    case ItemKind::TabButton:
+      return part == ItemKind::ButtonContent;
+    case ItemKind::Slider:
+      return part == ItemKind::SliderHandle;
+    case ItemKind::RangeSlider:
+      return part == ItemKind::RangeLowerHandle ||
+             part == ItemKind::RangeUpperHandle;
+    case ItemKind::ProgressIndicator:
+      return part == ItemKind::ProgressTrack || part == ItemKind::ProgressFill;
+    case ItemKind::ScrollBar:
+    case ItemKind::ScrollIndicator:
+      return part == ItemKind::ScrollTrack || part == ItemKind::ScrollThumb;
+    case ItemKind::CheckBox:
+    case ItemKind::RadioButton:
+      return part == ItemKind::ToggleIndicator;
+    case ItemKind::Switch:
+      return part == ItemKind::ToggleIndicator || part == ItemKind::SwitchThumb;
+    case ItemKind::SpinBox:
+    case ItemKind::DoubleSpinBox:
+      return part == ItemKind::SpinUpIndicator ||
+             part == ItemKind::SpinDownIndicator;
+    case ItemKind::ComboBox:
+      return part == ItemKind::ComboContent ||
+             part == ItemKind::ComboIndicator ||
+             part == ItemKind::ComboOption || part == ItemKind::ComboPopup;
+    case ItemKind::Tumbler:
+      return part == ItemKind::TumblerOption;
+    case ItemKind::PathView:
+      return part == ItemKind::PathViewOption;
+    case ItemKind::TreeRow:
+      return part == ItemKind::TreeDisclosure;
+    case ItemKind::ListView:
+    case ItemKind::StandardListView:
+      return part == ItemKind::SectionHeader;
+    case ItemKind::TableView:
+    case ItemKind::StandardTableView:
+      return part == ItemKind::SelectionStartHandle ||
+             part == ItemKind::SelectionEndHandle;
+    default:
+      return false;
+    }
   };
   if (auto required = partParents(kind);
       !required.empty() &&
       (!acceptsPart(parentKind, kind) || !body.getOps<RepeatOp>().empty() ||
        !body.getOps<ShowIfOp>().empty()))
     return emitOpError() << "requires a static child of " << required;
-  if (kind == "SelectionStartHandle" || kind == "SelectionEndHandle") {
+  if (kind == ItemKind::SelectionStartHandle ||
+      kind == ItemKind::SelectionEndHandle) {
     for (auto &child : body) {
       auto name = child.getAttrOfType<StringAttr>("name");
       if (name && isa<BindOp, StateSetOp, AnimateOp>(child) &&
@@ -932,7 +1066,7 @@ LogicalResult ElementOp::verify() {
         return child.emitOpError("selection handle position is assigned by its table");
     }
   }
-  if (kind == "ScrollTrack" || kind == "ScrollThumb") {
+  if (kind == ItemKind::ScrollTrack || kind == ItemKind::ScrollThumb) {
     for (auto &child : body) {
       auto name = child.getAttrOfType<StringAttr>("name");
       if (name && isa<BindOp, StateSetOp, AnimateOp>(child) &&
@@ -943,9 +1077,11 @@ LogicalResult ElementOp::verify() {
         return child.emitOpError("scroll part bounds are assigned by its parent");
     }
   }
-  if ((kind == "ComboOption" || kind == "TumblerOption" || kind == "PathViewOption") && !staticPropertyOwner(getOperation()))
+  if ((kind == ItemKind::ComboOption || kind == ItemKind::TumblerOption ||
+       kind == ItemKind::PathViewOption) &&
+      !staticPropertyOwner(getOperation()))
     return emitOpError() << kind << " in a repeated control requires a component delegate";
-  if (kind == "ComboPopup") {
+  if (kind == ItemKind::ComboPopup) {
     for (auto &child : body) {
       if (auto bind = dyn_cast<BindOp>(child)) {
         auto name = bind.getName();
@@ -964,46 +1100,56 @@ LogicalResult ElementOp::verify() {
       }
     }
   }
-  llvm::StringSet<> parts;
+  llvm::DenseSet<ItemKind> parts;
   for (auto child : body.getOps<ElementOp>()) {
-    auto part = child.getKind();
+    auto part = child.getItemKind();
     if (!partParents(part).empty() && !parts.insert(part).second)
       return emitOpError() << "accepts at most one " << part;
   }
-  if (kind == "MonthGrid" &&
+  if (kind == ItemKind::MonthGrid &&
       llvm::count_if(body.getOps<ElementOp>(), [](ElementOp child) {
-        return child.getKind() == "DayCell";
+        return child.getItemKind() == ItemKind::DayCell;
       }) > 1)
     return emitOpError("MonthGrid accepts only one DayCell");
-  if (kind == "SplitView" &&
+  if (kind == ItemKind::SplitView &&
       llvm::count_if(body.getOps<ElementOp>(), [](ElementOp child) {
-        return child.getKind() == "SplitHandle";
+        return child.getItemKind() == ItemKind::SplitHandle;
       }) > 1)
     return emitOpError("SplitView accepts only one SplitHandle");
-  if (kind == "SectionHeader" &&
-      !llvm::any_of(parent.getBody().front().getOps<BindOp>(),
-                    [](BindOp bind) { return bind.getName() == "section-field"; }))
+  if (kind == ItemKind::SectionHeader &&
+      !llvm::any_of(parent.getBody().front().getOps<BindOp>(), [](BindOp bind) {
+        return bind.getName() == "section-field";
+      }))
     return emitOpError("SectionHeader requires a list with section-field");
-  bool templateRoot = kind == "DayCell" || kind == "SplitHandle" ||
-                      kind == "TreeDisclosure" || kind == "SectionHeader" ||
-                      kind == "ComboOption" || kind == "TumblerOption" || kind == "PathViewOption";
+  bool templateRoot =
+      kind == ItemKind::DayCell || kind == ItemKind::SplitHandle ||
+      kind == ItemKind::TreeDisclosure || kind == ItemKind::SectionHeader ||
+      kind == ItemKind::ComboOption || kind == ItemKind::TumblerOption ||
+      kind == ItemKind::PathViewOption;
   auto enclosing = enclosingVisualTemplate(*this);
-  auto visualTemplate = templateRoot ? kind : enclosing ? enclosing.getKind() : llvm::StringRef{};
-  if (!visualTemplate.empty()) {
-    if ((kind == "DayCell" && parentKind != "MonthGrid") ||
-        (kind == "SplitHandle" && parentKind != "SplitView"))
+  auto visualTemplate = templateRoot ? kind
+                        : enclosing  ? enclosing.getItemKind()
+                                     : ItemKind::Invalid;
+  if (visualTemplate != ItemKind::Invalid) {
+    if ((kind == ItemKind::DayCell && parentKind != ItemKind::MonthGrid) ||
+        (kind == ItemKind::SplitHandle && parentKind != ItemKind::SplitView))
       return emitOpError() << kind << " requires a "
-                           << (kind == "DayCell" ? "MonthGrid" : "SplitView")
+                           << (kind == ItemKind::DayCell ? "MonthGrid"
+                                                         : "SplitView")
                            << " parent";
     if (!getId().empty())
       return emitOpError() << visualTemplate << " templates are anonymous";
     for (auto &child : body) {
       if (auto element = dyn_cast<ElementOp>(child)) {
-        if (llvm::StringSwitch<bool>(element.getKind())
-            .Cases({"Rectangle", "Text", "Label", "Image", "Path", "StyledText",
-                    "GridLayout", "Row", "FlowLayout", "FlexboxLayout",
-                    "VerticalBox", "HorizontalBox", "VerticalLayout", "HorizontalLayout"}, true)
-            .Default(false))
+        if (llvm::is_contained(
+                std::initializer_list{
+                    ItemKind::Rectangle, ItemKind::Text, ItemKind::Label,
+                    ItemKind::Image, ItemKind::Path, ItemKind::StyledText,
+                    ItemKind::GridLayout, ItemKind::Row, ItemKind::FlowLayout,
+                    ItemKind::FlexboxLayout, ItemKind::VerticalBox,
+                    ItemKind::HorizontalBox, ItemKind::VerticalLayout,
+                    ItemKind::HorizontalLayout},
+                element.getItemKind()))
           continue;
       }
       if (!isa<BindOp, ShowIfOp, EndOp>(child) && !isExpression(child))
@@ -1014,21 +1160,28 @@ LogicalResult ElementOp::verify() {
         if (auto bind = dyn_cast<BindOp>(child)) {
           auto type = bind.getInput().getType();
           auto name = bind.getName();
-          if (!((name == "background" || name == "border-color") && isa<BrushType, ColorType>(type)) &&
-              !((name == "border-width" || name == "border-radius") && isa<LengthType>(type)) &&
+          if (!((name == "background" || name == "border-color") &&
+                isa<BrushType, ColorType>(type)) &&
+              !((name == "border-width" || name == "border-radius") &&
+                isa<LengthType>(type)) &&
               !(name == "opacity" && isa<FloatType>(type)) &&
               !(name == "visible" && isa<BoolType>(type)) &&
-              !(kind == "DayCell" && name == "accessible-description" && isa<StringType>(type)) &&
-              !(kind == "SectionHeader" && name == "accessible-name" && isa<StringType>(type)))
+              !(kind == ItemKind::DayCell && name == "accessible-description" &&
+                isa<StringType>(type)) &&
+              !(kind == ItemKind::SectionHeader && name == "accessible-name" &&
+                isa<StringType>(type)))
             return child.emitOpError() << "invalid " << kind << " binding";
         }
     }
   }
   if (auto delegate = getDelegate()) {
-    auto base = llvm::StringSwitch<llvm::StringRef>(*delegate)
-        .Case("ItemDelegate", "Button").Case("CheckDelegate", "CheckBox")
-        .Case("RadioDelegate", "RadioButton").Case("SwitchDelegate", "Switch").Default({});
-    if (base.empty() || base != kind)
+    auto base = llvm::StringSwitch<ItemKind>(*delegate)
+                    .Case("ItemDelegate", ItemKind::Button)
+                    .Case("CheckDelegate", ItemKind::CheckBox)
+                    .Case("RadioDelegate", ItemKind::RadioButton)
+                    .Case("SwitchDelegate", ItemKind::Switch)
+                    .Default(ItemKind::Invalid);
+    if (base != kind)
       return emitOpError("invalid item delegate kind");
   }
   const bool virtualDelegate = isVirtualItemDelegate(*this);
@@ -1041,10 +1194,11 @@ LogicalResult ElementOp::verify() {
         !body.getOps<CallbackOp>().empty())
       return emitOpError("virtual item delegates require an anonymous template with only supported visual parts");
   }
-  if (virtualDelegate && (kind == "CheckBox" || kind == "Switch") &&
+  if (virtualDelegate &&
+      (kind == ItemKind::CheckBox || kind == ItemKind::Switch) &&
       !llvm::hasSingleElement(body.getOps<RowLinkOp>()))
     return emitOpError("virtual toggle delegates require one writable row field");
-  if (kind == "ActionGroup") {
+  if (kind == ItemKind::ActionGroup) {
     if (!parent || !isa<ComponentOp>(parent->getParentOp()) || getId().empty())
       return emitOpError("ActionGroup requires a named declaration at the component root");
     llvm::StringSet<> bindings;
@@ -1063,7 +1217,8 @@ LogicalResult ElementOp::verify() {
           continue;
         return child.emitOpError("invalid ActionGroup property or type");
       }
-      if (auto action = dyn_cast<ElementOp>(child); action && action.getKind() == "Action")
+      if (auto action = dyn_cast<ElementOp>(child);
+          action && action.getItemKind() == ItemKind::Action)
         continue;
       if (auto handler = dyn_cast<HandlerOp>(child); handler && handler.getName() == "activated" && !handled) {
         handled = true;
@@ -1074,7 +1229,7 @@ LogicalResult ElementOp::verify() {
     }
     return success();
   }
-  if (kind == "ButtonGroup") {
+  if (kind == ItemKind::ButtonGroup) {
     if (!parent || !isa<ComponentOp>(parent->getParentOp()) || getId().empty())
       return emitOpError("ButtonGroup requires a named declaration at the component root");
     llvm::StringSet<> bindings;
@@ -1102,10 +1257,10 @@ LogicalResult ElementOp::verify() {
       return emitOpError("ButtonGroup accepts either current-index or current-value");
     return success();
   }
-  if ((kind == "AnimatedImage" || kind == "MediaPlayer") &&
+  if ((kind == ItemKind::AnimatedImage || kind == ItemKind::MediaPlayer) &&
       !isStaticViewport(*this))
     return emitOpError() << kind << " in a repetition requires a component delegate";
-  if (kind == "SecondaryWindow") {
+  if (kind == ItemKind::SecondaryWindow) {
     if (!isWindow(parentKind) || !isa<ComponentOp>(parent->getParentOp()) || getId().empty())
       return emitOpError("SecondaryWindow requires a named declaration at the root Window");
     if (!llvm::hasSingleElement(body.getOps<InstanceOp>()))
@@ -1125,7 +1280,7 @@ LogicalResult ElementOp::verify() {
     }
     return success();
   }
-  if (kind == "MeshLoader3D") {
+  if (kind == ItemKind::MeshLoader3D) {
     if (!parent || !isa<ComponentOp>(parent->getParentOp()) || getId().empty())
       return emitOpError("MeshLoader3D requires a named static declaration at the component root");
     llvm::StringSet<> properties;
@@ -1157,13 +1312,16 @@ LogicalResult ElementOp::verify() {
         auto type = bind.getInput().getType();
         bool common = (name == "title" && isa<StringType>(type)) ||
                       (name == "enabled" && isa<BoolType>(type));
-        bool specific = kind == "FileDialog"
-            ? (name == "mode" && isa<FileDialogModeType>(type)) ||
-                  ((name == "directory" || name == "file-name") && isa<StringType>(type)) ||
-                  (name == "name-filters" && isa<StringListType>(type))
-            : (name == "buttons" && isa<MessageButtonsType>(type)) ||
-                  (name == "level" && isa<MessageLevelType>(type)) ||
-                  ((name == "text" || name == "informative-text") && isa<StringType>(type));
+        bool specific =
+            kind == ItemKind::FileDialog
+                ? (name == "mode" && isa<FileDialogModeType>(type)) ||
+                      ((name == "directory" || name == "file-name") &&
+                       isa<StringType>(type)) ||
+                      (name == "name-filters" && isa<StringListType>(type))
+                : (name == "buttons" && isa<MessageButtonsType>(type)) ||
+                      (name == "level" && isa<MessageLevelType>(type)) ||
+                      ((name == "text" || name == "informative-text") &&
+                       isa<StringType>(type));
         if (!common && !specific)
           return child.emitOpError() << "incorrect " << kind << " property or type";
         if (!properties.insert(name).second)
@@ -1177,7 +1335,7 @@ LogicalResult ElementOp::verify() {
     }
     return success();
   }
-  if (kind == "SoundEffect") {
+  if (kind == ItemKind::SoundEffect) {
     if (!parent || !isa<ComponentOp>(parent->getParentOp()) || getId().empty())
       return emitOpError("SoundEffect requires a named static declaration at the component root");
     llvm::StringSet<> properties;
@@ -1198,7 +1356,7 @@ LogicalResult ElementOp::verify() {
     }
     return success();
   }
-  if (kind == "Timer" || kind == "FrameAnimation") {
+  if (kind == ItemKind::Timer || kind == ItemKind::FrameAnimation) {
     if (!parent || !isa<ComponentOp>(parent->getParentOp()) || getId().empty())
       return emitOpError() << kind << " requires a named static declaration at the component root";
     llvm::StringSet<> properties;
@@ -1208,9 +1366,11 @@ LogicalResult ElementOp::verify() {
         auto name = bind.getName();
         auto type = bind.getInput().getType();
         const bool common = name == "running" && isa<BoolType>(type);
-        const bool timed = kind == "Timer" &&
+        const bool timed =
+            kind == ItemKind::Timer &&
             ((name == "interval" && isa<IntType>(type)) ||
-             ((name == "repeat" || name == "triggered-on-start") && isa<BoolType>(type)));
+             ((name == "repeat" || name == "triggered-on-start") &&
+              isa<BoolType>(type)));
         if (!common && !timed)
           return child.emitOpError("incorrect property type or name for ") << kind;
         if (!properties.insert(name).second)
@@ -1228,8 +1388,8 @@ LogicalResult ElementOp::verify() {
     }
     return success();
   }
-  if (kind == "Action") {
-    const bool inlineAction = parentKind == "ActionGroup";
+  if (kind == ItemKind::Action) {
+    const bool inlineAction = parentKind == ItemKind::ActionGroup;
     if (!parent || (!inlineAction && !isa<ComponentOp>(parent->getParentOp())) || getId().empty())
       return emitOpError(
           "Action requires a named declaration at the component root or in an ActionGroup");
@@ -1268,9 +1428,9 @@ LogicalResult ElementOp::verify() {
   }
   auto refs = body.getOps<ActionRefOp>();
   const bool linkedAction = !refs.empty();
-  if (linkedAction &&
-      ((!isPushButton(kind) && kind != "MenuItem" && kind != "Shortcut") ||
-       !llvm::hasSingleElement(refs)))
+  if (linkedAction && ((!isPushButton(kind) && kind != ItemKind::MenuItem &&
+                        kind != ItemKind::Shortcut) ||
+                       !llvm::hasSingleElement(refs)))
     return emitOpError(
         "requires one Action reference on a push button, MenuItem or Shortcut");
   if (linkedAction && !virtualDelegate)
@@ -1281,7 +1441,7 @@ LogicalResult ElementOp::verify() {
         return emitOpError(
             "Action presentations require a stable element path");
 
-  if (kind == "Shortcut") {
+  if (kind == ItemKind::Shortcut) {
     llvm::StringSet<> bindings;
     for (Operation &child : body) {
       if (auto bind = dyn_cast<BindOp>(child)) {
@@ -1302,59 +1462,69 @@ LogicalResult ElementOp::verify() {
     if (bindings.contains("sequence") && bindings.contains("sequences"))
       return emitOpError("Shortcut requires sequence or sequences");
   }
-  if (kind == "Tooltip" && (root || parentKind == "Tooltip"))
+  if (kind == ItemKind::Tooltip && (root || parentKind == ItemKind::Tooltip))
     return emitOpError("Tooltip requires a visual owner");
-  if (kind == "PopupWindow" && root)
+  if (kind == ItemKind::PopupWindow && root)
     return emitOpError("PopupWindow requires a visual owner");
-  if (kind == "SystemTrayIcon" && !root)
+  if (kind == ItemKind::SystemTrayIcon && !root)
     return emitOpError("SystemTrayIcon requires a top-level component");
-  if (kind == "ApplicationWindow" && !root)
+  if (kind == ItemKind::ApplicationWindow && !root)
     return emitOpError("ApplicationWindow requires a component root");
-  const bool pageSlot = kind == "PageHeader" || kind == "PageFooter";
-  if (pageSlot && (root || (parentKind != "Page" && parentKind != "ApplicationWindow")))
+  const bool pageSlot =
+      kind == ItemKind::PageHeader || kind == ItemKind::PageFooter;
+  if (pageSlot && (root || (parentKind != ItemKind::Page &&
+                            parentKind != ItemKind::ApplicationWindow)))
     return emitOpError() << kind << " requires a direct Page parent or ApplicationWindow parent";
-  if (isSwipeSlot(kind) && parentKind != "SwipeDelegate")
+  if (isSwipeSlot(kind) && parentKind != ItemKind::SwipeDelegate)
     return emitOpError("swipe slots require a direct SwipeDelegate parent");
   if (forbiddenInTooltip(kind))
     for (auto ancestor = parent; ancestor;
          ancestor = ancestor->getParentOfType<ElementOp>())
-      if (ancestor.getKind() == "Tooltip")
+      if (ancestor.getItemKind() == ItemKind::Tooltip)
         return emitOpError("Tooltip content cannot be a popup or virtual view");
-  if ((kind == "Menu" && parentKind != "MenuBar" && parentKind != "Menu" &&
-       parentKind != "ContextMenuArea" && parentKind != "SystemTrayIcon") ||
-      ((kind == "MenuItem" || kind == "MenuSeparator") && parentKind != "Menu"))
+  if ((kind == ItemKind::Menu && parentKind != ItemKind::MenuBar &&
+       parentKind != ItemKind::Menu &&
+       parentKind != ItemKind::ContextMenuArea &&
+       parentKind != ItemKind::SystemTrayIcon) ||
+      ((kind == ItemKind::MenuItem || kind == ItemKind::MenuSeparator) &&
+       parentKind != ItemKind::Menu))
     return emitOpError("requires a menu container");
   const bool table = isTableView(kind);
-  const bool standardTable = kind == "StandardTableView";
-  const bool tree = kind == "TreeView";
-  const bool interval = kind == "RangeSlider";
-  const bool textCell = kind == "TableCell" || kind == "TreeCell";
-  if (kind == "TreeRow" && (parentKind != "TreeView" || !validTreeRoles(*this)))
+  const bool standardTable = kind == ItemKind::StandardTableView;
+  const bool tree = kind == ItemKind::TreeView;
+  const bool interval = kind == ItemKind::RangeSlider;
+  const bool textCell =
+      kind == ItemKind::TableCell || kind == ItemKind::TreeCell;
+  if (kind == ItemKind::TreeRow &&
+      (parentKind != ItemKind::TreeView || !validTreeRoles(*this)))
     return emitOpError("TreeRow requires integer key and parent-key fields of "
                        "a repeated record model");
-  if ((kind == "TableRow" && parentKind != "TableView") ||
-      (kind == "TableColumn" && !isTableView(parentKind)))
+  if ((kind == ItemKind::TableRow && parentKind != ItemKind::TableView) ||
+      (kind == ItemKind::TableColumn && !isTableView(parentKind)))
     return emitOpError("requires a TableView parent");
-  if (kind == "TableCell" && parentKind != "TableRow")
+  if (kind == ItemKind::TableCell && parentKind != ItemKind::TableRow)
     return emitOpError("requires a TableRow parent");
-  if (kind == "TreeCell" || isTypedRowEditor(kind)) {
+  if (kind == ItemKind::TreeCell || isTypedRowEditor(kind)) {
     auto row = enclosingTreeRow(*this);
-    if ((kind == "TreeCell" && !row) ||
+    if ((kind == ItemKind::TreeCell && !row) ||
         (row && !hasStaticEditorPath(*this, row)))
       return emitOpError("requires a stable child path within a TreeRow");
-    if (isTypedRowEditor(kind) && (parentKind == "TableRow" || row) &&
+    if (isTypedRowEditor(kind) && (parentKind == ItemKind::TableRow || row) &&
         !llvm::hasSingleElement(getBody().front().getOps<RowLinkOp>()))
       return emitOpError(
           row ? "tree editors require exactly one writable field link"
               : "table editors require exactly one writable field link");
   }
-  if (isVirtualView(kind) || kind == "SwipeView" || kind == "StackView") {
+  if (isVirtualView(kind) || kind == ItemKind::SwipeView ||
+      kind == ItemKind::StackView) {
     for (auto ancestor = parent; ancestor;
          ancestor = ancestor->getParentOfType<ElementOp>()) {
       if (!ancestor.getBody().empty() &&
           !ancestor.getBody().front().getOps<RepeatOp>().empty())
-        return emitOpError() << (isVirtualView(kind) ? "virtual views" : kind)
-                             << " cannot be inside a repeated template";
+        return emitOpError()
+               << (isVirtualView(kind) ? llvm::StringRef("virtual views")
+                                       : stringifyItemKind(kind))
+               << " cannot be inside a repeated template";
     }
   }
   auto groupRefs = body.getOps<RadioGroupRefOp>();
@@ -1365,28 +1535,37 @@ LogicalResult ElementOp::verify() {
   if (attachedScroll && (!scrollControl || !llvm::hasSingleElement(scrollTargets)))
     return emitOpError("a scroll control accepts a single target viewport");
   const bool pushButton = isPushButton(kind);
-  if (!checkRefs.empty() && ((!pushButton && kind != "CheckBox" && kind != "Switch") ||
-                            !llvm::hasSingleElement(checkRefs)))
+  if (!checkRefs.empty() && ((!pushButton && kind != ItemKind::CheckBox &&
+                              kind != ItemKind::Switch) ||
+                             !llvm::hasSingleElement(checkRefs)))
     return emitOpError("requires a single non-exclusive ButtonGroup on a toggle");
   const bool attachedRadio = !groupRefs.empty();
-  if (attachedRadio && ((!pushButton && kind != "RadioButton") || parentKind == "RadioGroup" ||
-                       !llvm::hasSingleElement(groupRefs) || !checkRefs.empty()))
+  if (attachedRadio &&
+      ((!pushButton && kind != ItemKind::RadioButton) ||
+       parentKind == ItemKind::RadioGroup ||
+       !llvm::hasSingleElement(groupRefs) || !checkRefs.empty()))
     return emitOpError("requires a single exclusive ButtonGroup outside RadioGroup");
   if (linkedAction && (attachedRadio || !checkRefs.empty()))
     return emitOpError("an Action presentation cannot also join a ButtonGroup");
-  if ((kind == "RadioButton" && !attachedRadio && !virtualDelegate && parentKind != "RadioGroup") ||
-      (kind == "Tab" && (!parent || parent.getKind() != "TabWidget")) ||
-      (kind == "TabButton" && (!parent || parent.getKind() != "TabBar")) ||
-      (kind == "SwipePage" && (!parent || parent.getKind() != "SwipeView")) ||
-      (kind == "StackPage" && (!parent || parent.getKind() != "StackView")) ||
-      (kind == "StackItem" && (!parent || parent.getKind() != "StackLayout")))
+  if ((kind == ItemKind::RadioButton && !attachedRadio && !virtualDelegate &&
+       parentKind != ItemKind::RadioGroup) ||
+      (kind == ItemKind::Tab &&
+       (!parent || parent.getItemKind() != ItemKind::TabWidget)) ||
+      (kind == ItemKind::TabButton &&
+       (!parent || parent.getItemKind() != ItemKind::TabBar)) ||
+      (kind == ItemKind::SwipePage &&
+       (!parent || parent.getItemKind() != ItemKind::SwipeView)) ||
+      (kind == ItemKind::StackPage &&
+       (!parent || parent.getItemKind() != ItemKind::StackView)) ||
+      (kind == ItemKind::StackItem &&
+       (!parent || parent.getItemKind() != ItemKind::StackLayout)))
     return emitOpError("requires a matching selection container");
-  llvm::StringRef childKind = kind == "RadioGroup"  ? "RadioButton"
-                              : kind == "TabWidget" ? "Tab"
-                              : kind == "TabBar"   ? "TabButton"
-                              : kind == "SwipeView" ? "SwipePage"
-                              : kind == "StackView" ? "StackPage"
-                                                    : "";
+  ItemKind childKind = kind == ItemKind::RadioGroup  ? ItemKind::RadioButton
+                       : kind == ItemKind::TabWidget ? ItemKind::Tab
+                       : kind == ItemKind::TabBar    ? ItemKind::TabButton
+                       : kind == ItemKind::SwipeView ? ItemKind::SwipePage
+                       : kind == ItemKind::StackView ? ItemKind::StackPage
+                                                     : ItemKind::Invalid;
   if (hasNavigationValue(*this)) {
     if (!staticPropertyOwner(getOperation()))
       return emitOpError("navigation by value requires a statically addressed group");
@@ -1395,16 +1574,19 @@ LogicalResult ElementOp::verify() {
           child.getAttrOfType<StringAttr>("name").getValue() == "current-index")
         return child.emitOpError("selection accepts either current-index or current-value");
       if (auto item = dyn_cast<ElementOp>(child);
-          item && (item.getKind() == childKind ||
-                   (kind == "StackLayout" && item.getKind() == "StackItem")) &&
-          !llvm::any_of(item.getBody().front().getOps<BindOp>(), [](BindOp bind) {
-            return bind.getName() == "value";
-          }))
+          item &&
+          (item.getItemKind() == childKind ||
+           (kind == ItemKind::StackLayout &&
+            item.getItemKind() == ItemKind::StackItem)) &&
+          !llvm::any_of(item.getBody().front().getOps<BindOp>(),
+                        [](BindOp bind) { return bind.getName() == "value"; }))
         return child.emitOpError("requires value when the navigation group selects by current-value");
     }
   }
-  if ((kind == "TabBar" || kind == "TabWidget") &&
-      llvm::any_of(body.getOps<BindOp>(), [](BindOp bind) { return bind.getName() == "reorderable"; }) &&
+  if ((kind == ItemKind::TabBar || kind == ItemKind::TabWidget) &&
+      llvm::any_of(
+          body.getOps<BindOp>(),
+          [](BindOp bind) { return bind.getName() == "reorderable"; }) &&
       !writableNavigationModelRead(*this))
     return emitOpError() << "reorderable " << kind
                          << " requires a repeated tab over a writable list property";
@@ -1422,8 +1604,8 @@ LogicalResult ElementOp::verify() {
   std::optional<unsigned> cells;
   llvm::StringSet<> intervalEndpoints;
   llvm::StringSet<> viewportOffsets;
-  llvm::StringSet<> pageSlots;
-  llvm::StringSet<> swipeSlots;
+  llvm::DenseSet<ItemKind> pageSlots;
+  llvm::DenseSet<ItemKind> swipeSlots;
   llvm::StringSet<> animations;
   llvm::StringSet<> visualBindings;
   llvm::StringSet<> eventHandlers;
@@ -1434,12 +1616,14 @@ LogicalResult ElementOp::verify() {
   bool checkboxBoolean = false;
   bool checkboxState = false;
   for (Operation &child : body) {
-    if (kind == "SystemTrayIcon") {
+    if (kind == ItemKind::SystemTrayIcon) {
       if (isa<ElementOp, InstanceOp>(child)) {
         auto element = dyn_cast<ElementOp>(child);
-        if (!element || (element.getKind() != "Menu" && element.getKind() != "Action"))
+        if (!element || (element.getItemKind() != ItemKind::Menu &&
+                         element.getItemKind() != ItemKind::Action))
           return child.emitOpError("SystemTrayIcon accepts one optional static Menu and named Actions");
-        if (element.getKind() == "Menu" && !element.getBody().empty() &&
+        if (element.getItemKind() == ItemKind::Menu &&
+            !element.getBody().empty() &&
             (!element.getBody().front().getOps<ShowIfOp>().empty() ||
              !element.getBody().front().getOps<RepeatOp>().empty()))
           return child.emitOpError("SystemTrayIcon requires a static Menu");
@@ -1459,7 +1643,8 @@ LogicalResult ElementOp::verify() {
       if (animation.getName().empty() || !animations.insert(animation.getName()).second)
         return child.emitOpError("animation requires a nonempty, unique property name");
     }
-    if (kind == "CheckBox" && isa<BindOp, ControlLinkOp, RowLinkOp>(child))
+    if (kind == ItemKind::CheckBox &&
+        isa<BindOp, ControlLinkOp, RowLinkOp>(child))
       if (auto attr = child.getAttrOfType<StringAttr>("name")) {
         auto name = attr.getValue();
         checkboxBoolean |= name == "checked";
@@ -1468,8 +1653,13 @@ LogicalResult ElementOp::verify() {
           return child.emitOpError("CheckBox accepts checked or check-state/tristate");
       }
     if (auto element = dyn_cast<ElementOp>(child);
-        element && (element.getKind() == "Action" || element.getKind() == "ActionGroup" || element.getKind() == "ButtonGroup" || element.getKind() == "Timer" || element.getKind() == "FrameAnimation" || element.getKind() == "SoundEffect" ||
-                    isNativeDialog(element.getKind())))
+        element && (element.getItemKind() == ItemKind::Action ||
+                    element.getItemKind() == ItemKind::ActionGroup ||
+                    element.getItemKind() == ItemKind::ButtonGroup ||
+                    element.getItemKind() == ItemKind::Timer ||
+                    element.getItemKind() == ItemKind::FrameAnimation ||
+                    element.getItemKind() == ItemKind::SoundEffect ||
+                    isNativeDialog(element.getItemKind())))
       continue;
     if (linkedAction &&
         (isa<ControlLinkOp>(child) ||
@@ -1480,58 +1670,65 @@ LogicalResult ElementOp::verify() {
       return child.emitOpError(
           "activation and checked state belong to the linked Action");
     if (auto slot = dyn_cast<ElementOp>(child);
-        slot && ((slot.getKind() == "EmptyState" && isVirtualView(kind)) ||
-                 (slot.getKind() == "SectionHeader" && (kind == "ListView" || kind == "StandardListView")) ||
-                 (isTableView(kind) && (slot.getKind() == "SelectionStartHandle" ||
-                                        slot.getKind() == "SelectionEndHandle"))))
+        slot &&
+        ((slot.getItemKind() == ItemKind::EmptyState && isVirtualView(kind)) ||
+         (slot.getItemKind() == ItemKind::SectionHeader &&
+          (kind == ItemKind::ListView || kind == ItemKind::StandardListView)) ||
+         (isTableView(kind) &&
+          (slot.getItemKind() == ItemKind::SelectionStartHandle ||
+           slot.getItemKind() == ItemKind::SelectionEndHandle))))
       continue;
     if (isa<ElementOp, InstanceOp>(child)) {
-      if (kind == "StandardListView")
+      if (kind == ItemKind::StandardListView)
         return child.emitOpError("StandardListView cannot contain child elements");
-      if (kind == "SplitView" && !child.getRegion(0).empty() &&
+      if (kind == ItemKind::SplitView && !child.getRegion(0).empty() &&
           !child.getRegion(0).front().getOps<RepeatOp>().empty())
         return child.emitOpError(
             "SplitView panes require stable child positions");
       auto element = dyn_cast<ElementOp>(child);
-      auto childType = element ? element.getKind() : llvm::StringRef{};
-      if (kind == "SwipeDelegate") {
+      auto childType = element ? element.getItemKind() : ItemKind::Invalid;
+      if (kind == ItemKind::SwipeDelegate) {
         if (!isSwipeSlot(childType) || !element.getBody().front().getOps<RepeatOp>().empty() ||
             !element.getBody().front().getOps<ShowIfOp>().empty())
           return child.emitOpError("SwipeDelegate requires static swipe slots");
         if (!swipeSlots.insert(childType).second)
           return child.emitOpError() << "duplicate " << childType << " slot";
       }
-      if (kind == "DialogButtonBox" &&
-          ((childType != "Button" && childType != "DialogButton" && childType != "StandardButton") ||
+      if (kind == ItemKind::DialogButtonBox &&
+          ((childType != ItemKind::Button &&
+            childType != ItemKind::DialogButton &&
+            childType != ItemKind::StandardButton) ||
            !element.getBody().front().getOps<RepeatOp>().empty()))
         return child.emitOpError("DialogButtonBox requires direct button children without repetition");
-      if (kind == "TimePicker" || isPickerPopup(kind))
+      if (kind == ItemKind::TimePicker || isPickerPopup(kind))
         return child.emitOpError() << kind << " uses built-in picker children";
-      if (childType == "PageHeader" || childType == "PageFooter" ||
-          (kind == "ApplicationWindow" && childType == "MenuBar")) {
+      if (childType == ItemKind::PageHeader ||
+          childType == ItemKind::PageFooter ||
+          (kind == ItemKind::ApplicationWindow &&
+           childType == ItemKind::MenuBar)) {
         if (!pageSlots.insert(childType).second)
           return child.emitOpError() << kind << " accepts only one " << childType;
         if (!element.getBody().front().getOps<RepeatOp>().empty())
           return child.emitOpError("window and page bands cannot repeat");
       }
-      if (childType == "Tooltip")
+      if (childType == ItemKind::Tooltip)
         ++tooltips;
       if (tree) {
-        if (childType != "TreeRow")
+        if (childType != ItemKind::TreeRow)
           return child.emitOpError("TreeView requires a repeated TreeRow");
         ++listChildren;
       }
-      if (kind == "Tooltip")
+      if (kind == ItemKind::Tooltip)
         ++tooltipChildren;
       if (table) {
-        if (childType == "TableColumn") {
+        if (childType == ItemKind::TableColumn) {
           auto &columnBody = element.getBody().front();
           if (standardTable && (!columnBody.getOps<RepeatOp>().empty() ||
                                 !columnBody.getOps<ShowIfOp>().empty()))
             return child.emitOpError("StandardTableView requires static columns");
           ++columns;
-        } else if (!standardTable && childType == "TableRow" && !cells &&
-                   !element.getBody().empty()) {
+        } else if (!standardTable && childType == ItemKind::TableRow &&
+                   !cells && !element.getBody().empty()) {
           auto &body = element.getBody().front();
           cells = llvm::count_if(body, [](Operation &op) {
             return isa<ElementOp, InstanceOp>(op);
@@ -1547,30 +1744,33 @@ LogicalResult ElementOp::verify() {
                                    "children and one repeated TableRow");
         }
       }
-      if (kind == "TableRow" && !child.getRegion(0).empty() &&
+      if (kind == ItemKind::TableRow && !child.getRegion(0).empty() &&
           !child.getRegion(0).front().getOps<RepeatOp>().empty())
         return child.emitOpError("table cells cannot be repeated");
-      if (kind == "TableRow") {
+      if (kind == ItemKind::TableRow) {
         unsigned parsers = 0;
         child.walk([&](ClipboardPasteOp) { ++parsers; });
         if (parsers > 1)
           return child.emitOpError("each table column accepts only one clipboard-paste handler");
       }
-      if (kind == "MenuItem" || kind == "MenuSeparator" ||
-          (kind == "MenuBar" && childType != "Menu") ||
-          (kind == "Menu" && childType != "Menu" && childType != "MenuItem" &&
-           childType != "MenuSeparator"))
+      if (kind == ItemKind::MenuItem || kind == ItemKind::MenuSeparator ||
+          (kind == ItemKind::MenuBar && childType != ItemKind::Menu) ||
+          (kind == ItemKind::Menu && childType != ItemKind::Menu &&
+           childType != ItemKind::MenuItem &&
+           childType != ItemKind::MenuSeparator))
         return child.emitOpError("invalid menu child");
-      if (childType == "Menu")
+      if (childType == ItemKind::Menu)
         ++contextMenus;
-      if (kind == "ToolSeparator")
+      if (kind == ItemKind::ToolSeparator)
         return child.emitOpError("ToolSeparator cannot contain child elements");
-      if ((interval || kind == "Dial" || kind == "PageIndicator" ||
-           kind == "Calendar" || kind == "MonthGrid" || kind == "DayOfWeekRow" ||
-           kind == "WeekNumberColumn" || kind == "Tumbler" || kind == "PathView" || kind == "Spinner" ||
-           kind == "BusyIndicator") &&
-          childType != "Tooltip" && !acceptsPart(kind, childType) &&
-          !(kind == "MonthGrid" && childType == "DayCell")) {
+      if ((interval || kind == ItemKind::Dial ||
+           kind == ItemKind::PageIndicator || kind == ItemKind::Calendar ||
+           kind == ItemKind::MonthGrid || kind == ItemKind::DayOfWeekRow ||
+           kind == ItemKind::WeekNumberColumn || kind == ItemKind::Tumbler ||
+           kind == ItemKind::PathView || kind == ItemKind::Spinner ||
+           kind == ItemKind::BusyIndicator) &&
+          childType != ItemKind::Tooltip && !acceptsPart(kind, childType) &&
+          !(kind == ItemKind::MonthGrid && childType == ItemKind::DayCell)) {
         if (interval)
           return child.emitOpError("RangeSlider only accepts handle parts and Tooltip children");
         return child.emitOpError() << kind << " only accepts Tooltip children";
@@ -1615,7 +1815,7 @@ LogicalResult ElementOp::verify() {
         viewportTarget = read;
       }
     }
-    if (kind == "Calendar" || kind == "MonthGrid")
+    if (kind == ItemKind::Calendar || kind == ItemKind::MonthGrid)
       if (auto link = dyn_cast<ControlLinkOp>(child))
         if (auto read = link.getInput().getDefiningOp<ReadOp>()) {
           if (calendarTarget && calendarTarget.getValue() == read.getValue() &&
@@ -1625,7 +1825,7 @@ LogicalResult ElementOp::verify() {
                                      "distinct writable properties");
           calendarTarget = read;
         }
-    if (kind == "TextEdit" || kind == "TextArea")
+    if (kind == ItemKind::TextEdit || kind == ItemKind::TextArea)
       if (auto bind = dyn_cast<BindOp>(child);
           bind && bind.getName() == "wrap" &&
           !isa<TextWrapType>(bind.getInput().getType()))
@@ -1633,92 +1833,136 @@ LogicalResult ElementOp::verify() {
     if (auto bind = dyn_cast<BindOp>(child)) {
       auto name = bind.getName();
       auto type = bind.getInput().getType();
-      if (kind == "Image" && name == "texture-input" && !isa<StringType>(type))
+      if (kind == ItemKind::Image && name == "texture-input" &&
+          !isa<StringType>(type))
         return child.emitOpError("Image texture-input requires a string");
-      if (kind == "CustomRender" &&
+      if (kind == ItemKind::CustomRender &&
           (((name == "renderer" || name == "data") && !isa<StringType>(type)) ||
            (name == "revision" && !isa<IntType>(type))))
         return child.emitOpError("CustomRender requires string renderer and data and integer revision");
-      if (kind == "SceneView3D" &&
+      if (kind == ItemKind::SceneView3D &&
           ((name == "model" && !isa<RecordListType, SceneModel3DType>(type)) ||
            (name == "preload-model" && !isa<SceneModel3DType>(type)) ||
            (name == "camera-fit" && !isa<Bounds3DType>(type)) ||
-           ((name == "environment-sky" || name == "skybox-sky" || name == "scissor-rect") && !isa<RecordType>(type)) ||
-           ((name == "lights" || name == "reflection-probes" || name == "fog-volumes" || name == "particle-emitters" || name == "particle-instance-models" || name == "particle-affectors" || name == "scene-effects" || name == "scene-captures") && !isa<RecordListType>(type)) ||
-           ((name == "selected-object" || name == "environment" || name == "skybox-source" ||
-             name == "camera" || name == "temporal-aa-mode" || name == "scene-effect" ||
+           ((name == "environment-sky" || name == "skybox-sky" ||
+             name == "scissor-rect") &&
+            !isa<RecordType>(type)) ||
+           ((name == "lights" || name == "reflection-probes" ||
+             name == "fog-volumes" || name == "particle-emitters" ||
+             name == "particle-instance-models" ||
+             name == "particle-affectors" || name == "scene-effects" ||
+             name == "scene-captures") &&
+            !isa<RecordListType>(type)) ||
+           ((name == "selected-object" || name == "environment" ||
+             name == "skybox-source" || name == "camera" ||
+             name == "temporal-aa-mode" || name == "scene-effect" ||
              name == "scene-color-capture" || name == "scene-depth-capture" ||
-             name == "render-mode" || name == "render-format" || name == "render-overrides" ||
-             name == "texture-source" || name == "shadow-map-precision" || name == "material-debug" || name == "oit-method") && !isa<StringType>(type)) ||
-           ((name == "shadows" || name == "imported-lights" || name == "environment-skybox" || name == "frustum-culling" ||
+             name == "render-mode" || name == "render-format" ||
+             name == "render-overrides" || name == "texture-source" ||
+             name == "shadow-map-precision" || name == "material-debug" ||
+             name == "oit-method") &&
+            !isa<StringType>(type)) ||
+           ((name == "shadows" || name == "imported-lights" ||
+             name == "environment-skybox" || name == "frustum-culling" ||
              name == "scene-grid" || name == "scene-grid-axes" ||
              name == "depth-prepass" || name == "debug-wireframe" ||
-             name == "shadow-debug-cascades" || name == "shadow-debug-light-volumes" ||
-             name == "shadow-debug-casters" || name == "shadow-debug-receivers" ||
-             name == "shadow-debug-intersections" || name == "shadow-freeze-camera" ||
-             name == "cache-rendering" || name == "multisampling" || name == "specular-aa" || name == "temporal-aa" || name == "order-independent-transparency" ||
-             name == "ambient-occlusion" || name == "scene-hdr" || name == "bloom" || name == "screen-space-reflections" || name == "screen-space-global-illumination" ||
-             name == "scene-dithering" ||
-             name == "fxaa" ||
+             name == "shadow-debug-cascades" ||
+             name == "shadow-debug-light-volumes" ||
+             name == "shadow-debug-casters" ||
+             name == "shadow-debug-receivers" ||
+             name == "shadow-debug-intersections" ||
+             name == "shadow-freeze-camera" || name == "cache-rendering" ||
+             name == "multisampling" || name == "specular-aa" ||
+             name == "temporal-aa" ||
+             name == "order-independent-transparency" ||
+             name == "ambient-occlusion" || name == "scene-hdr" ||
+             name == "bloom" || name == "screen-space-reflections" ||
+             name == "screen-space-global-illumination" ||
+             name == "scene-dithering" || name == "fxaa" ||
              name == "lens-flare" || name == "lens-flare-aspect-corrected" ||
              name == "fog-depth-enabled" || name == "fog-height-enabled" ||
-             name == "fog-transmit-enabled" || name == "depth-of-field" || name == "scene-effect-depth" || name == "scene-effect-animate" ||
-             name == "texture-only" || name == "texture-mipmaps" || name == "auto-camera") && !isa<BoolType>(type)) ||
-           ((name == "shadow-map-size" || name == "shadow-cascades" || name == "bloom-levels" ||
-             name == "lens-flare-ghost-count" || name == "lens-flare-blur-levels" ||
-             name == "fxaa-search-steps" ||
-             name == "scene-lut-size" || name == "texture-width" || name == "texture-height" || name == "progressive-aa" || name == "ssr-steps" || name == "ssgi-rays" || name == "ssgi-steps" ||
-             name == "fog-volume-samples" || name == "fog-volume-density-samples" || name == "layer-mask" ||
-             name == "scene-effect-history-revision" || name == "render-stats-revision" || name == "reflection-faces-per-frame" ||
-             name == "reflection-filter-passes-per-frame" || name == "reflection-filter-texels-per-frame" ||
-             name == "bake-denoise-passes") && !isa<IntType>(type)) ||
+             name == "fog-transmit-enabled" || name == "depth-of-field" ||
+             name == "scene-effect-depth" || name == "scene-effect-animate" ||
+             name == "texture-only" || name == "texture-mipmaps" ||
+             name == "auto-camera") &&
+            !isa<BoolType>(type)) ||
+           ((name == "shadow-map-size" || name == "shadow-cascades" ||
+             name == "bloom-levels" || name == "lens-flare-ghost-count" ||
+             name == "lens-flare-blur-levels" || name == "fxaa-search-steps" ||
+             name == "scene-lut-size" || name == "texture-width" ||
+             name == "texture-height" || name == "progressive-aa" ||
+             name == "ssr-steps" || name == "ssgi-rays" ||
+             name == "ssgi-steps" || name == "fog-volume-samples" ||
+             name == "fog-volume-density-samples" || name == "layer-mask" ||
+             name == "scene-effect-history-revision" ||
+             name == "render-stats-revision" ||
+             name == "reflection-faces-per-frame" ||
+             name == "reflection-filter-passes-per-frame" ||
+             name == "reflection-filter-texels-per-frame" ||
+             name == "bake-denoise-passes") &&
+            !isa<IntType>(type)) ||
            (name == "physics-world" && !isa<PhysicsWorld3DType>(type)) ||
            (name == "physics-debug" && !isa<BoolType>(type)) ||
            (name == "physics-debug-body" && !isa<IntType>(type)) ||
-           ((name == "scene-lut" || name == "lens-flare-color-map" || name == "lens-flare-dirt-map" ||
-             name == "lens-flare-starburst-map") && !isa<ImageType>(type)) ||
-           ((name == "dof-blur-radius" || name == "lod-fade-width") && !isa<LengthType>(type)) ||
+           ((name == "scene-lut" || name == "lens-flare-color-map" ||
+             name == "lens-flare-dirt-map" ||
+             name == "lens-flare-starburst-map") &&
+            !isa<ImageType>(type)) ||
+           ((name == "dof-blur-radius" || name == "lod-fade-width") &&
+            !isa<LengthType>(type)) ||
            (name == "scene-tone-map" && !isa<SceneToneMapType>(type)) ||
-           ((name == "scene-background" || name == "ambient-color" || name == "fog-color" ||
-             name == "scene-vignette-color" || name == "scene-grid-color") && !isa<ColorType>(type)) ||
-           (((name.starts_with("camera-") && name != "camera-fit") || name.starts_with("light-") ||
-             name == "ambient-intensity" || name == "shadow-bias" || name == "shadow-distance" ||
+           ((name == "scene-background" || name == "ambient-color" ||
+             name == "fog-color" || name == "scene-vignette-color" ||
+             name == "scene-grid-color") &&
+            !isa<ColorType>(type)) ||
+           (((name.starts_with("camera-") && name != "camera-fit") ||
+             name.starts_with("light-") || name == "ambient-intensity" ||
+             name == "shadow-bias" || name == "shadow-distance" ||
              name == "shadow-cascade-blend" || name == "shadow-split-balance" ||
-             name == "environment-yaw" || name == "environment-intensity" || name == "scene-exposure" ||
-             name == "environment-pitch" || name == "environment-roll" || name == "environment-horizon" ||
-             name == "skybox-yaw" || name == "skybox-pitch" || name == "skybox-roll" ||
-             name == "skybox-intensity" || name == "skybox-blur" ||
-             name == "scene-grid-height" || name == "scene-grid-spacing" ||
-             name == "bake-indirect-factor" ||
-             name == "supersampling" || name == "temporal-aa-strength" || name == "render-scale" ||
-             name == "fxaa-edge-threshold" || name == "fxaa-min-threshold" ||
-             name == "fxaa-subpixel" || name == "fxaa-strength" ||
-             name == "ssr-strength" || name == "ssr-distance" || name == "ssr-thickness" ||
+             name == "environment-yaw" || name == "environment-intensity" ||
+             name == "scene-exposure" || name == "environment-pitch" ||
+             name == "environment-roll" || name == "environment-horizon" ||
+             name == "skybox-yaw" || name == "skybox-pitch" ||
+             name == "skybox-roll" || name == "skybox-intensity" ||
+             name == "skybox-blur" || name == "scene-grid-height" ||
+             name == "scene-grid-spacing" || name == "bake-indirect-factor" ||
+             name == "supersampling" || name == "temporal-aa-strength" ||
+             name == "render-scale" || name == "fxaa-edge-threshold" ||
+             name == "fxaa-min-threshold" || name == "fxaa-subpixel" ||
+             name == "fxaa-strength" || name == "ssr-strength" ||
+             name == "ssr-distance" || name == "ssr-thickness" ||
              name == "ssr-roughness-cutoff" || name == "ssr-scale" ||
-             name == "ssgi-strength" || name == "ssgi-occlusion" || name == "ssgi-radius" ||
-             name == "ssgi-thickness" || name == "ssgi-scale" ||
-             name == "scene-white-point" || name == "scene-brightness" ||
-             name == "scene-contrast" || name == "scene-saturation" || name == "scene-lut-strength" || name == "scene-effect-strength" ||
-             name == "scene-vignette-strength" || name == "scene-vignette-radius" || name == "scene-sharpness" ||
+             name == "ssgi-strength" || name == "ssgi-occlusion" ||
+             name == "ssgi-radius" || name == "ssgi-thickness" ||
+             name == "ssgi-scale" || name == "scene-white-point" ||
+             name == "scene-brightness" || name == "scene-contrast" ||
+             name == "scene-saturation" || name == "scene-lut-strength" ||
+             name == "scene-effect-strength" ||
+             name == "scene-vignette-strength" ||
+             name == "scene-vignette-radius" || name == "scene-sharpness" ||
              name == "fog-near" || name == "fog-far" || name == "fog-density" ||
-             name == "fog-depth-curve" || name == "fog-height-start" || name == "fog-height-end" ||
-             name == "fog-height-curve" || name == "fog-transmit-curve" ||
-             name == "fog-volume-scattering" || name == "fog-volume-anisotropy" || name == "particle-time" ||
-             name == "ao-strength" || name == "ao-distance" || name == "ao-bias" ||
-             name == "bloom-strength" || name == "bloom-threshold" ||
-             name == "lens-flare-strength" || name == "lens-flare-threshold" ||
-             name == "lens-flare-ghost-dispersal" || name == "lens-flare-halo-width" ||
-             name == "lens-flare-halo-strength" || name == "lens-flare-distortion" ||
-             name == "lens-flare-rotation" ||
+             name == "fog-depth-curve" || name == "fog-height-start" ||
+             name == "fog-height-end" || name == "fog-height-curve" ||
+             name == "fog-transmit-curve" || name == "fog-volume-scattering" ||
+             name == "fog-volume-anisotropy" || name == "particle-time" ||
+             name == "ao-strength" || name == "ao-distance" ||
+             name == "ao-bias" || name == "bloom-strength" ||
+             name == "bloom-threshold" || name == "lens-flare-strength" ||
+             name == "lens-flare-threshold" ||
+             name == "lens-flare-ghost-dispersal" ||
+             name == "lens-flare-halo-width" ||
+             name == "lens-flare-halo-strength" ||
+             name == "lens-flare-distortion" || name == "lens-flare-rotation" ||
              name == "dof-focus-distance" || name == "dof-focus-range") &&
             !isa<FloatType>(type))))
         return child.emitOpError("invalid SceneView3D property type");
       if (name == "highlighted" && (!getDelegate() || !isa<BoolType>(type)))
         return child.emitOpError("highlighted requires a boolean on an item delegate");
-      if (virtualDelegate && kind == "RadioButton" && name == "checked")
+      if (virtualDelegate && kind == ItemKind::RadioButton && name == "checked")
         return child.emitOpError("virtual RadioDelegate checked state follows current-index");
-      bool singleLine = kind == "TextInput" || kind == "LineEdit";
-      if ((kind == "RadioButton" || pushButton) &&
+      bool singleLine =
+          kind == ItemKind::TextInput || kind == ItemKind::LineEdit;
+      if ((kind == ItemKind::RadioButton || pushButton) &&
           (name == "group" || (name == "value" && !isa<StringType>(type))))
         return child.emitOpError("requires a ButtonGroup reference or a string option value");
       if (pushButton && (attachedRadio || !checkRefs.empty()) && name == "checkable") {
@@ -1728,22 +1972,25 @@ LogicalResult ElementOp::verify() {
       }
       if (pushButton && attachedRadio && name == "checked")
         return child.emitOpError("bind the exclusive ButtonGroup selection instead of checked");
-      if ((kind == "CheckBox" || kind == "Switch") && name == "group")
+      if ((kind == ItemKind::CheckBox || kind == ItemKind::Switch) &&
+          name == "group")
         return child.emitOpError("requires a ButtonGroup reference");
       if (name == "context-menu-enabled" &&
           (!isa<BoolType>(type) ||
-           !(singleLine || kind == "SearchField" || kind == "TextArea" || kind == "TextEdit" ||
-             kind == "ComboBox" || kind == "SpinBox" || kind == "DoubleSpinBox" ||
-             kind == "TableCell" || kind == "TreeCell")))
+           !(singleLine || kind == ItemKind::SearchField ||
+             kind == ItemKind::TextArea || kind == ItemKind::TextEdit ||
+             kind == ItemKind::ComboBox || kind == ItemKind::SpinBox ||
+             kind == ItemKind::DoubleSpinBox || kind == ItemKind::TableCell ||
+             kind == ItemKind::TreeCell)))
         return child.emitOpError("context-menu-enabled requires a boolean on a text editor");
       if ((name == "has-focus" && focusTargetKind(kind)) ||
-          (name == "focus-within" && kind == "FocusScope"))
+          (name == "focus-within" && kind == ItemKind::FocusScope))
         return child.emitOpError("focus state is read-only");
       if (name == "pressed" && isPushButton(kind))
         return child.emitOpError("button pressed state is read-only");
       if (isWindow(kind) && windowStatusProperty(name))
         return child.emitOpError("native window state is read-only");
-      if (kind == "FocusScope" &&
+      if (kind == ItemKind::FocusScope &&
           (name == "enabled" || name == "focus-on-click" ||
            name == "focus-on-tab-navigation" || name == "restore-focus") &&
           !isa<BoolType>(type))
@@ -1751,23 +1998,29 @@ LogicalResult ElementOp::verify() {
       if (name == "focus-on-click" && isPushButton(kind) &&
           !isa<BoolType>(type))
         return child.emitOpError("button focus-on-click requires a boolean");
-      if (((name == "auto-repeat" && kind != "Shortcut") || name == "auto-repeat-delay" ||
-           name == "auto-repeat-interval") &&
+      if (((name == "auto-repeat" && kind != ItemKind::Shortcut) ||
+           name == "auto-repeat-delay" || name == "auto-repeat-interval") &&
           (!isPushButton(kind) ||
-           (name == "auto-repeat" ? !isa<BoolType>(type) : !isa<IntType>(type))))
+           (name == "auto-repeat" ? !isa<BoolType>(type)
+                                  : !isa<IntType>(type))))
         return child.emitOpError("auto-repeat requires a boolean and repeat timing requires integer milliseconds on a push button");
-      if (kind == "FocusScope" && name == "initial-focus")
+      if (kind == ItemKind::FocusScope && name == "initial-focus")
         return child.emitOpError("initial-focus requires an xr.focus_target reference");
-      if ((kind == "DragArea" &&
-           (((name == "data" || name == "drag-key") && !isa<StringType>(type)) ||
-            ((name == "enabled" || name == "allow-copy" || name == "allow-move" ||
-              name == "allow-link") && !isa<BoolType>(type)))) ||
-          (kind == "DropArea" &&
-           (((name == "enabled" || name == "accept-files") && !isa<BoolType>(type)) ||
-            ((name == "keys" || name == "file-extensions") && !isa<StringListType>(type)) ||
+      if ((kind == ItemKind::DragArea &&
+           (((name == "data" || name == "drag-key") &&
+             !isa<StringType>(type)) ||
+            ((name == "enabled" || name == "allow-copy" ||
+              name == "allow-move" || name == "allow-link") &&
+             !isa<BoolType>(type)))) ||
+          (kind == ItemKind::DropArea &&
+           (((name == "enabled" || name == "accept-files") &&
+             !isa<BoolType>(type)) ||
+            ((name == "keys" || name == "file-extensions") &&
+             !isa<StringListType>(type)) ||
             (name == "drop-action" && !isa<DragActionType>(type)))))
         return child.emitOpError("incorrect drag-and-drop property type");
-      if (name == "touch-drag-delay" && (kind != "DragArea" || !isa<IntType>(type)))
+      if (name == "touch-drag-delay" &&
+          (kind != ItemKind::DragArea || !isa<IntType>(type)))
         return child.emitOpError("touch-drag-delay requires integer milliseconds on a DragArea");
       if (name == "drag-auto-scroll" && (!isSelectionList(kind) || !isa<BoolType>(type)))
         return child.emitOpError("drag-auto-scroll requires a boolean on a list or grid");
@@ -1776,8 +2029,10 @@ LogicalResult ElementOp::verify() {
         return child.emitOpError("incorrect window palette property or type");
       if ((name == "no-frame" && (!isWindow(kind) || !isa<BoolType>(type))) ||
           (isWindow(kind) && name == "resizable" && !isa<BoolType>(type)) ||
-          (name == "resize-border-width" && (!isWindow(kind) || !isa<LengthType>(type))) ||
-          (kind == "WindowMoveArea" && name == "enabled" && !isa<BoolType>(type)))
+          (name == "resize-border-width" &&
+           (!isWindow(kind) || !isa<LengthType>(type))) ||
+          (kind == ItemKind::WindowMoveArea && name == "enabled" &&
+           !isa<BoolType>(type)))
         return child.emitOpError("incorrect window chrome property or type");
       if (name == "default-font" || name == "default-font-family" || name == "default-font-size" ||
           name == "default-font-weight" || name == "default-font-italic") {
@@ -1789,19 +2044,30 @@ LogicalResult ElementOp::verify() {
             (name == "default-font-italic" && !isa<BoolType>(type)))
           return child.emitOpError("incorrect window font property or type");
       }
-      if ((name == "font" && kind != "FontPickerPopup") || name == "font-family" || name == "font-italic" ||
+      if ((name == "font" && kind != ItemKind::FontPickerPopup) ||
+          name == "font-family" || name == "font-italic" ||
           name == "font-weight" || name == "font-size") {
-        const bool hasFont = singleLine ||
-            llvm::StringSwitch<bool>(kind)
-                .Cases({"Text", "Label", "StyledText", "TextArea", "TextEdit", "SearchField",
-                        "Button", "StandardButton", "ToolButton", "RoundButton", "DelayButton",
-                        "DialogButton", "CheckBox", "Switch", "RadioButton",
-                        "RadioGroup", "GroupBox", "Expander", "Dialog", "Drawer", "TableCell",
-                        "TreeCell", "Tooltip", "SpinBox", "DoubleSpinBox",
-                        "ComboBox", "Menu", "MenuItem", "Calendar",
-                        "DatePickerPopup", "Tumbler", "PathView"},
-                       true)
-                .Default(false);
+        const bool hasFont =
+            singleLine ||
+            llvm::is_contained(
+                std::initializer_list{
+                    ItemKind::Text,          ItemKind::Label,
+                    ItemKind::StyledText,    ItemKind::TextArea,
+                    ItemKind::TextEdit,      ItemKind::SearchField,
+                    ItemKind::Button,        ItemKind::StandardButton,
+                    ItemKind::ToolButton,    ItemKind::RoundButton,
+                    ItemKind::DelayButton,   ItemKind::DialogButton,
+                    ItemKind::CheckBox,      ItemKind::Switch,
+                    ItemKind::RadioButton,   ItemKind::RadioGroup,
+                    ItemKind::GroupBox,      ItemKind::Expander,
+                    ItemKind::Dialog,        ItemKind::Drawer,
+                    ItemKind::TableCell,     ItemKind::TreeCell,
+                    ItemKind::Tooltip,       ItemKind::SpinBox,
+                    ItemKind::DoubleSpinBox, ItemKind::ComboBox,
+                    ItemKind::Menu,          ItemKind::MenuItem,
+                    ItemKind::Calendar,      ItemKind::DatePickerPopup,
+                    ItemKind::Tumbler,       ItemKind::PathView},
+                kind);
         if (!hasFont || (name == "font" && !isa<FontType>(type)) ||
             (name == "font-family" && !isa<StringType>(type)) ||
             (name == "font-weight" && !isa<IntType>(type)) ||
@@ -1809,7 +2075,7 @@ LogicalResult ElementOp::verify() {
             (name == "font-italic" && !isa<BoolType>(type)))
           return child.emitOpError("incorrect text font property or type");
       }
-      const bool textEntry = singleLine || kind == "ComboBox";
+      const bool textEntry = singleLine || kind == ItemKind::ComboBox;
       if (name == "input-purpose" && (!textEntry || !isa<InputPurposeType>(type)))
         return child.emitOpError("input-purpose requires an InputPurpose on a single-line text editor");
       if (name == "return-key" && (!textEntry || !isa<ReturnKeyType>(type)))
@@ -1831,14 +2097,19 @@ LogicalResult ElementOp::verify() {
         return child.emitOpError("input-mask requires a string on a single-line text editor");
       if (name == "overwrite-mode" && (!isTextEditor(kind) || !isa<BoolType>(type)))
         return child.emitOpError("overwrite-mode requires a boolean on a text editor");
-      if (name == "selectable" && (kind != "StyledText" || !isa<BoolType>(type)))
+      if (name == "selectable" &&
+          (kind != ItemKind::StyledText || !isa<BoolType>(type)))
         return child.emitOpError("selectable requires a boolean on StyledText");
-      if (name == "persistent-selection" && (!(isTextEditor(kind) || kind == "StyledText") || !isa<BoolType>(type)))
+      if (name == "persistent-selection" &&
+          (!(isTextEditor(kind) || kind == ItemKind::StyledText) ||
+           !isa<BoolType>(type)))
         return child.emitOpError("persistent-selection requires a boolean on a text editor");
       if (name == "mouse-selection-mode" &&
-          (!(isTextEditor(kind) || kind == "StyledText") || !isa<MouseSelectionModeType>(type)))
+          (!(isTextEditor(kind) || kind == ItemKind::StyledText) ||
+           !isa<MouseSelectionModeType>(type)))
         return child.emitOpError("mouse-selection-mode requires a MouseSelectionMode value on a text editor");
-      const bool textSubmission = textEntry || kind == "TextEdit" || kind == "TextArea";
+      const bool textSubmission =
+          textEntry || kind == ItemKind::TextEdit || kind == ItemKind::TextArea;
       if (name == "input-pattern" && (!textSubmission || !isa<StringType>(type)))
         return child.emitOpError("input-pattern requires a string on a text editor");
       if ((name == "minimum-length" || name == "maximum-length") &&
@@ -1853,15 +2124,17 @@ LogicalResult ElementOp::verify() {
         return child.emitOpError("decimals requires an integer");
       if (textSubmission && (name == "acceptable-input" || name == "input-validity"))
         return child.emitOpError() << name << " is read-only";
-      if (kind == "ComboBox" && (name == "popup-open" || name == "highlighted-index"))
+      if (kind == ItemKind::ComboBox &&
+          (name == "popup-open" || name == "highlighted-index"))
         return child.emitOpError("ComboBox popup state is read-only");
       if (isTextSelectionProperty(kind, name) || isTextCommandProperty(kind, name))
         return child.emitOpError("text editor state is read-only");
       if (name == "decimal-separator" &&
-          ((!textEntry && kind != "DoubleSpinBox") || !isa<StringType>(type)))
+          ((!textEntry && kind != ItemKind::DoubleSpinBox) ||
+           !isa<StringType>(type)))
         return child.emitOpError("decimal-separator requires a string on a decimal editor");
     }
-    if (kind == "ComboBox")
+    if (kind == ItemKind::ComboBox)
       if (auto link = dyn_cast<ControlLinkOp>(child);
           link &&
           (link.getName() == "edit-text" || link.getName() == "current-value"))
@@ -1876,52 +2149,58 @@ LogicalResult ElementOp::verify() {
         }
     if (auto bind = dyn_cast<BindOp>(child)) {
       auto name = bind.getName();
-      if (kind == "ProgressIndicator" || kind == "Spinner" ||
-          kind == "BusyIndicator") {
+      if (kind == ItemKind::ProgressIndicator || kind == ItemKind::Spinner ||
+          kind == ItemKind::BusyIndicator) {
         auto type = bind.getInput().getType();
-        if (kind == "ProgressIndicator" && (name == "position" || name == "visual-position"))
+        if (kind == ItemKind::ProgressIndicator &&
+            (name == "position" || name == "visual-position"))
           return child.emitOpError("progress positions are read-only");
         if ((name == "progress" &&
-             (kind == "BusyIndicator" || !isa<FloatType>(type))) ||
+             (kind == ItemKind::BusyIndicator || !isa<FloatType>(type))) ||
             ((name == "minimum" || name == "maximum") &&
-             (kind != "ProgressIndicator" || !isa<FloatType>(type))) ||
+             (kind != ItemKind::ProgressIndicator || !isa<FloatType>(type))) ||
             (name == "indeterminate" &&
-             (kind == "BusyIndicator" || !isa<BoolType>(type))) ||
+             (kind == ItemKind::BusyIndicator || !isa<BoolType>(type))) ||
             (name == "running" &&
-             (kind != "BusyIndicator" || !isa<BoolType>(type))) ||
-            ((name == "animated" || name == "enabled") && !isa<BoolType>(type)) ||
-            ((name == "track-color" || name == "color") && !isa<ColorType>(type)) ||
+             (kind != ItemKind::BusyIndicator || !isa<BoolType>(type))) ||
+            ((name == "animated" || name == "enabled") &&
+             !isa<BoolType>(type)) ||
+            ((name == "track-color" || name == "color") &&
+             !isa<ColorType>(type)) ||
             (name == "stroke-width" &&
-             (kind == "ProgressIndicator" || !isa<LengthType>(type))))
+             (kind == ItemKind::ProgressIndicator || !isa<LengthType>(type))))
           return child.emitOpError("incorrect activity indicator property type");
       }
       if ((name == "check-state" || name == "tristate") &&
-          (kind != "CheckBox" ||
-           (name == "check-state" && !isa<CheckStateType>(bind.getInput().getType())) ||
+          (kind != ItemKind::CheckBox ||
+           (name == "check-state" &&
+            !isa<CheckStateType>(bind.getInput().getType())) ||
            (name == "tristate" && !isa<BoolType>(bind.getInput().getType()))))
         return child.emitOpError("incorrect CheckBox property or type");
       if ((name == "accessible-name" || name == "accessible-description") &&
           !isa<StringType>(bind.getInput().getType()))
         return child.emitOpError("accessibility labels require strings");
       if (name == "accessible-live" &&
-          ((kind != "Text" && kind != "Label") ||
+          ((kind != ItemKind::Text && kind != ItemKind::Label) ||
            !isa<AccessibleLiveType>(bind.getInput().getType())))
         return child.emitOpError("accessible-live requires an AccessibleLive on Text or Label");
       if (name == "accessible-heading-level" &&
-          ((kind != "Text" && kind != "Label") || !isa<IntType>(bind.getInput().getType())))
+          ((kind != ItemKind::Text && kind != ItemKind::Label) ||
+           !isa<IntType>(bind.getInput().getType())))
         return child.emitOpError("accessible-heading-level requires an integer on Text or Label");
       if (!validAnchorBinding(name, bind.getInput().getType()))
         return bind.emitOpError("incorrect anchor property type");
       if (!validTransformBinding(kind, name, bind.getInput().getType()))
         return child.emitOpError("incorrect visual transform property or type");
-      if (name == "clip" &&
-          ((kind != "Rectangle" && kind != "Flickable" && !isPane(kind)) || !isa<BoolType>(bind.getInput().getType())))
+      if (name == "clip" && ((kind != ItemKind::Rectangle &&
+                              kind != ItemKind::Flickable && !isPane(kind)) ||
+                             !isa<BoolType>(bind.getInput().getType())))
         return child.emitOpError("clip requires a boolean on Rectangle, Flickable, Pane or ControlFrame");
       if (!validPaneBinding(kind, name, bind.getInput().getType()))
         return child.emitOpError("incorrect Pane or ControlFrame property type");
       if (!validApplicationWindowBinding(kind, name, bind.getInput().getType()))
         return child.emitOpError("ApplicationWindow padding and spacing require lengths");
-      if (kind == "MenuBar" && name == "background" &&
+      if (kind == ItemKind::MenuBar && name == "background" &&
           !isa<BrushType, ColorType>(bind.getInput().getType()))
         return child.emitOpError("MenuBar background requires a brush");
       if (!validButtonGeometryBinding(kind, name, bind.getInput().getType()))
@@ -1936,7 +2215,7 @@ LogicalResult ElementOp::verify() {
                                      : "z and opacity require a visual item and a float");
       if (!validImageBinding(kind, name, bind.getInput().getType()))
         return child.emitOpError("incorrect Image property type");
-      if (kind == "MediaPlayer") {
+      if (kind == ItemKind::MediaPlayer) {
         auto type = bind.getInput().getType();
         if (((name == "source" || name == "subtitle-file") && !isa<StringType>(type)) ||
             ((name == "autoplay" || name == "muted") && !isa<BoolType>(type)) ||
@@ -1949,42 +2228,55 @@ LogicalResult ElementOp::verify() {
                 .Default(false))
           return child.emitOpError("incorrect MediaPlayer property or type");
       }
-      if (kind == "AnimatedImage" &&
+      if (kind == ItemKind::AnimatedImage &&
           ((name == "current-frame" || name == "frame-count") ||
-           ((name == "playing" || name == "paused") && !isa<BoolType>(bind.getInput().getType())) ||
+           ((name == "playing" || name == "paused") &&
+            !isa<BoolType>(bind.getInput().getType())) ||
            (name == "speed" && !isa<FloatType>(bind.getInput().getType())) ||
            (name == "loops" && !isa<IntType>(bind.getInput().getType()))))
         return child.emitOpError("incorrect AnimatedImage playback property or type");
       if (!validTextEditorAppearance(kind, name, bind.getInput().getType()))
         return child.emitOpError("incorrect text editor appearance property or type");
-      if (name == "link-color" && (kind != "StyledText" || !isa<ColorType>(bind.getInput().getType())))
+      if (name == "link-color" && (kind != ItemKind::StyledText ||
+                                   !isa<ColorType>(bind.getInput().getType())))
         return child.emitOpError("link-color requires StyledText and a color");
       if ((name == "selection-color" || name == "selected-text-color") &&
-          (!(isTextEditor(kind) || kind == "StyledText") || !isa<ColorType>(bind.getInput().getType())))
+          (!(isTextEditor(kind) || kind == ItemKind::StyledText) ||
+           !isa<ColorType>(bind.getInput().getType())))
         return child.emitOpError() << name << " requires a color on a text editor or StyledText";
-      if (kind == "Text" || kind == "Label" || kind == "StyledText") {
+      if (kind == ItemKind::Text || kind == ItemKind::Label ||
+          kind == ItemKind::StyledText) {
         auto type = bind.getInput().getType();
         if ((name == "text" &&
-             !(kind == "StyledText" ? isa<StyledTextType>(type) : isa<StringType>(type))) ||
-            (kind == "StyledText" && name == "enabled" && !isa<BoolType>(type)) ||
+             !(kind == ItemKind::StyledText ? isa<StyledTextType>(type)
+                                            : isa<StringType>(type))) ||
+            (kind == ItemKind::StyledText && name == "enabled" &&
+             !isa<BoolType>(type)) ||
             (name == "wrap" && !isa<TextWrapType>(type)) ||
             (name == "overflow" && !isa<TextOverflowType>(type)) ||
             (name == "max-lines" && !isa<IntType>(type)) ||
-            (name == "horizontal-alignment" && !isa<TextHorizontalAlignmentType>(type)) ||
-            (name == "vertical-alignment" && !isa<TextVerticalAlignmentType>(type)))
+            (name == "horizontal-alignment" &&
+             !isa<TextHorizontalAlignmentType>(type)) ||
+            (name == "vertical-alignment" &&
+             !isa<TextVerticalAlignmentType>(type)))
           return child.emitOpError("incorrect text layout property type");
       }
-      if (isTextEditor(kind) && kind != "ComboBox" && name == "horizontal-alignment" &&
+      if (isTextEditor(kind) && kind != ItemKind::ComboBox &&
+          name == "horizontal-alignment" &&
           !isa<TextHorizontalAlignmentType>(bind.getInput().getType()))
         return child.emitOpError("horizontal-alignment requires a TextHorizontalAlignment value");
-      if (kind == "FlowLayout" || kind == "ToolBar" || kind == "FlexboxLayout") {
+      if (kind == ItemKind::FlowLayout || kind == ItemKind::ToolBar ||
+          kind == ItemKind::FlexboxLayout) {
         auto type = bind.getInput().getType();
         if ((name == "orientation" && !isa<OrientationType>(type)) ||
             (name == "alignment" && !isa<LayoutAlignmentType>(type)) ||
-            (kind == "ToolBar" && name == "wrap" && !isa<BoolType>(type)) ||
-            (name == "flex-direction" && !isa<FlexboxLayoutDirectionType>(type)) ||
+            (kind == ItemKind::ToolBar && name == "wrap" &&
+             !isa<BoolType>(type)) ||
+            (name == "flex-direction" &&
+             !isa<FlexboxLayoutDirectionType>(type)) ||
             (name == "flex-wrap" && !isa<FlexboxLayoutWrapType>(type)) ||
-            (name == "cross-axis-line-alignment" && !isa<LayoutAlignmentType>(type)) ||
+            (name == "cross-axis-line-alignment" &&
+             !isa<LayoutAlignmentType>(type)) ||
             (name == "cross-axis-alignment" &&
              !isa<CrossAxisAlignmentType>(type)) ||
             ((name == "spacing" || name == "horizontal-spacing" ||
@@ -1996,10 +2288,11 @@ LogicalResult ElementOp::verify() {
           return child.emitOpError()
                  << "incorrect " << kind << " property type";
       }
-      if ((isPushButton(kind) || kind == "DelayButton" || kind == "MenuItem") &&
+      if ((isPushButton(kind) || kind == ItemKind::DelayButton ||
+           kind == ItemKind::MenuItem) &&
           name == "icon" && !isa<ImageType>(bind.getInput().getType()))
         return child.emitOpError("icon requires an image");
-      if (isPushButton(kind) || kind == "DelayButton") {
+      if (isPushButton(kind) || kind == ItemKind::DelayButton) {
         auto type = bind.getInput().getType();
         if (((name == "icon-only" || name == "colorize-icon") && !isa<BoolType>(type)) ||
             ((name == "icon-size" || name == "spacing") && !isa<LengthType>(type)) ||
@@ -2009,14 +2302,14 @@ LogicalResult ElementOp::verify() {
             !isa<BoolType>(type))
           return child.emitOpError("button check properties require bool");
       }
-      if (kind == "Expander") {
+      if (kind == ItemKind::Expander) {
         auto type = bind.getInput().getType();
         if ((name == "title" && !isa<StringType>(type)) ||
             (name == "content-padding" && !isa<LengthType>(type)) ||
             ((name == "enabled" || name == "expanded") && !isa<BoolType>(type)))
           return child.emitOpError("incorrect Expander property type");
       }
-      if (kind == "GroupBox") {
+      if (kind == ItemKind::GroupBox) {
         auto type = bind.getInput().getType();
         if ((name == "title" && !isa<StringType>(type)) ||
             (name == "content-padding" && !isa<LengthType>(type)) ||
@@ -2024,7 +2317,7 @@ LogicalResult ElementOp::verify() {
              !isa<BoolType>(type)))
           return child.emitOpError("incorrect GroupBox property type");
       }
-      if (kind == "StandardListView") {
+      if (kind == ItemKind::StandardListView) {
         auto type = bind.getInput().getType();
         if ((name == "model" && !isa<StringListType, RecordListType>(type)) ||
             (name == "text-role" && (!isa<StringType>(type) ||
@@ -2034,7 +2327,7 @@ LogicalResult ElementOp::verify() {
             (name == "current-index" && !isa<IntType>(type)))
           return child.emitOpError("incorrect StandardListView property type");
       }
-      if (kind == "GridView") {
+      if (kind == ItemKind::GridView) {
         auto type = bind.getInput().getType();
         if (((name == "cell-width" || name == "cell-height" || name == "spacing") &&
              !isa<LengthType>(type)) ||
@@ -2042,18 +2335,20 @@ LogicalResult ElementOp::verify() {
             (name == "current-index" && !isa<IntType>(type)))
           return child.emitOpError("incorrect GridView property type");
       }
-      if (kind == "DelayButton") {
+      if (kind == ItemKind::DelayButton) {
         auto type = bind.getInput().getType();
         if ((name == "delay" && !isa<IntType>(type)) ||
             (name == "progress-color" && !isa<ColorType>(type)) ||
             ((name == "enabled" || name == "checked") && !isa<BoolType>(type)))
           return child.emitOpError("incorrect DelayButton property type");
       }
-      if (kind == "Tumbler" || kind == "PathView") {
+      if (kind == ItemKind::Tumbler || kind == ItemKind::PathView) {
         auto type = bind.getInput().getType();
-        if (kind == "PathView" && ((name == "path" && !isa<StringType>(type)) ||
-            ((name == "item-width" || name == "item-height") && !isa<LengthType>(type)) ||
-            (name == "orientation" && !isa<OrientationType>(type))))
+        if (kind == ItemKind::PathView &&
+            ((name == "path" && !isa<StringType>(type)) ||
+             ((name == "item-width" || name == "item-height") &&
+              !isa<LengthType>(type)) ||
+             (name == "orientation" && !isa<OrientationType>(type))))
           return child.emitOpError("incorrect PathView path or item geometry type");
         if (name == "dragging" || name == "flicking" || name == "moving")
           return child.emitOpError() << kind << " motion state is read-only";
@@ -2072,7 +2367,7 @@ LogicalResult ElementOp::verify() {
             }))
           return child.emitOpError() << kind << " accepts either model or count";
       }
-      if (kind == "SearchField") {
+      if (kind == ItemKind::SearchField) {
         auto type = bind.getInput().getType();
         if (((name == "text" || name == "placeholder-text" ||
               name == "suggestions-for") && !isa<StringType>(type)) ||
@@ -2081,7 +2376,7 @@ LogicalResult ElementOp::verify() {
              !isa<BoolType>(type)))
           return child.emitOpError("incorrect SearchField property type");
       }
-      if (kind == "ComboBox") {
+      if (kind == ItemKind::ComboBox) {
         auto type = bind.getInput().getType();
         if (((name == "editable" || name == "auto-complete") &&
              !isa<BoolType>(type)) ||
@@ -2099,12 +2394,13 @@ LogicalResult ElementOp::verify() {
           return child.emitOpError(
               "incorrect Action presentation property type");
       }
-      if (kind == "MenuItem" && name == "shortcut" &&
+      if (kind == ItemKind::MenuItem && name == "shortcut" &&
           !isa<StringType>(bind.getInput().getType()))
         return child.emitOpError("menu shortcut requires a string");
-      if (kind == "StackPage" && name == "visible")
+      if (kind == ItemKind::StackPage && name == "visible")
         return child.emitOpError("StackView manages StackPage visibility");
-      if (kind == "StackPage" && (name == "active" || name == "stack-index"))
+      if (kind == ItemKind::StackPage &&
+          (name == "active" || name == "stack-index"))
         return child.emitOpError("StackPage state is read-only");
       if (isViewCountProperty(kind, name) || isSelectedIndexProperty(kind, name))
         return child.emitOpError("view counts and selection positions are read-only");
@@ -2144,7 +2440,8 @@ LogicalResult ElementOp::verify() {
           (!table || !isa<LengthType>(bind.getInput().getType())))
         return child.emitOpError("row-header-width requires a length on a table");
       if (name == "row-header-text" &&
-          (kind != "TableRow" || !isa<StringType>(bind.getInput().getType())))
+          (kind != ItemKind::TableRow ||
+           !isa<StringType>(bind.getInput().getType())))
         return child.emitOpError("row-header-text requires a string on a TableRow");
       if (name == "row-header-field" &&
           (!standardTable || !isa<StringType>(bind.getInput().getType())))
@@ -2155,36 +2452,42 @@ LogicalResult ElementOp::verify() {
       if (name == "copyable" &&
           (!table || !isa<BoolType>(bind.getInput().getType())))
         return child.emitOpError("copyable requires a boolean on a table");
-      if (kind == "WheelHandler" &&
+      if (kind == ItemKind::WheelHandler &&
           ((name == "enabled" && !isa<BoolType>(bind.getInput().getType())) ||
-           (name == "orientation" && !isa<OrientationType>(bind.getInput().getType()))))
+           (name == "orientation" &&
+            !isa<OrientationType>(bind.getInput().getType()))))
         return child.emitOpError("incorrect WheelHandler property type");
-      if (kind == "HoverHandler") {
+      if (kind == ItemKind::HoverHandler) {
         if (name == "hovered" || name == "hover-x" || name == "hover-y")
           return child.emitOpError("hover state is read-only");
         if ((name == "blocking" || name == "enabled") && !isa<BoolType>(bind.getInput().getType()))
           return child.emitOpError("incorrect HoverHandler property type");
       }
-      if (kind == "TouchArea" && touchAreaType(getContext(), name))
+      if (kind == ItemKind::TouchArea && touchAreaType(getContext(), name))
         return child.emitOpError("TouchArea state is read-only");
       if (name == "press-and-hold-interval" &&
-          ((kind != "TouchArea" && kind != "CustomItem" && !isPushButton(kind)) ||
+          ((kind != ItemKind::TouchArea && kind != ItemKind::CustomItem &&
+            !isPushButton(kind)) ||
            !isa<IntType>(bind.getInput().getType())))
         return child.emitOpError("press-and-hold-interval requires an integer on TouchArea or a push button");
       if (name == "accepted-buttons" &&
-          ((kind != "TouchArea" && kind != "CustomItem") || !isa<PointerButtonsType>(bind.getInput().getType())))
+          ((kind != ItemKind::TouchArea && kind != ItemKind::CustomItem) ||
+           !isa<PointerButtonsType>(bind.getInput().getType())))
         return child.emitOpError("accepted-buttons requires PointerButtons on TouchArea");
       if (name == "wheel-enabled" &&
-          (!llvm::StringSwitch<bool>(kind)
-                .Cases({"Slider", "RangeSlider", "Dial", "SpinBox", "DoubleSpinBox"}, true)
-                .Default(false) ||
+          (!llvm::is_contained(
+               std::initializer_list{ItemKind::Slider, ItemKind::RangeSlider,
+                                     ItemKind::Dial, ItemKind::SpinBox,
+                                     ItemKind::DoubleSpinBox},
+               kind) ||
            !isa<BoolType>(bind.getInput().getType())))
         return child.emitOpError("wheel-enabled requires a boolean on a numeric control");
       if (name == "multi-touch" &&
-          ((kind != "TouchArea" && kind != "CustomItem") || !isa<BoolType>(bind.getInput().getType())))
+          ((kind != ItemKind::TouchArea && kind != ItemKind::CustomItem) ||
+           !isa<BoolType>(bind.getInput().getType())))
         return child.emitOpError("multi-touch requires a boolean on TouchArea");
       if (name == "cursor-shape" &&
-          ((kind != "HoverHandler" && kind != "TouchArea") ||
+          ((kind != ItemKind::HoverHandler && kind != ItemKind::TouchArea) ||
            !isa<CursorShapeType>(bind.getInput().getType())))
         return child.emitOpError("cursor-shape requires a CursorShape on HoverHandler or TouchArea");
       if ((name == "pasteable" || name == "undoable") &&
@@ -2194,19 +2497,24 @@ LogicalResult ElementOp::verify() {
         return child.emitOpError("layout geometry is read-only");
       if (name == "clipboard-text") {
         auto row = dyn_cast<ElementOp>((*this)->getParentOp());
-        if (!row || row.getKind() != "TableRow" || !isa<StringType>(bind.getInput().getType()))
+        if (!row || row.getItemKind() != ItemKind::TableRow ||
+            !isa<StringType>(bind.getInput().getType()))
           return child.emitOpError("clipboard-text requires a string on a direct table cell");
       }
       if (name == "row-height-field" &&
-          ((!table && kind != "ListView" && kind != "StandardListView" && kind != "TreeView") ||
+          ((!table && kind != ItemKind::ListView &&
+            kind != ItemKind::StandardListView && kind != ItemKind::TreeView) ||
            !isa<StringType>(bind.getInput().getType())))
         return child.emitOpError("row-height-field requires a string on a list, tree, or table");
       if ((name == "section-field" || name == "section-height" ||
            name == "sticky-section-headers") &&
-          ((kind != "ListView" && kind != "StandardListView") ||
-           (name == "section-field" && !isa<StringType>(bind.getInput().getType())) ||
-           (name == "section-height" && !isa<LengthType>(bind.getInput().getType())) ||
-           (name == "sticky-section-headers" && !isa<BoolType>(bind.getInput().getType()))))
+          ((kind != ItemKind::ListView && kind != ItemKind::StandardListView) ||
+           (name == "section-field" &&
+            !isa<StringType>(bind.getInput().getType())) ||
+           (name == "section-height" &&
+            !isa<LengthType>(bind.getInput().getType())) ||
+           (name == "sticky-section-headers" &&
+            !isa<BoolType>(bind.getInput().getType()))))
         return child.emitOpError("invalid list section property");
       if (name == "row-key-field" &&
           (!isRowKeyView(kind) || !isa<StringType>(bind.getInput().getType())))
@@ -2223,26 +2531,28 @@ LogicalResult ElementOp::verify() {
           (!isVirtualView(kind) || !isa<StringType>(bind.getInput().getType())))
         return child.emitOpError("row-visible-field requires a string on a virtual view");
       if ((name == "filter-field" || name == "filter-text") &&
-          ((kind != "TreeView" && !standardTable) || !isa<StringType>(bind.getInput().getType())))
+          ((kind != ItemKind::TreeView && !standardTable) ||
+           !isa<StringType>(bind.getInput().getType())))
         return child.emitOpError("filters require string properties on a TreeView or StandardTableView");
-      if ((kind == "Slider" || kind == "RangeSlider") &&
+      if ((kind == ItemKind::Slider || kind == ItemKind::RangeSlider) &&
           ((name == "live" && !isa<BoolType>(bind.getInput().getType())) ||
-           (name == "snap-mode" && !isa<ScrollSnapModeType>(bind.getInput().getType()))))
+           (name == "snap-mode" &&
+            !isa<ScrollSnapModeType>(bind.getInput().getType()))))
         return child.emitOpError("invalid slider interaction property type");
-      if (kind == "StackView" && name == "initial-page") {
+      if (kind == ItemKind::StackView && name == "initial-page") {
         if (!isa<StringType>(bind.getInput().getType()))
           return child.emitOpError("initial-page requires a string route");
         if (failed(verifyStackRoute(&child, *this, bind.getInput())))
           return failure();
       }
-      if ((kind == "StackView" || kind == "SwipeView") &&
+      if ((kind == ItemKind::StackView || kind == ItemKind::SwipeView) &&
           name == "transition-duration" &&
           !isa<IntType>(bind.getInput().getType()))
         return child.emitOpError("transition-duration requires an integer");
-      if (kind == "StackView" &&
+      if (kind == ItemKind::StackView &&
           (name == "current-page" || name == "depth" || name == "can-go-back"))
         return child.emitOpError("StackView state is read-only");
-      if (kind == "PageIndicator") {
+      if (kind == ItemKind::PageIndicator) {
         auto type = bind.getInput().getType();
         if (((name == "count" || name == "current-index") &&
              !isa<IntType>(type)) ||
@@ -2255,7 +2565,7 @@ LogicalResult ElementOp::verify() {
             (name == "orientation" && !isa<OrientationType>(type)))
           return child.emitOpError("incorrect PageIndicator property type");
       }
-      if (kind == "DoubleSpinBox") {
+      if (kind == ItemKind::DoubleSpinBox) {
         auto type = bind.getInput().getType();
         if (((name == "value" || name == "minimum" || name == "maximum" ||
               name == "step-size") && !isa<FloatType>(type)) ||
@@ -2265,22 +2575,26 @@ LogicalResult ElementOp::verify() {
           return child.emitOpError("incorrect DoubleSpinBox property type");
       }
       if (name == "disabled-weekdays" &&
-          (!(kind == "Calendar" || kind == "MonthGrid" || kind == "DatePickerPopup") ||
+          (!(kind == ItemKind::Calendar || kind == ItemKind::MonthGrid ||
+             kind == ItemKind::DatePickerPopup) ||
            !isa<IntListType>(bind.getInput().getType())))
         return child.emitOpError("disabled-weekdays requires [int] on a date selection control");
       if ((name == "highlight-start" || name == "highlight-end") &&
-          (!(kind == "Calendar" || kind == "MonthGrid") ||
+          (!(kind == ItemKind::Calendar || kind == ItemKind::MonthGrid) ||
            !isa<DateType>(bind.getInput().getType())))
         return child.emitOpError("calendar highlight endpoints require a Date on Calendar or MonthGrid");
-      if (name == "fixed-month" &&
-          (kind != "MonthGrid" || !isa<BoolType>(bind.getInput().getType())))
+      if (name == "fixed-month" && (kind != ItemKind::MonthGrid ||
+                                    !isa<BoolType>(bind.getInput().getType())))
         return child.emitOpError("fixed-month requires a boolean on MonthGrid");
       if (name == "disabled-dates" &&
-          (!(kind == "Calendar" || kind == "MonthGrid" || kind == "DatePickerPopup") ||
+          (!(kind == ItemKind::Calendar || kind == ItemKind::MonthGrid ||
+             kind == ItemKind::DatePickerPopup) ||
            !isa<DateListType>(bind.getInput().getType())))
         return child.emitOpError("disabled-dates requires [Date] on a date selection control");
-      if (kind == "Calendar" || kind == "MonthGrid" || kind == "DayOfWeekRow" ||
-          kind == "WeekNumberColumn" || kind == "DatePickerPopup") {
+      if (kind == ItemKind::Calendar || kind == ItemKind::MonthGrid ||
+          kind == ItemKind::DayOfWeekRow ||
+          kind == ItemKind::WeekNumberColumn ||
+          kind == ItemKind::DatePickerPopup) {
         auto type = bind.getInput().getType();
         if (((name == "date" || name == "display-month" ||
               name == "minimum-date" || name == "maximum-date" || name == "today") &&
@@ -2289,17 +2603,22 @@ LogicalResult ElementOp::verify() {
             (name == "enabled" && !isa<BoolType>(type)) ||
             (name == "weekday-labels" && !isa<StringListType>(type)))
           return child.emitOpError("incorrect Calendar property type");
-        if (kind == "DatePickerPopup" && name == "display-month")
+        if (kind == ItemKind::DatePickerPopup && name == "display-month")
           return child.emitOpError("DatePickerPopup manages its display month");
-        if ((name == "today" && kind != "MonthGrid") ||
-            (name == "weekday-labels" && (kind == "MonthGrid" || kind == "WeekNumberColumn")) ||
-            (name == "display-month" && kind == "DayOfWeekRow") ||
-            ((name == "date" || name == "minimum-date" || name == "maximum-date") &&
-             (kind == "DayOfWeekRow" || kind == "WeekNumberColumn")))
+        if ((name == "today" && kind != ItemKind::MonthGrid) ||
+            (name == "weekday-labels" &&
+             (kind == ItemKind::MonthGrid ||
+              kind == ItemKind::WeekNumberColumn)) ||
+            (name == "display-month" && kind == ItemKind::DayOfWeekRow) ||
+            ((name == "date" || name == "minimum-date" ||
+              name == "maximum-date") &&
+             (kind == ItemKind::DayOfWeekRow ||
+              kind == ItemKind::WeekNumberColumn)))
           return child.emitOpError("property is unavailable on this calendar control");
       }
       if ((name == "minimum-time" || name == "maximum-time") &&
-          (kind != "TimePickerPopup" || !isa<TimeType>(bind.getInput().getType())))
+          (kind != ItemKind::TimePickerPopup ||
+           !isa<TimeType>(bind.getInput().getType())))
         return child.emitOpError("time bounds require a Time on TimePickerPopup");
       if (isTimePicker(kind)) {
         auto type = bind.getInput().getType();
@@ -2308,24 +2627,24 @@ LogicalResult ElementOp::verify() {
               name == "enabled") && !isa<BoolType>(type)))
           return child.emitOpError("incorrect time picker property type");
       }
-      if (kind == "ColorPickerPopup") {
+      if (kind == ItemKind::ColorPickerPopup) {
         auto type = bind.getInput().getType();
         if ((name == "color" && !isa<ColorType>(type)) ||
             ((name == "show-alpha" || name == "show-color-plane" || name == "enabled") && !isa<BoolType>(type)))
           return child.emitOpError("incorrect color picker property type");
       }
-      if (kind == "FontPickerPopup") {
+      if (kind == ItemKind::FontPickerPopup) {
         auto type = bind.getInput().getType();
         if ((name == "font" && !isa<FontType>(type)) ||
             (name == "preview-text" && !isa<StringType>(type)) ||
             (name == "enabled" && !isa<BoolType>(type)))
           return child.emitOpError("incorrect font picker property type");
       }
-      if ((kind == "TimePicker" || isPickerPopup(kind)) &&
+      if ((kind == ItemKind::TimePicker || isPickerPopup(kind)) &&
           (name == "accept-text" || name == "cancel-text" || name == "title") &&
           (!isPickerPopup(kind) || !isa<StringType>(bind.getInput().getType())))
         return child.emitOpError("incorrect picker label property type");
-      if ((kind == "SwipeView" || kind == "SwipePage") &&
+      if ((kind == ItemKind::SwipeView || kind == ItemKind::SwipePage) &&
           (((name == "enabled" || name == "visible" || name == "interactive") &&
             !isa<BoolType>(bind.getInput().getType())) ||
            (name == "current-index" &&
@@ -2337,14 +2656,17 @@ LogicalResult ElementOp::verify() {
           (!isContentViewport(kind) || !isa<BoolType>(bind.getInput().getType())))
         return child.emitOpError("auto-reveal-focus requires a boolean on ScrollView or Flickable");
       if (name == "reserve-scroll-bar-space" &&
-          (kind != "ScrollView" || !isa<BoolType>(bind.getInput().getType())))
+          (kind != ItemKind::ScrollView ||
+           !isa<BoolType>(bind.getInput().getType())))
         return child.emitOpError("reserve-scroll-bar-space requires a boolean on ScrollView");
       if (name == "vertical-scroll-bar-policy" ||
           name == "horizontal-scroll-bar-policy") {
-        const bool scrollable =
-            name == "vertical-scroll-bar-policy"
-                ? isVirtualView(kind) || kind == "ScrollView" || kind == "TabBar"
-                : table || kind == "ScrollView" || kind == "TabBar";
+        const bool scrollable = name == "vertical-scroll-bar-policy"
+                                    ? isVirtualView(kind) ||
+                                          kind == ItemKind::ScrollView ||
+                                          kind == ItemKind::TabBar
+                                    : table || kind == ItemKind::ScrollView ||
+                                          kind == ItemKind::TabBar;
         if (!scrollable || !isa<ScrollBarPolicyType>(bind.getInput().getType()))
           return child.emitOpError(
               "requires a ScrollBarPolicy on a scrollable axis");
@@ -2353,35 +2675,49 @@ LogicalResult ElementOp::verify() {
           !isPane(kind) && (!isContentViewport(kind) ||
            !isa<LengthType, PercentType>(bind.getInput().getType())))
         return child.emitOpError("requires a scrollable content length");
-      if (name == "flick-direction" && (kind != "Flickable" || !isa<FlickDirectionType>(bind.getInput().getType())))
+      if (name == "flick-direction" &&
+          (kind != ItemKind::Flickable ||
+           !isa<FlickDirectionType>(bind.getInput().getType())))
         return child.emitOpError("requires a FlickDirection on Flickable");
-      if (name == "bounds-behavior" && (kind != "Flickable" || !isa<FlickBoundsBehaviorType>(bind.getInput().getType())))
+      if (name == "bounds-behavior" &&
+          (kind != ItemKind::Flickable ||
+           !isa<FlickBoundsBehaviorType>(bind.getInput().getType())))
         return child.emitOpError("requires a FlickBoundsBehavior on Flickable");
-      if (name == "bounds-movement" && (kind != "Flickable" || !isa<FlickBoundsMovementType>(bind.getInput().getType())))
+      if (name == "bounds-movement" &&
+          (kind != ItemKind::Flickable ||
+           !isa<FlickBoundsMovementType>(bind.getInput().getType())))
         return child.emitOpError("requires a FlickBoundsMovement on Flickable");
-      if (name == "rebound-duration" && (kind != "Flickable" || !isa<IntType>(bind.getInput().getType())))
+      if (name == "rebound-duration" &&
+          (kind != ItemKind::Flickable ||
+           !isa<IntType>(bind.getInput().getType())))
         return child.emitOpError("requires an integer rebound duration on Flickable");
-      if (kind == "Flickable" && (name == "dragging" || name == "flicking" || name == "moving" || name == "rebounding" ||
-          name == "horizontal-overshoot" || name == "vertical-overshoot"))
+      if (kind == ItemKind::Flickable &&
+          (name == "dragging" || name == "flicking" || name == "moving" ||
+           name == "rebounding" || name == "horizontal-overshoot" ||
+           name == "vertical-overshoot"))
         return child.emitOpError("Flickable motion properties are read-only");
-      if (kind == "Flickable" && name == "interactive" && !isa<BoolType>(bind.getInput().getType()))
+      if (kind == ItemKind::Flickable && name == "interactive" &&
+          !isa<BoolType>(bind.getInput().getType()))
         return child.emitOpError("Flickable interactive requires a boolean");
       if ((isNavigationGroup(kind) && name == "count") ||
-          (kind == "StackLayout" && name == "active-index"))
+          (kind == ItemKind::StackLayout && name == "active-index"))
         return child.emitOpError("navigation counts and active-index are read-only");
       if ((isNavigationGroup(kind) && name == "current-value") ||
-          ((kind == "TabButton" || kind == "Tab" || kind == "SwipePage" || kind == "StackItem") && name == "value"))
+          ((kind == ItemKind::TabButton || kind == ItemKind::Tab ||
+            kind == ItemKind::SwipePage || kind == ItemKind::StackItem) &&
+           name == "value"))
         if (!isa<StringType>(bind.getInput().getType()))
           return child.emitOpError("navigation values require string");
       if ((name == "tabs-closable" || name == "closable") &&
           (!isa<BoolType>(bind.getInput().getType()) ||
-           (name == "tabs-closable" ? kind != "TabBar" && kind != "TabWidget"
-                                    : kind != "TabButton" && kind != "Tab")))
+           (name == "tabs-closable"
+                ? kind != ItemKind::TabBar && kind != ItemKind::TabWidget
+                : kind != ItemKind::TabButton && kind != ItemKind::Tab)))
         return child.emitOpError("tab close settings require bool on the matching tab or container");
-      if ((kind == "TabBar" || kind == "TabWidget") && name == "reorderable" &&
-          !isa<BoolType>(bind.getInput().getType()))
+      if ((kind == ItemKind::TabBar || kind == ItemKind::TabWidget) &&
+          name == "reorderable" && !isa<BoolType>(bind.getInput().getType()))
         return child.emitOpError("reorderable requires bool");
-      if (kind == "TabBar" || kind == "TabButton") {
+      if (kind == ItemKind::TabBar || kind == ItemKind::TabButton) {
         auto type = bind.getInput().getType();
         if (((name == "enabled" || name == "visible") && !isa<BoolType>(type)) ||
             (name == "text" && !isa<StringType>(type)) ||
@@ -2390,7 +2726,7 @@ LogicalResult ElementOp::verify() {
             (name == "spacing" && !isa<LengthType>(type)))
           return child.emitOpError("incorrect tab bar or button property type");
       }
-      if (kind == "Page" || pageSlot) {
+      if (kind == ItemKind::Page || pageSlot) {
         auto type = bind.getInput().getType();
         if ((name == "title" && (pageSlot || !isa<StringType>(type))) ||
             (name == "background" && !isa<BrushType>(type)) ||
@@ -2401,7 +2737,7 @@ LogicalResult ElementOp::verify() {
              !isa<LengthType>(type)))
           return child.emitOpError("incorrect page property type");
       }
-      if (kind == "Dial") {
+      if (kind == ItemKind::Dial) {
         auto name = bind.getName();
         auto type = bind.getInput().getType();
         if (((name == "value" || name == "minimum" || name == "maximum" ||
@@ -2411,7 +2747,7 @@ LogicalResult ElementOp::verify() {
             (name == "input-mode" && !isa<DialInputModeType>(type)))
           return child.emitOpError("incorrect Dial property type");
       }
-      if (kind == "Tooltip") {
+      if (kind == ItemKind::Tooltip) {
         const auto name = bind.getName();
         const auto type = bind.getInput().getType();
         if ((name == "text" && !isa<StringType>(type)) ||
@@ -2422,7 +2758,7 @@ LogicalResult ElementOp::verify() {
           return child.emitOpError("incorrect Tooltip property type");
         tooltipText |= name == "text";
       }
-      if (kind == "SplitView") {
+      if (kind == ItemKind::SplitView) {
         auto name = bind.getName();
         auto type = bind.getInput().getType();
         if (name == "resizing")
@@ -2446,10 +2782,11 @@ LogicalResult ElementOp::verify() {
               .Default(false) &&
           (!table || !isa<BoolType>(bind.getInput().getType())))
         return child.emitOpError("edit triggers require a bool on a table view");
-      if (kind == "TableColumn" && name == "editable" &&
-          (parentKind != "StandardTableView" || !isa<BoolType>(bind.getInput().getType())))
+      if (kind == ItemKind::TableColumn && name == "editable" &&
+          (parentKind != ItemKind::StandardTableView ||
+           !isa<BoolType>(bind.getInput().getType())))
         return child.emitOpError("TableColumn.editable requires a bool on a StandardTableView column");
-      if (kind == "TableColumn" && name == "visible" &&
+      if (kind == ItemKind::TableColumn && name == "visible" &&
           !isa<BoolType>(bind.getInput().getType()))
         return child.emitOpError("TableColumn.visible requires a bool");
       if (standardTable && name == "model") {
@@ -2461,8 +2798,8 @@ LogicalResult ElementOp::verify() {
         return child.emitOpError("follow-current requires a bool value");
       if (standardTable && name == "current-row" && !isa<IntType>(bind.getInput().getType()))
         return child.emitOpError("current-row requires an int value");
-      if (kind == "TableColumn" && name == "field") {
-        if (parentKind != "StandardTableView" ||
+      if (kind == ItemKind::TableColumn && name == "field") {
+        if (parentKind != ItemKind::StandardTableView ||
             !isa<StringType>(bind.getInput().getType()) ||
             !bind.getInput().getDefiningOp<LiteralOp>())
           return child.emitOpError("field requires a constant string on a StandardTableView column");
@@ -2493,7 +2830,7 @@ LogicalResult ElementOp::verify() {
         return child.emitOpError("selection-hold-interval requires an int on a table");
       if (((table && (bind.getName() == "resizable-columns" ||
                       bind.getName() == "multi-select")) ||
-           (kind == "TableColumn" &&
+           (kind == ItemKind::TableColumn &&
             (bind.getName() == "resizable" || bind.getName() == "sortable"))) &&
           !isa<BoolType>(bind.getInput().getType()))
         return child.emitOpError(
@@ -2501,23 +2838,28 @@ LogicalResult ElementOp::verify() {
       if ((tree || isSelectionList(kind)) && bind.getName() == "multi-select" &&
           !isa<BoolType>(bind.getInput().getType()))
         return child.emitOpError("multi-select requires a bool value");
-      if (kind == "TreeView" && name == "root-key" && !isa<IntType>(bind.getInput().getType()))
+      if (kind == ItemKind::TreeView && name == "root-key" &&
+          !isa<IntType>(bind.getInput().getType()))
         return child.emitOpError("TreeView root-key requires an integer");
-      if (kind == "DialogButton" && bind.getName() == "role" &&
+      if (kind == ItemKind::DialogButton && bind.getName() == "role" &&
           !isa<DialogRoleType>(bind.getInput().getType()))
         return child.emitOpError("role requires a DialogRole value");
-      if (kind == "StandardButton" && name == "kind" &&
+      if (kind == ItemKind::StandardButton && name == "kind" &&
           !isa<StandardButtonKindType>(bind.getInput().getType()))
         return child.emitOpError("kind requires a StandardButtonKind value");
-      if ((pushButton || kind == "DelayButton" || kind == "StandardButton" || kind == "DialogButton") &&
+      if ((pushButton || kind == ItemKind::DelayButton ||
+           kind == ItemKind::StandardButton ||
+           kind == ItemKind::DialogButton) &&
           (name == "primary" || name == "flat") &&
           !isa<BoolType>(bind.getInput().getType()))
         return child.emitOpError("button appearance flags require bool values");
-      if (kind == "DialogButtonBox" && (name == "enabled" || name == "wrap") &&
+      if (kind == ItemKind::DialogButtonBox &&
+          (name == "enabled" || name == "wrap") &&
           !isa<BoolType>(bind.getInput().getType()))
         return child.emitOpError("button box state requires a bool value");
-      if (kind == "SwipeDelegate" &&
-          ((name == "open-side" && !isa<SwipeSideType>(bind.getInput().getType())) ||
+      if (kind == ItemKind::SwipeDelegate &&
+          ((name == "open-side" &&
+            !isa<SwipeSideType>(bind.getInput().getType())) ||
            (name == "enabled" && !isa<BoolType>(bind.getInput().getType()))))
         return child.emitOpError("incorrect SwipeDelegate property type");
       if (isWindowOverlay(kind) &&
@@ -2525,14 +2867,14 @@ LogicalResult ElementOp::verify() {
            bind.getName() == "close-on-outside") &&
           !isa<BoolType>(bind.getInput().getType()))
         return child.emitOpError("dialog state requires a bool value");
-      if (kind == "PopupWindow") {
+      if (kind == ItemKind::PopupWindow) {
         auto type = bind.getInput().getType();
         if ((name == "placement" && !isa<PopupPlacementType>(type)) ||
             (name == "anchor-gap" && !isa<LengthType>(type)) ||
             ((name == "modal" || name == "focus" || name == "dim" || name == "enabled") && !isa<BoolType>(type)))
           return child.emitOpError("incorrect PopupWindow property type");
       }
-      if (kind == "Drawer" &&
+      if (kind == ItemKind::Drawer &&
           ((name == "edge" &&
             !isa<DrawerEdgeType>(bind.getInput().getType())) ||
            (name == "drag-margin" &&
@@ -2546,24 +2888,24 @@ LogicalResult ElementOp::verify() {
       if (isa<RowLinkOp>(child))
         ++cellTextBindings;
     }
-    if (kind == "TableColumn" && !isa<BindOp, EndOp>(child) &&
+    if (kind == ItemKind::TableColumn && !isa<BindOp, EndOp>(child) &&
         !isExpression(child))
       return child.emitOpError("TableColumn only supports property bindings");
-    if (kind == "SplitView" && isa<RepeatOp>(child))
+    if (kind == ItemKind::SplitView && isa<RepeatOp>(child))
       return child.emitOpError("SplitView cannot be a repeated template");
-    if (kind == "Tooltip" && isa<RepeatOp>(child))
+    if (kind == ItemKind::Tooltip && isa<RepeatOp>(child))
       return child.emitOpError("Tooltip cannot be a repeated child");
-    if (kind == "PopupWindow" && isa<RepeatOp>(child))
+    if (kind == ItemKind::PopupWindow && isa<RepeatOp>(child))
       return child.emitOpError("PopupWindow cannot be a repeated template");
     if (pageSlot && isa<RepeatOp>(child))
       return child.emitOpError() << kind << " cannot be repeated";
     if (isVirtualView(kind) && isa<RepeatOp>(child))
       return child.emitOpError("virtual views cannot be repeated templates");
-    if (kind == "SwipeView" && isa<RepeatOp>(child))
+    if (kind == ItemKind::SwipeView && isa<RepeatOp>(child))
       return child.emitOpError("SwipeView cannot be a repeated template");
-    if (kind == "SwipeDelegate" && isa<RepeatOp>(child))
+    if (kind == ItemKind::SwipeDelegate && isa<RepeatOp>(child))
       return child.emitOpError("SwipeDelegate cannot be a repeated template");
-    if (kind == "StackView" && isa<RepeatOp>(child))
+    if (kind == ItemKind::StackView && isa<RepeatOp>(child))
       return child.emitOpError("StackView cannot be a repeated template");
     if (usesListTemplate(kind) && isa<ElementOp, InstanceOp>(child)) {
       auto &body = child.getRegion(0);
@@ -2571,54 +2913,59 @@ LogicalResult ElementOp::verify() {
         return child.emitOpError() << kind << " requires a repeated element";
       ++listChildren;
     }
-    if (kind == "Loader" && isa<ElementOp, InstanceOp>(child)) {
+    if (kind == ItemKind::Loader && isa<ElementOp, InstanceOp>(child)) {
       auto instance = dyn_cast<InstanceOp>(child);
       if (!instance || instance.getBody().empty() ||
           instance.getBody().front().getOps<RepeatOp>().empty())
         return child.emitOpError("Loader requires a repeated component candidate");
     }
-    if (kind == "StackLayout" && isa<ElementOp, InstanceOp>(child)) {
+    if (kind == ItemKind::StackLayout && isa<ElementOp, InstanceOp>(child)) {
       auto item = dyn_cast<ElementOp>(child);
       auto repeatedItem = !child.getRegion(0).front().getOps<RepeatOp>().empty();
       if ((hasNavigationValue(*this) || repeatedItem) &&
-          (!item || item.getKind() != "StackItem"))
+          (!item || item.getItemKind() != ItemKind::StackItem))
         return child.emitOpError("StackLayout requires StackItem children for repetition or current-value");
       ++options;
       repeated |= repeatedItem;
     }
-    if (!childKind.empty() && isa<ElementOp, InstanceOp>(child)) {
+    if (childKind != ItemKind::Invalid && isa<ElementOp, InstanceOp>(child)) {
       auto element = dyn_cast<ElementOp>(child);
-      if (!element || element.getKind() != childKind)
+      if (!element || element.getItemKind() != childKind)
         return child.emitOpError("requires a ") << childKind << " child";
-      if (kind == "StackView" && element.getId().empty())
+      if (kind == ItemKind::StackView && element.getId().empty())
         return child.emitOpError("StackPage requires a route ID");
       ++options;
       if (!element.getBody().empty() &&
           !element.getBody().front().getOps<RepeatOp>().empty())
         repeated = true;
     }
-    if ((kind == "StackPage" && isa<ShowIfOp, RepeatOp>(child)) ||
-        ((kind == "SwipePage" || kind == "Tab") && isa<ShowIfOp>(child)) ||
-        (((kind == "RadioButton" && !attachedRadio && parentKind != "RadioGroup") ||
-          kind == "TabButton") && isa<ShowIfOp>(child)))
+    if ((kind == ItemKind::StackPage && isa<ShowIfOp, RepeatOp>(child)) ||
+        ((kind == ItemKind::SwipePage || kind == ItemKind::Tab) &&
+         isa<ShowIfOp>(child)) ||
+        (((kind == ItemKind::RadioButton && !attachedRadio &&
+           parentKind != ItemKind::RadioGroup) ||
+          kind == ItemKind::TabButton) &&
+         isa<ShowIfOp>(child)))
       return child.emitOpError("selection options must be static");
-    if ((kind == "RadioButton" || kind == "TabButton") &&
+    if ((kind == ItemKind::RadioButton || kind == ItemKind::TabButton) &&
         isa<ElementOp, InstanceOp>(child)) {
       auto element = dyn_cast<ElementOp>(child);
-      if (!element || !acceptsPart(kind, element.getKind()))
+      if (!element || !acceptsPart(kind, element.getItemKind()))
         return child.emitOpError() << kind << " cannot contain child elements";
     }
     if (isa<PropertyOp, CallbackOp>(child) && (root || getKey().value_or(getId()).empty()))
       return child.emitOpError("requires a keyed non-root element");
-    if (kind == "HoverHandler" && isa<RepeatOp>(child))
+    if (kind == ItemKind::HoverHandler && isa<RepeatOp>(child))
       return child.emitOpError("repeated hover handlers require a component delegate");
-    if (kind == "ScaleRotateGestureHandler" || kind == "SwipeGestureHandler") {
+    if (kind == ItemKind::ScaleRotateGestureHandler ||
+        kind == ItemKind::SwipeGestureHandler) {
       if (isa<RepeatOp>(child))
         return child.emitOpError("repeated gesture handlers require a component delegate");
       if (auto bind = dyn_cast<BindOp>(child)) {
         auto name = bind.getName();
-        if (kind == "SwipeGestureHandler" ? swipeType(getContext(), name)
-                                            : scaleRotateType(getContext(), name))
+        if (kind == ItemKind::SwipeGestureHandler
+                ? swipeType(getContext(), name)
+                : scaleRotateType(getContext(), name))
           return bind.emitOpError("gesture metrics are read-only");
         if ((name == "enabled" || name.starts_with("handle-swipe-")) && !isa<BoolType>(bind.getInput().getType()))
           return bind.emitOpError("gesture options require a boolean");
@@ -2635,15 +2982,21 @@ LogicalResult ElementOp::verify() {
           return bind.emitOpError("invalid property for the scroll control mode");
         if ((name == "orientation" && !isa<OrientationType>(type)) ||
             (name == "policy" && !isa<ScrollBarPolicyType>(type)) ||
-            ((standaloneProperty || name == "minimum-size") && !isa<FloatType>(type)) ||
-            (name == "interactive" && (kind != "ScrollBar" || !isa<BoolType>(type))) ||
-            (name == "step-size" && (kind != "ScrollBar" || !isa<FloatType>(type))) ||
-            (name == "snap-mode" && (kind != "ScrollBar" || !isa<ScrollSnapModeType>(type))))
+            ((standaloneProperty || name == "minimum-size") &&
+             !isa<FloatType>(type)) ||
+            (name == "interactive" &&
+             (kind != ItemKind::ScrollBar || !isa<BoolType>(type))) ||
+            (name == "step-size" &&
+             (kind != ItemKind::ScrollBar || !isa<FloatType>(type))) ||
+            (name == "snap-mode" &&
+             (kind != ItemKind::ScrollBar || !isa<ScrollSnapModeType>(type))))
           return bind.emitOpError("has an invalid scroll control property type");
       }
       auto part = dyn_cast<ElementOp>(child);
-      if ((part && !acceptsPart(kind, part.getKind())) || isa<InstanceOp, RepeatOp>(child) ||
-          ((attachedScroll || kind == "ScrollIndicator") && isa<HandlerOp, ControlLinkOp>(child)))
+      if ((part && !acceptsPart(kind, part.getItemKind())) ||
+          isa<InstanceOp, RepeatOp>(child) ||
+          ((attachedScroll || kind == ItemKind::ScrollIndicator) &&
+           isa<HandlerOp, ControlLinkOp>(child)))
         return child.emitOpError("is invalid on a scroll control");
     }
     if (!isa<BindOp, ActionRefOp, RadioGroupRefOp, CheckGroupRefOp, ScrollTargetOp, SplitFillOp, AnimateOp, ShowIfOp, RepeatOp, ControlLinkOp,
@@ -2659,7 +3012,7 @@ LogicalResult ElementOp::verify() {
         return child.emitOpError("duplicate event handler ") << name.getValue();
     }
   }
-  if (repeated && options != 1 && kind != "RadioGroup")
+  if (repeated && options != 1 && kind != ItemKind::RadioGroup)
     return emitOpError() << "a repeated " << childKind
                          << " must be the only option";
   if (usesListTemplate(kind) && listChildren != 1)
@@ -2672,20 +3025,22 @@ LogicalResult ElementOp::verify() {
   }
   if (tree && listChildren != 1)
     return emitOpError("TreeView requires exactly one repeated TreeRow");
-  if (kind == "StackView" && options == 0)
+  if (kind == ItemKind::StackView && options == 0)
     return emitOpError("StackView requires at least one named StackPage");
-  if (kind == "SwipeDelegate" && (swipeSlots.size() < 2 || !swipeSlots.contains("SwipeContent")))
+  if (kind == ItemKind::SwipeDelegate &&
+      (swipeSlots.size() < 2 || !swipeSlots.contains(ItemKind::SwipeContent)))
     return emitOpError("SwipeDelegate requires SwipeContent and at least one action slot");
   if (standardTable && (columns == 0 || tableModels != 1))
     return emitOpError("StandardTableView requires one record model and at least one TableColumn");
-  if (kind == "TableColumn" && parentKind == "StandardTableView" && columnFields != 1)
+  if (kind == ItemKind::TableColumn &&
+      parentKind == ItemKind::StandardTableView && columnFields != 1)
     return emitOpError("StandardTableView column requires exactly one field");
-  if (kind == "TableView" && (columns == 0 || cells != columns))
+  if (kind == ItemKind::TableView && (columns == 0 || cells != columns))
     return emitOpError("TableView requires columns and one cell per column in "
                        "the repeated TableRow");
-  if (kind == "ContextMenuArea" && contextMenus != 1)
+  if (kind == ItemKind::ContextMenuArea && contextMenus != 1)
     return emitOpError("ContextMenuArea requires one direct Menu");
-  if (kind == "SystemTrayIcon" && contextMenus > 1)
+  if (kind == ItemKind::SystemTrayIcon && contextMenus > 1)
     return emitOpError("SystemTrayIcon accepts at most one Menu");
   if (tooltips > 1)
     return emitOpError("an element can contain at most one Tooltip");
@@ -2705,9 +3060,12 @@ static ElementOp enclosingRepeatedElement(InstanceOp instance) {
 }
 
 static bool supportsRepeatedChildInstances(ElementOp row) {
-  return row && llvm::StringSwitch<bool>(row.getKind())
-      .Cases({"TableRow", "TreeRow", "TabButton", "SwipePage", "Tab", "StackItem"}, true)
-      .Default(false);
+  return row &&
+         llvm::is_contained(
+             std::initializer_list{ItemKind::TableRow, ItemKind::TreeRow,
+                                   ItemKind::TabButton, ItemKind::SwipePage,
+                                   ItemKind::Tab, ItemKind::StackItem},
+             row.getItemKind());
 }
 
 LogicalResult InstanceOp::verify() {
@@ -2715,7 +3073,9 @@ LogicalResult InstanceOp::verify() {
     return emitOpError("requires a nonempty instance key");
   llvm::StringMap<Operation *> bindings;
   llvm::StringSet<> handlers;
-  const bool secondary = cast<ElementOp>((*this)->getParentOp()).getKind() == "SecondaryWindow";
+  const bool secondary =
+      cast<ElementOp>((*this)->getParentOp()).getItemKind() ==
+      ItemKind::SecondaryWindow;
   bool repeated = false;
   bool clipboard = false;
   if (auto row = enclosingRepeatedElement(*this);
@@ -2733,7 +3093,8 @@ LogicalResult InstanceOp::verify() {
         return child.emitOpError("duplicate instance binding ") << name;
       if (auto bind = dyn_cast<BindOp>(child);
           bind && name == "clipboard-text" &&
-          cast<ElementOp>((*this)->getParentOp()).getKind() == "TableRow" &&
+          cast<ElementOp>((*this)->getParentOp()).getItemKind() ==
+              ItemKind::TableRow &&
           !isa<StringType>(bind.getInput().getType()))
         return child.emitOpError("clipboard-text requires a string on a direct table cell");
     } else if (isa<ClipboardPasteOp>(child)) {
@@ -2744,12 +3105,13 @@ LogicalResult InstanceOp::verify() {
         return child.emitOpError("duplicate instance callback handler ") << callback.getName();
     } else if (auto repeat = dyn_cast<RepeatOp>(child)) {
       auto parent = cast<ElementOp>((*this)->getParentOp());
-      if (parent.getKind() == "Loader") {
+      if (parent.getItemKind() == ItemKind::Loader) {
         if (repeated || !getId().empty() || repeat.getItem() != "_" ||
             !repeat.getIndex().empty() || !isa<IntType>(repeat.getInput().getType()))
           return child.emitOpError(
               "Loader requires an anonymous component and an integer repeat with no named parameters");
-      } else if (repeated || !usesListTemplate(parent.getKind()) || !getId().empty()) {
+      } else if (repeated || !usesListTemplate(parent.getItemKind()) ||
+                 !getId().empty()) {
         return child.emitOpError(
             "repeated instances require an anonymous ListView template or an anonymous GridView template");
       }
@@ -2815,7 +3177,8 @@ LogicalResult ClipboardPasteOp::verify() {
   auto row = enclosingRepeatedElement(instance);
   auto repeat = instanceRepeat(instance);
   auto link = clipboardTarget(*this);
-  if (!row || row.getKind() != "TableRow" || !repeat || !link || !instanceRowModel(link))
+  if (!row || row.getItemKind() != ItemKind::TableRow || !repeat || !link ||
+      !instanceRowModel(link))
     return emitOpError("requires a component input linked to a table model row");
   auto result = clipboardResult(*this);
   if (!result || !isa<RecordType>(result.getInput().getType()))
@@ -2869,7 +3232,7 @@ template <typename Op> static LogicalResult verifyTiming(Op animation) {
 }
 
 LogicalResult AnimateOp::verify() {
-  auto kind = cast<ElementOp>((*this)->getParentOp()).getKind();
+  auto kind = cast<ElementOp>((*this)->getParentOp()).getItemKind();
   if (isViewCountProperty(kind, getName()) || isSelectedIndexProperty(kind, getName()))
     return emitOpError("view counts and selection positions are read-only");
   if (isScrollControl(kind) && (isScrollThumbMetric(getName()) || isScrollStateMetric(kind, getName())))
@@ -2948,53 +3311,64 @@ LogicalResult StateSetOp::verify() {
   if (isa<InstanceOp>((*this)->getParentOp()))
     return verifyInstanceLayout(*this, getName(), getInput().getType());
   auto element = cast<ElementOp>((*this)->getParentOp());
-  if (!validTextEditorAppearance(element.getKind(), getName(), getInput().getType()))
+  if (!validTextEditorAppearance(element.getItemKind(), getName(),
+                                 getInput().getType()))
     return emitOpError("incorrect text editor appearance property or type");
-  if (getName() == "pressed" && isPushButton(element.getKind()))
+  if (getName() == "pressed" && isPushButton(element.getItemKind()))
     return emitOpError("button pressed state is read-only");
-  if (isTextSubmissionRule(element.getKind(), getName()) ||
-      isTextSelectionProperty(element.getKind(), getName()) ||
-      isTextCommandProperty(element.getKind(), getName()))
+  if (isTextSubmissionRule(element.getItemKind(), getName()) ||
+      isTextSelectionProperty(element.getItemKind(), getName()) ||
+      isTextCommandProperty(element.getItemKind(), getName()))
     return emitOpError("cannot override text editor state in a visual state");
-  if (isScrollControl(element.getKind()) &&
-      (isScrollThumbMetric(getName()) || isScrollStateMetric(element.getKind(), getName())))
+  if (isScrollControl(element.getItemKind()) &&
+      (isScrollThumbMetric(getName()) ||
+       isScrollStateMetric(element.getItemKind(), getName())))
     return emitOpError("scroll control metrics are read-only");
   if (geometryProperty(getName()))
     return emitOpError("layout geometry is read-only");
-  if (isViewCountProperty(element.getKind(), getName()) ||
-      isSelectedIndexProperty(element.getKind(), getName()) ||
-      ((isRowSelectionView(element.getKind()) || isTableView(element.getKind())) &&
+  if (isViewCountProperty(element.getItemKind(), getName()) ||
+      isSelectedIndexProperty(element.getItemKind(), getName()) ||
+      ((isRowSelectionView(element.getItemKind()) ||
+        isTableView(element.getItemKind())) &&
        getName() == "selected-keys") ||
-      (isRowSelectionView(element.getKind()) &&
+      (isRowSelectionView(element.getItemKind()) &&
        (getName() == "selection-count" || getName() == "has-selection")))
     return emitOpError("view counts and selection positions are read-only");
-  if (isViewport(element.getKind()) && isViewportProperty(getName()))
+  if (isViewport(element.getItemKind()) && isViewportProperty(getName()))
     return emitOpError("viewport geometry is read-only");
-  if (isViewport(element.getKind()) && getName() == "enabled" &&
+  if (isViewport(element.getItemKind()) && getName() == "enabled" &&
       !isa<BoolType>(getInput().getType()))
     return emitOpError("viewport enabled requires a boolean");
   if (!validAnchorBinding(getName(), getInput().getType()))
     return emitOpError("incorrect anchor property type");
-  if (!validTransformBinding(element.getKind(), getName(), getInput().getType()))
+  if (!validTransformBinding(element.getItemKind(), getName(),
+                             getInput().getType()))
     return emitOpError("incorrect visual transform property or type");
-  if (getName() == "clip" &&
-      ((element.getKind() != "Rectangle" && element.getKind() != "Flickable" && !isPane(element.getKind())) || !isa<BoolType>(getInput().getType())))
+  if (getName() == "clip" && ((element.getItemKind() != ItemKind::Rectangle &&
+                               element.getItemKind() != ItemKind::Flickable &&
+                               !isPane(element.getItemKind())) ||
+                              !isa<BoolType>(getInput().getType())))
     return emitOpError("clip requires a boolean on Rectangle, Flickable, Pane or ControlFrame");
-  if (!validPaneBinding(element.getKind(), getName(), getInput().getType()))
+  if (!validPaneBinding(element.getItemKind(), getName(), getInput().getType()))
     return emitOpError("incorrect Pane or ControlFrame property type");
-  if (!validApplicationWindowBinding(element.getKind(), getName(), getInput().getType()))
+  if (!validApplicationWindowBinding(element.getItemKind(), getName(),
+                                     getInput().getType()))
     return emitOpError("ApplicationWindow padding and spacing require lengths");
-  if (!validButtonGeometryBinding(element.getKind(), getName(), getInput().getType()))
+  if (!validButtonGeometryBinding(element.getItemKind(), getName(),
+                                  getInput().getType()))
     return emitOpError("incorrect RoundButton or ToolSeparator property type");
-  if (!validBoxShadowBinding(element.getKind(), getName(), getInput().getType()))
+  if (!validBoxShadowBinding(element.getItemKind(), getName(),
+                             getInput().getType()))
     return emitOpError("incorrect Rectangle shadow property type");
   if (getName() == "layout-direction" && !isa<LayoutDirectionType>(getInput().getType()))
     return emitOpError("layout-direction requires a LayoutDirection value");
-  if (!validCompositionBinding(element.getKind(), getName(), getInput().getType()))
+  if (!validCompositionBinding(element.getItemKind(), getName(),
+                               getInput().getType()))
     return emitOpError(getName() == "cache-rendering-hint"
                            ? "cache-rendering-hint requires a boolean on a visual item"
                            : "z and opacity require a visual item and a float");
-  if (!validImageBinding(element.getKind(), getName(), getInput().getType()))
+  if (!validImageBinding(element.getItemKind(), getName(),
+                         getInput().getType()))
     return emitOpError("incorrect Image property type");
   auto &body = element.getBody().front();
   for (auto binding : body.getOps<BindOp>())
@@ -3019,8 +3393,9 @@ LogicalResult StateTimingOp::verify() {
   auto *parent = (*this)->getParentOp();
   auto &body = parent->getRegion(0).front();
   auto element = dyn_cast<ElementOp>(parent);
-  if ((element && isWindow(element.getKind())) ||
-      llvm::any_of(body.getOps<AnimateOp>(), [&](AnimateOp op) { return op.getName() == getName(); }))
+  if ((element && isWindow(element.getItemKind())) ||
+      llvm::any_of(body.getOps<AnimateOp>(),
+                   [&](AnimateOp op) { return op.getName() == getName(); }))
     return emitOpError("requires a visual property without a standalone animation");
   const bool base = element
       ? llvm::any_of(body.getOps<BindOp>(), [&](BindOp op) { return op.getName() == getName(); })
@@ -3042,19 +3417,26 @@ LogicalResult StateTimingOp::verify() {
 
 LogicalResult ControlLinkOp::verify() {
   auto element = cast<ElementOp>((*this)->getParentOp());
-  auto kind = element.getKind();
+  auto kind = element.getItemKind();
   auto type = getInput().getType();
-  const bool text = (kind == "TextInput" || kind == "LineEdit" ||
-                     kind == "SearchField" || kind == "TextEdit" || kind == "TextArea") &&
-                    getName() == "text" && isa<StringType>(type);
-  const bool expanded = kind == "Expander" && getName() == "expanded" && isa<BoolType>(type);
-  const bool checked = (isPushButton(kind) || kind == "CheckBox" || kind == "Switch" ||
-                        kind == "MenuItem" || kind == "Action" || kind == "DelayButton" ||
-                        kind == "GroupBox") &&
-                       getName() == "checked" && isa<BoolType>(type);
+  const bool text =
+      (kind == ItemKind::TextInput || kind == ItemKind::LineEdit ||
+       kind == ItemKind::SearchField || kind == ItemKind::TextEdit ||
+       kind == ItemKind::TextArea) &&
+      getName() == "text" && isa<StringType>(type);
+  const bool expanded = kind == ItemKind::Expander && getName() == "expanded" &&
+                        isa<BoolType>(type);
+  const bool checked =
+      (isPushButton(kind) || kind == ItemKind::CheckBox ||
+       kind == ItemKind::Switch || kind == ItemKind::MenuItem ||
+       kind == ItemKind::Action || kind == ItemKind::DelayButton ||
+       kind == ItemKind::GroupBox) &&
+      getName() == "checked" && isa<BoolType>(type);
   if (checked && isPushButton(kind) && !element.getBody().front().getOps<RadioGroupRefOp>().empty())
     return emitOpError("bind the exclusive ButtonGroup selection instead of checked");
-  const bool checkState = kind == "CheckBox" && getName() == "check-state" && isa<CheckStateType>(type);
+  const bool checkState = kind == ItemKind::CheckBox &&
+                          getName() == "check-state" &&
+                          isa<CheckStateType>(type);
   if (checkState && getInput().getDefiningOp<CheckGroupReadOp>()) {
     for (auto binding : element.getBody().front().getOps<BindOp>())
       if (binding.getName() == "tristate")
@@ -3064,38 +3446,56 @@ LogicalResult ControlLinkOp::verify() {
   const bool opened =
       isWindowOverlay(kind) && getName() == "open" && isa<BoolType>(type);
   const bool range =
-      (((kind == "Slider" || kind == "Dial") && getName() == "value") ||
-       (kind == "ScrollBar" && getName() == "position") ||
-       (kind == "RangeSlider" &&
+      (((kind == ItemKind::Slider || kind == ItemKind::Dial) &&
+        getName() == "value") ||
+       (kind == ItemKind::ScrollBar && getName() == "position") ||
+       (kind == ItemKind::RangeSlider &&
         (getName() == "lower-value" || getName() == "upper-value"))) &&
       isa<FloatType>(type);
   const bool spin = getName() == "value" &&
-                    ((kind == "SpinBox" && isa<IntType>(type)) ||
-                     (kind == "DoubleSpinBox" && isa<FloatType>(type)));
-  const bool recordChoice = kind == "ComboBox" || kind == "Tumbler" || kind == "PathView";
-  const bool valueChoice = recordChoice || kind == "RadioGroup" || kind == "ButtonGroup" || isNavigationGroup(kind);
+                    ((kind == ItemKind::SpinBox && isa<IntType>(type)) ||
+                     (kind == ItemKind::DoubleSpinBox && isa<FloatType>(type)));
+  const bool recordChoice = kind == ItemKind::ComboBox ||
+                            kind == ItemKind::Tumbler ||
+                            kind == ItemKind::PathView;
+  const bool valueChoice = recordChoice || kind == ItemKind::RadioGroup ||
+                           kind == ItemKind::ButtonGroup ||
+                           isNavigationGroup(kind);
   const bool choice =
-      ((valueChoice || kind == "TabWidget" || kind == "TabBar" || kind == "SwipeView" ||
-        kind == "PageIndicator" || usesListTemplate(kind) || kind == "StandardListView") &&
+      ((valueChoice || kind == ItemKind::TabWidget ||
+        kind == ItemKind::TabBar || kind == ItemKind::SwipeView ||
+        kind == ItemKind::PageIndicator || usesListTemplate(kind) ||
+        kind == ItemKind::StandardListView) &&
        getName() == "current-index" && isa<IntType>(type)) ||
       (valueChoice && getName() == "current-value" &&
-       (recordChoice ? !comboValueTypeName(type).empty() : isa<StringType>(type))) ||
-      (kind == "ActionGroup" && getName() == "current-value" && isa<StringType>(type)) ||
-      ((kind == "TreeView" || isSelectionList(kind)) && getName() == "current-key" &&
-       isa<IntType>(type)) ||
+       (recordChoice ? !comboValueTypeName(type).empty()
+                     : isa<StringType>(type))) ||
+      (kind == ItemKind::ActionGroup && getName() == "current-value" &&
+       isa<StringType>(type)) ||
+      ((kind == ItemKind::TreeView || isSelectionList(kind)) &&
+       getName() == "current-key" && isa<IntType>(type)) ||
       (isTableView(kind) && getName() == "current-row" && isa<IntType>(type));
-  const bool comboText =
-      kind == "ComboBox" && getName() == "edit-text" && isa<StringType>(type);
+  const bool comboText = kind == ItemKind::ComboBox &&
+                         getName() == "edit-text" && isa<StringType>(type);
   const bool calendar =
-      (((kind == "Calendar" || kind == "MonthGrid" || kind == "DatePickerPopup") && getName() == "date") ||
-       ((kind == "Calendar" || kind == "MonthGrid") && getName() == "display-month")) &&
+      (((kind == ItemKind::Calendar || kind == ItemKind::MonthGrid ||
+         kind == ItemKind::DatePickerPopup) &&
+        getName() == "date") ||
+       ((kind == ItemKind::Calendar || kind == ItemKind::MonthGrid) &&
+        getName() == "display-month")) &&
       isa<DateType>(type);
   const bool time = isTimePicker(kind) && getName() == "time" && isa<TimeType>(type);
-  const bool color = kind == "ColorPickerPopup" && getName() == "color" && isa<ColorType>(type);
-  const bool font = kind == "FontPickerPopup" && getName() == "font" && isa<FontType>(type);
-  const bool swipeSide = kind == "SwipeDelegate" && getName() == "open-side" && isa<SwipeSideType>(type);
-  const bool running = (kind == "Timer" || kind == "FrameAnimation") && getName() == "running" && isa<BoolType>(type);
-  const bool visible = kind == "SecondaryWindow" && getName() == "visible" && isa<BoolType>(type);
+  const bool color = kind == ItemKind::ColorPickerPopup &&
+                     getName() == "color" && isa<ColorType>(type);
+  const bool font = kind == ItemKind::FontPickerPopup && getName() == "font" &&
+                    isa<FontType>(type);
+  const bool swipeSide = kind == ItemKind::SwipeDelegate &&
+                         getName() == "open-side" && isa<SwipeSideType>(type);
+  const bool running =
+      (kind == ItemKind::Timer || kind == ItemKind::FrameAnimation) &&
+      getName() == "running" && isa<BoolType>(type);
+  const bool visible = kind == ItemKind::SecondaryWindow &&
+                       getName() == "visible" && isa<BoolType>(type);
   const bool viewport = isViewportOffset(kind, getName()) && isa<LengthType>(type) &&
                         isStaticViewport(element);
   if ((!text && !checked && !expanded && !checkState && !range && !spin && !choice && !opened &&
@@ -3177,7 +3577,7 @@ LogicalResult NativeDialogOpenOp::verify() { return verifyNativeDialogOpen(*this
 
 LogicalResult FocusTargetOp::verify() {
   auto parent = cast<ElementOp>((*this)->getParentOp());
-  if (parent.getKind() != "FocusScope" || getTarget().empty() ||
+  if (parent.getItemKind() != ItemKind::FocusScope || getTarget().empty() ||
       !llvm::hasSingleElement(parent.getBody().front().getOps<FocusTargetOp>()))
     return emitOpError("requires one initial-focus reference on a FocusScope");
   return success();
@@ -3186,15 +3586,16 @@ LogicalResult FocusTargetOp::verify() {
 LogicalResult SplitFillOp::verify() {
   auto parent = cast<ElementOp>((*this)->getParentOp());
   auto &body = parent.getBody().front();
-  if (parent.getKind() != "SplitView" || getTarget().empty() ||
+  if (parent.getItemKind() != ItemKind::SplitView || getTarget().empty() ||
       !llvm::hasSingleElement(body.getOps<SplitFillOp>()))
     return emitOpError("requires one fill-pane reference on a SplitView");
   for (auto child : body.getOps<ElementOp>()) {
     if (child.getId() != getTarget())
       continue;
-    auto kind = child.getKind();
-    if (kind == "Menu" || kind == "Tooltip" || kind == "Dialog" ||
-        kind == "Drawer" || kind == "PopupWindow" || kind == "Shortcut" ||
+    auto kind = child.getItemKind();
+    if (kind == ItemKind::Menu || kind == ItemKind::Tooltip ||
+        kind == ItemKind::Dialog || kind == ItemKind::Drawer ||
+        kind == ItemKind::PopupWindow || kind == ItemKind::Shortcut ||
         isNativeDialog(kind))
       break;
     return success();
@@ -3467,7 +3868,8 @@ static bool hasRootWindow(Operation *op) {
   if (!component)
     return false;
   auto roots = component.getBody().front().getOps<ElementOp>();
-  return llvm::hasSingleElement(roots) && isWindow((*roots.begin()).getKind());
+  return llvm::hasSingleElement(roots) &&
+         isWindow((*roots.begin()).getItemKind());
 }
 
 LogicalResult WindowReadOp::verify() {
@@ -3568,7 +3970,7 @@ LogicalResult StackReadOp::verify() {
 static ReadOp editableRowModel(RowLinkOp link) {
   auto cell = cast<ElementOp>(link->getParentOp());
   auto row = dyn_cast<ElementOp>(cell->getParentOp());
-  const bool table = row && row.getKind() == "TableRow";
+  const bool table = row && row.getItemKind() == ItemKind::TableRow;
   const bool itemDelegate = isVirtualItemDelegate(cell);
   if (itemDelegate) {
     row = cell;
@@ -3579,18 +3981,22 @@ static ReadOp editableRowModel(RowLinkOp link) {
   }
   auto value = recordFieldBase(link.getInput());
   auto item = value.getDefiningOp<ParamOp>();
-  const auto kind = cell.getKind();
+  const auto kind = cell.getItemKind();
   const auto type = link.getInput().getType();
-  const bool text = kind == (table ? "TableCell" : "TreeCell") &&
-                    link.getName() == "text" && isa<StringType>(type);
+  const bool text =
+      kind == (table ? ItemKind::TableCell : ItemKind::TreeCell) &&
+      link.getName() == "text" && isa<StringType>(type);
   const bool spin = link.getName() == "value" &&
-                    ((kind == "SpinBox" && isa<IntType>(type)) ||
-                     (kind == "DoubleSpinBox" && isa<FloatType>(type)));
-  const bool slider = (kind == "Slider" || kind == "Dial") &&
+                    ((kind == ItemKind::SpinBox && isa<IntType>(type)) ||
+                     (kind == ItemKind::DoubleSpinBox && isa<FloatType>(type)));
+  const bool slider = (kind == ItemKind::Slider || kind == ItemKind::Dial) &&
                       link.getName() == "value" && isa<FloatType>(type);
-  const bool toggle = (kind == "CheckBox" || kind == "Switch") &&
-                      link.getName() == "checked" && isa<BoolType>(type);
-  const bool checkState = kind == "CheckBox" && link.getName() == "check-state" && isa<CheckStateType>(type);
+  const bool toggle =
+      (kind == ItemKind::CheckBox || kind == ItemKind::Switch) &&
+      link.getName() == "checked" && isa<BoolType>(type);
+  const bool checkState = kind == ItemKind::CheckBox &&
+                          link.getName() == "check-state" &&
+                          isa<CheckStateType>(type);
   if ((!text && !spin && !slider && !toggle && !checkState) || row.getBody().empty() || !item)
     return {};
   auto repeats = row.getBody().front().getOps<RepeatOp>();
@@ -3631,7 +4037,7 @@ LogicalResult RowLinkOp::verify() {
       if (isa<RepeatOp, HandlerOp, StateSelectOp, StateSetOp, StateTimingOp>(op))
         continue;
       if (auto part = dyn_cast<ElementOp>(op);
-          part && isVirtualSwitchPart(cell.getKind(), part))
+          part && isVirtualSwitchPart(cell.getItemKind(), part))
         continue;
     }
     if (auto binding = dyn_cast<BindOp>(op);
@@ -3719,22 +4125,22 @@ static LogicalResult verifyCallback(Operation *op, Region &body,
     return op->emitOpError("parameters must be a JSON array");
   if (auto handler = dyn_cast<HandlerOp>(op)) {
     auto element = cast<ElementOp>(op->getParentOp());
-    auto kind = element.getKind();
+    auto kind = element.getItemKind();
     auto results = body.front().getOps<ReturnOp>();
-    if (kind == "SystemTrayIcon") {
+    if (kind == ItemKind::SystemTrayIcon) {
       if (handler.getName() != "clicked" || !args->empty() || !results.empty())
         return handler.emitOpError("SystemTrayIcon requires clicked() with no parameters");
-    } else if (kind == "HoverHandler") {
+    } else if (kind == ItemKind::HoverHandler) {
       auto name = handler.getName();
       if ((name != "entered" && name != "moved" && name != "exited") ||
           !args->empty() || !results.empty())
         return handler.emitOpError("requires a zero-argument hover event");
-    } else if (kind == "SwipeGestureHandler") {
+    } else if (kind == ItemKind::SwipeGestureHandler) {
       auto name = handler.getName();
       if ((name != "moved" && name != "swiped" && name != "cancelled") ||
           !args->empty() || !results.empty())
         return handler.emitOpError("requires a zero-argument swipe gesture event");
-    } else if (kind == "ScaleRotateGestureHandler") {
+    } else if (kind == ItemKind::ScaleRotateGestureHandler) {
       auto name = handler.getName();
       if ((name != "started" && name != "updated" && name != "ended" && name != "cancelled") ||
           !args->empty() || !results.empty())
@@ -3747,23 +4153,28 @@ static LogicalResult verifyCallback(Operation *op, Region &body,
           }))
         return handler.emitOpError("requires current-cell-changed(int, int) on a table");
     } else if (handler.getName() == "tab-close-requested") {
-      if ((kind != "TabBar" && kind != "TabWidget") || args->size() != 2 || !results.empty())
+      if ((kind != ItemKind::TabBar && kind != ItemKind::TabWidget) ||
+          args->size() != 2 || !results.empty())
         return handler.emitOpError("requires tab-close-requested(int, string) on a tab container");
       auto index = (*args)[0].getAsObject();
       auto value = (*args)[1].getAsObject();
       if (!index || index->getString("ty") != "int" || !index->getString("name") ||
           !value || value->getString("ty") != "string" || !value->getString("name"))
         return handler.emitOpError("requires tab-close-requested(int, string) on a tab container");
-    } else if (handler.getName() == "tab-moved" || handler.getName() == "page-moved") {
-      bool matchingKind = handler.getName() == "tab-moved" ? kind == "TabBar" || kind == "TabWidget"
-                                                           : kind == "SwipeView";
+    } else if (handler.getName() == "tab-moved" ||
+               handler.getName() == "page-moved") {
+      bool matchingKind =
+          handler.getName() == "tab-moved"
+              ? kind == ItemKind::TabBar || kind == ItemKind::TabWidget
+              : kind == ItemKind::SwipeView;
       if (!matchingKind || args->size() != 2 || !results.empty() ||
           llvm::any_of(*args, [](const llvm::json::Value &arg) {
             auto *item = arg.getAsObject();
             return !item || item->getString("ty") != "int" || !item->getString("name");
           }))
         return handler.emitOpError("requires tab-moved(int, int) on a tab control or page-moved(int, int) on SwipeView");
-    } else if (handler.getName() == "column-moved" || handler.getName() == "row-moved") {
+    } else if (handler.getName() == "column-moved" ||
+               handler.getName() == "row-moved") {
       if (!isTableView(kind) || args->size() != (handler.getName() == "row-moved" ? 3 : 2) || !results.empty() ||
           !llvm::all_of(*args, [](const llvm::json::Value &value) {
             auto *arg = value.getAsObject();
@@ -3773,10 +4184,11 @@ static LogicalResult verifyCallback(Operation *op, Region &body,
             ? "requires row-moved(int, int, int) on a table"
             : "requires column-moved(int, int) on a table");
     } else if (handler.getName() == "scrolled") {
-      if (!isViewport(kind) || kind == "Flickable" || !args->empty() || !results.empty())
+      if (!isViewport(kind) || kind == ItemKind::Flickable || !args->empty() ||
+          !results.empty())
         return handler.emitOpError("requires scrolled() on a scrollable element");
     } else if (handler.getName() == "flicked") {
-      if (kind != "Flickable" || !args->empty() || !results.empty())
+      if (kind != ItemKind::Flickable || !args->empty() || !results.empty())
         return handler.emitOpError("requires flicked() on Flickable");
     } else if (handler.getName() == "refresh-requested") {
       if (!isViewport(kind) || !args->empty() || !results.empty())
@@ -3790,42 +4202,58 @@ static LogicalResult verifyCallback(Operation *op, Region &body,
     } else if (handler.getName() == "leave-requested") {
       auto *destination = args->size() == 2 ? args->front().getAsObject() : nullptr;
       auto *removing = args->size() == 2 ? args->back().getAsObject() : nullptr;
-      if (kind != "StackPage" || !destination || !removing ||
-          destination->getString("ty") != "string" || !destination->getString("name") ||
+      if (kind != ItemKind::StackPage || !destination || !removing ||
+          destination->getString("ty") != "string" ||
+          !destination->getString("name") ||
           removing->getString("ty") != "bool" || !removing->getString("name") ||
-          !llvm::hasSingleElement(results) || !isa<BoolType>((*results.begin()).getInput().getType()))
+          !llvm::hasSingleElement(results) ||
+          !isa<BoolType>((*results.begin()).getInput().getType()))
         return handler.emitOpError("StackPage requires leave-requested(string, bool) -> bool");
     } else if (llvm::StringSwitch<bool>(handler.getName())
-                   .Cases({"capture-key-pressed", "capture-key-released", "key-pressed", "key-released"}, true)
+                   .Cases({"capture-key-pressed", "capture-key-released",
+                           "key-pressed", "key-released"},
+                          true)
                    .Default(false)) {
       auto *arg = args->size() == 1 ? args->front().getAsObject() : nullptr;
-      if ((kind != "FocusScope" && kind != "CustomItem") || !arg || arg->getString("ty") != "KeyEvent" ||
+      if ((kind != ItemKind::FocusScope && kind != ItemKind::CustomItem) ||
+          !arg || arg->getString("ty") != "KeyEvent" ||
           !arg->getString("name") || !llvm::hasSingleElement(results) ||
           !isa<EventResultType>((*results.begin()).getInput().getType()))
         return handler.emitOpError("FocusScope key handlers require (KeyEvent) -> EventResult");
     } else if (handler.getName() == "pointer-event") {
       auto *arg = args->size() == 1 ? args->front().getAsObject() : nullptr;
-      if ((kind != "TouchArea" && kind != "CustomItem") || !arg || arg->getString("ty") != "PointerEvent" ||
+      if ((kind != ItemKind::TouchArea && kind != ItemKind::CustomItem) ||
+          !arg || arg->getString("ty") != "PointerEvent" ||
           !arg->getString("name") || !results.empty())
         return handler.emitOpError("TouchArea requires pointer-event(PointerEvent)");
-    } else if (isPushButton(kind) &&
-               (handler.getName() == "pressed" || handler.getName() == "released" ||
-                handler.getName() == "canceled" || handler.getName() == "toggled")) {
+    } else if (isPushButton(kind) && (handler.getName() == "pressed" ||
+                                      handler.getName() == "released" ||
+                                      handler.getName() == "canceled" ||
+                                      handler.getName() == "toggled")) {
       if (!args->empty() || !results.empty())
         return handler.emitOpError("requires a zero-argument button event");
     } else if (handler.getName() == "press-and-hold") {
-      if ((kind != "TouchArea" && kind != "CustomItem" && !isPushButton(kind)) || !args->empty() || !results.empty())
+      if ((kind != ItemKind::TouchArea && kind != ItemKind::CustomItem &&
+           !isPushButton(kind)) ||
+          !args->empty() || !results.empty())
         return handler.emitOpError("requires press-and-hold() on TouchArea or a push button");
     } else if (handler.getName() == "double-clicked") {
-      if ((kind != "TouchArea" && kind != "CustomItem" && !isPushButton(kind)) || !args->empty() || !results.empty())
+      if ((kind != ItemKind::TouchArea && kind != ItemKind::CustomItem &&
+           !isPushButton(kind)) ||
+          !args->empty() || !results.empty())
         return handler.emitOpError("requires double-clicked() on TouchArea or a push button");
     } else if (handler.getName() == "moved") {
-      if ((kind != "TouchArea" && kind != "CustomItem") || !args->empty() || !results.empty())
+      if ((kind != ItemKind::TouchArea && kind != ItemKind::CustomItem) ||
+          !args->empty() || !results.empty())
         return handler.emitOpError("requires a zero-argument TouchArea event");
-    } else if (handler.getName() == "wheel" || handler.getName() == "scroll-event") {
+    } else if (handler.getName() == "wheel" ||
+               handler.getName() == "scroll-event") {
       const bool wheel = handler.getName() == "wheel";
       auto *arg = args->size() == 1 ? args->front().getAsObject() : nullptr;
-      if ((wheel ? kind != "WheelHandler" : kind != "TouchArea" && kind != "CustomItem") || !arg || arg->getString("ty") != "WheelEvent" ||
+      if ((wheel
+               ? kind != ItemKind::WheelHandler
+               : kind != ItemKind::TouchArea && kind != ItemKind::CustomItem) ||
+          !arg || arg->getString("ty") != "WheelEvent" ||
           !arg->getString("name") || !llvm::hasSingleElement(results) ||
           !isa<EventResultType>((*results.begin()).getInput().getType()))
         return handler.emitOpError(wheel
@@ -3845,52 +4273,61 @@ static LogicalResult verifyCallback(Operation *op, Region &body,
             .Cases({"focus-gained", "focus-lost", "focus-changed-event", "focus-within-changed"}, true)
             .Default(false)) {
       bool within = handler.getName() == "focus-within-changed";
-      if ((kind != "FocusScope" && kind != "CustomItem") || args->size() != (within ? 2u : 1u) ||
-          !argIs(within ? 1 : 0, "FocusReason") || (within && !argIs(0, "bool")))
+      if ((kind != ItemKind::FocusScope && kind != ItemKind::CustomItem) ||
+          args->size() != (within ? 2u : 1u) ||
+          !argIs(within ? 1 : 0, "FocusReason") ||
+          (within && !argIs(0, "bool")))
         return handler.emitOpError("incorrect FocusScope focus event signature");
     }
-    if (kind == "StyledText" || handler.getName() == "link-activated") {
+    if (kind == ItemKind::StyledText || handler.getName() == "link-activated") {
       auto *arg = args->size() == 1 ? args->front().getAsObject() : nullptr;
-      if (kind != "StyledText" || handler.getName() != "link-activated" || !arg ||
+      if (kind != ItemKind::StyledText ||
+          handler.getName() != "link-activated" || !arg ||
           arg->getString("ty") != "string" || !arg->getString("name"))
         return handler.emitOpError("StyledText requires link-activated(string)");
     }
-    if (kind == "AnimatedImage" && (handler.getName() != "finished" || !args->empty()))
+    if (kind == ItemKind::AnimatedImage &&
+        (handler.getName() != "finished" || !args->empty()))
       return handler.emitOpError("AnimatedImage requires finished() without parameters");
-    if (kind == "Timer" && (handler.getName() != "triggered" || !args->empty()))
+    if (kind == ItemKind::Timer &&
+        (handler.getName() != "triggered" || !args->empty()))
       return handler.emitOpError("Timer requires triggered() without parameters");
-    if (kind == "FrameAnimation" &&
+    if (kind == ItemKind::FrameAnimation &&
         (handler.getName() != "triggered" || args->size() != 3 ||
          !argIs(0, "float") || !argIs(1, "float") || !argIs(2, "int")))
       return handler.emitOpError("FrameAnimation requires triggered(float, float, int)");
-    if (kind == "SplitView" &&
+    if (kind == ItemKind::SplitView &&
         (!args->empty() || handler.getName() != "resized"))
       return handler.emitOpError(
           "SplitView requires resized() without parameters");
-    if (kind == "Dialog" &&
-        (!args->empty() ||
-         !llvm::StringSwitch<bool>(handler.getName())
-              .Cases({"accepted", "rejected", "applied", "reset", "help-requested", "discarded"}, true)
-              .Default(false)))
+    if (kind == ItemKind::Dialog &&
+        (!args->empty() || !llvm::StringSwitch<bool>(handler.getName())
+                                .Cases({"accepted", "rejected", "applied",
+                                        "reset", "help-requested", "discarded"},
+                                       true)
+                                .Default(false)))
       return handler.emitOpError(
           "requires a dialog event without parameters");
-    if ((kind == "Drawer" || kind == "PopupWindow") && (!args->empty() || (handler.getName() != "opened" &&
-                                                handler.getName() != "closed")))
+    if ((kind == ItemKind::Drawer || kind == ItemKind::PopupWindow) &&
+        (!args->empty() ||
+         (handler.getName() != "opened" && handler.getName() != "closed")))
       return handler.emitOpError(
           "Drawer requires opened() or closed() without parameters");
-    if ((kind == "MenuItem" || kind == "Action" || kind == "DelayButton") &&
+    if ((kind == ItemKind::MenuItem || kind == ItemKind::Action ||
+         kind == ItemKind::DelayButton) &&
         (!args->empty() || handler.getName() != "activated"))
       return handler.emitOpError("requires activated() without parameters");
-    if (kind == "ActionGroup") {
+    if (kind == ItemKind::ActionGroup) {
       auto *arg = args->size() == 1 ? args->front().getAsObject() : nullptr;
       if (handler.getName() != "activated" || !arg || !arg->getString("name") ||
           arg->getString("ty") != "string" || !results.empty())
         return handler.emitOpError("requires activated(string) on an ActionGroup");
     }
-    if (kind == "Shortcut" && (!args->empty() ||
-        (handler.getName() != "activated" && handler.getName() != "activated-ambiguously")))
+    if (kind == ItemKind::Shortcut &&
+        (!args->empty() || (handler.getName() != "activated" &&
+                            handler.getName() != "activated-ambiguously")))
       return handler.emitOpError("Shortcut requires an activation handler without parameters");
-    if (kind == "FileDialog") {
+    if (kind == ItemKind::FileDialog) {
       auto name = handler.getName();
       auto *arg = args->size() == 1 ? args->front().getAsObject() : nullptr;
       if (!(name == "canceled" && args->empty()) &&
@@ -3899,7 +4336,7 @@ static LogicalResult verifyCallback(Operation *op, Region &body,
              (name == "failed" && arg->getString("ty") == "string"))))
         return handler.emitOpError("FileDialog requires accepted([string]), canceled() or failed(string)");
     }
-    if (kind == "MessageDialog") {
+    if (kind == ItemKind::MessageDialog) {
       auto name = handler.getName();
       auto *arg = args->size() == 1 ? args->front().getAsObject() : nullptr;
       if (!((name == "accepted" || name == "rejected") && args->empty()) &&
@@ -3908,19 +4345,19 @@ static LogicalResult verifyCallback(Operation *op, Region &body,
              (name == "failed" && arg->getString("ty") == "string"))))
         return handler.emitOpError("invalid MessageDialog result handler or signature");
     }
-    if (kind == "Expander") {
+    if (kind == ItemKind::Expander) {
       auto *arg = args->size() == 1 ? args->front().getAsObject() : nullptr;
       if (handler.getName() != "expanded-changed" || !arg ||
           arg->getString("ty") != "bool" || !arg->getString("name"))
         return handler.emitOpError("Expander requires expanded-changed(bool)");
     }
-    if (kind == "GroupBox") {
+    if (kind == ItemKind::GroupBox) {
       auto *arg = args->size() == 1 ? args->front().getAsObject() : nullptr;
       if (handler.getName() != "toggled" || !arg ||
           arg->getString("ty") != "bool" || !arg->getString("name"))
         return handler.emitOpError("GroupBox requires toggled(bool)");
     }
-    if (kind == "CheckBox") {
+    if (kind == ItemKind::CheckBox) {
       auto name = handler.getName();
       auto *arg = args->size() == 1 ? args->front().getAsObject() : nullptr;
       if (!(name == "toggled" && args->empty()) &&
@@ -3928,10 +4365,11 @@ static LogicalResult verifyCallback(Operation *op, Region &body,
             arg->getString("ty") == "CheckState" && arg->getString("name")))
         return handler.emitOpError("CheckBox requires toggled() or check-state-changed(CheckState)");
     }
-    const bool multiline = kind == "TextEdit" || kind == "TextArea";
+    const bool multiline =
+        kind == ItemKind::TextEdit || kind == ItemKind::TextArea;
     const bool table = isTableView(kind);
-    const bool tree = kind == "TreeView";
-    if (kind == "RangeSlider") {
+    const bool tree = kind == ItemKind::TreeView;
+    if (kind == ItemKind::RangeSlider) {
       auto valid = [](const llvm::json::Value &value) {
         auto *arg = value.getAsObject();
         return arg && arg->getString("ty") == "float" && arg->getString("name");
@@ -3940,16 +4378,19 @@ static LogicalResult verifyCallback(Operation *op, Region &body,
           args->size() != 2 || !llvm::all_of(*args, valid))
         return handler.emitOpError("RangeSlider requires two float parameters");
     }
-    if (kind == "DynamicContainer" && (handler.getName() != "mounted" || !args->empty()))
+    if (kind == ItemKind::DynamicContainer &&
+        (handler.getName() != "mounted" || !args->empty()))
       return handler.emitOpError("DynamicContainer requires mounted()");
-    if (kind == "Loader" && (handler.getName() != "loaded" || !args->empty()))
+    if (kind == ItemKind::Loader &&
+        (handler.getName() != "loaded" || !args->empty()))
       return handler.emitOpError("Loader requires loaded()");
-    if (kind == "StackPage" && handler.getName() != "leave-requested" &&
+    if (kind == ItemKind::StackPage && handler.getName() != "leave-requested" &&
         (!llvm::StringSwitch<bool>(handler.getName())
-              .Cases({"activated", "deactivated", "removed"}, true).Default(false) ||
+              .Cases({"activated", "deactivated", "removed"}, true)
+              .Default(false) ||
          !args->empty()))
       return handler.emitOpError("invalid StackPage lifecycle event or signature");
-    if (kind == "StackView") {
+    if (kind == ItemKind::StackView) {
       auto *page = args->size() == 2 ? args->front().getAsObject() : nullptr;
       auto *depth = args->size() == 2 ? args->back().getAsObject() : nullptr;
       if (handler.getName() != "changed" || !page || !depth ||
@@ -3958,15 +4399,15 @@ static LogicalResult verifyCallback(Operation *op, Region &body,
           !depth->getString("name"))
         return handler.emitOpError("StackView requires changed(string, int)");
     }
-    if (kind == "SwipeDelegate") {
+    if (kind == ItemKind::SwipeDelegate) {
       auto *arg = args->size() == 1 ? args->front().getAsObject() : nullptr;
       if (!(handler.getName() == "clicked" && args->empty()) &&
           !(handler.getName() == "changed" && arg && arg->getString("ty") == "SwipeSide" && arg->getString("name")))
         return handler.emitOpError("SwipeDelegate requires clicked() or changed(SwipeSide)");
     }
-    if (handler.getName() == "files-failed" && kind != "DropArea")
+    if (handler.getName() == "files-failed" && kind != ItemKind::DropArea)
       return handler.emitOpError("files-failed requires a DropArea");
-    if (kind == "DragArea" || kind == "DropArea") {
+    if (kind == ItemKind::DragArea || kind == ItemKind::DropArea) {
       auto name = handler.getName();
       auto argIs = [&](size_t index, llvm::StringRef type) {
         if (index >= args->size())
@@ -3974,71 +4415,104 @@ static LogicalResult verifyCallback(Operation *op, Region &body,
         auto *arg = (*args)[index].getAsObject();
         return arg && arg->getString("ty") == type && arg->getString("name");
       };
-      bool valid = kind == "DragArea"
-          ? (name == "drag-started" && args->empty()) ||
-                (name == "drag-finished" && args->size() == 1 && argIs(0, "DragAction"))
-          : (name == "exited" && args->empty()) ||
-                ((name == "entered" || name == "dropped") && args->size() == 2 &&
-                 argIs(0, "string") && argIs(1, "DragAction")) ||
-                ((name == "files-entered" || name == "files-dropped") &&
-                 args->size() == 1 && argIs(0, "[string]")) ||
-                (name == "files-failed" && args->size() == 1 && argIs(0, "string")) ||
-                (name == "position-changed" && args->size() == 2 &&
-                 argIs(0, "length") && argIs(1, "length"));
+      bool valid =
+          kind == ItemKind::DragArea
+              ? (name == "drag-started" && args->empty()) ||
+                    (name == "drag-finished" && args->size() == 1 &&
+                     argIs(0, "DragAction"))
+              : (name == "exited" && args->empty()) ||
+                    ((name == "entered" || name == "dropped") &&
+                     args->size() == 2 && argIs(0, "string") &&
+                     argIs(1, "DragAction")) ||
+                    ((name == "files-entered" || name == "files-dropped") &&
+                     args->size() == 1 && argIs(0, "[string]")) ||
+                    (name == "files-failed" && args->size() == 1 &&
+                     argIs(0, "string")) ||
+                    (name == "position-changed" && args->size() == 2 &&
+                     argIs(0, "length") && argIs(1, "length"));
       if (!valid)
         return handler.emitOpError("invalid drag-and-drop event or signature");
     }
-    if (kind == "TimePicker" || isPickerPopup(kind)) {
+    if (kind == ItemKind::TimePicker || isPickerPopup(kind)) {
       auto name = handler.getName();
       auto *arg = args->size() == 1 ? args->front().getAsObject() : nullptr;
-      auto type = llvm::StringSwitch<llvm::StringRef>(kind)
-          .Case("DatePickerPopup", "Date")
-          .Case("ColorPickerPopup", "color")
-          .Case("FontPickerPopup", "Font")
-          .Default("Time");
+      auto type = ([&]() -> llvm::StringRef {
+        switch (kind) {
+        case ItemKind::DatePickerPopup:
+          return "Date";
+        case ItemKind::ColorPickerPopup:
+          return "color";
+        case ItemKind::FontPickerPopup:
+          return "Font";
+        default:
+          return "Time";
+        }
+      })();
       if (!(isPickerPopup(kind) && name == "canceled" && args->empty()) &&
-          !((kind == "TimePicker" ? name == "changed" : name == "accepted") &&
+          !((kind == ItemKind::TimePicker ? name == "changed"
+                                          : name == "accepted") &&
             arg && arg->getString("ty") == type && arg->getString("name")))
         return handler.emitOpError("invalid picker event or signature");
     }
     if (handler.getName() == "editing-finished") {
       auto *text = args->size() == 2 ? (*args)[0].getAsObject() : nullptr;
       auto *acceptable = args->size() == 2 ? (*args)[1].getAsObject() : nullptr;
-      if (!(kind == "TextInput" || kind == "LineEdit" || kind == "ComboBox" || multiline) ||
-          !text || text->getString("ty") != "string" || !text->getString("name") ||
-          !acceptable || acceptable->getString("ty") != "bool" ||
+      if (!(kind == ItemKind::TextInput || kind == ItemKind::LineEdit ||
+            kind == ItemKind::ComboBox || multiline) ||
+          !text || text->getString("ty") != "string" ||
+          !text->getString("name") || !acceptable ||
+          acceptable->getString("ty") != "bool" ||
           !acceptable->getString("name"))
         return handler.emitOpError("editing-finished requires (string, bool) on a text editor");
     }
-    const bool scalarRange = kind == "Slider" || kind == "Dial" || kind == "ScrollBar";
-    const bool calendar = kind == "Calendar" || kind == "MonthGrid";
-    const bool search = kind == "SearchField";
-    const bool spin = kind == "SpinBox" || kind == "DoubleSpinBox";
-    const bool indexView = kind == "TabWidget" || kind == "TabBar" || kind == "SwipeView" ||
-                           kind == "PageIndicator" || usesListTemplate(kind) ||
-                           kind == "StandardListView" || kind == "Tumbler" || kind == "PathView";
-    if (handler.getName() != "scrolled" && handler.getName() != "refresh-requested" &&
+    const bool scalarRange = kind == ItemKind::Slider ||
+                             kind == ItemKind::Dial ||
+                             kind == ItemKind::ScrollBar;
+    const bool calendar =
+        kind == ItemKind::Calendar || kind == ItemKind::MonthGrid;
+    const bool search = kind == ItemKind::SearchField;
+    const bool spin =
+        kind == ItemKind::SpinBox || kind == ItemKind::DoubleSpinBox;
+    const bool indexView =
+        kind == ItemKind::TabWidget || kind == ItemKind::TabBar ||
+        kind == ItemKind::SwipeView || kind == ItemKind::PageIndicator ||
+        usesListTemplate(kind) || kind == ItemKind::StandardListView ||
+        kind == ItemKind::Tumbler || kind == ItemKind::PathView;
+    if (handler.getName() != "scrolled" &&
+        handler.getName() != "refresh-requested" &&
         handler.getName() != "editing-finished" &&
         handler.getName() != "column-moved" &&
-        !((kind == "Tumbler" || kind == "PathView") && handler.getName() == "value-selected") &&
-        handler.getName() != "tab-close-requested" && handler.getName() != "tab-moved" && handler.getName() != "page-moved" && handler.getName() != "row-moved" && handler.getName() != "current-cell-changed" && (scalarRange || spin ||
-        (kind == "ComboBox" && handler.getName() != "value-selected") || table ||
-        kind == "RadioGroup" || kind == "ButtonGroup" || indexView || multiline || tree || calendar || search)) {
+        !((kind == ItemKind::Tumbler || kind == ItemKind::PathView) &&
+          handler.getName() == "value-selected") &&
+        handler.getName() != "tab-close-requested" &&
+        handler.getName() != "tab-moved" && handler.getName() != "page-moved" &&
+        handler.getName() != "row-moved" &&
+        handler.getName() != "current-cell-changed" &&
+        (scalarRange || spin ||
+         (kind == ItemKind::ComboBox &&
+          handler.getName() != "value-selected") ||
+         table || kind == ItemKind::RadioGroup ||
+         kind == ItemKind::ButtonGroup || indexView || multiline || tree ||
+         calendar || search)) {
       auto *arg = args->size() == 1 ? args->front().getAsObject() : nullptr;
       auto name = handler.getName();
-      auto type = calendar ? "Date" : (scalarRange || kind == "DoubleSpinBox") ? "float"
-                  : (kind == "SpinBox" || indexView || table || tree)
+      auto type = calendar                                           ? "Date"
+                  : (scalarRange || kind == ItemKind::DoubleSpinBox) ? "float"
+                  : (kind == ItemKind::SpinBox || indexView || table || tree)
                       ? "int"
                       : "string";
       const bool known =
           calendar ? name == "changed" || name == "month-changed" ||
-                     (kind == "MonthGrid" && name == "activated")
-          : search ? name == "accepted" || name == "edited" || name == "selected" || name == "search-triggered"
-          : scalarRange ? name == "changed" || (kind != "ScrollBar" && name == "released")
+                         (kind == ItemKind::MonthGrid && name == "activated")
+          : search ? name == "accepted" || name == "edited" ||
+                         name == "selected" || name == "search-triggered"
+          : scalarRange ? name == "changed" || (kind != ItemKind::ScrollBar &&
+                                                name == "released")
           : (spin || multiline) ? name == "edited"
-          : kind == "ComboBox"
+          : kind == ItemKind::ComboBox
               ? name == "selected" || name == "edited" || name == "accepted"
-          : indexView ? name == "changed" || (isSelectionList(kind) && name == "selection-changed")
+          : indexView ? name == "changed" || (isSelectionList(kind) &&
+                                              name == "selection-changed")
           : tree      ? name == "changed" || name == "expanded" ||
                        name == "collapsed" || name == "selection-changed"
           : table
@@ -5351,7 +5825,8 @@ static bool controlStateAvailable(ElementOp target, Operation *use) {
 static bool overlayGeometryDomain(Operation *op) {
   for (; op; op = op->getParentOp())
     if (auto element = dyn_cast<ElementOp>(op);
-        element && (element.getKind() == "PopupWindow" || element.getKind() == "Tooltip"))
+        element && (element.getItemKind() == ItemKind::PopupWindow ||
+                    element.getItemKind() == ItemKind::Tooltip))
       return true;
   return false;
 }
@@ -5400,7 +5875,8 @@ static LogicalResult verifyDirectGeometryFlow(Operation *op, const Owners &owner
       if (auto bar = dyn_cast_or_null<ElementOp>(owners.lookup(read.getOwner()));
           bar && !bar.getBody().empty()) {
         auto targets = bar.getBody().front().getOps<ScrollTargetOp>();
-        if (isScrollThumbMetric(read.getValue()) || isScrollStateMetric(bar.getKind(), read.getValue()))
+        if (isScrollThumbMetric(read.getValue()) ||
+            isScrollStateMetric(bar.getItemKind(), read.getValue()))
           geometrySource = bar;
         else if (llvm::hasSingleElement(targets))
           geometrySource = owners.lookup((*targets.begin()).getTarget());
@@ -5413,32 +5889,37 @@ static LogicalResult verifyDirectGeometryFlow(Operation *op, const Owners &owner
   return success();
 }
 
-static bool validNumericControlValue(llvm::StringRef kind, llvm::StringRef name, Type type) {
+static bool validNumericControlValue(ItemKind kind, llvm::StringRef name,
+                                     Type type) {
   if (name == "value")
-    return (kind == "SpinBox" && isa<IntType>(type)) ||
-        ((kind == "Slider" || kind == "Dial" || kind == "DoubleSpinBox") &&
-         isa<FloatType>(type));
-  return kind == "RangeSlider" && isa<FloatType>(type) &&
-      (name == "lower-value" || name == "upper-value");
+    return (kind == ItemKind::SpinBox && isa<IntType>(type)) ||
+           ((kind == ItemKind::Slider || kind == ItemKind::Dial ||
+             kind == ItemKind::DoubleSpinBox) &&
+            isa<FloatType>(type));
+  return kind == ItemKind::RangeSlider && isa<FloatType>(type) &&
+         (name == "lower-value" || name == "upper-value");
 }
 
 static bool validControlAlias(ElementOp element, llvm::StringRef name, Type type) {
   if (!element || !staticPropertyOwner(element))
     return false;
-  auto kind = element.getKind();
+  auto kind = element.getItemKind();
   if (name == "text" && isa<StringType>(type))
-    return llvm::StringSwitch<bool>(kind)
-        .Cases({"TextInput", "LineEdit", "SearchField", "TextEdit", "TextArea"}, true)
-        .Default(false);
+    return llvm::is_contained(
+        std::initializer_list{ItemKind::TextInput, ItemKind::LineEdit,
+                              ItemKind::SearchField, ItemKind::TextEdit,
+                              ItemKind::TextArea},
+        kind);
   if (name == "checked" && isa<BoolType>(type)) {
-    if (kind == "Switch")
+    if (kind == ItemKind::Switch)
       return true;
-    return kind == "CheckBox" &&
-        llvm::none_of(element.getBody().front(), [](Operation &op) {
-          auto name = op.getAttrOfType<StringAttr>("name");
-          return isa<BindOp, ControlLinkOp>(op) && name &&
-              (name.getValue() == "tristate" || name.getValue() == "check-state");
-        });
+    return kind == ItemKind::CheckBox &&
+           llvm::none_of(element.getBody().front(), [](Operation &op) {
+             auto name = op.getAttrOfType<StringAttr>("name");
+             return isa<BindOp, ControlLinkOp>(op) && name &&
+                    (name.getValue() == "tristate" ||
+                     name.getValue() == "check-state");
+           });
   }
   return validNumericControlValue(kind, name, type);
 }
@@ -5692,12 +6173,12 @@ static LogicalResult verifyParameter(ParamOp param) {
     allowsRow = isa<InstanceOp>(owner);
     if (auto element = dyn_cast<ElementOp>(owner)) {
       auto handler = dyn_cast<HandlerOp>(scope);
-      allowsRow = handler &&
-          (isVirtualItemDelegate(element) ||
-           (element.getKind() == "StyledText" &&
-            handler.getName() == "link-activated") ||
-           (isPushButton(element.getKind()) &&
-            (handler.getName() == "clicked" || handler.getName() == "toggled")));
+      allowsRow = handler && (isVirtualItemDelegate(element) ||
+                              (element.getItemKind() == ItemKind::StyledText &&
+                               handler.getName() == "link-activated") ||
+                              (isPushButton(element.getItemKind()) &&
+                               (handler.getName() == "clicked" ||
+                                handler.getName() == "toggled")));
     }
   } else if (auto parser = dyn_cast<ClipboardPasteOp>(scope)) {
     if (name == parser.getTextParameter())
@@ -5723,25 +6204,28 @@ static LogicalResult verifyParameter(ParamOp param) {
   }
 
   auto visualTemplate = enclosingVisualTemplate(param);
-  auto templateKind = visualTemplate ? visualTemplate.getKind() : llvm::StringRef{};
+  auto templateKind =
+      visualTemplate ? visualTemplate.getItemKind() : ItemKind::Invalid;
   auto *context = param.getContext();
   Type expected;
-  if (templateKind == "SplitHandle") {
+  if (templateKind == ItemKind::SplitHandle) {
     if (name == "handle-index")
       expected = IntType::get(context);
     else if (name == "handle-orientation")
       expected = OrientationType::get(context);
     else if (name == "handle-hovered" || name == "handle-pressed")
       expected = BoolType::get(context);
-  } else if (templateKind == "SectionHeader") {
+  } else if (templateKind == ItemKind::SectionHeader) {
     if (name == "section-label")
       expected = StringType::get(context);
     else if (name == "section-first-index" || name == "section-count")
       expected = IntType::get(context);
     else if (name == "section-pinned")
       expected = BoolType::get(context);
-  } else if (templateKind == "ComboOption" || templateKind == "TumblerOption" || templateKind == "PathViewOption") {
-    const bool tumbler = templateKind != "ComboOption";
+  } else if (templateKind == ItemKind::ComboOption ||
+             templateKind == ItemKind::TumblerOption ||
+             templateKind == ItemKind::PathViewOption) {
+    const bool tumbler = templateKind != ItemKind::ComboOption;
     if (name == "option-data") {
       expected = tumbler ? Type(IntType::get(context)) : Type(StringType::get(context));
       if (auto combo = dyn_cast<ElementOp>(visualTemplate->getParentOp())) {
@@ -5760,9 +6244,10 @@ static LogicalResult verifyParameter(ParamOp param) {
              (!tumbler && name == "option-highlighted"))
       expected = BoolType::get(context);
     else if ((tumbler && name == "option-displacement") ||
-             (templateKind == "PathViewOption" && name == "option-progress"))
+             (templateKind == ItemKind::PathViewOption &&
+              name == "option-progress"))
       expected = FloatType::get(context);
-  } else if (templateKind == "DayCell") {
+  } else if (templateKind == ItemKind::DayCell) {
     if (name == "cell-date")
       expected = DateType::get(context);
     else if (name == "cell-index" || name == "cell-weekday" || name == "cell-week" ||
@@ -5773,7 +6258,7 @@ static LogicalResult verifyParameter(ParamOp param) {
              name == "cell-range-start" || name == "cell-range-end")
       expected = BoolType::get(context);
   }
-  if (!templateKind.empty()) {
+  if (templateKind != ItemKind::Invalid) {
     if (type != expected)
       return param.emitOpError("invalid ") << templateKind << " parameter or type";
     return success();
@@ -5889,16 +6374,50 @@ static LogicalResult verifyCallbackAliasCycles(ComponentOp component, const Owne
   return success();
 }
 
-static bool focusTargetKind(llvm::StringRef kind) {
-  return llvm::StringSwitch<bool>(kind)
-      .Cases({"FocusScope", "Loader", "TextInput", "LineEdit", "TextEdit", "TextArea", "SearchField", "StyledText",
-              "Button", "ToolButton", "RoundButton", "DelayButton", "DialogButton", "StandardButton",
-              "Slider", "Dial", "SpinBox", "DoubleSpinBox", "ComboBox", "Calendar", "MonthGrid", "ScrollBar",
-              "CheckBox", "Switch", "RadioButton", "RadioGroup", "Tab", "TabButton", "SwipeView",
-              "SwipeDelegate", "StackView", "ListView", "GridView", "StandardListView",
-              "TreeView", "TableView", "StandardTableView", "GroupBox", "Expander", "PageIndicator",
-              "Tumbler", "PathView"}, true)
-      .Default(false);
+static bool focusTargetKind(ItemKind kind) {
+  return llvm::is_contained(std::initializer_list{ItemKind::FocusScope,
+                                                  ItemKind::Loader,
+                                                  ItemKind::TextInput,
+                                                  ItemKind::LineEdit,
+                                                  ItemKind::TextEdit,
+                                                  ItemKind::TextArea,
+                                                  ItemKind::SearchField,
+                                                  ItemKind::StyledText,
+                                                  ItemKind::Button,
+                                                  ItemKind::ToolButton,
+                                                  ItemKind::RoundButton,
+                                                  ItemKind::DelayButton,
+                                                  ItemKind::DialogButton,
+                                                  ItemKind::StandardButton,
+                                                  ItemKind::Slider,
+                                                  ItemKind::Dial,
+                                                  ItemKind::SpinBox,
+                                                  ItemKind::DoubleSpinBox,
+                                                  ItemKind::ComboBox,
+                                                  ItemKind::Calendar,
+                                                  ItemKind::MonthGrid,
+                                                  ItemKind::ScrollBar,
+                                                  ItemKind::CheckBox,
+                                                  ItemKind::Switch,
+                                                  ItemKind::RadioButton,
+                                                  ItemKind::RadioGroup,
+                                                  ItemKind::Tab,
+                                                  ItemKind::TabButton,
+                                                  ItemKind::SwipeView,
+                                                  ItemKind::SwipeDelegate,
+                                                  ItemKind::StackView,
+                                                  ItemKind::ListView,
+                                                  ItemKind::GridView,
+                                                  ItemKind::StandardListView,
+                                                  ItemKind::TreeView,
+                                                  ItemKind::TableView,
+                                                  ItemKind::StandardTableView,
+                                                  ItemKind::GroupBox,
+                                                  ItemKind::Expander,
+                                                  ItemKind::PageIndicator,
+                                                  ItemKind::Tumbler,
+                                                  ItemKind::PathView},
+                            kind);
 }
 
 using ComboValueTypes = llvm::DenseMap<Operation *, std::string>;
@@ -5966,12 +6485,14 @@ static LogicalResult verifyReferences(ComponentOp component,
   };
   auto stackOwner = [&](llvm::StringRef name) -> ElementOp {
     auto view = elementOwner(name);
-    return view && view.getKind() == "StackView" ? view : ElementOp{};
+    return view && view.getItemKind() == ItemKind::StackView ? view
+                                                             : ElementOp{};
   };
   auto verifyViewport = [&](Operation *op, llvm::StringRef name,
                             bool indexed) -> LogicalResult {
     auto target = elementOwner(name);
-    if (!target || !(indexed ? isVirtualView(target.getKind()) : isViewport(target.getKind())))
+    if (!target || !(indexed ? isVirtualView(target.getItemKind())
+                             : isViewport(target.getItemKind())))
       return op->emitOpError("requires a scrollable element supporting the operation");
     if (!isStaticViewport(target))
       return op->emitOpError("requires a statically addressed viewport");
@@ -5996,7 +6517,8 @@ static LogicalResult verifyReferences(ComponentOp component,
       }
     } else if (auto binding = dyn_cast<BindOp>(op); binding && binding.getName() == "reorderable") {
       auto group = dyn_cast<ElementOp>(op->getParentOp());
-      if (!group || (group.getKind() != "TabBar" && group.getKind() != "TabWidget"))
+      if (!group || (group.getItemKind() != ItemKind::TabBar &&
+                     group.getItemKind() != ItemKind::TabWidget))
         result = op->emitOpError("reorderable requires a TabBar or TabWidget");
       else if (auto read = writableNavigationModelRead(group))
         result = verifyReference(op, owners, components, read.getOwner().value_or("root"),
@@ -6016,7 +6538,8 @@ static LogicalResult verifyReferences(ComponentOp component,
           read.getValue(), read.getResult().getType(), false);
     } else if (isa<DynamicActionOp, DynamicReadOp>(op)) {
       auto target = elementOwner(op->getAttrOfType<StringAttr>("owner").getValue());
-      if (!target || target.getKind() != "DynamicContainer" || !staticPropertyOwner(target))
+      if (!target || target.getItemKind() != ItemKind::DynamicContainer ||
+          !staticPropertyOwner(target))
         result = op->emitOpError("requires a statically addressed DynamicContainer owner");
       if (isa<DynamicActionOp>(op)) {
         auto callback = op->getParentOfType<CallbackOp>();
@@ -6025,11 +6548,13 @@ static LogicalResult verifyReferences(ComponentOp component,
       }
     } else if (auto read = dyn_cast<LoaderExternalStatusOp>(op)) {
       auto loader = elementOwner(read.getOwner());
-      if (!loader || loader.getKind() != "Loader" || !staticPropertyOwner(loader))
+      if (!loader || loader.getItemKind() != ItemKind::Loader ||
+          !staticPropertyOwner(loader))
         result = op->emitOpError("requires a statically addressed Loader owner");
     } else if (auto read = dyn_cast<LoaderMountedOp>(op)) {
       auto loader = elementOwner(read.getOwner());
-      if (!loader || loader.getKind() != "Loader" || !staticPropertyOwner(loader))
+      if (!loader || loader.getItemKind() != ItemKind::Loader ||
+          !staticPropertyOwner(loader))
         result = op->emitOpError("requires a statically addressed Loader owner");
     } else if (auto read = dyn_cast<StackReadOp>(op)) {
       auto view = stackOwner(read.getOwner());
@@ -6042,30 +6567,35 @@ static LogicalResult verifyReferences(ComponentOp component,
       auto property = isa<TextValidityOp>(op) ? "input-validity" : "acceptable-input";
       if (!target || !staticPropertyOwner(target) ||
           op->getAttrOfType<StringAttr>("value").getValue() != property ||
-          !llvm::StringSwitch<bool>(target.getKind())
-               .Cases({"TextInput", "LineEdit", "TextEdit", "TextArea", "ComboBox"}, true)
-               .Default(false))
+          !llvm::is_contained(
+              std::initializer_list{ItemKind::TextInput, ItemKind::LineEdit,
+                                    ItemKind::TextEdit, ItemKind::TextArea,
+                                    ItemKind::ComboBox},
+              target.getItemKind()))
         result = op->emitOpError() << property << " requires a statically addressed text editor";
     } else if (auto read = dyn_cast<MediaReadOp>(op)) {
       auto target = elementOwner(read.getOwner());
       auto name = read.getValue();
       if (!target ||
-          !((target.getKind() == "MediaPlayer" && name != "loops-remaining") ||
-            (target.getKind() == "SoundEffect" &&
+          !((target.getItemKind() == ItemKind::MediaPlayer &&
+             name != "loops-remaining") ||
+            (target.getItemKind() == ItemKind::SoundEffect &&
              (name == "ready" || name == "playing" || name == "status" ||
               name == "error" || name == "loops-remaining"))))
         result = op->emitOpError("requires a media owner exposing this state property");
     } else if (auto read = dyn_cast<ImagePlaybackReadOp>(op)) {
       auto target = elementOwner(read.getOwner());
-      if (!target || target.getKind() != "AnimatedImage")
+      if (!target || target.getItemKind() != ItemKind::AnimatedImage)
         result = op->emitOpError("requires an AnimatedImage owner");
     } else if (auto touch = dyn_cast<SceneTouchOp>(op)) {
       auto owner = elementOwner(touch.getOwner());
-      if (!owner || owner.getKind() != "SceneView3D" || !staticPropertyOwner(owner))
+      if (!owner || owner.getItemKind() != ItemKind::SceneView3D ||
+          !staticPropertyOwner(owner))
         result = op->emitOpError("requires a statically addressed SceneView3D");
     } else if (auto query = dyn_cast<SceneViewQueryOp>(op)) {
       auto owner = elementOwner(query.getOwner());
-      if (!owner || owner.getKind() != "SceneView3D" || !staticPropertyOwner(owner))
+      if (!owner || owner.getItemKind() != ItemKind::SceneView3D ||
+          !staticPropertyOwner(owner))
         result = op->emitOpError("requires a statically addressed SceneView3D");
     } else if (auto read = dyn_cast<GeometryReadOp>(op)) {
       auto *owner = owners.lookup(read.getOwner());
@@ -6076,18 +6606,30 @@ static LogicalResult verifyReferences(ComponentOp component,
           element = *roots.begin();
       }
       if (!element || !staticPropertyOwner(owner) ||
-          element.getKind() == "Action" || element.getKind() == "ActionGroup" || element.getKind() == "ButtonGroup" || element.getKind() == "Timer" || element.getKind() == "FrameAnimation" || element.getKind() == "SoundEffect" ||
-          element.getKind() == "SecondaryWindow" || element.getKind() == "SystemTrayIcon" || element.getKind() == "TableColumn" ||
-          element.getKind() == "ComboPopup" || isNativeDialog(element.getKind()))
+          element.getItemKind() == ItemKind::Action ||
+          element.getItemKind() == ItemKind::ActionGroup ||
+          element.getItemKind() == ItemKind::ButtonGroup ||
+          element.getItemKind() == ItemKind::Timer ||
+          element.getItemKind() == ItemKind::FrameAnimation ||
+          element.getItemKind() == ItemKind::SoundEffect ||
+          element.getItemKind() == ItemKind::SecondaryWindow ||
+          element.getItemKind() == ItemKind::SystemTrayIcon ||
+          element.getItemKind() == ItemKind::TableColumn ||
+          element.getItemKind() == ItemKind::ComboPopup ||
+          isNativeDialog(element.getItemKind()))
         result = op->emitOpError("layout geometry requires a statically addressed visual target");
-      else if ((read.getValue() == "available-width" || read.getValue() == "available-height") &&
-               !isPane(element.getKind()) && element.getKind() != "ApplicationWindow")
+      else if ((read.getValue() == "available-width" ||
+                read.getValue() == "available-height") &&
+               !isPane(element.getItemKind()) &&
+               element.getItemKind() != ItemKind::ApplicationWindow)
         result = op->emitOpError("available size requires a Pane or ControlFrame or ApplicationWindow");
-      else if (isSceneTextureSize(read.getValue()) && element.getKind() != "SceneView3D")
+      else if (isSceneTextureSize(read.getValue()) &&
+               element.getItemKind() != ItemKind::SceneView3D)
         result = op->emitOpError("effective texture size requires a SceneView3D");
     } else if (auto read = dyn_cast<ViewportReadOp>(op)) {
       auto target = elementOwner(read.getOwner());
-      if (isScrollBarExtent(read.getValue()) && (!target || target.getKind() != "ScrollView"))
+      if (isScrollBarExtent(read.getValue()) &&
+          (!target || target.getItemKind() != ItemKind::ScrollView))
         result = op->emitOpError("requires ScrollView for effective scrollbar dimensions");
       else
         result = verifyViewport(op, read.getOwner(), false);
@@ -6097,61 +6639,82 @@ static LogicalResult verifyReferences(ComponentOp component,
       auto type = read.getResult().getType();
       const bool valid = ((metric == "dragging" || metric == "flicking" || metric == "moving" || metric == "rebounding") && isa<BoolType>(type)) ||
                          ((metric == "horizontal-overshoot" || metric == "vertical-overshoot") && isa<LengthType>(type));
-      const bool tumbler = target && (target.getKind() == "Tumbler" || target.getKind() == "PathView");
+      const bool tumbler =
+          target && (target.getItemKind() == ItemKind::Tumbler ||
+                     target.getItemKind() == ItemKind::PathView);
       if (tumbler) {
         if (!staticPropertyOwner(target) ||
             !(metric == "dragging" || metric == "flicking" || metric == "moving") ||
             !isa<BoolType>(type))
-          result = op->emitOpError("requires a motion property on a statically addressed ") << target.getKind();
-      } else if (!target || target.getKind() != "Flickable" || !isStaticViewport(target) || !valid) {
+          result = op->emitOpError(
+                       "requires a motion property on a statically addressed ")
+                   << target.getItemKind();
+      } else if (!target || target.getItemKind() != ItemKind::Flickable ||
+                 !isStaticViewport(target) || !valid) {
         result = op->emitOpError("requires a motion property on Flickable");
       }
     } else if (auto command = dyn_cast<CancelFlickOp>(op)) {
       auto target = elementOwner(command.getOwner());
-      if (!target || target.getKind() != "Flickable" || !isStaticViewport(target))
+      if (!target || target.getItemKind() != ItemKind::Flickable ||
+          !isStaticViewport(target))
         result = op->emitOpError("requires a statically addressed Flickable");
     } else if (auto command = dyn_cast<ReturnToBoundsOp>(op)) {
       auto target = elementOwner(command.getOwner());
-      if (!target || target.getKind() != "Flickable" || !isStaticViewport(target))
+      if (!target || target.getItemKind() != ItemKind::Flickable ||
+          !isStaticViewport(target))
         result = op->emitOpError("requires a statically addressed Flickable");
     } else if (auto read = dyn_cast<ScrollControlReadOp>(op)) {
       auto target = elementOwner(read.getOwner());
       auto metric = read.getValue();
       auto type = read.getResult().getType();
-      if (!target || !isScrollControl(target.getKind()) || !isStaticViewport(target) ||
+      if (!target || !isScrollControl(target.getItemKind()) ||
+          !isStaticViewport(target) ||
           !((isa<FloatType>(type) &&
-             (metric == "position" || metric == "size" || isScrollThumbMetric(metric))) ||
-            (isa<BoolType>(type) && isScrollStateMetric(target.getKind(), metric))))
+             (metric == "position" || metric == "size" ||
+              isScrollThumbMetric(metric))) ||
+            (isa<BoolType>(type) &&
+             isScrollStateMetric(target.getItemKind(), metric))))
         result = op->emitOpError("requires a supported typed metric on a scroll control");
     } else if (auto read = dyn_cast<ScaleRotateReadOp>(op)) {
       auto target = elementOwner(read.getOwner());
-      if (!target || target.getKind() != "ScaleRotateGestureHandler" || !isStaticViewport(target) ||
-          scaleRotateType(op->getContext(), read.getValue()) != read.getResult().getType())
+      if (!target ||
+          target.getItemKind() != ItemKind::ScaleRotateGestureHandler ||
+          !isStaticViewport(target) ||
+          scaleRotateType(op->getContext(), read.getValue()) !=
+              read.getResult().getType())
         result = op->emitOpError("requires a typed metric on a statically addressed gesture handler");
     } else if (auto read = dyn_cast<SwipeReadOp>(op)) {
       auto target = elementOwner(read.getOwner());
-      if (!target || target.getKind() != "SwipeGestureHandler" || !isStaticViewport(target) ||
-          swipeType(op->getContext(), read.getValue()) != read.getResult().getType())
+      if (!target || target.getItemKind() != ItemKind::SwipeGestureHandler ||
+          !isStaticViewport(target) ||
+          swipeType(op->getContext(), read.getValue()) !=
+              read.getResult().getType())
         result = op->emitOpError("requires a typed metric on a statically addressed swipe handler");
     } else if (auto read = dyn_cast<HoverReadOp>(op)) {
       auto target = elementOwner(read.getOwner());
-      if (!target || target.getKind() != "HoverHandler" || !isStaticViewport(target))
+      if (!target || target.getItemKind() != ItemKind::HoverHandler ||
+          !isStaticViewport(target))
         result = op->emitOpError("requires a statically addressed HoverHandler");
     } else if (auto read = dyn_cast<TouchAreaReadOp>(op)) {
       auto target = elementOwner(read.getOwner());
-      if (!target || target.getKind() != "TouchArea" || !isStaticViewport(target))
+      if (!target || target.getItemKind() != ItemKind::TouchArea ||
+          !isStaticViewport(target))
         result = op->emitOpError("requires a statically addressed TouchArea");
     } else if (auto command = dyn_cast<SwipeCancelOp>(op)) {
       auto target = elementOwner(command.getOwner());
-      if (!target || target.getKind() != "SwipeGestureHandler" || !isStaticViewport(target))
+      if (!target || target.getItemKind() != ItemKind::SwipeGestureHandler ||
+          !isStaticViewport(target))
         result = op->emitOpError("requires a statically addressed swipe handler");
     } else if (auto selected = dyn_cast<ListSelectionReadOp>(op)) {
       auto target = elementOwner(selected.getOwner());
-      if (!target || !isSelectedIndexProperty(target.getKind(), selected.getValue()) || !isStaticViewport(target))
+      if (!target ||
+          !isSelectedIndexProperty(target.getItemKind(), selected.getValue()) ||
+          !isStaticViewport(target))
         result = op->emitOpError("requires selected-view-index on a statically addressed list or grid");
     } else if (auto selected = dyn_cast<ListRowSelectedOp>(op)) {
       auto target = elementOwner(selected.getOwner());
-      if (!target || !isSelectionList(target.getKind()) || !isStaticViewport(target))
+      if (!target || !isSelectionList(target.getItemKind()) ||
+          !isStaticViewport(target))
         result = op->emitOpError("requires a statically addressed list or grid");
     } else if (auto selected = dyn_cast<ListSelectionKeysOp>(op)) {
       auto target = elementOwner(selected.getOwner());
@@ -6159,7 +6722,8 @@ static LogicalResult verifyReferences(ComponentOp component,
         result = op->emitOpError("selected-keys requires a statically addressed view with row-key-field");
     } else if (auto count = dyn_cast<ViewCountOp>(op)) {
       auto target = elementOwner(count.getOwner());
-      if (!target || !isViewCountProperty(target.getKind(), count.getValue()))
+      if (!target ||
+          !isViewCountProperty(target.getItemKind(), count.getValue()))
         result = op->emitOpError("requires a row count property on a virtual view");
       else
         result = verifyViewport(op, count.getOwner(), true);
@@ -6172,13 +6736,16 @@ static LogicalResult verifyReferences(ComponentOp component,
     } else if (auto selection = dyn_cast<SourceSelectionOp>(op)) {
       if (selection.getMethod() == "select-keys" || selection.getMethod() == "select-key") {
         auto target = elementOwner(selection.getOwner());
-        if (!target || (target.getKind() != "TreeView" && !isKeyedRowView(target)) ||
+        if (!target ||
+            (target.getItemKind() != ItemKind::TreeView &&
+             !isKeyedRowView(target)) ||
             !isStaticViewport(target))
           result = op->emitOpError() << selection.getMethod()
               << " requires a statically addressed TreeView or a view with row-key-field";
       } else if (selection.getMethod() == "select-source-cell") {
         auto target = elementOwner(selection.getOwner());
-        if (!target || !isTableView(target.getKind()) || !isStaticViewport(target))
+        if (!target || !isTableView(target.getItemKind()) ||
+            !isStaticViewport(target))
           result = op->emitOpError("requires a statically addressed table");
       } else {
         result = verifyViewport(op, selection.getOwner(), true);
@@ -6186,8 +6753,9 @@ static LogicalResult verifyReferences(ComponentOp component,
     } else if (auto command = dyn_cast<PositionChildOp>(op)) {
       auto view = elementOwner(command.getOwner());
       auto *target = owners.lookup(command.getTarget());
-      if (!view || !isContentViewport(view.getKind()) || !isStaticViewport(view) ||
-          !target || !staticPropertyOwner(target) || target == view.getOperation()) {
+      if (!view || !isContentViewport(view.getItemKind()) ||
+          !isStaticViewport(view) || !target || !staticPropertyOwner(target) ||
+          target == view.getOperation()) {
         result = op->emitOpError("requires a static content viewport and a named descendant");
       } else {
         auto *parent = target;
@@ -6195,8 +6763,10 @@ static LogicalResult verifyReferences(ComponentOp component,
           if (!isa_and_nonnull<ElementOp, InstanceOp>(parent))
             break;
           if (auto element = dyn_cast<ElementOp>(parent);
-              element && (isWindowOverlay(element.getKind()) || element.getKind() == "Menu" ||
-                          element.getKind() == "Tooltip" || element.getKind() == "Shortcut"))
+              element && (isWindowOverlay(element.getItemKind()) ||
+                          element.getItemKind() == ItemKind::Menu ||
+                          element.getItemKind() == ItemKind::Tooltip ||
+                          element.getItemKind() == ItemKind::Shortcut))
             break;
         }
         if (parent != view.getOperation())
@@ -6206,7 +6776,8 @@ static LogicalResult verifyReferences(ComponentOp component,
       auto method = command.getMethod();
       if (method == "increase" || method == "decrease") {
         auto target = elementOwner(command.getOwner());
-        if (!target || target.getKind() != "ScrollBar" || !isStaticViewport(target))
+        if (!target || target.getItemKind() != ItemKind::ScrollBar ||
+            !isStaticViewport(target))
           result = op->emitOpError("requires a statically addressed ScrollBar");
       } else if (method == "position-view-at-key") {
         auto target = elementOwner(command.getOwner());
@@ -6215,7 +6786,8 @@ static LogicalResult verifyReferences(ComponentOp component,
       } else if (method == "position-view-at-row" || method == "position-view-at-column" ||
           method == "position-view-at-cell" || method == "position-view-at-source-cell") {
         auto target = elementOwner(command.getOwner());
-        if (!target || !isTableView(target.getKind()) || !isStaticViewport(target))
+        if (!target || !isTableView(target.getItemKind()) ||
+            !isStaticViewport(target))
           result = op->emitOpError("requires a statically addressed table");
       } else {
         result = verifyViewport(op, command.getOwner(),
@@ -6224,14 +6796,15 @@ static LogicalResult verifyReferences(ComponentOp component,
     } else if (isa<TableSortCommandOp, TableSortReadOp, TableSelectionCommandOp, TableSelectionReadOp,
                    TableHistoryCommandOp, TableHistoryReadOp>(op)) {
       auto target = elementOwner(op->getAttrOfType<StringAttr>("owner").getValue());
-      bool valid = target && isTableView(target.getKind());
+      bool valid = target && isTableView(target.getItemKind());
       if (auto read = dyn_cast<TableSelectionReadOp>(op); target && read)
-        valid |= isRowSelectionView(target.getKind()) &&
-                 (read.getValue() == "selection-count" || read.getValue() == "has-selection");
+        valid |= isRowSelectionView(target.getItemKind()) &&
+                 (read.getValue() == "selection-count" ||
+                  read.getValue() == "has-selection");
       if (auto command = dyn_cast<TableSelectionCommandOp>(op); target && command) {
         auto name = command.getMethod();
         valid = (valid && name != "toggle-row") ||
-                (isRowSelectionView(target.getKind()) &&
+                (isRowSelectionView(target.getItemKind()) &&
                  (name == "select-all" || name == "clear-selection" ||
                   name == "select-row" || name == "toggle-row"));
       }
@@ -6239,13 +6812,15 @@ static LogicalResult verifyReferences(ComponentOp component,
         result = op->emitOpError("requires a statically addressed table or a list, grid, or tree supporting the requested selection operation");
     } else if (isa<SplitRestoreOp, SplitStateReadOp, SplitResizingOp>(op)) {
       auto target = elementOwner(op->getAttrOfType<StringAttr>("owner").getValue());
-      if (!target || target.getKind() != "SplitView" || !isStaticViewport(target))
+      if (!target || target.getItemKind() != ItemKind::SplitView ||
+          !isStaticViewport(target))
         result = op->emitOpError("requires a statically addressed SplitView");
       else if (auto read = dyn_cast<SplitResizingOp>(op); read && read.getValue() != "resizing")
         result = op->emitOpError("requires the resizing property");
     } else if (isa<TreeCommandOp, TreeQueryOp, TreeSelectionKeysOp>(op)) {
       auto target = elementOwner(op->getAttrOfType<StringAttr>("owner").getValue());
-      if (!target || target.getKind() != "TreeView" || !isStaticViewport(target))
+      if (!target || target.getItemKind() != ItemKind::TreeView ||
+          !isStaticViewport(target))
         result = op->emitOpError("requires a statically addressed TreeView");
     } else if (auto edit = dyn_cast<ModelEditOp>(op)) {
       if (auto read = edit.getModel().getDefiningOp<ReadOp>())
@@ -6261,31 +6836,33 @@ static LogicalResult verifyReferences(ComponentOp component,
                                  read.getValue(), read.getResult().getType(), true);
     } else if (isa<MoveColumnOp, MoveRowOp, SetRowHeightOp>(op)) {
       auto target = elementOwner(op->getAttrOfType<StringAttr>("owner").getValue());
-      if (!target || !isTableView(target.getKind()) || !isStaticViewport(target))
+      if (!target || !isTableView(target.getItemKind()) ||
+          !isStaticViewport(target))
         result = op->emitOpError("requires a statically addressed table");
     } else if (auto command = dyn_cast<TextCommandAvailableOp>(op)) {
       auto target = elementOwner(command.getOwner());
       if (!target || !staticPropertyOwner(target) ||
-          !isTextCommandProperty(target.getKind(), command.getValue()))
+          !isTextCommandProperty(target.getItemKind(), command.getValue()))
         result = op->emitOpError("requires a text command property on a statically addressed editor");
     } else if (auto selection = dyn_cast<TextSelectionReadOp>(op)) {
       auto target = elementOwner(selection.getOwner());
       auto name = selection.getValue();
       auto type = selection.getResult().getType();
       if (!target || !staticPropertyOwner(target) ||
-          !isTextSelectionProperty(target.getKind(), name) ||
-          (name == "selected-text" ? !isa<StringType>(type) : !isa<IntType>(type)))
+          !isTextSelectionProperty(target.getItemKind(), name) ||
+          (name == "selected-text" ? !isa<StringType>(type)
+                                   : !isa<IntType>(type)))
         result = op->emitOpError("requires a text selection property on a statically addressed editor with matching type");
     } else if (auto pressed = dyn_cast<ButtonPressedOp>(op)) {
       auto target = elementOwner(pressed.getOwner());
-      if (!target || !isPushButton(target.getKind()) || !staticPropertyOwner(target) ||
-          pressed.getValue() != "pressed")
+      if (!target || !isPushButton(target.getItemKind()) ||
+          !staticPropertyOwner(target) || pressed.getValue() != "pressed")
         result = op->emitOpError("requires pressed on a statically addressed push button");
     } else if (auto checked = dyn_cast<ButtonCheckedOp>(op)) {
       auto target = elementOwner(checked.getOwner());
       if (!target || checked.getValue() != "checked" ||
-          !(isPushButton(target.getKind()) ||
-            (target.getKind() == "RadioButton" &&
+          !(isPushButton(target.getItemKind()) ||
+            (target.getItemKind() == ItemKind::RadioButton &&
              !target.getBody().front().getOps<RadioGroupRefOp>().empty())))
         result = op->emitOpError("requires checked on a button or a ButtonGroup radio option");
       else if (!controlStateAvailable(target, op))
@@ -6293,32 +6870,41 @@ static LogicalResult verifyReferences(ComponentOp component,
     } else if (auto read = dyn_cast<RadioCheckedOp>(op)) {
       auto target = elementOwner(read.getOwner());
       auto choice = elementOwner(read.getValue());
-      if (!target || !choice || target.getKind() != "RadioButton" ||
+      if (!target || !choice || target.getItemKind() != ItemKind::RadioButton ||
           target->getParentOp() != choice.getOperation() ||
-          !(choice.getKind() == "RadioGroup" ||
-            ((choice.getKind() == "ListView" || choice.getKind() == "GridView") &&
+          !(choice.getItemKind() == ItemKind::RadioGroup ||
+            ((choice.getItemKind() == ItemKind::ListView ||
+              choice.getItemKind() == ItemKind::GridView) &&
              isVirtualItemDelegate(target))))
         result = op->emitOpError("requires a radio option and its owning selection control");
       else if (!controlStateAvailable(target, op))
         result = op->emitOpError("requires the repeated radio option's row scope");
     } else if (auto read = dyn_cast<NavigationCountOp>(op)) {
       auto target = elementOwner(read.getOwner());
-      if (!target || !isNavigationGroup(target.getKind()) || !staticPropertyOwner(target) || read.getValue() != "count")
+      if (!target || !isNavigationGroup(target.getItemKind()) ||
+          !staticPropertyOwner(target) || read.getValue() != "count")
         result = op->emitOpError("requires count on a statically addressed navigation group");
     } else if (auto read = dyn_cast<NavigationIndexOp>(op)) {
       auto target = elementOwner(read.getOwner());
-      bool activeIndex = target && target.getKind() == "StackLayout" && read.getValue() == "active-index";
+      bool activeIndex = target &&
+                         target.getItemKind() == ItemKind::StackLayout &&
+                         read.getValue() == "active-index";
       bool valueIndex = read.getValue() == "current-index" && hasNavigationValue(target);
       if (!target || (!activeIndex && !valueIndex) || !staticPropertyOwner(target))
         result = op->emitOpError("requires current-index on a navigation group using current-value or active-index on StackLayout");
     } else if (auto read = dyn_cast<NavigationActiveOp>(op)) {
       auto target = elementOwner(read.getOwner());
       auto choice = elementOwner(read.getValue());
-      if (!target || !choice || target->getParentOp() != choice.getOperation() ||
-          !((target.getKind() == "TabButton" && choice.getKind() == "TabBar") ||
-            (target.getKind() == "Tab" && choice.getKind() == "TabWidget") ||
-            (target.getKind() == "SwipePage" && choice.getKind() == "SwipeView") ||
-            (target.getKind() == "StackItem" && choice.getKind() == "StackLayout")))
+      if (!target || !choice ||
+          target->getParentOp() != choice.getOperation() ||
+          !((target.getItemKind() == ItemKind::TabButton &&
+             choice.getItemKind() == ItemKind::TabBar) ||
+            (target.getItemKind() == ItemKind::Tab &&
+             choice.getItemKind() == ItemKind::TabWidget) ||
+            (target.getItemKind() == ItemKind::SwipePage &&
+             choice.getItemKind() == ItemKind::SwipeView) ||
+            (target.getItemKind() == ItemKind::StackItem &&
+             choice.getItemKind() == ItemKind::StackLayout)))
         result = op->emitOpError("requires a navigation item and its owning selection control");
       else if (!controlStateAvailable(target, op))
         result = op->emitOpError("requires the repeated navigation item's row scope");
@@ -6326,18 +6912,19 @@ static LogicalResult verifyReferences(ComponentOp component,
       auto target = elementOwner(read.getOwner());
       auto name = read.getValue();
       auto type = read.getResult().getType();
-      if (!target ||
-          !((name == "checked" && isa<BoolType>(type) &&
-             (target.getKind() == "CheckBox" || target.getKind() == "Switch")) ||
-            (name == "check-state" && isa<CheckStateType>(type) &&
-             target.getKind() == "CheckBox")))
+      if (!target || !((name == "checked" && isa<BoolType>(type) &&
+                        (target.getItemKind() == ItemKind::CheckBox ||
+                         target.getItemKind() == ItemKind::Switch)) ||
+                       (name == "check-state" && isa<CheckStateType>(type) &&
+                        target.getItemKind() == ItemKind::CheckBox)))
         result = op->emitOpError("requires a supported checkbox or switch state property");
       else if (!controlStateAvailable(target, op))
         result = op->emitOpError("requires the repeated control's row scope");
     } else if (auto read = dyn_cast<NumericValueReadOp>(op)) {
       auto target = elementOwner(read.getOwner());
-      if (!target || !validNumericControlValue(target.getKind(), read.getValue(),
-                                               read.getResult().getType()))
+      if (!target ||
+          !validNumericControlValue(target.getItemKind(), read.getValue(),
+                                    read.getResult().getType()))
         result = op->emitOpError("requires a supported numeric control value of matching type");
       else if (!controlStateAvailable(target, op))
         result = op->emitOpError("requires the repeated control's row scope");
@@ -6345,7 +6932,8 @@ static LogicalResult verifyReferences(ComponentOp component,
       auto target = elementOwner(read.getOwner());
       auto name = read.getValue();
       auto type = read.getResult().getType();
-      if (!target || target.getKind() != "ComboBox" || !staticPropertyOwner(target) ||
+      if (!target || target.getItemKind() != ItemKind::ComboBox ||
+          !staticPropertyOwner(target) ||
           !((name == "popup-open" && isa<BoolType>(type)) ||
             (name == "highlighted-index" && isa<IntType>(type))))
         result = op->emitOpError("requires a ComboBox popup state property of matching type");
@@ -6354,34 +6942,46 @@ static LogicalResult verifyReferences(ComponentOp component,
       auto name = read.getValue();
       auto type = read.getResult().getType();
       auto valueType = target ? comboValues.find(target.getOperation()) : comboValues.end();
-      if (!target || !staticPropertyOwner(target) || valueType == comboValues.end() ||
-          !(((name == "count" || name == "current-index") && isa<IntType>(type)) ||
-            ((name == "current-text" || (name == "edit-text" && target.getKind() == "ComboBox")) &&
+      if (!target || !staticPropertyOwner(target) ||
+          valueType == comboValues.end() ||
+          !(((name == "count" || name == "current-index") &&
+             isa<IntType>(type)) ||
+            ((name == "current-text" ||
+              (name == "edit-text" &&
+               target.getItemKind() == ItemKind::ComboBox)) &&
              isa<StringType>(type)) ||
-            (name == "current-value" && comboValueTypeName(type) == valueType->second)))
-        result = op->emitOpError(target && target.getKind() == "PathView"
-                                     ? "requires a record PathView state property of matching type"
-                                     : target && target.getKind() == "Tumbler"
-                                           ? "requires a record Tumbler state property of matching type"
-                                           : "requires a ComboBox state property of matching type");
+            (name == "current-value" &&
+             comboValueTypeName(type) == valueType->second)))
+        result = op->emitOpError(
+            target && target.getItemKind() == ItemKind::PathView
+                ? "requires a record PathView state property of matching type"
+            : target && target.getItemKind() == ItemKind::Tumbler
+                ? "requires a record Tumbler state property of matching type"
+                : "requires a ComboBox state property of matching type");
     } else if (auto read = dyn_cast<RangePositionReadOp>(op)) {
       auto target = elementOwner(read.getOwner());
-      auto kind = target ? target.getKind() : llvm::StringRef();
+      auto kind = target ? target.getItemKind() : ItemKind::Invalid;
       auto name = read.getValue();
-      if (!(((kind == "Slider" || kind == "Dial" || kind == "ProgressIndicator") && name == "position") ||
-            ((kind == "Slider" || kind == "ProgressIndicator") && name == "visual-position") ||
-            (kind == "RangeSlider" &&
+      if (!(((kind == ItemKind::Slider || kind == ItemKind::Dial ||
+              kind == ItemKind::ProgressIndicator) &&
+             name == "position") ||
+            ((kind == ItemKind::Slider ||
+              kind == ItemKind::ProgressIndicator) &&
+             name == "visual-position") ||
+            (kind == ItemKind::RangeSlider &&
              (name == "lower-position" || name == "upper-position" ||
-              name == "lower-visual-position" || name == "upper-visual-position"))))
+              name == "lower-visual-position" ||
+              name == "upper-visual-position"))))
         result = op->emitOpError("requires a supported range position");
       else if (!staticPropertyOwner(target))
         result = op->emitOpError("range positions on repeated controls require a component delegate");
     } else if (auto focus = dyn_cast<FocusReadOp>(op)) {
       auto target = elementOwner(focus.getOwner());
       const bool within = focus.getValue() == "focus-within";
-      if (!target || !focusTargetKind(target.getKind()) ||
-          (within && target.getKind() != "FocusScope" && target.getKind() != "RadioGroup") ||
-          (!within && target.getKind() == "RadioGroup")) {
+      if (!target || !focusTargetKind(target.getItemKind()) ||
+          (within && target.getItemKind() != ItemKind::FocusScope &&
+           target.getItemKind() != ItemKind::RadioGroup) ||
+          (!within && target.getItemKind() == ItemKind::RadioGroup)) {
         result = op->emitOpError("requires a focus state property on its owning element");
       } else {
         for (auto current = target; current; current = current->getParentOfType<ElementOp>())
@@ -6393,7 +6993,8 @@ static LogicalResult verifyReferences(ComponentOp component,
     } else if (auto focus = dyn_cast<FocusTargetOp>(op)) {
       auto target = elementOwner(focus.getTarget());
       auto parent = cast<ElementOp>(op->getParentOp());
-      if (!target || !focusTargetKind(target.getKind()) || target == parent) {
+      if (!target || !focusTargetKind(target.getItemKind()) ||
+          target == parent) {
         result = op->emitOpError("requires a focusable descendant");
       } else {
         while (target && target != parent &&
@@ -6407,23 +7008,27 @@ static LogicalResult verifyReferences(ComponentOp component,
       auto method = command.getMethod();
       bool tableEdit = method == "edit-cell" || method == "cancel-edit";
       if (tableEdit) {
-        if (!target || !isTableView(target.getKind()) || !isStaticViewport(target))
+        if (!target || !isTableView(target.getItemKind()) ||
+            !isStaticViewport(target))
           result = op->emitOpError("requires a statically addressed table view");
       } else if (!target || !isStaticViewport(target) ||
-                 !(isTextEditor(target.getKind()) ||
-                   (target.getKind() == "StyledText" &&
+                 !(isTextEditor(target.getItemKind()) ||
+                   (target.getItemKind() == ItemKind::StyledText &&
                     llvm::StringSwitch<bool>(method)
-                        .Cases({"select-all", "select-word", "clear-selection", "set-selection-offsets", "copy"}, true)
+                        .Cases({"select-all", "select-word", "clear-selection",
+                                "set-selection-offsets", "copy"},
+                               true)
                         .Default(false)))) {
         result = op->emitOpError("requires a statically addressed editor supporting the requested command");
       }
     } else if (auto click = dyn_cast<ButtonClickOp>(op)) {
       auto target = elementOwner(click.getOwner());
-      if (!target || !isPushButton(target.getKind()) || !staticPropertyOwner(target))
+      if (!target || !isPushButton(target.getItemKind()) ||
+          !staticPropertyOwner(target))
         result = op->emitOpError("requires a statically addressed push button");
     } else if (auto toggle = dyn_cast<ButtonToggleOp>(op)) {
       auto target = elementOwner(toggle.getOwner());
-      if (!target || !isPushButton(target.getKind()) ||
+      if (!target || !isPushButton(target.getItemKind()) ||
           target.getToggleStorage().value_or("") != "true")
         result = op->emitOpError("requires a push button with toggle storage");
       else if (!controlStateAvailable(target, op))
@@ -6431,10 +7036,10 @@ static LogicalResult verifyReferences(ComponentOp component,
     } else if (auto focus = dyn_cast<FocusCommandOp>(op)) {
       auto target = elementOwner(focus.getTarget());
       auto action = focus.getAction();
-      if (!target || !focusTargetKind(target.getKind())) {
+      if (!target || !focusTargetKind(target.getItemKind())) {
         result = op->emitOpError("requires a focusable target");
       } else if ((action == "open-popup" || action == "close-popup") &&
-                 target.getKind() != "ComboBox") {
+                 target.getItemKind() != ItemKind::ComboBox) {
         result = op->emitOpError("popup commands require a ComboBox target");
       } else {
         for (auto current = target; current; current = current->getParentOfType<ElementOp>())
@@ -6446,12 +7051,13 @@ static LogicalResult verifyReferences(ComponentOp component,
     } else if (auto scroll = dyn_cast<ScrollTargetOp>(op)) {
       auto target = elementOwner(scroll.getTarget());
       auto control = cast<ElementOp>(op->getParentOp());
-      if (!target || !isViewport(target.getKind()) || !isStaticViewport(target) ||
-          !isStaticViewport(control))
+      if (!target || !isViewport(target.getItemKind()) ||
+          !isStaticViewport(target) || !isStaticViewport(control))
         result = op->emitOpError("requires a static viewport and scroll control in the same component");
     } else if (auto group = dyn_cast<RadioGroupRefOp>(op)) {
       auto target = dyn_cast_or_null<ElementOp>(owners.lookup(group.getGroup()));
-      if (!target || target.getKind() != "ButtonGroup" || !staticPropertyOwner(op->getParentOp()))
+      if (!target || target.getItemKind() != ItemKind::ButtonGroup ||
+          !staticPropertyOwner(op->getParentOp()))
         result = op->emitOpError("requires a static option and a ButtonGroup in the same component");
       else if (nonExclusiveButtonGroup(target))
         result = op->emitOpError("option requires an exclusive ButtonGroup");
@@ -6487,7 +7093,8 @@ static LogicalResult verifyReferences(ComponentOp component,
     } else if (auto member = dyn_cast<ActionGroupRefOp>(op)) {
       auto group = elementOwner(member.getGroup());
       auto action = cast<ElementOp>(op->getParentOp());
-      if (!group || group.getKind() != "ActionGroup" || action.getKind() != "Action" || member.getValue().empty())
+      if (!group || group.getItemKind() != ItemKind::ActionGroup ||
+          action.getItemKind() != ItemKind::Action || member.getValue().empty())
         result = op->emitOpError("requires an Action, a local ActionGroup and a nonempty value");
       else if (!actionGroupValues[member.getGroup()].insert(member.getValue()).second)
         result = op->emitOpError("duplicate ActionGroup value ") << member.getValue();
@@ -6500,7 +7107,7 @@ static LogicalResult verifyReferences(ComponentOp component,
       auto loader = elementOwner(read.getOwner());
       auto name = read.getValue();
       auto type = read.getResult().getType();
-      if (!loader || loader.getKind() != "MeshLoader3D" ||
+      if (!loader || loader.getItemKind() != ItemKind::MeshLoader3D ||
           !((name == "asset" && isa<MeshAsset3DType>(type)) ||
             (name == "bounds" && isa<Bounds3DType>(type)) ||
             ((name == "status" || name == "error") && isa<StringType>(type))))
@@ -6509,20 +7116,21 @@ static LogicalResult verifyReferences(ComponentOp component,
       auto dialog = elementOwner(read.getOwner());
       auto name = read.getValue();
       auto type = read.getResult().getType();
-      if (!dialog || !isNativeDialog(dialog.getKind()) ||
+      if (!dialog || !isNativeDialog(dialog.getItemKind()) ||
           !((name == "pending" && isa<BoolType>(type)) ||
-            (dialog.getKind() == "FileDialog" &&
+            (dialog.getItemKind() == ItemKind::FileDialog &&
              ((name == "selected-file" && isa<StringType>(type)) ||
               (name == "selected-files" && isa<StringListType>(type))))))
         result = op->emitOpError("requires a typed native dialog result property");
     } else if (auto read = dyn_cast<ActionGroupReadOp>(op)) {
       auto group = elementOwner(read.getOwner());
-      if (!group || group.getKind() != "ActionGroup" || nonExclusiveGroup(group) || read.getValue() != "current-value")
+      if (!group || group.getItemKind() != ItemKind::ActionGroup ||
+          nonExclusiveGroup(group) || read.getValue() != "current-value")
         result = op->emitOpError("current-value requires an exclusive ActionGroup in the same component");
     } else if (auto action = dyn_cast<ActionRefOp>(op)) {
       auto target =
           dyn_cast_or_null<ElementOp>(owners.lookup(action.getOwner()));
-      if (!target || target.getKind() != "Action")
+      if (!target || target.getItemKind() != ItemKind::Action)
         result =
             op->emitOpError("requires an Action owner in the same component");
     } else if (auto callback = dyn_cast<CallbackOp>(op)) {
@@ -6575,28 +7183,30 @@ static LogicalResult verifyReferences(ComponentOp component,
     } else if (auto command = dyn_cast<MediaCommandOp>(op)) {
       auto target = elementOwner(command.getOwner());
       auto method = command.getMethod();
-      if (!target || (target.getKind() != "MediaPlayer" &&
-          !(target.getKind() == "SoundEffect" && (method == "play" || method == "stop"))))
+      if (!target || (target.getItemKind() != ItemKind::MediaPlayer &&
+                      !(target.getItemKind() == ItemKind::SoundEffect &&
+                        (method == "play" || method == "stop"))))
         result = op->emitOpError("requires a media owner supporting this command");
     } else if (auto command = dyn_cast<TimerCommandOp>(op)) {
       auto timer = dyn_cast_or_null<ElementOp>(owners.lookup(command.getOwner()));
-      if (!timer || (timer.getKind() != "Timer" && timer.getKind() != "FrameAnimation"))
+      if (!timer || (timer.getItemKind() != ItemKind::Timer &&
+                     timer.getItemKind() != ItemKind::FrameAnimation))
         result = op->emitOpError("requires a Timer or FrameAnimation owner in the same component");
     } else if (auto command = dyn_cast<PopupCommandOp>(op)) {
       auto popup = dyn_cast_or_null<ElementOp>(owners.lookup(command.getOwner()));
-      if (!popup || popup.getKind() != "PopupWindow")
+      if (!popup || popup.getItemKind() != ItemKind::PopupWindow)
         result = op->emitOpError("requires a PopupWindow owner in the same component");
     } else if (auto open = dyn_cast<FileDialogOpenOp>(op)) {
       auto dialog = dyn_cast_or_null<ElementOp>(owners.lookup(open.getOwner()));
-      if (!dialog || dialog.getKind() != "FileDialog")
+      if (!dialog || dialog.getItemKind() != ItemKind::FileDialog)
         result = op->emitOpError("requires a FileDialog owner in the same component");
     } else if (auto open = dyn_cast<NativeDialogOpenOp>(op)) {
       auto dialog = dyn_cast_or_null<ElementOp>(owners.lookup(open.getOwner()));
-      if (!dialog || !isNativeDialog(dialog.getKind()))
+      if (!dialog || !isNativeDialog(dialog.getItemKind()))
         result = op->emitOpError("requires a native dialog owner in the same component");
     } else if (auto command = dyn_cast<SecondaryWindowCommandOp>(op)) {
       auto window = dyn_cast_or_null<ElementOp>(owners.lookup(command.getOwner()));
-      if (!window || window.getKind() != "SecondaryWindow")
+      if (!window || window.getItemKind() != ItemKind::SecondaryWindow)
         result = op->emitOpError("requires a SecondaryWindow owner in the same component");
     } else if (auto link = dyn_cast<ControlLinkOp>(op)) {
       if (link.getInput().getDefiningOp<CheckGroupReadOp>())
@@ -6633,13 +7243,17 @@ static LogicalResult verifyReferences(ComponentOp component,
           read.getValue(), read.getResult().getType(), true);
     } else if (auto bind = dyn_cast<BindOp>(op)) {
       auto table = dyn_cast<ElementOp>(op->getParentOp());
-      if (table && table.getKind() == "StandardTableView" && bind.getName() == "model" &&
-          llvm::any_of(table.getBody().front().getOps<ElementOp>(), [](ElementOp column) {
-            return column.getKind() == "TableColumn" &&
-                   llvm::any_of(column.getBody().front().getOps<BindOp>(), [](BindOp binding) {
-                     return binding.getName() == "editable";
-                   });
-          })) {
+      if (table && table.getItemKind() == ItemKind::StandardTableView &&
+          bind.getName() == "model" &&
+          llvm::any_of(table.getBody().front().getOps<ElementOp>(),
+                       [](ElementOp column) {
+                         return column.getItemKind() == ItemKind::TableColumn &&
+                                llvm::any_of(
+                                    column.getBody().front().getOps<BindOp>(),
+                                    [](BindOp binding) {
+                                      return binding.getName() == "editable";
+                                    });
+                       })) {
         auto read = bind.getInput().getDefiningOp<ReadOp>();
         if (!read)
           result = op->emitOpError("editable columns require a writable model property");
@@ -6647,8 +7261,10 @@ static LogicalResult verifyReferences(ComponentOp component,
           result = verifyReference(op, owners, components, read.getOwner().value_or("root"),
                                    read.getValue(), read.getResult().getType(), true);
       } else if (auto instance = dyn_cast<InstanceOp>(op->getParentOp());
-          instance && !(bind.getName() == "clipboard-text" &&
-              cast<ElementOp>(instance->getParentOp()).getKind() == "TableRow"))
+                 instance &&
+                 !(bind.getName() == "clipboard-text" &&
+                   cast<ElementOp>(instance->getParentOp()).getItemKind() ==
+                       ItemKind::TableRow))
         result =
             verifyReference(op, owners, components, instance.getKey(),
                             bind.getName(), bind.getInput().getType(), true);
@@ -6682,13 +7298,13 @@ static LogicalResult verifyReferences(ComponentOp component,
 
 static bool containsElement(ComponentOp component, const Components &components,
                             llvm::DenseSet<Operation *> &visited,
-                            bool (*matchesKind)(llvm::StringRef)) {
+                            bool (*matchesKind)(ItemKind)) {
   if (!visited.insert(component.getOperation()).second)
     return false;
   return component
       .walk([&](Operation *op) {
         if (auto element = dyn_cast<ElementOp>(op);
-            element && matchesKind(element.getKind()))
+            element && matchesKind(element.getItemKind()))
           return WalkResult::interrupt();
         if (auto instance = dyn_cast<InstanceOp>(op))
           if (auto target = components.lookup(instance.getComponent());
@@ -6711,19 +7327,22 @@ static LogicalResult verifyInstanceTree(ComponentOp component,
   auto result = component.walk([&](InstanceOp instance) -> WalkResult {
     auto child = components.lookup(instance.getComponent());
     auto roots = child.getBody().front().getOps<ElementOp>();
-    if (llvm::hasSingleElement(roots) && (*roots.begin()).getKind() == "SystemTrayIcon") {
+    if (llvm::hasSingleElement(roots) &&
+        (*roots.begin()).getItemKind() == ItemKind::SystemTrayIcon) {
       instance.emitOpError("SystemTrayIcon requires a top-level component");
       return WalkResult::interrupt();
     }
-    if (cast<ElementOp>(instance->getParentOp()).getKind() == "SecondaryWindow") {
-      if (!llvm::hasSingleElement(roots) || !isWindow((*roots.begin()).getKind())) {
+    if (cast<ElementOp>(instance->getParentOp()).getItemKind() ==
+        ItemKind::SecondaryWindow) {
+      if (!llvm::hasSingleElement(roots) ||
+          !isWindow((*roots.begin()).getItemKind())) {
         instance.emitOpError("SecondaryWindow requires a component rooted in Window");
         return WalkResult::interrupt();
       }
     }
     for (auto ancestor = instance->getParentOfType<ElementOp>(); ancestor;
          ancestor = ancestor->getParentOfType<ElementOp>()) {
-      if (ancestor.getKind() != "Tooltip")
+      if (ancestor.getItemKind() != ItemKind::Tooltip)
         continue;
       llvm::DenseSet<Operation *> visited;
       if (containsElement(child, components, visited, forbiddenInTooltip)) {
@@ -6735,8 +7354,8 @@ static LogicalResult verifyInstanceTree(ComponentOp component,
     }
     if (instanceRepeat(instance) && enclosingRepeatedElement(instance)) {
       llvm::DenseSet<Operation *> visited;
-      if (containsElement(child, components, visited, [](llvm::StringRef kind) {
-            return isWindow(kind) || kind == "SecondaryWindow";
+      if (containsElement(child, components, visited, [](ItemKind kind) {
+            return isWindow(kind) || kind == ItemKind::SecondaryWindow;
           })) {
         instance.emitOpError("row component delegates cannot contain a window");
         return WalkResult::interrupt();
@@ -6994,7 +7613,7 @@ static LogicalResult verifyStandardTable(ElementOp table, const Records &records
     if (bind.getName() == "row-header-field" && failed(verifyField(bind)))
       return failure();
   for (auto column : body.getOps<ElementOp>()) {
-    if (column.getKind() != "TableColumn")
+    if (column.getItemKind() != ItemKind::TableColumn)
       continue;
     auto columnBindings = column.getBody().front().getOps<BindOp>();
     auto role = llvm::find_if(columnBindings, [](BindOp bind) {
@@ -7027,7 +7646,7 @@ static FailureOr<std::string> comboRole(BindOp binding, llvm::StringRef fallback
 static LogicalResult verifyComboModel(ElementOp combo, const Records &records, const EnumLayouts &enums,
                                       ComboValueTypes &comboValues) {
   auto &body = combo.getBody().front();
-  auto kind = combo.getKind();
+  auto kind = combo.getItemKind();
   BindOp model, textRole, valueRole, enabledRole;
   for (auto bind : body.getOps<BindOp>()) {
     if (bind.getName() == "model") model = bind;
@@ -7062,7 +7681,7 @@ static LogicalResult verifyComboModel(ElementOp combo, const Records &records, c
     expected = type->str();
   }
 
-  if (kind == "ComboBox" || record)
+  if (kind == ItemKind::ComboBox || record)
     comboValues.try_emplace(combo.getOperation(), expected);
   bool byIndex = false;
   bool byValue = false;
@@ -7072,7 +7691,8 @@ static LogicalResult verifyComboModel(ElementOp combo, const Records &records, c
       byIndex |= name == "current-index";
       byValue |= name == "current-value";
       if (name == "current-value") {
-        if ((kind == "Tumbler" || kind == "PathView") && !record)
+        if ((kind == ItemKind::Tumbler || kind == ItemKind::PathView) &&
+            !record)
           return child.emitOpError() << "current-value requires a record " << kind << " model";
         if (comboValueTypeName(child.getOperand(0).getType()) != expected)
           return child.emitOpError() << kind << " current-value requires " << expected;
@@ -7092,7 +7712,8 @@ static LogicalResult verifyComboModel(ElementOp combo, const Records &records, c
         return handler.emitOpError() << kind << " value-selected requires one " << expected << " parameter";
     }
   }
-  if ((kind == "Tumbler" || kind == "PathView") && byIndex && byValue)
+  if ((kind == ItemKind::Tumbler || kind == ItemKind::PathView) && byIndex &&
+      byValue)
     return combo.emitOpError() << kind << " selection accepts either current-index or current-value";
   return success();
 }
@@ -7114,10 +7735,12 @@ static LogicalResult verifyViewRecordField(ElementOp element, const Records &rec
   }
   if (!role) {
     if (property == "filter-field" && hasFilterText)
-      return element.emitOpError() << element.getKind() << " filter-text requires filter-field";
+      return element.emitOpError()
+             << element.getItemKind() << " filter-text requires filter-field";
     return success();
   }
-  if (element.getKind() != "StandardListView" && element.getKind() != "StandardTableView") {
+  if (element.getItemKind() != ItemKind::StandardListView &&
+      element.getItemKind() != ItemKind::StandardTableView) {
     model = Value{};
     for (auto &child : body)
       if (isa<ElementOp, InstanceOp>(child) && !child.getRegion(0).empty())
@@ -8116,7 +8739,8 @@ static LogicalResult verifyRecords(ModuleOp module, const Records &records,
         !picking.getInputs().empty() &&
         failed(verifySceneModel(op, picking.getInputs().front().getType(), records, enums)))
       return WalkResult::interrupt();
-    if (auto scene = dyn_cast<ElementOp>(op); scene && scene.getKind() == "SceneView3D")
+    if (auto scene = dyn_cast<ElementOp>(op);
+        scene && scene.getItemKind() == ItemKind::SceneView3D)
       for (auto binding : scene.getBody().front().getOps<BindOp>())
         if ((binding.getName() == "model" &&
              failed(verifySceneModel(binding, binding.getInput().getType(), records, enums))) ||
@@ -8147,27 +8771,38 @@ static LogicalResult verifyRecords(ModuleOp module, const Records &records,
       }
     }
     if (auto element = dyn_cast<ElementOp>(op);
-        element && (failed(verifyViewRecordField(element, records, enums, "row-height-field", "length")) ||
-                    failed(verifyViewRecordField(element, records, enums, "section-field", "string")) ||
-                    (isVirtualView(element.getKind()) &&
-                     failed(verifyViewRecordField(element, records, enums, "row-visible-field", "bool"))) ||
-                    (isRowKeyView(element.getKind()) &&
-                     failed(verifyViewRecordField(element, records, enums, "row-key-field", "int"))) ||
-                    (isSelectionList(element.getKind()) &&
-                     failed(verifyViewRecordField(element, records, enums, "typeahead-field", "string"))) ||
-                    ((element.getKind() == "TreeView" || element.getKind() == "StandardTableView") &&
-                     failed(verifyViewRecordField(element, records, enums, "filter-field", "string")))))
+        element &&
+        (failed(verifyViewRecordField(element, records, enums,
+                                      "row-height-field", "length")) ||
+         failed(verifyViewRecordField(element, records, enums, "section-field",
+                                      "string")) ||
+         (isVirtualView(element.getItemKind()) &&
+          failed(verifyViewRecordField(element, records, enums,
+                                       "row-visible-field", "bool"))) ||
+         (isRowKeyView(element.getItemKind()) &&
+          failed(verifyViewRecordField(element, records, enums, "row-key-field",
+                                       "int"))) ||
+         (isSelectionList(element.getItemKind()) &&
+          failed(verifyViewRecordField(element, records, enums,
+                                       "typeahead-field", "string"))) ||
+         ((element.getItemKind() == ItemKind::TreeView ||
+           element.getItemKind() == ItemKind::StandardTableView) &&
+          failed(verifyViewRecordField(element, records, enums, "filter-field",
+                                       "string")))))
       return WalkResult::interrupt();
     if (auto element = dyn_cast<ElementOp>(op);
-        element && element.getKind() == "StandardTableView" &&
+        element && element.getItemKind() == ItemKind::StandardTableView &&
         failed(verifyStandardTable(element, records, enums)))
       return WalkResult::interrupt();
     if (auto element = dyn_cast<ElementOp>(op);
-        element && (element.getKind() == "ComboBox" || element.getKind() == "Tumbler" || element.getKind() == "PathView") &&
+        element &&
+        (element.getItemKind() == ItemKind::ComboBox ||
+         element.getItemKind() == ItemKind::Tumbler ||
+         element.getItemKind() == ItemKind::PathView) &&
         failed(verifyComboModel(element, records, enums, comboValues)))
       return WalkResult::interrupt();
     if (auto element = dyn_cast<ElementOp>(op);
-        element && element.getKind() == "StandardListView") {
+        element && element.getItemKind() == ItemKind::StandardListView) {
       BindOp model;
       BindOp role;
       for (auto bind : element.getBody().front().getOps<BindOp>()) {

@@ -113,8 +113,8 @@ fn strict_properties_keep_their_sources_in_both_backends() {
     titles(&actual, &generated, "B", &draft, "B");
 
     for scene in [actual.render_shared(), generated.render_shared()] {
-        let fixed = scene.children[4].viewport_handle.as_ref().unwrap();
-        let linked = scene.children[5].viewport_handle.as_ref().unwrap();
+        let fixed = scene.children[4].viewport_handle().unwrap();
+        let linked = scene.children[5].viewport_handle().unwrap();
         assert_eq!(fixed.bound_offset(Vertical), Some(10.0));
         fixed.write_bound_offset(Vertical, 30.0);
         assert_eq!(fixed.bound_offset(Vertical), Some(10.0));

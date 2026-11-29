@@ -3,11 +3,12 @@ use crate::{
     label::{LabelPlan, TitleLayout},
     linear::Padding,
 };
+use xrack_runtime::ItemKind;
 use xrack_runtime::{LayoutDirection, Node};
 
 pub(crate) fn title_height(node: &Node, size: f32) -> f32 {
-    if node.kind == "Expander"
-        || node.kind == "GroupBox"
+    if node.kind == ItemKind::Expander
+        || node.kind == ItemKind::GroupBox
             && (node.group_checkable() || node.text("title").is_some_and(|title| !title.is_empty()))
     {
         (size * 1.4 + 4.0).max(24.0)
@@ -36,7 +37,7 @@ pub(crate) fn title_layout(
     direction: LayoutDirection,
     text: &mut impl TextMeasurer,
 ) -> Option<TitleLayout> {
-    if text.text_scale() <= 1.0 || !matches!(node.kind, "GroupBox" | "Expander") {
+    if text.text_scale() <= 1.0 || !matches!(node.kind, ItemKind::GroupBox | ItemKind::Expander) {
         return None;
     }
     let title = node.text("title").filter(|title| !title.is_empty())?;
@@ -54,7 +55,7 @@ pub(crate) fn title_layout(
     } else {
         1
     };
-    let indicator_width = if node.kind == "Expander" {
+    let indicator_width = if node.kind == ItemKind::Expander {
         23.0
     } else if node.group_checkable() {
         31.0

@@ -1,4 +1,5 @@
 use crate::item::menu::{MenuHeaderAction, MenuRole, menu_item, role as menu_role};
+use xrack_runtime::ItemKind;
 mod contact_grab;
 pub(crate) mod drag;
 pub(crate) mod edit;
@@ -107,6 +108,8 @@ pub struct Target {
     pub text_link: Option<TextLinkTarget>,
     pub(crate) tab_close: Option<(xrack_runtime::TabClose, String)>,
     owned_id: Option<std::sync::Arc<str>>,
+    focus_target_id: Option<xrack_runtime::FocusTargetId>,
+    mounted_item: Option<xrack_runtime::MountedItemId>,
     radio_option_key: Option<RowKey>,
 }
 
@@ -119,6 +122,8 @@ impl PartialEq for Target {
             && self.tab_close == other.tab_close
             && self.text_link == other.text_link
             && self.radio_option_key == other.radio_option_key
+            && self.focus_target_id == other.focus_target_id
+            && self.mounted_item == other.mounted_item
     }
 }
 
@@ -151,6 +156,8 @@ impl Target {
     ) -> Self {
         let mut target = Self::from_element_id(path, ElementId::of(node), focusable, row_key);
         target.radio_option_key = Self::radio_option_key(node);
+        target.focus_target_id = node.focus_target_id();
+        target.mounted_item = node.mounted_item().map(xrack_runtime::MountedItem::id);
         target
     }
 
@@ -168,6 +175,8 @@ impl Target {
             text_link: None,
             tab_close: None,
             owned_id: None,
+            focus_target_id: None,
+            mounted_item: None,
             radio_option_key: None,
         };
         target.set_element_id(id);
@@ -187,9 +196,19 @@ impl Target {
         self.id.or(self.owned_id.as_deref())
     }
 
+    pub fn mounted_item(&self) -> Option<xrack_runtime::MountedItemId> {
+        self.mounted_item
+    }
+
     pub(crate) fn matches_node(&self, node: &Node) -> bool {
-        self.element_id() == node.element_id()
+        self.mounted_item.is_none_or(|id| {
+            node.mounted_item()
+                .is_some_and(|item| item.id() == id && item.is_live())
+        }) && self.element_id() == node.element_id()
             && self.radio_option_key == Self::radio_option_key(node)
+            && self
+                .focus_target_id
+                .is_none_or(|id| node.focus_target_id() == Some(id))
     }
 
     fn radio_option_key(node: &Node) -> Option<RowKey> {
@@ -205,8 +224,12 @@ impl Target {
 
     #[doc(hidden)]
     pub fn node_in<'a>(&self, scene: &'a Node) -> Option<&'a Node> {
-        let node = scene.at_path(&self.path)?;
-        (self.matches_node(node) && self.row_key == scene.row_key_at(&self.path)).then_some(node)
+        self.node_at(scene, &self.path)
+    }
+
+    pub(crate) fn node_at<'a>(&self, scene: &'a Node, path: &[usize]) -> Option<&'a Node> {
+        let node = scene.at_path(path)?;
+        (self.matches_node(node) && self.row_key == scene.row_key_at(path)).then_some(node)
     }
 
     pub fn text_link_index(&self) -> Option<usize> {
@@ -292,8 +315,8 @@ pub struct ControlInput {
 
 fn dismiss_overlay(node: &Node) -> ControlAction {
     match node.kind {
-        "Drawer" => ControlAction::Drawer(false),
-        "PopupWindow" => ControlAction::Popup(false),
+        ItemKind::Drawer => ControlAction::Drawer(false),
+        ItemKind::PopupWindow => ControlAction::Popup(false),
         _ => ControlAction::Dialog(DialogRole::Reject),
     }
 }
@@ -458,7 +481,7 @@ enum SpinDraftMode {
 
 impl SpinDraftMode {
     fn for_node(node: &Node) -> Self {
-        if node.kind == "DoubleSpinBox" {
+        if node.kind == ItemKind::DoubleSpinBox {
             Self::Decimal {
                 original: node.number("value").and_then(SpinDecimal::new),
                 separator: decimal_separator(node),
@@ -545,7 +568,7 @@ impl ScrollTarget {
 #[derive(Clone, Debug)]
 struct ScrollBarPress {
     target: ScrollTarget,
-    source: &'static str,
+    source: ItemKind,
     viewport: Option<xrack_runtime::ViewportHandle>,
     reversed: bool,
     grab: Option<f32>,
@@ -561,7 +584,7 @@ impl ScrollBarPress {
         scene.at_path(&self.target.path).filter(|node| {
             node.kind == self.source
                 && self.target.matches_node(node)
-                && node.scroll_target == self.viewport
+                && node.scroll_target() == self.viewport
         })
     }
 }
@@ -986,9 +1009,8 @@ impl SwipePageMotion {
         self.page.view(scene, layout).is_some_and(|(view, _)| {
             view.int("transition-duration").unwrap_or_default() > 0
                 && view
-                    .swipe_preview
-                    .as_ref()
-                    .is_some_and(|preview| preview.handle == self.lease.0)
+                    .swipe_preview_handle()
+                    .is_some_and(|handle| handle == self.lease.0)
                 && self
                     .page
                     .live_destination(view, self.fraction > 0.0)
@@ -1230,8 +1252,8 @@ pub struct Interaction {
     tooltip: TooltipState,
     hovered_radio: Option<(String, String)>,
     pressed_radio: Option<(String, String)>,
-    hovered_list_row: Option<(usize, Option<ElementId>)>,
-    pressed_list_row: Option<(usize, Option<ElementId>)>,
+    hovered_list_row: Option<ListRowHit>,
+    pressed_list_row: Option<ListRowHit>,
     hovered_tree_indicator: bool,
     pressed_tree_indicator: bool,
     hovered_table_column: Option<usize>,
@@ -1295,7 +1317,7 @@ struct CalendarPageFocus {
 #[derive(Clone, Debug)]
 struct PersistentEditor {
     target: Target,
-    handle: Option<FocusHandle>,
+    focus: Option<xrack_runtime::FocusTarget>,
     text: String,
     password: bool,
 }
@@ -1306,7 +1328,7 @@ impl PersistentEditor {
         target.text_link = None;
         Self {
             target,
-            handle: node.focus_handle.clone(),
+            focus: node.focus_target().cloned(),
             text: text_input_value(node).to_owned(),
             password: node.is_password(),
         }
@@ -1316,12 +1338,17 @@ impl PersistentEditor {
         self.target.path == target.path
             && self.target.row_key == target.row_key
             && self.target.element_id() == target.element_id()
+            && self.target.focus_target_id == target.focus_target_id
+    }
+
+    fn handle(&self) -> Option<FocusHandle> {
+        self.focus.as_ref()?.resolve()
     }
 
     fn matches(&self, node: &Node) -> bool {
         node.boolean("persistent-selection", false)
             && (is_text_input(node.kind) || combo_editable(node) || node.selectable_styled_text())
-            && node.focus_handle == self.handle
+            && self.focus.as_ref() == node.focus_target()
             && node.is_password() == self.password
             && text_input_value(node) == self.text
     }
@@ -1347,21 +1374,34 @@ enum Hit {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum HitPurpose<'a> {
+enum HitPurpose {
     Button(xrack_runtime::PointerButton),
     Hover,
-    Gesture(&'a str),
+    Gesture(ItemKind),
 }
 
 pub(crate) fn focusable(node: &Node) -> bool {
     item(node.kind).focusable(node)
 }
 
-fn list_row(scene: &Node, target: &Target) -> Option<(usize, Option<ElementId>)> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ListRowHit {
+    index: usize,
+    view_id: Option<ElementId>,
+    view_focus: Option<xrack_runtime::FocusTargetId>,
+    view_mount: Option<xrack_runtime::MountedItemId>,
+}
+
+fn list_row(scene: &Node, target: &Target) -> Option<ListRowHit> {
     let (&slot, parent) = target.path.split_last()?;
     let list = scene.at_path(parent)?;
     let index = list.list?.first_row + slot;
-    (list.children.get(slot)?.kind == "ListRow").then(|| (index, ElementId::of(list)))
+    (list.children.get(slot)?.kind == ItemKind::ListRow).then(|| ListRowHit {
+        index,
+        view_id: ElementId::of(list),
+        view_focus: list.focus_target_id(),
+        view_mount: list.mounted_item().map(xrack_runtime::MountedItem::id),
+    })
 }
 
 fn table_cell_row<'a>(scene: &Node, path: &'a [usize]) -> Option<(&'a [usize], usize)> {
@@ -1371,7 +1411,7 @@ fn table_cell_row<'a>(scene: &Node, path: &'a [usize]) -> Option<(&'a [usize], u
     let cell = scene.at_path(path)?;
     ((matches!(item_paint(cell), ItemPaint::Cell { tree: false })
         || cell.boolean("table-editor", false))
-        && scene.at_path(table)?.kind == "TableView")
+        && scene.at_path(table)?.kind == ItemKind::TableView)
         .then_some((table, *slot))
 }
 
@@ -1398,7 +1438,10 @@ fn list_item_delegate_row<'a>(scene: &Node, path: &'a [usize]) -> Option<(&'a [u
         return None;
     };
     (scene.at_path(path)?.is_item_delegate()
-        && matches!(scene.at_path(view)?.kind, "ListView" | "GridView"))
+        && matches!(
+            scene.at_path(view)?.kind,
+            ItemKind::ListView | ItemKind::GridView
+        ))
     .then_some((view, *slot))
 }
 
@@ -1430,7 +1473,7 @@ fn tree_cell_row<'a>(scene: &Node, path: &'a [usize]) -> Option<(&'a [usize], us
         let slot = path[depth];
         (crate::item::layout(tree) == ItemLayout::Rows(RowLayout::Tree)
             && path.get(depth + 1) == Some(&0)
-            && tree.children.get(slot)?.kind == "ListRow")
+            && tree.children.get(slot)?.kind == ItemKind::ListRow)
             .then_some((parent, slot))
     })
 }
@@ -1444,7 +1487,7 @@ enum ScrollSelection {
 impl ScrollSelection {
     fn new(node: &Node, columns: usize, direction: LayoutDirection, text_scale: f32) -> Self {
         let selection = scroll_selection(node);
-        if matches!(node.kind, "TabBar" | "TabWidget") {
+        if matches!(node.kind, ItemKind::TabBar | ItemKind::TabWidget) {
             let orientation = node.orientation();
             let direction = if orientation == Orientation::Horizontal {
                 direction
@@ -1459,7 +1502,7 @@ impl ScrollSelection {
 }
 
 pub(crate) fn scroll_selection(node: &Node) -> Option<usize> {
-    if matches!(node.kind, "TabBar" | "TabWidget") {
+    if matches!(node.kind, ItemKind::TabBar | ItemKind::TabWidget) {
         group_index(node)
     } else {
         let index = usize::try_from(ListMetrics::selection(node)?).ok()?;
@@ -1477,7 +1520,8 @@ fn table_hit_row<'a>(scene: &Node, path: &'a [usize]) -> Option<(&'a [usize], us
         return Some(cell);
     }
     let (&slot, table) = path.split_last()?;
-    (scene.at_path(path)?.kind == "ListRow" && scene.at_path(table)?.kind == "TableView")
+    (scene.at_path(path)?.kind == ItemKind::ListRow
+        && scene.at_path(table)?.kind == ItemKind::TableView)
         .then_some((table, slot))
 }
 
@@ -1487,7 +1531,7 @@ fn hit(
     window: Point,
     path: &mut Vec<usize>,
     transitioning_stacks: &BTreeSet<Vec<usize>>,
-    purpose: HitPurpose<'_>,
+    purpose: HitPurpose,
 ) -> Hit {
     if node.scene_texture_only() {
         return Hit::None;
@@ -1501,7 +1545,7 @@ fn hit_subtree(
     window: Point,
     path: &mut Vec<usize>,
     transitioning_stacks: &BTreeSet<Vec<usize>>,
-    purpose: HitPurpose<'_>,
+    purpose: HitPurpose,
 ) -> Hit {
     if node.is_control_part() {
         return Hit::None;
@@ -1602,7 +1646,7 @@ fn hit_subtree(
             purpose,
             HitPurpose::Button(_)
                 | HitPurpose::Hover
-                | HitPurpose::Gesture("WheelHandler" | "ScaleRotateGestureHandler")
+                | HitPurpose::Gesture(ItemKind::WheelHandler | ItemKind::ScaleRotateGestureHandler)
         )
         && let Some(hit) = crate::scene_texture_input::viewport_hit(node, layout, point)
     {
@@ -1627,9 +1671,9 @@ fn hit_subtree(
     }
     if purpose == HitPurpose::Gesture(node.kind)
         && (behavior == HitBehavior::WheelHandler
-            || node.hover_handle.is_some()
-            || node.scale_rotate_handle.is_some()
-            || node.swipe_handle.is_some() && has_swipe_directions(node))
+            || node.hover_handle().is_some()
+            || node.scale_rotate_handle().is_some()
+            || node.swipe_handle().is_some() && has_swipe_directions(node))
         && layout.enabled
         && node.boolean("enabled", true)
     {
@@ -1665,7 +1709,7 @@ fn hit_children(
     point: Point,
     path: &mut Vec<usize>,
     transitioning_stacks: &BTreeSet<Vec<usize>>,
-    purpose: HitPurpose<'_>,
+    purpose: HitPurpose,
 ) -> Hit {
     for (i, child, child_layout) in layout.children_in_paint_order(node).rev() {
         if is_window_overlay(child.kind) {
@@ -1833,7 +1877,7 @@ fn context_menu_area<'a>(
         let path = &path[..depth];
         let area = scene
             .interactive_at_path(path)
-            .filter(|node| node.kind == "ContextMenuArea")?;
+            .filter(|node| node.kind == ItemKind::ContextMenuArea)?;
         let menu = area
             .children
             .iter()
@@ -1847,7 +1891,7 @@ fn split_target<'a, 'b>(
     scene: &Node,
     layout: &'b LayoutNode,
 ) -> Option<(&'a [usize], &'b SplitGeometry, &'b SplitHandle)> {
-    if scene.at_path(&target.path)?.kind != "SplitHandle" || !valid(target, scene, layout) {
+    if scene.at_path(&target.path)?.kind != ItemKind::SplitHandle || !valid(target, scene, layout) {
         return None;
     }
     let (&slot, path) = target.path.split_last()?;
@@ -1892,7 +1936,11 @@ pub(crate) fn moved_row_target(
         fn find(node: &Node, target: &Target, path: &mut Vec<usize>) -> Option<Target> {
             if matches!(
                 node.kind,
-                "ListRow" | "TabButton" | "Tab" | "StackItem" | "SwipePage"
+                ItemKind::ListRow
+                    | ItemKind::TabButton
+                    | ItemKind::Tab
+                    | ItemKind::StackItem
+                    | ItemKind::SwipePage
             ) && node.routing_row_key() == target.row_key
             {
                 let suffix = target.path.get(path.len()..)?;
@@ -1916,7 +1964,7 @@ pub(crate) fn moved_row_target(
         let Some(node) = scene.at_path(&target.path[..depth]) else {
             continue;
         };
-        if node.kind == "DynamicContainer" {
+        if node.kind == ItemKind::DynamicContainer {
             let (slot, _) = node
                 .materialized_children()
                 .find(|(_, child)| child.dynamic_mount_key() == Some(key))?;
@@ -1926,15 +1974,15 @@ pub(crate) fn moved_row_target(
         }
         if !matches!(
             node.kind,
-            "ListView"
-                | "GridView"
-                | "StandardListView"
-                | "TableView"
-                | "TreeView"
-                | "TabBar"
-                | "TabWidget"
-                | "StackLayout"
-                | "SwipeView"
+            ItemKind::ListView
+                | ItemKind::GridView
+                | ItemKind::StandardListView
+                | ItemKind::TableView
+                | ItemKind::TreeView
+                | ItemKind::TabBar
+                | ItemKind::TabWidget
+                | ItemKind::StackLayout
+                | ItemKind::SwipeView
         ) {
             continue;
         }
@@ -2056,8 +2104,8 @@ fn group_targets(
     path: &[usize],
     include_clipped: bool,
 ) -> impl Iterator<Item = (usize, Target)> {
-    let scrollable_tabs =
-        matches!(node.kind, "TabBar" | "TabWidget") && scroll_target_visible(layout);
+    let scrollable_tabs = matches!(node.kind, ItemKind::TabBar | ItemKind::TabWidget)
+        && scroll_target_visible(layout);
     node.children
         .iter()
         .zip(&layout.children)
@@ -2092,7 +2140,7 @@ pub(crate) fn radio_group_focus(
 ) -> Option<Target> {
     let group = scene
         .at_path(path)
-        .filter(|node| node.kind == "RadioGroup")?;
+        .filter(|node| node.kind == ItemKind::RadioGroup)?;
     let item = layout.at_path(path)?;
     group_targets(group, item, path, allow_reveal)
         .filter_map(|(index, mut target)| {
@@ -2145,7 +2193,7 @@ pub(crate) fn focus_targets_with_reveal(
     ) {
         if !layout.visible
             || !layout.enabled
-            || node.kind == "CalendarCells"
+            || node.kind == ItemKind::CalendarCells
             || node.is_control_part()
         {
             return;
@@ -2295,7 +2343,7 @@ fn dialog_entry_focus(scene: &Node, layout: &LayoutNode, path: &[usize]) -> Opti
             .and_then(Node::standard_button_kind)
             != Some(StandardButtonKind::Discard)
     });
-    if node.kind == "Dialog"
+    if node.kind == ItemKind::Dialog
         && first
             .and_then(|target| scene.at_path(&target.path))
             .and_then(dialog_button_action)
@@ -2325,7 +2373,7 @@ fn slider_target<'a, 'b>(
     if has_range_pointer(leaf) {
         return valid(target, scene, layout).then_some((target.path.as_slice(), leaf));
     }
-    if leaf.kind != "RangeThumb" || target.row_key != scene.row_key_at(&target.path) {
+    if leaf.kind != ItemKind::RangeThumb || target.row_key != scene.row_key_at(&target.path) {
         return None;
     }
     let (&index, path) = target.path.split_last()?;
@@ -2414,7 +2462,7 @@ impl Interaction {
             return None;
         };
         target.row_key = scene.row_key_at(&target.path);
-        if target.node_in(scene)?.kind == "RangeThumb" {
+        if target.node_in(scene)?.kind == ItemKind::RangeThumb {
             let (owner, node) = slider_target(&target, scene, layout)?;
             return Some(Target::from_node(
                 owner.to_vec(),
@@ -2449,7 +2497,7 @@ impl Interaction {
             scene,
             layout,
             physical,
-            HitPurpose::Gesture("ScaleRotateGestureHandler"),
+            HitPurpose::Gesture(ItemKind::ScaleRotateGestureHandler),
         )
     }
 
@@ -2459,7 +2507,7 @@ impl Interaction {
         scene: &Node,
         layout: &LayoutNode,
         physical: Point,
-        purpose: HitPurpose<'_>,
+        purpose: HitPurpose,
     ) -> Option<Point> {
         self.hit_at_for_position(scene, layout, physical, purpose)
             .1
@@ -2482,7 +2530,7 @@ impl Interaction {
         };
         let point = projection.map_or(point, |projection| projection.point);
         let node = scene.interactive_at_path(&target.path)?;
-        if !matches!(node.kind, "TouchArea" | "CustomItem") {
+        if !matches!(node.kind, ItemKind::TouchArea | ItemKind::CustomItem) {
             return None;
         }
         let (_, x, y) =
@@ -2535,7 +2583,8 @@ impl Interaction {
         if self.menu_open() || self.choice_open() {
             return Vec::new();
         }
-        let Some((path, scope_depth)) = self.gesture_hit_path(scene, layout, point, "HoverHandler")
+        let Some((path, scope_depth)) =
+            self.gesture_hit_path(scene, layout, point, ItemKind::HoverHandler)
         else {
             return Vec::new();
         };
@@ -2548,17 +2597,15 @@ impl Interaction {
             if !node.boolean("enabled", true) {
                 continue;
             }
-            let Some((handle, position)) = node
-                .hover_handle
-                .as_ref()
-                .zip(local_handler_position(item, point))
+            let Some((handle, position)) =
+                node.hover_handle().zip(local_handler_position(item, point))
             else {
                 continue;
             };
             entries.push(HoverEntry {
                 path: path.to_vec(),
                 row_key: scene.row_key_at(path),
-                handle: handle.clone(),
+                handle,
                 position,
                 cursor_shape: node.cursor_shape(),
             });
@@ -2584,8 +2631,12 @@ impl Interaction {
         }
         let point = self.pointer?;
         let scope = self.pointer_scope(layout, point);
-        let (hit, projected) =
-            self.hit_at_for_position(scene, layout, point, HitPurpose::Gesture("WheelHandler"));
+        let (hit, projected) = self.hit_at_for_position(
+            scene,
+            layout,
+            point,
+            HitPurpose::Gesture(ItemKind::WheelHandler),
+        );
         let (point, scope) = projected.as_ref().map_or((point, scope), |projection| {
             (projection.point, projection.capture.source_path())
         });
@@ -3006,7 +3057,7 @@ impl Interaction {
         let path = self.active_dialog(layout)?;
         let node = scene.at_path(&target.path)?;
         if !target.path.starts_with(path)
-            || scene.at_path(path)?.kind != "Dialog"
+            || scene.at_path(path)?.kind != ItemKind::Dialog
             || self
                 .popups(layout)
                 .any(|popup| target.path.starts_with(popup))
@@ -3094,7 +3145,7 @@ impl Interaction {
             || self.popup_at(layout, self.pointer?).is_some()
             || !node.boolean(
                 "close-on-outside",
-                matches!(node.kind, "Drawer" | "PopupWindow"),
+                matches!(node.kind, ItemKind::Drawer | ItemKind::PopupWindow),
             )
         {
             return None;
@@ -3342,7 +3393,7 @@ impl Interaction {
         scene: &Node,
         layout: &LayoutNode,
         point: Point,
-        purpose: HitPurpose<'_>,
+        purpose: HitPurpose,
     ) -> Option<Target> {
         match self.hit_at_for(scene, layout, point, purpose) {
             Hit::Target(target) | Hit::ControlPart(target, _) | Hit::TableRowGrip(target, _) => {
@@ -3380,7 +3431,7 @@ impl Interaction {
         scene: &Node,
         layout: &LayoutNode,
         point: Point,
-        purpose: HitPurpose<'_>,
+        purpose: HitPurpose,
     ) -> Hit {
         self.hit_at_for_position(scene, layout, point, purpose).0
     }
@@ -3390,7 +3441,7 @@ impl Interaction {
         scene: &Node,
         layout: &LayoutNode,
         point: Point,
-        purpose: HitPurpose<'_>,
+        purpose: HitPurpose,
     ) -> (Hit, Option<crate::scene_texture_input::Projection>) {
         let scope = self.pointer_scope(layout, point);
         let Some((node, item)) = scene.at_path(scope).zip(layout.at_path(scope)) else {
@@ -3448,7 +3499,9 @@ impl Interaction {
                 return (Hit::StackSlide, None);
             }
         }
-        if matches!(result, Hit::None) && node.kind == "PopupWindow" && item.bounds.contains(point)
+        if matches!(result, Hit::None)
+            && node.kind == ItemKind::PopupWindow
+            && item.bounds.contains(point)
         {
             result = Hit::Blocked(scope.to_vec());
         }
@@ -3498,7 +3551,7 @@ impl Interaction {
             scene,
             layout,
             point,
-            HitPurpose::Gesture("ScaleRotateGestureHandler"),
+            HitPurpose::Gesture(ItemKind::ScaleRotateGestureHandler),
         );
         let path = match hit {
             Hit::Target(target) | Hit::ControlPart(target, _) => target.path,
@@ -3527,7 +3580,7 @@ impl Interaction {
         scene: &Node,
         layout: &LayoutNode,
         point: Point,
-        kind: &str,
+        kind: ItemKind,
     ) -> Option<(Vec<usize>, usize)> {
         let scope = self.pointer_scope(layout, point);
         let path = match hit(
@@ -4712,7 +4765,7 @@ impl Interaction {
         self.scroll_bar_press = Some(ScrollBarPress {
             target,
             source: node.kind,
-            viewport: node.scroll_target.clone(),
+            viewport: node.scroll_target(),
             reversed: bar.reversed(),
             grab,
             touch,
@@ -4868,7 +4921,7 @@ impl Interaction {
             ItemPaint::ScrollBar {
                 interactive: Some(_)
             }
-        ) && node.scroll_target.is_none()
+        ) && node.scroll_target().is_none()
         {
             let action = RangeAction::SetFraction(fraction);
             if ScrollBarRange::from_node(node).apply(action).is_some() {
@@ -5215,16 +5268,16 @@ impl Interaction {
                 if scene.at_path(&target.path).is_some_and(|node| {
                     matches!(
                         node.kind,
-                        "Button"
-                            | "ToolButton"
-                            | "RoundButton"
-                            | "TouchArea"
-                            | "ListRow"
-                            | "ListView"
-                            | "GridView"
-                            | "StandardListView"
-                            | "TableView"
-                            | "TreeView"
+                        ItemKind::Button
+                            | ItemKind::ToolButton
+                            | ItemKind::RoundButton
+                            | ItemKind::TouchArea
+                            | ItemKind::ListRow
+                            | ItemKind::ListView
+                            | ItemKind::GridView
+                            | ItemKind::StandardListView
+                            | ItemKind::TableView
+                            | ItemKind::TreeView
                     ) || is_toggle(node.kind)
                 }) =>
             {
@@ -5376,7 +5429,7 @@ impl Interaction {
                 .at_path(&target.path)
                 .zip(layout.at_path(&target.path))
                 .and_then(|(node, item)| {
-                    matches!(node.kind, "Tumbler" | "PathView").then_some(())?;
+                    matches!(node.kind, ItemKind::Tumbler | ItemKind::PathView).then_some(())?;
                     TumblerDrag::new(target.clone(), node, item, item.map_from_window(point)?)
                 }),
             _ => None,
@@ -5645,16 +5698,16 @@ impl Interaction {
                         || combo_editable(node)
                         || matches!(
                             node.kind,
-                            "Slider"
-                                | "ColorPlane"
-                                | "RangeThumb"
-                                | "RangeSlider"
-                                | "Dial"
-                                | "SplitHandle"
-                                | "DelayButton"
-                                | "TableCell"
-                                | "TreeCell"
-                                | "ComboBox"
+                            ItemKind::Slider
+                                | ItemKind::ColorPlane
+                                | ItemKind::RangeThumb
+                                | ItemKind::RangeSlider
+                                | ItemKind::Dial
+                                | ItemKind::SplitHandle
+                                | ItemKind::DelayButton
+                                | ItemKind::TableCell
+                                | ItemKind::TreeCell
+                                | ItemKind::ComboBox
                         )
                 }) =>
             {
@@ -5664,7 +5717,7 @@ impl Interaction {
             _ => return None,
         }
         let (path, scope_len) =
-            self.gesture_hit_path(scene, layout, point, "SwipeGestureHandler")?;
+            self.gesture_hit_path(scene, layout, point, ItemKind::SwipeGestureHandler)?;
         let targets = (scope_len..=path.len())
             .rev()
             .filter_map(|depth| SwipeTarget::new(scene, layout, &path[..depth], point))
@@ -5908,7 +5961,7 @@ impl Interaction {
                     item.visible
                         && item.enabled
                         && item.accepts_pan(axis, device)
-                        && item.viewport_handle() == Some(handle)
+                        && item.viewport_handle().as_ref() == Some(handle)
                         && item
                             .elastic_options()
                             .is_some_and(|options| options.behavior.allows_overshoot(false))
@@ -6214,7 +6267,7 @@ impl Interaction {
             if duration.is_zero() {
                 return None;
             }
-            let handle = &view.swipe_preview.as_ref()?.handle;
+            let handle = view.swipe_preview_handle()?;
             let (distance, _) = page.movement(item.map_from_window(point)?);
             let extent = match page.target.orientation {
                 Orientation::Horizontal => item.bounds.width,
@@ -6237,7 +6290,7 @@ impl Interaction {
         if self
             .swipe_page_motion
             .as_ref()
-            .is_some_and(|motion| motion.lease.0 != *handle)
+            .is_some_and(|motion| motion.lease.0 != handle)
         {
             self.swipe_page_motion = None;
         }
@@ -6939,7 +6992,7 @@ impl Interaction {
             .preview(path, node, geometry, row)
     }
 
-    pub(crate) fn tumbler_offset(&self, wheel: &Tumbler<'_>, path: &[usize]) -> f32 {
+    pub(crate) fn tumbler_offset(&self, wheel: &Tumbler, path: &[usize]) -> f32 {
         self.tumbler_drag()
             .map_or(0.0, |drag| drag.offset_for(wheel, path))
     }
@@ -6955,7 +7008,7 @@ impl Interaction {
         if let Some(target) = target
             && let Some(node) = scene
                 .at_path(&target.path)
-                .filter(|node| matches!(node.kind, "Tumbler" | "PathView"))
+                .filter(|node| matches!(node.kind, ItemKind::Tumbler | ItemKind::PathView))
             && let Some(wheel) = layout
                 .at_path(&target.path)
                 .and_then(|item| item.tumbler.as_ref())
@@ -7046,7 +7099,7 @@ impl Interaction {
         let action_for = |steps| {
             if is_spin_box(node.kind) {
                 let action = self.resolve_spin_action(scene, path, SpinAction::Step(steps))?;
-                if node.kind == "DoubleSpinBox" {
+                if node.kind == ItemKind::DoubleSpinBox {
                     xrack_runtime::decimal_spin_value_after(node, action)?;
                 } else {
                     xrack_runtime::spin_value_after(node, action)?;
@@ -7061,7 +7114,7 @@ impl Interaction {
             if let Some((interval, handle)) = interval.zip(handle) {
                 interval.apply(handle, action)?;
                 path.push(handle);
-            } else if matches!(node.kind, "Slider" | "Dial") {
+            } else if matches!(node.kind, ItemKind::Slider | ItemKind::Dial) {
                 SliderRange::from_node(node).apply(action)?;
             } else {
                 return None;
@@ -7116,7 +7169,7 @@ impl Interaction {
         }
         let node = scene
             .at_path(&target.path)
-            .filter(|node| matches!(node.kind, "Tumbler" | "PathView"))?;
+            .filter(|node| matches!(node.kind, ItemKind::Tumbler | ItemKind::PathView))?;
         let wheel = Tumbler::from_node(node);
         let geometry = layout.at_path(&target.path)?.tumbler.as_ref()?;
         let (axis, reversed) = geometry.navigation_axis();
@@ -7164,8 +7217,7 @@ impl Interaction {
 
     /// The pull distance as a fraction of the refresh threshold.
     pub fn pull_to_refresh_progress(&self, node: &Node) -> Option<f32> {
-        self.overscroll
-            .refresh_progress(node.viewport_handle.as_ref()?)
+        self.overscroll.refresh_progress(&node.viewport_handle()?)
     }
 
     fn settle_swipe_page(&mut self, now: Instant) -> bool {
@@ -7615,7 +7667,7 @@ impl Interaction {
                 Some(draft) => Cow::Borrowed(&draft.text),
                 None => Cow::Owned(spin_text(node)),
             }
-        } else if matches!(node.kind, "TableCell" | "TreeCell")
+        } else if matches!(node.kind, ItemKind::TableCell | ItemKind::TreeCell)
             && let Some(edit) = &self.table_edit
         {
             Cow::Borrowed(&edit.draft)
@@ -7748,37 +7800,37 @@ impl Interaction {
     fn focused_edit_target(&self, scene: &Node, layout: &LayoutNode) -> Option<Target> {
         let focused = self.focused.as_ref()?;
         let node = scene.interactive_at_path(&focused.path)?;
-        let mut target = focused.clone();
-        if matches!(node.kind, "TableView" | "TreeView") {
+        if matches!(node.kind, ItemKind::TableView | ItemKind::TreeView) {
             let slot = current_list_slot(node)?;
             let row = node.children.get(slot)?.children.first()?;
-            target.path.extend([slot, 0]);
+            let mut path = focused.path.clone();
+            path.extend([slot, 0]);
             let cell = if crate::item::layout(node) == ItemLayout::Rows(RowLayout::Tree) {
                 layout
-                    .at_path(&target.path)
-                    .and_then(|item| first_editable_tree_cell(row, item, &mut target.path))
+                    .at_path(&path)
+                    .and_then(|item| first_editable_tree_cell(row, item, &mut path))
             } else {
                 let current_column = node
                     .table_selection
                     .as_ref()
                     .and_then(|view| view.current_column());
-                let column_index = target.path.len();
-                target.path.push(0);
+                let column_index = path.len();
+                path.push(0);
                 row.materialized_children().find_map(|(column, cell)| {
-                    target.path[column_index] = column;
+                    path[column_index] = column;
                     (current_column.is_none_or(|current| current == column)
                         && editable_table_cell(cell)
                         && layout
-                            .at_path(&target.path)
+                            .at_path(&path)
                             .is_some_and(|item| eligible(cell, item)))
                     .then_some(cell)
                 })
             };
             let cell = cell?;
-            target.set_element_id(ElementId::of(cell));
-            target.row_key = scene.row_key_at(&target.path);
+            let row_key = scene.row_key_at(&path);
+            return Some(Target::from_node(path, cell, focusable(cell), row_key));
         }
-        Some(target)
+        Some(focused.clone())
     }
 
     fn begin_cell_edit(
@@ -7883,7 +7935,7 @@ impl Interaction {
         }
         Some(TableEditTarget {
             table: table.to_vec(),
-            viewport: view.viewport_handle.clone()?,
+            viewport: view.viewport_handle()?,
             position: TableEditPosition {
                 row: view.list?.first_row.checked_add(slot)?,
                 column: *edit.target.path.last()?,
@@ -7901,7 +7953,7 @@ impl Interaction {
         backward: bool,
     ) -> Option<TableEditTarget> {
         let view = scene.interactive_at_path(&origin.table)?;
-        if view.viewport_handle.as_ref() != Some(&origin.viewport)
+        if view.viewport_handle().as_ref() != Some(&origin.viewport)
             || !self.allows_popup(layout, &origin.table)
         {
             return None;
@@ -7934,7 +7986,7 @@ impl Interaction {
         let Some(view) = scene.interactive_at_path(&target.table) else {
             return false;
         };
-        if view.viewport_handle.as_ref() != Some(&target.viewport)
+        if view.viewport_handle().as_ref() != Some(&target.viewport)
             || !view.boolean("edit-on-tab", false)
             || !self.allows_popup(layout, &target.table)
         {
@@ -7977,7 +8029,7 @@ impl Interaction {
                 if let Some(source) = &mut self.persistent_editor {
                     if !source.matches(node) {
                         self.editor = None;
-                        if let Some(handle) = &source.handle {
+                        if let Some(handle) = source.handle() {
                             handle.clear_text_state();
                         }
                         *source = PersistentEditor::new(target, node);
@@ -8035,7 +8087,7 @@ impl Interaction {
         let mut saved = TextEdit::default();
         saved.restore_selection(&source.text, state);
         saved.set_horizontal_drag_scroll(editor.horizontal_drag_scroll());
-        if let Some(handle) = &source.handle {
+        if let Some(handle) = source.handle() {
             let range = saved.selection(&source.text);
             let text = if source.password {
                 ""
@@ -8108,7 +8160,7 @@ impl Interaction {
     ) -> Option<(&'a TextEdit, &'a Node)> {
         for selection in &self.retained_selections {
             let source = &selection.source;
-            if source.handle.as_ref() == Some(handle)
+            if source.handle().as_ref() == Some(handle)
                 && source.target.row_key == target.row_key
                 && let Some(node) = source
                     .target
@@ -8121,7 +8173,7 @@ impl Interaction {
         let source = self.persistent_editor.as_ref()?;
         if !self.editor_window_inactive
             || !source.same_target(target)
-            || source.handle.as_ref() != Some(handle)
+            || source.handle().as_ref() != Some(handle)
         {
             return None;
         }
@@ -8175,12 +8227,13 @@ impl Interaction {
         component: &mut impl Component,
         scene: &Node,
         layout: &LayoutNode,
-        handle: &FocusHandle,
+        focus: &xrack_runtime::FocusTarget,
         replacement: &xrack_runtime::TextReplacement,
         now: Instant,
     ) -> Option<Target> {
+        let handle = focus.resolve()?;
         let modal = self.active_dialog(layout).unwrap_or_default();
-        let target = crate::focus_scope::handle_target(scene, layout, modal, handle, true)?;
+        let target = crate::focus_scope::handle_target(scene, layout, modal, &handle, true)?;
         let focused = self.focused.as_ref() == Some(&target);
         if focused {
             if self.editor.as_ref().is_some_and(TextEdit::is_composing) {
@@ -9033,7 +9086,10 @@ impl Interaction {
         }
         let focus = self.focused.as_ref()?;
         let view = self.typeahead_view(scene, focus);
-        scene.interactive_at_path(view)?.list_text_search.as_ref()?;
+        scene
+            .interactive_at_path(view)?
+            .list_text_search()
+            .as_ref()?;
         Some(focus)
     }
 
@@ -9073,7 +9129,7 @@ impl Interaction {
         let path = self.typeahead_view(scene, focus).to_vec();
         let from_delegate = focus.path != path;
         let node = scene.interactive_at_path(&path)?;
-        let search = node.list_text_search.as_ref()?;
+        let search = node.list_text_search()?;
         let item = layout.at_path(&path)?;
         let current = ListMetrics::selection(node)
             .and_then(|index| usize::try_from(index).ok())
@@ -9260,7 +9316,7 @@ impl Interaction {
             if scene.at_path(&target.path)?.children.is_empty() {
                 return None;
             }
-            let state = scene.at_path(path)?.split_resize_handle.clone()?;
+            let state = scene.at_path(path)?.split_resize_handle()?;
             Some((state, handle.slot))
         });
         self.set_split_hover(split_hover);
@@ -9350,8 +9406,10 @@ impl Interaction {
         let preserve_focus = self.hovered.as_ref().is_some_and(|target| {
             target.tab_close.is_some()
                 || scene.at_path(&target.path).is_some_and(|node| {
-                    matches!(node.kind, "Button" | "ToolButton" | "RoundButton")
-                        && !node.boolean("focus-on-click", true)
+                    matches!(
+                        node.kind,
+                        ItemKind::Button | ItemKind::ToolButton | ItemKind::RoundButton
+                    ) && !node.boolean("focus-on-click", true)
                 })
         });
         self.press(proxy, Some(layout), preserve_focus);
@@ -9444,9 +9502,11 @@ impl Interaction {
         self.clear_range_preview();
         self.spin_pressed = None;
         let focus = self.hovered.clone().and_then(|mut target| {
-            if let Some((_, id)) = &self.hovered_list_row {
+            if let Some(row) = &self.hovered_list_row {
                 target.path.pop();
-                target.set_element_id(id.clone());
+                target.set_element_id(row.view_id.clone());
+                target.focus_target_id = row.view_focus;
+                target.mounted_item = row.view_mount;
                 target.focusable = true;
                 target.row_key = None;
             }
@@ -9466,7 +9526,7 @@ impl Interaction {
             let orientation = geometry.orientation;
             let point = layout.at_path(path)?.map_from_window(self.pointer?)?;
             let position = axis_point(orientation, point);
-            let state = scene.at_path(path)?.split_resize_handle.clone();
+            let state = scene.at_path(path)?.split_resize_handle();
             if let Some(state) = &state {
                 state.publish_pressed(Some((handle.slot, handle.after_pane())));
             }
@@ -9716,9 +9776,9 @@ impl Interaction {
         let (preview, action) = pointer_range_action(node, fraction);
         self.slider_fraction = preview;
         if let Some(fraction) = preview {
-            if self.range_position_handle.as_ref() != node.range_position_handle.as_ref() {
+            if self.range_position_handle.as_ref() != node.range_position_handle().as_ref() {
                 self.clear_range_preview();
-                self.range_position_handle = node.range_position_handle.clone();
+                self.range_position_handle = node.range_position_handle();
             }
             if let Some(handle) = &self.range_position_handle {
                 let index = if matches!(item_paint(node), ItemPaint::RangeSlider) {
@@ -9862,7 +9922,7 @@ impl Interaction {
         if let Some(node) = node {
             self.start_button_contact(scene, target.clone(), ButtonContactSource::Scene(finger));
             if node.boolean("focus-on-click", true)
-                && let Some(handle) = &node.focus_handle
+                && let Some(handle) = node.focus_handle()
             {
                 handle.request(xrack_runtime::FocusAction::Focus);
             }
@@ -10077,7 +10137,7 @@ impl Interaction {
             return None;
         }
         if attached_radio(scene, &target.path).is_some()
-            && scene.at_path(&target.path)?.kind == "RadioButton"
+            && scene.at_path(&target.path)?.kind == ItemKind::RadioButton
         {
             return Some(ControlInput {
                 path: target.path.clone(),
@@ -10097,8 +10157,8 @@ impl Interaction {
             });
         }
         let (&index, path) = target.path.split_last()?;
-        let index = if let Some((index, _)) = list_row(scene, target) {
-            index
+        let index = if let Some(row) = list_row(scene, target) {
+            row.index
         } else {
             group_item(scene.at_path(path)?, index)?;
             index
@@ -10170,7 +10230,7 @@ impl Interaction {
         }
         let path =
             tree_cell_row(scene, &target.path).map_or(target.path.as_slice(), |(path, _)| path);
-        (scene.at_path(path)?.kind == "TreeView").then_some(path)
+        (scene.at_path(path)?.kind == ItemKind::TreeView).then_some(path)
     }
 
     pub fn tree_toggle(&self, scene: &Node, layout: &LayoutNode) -> Option<ControlInput> {
@@ -10309,7 +10369,7 @@ impl Interaction {
         view: &Target,
     ) -> Option<Target> {
         let node = scene.at_path(&view.path)?;
-        if !matches!(node.kind, "ListView" | "GridView") {
+        if !matches!(node.kind, ItemKind::ListView | ItemKind::GridView) {
             return None;
         }
         let slot = current_list_slot(node)?;
@@ -10372,7 +10432,7 @@ impl Interaction {
         layout: &LayoutNode,
         target: &'a Target,
     ) -> Option<(&'a [usize], usize)> {
-        if scene.at_path(&target.path)?.kind != "ListRow" || !valid(target, scene, layout) {
+        if scene.at_path(&target.path)?.kind != ItemKind::ListRow || !valid(target, scene, layout) {
             return None;
         }
         let (path, slot) = table_hit_row(scene, &target.path)?;
@@ -10620,7 +10680,7 @@ impl Interaction {
         let row = from
             .checked_sub(list.first_row)
             .and_then(|slot| node.children.get(slot)?.row_key)
-            .or_else(|| node.row_locator.as_ref()?.key_at(from))?;
+            .or_else(|| node.row_locator().as_ref()?.key_at(from))?;
         self.adjacent_table_row_move(layout, node, path, from, row, direction)
     }
 
@@ -11190,7 +11250,7 @@ impl Interaction {
         let (&from, path) = target.path.split_last()?;
         let bar = scene.at_path(path)?;
         let item = layout.at_path(path)?;
-        if !matches!(bar.kind, "TabBar" | "TabWidget")
+        if !matches!(bar.kind, ItemKind::TabBar | ItemKind::TabWidget)
             || !bar.boolean("reorderable", false)
             || !valid(target, scene, layout)
             || !self.allows_popup(layout, &target.path)
@@ -11263,12 +11323,13 @@ impl Interaction {
         let (&current, path) = target.path.split_last()?;
         let group = scene.at_path(path)?;
         group_item(group, current)?;
-        let vertical =
-            if group.kind == "RadioGroup" && !group.properties.contains_key("orientation") {
-                true
-            } else {
-                group.orientation() == Orientation::Vertical
-            };
+        let vertical = if group.kind == ItemKind::RadioGroup
+            && !group.properties.contains_key("orientation")
+        {
+            true
+        } else {
+            group.orientation() == Orientation::Vertical
+        };
         let group_layout = layout.at_path(path)?;
         let choices: Vec<_> = group_targets(group, group_layout, path, false).collect();
         let position = choices.iter().position(|(index, _)| *index == current)?;
@@ -11301,7 +11362,7 @@ impl Interaction {
         path: &[usize],
         index: usize,
     ) -> bool {
-        if !matches!(group.kind, "TabBar" | "TabWidget") {
+        if !matches!(group.kind, ItemKind::TabBar | ItemKind::TabWidget) {
             return false;
         }
         let orientation = group.orientation();
@@ -11602,10 +11663,9 @@ impl Interaction {
         else {
             return false;
         };
-        if !from
-            .node_in(scene)
-            .is_some_and(|node| node.kind == "MonthGrid" && node.boolean("fixed-month", false))
-        {
+        if !from.node_in(scene).is_some_and(|node| {
+            node.kind == ItemKind::MonthGrid && node.boolean("fixed-month", false)
+        }) {
             return false;
         }
         let Some((view, node, item, index, order)) = (0..from.path.len()).rev().find_map(|depth| {
@@ -11638,7 +11698,7 @@ impl Interaction {
             let page = CalendarPageFocus {
                 from: from.clone(),
                 view: Target::from_node(view.to_vec(), node, true, scene.row_key_at(view)),
-                viewport: node.viewport_handle.clone(),
+                viewport: node.viewport_handle(),
                 order,
                 index,
             };
@@ -11660,7 +11720,7 @@ impl Interaction {
         // against the same model order that supplied the previous focused row.
         let Some(view) = page.view.node_in(scene).filter(|view| {
             crate::item::layout(view) == ItemLayout::Rows(RowLayout::List)
-                && view.viewport_handle == page.viewport
+                && view.viewport_handle() == page.viewport
                 && view.standard_list_stamp == Some(page.order)
         }) else {
             return;
@@ -11689,7 +11749,7 @@ impl Interaction {
                     && target.row_key == Some(row)
                     && target.element_id() == page.from.element_id()
                     && target.node_in(scene).is_some_and(|node| {
-                        node.kind == "MonthGrid" && node.boolean("fixed-month", false)
+                        node.kind == ItemKind::MonthGrid && node.boolean("fixed-month", false)
                     })
             })
         else {
@@ -11975,7 +12035,7 @@ impl Interaction {
         if select.gesture != xrack_runtime::SelectionGesture::Auto
             && !matches!(
                 scene.at_path(&target.path)?.kind,
-                "TableCell" | "TableRow" | "ListRow"
+                ItemKind::TableCell | ItemKind::TableRow | ItemKind::ListRow
             )
         {
             return None;
@@ -12843,6 +12903,32 @@ impl Interaction {
         layout: &LayoutNode,
         native_editor: Option<&Target>,
     ) {
+        self.reconcile_inner(scene, layout, native_editor, |target| {
+            moved_row_target(target, scene, layout)
+        });
+    }
+
+    #[doc(hidden)]
+    pub fn reconcile_frame(
+        &mut self,
+        frame: &crate::PreparedFrame,
+        native_editor: Option<&Target>,
+    ) {
+        let (scene, layout) = frame.parts();
+        self.reconcile_inner(scene, layout, native_editor, |target| {
+            let mut moved = target.clone();
+            moved.path = frame.resolve_target(target)?.path.into_owned();
+            valid(&moved, scene, layout).then_some(moved)
+        });
+    }
+
+    fn reconcile_inner(
+        &mut self,
+        scene: &Node,
+        layout: &LayoutNode,
+        native_editor: Option<&Target>,
+        resolve: impl Fn(&Target) -> Option<Target>,
+    ) {
         if self
             .swipe_page_motion
             .as_ref()
@@ -12905,7 +12991,7 @@ impl Interaction {
         self.stack_focus.retain(|key, _| {
             scene
                 .at_path(&key.path)
-                .is_some_and(|view| view.kind == "StackView")
+                .is_some_and(|view| view.kind == ItemKind::StackView)
                 && scene.row_key_at(&key.path) == key.row
         });
         if self.scroll_bar_press.as_ref().is_some_and(|press| {
@@ -12923,7 +13009,8 @@ impl Interaction {
                 drag.matches(geometry, handle)
                     && scene
                         .at_path(path)
-                        .and_then(|node| node.split_resize_handle.as_ref())
+                        .and_then(|node| node.split_resize_handle())
+                        .as_ref()
                         == drag.state.as_ref()
             })
         }) {
@@ -12997,7 +13084,10 @@ impl Interaction {
                 let view = scene.at_path(path).filter(|node| {
                     matches!(
                         node.kind,
-                        "TabBar" | "TabWidget" | "StandardListView" | "GridView"
+                        ItemKind::TabBar
+                            | ItemKind::TabWidget
+                            | ItemKind::StandardListView
+                            | ItemKind::GridView
                     ) || matches!(item_paint(node), ItemPaint::TableView)
                         && node.boolean("follow-current", false)
                 })?;
@@ -13019,7 +13109,11 @@ impl Interaction {
             .as_ref()
             .is_some_and(|t| !valid(t, scene, layout))
         {
-            self.pressed = None;
+            self.pressed = self
+                .pressed
+                .as_ref()
+                .filter(|target| target.mounted_item().is_some())
+                .and_then(&resolve);
             self.table_resize = None;
         }
         if let Some(current) = self
@@ -13034,7 +13128,7 @@ impl Interaction {
         {
             if let Some(next) = self.restore_stack_focus(&current, scene, layout) {
                 self.set_focus_with_reason(Some(next), xrack_runtime::FocusReason::LayoutChange);
-            } else if let Some(moved) = moved_row_target(&current, scene, layout) {
+            } else if let Some(moved) = resolve(&current) {
                 if let Some(offset) = self.text_offsets.remove(&current.path) {
                     self.text_offsets.insert(moved.path.clone(), offset);
                 }
@@ -13140,7 +13234,7 @@ impl Interaction {
         self.retained_selections.retain_mut(|selection| {
             let source = &mut selection.source;
             if !valid(&source.target, scene, layout)
-                && let Some(target) = moved_row_target(&source.target, scene, layout)
+                && let Some(target) = resolve(&source.target)
             {
                 source.target = target;
             }
@@ -13149,7 +13243,7 @@ impl Interaction {
                     .target
                     .node_in(scene)
                     .is_some_and(|node| source.matches(node));
-            if !keep && let Some(handle) = &source.handle {
+            if !keep && let Some(handle) = source.handle() {
                 handle.clear_text_state();
             }
             keep
@@ -13194,10 +13288,15 @@ impl Interaction {
             }
         }
         if let Some(handle) = &self.range_position_handle
-            && self.pressed.as_ref().and_then(|target| {
-                let (_, node) = slider_target(target, scene, layout)?;
-                node.range_position_handle.as_ref()
-            }) != Some(handle)
+            && self
+                .pressed
+                .as_ref()
+                .and_then(|target| {
+                    let (_, node) = slider_target(target, scene, layout)?;
+                    node.range_position_handle()
+                })
+                .as_ref()
+                != Some(handle)
         {
             self.slider_fraction = None;
             self.clear_range_preview();
@@ -13215,7 +13314,7 @@ impl Interaction {
         let (path, view) = (scope.len()..outgoing.path.len()).rev().find_map(|depth| {
             let path = &outgoing.path[..depth];
             let view = scene.interactive_at_path(path)?;
-            (view.kind == "StackView"
+            (view.kind == ItemKind::StackView
                 && path.starts_with(scope)
                 && layout
                     .at_path(path)
@@ -13337,7 +13436,10 @@ impl Interaction {
                 .or_else(|| {
                     let (&index, path) = target.path.split_last()?;
                     let group = scene.at_path(path).filter(|node| {
-                        matches!(node.kind, "TabWidget" | "TabBar" | "RadioGroup")
+                        matches!(
+                            node.kind,
+                            ItemKind::TabWidget | ItemKind::TabBar | ItemKind::RadioGroup
+                        )
                     })?;
                     group_item(group, index)?;
                     targets.iter().position(|entry| {
@@ -13493,12 +13595,12 @@ impl Interaction {
 
     /// Return an active vertical viewport that can accept a refresh request.
     #[doc(hidden)]
-    pub fn refresh_viewport<'a>(
+    pub fn refresh_viewport(
         &self,
-        scene: &'a Node,
+        scene: &Node,
         layout: &LayoutNode,
         path: &[usize],
-    ) -> Option<&'a ViewportHandle> {
+    ) -> Option<ViewportHandle> {
         if self.menu_open() || self.choice_open() || !self.allows_popup(layout, path) {
             return None;
         }
@@ -13509,7 +13611,7 @@ impl Interaction {
         let node = scene
             .interactive_at_path(path)
             .filter(|node| node.can_pull_to_refresh())?;
-        node.viewport_handle.as_ref()
+        node.viewport_handle()
     }
 
     pub(crate) fn focus_reason(&self) -> xrack_runtime::FocusReason {
@@ -13540,7 +13642,7 @@ impl Interaction {
                 let path = &focus.path[..depth];
                 let node = scene.at_path(path)?;
                 Some(crate::focus_observers::FocusEntry {
-                    handle: node.focus_handle.clone()?,
+                    focus: node.focus_target()?.clone(),
                     direct: depth == focus.path.len(),
                     target: Target::from_node(path.to_vec(), node, true, scene.row_key_at(path)),
                 })
@@ -13583,7 +13685,7 @@ impl Interaction {
             .filter_map(|depth| {
                 let path = &focus.path[..depth];
                 let node = scene.at_path(path)?;
-                if node.kind == "CustomItem" && path == focus.path {
+                if node.kind == ItemKind::CustomItem && path == focus.path {
                     return Some(focus.clone());
                 }
                 if !matches!(item_paint(node), ItemPaint::FocusScope) || node.key_handlers == 0 {
@@ -13635,7 +13737,7 @@ impl Interaction {
         let reveal = reason == xrack_runtime::FocusReason::Programmatic;
         let target = if target
             .node_in(scene)
-            .is_some_and(|node| node.kind == "RadioGroup")
+            .is_some_and(|node| node.kind == ItemKind::RadioGroup)
         {
             let Some(target) = radio_group_focus(scene, layout, &target.path, reveal) else {
                 return false;
@@ -13834,7 +13936,10 @@ impl Interaction {
                 }
                 xrack_runtime::FocusAction::Clear => {
                     let scope = scene.at_path(&target.path).is_some_and(|node| {
-                        matches!(node.kind, "FocusScope" | "Loader" | "RadioGroup")
+                        matches!(
+                            node.kind,
+                            ItemKind::FocusScope | ItemKind::Loader | ItemKind::RadioGroup
+                        )
                     });
                     if self.focused.as_ref().is_some_and(|focused| {
                         *focused == target || scope && focused.path.starts_with(&target.path)
@@ -14112,7 +14217,8 @@ impl Interaction {
                     && valid(target, scene, layout)
                     && let Some(handle) = target
                         .node_in(scene)
-                        .and_then(|node| node.button_press_handle.as_ref())
+                        .and_then(|node| node.button_press_handle())
+                        .as_ref()
                     && !next.contains(handle)
                 {
                     next.push(handle.clone());
@@ -14130,7 +14236,8 @@ impl Interaction {
                     && contact
                         .target
                         .node_in(scene)
-                        .and_then(|node| node.button_press_handle.as_ref())
+                        .and_then(|node| node.button_press_handle())
+                        .as_ref()
                         == Some(&contact.handle)
                     && !next.contains(&contact.handle)
                 {
@@ -14152,7 +14259,7 @@ impl Interaction {
     fn start_button_contact(&mut self, scene: &Node, target: Target, source: ButtonContactSource) {
         let Some(handle) = target
             .node_in(scene)
-            .and_then(|node| node.button_press_handle.clone())
+            .and_then(|node| node.button_press_handle())
         else {
             return;
         };
@@ -14226,7 +14333,8 @@ impl Interaction {
                 && contact
                     .target
                     .node_in(scene)
-                    .and_then(|node| node.button_press_handle.as_ref())
+                    .and_then(|node| node.button_press_handle())
+                    .as_ref()
                     == Some(&contact.handle)
                 && match contact.source {
                     ButtonContactSource::Pointer => pointer == Some(&contact.target),
@@ -14260,7 +14368,8 @@ impl Interaction {
             if contact
                 .target
                 .node_in(scene)
-                .and_then(|node| node.button_press_handle.as_ref())
+                .and_then(|node| node.button_press_handle())
+                .as_ref()
                 == Some(&contact.handle)
             {
                 handled |= component.dispatch_at(scene, &contact.target.path, event);

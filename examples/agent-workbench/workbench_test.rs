@@ -25,6 +25,7 @@ use xrack_layout::{
     ChoiceKey, EditAction, FocusObservers, Interaction, NavigationKey, Point, ScrollGestureKind,
     ScrollLayout, TreeRowGeometry,
 };
+use xrack_runtime::ItemKind;
 use xrack_runtime::{
     Color, ColorScheme, Component, ControlAction, EventResult, FileDialogMode, Image, KeyEvent,
     KeyModifiers, KeyPhase, Length, LocaleContext, NativeDialogOptions, NativeDialogQueue,
@@ -1794,7 +1795,7 @@ fn exercise<C: Component>(component: C, set_busy: impl Fn(&mut C, bool)) {
     ui.click("open-folder");
     let scene = ui.component().render_shared();
     let mut queue = NativeDialogQueue::default();
-    queue.sync(&scene.native_dialogs.iter().collect::<Vec<_>>());
+    queue.sync(&scene.native_dialogs().iter().collect::<Vec<_>>());
     let request = queue.begin_next().expect("folder selection should open");
     assert!(
         matches!(request.options.as_ref(), NativeDialogOptions::File(options)
@@ -2575,7 +2576,7 @@ fn exercise_git_branch_picker<C: Component>(
     ui.click("git-branch-pill");
     assert!(ui.node("git-branch-dialog").boolean("open", false));
     let occupied = visible_path(ui.scene(), &|node| {
-        node.kind == "Button" && node.text("text") == Some("occupied")
+        node.kind == ItemKind::Button && node.text("text") == Some("occupied")
     })
     .unwrap();
     assert!(
@@ -2587,7 +2588,7 @@ fn exercise_git_branch_picker<C: Component>(
     ui.click("git-branch-query-input");
     ui.fill_focused("feature");
     let next = visible_path(ui.scene(), &|node| {
-        node.kind == "Button" && node.text("text") == Some("feature/ui")
+        node.kind == ItemKind::Button && node.text("text") == Some("feature/ui")
     })
     .unwrap();
     ui.click_at_path(&next);
@@ -4275,11 +4276,11 @@ fn exercise_turn_activity<C: Component>(component: C, calls: &RefCell<Vec<i64>>)
     let mut ui = UiDriver::headless(component, Size::new(680.0, 560.0));
     let command = |scene: &Node| {
         visible_path(scene, &|node| {
-            node.kind == "Button" && node.text("text") == Some("local-check")
+            node.kind == ItemKind::Button && node.text("text") == Some("local-check")
         })
     };
     let summary = visible_path(ui.scene(), &|node| {
-        node.kind == "Button" && node.text("text") == Some("本轮活动 · 1 条命令")
+        node.kind == ItemKind::Button && node.text("text") == Some("本轮活动 · 1 条命令")
     })
     .unwrap();
     assert!(command(ui.scene()).is_none());
@@ -4405,12 +4406,12 @@ fn exercise_code_section<C: Component>(
 ) {
     let mut ui = UiDriver::headless(component, Size::new(1120.0, 760.0));
     let copy = visible_path(ui.scene(), &|node| {
-        node.kind == "Button" && node.text("text") == Some("复制代码")
+        node.kind == ItemKind::Button && node.text("text") == Some("复制代码")
     })
     .expect("code copy button");
     ui.click_at_path(&copy);
     let link = visible_path(ui.scene(), &|node| {
-        node.kind == "StyledText" && node.text("text") == Some("源码")
+        node.kind == ItemKind::StyledText && node.text("text") == Some("源码")
     })
     .expect("prose containing the workspace link");
     assert!(
@@ -4563,7 +4564,7 @@ fn exercise_transcript_references<C: Component>(
     let mut ui = UiDriver::headless(component, Size::new(1120.0, 760.0));
     let reference_path = |scene: &Node, label| {
         visible_path(scene, &|node| {
-            node.kind == "StyledText" && node.text("text") == Some(label)
+            node.kind == ItemKind::StyledText && node.text("text") == Some(label)
         })
         .expect("transcript reference")
     };
@@ -4823,7 +4824,7 @@ fn exercise_workspace_files<C: Component>(component: C, calls: &RefCell<Vec<Stri
     let scene = ui.scene().clone();
     ui.update(|view| assert!(view.control_at(&scene, &path, expand.action)));
     let label = visible_path(ui.scene(), &|node| {
-        node.kind == "TreeCell" && node.text("text") == Some("main.rs")
+        node.kind == ItemKind::TreeCell && node.text("text") == Some("main.rs")
     })
     .expect("expanded directory should show the file name");
     let bounds = ui.layout_at(&label).expect("file name layout").bounds;
@@ -5593,11 +5594,11 @@ fn exercise_command_group<C: Component>(
 ) {
     let mut ui = UiDriver::headless(component, Size::new(1000.0, 700.0));
     let button = |caption: &'static str| {
-        move |node: &Node| node.kind == "Button" && node.text("text") == Some(caption)
+        move |node: &Node| node.kind == ItemKind::Button && node.text("text") == Some(caption)
     };
     let summary = |ui: &UiDriver<C>| {
         visible_path(ui.scene(), &|node| {
-            node.kind == "Button"
+            node.kind == ItemKind::Button
                 && node
                     .text("text")
                     .is_some_and(|text| text.replace(['\u{2068}', '\u{2069}'], "") == "2 条命令")
@@ -5742,7 +5743,7 @@ fn exercise_activity<C: Component>(component: C, finish_command: impl FnOnce(&mu
     assert!(ui.can_hit("earlier-messages"));
     ui.click("earlier-messages");
     let disclosure =
-        |node: &Node| node.kind == "Button" && node.text("text") == Some("ls examples");
+        |node: &Node| node.kind == ItemKind::Button && node.text("text") == Some("ls examples");
     let button = visible_path(ui.scene(), &disclosure).expect("command button");
     assert!(
         ui.scene()
@@ -5770,7 +5771,7 @@ fn exercise_activity<C: Component>(component: C, finish_command: impl FnOnce(&mu
     assert!(!has_visible_output(ui.scene(), "final output"));
 
     let changes = visible_path(ui.scene(), &|node| {
-        node.kind == "Button" && node.text("text") == Some("本轮改动")
+        node.kind == ItemKind::Button && node.text("text") == Some("本轮改动")
     })
     .expect("turn review button");
     ui.click_at_path(&changes);
@@ -5869,7 +5870,7 @@ fn exercise_split_review<C: Component>(component: C, hits: &RefCell<Vec<String>>
     let mut gutter_positions = Vec::new();
     for name in ["批注旧行 5", "批注新行 8"] {
         let position = visible_path(ui.scene(), &|node| {
-            node.kind == "Button" && node.text("accessible-name") == Some(name)
+            node.kind == ItemKind::Button && node.text("accessible-name") == Some(name)
         })
         .unwrap();
         gutter_positions.push(ui.layout_at(&position).unwrap().bounds.x);
@@ -5877,7 +5878,7 @@ fn exercise_split_review<C: Component>(component: C, hits: &RefCell<Vec<String>>
     }
     assert!((gutter_positions[1] - gutter_positions[0] - panel_width / 2.0).abs() <= 2.0);
     let hunk = visible_path(ui.scene(), &|node| {
-        node.kind == "Button" && node.text("text") == Some("暂存这块")
+        node.kind == ItemKind::Button && node.text("text") == Some("暂存这块")
     })
     .unwrap();
     ui.click_at_path(&hunk);
@@ -5890,7 +5891,7 @@ fn exercise_split_review<C: Component>(component: C, hits: &RefCell<Vec<String>>
     assert!(ui.node("review-find-bar").is_visible());
     assert!(
         visible_path(ui.scene(), &|node| {
-            node.kind == "StyledText" && node.text("text") == Some("仅换行位置")
+            node.kind == ItemKind::StyledText && node.text("text") == Some("仅换行位置")
         })
         .is_some()
     );
@@ -5911,7 +5912,8 @@ fn exercise_split_review<C: Component>(component: C, hits: &RefCell<Vec<String>>
             assert!(ui.node("review-pair-list").is_visible());
         }
         let edit = visible_path(ui.scene(), &|node| {
-            node.kind == "Button" && node.text("accessible-name") == Some("编辑工作区新行 8")
+            node.kind == ItemKind::Button
+                && node.text("accessible-name") == Some("编辑工作区新行 8")
         })
         .unwrap();
         ui.click_at_path(&edit);
@@ -5945,7 +5947,7 @@ fn exercise_split_review<C: Component>(component: C, hits: &RefCell<Vec<String>>
         Some("preview:file")
     );
     let revert = visible_path(ui.scene(), &|node| {
-        node.kind == "Button" && node.text("text") == Some("回退这块")
+        node.kind == ItemKind::Button && node.text("text") == Some("回退这块")
     })
     .unwrap();
     ui.click_at_path(&revert);
@@ -6962,7 +6964,7 @@ fn exercise_plan_workflow<C: Component>(
     );
     ui.escape();
     let apply = visible_path(ui.scene(), &|node| {
-        node.kind == "Button" && node.text("text") == Some("采用方案")
+        node.kind == ItemKind::Button && node.text("text") == Some("采用方案")
     })
     .expect("proposal action");
     ui.click_at_path(&apply);
@@ -7428,7 +7430,7 @@ fn exercise_attachment_picker<C: Component>(component: C, calls: &RefCell<Vec<St
     ui.click("add-attachment");
     let scene = ui.component().render_shared();
     let mut queue = NativeDialogQueue::default();
-    queue.sync(&scene.native_dialogs.iter().collect::<Vec<_>>());
+    queue.sync(&scene.native_dialogs().iter().collect::<Vec<_>>());
     let request = queue.begin_next().expect("attachment picker");
     assert!(
         matches!(request.options.as_ref(), NativeDialogOptions::File(options)
@@ -7742,7 +7744,7 @@ fn conversation_header_keeps_title_tools_and_keyboard_menu_usable_at_minimum_wid
 fn exercise_historical_prompt<C: Component>(component: C, calls: &RefCell<Vec<String>>) {
     let mut ui = UiDriver::headless(component, Size::new(680.0, 490.0));
     let edit = visible_path(ui.scene(), &|node| {
-        node.kind == "Button" && node.text("accessible-name") == Some("编辑这条历史提示")
+        node.kind == ItemKind::Button && node.text("accessible-name") == Some("编辑这条历史提示")
     })
     .expect("historical prompt action");
     ui.click_at_path(&edit);
@@ -7889,7 +7891,7 @@ fn exercise_message_actions<C: Component>(component: C, calls: &RefCell<Vec<Stri
     let mut ui = UiDriver::headless(component, Size::new(1120.0, 760.0));
     let action = |ui: &UiDriver<C>, text: &str| {
         visible_path(ui.scene(), &|node| {
-            node.kind == "Button" && node.text("text") == Some(text)
+            node.kind == ItemKind::Button && node.text("text") == Some(text)
         })
         .unwrap()
     };
@@ -8059,7 +8061,7 @@ fn exercise_review_scope<C: Component>(component: C, calls: &RefCell<Vec<String>
     assert_eq!(ui.node("input").text("text"), Some("继续保留的草稿"));
 
     let action = visible_path(ui.scene(), &|node| {
-        node.kind == "Button" && node.text("text") == Some("查看报告")
+        node.kind == ItemKind::Button && node.text("text") == Some("查看报告")
     })
     .expect("report action");
     ui.click_at_path(&action);

@@ -46,7 +46,8 @@ impl SwipeDelivery {
         scene.row_key_at(&self.path) == self.row
             && scene
                 .at_path(&self.path)
-                .and_then(|node| node.swipe_handle.as_ref())
+                .and_then(|node| node.swipe_handle())
+                .as_ref()
                 == Some(&self.handle)
     }
 
@@ -72,7 +73,7 @@ impl SwipeDelivery {
 impl SwipeTarget {
     pub fn new(scene: &Node, layout: &LayoutNode, path: &[usize], point: Point) -> Option<Self> {
         let node = scene.interactive_at_path(path)?;
-        let handle = node.swipe_handle.clone()?;
+        let handle = node.swipe_handle()?;
         if !has_swipe_directions(node) {
             return None;
         }
@@ -143,7 +144,8 @@ impl SwipeTarget {
         gesture_target_live(scene, layout, input, &self.path, self.row)
             && scene
                 .interactive_at_path(&self.path)
-                .and_then(|node| node.swipe_handle.as_ref())
+                .and_then(|node| node.swipe_handle())
+                .as_ref()
                 == Some(&self.handle)
     }
 

@@ -1,5 +1,6 @@
 use crate::{LayoutNode, Rect, ScrollLayout};
 use std::{ops::Range, sync::Arc};
+use xrack_runtime::ItemKind;
 use xrack_runtime::{ListMetrics, ListSection, Node, RowHeights, RowKey};
 
 /// Visible inline or pinned section heading in a prepared list viewport.
@@ -43,7 +44,7 @@ pub(crate) struct ViewCells {
 
 impl ViewCells {
     pub(crate) fn new(node: &Node, viewport_width: f32) -> Self {
-        if node.kind != "GridView" {
+        if node.kind != ItemKind::GridView {
             return Self {
                 columns: 1,
                 height: ListMetrics::row_height(node),

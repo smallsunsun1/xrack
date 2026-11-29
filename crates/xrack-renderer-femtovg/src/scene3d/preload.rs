@@ -105,9 +105,8 @@ impl SceneRenderer {
             let pending = job.meshes.pending(model);
             work |= pending;
             for handle in node
-                .geometry_handle
-                .iter()
-                .chain(node.instance_geometry_handle.iter())
+                .geometry_targets()
+                .filter_map(|target| target.resolve())
             {
                 work |= handle.publish_preload_ready(model, !pending);
             }

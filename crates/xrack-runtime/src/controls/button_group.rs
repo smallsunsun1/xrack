@@ -1,3 +1,4 @@
+use crate::ItemKind;
 use crate::{CheckState, InputRoute, Node};
 use std::{borrow::Cow, rc::Rc};
 
@@ -270,7 +271,10 @@ pub fn radio_value(node: &Node) -> &str {
 }
 
 fn push_button(node: &Node) -> bool {
-    matches!(node.kind, "Button" | "ToolButton" | "RoundButton")
+    matches!(
+        node.kind,
+        ItemKind::Button | ItemKind::ToolButton | ItemKind::RoundButton
+    )
 }
 
 #[doc(hidden)]
@@ -375,7 +379,8 @@ fn bind_group(
         Some(ButtonGroupSelection::Value(value)) if !value.is_empty() => {
             paths.iter().position(|path| {
                 scene.at_path(path).is_some_and(|node| {
-                    (node.kind == "RadioButton" || push_button(node)) && radio_value(node) == value
+                    (node.kind == ItemKind::RadioButton || push_button(node))
+                        && radio_value(node) == value
                 })
             })
         }
@@ -397,9 +402,9 @@ fn bind_group(
             if push_button(node) {
                 true
             } else if group.exclusive {
-                node.kind == "RadioButton"
+                node.kind == ItemKind::RadioButton
             } else {
-                matches!(node.kind, "CheckBox" | "Switch")
+                matches!(node.kind, ItemKind::CheckBox | ItemKind::Switch)
             }
         }) else {
             continue;

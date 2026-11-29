@@ -1236,7 +1236,7 @@ fn exercise_click_routes<C: Component>(app: C) {
         &[("pair-commands", "Commands 5"), ("pair-count", "Pairs 1")],
     );
 
-    let handle = ui.node("pair-target").button_press_handle.clone().unwrap();
+    let handle = ui.node("pair-target").button_press_handle().unwrap();
     let mut animations = ButtonAnimations::default();
     animations.sync([&handle]);
     ui.click("animate-pair");

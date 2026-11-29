@@ -30,7 +30,7 @@ impl HoverDelivery {
         scene.row_key_at(&self.path) == self.row_key
             && scene
                 .at_path(&self.path)
-                .is_some_and(|node| node.hover_handle.as_ref() == Some(&self.handle))
+                .is_some_and(|node| node.hover_handle().as_ref() == Some(&self.handle))
             && component.dispatch_at(scene, &self.path, self.event)
     }
 }
@@ -62,7 +62,7 @@ impl HoverObservers {
         self.touch_area_cursor =
             touch_area.map_or(CursorShape::Auto, |(node, _)| node.cursor_shape());
         let touch_area =
-            touch_area.and_then(|(node, position)| Some((node.pointer_handle.clone()?, position)));
+            touch_area.and_then(|(node, position)| Some((node.pointer_handle()?, position)));
         let previous = self.touch_area.take();
         if let Some(previous) = previous
             && touch_area

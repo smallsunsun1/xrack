@@ -22,7 +22,7 @@ fn respond(
 ) {
     let mut queue = NativeDialogQueue::default();
     let scene = ui.component().render_shared();
-    queue.sync(&scene.native_dialogs.iter().collect::<Vec<_>>());
+    queue.sync(&scene.native_dialogs().iter().collect::<Vec<_>>());
     let request = queue
         .begin_next()
         .expect("expected a native dialog request");
@@ -62,7 +62,7 @@ fn edits_save_and_reopen_as_utf8() -> std::io::Result<()> {
     ui.click("save");
     assert_eq!(fs::read_to_string(&path)?, revision);
     assert!(!ui.component().get_dirty());
-    assert!(ui.scene().native_dialogs.is_empty());
+    assert!(ui.scene().native_dialogs().is_empty());
 
     let mut reopened = editor();
     reopened.click("open");

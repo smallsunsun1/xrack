@@ -5498,6 +5498,7 @@ dependencies = [
  "unicode-script",
  "unicode-segmentation",
  "writeable",
+ "xrack-syntax",
 ]
 
 [[package]]

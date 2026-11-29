@@ -1,3 +1,4 @@
+use crate::ItemKind;
 use crate::{
     Brush, Color, DialogRole, GradientStop, InputRoute, Length, Node, Orientation, RangeAction,
     SliderRange, SpinAction, TextVerticalAlignment,
@@ -307,7 +308,7 @@ impl ColorPopupState {
         };
         let hsv = draft.hsv;
         let next = match (node.kind, action) {
-            ("ColorPlane", RangeAction::SetPoint { x, y })
+            (ItemKind::ColorPlane, RangeAction::SetPoint { x, y })
                 if x.is_finite()
                     && y.is_finite()
                     && node.number("hue") == Some(hsv.hue)
@@ -320,7 +321,7 @@ impl ColorPopupState {
                     ..hsv
                 }
             }
-            ("Slider", action)
+            (ItemKind::Slider, action)
                 if node.boolean(HUE, false) && node.number("value") == Some(hsv.hue) =>
             {
                 let Some(hue) = SliderRange::from_node(node).apply(action) else {
@@ -344,7 +345,7 @@ impl ColorPopupState {
         let Some(mut draft) = self.0.current(node) else {
             return false;
         };
-        if node.kind != "TextInput"
+        if node.kind != ItemKind::TextInput
             || node.properties.get(HEX) != Some(&show_alpha.into())
             || node.text("text") != Some(draft.hex_text(show_alpha).as_str())
         {
@@ -409,7 +410,7 @@ impl ColorPopupState {
     }
 
     pub fn slide(&self, show_alpha: bool, node: &Node, action: RangeAction) -> bool {
-        node.kind == "Slider"
+        node.kind == ItemKind::Slider
             && self.edit(show_alpha, node, |node| {
                 SliderRange::from_node(node)
                     .apply(action)
@@ -418,7 +419,7 @@ impl ColorPopupState {
     }
 
     pub fn spin(&self, show_alpha: bool, node: &Node, action: SpinAction) -> bool {
-        node.kind == "SpinBox"
+        node.kind == ItemKind::SpinBox
             && self.edit(show_alpha, node, |node| {
                 spin_value_after(node, action).and_then(|value| u8::try_from(value).ok())
             })

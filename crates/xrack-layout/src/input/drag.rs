@@ -6,6 +6,7 @@ use std::{
     rc::Rc,
     time::{Duration, Instant},
 };
+use xrack_runtime::ItemKind;
 use xrack_runtime::{
     Component, DragAction, DragEvent, Length, ListRowRenderer, Node, Orientation, RowKey, Value,
     is_window_overlay,
@@ -146,7 +147,7 @@ impl VirtualSource {
             return None;
         }
         let row = row.row_key?;
-        let renderer = viewport.list_row_renderer.clone()?;
+        let renderer = viewport.list_row_renderer()?;
         let index_hint = viewport.list?.first_row + source.path[depth - 1];
         viewport.displayed_row_for_key(row, index_hint)?;
         Some(Self {
@@ -171,7 +172,7 @@ impl VirtualSource {
         let Some(viewport) = context.node(&self.viewport, |node| node.kind == viewport.kind) else {
             return false;
         };
-        if viewport.list_row_renderer.as_ref() != Some(&self.renderer) {
+        if viewport.list_row_renderer().as_ref() != Some(&self.renderer) {
             return false;
         }
         let Some(index) = viewport.displayed_row_for_key(self.row, self.index_hint) else {
@@ -230,7 +231,7 @@ impl Context<'_> {
     fn list_row(&self, path: &[usize]) -> Option<(usize, &Node, &Node)> {
         (1..=path.len()).rev().find_map(|depth| {
             let row = self.scene.at_path(&path[..depth])?;
-            if row.kind != "ListRow" {
+            if row.kind != ItemKind::ListRow {
                 return None;
             }
             let viewport = self.scene.at_path(&path[..depth - 1])?;
@@ -324,7 +325,7 @@ impl Context<'_> {
             .and_then(|(depth, viewport, row)| {
                 row.row_key?;
                 Some(ListTarget {
-                    scope: viewport.list_row_renderer.as_ref()?.scope(),
+                    scope: viewport.list_row_renderer().as_ref()?.scope(),
                     depth,
                 })
             });

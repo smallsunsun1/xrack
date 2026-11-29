@@ -1,3 +1,4 @@
+use crate::ItemKind;
 use crate::{Component, Node, Property, RowKey};
 use std::{
     any::Any,
@@ -360,6 +361,36 @@ pub struct LoaderMount {
     pub(crate) key: RowKey,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct LoaderMountTarget {
+    pub(crate) key: RowKey,
+    pending: Weak<Cell<bool>>,
+}
+
+impl PartialEq for LoaderMountTarget {
+    fn eq(&self, other: &Self) -> bool {
+        self.key == other.key
+    }
+}
+
+impl LoaderMountTarget {
+    pub(crate) fn resolve(&self) -> Option<LoaderMount> {
+        Some(LoaderMount {
+            key: self.key,
+            pending: self.pending.upgrade()?,
+        })
+    }
+}
+
+impl LoaderMount {
+    pub(crate) fn downgrade(&self) -> LoaderMountTarget {
+        LoaderMountTarget {
+            key: self.key,
+            pending: Rc::downgrade(&self.pending),
+        }
+    }
+}
+
 impl Default for LoaderMount {
     fn default() -> Self {
         static NEXT_MOUNT: AtomicU64 = AtomicU64::new(1);
@@ -391,11 +422,11 @@ pub fn dispatch_loader_events(ui: &mut (impl Component + ?Sized), scene: &Node) 
         node: &Node,
         path: &mut Vec<usize>,
     ) -> bool {
-        if node.kind == "Loader"
+        if node.kind == ItemKind::Loader
             && node
                 .children
                 .iter()
-                .find_map(|candidate| candidate.children.first()?.loader_mount.as_ref())
+                .find_map(|candidate| candidate.children.first()?.loader_mount())
                 .is_some_and(|mount| mount.pending.replace(false))
         {
             ui.dispatch_at(scene, path, "loaded");
@@ -403,11 +434,10 @@ pub fn dispatch_loader_events(ui: &mut (impl Component + ?Sized), scene: &Node) 
                 return false;
             }
         }
-        if node.kind == "DynamicContainer" {
+        if node.kind == ItemKind::DynamicContainer {
             for child in &node.children {
                 if child
-                    .loader_mount
-                    .as_ref()
+                    .loader_mount()
                     .is_some_and(|mount| mount.pending.replace(false))
                 {
                     ui.dispatch_at(scene, path, "mounted");

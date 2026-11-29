@@ -1,3 +1,4 @@
+use crate::ItemKind;
 use crate::{InputRoute, Node, Orientation, Property, RoutedEvent, Value, is_window_overlay};
 use std::{cell::RefCell, collections::BTreeMap, fmt, fmt::Write, rc::Rc, sync::Arc};
 
@@ -22,7 +23,7 @@ impl SplitState {
         } else {
             node.split_weights = values;
         }
-        node.split_resize_handle = Some(self.handle.clone());
+        node.set_split_resize_handle(Some(self.handle.clone()));
         node.add_split_handles();
     }
 
@@ -199,7 +200,7 @@ impl Node {
     pub fn split_pane_count(&self) -> usize {
         self.children
             .iter()
-            .position(|node| node.kind == "SplitHandle")
+            .position(|node| node.kind == ItemKind::SplitHandle)
             .unwrap_or(self.children.len())
     }
 
@@ -210,7 +211,10 @@ impl Node {
             .filter(|(_, pane)| {
                 pane.is_visible()
                     && !is_window_overlay(pane.kind)
-                    && !matches!(pane.kind, "Menu" | "Tooltip" | "Shortcut")
+                    && !matches!(
+                        pane.kind,
+                        ItemKind::Menu | ItemKind::Tooltip | ItemKind::Shortcut
+                    )
             })
     }
 
@@ -275,7 +279,7 @@ impl Node {
         values: &[(usize, f32)],
         previous: Option<&[Option<f32>]>,
     ) -> Option<Arc<[Option<f32>]>> {
-        if self.kind != "SplitView"
+        if self.kind != ItemKind::SplitView
             || values.len() < 2
             || values
                 .iter()

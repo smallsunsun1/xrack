@@ -1,7 +1,7 @@
 use std::time::Instant;
 
 use xrack_runtime::{
-    GeometryHandle, Node, RenderStats3D, ViewportGpuFrame, ViewportRenderStats, ViewportRenderWork,
+    GeometryTarget, Node, RenderStats3D, ViewportGpuFrame, ViewportRenderStats, ViewportRenderWork,
     ViewportStatistics,
 };
 
@@ -14,12 +14,12 @@ pub(crate) struct ViewportCollector {
     enabled: bool,
     inspector_first_frame: u64,
     statistics: ViewportStatistics,
-    pending: Vec<(GeometryHandle, RenderStats3D)>,
+    pending: Vec<(GeometryTarget, RenderStats3D)>,
 }
 
 #[derive(Clone)]
 pub(crate) struct RenderSampleTarget {
-    pub handle: GeometryHandle,
+    pub target: GeometryTarget,
     pub revision: i64,
 }
 
@@ -79,8 +79,8 @@ impl ViewportCollector {
 
     pub fn finish_samples(&mut self, submitted: bool) -> bool {
         let mut changed = false;
-        for (handle, sample) in self.pending.drain(..) {
-            if submitted {
+        for (target, sample) in self.pending.drain(..) {
+            if submitted && let Some(handle) = target.resolve() {
                 changed |= handle.publish_render_stats(sample);
             }
         }
@@ -102,26 +102,24 @@ impl SceneRenderer {
         let collector = &mut self.viewport_collector;
         let revision = node.int("render-stats-revision").unwrap_or(0);
         let mut samples = Vec::new();
-        for handle in node
-            .geometry_handle
-            .iter()
-            .chain(node.instance_geometry_handle.iter())
-        {
-            if handle.needs_render_stats(revision)
-                && !collector.pending.iter().any(|(old, _)| old == handle)
+        for target in node.geometry_targets() {
+            if target
+                .resolve()
+                .is_some_and(|handle| handle.needs_render_stats(revision))
+                && !collector.pending.iter().any(|(old, _)| old == target)
                 && !samples
                     .iter()
-                    .any(|sample: &RenderSampleTarget| &sample.handle == handle)
+                    .any(|sample: &RenderSampleTarget| &sample.target == target)
             {
                 if revision > 0 {
                     samples.push(RenderSampleTarget {
-                        handle: handle.clone(),
+                        target: target.clone(),
                         revision,
                     });
                 } else {
                     collector
                         .pending
-                        .push((handle.clone(), RenderStats3D::default()));
+                        .push((target.clone(), RenderStats3D::default()));
                 }
             }
         }
@@ -210,7 +208,7 @@ impl SceneRenderer {
                 &item,
                 collector.statistics.gpu_timing_supported,
             );
-            collector.pending.push((sample.handle, stats));
+            collector.pending.push((sample.target, stats));
         }
         if before.inspector {
             collector.statistics.views.push(item);

@@ -13,13 +13,11 @@ use xrack_resources::visual::{
     ControlDefault, ControlLiteral, control_default, controlled_properties,
     default_combo_edit_text, table_history_item, table_option_configured,
 };
+use xrack_runtime::ItemKind;
 use xrack_runtime::{self as runtime, Percent};
 use xrack_syntax::{
     ast::{Parameter, Type},
-    builtins::{
-        ColorFunction, GeometryFunction, MathFunction, PhysicsFunction, StringFunction,
-        builtin_element,
-    },
+    builtins::{ColorFunction, GeometryFunction, MathFunction, PhysicsFunction, StringFunction},
 };
 
 /// Load XR dialect text without consulting the filesystem.
@@ -924,8 +922,8 @@ impl<'m> Loader<'m> {
         if nested {
             self.visual_scope = Some(repeat_scope(op));
         } else if matches!(
-            op.attribute("kind"),
-            Some("Action" | "Timer" | "FrameAnimation")
+            op.item_kind(),
+            Some(ItemKind::Action | ItemKind::Timer | ItemKind::FrameAnimation)
         ) {
             self.visual_scope = None;
         }
@@ -933,12 +931,12 @@ impl<'m> Loader<'m> {
         let in_day_cell = self.in_day_cell;
         let in_section_header = self.in_section_header;
         let in_combo_option = self.in_combo_option;
-        self.in_split_handle |= op.attribute("kind") == Some("SplitHandle");
-        self.in_day_cell |= op.attribute("kind") == Some("DayCell");
-        self.in_section_header |= op.attribute("kind") == Some("SectionHeader");
+        self.in_split_handle |= op.item_kind() == Some(ItemKind::SplitHandle);
+        self.in_day_cell |= op.item_kind() == Some(ItemKind::DayCell);
+        self.in_section_header |= op.item_kind() == Some(ItemKind::SectionHeader);
         self.in_combo_option |= matches!(
-            op.attribute("kind"),
-            Some("ComboOption" | "TumblerOption" | "PathViewOption")
+            op.item_kind(),
+            Some(ItemKind::ComboOption | ItemKind::TumblerOption | ItemKind::PathViewOption)
         );
         let result = self.element_body(op, repeat, table_cell);
         self.visual_scope = previous_scope;
@@ -963,15 +961,15 @@ impl<'m> Loader<'m> {
             .attribute("key")
             .unwrap_or(if id.is_empty() { "root" } else { id });
         let is_instance = op.name() == "xr.instance";
-        match op.attribute("kind") {
-            Some(kind @ ("Timer" | "FrameAnimation")) => {
+        match op.item_kind() {
+            Some(kind @ (ItemKind::Timer | ItemKind::FrameAnimation)) => {
                 self.timer_order
-                    .push((key.into(), kind == "FrameAnimation"));
+                    .push((key.into(), kind == ItemKind::FrameAnimation));
             }
-            Some("Action") => {
+            Some(ItemKind::Action) => {
                 self.action_keys.insert(key.into());
             }
-            Some("FileDialog" | "MessageDialog") => {
+            Some(ItemKind::FileDialog | ItemKind::MessageDialog) => {
                 self.native_dialog_keys.insert(key.into());
             }
             _ => {}
@@ -989,8 +987,8 @@ impl<'m> Loader<'m> {
             .map_err(|error| invalid(op, error))?
             .is_some();
         let paste = history && table_option_configured(op, "pasteable");
-        let table = match op.attribute("kind") {
-            Some("StandardTableView") => {
+        let table = match op.item_kind() {
+            Some(ItemKind::StandardTableView) => {
                 let table =
                     StandardTableRef::from_operation(op).map_err(|error| invalid(op, error))?;
                 let columns = table
@@ -1021,7 +1019,7 @@ impl<'m> Loader<'m> {
                         .map(|name| name.split('.').map(str::to_owned).collect()),
                 })
             }
-            Some("TableView") => Some(table::Definition {
+            Some(ItemKind::TableView) => Some(table::Definition {
                 model: None,
                 columns: Rc::from([]),
                 history,
@@ -1031,7 +1029,7 @@ impl<'m> Loader<'m> {
             }),
             _ => None,
         };
-        let (tree, tree_visible_field) = if op.attribute("kind") == Some("TreeView") {
+        let (tree, tree_visible_field) = if op.item_kind() == Some(ItemKind::TreeView) {
             let tree = TreeViewRef::from_operation(op).map_err(|error| invalid(op, error))?;
             let path = |name: String| name.split('.').map(str::to_owned).collect::<Rc<[_]>>();
             (
@@ -1046,14 +1044,14 @@ impl<'m> Loader<'m> {
             (None, None)
         };
         let (visible_field, height_field) = if matches!(
-            op.attribute("kind"),
+            op.item_kind(),
             Some(
-                "ListView"
-                    | "GridView"
-                    | "StandardListView"
-                    | "TableView"
-                    | "StandardTableView"
-                    | "TreeView"
+                ItemKind::ListView
+                    | ItemKind::GridView
+                    | ItemKind::StandardListView
+                    | ItemKind::TableView
+                    | ItemKind::StandardTableView
+                    | ItemKind::TreeView
             )
         ) {
             let visible = if tree.is_some() {
@@ -1200,8 +1198,8 @@ impl<'m> Loader<'m> {
                         self.focus_targets.insert(key.into());
                     }
                     if matches!(
-                        op.attribute("kind"),
-                        Some("Button" | "ToolButton" | "RoundButton")
+                        op.item_kind(),
+                        Some(ItemKind::Button | ItemKind::ToolButton | ItemKind::RoundButton)
                     ) && matches!(name, "pressed" | "released" | "canceled")
                     {
                         self.button_press_targets.insert(key.into());
@@ -1211,57 +1209,64 @@ impl<'m> Loader<'m> {
                     }
                     handlers.insert(name.into(), self.function(child)?);
                 }
-                "xr.element" if child.attribute("kind") == Some("DayCell") => {
+                "xr.element" if child.item_kind() == Some(ItemKind::DayCell) => {
                     day_cell = Some(Box::new(self.element(child)?));
                 }
-                "xr.element" if child.attribute("kind") == Some("SplitHandle") => {
+                "xr.element" if child.item_kind() == Some(ItemKind::SplitHandle) => {
                     split_handle = Some(Box::new(self.element(child)?));
                 }
-                "xr.element" if child.attribute("kind") == Some("SectionHeader") => {
+                "xr.element" if child.item_kind() == Some(ItemKind::SectionHeader) => {
                     section_header = Some(Box::new(self.element(child)?));
                 }
                 "xr.element"
                     if matches!(
-                        child.attribute("kind"),
-                        Some("ComboOption" | "TumblerOption" | "PathViewOption")
+                        child.item_kind(),
+                        Some(
+                            ItemKind::ComboOption
+                                | ItemKind::TumblerOption
+                                | ItemKind::PathViewOption
+                        )
                     ) =>
                 {
                     combo_option = Some(Box::new(self.element(child)?));
                 }
                 "xr.element"
-                    if matches!(child.attribute("kind"), Some("Timer" | "FrameAnimation")) =>
+                    if matches!(
+                        child.item_kind(),
+                        Some(ItemKind::Timer | ItemKind::FrameAnimation)
+                    ) =>
                 {
                     timers.push(self.element(child)?)
                 }
-                "xr.element" if child.attribute("kind") == Some("SoundEffect") => {
+                "xr.element" if child.item_kind() == Some(ItemKind::SoundEffect) => {
                     sound_effects.push(self.element(child)?);
                 }
                 "xr.element"
                     if matches!(
-                        child.attribute("kind"),
-                        Some("Action" | "ActionGroup" | "ButtonGroup")
+                        child.item_kind(),
+                        Some(ItemKind::Action | ItemKind::ActionGroup | ItemKind::ButtonGroup)
                     ) =>
                 {
                     commands.push(self.element(child)?);
                 }
                 "xr.element"
                     if matches!(
-                        child.attribute("kind"),
-                        Some("FileDialog" | "MessageDialog")
+                        child.item_kind(),
+                        Some(ItemKind::FileDialog | ItemKind::MessageDialog)
                     ) =>
                 {
                     native_dialogs.push(self.element(child)?);
                 }
-                "xr.element" if child.attribute("kind") == Some("MeshLoader3D") => {
+                "xr.element" if child.item_kind() == Some(ItemKind::MeshLoader3D) => {
                     mesh_loaders.push(self.element(child)?);
                 }
-                "xr.element" if child.attribute("kind") == Some("SecondaryWindow") => {
+                "xr.element" if child.item_kind() == Some(ItemKind::SecondaryWindow) => {
                     secondary_windows.push(self.element(child)?);
                 }
                 "xr.element" | "xr.instance" => {
                     let mut element =
-                        self.load_element(child, op.attribute("kind") == Some("TableRow"))?;
-                    if op.attribute("kind") == Some("Loader")
+                        self.load_element(child, op.item_kind() == Some(ItemKind::TableRow))?;
+                    if op.item_kind() == Some(ItemKind::Loader)
                         && let Some(repeat) = &mut element.repeat
                     {
                         repeat.loader = Some((key.into(), children.len()));
@@ -1351,12 +1356,15 @@ impl<'m> Loader<'m> {
                             Some("model" | "row-header-field")
                         ) => {}
                 "xr.bind"
-                    if op.attribute("kind") == Some("TableColumn")
+                    if op.item_kind() == Some(ItemKind::TableColumn)
                         && child.attribute("name") == Some("field") => {}
                 "xr.bind" | "xr.layout_bind" => {
                     let name = property_name(child)?;
                     if name == "exclusive"
-                        && matches!(op.attribute("kind"), Some("ActionGroup" | "ButtonGroup"))
+                        && matches!(
+                            op.item_kind(),
+                            Some(ItemKind::ActionGroup | ItemKind::ButtonGroup)
+                        )
                     {
                         non_exclusive =
                             operand(child, 0)?
@@ -1366,7 +1374,7 @@ impl<'m> Loader<'m> {
                                         && literal.attribute("value") == Some("false")
                                 });
                     }
-                    if name == "bounds-behavior" && op.attribute("kind") == Some("Flickable") {
+                    if name == "bounds-behavior" && op.item_kind() == Some(ItemKind::Flickable) {
                         self.viewport_targets.insert(key.into());
                     }
                     if (record_combo.is_some()
@@ -1439,16 +1447,20 @@ impl<'m> Loader<'m> {
                 inputs,
             }
         } else {
-            let kind = attribute(op, "kind")?;
-            if kind == "CustomItem" {
+            let kind = op
+                .require_item_kind()
+                .map_err(|message| unsupported(op, &message))?;
+            if kind == ItemKind::CustomItem {
                 self.geometry_targets.insert(key.to_owned());
                 self.focus_targets.insert(key.to_owned());
             }
-            Visual::Builtin(builtin_element(kind).ok_or_else(|| unsupported(op, kind))?)
+            Visual::Builtin(kind)
         };
         if matches!(
             visual,
-            Visual::Builtin("ListView" | "GridView" | "TableView" | "TreeView")
+            Visual::Builtin(
+                ItemKind::ListView | ItemKind::GridView | ItemKind::TableView | ItemKind::TreeView
+            )
         ) && children
             .iter()
             .filter(|child| child.repeat.is_some())
@@ -1466,7 +1478,7 @@ impl<'m> Loader<'m> {
         {
             self.viewport_targets.insert(key.into());
         }
-        let split = if matches!(visual, Visual::Builtin("SplitView")) {
+        let split = if matches!(visual, Visual::Builtin(ItemKind::SplitView)) {
             Some(split::Definition {
                 fill: xrack_mlir::split_fill_slot(op).map_err(|error| invalid(op, error))?,
                 panes: xrack_mlir::split_pane_names(op)
@@ -1477,7 +1489,7 @@ impl<'m> Loader<'m> {
         } else {
             None
         };
-        let stack_routes = matches!(visual, Visual::Builtin("StackView"))
+        let stack_routes = matches!(visual, Visual::Builtin(ItemKind::StackView))
             .then(|| children.iter().map(|page| page.id.to_string()).collect());
         let scene_plan = self
             .use_visual_plan
@@ -1494,7 +1506,9 @@ impl<'m> Loader<'m> {
             source: crate::live_inspect::Source::from_operation(op),
             media_source_file: matches!(
                 visual,
-                Visual::Builtin("MediaPlayer" | "SoundEffect" | "MeshLoader3D")
+                Visual::Builtin(
+                    ItemKind::MediaPlayer | ItemKind::SoundEffect | ItemKind::MeshLoader3D
+                )
             )
             .then(|| {
                 xrack_resources::visual::runtime_asset_source_file(op, &self.assets.entry_file)
@@ -1565,7 +1579,7 @@ impl<'m> Loader<'m> {
     }
 
     fn standard_list(&mut self, op: Op<'m>) -> Result<Option<StandardList>> {
-        if op.attribute("kind") != Some("StandardListView") {
+        if op.item_kind() != Some(ItemKind::StandardListView) {
             return Ok(None);
         }
         let model = op
@@ -2443,7 +2457,9 @@ impl<'m> Loader<'m> {
 }
 
 fn load_control(op: Op<'_>, name: &'static str, ty: Type) -> Result<Control> {
-    let kind_name = attribute(op, "kind")?;
+    let kind_name = op
+        .require_item_kind()
+        .map_err(|message| invalid(op, &message))?;
     let default = control_default(kind_name, name, &ty).ok_or_else(|| {
         invalid(
             op,

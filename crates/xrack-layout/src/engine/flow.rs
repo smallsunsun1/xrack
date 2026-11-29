@@ -3,6 +3,7 @@ use crate::{
     linear::{Axis, AxisInfo, Metrics, Padding},
     participates_in_flow,
 };
+use xrack_runtime::ItemKind;
 use xrack_runtime::{
     CrossAxisAlignment, FlexboxLayoutDirection, FlexboxLayoutWrap, LayoutAlignment, Node,
     Orientation, Value,
@@ -286,7 +287,7 @@ pub(crate) fn measure(node: &Node, available: Size, text: &mut impl TextMeasurer
     let flow = Flow::plan(node, inner, text);
     let padding = padding.size();
     let main_padding = flow.axis.extent(padding);
-    let minimum = if node.kind == "FlexboxLayout" {
+    let minimum = if node.kind == ItemKind::FlexboxLayout {
         flow.minimum_main + main_padding
     } else {
         0.0
@@ -296,7 +297,7 @@ pub(crate) fn measure(node: &Node, available: Size, text: &mut impl TextMeasurer
         ..AxisInfo::flexible((flow.main + main_padding).max(minimum))
     };
     let cross = flow.cross + flow.axis.other().extent(padding);
-    let cross = if node.kind == "FlexboxLayout" {
+    let cross = if node.kind == ItemKind::FlexboxLayout {
         AxisInfo::flexible(cross)
     } else {
         AxisInfo {

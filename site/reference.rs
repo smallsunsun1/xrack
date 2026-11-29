@@ -6,13 +6,12 @@ use xrack_ir::semantic::{
 };
 use xrack_syntax::ast::{Span, Type};
 use xrack_syntax::builtins::{
-    MESH_LOADER_OUTPUTS, POSITION_CHILD_METHOD, VIEWPORT_MOVE_METHODS, media_methods,
+    ItemKind, MESH_LOADER_OUTPUTS, POSITION_CHILD_METHOD, VIEWPORT_MOVE_METHODS, media_methods,
     mesh_loader_output_type, navigation_move_methods, scene_view_methods, scroll_bar_methods,
     text_editor_methods,
 };
 
 const TEMPLATE: &str = include_str!("reference-template.html");
-const ELEMENT_SOURCE: &str = include_str!("../crates/xrack-syntax/src/builtins.rs");
 const CATALOG: &str = include_str!("../crates/xrack-lsp/src/catalog.rs");
 const GUIDES: [(&str, &str, &str); 6] = [
     ("scene3d", "3D 场景", include_str!("../docs/scene3d.md")),
@@ -45,25 +44,8 @@ fn candidates(name: &str) -> Result<BTreeSet<&'static str>, String> {
 }
 
 fn elements() -> Result<BTreeSet<&'static str>, String> {
-    let list = ELEMENT_SOURCE
-        .split_once("    elements!(")
-        .and_then(|(_, rest)| rest.split_once("\n    )"))
-        .map(|(list, _)| list)
-        .ok_or("cannot read the shared built-in element registry")?;
     let mut entries = candidates("ELEMENTS")?;
-    let mut registered = 0;
-    for line in list.lines().map(str::trim).filter(|line| !line.is_empty()) {
-        let name = line
-            .trim_end_matches(',')
-            .strip_prefix('"')
-            .and_then(|name| name.strip_suffix('"'))
-            .ok_or_else(|| format!("invalid built-in registry entry: {line}"))?;
-        entries.insert(name);
-        registered += 1;
-    }
-    if registered == 0 {
-        return Err("the built-in element registry is empty".into());
-    }
+    entries.extend(ItemKind::BUILTINS.iter().copied().map(ItemKind::name));
     entries.retain(|kind| xrack_ir::semantic::is_builtin(kind));
     Ok(entries)
 }

@@ -105,7 +105,7 @@
 // CHECK: "xr.evaluate"([[MOTOR]])
 // CHECK: "xr.physics_function"{{.*}}value = "step"
 // CHECK: "xr.physics_function"{{.*}}value = "joint-position"
-// CHECK: "xr.element"() <{{.*}}kind = "SceneView3D"
+// CHECK: "xr.element"() <{{.*}}kind = #xr.item_kind<SceneView3D>
 // CHECK: "xr.bind"{{.*}}name = "physics-world"
 // CHECK: "xr.bind"{{.*}}name = "physics-debug"
 // CHECK: "xr.bind"{{.*}}name = "physics-debug-body"

@@ -1,3 +1,4 @@
+use crate::ItemKind;
 use crate::{ChangeSignal, ControlAction, InputRoute, Node, Property, RowKey, Value, VecModel};
 use std::{
     any::Any,
@@ -995,7 +996,7 @@ pub fn prepare_combo_input_with_draft(
 }
 
 pub fn choice_enabled(node: &Node, index: usize) -> bool {
-    if node.kind == "SearchField" {
+    if node.kind == ItemKind::SearchField {
         return crate::search_suggestion(node, index).is_some();
     }
     model(node).map_or_else(
@@ -1099,7 +1100,7 @@ pub struct ChoiceIdentity {
 }
 
 pub fn choice_identity(node: &Node, index: usize) -> Option<ChoiceIdentity> {
-    if node.kind == "SearchField" {
+    if node.kind == ItemKind::SearchField {
         return Some(ChoiceIdentity {
             label: crate::search_suggestion(node, index)?.to_owned(),
             record: None,

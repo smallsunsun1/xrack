@@ -1,5 +1,6 @@
 use super::{ArrangeContext, Item, ItemAction, ItemEvent, ItemPaint, ItemRef, MeasureContext};
 use crate::{DialGeometry, NavigationKey, Rect, Size, SliderGeometry, grid::Placement};
+use xrack_runtime::ItemKind;
 use xrack_runtime::{LayoutDirection, Node, Orientation, RangeAction, SliderInterval, SliderRange};
 
 pub(super) struct Slider {
@@ -53,7 +54,7 @@ impl Item for Slider {
                 .children
                 .iter()
                 .map(|child| {
-                    Placement::plain(if child.kind == "SliderHandle" {
+                    Placement::plain(if child.kind == ItemKind::SliderHandle {
                         geometry.thumb_bounds(0, fraction)
                     } else {
                         cx.layout.absolute_child(child, cx.bounds)

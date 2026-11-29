@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use unicode_bidi::BidiInfo;
 use unicode_segmentation::UnicodeSegmentation;
+use xrack_runtime::ItemKind;
 use xrack_runtime::{
     ChoiceIdentity, ComboOptionInput, ComboPopupHandle, LayoutDirection, Node, RowKey,
     choice_enabled, choice_identity, combo_count, combo_editable, combo_find_enabled_label,
@@ -440,7 +441,7 @@ impl ChoiceMenu<'_> {
 }
 
 fn popup_style(node: &Node) -> Option<&Node> {
-    (node.kind == "ComboBox")
+    (node.kind == ItemKind::ComboBox)
         .then(|| node.control_part("ComboPopup"))
         .flatten()
 }
@@ -643,7 +644,7 @@ fn geometry(
 #[derive(Clone, Debug)]
 pub(crate) struct ChoicePopup {
     pub target: Target,
-    kind: &'static str,
+    kind: ItemKind,
     highlight: Option<usize>,
     highlighted_value: Option<String>,
     highlighted_row: Option<RowKey>,
@@ -684,14 +685,14 @@ impl ChoicePan {
 impl ChoicePopup {
     pub(crate) fn artwork_dirty(&self, scene: &Node, layout: &LayoutNode) -> bool {
         self.node(scene, layout)
-            .and_then(|node| node.combo_option_renderer.as_ref())
+            .and_then(|node| node.combo_option_renderer())
             .is_some_and(|renderer| renderer.artwork_dirty())
     }
 
     pub fn open(target: Target, scene: &Node, layout: &LayoutNode) -> Option<Self> {
         static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
         let kind = scene.at_path(&target.path)?.kind;
-        if !matches!(kind, "ComboBox" | "SearchField") {
+        if !matches!(kind, ItemKind::ComboBox | ItemKind::SearchField) {
             return None;
         }
         let mut popup = Self {
@@ -706,7 +707,7 @@ impl ChoicePopup {
             session: NEXT_SESSION.fetch_add(1, Ordering::Relaxed),
         };
         let node = popup.node(scene, layout)?;
-        if node.kind == "SearchField" {
+        if node.kind == ItemKind::SearchField {
             return popup.reconcile(scene, layout).then_some(popup);
         }
         let current = combo_index(node);
@@ -728,7 +729,7 @@ impl ChoicePopup {
 
     pub(crate) fn mounted(&mut self, scene: &Node) {
         if let Some(node) = scene.at_path(&self.target.path) {
-            self.handle = node.combo_popup_handle.clone();
+            self.handle = node.combo_popup_handle();
             self.publish(node);
         }
     }
@@ -755,7 +756,7 @@ impl ChoicePopup {
             && self
                 .handle
                 .as_ref()
-                .is_none_or(|handle| item.node.combo_popup_handle.as_ref() == Some(handle)))
+                .is_none_or(|handle| item.node.combo_popup_handle().as_ref() == Some(handle)))
         .then_some(item)
     }
 
@@ -800,14 +801,14 @@ impl ChoicePopup {
             control: node,
             bounds: geo.bounds,
             layout_direction: geo.direction,
-            rows: if node.kind == "SearchField" {
+            rows: if node.kind == ItemKind::SearchField {
                 Cow::Borrowed(&search_suggestions(node)[range])
             } else {
                 combo_labels(node, range)
             },
             first,
             highlighted: self.highlighted(node),
-            selected: (node.kind == "ComboBox")
+            selected: (node.kind == ItemKind::ComboBox)
                 .then(|| combo_index(node))
                 .flatten(),
             font_size: geo.font_size,
@@ -837,7 +838,7 @@ impl ChoicePopup {
 
     fn highlighted(&self, node: &Node) -> Option<usize> {
         let index = self.highlight?;
-        if node.kind == "SearchField" {
+        if node.kind == ItemKind::SearchField {
             (search_suggestion(node, index) == self.highlighted_value.as_deref()
                 && self.highlighted_value.is_some())
             .then_some(index)
@@ -851,7 +852,7 @@ impl ChoicePopup {
     }
 
     fn highlight(&mut self, node: &Node, index: usize) {
-        if node.kind == "SearchField" {
+        if node.kind == ItemKind::SearchField {
             self.highlighted_value = search_suggestion(node, index).map(str::to_owned);
             self.highlight = self.highlighted_value.as_ref().map(|_| index);
         } else {
@@ -976,7 +977,7 @@ impl ChoicePopup {
 }
 
 fn choice_count(node: &Node) -> usize {
-    if node.kind == "SearchField" {
+    if node.kind == ItemKind::SearchField {
         search_suggestions(node).len()
     } else {
         combo_count(node)

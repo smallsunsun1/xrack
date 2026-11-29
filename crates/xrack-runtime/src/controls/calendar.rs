@@ -1,3 +1,4 @@
+use crate::ItemKind;
 use crate::{
     ControlAction, DialogRole, InputRoute, Node, Property, Value, VecModel,
     picker::{PickerSession, append_picker_dialog},
@@ -265,7 +266,8 @@ pub fn try_apply_calendar_action<E>(
     mut update: impl FnMut(CalendarUpdate) -> Result<(), E>,
 ) -> Result<bool, E> {
     let calendar = CalendarState::from_node(node);
-    let week_start = (node.kind == "MonthGrid").then(|| node.int("week-start").unwrap_or(1));
+    let week_start =
+        (node.kind == ItemKind::MonthGrid).then(|| node.int("week-start").unwrap_or(1));
     let Some((date, month)) = calendar.apply(action, week_start) else {
         return Ok(false);
     };
@@ -323,7 +325,7 @@ pub fn try_calendar_input_is_current<E>(
         if exclusions != DateBounds::from_node(node).exclusions || !input.is_current() {
             return Ok(false);
         }
-        if node.kind == "MonthGrid" {
+        if node.kind == ItemKind::MonthGrid {
             let mut read_current = |name, default| {
                 let date = read(name, default)?;
                 Ok(input.is_current().then_some(date))
@@ -386,8 +388,8 @@ pub fn calendar_input_is_current(
     .unwrap_or_else(|error| match error {})
 }
 
-pub fn is_calendar_control(kind: &str) -> bool {
-    matches!(kind, "Calendar" | "MonthGrid")
+pub fn is_calendar_control(kind: ItemKind) -> bool {
+    matches!(kind, ItemKind::Calendar | ItemKind::MonthGrid)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -491,12 +493,12 @@ impl CalendarState {
         let date = node.date("date").unwrap_or_default();
         let month = node.date("display-month");
         let bounds = DateBounds::from_node(node);
-        if matches!(node.kind, "MonthGrid" | "WeekNumberColumn") {
+        if matches!(node.kind, ItemKind::MonthGrid | ItemKind::WeekNumberColumn) {
             Self::for_month_grid(
                 date,
                 month.unwrap_or(date),
                 bounds,
-                node.kind == "MonthGrid" && node.boolean("fixed-month", false),
+                node.kind == ItemKind::MonthGrid && node.boolean("fixed-month", false),
             )
         } else {
             Self::with_bounds(date, month, bounds)
@@ -834,7 +836,7 @@ impl DatePopupState {
             return false;
         };
         let state = CalendarState::with_bounds(date, Some(month), bounds);
-        if node.kind != "Calendar" || CalendarState::from_node(node) != state {
+        if node.kind != ItemKind::Calendar || CalendarState::from_node(node) != state {
             return false;
         }
         let Some((selected, month)) = state.apply(action, None) else {

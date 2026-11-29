@@ -1,5 +1,6 @@
 use crate::{ActivationKey, Point, Target, pointer_events::PRESS_AND_HOLD_SLOP};
 use std::time::{Duration, Instant};
+use xrack_runtime::ItemKind;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum DelaySource {
@@ -68,7 +69,10 @@ pub(crate) struct ButtonHoldTiming {
 
 impl ButtonHoldTiming {
     pub fn from_node(node: &xrack_runtime::Node) -> Option<Self> {
-        if !matches!(node.kind, "Button" | "ToolButton" | "RoundButton") {
+        if !matches!(
+            node.kind,
+            ItemKind::Button | ItemKind::ToolButton | ItemKind::RoundButton
+        ) {
             return None;
         }
         if node.boolean("auto-repeat", false) {

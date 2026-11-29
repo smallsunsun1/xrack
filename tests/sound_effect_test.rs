@@ -17,9 +17,9 @@ fn tick(ui: &impl Component) {
     assert!(scene.find("confirmation").is_none());
     let layout = layout(&scene, Size::new(400.0, 310.0), &mut Text);
     let effects = WindowEffects::collect(&scene, &layout);
-    assert_eq!(effects.media.len(), 1);
+    assert_eq!(effects.media().count(), 1);
     let mut queue = MediaQueue::default();
-    queue.sync(effects.media);
+    queue.sync(effects.media());
     queue.advance(Instant::now());
 }
 

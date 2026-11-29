@@ -148,6 +148,52 @@ fn scrolling_table_with_model_updates() -> Result<(), Box<dyn std::error::Error>
 }
 
 #[test]
+fn headless_table_preparation_work_stays_bounded() -> Result<(), Box<dyn std::error::Error>> {
+    fn prepare<C: Component>(
+        backend: &str,
+        component: C,
+        model: VecModel<String>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mut ui = UiDriver::headless(component, VIEWPORT);
+        let mut timings = Vec::with_capacity(FRAMES);
+        for step in 0..WARMUP + FRAMES {
+            let started = Instant::now();
+            let sample = update_profile::measure(|| {
+                scroll(&mut ui);
+                update_visible(&mut ui, &model, step);
+            })
+            .ok_or("frame profiling scope is already in use")?;
+            let elapsed = milliseconds(started.elapsed());
+            assert!(
+                ui.node(GRID).children.len() <= 16,
+                "{backend} prepared too many rows"
+            );
+            assert!(sample.layout_runs <= 2, "{backend} repeated layout");
+            assert_eq!(sample.model_rows_scanned, 0, "{backend} scanned the model");
+            assert_eq!(sample.model_rows_cloned, 0, "{backend} cloned the model");
+            if step >= WARMUP {
+                timings.push(elapsed);
+            }
+        }
+        println!(
+            "{}",
+            serde_json::json!({
+                "mode": "headless_table",
+                "backend": backend,
+                "rows": ROW_COUNT,
+                "prepare_ms": percentiles(timings),
+            })
+        );
+        Ok(())
+    }
+
+    let (component, model) = aot();
+    prepare("aot", component, model)?;
+    let (component, model) = interpreted()?;
+    prepare("interpreter", component, model)
+}
+
+#[test]
 fn searching_text_keys_while_updating_one_row() -> Result<(), Box<dyn std::error::Error>> {
     let source = VecModel::from(
         (0..10_000)

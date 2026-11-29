@@ -209,7 +209,7 @@ fn transcript_gpu_benchmark() -> Result<(), Box<dyn std::error::Error>> {
         let followed_viewport = if streaming && follow_latest {
             let handle = scene
                 .find("transcript")
-                .and_then(|node| node.viewport_handle.clone())
+                .and_then(|node| node.viewport_handle())
                 .ok_or("missing transcript viewport")?;
             assert!(handle.has_bound_offset(Orientation::Vertical));
             // Layout clamps this request to the current end as the message grows.
@@ -2270,7 +2270,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
     if let Some(path) = std::env::var_os("XRACK_AGENT_SLASH_SNAPSHOT") {
         ui.set_draft("/".into());
         let source = ui.render_shared();
-        let handle = source.find("input").unwrap().focus_handle.as_ref().unwrap();
+        let handle = source.find("input").unwrap().focus_handle().unwrap();
         handle.publish(true, true);
         handle.publish_text_selection(1, 1..1, "");
         ui.set_slash_command_draft("/".into());
@@ -2319,7 +2319,7 @@ fn renders_a_workspace_with_sessions_and_a_centered_transcript()
         let caret = draft.len();
         ui.set_draft(draft.into());
         let source = ui.render_shared();
-        let handle = source.find("input").unwrap().focus_handle.as_ref().unwrap();
+        let handle = source.find("input").unwrap().focus_handle().unwrap();
         handle.publish(true, true);
         handle.publish_text_selection(caret, caret..caret, "");
         ui.set_file_mention_draft(draft.into());

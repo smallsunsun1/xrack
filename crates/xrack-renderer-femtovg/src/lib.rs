@@ -63,6 +63,7 @@ use xrack_layout::{
     ButtonContent, ComboCompletion, ImagePresentation, Interaction, LayoutNode, Point, Rect, Size,
     SpinGeometry, StackTransitions, TextMeasurer, TreeRowGeometry, corner_radii,
 };
+use xrack_runtime::ItemKind;
 use xrack_runtime::{
     Brush, Color as UiColor, ColorScheme, Component, GradientStop, Node, Orientation,
     StandardButtonKind, Value, button_text, combo_editable, group_index, is_window_overlay,
@@ -1754,7 +1755,7 @@ impl Renderer {
             transitions: None,
             ..frame
         };
-        let mut artwork = menu.control.combo_option_renderer.as_ref().map(|template| {
+        let mut artwork = menu.control.combo_option_renderer().map(|template| {
             template
                 .render_visible((0..menu.rows.len()).filter_map(|offset| menu.option_input(offset)))
                 .into_iter()
@@ -2091,7 +2092,7 @@ impl Renderer {
         let pressed = (is_button || item_delegate)
             && (input.is_pressed(path)
                 || node
-                    .button_press_handle
+                    .button_press_handle()
                     .as_ref()
                     .is_some_and(xrack_runtime::ButtonPressHandle::is_synthetic_pressed));
         let field = is_input || matches!(item_paint, ItemPaint::SpinEntry | ItemPaint::Combo);
@@ -2300,10 +2301,10 @@ impl Renderer {
             self.canvas.stroke_path(&path, &paint);
         }
         if matches!(item_paint, ItemPaint::Media) {
-            if let (Some(media), Some(frame)) = (&node.media, &node.media_frame) {
+            if let (Some(key), Some(frame)) = (node.media_key(), &node.media_frame) {
                 self.images.draw_video(
                     &mut self.canvas,
-                    media.key(),
+                    key,
                     frame,
                     bounds,
                     ImagePresentation::for_node(node, frame.size(), in_layout),
@@ -2413,7 +2414,7 @@ impl Renderer {
             }
         }
         if let (ItemPaint::Wheel { framed }, Some(wheel)) = (item_paint, &layout.tumbler) {
-            if framed || node.combo_option_renderer.is_none() {
+            if framed || node.combo_option_renderer().is_none() {
                 controls::tumbler_background(&mut self.canvas, theme, wheel, layout.enabled);
             }
             let input = Interaction::default();
@@ -2853,7 +2854,7 @@ impl Renderer {
         let paint = item_paint(node);
         if matches!(paint, ItemPaint::RangeSlider)
             && Node::RANGE_HANDLE_PARTS
-                .iter()
+                .into_iter()
                 .any(|kind| node.control_part(kind).is_some())
         {
             return self.paint_custom_range_thumbs(node, layout, path, frame);
@@ -3426,7 +3427,7 @@ impl Renderer {
             phase,
         );
         for kind in Node::PROGRESS_PARTS {
-            let moving = kind == "ProgressFill";
+            let moving = kind == ItemKind::ProgressFill;
             let bounds = if moving { fill } else { layout.bounds };
             let drawn = if let Some((slot, part, item)) = layout
                 .children_in_paint_order(node)
@@ -3695,7 +3696,7 @@ impl Renderer {
                     .flatten();
                 if let Some((slot, part, item)) = replacement {
                     path.push(slot);
-                    let slot_bounds = if kind == "ScrollThumb" {
+                    let slot_bounds = if kind == ItemKind::ScrollThumb {
                         bar.thumb
                     } else {
                         bar.track
@@ -3706,7 +3707,7 @@ impl Renderer {
                         });
                     path.pop();
                     painted?;
-                } else if kind == "ScrollThumb" {
+                } else if kind == ItemKind::ScrollThumb {
                     range::scroll_thumb(
                         &mut self.canvas,
                         theme,

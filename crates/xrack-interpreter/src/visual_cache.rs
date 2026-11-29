@@ -4,6 +4,7 @@ use xrack_mlir::{
     OperationRef, ValueRef, VisualCacheGroup, VisualCacheKey, scene_children, visual_cache_operand,
 };
 use xrack_resources::visual::indexed_visual_bindings;
+use xrack_syntax::builtins::ItemKind;
 
 type Scope<'m> = Option<&'m str>;
 type Key<'m> = VisualCacheKey<ValueRef<'m>>;
@@ -96,8 +97,8 @@ impl<'m> VisualBindings<'m> {
         }
         // Action and timer definitions are outside the ordinary scene slots.
         if matches!(
-            element.attribute("kind"),
-            Some("Action" | "Timer" | "FrameAnimation")
+            element.item_kind(),
+            Some(ItemKind::Action | ItemKind::Timer | ItemKind::FrameAnimation)
         ) {
             self.index_scene(element, None);
         }

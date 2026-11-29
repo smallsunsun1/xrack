@@ -772,7 +772,7 @@ let scene = ui.render();
 
 ### CustomItem
 
-在 Rust 应用初始化时用 `register_custom_item` 注册实现，并在 UI 线程保留注册对象。随后在 `.xr` 里声明对应的 `CustomItem`。同一个实现可供 Rust AOT 和解释器实例使用。
+在 Rust 应用初始化时用 `register_custom_item_factory` 注册构造函数，并在 UI 线程保留注册对象。随后在 `.xr` 里声明对应的 `CustomItem`。Rust AOT 和解释器会按元素创建独立的 Rust 对象，场景和布局更新会沿用该对象。无状态实现也可以通过 `register_custom_item` 注册一个共享对象。
 
 ```xr
 meter := CustomItem {
@@ -786,7 +786,7 @@ meter := CustomItem {
 ```rust
 use xrack::{
     Color, CustomItem, CustomItemContext, CustomItemData, CustomItemDrawing,
-    CustomItemRect, register_custom_item,
+    CustomItemRect, register_custom_item_factory,
 };
 
 struct LevelMeter;
@@ -807,12 +807,12 @@ impl CustomItem for LevelMeter {
     }
 }
 
-let _meter = register_custom_item("level-meter", LevelMeter)?;
+let _meter = register_custom_item_factory("level-meter", || LevelMeter)?;
 ```
 
 - `measure` 提供首选尺寸，`baseline` 提供文字基线，`arrange` 可以调整子项的局部位置，子项显式声明的锚点随后应用。`contains` 定义局部命中形状，按下和捕获期间的 `inside` 共用该判定。
 - 绘制使用矩形、折线、多边形、图像和文字命令。实例上下文提供局部可见范围、布置边界和实例 ID。在 `changed` 中可观测挂载、位置或可见范围变化和卸载。列表中使用命名组件作 delegate 可为每行创建自己的控件实例。
-- Rust `event` 可接收指针、键盘、滚轮、焦点和激活事件。组件可用 `pointer-event`、`key-pressed`、`scroll-event` 和 `clicked` 绑定自己的行为。可聚焦的按钮角色也支持键盘和无障碍激活。`role` 可声明图像或分组角色。
+- Rust `event_mut` 可在独立实例上处理指针、键盘、滚轮、焦点和激活事件，`changed_mut` 可在生命周期回调中更新 Rust 字段。共享对象沿用 `event` 和 `changed`。组件可用 `pointer-event`、`key-pressed`、`scroll-event` 和 `clicked` 绑定自己的行为。可聚焦的按钮角色也支持键盘和无障碍激活。`role` 可声明图像或分组角色。
 - 数据和 `revision` 可通过 `.xr` 绑定更新。`update_effects` 声明这次属性变更是否需要布局，默认重新布局。Rust 状态变化时，用 `ctx.request_update(CustomItemUpdate::Paint)` 请求只重绘，用 `Layout` 请求重新测量和布置。可以保留 `ctx.updater()` 从同一 UI 线程稍后调度更新。
 
 运行 `bazel run //examples/layout:layout -- --native-item` 体验 Rust 注册的原生控件，点击或使用键盘调整读数。

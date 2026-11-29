@@ -166,7 +166,11 @@ impl ImagePlaybackSlot {
         self.0.get(Sample::default).source.frame_count() as i64
     }
 
-    pub fn populate(&self, node: &mut Node, finished: impl Fn() -> bool + 'static) {
+    pub fn populate(
+        &self,
+        node: &mut Node,
+        finished: impl Fn() -> bool + 'static,
+    ) -> Rc<ImagePlaybackRegistration> {
         let config = Playback::from_node(node);
         let sample = self.0.get(Sample::default);
         let frame = if config.playing && sample.source == config.source {
@@ -176,11 +180,11 @@ impl ImagePlaybackSlot {
         };
         node.properties
             .insert("current-frame", (frame as i64).into());
-        node.image_playback = Some(Rc::new(ImagePlaybackRegistration {
+        Rc::new(ImagePlaybackRegistration {
             sample: self.0.clone(),
             config,
             finished: Rc::new(finished),
-        }));
+        })
     }
 }
 

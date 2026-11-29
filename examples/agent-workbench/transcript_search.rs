@@ -1,6 +1,7 @@
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
+use xrack_runtime::ItemKind;
 use xrack_runtime::{Color, Component, Node, ScrollAction, StyledRun, StyledText, TextStyle};
 
 pub struct Section {
@@ -236,7 +237,7 @@ pub fn reveal_section(
     let scene = component.render_shared();
     let Some(viewport) = scene
         .find("transcript")
-        .and_then(|node| node.viewport_handle.as_ref())
+        .and_then(|node| node.viewport_handle())
     else {
         return false;
     };
@@ -247,7 +248,7 @@ pub fn reveal_section(
         if !node.is_visible() {
             return 0;
         }
-        if node.kind == "StyledText" {
+        if node.kind == ItemKind::StyledText {
             return 1;
         }
         node.materialized_children()
@@ -257,7 +258,7 @@ pub fn reveal_section(
     let Some(messages) = rows
         .children
         .iter()
-        .find(|node| node.kind == "VerticalLayout")
+        .find(|node| node.kind == ItemKind::VerticalLayout)
     else {
         return false;
     };

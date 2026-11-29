@@ -1,4 +1,5 @@
 use crate::{Element, Error, Instance, Result, Visual};
+use xrack_runtime::ItemKind;
 use xrack_runtime::{
     Color, ColorPopupState, ControlAction, Date, DateBounds, DatePopupState, DialogRole, Font,
     FontPopupState, Node, RangeAction, Time, TimePickerOptions, TimePopupState, Value,
@@ -14,10 +15,10 @@ pub(crate) enum State {
 impl State {
     pub(crate) fn new(element: &Element) -> Self {
         match element.visual {
-            Visual::Builtin("DatePickerPopup") => Self::Date(DatePopupState::default()),
-            Visual::Builtin("TimePickerPopup") => Self::Time(TimePopupState::default()),
-            Visual::Builtin("ColorPickerPopup") => Self::Color(ColorPopupState::default()),
-            Visual::Builtin("FontPickerPopup") => Self::Font(FontPopupState::default()),
+            Visual::Builtin(ItemKind::DatePickerPopup) => Self::Date(DatePopupState::default()),
+            Visual::Builtin(ItemKind::TimePickerPopup) => Self::Time(TimePopupState::default()),
+            Visual::Builtin(ItemKind::ColorPickerPopup) => Self::Color(ColorPopupState::default()),
+            Visual::Builtin(ItemKind::FontPickerPopup) => Self::Font(FontPopupState::default()),
             _ => unreachable!("picker control"),
         }
     }
@@ -177,7 +178,7 @@ impl Instance {
         node: &Node,
         input: Input<'_>,
     ) -> Result<bool> {
-        if matches!(element.visual, Visual::Builtin("TimePicker")) {
+        if matches!(element.visual, Visual::Builtin(ItemKind::TimePicker)) {
             let ([slot], Input::Control(action, route)) = (tail, input) else {
                 return Ok(false);
             };
@@ -244,7 +245,9 @@ impl Instance {
         text: &str,
         input: xrack_runtime::InputRoute<'_>,
     ) -> Result<bool> {
-        if tail != [0, 0, 0, 1] || !matches!(element.visual, Visual::Builtin("ColorPickerPopup")) {
+        if tail != [0, 0, 0, 1]
+            || !matches!(element.visual, Visual::Builtin(ItemKind::ColorPickerPopup))
+        {
             return Ok(false);
         }
         let state = self.picker_state(element);

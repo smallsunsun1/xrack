@@ -4,6 +4,7 @@ use crate::{
 };
 use femtovg::{Canvas, LineCap, Paint, Path, Solidity, renderer::WGPURenderer};
 use xrack_layout::{DialGeometry, LayoutNode, Point, Rect, ScrollBarGeometry, SliderGeometry};
+use xrack_runtime::ItemKind;
 use xrack_runtime::{Color, IndicatorState, Node, Orientation, SliderInterval, SliderRange};
 
 fn capsule(canvas: &mut Canvas<WGPURenderer>, bounds: Rect, tint: Color) {
@@ -168,7 +169,7 @@ pub(crate) fn interval(
     );
     // With replacements, the renderer paints both thumbs in one stacking order.
     if Node::RANGE_HANDLE_PARTS
-        .iter()
+        .into_iter()
         .any(|kind| node.control_part(kind).is_some())
     {
         return;
@@ -289,7 +290,7 @@ pub(crate) fn indicator(
         IndicatorState::Determinate(progress) => (progress as f32, None),
         IndicatorState::Indeterminate => (0.27, phase),
     };
-    if node.kind == "ProgressIndicator" {
+    if node.kind == ItemKind::ProgressIndicator {
         progress_track(canvas, theme, node, bounds);
         let fill =
             xrack_layout::progress_fill_bounds(bounds, layout.layout_direction, state, motion);
@@ -298,7 +299,7 @@ pub(crate) fn indicator(
     let foreground = indicator_foreground(theme, node, layout.enabled);
     let track = node
         .color("track-color")
-        .unwrap_or(if node.kind == "BusyIndicator" {
+        .unwrap_or(if node.kind == ItemKind::BusyIndicator {
             Color(0)
         } else {
             theme.role(Role::Track)

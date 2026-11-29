@@ -20,6 +20,7 @@ import media_bundles
 
 ROOT = bundles.ROOT
 CRATES = (
+    "xrack-syntax",
     "xrack-runtime",
     "xrack-assets",
     "xrack-layout",
@@ -27,7 +28,6 @@ CRATES = (
     "xrack-renderer-femtovg",
     "xrack-media",
     "xrack-platform-winit",
-    "xrack-syntax",
     "xrack-scene-import",
     "xrack-ir",
     "xrack-mlir",
@@ -37,8 +37,8 @@ CRATES = (
     "xrack-build",
 )
 BOOTSTRAP_CRATES = (
-    "xrack-runtime", "xrack-assets", "xrack-layout", "xrack-testing",
-    "xrack-renderer-femtovg", "xrack-syntax", "xrack-scene-import",
+    "xrack-syntax", "xrack-runtime", "xrack-assets", "xrack-layout",
+    "xrack-testing", "xrack-renderer-femtovg", "xrack-scene-import",
 )
 
 

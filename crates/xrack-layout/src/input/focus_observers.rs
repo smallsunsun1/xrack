@@ -1,57 +1,75 @@
 use crate::{Interaction, LayoutNode, Target};
 use xrack_runtime::{
-    Component, FocusEvent, FocusHandle, FocusReason, Node, combo_editable, is_text_input,
+    Component, FocusEvent, FocusReason, FocusTarget, Node, combo_editable, is_text_input,
 };
 
 pub(crate) struct FocusEntry {
     pub target: Target,
-    pub handle: FocusHandle,
+    pub focus: FocusTarget,
     pub direct: bool,
 }
 
 pub struct FocusDelivery {
     target: Target,
-    handle: FocusHandle,
+    focus: FocusTarget,
     pub event: FocusEvent,
 }
 
 impl FocusDelivery {
     pub fn apply(self, component: &mut impl Component, scene: &Node) -> bool {
+        self.apply_in(component, scene, None)
+    }
+
+    fn apply_in(
+        self,
+        component: &mut impl Component,
+        scene: &Node,
+        frame: Option<&crate::PreparedFrame>,
+    ) -> bool {
+        let Some(handle) = self.focus.resolve() else {
+            return false;
+        };
         let path = &self.target.path;
         let same_target = |path| {
             scene.row_key_at(path) == self.target.row_key
                 && scene
                     .at_path(path)
-                    .is_some_and(|node| node.focus_handle.as_ref() == Some(&self.handle))
+                    .is_some_and(|node| node.focus_target() == Some(&self.focus))
         };
         if same_target(path) {
             let delivered = component.focus_event_at(scene, path, self.event);
             if matches!(self.event, FocusEvent::Lost(_)) && !delivered {
-                self.handle.discard_editor_changes();
+                handle.discard_editor_changes();
             }
             return delivered;
         }
-        if matches!(self.event, FocusEvent::Lost(_)) && self.handle.has_editor_changes() {
-            if let Some(moved) = editor_path(scene, &self.handle, &mut Vec::new())
+        if matches!(self.event, FocusEvent::Lost(_)) && handle.has_editor_changes() {
+            let moved = match frame {
+                Some(frame) if self.target.mounted_item().is_some() => frame
+                    .resolve_target(&self.target)
+                    .map(|item| item.path.into_owned()),
+                _ => editor_path(scene, &self.focus, &mut Vec::new()),
+            };
+            if let Some(moved) = moved
                 && same_target(&moved)
                 && component.focus_event_at(scene, &moved, self.event)
             {
                 return true;
             }
-            self.handle.discard_editor_changes();
+            handle.discard_editor_changes();
         }
         false
     }
 }
 
 // If a model moved the old editor, match its owning instance before delivering loss.
-fn editor_path(node: &Node, handle: &FocusHandle, path: &mut Vec<usize>) -> Option<Vec<usize>> {
-    if node.focus_handle.as_ref() == Some(handle) {
+fn editor_path(node: &Node, focus: &FocusTarget, path: &mut Vec<usize>) -> Option<Vec<usize>> {
+    if node.focus_target() == Some(focus) {
         return Some(path.clone());
     }
     node.materialized_children().find_map(|(index, child)| {
         path.push(index);
-        let result = editor_path(child, handle, path);
+        let result = editor_path(child, focus, path);
         path.pop();
         result
     })
@@ -65,6 +83,20 @@ pub struct FocusObservers {
 }
 
 impl FocusObservers {
+    /// Publish focus and deliver callbacks in the same prepared frame.
+    pub fn publish_frame(
+        &mut self,
+        input: &mut Interaction,
+        component: &mut impl Component,
+        frame: &crate::PreparedFrame,
+        active: bool,
+    ) {
+        input.sync_editor(frame.scene());
+        for event in self.sync(input, frame.scene(), frame.layout(), active) {
+            event.apply_in(component, frame.scene(), Some(frame));
+        }
+    }
+
     pub fn sync(
         &mut self,
         input: &Interaction,
@@ -88,15 +120,17 @@ impl FocusObservers {
         let mut send = |entry: &FocusEntry, event| {
             events.push(FocusDelivery {
                 target: entry.target.clone(),
-                handle: entry.handle.clone(),
+                focus: entry.focus.clone(),
                 event,
             })
         };
         for old in previous.iter().rev() {
-            let replacement = self.entries.iter().find(|entry| entry.handle == old.handle);
+            let Some(handle) = old.focus.resolve() else {
+                continue;
+            };
+            let replacement = self.entries.iter().find(|entry| entry.focus == old.focus);
             if old.direct && !replacement.is_some_and(|entry| entry.direct) {
-                if let Some((editor, node)) =
-                    input.retained_editor_for(scene, &old.target, &old.handle)
+                if let Some((editor, node)) = input.retained_editor_for(scene, &old.target, &handle)
                 {
                     let text = xrack_runtime::text_input_value(node);
                     let range = editor.selection(text);
@@ -105,16 +139,15 @@ impl FocusObservers {
                     } else {
                         &text[range.clone()]
                     };
-                    old.handle
-                        .publish_text_selection(editor.caret(text), range, selected);
-                    old.handle.publish_text_commands(Default::default());
+                    handle.publish_text_selection(editor.caret(text), range, selected);
+                    handle.publish_text_commands(Default::default());
                 } else {
-                    old.handle.clear_text_state();
+                    handle.clear_text_state();
                 }
                 send(replacement.unwrap_or(old), FocusEvent::Lost(reason));
             }
             if replacement.is_none() {
-                old.handle.publish(false, false);
+                handle.publish(false, false);
                 send(
                     old,
                     FocusEvent::Within {
@@ -125,8 +158,11 @@ impl FocusObservers {
             }
         }
         for entry in &self.entries {
-            let old = previous.iter().find(|old| old.handle == entry.handle);
-            entry.handle.publish(entry.direct, true);
+            let Some(handle) = entry.focus.resolve() else {
+                continue;
+            };
+            let old = previous.iter().find(|old| old.focus == entry.focus);
+            handle.publish(entry.direct, true);
             if old.is_none() {
                 send(
                     entry,
@@ -146,24 +182,26 @@ impl FocusObservers {
 
     #[doc(hidden)]
     pub fn sync_text_editor(&self, input: &Interaction, scene: &Node) {
-        let Some(entry) = self.entries.iter().find(|entry| {
-            entry.direct
-                && (entry.handle.observes_text_selection()
-                    || entry.handle.observes_text_commands()
-                    || entry.handle.has_editor_changes())
+        let Some(entry) = self.entries.iter().find(|entry| entry.direct) else {
+            return;
+        };
+        let Some(handle) = entry.focus.resolve().filter(|handle| {
+            handle.observes_text_selection()
+                || handle.observes_text_commands()
+                || handle.has_editor_changes()
         }) else {
             return;
         };
         let Some(node) = entry.target.node_in(scene) else {
-            entry.handle.clear_text_state();
+            handle.clear_text_state();
             return;
         };
         if !is_text_input(node.kind) && !combo_editable(node) && !node.selectable_styled_text() {
-            entry.handle.discard_editor_changes();
-            entry.handle.clear_text_state();
+            handle.discard_editor_changes();
+            handle.clear_text_state();
             return;
         }
-        if !entry.handle.observes_text_commands() && !entry.handle.observes_text_selection() {
+        if !handle.observes_text_commands() && !handle.observes_text_selection() {
             return;
         }
         let text = input.editor_value(node);
@@ -171,32 +209,32 @@ impl FocusObservers {
             || (text.len(), text.len()..text.len()),
             |editor| (editor.caret(&text), editor.selection(&text)),
         );
-        if entry.handle.observes_text_commands() {
-            entry
-                .handle
-                .publish_text_commands(input.text_command_availability(
-                    scene,
-                    &entry.target,
-                    node,
-                    &text,
-                    !range.is_empty(),
-                ));
+        if handle.observes_text_commands() {
+            handle.publish_text_commands(input.text_command_availability(
+                scene,
+                &entry.target,
+                node,
+                &text,
+                !range.is_empty(),
+            ));
         }
-        if entry.handle.observes_text_selection() {
+        if handle.observes_text_selection() {
             let selected = if node.is_password() {
                 ""
             } else {
                 &text[range.clone()]
             };
-            entry.handle.publish_text_selection(caret, range, selected);
+            handle.publish_text_selection(caret, range, selected);
         }
     }
 
     pub fn clear(&mut self) {
         for entry in self.entries.drain(..) {
-            entry.handle.publish(false, false);
-            entry.handle.clear_text_state();
-            entry.handle.discard_editor_changes();
+            if let Some(handle) = entry.focus.resolve() {
+                handle.publish(false, false);
+                handle.clear_text_state();
+                handle.discard_editor_changes();
+            }
         }
         self.active = false;
     }
@@ -205,7 +243,7 @@ impl FocusObservers {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use xrack_runtime::VecModel;
+    use xrack_runtime::{FocusHandle, VecModel};
 
     #[derive(Default)]
     struct Recorder(Vec<Vec<usize>>);
@@ -224,8 +262,7 @@ mod tests {
                 return false;
             };
             if !editor
-                .focus_handle
-                .as_ref()
+                .focus_handle()
                 .is_some_and(|handle| handle.take_editor_changes("edited"))
             {
                 return false;
@@ -236,19 +273,36 @@ mod tests {
     }
 
     #[test]
+    fn observed_target_rejects_a_replacement_at_the_same_path() {
+        let old = FocusHandle::default();
+        let current = FocusHandle::default();
+        let mut node = Node::new("LineEdit", Some("editor"));
+        node.set_focus_handle(&old);
+        let target = Target::from_node(Vec::new(), &node, true, None);
+        assert!(target.node_in(&node).is_some());
+        drop(old);
+        assert!(target.node_in(&node).is_none());
+
+        node.set_focus_handle(&current);
+        assert!(target.node_in(&node).is_none());
+        assert!(
+            Target::from_node(Vec::new(), &node, true, None)
+                .node_in(&node)
+                .is_some()
+        );
+    }
+
+    #[test]
     fn editing_loss_follows_the_moved_editor_and_discards_a_removed_editor() {
         let model = VecModel::from(vec![0_i64, 1]);
         let mut scene = Node::new("Window", None);
         let handle = FocusHandle::default();
+        let other = FocusHandle::default();
         for index in 0..2 {
             let mut row = Node::new("ListRow", None);
             row.set_row_key(model.row_key(index));
             let mut editor = Node::new("LineEdit", Some("editor"));
-            editor.focus_handle = Some(if index == 0 {
-                handle.clone()
-            } else {
-                FocusHandle::default()
-            });
+            editor.set_focus_handle(if index == 0 { &handle } else { &other });
             row.children.push(editor);
             scene.children.push(row);
         }
@@ -261,7 +315,12 @@ mod tests {
             );
             FocusDelivery {
                 target,
-                handle: handle.clone(),
+                focus: scene
+                    .at_path(&path)
+                    .unwrap()
+                    .focus_target()
+                    .unwrap()
+                    .clone(),
                 event: FocusEvent::Lost(FocusReason::TabNavigation),
             }
         };

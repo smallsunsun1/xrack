@@ -13,10 +13,7 @@ pub struct ScaleRotateTarget {
 
 impl ScaleRotateTarget {
     pub(crate) fn new(scene: &Node, path: &[usize]) -> Option<Self> {
-        let handle = scene
-            .interactive_at_path(path)?
-            .scale_rotate_handle
-            .clone()?;
+        let handle = scene.interactive_at_path(path)?.scale_rotate_handle()?;
         Some(Self {
             path: path.to_vec(),
             handle,
@@ -33,7 +30,8 @@ impl ScaleRotateTarget {
                 .is_none_or(|capture| capture.is_attached(scene, layout))
             && scene
                 .interactive_at_path(&self.path)
-                .and_then(|node| node.scale_rotate_handle.as_ref())
+                .and_then(|node| node.scale_rotate_handle())
+                .as_ref()
                 == Some(&self.handle)
     }
 

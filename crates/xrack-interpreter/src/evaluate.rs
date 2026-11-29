@@ -6,6 +6,7 @@ use std::{
     cell::{Cell, OnceCell, RefCell},
     rc::Weak,
 };
+use xrack_runtime::ItemKind;
 use xrack_runtime::{
     Brush, CallbackSlot, Component, ComponentLifetime, ControlAction, DragEvent, EffectfulCallback,
     EventResult, FocusEvent, GradientStop, ImagePlaybackSlot, InputProperty, InputRoute, Length,
@@ -458,7 +459,7 @@ impl Program {
         let sampling_navigation_page = instance.0.row.as_ref().is_some_and(|row| row.sampled)
             && matches!(
                 root.visual,
-                Visual::Builtin("SwipePage" | "Tab" | "StackItem")
+                Visual::Builtin(ItemKind::SwipePage | ItemKind::Tab | ItemKind::StackItem)
             );
         let result = if sampling_navigation_page {
             Ok(())
@@ -730,7 +731,7 @@ impl Instance {
     /// Get the current declared candidate of a Loader in this component.
     pub fn loader_item(&self, id: &str) -> Option<xrack_runtime::LoaderItem<Self>> {
         fn find<'a>(element: &'a Element, id: &str) -> Option<&'a Element> {
-            if matches!(element.visual, Visual::Builtin("Loader"))
+            if matches!(element.visual, Visual::Builtin(ItemKind::Loader))
                 && (element.id.as_ref() == id || element.key == "root" && id == "root")
             {
                 return Some(element);
@@ -2926,7 +2927,7 @@ impl Instance {
                 Ok(owner
                     .control_value(control, &member.name)?
                     .unwrap_or_else(|| {
-                        if matches!(control.visual, Visual::Builtin("SpinBox")) {
+                        if matches!(control.visual, Visual::Builtin(ItemKind::SpinBox)) {
                             Value::Int(0)
                         } else {
                             Value::Float(0.0)
@@ -3224,7 +3225,7 @@ impl Instance {
         template: &Element,
         columns: &xrack_runtime::TableColumnWindow,
     ) -> Result<Node> {
-        if matches!(template.visual, Visual::Builtin("TableRow")) {
+        if matches!(template.visual, Visual::Builtin(ItemKind::TableRow)) {
             self.0
                 .table_columns
                 .get_or_init(Default::default)
@@ -3291,7 +3292,7 @@ impl Instance {
 
     fn render_combo(&self, element: &Element, combo: &RecordCombo, node: &mut Node) -> Result<()> {
         let items = self.combo_items(element, combo)?;
-        if matches!(node.kind, "Tumbler" | "PathView") {
+        if matches!(node.kind, ItemKind::Tumbler | ItemKind::PathView) {
             items.populate_tumbler(node);
         } else {
             items.populate_scene(node);
@@ -3303,7 +3304,10 @@ impl Instance {
         use xrack_runtime::{ComboStateModel, VecModel};
         let model = if let Some(combo) = &element.record_combo {
             let items = self.combo_items(element, combo)?;
-            if matches!(element.visual, Visual::Builtin("Tumbler" | "PathView")) {
+            if matches!(
+                element.visual,
+                Visual::Builtin(ItemKind::Tumbler | ItemKind::PathView)
+            ) {
                 ComboStateModel::Tumbler(items)
             } else {
                 ComboStateModel::Records(items)
@@ -3559,8 +3563,10 @@ impl Instance {
             .entry(element.key.clone())
             .or_insert_with(|| {
                 Rc::new(match element.visual {
-                    Visual::Builtin("MonthGrid") => calendar::State::Cells(Default::default()),
-                    Visual::Builtin("Tumbler" | "PathView") => {
+                    Visual::Builtin(ItemKind::MonthGrid) => {
+                        calendar::State::Cells(Default::default())
+                    }
+                    Visual::Builtin(ItemKind::Tumbler | ItemKind::PathView) => {
                         calendar::State::Tumbler(Default::default())
                     }
                     _ => unreachable!("calendar control"),
@@ -3602,7 +3608,10 @@ impl Instance {
             return cache
                 .get_or_init(|| {
                     self.render_element_or_repeat(element, true)
-                        .map(Node::into_shared)
+                        .map(|mut node| {
+                            node.clear_item_mounts();
+                            node.into_shared()
+                        })
                 })
                 .clone();
         }
@@ -3617,7 +3626,8 @@ impl Instance {
                 return Ok(Node::hidden());
             }
             if let Some(count) = repeat.static_count {
-                let template = self.render_element_body(element, include_children, None)?;
+                let mut template = self.render_element_body(element, include_children, None)?;
+                template.clear_item_mounts();
                 return Ok(xrack_runtime::static_repeat_scene(
                     template,
                     count,
@@ -3695,6 +3705,9 @@ impl Instance {
             }
         };
         node.set_owned_id((!element.id.is_empty()).then(|| element.id.clone()));
+        if self.0.row.as_ref().is_none_or(|row| row.mounted) {
+            node.set_item_mount(self.0.binding_lifetime.item_mounts(), &element.key);
+        }
         let selection = element
             .render_selector
             .map(|index| self.render_selection(index))
@@ -3706,22 +3719,24 @@ impl Instance {
         }
         self.populate_layout_handles(element, &mut node)?;
         match element.visual {
-            Visual::Builtin("TouchArea" | "CustomItem") => {
-                node.pointer_handle = Some(self.pointer_handle(element));
-                node.scroll_event_handler =
-                    node.kind == "CustomItem" || element.handlers.contains_key("scroll-event");
-                if node.kind == "CustomItem" {
+            Visual::Builtin(ItemKind::TouchArea | ItemKind::CustomItem) => {
+                node.set_pointer_handle(Some(self.pointer_handle(element)));
+                node.scroll_event_handler = node.kind == ItemKind::CustomItem
+                    || element.handlers.contains_key("scroll-event");
+                if node.kind == ItemKind::CustomItem {
                     node.key_handlers = xrack_runtime::KeyPhase::Pressed.mask()
                         | xrack_runtime::KeyPhase::Released.mask();
                     node.observe_custom_item_updates();
                 }
             }
-            Visual::Builtin("HoverHandler") => node.hover_handle = Some(self.hover_handle(element)),
-            Visual::Builtin("SwipeGestureHandler") => {
-                node.swipe_handle = Some(self.0.gestures.swipe(&element.key));
+            Visual::Builtin(ItemKind::HoverHandler) => {
+                node.set_hover_handle(Some(self.hover_handle(element)))
             }
-            Visual::Builtin("ScaleRotateGestureHandler") => {
-                node.scale_rotate_handle = Some(self.0.gestures.scale_rotate(&element.key));
+            Visual::Builtin(ItemKind::SwipeGestureHandler) => {
+                node.set_swipe_handle(Some(self.0.gestures.swipe(&element.key)));
+            }
+            Visual::Builtin(ItemKind::ScaleRotateGestureHandler) => {
+                node.set_scale_rotate_handle(Some(self.0.gestures.scale_rotate(&element.key)));
             }
             _ => {}
         }
@@ -3731,21 +3746,24 @@ impl Instance {
             node.press_and_hold_handler = true;
         }
         if let Some(handle) = self.0.focus.get(&element.key) {
-            node.focus_handle = Some(handle.clone());
+            node.set_focus_handle(handle);
         }
         if let Some(handle) = self.0.button_presses.get(&element.key) {
-            node.button_press_handle = Some(handle.clone());
+            node.set_button_press_handle(Some(handle.clone()));
         }
         if let Some(handle) = self.0.combo_popups.get(&element.key) {
-            node.combo_popup_handle = Some(handle.clone());
+            node.set_combo_popup_handle(Some(handle.clone()));
         }
         if let Some(handle) = self.0.range_positions.get(&element.key) {
-            node.range_position_handle = Some(handle.clone());
+            node.set_range_position_handle(Some(handle.clone()));
         }
         if let Some(target) = &element.initial_focus {
-            node.initial_focus = Some(self.focus_handle(target)?);
+            node.set_initial_focus(&self.focus_handle(target)?);
         }
-        if matches!(element.visual, Visual::Builtin("FocusScope" | "CustomItem")) {
+        if matches!(
+            element.visual,
+            Visual::Builtin(ItemKind::FocusScope | ItemKind::CustomItem)
+        ) {
             node.key_handlers |= xrack_runtime::KeyPhase::ALL
                 .iter()
                 .filter(|phase| element.handlers.contains_key(phase.handler()))
@@ -3762,13 +3780,13 @@ impl Instance {
         let mut follow_authored_model = false;
         for binding in &element.bindings {
             let name = binding.name;
-            if xrack_syntax::builtins::text_submission_rule(node.kind, name)
+            if xrack_syntax::builtins::item_text_submission_rule(node.kind, name)
                 || element.state_bindings.contains_key(name)
                 || element.control(name).is_some()
             {
                 continue;
             }
-            if matches!(node.kind, "Tumbler" | "PathView") && name == "model" {
+            if matches!(node.kind, ItemKind::Tumbler | ItemKind::PathView) && name == "model" {
                 if let Some(items) = self.tumbler_items(element)? {
                     node.set_tumbler_items(items);
                 }
@@ -3778,12 +3796,12 @@ impl Instance {
             let value = self.evaluate(&binding.expression, &[])?;
             if is_instance {
                 node.set_instance_layout_property(name, scene_value(value));
-            } else if node.kind == "ComboBox" && name == "model" {
+            } else if node.kind == ItemKind::ComboBox && name == "model" {
                 let Value::StringModel(model) = value else {
                     return Err(evaluation("expected a string ComboBox model"));
                 };
                 node.set_string_combo_model(model);
-            } else if node.kind == "SceneView3D" && name == "model" {
+            } else if node.kind == ItemKind::SceneView3D && name == "model" {
                 let model = match value {
                     Value::RecordList(model) => {
                         follow_authored_model = true;
@@ -3797,7 +3815,7 @@ impl Instance {
                     }
                 };
                 node.properties.insert(name, Value::SceneObjects(model));
-            } else if node.kind == "SceneView3D" && name == "lights" {
+            } else if node.kind == ItemKind::SceneView3D && name == "lights" {
                 let Value::RecordList(model) = value else {
                     return Err(evaluation("expected a scene light record list"));
                 };
@@ -3805,7 +3823,7 @@ impl Instance {
                     name,
                     Value::SceneLights(xrack_runtime::scene3d::record_lights(&model)),
                 );
-            } else if node.kind == "SceneView3D" && name == "particle-emitters" {
+            } else if node.kind == ItemKind::SceneView3D && name == "particle-emitters" {
                 let Value::RecordList(model) = value else {
                     return Err(evaluation("expected a particle emitter record list"));
                 };
@@ -3839,7 +3857,7 @@ impl Instance {
                         },
                     )),
                 );
-            } else if node.kind == "SceneView3D" && name == "particle-instance-models" {
+            } else if node.kind == ItemKind::SceneView3D && name == "particle-instance-models" {
                 let Value::RecordList(model) = value else {
                     return Err(evaluation("expected a particle instance model record list"));
                 };
@@ -3851,7 +3869,7 @@ impl Instance {
                             .record_particle_instance_models(&model),
                     ),
                 );
-            } else if node.kind == "SceneView3D" && name == "particle-affectors" {
+            } else if node.kind == ItemKind::SceneView3D && name == "particle-affectors" {
                 let Value::RecordList(model) = value else {
                     return Err(evaluation("expected a particle affector record list"));
                 };
@@ -3880,7 +3898,7 @@ impl Instance {
                         ),
                     ),
                 );
-            } else if node.kind == "SceneView3D" && name == "fog-volumes" {
+            } else if node.kind == ItemKind::SceneView3D && name == "fog-volumes" {
                 let Value::RecordList(model) = value else {
                     return Err(evaluation("expected a fog volume record list"));
                 };
@@ -3888,7 +3906,7 @@ impl Instance {
                     name,
                     Value::SceneFogVolumes(xrack_runtime::scene3d::record_fog_volumes(&model)),
                 );
-            } else if node.kind == "SceneView3D" && name == "scene-captures" {
+            } else if node.kind == ItemKind::SceneView3D && name == "scene-captures" {
                 let Value::RecordList(model) = value else {
                     return Err(evaluation("expected a scene capture record list"));
                 };
@@ -3906,7 +3924,7 @@ impl Instance {
                         },
                     )),
                 );
-            } else if node.kind == "SceneView3D" && name == "scene-effects" {
+            } else if node.kind == ItemKind::SceneView3D && name == "scene-effects" {
                 let Value::RecordList(model) = value else {
                     return Err(evaluation("expected a 3D effect pass record list"));
                 };
@@ -3917,7 +3935,7 @@ impl Instance {
                         |key| self.program().scene_assets.textures.get(key).cloned(),
                     )),
                 );
-            } else if node.kind == "SceneView3D" && name == "reflection-probes" {
+            } else if node.kind == ItemKind::SceneView3D && name == "reflection-probes" {
                 let Value::RecordList(model) = value else {
                     return Err(evaluation("expected a reflection probe record list"));
                 };
@@ -3926,7 +3944,8 @@ impl Instance {
                 });
                 node.properties
                     .insert(name, Value::SceneReflections(probes));
-            } else if node.kind == "SceneView3D" && matches!(name, "environment-sky" | "skybox-sky")
+            } else if node.kind == ItemKind::SceneView3D
+                && matches!(name, "environment-sky" | "skybox-sky")
             {
                 let Value::Record(record) = value else {
                     return Err(evaluation("expected a sky record"));
@@ -3947,7 +3966,8 @@ impl Instance {
                     },
                 );
                 node.properties.insert(name, sky);
-            } else if node.kind == "SceneView3D" && matches!(name, "environment" | "skybox-source")
+            } else if node.kind == ItemKind::SceneView3D
+                && matches!(name, "environment" | "skybox-source")
             {
                 let Value::String(key) = value else {
                     return Err(evaluation("expected an environment key"));
@@ -3964,7 +3984,7 @@ impl Instance {
                 node.set_loaded_vector_path(path.clone());
             }
         }
-        if node.kind == "SceneView3D" {
+        if node.kind == ItemKind::SceneView3D {
             node.prepare_scene_view(follow_authored_model);
         }
         for (&name, field) in &element.row_links {
@@ -3990,7 +4010,7 @@ impl Instance {
                 node.properties.insert(name, scene_value(value));
             }
         }
-        if matches!(element.visual, Visual::Builtin("StandardButton")) {
+        if matches!(element.visual, Visual::Builtin(ItemKind::StandardButton)) {
             node.properties
                 .entry("kind")
                 .or_insert(xrack_runtime::StandardButtonKind::Ok.into());
@@ -4018,7 +4038,7 @@ impl Instance {
                     })
                 })
                 .clone();
-            node.combo_option_renderer = Some(renderer);
+            node.set_combo_option_renderer(renderer);
         }
         for (&name, cases) in &element.state_bindings {
             let selected = self.rendered_state(cases[0].selector)?;
@@ -4066,25 +4086,32 @@ impl Instance {
             let enabled = enabled && node.boolean("enabled", true);
             node.properties.insert("enabled", enabled.into());
         }
+        let has_window_registrations = element.media_source_file.is_some()
+            || matches!(element.visual, Visual::Builtin(ItemKind::AnimatedImage))
+            || !element.sound_effects.is_empty()
+            || !element.timers.is_empty()
+            || !element.native_dialogs.is_empty();
+        let mut registrations = xrack_runtime::WindowRegistrations::default();
         if let Some(file) = &element.media_source_file {
-            self.media_slot(&element.key).populate(&mut node, file);
+            registrations.media = Some(self.media_slot(&element.key).populate(&mut node, file));
         }
-        if matches!(element.visual, Visual::Builtin("AnimatedImage")) {
+        if matches!(element.visual, Visual::Builtin(ItemKind::AnimatedImage)) {
             let state = Rc::downgrade(&self.0);
             let key = element.key.clone();
-            self.playback_slot(&key).populate(&mut node, move || {
-                let Some(state) = state.upgrade() else {
-                    return false;
-                };
-                let owner = Instance(state, None);
-                let Some(element) = owner.definition().root.find_key(&key) else {
-                    return false;
-                };
-                element.handlers.get("finished").is_some_and(|handler| {
-                    !handler.body.is_empty()
-                        && owner.handle_result(owner.execute(handler, &[], None).map(|_| true))
-                })
-            });
+            registrations.image_playback =
+                Some(self.playback_slot(&key).populate(&mut node, move || {
+                    let Some(state) = state.upgrade() else {
+                        return false;
+                    };
+                    let owner = Instance(state, None);
+                    let Some(element) = owner.definition().root.find_key(&key) else {
+                        return false;
+                    };
+                    element.handlers.get("finished").is_some_and(|handler| {
+                        !handler.body.is_empty()
+                            && owner.handle_result(owner.execute(handler, &[], None).map(|_| true))
+                    })
+                }));
         }
         for &(name, ref spec) in &element.animations {
             if let Some(animation) = self.animation(spec)? {
@@ -4092,6 +4119,9 @@ impl Instance {
             }
         }
         if node.expander_collapsed() {
+            if has_window_registrations {
+                node.set_window_registrations(registrations);
+            }
             return Ok(node);
         }
         for effect in &element.sound_effects {
@@ -4109,22 +4139,26 @@ impl Instance {
                 _ => 1,
             };
             let file = effect.media_source_file.as_deref().unwrap_or_default();
-            node.sound_effects.push(
+            registrations.sound_effects.push(
                 self.media_slot(&effect.key)
                     .sound_effect(file, &source, volume, muted)
                     .with_sound_loops(loops),
             );
         }
         for timer in &element.timers {
-            node.timers.extend(self.timer_registration(timer)?);
+            registrations.timers.extend(self.timer_registration(timer)?);
         }
         for dialog in &element.native_dialogs {
-            node.native_dialogs
+            registrations
+                .native_dialogs
                 .extend(self.native_dialog_registration(dialog)?);
+        }
+        if has_window_registrations {
+            node.set_window_registrations(registrations);
         }
         if element.is_list_view() {
             self.render_view(element, &mut node)?;
-            if matches!(node.kind, "TableView" | "StandardTableView")
+            if matches!(node.kind, ItemKind::TableView | ItemKind::StandardTableView)
                 && node.boolean("drag-select", false)
                 && node.boolean("multi-select", false)
             {
@@ -4152,7 +4186,7 @@ impl Instance {
             self.populate_picker(element, &mut node)?;
             return Ok(node);
         }
-        if matches!(element.visual, Visual::Builtin("TimePicker")) {
+        if matches!(element.visual, Visual::Builtin(ItemKind::TimePicker)) {
             let time = node.time("time").unwrap_or_default();
             xrack_runtime::TimePickerOptions::from_node(&node).populate(&mut node, time);
             return Ok(node);
@@ -4163,7 +4197,7 @@ impl Instance {
                 return Ok(node);
             }
         }
-        if node.kind == "TableRow" {
+        if node.kind == ItemKind::TableRow {
             let columns = self
                 .0
                 .table_columns
@@ -4185,24 +4219,26 @@ impl Instance {
             node.table_column_window = columns;
             return Ok(node);
         }
-        if matches!(element.visual, Visual::Builtin("StackPage")) {
+        if matches!(element.visual, Visual::Builtin(ItemKind::StackPage)) {
             node.properties
                 .insert("__stack-route", element.id.to_string().into());
         }
         if element.stack_routes.is_some() {
             node.stack = Some(self.stack_snapshot_for(element)?);
         }
-        let eligible_page = !matches!(node.kind, "Tab" | "SwipePage" | "StackPage")
-            || node.boolean("visible", true) && node.boolean("enabled", true);
+        let eligible_page = !matches!(
+            node.kind,
+            ItemKind::Tab | ItemKind::SwipePage | ItemKind::StackPage
+        ) || node.boolean("visible", true) && node.boolean("enabled", true);
         if include_children
             && eligible_page
             && (!element.children.is_empty()
-                || node.kind == "DynamicContainer"
-                || node.kind == "Loader" && node.text("source-url").is_some())
+                || node.kind == ItemKind::DynamicContainer
+                || node.kind == ItemKind::Loader && node.text("source-url").is_some())
         {
             node.children.clear();
             self.render_children(element, &mut node)?;
-        } else if matches!(element.visual, Visual::Builtin("RangeSlider")) {
+        } else if matches!(element.visual, Visual::Builtin(ItemKind::RangeSlider)) {
             node.add_range_thumbs();
         }
         if let Some(split) = &element.split {
@@ -4243,20 +4279,20 @@ impl Instance {
     }
 
     fn render_children(&self, element: &Element, node: &mut Node) -> Result<()> {
-        if node.kind == "DynamicContainer" {
+        if node.kind == ItemKind::DynamicContainer {
             node.children
                 .extend(self.dynamic_children(&element.key).render());
         }
-        if node.kind == "Loader"
+        if node.kind == ItemKind::Loader
             && let Some(source) = node.text("source-url")
         {
             let child = self.external_loader(&element.key).render(source);
             node.children.push(child);
         }
-        if matches!(element.visual, Visual::Builtin("RangeSlider")) {
+        if matches!(element.visual, Visual::Builtin(ItemKind::RangeSlider)) {
             node.add_range_thumbs();
         }
-        if node.kind == "SwipeView" {
+        if node.kind == ItemKind::SwipeView {
             let handle = self
                 .0
                 .swipe_previews
@@ -4266,8 +4302,10 @@ impl Instance {
                 .clone();
             node.enable_swipe_preview(handle);
         }
-        if matches!(node.kind, "SwipeView" | "TabWidget" | "StackLayout")
-            && let Some(page) = element.children.first()
+        if matches!(
+            node.kind,
+            ItemKind::SwipeView | ItemKind::TabWidget | ItemKind::StackLayout
+        ) && let Some(page) = element.children.first()
             && let Some(repeat) = &page.repeat
         {
             let state = self.repeat_state(page);
@@ -4285,14 +4323,14 @@ impl Instance {
                 },
             );
         }
-        if node.kind == "SwipeView" {
+        if node.kind == ItemKind::SwipeView {
             return self.render_swipe_pages(element, node);
         }
-        let options = matches!(node.kind, "RadioGroup" | "TabBar");
-        let radio_blocks = node.kind == "RadioGroup"
+        let options = matches!(node.kind, ItemKind::RadioGroup | ItemKind::TabBar);
+        let radio_blocks = node.kind == ItemKind::RadioGroup
             && element.children.iter().any(|child| child.repeat.is_some());
         let active = match node.kind {
-            "StackView" if node.is_visible() => node
+            ItemKind::StackView if node.is_visible() => node
                 .stack
                 .as_ref()
                 .and_then(|stack| stack.current())
@@ -4302,10 +4340,10 @@ impl Instance {
                         .iter()
                         .position(|page| page.id.as_ref() == route)
                 }),
-            "TabWidget" if node.text("current-value").is_some() => {
+            ItemKind::TabWidget if node.text("current-value").is_some() => {
                 self.navigation_choice(element)?
             }
-            "TabWidget" => usize::try_from(node.int("current-index").unwrap_or(0)).ok(),
+            ItemKind::TabWidget => usize::try_from(node.int("current-index").unwrap_or(0)).ok(),
             _ => None,
         };
         for (index, child) in element.children.iter().enumerate() {
@@ -4325,8 +4363,8 @@ impl Instance {
                 )?;
                 continue;
             }
-            let page = matches!(node.kind, "TabWidget" | "StackView");
-            let child_node = if matches!(child.visual, Visual::Builtin("ComboContent"))
+            let page = matches!(node.kind, ItemKind::TabWidget | ItemKind::StackView);
+            let child_node = if matches!(child.visual, Visual::Builtin(ItemKind::ComboContent))
                 && xrack_runtime::combo_editable(node)
             {
                 Node::hidden()
@@ -4342,7 +4380,7 @@ impl Instance {
                 node.record_radio_option_block();
             }
         }
-        if node.kind == "RadioGroup" {
+        if node.kind == ItemKind::RadioGroup {
             let selected = xrack_runtime::group_index(node);
             for (index, child) in node.children.iter_mut().enumerate() {
                 child
@@ -4425,16 +4463,16 @@ impl Instance {
                     return Ok(true);
                 }
                 if let Some((&index, tail)) = path.split_first()
-                    && (scene.kind != "TabWidget" || !tail.is_empty())
+                    && (scene.kind != ItemKind::TabWidget || !tail.is_empty())
                 {
                     let active = match scene.kind {
-                        "TabWidget" if element.selection_property() != "current-value" => {
+                        ItemKind::TabWidget if element.selection_property() != "current-value" => {
                             usize::try_from(self.current_index(element)?).ok()
                         }
-                        "TabWidget" | "SwipeView" | "StackLayout" => {
+                        ItemKind::TabWidget | ItemKind::SwipeView | ItemKind::StackLayout => {
                             self.navigation_choice(element)?
                         }
-                        "StackView" => self
+                        ItemKind::StackView => self
                             .stack_snapshot_for(element)?
                             .current()
                             .and_then(|route| scene.stack_route_index(route)),
@@ -4444,7 +4482,7 @@ impl Instance {
                         return Ok(false);
                     }
                 }
-                if scene.kind == "Expander"
+                if scene.kind == ItemKind::Expander
                     && !path.is_empty()
                     && self.control_value(element, "expanded")? != Some(Value::Bool(true))
                 {
@@ -4492,7 +4530,7 @@ impl Instance {
                 .repeat
                 .as_ref()
                 .is_some_and(|repeat| repeat.item == "_")
-                && scene.loader_mount.as_ref() != Some(child.0.binding_lifetime.loader_mount())
+                && scene.loader_mount().as_ref() != Some(child.0.binding_lifetime.loader_mount())
             {
                 return Ok(None);
             }
@@ -4511,11 +4549,11 @@ impl Instance {
             return Ok(None);
         };
         if picker::property(element).is_some()
-            || matches!(element.visual, Visual::Builtin("TimePicker"))
+            || matches!(element.visual, Visual::Builtin(ItemKind::TimePicker))
         {
             return Ok(Some(target(path)));
         }
-        if scene.list.is_some_and(|list| list.row_count == 0) && node.kind == "EmptyState" {
+        if scene.list.is_some_and(|list| list.row_count == 0) && node.kind == ItemKind::EmptyState {
             let Some(slot) = element.empty_state() else {
                 return Ok(None);
             };
@@ -4577,8 +4615,10 @@ impl Instance {
             }
             return row.locate(program, template, child, tail, route);
         }
-        if matches!(scene.kind, "SwipeView" | "TabWidget" | "StackLayout")
-            && let Some(template) = element.children.first()
+        if matches!(
+            scene.kind,
+            ItemKind::SwipeView | ItemKind::TabWidget | ItemKind::StackLayout
+        ) && let Some(template) = element.children.first()
             && let Some(repeat) = &template.repeat
         {
             let Some(key) = node.row_key else {
@@ -4696,8 +4736,10 @@ impl Instance {
                 Value::KeyEvent((*event).clone()),
             ),
             RoutedEvent::Wheel(event) => {
-                let name = if matches!(element.visual, Visual::Builtin("TouchArea" | "CustomItem"))
-                {
+                let name = if matches!(
+                    element.visual,
+                    Visual::Builtin(ItemKind::TouchArea | ItemKind::CustomItem)
+                ) {
                     "scroll-event"
                 } else {
                     "wheel"
@@ -4726,7 +4768,7 @@ impl Instance {
             if !handle.has_editor_changes() {
                 return Ok(false);
             }
-            let value = if matches!(element.visual, Visual::Builtin("ComboBox")) {
+            let value = if matches!(element.visual, Visual::Builtin(ItemKind::ComboBox)) {
                 if !self.visual_flag(element, "editable", false)? {
                     handle.discard_editor_changes();
                     return Ok(false);
@@ -4879,16 +4921,20 @@ impl Instance {
             {
                 return self.activate_radio_option(element, node, input);
             }
-            if matches!(kind, "Button" | "ToolButton" | "RoundButton")
-                && let Some(action) = &element.action
+            if matches!(
+                kind,
+                ItemKind::Button | ItemKind::ToolButton | ItemKind::RoundButton
+            ) && let Some(action) = &element.action
             {
                 return self.activate_action(element, action, input);
             }
             match kind {
-                "GroupBox" => return self.toggle_group_box(element, input),
-                "Expander" => return self.change_expander(element, input, None),
-                _ if xrack_syntax::builtins::push_button(kind)
-                    && element.control("checked").is_some() =>
+                ItemKind::GroupBox => return self.toggle_group_box(element, input),
+                ItemKind::Expander => return self.change_expander(element, input, None),
+                _ if matches!(
+                    kind,
+                    ItemKind::Button | ItemKind::ToolButton | ItemKind::RoundButton
+                ) && element.control("checked").is_some() =>
                 {
                     return self.activate_checkable_button(element, input);
                 }
@@ -4905,7 +4951,7 @@ impl Instance {
         }
         if let Some(input) = input
             && event == "accepted"
-            && matches!(kind, "TextInput" | "LineEdit")
+            && matches!(kind, ItemKind::TextInput | ItemKind::LineEdit)
             && element.handlers.contains_key("editing-finished")
         {
             let Some(Value::String(text)) = self.control_value(element, "text")? else {
@@ -4924,7 +4970,7 @@ impl Instance {
         if xrack_runtime::supports_untyped_dispatch(kind, event) {
             if let Some(input) = input
                 && event == "accepted"
-                && matches!(kind, "TextInput" | "LineEdit")
+                && matches!(kind, ItemKind::TextInput | ItemKind::LineEdit)
                 && element.handlers.contains_key(event)
                 && !input.try_available(|| self.text_acceptance(element))?
             {
@@ -4939,7 +4985,7 @@ impl Instance {
         use xrack_runtime::{Orientation, ScrollSnapMode, SliderInterval, SliderRange};
         let (owner, element) = self.element_owner(&member.owner)?;
         let handle = &owner.0.range_positions[&element.key];
-        if matches!(element.visual, Visual::Builtin("ProgressIndicator")) {
+        if matches!(element.visual, Visual::Builtin(ItemKind::ProgressIndicator)) {
             let number = |name, fallback| -> Result<f64> {
                 let case = if let Some(cases) = element.state_bindings.get(name) {
                     let selected = owner.rendered_state(cases[0].selector)?;
@@ -4980,8 +5026,8 @@ impl Instance {
                 _ => fallback,
             })
         };
-        let interval = matches!(element.visual, Visual::Builtin("RangeSlider"));
-        let dial = matches!(element.visual, Visual::Builtin("Dial"));
+        let interval = matches!(element.visual, Visual::Builtin(ItemKind::RangeSlider));
+        let dial = matches!(element.visual, Visual::Builtin(ItemKind::Dial));
         let min = number("minimum", 0.0)?;
         let max = number("maximum", 100.0)?;
         let live = dial || owner.binding_value(element, "live")? != Some(false.into());
@@ -5043,7 +5089,7 @@ impl Instance {
     fn radio_checked(&self, target: &str, group: &str) -> Result<bool> {
         let (option_owner, option) = self.element_owner(target)?;
         let (owner, group) = self.element_owner(group)?;
-        if matches!(group.visual, Visual::Builtin("RadioGroup")) {
+        if matches!(group.visual, Visual::Builtin(ItemKind::RadioGroup)) {
             let declaration = group
                 .children
                 .iter()
@@ -5875,7 +5921,7 @@ impl Instance {
 
 impl Element {
     pub(crate) fn synthetic_child_count(&self) -> usize {
-        if matches!(self.visual, Visual::Builtin("RangeSlider")) {
+        if matches!(self.visual, Visual::Builtin(ItemKind::RangeSlider)) {
             Node::RANGE_THUMBS
         } else {
             0
@@ -6234,7 +6280,7 @@ impl Instance {
             return false;
         };
         self.handle_result((|| {
-            if node.kind == "RangeSlider" {
+            if node.kind == ItemKind::RangeSlider {
                 let Some((&handle, parent)) = path.split_last() else {
                     return Ok(false);
                 };
@@ -6266,9 +6312,11 @@ impl Instance {
                 );
             }
             match node.kind {
-                "Slider" | "Dial" => instance.range_action(element, node, action, input),
-                "ScrollBar"
-                    if node.scroll_target.is_none() && node.boolean("interactive", true) =>
+                ItemKind::Slider | ItemKind::Dial => {
+                    instance.range_action(element, node, action, input)
+                }
+                ItemKind::ScrollBar
+                    if node.scroll_target().is_none() && node.boolean("interactive", true) =>
                 {
                     instance.scroll_bar_action(element, node, action, input)
                 }
@@ -6327,8 +6375,8 @@ impl Instance {
         }
         if let Some(command) = &element.action {
             let expected = match node.kind {
-                "MenuItem" => ControlAction::ActivateMenuItem,
-                "Shortcut" => ControlAction::ActivateShortcut,
+                ItemKind::MenuItem => ControlAction::ActivateMenuItem,
+                ItemKind::Shortcut => ControlAction::ActivateShortcut,
                 _ => ControlAction::ActivateAction,
             };
             return action == expected
@@ -6338,7 +6386,10 @@ impl Instance {
             ControlAction::ValidateTextSubmission
                 if matches!(
                     node.kind,
-                    "TextInput" | "LineEdit" | "TextEdit" | "TextArea"
+                    ItemKind::TextInput
+                        | ItemKind::LineEdit
+                        | ItemKind::TextEdit
+                        | ItemKind::TextArea
                 ) =>
             {
                 input.try_available(|| {
@@ -6349,7 +6400,7 @@ impl Instance {
                 })
             }
             ControlAction::StackBack { revision }
-                if node.kind == "StackView"
+                if node.kind == ItemKind::StackView
                     && node
                         .stack
                         .as_ref()
@@ -6362,7 +6413,7 @@ impl Instance {
                     Some(input),
                 )
             }
-            ControlAction::SwipeDelegate(side) if node.kind == "SwipeDelegate" => (|| {
+            ControlAction::SwipeDelegate(side) if node.kind == ItemKind::SwipeDelegate => (|| {
                 if !xrack_runtime::try_prepare_swipe_side(
                     node,
                     side,
@@ -6390,37 +6441,48 @@ impl Instance {
                 }
                 instance.handler(element, "changed", &[next])?;
                 Ok(true)
-            })(),
-            ControlAction::CloseTab(request) if matches!(node.kind, "TabBar" | "TabWidget") => {
+            })(
+            ),
+            ControlAction::CloseTab(request)
+                if matches!(node.kind, ItemKind::TabBar | ItemKind::TabWidget) =>
+            {
                 instance.close_tab(element, node, request, input)
             }
-            ControlAction::MoveTab(movement) if matches!(node.kind, "TabBar" | "TabWidget") => {
+            ControlAction::MoveTab(movement)
+                if matches!(node.kind, ItemKind::TabBar | ItemKind::TabWidget) =>
+            {
                 instance.move_tab(element, node, movement, input)
             }
             ControlAction::ActivateRadioOption
-                if node.kind == "RadioButton" || xrack_runtime::is_exclusive_push_option(node) =>
+                if node.kind == ItemKind::RadioButton
+                    || xrack_runtime::is_exclusive_push_option(node) =>
             {
                 instance.activate_radio_option(element, node, input)
             }
             ControlAction::Select(index)
                 if matches!(
                     node.kind,
-                    "RadioGroup" | "TabWidget" | "TabBar" | "SwipeView"
+                    ItemKind::RadioGroup
+                        | ItemKind::TabWidget
+                        | ItemKind::TabBar
+                        | ItemKind::SwipeView
                 ) =>
             {
                 instance.select_group(element, node, index, input)
             }
-            ControlAction::Select(index) if node.kind == "PageIndicator" => {
+            ControlAction::Select(index) if node.kind == ItemKind::PageIndicator => {
                 instance.select_page_indicator(element, index, input)
             }
-            ControlAction::ActivateMenuItem if node.kind == "MenuItem" => {
+            ControlAction::ActivateMenuItem if node.kind == ItemKind::MenuItem => {
                 instance.activate_menu_item(element, input)
             }
-            ControlAction::Dialog(_) | ControlAction::DialogCommand(_) if node.kind == "Dialog" => {
+            ControlAction::Dialog(_) | ControlAction::DialogCommand(_)
+                if node.kind == ItemKind::Dialog =>
+            {
                 instance.dialog_action(element, action, input)
             }
             ControlAction::ActivateShortcut | ControlAction::AmbiguousShortcut
-                if node.kind == "Shortcut" =>
+                if node.kind == ItemKind::Shortcut =>
             {
                 let event = if action == ControlAction::ActivateShortcut {
                     "activated"
@@ -6430,9 +6492,11 @@ impl Instance {
                 instance.handler(element, event, &[]).map(|_| true)
             }
             ControlAction::Select(_) | ControlAction::TableSelection(_)
-                if matches!(node.kind, "ListView" | "GridView" | "StandardListView")
-                    && (node.table_selection.is_some()
-                        || matches!(action, ControlAction::TableSelection(_))) =>
+                if matches!(
+                    node.kind,
+                    ItemKind::ListView | ItemKind::GridView | ItemKind::StandardListView
+                ) && (node.table_selection.is_some()
+                    || matches!(action, ControlAction::TableSelection(_))) =>
             {
                 instance.apply_list_selection(element, node, input)
             }
@@ -6475,17 +6539,17 @@ impl Instance {
                 Ok(true)
             })(),
             ControlAction::Select(_) | ControlAction::AcceptComboText
-                if node.kind == "ComboBox" =>
+                if node.kind == ItemKind::ComboBox =>
             {
                 instance.combo_action(element, node, action, input)
             }
-            ControlAction::Expander(expanded) if node.kind == "Expander" => {
+            ControlAction::Expander(expanded) if node.kind == ItemKind::Expander => {
                 instance.change_expander(element, Some(input), Some(expanded))
             }
-            ControlAction::SetSwitch(_) if node.kind == "Switch" => {
+            ControlAction::SetSwitch(_) if node.kind == ItemKind::Switch => {
                 instance.dispatch_element(element, "clicked", Some(node), Some(input))
             }
-            ControlAction::DelayButton(checked) if node.kind == "DelayButton" => (|| {
+            ControlAction::DelayButton(checked) if node.kind == ItemKind::DelayButton => (|| {
                 let applicable = xrack_runtime::try_delay_button_transition_is_current(
                     node,
                     checked,
@@ -6508,28 +6572,33 @@ impl Instance {
                     instance.handler(element, "activated", &[])?;
                 }
                 Ok(true)
-            })(),
+            })(
+            ),
             ControlAction::Popup(open) | ControlAction::Drawer(open)
                 if matches!(
                     (node.kind, action),
-                    ("PopupWindow", ControlAction::Popup(_)) | ("Drawer", ControlAction::Drawer(_))
+                    (ItemKind::PopupWindow, ControlAction::Popup(_))
+                        | (ItemKind::Drawer, ControlAction::Drawer(_))
                 ) =>
             {
                 instance.set_overlay(&element.key, open, Some(input))
             }
             ControlAction::SubmitSearch | ControlAction::Select(_) | ControlAction::ClearSearch
-                if node.kind == "SearchField" =>
+                if node.kind == ItemKind::SearchField =>
             {
                 instance.search_control(element, node, action, input)
             }
-            ControlAction::PickTumbler { .. } if matches!(node.kind, "Tumbler" | "PathView") => {
+            ControlAction::PickTumbler { .. }
+                if matches!(node.kind, ItemKind::Tumbler | ItemKind::PathView) =>
+            {
                 instance.tumbler_action(element, node, action, input)
             }
             ControlAction::Spin(action) if xrack_runtime::is_spin_box(node.kind) => {
                 instance.spin_action(element, node, action, input)
             }
             ControlAction::ActivateTextLink(index)
-                if node.kind == "StyledText" && element.handlers.contains_key("link-activated") =>
+                if node.kind == ItemKind::StyledText
+                    && element.handlers.contains_key("link-activated") =>
             {
                 (|| {
                     let target = node.try_prepare_text_link(index, input, || {
@@ -6583,7 +6652,7 @@ impl Instance {
     }
 
     fn text_validation_draft(&self, element: &Element) -> Result<Option<String>> {
-        let value = if matches!(element.visual, Visual::Builtin("ComboBox")) {
+        let value = if matches!(element.visual, Visual::Builtin(ItemKind::ComboBox)) {
             if !self.visual_flag(element, "editable", false)? {
                 return Ok(None);
             }
@@ -6682,7 +6751,7 @@ impl Instance {
         text: &str,
         input: InputRoute<'_>,
     ) -> Result<bool> {
-        if node.kind == "ComboBox" {
+        if node.kind == ItemKind::ComboBox {
             return node.try_prepare_combo_edit(
                 input,
                 || self.visual_flag(element, "editable", false),
@@ -6723,7 +6792,7 @@ impl Instance {
                 {
                     return Ok(false);
                 }
-                let mode = if matches!(node.kind, "TextInput" | "LineEdit") {
+                let mode = if matches!(node.kind, ItemKind::TextInput | ItemKind::LineEdit) {
                     self.editor_input_type(element)?
                 } else {
                     xrack_runtime::InputType::Text
@@ -6808,11 +6877,11 @@ impl Instance {
     }
 
     fn edit_control(&self, element: &Element, node: &Node, text: String) -> Result<bool> {
-        if node.kind == "SearchField" {
+        if node.kind == ItemKind::SearchField {
             return self.apply_search_input(element, node, xrack_runtime::SearchInput::Edit(text));
         }
         let value = Value::String(text);
-        let combo = node.kind == "ComboBox";
+        let combo = node.kind == ItemKind::ComboBox;
         let name = if combo { "edit-text" } else { "text" };
         if !self.update_control(element, node, name, value.clone())? {
             return Ok(false);

@@ -1,3 +1,4 @@
+use crate::ItemKind;
 use crate::{Node, SpinAction, spin_editable};
 
 /// A finite value carried by a decimal editor action.
@@ -165,7 +166,7 @@ impl DecimalSpinRange {
 }
 
 pub fn decimal_spin_value_after(node: &Node, action: SpinAction) -> Option<f64> {
-    if node.kind != "DoubleSpinBox"
+    if node.kind != ItemKind::DoubleSpinBox
         || node.boolean("read-only", false)
         || matches!(
             action,

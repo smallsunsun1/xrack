@@ -2,6 +2,7 @@
 
 mod interpreter_examples;
 #[allow(dead_code)]
+use xrack_runtime::ItemKind;
 use xrack_testing as ui_driver;
 
 use counter_ui::Counter;
@@ -1662,7 +1663,13 @@ fn named_counter_controls_produce_the_same_targets_in_both_modes() {
         target
     }
 
-    assert_eq!(press_add(&mut interpreted), press_add(&mut compiled));
+    let dynamic = press_add(&mut interpreted);
+    let aot = press_add(&mut compiled);
+    assert_eq!(dynamic.path, aot.path);
+    assert_eq!(dynamic.element_id(), aot.element_id());
+    assert_eq!(dynamic.focusable, aot.focusable);
+    assert_eq!(dynamic.row_key, aot.row_key);
+    assert_ne!(dynamic.mounted_item(), aot.mounted_item());
     assert_same_counter(&interpreted, &compiled);
 }
 
@@ -1852,7 +1859,7 @@ fn component_instances_keep_child_grid_and_paint_plans_with_layout_overrides() {
         let b = compiled.find("grid").unwrap();
         for grid in [a, b] {
             assert_eq!(grid.length("width"), Some(width));
-            assert!(grid.instance_geometry_handle.is_some());
+            assert!(grid.geometry_targets().next().is_some());
             assert_eq!(
                 grid.static_grid()
                     .expect("instance lost its grid plan")
@@ -1902,8 +1909,8 @@ fn interpreted_static_scenes_and_gradients_share_only_immutable_storage() {
     assert_eq!(b.children[1].text("text"), Some("Same"));
     assert!(!changed.shares_storage_with(&b.children[1]));
     assert_ne!(
-        a.find("observed").unwrap().geometry_handle,
-        b.find("observed").unwrap().geometry_handle,
+        a.find("observed").unwrap().geometry_target(),
+        b.find("observed").unwrap().geometry_target(),
     );
 
     let instance = program.create("ScenePlans").unwrap();
@@ -1968,8 +1975,7 @@ fn projected_virtual_rows_use_the_model_that_produced_their_indices() {
         for (revision, label) in [(0, "first"), (1, "second")] {
             let rows = |scene: &Node| {
                 scene.children[view]
-                    .list_row_renderer
-                    .as_ref()
+                    .list_row_renderer()
                     .unwrap()
                     .render(0..1)
             };
@@ -2659,7 +2665,7 @@ fn interpreted_empty_repeat_plans_keep_virtual_templates_and_event_slots() {
     assert!(
         scene.children[..4]
             .iter()
-            .all(|child| child.kind == "Empty")
+            .all(|child| child.kind == ItemKind::Empty)
     );
     assert_eq!(scene.children[4].list.unwrap().row_count, 0);
     assert!(scene.children[5].has_natural_paint_order());
@@ -3215,7 +3221,7 @@ fn static_repeat_snapshots_match_dynamic_rendering_and_keep_row_keys() {
             assert!(row.row_key.is_some());
             assert_eq!(row.row_key, expected.row_key);
         }
-        assert_eq!(scene.children[3].kind, "Rectangle");
+        assert_eq!(scene.children[3].kind, ItemKind::Rectangle);
         assert_eq!(scene.children[3].children[0].length("x"), Some(2.0));
         assert_eq!(scene.children[4].children[2].text("text"), Some("Row 2"));
     }
@@ -3247,10 +3253,10 @@ fn ordinary_row_scene_cache_handles_visibility_reorder_and_routes_the_live_row()
         .unwrap();
     let template = component
         .children()
-        .find(|op| op.attribute("kind") == Some("Window"))
+        .find(|op| op.item_kind() == Some(ItemKind::Window))
         .unwrap()
         .children()
-        .find(|op| op.attribute("kind") == Some("VerticalLayout"))
+        .find(|op| op.item_kind() == Some(ItemKind::VerticalLayout))
         .unwrap();
     assert_eq!(template.attribute("xr.row_scene_cache"), Some("indexed"));
 
@@ -3280,7 +3286,10 @@ fn ordinary_row_scene_cache_handles_visibility_reorder_and_routes_the_live_row()
         assert!(
             before.children[0].children[0].shares_storage_with(&hidden.children[0].children[0])
         );
-        assert_eq!(hidden.children[0].children[1].children[0].kind, "Empty");
+        assert_eq!(
+            hidden.children[0].children[1].children[0].kind,
+            ItemKind::Empty
+        );
     }
     for rows in [&interpreted_rows, &generated_rows] {
         assert!(rows.set_row(1, "streamed".into()));
@@ -5649,7 +5658,7 @@ fn standalone_mlir_rejects_incompatible_control_event_interfaces() {
     );
     for (before, after, message) in [
         (
-            "kind = \"Button\"",
+            "kind = #xr.item_kind<Button>",
             "kind = \"Unrecognized\"",
             "unknown element kind `Unrecognized`",
         ),
@@ -6490,8 +6499,8 @@ fn animated_image_state_source_controls_playback_and_completion() {
         let scene = ui.render_shared();
         for id in ["empty-handler", "no-handler"] {
             let mut queue = ImagePlaybackQueue::default();
-            let playback = scene.find(id).unwrap().image_playback.as_ref().unwrap();
-            queue.sync(end - Duration::from_secs(1), [(playback, true)]);
+            let playback = scene.find(id).unwrap().image_playback().unwrap();
+            queue.sync(end - Duration::from_secs(1), [(&playback, true)]);
             assert!(queue.advance(end));
             assert!(!queue.next_finished().unwrap().finish(), "{id}");
         }
@@ -6502,7 +6511,10 @@ fn animated_image_state_source_controls_playback_and_completion() {
     let sync = |queue: &mut ImagePlaybackQueue, ui: &dyn Component, now| {
         let scene = ui.render_shared();
         let image = scene.find("player").unwrap();
-        queue.sync(now, image.image_playback.as_ref().map(|slot| (slot, true)));
+        queue.sync(
+            now,
+            image.image_playback().as_ref().map(|slot| (slot, true)),
+        );
     };
     sync(&mut actual_queue, &actual, now);
     sync(&mut generated_queue, &generated, now);
@@ -6741,7 +6753,7 @@ fn media_assets_and_gif_clock_match_generated_components() {
             queue.sync(
                 now,
                 scene.children[1]
-                    .image_playback
+                    .image_playback()
                     .as_ref()
                     .map(|slot| (slot, true)),
             );
@@ -7003,11 +7015,11 @@ fn viewport_offset_retries_failed_bindings_until_the_first_success() {
         }
     });
     let actual = interpreted.render_shared().children[0]
-        .viewport_handle
+        .viewport_handle()
         .clone()
         .unwrap();
     let expected = generated.render_shared().children[0]
-        .viewport_handle
+        .viewport_handle()
         .clone()
         .unwrap();
 
@@ -7630,7 +7642,7 @@ fn rtl_canvas_and_grid_share_logical_offsets_and_physical_input_in_both_backends
             let path = [4];
             let grid = frame.at_path(&path).unwrap();
             let node = scene.at_path(&path).unwrap();
-            assert_eq!(node.kind, "GridView");
+            assert_eq!(node.kind, ItemKind::GridView);
             assert_eq!(grid.children[0].bounds.x > grid.children[1].bounds.x, rtl);
             let bar = grid.scroll_bars(node).next().unwrap();
             assert_eq!(bar.track.x < grid.bounds.x + grid.bounds.width * 0.5, rtl);
@@ -8117,7 +8129,7 @@ fn pull_to_refresh_handles_short_lists_and_rejects_duplicate_or_canceled_pulls()
                 .max_offset,
             0.0
         );
-        assert!(ui.node("feed").viewport_handle.is_some());
+        assert!(ui.node("feed").viewport_handle().is_some());
         fn pull<C: Component>(ui: &mut UiDriver<C>, points: &[f32], cancel: bool) -> usize {
             let scene = ui.scene().clone();
             let mut layout = ui.layout().clone();
@@ -8198,7 +8210,7 @@ fn pull_to_refresh_handles_short_lists_and_rejects_duplicate_or_canceled_pulls()
 
         let mut input = Interaction::default();
         let scene = ui.scene().clone();
-        let viewport = ui.node("feed").viewport_handle.clone().unwrap();
+        let viewport = ui.node("feed").viewport_handle().unwrap();
         assert!(!input.request_viewport_refresh(
             &scene,
             ui.layout(),
@@ -8582,7 +8594,7 @@ fn direct_scroll_commands_preserve_operand_and_queue_order() {
             assert_eq!(
                 Some(&command.target),
                 scene.children[usize::from(index >= 3)]
-                    .viewport_handle
+                    .viewport_handle()
                     .as_ref()
             );
         }
@@ -12525,10 +12537,13 @@ fn standalone_mlir_uses_root_for_control_aliases_even_with_a_custom_root_id() {
     let document = xrack_compiler::parse(source).unwrap();
     let raw = xrack_compiler::mlir::lower(&document, "root-alias.xr").unwrap();
     for root in [
-        r#"id = "editor", kind = "LineEdit""#,
-        r#"id = "editor", key = "custom-root", kind = "LineEdit""#,
+        r#"id = "editor", kind = #xr.item_kind<LineEdit>"#,
+        r#"id = "editor", key = "custom-root", kind = #xr.item_kind<LineEdit>"#,
     ] {
-        let edited = raw.replace(r#"id = "root", key = "root", kind = "LineEdit""#, root);
+        let edited = raw.replace(
+            r#"id = "root", key = "root", kind = #xr.item_kind<LineEdit>"#,
+            root,
+        );
         assert_ne!(edited, raw);
         let module = xrack_compiler::mlir::Module::parse(&edited).unwrap();
         let rust = xrack_compiler::codegen::generate(&module).unwrap();
@@ -15559,7 +15574,7 @@ fn tree_cell_stops_reading_descendants_when_the_row_invalidates_input() {
     let (actual, _) = prepare_list(&interpreted, &input, size);
     let (expected, _) = prepare_list(&compiled, &input, size);
     let path = [0, 0, 0, 0];
-    assert_eq!(actual.at_path(&path).unwrap().kind, "TreeCell");
+    assert_eq!(actual.at_path(&path).unwrap().kind, ItemKind::TreeCell);
     assert_same_scene(&actual, &expected);
 
     let actual_reads = Rc::new(Cell::new(0));
@@ -16102,21 +16117,19 @@ fn sync_test_timers(
     component: &impl Component,
     now: std::time::Instant,
 ) {
-    fn collect<'a>(
-        scene: &'a Node,
-        layout: &xrack_layout::LayoutNode,
-        registrations: &mut Vec<&'a xrack_runtime::TimerRegistration>,
-    ) {
-        registrations.extend(layout.timer_registrations(scene));
-        for (child, layout) in scene.children.iter().zip(&layout.children) {
-            collect(child, layout, registrations);
-        }
-    }
     let input = xrack_layout::Interaction::default();
-    let (scene, layout) = prepare_list(component, &input, xrack_layout::Size::new(460.0, 240.0));
-    let mut registrations = Vec::new();
-    collect(&scene, &layout, &mut registrations);
-    queue.sync(now, registrations);
+    let mut cache = xrack_layout::FrameCache::default();
+    let size = xrack_layout::Size::new(460.0, 240.0);
+    let frame = cache.prepare(component.render_shared(), size, &input, |scene| {
+        xrack_layout::prepare_scene_with_input(
+            component,
+            scene,
+            size,
+            &mut ui_driver::FixedText,
+            &input,
+        )
+    });
+    queue.sync(now, frame.window_effects().timers());
 }
 
 #[test]
@@ -16218,8 +16231,8 @@ fn timer_restart_during_config_evaluation_rejects_the_old_tick() {
     let mut actual_queue = TimerQueue::default();
     let mut generated_queue = TimerQueue::default();
     let start = Instant::now();
-    actual_queue.sync(start, &actual.render_shared().timers);
-    generated_queue.sync(start, &generated.render_shared().timers);
+    actual_queue.sync(start, &actual.render_shared().timers());
+    generated_queue.sync(start, &generated.render_shared().timers());
     let due = start + Duration::from_millis(10);
     let actual_tick = actual_queue.next_due(due).unwrap();
     let generated_tick = generated_queue.next_due(due).unwrap();
@@ -16251,8 +16264,8 @@ fn timer_restart_during_config_evaluation_rejects_the_old_tick() {
     assert_eq!(actual.get("running"), Ok(true.into()));
     assert!(generated.get_running());
 
-    actual_queue.sync(due, &actual.render_shared().timers);
-    generated_queue.sync(due, &generated.render_shared().timers);
+    actual_queue.sync(due, &actual.render_shared().timers());
+    generated_queue.sync(due, &generated.render_shared().timers());
     let next = due + Duration::from_millis(10);
     assert_eq!(actual_queue.deadline(), Some(next));
     assert_eq!(generated_queue.deadline(), Some(next));
@@ -16772,12 +16785,12 @@ fn button_pressed_tracks_physical_input_and_is_current_during_clicks_in_both_bac
             y: bounds.y + bounds.height / 2.0,
         };
         assert_eq!(scene.at_path(path).unwrap().element_id(), Some("increment"));
-        assert!(scene.at_path(path).unwrap().button_press_handle.is_some());
+        assert!(scene.at_path(path).unwrap().button_press_handle().is_some());
         assert!(
             scene
                 .at_path(&[0, 1, 1])
                 .unwrap()
-                .button_press_handle
+                .button_press_handle()
                 .is_none()
         );
         assert_eq!(read(&ui), (false, false));
@@ -16956,7 +16969,7 @@ fn mixed_radio_options_track_business_values_and_reject_stale_slots_in_both_back
                 if let Some(indicator) = item
                     .children
                     .iter()
-                    .find(|node| node.kind == "ToggleIndicator")
+                    .find(|node| node.kind == ItemKind::ToggleIndicator)
                 {
                     assert_eq!(
                         indicator.child_at(0).unwrap().text("text"),
@@ -17382,8 +17395,7 @@ fn animated_click_restarts_release_and_cancels_unavailable_targets_in_both_backe
         let handle = initial
             .find("target")
             .unwrap()
-            .button_press_handle
-            .clone()
+            .button_press_handle()
             .unwrap();
         let mut animations = ButtonAnimations::default();
         animations.sync([&handle]);
@@ -17481,7 +17493,7 @@ fn programmatic_click_uses_live_availability_and_lifecycle_in_both_backends() {
             !ui.render_shared()
                 .find("target")
                 .unwrap()
-                .button_press_handle
+                .button_press_handle()
                 .as_ref()
                 .unwrap()
                 .pressed()
@@ -18307,8 +18319,8 @@ fn terminal_events_follow_the_original_delegate_after_a_model_reorder() {
         ..Default::default()
     };
     let finished = DragEvent::Finished(DragAction::Copy);
-    assert_eq!(actual.at_path(&path).unwrap().kind, "FocusScope");
-    assert_eq!(expected.at_path(&path).unwrap().kind, "FocusScope");
+    assert_eq!(actual.at_path(&path).unwrap().kind, ItemKind::FocusScope);
+    assert_eq!(expected.at_path(&path).unwrap().kind, ItemKind::FocusScope);
     for model in [
         interpreted.string_model("labels").unwrap(),
         generated.model_labels(),
@@ -18391,8 +18403,8 @@ fn table_delegate_input_rechecks_live_row_ancestors() {
     let (actual, _) = prepare_list(&interpreted, &interaction, size);
     let (expected, _) = prepare_list(&compiled, &interaction, size);
     let path = [0, 0, 0, 0, 0, 0];
-    assert_eq!(actual.at_path(&path).unwrap().kind, "FocusScope");
-    assert_eq!(expected.at_path(&path).unwrap().kind, "FocusScope");
+    assert_eq!(actual.at_path(&path).unwrap().kind, ItemKind::FocusScope);
+    assert_eq!(expected.at_path(&path).unwrap().kind, ItemKind::FocusScope);
     let key = KeyEvent {
         key: "x".into(),
         ..Default::default()
@@ -18839,8 +18851,14 @@ fn nested_terminal_events_follow_both_rows_after_reordering() {
     let (actual_scene, _) = prepare_list(&actual, &input, size);
     let (generated_scene, _) = prepare_list(&generated, &input, size);
     let scope = [0, 0, 0, 0, 0, 0, 0];
-    assert_eq!(actual_scene.at_path(&scope).unwrap().kind, "FocusScope");
-    assert_eq!(generated_scene.at_path(&scope).unwrap().kind, "FocusScope");
+    assert_eq!(
+        actual_scene.at_path(&scope).unwrap().kind,
+        ItemKind::FocusScope
+    );
+    assert_eq!(
+        generated_scene.at_path(&scope).unwrap().kind,
+        ItemKind::FocusScope
+    );
     let inner = [0, 0, 0, 0];
     let actual_rows = actual_scene.list_rows_at(&inner, 1..usize::MAX);
     let generated_rows = generated_scene.list_rows_at(&inner, 1..usize::MAX);
@@ -18973,10 +18991,10 @@ fn focus_commands_queue_operands_in_source_order() {
         (interpreted, actual.render_shared()),
         (compiled, generated.render_shared()),
     ] {
-        let target = scene.children[0].focus_handle.as_ref().unwrap();
+        let target = scene.children[0].focus_handle().unwrap();
         assert_eq!(commands.len(), actions.len());
         for (request, action) in commands.iter().zip(actions) {
-            assert_eq!(&request.target, target);
+            assert_eq!(request.target, target);
             assert_eq!(request.action, action);
         }
     }
@@ -19668,8 +19686,11 @@ fn action_activation_rechecks_availability_and_menu_checkability() {
     let compiled_scene = generated.render_shared();
     let button = [0];
     let item = [1, 0, 0];
-    assert_eq!(scene.at_path(&item).unwrap().kind, "MenuItem");
-    assert_eq!(compiled_scene.at_path(&item).unwrap().kind, "MenuItem");
+    assert_eq!(scene.at_path(&item).unwrap().kind, ItemKind::MenuItem);
+    assert_eq!(
+        compiled_scene.at_path(&item).unwrap().kind,
+        ItemKind::MenuItem
+    );
     actual
         .on("check-action", {
             let owner = Cell::new(Some(actual.clone()));
@@ -20368,7 +20389,8 @@ fn native_dialog_options_are_sampled_in_the_same_order() {
     assert_eq!(expected_calls.take(), order);
     assert_eq!(actual_calls.take(), order);
     for scene in [interpreted.render_shared(), generated.render_shared()] {
-        let [file, message] = scene.native_dialogs.as_slice() else {
+        let dialogs = scene.native_dialogs();
+        let [file, message] = dialogs.as_slice() else {
             panic!("expected two dialogs");
         };
         let file = file.options();
@@ -20481,11 +20503,11 @@ fn native_dialog_open_ignores_reentry_during_binding_evaluation() {
             compiled.is_ok(),
             actual_calls.take(),
             compiled_calls.take(),
-            actual_scene.native_dialogs.len(),
-            compiled_scene.native_dialogs.len(),
+            actual_scene.native_dialogs().len(),
+            compiled_scene.native_dialogs().len(),
         ));
         for scene in [&actual_scene, &compiled_scene] {
-            if let Some(dialog) = scene.native_dialogs.first() {
+            if let Some(dialog) = scene.native_dialogs().first() {
                 let options = dialog.options();
                 let NativeDialogOptions::File(options) = options.as_ref() else {
                     panic!("expected file options");
@@ -20575,8 +20597,8 @@ fn native_dialog_open_checks_live_permission_before_publishing() {
         assert_eq!(interpreted.get("can-open"), Ok(false.into()));
         assert!(!compiled.get_can_open());
         assert_eq!(interpreted.get(pending), Ok(false.into()));
-        assert!(interpreted.render_shared().native_dialogs.is_empty());
-        assert!(compiled.render_shared().native_dialogs.is_empty());
+        assert!(interpreted.render_shared().native_dialogs().is_empty());
+        assert!(compiled.render_shared().native_dialogs().is_empty());
 
         interpreted.set("can-open", true.into()).unwrap();
         compiled.set_can_open(true);
@@ -20592,20 +20614,23 @@ fn native_dialog_open_checks_live_permission_before_publishing() {
         let actual = interpreted.render_shared();
         let expected = compiled.render_shared();
         assert_eq!(
-            (actual.native_dialogs.len(), expected.native_dialogs.len()),
+            (
+                actual.native_dialogs().len(),
+                expected.native_dialogs().len()
+            ),
             (1, 1)
         );
         open(&mut compiled);
         assert_eq!((actual_checks.get(), compiled_checks.get()), (2, 2));
         for scene in [actual, expected] {
             assert!(
-                scene.native_dialogs[0]
+                scene.native_dialogs()[0]
                     .clone()
                     .deliver(NativeDialogResult::Abandoned)
             );
         }
         assert_eq!(interpreted.get(pending), Ok(false.into()));
-        assert!(compiled.render_shared().native_dialogs.is_empty());
+        assert!(compiled.render_shared().native_dialogs().is_empty());
         assert_eq!(interpreted.take_error(), None);
     }
 }
@@ -20632,7 +20657,7 @@ fn file_event_list_parameters_use_the_by_value_callback_boundary() {
     for ui in [&mut actual as &mut dyn Component, &mut compiled] {
         let scene = ui.render_shared();
         assert!(
-            scene.native_dialogs[0]
+            scene.native_dialogs()[0]
                 .clone()
                 .deliver(NativeDialogResult::Files(paths.clone()))
         );
@@ -20682,8 +20707,8 @@ fn native_file_dialog_snapshots_options_and_commits_results_before_callbacks() {
     };
     open(FileDialogMode::OpenFiles);
     expected.invoke_choose(FileDialogMode::OpenFiles);
-    let stale = actual.render_shared().native_dialogs[0].clone();
-    let expected_stale = expected.render_shared().native_dialogs[0].clone();
+    let stale = actual.render_shared().native_dialogs()[0].clone();
+    let expected_stale = expected.render_shared().native_dialogs()[0].clone();
     for registration in [&stale, &expected_stale] {
         assert!(
             !registration
@@ -20710,9 +20735,12 @@ fn native_file_dialog_snapshots_options_and_commits_results_before_callbacks() {
             &mut expected_queue,
         ),
     ] {
-        assert_eq!(scene.native_dialogs.as_slice(), std::slice::from_ref(stale));
+        assert_eq!(
+            scene.native_dialogs().as_slice(),
+            std::slice::from_ref(stale)
+        );
         assert_eq!(scene.children.len(), 1);
-        queue.sync(&[&scene.native_dialogs[0]]);
+        queue.sync(&[&scene.native_dialogs()[0]]);
         let request = queue.begin_next().unwrap();
         let NativeDialogOptions::File(options) = request.options.as_ref() else {
             panic!("expected a file dialog");
@@ -20749,7 +20777,7 @@ fn native_file_dialog_snapshots_options_and_commits_results_before_callbacks() {
         (actual.render_shared(), &mut actual_queue),
         (expected.render_shared(), &mut expected_queue),
     ] {
-        queue.sync(&[&scene.native_dialogs[0]]);
+        queue.sync(&[&scene.native_dialogs()[0]]);
         let request = queue.begin_next().unwrap();
         let NativeDialogOptions::File(options) = request.options.as_ref() else {
             panic!("expected a save dialog");
@@ -20768,7 +20796,7 @@ fn native_file_dialog_snapshots_options_and_commits_results_before_callbacks() {
         Value::StringList(vec!["/workspace/design.txt".into()])
     );
     assert_eq!(actual.get("pending").unwrap(), Value::Bool(false));
-    assert!(actual.render_shared().native_dialogs.is_empty());
+    assert!(actual.render_shared().native_dialogs().is_empty());
     assert_eq!(actual.take_error(), None);
 }
 
@@ -20786,8 +20814,8 @@ fn native_message_buttons_and_close_guard_match_compiled_callbacks() {
     expected.set_confirm_enabled(false);
     actual.invoke("ask", &[]).unwrap();
     expected.invoke_ask();
-    assert!(actual.render_shared().native_dialogs.is_empty());
-    assert!(expected.render_shared().native_dialogs.is_empty());
+    assert!(actual.render_shared().native_dialogs().is_empty());
+    assert!(expected.render_shared().native_dialogs().is_empty());
     actual.set("confirm-enabled", Value::Bool(true)).unwrap();
     expected.set_confirm_enabled(true);
 
@@ -20799,7 +20827,7 @@ fn native_message_buttons_and_close_guard_match_compiled_callbacks() {
         actual.invoke("ask", &[]).unwrap();
         expected.invoke_ask();
         for scene in [actual.render_shared(), expected.render_shared()] {
-            let registration = scene.native_dialogs[0].clone();
+            let registration = scene.native_dialogs()[0].clone();
             let options = registration.options();
             let NativeDialogOptions::Message(options) = options.as_ref() else {
                 panic!("expected a message dialog");
@@ -20837,7 +20865,7 @@ fn native_message_buttons_and_close_guard_match_compiled_callbacks() {
         assert!(!ui.close_requested());
         let scene = ui.render_shared();
         assert!(
-            scene.native_dialogs[0]
+            scene.native_dialogs()[0]
                 .clone()
                 .deliver(NativeDialogResult::Button(StandardButtonKind::Cancel))
         );
@@ -20845,13 +20873,13 @@ fn native_message_buttons_and_close_guard_match_compiled_callbacks() {
         assert!(!ui.close_requested());
         let scene = ui.render_shared();
         assert!(
-            scene.native_dialogs[0]
+            scene.native_dialogs()[0]
                 .clone()
                 .deliver(NativeDialogResult::Button(StandardButtonKind::Ok))
         );
         assert!(ui.take_window_close_request());
         assert!(ui.close_requested());
-        assert!(ui.render_shared().native_dialogs.is_empty());
+        assert!(ui.render_shared().native_dialogs().is_empty());
     }
     assert_eq!(actual.get("dirty").unwrap(), Value::Bool(false));
     assert_eq!(
@@ -21613,8 +21641,8 @@ fn row_toggle_input_rechecks_permissions_settings_and_history() {
             let row = compiled_rows.row(0).unwrap();
             assert_eq!((row.checked, row.state), (checked, state));
         };
-        assert_eq!(actual.at_path(&state).unwrap().kind, "CheckBox");
-        assert_eq!(expected.at_path(&state).unwrap().kind, "CheckBox");
+        assert_eq!(actual.at_path(&state).unwrap().kind, ItemKind::CheckBox);
+        assert_eq!(expected.at_path(&state).unwrap().kind, ItemKind::CheckBox);
         let reads = Rc::new(Cell::new(0));
         let compiled_reads = Rc::new(Cell::new(0));
         interpreted
@@ -26262,7 +26290,7 @@ fn virtual_check_delegates_dispatch_after_committing_the_row() {
             scene
                 .dispatch_target(&checked, "clicked")
                 .map(|node| node.kind),
-            Some("CheckBox")
+            Some(ItemKind::CheckBox)
         );
     }
     assert!(
@@ -28080,12 +28108,7 @@ fn pointer_sequences_publish_release_before_click_and_keep_touch_rows_live() {
             )
             .unwrap();
         assert!(down.apply(ui, &scene));
-        let handle = scene
-            .at_path(&target)
-            .unwrap()
-            .pointer_handle
-            .clone()
-            .unwrap();
+        let handle = scene.at_path(&target).unwrap().pointer_handle().unwrap();
         let model: TouchPoints = handle.touch_points();
         let both = model.snapshot();
         assert_eq!(both.iter().map(|p| p.id).collect::<Vec<_>>(), [1, 2]);
@@ -28383,7 +28406,7 @@ fn drag_delivery_requires_a_static_element_path_in_its_component() {
     let mut compiled = expressions_ui::RepeatedDragRoutingParity::new();
     for ui in [&mut actual as &mut dyn Component, &mut compiled] {
         let scene = ui.render_shared();
-        assert_eq!(scene.at_path(&[0, 0]).unwrap().kind, "DragArea");
+        assert_eq!(scene.at_path(&[0, 0]).unwrap().kind, ItemKind::DragArea);
         for event in [DragEvent::Started, DragEvent::Finished(DragAction::Copy)] {
             assert!(!ui.drag_event_at(&scene, &[0, 0], &event));
             assert!(ui.drag_event_at(&scene, &[1], &event));
@@ -29477,13 +29500,17 @@ fn custom_table_selection_handles_adjust_the_same_range_in_both_engines() {
         let table = layout.at_path(&path).unwrap();
         assert_eq!(
             node.table_selection_part(0).unwrap().kind,
-            "SelectionStartHandle"
+            ItemKind::SelectionStartHandle
         );
         assert_eq!(
             node.table_selection_part(1).unwrap().kind,
-            "SelectionEndHandle"
+            ItemKind::SelectionEndHandle
         );
-        assert!(node.children.iter().all(|row| row.kind == "ListRow"));
+        assert!(
+            node.children
+                .iter()
+                .all(|row| row.kind == ItemKind::ListRow)
+        );
         let handles = |input: &Interaction| {
             input
                 .table_selection_handle_parts(&path, node, table)
@@ -29819,11 +29846,7 @@ fn table_row_drag_rejects_a_mismatched_origin_before_reading_live_rows() {
     let mut generated = expressions_ui::TableMoveOrderParity::new();
     let scenes = [interpreted.render_shared(), generated.render_shared()];
     let keys = scenes.each_ref().map(|scene| {
-        scene.children[0]
-            .list_row_renderer
-            .as_ref()
-            .unwrap()
-            .render(0..1)[0]
+        scene.children[0].list_row_renderer().unwrap().render(0..1)[0]
             .row_key
             .unwrap()
     });
@@ -30479,7 +30502,7 @@ fn standard_table_samples_editors_only_for_materialized_columns() {
         }
     });
 
-    let renderer = |scene: &Node| scene.children[0].list_row_renderer.clone().unwrap();
+    let renderer = |scene: &Node| scene.children[0].list_row_renderer().unwrap();
     for (window, expected) in [([false, true], 1), ([true, false], 0)] {
         let columns = TableColumnWindow::new(window);
         let mut previous: Option<[Node; 2]> = None;
@@ -30784,7 +30807,7 @@ fn table_drag_commits_check_live_resize_and_reorder_permissions() {
     let mut cases = Vec::new();
     for scene in &scenes {
         let table = &scene.children[0];
-        let row = table.list_row_renderer.as_ref().unwrap().render(0..1)[0]
+        let row = table.list_row_renderer().unwrap().render(0..1)[0]
             .row_key
             .unwrap();
         cases.push([
@@ -32973,7 +32996,7 @@ fn empty_state_parts_share_view_layout_and_route_actions_in_both_backends() {
             let view = &empty_scene.children[index];
             assert_eq!(view.list.unwrap().row_count, 0);
             assert_eq!(view.children.len(), 1);
-            assert_eq!(view.children[0].kind, "EmptyState");
+            assert_eq!(view.children[0].kind, ItemKind::EmptyState);
 
             let view_layout = layout.at_path(&[index]).unwrap();
             if matches!(name, "table" | "search") {
@@ -33896,7 +33919,7 @@ fn switch_delegate_drag_updates_the_bound_model_row_in_both_backends() {
         let path = [0, 1, 1, 1, 0, 0];
         let (scene, frame) = prepare_list(&ui, &input, size);
         let node = scene.at_path(&path).unwrap();
-        assert_eq!(node.kind, "Switch");
+        assert_eq!(node.kind, ItemKind::Switch);
         let item = frame.at_path(&path).unwrap();
         let geometry = ToggleGeometry::new(node, item.bounds, item.layout_direction);
         let start = Point {
@@ -34462,7 +34485,7 @@ fn rtl_split_resize_and_saved_state_follow_logical_pane_identity() {
                 2.0 * before.bounds.x + before.bounds.width - a.x,
             );
         }
-        if scene.at_path(&[0, 2, 2]).unwrap().kind == "SplitView" {
+        if scene.at_path(&[0, 2, 2]).unwrap().kind == ItemKind::SplitView {
             let nested = mirrored.child_at(2).unwrap();
             assert!(nested.child_at(0).unwrap().bounds.y < nested.child_at(1).unwrap().bounds.y);
         }
@@ -35567,6 +35590,119 @@ fn native_item_shares_geometry_state_input_and_lifecycle_in_both_backends() {
 }
 
 #[test]
+fn native_item_factory_keeps_state_with_each_element_in_both_backends() {
+    use layout_ui::NativeControlDemo;
+    use std::{cell::Cell, rc::Rc};
+    use xrack_layout::{ActivationKey, Size};
+    use xrack_runtime::{
+        CustomItem, CustomItemChange, CustomItemContext, CustomItemData, CustomItemDrawing,
+        CustomItemEvent, CustomItemUpdate, EventResult, register_custom_item_factory,
+    };
+
+    struct Meter {
+        active: bool,
+        mounts: Rc<Cell<usize>>,
+        unmounts: Rc<Cell<usize>>,
+    }
+
+    impl CustomItem for Meter {
+        fn measure(&self, _: CustomItemData<'_>, _: [f32; 2]) -> [f32; 2] {
+            [if self.active { 120.0 } else { 80.0 }, 40.0]
+        }
+
+        fn paint(&self, _: CustomItemContext<'_>, _: &mut Vec<CustomItemDrawing>) {}
+
+        fn event_mut(
+            &mut self,
+            context: CustomItemContext<'_>,
+            event: CustomItemEvent<'_>,
+        ) -> EventResult {
+            if matches!(event, CustomItemEvent::Activate) {
+                self.active = true;
+                context.request_update(CustomItemUpdate::Layout);
+                EventResult::Accept
+            } else {
+                EventResult::Reject
+            }
+        }
+
+        fn changed_mut(&mut self, _: CustomItemContext<'_>, change: CustomItemChange) {
+            let count = match change {
+                CustomItemChange::Mounted => &self.mounts,
+                CustomItemChange::Unmounted => &self.unmounts,
+                CustomItemChange::Placement { .. } => return,
+            };
+            count.set(count.get() + 1);
+        }
+    }
+
+    let created = Rc::new(Cell::new(0));
+    let mounts = Rc::new(Cell::new(0));
+    let unmounts = Rc::new(Cell::new(0));
+    let _registration = register_custom_item_factory("level-meter", {
+        let (created, mounts, unmounts) = (created.clone(), mounts.clone(), unmounts.clone());
+        move || {
+            created.set(created.get() + 1);
+            Meter {
+                active: false,
+                mounts: mounts.clone(),
+                unmounts: unmounts.clone(),
+            }
+        }
+    })
+    .unwrap();
+    let source = include_str!("../examples/layout/layout.xr");
+    let module = xrack_compiler::prepare_preview(source, "layout.xr", Default::default()).unwrap();
+    let instance = Program::from_module(&module.module)
+        .unwrap()
+        .create("NativeControlDemo")
+        .unwrap();
+    let size = Size::new(280.0, 170.0);
+    let mut interpreted = ui_driver::UiDriver::headless(instance, size);
+    let mut aot = ui_driver::UiDriver::headless(NativeControlDemo::new(), size);
+    let old_frame = aot.prepared_frame().clone();
+    let initial = aot.bounds("meter").width;
+    assert_eq!(interpreted.bounds("meter").width, initial);
+    assert_eq!((created.get(), mounts.get()), (2, 2));
+    assert!(!Rc::ptr_eq(
+        &aot.node("meter").custom_item().unwrap(),
+        &interpreted.node("meter").custom_item().unwrap(),
+    ));
+
+    aot.click("meter");
+    aot.update(|ui| ui.set_meter_data("next frame".into()));
+    assert!(aot.bounds("meter").width > initial);
+    assert_eq!(interpreted.bounds("meter").width, initial);
+    assert!(Rc::ptr_eq(
+        &old_frame
+            .scene()
+            .find("meter")
+            .unwrap()
+            .custom_item()
+            .unwrap(),
+        &aot.node("meter").custom_item().unwrap(),
+    ));
+
+    interpreted.click("meter");
+    assert!(interpreted.activate(ActivationKey::Enter));
+    assert_eq!(interpreted.bounds("meter").width, aot.bounds("meter").width);
+    assert_eq!((created.get(), mounts.get()), (2, 2));
+
+    drop(aot);
+    assert_eq!(unmounts.get(), 1);
+    assert!(
+        old_frame
+            .scene()
+            .find("meter")
+            .unwrap()
+            .custom_item()
+            .is_none()
+    );
+    drop(interpreted);
+    assert_eq!(unmounts.get(), 2);
+}
+
+#[test]
 fn prepared_virtual_table_matches_fresh_layout_while_editing_in_both_backends() {
     use records_ui::{PreparedTableDemo, StockRow};
     use xrack_layout::{
@@ -35624,17 +35760,24 @@ fn prepared_virtual_table_matches_fresh_layout_while_editing_in_both_backends() 
             );
             assert_eq!(layout.as_ref(), &fresh_layout);
             assert_eq!(driver.prepared_frame().layout().as_ref(), &fresh_layout);
-            assert_eq!(
-                input.editor_value(scene.at_path(&focus.path).unwrap()),
-                draft
+            let edited = prepared.item_at(&focus.path).unwrap();
+            assert_eq!(input.editor_value(edited.node), draft);
+            let root = prepared.item_at(&[]).unwrap();
+            assert!(std::ptr::eq(root.node, scene.as_ref()));
+            assert!(std::ptr::eq(root.layout, layout.as_ref()));
+
+            let table = prepared.item_at(&table_path).unwrap();
+            let listed = table.node.list.unwrap();
+            assert!(listed.first_row > 0, "verify a materialized scrolled range");
+            assert!(table.node.children.len() < listed.row_count);
+            assert!(table.child_at(listed.row_count - 1).is_none());
+            assert!(
+                prepared
+                    .item_at(&[table_path[0], table_path[1], listed.row_count - 1])
+                    .is_none()
             );
 
-            let table = scene.at_path(&table_path).unwrap();
-            let listed = table.list.unwrap();
-            assert!(listed.first_row > 0, "verify a materialized scrolled range");
-            assert!(table.children.len() < listed.row_count);
-
-            let cell = layout.at_path(&focus.path).unwrap();
+            let cell = edited.layout;
             let center = cell.map_to_window(Point {
                 x: cell.bounds.x + cell.bounds.width * 0.5,
                 y: cell.bounds.y + cell.bounds.height * 0.5,
@@ -35654,8 +35797,9 @@ fn prepared_virtual_table_matches_fresh_layout_while_editing_in_both_backends() 
 
             let mut note_path = focus.path.clone();
             *note_path.last_mut().unwrap() = 1;
-            let note = scene.at_path(&note_path).unwrap();
-            let note_width = layout.at_path(&note_path).unwrap().bounds.width;
+            let note_item = prepared.item_at(&note_path).unwrap();
+            let note = note_item.node;
+            let note_width = note_item.layout.bounds.width;
             let mut text = ui_driver::FixedText;
             let lines = LabelLayout::new(note, Size::new(note_width, f32::INFINITY), |line| {
                 text.measure_node(note, line, f32::MAX).width
@@ -35740,4 +35884,151 @@ fn prepared_virtual_table_matches_fresh_layout_while_editing_in_both_backends() 
         3 => ui.set_note_width(Length(104.0)),
         _ => unreachable!(),
     });
+}
+
+#[test]
+fn prepared_frame_follows_live_rows_and_rejects_replaced_instances_in_both_backends() {
+    use xrack_layout::{
+        FrameCache, Interaction, Size, ViewportObservers, prepare_scene_with_input,
+    };
+    use xrack_runtime::{GeometryMetric, Length, RoutedEvent, VecModel};
+
+    fn exercise<C: Component>(
+        mut component: C,
+        labels: VecModel<String>,
+        events: impl Fn(&C) -> String,
+    ) {
+        let size = Size::new(260.0, 100.0);
+        let mut input = Interaction::default();
+        let mut cache = FrameCache::default();
+        let mut observers = ViewportObservers::default();
+        let mut prepare = |ui: &C, input: &Interaction| {
+            cache.prepare(ui.render_shared(), size, input, |scene| {
+                prepare_scene_with_input(ui, scene, size, &mut ui_driver::FixedText, input)
+            })
+        };
+        let first = prepare(&component, &input);
+        let list = &first.scene().children[0];
+        assert!(list.children.len() < list.list.unwrap().row_count);
+        let path = [0, 0, 0, 0];
+        let captured = input
+            .accessibility_target(first.scene(), first.layout(), &path)
+            .unwrap();
+        assert!(captured.mounted_item().is_some());
+        input.focus_target(first.scene(), first.layout(), captured.clone());
+        let geometry = first
+            .resolve_target(&captured)
+            .unwrap()
+            .node
+            .geometry_handle()
+            .unwrap();
+        observers.sync_frame(&first);
+        assert!(geometry.ready());
+        assert_eq!(geometry.read(GeometryMetric::LayoutWidth), Length(120.0));
+        let first_y = geometry.read(GeometryMetric::WindowY);
+
+        assert!(labels.move_row(0, 1));
+        let moved = prepare(&component, &input);
+        input.reconcile_frame(&moved, None);
+        observers.sync_frame(&moved);
+        let current = moved.resolve_target(&captured).unwrap();
+        assert_ne!(current.path.as_ref(), path);
+        assert_eq!(input.focused.as_ref().unwrap().path, current.path.as_ref());
+        assert_eq!(
+            input.focused.as_ref().unwrap().mounted_item(),
+            captured.mounted_item()
+        );
+        assert_eq!(current.node.geometry_handle().unwrap(), geometry);
+        let moved_y = geometry.read(GeometryMetric::WindowY);
+        assert_ne!(first_y, moved_y);
+        observers.sync_frame(&first);
+        assert_eq!(geometry.read(GeometryMetric::WindowY), moved_y);
+        assert!(moved.dispatch(&mut component, &captured, RoutedEvent::Dispatch("accepted")));
+        assert_eq!(events(&component), "A@1;");
+
+        assert_eq!(labels.remove(1).as_deref(), Some("A"));
+        assert!(labels.insert(1, "A".into()));
+        let replacement = prepare(&component, &input);
+        input.reconcile_frame(&replacement, None);
+        observers.sync_frame(&replacement);
+        assert!(replacement.resolve_target(&captured).is_none());
+        assert!(first.resolve_target(&captured).is_none());
+        assert!(!replacement.dispatch(
+            &mut component,
+            &captured,
+            RoutedEvent::Dispatch("accepted")
+        ));
+        assert!(!first.dispatch(&mut component, &captured, RoutedEvent::Dispatch("accepted")));
+        assert_eq!(events(&component), "A@1;");
+        assert!(!geometry.ready());
+
+        // Retaining both a handle and an older frame cannot revive an unmounted item.
+        ViewportObservers::default().sync_frame(&first);
+        observers.sync_frame(&moved);
+        assert!(!geometry.ready());
+        let current = replacement.scene().at_path(&current.path).unwrap();
+        assert_eq!(current.element_id(), Some("editor"));
+        assert_ne!(
+            current.mounted_item().map(xrack_runtime::MountedItem::id),
+            captured.mounted_item()
+        );
+        assert!(current.geometry_handle().unwrap().ready());
+    }
+
+    let preview = xrack_compiler::prepare_preview(
+        include_str!("expressions.xr"),
+        "expressions.xr",
+        Default::default(),
+    )
+    .unwrap();
+    let interpreted = Program::from_module(&preview.module)
+        .unwrap()
+        .create("FrameMountParity")
+        .unwrap();
+    let model = interpreted.string_model("labels").unwrap();
+    exercise(interpreted, model, |ui| match ui.get("events").unwrap() {
+        Value::String(value) => value,
+        value => panic!("unexpected events value {value:?}"),
+    });
+
+    let generated = expressions_ui::FrameMountParity::new();
+    let model = generated.model_labels();
+    exercise(generated, model, |ui| ui.get_events());
+}
+
+#[test]
+fn retained_frames_cannot_reschedule_dropped_components_in_both_backends() {
+    use xrack_layout::{FrameCache, Interaction, Size, WindowEffects, prepare_scene_with_input};
+    use xrack_runtime::TimerQueue;
+
+    fn retain_frame(component: impl Component) {
+        let mut cache = FrameCache::default();
+        let input = Interaction::default();
+        let size = Size::new(200.0, 100.0);
+        let frame = cache.prepare(component.render_shared(), size, &input, |scene| {
+            prepare_scene_with_input(&component, scene, size, &mut ui_driver::FixedText, &input)
+        });
+        let later = std::time::Instant::now();
+        let effects: WindowEffects = frame.window_effects();
+        assert_eq!(effects.timers().count(), 1);
+        let mut queue = TimerQueue::default();
+        queue.sync(later, effects.timers());
+        assert!(queue.deadline().is_some());
+
+        drop(component);
+        assert_eq!(effects.timers().count(), 0);
+        assert_eq!(frame.window_effects().timers().count(), 0);
+        queue.sync(later, frame.window_effects().timers());
+        assert!(queue.deadline().is_none());
+    }
+
+    let preview = xrack_compiler::prepare_preview(
+        include_str!("expressions.xr"),
+        "expressions.xr",
+        Default::default(),
+    )
+    .unwrap();
+    let program = Program::from_module(&preview.module).unwrap();
+    retain_frame(program.create("TimerRevisionParity").unwrap());
+    retain_frame(expressions_ui::TimerRevisionParity::new());
 }

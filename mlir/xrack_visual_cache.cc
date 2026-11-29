@@ -45,7 +45,8 @@ bool isStaticGradient(Operation *op) {
 Operation *visualScope(Operation *binding) {
   auto *parent = binding->getParentOp();
   if (auto element = dyn_cast_or_null<ElementOp>(parent)) {
-    if (element.getKind() == "Action" || element.getKind() == "ActionGroup" ||
+    if (element.getItemKind() == ItemKind::Action ||
+        element.getItemKind() == ItemKind::ActionGroup ||
         !isa<BindOp, ShowIfOp>(binding))
       return nullptr;
   } else if (!isa_and_nonnull<InstanceOp>(parent) ||
@@ -57,9 +58,11 @@ Operation *visualScope(Operation *binding) {
   // each row of the nearest repeat. Never share across those boundaries.
   for (auto *op = parent; op; op = op->getParentOp()) {
     if (auto element = dyn_cast<ElementOp>(op);
-        element && (element.getKind() == "DayCell" || element.getKind() == "SplitHandle" ||
-                    element.getKind() == "SectionHeader" || element.getKind() == "TumblerOption" ||
-                    element.getKind() == "PathViewOption"))
+        element && (element.getItemKind() == ItemKind::DayCell ||
+                    element.getItemKind() == ItemKind::SplitHandle ||
+                    element.getItemKind() == ItemKind::SectionHeader ||
+                    element.getItemKind() == ItemKind::TumblerOption ||
+                    element.getItemKind() == ItemKind::PathViewOption))
       return nullptr; // The runtime caches each template instance separately.
     if (isa<ComponentOp>(op))
       return op;

@@ -15,9 +15,10 @@ use xrack_layout::{
     MenuKey, MenuShortcut, NavigationKey, Point, PreparedFrame, RangeInput, Rect, ScrollBarUpdate,
     ScrollGestureKind, ShortcutKey, ShortcutModifiers, ShortcutOutcome, Size, SplitResize,
     StackTransitions, TableEditCommit, TableEditTarget, TablePasteDestination, TextAreaMotion,
-    TextEditContext, TextMeasurer, TumblerScroll, WheelAdjustment, WindowEffects,
+    TextEditContext, TextMeasurer, TumblerScroll, WheelAdjustment,
     scale_rotate_gestures::{self, TouchPhase},
 };
+use xrack_runtime::ItemKind;
 use xrack_runtime::{
     Component, ControlAction, DragAction, EventResult, FocusRequests, ImagePlaybackQueue, KeyEvent,
     KeyPhase, NativeDialogPresentation, NativeDialogQueue, NativeDialogResult, Node, PointerButton,
@@ -613,9 +614,12 @@ impl PreviewScene {
             && !focused.is_some_and(|node| {
                 xrack_runtime::is_calendar_control(node.kind)
                     || xrack_runtime::is_button(node.kind)
-                    || node.kind == "Expander"
+                    || node.kind == ItemKind::Expander
                     || xrack_runtime::is_toggle(node.kind)
-                    || matches!(node.kind, "RadioButton" | "Tab" | "TabButton")
+                    || matches!(
+                        node.kind,
+                        ItemKind::RadioButton | ItemKind::Tab | ItemKind::TabButton
+                    )
             })
         {
             return false;
@@ -662,31 +666,31 @@ impl PreviewScene {
                     .is_some_and(|node| {
                         matches!(
                             node.kind,
-                            "Slider"
-                                | "RangeThumb"
-                                | "Dial"
-                                | "SpinBox"
-                                | "DoubleSpinBox"
-                                | "ComboBox"
-                                | "SearchField"
-                                | "Calendar"
-                                | "MonthGrid"
-                                | "Tumbler"
-                                | "PathView"
-                                | "RadioButton"
-                                | "Tab"
-                                | "TabButton"
-                                | "SwipeView"
-                                | "SwipeDelegate"
-                                | "PageIndicator"
-                                | "ScrollBar"
-                                | "ListView"
-                                | "StandardListView"
-                                | "GridView"
-                                | "TableView"
-                                | "TableCell"
-                                | "TextArea"
-                                | "TextEdit"
+                            ItemKind::Slider
+                                | ItemKind::RangeThumb
+                                | ItemKind::Dial
+                                | ItemKind::SpinBox
+                                | ItemKind::DoubleSpinBox
+                                | ItemKind::ComboBox
+                                | ItemKind::SearchField
+                                | ItemKind::Calendar
+                                | ItemKind::MonthGrid
+                                | ItemKind::Tumbler
+                                | ItemKind::PathView
+                                | ItemKind::RadioButton
+                                | ItemKind::Tab
+                                | ItemKind::TabButton
+                                | ItemKind::SwipeView
+                                | ItemKind::SwipeDelegate
+                                | ItemKind::PageIndicator
+                                | ItemKind::ScrollBar
+                                | ItemKind::ListView
+                                | ItemKind::StandardListView
+                                | ItemKind::GridView
+                                | ItemKind::TableView
+                                | ItemKind::TableCell
+                                | ItemKind::TextArea
+                                | ItemKind::TextEdit
                         )
                     })
             })
@@ -700,7 +704,10 @@ impl PreviewScene {
             scene.interactive_at_path(&target.path).is_some_and(|node| {
                 self.input.is_text_editor(node, target)
                     || xrack_runtime::spin_editable(node)
-                    || matches!(node.kind, "TreeView" | "TableView" | "TableCell")
+                    || matches!(
+                        node.kind,
+                        ItemKind::TreeView | ItemKind::TableView | ItemKind::TableCell
+                    )
             })
         })
     }
@@ -860,7 +867,7 @@ impl PreviewScene {
             .focused
             .as_ref()
             .and_then(|target| scene.at_path(&target.path))
-            .is_some_and(|node| node.kind == "Menu");
+            .is_some_and(|node| node.kind == ItemKind::Menu);
         if !open && (!header || matches!(key, MenuKey::Escape | MenuKey::Home | MenuKey::End)) {
             return false;
         }
@@ -880,11 +887,11 @@ impl PreviewScene {
             .focused
             .as_ref()
             .and_then(|target| scene.interactive_at_path(&target.path))
-            .filter(|node| matches!(node.kind, "ComboBox" | "SearchField"))
+            .filter(|node| matches!(node.kind, ItemKind::ComboBox | ItemKind::SearchField))
         else {
             return false;
         };
-        let search = node.kind == "SearchField";
+        let search = node.kind == ItemKind::SearchField;
         let editing = search || xrack_runtime::combo_editable(node);
         let open = self.input.choice_open();
         if search
@@ -932,7 +939,7 @@ impl PreviewScene {
     fn apply_control(&mut self, scene: &Node, input: ControlInput) -> bool {
         let search = scene
             .at_path(&input.path)
-            .is_some_and(|node| node.kind == "SearchField");
+            .is_some_and(|node| node.kind == ItemKind::SearchField);
         match input.action {
             ControlAction::TextCommand(command) => {
                 if self.input.focused.as_ref().is_some_and(|target| {
@@ -1085,7 +1092,7 @@ impl PreviewScene {
                 {
                     let action = if xrack_runtime::combo_editable(node) {
                         Some(xrack_runtime::ControlAction::AcceptComboText)
-                    } else if node.kind == "SearchField" {
+                    } else if node.kind == ItemKind::SearchField {
                         Some(xrack_runtime::ControlAction::SubmitSearch)
                     } else {
                         None
@@ -1187,7 +1194,7 @@ impl PreviewScene {
                     .focused
                     .as_ref()
                     .and_then(|target| scene.interactive_at_path(&target.path))
-                    .is_some_and(|node| node.kind == "SplitHandle")
+                    .is_some_and(|node| node.kind == ItemKind::SplitHandle)
             })
     }
 
@@ -1239,7 +1246,7 @@ impl PreviewScene {
                     .focused
                     .as_ref()
                     .and_then(|target| scene.interactive_at_path(&target.path))
-                    .is_some_and(|node| node.kind == "DelayButton")
+                    .is_some_and(|node| node.kind == ItemKind::DelayButton)
             })
     }
 
@@ -1276,9 +1283,9 @@ impl PreviewScene {
             self.component.control_at(scene, &path, action);
         }
         if let Some(target) = self.input.key_release_with_scene(scene, key)
-            && scene
-                .interactive_at_path(&target.path)
-                .is_some_and(|node| node.kind == "DelayButton" && node.boolean("checked", false))
+            && scene.interactive_at_path(&target.path).is_some_and(|node| {
+                node.kind == ItemKind::DelayButton && node.boolean("checked", false)
+            })
         {
             self.component.control_at(
                 scene,
@@ -1814,14 +1821,16 @@ impl PreviewScene {
             .hovered
             .as_ref()
             .and_then(|target| scene.interactive_at_path(&target.path));
-        let observed = hovered.is_some_and(|node| node.button_press_handle.is_some());
+        let observed = hovered.is_some_and(|node| node.button_press_handle().is_some());
         let texture = self.input.texture_pointer_active();
         if !texture
             && !observed
             && !hovered.is_some_and(|node| {
-                (node.kind == "DelayButton" && !node.boolean("checked", false))
-                    || (matches!(node.kind, "Button" | "ToolButton" | "RoundButton")
-                        && (node.boolean("auto-repeat", false) || node.press_and_hold_handler))
+                (node.kind == ItemKind::DelayButton && !node.boolean("checked", false))
+                    || (matches!(
+                        node.kind,
+                        ItemKind::Button | ItemKind::ToolButton | ItemKind::RoundButton
+                    ) && (node.boolean("auto-repeat", false) || node.press_and_hold_handler))
             })
         {
             return cancelled;
@@ -2507,7 +2516,7 @@ impl PreviewScene {
                         .dispatch_button_press_events(&mut self.component, scene, layout);
                 let target = target?;
                 if let Some(node) = scene.interactive_at_path(&target.path)
-                    && node.kind == "DelayButton"
+                    && node.kind == ItemKind::DelayButton
                 {
                     return node.boolean("checked", false).then_some(ControlInput {
                         path: target.path,
@@ -2820,7 +2829,7 @@ impl PreviewScene {
     fn settle_frame(&mut self, renderer: &mut Renderer, animated: bool) -> PreparedFrame {
         let mut prepared = self.prepare_frame(renderer, animated);
         let (mut scene, mut layout) = prepared.parts();
-        self.input.reconcile(scene, layout);
+        self.input.reconcile_frame(&prepared, None);
         let deliveries = self.input.take_scroll_events(scene, layout);
         // Layout reads can invalidate bindings. Bound the settling loop for
         // scenes that use their own measured size to drive their constraints.
@@ -2834,9 +2843,9 @@ impl PreviewScene {
             ) {
                 prepared = self.prepare_frame(renderer, animated);
                 (scene, layout) = prepared.parts();
-                self.input.reconcile(scene, layout);
+                self.input.reconcile_frame(&prepared, None);
             }
-            self.observers.sync(scene, layout);
+            self.observers.sync_frame(&prepared);
             self.observers.sync_scroll_activity(
                 scene,
                 layout,
@@ -2845,7 +2854,7 @@ impl PreviewScene {
             );
             xrack_runtime::dispatch_loader_events(&mut self.component, scene);
             let mut changed = self.apply_window_commands();
-            changed |= animated && self.sync_window_effects(scene, layout);
+            changed |= animated && self.sync_window_effects(&prepared);
             if animated {
                 if let Some(delivery) = self
                     .button_animations
@@ -2899,7 +2908,7 @@ impl PreviewScene {
             previous = Some(scene.clone());
             prepared = self.prepare_frame(renderer, animated);
             (scene, layout) = prepared.parts();
-            self.input.reconcile(scene, layout);
+            self.input.reconcile_frame(&prepared, None);
         }
         prepared
     }
@@ -2919,12 +2928,16 @@ impl PreviewScene {
             (scene, layout) = prepared.parts();
         }
         if let Some(target) = self.pending_button_click.take()
+            && let Some(item) = prepared.resolve_target(&target)
             && self
                 .input
-                .accessibility_target(scene, layout, &target.path)
-                .as_ref()
-                == Some(&target)
-            && self.component.dispatch_at(scene, &target.path, "clicked")
+                .accessibility_target(scene, layout, &item.path)
+                .is_some()
+            && prepared.dispatch(
+                &mut self.component,
+                &target,
+                xrack_runtime::RoutedEvent::Dispatch("clicked"),
+            )
         {
             prepared = self.settle_frame(renderer, animated);
             (scene, layout) = prepared.parts();
@@ -3024,8 +3037,8 @@ impl PreviewScene {
                 {
                     prepared = self.prepare_frame(renderer, animated);
                     (scene, layout) = prepared.parts();
-                    self.input.reconcile(scene, layout);
-                    self.observers.sync(scene, layout);
+                    self.input.reconcile_frame(&prepared, None);
+                    self.observers.sync_frame(&prepared);
                     self.observers.sync_scroll_activity(
                         scene,
                         layout,
@@ -3033,7 +3046,7 @@ impl PreviewScene {
                         self.clock + self.sampled_at,
                     );
                     if animated {
-                        self.sync_window_effects(scene, layout);
+                        self.sync_window_effects(&prepared);
                     }
                 }
                 self.input.begin_table_edit_target(scene, layout, &target);
@@ -3185,47 +3198,27 @@ impl PreviewScene {
                 frame = self.settle_frame(renderer, animated);
             }
             for request in self.focus.drain_commands() {
-                let request = match request {
-                    xrack_runtime::QueuedFocusRequest::Focus(request) => request,
-                    xrack_runtime::QueuedFocusRequest::SceneTouch(request) => {
-                        if self.scene_touches.apply(
-                            &mut self.input,
-                            &mut self.component,
-                            frame.scene(),
-                            frame.layout(),
-                            request,
-                        ) {
+                use xrack_layout::FrameRequestOutcome;
+                let (command, scrolled) = match frame.apply_input_request(
+                    &mut self.component,
+                    &mut self.input,
+                    &mut self.scene_touches,
+                    request,
+                ) {
+                    FrameRequestOutcome::Skipped => continue,
+                    FrameRequestOutcome::Focus { command, scrolled } => (command, scrolled),
+                    FrameRequestOutcome::SceneTouch => {
+                        frame = self.settle_frame(renderer, animated);
+                        continue;
+                    }
+                    FrameRequestOutcome::TextEdited { focused } => {
+                        self.reveal_editor_caret |= focused;
+                        if self.component.scene_dirty() || !self.scroll.is_empty() {
                             frame = self.settle_frame(renderer, animated);
                         }
                         continue;
                     }
-
-                    xrack_runtime::QueuedFocusRequest::ReplaceText {
-                        target,
-                        replacement,
-                    } => {
-                        if let Some(target) = self.input.apply_text_replacement(
-                            &mut self.component,
-                            frame.scene(),
-                            frame.layout(),
-                            &target,
-                            &replacement,
-                            Instant::now(),
-                        ) {
-                            self.reveal_editor_caret |=
-                                self.input.focused.as_ref() == Some(&target);
-                            if self.component.scene_dirty() || !self.scroll.is_empty() {
-                                frame = self.settle_frame(renderer, animated);
-                            }
-                        }
-                        continue;
-                    }
                 };
-                let (command, scrolled) = self.input.apply_focus_request_with_scroll(
-                    frame.scene(),
-                    frame.layout(),
-                    request,
-                );
                 if scrolled {
                     frame = self.settle_frame(renderer, animated);
                 }
@@ -3237,15 +3230,12 @@ impl PreviewScene {
                     }
                 }
             }
-            self.input.sync_editor(frame.scene());
-            for event in self.focus_observers.sync(
-                &self.input,
-                frame.scene(),
-                frame.layout(),
+            self.focus_observers.publish_frame(
+                &mut self.input,
+                &mut self.component,
+                &frame,
                 self.window_status.active,
-            ) {
-                event.apply(&mut self.component, frame.scene());
-            }
+            );
             if !self.component.scene_dirty() && self.focus.is_empty() && self.scroll.is_empty() {
                 break;
             }
@@ -3434,14 +3424,14 @@ impl PreviewScene {
         self.dialogs.complete(id, result)
     }
 
-    fn sync_window_effects(&mut self, scene: &Node, layout: &LayoutNode) -> bool {
-        let effects = WindowEffects::collect(scene, layout);
-        self.timers.sync(Instant::now(), effects.timers);
-        self.button_animations.sync(effects.button_animations);
-        self.dialogs.sync(&effects.dialogs);
-        let media_changed = self.media.sync(effects.media);
+    fn sync_window_effects(&mut self, frame: &PreparedFrame) -> bool {
+        let effects = frame.window_effects();
+        self.timers.sync(Instant::now(), effects.timers());
+        self.button_animations.sync(&effects.button_animations);
+        self.dialogs.sync(&effects.dialogs());
+        let media_changed = self.media.sync(effects.media());
         self.image_playback
-            .sync(self.clock + self.sampled_at, effects.playback)
+            .sync(self.clock + self.sampled_at, effects.playback())
             || media_changed
     }
 }

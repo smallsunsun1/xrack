@@ -157,7 +157,7 @@ struct Observed {
 
 impl Observed {
     fn notify(&self, change: CustomItemChange) {
-        if let Some(handle) = &self.node.geometry_handle {
+        if let Some(handle) = self.node.geometry_handle() {
             if change == CustomItemChange::Unmounted {
                 handle.release_custom_item();
             } else {
@@ -171,8 +171,8 @@ impl Observed {
     }
 }
 
-/// The observer runs after layout publication. A retained node snapshot keeps
-/// the instance handle live until the unmount notification has been sent.
+/// The observer runs after layout publication. Its last placement and node
+/// identity are available for the unmount notification.
 #[derive(Default)]
 pub(crate) struct CustomItemObservers(BTreeMap<CustomItemId, Observed>);
 
@@ -183,7 +183,7 @@ impl CustomItemObservers {
                 return;
             }
             if let Some(definition) = node.custom_item()
-                && let Some(handle) = &node.geometry_handle
+                && let Some(handle) = node.geometry_handle()
             {
                 let context = custom_item_context(node, layout);
                 handle.publish_custom_item_placement(context.placement);

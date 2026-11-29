@@ -1,5 +1,6 @@
 use super::{Item, MeasureContext};
 use crate::{Rect, Size, TextMeasurer, linear, participates_in_flow};
+use xrack_runtime::ItemKind;
 use xrack_runtime::Node;
 
 pub(crate) struct Regions {
@@ -56,9 +57,9 @@ impl Regions {
 
     pub(crate) fn band(&self, child: &Node) -> Option<Rect> {
         match child.kind {
-            "MenuBar" => self.menu,
-            "PageHeader" => Some(self.header),
-            "PageFooter" => Some(self.footer),
+            ItemKind::MenuBar => self.menu,
+            ItemKind::PageHeader => Some(self.header),
+            ItemKind::PageFooter => Some(self.footer),
             _ => None,
         }
     }
@@ -79,7 +80,7 @@ pub(crate) fn preferred_size(
         .iter()
         .filter(|child| participates_in_flow(child))
     {
-        if matches!(child.kind, "PageHeader" | "PageFooter") {
+        if matches!(child.kind, ItemKind::PageHeader | ItemKind::PageFooter) {
             let size = text.preferred_size(child, available, Some(available.width));
             chrome.width = chrome.width.max(size.width);
             chrome.height += size.height + gap(size.height, spacing);
@@ -101,7 +102,7 @@ pub(crate) fn preferred_size(
 }
 
 pub(crate) fn slots(node: &Node) -> [Option<usize>; 3] {
-    if node.kind != "Page" && !node.application_window {
+    if node.kind != ItemKind::Page && !node.application_window {
         return [None; 3];
     }
     let index = |kind| node.children.iter().position(|child| child.kind == kind);

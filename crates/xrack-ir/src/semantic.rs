@@ -1,5 +1,6 @@
 use crate::model as ir;
 use std::collections::{BTreeMap, BTreeSet};
+use xrack_syntax::builtins::ItemKind;
 use xrack_syntax::{
     ast::{self as ast, Diagnostic, ExprKind, Member, Span, Type},
     builtins::{self, FunctionKind, MathFunction},
@@ -40,21 +41,35 @@ pub(crate) fn check_name(name: &str, span: Span) -> Result<()> {
 }
 
 pub fn table_selection_property(kind: &str, name: &str) -> Option<Type> {
-    if !table_view(kind) && !row_selection_view(kind) {
+    item_table_selection_property(
+        ItemKind::from_name(kind).unwrap_or(ItemKind::Other("")),
+        name,
+    )
+}
+
+pub fn item_table_selection_property(kind: ItemKind, name: &str) -> Option<Type> {
+    if !item_table_view(kind) && !item_row_selection_view(kind) {
         return None;
     }
     match name {
-        "current-column" if table_view(kind) => Some(Type::Int),
+        "current-column" if item_table_view(kind) => Some(Type::Int),
         "selection-count" => Some(Type::Int),
         "has-selection" => Some(Type::Bool),
-        "selection-active" | "selection-dragging" if table_view(kind) => Some(Type::Bool),
+        "selection-active" | "selection-dragging" if item_table_view(kind) => Some(Type::Bool),
         "selected-keys" => Some(Type::IntList),
         _ => None,
     }
 }
 
 pub fn table_sort_property(kind: &str, name: &str) -> Option<Type> {
-    if !table_view(kind) {
+    item_table_sort_property(
+        ItemKind::from_name(kind).unwrap_or(ItemKind::Other("")),
+        name,
+    )
+}
+
+pub fn item_table_sort_property(kind: ItemKind, name: &str) -> Option<Type> {
+    if !item_table_view(kind) {
         return None;
     }
     match name {
@@ -65,7 +80,14 @@ pub fn table_sort_property(kind: &str, name: &str) -> Option<Type> {
 }
 
 pub fn table_history_property(kind: &str, name: &str) -> Option<Type> {
-    (table_view(kind) && matches!(name, "can-undo" | "can-redo")).then_some(Type::Bool)
+    item_table_history_property(
+        ItemKind::from_name(kind).unwrap_or(ItemKind::Other("")),
+        name,
+    )
+}
+
+pub fn item_table_history_property(kind: ItemKind, name: &str) -> Option<Type> {
+    (item_table_view(kind) && matches!(name, "can-undo" | "can-redo")).then_some(Type::Bool)
 }
 
 fn stack_read_type(name: &str) -> Option<Type> {
@@ -97,29 +119,48 @@ pub fn window_status_property(name: &str) -> bool {
 }
 
 pub fn viewport_kind(kind: &str) -> bool {
+    item_viewport_kind(ItemKind::from_name(kind).unwrap_or(ItemKind::Other("")))
+}
+
+pub fn item_viewport_kind(kind: ItemKind) -> bool {
     matches!(
         kind,
-        "ScrollView"
-            | "Flickable"
-            | "ListView"
-            | "GridView"
-            | "StandardListView"
-            | "TreeView"
-            | "TableView"
-            | "StandardTableView"
+        ItemKind::ScrollView
+            | ItemKind::Flickable
+            | ItemKind::ListView
+            | ItemKind::GridView
+            | ItemKind::StandardListView
+            | ItemKind::TreeView
+            | ItemKind::TableView
+            | ItemKind::StandardTableView
     )
 }
 
 pub fn selection_list(kind: &str) -> bool {
-    matches!(kind, "ListView" | "GridView" | "StandardListView")
+    item_selection_list(ItemKind::from_name(kind).unwrap_or(ItemKind::Other("")))
+}
+
+pub fn item_selection_list(kind: ItemKind) -> bool {
+    matches!(
+        kind,
+        ItemKind::ListView | ItemKind::GridView | ItemKind::StandardListView
+    )
 }
 
 pub fn row_selection_view(kind: &str) -> bool {
-    selection_list(kind) || kind == "TreeView"
+    item_row_selection_view(ItemKind::from_name(kind).unwrap_or(ItemKind::Other("")))
+}
+
+pub fn item_row_selection_view(kind: ItemKind) -> bool {
+    item_selection_list(kind) || kind == ItemKind::TreeView
 }
 
 pub fn row_key_view(kind: &str) -> bool {
-    selection_list(kind) || table_view(kind)
+    item_row_key_view(ItemKind::from_name(kind).unwrap_or(ItemKind::Other("")))
+}
+
+pub fn item_row_key_view(kind: ItemKind) -> bool {
+    item_selection_list(kind) || item_table_view(kind)
 }
 
 fn keyed_row_view(kind: &str, members: &[ast::Member]) -> bool {
@@ -130,18 +171,36 @@ fn keyed_row_view(kind: &str, members: &[ast::Member]) -> bool {
 }
 
 pub fn list_selection_property(kind: &str, name: &str) -> bool {
-    selection_list(kind) && name == "selected-view-index"
+    item_list_selection_property(
+        ItemKind::from_name(kind).unwrap_or(ItemKind::Other("")),
+        name,
+    )
+}
+
+pub fn item_list_selection_property(kind: ItemKind, name: &str) -> bool {
+    item_selection_list(kind) && name == "selected-view-index"
 }
 
 pub fn content_viewport(kind: &str) -> bool {
-    matches!(kind, "ScrollView" | "Flickable")
+    item_content_viewport(ItemKind::from_name(kind).unwrap_or(ItemKind::Other("")))
+}
+
+pub fn item_content_viewport(kind: ItemKind) -> bool {
+    matches!(kind, ItemKind::ScrollView | ItemKind::Flickable)
 }
 
 pub fn flick_motion_property(kind: &str, name: &str) -> Option<Type> {
-    if matches!(kind, "Tumbler" | "PathView") {
+    item_flick_motion_property(
+        ItemKind::from_name(kind).unwrap_or(ItemKind::Other("")),
+        name,
+    )
+}
+
+pub fn item_flick_motion_property(kind: ItemKind, name: &str) -> Option<Type> {
+    if matches!(kind, ItemKind::Tumbler | ItemKind::PathView) {
         return matches!(name, "dragging" | "flicking" | "moving").then_some(Type::Bool);
     }
-    if kind != "Flickable" {
+    if kind != ItemKind::Flickable {
         return None;
     }
     match name {
@@ -152,16 +211,34 @@ pub fn flick_motion_property(kind: &str, name: &str) -> Option<Type> {
 }
 
 pub fn scroll_visual_property(kind: &str, name: &str) -> bool {
-    scroll_control(kind) && matches!(name, "visual-position" | "visual-size")
+    item_scroll_visual_property(
+        ItemKind::from_name(kind).unwrap_or(ItemKind::Other("")),
+        name,
+    )
+}
+
+pub fn item_scroll_visual_property(kind: ItemKind, name: &str) -> bool {
+    item_scroll_control(kind) && matches!(name, "visual-position" | "visual-size")
 }
 
 pub fn scroll_state_property(kind: &str, name: &str) -> bool {
-    scroll_control(kind) && name == "active"
-        || kind == "ScrollBar" && matches!(name, "pressed" | "hovered")
+    item_scroll_state_property(
+        ItemKind::from_name(kind).unwrap_or(ItemKind::Other("")),
+        name,
+    )
+}
+
+pub fn item_scroll_state_property(kind: ItemKind, name: &str) -> bool {
+    item_scroll_control(kind) && name == "active"
+        || kind == ItemKind::ScrollBar && matches!(name, "pressed" | "hovered")
 }
 
 fn scroll_control(kind: &str) -> bool {
-    matches!(kind, "ScrollBar" | "ScrollIndicator")
+    item_scroll_control(ItemKind::from_name(kind).unwrap_or(ItemKind::Other("")))
+}
+
+fn item_scroll_control(kind: ItemKind) -> bool {
+    matches!(kind, ItemKind::ScrollBar | ItemKind::ScrollIndicator)
 }
 
 pub fn scale_rotate_property(kind: &str, name: &str) -> Option<Type> {
@@ -188,7 +265,14 @@ pub fn swipe_property(kind: &str, name: &str) -> Option<Type> {
 }
 
 pub fn hover_property(kind: &str, name: &str) -> Option<Type> {
-    if kind != "HoverHandler" {
+    item_hover_property(
+        ItemKind::from_name(kind).unwrap_or(ItemKind::Other("")),
+        name,
+    )
+}
+
+pub fn item_hover_property(kind: ItemKind, name: &str) -> Option<Type> {
+    if kind != ItemKind::HoverHandler {
         return None;
     }
     match name {
@@ -199,7 +283,14 @@ pub fn hover_property(kind: &str, name: &str) -> Option<Type> {
 }
 
 pub fn touch_area_property(kind: &str, name: &str) -> Option<Type> {
-    if kind != "TouchArea" {
+    item_touch_area_property(
+        ItemKind::from_name(kind).unwrap_or(ItemKind::Other("")),
+        name,
+    )
+}
+
+pub fn item_touch_area_property(kind: ItemKind, name: &str) -> Option<Type> {
+    if kind != ItemKind::TouchArea {
         return None;
     }
     match name {
@@ -218,22 +309,44 @@ fn has_scroll_target(members: &[Member]) -> bool {
 }
 
 fn row_height_view(kind: &str) -> bool {
+    item_row_height_view(ItemKind::from_name(kind).unwrap_or(ItemKind::Other("")))
+}
+
+fn item_row_height_view(kind: ItemKind) -> bool {
     matches!(
         kind,
-        "ListView" | "StandardListView" | "TableView" | "StandardTableView" | "TreeView"
+        ItemKind::ListView
+            | ItemKind::StandardListView
+            | ItemKind::TableView
+            | ItemKind::StandardTableView
+            | ItemKind::TreeView
     )
 }
 
 fn row_visibility_view(kind: &str) -> bool {
-    table_view(kind)
+    item_row_visibility_view(ItemKind::from_name(kind).unwrap_or(ItemKind::Other("")))
+}
+
+fn item_row_visibility_view(kind: ItemKind) -> bool {
+    item_table_view(kind)
         || matches!(
             kind,
-            "ListView" | "GridView" | "StandardListView" | "TreeView"
+            ItemKind::ListView
+                | ItemKind::GridView
+                | ItemKind::StandardListView
+                | ItemKind::TreeView
         )
 }
 
 pub fn scroll_view_bar_metric(kind: &str, name: &str) -> bool {
-    kind == "ScrollView"
+    item_scroll_view_bar_metric(
+        ItemKind::from_name(kind).unwrap_or(ItemKind::Other("")),
+        name,
+    )
+}
+
+pub fn item_scroll_view_bar_metric(kind: ItemKind, name: &str) -> bool {
+    kind == ItemKind::ScrollView
         && matches!(
             name,
             "effective-scroll-bar-width" | "effective-scroll-bar-height"
@@ -241,8 +354,15 @@ pub fn scroll_view_bar_metric(kind: &str, name: &str) -> bool {
 }
 
 fn viewport_property(kind: &str, name: &str) -> bool {
-    scroll_view_bar_metric(kind, name)
-        || viewport_kind(kind)
+    item_viewport_property(
+        ItemKind::from_name(kind).unwrap_or(ItemKind::Other("")),
+        name,
+    )
+}
+
+fn item_viewport_property(kind: ItemKind, name: &str) -> bool {
+    item_scroll_view_bar_metric(kind, name)
+        || item_viewport_kind(kind)
             && matches!(
                 name,
                 "content-x" | "content-y" | "visible-width" | "visible-height"
@@ -273,15 +393,19 @@ fn box_shadow_type(name: &str) -> Option<Type> {
 }
 
 pub fn control_part_parents(kind: &str) -> &'static [&'static str] {
+    item_control_part_parents(ItemKind::from_name(kind).unwrap_or(ItemKind::Other("")))
+}
+
+pub fn item_control_part_parents(kind: ItemKind) -> &'static [&'static str] {
     match kind {
-        "ButtonContent" => &[
+        ItemKind::ButtonContent => &[
             "Button",
             "ToolButton",
             "RoundButton",
             "DelayButton",
             "TabButton",
         ],
-        "EmptyState" => &[
+        ItemKind::EmptyState => &[
             "ListView",
             "GridView",
             "StandardListView",
@@ -289,63 +413,77 @@ pub fn control_part_parents(kind: &str) -> &'static [&'static str] {
             "StandardTableView",
             "TreeView",
         ],
-        "SliderHandle" => &["Slider"],
-        "RangeLowerHandle" | "RangeUpperHandle" => &["RangeSlider"],
-        "ProgressTrack" | "ProgressFill" => &["ProgressIndicator"],
-        "ScrollTrack" | "ScrollThumb" => &["ScrollBar", "ScrollIndicator"],
-        "ToggleIndicator" => &["CheckBox", "RadioButton", "Switch"],
-        "SwitchThumb" => &["Switch"],
-        "SpinUpIndicator" | "SpinDownIndicator" => &["SpinBox", "DoubleSpinBox"],
-        "ComboContent" | "ComboIndicator" | "ComboOption" | "ComboPopup" => &["ComboBox"],
-        "TumblerOption" => &["Tumbler"],
-        "PathViewOption" => &["PathView"],
-        "TreeDisclosure" => &["TreeRow"],
-        "SectionHeader" => &["ListView", "StandardListView"],
-        "SelectionStartHandle" | "SelectionEndHandle" => &["TableView", "StandardTableView"],
+        ItemKind::SliderHandle => &["Slider"],
+        ItemKind::RangeLowerHandle | ItemKind::RangeUpperHandle => &["RangeSlider"],
+        ItemKind::ProgressTrack | ItemKind::ProgressFill => &["ProgressIndicator"],
+        ItemKind::ScrollTrack | ItemKind::ScrollThumb => &["ScrollBar", "ScrollIndicator"],
+        ItemKind::ToggleIndicator => &["CheckBox", "RadioButton", "Switch"],
+        ItemKind::SwitchThumb => &["Switch"],
+        ItemKind::SpinUpIndicator | ItemKind::SpinDownIndicator => &["SpinBox", "DoubleSpinBox"],
+        ItemKind::ComboContent
+        | ItemKind::ComboIndicator
+        | ItemKind::ComboOption
+        | ItemKind::ComboPopup => &["ComboBox"],
+        ItemKind::TumblerOption => &["Tumbler"],
+        ItemKind::PathViewOption => &["PathView"],
+        ItemKind::TreeDisclosure => &["TreeRow"],
+        ItemKind::SectionHeader => &["ListView", "StandardListView"],
+        ItemKind::SelectionStartHandle | ItemKind::SelectionEndHandle => {
+            &["TableView", "StandardTableView"]
+        }
         _ => &[],
     }
 }
 
 pub fn builtin_property(kind: &str, name: &str) -> Option<Type> {
-    if name == "preload-model" && is_window(kind) {
+    item_builtin_property(
+        ItemKind::from_name(kind).unwrap_or(ItemKind::Other("")),
+        name,
+    )
+}
+
+pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
+    if name == "preload-model" && item_is_window(kind) {
         return Some(Type::SceneModel3D);
     }
-    if !geometry_owner(kind) && (anchor_target_lines(name).is_some() || name == "anchor-margin") {
+    if !item_geometry_owner(kind)
+        && (anchor_target_lines(name).is_some() || name == "anchor-margin")
+    {
         return None;
     }
     if name == "accessible-heading-level" {
-        return matches!(kind, "Text" | "Label").then_some(Type::Int);
+        return matches!(kind, ItemKind::Text | ItemKind::Label).then_some(Type::Int);
     }
     if name == "accessible-live" {
-        return matches!(kind, "Text" | "Label").then_some(Type::AccessibleLive);
+        return matches!(kind, ItemKind::Text | ItemKind::Label).then_some(Type::AccessibleLive);
     }
-    if let Some(ty) = flick_motion_property(kind, name) {
+    if let Some(ty) = item_flick_motion_property(kind, name) {
         return Some(ty);
     }
     if name == "drag-auto-scroll" {
-        return selection_list(kind).then_some(Type::Bool);
+        return item_selection_list(kind).then_some(Type::Bool);
     }
-    if kind == "DynamicContainer" {
-        return builtin_property("VerticalLayout", name);
+    if kind == ItemKind::DynamicContainer {
+        return item_builtin_property(ItemKind::VerticalLayout, name);
     }
-    if kind == "Loader" {
+    if kind == ItemKind::Loader {
         return match name {
             "active" | "asynchronous" => Some(Type::Bool),
             "source" | "source-url" | "status" => Some(Type::String),
-            _ => builtin_property("VerticalLayout", name),
+            _ => item_builtin_property(ItemKind::VerticalLayout, name),
         };
     }
-    if kind == "ProgressIndicator" && range_position_property(kind, name) {
+    if kind == ItemKind::ProgressIndicator && item_range_position_property(kind, name) {
         return Some(Type::Float);
     }
-    if let Some(ty) = combo_popup_property(kind, name) {
+    if let Some(ty) = item_combo_popup_property(kind, name) {
         return Some(ty);
     }
-    if kind == "ComboPopup" {
+    if kind == ItemKind::ComboPopup {
         return match name {
             "width" | "max-height" | "row-height" | "padding" => Some(Type::Length),
             "background" | "border-color" | "border-width" | "border-radius" => {
-                builtin_property("Rectangle", name)
+                item_builtin_property(ItemKind::Rectangle, name)
             }
             "scroll-indicator" => Some(Type::Bool),
             _ => None,
@@ -353,19 +491,23 @@ pub fn builtin_property(kind: &str, name: &str) -> Option<Type> {
     }
     if matches!(
         kind,
-        "TreeDisclosure" | "SectionHeader" | "ComboOption" | "TumblerOption" | "PathViewOption"
+        ItemKind::TreeDisclosure
+            | ItemKind::SectionHeader
+            | ItemKind::ComboOption
+            | ItemKind::TumblerOption
+            | ItemKind::PathViewOption
     ) {
         return match name {
             "background" | "border-color" | "border-width" | "border-radius" | "opacity"
-            | "visible" => builtin_property("Rectangle", name),
-            "accessible-name" if kind == "SectionHeader" => Some(Type::String),
+            | "visible" => item_builtin_property(ItemKind::Rectangle, name),
+            "accessible-name" if kind == ItemKind::SectionHeader => Some(Type::String),
             _ => None,
         };
     }
-    if name == "layout-direction" && geometry_owner(kind) {
+    if name == "layout-direction" && item_geometry_owner(kind) {
         return Some(Type::LayoutDirection);
     }
-    if matches!(kind, "ScrollTrack" | "ScrollThumb")
+    if matches!(kind, ItemKind::ScrollTrack | ItemKind::ScrollThumb)
         && matches!(
             name,
             "x" | "y"
@@ -392,28 +534,28 @@ pub fn builtin_property(kind: &str, name: &str) -> Option<Type> {
     if builtins::TABLE_SELECTION_PARTS.contains(&kind) && matches!(name, "x" | "y") {
         return None;
     }
-    if !control_part_parents(kind).is_empty() {
-        return builtin_property("Rectangle", name);
+    if !item_control_part_parents(kind).is_empty() {
+        return item_builtin_property(ItemKind::Rectangle, name);
     }
-    if matches!(kind, "DayCell" | "SplitHandle") {
+    if matches!(kind, ItemKind::DayCell | ItemKind::SplitHandle) {
         return match name {
             "background" | "border-color" | "border-width" | "border-radius" | "opacity"
-            | "visible" => builtin_property("Rectangle", name),
-            "accessible-description" if kind == "DayCell" => Some(Type::String),
+            | "visible" => item_builtin_property(ItemKind::Rectangle, name),
+            "accessible-description" if kind == ItemKind::DayCell => Some(Type::String),
             _ => None,
         };
     }
-    if let Some(base) = delegate_base(kind) {
+    if let Some(base) = item_delegate_base(kind) {
         return if name == "highlighted" {
             Some(Type::Bool)
         } else {
-            builtin_property(base, name)
+            item_builtin_property(base, name)
         };
     }
-    if !is_builtin(kind) {
+    if !item_is_builtin(kind) {
         return None;
     }
-    if kind == "SystemTrayIcon" {
+    if kind == ItemKind::SystemTrayIcon {
         return match name {
             "icon" => Some(Type::Image),
             "title" | "tooltip" => Some(Type::String),
@@ -421,10 +563,10 @@ pub fn builtin_property(kind: &str, name: &str) -> Option<Type> {
             _ => None,
         };
     }
-    if let Some(ty) = geometry_property_for(kind, name) {
+    if let Some(ty) = item_geometry_property_for(kind, name) {
         return Some(ty);
     }
-    let kind = if kind == "ApplicationWindow" {
+    let kind = if kind == ItemKind::ApplicationWindow {
         if matches!(
             name,
             "padding"
@@ -436,68 +578,70 @@ pub fn builtin_property(kind: &str, name: &str) -> Option<Type> {
         ) {
             return Some(Type::Length);
         }
-        "Window"
+        ItemKind::Window
     } else {
         kind
     };
-    if viewport_property(kind, name) {
+    if item_viewport_property(kind, name) {
         return Some(Type::Length);
     }
-    if kind == "Window" && window_status_property(name) {
+    if kind == ItemKind::Window && window_status_property(name) {
         return Some(Type::Bool);
     }
-    if content_viewport(kind) && name == "auto-reveal-focus" {
+    if item_content_viewport(kind) && name == "auto-reveal-focus" {
         return Some(Type::Bool);
     }
-    if kind == "ScrollView" && name == "reserve-scroll-bar-space" {
+    if kind == ItemKind::ScrollView && name == "reserve-scroll-bar-space" {
         return Some(Type::Bool);
     }
-    if name == "mouse-drag-pan-enabled" && viewport_kind(kind) {
+    if name == "mouse-drag-pan-enabled" && item_viewport_kind(kind) {
         return Some(Type::Bool);
     }
     if matches!(
         name,
         "pull-to-refresh" | "refreshing" | "dismiss-keyboard-on-drag"
-    ) && viewport_kind(kind)
+    ) && item_viewport_kind(kind)
     {
         return Some(Type::Bool);
     }
-    if name == "preserve-scroll-anchor" && viewport_kind(kind) && !content_viewport(kind) {
+    if name == "preserve-scroll-anchor" && item_viewport_kind(kind) && !item_content_viewport(kind)
+    {
         return Some(Type::Bool);
     }
     if (name == "transform" || name.starts_with("transform-"))
         && matches!(
             kind,
-            "Window"
-                | "Dialog"
-                | "Drawer"
-                | "PopupWindow"
-                | "SecondaryWindow"
-                | "TimePickerPopup"
-                | "DatePickerPopup"
-                | "ColorPickerPopup"
-                | "FontPickerPopup"
-                | "Menu"
-                | "MenuItem"
-                | "MenuSeparator"
-                | "Tooltip"
-                | "Tab"
-                | "TabButton"
-                | "TableColumn"
+            ItemKind::Window
+                | ItemKind::Dialog
+                | ItemKind::Drawer
+                | ItemKind::PopupWindow
+                | ItemKind::SecondaryWindow
+                | ItemKind::TimePickerPopup
+                | ItemKind::DatePickerPopup
+                | ItemKind::ColorPickerPopup
+                | ItemKind::FontPickerPopup
+                | ItemKind::Menu
+                | ItemKind::MenuItem
+                | ItemKind::MenuSeparator
+                | ItemKind::Tooltip
+                | ItemKind::Tab
+                | ItemKind::TabButton
+                | ItemKind::TableColumn
         )
     {
         return None;
     }
     if name == "clip" {
-        return (matches!(kind, "Rectangle" | "Flickable") || pane(kind)).then_some(Type::Bool);
+        return (matches!(kind, ItemKind::Rectangle | ItemKind::Flickable) || item_pane(kind))
+            .then_some(Type::Bool);
     }
     if let Some(ty) = box_shadow_type(name) {
-        return (kind == "Rectangle").then_some(ty);
+        return (kind == ItemKind::Rectangle).then_some(ty);
     }
-    if kind == "SecondaryWindow" {
+    if kind == ItemKind::SecondaryWindow {
         return (name == "visible").then_some(Type::Bool);
     }
-    if pane(kind) {
+    if item_pane(kind) {
         match name {
             "background" | "border-color" => return Some(Type::Brush),
             "content-width"
@@ -517,7 +661,7 @@ pub fn builtin_property(kind: &str, name: &str) -> Option<Type> {
             _ => {}
         }
     }
-    if kind == "ToolSeparator" {
+    if kind == ItemKind::ToolSeparator {
         match name {
             "orientation" => return Some(Type::Orientation),
             "stroke-width" | "padding" => return Some(Type::Length),
@@ -525,10 +669,10 @@ pub fn builtin_property(kind: &str, name: &str) -> Option<Type> {
             _ => {}
         }
     }
-    if kind == "RoundButton" && name == "radius" {
+    if kind == ItemKind::RoundButton && name == "radius" {
         return Some(Type::Length);
     }
-    if kind == "ButtonGroup" {
+    if kind == ItemKind::ButtonGroup {
         return match name {
             "accessible-name" | "current-value" => Some(Type::String),
             "enabled" | "exclusive" => Some(Type::Bool),
@@ -537,7 +681,7 @@ pub fn builtin_property(kind: &str, name: &str) -> Option<Type> {
             _ => None,
         };
     }
-    if kind == "Action" {
+    if kind == ItemKind::Action {
         return match name {
             "text" | "shortcut" => Some(Type::String),
             "icon" => Some(Type::Image),
@@ -545,39 +689,39 @@ pub fn builtin_property(kind: &str, name: &str) -> Option<Type> {
             _ => None,
         };
     }
-    if kind == "ActionGroup" {
+    if kind == ItemKind::ActionGroup {
         return match name {
             "enabled" | "exclusive" => Some(Type::Bool),
             "current-value" => Some(Type::String),
             _ => None,
         };
     }
-    if kind == "MeshLoader3D" {
+    if kind == ItemKind::MeshLoader3D {
         return builtins::MESH_LOADER_INPUTS
             .iter()
             .find(|(field, _)| *field == name)
             .map(|(_, ty)| ty.clone());
     }
-    if kind == "SoundEffect" {
+    if kind == ItemKind::SoundEffect {
         return match name {
             "source" => Some(Type::String),
             "volume" => Some(Type::Float),
             "muted" => Some(Type::Bool),
             "loops" => Some(Type::Int),
-            _ => media_object_read_type(kind, name),
+            _ => item_media_object_read_type(kind, name),
         };
     }
-    if kind == "FrameAnimation" {
+    if kind == ItemKind::FrameAnimation {
         return (name == "running").then_some(Type::Bool);
     }
-    if kind == "Timer" {
+    if kind == ItemKind::Timer {
         return match name {
             "interval" => Some(Type::Int),
             "running" | "repeat" | "triggered-on-start" => Some(Type::Bool),
             _ => None,
         };
     }
-    if kind == "FileDialog" {
+    if kind == ItemKind::FileDialog {
         return match name {
             "mode" => Some(Type::FileDialogMode),
             "title" | "directory" | "file-name" => Some(Type::String),
@@ -586,7 +730,7 @@ pub fn builtin_property(kind: &str, name: &str) -> Option<Type> {
             _ => None,
         };
     }
-    if kind == "MessageDialog" {
+    if kind == ItemKind::MessageDialog {
         return match name {
             "level" => Some(Type::MessageLevel),
             "buttons" => Some(Type::MessageButtons),
@@ -595,7 +739,7 @@ pub fn builtin_property(kind: &str, name: &str) -> Option<Type> {
             _ => None,
         };
     }
-    if kind == "Shortcut" {
+    if kind == ItemKind::Shortcut {
         return match name {
             "sequence" => Some(Type::String),
             "sequences" => Some(Type::StringList),
@@ -604,21 +748,24 @@ pub fn builtin_property(kind: &str, name: &str) -> Option<Type> {
         };
     }
     if matches!(name, "z" | "opacity" | "cache-rendering-hint")
-        && matches!(kind, "MenuItem" | "MenuSeparator" | "TableColumn")
+        && matches!(
+            kind,
+            ItemKind::MenuItem | ItemKind::MenuSeparator | ItemKind::TableColumn
+        )
     {
         return None;
     }
     if let Some(ty) = layout_item_property(name) {
         return Some(ty);
     }
-    if kind == "StandardButton" {
+    if kind == ItemKind::StandardButton {
         return match name {
             "kind" => Some(Type::StandardButtonKind),
             "primary" => Some(Type::Bool),
-            _ => builtin_property("Button", name),
+            _ => item_builtin_property(ItemKind::Button, name),
         };
     }
-    if kind == "MediaPlayer" {
+    if kind == ItemKind::MediaPlayer {
         match name {
             "source" | "subtitle-file" => return Some(Type::String),
             "autoplay" | "muted" => return Some(Type::Bool),
@@ -634,16 +781,16 @@ pub fn builtin_property(kind: &str, name: &str) -> Option<Type> {
             }
         }
     }
-    if kind == "AnimatedImage" {
+    if kind == ItemKind::AnimatedImage {
         return match name {
             "playing" | "paused" => Some(Type::Bool),
             "speed" => Some(Type::Float),
             "loops" => Some(Type::Int),
             name if playback_property(name) => Some(Type::Int),
-            _ => builtin_property("Image", name),
+            _ => item_builtin_property(ItemKind::Image, name),
         };
     }
-    if kind == "Image" {
+    if kind == ItemKind::Image {
         return match name {
             "source" => Some(Type::Image),
             "texture-input" => Some(Type::String),
@@ -661,12 +808,12 @@ pub fn builtin_property(kind: &str, name: &str) -> Option<Type> {
             _ => None,
         };
     }
-    if builtins::text_selection_kind(kind)
+    if builtins::item_text_selection_kind(kind)
         && matches!(name, "selection-color" | "selected-text-color")
     {
         return Some(Type::Color);
     }
-    if kind == "StyledText" {
+    if kind == ItemKind::StyledText {
         return match name {
             "text" => Some(Type::StyledText),
             "link-color" => Some(Type::Color),
@@ -674,167 +821,178 @@ pub fn builtin_property(kind: &str, name: &str) -> Option<Type> {
                 Some(Type::Bool)
             }
             "mouse-selection-mode" => Some(Type::MouseSelectionMode),
-            _ => text_selection_property(kind, name).or_else(|| builtin_property("Text", name)),
+            _ => item_text_selection_property(kind, name)
+                .or_else(|| item_builtin_property(ItemKind::Text, name)),
         };
     }
-    if kind == "Label" {
-        return builtin_property("Text", name);
+    if kind == ItemKind::Label {
+        return item_builtin_property(ItemKind::Text, name);
     }
-    if view_count_property(kind, name) || list_selection_property(kind, name) {
+    if item_view_count_property(kind, name) || item_list_selection_property(kind, name) {
         return Some(Type::Int);
     }
-    if focus_property(kind, name) {
+    if item_focus_property(kind, name) {
         return Some(Type::Bool);
     }
-    if let Some(ty) = text_selection_property(kind, name) {
+    if let Some(ty) = item_text_selection_property(kind, name) {
         return Some(ty);
     }
-    if text_command_property(kind, name) {
+    if item_text_command_property(kind, name) {
         return Some(Type::Bool);
     }
-    if let Some(ty) = table_selection_property(kind, name) {
+    if let Some(ty) = item_table_selection_property(kind, name) {
         return Some(ty);
     }
-    if let Some(ty) = table_sort_property(kind, name) {
+    if let Some(ty) = item_table_sort_property(kind, name) {
         return Some(ty);
     }
-    if let Some(ty) = table_history_property(kind, name) {
+    if let Some(ty) = item_table_history_property(kind, name) {
         return Some(ty);
     }
-    if let Some(ty) = hover_property(kind, name).or_else(|| touch_area_property(kind, name)) {
+    if let Some(ty) =
+        item_hover_property(kind, name).or_else(|| item_touch_area_property(kind, name))
+    {
         return Some(ty);
     }
-    if kind == "StackView"
+    if kind == ItemKind::StackView
         && let Some(ty) = stack_read_type(name)
     {
         return Some(ty);
     }
-    if kind == "StackPage"
+    if kind == ItemKind::StackPage
         && let Some(ty) = stack_page_read_type(name)
     {
         return Some(ty);
     }
     Some(match name {
         "accessible-name" | "accessible-description" => Type::String,
-        "value" if kind == "RadioButton" || builtins::push_button(kind) => Type::String,
-        "group" if builtins::button_group_member(kind) => Type::String,
-        "color-scheme" if kind == "Window" => Type::ColorScheme,
-        "accent-color" if kind == "Window" => Type::Color,
-        "no-frame" | "resizable" if kind == "Window" => Type::Bool,
-        "resize-border-width" if kind == "Window" => Type::Length,
-        "initial-focus" if kind == "FocusScope" => Type::String,
+        "value" if kind == ItemKind::RadioButton || kind.is_push_button() => Type::String,
+        "group" if builtins::item_button_group_member(kind) => Type::String,
+        "color-scheme" if kind == ItemKind::Window => Type::ColorScheme,
+        "accent-color" if kind == ItemKind::Window => Type::Color,
+        "no-frame" | "resizable" if kind == ItemKind::Window => Type::Bool,
+        "resize-border-width" if kind == ItemKind::Window => Type::Length,
+        "initial-focus" if kind == ItemKind::FocusScope => Type::String,
         "focus-on-click" | "auto-repeat"
-            if matches!(kind, "Button" | "ToolButton" | "RoundButton") =>
+            if matches!(
+                kind,
+                ItemKind::Button | ItemKind::ToolButton | ItemKind::RoundButton
+            ) =>
         {
             Type::Bool
         }
         "auto-repeat-delay" | "auto-repeat-interval"
-            if matches!(kind, "Button" | "ToolButton" | "RoundButton") =>
+            if matches!(
+                kind,
+                ItemKind::Button | ItemKind::ToolButton | ItemKind::RoundButton
+            ) =>
         {
             Type::Int
         }
         "focus-on-click" | "focus-on-tab-navigation" | "restore-focus" | "enabled"
-            if kind == "FocusScope" =>
+            if kind == ItemKind::FocusScope =>
         {
             Type::Bool
         }
         "enabled"
             if matches!(
                 kind,
-                "DragArea"
-                    | "DropArea"
-                    | "WindowMoveArea"
-                    | "ScaleRotateGestureHandler"
-                    | "SwipeGestureHandler"
-                    | "WheelHandler"
-                    | "HoverHandler"
+                ItemKind::DragArea
+                    | ItemKind::DropArea
+                    | ItemKind::WindowMoveArea
+                    | ItemKind::ScaleRotateGestureHandler
+                    | ItemKind::SwipeGestureHandler
+                    | ItemKind::WheelHandler
+                    | ItemKind::HoverHandler
             ) =>
         {
             Type::Bool
         }
-        "blocking" if kind == "HoverHandler" => Type::Bool,
-        "cursor-shape" if matches!(kind, "HoverHandler" | "TouchArea") => Type::CursorShape,
+        "blocking" if kind == ItemKind::HoverHandler => Type::Bool,
+        "cursor-shape" if matches!(kind, ItemKind::HoverHandler | ItemKind::TouchArea) => {
+            Type::CursorShape
+        }
         "handle-swipe-left" | "handle-swipe-right" | "handle-swipe-up" | "handle-swipe-down"
-            if kind == "SwipeGestureHandler" =>
+            if kind == ItemKind::SwipeGestureHandler =>
         {
             Type::Bool
         }
-        "data" | "drag-key" if kind == "DragArea" => Type::String,
-        "touch-drag-delay" if kind == "DragArea" => Type::Int,
-        "allow-copy" | "allow-move" | "allow-link" if kind == "DragArea" => Type::Bool,
-        "keys" if kind == "DropArea" => Type::StringList,
-        "accept-files" if kind == "DropArea" => Type::Bool,
-        "file-extensions" if kind == "DropArea" => Type::StringList,
-        "drop-action" if kind == "DropArea" => Type::DragAction,
-        "default-font" if kind == "Window" => Type::Font,
-        "default-font-family" if kind == "Window" => Type::String,
-        "default-font-size" if kind == "Window" => Type::Length,
-        "default-font-weight" if kind == "Window" => Type::Int,
-        "default-font-italic" if kind == "Window" => Type::Bool,
+        "data" | "drag-key" if kind == ItemKind::DragArea => Type::String,
+        "touch-drag-delay" if kind == ItemKind::DragArea => Type::Int,
+        "allow-copy" | "allow-move" | "allow-link" if kind == ItemKind::DragArea => Type::Bool,
+        "keys" if kind == ItemKind::DropArea => Type::StringList,
+        "accept-files" if kind == ItemKind::DropArea => Type::Bool,
+        "file-extensions" if kind == ItemKind::DropArea => Type::StringList,
+        "drop-action" if kind == ItemKind::DropArea => Type::DragAction,
+        "default-font" if kind == ItemKind::Window => Type::Font,
+        "default-font-family" if kind == ItemKind::Window => Type::String,
+        "default-font-size" if kind == ItemKind::Window => Type::Length,
+        "default-font-weight" if kind == ItemKind::Window => Type::Int,
+        "default-font-italic" if kind == ItemKind::Window => Type::Bool,
         "background"
             if matches!(
                 kind,
-                "Window"
-                    | "Rectangle"
-                    | "FocusScope"
-                    | "Page"
-                    | "PageHeader"
-                    | "PageFooter"
-                    | "SwipeContent"
-                    | "SwipeLeft"
-                    | "SwipeRight"
-                    | "Button"
-                    | "ToolButton"
-                    | "RoundButton"
-                    | "DelayButton"
-                    | "DialogButton"
-                    | "GroupBox"
-                    | "Expander"
-                    | "ToolBar"
-                    | "MenuBar"
-                    | "TabBar"
-                    | "Tumbler"
-                    | "PathView"
-                    | "Calendar"
-                    | "TimePicker"
-                    | "TimePickerPopup"
-                    | "DatePickerPopup"
-                    | "ColorPickerPopup"
-                    | "FontPickerPopup"
-                    | "Dialog"
-                    | "Drawer"
-                    | "PopupWindow"
-                    | "ListView"
-                    | "GridView"
-                    | "StandardListView"
-                    | "TableView"
-                    | "StandardTableView"
-                    | "TableCell"
-                    | "TreeCell"
-                    | "SplitView"
-                    | "Tooltip"
-                    | "TreeView"
-            ) || text_input(kind) =>
+                ItemKind::Window
+                    | ItemKind::Rectangle
+                    | ItemKind::FocusScope
+                    | ItemKind::Page
+                    | ItemKind::PageHeader
+                    | ItemKind::PageFooter
+                    | ItemKind::SwipeContent
+                    | ItemKind::SwipeLeft
+                    | ItemKind::SwipeRight
+                    | ItemKind::Button
+                    | ItemKind::ToolButton
+                    | ItemKind::RoundButton
+                    | ItemKind::DelayButton
+                    | ItemKind::DialogButton
+                    | ItemKind::GroupBox
+                    | ItemKind::Expander
+                    | ItemKind::ToolBar
+                    | ItemKind::MenuBar
+                    | ItemKind::TabBar
+                    | ItemKind::Tumbler
+                    | ItemKind::PathView
+                    | ItemKind::Calendar
+                    | ItemKind::TimePicker
+                    | ItemKind::TimePickerPopup
+                    | ItemKind::DatePickerPopup
+                    | ItemKind::ColorPickerPopup
+                    | ItemKind::FontPickerPopup
+                    | ItemKind::Dialog
+                    | ItemKind::Drawer
+                    | ItemKind::PopupWindow
+                    | ItemKind::ListView
+                    | ItemKind::GridView
+                    | ItemKind::StandardListView
+                    | ItemKind::TableView
+                    | ItemKind::StandardTableView
+                    | ItemKind::TableCell
+                    | ItemKind::TreeCell
+                    | ItemKind::SplitView
+                    | ItemKind::Tooltip
+                    | ItemKind::TreeView
+            ) || item_text_input(kind) =>
         {
             Type::Brush
         }
         "title"
             if matches!(
                 kind,
-                "Window"
-                    | "Page"
-                    | "Tab"
-                    | "RadioGroup"
-                    | "Dialog"
-                    | "Drawer"
-                    | "Menu"
-                    | "TableColumn"
-                    | "GroupBox"
-                    | "Expander"
-                    | "TimePickerPopup"
-                    | "DatePickerPopup"
-                    | "ColorPickerPopup"
-                    | "FontPickerPopup"
+                ItemKind::Window
+                    | ItemKind::Page
+                    | ItemKind::Tab
+                    | ItemKind::RadioGroup
+                    | ItemKind::Dialog
+                    | ItemKind::Drawer
+                    | ItemKind::Menu
+                    | ItemKind::TableColumn
+                    | ItemKind::GroupBox
+                    | ItemKind::Expander
+                    | ItemKind::TimePickerPopup
+                    | ItemKind::DatePickerPopup
+                    | ItemKind::ColorPickerPopup
+                    | ItemKind::FontPickerPopup
             ) =>
         {
             Type::String
@@ -842,253 +1000,308 @@ pub fn builtin_property(kind: &str, name: &str) -> Option<Type> {
         "text"
             if matches!(
                 kind,
-                "Text"
-                    | "Button"
-                    | "ToolButton"
-                    | "RoundButton"
-                    | "DelayButton"
-                    | "DialogButton"
-                    | "MenuItem"
-                    | "TabButton"
-                    | "TableCell"
-                    | "TreeCell"
-                    | "Tooltip"
-            ) || toggle(kind)
-                || text_input(kind)
-                || kind == "RadioButton" =>
+                ItemKind::Text
+                    | ItemKind::Button
+                    | ItemKind::ToolButton
+                    | ItemKind::RoundButton
+                    | ItemKind::DelayButton
+                    | ItemKind::DialogButton
+                    | ItemKind::MenuItem
+                    | ItemKind::TabButton
+                    | ItemKind::TableCell
+                    | ItemKind::TreeCell
+                    | ItemKind::Tooltip
+            ) || item_toggle(kind)
+                || item_text_input(kind)
+                || kind == ItemKind::RadioButton =>
         {
             Type::String
         }
-        "color" if kind == "ColorPickerPopup" => Type::Color,
+        "color" if kind == ItemKind::ColorPickerPopup => Type::Color,
         "color"
             if matches!(
                 kind,
-                "Text"
-                    | "Button"
-                    | "ToolButton"
-                    | "RoundButton"
-                    | "DelayButton"
-                    | "DialogButton"
-                    | "GroupBox"
-                    | "Expander"
-                    | "Dialog"
-                    | "Drawer"
-                    | "TableCell"
-                    | "TreeCell"
-                    | "Tooltip"
-            ) || toggle(kind)
-                || text_input(kind)
-                || matches!(kind, "SpinBox" | "DoubleSpinBox" | "ComboBox")
+                ItemKind::Text
+                    | ItemKind::Button
+                    | ItemKind::ToolButton
+                    | ItemKind::RoundButton
+                    | ItemKind::DelayButton
+                    | ItemKind::DialogButton
+                    | ItemKind::GroupBox
+                    | ItemKind::Expander
+                    | ItemKind::Dialog
+                    | ItemKind::Drawer
+                    | ItemKind::TableCell
+                    | ItemKind::TreeCell
+                    | ItemKind::Tooltip
+            ) || item_toggle(kind)
+                || item_text_input(kind)
                 || matches!(
                     kind,
-                    "RadioButton"
-                        | "PageIndicator"
-                        | "Tumbler"
-                        | "PathView"
-                        | "ProgressIndicator"
-                        | "BusyIndicator"
-                        | "Spinner"
+                    ItemKind::SpinBox | ItemKind::DoubleSpinBox | ItemKind::ComboBox
+                )
+                || matches!(
+                    kind,
+                    ItemKind::RadioButton
+                        | ItemKind::PageIndicator
+                        | ItemKind::Tumbler
+                        | ItemKind::PathView
+                        | ItemKind::ProgressIndicator
+                        | ItemKind::BusyIndicator
+                        | ItemKind::Spinner
                 ) =>
         {
             Type::Color
         }
-        "current-color" if kind == "PageIndicator" => Type::Color,
-        "font" if has_font(kind) => Type::Font,
-        "font-size" if has_font(kind) => Type::Length,
-        "font-family" if has_font(kind) => Type::String,
-        "font-weight" if has_font(kind) => Type::Int,
-        "font-italic" if has_font(kind) => Type::Bool,
+        "current-color" if kind == ItemKind::PageIndicator => Type::Color,
+        "font" if item_has_font(kind) => Type::Font,
+        "font-size" if item_has_font(kind) => Type::Length,
+        "font-family" if item_has_font(kind) => Type::String,
+        "font-weight" if item_has_font(kind) => Type::Int,
+        "font-italic" if item_has_font(kind) => Type::Bool,
         "enabled"
             if matches!(
                 kind,
-                "Button"
-                    | "ToolButton"
-                    | "RoundButton"
-                    | "DelayButton"
-                    | "DialogButton"
-                    | "GroupBox"
-                    | "Expander"
-                    | "Dialog"
-                    | "Drawer"
-                    | "DialogButtonBox"
-                    | "PopupWindow"
-                    | "TouchArea"
-                    | "Slider"
-                    | "Dial"
-                    | "RangeSlider"
-                    | "SpinBox"
-                    | "DoubleSpinBox"
-                    | "ComboBox"
-                    | "RadioGroup"
-                    | "RadioButton"
-                    | "TabWidget"
-                    | "Tab"
-                    | "TabBar"
-                    | "TabButton"
-                    | "SwipeView"
-                    | "SwipeDelegate"
-                    | "PageIndicator"
-                    | "Calendar"
-                    | "TimePicker"
-                    | "TimePickerPopup"
-                    | "DatePickerPopup"
-                    | "ColorPickerPopup"
-                    | "FontPickerPopup"
-                    | "Tumbler"
-                    | "PathView"
-                    | "ProgressIndicator"
-                    | "BusyIndicator"
-                    | "Spinner"
-                    | "SwipePage"
-                    | "StackItem"
-                    | "StackLayout"
-                    | "StackView"
-                    | "StackPage"
-                    | "Page"
-                    | "PageHeader"
-                    | "PageFooter"
-                    | "ScrollView"
-                    | "Flickable"
-                    | "ListView"
-                    | "GridView"
-                    | "StandardListView"
-                    | "TableView"
-                    | "StandardTableView"
-                    | "TableCell"
-                    | "TreeCell"
-                    | "MenuBar"
-                    | "ToolBar"
-                    | "Menu"
-                    | "MenuItem"
-                    | "ContextMenuArea"
-                    | "SplitView"
-                    | "TreeView"
-            ) || toggle(kind)
-                || text_input(kind) =>
+                ItemKind::Button
+                    | ItemKind::ToolButton
+                    | ItemKind::RoundButton
+                    | ItemKind::DelayButton
+                    | ItemKind::DialogButton
+                    | ItemKind::GroupBox
+                    | ItemKind::Expander
+                    | ItemKind::Dialog
+                    | ItemKind::Drawer
+                    | ItemKind::DialogButtonBox
+                    | ItemKind::PopupWindow
+                    | ItemKind::TouchArea
+                    | ItemKind::Slider
+                    | ItemKind::Dial
+                    | ItemKind::RangeSlider
+                    | ItemKind::SpinBox
+                    | ItemKind::DoubleSpinBox
+                    | ItemKind::ComboBox
+                    | ItemKind::RadioGroup
+                    | ItemKind::RadioButton
+                    | ItemKind::TabWidget
+                    | ItemKind::Tab
+                    | ItemKind::TabBar
+                    | ItemKind::TabButton
+                    | ItemKind::SwipeView
+                    | ItemKind::SwipeDelegate
+                    | ItemKind::PageIndicator
+                    | ItemKind::Calendar
+                    | ItemKind::TimePicker
+                    | ItemKind::TimePickerPopup
+                    | ItemKind::DatePickerPopup
+                    | ItemKind::ColorPickerPopup
+                    | ItemKind::FontPickerPopup
+                    | ItemKind::Tumbler
+                    | ItemKind::PathView
+                    | ItemKind::ProgressIndicator
+                    | ItemKind::BusyIndicator
+                    | ItemKind::Spinner
+                    | ItemKind::SwipePage
+                    | ItemKind::StackItem
+                    | ItemKind::StackLayout
+                    | ItemKind::StackView
+                    | ItemKind::StackPage
+                    | ItemKind::Page
+                    | ItemKind::PageHeader
+                    | ItemKind::PageFooter
+                    | ItemKind::ScrollView
+                    | ItemKind::Flickable
+                    | ItemKind::ListView
+                    | ItemKind::GridView
+                    | ItemKind::StandardListView
+                    | ItemKind::TableView
+                    | ItemKind::StandardTableView
+                    | ItemKind::TableCell
+                    | ItemKind::TreeCell
+                    | ItemKind::MenuBar
+                    | ItemKind::ToolBar
+                    | ItemKind::Menu
+                    | ItemKind::MenuItem
+                    | ItemKind::ContextMenuArea
+                    | ItemKind::SplitView
+                    | ItemKind::TreeView
+            ) || item_toggle(kind)
+                || item_text_input(kind) =>
         {
             Type::Bool
         }
-        "checked" if toggle(kind) || kind == "DelayButton" => Type::Bool,
-        "check-state" if kind == "CheckBox" => Type::CheckState,
-        "tristate" if kind == "CheckBox" => Type::Bool,
+        "checked" if item_toggle(kind) || kind == ItemKind::DelayButton => Type::Bool,
+        "check-state" if kind == ItemKind::CheckBox => Type::CheckState,
+        "tristate" if kind == ItemKind::CheckBox => Type::Bool,
         "checked" | "checkable"
-            if matches!(kind, "MenuItem" | "GroupBox") || builtins::push_button(kind) =>
+            if matches!(kind, ItemKind::MenuItem | ItemKind::GroupBox) || kind.is_push_button() =>
         {
             Type::Bool
         }
-        "content-padding" if matches!(kind, "GroupBox" | "Expander") => Type::Length,
-        "expanded" if kind == "Expander" => Type::Bool,
-        "shortcut" if kind == "MenuItem" => Type::String,
+        "content-padding" if matches!(kind, ItemKind::GroupBox | ItemKind::Expander) => {
+            Type::Length
+        }
+        "expanded" if kind == ItemKind::Expander => Type::Bool,
+        "shortcut" if kind == ItemKind::MenuItem => Type::String,
         "open" | "close-on-escape" | "close-on-outside"
-            if matches!(kind, "Dialog" | "Drawer" | "PopupWindow") || picker_popup(kind) =>
+            if matches!(
+                kind,
+                ItemKind::Dialog | ItemKind::Drawer | ItemKind::PopupWindow
+            ) || item_picker_popup(kind) =>
         {
             Type::Bool
         }
-        "edge" if kind == "Drawer" => Type::DrawerEdge,
-        "drag-margin" if kind == "Drawer" => Type::Length,
-        "placement" if kind == "PopupWindow" => Type::PopupPlacement,
-        "anchor-gap" if kind == "PopupWindow" => Type::Length,
-        "modal" | "focus" | "dim" if kind == "PopupWindow" => Type::Bool,
-        "role" if kind == "DialogButton" => Type::DialogRole,
-        "primary" | "flat" if button_appearance_control(kind) => Type::Bool,
-        "value" | "minimum" | "maximum" | "step" if matches!(kind, "Slider" | "Dial") => {
+        "edge" if kind == ItemKind::Drawer => Type::DrawerEdge,
+        "drag-margin" if kind == ItemKind::Drawer => Type::Length,
+        "placement" if kind == ItemKind::PopupWindow => Type::PopupPlacement,
+        "anchor-gap" if kind == ItemKind::PopupWindow => Type::Length,
+        "modal" | "focus" | "dim" if kind == ItemKind::PopupWindow => Type::Bool,
+        "role" if kind == ItemKind::DialogButton => Type::DialogRole,
+        "primary" | "flat" if item_button_appearance_control(kind) => Type::Bool,
+        "value" | "minimum" | "maximum" | "step"
+            if matches!(kind, ItemKind::Slider | ItemKind::Dial) =>
+        {
             Type::Float
         }
-        "start-angle" | "end-angle" if kind == "Dial" => Type::Float,
-        "input-mode" if kind == "Dial" => Type::DialInputMode,
-        "wrap" if kind == "Dial" => Type::Bool,
-        "lower-value" | "upper-value" | "minimum" | "maximum" | "step" if kind == "RangeSlider" => {
+        "start-angle" | "end-angle" if kind == ItemKind::Dial => Type::Float,
+        "input-mode" if kind == ItemKind::Dial => Type::DialInputMode,
+        "wrap" if kind == ItemKind::Dial => Type::Bool,
+        "lower-value" | "upper-value" | "minimum" | "maximum" | "step"
+            if kind == ItemKind::RangeSlider =>
+        {
             Type::Float
         }
         "orientation"
             if matches!(
                 kind,
-                "Slider"
-                    | "RangeSlider"
-                    | "ScrollBar"
-                    | "ScrollIndicator"
-                    | "RadioGroup"
-                    | "TabWidget"
-                    | "TabBar"
-                    | "SwipeView"
-                    | "WheelHandler"
-                    | "PageIndicator"
-                    | "PathView"
-                    | "SplitView"
-                    | "FlowLayout"
-                    | "ToolBar"
+                ItemKind::Slider
+                    | ItemKind::RangeSlider
+                    | ItemKind::ScrollBar
+                    | ItemKind::ScrollIndicator
+                    | ItemKind::RadioGroup
+                    | ItemKind::TabWidget
+                    | ItemKind::TabBar
+                    | ItemKind::SwipeView
+                    | ItemKind::WheelHandler
+                    | ItemKind::PageIndicator
+                    | ItemKind::PathView
+                    | ItemKind::SplitView
+                    | ItemKind::FlowLayout
+                    | ItemKind::ToolBar
             ) =>
         {
             Type::Orientation
         }
-        "handle-size" | "handle-hit-size" if kind == "SplitView" => Type::Length,
-        "resizing" if kind == "SplitView" => Type::Bool,
-        "handle-color" if kind == "SplitView" => Type::Color,
-        "delay" if matches!(kind, "Tooltip" | "DelayButton") => Type::Int,
+        "handle-size" | "handle-hit-size" if kind == ItemKind::SplitView => Type::Length,
+        "resizing" if kind == ItemKind::SplitView => Type::Bool,
+        "handle-color" if kind == ItemKind::SplitView => Type::Color,
+        "delay" if matches!(kind, ItemKind::Tooltip | ItemKind::DelayButton) => Type::Int,
         "press-and-hold-interval"
             if matches!(
                 kind,
-                "TouchArea" | "CustomItem" | "Button" | "ToolButton" | "RoundButton"
+                ItemKind::TouchArea
+                    | ItemKind::CustomItem
+                    | ItemKind::Button
+                    | ItemKind::ToolButton
+                    | ItemKind::RoundButton
             ) =>
         {
             Type::Int
         }
-        "accepted-buttons" if matches!(kind, "TouchArea" | "CustomItem") => Type::PointerButtons,
-        "multi-touch" if matches!(kind, "TouchArea" | "CustomItem") => Type::Bool,
-        "timeout" if kind == "Tooltip" => Type::Int,
-        "progress-color" if kind == "DelayButton" => Type::Color,
-        "value" | "minimum" | "maximum" | "step-size" if kind == "SpinBox" => Type::Int,
+        "accepted-buttons" if matches!(kind, ItemKind::TouchArea | ItemKind::CustomItem) => {
+            Type::PointerButtons
+        }
+        "multi-touch" if matches!(kind, ItemKind::TouchArea | ItemKind::CustomItem) => Type::Bool,
+        "timeout" if kind == ItemKind::Tooltip => Type::Int,
+        "progress-color" if kind == ItemKind::DelayButton => Type::Color,
+        "value" | "minimum" | "maximum" | "step-size" if kind == ItemKind::SpinBox => Type::Int,
         "editable"
             if matches!(
                 kind,
-                "SpinBox" | "DoubleSpinBox" | "ComboBox" | "TableColumn"
+                ItemKind::SpinBox
+                    | ItemKind::DoubleSpinBox
+                    | ItemKind::ComboBox
+                    | ItemKind::TableColumn
             ) =>
         {
             Type::Bool
         }
-        "value" | "minimum" | "maximum" | "step-size" if kind == "DoubleSpinBox" => Type::Float,
-        "decimals" if kind == "DoubleSpinBox" || builtins::text_submission_single_line(kind) => {
+        "value" | "minimum" | "maximum" | "step-size" if kind == ItemKind::DoubleSpinBox => {
+            Type::Float
+        }
+        "decimals"
+            if kind == ItemKind::DoubleSpinBox
+                || builtins::item_text_submission_single_line(kind) =>
+        {
             Type::Int
         }
-        "minimum-value" | "maximum-value" if builtins::text_submission_single_line(kind) => {
+        "minimum-value" | "maximum-value" if builtins::item_text_submission_single_line(kind) => {
             Type::Float
         }
         "decimal-separator"
-            if kind == "DoubleSpinBox" || builtins::text_submission_single_line(kind) =>
+            if kind == ItemKind::DoubleSpinBox
+                || builtins::item_text_submission_single_line(kind) =>
         {
             Type::String
         }
-        "wrap" if matches!(kind, "SpinBox" | "DoubleSpinBox" | "Tumbler" | "PathView") => {
+        "wrap"
+            if matches!(
+                kind,
+                ItemKind::SpinBox
+                    | ItemKind::DoubleSpinBox
+                    | ItemKind::Tumbler
+                    | ItemKind::PathView
+            ) =>
+        {
             Type::Bool
         }
-        "wrap" if matches!(kind, "Text" | "TextEdit" | "TextArea") => Type::TextWrap,
-        "horizontal-alignment" if kind == "Text" || text_input(kind) => {
+        "wrap"
+            if matches!(
+                kind,
+                ItemKind::Text | ItemKind::TextEdit | ItemKind::TextArea
+            ) =>
+        {
+            Type::TextWrap
+        }
+        "horizontal-alignment" if kind == ItemKind::Text || item_text_input(kind) => {
             Type::TextHorizontalAlignment
         }
-        "vertical-alignment" if kind == "Text" => Type::TextVerticalAlignment,
-        "overflow" if kind == "Text" => Type::TextOverflow,
-        "max-lines" if kind == "Text" => Type::Int,
-        "input-type" if builtins::text_submission_single_line(kind) => Type::InputType,
-        "input-purpose" if builtins::text_submission_single_line(kind) => Type::InputPurpose,
-        "return-key" if builtins::text_submission_single_line(kind) => Type::ReturnKey,
-        "keyboard-capitalization" if builtins::text_editor(kind) => Type::KeyboardCapitalization,
-        "auto-correct" | "spell-check" | "keyboard-navigation" if builtins::text_editor(kind) => {
+        "vertical-alignment" if kind == ItemKind::Text => Type::TextVerticalAlignment,
+        "overflow" if kind == ItemKind::Text => Type::TextOverflow,
+        "max-lines" if kind == ItemKind::Text => Type::Int,
+        "input-type" if builtins::item_text_submission_single_line(kind) => Type::InputType,
+        "input-purpose" if builtins::item_text_submission_single_line(kind) => Type::InputPurpose,
+        "return-key" if builtins::item_text_submission_single_line(kind) => Type::ReturnKey,
+        "keyboard-capitalization" if builtins::item_text_editor(kind) => {
+            Type::KeyboardCapitalization
+        }
+        "auto-correct" | "spell-check" | "keyboard-navigation"
+            if builtins::item_text_editor(kind) =>
+        {
             Type::Bool
         }
-        "password-visible" if matches!(kind, "TextInput" | "LineEdit") => Type::Bool,
-        "password-character" if builtins::text_submission_single_line(kind) => Type::String,
-        "password-mask-delay" if builtins::text_submission_single_line(kind) => Type::Int,
-        "input-mask" if builtins::text_mask_editor(kind) => Type::String,
-        "input-pattern" if builtins::text_submission_editor(kind) => Type::String,
-        "overwrite-mode" | "persistent-selection" if builtins::text_editor(kind) => Type::Bool,
-        "mouse-selection-mode" if builtins::text_editor(kind) => Type::MouseSelectionMode,
-        "maximum-length" | "minimum-length" if builtins::text_submission_editor(kind) => Type::Int,
-        "submit-when" | "acceptable-input" if builtins::text_submission_editor(kind) => Type::Bool,
-        "input-validity" if builtins::text_submission_editor(kind) => Type::InputValidity,
+        "password-visible" if matches!(kind, ItemKind::TextInput | ItemKind::LineEdit) => {
+            Type::Bool
+        }
+        "password-character" if builtins::item_text_submission_single_line(kind) => Type::String,
+        "password-mask-delay" if builtins::item_text_submission_single_line(kind) => Type::Int,
+        "input-mask" if builtins::item_text_mask_editor(kind) => Type::String,
+        "input-pattern" if builtins::item_text_submission_editor(kind) => Type::String,
+        "overwrite-mode" | "persistent-selection" if builtins::item_text_editor(kind) => Type::Bool,
+        "mouse-selection-mode" if builtins::item_text_editor(kind) => Type::MouseSelectionMode,
+        "maximum-length" | "minimum-length" if builtins::item_text_submission_editor(kind) => {
+            Type::Int
+        }
+        "submit-when" | "acceptable-input" if builtins::item_text_submission_editor(kind) => {
+            Type::Bool
+        }
+        "input-validity" if builtins::item_text_submission_editor(kind) => Type::InputValidity,
         "model"
             if matches!(
                 kind,
-                "ComboBox" | "Tumbler" | "PathView" | "StandardListView"
+                ItemKind::ComboBox
+                    | ItemKind::Tumbler
+                    | ItemKind::PathView
+                    | ItemKind::StandardListView
             ) =>
         {
             Type::StringList
@@ -1096,30 +1309,54 @@ pub fn builtin_property(kind: &str, name: &str) -> Option<Type> {
         "text-role"
             if matches!(
                 kind,
-                "StandardListView" | "ComboBox" | "Tumbler" | "PathView"
+                ItemKind::StandardListView
+                    | ItemKind::ComboBox
+                    | ItemKind::Tumbler
+                    | ItemKind::PathView
             ) =>
         {
             Type::String
         }
-        "value-role" if matches!(kind, "ComboBox" | "Tumbler" | "PathView") => Type::String,
-        "enabled-role" if kind == "ComboBox" => Type::String,
-        "current-text" if matches!(kind, "Tumbler" | "PathView") => Type::String,
-        "auto-sort" if kind == "StandardTableView" => Type::Bool,
-        "model" if kind == "StandardTableView" => Type::RecordList("Record".into()),
-        "field" if kind == "TableColumn" => Type::String,
+        "value-role"
+            if matches!(
+                kind,
+                ItemKind::ComboBox | ItemKind::Tumbler | ItemKind::PathView
+            ) =>
+        {
+            Type::String
+        }
+        "enabled-role" if kind == ItemKind::ComboBox => Type::String,
+        "current-text" if matches!(kind, ItemKind::Tumbler | ItemKind::PathView) => Type::String,
+        "auto-sort" if kind == ItemKind::StandardTableView => Type::Bool,
+        "model" if kind == ItemKind::StandardTableView => Type::RecordList("Record".into()),
+        "field" if kind == ItemKind::TableColumn => Type::String,
         "follow-current"
-            if matches!(kind, "StandardListView" | "GridView" | "StandardTableView") =>
+            if matches!(
+                kind,
+                ItemKind::StandardListView | ItemKind::GridView | ItemKind::StandardTableView
+            ) =>
         {
             Type::Bool
         }
-        "cell-width" | "cell-height" | "spacing" if kind == "GridView" => Type::Length,
-        "suggestions" if kind == "SearchField" => Type::StringList,
-        "suggestions-for" if kind == "SearchField" => Type::String,
-        "live" if matches!(kind, "SearchField" | "Slider" | "RangeSlider") => Type::Bool,
+        "cell-width" | "cell-height" | "spacing" if kind == ItemKind::GridView => Type::Length,
+        "suggestions" if kind == ItemKind::SearchField => Type::StringList,
+        "suggestions-for" if kind == ItemKind::SearchField => Type::String,
+        "live"
+            if matches!(
+                kind,
+                ItemKind::SearchField | ItemKind::Slider | ItemKind::RangeSlider
+            ) =>
+        {
+            Type::Bool
+        }
         "wheel-enabled"
             if matches!(
                 kind,
-                "Slider" | "RangeSlider" | "Dial" | "SpinBox" | "DoubleSpinBox"
+                ItemKind::Slider
+                    | ItemKind::RangeSlider
+                    | ItemKind::Dial
+                    | ItemKind::SpinBox
+                    | ItemKind::DoubleSpinBox
             ) =>
         {
             Type::Bool
@@ -1127,139 +1364,221 @@ pub fn builtin_property(kind: &str, name: &str) -> Option<Type> {
         "current-index"
             if matches!(
                 kind,
-                "ComboBox"
-                    | "RadioGroup"
-                    | "TabWidget"
-                    | "StackLayout"
-                    | "TabBar"
-                    | "SwipeView"
-                    | "ListView"
-                    | "GridView"
-                    | "StandardListView"
+                ItemKind::ComboBox
+                    | ItemKind::RadioGroup
+                    | ItemKind::TabWidget
+                    | ItemKind::StackLayout
+                    | ItemKind::TabBar
+                    | ItemKind::SwipeView
+                    | ItemKind::ListView
+                    | ItemKind::GridView
+                    | ItemKind::StandardListView
             ) =>
         {
             Type::Int
         }
-        "count" if builtins::navigation_group(kind) => Type::Int,
-        "active-index" if kind == "StackLayout" => Type::Int,
-        "reorderable" | "tabs-closable" if matches!(kind, "TabBar" | "TabWidget") => Type::Bool,
-        "closable" if matches!(kind, "Tab" | "TabButton") => Type::Bool,
-        "current-index" | "count" if matches!(kind, "PageIndicator" | "Tumbler" | "PathView") => {
+        "count" if kind.is_navigation_group() => Type::Int,
+        "active-index" if kind == ItemKind::StackLayout => Type::Int,
+        "reorderable" | "tabs-closable"
+            if matches!(kind, ItemKind::TabBar | ItemKind::TabWidget) =>
+        {
+            Type::Bool
+        }
+        "closable" if matches!(kind, ItemKind::Tab | ItemKind::TabButton) => Type::Bool,
+        "current-index" | "count"
+            if matches!(
+                kind,
+                ItemKind::PageIndicator | ItemKind::Tumbler | ItemKind::PathView
+            ) =>
+        {
             Type::Int
         }
-        "visible-item-count" if matches!(kind, "Tumbler" | "PathView") => Type::Int,
-        "flick-deceleration" if matches!(kind, "Tumbler" | "PathView") => Type::Float,
+        "visible-item-count" if matches!(kind, ItemKind::Tumbler | ItemKind::PathView) => Type::Int,
+        "flick-deceleration" if matches!(kind, ItemKind::Tumbler | ItemKind::PathView) => {
+            Type::Float
+        }
         "date" | "minimum-date" | "maximum-date"
-            if matches!(kind, "Calendar" | "MonthGrid" | "DatePickerPopup") =>
+            if matches!(
+                kind,
+                ItemKind::Calendar | ItemKind::MonthGrid | ItemKind::DatePickerPopup
+            ) =>
         {
             Type::Date
         }
-        "display-month" if matches!(kind, "Calendar" | "MonthGrid" | "WeekNumberColumn") => {
+        "display-month"
+            if matches!(
+                kind,
+                ItemKind::Calendar | ItemKind::MonthGrid | ItemKind::WeekNumberColumn
+            ) =>
+        {
             Type::Date
         }
-        "today" if kind == "MonthGrid" => Type::Date,
-        "highlight-start" | "highlight-end" if matches!(kind, "Calendar" | "MonthGrid") => {
+        "today" if kind == ItemKind::MonthGrid => Type::Date,
+        "highlight-start" | "highlight-end"
+            if matches!(kind, ItemKind::Calendar | ItemKind::MonthGrid) =>
+        {
             Type::Date
         }
-        "fixed-month" if kind == "MonthGrid" => Type::Bool,
-        "disabled-weekdays" if matches!(kind, "Calendar" | "MonthGrid" | "DatePickerPopup") => {
+        "fixed-month" if kind == ItemKind::MonthGrid => Type::Bool,
+        "disabled-weekdays"
+            if matches!(
+                kind,
+                ItemKind::Calendar | ItemKind::MonthGrid | ItemKind::DatePickerPopup
+            ) =>
+        {
             Type::IntList
         }
-        "disabled-dates" if matches!(kind, "Calendar" | "MonthGrid" | "DatePickerPopup") => {
+        "disabled-dates"
+            if matches!(
+                kind,
+                ItemKind::Calendar | ItemKind::MonthGrid | ItemKind::DatePickerPopup
+            ) =>
+        {
             Type::DateList
         }
         "week-start"
             if matches!(
                 kind,
-                "Calendar" | "MonthGrid" | "DayOfWeekRow" | "WeekNumberColumn" | "DatePickerPopup"
+                ItemKind::Calendar
+                    | ItemKind::MonthGrid
+                    | ItemKind::DayOfWeekRow
+                    | ItemKind::WeekNumberColumn
+                    | ItemKind::DatePickerPopup
             ) =>
         {
             Type::Int
         }
-        "weekday-labels" if matches!(kind, "Calendar" | "DayOfWeekRow" | "DatePickerPopup") => {
+        "weekday-labels"
+            if matches!(
+                kind,
+                ItemKind::Calendar | ItemKind::DayOfWeekRow | ItemKind::DatePickerPopup
+            ) =>
+        {
             Type::StringList
         }
-        "time" if time_picker(kind) => Type::Time,
-        "minimum-time" | "maximum-time" if kind == "TimePickerPopup" => Type::Time,
-        "use-24-hour-format" | "show-seconds" if time_picker(kind) => Type::Bool,
-        "accept-text" | "cancel-text" if picker_popup(kind) => Type::String,
-        "show-alpha" | "show-color-plane" if kind == "ColorPickerPopup" => Type::Bool,
-        "font" if kind == "FontPickerPopup" => Type::Font,
-        "preview-text" if kind == "FontPickerPopup" => Type::String,
-        "interactive" if matches!(kind, "SwipeView" | "PageIndicator") => Type::Bool,
-        "open-side" if kind == "SwipeDelegate" => Type::SwipeSide,
-        "initial-page" if kind == "StackView" => Type::String,
-        "transition-duration" if matches!(kind, "StackView" | "SwipeView") => Type::Int,
-        "dot-size" | "spacing" if kind == "PageIndicator" => Type::Length,
-        "current-row" | "frozen-columns" if table_view(kind) => Type::Int,
-        "current-key" if kind == "TreeView" || selection_list(kind) => Type::Int,
-        "root-key" if kind == "TreeView" => Type::Int,
-        "row-key-field" if row_key_view(kind) => Type::String,
-        "typeahead-field" if selection_list(kind) => Type::String,
-        "typeahead-enabled" if selection_list(kind) => Type::Bool,
-        "filter-field" | "filter-text" if matches!(kind, "TreeView" | "StandardTableView") => {
+        "time" if item_time_picker(kind) => Type::Time,
+        "minimum-time" | "maximum-time" if kind == ItemKind::TimePickerPopup => Type::Time,
+        "use-24-hour-format" | "show-seconds" if item_time_picker(kind) => Type::Bool,
+        "accept-text" | "cancel-text" if item_picker_popup(kind) => Type::String,
+        "show-alpha" | "show-color-plane" if kind == ItemKind::ColorPickerPopup => Type::Bool,
+        "font" if kind == ItemKind::FontPickerPopup => Type::Font,
+        "preview-text" if kind == ItemKind::FontPickerPopup => Type::String,
+        "interactive" if matches!(kind, ItemKind::SwipeView | ItemKind::PageIndicator) => {
+            Type::Bool
+        }
+        "open-side" if kind == ItemKind::SwipeDelegate => Type::SwipeSide,
+        "initial-page" if kind == ItemKind::StackView => Type::String,
+        "transition-duration" if matches!(kind, ItemKind::StackView | ItemKind::SwipeView) => {
+            Type::Int
+        }
+        "dot-size" | "spacing" if kind == ItemKind::PageIndicator => Type::Length,
+        "current-row" | "frozen-columns" if item_table_view(kind) => Type::Int,
+        "current-key" if kind == ItemKind::TreeView || item_selection_list(kind) => Type::Int,
+        "root-key" if kind == ItemKind::TreeView => Type::Int,
+        "row-key-field" if item_row_key_view(kind) => Type::String,
+        "typeahead-field" if item_selection_list(kind) => Type::String,
+        "typeahead-enabled" if item_selection_list(kind) => Type::Bool,
+        "filter-field" | "filter-text"
+            if matches!(kind, ItemKind::TreeView | ItemKind::StandardTableView) =>
+        {
             Type::String
         }
-        "key" | "parent-key" if kind == "TreeRow" => Type::Int,
-        "indentation" if kind == "TreeView" => Type::Length,
+        "key" | "parent-key" if kind == ItemKind::TreeRow => Type::Int,
+        "indentation" if kind == ItemKind::TreeView => Type::Length,
         "row-height"
-            if matches!(kind, "ListView" | "StandardListView" | "TreeView") || table_view(kind) =>
+            if matches!(
+                kind,
+                ItemKind::ListView | ItemKind::StandardListView | ItemKind::TreeView
+            ) || item_table_view(kind) =>
         {
             Type::Length
         }
-        "row-height-field" if row_height_view(kind) => Type::String,
-        "section-field" if matches!(kind, "ListView" | "StandardListView") => Type::String,
-        "section-height" if matches!(kind, "ListView" | "StandardListView") => Type::Length,
-        "sticky-section-headers" if matches!(kind, "ListView" | "StandardListView") => Type::Bool,
-        "row-visible-field" if row_visibility_view(kind) => Type::String,
-        "header-height" | "row-header-width" if table_view(kind) => Type::Length,
-        "row-header-text" if kind == "TableRow" => Type::String,
-        "row-header-field" if kind == "StandardTableView" => Type::String,
-        "resizable-columns" | "resizable-rows" | "movable-columns" | "movable-rows"
-        | "copyable"
-            if table_view(kind) =>
+        "row-height-field" if item_row_height_view(kind) => Type::String,
+        "section-field" if matches!(kind, ItemKind::ListView | ItemKind::StandardListView) => {
+            Type::String
+        }
+        "section-height" if matches!(kind, ItemKind::ListView | ItemKind::StandardListView) => {
+            Type::Length
+        }
+        "sticky-section-headers"
+            if matches!(kind, ItemKind::ListView | ItemKind::StandardListView) =>
         {
             Type::Bool
         }
-        "pasteable" | "undoable" if table_view(kind) => Type::Bool,
+        "row-visible-field" if item_row_visibility_view(kind) => Type::String,
+        "header-height" | "row-header-width" if item_table_view(kind) => Type::Length,
+        "row-header-text" if kind == ItemKind::TableRow => Type::String,
+        "row-header-field" if kind == ItemKind::StandardTableView => Type::String,
+        "resizable-columns" | "resizable-rows" | "movable-columns" | "movable-rows"
+        | "copyable"
+            if item_table_view(kind) =>
+        {
+            Type::Bool
+        }
+        "pasteable" | "undoable" if item_table_view(kind) => Type::Bool,
         "edit-on-click"
         | "edit-on-selected-click"
         | "edit-on-double-click"
         | "edit-on-key"
         | "edit-on-tab"
         | "edit-on-typing"
-            if table_view(kind) =>
+            if item_table_view(kind) =>
         {
             Type::Bool
         }
-        "multi-select" if table_view(kind) || selection_list(kind) || kind == "TreeView" => {
+        "multi-select"
+            if item_table_view(kind) || item_selection_list(kind) || kind == ItemKind::TreeView =>
+        {
             Type::Bool
         }
-        "drag-select" if table_view(kind) => Type::Bool,
-        "selection-gesture" if table_view(kind) => Type::SelectionGesture,
-        "selection-hold-interval" if table_view(kind) => Type::Int,
-        "selection-target" if table_view(kind) => Type::SelectionTarget,
-        "sortable" | "resizable" if kind == "TableColumn" => Type::Bool,
-        "value" if builtins::navigation_option(kind) => Type::String,
-        "current-value" if builtins::navigation_group(kind) => Type::String,
-        "current-value" if matches!(kind, "ComboBox" | "RadioGroup" | "Tumbler" | "PathView") => {
+        "drag-select" if item_table_view(kind) => Type::Bool,
+        "selection-gesture" if item_table_view(kind) => Type::SelectionGesture,
+        "selection-hold-interval" if item_table_view(kind) => Type::Int,
+        "selection-target" if item_table_view(kind) => Type::SelectionTarget,
+        "sortable" | "resizable" if kind == ItemKind::TableColumn => Type::Bool,
+        "value" if kind.is_navigation_option() => Type::String,
+        "current-value" if kind.is_navigation_group() => Type::String,
+        "current-value"
+            if matches!(
+                kind,
+                ItemKind::ComboBox | ItemKind::RadioGroup | ItemKind::Tumbler | ItemKind::PathView
+            ) =>
+        {
             Type::String
         }
-        "progress" if matches!(kind, "ProgressIndicator" | "Spinner") => Type::Float,
-        "minimum" | "maximum" if kind == "ProgressIndicator" => Type::Float,
-        "indeterminate" if matches!(kind, "ProgressIndicator" | "Spinner") => Type::Bool,
-        "running" if kind == "BusyIndicator" => Type::Bool,
-        "animated" if matches!(kind, "ProgressIndicator" | "Spinner" | "BusyIndicator") => {
+        "progress" if matches!(kind, ItemKind::ProgressIndicator | ItemKind::Spinner) => {
+            Type::Float
+        }
+        "minimum" | "maximum" if kind == ItemKind::ProgressIndicator => Type::Float,
+        "indeterminate" if matches!(kind, ItemKind::ProgressIndicator | ItemKind::Spinner) => {
             Type::Bool
         }
-        "track-color" if matches!(kind, "ProgressIndicator" | "Spinner" | "BusyIndicator") => {
+        "running" if kind == ItemKind::BusyIndicator => Type::Bool,
+        "animated"
+            if matches!(
+                kind,
+                ItemKind::ProgressIndicator | ItemKind::Spinner | ItemKind::BusyIndicator
+            ) =>
+        {
+            Type::Bool
+        }
+        "track-color"
+            if matches!(
+                kind,
+                ItemKind::ProgressIndicator | ItemKind::Spinner | ItemKind::BusyIndicator
+            ) =>
+        {
             Type::Color
         }
-        "edit-text" if kind == "ComboBox" => Type::String,
+        "edit-text" if kind == ItemKind::ComboBox => Type::String,
         "icon"
             if matches!(
                 kind,
-                "Button" | "ToolButton" | "RoundButton" | "DelayButton" | "MenuItem"
+                ItemKind::Button
+                    | ItemKind::ToolButton
+                    | ItemKind::RoundButton
+                    | ItemKind::DelayButton
+                    | ItemKind::MenuItem
             ) =>
         {
             Type::Image
@@ -1267,127 +1586,168 @@ pub fn builtin_property(kind: &str, name: &str) -> Option<Type> {
         "icon-size"
             if matches!(
                 kind,
-                "Button" | "ToolButton" | "RoundButton" | "DelayButton"
+                ItemKind::Button
+                    | ItemKind::ToolButton
+                    | ItemKind::RoundButton
+                    | ItemKind::DelayButton
             ) =>
         {
             Type::Length
         }
-        "display" if builtins::push_button(kind) || kind == "DelayButton" => Type::ButtonDisplay,
+        "display" if kind.is_push_button() || kind == ItemKind::DelayButton => Type::ButtonDisplay,
         "icon-only" | "colorize-icon"
             if matches!(
                 kind,
-                "Button" | "ToolButton" | "RoundButton" | "DelayButton"
+                ItemKind::Button
+                    | ItemKind::ToolButton
+                    | ItemKind::RoundButton
+                    | ItemKind::DelayButton
             ) =>
         {
             Type::Bool
         }
-        "wrap" if matches!(kind, "ToolBar" | "DialogButtonBox") => Type::Bool,
-        "auto-complete" if kind == "ComboBox" => Type::Bool,
-        "placeholder-text" if builtins::text_editor(kind) => Type::String,
-        "placeholder-text-color" if builtins::text_editor(kind) => Type::Color,
+        "wrap" if matches!(kind, ItemKind::ToolBar | ItemKind::DialogButtonBox) => Type::Bool,
+        "auto-complete" if kind == ItemKind::ComboBox => Type::Bool,
+        "placeholder-text" if builtins::item_text_editor(kind) => Type::String,
+        "placeholder-text-color" if builtins::item_text_editor(kind) => Type::Color,
         "context-menu-enabled"
-            if text_input(kind)
+            if item_text_input(kind)
                 || matches!(
                     kind,
-                    "ComboBox" | "SpinBox" | "DoubleSpinBox" | "TableCell" | "TreeCell"
+                    ItemKind::ComboBox
+                        | ItemKind::SpinBox
+                        | ItemKind::DoubleSpinBox
+                        | ItemKind::TableCell
+                        | ItemKind::TreeCell
                 ) =>
         {
             Type::Bool
         }
         "read-only"
-            if text_input(kind)
-                || matches!(kind, "SpinBox" | "DoubleSpinBox" | "TableCell" | "TreeCell") =>
+            if item_text_input(kind)
+                || matches!(
+                    kind,
+                    ItemKind::SpinBox
+                        | ItemKind::DoubleSpinBox
+                        | ItemKind::TableCell
+                        | ItemKind::TreeCell
+                ) =>
         {
             Type::Bool
         }
-        "padding" if matches!(kind, "TableCell" | "TreeCell" | "Tooltip") => Type::Length,
-        "content-width" | "content-height" if content_viewport(kind) => Type::Length,
-        "viewport-height" if kind == "ScrollView" => Type::Length,
+        "padding"
+            if matches!(
+                kind,
+                ItemKind::TableCell | ItemKind::TreeCell | ItemKind::Tooltip
+            ) =>
+        {
+            Type::Length
+        }
+        "content-width" | "content-height" if item_content_viewport(kind) => Type::Length,
+        "viewport-height" if kind == ItemKind::ScrollView => Type::Length,
         "vertical-scroll-bar-policy"
             if matches!(
                 kind,
-                "ScrollView"
-                    | "ListView"
-                    | "GridView"
-                    | "StandardListView"
-                    | "TableView"
-                    | "StandardTableView"
-                    | "TreeView"
-                    | "TabBar"
+                ItemKind::ScrollView
+                    | ItemKind::ListView
+                    | ItemKind::GridView
+                    | ItemKind::StandardListView
+                    | ItemKind::TableView
+                    | ItemKind::StandardTableView
+                    | ItemKind::TreeView
+                    | ItemKind::TabBar
             ) =>
         {
             Type::ScrollBarPolicy
         }
         "horizontal-scroll-bar-policy"
-            if table_view(kind) || matches!(kind, "ScrollView" | "TabBar") =>
+            if item_table_view(kind) || matches!(kind, ItemKind::ScrollView | ItemKind::TabBar) =>
         {
             Type::ScrollBarPolicy
         }
-        "policy" if scroll_control(kind) => Type::ScrollBarPolicy,
-        "position" | "size" | "minimum-size" if scroll_control(kind) => Type::Float,
-        name if scroll_visual_property(kind, name) => Type::Float,
-        name if scroll_state_property(kind, name) => Type::Bool,
-        "step-size" if kind == "ScrollBar" => Type::Float,
-        "snap-mode" if matches!(kind, "ScrollBar" | "Slider" | "RangeSlider") => {
+        "policy" if item_scroll_control(kind) => Type::ScrollBarPolicy,
+        "position" | "size" | "minimum-size" if item_scroll_control(kind) => Type::Float,
+        name if item_scroll_visual_property(kind, name) => Type::Float,
+        name if item_scroll_state_property(kind, name) => Type::Bool,
+        "step-size" if kind == ItemKind::ScrollBar => Type::Float,
+        "snap-mode"
+            if matches!(
+                kind,
+                ItemKind::ScrollBar | ItemKind::Slider | ItemKind::RangeSlider
+            ) =>
+        {
             Type::ScrollSnapMode
         }
-        "interactive" if matches!(kind, "ScrollBar" | "Flickable") => Type::Bool,
-        "flick-direction" if kind == "Flickable" => Type::FlickDirection,
-        "bounds-behavior" if kind == "Flickable" => Type::FlickBoundsBehavior,
-        "bounds-movement" if kind == "Flickable" => Type::FlickBoundsMovement,
-        "rebound-duration" if kind == "Flickable" => Type::Int,
+        "interactive" if matches!(kind, ItemKind::ScrollBar | ItemKind::Flickable) => Type::Bool,
+        "flick-direction" if kind == ItemKind::Flickable => Type::FlickDirection,
+        "bounds-behavior" if kind == ItemKind::Flickable => Type::FlickBoundsBehavior,
+        "bounds-movement" if kind == ItemKind::Flickable => Type::FlickBoundsMovement,
+        "rebound-duration" if kind == ItemKind::Flickable => Type::Int,
         "padding" | "padding-left" | "padding-right" | "padding-top" | "padding-bottom"
-            if kind == "StackLayout" =>
+            if kind == ItemKind::StackLayout =>
         {
             Type::Length
         }
         "spacing" | "padding" | "padding-left" | "padding-right" | "padding-top"
         | "padding-bottom"
-            if linear_layout(kind)
+            if item_linear_layout(kind)
                 || matches!(
                     kind,
-                    "GridLayout" | "RadioGroup" | "Dialog" | "Drawer" | "Page"
+                    ItemKind::GridLayout
+                        | ItemKind::RadioGroup
+                        | ItemKind::Dialog
+                        | ItemKind::Drawer
+                        | ItemKind::Page
                 ) =>
         {
             Type::Length
         }
-        "spacing" if kind == "TabBar" => Type::Length,
-        "spacing" if builtins::push_button(kind) || kind == "DelayButton" => Type::Length,
+        "spacing" if kind == ItemKind::TabBar => Type::Length,
+        "spacing" if kind.is_push_button() || kind == ItemKind::DelayButton => Type::Length,
         "horizontal-spacing" | "vertical-spacing"
-            if matches!(kind, "GridLayout" | "FlowLayout" | "ToolBar") =>
+            if matches!(
+                kind,
+                ItemKind::GridLayout | ItemKind::FlowLayout | ItemKind::ToolBar
+            ) =>
         {
             Type::Length
         }
         "padding" | "padding-left" | "padding-right" | "padding-top" | "padding-bottom"
-            if builtins::text_editor(kind) =>
+            if builtins::item_text_editor(kind) =>
         {
             Type::Length
         }
         "padding"
             if matches!(
                 kind,
-                "Button" | "ToolButton" | "RoundButton" | "DialogButton" | "DelayButton"
+                ItemKind::Button
+                    | ItemKind::ToolButton
+                    | ItemKind::RoundButton
+                    | ItemKind::DialogButton
+                    | ItemKind::DelayButton
             ) =>
         {
             Type::Length
         }
-        "alignment" if linear_layout(kind) => Type::LayoutAlignment,
-        "cross-axis-alignment" if linear_layout(kind) => Type::CrossAxisAlignment,
-        "flex-direction" if kind == "FlexboxLayout" => Type::FlexboxLayoutDirection,
-        "flex-wrap" if kind == "FlexboxLayout" => Type::FlexboxLayoutWrap,
-        "cross-axis-line-alignment" if kind == "FlexboxLayout" => Type::LayoutAlignment,
-        "spacing-horizontal" | "spacing-vertical" if kind == "FlexboxLayout" => Type::Length,
+        "alignment" if item_linear_layout(kind) => Type::LayoutAlignment,
+        "cross-axis-alignment" if item_linear_layout(kind) => Type::CrossAxisAlignment,
+        "flex-direction" if kind == ItemKind::FlexboxLayout => Type::FlexboxLayoutDirection,
+        "flex-wrap" if kind == ItemKind::FlexboxLayout => Type::FlexboxLayoutWrap,
+        "cross-axis-line-alignment" if kind == ItemKind::FlexboxLayout => Type::LayoutAlignment,
+        "spacing-horizontal" | "spacing-vertical" if kind == ItemKind::FlexboxLayout => {
+            Type::Length
+        }
         "border-radius" | "border-width"
             if matches!(
                 kind,
-                "Rectangle"
-                    | "Button"
-                    | "ToolButton"
-                    | "RoundButton"
-                    | "DialogButton"
-                    | "Dialog"
-                    | "Drawer"
-            ) || text_input(kind) =>
+                ItemKind::Rectangle
+                    | ItemKind::Button
+                    | ItemKind::ToolButton
+                    | ItemKind::RoundButton
+                    | ItemKind::DialogButton
+                    | ItemKind::Dialog
+                    | ItemKind::Drawer
+            ) || item_text_input(kind) =>
         {
             Type::Length
         }
@@ -1397,65 +1757,73 @@ pub fn builtin_property(kind: &str, name: &str) -> Option<Type> {
         | "border-bottom-left-radius"
             if matches!(
                 kind,
-                "Rectangle"
-                    | "Button"
-                    | "ToolButton"
-                    | "RoundButton"
-                    | "DialogButton"
-                    | "Dialog"
-                    | "Drawer"
-            ) || text_input(kind) =>
+                ItemKind::Rectangle
+                    | ItemKind::Button
+                    | ItemKind::ToolButton
+                    | ItemKind::RoundButton
+                    | ItemKind::DialogButton
+                    | ItemKind::Dialog
+                    | ItemKind::Drawer
+            ) || item_text_input(kind) =>
         {
             Type::Length
         }
         "border-color"
             if matches!(
                 kind,
-                "Rectangle"
-                    | "Button"
-                    | "ToolButton"
-                    | "RoundButton"
-                    | "DialogButton"
-                    | "Dialog"
-                    | "Drawer"
-            ) || text_input(kind) =>
+                ItemKind::Rectangle
+                    | ItemKind::Button
+                    | ItemKind::ToolButton
+                    | ItemKind::RoundButton
+                    | ItemKind::DialogButton
+                    | ItemKind::Dialog
+                    | ItemKind::Drawer
+            ) || item_text_input(kind) =>
         {
             Type::Brush
         }
-        "renderer" if kind == "CustomRender" => Type::String,
-        "implementation" if kind == "CustomItem" => Type::String,
-        "data" if matches!(kind, "CustomRender" | "CustomItem") => Type::String,
-        "revision" if matches!(kind, "CustomRender" | "CustomItem") => Type::Int,
-        "focusable" if kind == "CustomItem" => Type::Bool,
-        "texture-source" if matches!(kind, "Rectangle" | "SceneView3D") => Type::String,
-        "texture-only" | "texture-mipmaps" if matches!(kind, "Rectangle" | "SceneView3D") => {
+        "renderer" if kind == ItemKind::CustomRender => Type::String,
+        "implementation" if kind == ItemKind::CustomItem => Type::String,
+        "data" if matches!(kind, ItemKind::CustomRender | ItemKind::CustomItem) => Type::String,
+        "revision" if matches!(kind, ItemKind::CustomRender | ItemKind::CustomItem) => Type::Int,
+        "focusable" if kind == ItemKind::CustomItem => Type::Bool,
+        "texture-source" if matches!(kind, ItemKind::Rectangle | ItemKind::SceneView3D) => {
+            Type::String
+        }
+        "texture-only" | "texture-mipmaps"
+            if matches!(kind, ItemKind::Rectangle | ItemKind::SceneView3D) =>
+        {
             Type::Bool
         }
-        "model" if kind == "SceneView3D" => Type::RecordList("SceneObject3D".into()),
-        "preload-model" if kind == "SceneView3D" => Type::SceneModel3D,
-        "camera-fit" if kind == "SceneView3D" => Type::Bounds3D,
-        "auto-camera" if kind == "SceneView3D" => Type::Bool,
-        "physics-world" if kind == "SceneView3D" => Type::PhysicsWorld3D,
-        "physics-debug" if kind == "SceneView3D" => Type::Bool,
-        "physics-debug-body" if kind == "SceneView3D" => Type::Int,
-        "lights" if kind == "SceneView3D" => Type::RecordList("SceneLight3D".into()),
-        "scene-effects" if kind == "SceneView3D" => Type::RecordList("SceneEffect3D".into()),
-        "scene-captures" if kind == "SceneView3D" => Type::RecordList("SceneCapture3D".into()),
-        "particle-emitters" if kind == "SceneView3D" => {
+        "model" if kind == ItemKind::SceneView3D => Type::RecordList("SceneObject3D".into()),
+        "preload-model" if kind == ItemKind::SceneView3D => Type::SceneModel3D,
+        "camera-fit" if kind == ItemKind::SceneView3D => Type::Bounds3D,
+        "auto-camera" if kind == ItemKind::SceneView3D => Type::Bool,
+        "physics-world" if kind == ItemKind::SceneView3D => Type::PhysicsWorld3D,
+        "physics-debug" if kind == ItemKind::SceneView3D => Type::Bool,
+        "physics-debug-body" if kind == ItemKind::SceneView3D => Type::Int,
+        "lights" if kind == ItemKind::SceneView3D => Type::RecordList("SceneLight3D".into()),
+        "scene-effects" if kind == ItemKind::SceneView3D => {
+            Type::RecordList("SceneEffect3D".into())
+        }
+        "scene-captures" if kind == ItemKind::SceneView3D => {
+            Type::RecordList("SceneCapture3D".into())
+        }
+        "particle-emitters" if kind == ItemKind::SceneView3D => {
             Type::RecordList("ParticleEmitter3D".into())
         }
-        "particle-instance-models" if kind == "SceneView3D" => {
+        "particle-instance-models" if kind == ItemKind::SceneView3D => {
             Type::RecordList("ParticleInstanceModel3D".into())
         }
-        "particle-affectors" if kind == "SceneView3D" => {
+        "particle-affectors" if kind == ItemKind::SceneView3D => {
             Type::RecordList("ParticleAffector3D".into())
         }
-        "fog-volumes" if kind == "SceneView3D" => Type::RecordList("FogVolume3D".into()),
-        "reflection-probes" if kind == "SceneView3D" => {
+        "fog-volumes" if kind == ItemKind::SceneView3D => Type::RecordList("FogVolume3D".into()),
+        "reflection-probes" if kind == ItemKind::SceneView3D => {
             Type::RecordList("ReflectionProbe3D".into())
         }
-        "scissor-rect" if kind == "SceneView3D" => Type::Record("SceneScissorRect".into()),
-        "environment-sky" | "skybox-sky" if kind == "SceneView3D" => {
+        "scissor-rect" if kind == ItemKind::SceneView3D => Type::Record("SceneScissorRect".into()),
+        "environment-sky" | "skybox-sky" if kind == ItemKind::SceneView3D => {
             Type::Record("ProceduralSky3D".into())
         }
         "selected-object"
@@ -1472,7 +1840,7 @@ pub fn builtin_property(kind: &str, name: &str) -> Option<Type> {
         | "scene-effect"
         | "scene-color-capture"
         | "scene-depth-capture"
-            if kind == "SceneView3D" =>
+            if kind == ItemKind::SceneView3D =>
         {
             Type::String
         }
@@ -1511,7 +1879,7 @@ pub fn builtin_property(kind: &str, name: &str) -> Option<Type> {
         | "depth-of-field"
         | "scene-effect-depth"
         | "scene-effect-animate"
-            if kind == "SceneView3D" =>
+            if kind == ItemKind::SceneView3D =>
         {
             Type::Bool
         }
@@ -1535,7 +1903,7 @@ pub fn builtin_property(kind: &str, name: &str) -> Option<Type> {
         | "fog-volume-density-samples"
         | "scene-effect-history-revision"
         | "render-stats-revision"
-            if kind == "SceneView3D" =>
+            if kind == ItemKind::SceneView3D =>
         {
             Type::Int
         }
@@ -1544,21 +1912,21 @@ pub fn builtin_property(kind: &str, name: &str) -> Option<Type> {
         | "fog-color"
         | "scene-vignette-color"
         | "scene-grid-color"
-            if kind == "SceneView3D" =>
+            if kind == ItemKind::SceneView3D =>
         {
             Type::Color
         }
-        "dof-blur-radius" | "lod-fade-width" if kind == "SceneView3D" => Type::Length,
-        "scene-tone-map" if kind == "SceneView3D" => Type::SceneToneMap,
+        "dof-blur-radius" | "lod-fade-width" if kind == ItemKind::SceneView3D => Type::Length,
+        "scene-tone-map" if kind == ItemKind::SceneView3D => Type::SceneToneMap,
         "scene-lut"
         | "lens-flare-color-map"
         | "lens-flare-dirt-map"
         | "lens-flare-starburst-map"
-            if kind == "SceneView3D" =>
+            if kind == ItemKind::SceneView3D =>
         {
             Type::Image
         }
-        "scene-lut-size" | "layer-mask" if kind == "SceneView3D" => Type::Int,
+        "scene-lut-size" | "layer-mask" if kind == ItemKind::SceneView3D => Type::Int,
         "camera-yaw"
         | "camera-pitch"
         | "camera-distance"
@@ -1635,17 +2003,26 @@ pub fn builtin_property(kind: &str, name: &str) -> Option<Type> {
         | "lens-flare-rotation"
         | "dof-focus-distance"
         | "dof-focus-range"
-            if kind == "SceneView3D" =>
+            if kind == ItemKind::SceneView3D =>
         {
             Type::Float
         }
-        "commands" if kind == "Path" => Type::String,
-        "path" if kind == "PathView" => Type::String,
-        "item-width" | "item-height" if kind == "PathView" => Type::Length,
-        "fill" | "stroke" if kind == "Path" => Type::Brush,
-        "stroke-width" if matches!(kind, "Path" | "Spinner" | "BusyIndicator") => Type::Length,
-        "fit" if kind == "Path" => Type::ImageFit,
-        "viewbox-x" | "viewbox-y" | "viewbox-width" | "viewbox-height" if kind == "Path" => {
+        "commands" if kind == ItemKind::Path => Type::String,
+        "path" if kind == ItemKind::PathView => Type::String,
+        "item-width" | "item-height" if kind == ItemKind::PathView => Type::Length,
+        "fill" | "stroke" if kind == ItemKind::Path => Type::Brush,
+        "stroke-width"
+            if matches!(
+                kind,
+                ItemKind::Path | ItemKind::Spinner | ItemKind::BusyIndicator
+            ) =>
+        {
+            Type::Length
+        }
+        "fit" if kind == ItemKind::Path => Type::ImageFit,
+        "viewbox-x" | "viewbox-y" | "viewbox-width" | "viewbox-height"
+            if kind == ItemKind::Path =>
+        {
             Type::Float
         }
         _ => return None,
@@ -1673,23 +2050,39 @@ pub fn geometry_property(name: &str) -> Option<Type> {
     })
 }
 
-fn pane(kind: &str) -> bool {
-    matches!(kind, "Pane" | "ControlFrame")
+fn item_pane(kind: ItemKind) -> bool {
+    matches!(kind, ItemKind::Pane | ItemKind::ControlFrame)
 }
 
 pub fn is_window(kind: &str) -> bool {
-    matches!(kind, "Window" | "ApplicationWindow")
+    item_is_window(ItemKind::from_name(kind).unwrap_or(ItemKind::Other("")))
+}
+
+pub fn item_is_window(kind: ItemKind) -> bool {
+    matches!(kind, ItemKind::Window | ItemKind::ApplicationWindow)
 }
 
 fn content_geometry_owner(kind: &str) -> bool {
-    pane(kind) || kind == "ApplicationWindow"
+    item_content_geometry_owner(ItemKind::from_name(kind).unwrap_or(ItemKind::Other("")))
+}
+
+fn item_content_geometry_owner(kind: ItemKind) -> bool {
+    item_pane(kind) || kind == ItemKind::ApplicationWindow
 }
 
 fn geometry_property_for(kind: &str, name: &str) -> Option<Type> {
-    if !geometry_owner(kind)
-        || matches!(name, "available-width" | "available-height") && !content_geometry_owner(kind)
-        || builtins::scene_texture_size_axis(name).is_some() && kind != "SceneView3D"
-        || name == "preload-ready" && !is_window(kind) && kind != "SceneView3D"
+    item_geometry_property_for(
+        ItemKind::from_name(kind).unwrap_or(ItemKind::Other("")),
+        name,
+    )
+}
+
+fn item_geometry_property_for(kind: ItemKind, name: &str) -> Option<Type> {
+    if !item_geometry_owner(kind)
+        || matches!(name, "available-width" | "available-height")
+            && !item_content_geometry_owner(kind)
+        || builtins::scene_texture_size_axis(name).is_some() && kind != ItemKind::SceneView3D
+        || name == "preload-ready" && !item_is_window(kind) && kind != ItemKind::SceneView3D
     {
         return None;
     }
@@ -1697,7 +2090,15 @@ fn geometry_property_for(kind: &str, name: &str) -> Option<Type> {
 }
 
 pub fn geometry_owner(kind: &str) -> bool {
-    !nonvisual_element(kind) && !matches!(kind, "ComboPopup" | "TableColumn" | "SystemTrayIcon")
+    item_geometry_owner(ItemKind::from_name(kind).unwrap_or(ItemKind::Other("")))
+}
+
+pub fn item_geometry_owner(kind: ItemKind) -> bool {
+    !item_nonvisual_element(kind)
+        && !matches!(
+            kind,
+            ItemKind::ComboPopup | ItemKind::TableColumn | ItemKind::SystemTrayIcon
+        )
 }
 
 /// An empty line list denotes an anchor to a whole item.
@@ -1805,50 +2206,65 @@ pub fn layout_item_property(name: &str) -> Option<Type> {
     })
 }
 
-fn linear_layout(kind: &str) -> bool {
+fn item_linear_layout(kind: ItemKind) -> bool {
     matches!(
         kind,
-        "VerticalBox"
-            | "HorizontalBox"
-            | "VerticalLayout"
-            | "HorizontalLayout"
-            | "FlowLayout"
-            | "FlexboxLayout"
-            | "ToolBar"
-            | "DialogButtonBox"
-            | "PopupWindow"
-            | "SwipeContent"
-            | "SwipeLeft"
-            | "SwipeRight"
-            | "GroupBox"
-            | "Expander"
-            | "TimePicker"
-            | "PageHeader"
-            | "PageFooter"
+        ItemKind::VerticalBox
+            | ItemKind::HorizontalBox
+            | ItemKind::VerticalLayout
+            | ItemKind::HorizontalLayout
+            | ItemKind::FlowLayout
+            | ItemKind::FlexboxLayout
+            | ItemKind::ToolBar
+            | ItemKind::DialogButtonBox
+            | ItemKind::PopupWindow
+            | ItemKind::SwipeContent
+            | ItemKind::SwipeLeft
+            | ItemKind::SwipeRight
+            | ItemKind::GroupBox
+            | ItemKind::Expander
+            | ItemKind::TimePicker
+            | ItemKind::PageHeader
+            | ItemKind::PageFooter
     )
 }
 
 pub fn delegate_base(kind: &str) -> Option<&'static str> {
+    item_delegate_base(ItemKind::from_name(kind).unwrap_or(ItemKind::Other(""))).map(ItemKind::name)
+}
+
+pub fn item_delegate_base(kind: ItemKind) -> Option<ItemKind> {
     Some(match kind {
-        "ItemDelegate" => "Button",
-        "CheckDelegate" => "CheckBox",
-        "RadioDelegate" => "RadioButton",
-        "SwitchDelegate" => "Switch",
+        ItemKind::ItemDelegate => ItemKind::Button,
+        ItemKind::CheckDelegate => ItemKind::CheckBox,
+        ItemKind::RadioDelegate => ItemKind::RadioButton,
+        ItemKind::SwitchDelegate => ItemKind::Switch,
         _ => return None,
     })
 }
 
 pub fn is_builtin(kind: &str) -> bool {
-    builtins::builtin_element(delegate_base(kind).unwrap_or(kind)).is_some()
+    item_is_builtin(ItemKind::from_name(kind).unwrap_or(ItemKind::Other("")))
+}
+
+pub fn item_is_builtin(kind: ItemKind) -> bool {
+    kind.builtin_id().is_some() || item_delegate_base(kind).is_some()
 }
 
 pub fn media_object_read_type(kind: &str, name: &str) -> Option<Type> {
+    item_media_object_read_type(
+        ItemKind::from_name(kind).unwrap_or(ItemKind::Other("")),
+        name,
+    )
+}
+
+pub fn item_media_object_read_type(kind: ItemKind, name: &str) -> Option<Type> {
     match kind {
-        "MediaPlayer" => media_read_type(name),
-        "SoundEffect" if matches!(name, "ready" | "playing" | "status" | "error") => {
+        ItemKind::MediaPlayer => media_read_type(name),
+        ItemKind::SoundEffect if matches!(name, "ready" | "playing" | "status" | "error") => {
             media_read_type(name)
         }
-        "SoundEffect" if name == "loops-remaining" => Some(Type::Int),
+        ItemKind::SoundEffect if name == "loops-remaining" => Some(Type::Int),
         _ => None,
     }
 }
@@ -1867,110 +2283,140 @@ pub fn media_read_type(name: &str) -> Option<Type> {
 }
 
 fn text_input(kind: &str) -> bool {
+    item_text_input(ItemKind::from_name(kind).unwrap_or(ItemKind::Other("")))
+}
+
+fn item_text_input(kind: ItemKind) -> bool {
     matches!(
         kind,
-        "TextInput" | "LineEdit" | "SearchField" | "TextEdit" | "TextArea"
+        ItemKind::TextInput
+            | ItemKind::LineEdit
+            | ItemKind::SearchField
+            | ItemKind::TextEdit
+            | ItemKind::TextArea
     )
 }
 
 fn focus_target_kind(kind: &str) -> bool {
-    let kind = delegate_base(kind).unwrap_or(kind);
-    text_input(kind)
-        || kind == "StyledText"
-        || toggle(kind)
+    item_focus_target_kind(ItemKind::from_name(kind).unwrap_or(ItemKind::Other("")))
+}
+
+fn item_focus_target_kind(kind: ItemKind) -> bool {
+    let kind = item_delegate_base(kind).unwrap_or(kind);
+    item_text_input(kind)
+        || kind == ItemKind::StyledText
+        || item_toggle(kind)
         || matches!(
             kind,
-            "FocusScope"
-                | "Loader"
-                | "Button"
-                | "ToolButton"
-                | "RoundButton"
-                | "DelayButton"
-                | "DialogButton"
-                | "StandardButton"
-                | "Slider"
-                | "ScrollBar"
-                | "Dial"
-                | "SpinBox"
-                | "DoubleSpinBox"
-                | "ComboBox"
-                | "Calendar"
-                | "MonthGrid"
-                | "RadioButton"
-                | "RadioGroup"
-                | "Tab"
-                | "TabButton"
-                | "SwipeView"
-                | "SwipeDelegate"
-                | "StackView"
-                | "ListView"
-                | "GridView"
-                | "StandardListView"
-                | "TreeView"
-                | "TableView"
-                | "StandardTableView"
-                | "GroupBox"
-                | "Expander"
-                | "PageIndicator"
-                | "Tumbler"
-                | "PathView"
+            ItemKind::FocusScope
+                | ItemKind::Loader
+                | ItemKind::Button
+                | ItemKind::ToolButton
+                | ItemKind::RoundButton
+                | ItemKind::DelayButton
+                | ItemKind::DialogButton
+                | ItemKind::StandardButton
+                | ItemKind::Slider
+                | ItemKind::ScrollBar
+                | ItemKind::Dial
+                | ItemKind::SpinBox
+                | ItemKind::DoubleSpinBox
+                | ItemKind::ComboBox
+                | ItemKind::Calendar
+                | ItemKind::MonthGrid
+                | ItemKind::RadioButton
+                | ItemKind::RadioGroup
+                | ItemKind::Tab
+                | ItemKind::TabButton
+                | ItemKind::SwipeView
+                | ItemKind::SwipeDelegate
+                | ItemKind::StackView
+                | ItemKind::ListView
+                | ItemKind::GridView
+                | ItemKind::StandardListView
+                | ItemKind::TreeView
+                | ItemKind::TableView
+                | ItemKind::StandardTableView
+                | ItemKind::GroupBox
+                | ItemKind::Expander
+                | ItemKind::PageIndicator
+                | ItemKind::Tumbler
+                | ItemKind::PathView
         )
 }
 
-fn toggle(kind: &str) -> bool {
-    matches!(kind, "CheckBox" | "Switch")
+fn item_toggle(kind: ItemKind) -> bool {
+    matches!(kind, ItemKind::CheckBox | ItemKind::Switch)
 }
 
-fn has_font(kind: &str) -> bool {
-    text_input(kind)
-        || toggle(kind)
+fn item_has_font(kind: ItemKind) -> bool {
+    item_text_input(kind)
+        || item_toggle(kind)
         || matches!(
             kind,
-            "Text"
-                | "Button"
-                | "ToolButton"
-                | "RoundButton"
-                | "DelayButton"
-                | "DialogButton"
-                | "GroupBox"
-                | "Expander"
-                | "Dialog"
-                | "Drawer"
-                | "TableCell"
-                | "TreeCell"
-                | "Tooltip"
-                | "SpinBox"
-                | "DoubleSpinBox"
-                | "ComboBox"
-                | "RadioButton"
-                | "RadioGroup"
-                | "Calendar"
-                | "DatePickerPopup"
-                | "Tumbler"
-                | "PathView"
-                | "Menu"
-                | "MenuItem"
+            ItemKind::Text
+                | ItemKind::Button
+                | ItemKind::ToolButton
+                | ItemKind::RoundButton
+                | ItemKind::DelayButton
+                | ItemKind::DialogButton
+                | ItemKind::GroupBox
+                | ItemKind::Expander
+                | ItemKind::Dialog
+                | ItemKind::Drawer
+                | ItemKind::TableCell
+                | ItemKind::TreeCell
+                | ItemKind::Tooltip
+                | ItemKind::SpinBox
+                | ItemKind::DoubleSpinBox
+                | ItemKind::ComboBox
+                | ItemKind::RadioButton
+                | ItemKind::RadioGroup
+                | ItemKind::Calendar
+                | ItemKind::DatePickerPopup
+                | ItemKind::Tumbler
+                | ItemKind::PathView
+                | ItemKind::Menu
+                | ItemKind::MenuItem
         )
 }
 
 fn picker_popup(kind: &str) -> bool {
+    item_picker_popup(ItemKind::from_name(kind).unwrap_or(ItemKind::Other("")))
+}
+
+fn item_picker_popup(kind: ItemKind) -> bool {
     matches!(
         kind,
-        "DatePickerPopup" | "TimePickerPopup" | "ColorPickerPopup" | "FontPickerPopup"
+        ItemKind::DatePickerPopup
+            | ItemKind::TimePickerPopup
+            | ItemKind::ColorPickerPopup
+            | ItemKind::FontPickerPopup
     )
 }
 
-fn time_picker(kind: &str) -> bool {
-    matches!(kind, "TimePicker" | "TimePickerPopup")
+fn item_time_picker(kind: ItemKind) -> bool {
+    matches!(kind, ItemKind::TimePicker | ItemKind::TimePickerPopup)
 }
 
 fn table_view(kind: &str) -> bool {
-    matches!(kind, "TableView" | "StandardTableView")
+    item_table_view(ItemKind::from_name(kind).unwrap_or(ItemKind::Other("")))
+}
+
+fn item_table_view(kind: ItemKind) -> bool {
+    matches!(kind, ItemKind::TableView | ItemKind::StandardTableView)
 }
 
 pub fn view_count_property(kind: &str, name: &str) -> bool {
-    viewport_kind(kind)
-        && !content_viewport(kind)
+    item_view_count_property(
+        ItemKind::from_name(kind).unwrap_or(ItemKind::Other("")),
+        name,
+    )
+}
+
+pub fn item_view_count_property(kind: ItemKind, name: &str) -> bool {
+    item_viewport_kind(kind)
+        && !item_content_viewport(kind)
         && builtins::VIEW_COUNT_PROPERTIES.contains(&name)
 }
 
@@ -2025,36 +2471,69 @@ pub fn combo_state_property(kind: &str, property: &str) -> Option<Type> {
 }
 
 pub fn combo_popup_property(kind: &str, property: &str) -> Option<Type> {
+    item_combo_popup_property(
+        ItemKind::from_name(kind).unwrap_or(ItemKind::Other("")),
+        property,
+    )
+}
+
+pub fn item_combo_popup_property(kind: ItemKind, property: &str) -> Option<Type> {
     match (kind, property) {
-        ("ComboBox", "popup-open") => Some(Type::Bool),
-        ("ComboBox", "highlighted-index") => Some(Type::Int),
+        (ItemKind::ComboBox, "popup-open") => Some(Type::Bool),
+        (ItemKind::ComboBox, "highlighted-index") => Some(Type::Int),
         _ => None,
     }
 }
 
 pub fn range_position_property(kind: &str, property: &str) -> bool {
+    item_range_position_property(
+        ItemKind::from_name(kind).unwrap_or(ItemKind::Other("")),
+        property,
+    )
+}
+
+pub fn item_range_position_property(kind: ItemKind, property: &str) -> bool {
     matches!(
         (kind, property),
-        ("Slider" | "Dial" | "ProgressIndicator", "position")
-            | ("Slider" | "ProgressIndicator", "visual-position")
-            | (
-                "RangeSlider",
-                "lower-position"
-                    | "upper-position"
-                    | "lower-visual-position"
-                    | "upper-visual-position"
-            )
+        (
+            ItemKind::Slider | ItemKind::Dial | ItemKind::ProgressIndicator,
+            "position"
+        ) | (
+            ItemKind::Slider | ItemKind::ProgressIndicator,
+            "visual-position"
+        ) | (
+            ItemKind::RangeSlider,
+            "lower-position" | "upper-position" | "lower-visual-position" | "upper-visual-position"
+        )
     )
 }
 
 pub fn focus_property(kind: &str, property: &str) -> bool {
-    (property == "pressed" && matches!(kind, "Button" | "ToolButton" | "RoundButton"))
-        || property == "has-focus" && focus_target_kind(kind)
-        || property == "focus-within" && kind == "FocusScope"
+    item_focus_property(
+        ItemKind::from_name(kind).unwrap_or(ItemKind::Other("")),
+        property,
+    )
+}
+
+pub fn item_focus_property(kind: ItemKind, property: &str) -> bool {
+    (property == "pressed"
+        && matches!(
+            kind,
+            ItemKind::Button | ItemKind::ToolButton | ItemKind::RoundButton
+        ))
+        || property == "has-focus" && item_focus_target_kind(kind)
+        || property == "focus-within" && kind == ItemKind::FocusScope
 }
 
 pub fn text_selection_property(kind: &str, name: &str) -> Option<Type> {
-    if !builtins::text_selection_kind(kind) {
+    item_text_selection_property(
+        ItemKind::from_name(kind).unwrap_or(ItemKind::Other("")),
+        name,
+    )
+}
+
+pub fn item_text_selection_property(kind: ItemKind, name: &str) -> Option<Type> {
+    if !builtins::item_text_selection_kind(kind) {
         return None;
     }
     if !builtins::TEXT_SELECTION_PROPERTIES.contains(&name) {
@@ -2068,8 +2547,15 @@ pub fn text_selection_property(kind: &str, name: &str) -> Option<Type> {
 }
 
 pub fn text_command_property(kind: &str, name: &str) -> bool {
-    builtins::text_editor(kind) && builtins::TEXT_COMMAND_PROPERTIES.contains(&name)
-        || kind == "StyledText" && name == "can-copy"
+    item_text_command_property(
+        ItemKind::from_name(kind).unwrap_or(ItemKind::Other("")),
+        name,
+    )
+}
+
+pub fn item_text_command_property(kind: ItemKind, name: &str) -> bool {
+    builtins::item_text_editor(kind) && builtins::TEXT_COMMAND_PROPERTIES.contains(&name)
+        || kind == ItemKind::StyledText && name == "can-copy"
 }
 
 fn focus_handler(event: &str) -> bool {
@@ -2087,8 +2573,15 @@ fn key_handler(event: &str) -> bool {
 }
 
 fn control_event(kind: &str, event: &str) -> bool {
-    let kind = delegate_base(kind).unwrap_or(kind);
-    if builtins::push_button(kind) {
+    item_control_event(
+        ItemKind::from_name(kind).unwrap_or(ItemKind::Other("")),
+        event,
+    )
+}
+
+fn item_control_event(kind: ItemKind, event: &str) -> bool {
+    let kind = item_delegate_base(kind).unwrap_or(kind);
+    if kind.is_push_button() {
         return matches!(
             event,
             "clicked"
@@ -2100,72 +2593,81 @@ fn control_event(kind: &str, event: &str) -> bool {
                 | "toggled"
         );
     }
-    if kind == "SystemTrayIcon" {
+    if kind == ItemKind::SystemTrayIcon {
         return event == "clicked";
     }
-    if kind == "SwipeGestureHandler" {
+    if kind == ItemKind::SwipeGestureHandler {
         return matches!(event, "moved" | "swiped" | "cancelled");
     }
-    if kind == "HoverHandler" {
+    if kind == ItemKind::HoverHandler {
         return matches!(event, "entered" | "moved" | "exited");
     }
-    if kind == "ScaleRotateGestureHandler" {
+    if kind == ItemKind::ScaleRotateGestureHandler {
         return matches!(event, "started" | "updated" | "ended" | "cancelled");
     }
     if event == "scrolled" {
-        return viewport_kind(kind) && kind != "Flickable";
+        return item_viewport_kind(kind) && kind != ItemKind::Flickable;
     }
     if event == "flicked" {
-        return kind == "Flickable";
+        return kind == ItemKind::Flickable;
     }
     if event == "refresh-requested" {
-        return viewport_kind(kind);
+        return item_viewport_kind(kind);
     }
-    if kind == "TreeView" {
+    if kind == ItemKind::TreeView {
         return matches!(
             event,
             "changed" | "expanded" | "collapsed" | "selection-changed"
         );
     }
-    if selection_list(kind) && event == "selection-changed" {
+    if item_selection_list(kind) && event == "selection-changed" {
         return true;
     }
-    if kind == "SplitView" {
+    if kind == ItemKind::SplitView {
         return event == "resized";
     }
-    matches!(kind, "TextInput" | "LineEdit") && matches!(event, "edited" | "accepted")
-        || builtins::editing_finished_editor(kind) && event == "editing-finished"
-        || kind == "SearchField"
+    matches!(kind, ItemKind::TextInput | ItemKind::LineEdit)
+        && matches!(event, "edited" | "accepted")
+        || builtins::item_editing_finished_editor(kind) && event == "editing-finished"
+        || kind == ItemKind::SearchField
             && matches!(
                 event,
                 "edited" | "accepted" | "selected" | "search-triggered"
             )
-        || matches!(kind, "TextEdit" | "TextArea") && event == "edited"
-        || (toggle(kind) || kind == "GroupBox") && event == "toggled"
-        || kind == "Expander" && event == "expanded-changed"
-        || kind == "CheckBox" && event == "check-state-changed"
-        || matches!(kind, "Slider" | "RangeSlider" | "Dial")
-            && matches!(event, "changed" | "released")
-        || kind == "ScrollBar" && event == "changed"
-        || matches!(kind, "SpinBox" | "DoubleSpinBox") && event == "edited"
-        || matches!(kind, "ComboBox" | "RadioGroup" | "ButtonGroup") && event == "selected"
-        || kind == "ComboBox" && matches!(event, "edited" | "accepted")
-        || matches!(kind, "ComboBox" | "Tumbler" | "PathView") && event == "value-selected"
-        || builtins::navigation_move_event(kind) == Some(event)
-        || matches!(kind, "TabBar" | "TabWidget") && event == "tab-close-requested"
+        || matches!(kind, ItemKind::TextEdit | ItemKind::TextArea) && event == "edited"
+        || (item_toggle(kind) || kind == ItemKind::GroupBox) && event == "toggled"
+        || kind == ItemKind::Expander && event == "expanded-changed"
+        || kind == ItemKind::CheckBox && event == "check-state-changed"
         || matches!(
             kind,
-            "TabWidget"
-                | "TabBar"
-                | "SwipeView"
-                | "PageIndicator"
-                | "ListView"
-                | "GridView"
-                | "StandardListView"
-                | "Tumbler"
-                | "PathView"
+            ItemKind::Slider | ItemKind::RangeSlider | ItemKind::Dial
+        ) && matches!(event, "changed" | "released")
+        || kind == ItemKind::ScrollBar && event == "changed"
+        || matches!(kind, ItemKind::SpinBox | ItemKind::DoubleSpinBox) && event == "edited"
+        || matches!(
+            kind,
+            ItemKind::ComboBox | ItemKind::RadioGroup | ItemKind::ButtonGroup
+        ) && event == "selected"
+        || kind == ItemKind::ComboBox && matches!(event, "edited" | "accepted")
+        || matches!(
+            kind,
+            ItemKind::ComboBox | ItemKind::Tumbler | ItemKind::PathView
+        ) && event == "value-selected"
+        || builtins::item_navigation_move_event(kind) == Some(event)
+        || matches!(kind, ItemKind::TabBar | ItemKind::TabWidget) && event == "tab-close-requested"
+        || matches!(
+            kind,
+            ItemKind::TabWidget
+                | ItemKind::TabBar
+                | ItemKind::SwipeView
+                | ItemKind::PageIndicator
+                | ItemKind::ListView
+                | ItemKind::GridView
+                | ItemKind::StandardListView
+                | ItemKind::Tumbler
+                | ItemKind::PathView
         ) && event == "changed"
-        || table_view(kind)
+        || item_table_view(kind)
             && matches!(
                 event,
                 "current-row-changed"
@@ -2176,45 +2678,49 @@ fn control_event(kind: &str, event: &str) -> bool {
                     | "column-moved"
                     | "row-moved"
             )
-        || kind == "Dialog"
+        || kind == ItemKind::Dialog
             && matches!(
                 event,
                 "accepted" | "rejected" | "applied" | "reset" | "help-requested" | "discarded"
             )
-        || matches!(kind, "Drawer" | "PopupWindow") && matches!(event, "opened" | "closed")
-        || kind == "StackView" && event == "changed"
-        || kind == "StackPage"
+        || matches!(kind, ItemKind::Drawer | ItemKind::PopupWindow)
+            && matches!(event, "opened" | "closed")
+        || kind == ItemKind::StackView && event == "changed"
+        || kind == ItemKind::StackPage
             && matches!(
                 event,
                 "leave-requested" | "activated" | "deactivated" | "removed"
             )
-        || matches!(kind, "Calendar" | "MonthGrid") && matches!(event, "changed" | "month-changed")
-        || kind == "MonthGrid" && event == "activated"
-        || kind == "TimePicker" && event == "changed"
-        || kind == "SwipeDelegate" && matches!(event, "clicked" | "changed")
-        || kind == "Loader" && event == "loaded"
-        || kind == "DynamicContainer" && event == "mounted"
-        || kind == "StyledText" && event == "link-activated"
-        || kind == "AnimatedImage" && event == "finished"
-        || matches!(kind, "Timer" | "FrameAnimation") && event == "triggered"
-        || kind == "FileDialog" && matches!(event, "accepted" | "canceled" | "failed")
-        || kind == "MessageDialog"
+        || matches!(kind, ItemKind::Calendar | ItemKind::MonthGrid)
+            && matches!(event, "changed" | "month-changed")
+        || kind == ItemKind::MonthGrid && event == "activated"
+        || kind == ItemKind::TimePicker && event == "changed"
+        || kind == ItemKind::SwipeDelegate && matches!(event, "clicked" | "changed")
+        || kind == ItemKind::Loader && event == "loaded"
+        || kind == ItemKind::DynamicContainer && event == "mounted"
+        || kind == ItemKind::StyledText && event == "link-activated"
+        || kind == ItemKind::AnimatedImage && event == "finished"
+        || matches!(kind, ItemKind::Timer | ItemKind::FrameAnimation) && event == "triggered"
+        || kind == ItemKind::FileDialog && matches!(event, "accepted" | "canceled" | "failed")
+        || kind == ItemKind::MessageDialog
             && matches!(event, "accepted" | "rejected" | "finished" | "failed")
-        || is_window(kind) && event == "close-requested"
-        || picker_popup(kind) && matches!(event, "accepted" | "canceled")
-        || matches!(kind, "MenuItem" | "Action" | "ActionGroup" | "DelayButton")
-            && event == "activated"
-        || kind == "Shortcut" && matches!(event, "activated" | "activated-ambiguously")
-        || matches!(kind, "FocusScope" | "CustomItem")
+        || item_is_window(kind) && event == "close-requested"
+        || item_picker_popup(kind) && matches!(event, "accepted" | "canceled")
+        || matches!(
+            kind,
+            ItemKind::MenuItem | ItemKind::Action | ItemKind::ActionGroup | ItemKind::DelayButton
+        ) && event == "activated"
+        || kind == ItemKind::Shortcut && matches!(event, "activated" | "activated-ambiguously")
+        || matches!(kind, ItemKind::FocusScope | ItemKind::CustomItem)
             && (key_handler(event) || focus_handler(event))
-        || kind == "WheelHandler" && event == "wheel"
-        || matches!(kind, "TouchArea" | "CustomItem")
+        || kind == ItemKind::WheelHandler && event == "wheel"
+        || matches!(kind, ItemKind::TouchArea | ItemKind::CustomItem)
             && matches!(
                 event,
                 "pointer-event" | "scroll-event" | "moved" | "double-clicked" | "press-and-hold"
             )
-        || kind == "DragArea" && matches!(event, "drag-started" | "drag-finished")
-        || kind == "DropArea"
+        || kind == ItemKind::DragArea && matches!(event, "drag-started" | "drag-finished")
+        || kind == ItemKind::DropArea
             && matches!(
                 event,
                 "entered"
@@ -2229,9 +2735,19 @@ fn control_event(kind: &str, event: &str) -> bool {
 
 /// Whether an element kind declares an event, independently of instance constraints.
 pub fn builtin_event(kind: &str, event: &str) -> bool {
-    let kind = delegate_base(kind).unwrap_or(kind);
-    (matches!(kind, "StandardButton" | "TouchArea" | "CustomItem") && event == "clicked")
-        || control_event(kind, event)
+    item_builtin_event(
+        ItemKind::from_name(kind).unwrap_or(ItemKind::Other("")),
+        event,
+    )
+}
+
+pub fn item_builtin_event(kind: ItemKind, event: &str) -> bool {
+    let kind = item_delegate_base(kind).unwrap_or(kind);
+    (matches!(
+        kind,
+        ItemKind::StandardButton | ItemKind::TouchArea | ItemKind::CustomItem
+    ) && event == "clicked")
+        || item_control_event(kind, event)
 }
 
 pub fn event_parameters<'a>(
@@ -2240,9 +2756,24 @@ pub fn event_parameters<'a>(
     combo_value: Option<&'a Type>,
     span: Span,
 ) -> Result<&'a [Type]> {
-    let kind = delegate_base(kind).unwrap_or(kind);
+    item_event_parameters(
+        ItemKind::from_name(kind).unwrap_or(ItemKind::Other("")),
+        event,
+        combo_value,
+        span,
+    )
+}
+
+pub fn item_event_parameters<'a>(
+    kind: ItemKind,
+    event: &str,
+    combo_value: Option<&'a Type>,
+    span: Span,
+) -> Result<&'a [Type]> {
+    let kind = item_delegate_base(kind).unwrap_or(kind);
     let scrolled = matches!(event, "scrolled" | "flicked" | "refresh-requested");
-    let key_handler = matches!(kind, "FocusScope" | "CustomItem") && key_handler(event);
+    let key_handler =
+        matches!(kind, ItemKind::FocusScope | ItemKind::CustomItem) && key_handler(event);
     Ok(match kind {
         _ if scrolled => &[],
         _ if event == "editing-finished" => &[Type::String, Type::Bool],
@@ -2252,42 +2783,63 @@ pub fn event_parameters<'a>(
             &[Type::Int, Type::Int]
         }
         _ if event == "row-moved" => &[Type::Int, Type::Int, Type::Int],
-        "FocusScope" | "CustomItem" if key_handler => &[Type::KeyEvent],
-        "WheelHandler" if event == "wheel" => &[Type::WheelEvent],
-        "TouchArea" | "CustomItem" if event == "scroll-event" => &[Type::WheelEvent],
-        "TouchArea" | "CustomItem" if event == "pointer-event" => &[Type::PointerEvent],
-        "FocusScope" | "CustomItem" if event == "focus-within-changed" => {
+        ItemKind::FocusScope | ItemKind::CustomItem if key_handler => &[Type::KeyEvent],
+        ItemKind::WheelHandler if event == "wheel" => &[Type::WheelEvent],
+        ItemKind::TouchArea | ItemKind::CustomItem if event == "scroll-event" => {
+            &[Type::WheelEvent]
+        }
+        ItemKind::TouchArea | ItemKind::CustomItem if event == "pointer-event" => {
+            &[Type::PointerEvent]
+        }
+        ItemKind::FocusScope | ItemKind::CustomItem if event == "focus-within-changed" => {
             &[Type::Bool, Type::FocusReason]
         }
-        "FocusScope" | "CustomItem" if focus_handler(&event) => &[Type::FocusReason],
-        "Slider" | "Dial" | "DoubleSpinBox" | "ScrollBar" => &[Type::Float],
-        "RangeSlider" => &[Type::Float, Type::Float],
-        "Calendar" | "MonthGrid" => &[Type::Date],
-        "TimePicker" => &[Type::Time],
-        "TimePickerPopup" if event == "accepted" => &[Type::Time],
-        "DatePickerPopup" if event == "accepted" => &[Type::Date],
-        "ColorPickerPopup" if event == "accepted" => &[Type::Color],
-        "FontPickerPopup" if event == "accepted" => &[Type::Font],
-        "FileDialog" if event == "accepted" => &[Type::StringList],
-        "MessageDialog" if event == "finished" => &[Type::StandardButtonKind],
-        kind if native_dialog(kind) && event == "failed" => &[Type::String],
-        "GroupBox" | "Expander" => &[Type::Bool],
-        "CheckBox" if event == "check-state-changed" => &[Type::CheckState],
-        "StackView" => &[Type::String, Type::Int],
-        "StackPage" if event == "leave-requested" => &[Type::String, Type::Bool],
-        "SwipeDelegate" if event == "changed" => &[Type::SwipeSide],
-        "StyledText" => &[Type::String],
-        "FrameAnimation" => &[Type::Float, Type::Float, Type::Int],
-        "DragArea" if event == "drag-finished" => &[Type::DragAction],
-        "DropArea" if matches!(event, "entered" | "dropped") => &[Type::String, Type::DragAction],
-        "DropArea" if event == "position-changed" => &[Type::Length, Type::Length],
-        "DropArea" if matches!(event, "files-entered" | "files-dropped") => &[Type::StringList],
-        "DropArea" if event == "files-failed" => &[Type::String],
-        "SpinBox" | "TabWidget" | "TabBar" | "SwipeView" | "PageIndicator" | "ListView"
-        | "GridView" | "StandardListView" | "TableView" | "StandardTableView" | "TreeView" => {
-            &[Type::Int]
+        ItemKind::FocusScope | ItemKind::CustomItem if focus_handler(&event) => {
+            &[Type::FocusReason]
         }
-        "ComboBox" | "Tumbler" | "PathView" if event == "value-selected" => {
+        ItemKind::Slider | ItemKind::Dial | ItemKind::DoubleSpinBox | ItemKind::ScrollBar => {
+            &[Type::Float]
+        }
+        ItemKind::RangeSlider => &[Type::Float, Type::Float],
+        ItemKind::Calendar | ItemKind::MonthGrid => &[Type::Date],
+        ItemKind::TimePicker => &[Type::Time],
+        ItemKind::TimePickerPopup if event == "accepted" => &[Type::Time],
+        ItemKind::DatePickerPopup if event == "accepted" => &[Type::Date],
+        ItemKind::ColorPickerPopup if event == "accepted" => &[Type::Color],
+        ItemKind::FontPickerPopup if event == "accepted" => &[Type::Font],
+        ItemKind::FileDialog if event == "accepted" => &[Type::StringList],
+        ItemKind::MessageDialog if event == "finished" => &[Type::StandardButtonKind],
+        kind if item_native_dialog(kind) && event == "failed" => &[Type::String],
+        ItemKind::GroupBox | ItemKind::Expander => &[Type::Bool],
+        ItemKind::CheckBox if event == "check-state-changed" => &[Type::CheckState],
+        ItemKind::StackView => &[Type::String, Type::Int],
+        ItemKind::StackPage if event == "leave-requested" => &[Type::String, Type::Bool],
+        ItemKind::SwipeDelegate if event == "changed" => &[Type::SwipeSide],
+        ItemKind::StyledText => &[Type::String],
+        ItemKind::FrameAnimation => &[Type::Float, Type::Float, Type::Int],
+        ItemKind::DragArea if event == "drag-finished" => &[Type::DragAction],
+        ItemKind::DropArea if matches!(event, "entered" | "dropped") => {
+            &[Type::String, Type::DragAction]
+        }
+        ItemKind::DropArea if event == "position-changed" => &[Type::Length, Type::Length],
+        ItemKind::DropArea if matches!(event, "files-entered" | "files-dropped") => {
+            &[Type::StringList]
+        }
+        ItemKind::DropArea if event == "files-failed" => &[Type::String],
+        ItemKind::SpinBox
+        | ItemKind::TabWidget
+        | ItemKind::TabBar
+        | ItemKind::SwipeView
+        | ItemKind::PageIndicator
+        | ItemKind::ListView
+        | ItemKind::GridView
+        | ItemKind::StandardListView
+        | ItemKind::TableView
+        | ItemKind::StandardTableView
+        | ItemKind::TreeView => &[Type::Int],
+        ItemKind::ComboBox | ItemKind::Tumbler | ItemKind::PathView
+            if event == "value-selected" =>
+        {
             let Some(ty) = combo_value else {
                 return fail(
                     span,
@@ -2296,30 +2848,66 @@ pub fn event_parameters<'a>(
             };
             std::slice::from_ref(ty)
         }
-        "Tumbler" | "PathView" => &[Type::Int],
-        "ComboBox" | "RadioGroup" | "ButtonGroup" | "ActionGroup" | "SearchField" => {
-            &[Type::String]
-        }
-        "TextEdit" | "TextArea" => &[Type::String],
+        ItemKind::Tumbler | ItemKind::PathView => &[Type::Int],
+        ItemKind::ComboBox
+        | ItemKind::RadioGroup
+        | ItemKind::ButtonGroup
+        | ItemKind::ActionGroup
+        | ItemKind::SearchField => &[Type::String],
+        ItemKind::TextEdit | ItemKind::TextArea => &[Type::String],
         _ => &[],
     })
 }
 
 pub fn event_return_type(kind: &str, event: &str) -> Option<Type> {
+    item_event_return_type(
+        ItemKind::from_name(kind).unwrap_or(ItemKind::Other("")),
+        event,
+    )
+}
+
+pub fn item_event_return_type(kind: ItemKind, event: &str) -> Option<Type> {
     if matches!(
         (kind, event),
-        ("Window" | "ApplicationWindow", "close-requested") | ("StackPage", "leave-requested")
+        (
+            ItemKind::Window | ItemKind::ApplicationWindow,
+            "close-requested"
+        ) | (ItemKind::StackPage, "leave-requested")
     ) {
         Some(Type::Bool)
-    } else if matches!(kind, "FocusScope" | "CustomItem") && key_handler(event)
+    } else if matches!(kind, ItemKind::FocusScope | ItemKind::CustomItem) && key_handler(event)
         || matches!(
             (kind, event),
-            ("WheelHandler", "wheel") | ("TouchArea" | "CustomItem", "scroll-event")
+            (ItemKind::WheelHandler, "wheel")
+                | (ItemKind::TouchArea | ItemKind::CustomItem, "scroll-event")
         )
     {
         Some(Type::EventResult)
     } else {
         None
+    }
+}
+
+/// The resolved target of a visual element declaration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoweredElementKind<'a> {
+    Builtin(ItemKind),
+    Component(&'a str),
+}
+
+impl<'a> LoweredElementKind<'a> {
+    pub fn name(self) -> &'a str {
+        match self {
+            Self::Builtin(kind) => kind.name(),
+            Self::Component(symbol) => symbol,
+        }
+    }
+
+    fn builtin(self) -> Option<ItemKind> {
+        match self {
+            Self::Builtin(kind) => Some(kind),
+            Self::Component(_) => None,
+        }
     }
 }
 
@@ -2330,11 +2918,10 @@ pub enum LoweredMember<'a> {
     InstanceHandler(ir::Callback),
     ClipboardPaste(ir::ClipboardPaste),
     BeginElement {
-        kind: &'a str,
+        kind: LoweredElementKind<'a>,
         delegate: Option<&'a str>,
         id: Option<&'a str>,
         key: String,
-        instance: bool,
         span: Span,
     },
     Binding(ir::Binding),
@@ -3990,17 +4577,21 @@ fn swipe_slot(kind: &str) -> bool {
 }
 
 pub fn nonvisual_element(kind: &str) -> bool {
+    item_nonvisual_element(ItemKind::from_name(kind).unwrap_or(ItemKind::Other("")))
+}
+
+pub fn item_nonvisual_element(kind: ItemKind) -> bool {
     matches!(
         kind,
-        "Action"
-            | "ActionGroup"
-            | "ButtonGroup"
-            | "Timer"
-            | "FrameAnimation"
-            | "SoundEffect"
-            | "MeshLoader3D"
-            | "SecondaryWindow"
-    ) || native_dialog(kind)
+        ItemKind::Action
+            | ItemKind::ActionGroup
+            | ItemKind::ButtonGroup
+            | ItemKind::Timer
+            | ItemKind::FrameAnimation
+            | ItemKind::SoundEffect
+            | ItemKind::MeshLoader3D
+            | ItemKind::SecondaryWindow
+    ) || item_native_dialog(kind)
 }
 
 fn exclusive_binding(members: &[Member]) -> Option<&ast::Binding> {
@@ -4022,7 +4613,11 @@ fn non_exclusive_group(members: &[Member]) -> bool {
 }
 
 fn native_dialog(kind: &str) -> bool {
-    matches!(kind, "FileDialog" | "MessageDialog")
+    item_native_dialog(ItemKind::from_name(kind).unwrap_or(ItemKind::Other("")))
+}
+
+fn item_native_dialog(kind: ItemKind) -> bool {
+    matches!(kind, ItemKind::FileDialog | ItemKind::MessageDialog)
 }
 
 pub fn native_dialog_property(kind: &str, name: &str) -> Option<Type> {
@@ -7827,10 +8422,14 @@ fn capture_static_initializers(members: &mut Vec<LoweredMember<'_>>) {
     for member in members.iter_mut() {
         let &(instance, repeated) = binding_scope(&scopes);
         let binding = match member {
-            LoweredMember::BeginElement { kind, instance, .. } => {
+            LoweredMember::BeginElement { kind, .. } => {
                 scopes.push((
-                    *instance,
-                    repeated || visual_template_inputs(kind).is_some(),
+                    matches!(kind, LoweredElementKind::Component(_)),
+                    repeated
+                        || kind
+                            .builtin()
+                            .and_then(item_visual_template_inputs)
+                            .is_some(),
                 ));
                 continue;
             }
@@ -7990,12 +8589,19 @@ fn element<'a>(
             current = element.parent.as_deref();
         }
     }
+    let element_kind = if instance {
+        LoweredElementKind::Component(kind)
+    } else {
+        let Some(kind) = ItemKind::from_builtin_name(kind) else {
+            return fail(span, format!("unknown built-in item `{kind}`"));
+        };
+        LoweredElementKind::Builtin(kind)
+    };
     lowered.push(LoweredMember::BeginElement {
-        kind,
+        kind: element_kind,
         delegate,
         id,
         key: owner.into(),
-        instance,
         span,
     });
     let action_group = scope.action_groups.members.get(owner);
@@ -10135,15 +10741,30 @@ fn state_target<'a>(
 }
 
 pub fn visual_state_target(kind: &str) -> bool {
-    !nonvisual_element(kind) && kind != "TableColumn"
+    item_visual_state_target(ItemKind::from_name(kind).unwrap_or(ItemKind::Other("")))
 }
 
-fn button_appearance_control(kind: &str) -> bool {
-    builtins::push_button(kind) || matches!(kind, "DelayButton" | "DialogButton" | "StandardButton")
+pub fn item_visual_state_target(kind: ItemKind) -> bool {
+    !item_nonvisual_element(kind) && kind != ItemKind::TableColumn
+}
+
+fn item_button_appearance_control(kind: ItemKind) -> bool {
+    kind.is_push_button()
+        || matches!(
+            kind,
+            ItemKind::DelayButton | ItemKind::DialogButton | ItemKind::StandardButton
+        )
 }
 
 pub fn state_property(kind: &str, property: &str) -> Option<Type> {
-    if kind == "Loader"
+    item_state_property(
+        ItemKind::from_name(kind).unwrap_or(ItemKind::Other("")),
+        property,
+    )
+}
+
+pub fn item_state_property(kind: ItemKind, property: &str) -> Option<Type> {
+    if kind == ItemKind::Loader
         && matches!(
             property,
             "active" | "source" | "source-url" | "asynchronous" | "status"
@@ -10154,12 +10775,13 @@ pub fn state_property(kind: &str, property: &str) -> Option<Type> {
     let visual = layout_item_property(property).is_some()
         || box_shadow_type(property).is_some()
         || property == "clip"
-        || kind == "ProgressIndicator" && matches!(property, "minimum" | "maximum" | "progress")
-        || button_appearance_control(kind) && matches!(property, "primary" | "flat")
-        || kind == "RoundButton" && property == "radius"
-        || kind == "ToolSeparator"
+        || kind == ItemKind::ProgressIndicator
+            && matches!(property, "minimum" | "maximum" | "progress")
+        || item_button_appearance_control(kind) && matches!(property, "primary" | "flat")
+        || kind == ItemKind::RoundButton && property == "radius"
+        || kind == ItemKind::ToolSeparator
             && matches!(property, "orientation" | "stroke-width" | "padding")
-        || (pane(kind) || builtins::text_editor(kind))
+        || (item_pane(kind) || builtins::item_text_editor(kind))
             && matches!(
                 property,
                 "padding" | "padding-left" | "padding-right" | "padding-top" | "padding-bottom"
@@ -10207,21 +10829,21 @@ pub fn state_property(kind: &str, property: &str) -> Option<Type> {
         || property == "text"
             && matches!(
                 kind,
-                "Text"
-                    | "Label"
-                    | "StyledText"
-                    | "Button"
-                    | "ToolButton"
-                    | "RoundButton"
-                    | "DialogButton"
-                    | "DelayButton"
-                    | "StandardButton"
-                    | "CheckBox"
-                    | "RadioButton"
-                    | "Switch"
-                    | "MenuItem"
+                ItemKind::Text
+                    | ItemKind::Label
+                    | ItemKind::StyledText
+                    | ItemKind::Button
+                    | ItemKind::ToolButton
+                    | ItemKind::RoundButton
+                    | ItemKind::DialogButton
+                    | ItemKind::DelayButton
+                    | ItemKind::StandardButton
+                    | ItemKind::CheckBox
+                    | ItemKind::RadioButton
+                    | ItemKind::Switch
+                    | ItemKind::MenuItem
             );
-    builtin_property(kind, property).filter(|_| visual)
+    item_builtin_property(kind, property).filter(|_| visual)
 }
 
 fn lower_states(
@@ -10396,30 +11018,38 @@ fn lower_states(
 
 /// Reject controls configured with conflicting forms of the same input.
 pub fn control_binding_conflict(kind: &str, has: impl Fn(&str) -> bool) -> Option<String> {
+    item_control_binding_conflict(
+        ItemKind::from_name(kind).unwrap_or(ItemKind::Other("")),
+        has,
+    )
+}
+
+pub fn item_control_binding_conflict(kind: ItemKind, has: impl Fn(&str) -> bool) -> Option<String> {
     Some(match kind {
-        "Shortcut" if has("sequence") && has("sequences") => {
+        ItemKind::Shortcut if has("sequence") && has("sequences") => {
             "Shortcut requires sequence or sequences".into()
         }
-        "ComboBox" | "Tumbler" | "PathView" | "RadioGroup" | "ButtonGroup"
+        ItemKind::ComboBox
+        | ItemKind::Tumbler
+        | ItemKind::PathView
+        | ItemKind::RadioGroup
+        | ItemKind::ButtonGroup
             if has("current-index") && has("current-value") =>
         {
             format!("{kind} selection accepts either current-index or current-value")
         }
-        kind if builtins::navigation_group(kind)
-            && has("current-index")
-            && has("current-value") =>
-        {
+        kind if kind.is_navigation_group() && has("current-index") && has("current-value") => {
             format!("{kind} selection accepts either current-index or current-value")
         }
-        kind if selection_list(kind) && has("row-key-field") && has("current-index") => {
+        kind if item_selection_list(kind) && has("row-key-field") && has("current-index") => {
             format!(
                 "{kind} accepts current-key instead of current-index when row-key-field is present"
             )
         }
-        "CheckBox" if has("checked") && (has("check-state") || has("tristate")) => {
+        ItemKind::CheckBox if has("checked") && (has("check-state") || has("tristate")) => {
             "CheckBox accepts checked or check-state/tristate".into()
         }
-        "Tumbler" | "PathView" if has("model") && has("count") => {
+        ItemKind::Tumbler | ItemKind::PathView if has("model") && has("count") => {
             format!("{kind} accepts either model or count")
         }
         _ => return None,
@@ -10428,34 +11058,47 @@ pub fn control_binding_conflict(kind: &str, has: impl Fn(&str) -> bool) -> Optio
 
 /// Check a standalone animation's target, independently of its timing expression.
 pub fn animation_target_error(kind: &str, target: &str, root: bool) -> Option<String> {
-    if root && is_window(kind) {
+    animation_error(
+        ItemKind::from_name(kind).unwrap_or(ItemKind::Other("")),
+        kind,
+        target,
+        root,
+    )
+}
+
+pub fn item_animation_target_error(kind: ItemKind, target: &str, root: bool) -> Option<String> {
+    animation_error(kind, kind.name(), target, root)
+}
+
+fn animation_error(kind: ItemKind, kind_name: &str, target: &str, root: bool) -> Option<String> {
+    if root && item_is_window(kind) {
         Some("animate a visual child instead of the Window".into())
-    } else if kind == "AnimatedImage" && playback_property(target) {
+    } else if kind == ItemKind::AnimatedImage && playback_property(target) {
         Some("AnimatedImage playback state is read-only".into())
-    } else if kind == "MediaPlayer" && media_read_type(target).is_some() {
+    } else if kind == ItemKind::MediaPlayer && media_read_type(target).is_some() {
         Some("MediaPlayer playback state is read-only".into())
-    } else if builtins::text_submission_editor(kind)
+    } else if builtins::item_text_submission_editor(kind)
         && matches!(target, "acceptable-input" | "input-validity")
     {
-        Some(format!("property `{kind}.{target}` is read-only"))
-    } else if viewport_property(kind, target)
+        Some(format!("property `{kind_name}.{target}` is read-only"))
+    } else if item_viewport_property(kind, target)
         || geometry_property(target).is_some()
-        || text_selection_property(kind, target).is_some()
-        || text_command_property(kind, target)
-        || combo_popup_property(kind, target).is_some()
-        || scroll_visual_property(kind, target)
-        || scroll_state_property(kind, target)
-        || range_position_property(kind, target)
-        || view_count_property(kind, target)
-        || list_selection_property(kind, target)
+        || item_text_selection_property(kind, target).is_some()
+        || item_text_command_property(kind, target)
+        || item_combo_popup_property(kind, target).is_some()
+        || item_scroll_visual_property(kind, target)
+        || item_scroll_state_property(kind, target)
+        || item_range_position_property(kind, target)
+        || item_view_count_property(kind, target)
+        || item_list_selection_property(kind, target)
     {
-        Some(format!("property `{kind}.{target}` is read-only"))
-    } else if builtins::text_submission_rule(kind, target)
-        || !builtin_property(kind, target)
+        Some(format!("property `{kind_name}.{target}` is read-only"))
+    } else if builtins::item_text_submission_rule(kind, target)
+        || !item_builtin_property(kind, target)
             .as_ref()
             .is_some_and(animatable)
     {
-        Some(format!("cannot animate `{kind}.{target}`"))
+        Some(format!("cannot animate `{kind_name}.{target}`"))
     } else {
         None
     }
@@ -10469,6 +11112,14 @@ fn animatable(ty: &Type) -> bool {
 }
 
 pub fn relative_size(kind: &str, name: &str, ty: &Type) -> bool {
+    item_relative_size(
+        ItemKind::from_name(kind).unwrap_or(ItemKind::Other("")),
+        name,
+        ty,
+    )
+}
+
+pub fn item_relative_size(kind: ItemKind, name: &str, ty: &Type) -> bool {
     *ty == Type::Length
         && (matches!(
             name,
@@ -10482,7 +11133,7 @@ pub fn relative_size(kind: &str, name: &str, ty: &Type) -> bool {
                 | "preferred-height"
                 | "transform-origin-x"
                 | "transform-origin-y"
-        ) || content_viewport(kind) && matches!(name, "content-width" | "content-height"))
+        ) || item_content_viewport(kind) && matches!(name, "content-width" | "content-height"))
 }
 
 fn lower_animation(
@@ -10908,13 +11559,17 @@ pub fn tumbler_option_inputs() -> [(&'static str, Type); 5] {
 }
 
 pub fn visual_template_inputs(kind: &str) -> Option<Vec<(&'static str, Type)>> {
+    ItemKind::from_name(kind).and_then(item_visual_template_inputs)
+}
+
+pub fn item_visual_template_inputs(kind: ItemKind) -> Option<Vec<(&'static str, Type)>> {
     Some(match kind {
-        "DayCell" => day_cell_inputs().to_vec(),
-        "SplitHandle" => split_handle_inputs().to_vec(),
-        "SectionHeader" => section_header_inputs().to_vec(),
-        "ComboOption" => combo_option_inputs().to_vec(),
-        "TumblerOption" => tumbler_option_inputs().to_vec(),
-        "PathViewOption" => tumbler_option_inputs()
+        ItemKind::DayCell => day_cell_inputs().to_vec(),
+        ItemKind::SplitHandle => split_handle_inputs().to_vec(),
+        ItemKind::SectionHeader => section_header_inputs().to_vec(),
+        ItemKind::ComboOption => combo_option_inputs().to_vec(),
+        ItemKind::TumblerOption => tumbler_option_inputs().to_vec(),
+        ItemKind::PathViewOption => tumbler_option_inputs()
             .into_iter()
             .chain([("option-progress", Type::Float)])
             .collect(),
@@ -13321,10 +13976,9 @@ fn check_composition(
                 .iter()
                 .filter_map(|m| match m {
                     LoweredMember::BeginElement {
-                        kind,
-                        instance: true,
+                        kind: LoweredElementKind::Component(symbol),
                         ..
-                    } => Some((*kind).into()),
+                    } => Some((*symbol).into()),
                     _ => None,
                 })
                 .collect();
@@ -13473,11 +14127,16 @@ fn geometry_sensitive_parts<'a>(
     for member in members {
         match member {
             LoweredMember::BeginElement { key, kind, .. } => {
-                if *kind == "ProgressFill" {
+                if *kind == LoweredElementKind::Builtin(ItemKind::ProgressFill) {
                     layout_progress.insert(*binding_scope(&owners));
                 }
                 owners.push(key);
-                if matches!(*kind, "Text" | "Label" | "StyledText") {
+                if matches!(
+                    kind,
+                    LoweredElementKind::Builtin(
+                        ItemKind::Text | ItemKind::Label | ItemKind::StyledText
+                    )
+                ) {
                     axes.insert(key, 0);
                 }
             }
@@ -13512,7 +14171,7 @@ fn geometry_sensitive_parts<'a>(
     (fixed_labels, layout_progress)
 }
 
-fn geometry_safe_binding(kind: &str, property: &str, fixed_label: bool) -> bool {
+fn geometry_safe_binding(kind: Option<ItemKind>, property: &str, fixed_label: bool) -> bool {
     matches!(
         property,
         "background"
@@ -13526,9 +14185,11 @@ fn geometry_safe_binding(kind: &str, property: &str, fixed_label: bool) -> bool 
             | "opacity"
             | "cache-rendering-hint"
             | "z"
-    ) || scroll_control(kind) && matches!(property, "position" | "size" | "minimum-size" | "policy")
-        || matches!(kind, "ProgressIndicator" | "Spinner") && property == "progress"
-        || is_window(kind) && property == "title"
+    ) || kind.is_some_and(item_scroll_control)
+        && matches!(property, "position" | "size" | "minimum-size" | "policy")
+        || matches!(kind, Some(ItemKind::ProgressIndicator | ItemKind::Spinner))
+            && property == "progress"
+        || kind.is_some_and(item_is_window) && property == "title"
         || property == "text" && fixed_label
 }
 
@@ -13546,7 +14207,7 @@ fn collect_bindings(
         .filter_map(|m| match m {
             LoweredMember::BeginElement {
                 key,
-                instance: true,
+                kind: LoweredElementKind::Component(_),
                 ..
             } => Some(key.as_str()),
             _ => None,
@@ -13557,7 +14218,7 @@ fn collect_bindings(
         .filter_map(|member| match member {
             LoweredMember::BeginElement {
                 key,
-                kind: "StackView",
+                kind: LoweredElementKind::Builtin(ItemKind::StackView),
                 ..
             } => Some(key.as_str()),
             _ => None,
@@ -13710,7 +14371,7 @@ fn collect_bindings(
     }
 
     let mut owners = vec!["root"];
-    let mut layout_scopes = vec![("", inherited_overlay)];
+    let mut layout_scopes = vec![(None, inherited_overlay)];
     let mut alias_handlers = Vec::new();
     let mut action_groups = Vec::new();
     let mut non_exclusive_groups = BTreeSet::new();
@@ -13724,14 +14385,13 @@ fn collect_bindings(
     for m in members {
         let (name, value, span): (&str, &ir::Expr, Span) = match m {
             LoweredMember::BeginElement {
-                key,
-                kind,
-                instance,
-                span,
-                ..
+                key, kind, span, ..
             } => {
-                kinds.insert(key.as_str(), *kind);
-                if scroll_control(kind) {
+                let item_kind = kind.builtin();
+                if let Some(item_kind) = item_kind {
+                    kinds.insert(key.as_str(), item_kind);
+                }
+                if let Some(item_kind) = item_kind.filter(|kind| item_scroll_control(*kind)) {
                     for metric in ["visual-position", "visual-size"] {
                         let mut inputs = ["size", "minimum-size", "policy"]
                             .map(|name| path(key, name))
@@ -13742,7 +14402,7 @@ fn collect_bindings(
                         edges.insert(format!("@geometry:{}", path(key, metric)), (*span, inputs));
                     }
                     for metric in ["active", "pressed", "hovered"] {
-                        if scroll_state_property(kind, metric) {
+                        if item_scroll_state_property(item_kind, metric) {
                             let mut inputs = ["size", "policy", "interactive", "enabled"]
                                 .map(|name| path(key, name))
                                 .to_vec();
@@ -13756,7 +14416,7 @@ fn collect_bindings(
                         }
                     }
                 }
-                if *kind == "ProgressIndicator" {
+                if *kind == LoweredElementKind::Builtin(ItemKind::ProgressIndicator) {
                     let inputs = ["minimum", "maximum", "progress"]
                         .map(|name| path(key, name))
                         .to_vec();
@@ -13765,14 +14425,19 @@ fn collect_bindings(
                     scopes.push(key);
                     range_directions.push((key.as_str(), *span, scopes));
                 }
-                if matches!(*kind, "Slider" | "RangeSlider" | "Dial") {
+                if matches!(
+                    kind,
+                    LoweredElementKind::Builtin(
+                        ItemKind::Slider | ItemKind::RangeSlider | ItemKind::Dial
+                    )
+                ) {
                     let mut inputs = vec![path(key, "minimum"), path(key, "maximum")];
-                    if *kind == "RangeSlider" {
+                    if *kind == LoweredElementKind::Builtin(ItemKind::RangeSlider) {
                         inputs.extend(["lower-value", "upper-value"].map(|name| path(key, name)));
                     } else {
                         inputs.push(path(key, "value"));
                     }
-                    if *kind != "Dial" {
+                    if *kind != LoweredElementKind::Builtin(ItemKind::Dial) {
                         inputs.push(path(key, "live"));
                     }
                     edges.insert(path(key, "@range-position"), (*span, inputs));
@@ -13780,19 +14445,21 @@ fn collect_bindings(
                     scopes.push(key);
                     range_directions.push((key.as_str(), *span, scopes));
                 }
-                if *kind == "StackLayout" && !*instance {
+                if item_kind == Some(ItemKind::StackLayout) {
                     selection_controls.entry(key).or_insert((*span, Vec::new()));
                 }
                 if let Some(parent) = owners.last()
                     && matches!(
-                        (*kind, kinds.get(parent).copied()),
-                        ("RadioButton", Some("RadioGroup" | "ListView" | "GridView"))
-                            | ("TabButton", Some("TabBar"))
-                            | ("Tab", Some("TabWidget"))
-                            | ("SwipePage", Some("SwipeView"))
-                            | (_, Some("StackLayout"))
+                        (item_kind, kinds.get(parent).copied()),
+                        (
+                            Some(ItemKind::RadioButton),
+                            Some(ItemKind::RadioGroup | ItemKind::ListView | ItemKind::GridView)
+                        ) | (Some(ItemKind::TabButton), Some(ItemKind::TabBar))
+                            | (Some(ItemKind::Tab), Some(ItemKind::TabWidget))
+                            | (Some(ItemKind::SwipePage), Some(ItemKind::SwipeView))
+                            | (_, Some(ItemKind::StackLayout))
                     )
-                    && !nonvisual_element(kind)
+                    && !item_kind.is_some_and(item_nonvisual_element)
                 {
                     selection_controls
                         .entry(parent)
@@ -13800,21 +14467,24 @@ fn collect_bindings(
                         .1
                         .push((key, *span));
                 }
-                if *kind == "SwipePage" {
+                if *kind == LoweredElementKind::Builtin(ItemKind::SwipePage) {
                     swipe_pages
                         .entry(binding_scope(&owners))
                         .or_default()
                         .push(key);
                 }
-                if table_view(kind) {
+                if matches!(
+                    kind,
+                    LoweredElementKind::Builtin(ItemKind::TableView | ItemKind::StandardTableView)
+                ) {
                     let mut inputs = vec![path(key, "undoable"), path(key, "pasteable")];
-                    if *kind == "StandardTableView" {
+                    if *kind == LoweredElementKind::Builtin(ItemKind::StandardTableView) {
                         inputs.push(path(key, "model"));
                     }
                     for name in ["can-undo", "can-redo"] {
                         edges.insert(path(key, name), (*span, inputs.clone()));
                     }
-                } else if *kind == "TableRow" {
+                } else if *kind == LoweredElementKind::Builtin(ItemKind::TableRow) {
                     let table = binding_scope(&owners);
                     for name in ["can-undo", "can-redo"] {
                         if let Some((_, inputs)) = edges.get_mut(&path(table, name)) {
@@ -13822,10 +14492,8 @@ fn collect_bindings(
                         }
                     }
                 }
-                if *kind == "TreeRow"
-                    && layout_scopes
-                        .last()
-                        .is_some_and(|(kind, _)| *kind == "TreeView")
+                if *kind == LoweredElementKind::Builtin(ItemKind::TreeRow)
+                    && binding_scope(&layout_scopes).0 == Some(ItemKind::TreeView)
                 {
                     let tree = binding_scope(&owners);
                     edges.insert(
@@ -13840,16 +14508,22 @@ fn collect_bindings(
                         ),
                     );
                 }
-                if !*instance && viewport_kind(kind) && !content_viewport(kind) {
+                if item_kind
+                    .is_some_and(|kind| item_viewport_kind(kind) && !item_content_viewport(kind))
+                {
                     let source = match *kind {
-                        "StandardListView" | "StandardTableView" => vec![path(key, "model")],
+                        LoweredElementKind::Builtin(
+                            ItemKind::StandardListView | ItemKind::StandardTableView,
+                        ) => vec![path(key, "model")],
                         _ => Vec::new(),
                     };
                     edges.insert(path(key, "@view-source"), (*span, source));
                     let mut rows = vec![path(key, "@view-source")];
                     match *kind {
-                        "TreeView" => rows.push(path(key, "@tree")),
-                        "StandardTableView" => {
+                        LoweredElementKind::Builtin(ItemKind::TreeView) => {
+                            rows.push(path(key, "@tree"))
+                        }
+                        LoweredElementKind::Builtin(ItemKind::StandardTableView) => {
                             rows.extend([path(key, "filter-text"), path(key, "auto-sort")]);
                         }
                         _ => {}
@@ -13857,13 +14531,16 @@ fn collect_bindings(
                     edges.insert(path(key, "@view-rows"), (*span, rows));
                 }
                 owners.push(key);
-                let overlay =
-                    binding_scope(&layout_scopes).1 || matches!(*kind, "PopupWindow" | "Tooltip");
-                layout_scopes.push((kind, overlay));
+                let overlay = binding_scope(&layout_scopes).1
+                    || matches!(
+                        kind,
+                        LoweredElementKind::Builtin(ItemKind::PopupWindow | ItemKind::Tooltip)
+                    );
+                layout_scopes.push((item_kind, overlay));
                 checks.geometry.overlays.insert(scope_path(key), overlay);
-                if *instance {
+                if let LoweredElementKind::Component(symbol) = *kind {
                     collect_bindings(
-                        definitions[kind],
+                        definitions[symbol],
                         definitions,
                         &format!("{prefix}{key}/"),
                         edges,
@@ -13871,7 +14548,7 @@ fn collect_bindings(
                         checks,
                         overlay,
                     );
-                } else if viewport_kind(kind) {
+                } else if item_kind.is_some_and(item_viewport_kind) {
                     for offset in ["content-x", "content-y"] {
                         edges.insert(path(key, offset), (*span, Vec::new()));
                     }
@@ -13965,7 +14642,7 @@ fn collect_bindings(
                 if matches!(
                     binding.name.as_str(),
                     "text" | "visible" | "enabled" | "layout-direction"
-                ) || (kinds.get(owner) == Some(&"ProgressIndicator")
+                ) || (kinds.get(owner) == Some(&ItemKind::ProgressIndicator)
                     && matches!(binding.name.as_str(), "minimum" | "maximum" | "progress"))
                 {
                     let inputs = state_inputs
@@ -14305,7 +14982,10 @@ fn collect_bindings(
         edges.insert(destination, (span, deps));
     }
     for (&key, &kind) in &kinds {
-        if !matches!(kind, "ComboBox" | "Tumbler" | "PathView") {
+        if !matches!(
+            kind,
+            ItemKind::ComboBox | ItemKind::Tumbler | ItemKind::PathView
+        ) {
             continue;
         }
         let value = path(key, "current-value");
@@ -14421,22 +15101,22 @@ fn collect_bindings(
             };
             for (index, &ancestor) in ancestors.iter().enumerate() {
                 read_flag(ancestor, "@visible");
-                match kinds.get(ancestor).copied().unwrap_or_default() {
-                    "Tab" | "StackPage" | "SwipePage" => {
+                match kinds.get(ancestor) {
+                    Some(ItemKind::Tab | ItemKind::StackPage | ItemKind::SwipePage) => {
                         read_flag(ancestor, "visible");
                         read_flag(ancestor, "enabled");
                     }
-                    "Dialog" | "Drawer" | "PopupWindow" => {
+                    Some(ItemKind::Dialog | ItemKind::Drawer | ItemKind::PopupWindow) => {
                         read_flag(ancestor, "visible");
                         read_flag(ancestor, "open");
                     }
-                    "StackView" => {
+                    Some(ItemKind::StackView) => {
                         read_flag(ancestor, "visible");
                         read_flag(ancestor, "@stack");
                     }
-                    "TabWidget" => read_flag(ancestor, "current-index"),
-                    "StackLayout" => read_flag(ancestor, "@navigation-choice"),
-                    "SwipeView" => {
+                    Some(ItemKind::TabWidget) => read_flag(ancestor, "current-index"),
+                    Some(ItemKind::StackLayout) => read_flag(ancestor, "@navigation-choice"),
+                    Some(ItemKind::SwipeView) => {
                         read_flag(ancestor, "visible");
                         read_flag(ancestor, "current-index");
                         for page in swipe_pages.get(ancestor).into_iter().flatten() {
@@ -14445,7 +15125,9 @@ fn collect_bindings(
                             read_flag(page, "@visible");
                         }
                     }
-                    "EmptyState" if index > 0 => read_flag(ancestors[index - 1], "@view-rows"),
+                    Some(ItemKind::EmptyState) if index > 0 => {
+                        read_flag(ancestors[index - 1], "@view-rows")
+                    }
                     _ => {}
                 }
             }
@@ -14461,7 +15143,7 @@ fn collect_bindings(
     }
     for (group, (group_span, options)) in selection_controls {
         let kind = kinds[group];
-        let navigation = builtins::navigation_group(kind);
+        let navigation = kind.is_navigation_group();
         let choice = if navigation {
             "@navigation-choice"
         } else {
@@ -14487,8 +15169,8 @@ fn collect_bindings(
                 ),
             );
         }
-        if kind == "RadioGroup" || navigation {
-            if kind == "SwipeView" {
+        if kind == ItemKind::RadioGroup || navigation {
+            if kind == ItemKind::SwipeView {
                 inputs.push(path(group, "visible"));
                 inputs.extend(
                     state_inputs
@@ -14499,7 +15181,7 @@ fn collect_bindings(
                 );
             }
             for (option, span) in options {
-                let flags: &[_] = if kind == "StackLayout" {
+                let flags: &[_] = if kind == ItemKind::StackLayout {
                     &["@model"]
                 } else {
                     &["@model", "@visible", "visible", "enabled"]

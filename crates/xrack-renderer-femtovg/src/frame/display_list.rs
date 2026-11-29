@@ -433,7 +433,7 @@ impl<'a> WindowLayers<'a> {
             && layout.table_pane_clip().is_none()
             && node.list.is_none()
             && layout.table.is_none()
-            && node.scroll_target.is_none()
+            && node.scroll_target().is_none()
             && !node.has_scroll_parts()
             && layout.scroll_bars(node).next().is_none()
             && node.properties.keys().all(|name| {

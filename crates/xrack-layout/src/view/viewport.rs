@@ -9,12 +9,14 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+use xrack_runtime::ItemKind;
 use xrack_runtime::{
-    Component, GeometryHandle, Length, Node, Orientation, ScrollAction, ScrollAlignment,
-    ScrollRequest, ViewportHandle, ViewportMotion, is_window_overlay, scene3d::SceneTextureSources,
+    Component, GeometryTarget, Length, Node, Orientation, ScrollAction, ScrollAlignment,
+    ScrollRequest, ViewportHandle, ViewportMotion, ViewportTarget, is_window_overlay,
+    scene3d::SceneTextureSources,
 };
 
-pub(crate) type MotionOwners = Vec<(ViewportHandle, [bool; 2])>;
+pub(crate) type MotionOwners = Vec<(ViewportTarget, [bool; 2])>;
 
 pub(crate) fn record_motion(owners: &mut MotionOwners, item: &LayoutNode, axis: Orientation) {
     let Some(handle) = item
@@ -23,7 +25,7 @@ pub(crate) fn record_motion(owners: &mut MotionOwners, item: &LayoutNode, axis: 
     else {
         return;
     };
-    record_motion_owner(owners, handle, axis);
+    record_motion_owner(owners, &handle, axis);
 }
 
 pub(crate) fn record_motion_owner(
@@ -32,12 +34,12 @@ pub(crate) fn record_motion_owner(
     axis: Orientation,
 ) {
     let index = usize::from(axis == Orientation::Vertical);
-    if let Some((_, axes)) = owners.iter_mut().find(|(owner, _)| owner == handle) {
+    if let Some((_, axes)) = owners.iter_mut().find(|(owner, _)| owner.matches(handle)) {
         axes[index] = true;
     } else {
         let mut axes = [false; 2];
         axes[index] = true;
-        owners.push((handle.clone(), axes));
+        owners.push((handle.downgrade(), axes));
     }
 }
 
@@ -49,7 +51,9 @@ pub(crate) struct MotionState {
 impl MotionState {
     pub fn update(&mut self, owners: MotionOwners, motion: ViewportMotion) {
         for (handle, _) in self.owners.drain(..) {
-            if !owners.iter().any(|(owner, _)| owner == &handle) {
+            if !owners.iter().any(|(owner, _)| owner == &handle)
+                && let Some(handle) = handle.resolve()
+            {
                 handle.publish_motion(ViewportMotion::Idle);
             }
         }
@@ -58,7 +62,11 @@ impl MotionState {
     }
 
     pub fn set_phase(&self, motion: ViewportMotion) {
-        for (handle, _) in &self.owners {
+        for handle in self
+            .owners
+            .iter()
+            .filter_map(|(handle, _)| handle.resolve())
+        {
             handle.publish_motion(motion);
         }
     }
@@ -69,7 +77,7 @@ impl MotionState {
                 *owned &= axis;
             }
             let keep = owned.contains(&true);
-            if !keep {
+            if !keep && let Some(handle) = handle.resolve() {
                 handle.publish_motion(ViewportMotion::Idle);
             }
             keep
@@ -77,7 +85,7 @@ impl MotionState {
     }
 
     pub fn contains(&self, handle: &ViewportHandle) -> bool {
-        self.owners.iter().any(|(owner, _)| owner == handle)
+        self.owners.iter().any(|(owner, _)| owner.matches(handle))
     }
 
     pub fn clear(&mut self) {
@@ -88,14 +96,17 @@ impl MotionState {
     pub fn reconcile(&mut self, layout: &LayoutNode, device: PanDevice) {
         fn live(
             item: &LayoutNode,
-            handle: &ViewportHandle,
+            target: &ViewportTarget,
             axes: [bool; 2],
             device: PanDevice,
         ) -> bool {
             if !item.visible || !item.enabled {
                 return false;
             }
-            if item.viewport_handle() == Some(handle) {
+            if item
+                .viewport_handle()
+                .is_some_and(|handle| target.matches(&handle))
+            {
                 let bounds = item.clip_rect(item.bounds);
                 bounds.width > 0.0
                     && bounds.height > 0.0
@@ -112,12 +123,12 @@ impl MotionState {
             } else {
                 item.children
                     .iter()
-                    .any(|child| live(child, handle, axes, device))
+                    .any(|child| live(child, target, axes, device))
             }
         }
         self.owners.retain(|(handle, axes)| {
             let keep = live(layout, handle, *axes, device);
-            if !keep {
+            if !keep && let Some(handle) = handle.resolve() {
                 handle.publish_motion(ViewportMotion::Idle);
             }
             keep
@@ -127,7 +138,7 @@ impl MotionState {
 
 #[derive(Clone, Debug)]
 pub(crate) struct UserScrollChange {
-    target: ViewportHandle,
+    target: ViewportTarget,
     before: [Option<f32>; 2],
 }
 
@@ -145,13 +156,16 @@ impl UserScrollChange {
             return;
         };
         let index = usize::from(axis == Orientation::Vertical);
-        if let Some(change) = changes.iter_mut().find(|change| &change.target == target) {
+        if let Some(change) = changes
+            .iter_mut()
+            .find(|change| change.target.matches(&target))
+        {
             change.before[index].get_or_insert(offset);
         } else {
             let mut before = [None; 2];
             before[index] = Some(offset);
             changes.push(Self {
-                target: target.clone(),
+                target: target.downgrade(),
                 before,
             });
         }
@@ -207,7 +221,7 @@ impl LayoutNode {
 
 /// Delivery is tied to the component instance that consumed the input.
 pub struct ScrollDelivery {
-    target: ViewportHandle,
+    target: ViewportTarget,
     path: Vec<usize>,
     event: &'static str,
 }
@@ -215,7 +229,8 @@ pub struct ScrollDelivery {
 impl ScrollDelivery {
     pub fn apply(&self, component: &mut impl Component, scene: &Node) -> bool {
         scene.at_path(&self.path).is_some_and(|node| {
-            node.viewport_handle.as_ref() == Some(&self.target)
+            node.viewport_target() == Some(&self.target)
+                && self.target.resolve().is_some()
                 && (self.event != "refresh-requested" || node.can_pull_to_refresh())
                 && component.dispatch_at(scene, &self.path, self.event)
         })
@@ -223,7 +238,7 @@ impl ScrollDelivery {
 }
 
 struct ScrollActivity {
-    viewport: Option<ViewportHandle>,
+    viewport: Option<ViewportTarget>,
     axis: Orientation,
     offset: f32,
     until: Option<Instant>,
@@ -232,33 +247,44 @@ struct ScrollActivity {
 #[derive(Default)]
 pub struct LayoutObservers {
     custom_items: crate::item::custom_item::CustomItemObservers,
-    present: Vec<ViewportHandle>,
-    geometry: BTreeMap<usize, GeometryHandle>,
-    scroll_controls: Vec<(Vec<usize>, GeometryHandle)>,
+    last_frame: u64,
+    present: Vec<ViewportTarget>,
+    geometry: BTreeMap<usize, GeometryTarget>,
+    scroll_controls: Vec<(Vec<usize>, GeometryTarget)>,
     scroll_activity: BTreeMap<usize, ScrollActivity>,
 }
 
 pub type ViewportObservers = LayoutObservers;
 
 impl LayoutObservers {
+    /// Publish observations only from the current or a newer prepared frame.
+    pub fn sync_frame(&mut self, frame: &crate::PreparedFrame) {
+        if frame.generation() >= self.last_frame {
+            self.last_frame = frame.generation();
+            self.sync(frame.scene(), frame.layout());
+        }
+    }
+
     pub fn sync(&mut self, scene: &Node, layout: &LayoutNode) {
         fn publish(
             node: &Node,
             item: &LayoutNode,
             parent: Rect,
-            viewports: &mut Vec<ViewportHandle>,
-            geometry: &mut BTreeMap<usize, GeometryHandle>,
-            scroll_controls: &mut Vec<(Vec<usize>, GeometryHandle)>,
+            viewports: &mut Vec<ViewportTarget>,
+            geometry: &mut BTreeMap<usize, GeometryTarget>,
+            scroll_controls: &mut Vec<(Vec<usize>, GeometryTarget)>,
             path: &mut Vec<usize>,
             texture_sources: &impl Fn() -> Option<Arc<SceneTextureSources>>,
         ) {
-            if !node.contains_scene_feature(xrack_runtime::SceneFeature::GeometryObservation) {
+            if node.mounted_item().is_some_and(|item| !item.is_live())
+                || !node.contains_scene_feature(xrack_runtime::SceneFeature::GeometryObservation)
+            {
                 return;
             }
-            if let Some(handle) = &node.range_position_handle {
+            if let Some(handle) = &node.range_position_handle() {
                 handle.publish_direction(item.layout_direction);
             }
-            if let Some(handle) = &node.viewport_handle
+            if let Some(handle) = node.viewport_handle()
                 && item.visible
             {
                 let viewport = viewport(item);
@@ -269,7 +295,7 @@ impl LayoutObservers {
                     Length(f64::from(viewport.width)),
                     Length(f64::from(viewport.height)),
                 );
-                if node.kind == "ScrollView" {
+                if node.kind == ItemKind::ScrollView {
                     let mut width = Length::default();
                     let mut height = Length::default();
                     for bar in item.scroll_bars(node) {
@@ -292,11 +318,9 @@ impl LayoutObservers {
                     });
                     handle.publish_scroll_range(axis, scroll.offset, page, scroll.max_offset);
                 }
-                viewports.push(handle.clone());
+                viewports.push(handle.downgrade());
             }
-            if item.visible
-                && (node.geometry_handle.is_some() || node.instance_geometry_handle.is_some())
-            {
+            if item.visible && node.geometry_targets().next().is_some() {
                 let rect = item.bounds;
                 let window = item.window_bounds(rect);
                 let available = if xrack_runtime::is_pane(node.kind) {
@@ -308,20 +332,20 @@ impl LayoutObservers {
                 } else {
                     [0.0; 2]
                 };
-                if let Some(handle) = &node.geometry_handle
-                    && matches!(node.kind, "ScrollBar" | "ScrollIndicator")
+                if matches!(node.kind, ItemKind::ScrollBar | ItemKind::ScrollIndicator)
+                    && let Some(target) = node.geometry_target()
+                    && let Some(handle) = target.resolve()
                 {
                     let (position, size) = item
                         .scroll_control_geometry(node)
                         .map_or((0.0, 0.0), |bar| bar.normalized_thumb());
                     handle.publish_scroll_thumb(position, size);
-                    scroll_controls.push((path.clone(), handle.clone()));
+                    scroll_controls.push((path.clone(), target.clone()));
                 }
-                for handle in node
-                    .geometry_handle
-                    .iter()
-                    .chain(node.instance_geometry_handle.iter())
-                {
+                for target in node.geometry_targets() {
+                    let Some(handle) = target.resolve() else {
+                        continue;
+                    };
                     handle.publish_preload_request(match node.properties.get("preload-model") {
                         Some(xrack_runtime::Value::SceneObjects(model)) => Some(model),
                         _ => None,
@@ -349,7 +373,7 @@ impl LayoutObservers {
                         available,
                         true,
                     );
-                    geometry.insert(handle.identity(), handle.clone());
+                    geometry.insert(handle.identity(), target.clone());
                 }
             }
             for (index, child, layout) in item.children_in_scene_order(node) {
@@ -388,14 +412,18 @@ impl LayoutObservers {
             &sources,
         );
         for handle in self.present.drain(..) {
-            if !next.contains(&handle) {
+            if !next.contains(&handle)
+                && let Some(handle) = handle.resolve()
+            {
                 reset(&handle);
             }
         }
         self.present = next;
-        for (id, handle) in std::mem::take(&mut self.geometry) {
+        for (id, target) in std::mem::take(&mut self.geometry) {
             if !geometry.contains_key(&id) {
-                handle.clear();
+                if let Some(handle) = target.resolve() {
+                    handle.clear();
+                }
                 self.scroll_activity.remove(&id);
             }
         }
@@ -411,7 +439,10 @@ impl LayoutObservers {
         input: &Interaction,
         now: Instant,
     ) {
-        for (path, handle) in &self.scroll_controls {
+        for (path, target) in &self.scroll_controls {
+            let Some(handle) = target.resolve() else {
+                continue;
+            };
             if !handle.observes_scroll_interaction() {
                 continue;
             }
@@ -422,17 +453,15 @@ impl LayoutObservers {
                     .zip(layout.at_path(path))
                     .and_then(|(node, item)| {
                         let bar = item.scroll_control_geometry(node)?;
-                        (node.geometry_handle.as_ref() == Some(handle)
-                            && item.enabled
-                            && bar.scrollable())
-                        .then_some((node, bar))
+                        (node.geometry_target() == Some(target) && item.enabled && bar.scrollable())
+                            .then_some((node, bar))
                     })
             else {
                 self.scroll_activity.remove(&id);
                 handle.publish_scroll_interaction(false, false, false);
                 continue;
             };
-            let viewport = node.scroll_target.clone();
+            let viewport = node.scroll_target().map(|handle| handle.downgrade());
             let axis = bar.orientation;
             let offset = bar.scroll.offset;
             let sample = self
@@ -476,10 +505,13 @@ impl LayoutObservers {
     pub fn clear(&mut self) {
         self.scroll_controls.clear();
         self.scroll_activity.clear();
-        for handle in self.present.drain(..) {
+        for handle in self.present.drain(..).filter_map(|handle| handle.resolve()) {
             reset(&handle);
         }
-        for handle in std::mem::take(&mut self.geometry).into_values() {
+        for handle in std::mem::take(&mut self.geometry)
+            .into_values()
+            .filter_map(|target| target.resolve())
+        {
             handle.clear();
         }
     }
@@ -502,7 +534,10 @@ fn viewport(item: &LayoutNode) -> Rect {
 }
 
 fn find_path(node: &Node, handle: &ViewportHandle, path: &mut Vec<usize>) -> bool {
-    if node.viewport_handle.as_ref() == Some(handle) {
+    if node
+        .viewport_target()
+        .is_some_and(|target| target.matches(handle))
+    {
         return true;
     }
     for (index, child) in node.materialized_children() {
@@ -527,7 +562,7 @@ impl Interaction {
         let mut path = Vec::new();
         if self.refresh_request.is_some()
             || !find_path(scene, viewport, &mut path)
-            || self.refresh_viewport(scene, layout, &path) != Some(viewport)
+            || self.refresh_viewport(scene, layout, &path).as_ref() != Some(viewport)
         {
             return false;
         }
@@ -541,7 +576,7 @@ impl Interaction {
             .into_iter()
             .filter_map(|change| {
                 let mut path = Vec::new();
-                if !find_path(scene, &change.target, &mut path) {
+                if !find_path(scene, &change.target.resolve()?, &mut path) {
                     return None;
                 }
                 let item = layout
@@ -559,7 +594,7 @@ impl Interaction {
                     target: change.target,
                     event: if scene
                         .at_path(&path)
-                        .is_some_and(|node| node.kind == "Flickable")
+                        .is_some_and(|node| node.kind == ItemKind::Flickable)
                     {
                         "flicked"
                     } else {
@@ -572,10 +607,10 @@ impl Interaction {
         if let Some(target) = self.refresh_request.take() {
             let mut path = Vec::new();
             if find_path(scene, &target, &mut path)
-                && self.refresh_viewport(scene, layout, &path) == Some(&target)
+                && self.refresh_viewport(scene, layout, &path).as_ref() == Some(&target)
             {
                 events.push(ScrollDelivery {
-                    target,
+                    target: target.downgrade(),
                     path,
                     event: "refresh-requested",
                 });
@@ -678,15 +713,14 @@ impl Interaction {
                     let mut paragraph_index = 0;
                     if !find_scroll_child(node, &mut path, &mut |node| {
                         if let Some((paragraph, _)) = text {
-                            if node.kind == "StyledText" {
+                            if node.kind == ItemKind::StyledText {
                                 paragraph_index += 1;
                                 return paragraph_index - 1 == paragraph;
                             }
                             false
                         } else {
-                            node.geometry_handle
-                                .iter()
-                                .chain(node.instance_geometry_handle.iter())
+                            node.geometry_targets()
+                                .filter_map(GeometryTarget::resolve)
                                 .any(|handle| {
                                     target.is_some_and(|id| handle.matches_scroll_target(id))
                                 })
@@ -746,7 +780,7 @@ impl Interaction {
                 }
                 ScrollAction::ToBusinessKey { key, alignment } => {
                     if let Some(index) = node
-                        .row_locator
+                        .row_locator()
                         .as_ref()
                         .and_then(|locator| locator.business_position(key))
                     {
@@ -925,8 +959,8 @@ pub(crate) fn reveals_focus(node: &Node, item: &LayoutNode) -> bool {
 }
 
 fn can_reveal_focus(node: &Node) -> bool {
-    matches!(node.kind, "ScrollView" | "Flickable")
-        && node.boolean("auto-reveal-focus", node.kind == "ScrollView")
+    matches!(node.kind, ItemKind::ScrollView | ItemKind::Flickable)
+        && node.boolean("auto-reveal-focus", node.kind == ItemKind::ScrollView)
 }
 
 pub(crate) fn plan_keyboard_avoidance(
@@ -941,7 +975,11 @@ pub(crate) fn plan_keyboard_avoidance(
     const GAP: f32 = 8.0;
     let previous = previous.and_then(|(path, offset)| {
         let item = layout.at_path(path)?;
-        matches!(scene.at_path(path)?.kind, "ScrollView" | "Flickable").then(|| {
+        matches!(
+            scene.at_path(path)?.kind,
+            ItemKind::ScrollView | ItemKind::Flickable
+        )
+        .then(|| {
             (
                 path,
                 item.world_transform()
@@ -1019,7 +1057,10 @@ enum RevealMode {
 fn independent_content(node: &Node) -> bool {
     is_window_overlay(node.kind)
         || node.is_control_part()
-        || matches!(node.kind, "Menu" | "Tooltip" | "Shortcut")
+        || matches!(
+            node.kind,
+            ItemKind::Menu | ItemKind::Tooltip | ItemKind::Shortcut
+        )
 }
 
 fn find_scroll_child(
@@ -1092,7 +1133,7 @@ fn plan_scroll(
         if !item.visible || focus && !item.enabled || parent.is_control_part() {
             return None;
         }
-        let content_viewport = matches!(parent.kind, "ScrollView" | "Flickable");
+        let content_viewport = matches!(parent.kind, ItemKind::ScrollView | ItemKind::Flickable);
         if if focus {
             reveals_focus(parent, item)
         } else {
@@ -1155,7 +1196,7 @@ fn plan_scroll(
         }
         if content_viewport || item.table.is_some() {
             rect = rect.intersect(item.scroll_viewport(Orientation::Vertical));
-        } else if (parent.kind == "Rectangle" || xrack_runtime::is_pane(parent.kind))
+        } else if (parent.kind == ItemKind::Rectangle || xrack_runtime::is_pane(parent.kind))
             && parent.boolean("clip", false)
         {
             rect = crate::RoundedClip::content_box(parent, item.bounds).clip_rect(rect);

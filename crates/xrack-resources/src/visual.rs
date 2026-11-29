@@ -1,7 +1,7 @@
 //! Describe the visual bindings and control storage shared by both backends.
 use std::{borrow::Cow, path::Path};
 use xrack_mlir::{OperationRef, ValueRef, scene_children};
-use xrack_runtime::{MediaCommand, is_text_input, is_toggle};
+use xrack_runtime::{ItemKind, MediaCommand, is_text_input, is_toggle};
 use xrack_syntax::ast::Type;
 
 fn children<'m, 'n>(
@@ -91,14 +91,16 @@ pub fn table_option_configured(element: OperationRef<'_>, name: &str) -> bool {
 
 /// Editing history requires a writable string or record model.
 pub fn table_history_item(table: OperationRef<'_>) -> Result<Option<Type>, String> {
-    let kind = table.attribute("kind");
-    if !matches!(kind, Some("TableView" | "StandardTableView"))
-        || !(table_option_configured(table, "undoable")
-            || table_option_configured(table, "pasteable"))
+    let kind = table.item_kind();
+    if !matches!(
+        kind,
+        Some(ItemKind::TableView | ItemKind::StandardTableView)
+    ) || !(table_option_configured(table, "undoable")
+        || table_option_configured(table, "pasteable"))
     {
         return Ok(None);
     }
-    let model = if kind == Some("StandardTableView") {
+    let model = if kind == Some(ItemKind::StandardTableView) {
         children(table, "xr.bind").find(|op| op.attribute("name") == Some("model"))
     } else {
         scene_children(table).find_map(|row| children(row, "xr.repeat").next())
@@ -130,36 +132,41 @@ pub fn indexed_visual_bindings(
         })
 }
 
-pub fn picker_value(kind: &str) -> Option<(&'static str, Type)> {
+pub fn picker_value(kind: ItemKind) -> Option<(&'static str, Type)> {
     match kind {
-        "TimePickerPopup" => Some(("time", Type::Time)),
-        "DatePickerPopup" => Some(("date", Type::Date)),
-        "ColorPickerPopup" => Some(("color", Type::Color)),
-        "FontPickerPopup" => Some(("font", Type::Font)),
+        ItemKind::TimePickerPopup => Some(("time", Type::Time)),
+        ItemKind::DatePickerPopup => Some(("date", Type::Date)),
+        ItemKind::ColorPickerPopup => Some(("color", Type::Color)),
+        ItemKind::FontPickerPopup => Some(("font", Type::Font)),
         _ => None,
     }
 }
 
 /// Return the scene node kind and whether it uses application window layout.
-pub fn scene_element(kind: &str) -> (&str, bool) {
+pub fn scene_element(kind: ItemKind) -> (ItemKind, bool) {
     match kind {
-        "ApplicationWindow" => ("Window", true),
-        "StandardTableView" => ("TableView", false),
-        "StandardButton" => ("Button", false),
-        "DayCell" | "SplitHandle" | "ComboOption" | "TumblerOption" | "PathViewOption" => {
-            ("Rectangle", false)
-        }
-        kind if picker_value(kind).is_some() => ("Dialog", false),
+        ItemKind::ApplicationWindow => (ItemKind::Window, true),
+        ItemKind::StandardTableView => (ItemKind::TableView, false),
+        ItemKind::StandardButton => (ItemKind::Button, false),
+        ItemKind::DayCell
+        | ItemKind::SplitHandle
+        | ItemKind::ComboOption
+        | ItemKind::TumblerOption
+        | ItemKind::PathViewOption => (ItemKind::Rectangle, false),
+        ItemKind::TimePickerPopup
+        | ItemKind::DatePickerPopup
+        | ItemKind::ColorPickerPopup
+        | ItemKind::FontPickerPopup => (ItemKind::Dialog, false),
         kind => (kind, false),
     }
 }
 
 pub fn text_item(element: OperationRef<'_>) -> bool {
-    element.attribute("kind").is_some_and(is_text_input)
+    element.item_kind().is_some_and(is_text_input)
 }
 
 pub fn combo_editor(element: OperationRef<'_>) -> bool {
-    element.attr("kind") == Ok("ComboBox")
+    element.require_item_kind() == Ok(ItemKind::ComboBox)
         && (children(element, "xr.bind")
             .any(|binding| matches!(binding.attr("name"), Ok("editable" | "edit-text")))
             || control_link(element, "edit-text").is_some())
@@ -171,7 +178,7 @@ pub fn default_combo_edit_text(element: OperationRef<'_>) -> bool {
 }
 
 pub fn check_state_control(element: OperationRef<'_>) -> bool {
-    element.attr("kind") == Ok("CheckBox")
+    element.require_item_kind() == Ok(ItemKind::CheckBox)
         && element.children().any(|binding| {
             matches!(binding.name(), "xr.bind" | "xr.control_link")
                 && matches!(binding.attr("name"), Ok("check-state" | "tristate"))
@@ -183,7 +190,7 @@ pub fn check_state_binding(element: OperationRef<'_>) -> Option<OperationRef<'_>
 }
 
 pub fn controlled_property(element: OperationRef<'_>) -> Option<(&'static str, Type)> {
-    if element.attr("kind") == Ok("ActionGroup") {
+    if element.require_item_kind() == Ok(ItemKind::ActionGroup) {
         return (!non_exclusive_group(element)).then_some(("current-value", Type::String));
     }
     if children(element, "xr.row_link").next().is_some()
@@ -193,67 +200,76 @@ pub fn controlled_property(element: OperationRef<'_>) -> Option<(&'static str, T
         None
     } else if text_item(element) {
         Some(("text", Type::String))
-    } else if element.attr("kind") == Ok("SecondaryWindow") {
+    } else if element.require_item_kind() == Ok(ItemKind::SecondaryWindow) {
         Some(("visible", Type::Bool))
     } else if check_state_control(element) {
         check_state_binding(element)
             .is_none()
             .then_some(("check-state", Type::CheckState))
-    } else if element.attr("kind").is_ok_and(is_toggle)
+    } else if element.item_kind().is_some_and(is_toggle)
         || xrack_mlir::has_button_check_state(element)
         || matches!(
-            element.attr("kind"),
-            Ok("MenuItem" | "Action" | "DelayButton" | "GroupBox")
+            element.require_item_kind(),
+            Ok(ItemKind::MenuItem | ItemKind::Action | ItemKind::DelayButton | ItemKind::GroupBox)
         )
     {
         Some(("checked", Type::Bool))
     } else if matches!(
-        element.attr("kind"),
-        Ok("Dialog" | "Drawer" | "PopupWindow")
-    ) || element.attribute("kind").and_then(picker_value).is_some()
+        element.require_item_kind(),
+        Ok(ItemKind::Dialog | ItemKind::Drawer | ItemKind::PopupWindow)
+    ) || element.item_kind().and_then(picker_value).is_some()
     {
         Some(("open", Type::Bool))
-    } else if element.attr("kind") == Ok("Expander") {
+    } else if element.require_item_kind() == Ok(ItemKind::Expander) {
         Some(("expanded", Type::Bool))
-    } else if element.attr("kind") == Ok("TimePicker") {
+    } else if element.require_item_kind() == Ok(ItemKind::TimePicker) {
         Some(("time", Type::Time))
-    } else if matches!(element.attr("kind"), Ok("Timer" | "FrameAnimation")) {
+    } else if matches!(
+        element.require_item_kind(),
+        Ok(ItemKind::Timer | ItemKind::FrameAnimation)
+    ) {
         Some(("running", Type::Bool))
     } else if matches!(
-        element.attr("kind"),
-        Ok("Slider" | "Dial" | "DoubleSpinBox")
+        element.require_item_kind(),
+        Ok(ItemKind::Slider | ItemKind::Dial | ItemKind::DoubleSpinBox)
     ) {
         Some(("value", Type::Float))
-    } else if element.attr("kind") == Ok("ScrollBar")
+    } else if element.require_item_kind() == Ok(ItemKind::ScrollBar)
         && children(element, "xr.scroll_target").next().is_none()
     {
         Some(("position", Type::Float))
-    } else if element.attr("kind") == Ok("SpinBox") {
+    } else if element.require_item_kind() == Ok(ItemKind::SpinBox) {
         Some(("value", Type::Int))
-    } else if element.attr("kind") == Ok("SwipeDelegate") {
+    } else if element.require_item_kind() == Ok(ItemKind::SwipeDelegate) {
         Some(("open-side", Type::SwipeSide))
-    } else if matches!(element.attr("kind"), Ok("TableView" | "StandardTableView")) {
+    } else if matches!(
+        element.require_item_kind(),
+        Ok(ItemKind::TableView | ItemKind::StandardTableView)
+    ) {
         Some(("current-row", Type::Int))
-    } else if element.attr("kind") == Ok("TreeView") || keyed_list(element) {
+    } else if element.require_item_kind() == Ok(ItemKind::TreeView) || keyed_list(element) {
         Some(("current-key", Type::Int))
-    } else if element.attr("kind") == Ok("PageIndicator") {
+    } else if element.require_item_kind() == Ok(ItemKind::PageIndicator) {
         Some(("current-index", Type::Int))
-    } else if matches!(element.attr("kind"), Ok("Calendar" | "MonthGrid")) {
+    } else if matches!(
+        element.require_item_kind(),
+        Ok(ItemKind::Calendar | ItemKind::MonthGrid)
+    ) {
         Some(("date", Type::Date))
     } else if matches!(
-        element.attr("kind"),
-        Ok("ComboBox"
-            | "Tumbler"
-            | "PathView"
-            | "RadioGroup"
-            | "ButtonGroup"
-            | "TabWidget"
-            | "TabBar"
-            | "SwipeView"
-            | "StackLayout"
-            | "ListView"
-            | "GridView"
-            | "StandardListView")
+        element.require_item_kind(),
+        Ok(ItemKind::ComboBox
+            | ItemKind::Tumbler
+            | ItemKind::PathView
+            | ItemKind::RadioGroup
+            | ItemKind::ButtonGroup
+            | ItemKind::TabWidget
+            | ItemKind::TabBar
+            | ItemKind::SwipeView
+            | ItemKind::StackLayout
+            | ItemKind::ListView
+            | ItemKind::GridView
+            | ItemKind::StandardListView)
     ) {
         if let Some(binding) = element.children().find(|binding| {
             matches!(binding.name(), "xr.bind" | "xr.control_link")
@@ -270,8 +286,8 @@ pub fn controlled_property(element: OperationRef<'_>) -> Option<(&'static str, T
 
 pub fn keyed_list(element: OperationRef<'_>) -> bool {
     matches!(
-        element.attribute("kind"),
-        Some("ListView" | "GridView" | "StandardListView")
+        element.item_kind(),
+        Some(ItemKind::ListView | ItemKind::GridView | ItemKind::StandardListView)
     ) && children(element, "xr.bind")
         .any(|binding| binding.attribute("name") == Some("row-key-field"))
 }
@@ -279,14 +295,17 @@ pub fn keyed_list(element: OperationRef<'_>) -> bool {
 pub fn controlled_properties(
     element: OperationRef<'_>,
 ) -> impl Iterator<Item = (&'static str, Type)> {
-    let properties = if element.attr("kind") == Ok("RangeSlider") {
+    let properties = if element.require_item_kind() == Ok(ItemKind::RangeSlider) {
         [
             Some(("lower-value", Type::Float)),
             Some(("upper-value", Type::Float)),
         ]
-    } else if let Some(value) = element.attribute("kind").and_then(picker_value) {
+    } else if let Some(value) = element.item_kind().and_then(picker_value) {
         [controlled_property(element), Some(value)]
-    } else if matches!(element.attr("kind"), Ok("Calendar" | "MonthGrid")) {
+    } else if matches!(
+        element.require_item_kind(),
+        Ok(ItemKind::Calendar | ItemKind::MonthGrid)
+    ) {
         [
             controlled_property(element),
             Some(("display-month", Type::Date)),
@@ -315,7 +334,7 @@ pub enum ControlLiteral {
 
 /// Describe the initial value of control storage without evaluating its bindings.
 pub fn control_default(
-    kind: &str,
+    kind: ItemKind,
     property: &str,
     ty: &Type,
 ) -> Option<ControlDefault<ControlLiteral>> {
@@ -329,21 +348,25 @@ pub fn control_default(
         Type::CheckState => Value(Literal("unchecked")),
         Type::SwipeSide => Value(Literal("closed")),
         Type::String => Value(Literal("\"\"")),
-        Type::Bool => Value(Literal(if kind == "GroupBox" { "true" } else { "false" })),
+        Type::Bool => Value(Literal(if kind == ItemKind::GroupBox {
+            "true"
+        } else {
+            "false"
+        })),
         Type::Float if property == "position" => Value(Literal("0")),
         Type::Float if property == "upper-value" => Binding("maximum", Literal("100")),
         Type::Float => Binding("minimum", Literal("0")),
         Type::Int
             if matches!(
                 kind,
-                "RadioGroup"
-                    | "ButtonGroup"
-                    | "ListView"
-                    | "GridView"
-                    | "StandardListView"
-                    | "TableView"
-                    | "StandardTableView"
-                    | "TreeView"
+                ItemKind::RadioGroup
+                    | ItemKind::ButtonGroup
+                    | ItemKind::ListView
+                    | ItemKind::GridView
+                    | ItemKind::StandardListView
+                    | ItemKind::TableView
+                    | ItemKind::StandardTableView
+                    | ItemKind::TreeView
             ) =>
         {
             Value(Literal("-1"))
@@ -368,7 +391,7 @@ pub fn action_ref(element: OperationRef<'_>) -> Option<&str> {
 }
 
 pub fn non_exclusive_button_group(element: OperationRef<'_>) -> bool {
-    element.attr("kind") == Ok("ButtonGroup") && non_exclusive_group(element)
+    element.require_item_kind() == Ok(ItemKind::ButtonGroup) && non_exclusive_group(element)
 }
 
 pub fn non_exclusive_group(element: OperationRef<'_>) -> bool {

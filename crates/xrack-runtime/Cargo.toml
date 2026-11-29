@@ -8,6 +8,7 @@ repository.workspace = true
 description = "Runtime types, properties, models, and controls for generated XRack UI"
 
 [dependencies]
+xrack-syntax.workspace = true
 astc-decode = "=0.3.1"
 basisu = "=0.1.0"
 bcdec_rs = "=0.2.0"

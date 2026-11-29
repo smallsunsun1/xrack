@@ -54,6 +54,31 @@ template <typename... Ops> OpFactory getOpFactory(llvm::StringRef mnemonic) {
 }
 } // namespace
 
+extern "C" MlirAttribute xrackMlirItemKindAttrGet(MlirContext context,
+                                                  uint32_t id) {
+  using namespace xrack::dialect;
+  const auto kind = symbolizeItemKind(id);
+  return kind && *kind != ItemKind::Invalid
+             ? wrap(ItemKindAttr::get(unwrap(context), *kind))
+             : MlirAttribute{nullptr};
+}
+
+extern "C" uint32_t xrackMlirGetElementKind(MlirOperation operation) {
+  auto element = mlir::dyn_cast<xrack::dialect::ElementOp>(unwrap(operation));
+  return element ? static_cast<uint32_t>(element.getItemKind()) : 0;
+}
+
+extern "C" void xrackMlirNormalizeElementKinds(MlirModule module) {
+  using namespace xrack::dialect;
+  unwrap(module).walk([](ElementOp element) {
+    if (!mlir::isa<mlir::StringAttr>(element.getKindAttr()))
+      return;
+    const auto kind = element.getItemKind();
+    if (kind != ItemKind::Invalid)
+      element.setKindAttr(ItemKindAttr::get(element.getContext(), kind));
+  });
+}
+
 extern "C" MlirType xrackMlirGetType(MlirContext context,
                                      MlirStringRef mnemonic,
                                      MlirStringRef recordName) {

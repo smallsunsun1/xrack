@@ -4,6 +4,7 @@ use crate::{
 };
 use std::{cmp::Ordering, ops::Range};
 use xrack_mlir::TableRead;
+use xrack_runtime::ItemKind;
 use xrack_runtime::{
     ControlAction, ListMetrics, Property, RecordValue, RowHeightOverrides, SelectionTarget,
     StandardTableRowCache, TableCellEditor, TableColumnOrder, TableColumnWindow, TableField,
@@ -80,7 +81,7 @@ impl Element {
     pub(crate) fn table_columns(&self) -> impl Iterator<Item = &Element> {
         self.children
             .iter()
-            .filter(|column| matches!(column.visual, Visual::Builtin("TableColumn")))
+            .filter(|column| matches!(column.visual, Visual::Builtin(ItemKind::TableColumn)))
     }
 
     #[expect(

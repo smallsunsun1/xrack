@@ -8,6 +8,7 @@ use std::{
     marker::PhantomData,
 };
 use xrack_syntax::ast::{Parameter, Span, Type};
+use xrack_syntax::builtins::ItemKind;
 
 const MEDIA_SOURCE_FILE: &str = "xr.media_source_file";
 
@@ -93,6 +94,8 @@ impl Module {
             verified: Cell::new(false),
             visual_cache_plan: false,
         };
+        // Convert the legacy textual kind at the module boundary.
+        unsafe { ffi::xrackMlirNormalizeElementKinds(module.raw) };
         module.verify()?;
         module.normalize_element_keys();
         module.verify()?;
@@ -300,8 +303,8 @@ impl Module {
         self.visit_operations(|op| {
             if op.name() == "xr.element"
                 && matches!(
-                    op.attribute("kind"),
-                    Some("MediaPlayer" | "SoundEffect" | "MeshLoader3D")
+                    op.item_kind(),
+                    Some(ItemKind::MediaPlayer | ItemKind::SoundEffect | ItemKind::MeshLoader3D)
                 )
             {
                 let path = map(op)?;
@@ -455,6 +458,16 @@ impl<'m> OperationRef<'m> {
         // Registered operation identifiers are valid UTF-8 and live in the context.
         let name = unsafe { ffi::mlirIdentifierStr(ffi::mlirOperationGetName(self.raw)) };
         std::str::from_utf8(unsafe { bytes(name) }).expect("MLIR operation name is UTF-8")
+    }
+
+    /// The built-in type of an XR element.
+    pub fn item_kind(self) -> Option<ItemKind> {
+        ItemKind::from_builtin_id(unsafe { ffi::xrackMlirGetElementKind(self.raw) })
+    }
+
+    pub fn require_item_kind(self) -> Result<ItemKind, String> {
+        self.item_kind()
+            .ok_or_else(|| format!("{} missing or invalid built-in item kind", self.name()))
     }
 
     pub fn attribute(self, name: &str) -> Option<&'m str> {

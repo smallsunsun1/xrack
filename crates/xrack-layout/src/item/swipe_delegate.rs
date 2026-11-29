@@ -1,4 +1,5 @@
 use crate::{ControlInput, LayoutNode, Point, Rect, Size, Target, TextMeasurer, linear};
+use xrack_runtime::ItemKind;
 use xrack_runtime::{ControlAction, Node, RowKey, SwipeSide};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -51,7 +52,10 @@ impl SwipeDelegateGeometry {
         if !self.actions_available() {
             return None;
         }
-        let content = self.region("SwipeContent").bounds.intersect(self.bounds);
+        let content = self
+            .region(ItemKind::SwipeContent)
+            .bounds
+            .intersect(self.bounds);
         let width = content.width.min(28.0);
         let height = content.height.min(32.0);
         let rect = Rect::new(
@@ -87,10 +91,10 @@ impl SwipeDelegateGeometry {
         self.preview = true;
     }
 
-    pub(crate) fn region(&self, kind: &str) -> Region {
+    pub(crate) fn region(&self, kind: ItemKind) -> Region {
         let bounds = self.bounds;
         let (bounds, clip, enabled) = match kind {
-            "SwipeContent" => (
+            ItemKind::SwipeContent => (
                 Rect {
                     x: bounds.x + self.offset,
                     ..bounds
@@ -98,7 +102,7 @@ impl SwipeDelegateGeometry {
                 bounds,
                 true,
             ),
-            "SwipeLeft" => (
+            ItemKind::SwipeLeft => (
                 Rect {
                     width: self.widths[0],
                     ..bounds
@@ -109,7 +113,7 @@ impl SwipeDelegateGeometry {
                 },
                 self.side == SwipeSide::Left && !self.preview,
             ),
-            "SwipeRight" => {
+            ItemKind::SwipeRight => {
                 let right = bounds.x + bounds.width;
                 (
                     Rect {
@@ -172,7 +176,7 @@ impl SwipeDrag {
     }
 
     fn matches(&self, node: &Node, geometry: &SwipeDelegateGeometry, row: Option<RowKey>) -> bool {
-        node.kind == "SwipeDelegate"
+        node.kind == ItemKind::SwipeDelegate
             && self.target.matches_node(node)
             && node.swipe_side() == self.initial
             && row == self.target.row_key

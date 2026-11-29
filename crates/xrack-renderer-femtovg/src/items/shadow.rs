@@ -7,6 +7,7 @@ use femtovg::{
     Paint, Path, renderer::WGPURenderer,
 };
 use xrack_layout::{LayoutNode, Point, Rect, corner_radii, normalize_radii};
+use xrack_runtime::ItemKind;
 use xrack_runtime::{Brush, Color as UiColor, Node, Value};
 
 // Match the Gaussian chain's device-pixel limit and bound morphology to
@@ -26,7 +27,7 @@ struct Shadow {
 
 impl Shadow {
     fn from_node(node: &Node, scale: f32, inner: bool) -> Option<Self> {
-        if node.kind != "Rectangle" {
+        if node.kind != ItemKind::Rectangle {
             return None;
         }
         let [tint, x, y, blur, spread] = if inner {

@@ -3,6 +3,7 @@ use super::{
     MeasureContext,
 };
 use crate::{ComboGeometry, Rect, grid::Placement};
+use xrack_runtime::ItemKind;
 use xrack_runtime::{ControlAction, combo_editable};
 
 pub(super) struct ComboBox;
@@ -34,9 +35,13 @@ impl Item for ComboBox {
         let empty = Rect::new(cx.bounds.x, cx.bounds.y, 0.0, 0.0);
         Some(cx.control_children(|child| {
             Some(match child.kind {
-                "ComboIndicator" => ControlPartPlacement::Plain(geometry.indicator_bounds(child)),
-                "ComboPopup" => ControlPartPlacement::Plain(empty),
-                "ComboContent" => ControlPartPlacement::Clipped(geometry.label_bounds(direction)),
+                ItemKind::ComboIndicator => {
+                    ControlPartPlacement::Plain(geometry.indicator_bounds(child))
+                }
+                ItemKind::ComboPopup => ControlPartPlacement::Plain(empty),
+                ItemKind::ComboContent => {
+                    ControlPartPlacement::Clipped(geometry.label_bounds(direction))
+                }
                 _ => return None,
             })
         }))

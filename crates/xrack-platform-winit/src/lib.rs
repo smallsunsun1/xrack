@@ -12,6 +12,7 @@ mod frame;
 mod ios;
 #[cfg(target_os = "ios")]
 use ios::file_drop;
+use xrack_runtime::ItemKind;
 mod keyboard;
 mod local_task;
 #[cfg(target_os = "macos")]
@@ -1522,7 +1523,7 @@ impl<C: Component> Application<C> {
                 let activate = match request.action {
                     AccessibleAction::Focus => false,
                     AccessibleAction::Click => true,
-                    AccessibleAction::Expand if entry.kind == "Menu" => true,
+                    AccessibleAction::Expand if entry.kind == ItemKind::Menu => true,
                     _ => return,
                 };
                 if let Some(action) = self.input.accessibility_menu_entry(
@@ -1597,7 +1598,7 @@ impl<C: Component> Application<C> {
         let Some(node) = self.frame.scene().at_path(&target.path) else {
             return;
         };
-        if self.input.menu_open() && node.kind != "Menu" {
+        if self.input.menu_open() && node.kind != ItemKind::Menu {
             return;
         }
         match route {
@@ -1752,7 +1753,7 @@ impl<C: Component> Application<C> {
                                 .action_bounds(action)
                         }
                         ControlAction::PickTumbler { .. }
-                            if matches!(node.kind, "Tumbler" | "PathView") =>
+                            if matches!(node.kind, ItemKind::Tumbler | ItemKind::PathView) =>
                         {
                             item.tumbler.as_ref().and_then(|wheel| {
                                 wheel
@@ -1763,17 +1764,18 @@ impl<C: Component> Application<C> {
                             })
                         }
                         ControlAction::SubmitSearch | ControlAction::ClearSearch
-                            if node.kind == "SearchField" =>
+                            if node.kind == ItemKind::SearchField =>
                         {
                             xrack_layout::SearchGeometry::for_layout(item)
                                 .actions(node)
                                 .find_map(|(rect, candidate)| (candidate == action).then_some(rect))
                         }
-                        ControlAction::SwipeDelegate(_) if node.kind == "SwipeDelegate" => item
-                            .swipe_delegate
-                            .as_deref()
-                            .and_then(xrack_layout::SwipeDelegateGeometry::toggle)
-                            .and_then(|(rect, candidate)| (candidate == action).then_some(rect)),
+                        ControlAction::SwipeDelegate(_) if node.kind == ItemKind::SwipeDelegate => {
+                            item.swipe_delegate
+                                .as_deref()
+                                .and_then(xrack_layout::SwipeDelegateGeometry::toggle)
+                                .and_then(|(rect, candidate)| (candidate == action).then_some(rect))
+                        }
                         _ => None,
                     }
                     .is_some_and(|rect| {
@@ -1806,7 +1808,7 @@ impl<C: Component> Application<C> {
                     match request.action {
                         AccessibleAction::Click if menu.row_enabled(offset) => {
                             self.input.dismiss_choice();
-                            if node.kind != "SearchField" {
+                            if node.kind != ItemKind::SearchField {
                                 self.input.editor = None;
                             }
                             self.apply_control(ControlInput {
@@ -1852,7 +1854,7 @@ impl<C: Component> Application<C> {
                     self.update_editor();
                 }
                 #[cfg(target_os = "ios")]
-                AccessibleAction::CustomAction if kind == "SwipeDelegate" => {
+                AccessibleAction::CustomAction if kind == ItemKind::SwipeDelegate => {
                     if let Some(ActionData::CustomAction(id)) = request.data
                         && let Some((_, side, _)) = accessibility::SWIPE_DELEGATE_ACTIONS
                             .iter()
@@ -1869,7 +1871,9 @@ impl<C: Component> Application<C> {
                     }
                 }
                 #[cfg(target_os = "ios")]
-                AccessibleAction::CustomAction if matches!(kind, "Tab" | "TabButton") => {
+                AccessibleAction::CustomAction
+                    if matches!(kind, ItemKind::Tab | ItemKind::TabButton) =>
+                {
                     if let Some(row) = target.row_key
                         && let Some(ActionData::CustomAction(id)) = request.data
                         && let Some((_, direction, _)) = accessibility::TAB_MOVE_ACTIONS
@@ -1906,7 +1910,9 @@ impl<C: Component> Application<C> {
                         self.request_clipboard(shortcut);
                     }
                 }
-                AccessibleAction::Expand | AccessibleAction::Collapse if kind == "Expander" => {
+                AccessibleAction::Expand | AccessibleAction::Collapse
+                    if kind == ItemKind::Expander =>
+                {
                     let expanded = request.action == AccessibleAction::Expand;
                     let path = target.path.clone();
                     self.input.accessibility_focus(target);
@@ -1915,7 +1921,9 @@ impl<C: Component> Application<C> {
                         action: ControlAction::Expander(expanded),
                     });
                 }
-                AccessibleAction::Expand | AccessibleAction::Collapse if kind == "ListRow" => {
+                AccessibleAction::Expand | AccessibleAction::Collapse
+                    if kind == ItemKind::ListRow =>
+                {
                     if let Some(action) = self.input.tree_row_expansion(
                         self.frame.scene(),
                         layout,
@@ -1927,7 +1935,7 @@ impl<C: Component> Application<C> {
                     }
                 }
                 AccessibleAction::Expand | AccessibleAction::Collapse
-                    if kind == "SwipeDelegate" =>
+                    if kind == ItemKind::SwipeDelegate =>
                 {
                     let expand = request.action == AccessibleAction::Expand;
                     if let Some(action) = self.input.swipe_delegate_accessibility(
@@ -1940,7 +1948,7 @@ impl<C: Component> Application<C> {
                         self.apply_control(action);
                     }
                 }
-                AccessibleAction::Click if kind == "DelayButton" => {
+                AccessibleAction::Click if kind == ItemKind::DelayButton => {
                     if let Some(action) = self.input.accessibility_delay_click(
                         self.frame.scene(),
                         layout,
@@ -2027,12 +2035,12 @@ impl<C: Component> Application<C> {
                             .path
                             .split_last()
                             .filter(|(_, parent)| {
-                                kind == "ListRow"
+                                kind == ItemKind::ListRow
                                     && self
                                         .frame
                                         .scene()
                                         .at_path(parent)
-                                        .is_some_and(|node| node.kind == "GridView")
+                                        .is_some_and(|node| node.kind == ItemKind::GridView)
                             })
                             .and_then(|(_, parent)| {
                                 self.input
@@ -2041,7 +2049,7 @@ impl<C: Component> Application<C> {
                             .unwrap_or_else(|| target.clone());
                         self.input.accessibility_focus(focus);
                     }
-                    if kind == "ComboBox" {
+                    if kind == ItemKind::ComboBox {
                         if self.input.choice_is_open_for(&target.path) {
                             self.input.dismiss_choice();
                         } else {
@@ -2103,7 +2111,7 @@ impl<C: Component> Application<C> {
                     }
                 }
                 AccessibleAction::SetValue
-                    if node.kind == "DoubleSpinBox" && spin_editable(node) =>
+                    if node.kind == ItemKind::DoubleSpinBox && spin_editable(node) =>
                 {
                     let value = match request.data {
                         Some(ActionData::NumericValue(value)) => SpinDecimal::new(value),
@@ -2134,7 +2142,12 @@ impl<C: Component> Application<C> {
                     self.pending_clipboard = None;
                     self.update_editor();
                 }
-                AccessibleAction::SetValue if matches!(kind, "Slider" | "Dial" | "RangeThumb") => {
+                AccessibleAction::SetValue
+                    if matches!(
+                        kind,
+                        ItemKind::Slider | ItemKind::Dial | ItemKind::RangeThumb
+                    ) =>
+                {
                     let value = match request.data {
                         Some(ActionData::NumericValue(value)) => Some(value),
                         Some(ActionData::Value(text)) => text.parse::<f64>().ok(),
@@ -2148,7 +2161,10 @@ impl<C: Component> Application<C> {
                     }
                 }
                 AccessibleAction::Increment | AccessibleAction::Decrement
-                    if matches!(kind, "Slider" | "Dial" | "RangeThumb") =>
+                    if matches!(
+                        kind,
+                        ItemKind::Slider | ItemKind::Dial | ItemKind::RangeThumb
+                    ) =>
                 {
                     self.adjust_range(RangeInput {
                         path: target.path,
@@ -2160,7 +2176,7 @@ impl<C: Component> Application<C> {
                     });
                 }
                 AccessibleAction::Increment | AccessibleAction::Decrement
-                    if matches!(kind, "Tumbler" | "PathView") =>
+                    if matches!(kind, ItemKind::Tumbler | ItemKind::PathView) =>
                 {
                     let wheel = xrack_runtime::Tumbler::from_node(node);
                     let delta = if request.action == AccessibleAction::Increment {
@@ -2176,7 +2192,7 @@ impl<C: Component> Application<C> {
                     }
                 }
                 AccessibleAction::Increment | AccessibleAction::Decrement
-                    if kind == "PageIndicator" =>
+                    if kind == ItemKind::PageIndicator =>
                 {
                     if let Some(index) = xrack_runtime::page_indicator_step(
                         node,
@@ -2207,7 +2223,7 @@ impl<C: Component> Application<C> {
                 | AccessibleAction::ScrollDown
                 | AccessibleAction::ScrollLeft
                 | AccessibleAction::ScrollRight
-                    if kind == "SwipeView" =>
+                    if kind == ItemKind::SwipeView =>
                 {
                     if let Some(index) = layout.at_path(&target.path).and_then(|item| {
                         accessibility::swipe_scroll_selection(request.action, node, item)
@@ -2231,7 +2247,7 @@ impl<C: Component> Application<C> {
                 | AccessibleAction::SetValue
                 | AccessibleAction::Increment
                 | AccessibleAction::Decrement => {
-                    if kind == "ScrollBar" && node.scroll_target.is_none() {
+                    if kind == ItemKind::ScrollBar && node.scroll_target().is_none() {
                         if let Some(action) = accessibility::requested_standalone_scroll(
                             request.action,
                             request.data.as_ref(),
@@ -2454,8 +2470,7 @@ impl<C: Component> Application<C> {
         #[cfg(not(target_os = "ios"))]
         let native_editor = None;
         self.update_page_transitions(scene, layout, Instant::now());
-        self.input
-            .reconcile_with_native_editor(scene, layout, native_editor.as_ref());
+        self.input.reconcile_frame(&frame, native_editor.as_ref());
         if let Some((base, offsets)) = elastic_input
             && offsets != self.input.overscroll_frame()
         {
@@ -2474,8 +2489,7 @@ impl<C: Component> Application<C> {
                     )
                 });
             (scene, layout) = frame.parts();
-            self.input
-                .reconcile_with_native_editor(scene, layout, native_editor.as_ref());
+            self.input.reconcile_frame(&frame, native_editor.as_ref());
         }
         let requested = self.requested_drag_action();
         let drag = self.input.reconcile_drag(scene, layout, requested);
@@ -2489,7 +2503,7 @@ impl<C: Component> Application<C> {
             })
             .map(|event| (self.frame.scene().clone(), event));
         if self.scroll_requests.is_empty() {
-            self.viewport_observers.sync(scene, layout);
+            self.viewport_observers.sync_frame(&frame);
         }
         let previous = self.frame.replace(frame);
         self.flush_swipe_events(Some(&previous));
@@ -2688,7 +2702,7 @@ impl<C: Component> Application<C> {
             });
             if self.hover_pointer.is_some() {
                 let direct = hit
-                    .filter(|(_, node)| node.kind != "TouchArea")
+                    .filter(|(_, node)| node.kind != ItemKind::TouchArea)
                     .and_then(|(_, node)| native_cursor_shape(node.cursor_shape()));
                 if let Some(cursor) =
                     direct.or_else(|| native_cursor_shape(self.hover_observers.cursor_shape()))
@@ -2697,7 +2711,7 @@ impl<C: Component> Application<C> {
                 }
             }
             match hit {
-                Some((_, node)) if node.kind == "ColorPlane" => CursorIcon::Crosshair,
+                Some((_, node)) if node.kind == ItemKind::ColorPlane => CursorIcon::Crosshair,
                 Some((target, node)) if self.pointer_over_text(target, node) => CursorIcon::Text,
                 Some(_) => CursorIcon::Pointer,
                 None => CursorIcon::Default,
@@ -2712,7 +2726,10 @@ impl<C: Component> Application<C> {
         }
         if !matches!(
             node.kind,
-            "ComboBox" | "SearchField" | "SpinBox" | "DoubleSpinBox"
+            ItemKind::ComboBox
+                | ItemKind::SearchField
+                | ItemKind::SpinBox
+                | ItemKind::DoubleSpinBox
         ) {
             return true;
         }
@@ -2725,10 +2742,10 @@ impl<C: Component> Application<C> {
             return false;
         };
         let entry = match node.kind {
-            "ComboBox" => {
+            ItemKind::ComboBox => {
                 ComboGeometry::for_control(node, item.bounds, item.layout_direction).entry
             }
-            "SearchField" => xrack_layout::SearchGeometry::for_layout(item).entry,
+            ItemKind::SearchField => xrack_layout::SearchGeometry::for_layout(item).entry,
             _ => SpinGeometry::for_layout(item, node).text,
         };
         item.map_from_window(point)
@@ -2833,7 +2850,7 @@ impl<C: Component> Application<C> {
         }
         if let Some(target) = &target
             && let Some(node) = self.frame.scene().interactive_at_path(&target.path)
-            && node.kind == "DelayButton"
+            && node.kind == ItemKind::DelayButton
         {
             if node.boolean("checked", false) {
                 self.apply_control(ControlInput {
@@ -2898,20 +2915,27 @@ impl<C: Component> Application<C> {
         }
         let mut dispatched = false;
         if let Some(target) = target {
-            if self
-                .component
-                .dispatch_at(self.frame.scene(), &target.path, "clicked")
-            {
+            let clicked = match self.frame.prepared() {
+                Some(frame) => frame.dispatch(
+                    &mut self.component,
+                    &target,
+                    xrack_runtime::RoutedEvent::Dispatch("clicked"),
+                ),
+                None => self
+                    .component
+                    .dispatch_at(self.frame.scene(), &target.path, "clicked"),
+            };
+            if clicked {
                 self.refresh_scene();
                 dispatched = true;
             }
             if let Some(handle) = double_click
-                && self.frame.scene().row_key_at(&target.path) == target.row_key
+                && target.node_in(self.frame.scene()).is_some()
                 && self
                     .frame
                     .scene()
                     .interactive_at_path(&target.path)
-                    .is_some_and(|node| node.pointer_handle.as_ref() == Some(&handle))
+                    .is_some_and(|node| node.pointer_handle().as_ref() == Some(&handle))
                 && self
                     .component
                     .dispatch_at(self.frame.scene(), &target.path, "double-clicked")
@@ -3254,16 +3278,16 @@ impl<C: Component> Application<C> {
 
     fn publish_focus(&mut self) {
         self.flush_button_press_events();
-        self.input.sync_editor(self.frame.scene());
-        let Some(layout) = self.frame.layout() else {
+        let Some(frame) = self.frame.prepared() else {
+            self.input.sync_editor(self.frame.scene());
             return;
         };
-        let events =
-            self.focus_observers
-                .sync(&self.input, self.frame.scene(), layout, self.focus_active);
-        for event in events {
-            event.apply(&mut self.component, self.frame.scene());
-        }
+        self.focus_observers.publish_frame(
+            &mut self.input,
+            &mut self.component,
+            frame,
+            self.focus_active,
+        );
         if (self.component.scene_dirty()
             || !self.focus_requests.is_empty()
             || !self.scroll_requests.is_empty())
@@ -3351,7 +3375,11 @@ impl<C: Component> Application<C> {
             ) {
                 self.prepare_frame(self.transition_epoch.elapsed());
             } else {
-                self.viewport_observers.sync(self.frame.scene(), layout);
+                if let Some(frame) = self.frame.prepared() {
+                    self.viewport_observers.sync_frame(frame);
+                } else {
+                    self.viewport_observers.sync(self.frame.scene(), layout);
+                }
             }
         }
         let edited_focused = self.apply_focus_and_text_requests();
@@ -3523,7 +3551,10 @@ impl<C: Component> Application<C> {
             && (is_multiline_text_input(node.kind)
                 || combo_editable(node)
                 || spin_editable(node)
-                || matches!(node.kind, "TextInput" | "LineEdit" | "SearchField")
+                || matches!(
+                    node.kind,
+                    ItemKind::TextInput | ItemKind::LineEdit | ItemKind::SearchField
+                )
                 || self.input.table_cell_editing(&target.path))
             && let Some(editor) = self.input.editor.as_ref()
         {
@@ -3649,51 +3680,34 @@ impl<C: Component> Application<C> {
         }
         let mut edited_focused = false;
         for request in self.focus_requests.drain_commands() {
-            let Some(layout) = self.frame.layout() else {
+            use xrack_layout::FrameRequestOutcome;
+            let Some(frame) = self.frame.prepared() else {
                 break;
-            };
-            let request = match request {
-                xrack_runtime::QueuedFocusRequest::Focus(request) => request,
-                xrack_runtime::QueuedFocusRequest::SceneTouch(request) => {
-                    if self.scene_touches.apply(
-                        &mut self.input,
-                        &mut self.component,
-                        self.frame.scene(),
-                        layout,
-                        request,
-                    ) {
-                        self.refresh_scene_touch_frame();
-                    }
-                    continue;
-                }
-
-                xrack_runtime::QueuedFocusRequest::ReplaceText {
-                    target,
-                    replacement,
-                } => {
-                    if let Some(target) = self.input.apply_text_replacement(
-                        &mut self.component,
-                        self.frame.scene(),
-                        layout,
-                        &target,
-                        &replacement,
-                        Instant::now(),
-                    ) {
-                        edited_focused |= self.input.focused.as_ref() == Some(&target);
-                        if self.sync_base_scene() {
-                            self.prepare_frame(self.transition_epoch.elapsed());
-                        }
-                    }
-                    continue;
-                }
             };
             let focused = self.input.focused.clone();
             let was_editing = focused
                 .as_ref()
                 .is_some_and(|target| self.input.table_cell_editing(&target.path));
-            let (command, scrolled) =
-                self.input
-                    .apply_focus_request_with_scroll(self.frame.scene(), layout, request);
+            let (command, scrolled) = match frame.apply_input_request(
+                &mut self.component,
+                &mut self.input,
+                &mut self.scene_touches,
+                request,
+            ) {
+                FrameRequestOutcome::Skipped => continue,
+                FrameRequestOutcome::Focus { command, scrolled } => (command, scrolled),
+                FrameRequestOutcome::SceneTouch => {
+                    self.refresh_scene_touch_frame();
+                    continue;
+                }
+                FrameRequestOutcome::TextEdited { focused } => {
+                    edited_focused |= focused;
+                    if self.sync_base_scene() {
+                        self.prepare_frame(self.transition_epoch.elapsed());
+                    }
+                    continue;
+                }
+            };
             if scrolled {
                 self.sync_base_scene();
                 self.prepare_frame(self.transition_epoch.elapsed());
@@ -3786,7 +3800,7 @@ impl<C: Component> Application<C> {
             return;
         };
         fn accepts_drop(node: &Node) -> bool {
-            node.kind == "DropArea" && node.boolean("accept-files", false)
+            node.kind == ItemKind::DropArea && node.boolean("accept-files", false)
                 || cfg!(target_os = "ios")
                     && (xrack_runtime::is_text_input(node.kind) || combo_editable(node))
                 || node.children.iter().any(accepts_drop)
@@ -3921,7 +3935,9 @@ impl<C: Component> Application<C> {
         let Some(node) = self.frame.scene().at_path(&target.path) else {
             return;
         };
-        if node.kind == "DoubleSpinBox" || node.input_type() == xrack_runtime::InputType::Decimal {
+        if node.kind == ItemKind::DoubleSpinBox
+            || node.input_type() == xrack_runtime::InputType::Decimal
+        {
             edit.value = edit
                 .value
                 .replace(['.', ','], &decimal_separator(node).to_string());
@@ -4047,7 +4063,9 @@ impl<C: Component> Application<C> {
         let Some(node) = self.frame.scene().at_path(&target.path) else {
             return;
         };
-        if node.kind == "DoubleSpinBox" || node.input_type() == xrack_runtime::InputType::Decimal {
+        if node.kind == ItemKind::DoubleSpinBox
+            || node.input_type() == xrack_runtime::InputType::Decimal
+        {
             value = value.replace(['.', ','], &decimal_separator(node).to_string());
         }
         let changes_text = self.input.editor_value(node) != value;
@@ -4107,8 +4125,8 @@ impl<C: Component> Application<C> {
             }
             return;
         }
-        let search =
-            node.kind == "SearchField" || node.input_type() == xrack_runtime::InputType::Search;
+        let search = node.kind == ItemKind::SearchField
+            || node.input_type() == xrack_runtime::InputType::Search;
         let return_key = node.return_key();
         if let Some(reverse) = navigation {
             if !node.keyboard_navigation()
@@ -4131,7 +4149,7 @@ impl<C: Component> Application<C> {
             );
         if matches!(
             node.kind,
-            "TextInput" | "LineEdit" | "TextEdit" | "TextArea"
+            ItemKind::TextInput | ItemKind::LineEdit | ItemKind::TextEdit | ItemKind::TextArea
         ) && !self.component.control_at(
             self.frame.scene(),
             &target.path,
@@ -4142,7 +4160,7 @@ impl<C: Component> Application<C> {
         let submitted = if spin_editable(node) {
             self.commit_spin();
             true
-        } else if node.kind == "SearchField" || combo_editable(node) {
+        } else if node.kind == ItemKind::SearchField || combo_editable(node) {
             let Some(action) = self.frame.layout().and_then(|layout| {
                 self.input
                     .choice_key(self.frame.scene(), layout, ChoiceKey::Accept)
@@ -4818,7 +4836,7 @@ impl<C: Component> Application<C> {
             .frame
             .scene()
             .at_path(&input.path)
-            .is_some_and(|node| node.kind == "SearchField");
+            .is_some_and(|node| node.kind == ItemKind::SearchField);
         let changed = match input.action {
             ControlAction::TextCommand(command) => {
                 self.input.focused.as_ref().is_some_and(|target| {
@@ -4854,7 +4872,7 @@ impl<C: Component> Application<C> {
             .frame
             .scene()
             .at_path(&input.path)
-            .is_some_and(|node| node.list.is_some() || node.kind == "TabBar")
+            .is_some_and(|node| node.list.is_some() || node.kind == ItemKind::TabBar)
         {
             self.relayout();
         } else {
@@ -5405,7 +5423,7 @@ impl<C: Component> Application<C> {
                 .focused
                 .as_ref()
                 .and_then(|target| self.frame.scene().at_path(&target.path))
-                .is_some_and(|node| matches!(node.kind, "TableView" | "TableCell")),
+                .is_some_and(|node| matches!(node.kind, ItemKind::TableView | ItemKind::TableCell)),
             _ => false,
         };
         let shortcut = (self.modifiers.control_key() || self.modifiers.super_key())
@@ -5622,7 +5640,7 @@ impl<C: Component> Application<C> {
             .focused
             .as_ref()
             .and_then(|target| self.frame.scene().at_path(&target.path))
-            .is_some_and(|node| node.kind == "Menu");
+            .is_some_and(|node| node.kind == ItemKind::Menu);
         if !open && (!header || matches!(key, MenuKey::Escape | MenuKey::Home | MenuKey::End)) {
             return false;
         }
@@ -5666,13 +5684,13 @@ impl<C: Component> Application<C> {
             .focused
             .as_ref()
             .and_then(|target| self.frame.scene().at_path(&target.path));
-        let search = focused.is_some_and(|node| node.kind == "SearchField");
+        let search = focused.is_some_and(|node| node.kind == ItemKind::SearchField);
         let editing = search || focused.is_some_and(combo_editable);
         if event.state != ElementState::Pressed {
             return open;
         }
         if !editing
-            && focused.is_some_and(|node| node.kind == "ComboBox")
+            && focused.is_some_and(|node| node.kind == ItemKind::ComboBox)
             && !(self.modifiers.control_key()
                 || self.modifiers.super_key()
                 || self.modifiers.alt_key())
@@ -6032,7 +6050,7 @@ impl<C: Component> Application<C> {
                 .scene()
                 .at_path(&target.path)
                 .is_some_and(|node| {
-                    node.kind != "FocusScope"
+                    node.kind != ItemKind::FocusScope
                         && !self.input.is_text_editor(node, target)
                         && !spin_editable(node)
                 })
@@ -6620,8 +6638,7 @@ impl<C: Component> Application<C> {
                     .frame
                     .scene()
                     .interactive_at_path(&target.path)?
-                    .pointer_handle
-                    .clone()?;
+                    .pointer_handle()?;
                 if previous_click.is_some_and(|(prior, row, previous)| {
                     prior == handle && row == target.row_key && click.follows(&previous)
                 }) {
@@ -7742,15 +7759,13 @@ impl<C: Component> Application<C> {
     fn sync_window_effects(&mut self, now: Instant) {
         let effects = self
             .frame
-            .layout()
-            .map_or_else(WindowEffects::default, |layout| {
-                WindowEffects::collect(self.frame.scene(), layout)
-            });
-        self.timers.sync(now, effects.timers);
-        self.button_animations.sync(effects.button_animations);
-        self.native_dialogs.sync(&effects.dialogs);
-        self.image_playback.sync(now, effects.playback);
-        self.media.sync(effects.media);
+            .prepared()
+            .map_or_else(WindowEffects::default, PreparedFrame::window_effects);
+        self.timers.sync(now, effects.timers());
+        self.button_animations.sync(&effects.button_animations);
+        self.native_dialogs.sync(&effects.dialogs());
+        self.image_playback.sync(now, effects.playback());
+        self.media.sync(effects.media());
     }
 
     fn tick_image_playback(&mut self, now: Instant) {
@@ -7852,8 +7867,15 @@ impl<C: Component> Application<C> {
             return Err("The window is already handling a pointer gesture".into());
         }
         let (id, allowed) = match &action {
-            RecordedAction::Click { id } => (id, &["Button"][..]),
-            RecordedAction::Fill { id, .. } => (id, &["SearchField", "LineEdit", "TextEdit"][..]),
+            RecordedAction::Click { id } => (id, &[ItemKind::Button][..]),
+            RecordedAction::Fill { id, .. } => (
+                id,
+                &[
+                    ItemKind::SearchField,
+                    ItemKind::LineEdit,
+                    ItemKind::TextEdit,
+                ][..],
+            ),
             RecordedAction::Reload { .. } => return Err("Expected a pointer or text action".into()),
         };
         let path = inspector
@@ -8316,7 +8338,7 @@ impl<C: Component> HostedWindow for Application<C> {
         if let Some(id) = self.window_id() {
             return Ok(id);
         }
-        if self.base_scene.kind == "SystemTrayIcon" {
+        if self.base_scene.kind == ItemKind::SystemTrayIcon {
             return Err("use Desktop::register_tray for a SystemTrayIcon component".into());
         }
         #[cfg(not(target_os = "android"))]

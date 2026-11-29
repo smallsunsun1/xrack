@@ -1,4 +1,5 @@
 use crate::*;
+use xrack_runtime::ItemKind;
 use xrack_runtime::{
     GeometryHandle, GeometryMetric, Length, Orientation, Property, ScrollAction, ScrollBarRange,
     ScrollBarStep, ScrollCommandMethod, ViewportHandle,
@@ -110,9 +111,9 @@ impl Handles {
                 let notify = element.handlers.contains_key("scrolled")
                     || element.handlers.contains_key("flicked");
                 let handle = match element.visual {
-                    Visual::Builtin("Flickable" | "Tumbler" | "PathView") => {
-                        ViewportHandle::for_flickable(notify)
-                    }
+                    Visual::Builtin(
+                        ItemKind::Flickable | ItemKind::Tumbler | ItemKind::PathView,
+                    ) => ViewportHandle::for_flickable(notify),
                     _ if notify => ViewportHandle::with_scroll_notifications(),
                     _ => ViewportHandle::default(),
                 };
@@ -340,15 +341,15 @@ impl Instance {
     pub(crate) fn populate_layout_handles(&self, element: &Element, node: &mut Node) -> Result<()> {
         if let Some(handle) = self.0.layout.geometry.get(&element.key) {
             match element.visual {
-                Visual::Builtin(_) => node.geometry_handle = Some(handle.clone()),
-                Visual::Instance { .. } => node.set_instance_geometry_handle(handle.clone()),
+                Visual::Builtin(_) => node.set_geometry_handle(handle),
+                Visual::Instance { .. } => node.set_instance_geometry_handle(handle),
             }
         }
         if let Some(handle) = self.0.layout.viewports.get(&element.key) {
-            node.viewport_handle = Some(handle.clone());
+            node.set_viewport_handle(handle);
         }
         if let Some(target) = &element.scroll_target {
-            node.scroll_target = Some(self.viewport(target)?);
+            node.set_scroll_target(&self.viewport(target)?);
         }
         Ok(())
     }

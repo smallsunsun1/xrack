@@ -4,6 +4,7 @@ use std::{
     hash::{DefaultHasher, Hash, Hasher},
     sync::{Arc, Weak},
 };
+use xrack_runtime::ItemKind;
 
 use xrack_layout::{Interaction, LayoutNode, Target};
 use xrack_runtime::{Node, SceneFeature, Value};
@@ -408,7 +409,7 @@ fn collect_visible_references<'a>(
         return;
     }
     names.extend(node.image_texture_input());
-    if node.kind == "SceneView3D" {
+    if node.kind == ItemKind::SceneView3D {
         names.extend(item_references(node, augment_slots));
     }
     for (_, child, placed) in layout.children_in_paint_order(node) {
@@ -421,7 +422,7 @@ fn source_references<'a>(
     layout: &'a LayoutNode,
     augment_slots: usize,
 ) -> BTreeSet<&'a str> {
-    if node.kind == "SceneView3D" {
+    if node.kind == ItemKind::SceneView3D {
         return item_references(node, augment_slots);
     }
     let mut names = BTreeSet::new();
@@ -596,7 +597,7 @@ impl Renderer {
             if accepted.len() == MAX_SOURCES {
                 break;
             }
-            let size = if source.node.kind == "SceneView3D" {
+            let size = if source.node.kind == ItemKind::SceneView3D {
                 let (_, content, _) = scene_view_content(source.node, source.layout.bounds);
                 let scale = source.layout.world_transform().max_scale() * frame.scale;
                 if content.width <= 0.0
@@ -627,7 +628,7 @@ impl Renderer {
             {
                 continue;
             }
-            let (format, bytes) = if source.node.kind == "SceneView3D" {
+            let (format, bytes) = if source.node.kind == ItemKind::SceneView3D {
                 let format = viewport_format(&self.device, source.node);
                 (format, viewport_bytes(size, format))
             } else {
@@ -663,7 +664,7 @@ impl Renderer {
             }
             let references = source_references(node, layout, augment_slots);
             let mut item_revision = 0;
-            if node.kind == "SceneView3D" || !references.is_empty() {
+            if node.kind == ItemKind::SceneView3D || !references.is_empty() {
                 // Publish only producers already recorded in this frame. A
                 // back edge, including a self reference, sees a missing input.
                 staged_views = true;
@@ -682,7 +683,7 @@ impl Renderer {
                 };
                 self.scene3d.set_item_textures(item_revision, dependencies);
             }
-            if node.kind == "SceneView3D" {
+            if node.kind == ItemKind::SceneView3D {
                 let old = previous_viewports.remove(name);
                 let Some(output) = self.capture_viewport_output(
                     root,

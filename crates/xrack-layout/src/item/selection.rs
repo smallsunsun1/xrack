@@ -4,6 +4,7 @@ use crate::{
     linear::{Axis, measure_replacement_content},
     place_in_direction,
 };
+use xrack_runtime::ItemKind;
 use xrack_runtime::{LayoutDirection, Node, Orientation, group_index};
 
 pub const TAB_LABEL_SIZE: f32 = 14.0;
@@ -59,9 +60,11 @@ fn tab_strip_height(node: &Node, text: &(impl TextMeasurer + ?Sized), baseline: 
 
 pub(crate) fn preferred_tab_view_size(node: &Node, text: &(impl TextMeasurer + ?Sized)) -> Size {
     match (node.kind, node.orientation()) {
-        ("TabBar", Orientation::Horizontal) => Size::new(240.0, tab_strip_height(node, text, 38.0)),
-        ("TabBar", Orientation::Vertical) => Size::new(132.0, 144.0),
-        ("TabWidget", Orientation::Horizontal) => {
+        (ItemKind::TabBar, Orientation::Horizontal) => {
+            Size::new(240.0, tab_strip_height(node, text, 38.0))
+        }
+        (ItemKind::TabBar, Orientation::Vertical) => Size::new(132.0, 144.0),
+        (ItemKind::TabWidget, Orientation::Horizontal) => {
             Size::new(240.0, 102.0 + tab_strip_height(node, text, 34.0))
         }
         _ => Size::new(240.0, 136.0),
@@ -110,7 +113,7 @@ pub(crate) fn tab_bar(
     let cross_extent = axis.other().extent(size);
     let enlarged = text.text_scale() > 1.0;
     let spacing = node.length("spacing").unwrap_or(0.0).max(0.0);
-    let widget = node.kind == "TabWidget";
+    let widget = node.kind == ItemKind::TabWidget;
     let mut sizes: Vec<_> = node
         .children
         .iter()
@@ -260,7 +263,9 @@ pub(crate) fn tab_reveal_offset(
 }
 
 pub(crate) fn radio_title_height(node: &Node, size: f32) -> f32 {
-    if node.kind == "RadioGroup" && node.text("title").is_some_and(|title| !title.is_empty()) {
+    if node.kind == ItemKind::RadioGroup
+        && node.text("title").is_some_and(|title| !title.is_empty())
+    {
         size * 1.4 + 6.0
     } else {
         0.0

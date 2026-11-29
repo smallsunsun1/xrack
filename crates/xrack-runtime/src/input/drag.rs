@@ -1,3 +1,4 @@
+use crate::ItemKind;
 use crate::{KeyModifiers, Length};
 use std::sync::Arc;
 
@@ -64,10 +65,10 @@ impl DragEvent {
     }
 
     #[doc(hidden)]
-    pub fn target_kind(&self) -> &'static str {
+    pub fn target_kind(&self) -> ItemKind {
         match self {
-            Self::Started | Self::Finished(_) => "DragArea",
-            _ => "DropArea",
+            Self::Started | Self::Finished(_) => ItemKind::DragArea,
+            _ => ItemKind::DropArea,
         }
     }
 
@@ -77,6 +78,6 @@ impl DragEvent {
     }
 }
 
-pub fn is_drag_area(kind: &str) -> bool {
-    matches!(kind, "DragArea" | "DropArea")
+pub fn is_drag_area(kind: ItemKind) -> bool {
+    matches!(kind, ItemKind::DragArea | ItemKind::DropArea)
 }

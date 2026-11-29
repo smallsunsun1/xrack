@@ -1,5 +1,6 @@
 use crate::{OperationRef, RepeatRef, ValueRef, scene_children};
 use xrack_syntax::ast::{EnumShape, EnumVariantSchema, Parameter, Type};
+use xrack_syntax::builtins::ItemKind;
 
 pub struct RecordDeclRef<'m> {
     pub name: &'m str,
@@ -114,8 +115,8 @@ pub struct RecordComboRef<'m> {
 impl<'m> RecordComboRef<'m> {
     pub fn from_operation(element: OperationRef<'m>) -> Result<Option<Self>, String> {
         if !matches!(
-            element.attribute("kind"),
-            Some("ComboBox" | "Tumbler" | "PathView")
+            element.item_kind(),
+            Some(ItemKind::ComboBox | ItemKind::Tumbler | ItemKind::PathView)
         ) {
             return Ok(None);
         }
@@ -171,7 +172,7 @@ impl<'m> StandardTableRef<'m> {
             return Err("standard table requires a record model".into());
         };
         let columns = scene_children(table)
-            .filter(|column| column.attribute("kind") == Some("TableColumn"))
+            .filter(|column| column.item_kind() == Some(ItemKind::TableColumn))
             .map(|column| {
                 Ok(StandardTableColumnRef {
                     field: record_role(column, "field")?
@@ -205,7 +206,7 @@ pub struct TreeViewRef<'m> {
 impl<'m> TreeViewRef<'m> {
     pub fn from_operation(tree: OperationRef<'m>) -> Result<Self, String> {
         let row = scene_children(tree)
-            .find(|op| op.attribute("kind") == Some("TreeRow"))
+            .find(|op| op.item_kind() == Some(ItemKind::TreeRow))
             .ok_or("TreeView is missing a row template")?;
         let repeat = RepeatRef::from_operation(
             row.children()

@@ -41,7 +41,7 @@ fn increments_from_mouse_and_keyboard() {
 
 ## 帧准备与布局回归
 
-`FrameCache` 产出 `PreparedFrame`，其中包含最终场景、对应的布局、逻辑视口和代次。桌面、预览和 `UiDriver::prepared_frame()` 都从这份结果读取布局。虚拟视图先布局视口，计算可见行与列，再请求委托内容并放入同一帧。仍需读取组件的事件句柄、行 renderer 和媒体注册归入 `NodeRuntime`，保留旧帧时这些引用仍指向运行时对象。
+`FrameCache` 产出 `PreparedFrame`，其中包含最终场景、对应的布局、逻辑视口和代次。桌面、预览和 `UiDriver::prepared_frame()` 都从这份结果读取布局。虚拟视图先布局视口，计算可见行与列，再请求委托内容并放入同一帧。事件、视口和虚拟化服务由组件实例持有，帧使用可失效的绑定。窗口通过 `PreparedFrame::window_effects()` 获取当前帧的注册，释放组件或替换注册后，旧帧无法继续调度效果。
 
 Attach 性能面板分别报告直接复用布局、用原尺寸重算变换和裁剪、重新布局。虚拟视图的基础场景更换时会重新准备，因为可见行的内容可以依赖组件状态。`prepared_virtual_table_matches_fresh_layout_while_editing_in_both_backends` 用同一份表格场景验证滚动后的编辑、重绘、旋转和列宽变化，并逐次对照全新布局和命中结果。
 
@@ -54,6 +54,8 @@ bazel test //tests:ui_scenario_test
 bazel test //tests:ui_frame_benchmark -c opt --nocache_test_results \
   --test_arg=--nocapture --test_output=all
 ```
+
+macOS CI 跑同一份万行表格的无窗口版本，覆盖 AOT 和解释器。该用例约束每次更新的布局次数、可见行数量和模型扫描、克隆次数，并在日志中记录 CPU 帧准备的 p50、p95 和 p99。托管 runner 上的耗时用于对照趋势。真实 GPU 的离屏结果在下述基准中测量。
 
 基准固定 640×360 逻辑像素、2 倍渲染比例和 10,000 行。每帧滚动并修改一条可见记录。每个后端预热 30 帧，再统计 240 帧。JSON 报告包含 GPU、后端、p50/p95/p99、绑定求值、布局和渲染计数，保存在测试的 `test.outputs/ui-frame-benchmark.json` 中，也会写入测试日志。
 

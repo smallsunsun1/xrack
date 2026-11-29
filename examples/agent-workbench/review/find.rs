@@ -188,10 +188,7 @@ impl Find {
                 )
             };
         let scene = ui.render_shared();
-        if let Some(port) = scene
-            .find(element)
-            .and_then(|node| node.viewport_handle.as_ref())
-        {
+        if let Some(port) = scene.find(element).and_then(|node| node.viewport_handle()) {
             port.request(action);
         }
     }
@@ -300,12 +297,7 @@ mod tests {
         let body = driver.component().get_review_body();
         let start = body.text().find(text).unwrap();
         let end = start + text.len();
-        let focus = driver
-            .node("review-diff")
-            .focus_handle
-            .as_ref()
-            .unwrap()
-            .clone();
+        let focus = driver.node("review-diff").focus_handle().unwrap();
         focus.publish_text_selection(end, start..end, text);
         driver.update(|_| {});
         assert!(driver.menu_shortcut("Primary+F".parse().unwrap()));

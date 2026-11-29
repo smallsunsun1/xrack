@@ -3,6 +3,7 @@ use crate::{
     linear::{AxisInfo, Metrics, Padding, fit_axis, measure as measure_node},
     participates_in_flow,
 };
+use xrack_runtime::ItemKind;
 use xrack_runtime::{GridCellSlot, GridPlanner, GridTrackInput, Node};
 
 struct Cell<'a> {
@@ -70,7 +71,7 @@ fn cells(node: &Node) -> Vec<Cell<'_>> {
         }
     };
     for (index, child) in node.children.iter().enumerate() {
-        if child.kind == "Row" {
+        if child.kind == ItemKind::Row {
             if !child.boolean("visible", true) {
                 continue;
             }
@@ -229,7 +230,7 @@ pub(crate) fn children(
         .children
         .iter()
         .map(|child| {
-            if child.kind == "Row" && child.boolean("visible", true) {
+            if child.kind == ItemKind::Row && child.boolean("visible", true) {
                 Placement {
                     bounds: inner,
                     row_children: Some(RowPlacements::Cells(

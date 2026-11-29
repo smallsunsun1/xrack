@@ -1,5 +1,6 @@
 use crate::{LayoutContext, LayoutNode, Point, Rect, ScrollLayout, TextMeasurer};
 use std::collections::BTreeMap;
+use xrack_runtime::ItemKind;
 use xrack_runtime::{LayoutDirection, Node, Orientation, ScrollBarPolicy, ScrollBarRange, Value};
 
 /// An overlay scroll bar whose track and thumb use the viewport's logical pixels.
@@ -38,10 +39,10 @@ pub(crate) fn attach(scene: &Node, layout: &mut LayoutNode, text: &mut impl Text
         {
             return;
         }
-        if let Some(handle) = &node.viewport_handle {
+        if let Some(handle) = node.viewport_handle() {
             viewports.insert(handle.identity(), path.clone());
         }
-        if node.scroll_target.is_some() {
+        if node.scroll_target().is_some() {
             controls.push((node, path.clone()));
         }
         for (index_in_parent, child, child_layout) in item.children_in_scene_order(node) {
@@ -99,8 +100,8 @@ pub(crate) fn attach(scene: &Node, layout: &mut LayoutNode, text: &mut impl Text
         // exactly the rectangles used for dragging and track paging.
         for (index, part) in node.children.iter().enumerate() {
             let bounds = match part.kind {
-                "ScrollTrack" => geometry.track,
-                "ScrollThumb" => geometry.thumb,
+                ItemKind::ScrollTrack => geometry.track,
+                ItemKind::ScrollThumb => geometry.thumb,
                 _ => continue,
             };
             context.path.push(index);
@@ -123,7 +124,7 @@ fn resolve_attachment(
     layout: &LayoutNode,
     viewports: &BTreeMap<usize, Vec<usize>>,
 ) -> Option<(AttachedScrollBar, bool)> {
-    let target = viewports.get(&node.scroll_target.as_ref()?.identity())?;
+    let target = viewports.get(&node.scroll_target().as_ref()?.identity())?;
     if layout.overlay_index().is_some_and(|overlays| {
         overlays
             .modal
@@ -212,10 +213,10 @@ impl LayoutNode {
     }
 
     pub fn scroll_control_geometry(&self, node: &Node) -> Option<ScrollBarGeometry> {
-        if !self.visible || !matches!(node.kind, "ScrollBar" | "ScrollIndicator") {
+        if !self.visible || !matches!(node.kind, ItemKind::ScrollBar | ItemKind::ScrollIndicator) {
             return None;
         }
-        if node.scroll_target.is_some() {
+        if node.scroll_target().is_some() {
             return self.attached_scroll_geometry();
         }
         standalone_geometry(node, self.bounds, self.layout_direction)
@@ -223,19 +224,19 @@ impl LayoutNode {
 
     /// Bars share the viewport's offsets and do not change content or header layout.
     pub fn scroll_bars(&self, node: &Node) -> impl Iterator<Item = ScrollBarGeometry> {
-        if matches!(node.kind, "ScrollBar" | "ScrollIndicator") {
+        if matches!(node.kind, ItemKind::ScrollBar | ItemKind::ScrollIndicator) {
             return [self.scroll_control_geometry(node), None]
                 .into_iter()
                 .flatten();
         }
-        if node.kind == "Flickable"
+        if node.kind == ItemKind::Flickable
             || !self.visible
             || self.scroll.is_none() && self.scroll_on(Orientation::Horizontal).is_none()
         {
             return [None; 2].into_iter().flatten();
         }
         let viewport = self.scroll_viewport(Orientation::Vertical);
-        if node.kind == "ScrollView" && node.boolean("reserve-scroll-bar-space", false) {
+        if node.kind == ItemKind::ScrollView && node.boolean("reserve-scroll-bar-space", false) {
             let side = (self.bounds.width - viewport.width).max(0.0);
             let bottom = (self.bounds.height - viewport.height).max(0.0);
             let mirrored = self.layout_direction == LayoutDirection::RightToLeft;

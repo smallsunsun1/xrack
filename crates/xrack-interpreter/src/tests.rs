@@ -48,7 +48,7 @@ fn reload_keeps_in_flight_host_state_and_does_not_restart_named_one_shot() {
         .unwrap();
     let now = Instant::now();
     let mut timers = TimerQueue::default();
-    timers.sync(now, &ui.render_shared().timers);
+    timers.sync(now, &ui.render_shared().timers());
     assert!(
         timers
             .next_due(now + Duration::from_millis(1))
@@ -71,7 +71,7 @@ fn reload_keeps_in_flight_host_state_and_does_not_restart_named_one_shot() {
     assert!(ui.scene_dirty());
     let frame = ui.render_shared();
     assert_eq!(frame.text("title"), Some("After"));
-    assert!(frame.timers.is_empty());
+    assert!(frame.timers().is_empty());
     assert_eq!(calls.get(), 1);
 
     // The weak handle captured before reload resolves the new instance.
@@ -930,10 +930,10 @@ fn timer_immediate_and_completed_ticks_observe_running_in_the_right_order() {
         .unwrap();
     let scene = instance.render_shared();
     assert_eq!(scene.children.len(), 1);
-    assert_eq!(scene.timers.len(), 1);
+    assert_eq!(scene.timers().len(), 1);
     let started = Instant::now();
     let mut queue = TimerQueue::default();
-    queue.sync(started, &scene.timers);
+    queue.sync(started, &scene.timers());
     assert!(queue.next_due(started).unwrap().fire());
     assert_eq!(instance.get("events"), Ok(Value::String("R".into())));
     assert!(
@@ -948,7 +948,7 @@ fn timer_immediate_and_completed_ticks_observe_running_in_the_right_order() {
             .fire()
     );
     assert_eq!(instance.get("events"), Ok(Value::String("RS".into())));
-    assert!(instance.render_shared().timers.is_empty());
+    assert!(instance.render_shared().timers().is_empty());
 }
 
 #[test]

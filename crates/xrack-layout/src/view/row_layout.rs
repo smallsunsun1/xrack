@@ -4,6 +4,7 @@ use std::{
     collections::BTreeMap,
     rc::{Rc, Weak},
 };
+use xrack_runtime::ItemKind;
 use xrack_runtime::{Node, RowKey, ScenePlanSlice, SharedNodeIdentity};
 
 const MAX_CACHED_ROWS: usize = 512;
@@ -34,7 +35,7 @@ impl LocalSubtree {
             && (node.opacity() < 1.0
                 || node.animations.contains_key("x")
                 || node.animations.contains_key("y")
-                || node.kind == "Rectangle"
+                || node.kind == ItemKind::Rectangle
                     && node
                         .color("drop-shadow-color")
                         .is_some_and(|color| color.0 & 0xff != 0))
@@ -44,7 +45,10 @@ impl LocalSubtree {
             && !node.children.is_empty()
             && matches!(
                 node.kind,
-                "Rectangle" | "Pane" | "HorizontalLayout" | "VerticalLayout"
+                ItemKind::Rectangle
+                    | ItemKind::Pane
+                    | ItemKind::HorizontalLayout
+                    | ItemKind::VerticalLayout
             )
         {
             Some(Self::Container)
@@ -1667,18 +1671,18 @@ fn scroll_child(node: &Node, budget: &mut usize) -> bool {
     // views, embedded viewports and overlays still resolve their own geometry.
     matches!(
         node.kind,
-        "Empty"
-            | "Rectangle"
-            | "Pane"
-            | "HorizontalLayout"
-            | "VerticalLayout"
-            | "Label"
-            | "Text"
-            | "StyledText"
-            | "Image"
-            | "Path"
-            | "Button"
-            | "ButtonContent"
+        ItemKind::Empty
+            | ItemKind::Rectangle
+            | ItemKind::Pane
+            | ItemKind::HorizontalLayout
+            | ItemKind::VerticalLayout
+            | ItemKind::Label
+            | ItemKind::Text
+            | ItemKind::StyledText
+            | ItemKind::Image
+            | ItemKind::Path
+            | ItemKind::Button
+            | ItemKind::ButtonContent
     ) && node.list.is_none()
         && !node.boolean("clip", false)
         && !node.scene_texture_only()
@@ -1696,22 +1700,22 @@ pub(crate) fn cacheable(node: &Node) -> bool {
     !node.scene_texture_only()
         && matches!(
             node.kind,
-            "ListRow"
-                | "TableCell"
-                | "Row"
-                | "Column"
-                | "HorizontalLayout"
-                | "VerticalLayout"
-                | "GridLayout"
-                | "Rectangle"
-                | "Text"
-                | "Label"
-                | "Image"
-                | "Button"
-                | "CheckBox"
-                | "Switch"
-                | "SwitchThumb"
-                | "ToggleIndicator"
+            ItemKind::ListRow
+                | ItemKind::TableCell
+                | ItemKind::Row
+                | ItemKind::Column
+                | ItemKind::HorizontalLayout
+                | ItemKind::VerticalLayout
+                | ItemKind::GridLayout
+                | ItemKind::Rectangle
+                | ItemKind::Text
+                | ItemKind::Label
+                | ItemKind::Image
+                | ItemKind::Button
+                | ItemKind::CheckBox
+                | ItemKind::Switch
+                | ItemKind::SwitchThumb
+                | ItemKind::ToggleIndicator
         )
         && node.list.is_none()
         && !node.boolean("clip", false)

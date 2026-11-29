@@ -1,5 +1,6 @@
 use crate::{Rect, Size, TextMeasurer, dimension, flow, participates_in_flow};
 use std::collections::{HashMap, hash_map::Entry};
+use xrack_runtime::ItemKind;
 use xrack_runtime::{
     ControlAction, CrossAxisAlignment, DialogCommand, DialogRole, LayoutAlignment, Node, RowKey,
     SharedNodeIdentity, Value, dialog_button_action, is_modal_overlay, is_pane,
@@ -137,8 +138,8 @@ pub(crate) fn measure_replacement_content(
     size
 }
 
-fn legacy_box(kind: &str) -> bool {
-    matches!(kind, "HorizontalBox" | "VerticalBox")
+fn legacy_box(kind: ItemKind) -> bool {
+    matches!(kind, ItemKind::HorizontalBox | ItemKind::VerticalBox)
 }
 
 pub(crate) struct Padding {
@@ -151,10 +152,12 @@ pub(crate) struct Padding {
 impl Padding {
     pub(crate) fn read(node: &Node) -> Self {
         let default = match node.kind {
-            "ToolBar" => 6.0,
-            "GroupBox" | "Expander" => dimension(node, "content-padding").unwrap_or(12.0),
-            "PopupWindow" => 12.0,
-            "Pane" | "ControlFrame" => 12.0,
+            ItemKind::ToolBar => 6.0,
+            ItemKind::GroupBox | ItemKind::Expander => {
+                dimension(node, "content-padding").unwrap_or(12.0)
+            }
+            ItemKind::PopupWindow => 12.0,
+            ItemKind::Pane | ItemKind::ControlFrame => 12.0,
             kind if is_modal_overlay(kind) => 16.0,
             _ => 0.0,
         };
@@ -479,7 +482,7 @@ pub(crate) fn measure(node: &Node, available: Size, text: &mut impl TextMeasurer
 fn reflows_at_width(node: &Node) -> bool {
     flow::uses_flow(node)
         || crate::label::reflows_at_width(node)
-        || (is_pane(node.kind) || matches!(node.kind, "Loader" | "LoaderCandidate"))
+        || (is_pane(node.kind) || matches!(node.kind, ItemKind::Loader | ItemKind::LoaderCandidate))
             && node.children.iter().any(reflows_at_width)
 }
 
@@ -506,8 +509,8 @@ pub(crate) fn fill_size_with_fixed_cross_axis(
     text: &mut impl TextMeasurer,
 ) -> Option<Size> {
     let axis = match node.kind {
-        "HorizontalLayout" => Axis::Horizontal,
-        "VerticalLayout" => Axis::Vertical,
+        ItemKind::HorizontalLayout => Axis::Horizontal,
+        ItemKind::VerticalLayout => Axis::Vertical,
         _ => return None,
     };
     let cross = axis.other();
@@ -566,8 +569,11 @@ pub(crate) fn fill_size_with_fixed_cross_axis(
     })
 }
 
-fn geometry_primitive(kind: &str) -> bool {
-    matches!(kind, "Rectangle" | "Path" | "TouchArea")
+fn geometry_primitive(kind: ItemKind) -> bool {
+    matches!(
+        kind,
+        ItemKind::Rectangle | ItemKind::Path | ItemKind::TouchArea
+    )
 }
 
 pub(crate) fn measure_with_width(
@@ -604,7 +610,11 @@ fn measure_linear_container(
     assigned_width: Option<f32>,
     text: &mut impl TextMeasurer,
 ) -> Metrics {
-    if !matches!(node.kind, "HorizontalLayout" | "VerticalLayout") || node.children.is_empty() {
+    if !matches!(
+        node.kind,
+        ItemKind::HorizontalLayout | ItemKind::VerticalLayout
+    ) || node.children.is_empty()
+    {
         return compute_measurement(node, reference, assigned_width, text);
     }
     let Some(cache) = text.frame_intrinsic_measurements() else {
@@ -788,7 +798,7 @@ pub(crate) fn measure_axis(
     cross.preferred += cross_extra;
     cross.max += cross_extra;
     if group_title > 0.0 {
-        let decoration = if node.group_checkable() || node.kind == "Expander" {
+        let decoration = if node.group_checkable() || node.kind == ItemKind::Expander {
             31.0
         } else {
             0.0
@@ -832,10 +842,10 @@ pub(crate) fn measure_axis(
     if count == 0 {
         cross.stretch = 1.0;
     }
-    if node.kind == "MenuBar" {
+    if node.kind == ItemKind::MenuBar {
         cross = AxisInfo::fixed(cross.preferred.max(32.0));
     }
-    if node.kind == "ToolBar" {
+    if node.kind == ItemKind::ToolBar {
         cross.max = cross.preferred.max(cross.min);
         cross.stretch = 0.0;
     }
@@ -887,10 +897,10 @@ pub(crate) fn intrinsic_metrics(
 pub(crate) fn layout_alignment(node: &Node) -> LayoutAlignment {
     match node.properties.get("alignment") {
         Some(Value::LayoutAlignment(value)) => *value,
-        _ if node.kind == "DialogButtonBox" => LayoutAlignment::End,
+        _ if node.kind == ItemKind::DialogButtonBox => LayoutAlignment::End,
         _ if matches!(
             node.kind,
-            "MenuBar" | "FlowLayout" | "FlexboxLayout" | "ToolBar"
+            ItemKind::MenuBar | ItemKind::FlowLayout | ItemKind::FlexboxLayout | ItemKind::ToolBar
         ) =>
         {
             LayoutAlignment::Start
@@ -1173,9 +1183,9 @@ pub(crate) fn children(
 
 pub(crate) fn spacing(node: &Node) -> f32 {
     dimension(node, "spacing").unwrap_or(match node.kind {
-        "ToolBar" => 6.0,
-        "TimePicker" | "DialogButtonBox" | "PopupWindow" => 8.0,
-        "GroupBox" | "Expander" => 8.0,
+        ItemKind::ToolBar => 6.0,
+        ItemKind::TimePicker | ItemKind::DialogButtonBox | ItemKind::PopupWindow => 8.0,
+        ItemKind::GroupBox | ItemKind::Expander => 8.0,
         kind if is_modal_overlay(kind) => 8.0,
         _ => 0.0,
     })
@@ -1183,7 +1193,7 @@ pub(crate) fn spacing(node: &Node) -> f32 {
 
 pub(crate) fn item_order(parent: &Node, child: &Node) -> i64 {
     child.int("layout-order").unwrap_or_else(|| {
-        if parent.kind != "DialogButtonBox" {
+        if parent.kind != ItemKind::DialogButtonBox {
             return 0;
         }
         match dialog_button_action(child) {
@@ -1209,5 +1219,5 @@ fn linear_child(parent: &Node, child: &Node) -> bool {
         return false;
     }
     participates_in_flow(child)
-        || (parent.kind == "MenuBar" && child.kind == "Menu" && child.is_visible())
+        || (parent.kind == ItemKind::MenuBar && child.kind == ItemKind::Menu && child.is_visible())
 }

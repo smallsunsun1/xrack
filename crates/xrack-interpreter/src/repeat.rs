@@ -1,5 +1,6 @@
 use crate::*;
 use std::{cell::OnceCell, ops::Range, rc::Weak};
+use xrack_runtime::ItemKind;
 use xrack_runtime::{
     ComponentRepeater, Length, ListMetrics, ListModel, ListRowLocator, ListRowRenderer,
     ListSectionProjection, Property, RecordValue, Repeater, RowContext, RowHeightProjection,
@@ -236,6 +237,7 @@ pub(crate) struct RowScope {
     pub index: Option<String>,
     pub context: RowContext<Value>,
     pub sampled: bool,
+    pub mounted: bool,
 }
 
 #[derive(Default)]
@@ -348,7 +350,7 @@ impl RepeatState {
             .ok_or_else(|| Error::Invalid("missing repeated template".into()))?;
         let allocate = |context| Self::allocate_row(owner, template, repeat, context);
         if !repeat.uses_row_identity {
-            let column_window = matches!(template.visual, Visual::Builtin("TableRow"))
+            let column_window = matches!(template.visual, Visual::Builtin(ItemKind::TableRow))
                 .then(|| self.display_rows.column_window(columns));
             return self.display_rows.try_render_resolved_indices(
                 model,
@@ -406,6 +408,7 @@ impl RepeatState {
                 index: repeat.index.clone(),
                 context,
                 sampled: false,
+                mounted: repeat.uses_row_identity,
             },
         )
     }
@@ -849,31 +852,31 @@ impl Instance {
             state.list_selection.populate_list_scene(node, &rows);
         }
         if node.boolean("typeahead-enabled", view.typeahead_field.is_some()) {
-            node.list_text_search = list_text_search(view, &model);
+            node.set_list_text_search(list_text_search(view, &model));
         }
         if self.definition().key_scroll_targets.contains(&view.key) {
             if let (Some(field), Some(Model::Records(records))) =
                 (view.row_key_field.clone(), model.source.as_deref())
             {
-                node.row_locator = model.clone().locator().map(|locator| {
+                node.set_row_locator(model.clone().locator().map(|locator| {
                     locator.with_business_keys(
                         state.selection_keys().clone(),
                         Rc::new(records.model().clone()),
                         model.positions().cloned(),
                         move |row| list_key(row, &field),
                     )
-                });
+                }));
             }
         } else if self.definition().source_scroll_targets.contains(&view.key)
             || node.boolean("preserve-scroll-anchor", false)
             || node.boolean("drag-auto-scroll", false)
             || node.boolean("movable-rows", false)
         {
-            node.row_locator = model.locator();
+            node.set_row_locator(model.locator());
         }
-        node.list_row_renderer = Some(state.renderer(self, view));
+        node.set_list_row_renderer(state.renderer(self, view));
         if view.section_header.is_some() {
-            node.list_section_renderer = Some(
+            node.set_list_section_renderer(
                 state
                     .section_renderer
                     .get_or_init(|| {
@@ -910,7 +913,7 @@ impl Instance {
             );
         }
         state.tree_state().populate_scene(node, tree);
-        node.list_row_renderer = Some(state.renderer(self, view));
+        node.set_list_row_renderer(state.renderer(self, view));
         Ok(())
     }
 
@@ -1010,12 +1013,12 @@ impl Element {
         matches!(
             self.visual,
             Visual::Builtin(
-                "ListView"
-                    | "GridView"
-                    | "StandardListView"
-                    | "TableView"
-                    | "StandardTableView"
-                    | "TreeView"
+                ItemKind::ListView
+                    | ItemKind::GridView
+                    | ItemKind::StandardListView
+                    | ItemKind::TableView
+                    | ItemKind::StandardTableView
+                    | ItemKind::TreeView
             )
         )
     }
@@ -1023,7 +1026,7 @@ impl Element {
     pub(crate) fn empty_state(&self) -> Option<&Element> {
         self.children
             .iter()
-            .find(|child| matches!(child.visual, Visual::Builtin("EmptyState")))
+            .find(|child| matches!(child.visual, Visual::Builtin(ItemKind::EmptyState)))
     }
 
     fn view_source(&self) -> Option<(&Element, &Expr)> {

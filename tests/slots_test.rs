@@ -1,5 +1,6 @@
 use xrack_layout::{ActivationKey, Interaction, Point, Size, SliderKey, TextMeasurer, layout};
 use xrack_runtime::Component;
+use xrack_runtime::ItemKind;
 
 const SOURCE: &str = include_str!("../examples/slots/slots.xr");
 
@@ -24,10 +25,10 @@ fn supplied_content_uses_caller_bindings_and_keeps_control_interaction() {
         assert_eq!(panel.children[0].text("text"), Some("Audio settings"));
         let body = &panel.children[1];
         assert_eq!(body.children[0].text("text"), Some("Volume 40"));
-        assert_eq!(body.children[1].kind, "Button");
-        assert_eq!(body.children[1].children[0].kind, "ButtonContent");
-        assert_eq!(body.children[2].kind, "Slider");
-        assert_eq!(body.children[2].children[0].kind, "SliderHandle");
+        assert_eq!(body.children[1].kind, ItemKind::Button);
+        assert_eq!(body.children[1].children[0].kind, ItemKind::ButtonContent);
+        assert_eq!(body.children[2].kind, ItemKind::Slider);
+        assert_eq!(body.children[2].children[0].kind, ItemKind::SliderHandle);
         let frame = layout(&scene, Size::new(480.0, 270.0), &mut Text);
         input.focus_next(&scene, &frame, false);
         assert_eq!(input.focused.as_ref().unwrap().element_id(), Some("apply"));
@@ -384,9 +385,9 @@ fn standalone_mlir_globals_follow_source_structure_and_callback_rules() {
         "{source_error}"
     );
 
-    let root = r#"kind = "Rectangle"}> ({"#;
-    let child = r#"kind = "Rectangle"}> ({
-        "xr.element"() <{id = "", kind = "Label"}> ({
+    let root = r#"kind = #xr.item_kind<Rectangle>}> ({"#;
+    let child = r#"kind = #xr.item_kind<Rectangle>}> ({
+        "xr.element"() <{id = "", kind = #xr.item_kind<Label>}> ({
           "xr.end"() : () -> ()
         }) : () -> ()"#;
     for (invalid, message) in [
@@ -398,7 +399,7 @@ fn standalone_mlir_globals_follow_source_structure_and_callback_rules() {
             alias_error,
         ),
         (
-            raw.replacen(root, r#"kind = "Window"}> ({"#, 1),
+            raw.replacen(root, r#"kind = #xr.item_kind<Window>}> ({"#, 1),
             "global requires an empty Rectangle root",
         ),
         (
@@ -876,7 +877,10 @@ fn mlir_requires_a_switch_parent_for_the_thumb_slot() {
         .to_mlir();
     let valid = xrack_compiler::prepare_mlir_preview(&ir, "switch-slot.mlir").unwrap();
     assert_eq!(valid.components, ["X"]);
-    let wrong_owner = ir.replace("kind = \"Switch\"", "kind = \"CheckBox\"");
+    let wrong_owner = ir.replace(
+        "kind = #xr.item_kind<Switch>",
+        "kind = #xr.item_kind<CheckBox>",
+    );
     assert_ne!(wrong_owner, ir);
     let error = xrack_compiler::prepare_mlir_preview(&wrong_owner, "switch-slot.mlir")
         .err()

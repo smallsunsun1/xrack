@@ -1,6 +1,7 @@
 use super::{ArrangeContext, Item, ItemPaint, MeasureContext};
 use crate::{Size, grid::Placement, progress_fill_bounds, table::PaneClip};
 use std::rc::Rc;
+use xrack_runtime::ItemKind;
 use xrack_runtime::{IndicatorState, Node, indicator_state};
 
 pub(super) fn indicator_paint(node: &Node) -> ItemPaint {
@@ -42,8 +43,8 @@ impl Item for Progress {
                 .iter()
                 .map(|child| {
                     Placement::plain(match child.kind {
-                        "ProgressTrack" => cx.bounds,
-                        "ProgressFill" => fill,
+                        ItemKind::ProgressTrack => cx.bounds,
+                        ItemKind::ProgressFill => fill,
                         _ => cx.layout.absolute_child(child, cx.bounds),
                     })
                 })

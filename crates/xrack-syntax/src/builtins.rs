@@ -1,190 +1,311 @@
 //! Shared names and signatures for the XR UI standard library.
 
 pub fn push_button(kind: &str) -> bool {
-    matches!(kind, "Button" | "ToolButton" | "RoundButton")
+    ItemKind::from_name(kind).is_some_and(ItemKind::is_push_button)
 }
 
 pub fn button_group_member(kind: &str) -> bool {
-    push_button(kind) || matches!(kind, "RadioButton" | "CheckBox" | "Switch")
+    ItemKind::from_name(kind).is_some_and(item_button_group_member)
+}
+
+pub fn item_button_group_member(kind: ItemKind) -> bool {
+    kind.is_push_button()
+        || matches!(
+            kind,
+            ItemKind::RadioButton | ItemKind::CheckBox | ItemKind::Switch
+        )
+}
+
+// Used by the compiler, interpreter, and runtime. Internal scene nodes
+// are intentionally excluded from the language's built-in vocabulary.
+macro_rules! item_kinds {
+    (builtins [$($builtin:ident = $id:literal),+ $(,)?], internal [$($internal:ident),+ $(,)?] $(,)?) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub enum ItemKind {
+            $($builtin,)+
+            $($internal,)+
+            /// A name supplied by a caller constructing a scene node directly.
+            Other(&'static str),
+        }
+
+        impl ItemKind {
+            pub const BUILTINS: &'static [Self] = &[$(Self::$builtin,)+];
+
+            /// Stable ID used by the XR dialect. New built-ins get a new ID.
+            pub const fn builtin_id(self) -> Option<u32> {
+                match self {
+                    $(Self::$builtin => Some($id),)+
+                    _ => None,
+                }
+            }
+
+            pub const fn from_builtin_id(id: u32) -> Option<Self> {
+                match id {
+                    $($id => Some(Self::$builtin),)+
+                    _ => None,
+                }
+            }
+
+            pub fn from_builtin_name(name: &str) -> Option<Self> {
+                match name {
+                    $(stringify!($builtin) => Some(Self::$builtin),)+
+                    _ => None,
+                }
+            }
+
+            pub fn from_name(name: &str) -> Option<Self> {
+                match name {
+                    $(stringify!($internal) => Some(Self::$internal),)+
+                    name => Self::from_builtin_name(name),
+                }
+            }
+
+            pub const fn name(self) -> &'static str {
+                match self {
+                    $(Self::$builtin => stringify!($builtin),)+
+                    $(Self::$internal => stringify!($internal),)+
+                    Self::Other(name) => name,
+                }
+            }
+        }
+    };
+}
+
+item_kinds! {
+    builtins [
+        Action = 1,
+        ActionGroup = 2,
+        AnimatedImage = 3,
+        ApplicationWindow = 4,
+        BusyIndicator = 5,
+        Button = 6,
+        ButtonContent = 7,
+        ButtonGroup = 8,
+        Calendar = 9,
+        CheckBox = 10,
+        ColorPickerPopup = 11,
+        CustomRender = 12,
+        CustomItem = 13,
+        SceneView3D = 14,
+        MeshLoader3D = 15,
+        ComboBox = 16,
+        ComboContent = 17,
+        ComboIndicator = 18,
+        ComboOption = 19,
+        ComboPopup = 20,
+        ContextMenuArea = 21,
+        ControlFrame = 22,
+        DatePickerPopup = 23,
+        DayCell = 24,
+        DayOfWeekRow = 25,
+        DelayButton = 26,
+        Dial = 27,
+        Dialog = 28,
+        DialogButton = 29,
+        DialogButtonBox = 30,
+        DoubleSpinBox = 31,
+        DragArea = 32,
+        Drawer = 33,
+        DropArea = 34,
+        FileDialog = 35,
+        FlexboxLayout = 36,
+        EmptyState = 37,
+        Expander = 38,
+        Flickable = 39,
+        FlowLayout = 40,
+        FocusScope = 41,
+        FontPickerPopup = 42,
+        GridLayout = 43,
+        GridView = 44,
+        GroupBox = 45,
+        HorizontalBox = 46,
+        HorizontalLayout = 47,
+        HoverHandler = 48,
+        Image = 49,
+        Label = 50,
+        LineEdit = 51,
+        ListView = 52,
+        Loader = 53,
+        MediaPlayer = 54,
+        SoundEffect = 55,
+        Menu = 56,
+        MenuBar = 57,
+        MenuItem = 58,
+        MenuSeparator = 59,
+        MessageDialog = 60,
+        MonthGrid = 61,
+        Page = 62,
+        PageFooter = 63,
+        PageHeader = 64,
+        PageIndicator = 65,
+        Pane = 66,
+        Path = 67,
+        PathView = 68,
+        PathViewOption = 69,
+        PopupWindow = 70,
+        ProgressFill = 71,
+        ProgressIndicator = 72,
+        ProgressTrack = 73,
+        RadioButton = 74,
+        RadioGroup = 75,
+        RangeLowerHandle = 76,
+        RangeSlider = 77,
+        RangeUpperHandle = 78,
+        Rectangle = 79,
+        RoundButton = 80,
+        Row = 81,
+        ScaleRotateGestureHandler = 82,
+        ScrollBar = 83,
+        ScrollIndicator = 84,
+        ScrollTrack = 85,
+        ScrollThumb = 86,
+        ScrollView = 87,
+        SearchField = 88,
+        SelectionEndHandle = 89,
+        SelectionStartHandle = 90,
+        SecondaryWindow = 91,
+        SectionHeader = 92,
+        Shortcut = 93,
+        Slider = 94,
+        SliderHandle = 95,
+        SpinBox = 96,
+        SpinDownIndicator = 97,
+        SpinUpIndicator = 98,
+        Spinner = 99,
+        SplitHandle = 100,
+        SplitView = 101,
+        StackItem = 102,
+        StackLayout = 103,
+        StackPage = 104,
+        StackView = 105,
+        StandardButton = 106,
+        StandardListView = 107,
+        StandardTableView = 108,
+        StyledText = 109,
+        SwipeContent = 110,
+        SwipeDelegate = 111,
+        SwipeGestureHandler = 112,
+        SwipeLeft = 113,
+        SwipePage = 114,
+        SwipeRight = 115,
+        SwipeView = 116,
+        Switch = 117,
+        SwitchThumb = 118,
+        SystemTrayIcon = 119,
+        Tab = 120,
+        TabBar = 121,
+        TabButton = 122,
+        TabWidget = 123,
+        TableCell = 124,
+        TableColumn = 125,
+        TableRow = 126,
+        TableView = 127,
+        Text = 128,
+        TextArea = 129,
+        TextEdit = 130,
+        TextInput = 131,
+        TimePicker = 132,
+        TimePickerPopup = 133,
+        Timer = 134,
+        FrameAnimation = 135,
+        ToggleIndicator = 136,
+        ToolBar = 137,
+        ToolButton = 138,
+        ToolSeparator = 139,
+        Tooltip = 140,
+        TouchArea = 141,
+        TreeCell = 142,
+        TreeDisclosure = 143,
+        TreeRow = 144,
+        TreeView = 145,
+        Tumbler = 146,
+        TumblerOption = 147,
+        VerticalBox = 148,
+        DynamicContainer = 149,
+        VerticalLayout = 150,
+        WeekNumberColumn = 151,
+        WheelHandler = 152,
+        Window = 153,
+        WindowMoveArea = 154,
+    ],
+    internal [
+        CalendarCells,
+        Column,
+        ItemDelegate,
+        CheckDelegate,
+        RadioDelegate,
+        SwitchDelegate,
+        ScrollBarTrack,
+        ScrollBarThumb,
+        ColorPlane,
+        ColorPreview,
+        Empty,
+        ListRow,
+        LoaderCandidate,
+        RangeThumb,
+        StandardListItem,
+    ],
+}
+
+impl ItemKind {
+    pub const fn is_push_button(self) -> bool {
+        matches!(self, Self::Button | Self::ToolButton | Self::RoundButton)
+    }
+
+    pub const fn is_navigation_group(self) -> bool {
+        matches!(
+            self,
+            Self::TabBar | Self::TabWidget | Self::SwipeView | Self::StackLayout
+        )
+    }
+
+    pub const fn is_navigation_option(self) -> bool {
+        matches!(
+            self,
+            Self::TabButton | Self::Tab | Self::SwipePage | Self::StackItem
+        )
+    }
+}
+
+impl From<&'static str> for ItemKind {
+    fn from(name: &'static str) -> Self {
+        Self::from_name(name).unwrap_or(Self::Other(name))
+    }
+}
+
+impl PartialEq<&str> for ItemKind {
+    fn eq(&self, name: &&str) -> bool {
+        self.name() == *name
+    }
+}
+
+impl PartialEq<ItemKind> for &str {
+    fn eq(&self, kind: &ItemKind) -> bool {
+        kind == self
+    }
+}
+
+impl std::fmt::Display for ItemKind {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.name())
+    }
 }
 
 /// Canonical spellings of built-in elements, including the base of each delegate.
 pub fn builtin_element(name: &str) -> Option<&'static str> {
-    macro_rules! elements {
-        ($($element:literal),+ $(,)?) => {
-            match name {
-                $($element => Some($element),)+
-                _ => None,
-            }
-        };
-    }
-    elements!(
-        "Action",
-        "ActionGroup",
-        "AnimatedImage",
-        "ApplicationWindow",
-        "BusyIndicator",
-        "Button",
-        "ButtonContent",
-        "ButtonGroup",
-        "Calendar",
-        "CheckBox",
-        "ColorPickerPopup",
-        "CustomRender",
-        "CustomItem",
-        "SceneView3D",
-        "MeshLoader3D",
-        "ComboBox",
-        "ComboContent",
-        "ComboIndicator",
-        "ComboOption",
-        "ComboPopup",
-        "ContextMenuArea",
-        "ControlFrame",
-        "DatePickerPopup",
-        "DayCell",
-        "DayOfWeekRow",
-        "DelayButton",
-        "Dial",
-        "Dialog",
-        "DialogButton",
-        "DialogButtonBox",
-        "DoubleSpinBox",
-        "DragArea",
-        "Drawer",
-        "DropArea",
-        "FileDialog",
-        "FlexboxLayout",
-        "EmptyState",
-        "Expander",
-        "Flickable",
-        "FlowLayout",
-        "FocusScope",
-        "FontPickerPopup",
-        "GridLayout",
-        "GridView",
-        "GroupBox",
-        "HorizontalBox",
-        "HorizontalLayout",
-        "HoverHandler",
-        "Image",
-        "Label",
-        "LineEdit",
-        "ListView",
-        "Loader",
-        "MediaPlayer",
-        "SoundEffect",
-        "Menu",
-        "MenuBar",
-        "MenuItem",
-        "MenuSeparator",
-        "MessageDialog",
-        "MonthGrid",
-        "Page",
-        "PageFooter",
-        "PageHeader",
-        "PageIndicator",
-        "Pane",
-        "Path",
-        "PathView",
-        "PathViewOption",
-        "PopupWindow",
-        "ProgressFill",
-        "ProgressIndicator",
-        "ProgressTrack",
-        "RadioButton",
-        "RadioGroup",
-        "RangeLowerHandle",
-        "RangeSlider",
-        "RangeUpperHandle",
-        "Rectangle",
-        "RoundButton",
-        "Row",
-        "ScaleRotateGestureHandler",
-        "ScrollBar",
-        "ScrollIndicator",
-        "ScrollTrack",
-        "ScrollThumb",
-        "ScrollView",
-        "SearchField",
-        "SelectionEndHandle",
-        "SelectionStartHandle",
-        "SecondaryWindow",
-        "SectionHeader",
-        "Shortcut",
-        "Slider",
-        "SliderHandle",
-        "SpinBox",
-        "SpinDownIndicator",
-        "SpinUpIndicator",
-        "Spinner",
-        "SplitHandle",
-        "SplitView",
-        "StackItem",
-        "StackLayout",
-        "StackPage",
-        "StackView",
-        "StandardButton",
-        "StandardListView",
-        "StandardTableView",
-        "StyledText",
-        "SwipeContent",
-        "SwipeDelegate",
-        "SwipeGestureHandler",
-        "SwipeLeft",
-        "SwipePage",
-        "SwipeRight",
-        "SwipeView",
-        "Switch",
-        "SwitchThumb",
-        "SystemTrayIcon",
-        "Tab",
-        "TabBar",
-        "TabButton",
-        "TabWidget",
-        "TableCell",
-        "TableColumn",
-        "TableRow",
-        "TableView",
-        "Text",
-        "TextArea",
-        "TextEdit",
-        "TextInput",
-        "TimePicker",
-        "TimePickerPopup",
-        "Timer",
-        "FrameAnimation",
-        "ToggleIndicator",
-        "ToolBar",
-        "ToolButton",
-        "ToolSeparator",
-        "Tooltip",
-        "TouchArea",
-        "TreeCell",
-        "TreeDisclosure",
-        "TreeRow",
-        "TreeView",
-        "Tumbler",
-        "TumblerOption",
-        "VerticalBox",
-        "DynamicContainer",
-        "VerticalLayout",
-        "WeekNumberColumn",
-        "WheelHandler",
-        "Window",
-        "WindowMoveArea",
-    )
+    ItemKind::from_builtin_name(name).map(ItemKind::name)
 }
 
 /// Logical start and end artwork slots for a table's selection range.
-pub const TABLE_SELECTION_PARTS: [&str; 2] = ["SelectionStartHandle", "SelectionEndHandle"];
+pub const TABLE_SELECTION_PARTS: [ItemKind; 2] =
+    [ItemKind::SelectionStartHandle, ItemKind::SelectionEndHandle];
 
 pub fn navigation_group(kind: &str) -> bool {
-    matches!(kind, "TabBar" | "TabWidget" | "SwipeView" | "StackLayout")
+    ItemKind::from_name(kind).is_some_and(ItemKind::is_navigation_group)
 }
 
 pub fn navigation_option(kind: &str) -> bool {
-    matches!(kind, "TabButton" | "Tab" | "SwipePage" | "StackItem")
+    ItemKind::from_name(kind).is_some_and(ItemKind::is_navigation_option)
 }
 
 pub struct BuiltinSignature {
@@ -616,9 +737,13 @@ pub fn navigation_move_methods(kind: &str) -> &'static [BuiltinSignature] {
 }
 
 pub fn navigation_move_event(kind: &str) -> Option<&'static str> {
+    ItemKind::from_name(kind).and_then(item_navigation_move_event)
+}
+
+pub fn item_navigation_move_event(kind: ItemKind) -> Option<&'static str> {
     match kind {
-        "TabBar" | "TabWidget" => Some("tab-moved"),
-        "SwipeView" => Some("page-moved"),
+        ItemKind::TabBar | ItemKind::TabWidget => Some("tab-moved"),
+        ItemKind::SwipeView => Some("page-moved"),
         _ => None,
     }
 }
@@ -700,11 +825,19 @@ pub const VIEW_COUNT_PROPERTIES: &[&str] = &["row-count", "source-row-count"];
 pub const TEXT_COMMAND_PROPERTIES: &[&str] = &["can-undo", "can-redo", "can-cut", "can-copy"];
 
 pub fn text_editor(kind: &str) -> bool {
-    text_submission_editor(kind) || kind == "SearchField"
+    ItemKind::from_name(kind).is_some_and(item_text_editor)
+}
+
+pub fn item_text_editor(kind: ItemKind) -> bool {
+    item_text_submission_editor(kind) || kind == ItemKind::SearchField
 }
 
 pub fn text_selection_kind(kind: &str) -> bool {
-    text_editor(kind) || kind == "StyledText"
+    ItemKind::from_name(kind).is_some_and(item_text_selection_kind)
+}
+
+pub fn item_text_selection_kind(kind: ItemKind) -> bool {
+    item_text_editor(kind) || kind == ItemKind::StyledText
 }
 
 pub fn text_editor_methods(kind: &str) -> &'static [BuiltinSignature] {
@@ -819,26 +952,54 @@ pub const TEXT_SUBMISSION_INPUTS: &[&str] = &[
 ];
 
 pub fn text_submission_editor(kind: &str) -> bool {
-    text_submission_single_line(kind) || matches!(kind, "TextEdit" | "TextArea")
+    ItemKind::from_name(kind).is_some_and(item_text_submission_editor)
+}
+
+pub fn item_text_submission_editor(kind: ItemKind) -> bool {
+    item_text_submission_single_line(kind)
+        || matches!(kind, ItemKind::TextEdit | ItemKind::TextArea)
 }
 
 pub fn text_submission_single_line(kind: &str) -> bool {
-    matches!(kind, "TextInput" | "LineEdit" | "ComboBox")
+    ItemKind::from_name(kind).is_some_and(item_text_submission_single_line)
+}
+
+pub fn item_text_submission_single_line(kind: ItemKind) -> bool {
+    matches!(
+        kind,
+        ItemKind::TextInput | ItemKind::LineEdit | ItemKind::ComboBox
+    )
 }
 
 pub fn editing_finished_editor(kind: &str) -> bool {
-    text_submission_editor(kind)
+    ItemKind::from_name(kind).is_some_and(item_editing_finished_editor)
+}
+
+pub fn item_editing_finished_editor(kind: ItemKind) -> bool {
+    item_text_submission_editor(kind)
 }
 
 pub fn text_mask_editor(kind: &str) -> bool {
-    text_submission_single_line(kind)
+    ItemKind::from_name(kind).is_some_and(item_text_mask_editor)
+}
+
+pub fn item_text_mask_editor(kind: ItemKind) -> bool {
+    item_text_submission_single_line(kind)
 }
 
 /// Rules that are evaluated when checking the final value rather than rendering an editor.
 pub fn text_submission_rule(kind: &str, name: &str) -> bool {
-    text_submission_editor(kind) && matches!(name, "minimum-length" | "submit-when")
-        || text_submission_single_line(kind)
-            && matches!(name, "minimum-value" | "maximum-value" | "decimals")
+    ItemKind::from_name(kind).is_some_and(|kind| item_text_submission_rule(kind, name))
+}
+
+pub fn item_text_submission_rule(kind: ItemKind, name: &str) -> bool {
+    let single_line = matches!(
+        kind,
+        ItemKind::TextInput | ItemKind::LineEdit | ItemKind::ComboBox
+    );
+    (single_line || matches!(kind, ItemKind::TextEdit | ItemKind::TextArea))
+        && matches!(name, "minimum-length" | "submit-when")
+        || single_line && matches!(name, "minimum-value" | "maximum-value" | "decimals")
 }
 
 pub const NAMESPACES: &[&str] = &[

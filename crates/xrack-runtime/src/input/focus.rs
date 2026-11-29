@@ -3,13 +3,46 @@ use std::{
     cell::{Cell, RefCell},
     fmt,
     ops::Range,
-    rc::Rc,
+    rc::{Rc, Weak},
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
 };
 
 /// Identity of a focus target in one component instance.
 #[derive(Clone, Default)]
 pub struct FocusHandle(Rc<FocusSignals>);
+
+/// Instance identity that can travel through the native event queue.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FocusTargetId(u64);
+
+/// The identity of a focus target without keeping its component state alive.
+#[doc(hidden)]
+#[derive(Clone, Debug)]
+pub struct FocusTarget(Weak<FocusSignals>);
+
+impl PartialEq for FocusTarget {
+    fn eq(&self, other: &Self) -> bool {
+        Weak::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for FocusTarget {}
+
+impl FocusTarget {
+    pub(crate) fn identity(&self) -> Option<FocusTargetId> {
+        self.resolve().map(|handle| handle.identity())
+    }
+
+    pub fn resolve(&self) -> Option<FocusHandle> {
+        self.0.upgrade().map(FocusHandle)
+    }
+
+    pub fn matches_handle(&self, handle: &FocusHandle) -> bool {
+        self.0.as_ptr() == Rc::as_ptr(&handle.0)
+    }
+}
 
 /// Reactive press state for one observed push button.
 #[derive(Clone, Default)]
@@ -162,14 +195,14 @@ impl ButtonPressHandle {
         self.0.synthetic.set(true);
         self.0.pressed.set_if_changed(true);
         if node.boolean("focus-on-click", true)
-            && let Some(handle) = &node.focus_handle
+            && let Some(handle) = node.focus_handle()
         {
             handle.request(FocusAction::Focus);
         }
         let mut send = |scene: &Node, event| {
             if !scene
                 .at_path(&path)
-                .is_some_and(|node| node.button_press_handle.as_ref() == Some(self))
+                .is_some_and(|node| node.button_press_handle().as_ref() == Some(self))
             {
                 return Ok(false);
             }
@@ -202,12 +235,12 @@ impl ButtonPressHandle {
     fn is_available(&self, scene: &Node, path: &[usize]) -> bool {
         scene
             .interactive_at_path(path)
-            .is_some_and(|node| node.button_press_handle.as_ref() == Some(self))
+            .is_some_and(|node| node.button_press_handle().as_ref() == Some(self))
     }
 
     fn path_in(&self, scene: &Node) -> Option<Vec<usize>> {
         fn find(node: &Node, handle: &ButtonPressHandle, path: &mut Vec<usize>) -> bool {
-            if node.button_press_handle.as_ref() == Some(handle) {
+            if node.button_press_handle().as_ref() == Some(handle) {
                 return true;
             }
             for (index, child) in node.children.iter().enumerate() {
@@ -315,6 +348,7 @@ impl ButtonAnimationDelivery {
 
 #[derive(Default)]
 struct FocusSignals {
+    identity: Cell<u64>,
     direct: Property<bool>,
     within: Property<bool>,
     text: Option<Box<TextSelectionSignals>>,
@@ -583,11 +617,26 @@ pub struct FocusRequest {
 }
 
 #[doc(hidden)]
+pub struct PendingFocusRequest {
+    target: FocusTarget,
+    action: FocusAction,
+}
+
+impl PendingFocusRequest {
+    pub fn resolve(self) -> Option<FocusRequest> {
+        Some(FocusRequest {
+            target: self.target.resolve()?,
+            action: self.action,
+        })
+    }
+}
+
+#[doc(hidden)]
 pub enum QueuedFocusRequest {
-    Focus(FocusRequest),
+    Focus(PendingFocusRequest),
     SceneTouch(crate::SceneTouchRequest),
     ReplaceText {
-        target: FocusHandle,
+        target: FocusTarget,
         replacement: TextReplacement,
     },
 }
@@ -611,7 +660,7 @@ impl FocusRequests {
         self.drain_commands()
             .into_iter()
             .filter_map(|command| match command {
-                QueuedFocusRequest::Focus(request) => Some(request),
+                QueuedFocusRequest::Focus(request) => request.resolve(),
                 QueuedFocusRequest::ReplaceText { .. } | QueuedFocusRequest::SceneTouch(_) => None,
             })
             .collect()
@@ -634,6 +683,21 @@ impl Drop for FocusContext {
 }
 
 impl FocusHandle {
+    fn identity(&self) -> FocusTargetId {
+        let id = self.0.identity.get();
+        if id != 0 {
+            return FocusTargetId(id);
+        }
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        self.0.identity.set(id);
+        FocusTargetId(id)
+    }
+
+    pub(crate) fn target(&self) -> FocusTarget {
+        FocusTarget(Rc::downgrade(&self.0))
+    }
+
     #[doc(hidden)]
     pub fn with_text_selection() -> Self {
         Self::with_text_state(true, false)
@@ -796,8 +860,8 @@ impl FocusHandle {
     }
 
     pub fn request(&self, action: FocusAction) {
-        Self::enqueue(QueuedFocusRequest::Focus(FocusRequest {
-            target: self.clone(),
+        Self::enqueue(QueuedFocusRequest::Focus(PendingFocusRequest {
+            target: self.target(),
             action,
         }));
     }
@@ -805,7 +869,7 @@ impl FocusHandle {
     #[doc(hidden)]
     pub fn request_text_edit(&self, replacement: TextReplacement) {
         Self::enqueue(QueuedFocusRequest::ReplaceText {
-            target: self.clone(),
+            target: self.target(),
             replacement,
         });
     }
@@ -822,6 +886,43 @@ impl FocusHandle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_commands_preserve_order_without_owning_their_targets() {
+        let requests = FocusRequests::default();
+        let live = FocusHandle::default();
+        {
+            let _context = requests.enter();
+            let removed = FocusHandle::default();
+            let view = crate::GeometryHandle::default();
+            removed.request(FocusAction::Focus);
+            live.request(FocusAction::Clear);
+            removed.request_text_edit(TextReplacement {
+                start: 0,
+                end: 0,
+                text: "text".into(),
+            });
+            view.request_scene_touch("panel".into(), crate::Point2D::default(), 0, true);
+        }
+
+        let Ok(
+            [
+                QueuedFocusRequest::Focus(removed),
+                QueuedFocusRequest::Focus(clear),
+                QueuedFocusRequest::ReplaceText { target, .. },
+                QueuedFocusRequest::SceneTouch(touch),
+            ],
+        ) = <[_; 4]>::try_from(requests.drain_commands())
+        else {
+            panic!("expected queued commands in submission order");
+        };
+        assert!(removed.resolve().is_none());
+        let clear = clear.resolve().unwrap();
+        assert_eq!(clear.target, live);
+        assert_eq!(clear.action, FocusAction::Clear);
+        assert!(target.resolve().is_none());
+        assert!(touch.view.resolve().is_none());
+    }
 
     #[test]
     fn selection_start_and_selected_text_track_independently() {

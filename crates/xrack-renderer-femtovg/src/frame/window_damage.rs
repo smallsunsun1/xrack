@@ -1205,7 +1205,7 @@ impl Geometry {
         if tracks_input {
             self.paths.insert(path.clone(), index);
         }
-        if editor || styled || drop_area || button && node.button_press_handle.is_some() {
+        if editor || styled || drop_area || button && node.button_press_handle().is_some() {
             self.independent.push(index);
         }
         let mut run = None;
@@ -1329,7 +1329,7 @@ fn static_viewport_work(node: &Node, layout: &LayoutNode) -> Option<u32> {
     let paint = item_paint(node);
     if matches!(paint, ItemPaint::DropArea)
         || node.boolean("pull-to-refresh", false)
-        || node.button_press_handle.is_some()
+        || node.button_press_handle().is_some()
         || matches!(paint, ItemPaint::Entry { .. } | ItemPaint::SearchEntry)
         || !layout.list_section_headers().is_empty()
         || !(basic_painter(paint)
@@ -1432,7 +1432,7 @@ impl PaintInput {
             pressed: button
                 && (input.is_pressed(path)
                     || node
-                        .button_press_handle
+                        .button_press_handle()
                         .as_ref()
                         .is_some_and(xrack_runtime::ButtonPressHandle::is_synthetic_pressed)),
             focused: (editor

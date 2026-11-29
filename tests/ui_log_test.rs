@@ -816,8 +816,8 @@ fn standalone_mlir_host_split_methods_use_public_ids() {
     let raw = mlir::lower(&parse(SOURCE).unwrap(), "tests/ui_log.xr").unwrap();
     let text = raw
         .replace(
-            "id = \"split\", key = \"split\", kind = \"SplitView\"",
-            "id = \"split\", key = \"internal-split\", kind = \"SplitView\"",
+            "id = \"split\", key = \"split\", kind = #xr.item_kind<SplitView>",
+            "id = \"split\", key = \"internal-split\", kind = #xr.item_kind<SplitView>",
         )
         .replace(
             "owner = \"split\", value = \"\"",

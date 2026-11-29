@@ -3,6 +3,7 @@ use crate::{
     drag::{Context, DragUpdate, send},
 };
 use std::{collections::BTreeSet, path::Path, sync::Arc};
+use xrack_runtime::ItemKind;
 use xrack_runtime::{DragAction, DragEvent, Length, Node, Value};
 
 /// Native file drags carry a batch and a window-local position.
@@ -207,7 +208,7 @@ impl FileDropScope {
         };
         let (target, local) = context.find(point, &|node, item| {
             let point = item.map_from_window(point)?;
-            (node.kind == "DropArea"
+            (node.kind == ItemKind::DropArea
                 && node.boolean("accept-files", false)
                 && !matches!(node.properties.get("drop-action"), Some(Value::DragAction(action)) if *action != DragAction::Copy)
                 && extensions_match(node.strings("file-extensions")))

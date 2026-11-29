@@ -1,3 +1,4 @@
+use crate::ItemKind;
 use crate::{Node, RowKey};
 use std::{
     borrow::Cow,
@@ -139,7 +140,7 @@ impl SceneIndex {
         previous: &mut BTreeMap<(Option<SceneNodeId>, Slot), Entry>,
         changes: &mut SceneChanges,
     ) {
-        if node.kind == "Empty" {
+        if node.kind == ItemKind::Empty {
             return;
         }
         let fixed_text_child = parent.is_some_and(|(_, fixed_text)| fixed_text);
@@ -168,14 +169,14 @@ impl SceneIndex {
                 pooled: false,
             },
         );
-        if let Some(locator) = &node.row_locator {
+        if let Some(locator) = &node.row_locator() {
             self.views.insert(id, locator.clone());
         }
         let mut occurrences = BTreeMap::new();
         let mut names = BTreeMap::new();
         let parent = Some((id, node.fixed_text_children()));
         for (index, child) in node.materialized_children() {
-            let slot = if let Some(mount) = &child.loader_mount {
+            let slot = if let Some(mount) = child.loader_mount() {
                 Slot::Mount(mount.key)
             } else if let Some(row) = child.routing_row_key() {
                 let occurrence = occurrences.entry(row).or_insert(0);
@@ -201,7 +202,7 @@ fn same_slot(old: &Node, new: &Node) -> bool {
     old.kind == new.kind
         && old.element_id() == new.element_id()
         && old.routing_row_key() == new.routing_row_key()
-        && old.loader_mount == new.loader_mount
+        && old.loader_mount() == new.loader_mount()
 }
 
 fn compare(old: &Node, new: &Node, fixed_text_child: bool, changes: &mut SceneChanges) {
@@ -313,7 +314,7 @@ mod tests {
         let mut row = Node::new("ListRow", None);
         row.row_key = model.row_key(0);
         row.children.push(Node::new("Text", None));
-        view.row_locator = Some(crate::ListRowLocator::new(model.clone()));
+        view.set_row_locator(Some(crate::ListRowLocator::new(model.clone())));
         view.children.push(row.clone());
         let mut index = SceneIndex::default();
         index.synchronize(&view, 0);

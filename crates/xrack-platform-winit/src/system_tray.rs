@@ -3,6 +3,7 @@ use crate::{
     desktop::{TrayEvent, TrayEvents},
 };
 use std::{borrow::Cow, rc::Rc};
+use xrack_runtime::ItemKind;
 use xrack_runtime::{ActionKey, Component, ControlAction, ImageAsset, Node};
 
 #[cfg(target_os = "linux")]
@@ -142,7 +143,7 @@ impl TrayPresentation {
             .children
             .iter()
             .enumerate()
-            .find(|(_, node)| node.kind == "Menu" && node.is_visible())
+            .find(|(_, node)| node.kind == ItemKind::Menu && node.is_visible())
         {
             menu.items = project_menu(
                 node,
@@ -177,7 +178,7 @@ impl TrayPresentation {
             } if source == revision => {
                 let route = self.menu.routes.get(item)?;
                 let node = scene.interactive_at_path(&route.path)?;
-                (node.kind == "MenuItem"
+                (node.kind == ItemKind::MenuItem
                     && node.element_id() == route.id.as_deref()
                     && node.action == route.action)
                     .then_some(ResolvedActivation::Menu(&route.path))
@@ -203,13 +204,13 @@ fn project_menu(
         path.push(index);
         let enabled = enabled && node.boolean("enabled", true);
         let entry = match node.kind {
-            "MenuSeparator" => Some(TrayMenuItem::Separator),
-            "Menu" => Some(TrayMenuItem::Submenu {
+            ItemKind::MenuSeparator => Some(TrayMenuItem::Separator),
+            ItemKind::Menu => Some(TrayMenuItem::Submenu {
                 label: node.text("title").unwrap_or_default().to_owned(),
                 enabled,
                 items: project_menu(node, path, enabled, routes),
             }),
-            "MenuItem" => {
+            ItemKind::MenuItem => {
                 let index = routes.len();
                 routes.push(MenuRoute {
                     path: path.clone(),
@@ -248,7 +249,7 @@ pub(crate) struct TrayHost {
 impl TrayHost {
     pub fn new(component: Box<dyn Component>, events: TrayEvents) -> Result<Self, String> {
         let scene = component.render_shared();
-        if scene.kind != "SystemTrayIcon" {
+        if scene.kind != ItemKind::SystemTrayIcon {
             return Err("register_tray requires a component rooted in SystemTrayIcon".into());
         }
         let wake = events.clone();

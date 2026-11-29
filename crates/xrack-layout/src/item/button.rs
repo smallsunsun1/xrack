@@ -4,6 +4,7 @@ use super::{
 };
 use crate::grid::Placement;
 use crate::{Rect, Size, dimension};
+use xrack_runtime::ItemKind;
 use xrack_runtime::{ButtonDisplay, ImageAsset, LayoutDirection, Node, Value, button_text};
 
 /// Areas used by the built-in button icon and label.
@@ -45,7 +46,11 @@ impl<'a> ButtonContent<'a> {
         Self {
             label,
             icon,
-            padding: padding.unwrap_or(if node.kind == "ToolButton" { 8.0 } else { 10.0 }),
+            padding: padding.unwrap_or(if node.kind == ItemKind::ToolButton {
+                8.0
+            } else {
+                10.0
+            }),
             authored_padding: padding.is_some(),
             display,
             spacing: dimension(node, "spacing").unwrap_or(6.0).max(0.0),
@@ -283,7 +288,7 @@ impl Item for Button {
         let layout = ControlContentLayout::uniform(ButtonContent::new(cx.node).padding, self.0);
         let content = layout.bounds(cx.bounds, cx.direction);
         Some(cx.control_children(|child| {
-            (child.kind == "ButtonContent").then_some(ControlPartPlacement::Plain(content))
+            (child.kind == ItemKind::ButtonContent).then_some(ControlPartPlacement::Plain(content))
         }))
     }
 

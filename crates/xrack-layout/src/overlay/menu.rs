@@ -5,6 +5,7 @@ use crate::{
     input::valid, place_in_direction, popup::PopupTypography, window_safe_area,
 };
 use std::sync::atomic::{AtomicU64, Ordering};
+use xrack_runtime::ItemKind;
 use xrack_runtime::{
     ControlAction, ImageAsset, LayoutDirection, Node, TextCommand, TextCommandAvailability,
     is_window_overlay,
@@ -70,7 +71,7 @@ pub struct MenuPanel<'a> {
 pub struct MenuEntry {
     pub path: Vec<usize>,
     pub label: String,
-    pub kind: &'static str,
+    pub kind: ItemKind,
     session: u64,
 }
 
@@ -169,7 +170,7 @@ struct PressedItem {
     level: usize,
     index: usize,
     label: String,
-    kind: &'static str,
+    kind: ItemKind,
     id: Option<ElementId>,
     command: Option<xrack_runtime::ActionKey>,
 }
@@ -246,7 +247,7 @@ pub(crate) struct TextMenu {
     menu: Node,
     pub value: String,
     pub selection: SelectionState,
-    pub kind: &'static str,
+    pub kind: ItemKind,
     pub writable: bool,
     pub password: bool,
     pub commands: TextCommandAvailability,
@@ -272,12 +273,12 @@ impl TextMenu {
     ) -> Self {
         let writable = !node.text_read_only();
         let password = node.is_password();
-        let mut menu = Node::new("Menu", None);
+        let mut menu = Node::new(ItemKind::Menu, None);
         menu.properties
             .insert("title", "Text editing".to_owned().into());
         for entry in TEXT_ENTRIES {
             let Some((command, label, shortcut)) = entry else {
-                menu.children.push(Node::new("MenuSeparator", None));
+                menu.children.push(Node::new(ItemKind::MenuSeparator, None));
                 continue;
             };
             let enabled = match command {
@@ -289,7 +290,7 @@ impl TextMenu {
                 TextCommand::SelectAll => !value.is_empty(),
                 _ => unreachable!(),
             };
-            let mut item = Node::new("MenuItem", None);
+            let mut item = Node::new(ItemKind::MenuItem, None);
             item.properties.insert("text", label.to_owned().into());
             item.properties
                 .insert("shortcut", shortcut.to_owned().into());
@@ -352,7 +353,7 @@ fn visit_presentations(
     if !layout.visible || !layout.enabled || Node::SCROLL_PARTS.contains(&node.kind) {
         return;
     }
-    if node.kind == "Shortcut" {
+    if node.kind == ItemKind::Shortcut {
         visit(node, path);
         return;
     }
@@ -360,7 +361,11 @@ fn visit_presentations(
     if visible.width <= 0.0 || visible.height <= 0.0 {
         return;
     }
-    if matches!(node.kind, "Button" | "ToolButton" | "RoundButton") && node.action.is_some() {
+    if matches!(
+        node.kind,
+        ItemKind::Button | ItemKind::ToolButton | ItemKind::RoundButton
+    ) && node.action.is_some()
+    {
         visit(node, path);
     }
     for (index, child, item) in layout.children_in_scene_order(node) {

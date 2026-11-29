@@ -3,6 +3,7 @@ use std::{
     collections::BTreeMap,
     time::{Duration, Instant},
 };
+use xrack_runtime::ItemKind;
 use xrack_runtime::{Color, Length, Node, RowKey, is_window_overlay};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -62,7 +63,7 @@ pub fn tooltip_text(owner: &Node) -> Option<&str> {
 }
 
 fn has_content(node: &Node) -> bool {
-    node.kind == "Tooltip"
+    node.kind == ItemKind::Tooltip
         && node.is_visible()
         && (node
             .text("text")
@@ -328,7 +329,7 @@ pub fn layout_tooltip(
         layout_direction,
     } = popup;
     let area = viewport.inset(6.0);
-    let mut surface = Node::new("VerticalLayout", None);
+    let mut surface = Node::new(ItemKind::VerticalLayout, None);
     if let Some(opacity) = node.properties.get("opacity") {
         surface.properties.insert("opacity", opacity.clone());
     }
@@ -356,7 +357,7 @@ pub fn layout_tooltip(
         .properties
         .insert("border-color", Color(0x627596ff).into());
     if let Some(value) = node.text("text") {
-        let mut label = Node::new("Text", None);
+        let mut label = Node::new(ItemKind::Text, None);
         label.properties.insert("text", value.to_owned().into());
         for name in [
             "font",

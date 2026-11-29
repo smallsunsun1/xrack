@@ -15,6 +15,7 @@ use std::{
 };
 use unicode_bidi::{Direction, InitialInfo, get_base_direction};
 use unicode_segmentation::UnicodeSegmentation;
+use xrack_runtime::ItemKind;
 use xrack_runtime::{
     LayoutDirection, Node, TextHorizontalAlignment, TextOverflow, TextVerticalAlignment, TextWrap,
     Value,
@@ -131,8 +132,8 @@ impl TextAlignment {
 }
 
 pub fn uses_label_layout(node: &Node) -> bool {
-    matches!(node.kind, "Label" | "StyledText")
-        || node.kind == "Text"
+    matches!(node.kind, ItemKind::Label | ItemKind::StyledText)
+        || node.kind == ItemKind::Text
             && [
                 "horizontal-alignment",
                 "vertical-alignment",
@@ -147,7 +148,7 @@ pub fn uses_label_layout(node: &Node) -> bool {
 fn wrap(node: &Node) -> TextWrap {
     match node.properties.get("wrap") {
         Some(Value::TextWrap(wrap)) => *wrap,
-        _ if node.kind == "Label" => TextWrap::NoWrap,
+        _ if node.kind == ItemKind::Label => TextWrap::NoWrap,
         _ => TextWrap::WordWrap,
     }
 }
@@ -441,7 +442,7 @@ impl LabelStyle {
     }
 
     pub fn for_node(node: &Node, direction: Option<LayoutDirection>) -> Self {
-        let default = if matches!(node.kind, "Label" | "StyledText") {
+        let default = if matches!(node.kind, ItemKind::Label | ItemKind::StyledText) {
             TextHorizontalAlignment::Start
         } else {
             TextHorizontalAlignment::Left

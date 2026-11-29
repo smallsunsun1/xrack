@@ -6,6 +6,7 @@ use crate::{
     },
 };
 use std::collections::{BTreeMap, BTreeSet};
+use xrack_runtime::ItemKind;
 use xrack_runtime::{FocusHandle, Node, PageIdentity, group_index, is_window_overlay};
 
 #[derive(Clone, Debug, Default)]
@@ -14,12 +15,15 @@ pub(crate) struct FocusHistory {
 }
 
 fn remembers_page_focus(view: &Node) -> bool {
-    matches!(view.kind, "StackLayout" | "SwipeView" | "TabWidget")
+    matches!(
+        view.kind,
+        ItemKind::StackLayout | ItemKind::SwipeView | ItemKind::TabWidget
+    )
 }
 
 fn is_page_content(view: &Node, depth: usize, target: &Target) -> bool {
     // A Tab is also its title-bar focus target.
-    target.path.len() > depth + 1 || view.kind != "TabWidget"
+    target.path.len() > depth + 1 || view.kind != ItemKind::TabWidget
 }
 
 #[derive(Clone, Debug)]
@@ -193,7 +197,7 @@ fn target_at_with_reveal(
     let item = layout.at_path(path)?;
     let direct = focusable(node);
     let target = Target::from_node(path.to_vec(), node, direct, scene.row_key_at(path));
-    let available = if node.kind == "RadioGroup" {
+    let available = if node.kind == ItemKind::RadioGroup {
         let clip = item.clip_rect(item.bounds);
         item.visible
             && item.enabled
@@ -216,7 +220,10 @@ pub(crate) fn handle_target(
         if !item.visible || !item.enabled {
             return false;
         }
-        if node.focus_handle.as_ref() == Some(handle) {
+        if node
+            .focus_target()
+            .is_some_and(|target| target.matches_handle(handle))
+        {
             return true;
         }
         for (index, child, item) in item.children_in_scene_order(node) {
@@ -244,7 +251,8 @@ impl FocusHistory {
         for depth in 0..focused.path.len() {
             let path = &focused.path[..depth];
             if !scene.at_path(path).is_some_and(|node| {
-                matches!(node.kind, "FocusScope" | "Loader") && node.boolean("restore-focus", true)
+                matches!(node.kind, ItemKind::FocusScope | ItemKind::Loader)
+                    && node.boolean("restore-focus", true)
             }) {
                 continue;
             }
@@ -282,7 +290,8 @@ impl FocusHistory {
                 *scope = moved;
             }
             if !scene.at_path(&scope.path).is_some_and(|node| {
-                matches!(node.kind, "FocusScope" | "Loader") && node.boolean("restore-focus", true)
+                matches!(node.kind, ItemKind::FocusScope | ItemKind::Loader)
+                    && node.boolean("restore-focus", true)
             }) {
                 return false;
             }
@@ -318,7 +327,7 @@ impl FocusHistory {
     ) -> Target {
         let Some(node) = scene
             .at_path(&scope.path)
-            .filter(|node| matches!(node.kind, "FocusScope" | "Loader"))
+            .filter(|node| matches!(node.kind, ItemKind::FocusScope | ItemKind::Loader))
         else {
             return scope;
         };
@@ -331,12 +340,12 @@ impl FocusHistory {
         {
             return leaf.clone();
         }
-        if let Some(handle) = &node.initial_focus
-            && let Some(target) = handle_target(scene, layout, &scope.path, handle, reveal)
+        if let Some(handle) = node.initial_focus_handle()
+            && let Some(target) = handle_target(scene, layout, &scope.path, &handle, reveal)
             && target.path.len() > scope.path.len()
         {
             let target = match scene.at_path(&target.path) {
-                Some(group) if group.kind == "RadioGroup" => {
+                Some(group) if group.kind == ItemKind::RadioGroup => {
                     radio_group_focus(scene, layout, &target.path, reveal)
                 }
                 _ => Some(self.choose_with_reveal(scene, layout, target, reverse, tab, reveal)),
@@ -383,7 +392,7 @@ impl FocusHistory {
                 return None;
             }
             let node = scene.at_path(path)?;
-            if !matches!(node.kind, "FocusScope" | "Loader")
+            if !matches!(node.kind, ItemKind::FocusScope | ItemKind::Loader)
                 || tab && !node.boolean("focus-on-tab-navigation", true)
             {
                 return None;

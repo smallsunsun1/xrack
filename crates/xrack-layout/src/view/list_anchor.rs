@@ -1,5 +1,6 @@
 use crate::{LayoutNode, view_cells::ViewCells};
 use std::collections::BTreeMap;
+use xrack_runtime::ItemKind;
 use xrack_runtime::{ListMetrics, Node, Orientation, RowKey, SceneFeature};
 
 #[derive(Clone, Debug)]
@@ -35,9 +36,9 @@ impl ListAnchor {
         let list = node.list?;
         if !layout.visible
             || !node.boolean("preserve-scroll-anchor", false)
-            || node.row_locator.is_none() && node.tree.is_none()
+            || node.row_locator().is_none() && node.tree.is_none()
             || node
-                .viewport_handle
+                .viewport_handle()
                 .as_ref()
                 .is_some_and(|handle| handle.has_bound_offset(Orientation::Vertical))
         {
@@ -46,7 +47,7 @@ impl ListAnchor {
         let offset = layout.scroll?.offset;
         let scope = layout
             .nested_list_renderer()
-            .map(xrack_runtime::ListRowRenderer::scope);
+            .map(|renderer| renderer.scope());
         let tree_root = node.tree.as_ref().map(|tree| tree.root_identity());
         if layout.missing_list_rows {
             // A cancelled row request leaves no new anchor to capture.
@@ -63,7 +64,7 @@ impl ListAnchor {
             .iter()
             .enumerate()
             .filter_map(|(slot, row)| {
-                if row.kind != "ListRow" {
+                if row.kind != ItemKind::ListRow {
                     return None;
                 }
                 Some((row.row_key?, list.first_row.checked_add(slot)?))
@@ -107,7 +108,7 @@ impl ListAnchor {
                     (tree.rows()[index].row == self.rows[candidate].0).then_some((candidate, index))
                 })?
         } else {
-            node.row_locator.as_ref()?.first_position(&self.rows)?
+            node.row_locator().as_ref()?.first_position(&self.rows)?
         };
         let (_, previous) = self.rows[candidate];
         let within = f64::from(self.offset) - self.cells.top(previous);

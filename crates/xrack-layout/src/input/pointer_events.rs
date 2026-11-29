@@ -1,5 +1,6 @@
 use crate::{Interaction, LayoutNode, Point, Target};
 use std::time::{Duration, Instant};
+use xrack_runtime::ItemKind;
 use xrack_runtime::{
     Component, KeyModifiers, Length, Node, PointerButton, PointerEvent, PointerEventKind,
     PointerHandle,
@@ -19,7 +20,7 @@ pub fn pointer_click_follows(previous: (Point, Instant), current: (Point, Instan
 #[doc(hidden)]
 pub struct ButtonClick<Device> {
     target: Target,
-    kind: &'static str,
+    kind: ItemKind,
     device: Device,
     sample: (Point, Instant),
 }
@@ -32,7 +33,11 @@ impl<Device: PartialEq> ButtonClick<Device> {
         sample: (Point, Instant),
     ) -> Option<Self> {
         let kind = target.node_in(scene)?.kind;
-        matches!(kind, "Button" | "RoundButton" | "ToolButton").then(|| Self {
+        matches!(
+            kind,
+            ItemKind::Button | ItemKind::RoundButton | ItemKind::ToolButton
+        )
+        .then(|| Self {
             target: target.clone(),
             kind,
             device,
@@ -162,7 +167,7 @@ pub(crate) fn local_position(item: &LayoutNode, point: Point) -> Option<(Point, 
 fn live_handler(scene: &Node, target: &Target, handle: &PointerHandle) -> bool {
     target
         .node_in(scene)
-        .is_some_and(|node| node.pointer_handle.as_ref() == Some(handle))
+        .is_some_and(|node| node.pointer_handle().as_ref() == Some(handle))
 }
 
 impl PointerSequence {
@@ -176,11 +181,11 @@ impl PointerSequence {
         now: Instant,
     ) -> Option<(Self, PointerDelivery)> {
         let node = scene.interactive_at_path(&target.path)?;
-        if !matches!(node.kind, "TouchArea" | "CustomItem") {
+        if !matches!(node.kind, ItemKind::TouchArea | ItemKind::CustomItem) {
             return None;
         }
         let mut sequence = Self {
-            handle: node.pointer_handle.clone()?,
+            handle: node.pointer_handle()?,
             target,
             last: event,
             press_and_hold: None,

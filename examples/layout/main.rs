@@ -13,8 +13,10 @@ fn main() -> std::process::ExitCode {
     let result = match std::env::args().nth(1).as_deref() {
         Some("--anchors") => xrack_platform_winit::run(AnchorsDemo::new()),
         Some("--native-item") => {
-            match xrack_runtime::register_custom_item("level-meter", native_item::Meter::default())
-            {
+            match xrack_runtime::register_custom_item_factory(
+                "level-meter",
+                native_item::Meter::default,
+            ) {
                 Ok(_registration) => xrack_platform_winit::run(NativeControlDemo::new()),
                 Err(error) => {
                     eprintln!("{error}");

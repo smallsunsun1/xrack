@@ -20,7 +20,7 @@ use engine::{anchors, clip, flow, frame, frame_projection, geometry, grid, linea
 pub use file_drop::{FileDragInput, FileDropScope, TextDrop};
 pub use focus_observers::{FocusDelivery, FocusObservers};
 #[doc(hidden)]
-pub use frame::{FrameCache, FramePreparation, PreparedFrame};
+pub use frame::{FrameCache, FrameItem, FramePreparation, FrameRequestOutcome, PreparedFrame};
 pub use geometry::{Point, Rect, Size};
 pub use group_box::group_header;
 pub use history::EditSource;
@@ -97,6 +97,7 @@ use view_cells::ViewCells;
 pub use viewport::{LayoutObservers, ScrollDelivery, ViewportObservers};
 pub use visual_text::{VisualGrapheme, VisualTextLine};
 pub use window_chrome::WindowResizeEdge;
+use xrack_runtime::ItemKind;
 use xrack_runtime::{
     Component, LayoutDirection, ListMetrics, Node, Orientation, RowKey, SelectionTarget,
     group_index, is_font_family_choice, is_window_overlay, set_font_family_choices,
@@ -229,7 +230,7 @@ struct LayoutDetails {
     list_section_headers: Option<Box<[ListSectionHeader]>>,
     horizontal_scroll: Option<ScrollLayout>,
     horizontal_scroll_reversed: bool,
-    nested_list: Option<xrack_runtime::ListRowRenderer>,
+    nested_list: Option<xrack_runtime::ListRowSource>,
     attached_scroll_bar: Option<Box<scroll_bar::AttachedScrollBar>>,
     elastic: Option<overscroll::ElasticOptions>,
     tab_strip: Option<Rect>,
@@ -238,7 +239,7 @@ struct LayoutDetails {
     overlays: Option<Box<modal::OverlayIndex>>,
     paint_order: Option<xrack_runtime::ScenePlanSlice<usize>>,
     child_shape: Option<RoundedClip>,
-    viewport_handle: Option<xrack_runtime::ViewportHandle>,
+    viewport_handle: Option<xrack_runtime::ViewportTarget>,
     transform: Option<Box<TransformPlacement>>,
     table_pane: Option<(Rect, Transform2D<LayoutSpace, LayoutSpace>)>,
     window_child_changes: Option<Rc<frame::WindowChildChanges>>,
@@ -377,48 +378,93 @@ impl ScrollLayout {
     }
 }
 
-/// Window-level registrations visible in a prepared scene.
+/// Registrations resolved against the scene and layout prepared for a window.
 #[doc(hidden)]
 #[derive(Default)]
-pub struct WindowEffects<'a> {
-    pub button_animations: Vec<&'a xrack_runtime::ButtonPressHandle>,
-    pub timers: Vec<&'a xrack_runtime::TimerRegistration>,
-    pub dialogs: Vec<&'a xrack_runtime::NativeDialogRegistration>,
-    pub media: Vec<&'a xrack_runtime::MediaRegistration>,
-    pub playback: Vec<(&'a Rc<xrack_runtime::ImagePlaybackRegistration>, bool)>,
+pub struct WindowEffects {
+    pub button_animations: Vec<xrack_runtime::ButtonPressHandle>,
+    registrations: Vec<PresentedRegistrations>,
 }
 
-impl<'a> WindowEffects<'a> {
-    pub fn collect(node: &'a Node, layout: &LayoutNode) -> Self {
+struct PresentedRegistrations {
+    owner: xrack_runtime::MountedItem,
+    source: Rc<xrack_runtime::WindowRegistrations>,
+    visible: bool,
+    enabled: bool,
+    in_clip: bool,
+}
+
+impl WindowEffects {
+    fn current(&self) -> impl Iterator<Item = &PresentedRegistrations> {
+        self.registrations
+            .iter()
+            .filter(|entry| entry.owner.publishes(&entry.source))
+    }
+
+    pub fn collect(node: &Node, layout: &LayoutNode) -> Self {
         let mut effects = Self::default();
         effects.extend(node, layout);
         effects
     }
 
-    fn extend(&mut self, node: &'a Node, layout: &LayoutNode) {
+    pub fn timers(&self) -> impl Iterator<Item = &xrack_runtime::TimerRegistration> {
+        self.current()
+            .filter(|entry| entry.visible)
+            .flat_map(|entry| &entry.source.timers)
+    }
+
+    pub fn dialogs(&self) -> Vec<&xrack_runtime::NativeDialogRegistration> {
+        self.current()
+            .filter(|entry| entry.visible && entry.enabled)
+            .flat_map(|entry| &entry.source.native_dialogs)
+            .collect()
+    }
+
+    pub fn media(&self) -> impl Iterator<Item = &xrack_runtime::MediaRegistration> {
+        self.current().flat_map(|entry| {
+            entry
+                .source
+                .media
+                .iter()
+                .filter(|_| entry.visible)
+                .chain(&entry.source.sound_effects)
+        })
+    }
+
+    pub fn playback(
+        &self,
+    ) -> impl Iterator<Item = (&Rc<xrack_runtime::ImagePlaybackRegistration>, bool)> {
+        self.current()
+            .filter_map(|entry| Some((entry.source.image_playback.as_ref()?, entry.in_clip)))
+    }
+
+    fn extend(&mut self, node: &Node, layout: &LayoutNode) {
         if node.expander_collapsed()
+            || node.mounted_item().is_some_and(|item| !item.is_live())
             || !node.contains_scene_feature(xrack_runtime::SceneFeature::WindowEffects)
         {
             return;
         }
-        let runtime = node.runtime();
-        if let Some(handle) = runtime
-            .button_press_handle
+        if let Some(handle) = node
+            .button_press_handle()
             .as_ref()
             .filter(|handle| handle.supports_animation())
         {
-            self.button_animations.push(handle);
+            self.button_animations.push(handle.clone());
         }
-        self.timers.extend(layout.timer_registrations(node));
-        if layout.visible && layout.enabled {
-            self.dialogs.extend(&runtime.native_dialogs);
+        if let Some(owner) = node.mounted_item()
+            && let Some(source) = node.window_registrations()
+        {
+            let clip = layout.clip_rect(layout.bounds);
+            self.registrations.push(PresentedRegistrations {
+                owner: owner.clone(),
+                source,
+                visible: layout.visible,
+                enabled: layout.enabled,
+                in_clip: layout.visible && clip.width > 0.0 && clip.height > 0.0,
+            });
         }
-        self.playback.extend(layout.image_playback(node));
-        if layout.visible {
-            self.media.extend(runtime.media.as_ref());
-        }
-        self.media.extend(&runtime.sound_effects);
-        for (child, item) in node.children.iter().zip(&layout.children) {
+        for (_, child, item) in layout.children_in_scene_order(node) {
             self.extend(child, item);
         }
     }
@@ -809,10 +855,8 @@ impl LayoutNode {
         }
     }
 
-    fn nested_list_renderer(&self) -> Option<&xrack_runtime::ListRowRenderer> {
-        self.details
-            .as_deref()
-            .and_then(|details| details.nested_list.as_ref())
+    fn nested_list_renderer(&self) -> Option<xrack_runtime::ListRowRenderer> {
+        self.details.as_deref()?.nested_list.as_ref()?.resolve()
     }
 
     fn attached_scroll_bar(&self) -> Option<&scroll_bar::AttachedScrollBar> {
@@ -897,26 +941,6 @@ impl LayoutNode {
         self.missing_list_rows || self.missing_descendant_list_rows
     }
 
-    #[doc(hidden)]
-    pub fn timer_registrations<'a>(
-        &self,
-        node: &'a Node,
-    ) -> &'a [xrack_runtime::TimerRegistration] {
-        if self.visible { &node.timers } else { &[] }
-    }
-
-    pub fn image_playback<'a>(
-        &self,
-        node: &'a Node,
-    ) -> Option<(&'a Rc<xrack_runtime::ImagePlaybackRegistration>, bool)> {
-        let registration = node.image_playback.as_ref()?;
-        let clip = self.clip_rect(self.bounds);
-        Some((
-            registration,
-            self.visible && clip.width > 0.0 && clip.height > 0.0,
-        ))
-    }
-
     pub fn allows_overflow(&self) -> bool {
         self.overflow
     }
@@ -927,10 +951,8 @@ impl LayoutNode {
             .and_then(|details| details.child_shape)
     }
 
-    fn viewport_handle(&self) -> Option<&xrack_runtime::ViewportHandle> {
-        self.details
-            .as_deref()
-            .and_then(|details| details.viewport_handle.as_ref())
+    fn viewport_handle(&self) -> Option<xrack_runtime::ViewportHandle> {
+        self.details.as_deref()?.viewport_handle.as_ref()?.resolve()
     }
 
     fn transform_placement(&self) -> Option<&TransformPlacement> {
@@ -1340,7 +1362,7 @@ fn sibling_paint_order(node: &Node, count: usize) -> Option<xrack_runtime::Scene
         return Some(order.clone());
     }
     let children = &node.children[..count];
-    let window = matches!(node.kind, "Window" | "ApplicationWindow");
+    let window = matches!(node.kind, ItemKind::Window | ItemKind::ApplicationWindow);
     let stacking = |child: &Node| {
         let layer = if window {
             child.scene_view_render_mode().window_layer()
@@ -1420,7 +1442,7 @@ impl ToggleGeometry {
         let indicator = Rect::new(x, bounds.y + (bounds.height - height) * 0.5, width, height);
         let (left, right) = if delegate {
             (bounds.x + 12.0, x - 10.0)
-        } else if node.kind == "RadioButton" && replacement.is_none() {
+        } else if node.kind == ItemKind::RadioButton && replacement.is_none() {
             (bounds.x + 28.0, bounds.x + bounds.width)
         } else {
             (x + width + 7.0, bounds.x + bounds.width)
@@ -1480,12 +1502,15 @@ fn place_in_direction(mut rect: Rect, content: Rect, direction: LayoutDirection)
 
 fn participates_in_flow(node: &Node) -> bool {
     !is_window_overlay(node.kind)
-        && !matches!(node.kind, "Menu" | "Tooltip" | "Shortcut")
+        && !matches!(
+            node.kind,
+            ItemKind::Menu | ItemKind::Tooltip | ItemKind::Shortcut
+        )
         && !node.scene_texture_only()
         && node.is_visible()
 }
 
-pub fn is_layout(kind: &str) -> bool {
+pub fn is_layout(kind: ItemKind) -> bool {
     matches!(
         item::item(kind).layout(),
         ItemLayout::Grid
@@ -1628,7 +1653,7 @@ pub fn apply_system_layout_direction(mut scene: Rc<Node>, direction: LayoutDirec
 }
 
 fn window_safe_area(node: &Node, bounds: Rect) -> Rect {
-    if node.kind != "Window" {
+    if node.kind != ItemKind::Window {
         return bounds;
     }
     let [left, top, right, bottom] =
@@ -1955,7 +1980,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
 
     fn scroll_request(&self, node: &Node, orientation: Orientation) -> Option<f32> {
         if let Some(offset) = node
-            .viewport_handle
+            .viewport_handle()
             .as_ref()
             .and_then(|handle| handle.bound_offset(orientation))
         {
@@ -1965,7 +1990,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
             return Some(0.0);
         }
         if self.row_key.is_some()
-            && let Some(renderer) = &node.list_row_renderer
+            && let Some(renderer) = node.list_row_renderer()
         {
             return renderer.offset(orientation);
         }
@@ -1978,7 +2003,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
 
     fn tree_root_changed(&self, node: &Node) -> bool {
         if self.row_key.is_some()
-            && let Some(renderer) = &node.list_row_renderer
+            && let Some(renderer) = node.list_row_renderer()
         {
             node.tree
                 .as_ref()
@@ -2010,7 +2035,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
                 && node
                     .children
                     .first()
-                    .is_some_and(|child| child.kind == "EmptyState"))
+                    .is_some_and(|child| child.kind == ItemKind::EmptyState))
         {
             let range = visible_view_rows(node, layout, list.row_count);
             list.first_row = range.start;
@@ -2023,8 +2048,9 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
                 .as_ref()
                 .is_some_and(|table| table.row_header.width > 0.0);
             let indentation = node.length("indentation").unwrap_or(16.0).clamp(0.0, 64.0);
-            let renderer = node.runtime().list_row_renderer.as_ref();
+            let renderer = node.list_row_renderer();
             let scope = renderer
+                .as_ref()
                 .filter(|_| self.row_key.is_some())
                 .map_or(0, xrack_runtime::ListRowRenderer::scope);
             let expects_rows = !range.is_empty();
@@ -2046,7 +2072,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
             let grid = selection.filter(|view| view.target() != SelectionTarget::Rows);
             // The wrapper for a table row carries its routing key, optional
             // header, and row selection. Cell selection edits the delegate.
-            let mut prepared_rows = if node.kind == "TableView"
+            let mut prepared_rows = if node.kind == ItemKind::TableView
                 && grid.is_none()
                 && tree.is_none()
                 && tree_selection.is_none()
@@ -2089,12 +2115,12 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
                         })
                     };
                     let mark_current = current
-                        && (node.kind == "GridView"
+                        && (node.kind == ItemKind::GridView
                             || tree_selection.is_some()
                             || selection.is_some() && grid.is_none());
                     let flags = [is_selected, mark_current];
                     let source = if let Some(cache) = &mut prepared_rows
-                        && delegate.kind == "TableRow"
+                        && delegate.kind == ItemKind::TableRow
                         && delegate.row_key.is_some()
                     {
                         if let Some(row) = cache.take(index, &delegate, flags) {
@@ -2104,10 +2130,10 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
                     } else {
                         None
                     };
-                    let mut row = Node::new("ListRow", None);
+                    let mut row = Node::new(ItemKind::ListRow, None);
                     row.row_key = delegate.row_key.take();
                     row.row_scope = scope;
-                    if delegate.kind == "TableRow" {
+                    if delegate.kind == ItemKind::TableRow {
                         delegate.table_column_order = node.table_column_order.clone();
                         if row_headers {
                             let title = delegate
@@ -2142,12 +2168,14 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
                             }
                         }
                     }
-                    if matches!(node.kind, "ListView" | "GridView") && delegate.is_item_delegate() {
+                    if matches!(node.kind, ItemKind::ListView | ItemKind::GridView)
+                        && delegate.is_item_delegate()
+                    {
                         delegate
                             .properties
                             .entry("highlighted")
                             .or_insert(xrack_runtime::Value::Bool(is_selected));
-                        if delegate.kind == "RadioButton" {
+                        if delegate.kind == ItemKind::RadioButton {
                             delegate
                                 .properties
                                 .insert("checked", xrack_runtime::Value::Bool(current));
@@ -2247,11 +2275,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
     }
 
     fn populate_section_headers(&mut self, node: &Node, layout: &mut LayoutNode) {
-        let Some(renderer) = node
-            .list_section_renderer
-            .as_ref()
-            .filter(|_| layout.visible)
-        else {
+        let Some(renderer) = node.list_section_renderer().filter(|_| layout.visible) else {
             return;
         };
         let clip = layout.clip_rect(layout.bounds);
@@ -2322,12 +2346,20 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
         if row_children.is_none()
             && (matches!(
                 node.kind,
-                "Rectangle" | "Image" | "AnimatedImage" | "TableCell" | "TreeCell"
-            ) || node.row_key.is_none() && matches!(node.kind, "Label" | "Text" | "StyledText"))
+                ItemKind::Rectangle
+                    | ItemKind::Image
+                    | ItemKind::AnimatedImage
+                    | ItemKind::TableCell
+                    | ItemKind::TreeCell
+            ) || node.row_key.is_none()
+                && matches!(
+                    node.kind,
+                    ItemKind::Label | ItemKind::Text | ItemKind::StyledText
+                ))
             && self.can_place_leaf(node)
         {
             let mut leaf = self.place_leaf(node, bounds, clip, parent_visible, parent_enabled);
-            if leaf.visible && node.kind == "StyledText" && !self.defer_styled_text {
+            if leaf.visible && node.kind == ItemKind::StyledText && !self.defer_styled_text {
                 leaf.styled_text = styled_text_at(node, bounds, leaf.direction_override, |size| {
                     self.text.shared_styled_text_layout(node, size)
                 });
@@ -2342,7 +2374,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
         let outer_space = self.space.clone();
         self.row_key = node.routing_row_key().or(outer_key);
         self.layout_direction = node.layout_direction().or(outer_direction);
-        let row_cache = node.kind == "ListRow"
+        let row_cache = node.kind == ItemKind::ListRow
             && row_children.is_none()
             && self.space.is_none()
             && self.row_layouts.is_some();
@@ -2381,9 +2413,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
     }
 
     fn observe_item_baseline(&mut self, node: &Node, layout: &mut LayoutNode) {
-        if layout.visible
-            && (node.geometry_handle.is_some() || node.instance_geometry_handle.is_some())
-        {
+        if layout.visible && node.geometry_targets().next().is_some() {
             let size = Size::new(layout.bounds.width, layout.bounds.height);
             let baseline = item::baseline(node, size, self.text);
             if baseline != layout.baseline_offset() {
@@ -2393,8 +2423,10 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
     }
 
     fn is_absolute_leaf(&self, node: &Node) -> bool {
-        matches!(node.kind, "Rectangle" | "Image" | "AnimatedImage")
-            && !node.scene_texture_only()
+        matches!(
+            node.kind,
+            ItemKind::Rectangle | ItemKind::Image | ItemKind::AnimatedImage
+        ) && !node.scene_texture_only()
             && self.can_place_leaf(node)
     }
 
@@ -2422,7 +2454,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
         };
         let slot = if self.space.is_none()
             && self.ancestor_shapes.is_none()
-            && node.list_row_renderer.is_none()
+            && node.list_row_renderer().is_none()
         {
             self.row_layouts
                 .as_deref_mut()
@@ -2463,7 +2495,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
         let visible = parent_visible
             && node.is_visible()
             && space.as_ref().is_none_or(|space| space.inverse.is_some());
-        let clipping = if node.kind == "Rectangle" {
+        let clipping = if node.kind == ItemKind::Rectangle {
             node.properties.get("clip")
         } else {
             None
@@ -2472,18 +2504,17 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
             .then(|| RoundedClip::content_box(node, bounds))
             .filter(|shape| shape.radii.iter().any(|radius| *radius > 0.0));
         let nested_list = node
-            .list_row_renderer
-            .as_ref()
+            .list_row_renderer()
             .filter(|_| node.routing_row_key().or(self.row_key).is_some());
         let details = (child_shape.is_some()
             || nested_list.is_some()
-            || node.viewport_handle.is_some()
+            || node.viewport_handle().is_some()
             || transform.is_some())
         .then(|| {
             Rc::new(LayoutDetails {
                 child_shape,
-                nested_list: nested_list.cloned(),
-                viewport_handle: node.viewport_handle.clone(),
+                nested_list: nested_list.map(|renderer| renderer.downgrade()),
+                viewport_handle: node.viewport_target().cloned(),
                 transform,
                 ..LayoutDetails::default()
             })
@@ -2714,7 +2745,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
         let defer = text_outside
             && visible
             && child.is_visible()
-            && child.kind == "StyledText"
+            && child.kind == ItemKind::StyledText
             && child.children.is_empty()
             && child.routing_row_key().is_none()
             && !child.selectable_styled_text()
@@ -2763,7 +2794,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
         let font_size = self.text.font_size(node);
         let children_enabled = parent_enabled && node.enables_children();
         let enabled =
-            children_enabled && (node.kind != "TouchArea" || node.boolean("enabled", true));
+            children_enabled && (node.kind != ItemKind::TouchArea || node.boolean("enabled", true));
         let mut visible = parent_visible
             && node.is_visible()
             && (!popup || enabled && self.anchor.is_some())
@@ -2823,7 +2854,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
         if !shortcut
             && (!node.children.is_empty()
                 || node.swipe_preview.is_some()
-                || node.combo_option_renderer.is_some())
+                || node.combo_option_renderer().is_some())
         {
             self.anchor = None;
             if visible {
@@ -2887,8 +2918,8 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
         };
         let pane = item_layout == ItemLayout::Pane;
         let overflow =
-            (node.kind == "Rectangle" || flickable || pane) && !node.boolean("clip", true);
-        let clipping = ((node.kind == "Rectangle" || pane) && node.boolean("clip", false))
+            (node.kind == ItemKind::Rectangle || flickable || pane) && !node.boolean("clip", true);
+        let clipping = ((node.kind == ItemKind::Rectangle || pane) && node.boolean("clip", false))
             .then(|| RoundedClip::content_box(node, bounds));
         let child_shape = clipping.filter(|shape| shape.radii.iter().any(|radius| *radius > 0.0));
         if let Some(shape) = child_shape {
@@ -3056,7 +3087,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
         } else {
             (None, None)
         };
-        let table_cells = node.kind == "TableRow" && row_children.is_some();
+        let table_cells = node.kind == ItemKind::TableRow && row_children.is_some();
         let content_bounds = window_safe_area(node, bounds);
         let page = (visible && (item_layout == ItemLayout::Page || node.application_window))
             .then(|| page::Regions::new(node, content_bounds, self.text));
@@ -3084,7 +3115,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
         } else {
             None
         };
-        let custom_scroll = (visible && node.has_scroll_parts() && node.scroll_target.is_none())
+        let custom_scroll = (visible && node.has_scroll_parts() && node.scroll_target().is_none())
             .then(|| {
                 scroll_bar::standalone_geometry(
                     node,
@@ -3127,7 +3158,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
                     let rect = custom_scroll.map_or_else(
                         || Rect::new(bounds.x, bounds.y, 0.0, 0.0),
                         |geometry| {
-                            if child.kind == "ScrollThumb" {
+                            if child.kind == ItemKind::ScrollThumb {
                                 geometry.thumb
                             } else {
                                 geometry.track
@@ -3209,7 +3240,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
             node.children
                 .iter()
                 .map(|child| {
-                    grid::Placement::plain(if child.kind == "TreeDisclosure" {
+                    grid::Placement::plain(if child.kind == ItemKind::TreeDisclosure {
                         tree.indicator
                     } else {
                         self.absolute_child(child, tree.content)
@@ -3347,7 +3378,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
         let place_child = |context: &mut Self, index, child: &Node, placement: grid::Placement| {
             context.path.push(index);
             if cached_scroll_projection
-                && child.kind == "StyledText"
+                && child.kind == ItemKind::StyledText
                 && child.children.is_empty()
                 && placement.clip.is_none()
             {
@@ -3363,7 +3394,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
                 context.path.pop();
                 return layout;
             }
-            let is_handle = child.kind == "SplitHandle";
+            let is_handle = child.kind == ItemKind::SplitHandle;
             let closable = xrack_runtime::tab_is_closable(node, child);
             let clip = page.as_ref().map_or(child_clip, |page| {
                 child_clip.intersect(page.band(child).unwrap_or(page.body))
@@ -3379,7 +3410,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
                 list_section_headers.as_deref().unwrap_or_default(),
             );
             let (clip, visible) = match tree_parts {
-                Some((tree, has_children)) if child.kind == "TreeDisclosure" => {
+                Some((tree, has_children)) if child.kind == ItemKind::TreeDisclosure => {
                     (clip.intersect(tree.indicator), visible && has_children)
                 }
                 Some((tree, _)) => (clip.intersect(tree.content), visible),
@@ -3387,7 +3418,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
             };
             // The animated fill carries a local clip. Its moving viewport
             // intersection is applied by the renderer.
-            let clip = if child.kind == "ProgressFill" {
+            let clip = if child.kind == ItemKind::ProgressFill {
                 placement.bounds
             } else {
                 clip
@@ -3400,8 +3431,8 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
             };
             let visible = visible
                 && (!scroll_part || custom_scroll.is_some())
-                && child.kind != "ComboPopup"
-                && !(child.kind == "ComboContent" && xrack_runtime::combo_editable(node));
+                && child.kind != ItemKind::ComboPopup
+                && !(child.kind == ItemKind::ComboContent && xrack_runtime::combo_editable(node));
             let outer_shapes = placement
                 .clip
                 .as_ref()
@@ -3581,7 +3612,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
                         tumbler::scaled_row_height(node, self.text),
                     )
                 };
-                if let Some(renderer) = &node.combo_option_renderer {
+                if let Some(renderer) = node.combo_option_renderer() {
                     let clip = clip.intersect(bounds);
                     for row in &mut geometry.rows {
                         let visible = clip.intersect(row.bounds);
@@ -3623,15 +3654,15 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
                 horizontal_scroll,
                 horizontal_scroll_reversed,
                 nested_list: node
-                    .list_row_renderer
-                    .clone()
-                    .filter(|_| self.row_key.is_some()),
+                    .list_row_renderer()
+                    .filter(|_| self.row_key.is_some())
+                    .map(|renderer| renderer.downgrade()),
                 elastic: overscroll::ElasticOptions::from_node(node),
                 modal_title,
                 group_title,
                 paint_order: self.child_paint_order(node, children.len(), cached_scroll_children),
                 child_shape,
-                viewport_handle: node.viewport_handle.clone(),
+                viewport_handle: node.viewport_target().cloned(),
                 transform,
                 ..LayoutDetails::default()
             }
@@ -3660,7 +3691,8 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
             switch_position,
             swipe_delegate,
             swipe_preview: None,
-            styled_text: if visible && node.kind == "StyledText" && !self.defer_styled_text {
+            styled_text: if visible && node.kind == ItemKind::StyledText && !self.defer_styled_text
+            {
                 styled_text_at(node, bounds, self.layout_direction, |size| {
                     self.text.shared_styled_text_layout(node, size)
                 })
@@ -3686,23 +3718,20 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
         let requested = self.scroll_request(node, Orientation::Vertical);
         let axis = ScrollLayout::new(requested.unwrap_or_default(), cells.extent(rows) - height);
         if node
-            .viewport_handle
+            .viewport_handle()
             .as_ref()
             .is_some_and(|handle| handle.has_bound_offset(Orientation::Vertical))
         {
             return axis;
         }
-        let nested = node
-            .list_row_renderer
-            .as_ref()
-            .filter(|_| self.row_key.is_some());
+        let nested = node.list_row_renderer().filter(|_| self.row_key.is_some());
         let anchor = self
             .input
             .and_then(|input| {
                 list_anchor::ListAnchor::find(
                     &input.scroll_anchors,
                     &self.path,
-                    nested.map(xrack_runtime::ListRowRenderer::scope),
+                    nested.as_ref().map(xrack_runtime::ListRowRenderer::scope),
                 )
             })
             .filter(|_| {
@@ -3710,7 +3739,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
             });
         if node.boolean(
             "follow-current",
-            matches!(node.kind, "StandardListView" | "GridView"),
+            matches!(node.kind, ItemKind::StandardListView | ItemKind::GridView),
         ) && let Some(index) = input::scroll_selection(node)
             && anchor.map_or_else(
                 || {
@@ -3809,8 +3838,10 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
             }
             let offset = self
                 .input
-                .zip(node.viewport_handle.as_ref())
-                .map_or(0.0, |(input, handle)| input.visual_overscroll(handle, axis));
+                .zip(node.viewport_handle())
+                .map_or(0.0, |(input, handle)| {
+                    input.visual_overscroll(&handle, axis)
+                });
             let (scroll, logical_offset) = if axis == Orientation::Horizontal {
                 (
                     horizontal,
@@ -3963,7 +3994,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
             extent.width = extent.width.max(child.x + child.width);
             extent.height = extent.height.max(child.y + child.preferred_height());
         }
-        if node.kind == "Flickable" {
+        if node.kind == ItemKind::Flickable {
             extent.width = explicit_width.unwrap_or(extent.width).max(0.0);
             extent.height = explicit_height.unwrap_or(extent.height).max(0.0);
         }
@@ -3979,7 +4010,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
     ) -> (Rect, ScrollContent) {
         use xrack_runtime::ScrollBarPolicy;
 
-        if node.kind != "ScrollView" || !node.boolean("reserve-scroll-bar-space", false) {
+        if node.kind != ItemKind::ScrollView || !node.boolean("reserve-scroll-bar-space", false) {
             return (bounds, self.measure_scroll_content(node, bounds, previous));
         }
         let thickness = scroll_bar::scroll_bar_thickness(bounds);

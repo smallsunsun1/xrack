@@ -1,5 +1,6 @@
 use crate::{Element, Error, Instance, Result, Visual};
 use std::rc::Rc;
+use xrack_runtime::ItemKind;
 use xrack_runtime::{
     FileDialogOptions, FileDialogSelection, MessageDialogOptions, NativeDialogEvent,
     NativeDialogOptions, NativeDialogRegistration, NativeDialogResult, NativeDialogSlot, Value,
@@ -71,7 +72,7 @@ impl Instance {
             };
         }
 
-        if matches!(element.visual, Visual::Builtin("FileDialog")) {
+        if matches!(element.visual, Visual::Builtin(ItemKind::FileDialog)) {
             FileDialogOptions::try_read_bindings(
                 || Ok(option!("mode", FileDialogMode)),
                 || Ok(option!("title", String)),
@@ -124,7 +125,7 @@ impl Instance {
         result: NativeDialogResult,
     ) -> Result<bool> {
         let state = self.native_dialog(&element.key)?;
-        let is_file = matches!(element.visual, Visual::Builtin("FileDialog"));
+        let is_file = matches!(element.visual, Visual::Builtin(ItemKind::FileDialog));
         state
             .slot
             .try_complete(id, result, is_file.then_some(&state.selection), |event| {

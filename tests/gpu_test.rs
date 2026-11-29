@@ -79,6 +79,7 @@ use xrack_layout::{
     RangeInput, Size, SliderGeometry, SliderKey, SpinGeometry, TextAreaMotion, TextEdit,
     TextMeasurer, TextPosition, font_size,
 };
+use xrack_runtime::ItemKind;
 pub use xrack_testing as ui_driver;
 
 fn interpret_example(file: &str) -> xrack_interpreter::Program {
@@ -850,7 +851,7 @@ fn scale_rotate_callbacks_drive_the_rendered_transform_and_reset_live_metrics() 
         .unwrap();
     ui.update(|component| {
         let scene = component.render_shared();
-        let handle = scene.children[0].scale_rotate_handle.as_ref().unwrap();
+        let handle = scene.children[0].scale_rotate_handle().unwrap();
         handle.publish(Some(ScaleRotateSample::default()));
         assert!(component.dispatch_at(&scene, &[0], "started"));
         handle.publish(Some(ScaleRotateSample {
@@ -874,7 +875,7 @@ fn scale_rotate_callbacks_drive_the_rendered_transform_and_reset_live_metrics() 
     ui.update(|component| {
         let scene = component.render_shared();
         scene.children[0]
-            .scale_rotate_handle
+            .scale_rotate_handle()
             .as_ref()
             .unwrap()
             .publish(None);
@@ -1194,7 +1195,7 @@ fn preview_retries_cancelled_visible_rows_when_the_base_scene_is_clean() {
     list.properties.insert("width", Length(160.0).into());
     list.properties.insert("height", Length(60.0).into());
     list.properties.insert("row-height", Length(24.0).into());
-    list.list_row_renderer = Some(ListRowRenderer::new(move |range| {
+    list.set_list_row_renderer(ListRowRenderer::new(move |range| {
         repeater.render_range(
             || rows.clone(),
             range,
@@ -1589,7 +1590,7 @@ fn calendar_browser_virtualizes_months_and_keeps_each_grid_fixed() {
             return Vec::new();
         }
         node.date("display-month")
-            .filter(|_| node.kind == "MonthGrid")
+            .filter(|_| node.kind == ItemKind::MonthGrid)
             .into_iter()
             .chain(node.materialized_children().flat_map(|(index, child)| {
                 layout
@@ -1604,7 +1605,7 @@ fn calendar_browser_virtualizes_months_and_keeps_each_grid_fixed() {
         layout: &'a LayoutNode,
         month: Date,
     ) -> Option<(&'a Node, &'a LayoutNode)> {
-        if node.kind == "MonthGrid" && node.date("display-month") == Some(month) {
+        if node.kind == ItemKind::MonthGrid && node.date("display-month") == Some(month) {
             return Some((node, layout));
         }
         node.materialized_children()
@@ -3584,7 +3585,8 @@ fn accepting_drop_area_paints_above_its_child_and_clears_on_cancel() {
         None,
     ))
     .unwrap();
-    let scene = DragDropDemo::new().render();
+    let component = DragDropDemo::new();
+    let scene = component.render();
     let mut input = Interaction::default();
     let before = renderer.snapshot(&scene, 560, 258, 1.0, &input).unwrap();
     input.arm_drag(&scene, &before.layout, Point { x: 100.0, y: 117.0 });
@@ -3611,7 +3613,8 @@ fn file_drag_highlight_tracks_the_accepting_area() {
         None,
     ))
     .unwrap();
-    let scene = FileDropDemo::new().render();
+    let component = FileDropDemo::new();
+    let scene = component.render();
     let mut input = Interaction::default();
     let initial = renderer.snapshot(&scene, 536, 310, 1.0, &input).unwrap();
     let paths: Arc<[String]> = [std::env::temp_dir()
@@ -4288,7 +4291,8 @@ fn increased_contrast_strengthens_default_editor_edges_focus_and_scroll_thumb() 
         assert_eq!(restored.pixel(20, 130), normal.pixel(20, 130));
     }
 
-    let scroll = ScrollBarsDemo::new().render_shared();
+    let scroll_demo = ScrollBarsDemo::new();
+    let scroll = scroll_demo.render_shared();
     let normal = renderer.snapshot(&scroll, 352, 272, 1.0, &input).unwrap();
     assert!(renderer.set_system_increased_contrast(true));
     let high = renderer.snapshot(&scroll, 352, 272, 1.0, &input).unwrap();
@@ -5913,7 +5917,7 @@ fn table_cells_batch_around_clipped_text_with_matching_pixels() {
         for row in table
             .children
             .iter_mut()
-            .filter(|row| row.kind == "ListRow")
+            .filter(|row| row.kind == ItemKind::ListRow)
         {
             if rows == 2 && offset > 0.0 {
                 row.properties.insert("selected", true.into());
@@ -6057,7 +6061,7 @@ fn mixed_table_text_matches_after_prewarming_between_the_frozen_panes() {
         let table = Rc::make_mut(&mut scene).child_at_mut(1).unwrap();
         table.properties.insert("opacity", opacity.into());
         for (row, item) in table.children.iter_mut().enumerate() {
-            if item.kind != "ListRow" {
+            if item.kind != ItemKind::ListRow {
                 continue;
             }
             for (column, cell) in item.children[0].children.iter_mut().enumerate() {
@@ -7808,7 +7812,7 @@ fn timer_tick_updates_the_progress_indicator_in_the_next_gpu_frame() {
     let before = renderer.snapshot(&scene, 460, 240, 1.0, &input).unwrap();
     let mut queue = TimerQueue::default();
     let start = Instant::now();
-    queue.sync(start, &scene.timers);
+    queue.sync(start, &scene.timers());
     assert!(
         queue
             .next_due(start + Duration::from_millis(250))
@@ -11918,7 +11922,7 @@ fn mixed_instanced_rounded_fills_preserve_overlapping_siblings()
         for fading in [false, true] {
             if fading {
                 for (index, tile) in scene.children.iter_mut().enumerate() {
-                    if tile.kind != "Rectangle" {
+                    if tile.kind != ItemKind::Rectangle {
                         continue;
                     }
                     tile.properties
@@ -13972,7 +13976,7 @@ fn benchmark_moving_image_grid() -> Result<(), Box<dyn std::error::Error>> {
             };
             for (index, tile) in tiles
                 .iter_mut()
-                .filter(|tile| tile.kind != "Empty")
+                .filter(|tile| tile.kind != ItemKind::Empty)
                 .enumerate()
             {
                 if !scrolling {
@@ -17499,7 +17503,7 @@ fn large_styled_text_keeps_culling_and_selection_after_reflow_and_append()
         || Length(-f64::from(f32::MAX)),
         |_| {},
     );
-    scene.children[0].viewport_handle = Some(handle);
+    scene.children[0].set_viewport_handle(&handle);
     let gpu = pollster::block_on(RenderDevice::request(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
         None,
@@ -17570,7 +17574,7 @@ fn benchmark_long_styled_text_interaction() -> Result<(), Box<dyn std::error::Er
         || Length(-f64::from(f32::MAX)),
         |_| {},
     );
-    scene.children[0].viewport_handle = Some(handle);
+    scene.children[0].set_viewport_handle(&handle);
     let mut renderer = pollster::block_on(Renderer::new(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
         None,
@@ -17745,7 +17749,7 @@ fn benchmark_styled_text_append() -> Result<(), Box<dyn std::error::Error>> {
                 || Length(-f64::from(f32::MAX)),
                 |_| {},
             );
-            scene.children[0].viewport_handle = Some(handle);
+            scene.children[0].set_viewport_handle(&handle);
         }
         let mut input = Interaction::default();
         let mut layout = renderer.layout_with_input(&scene, size, &input);
@@ -17975,7 +17979,7 @@ fn benchmark_scroll_row_layout() {
         row_count: model.len(),
         first_row: 0,
     });
-    list.list_row_renderer = Some(ListRowRenderer::new(move |range| {
+    list.set_list_row_renderer(ListRowRenderer::new(move |range| {
         range
             .map(|index| {
                 let mut row = Node::new("HorizontalLayout", None);
@@ -18149,7 +18153,7 @@ fn benchmark_wide_table(resize: bool) {
             column_widths: Vec::new(),
         }));
         let cache = StandardTableRowCache::default();
-        table.list_row_renderer = Some(ListRowRenderer::with_columns(
+        table.set_list_row_renderer(ListRowRenderer::with_columns(
             move |range, columns: &TableColumnWindow| {
                 let mut projected = cache.render(
                     || rows.clone(),
@@ -20286,7 +20290,7 @@ fn retained_styled_text_reuses_prefix_and_replays_an_edited_tail()
         || Length(-f64::from(f32::MAX)),
         |_| {},
     );
-    before.children[0].viewport_handle = Some(handle);
+    before.children[0].set_viewport_handle(&handle);
     let replace_text = |scene: &mut xrack_runtime::Node, text: xrack_runtime::StyledText| {
         scene.children[0].children[0]
             .properties
@@ -20517,7 +20521,7 @@ fn animated_gif_samples_composited_frames_and_freezes_offscreen_and_when_paused(
         let pulse = scene.find("pulse").unwrap();
         playback.sync(
             at(ms),
-            [(pulse.image_playback.as_ref().unwrap(), pulse.is_visible())],
+            [(&pulse.image_playback().unwrap(), pulse.is_visible())],
         );
     };
     let input = Interaction::default();
@@ -20641,7 +20645,7 @@ fn interpreted_and_compiled_gif_paint_the_same_frames_and_completion() {
         let image = scene.find("pulse").unwrap();
         clock.sync(
             now,
-            [(image.image_playback.as_ref().unwrap(), image.is_visible())],
+            [(&image.image_playback().unwrap(), image.is_visible())],
         );
         clock.advance(now);
         clock.next_finished().is_some_and(|event| event.finish())
@@ -22668,23 +22672,33 @@ fn switch_thumb_follows_the_drag_before_the_bound_value_changes() {
         y,
     };
     let now = Instant::now();
-    assert!(input.begin_scroll_gesture(
-        &scene,
-        &before.layout,
-        start,
-        now,
-        ScrollGestureKind::MouseControl
-    ));
-    assert!(input.move_scroll_gesture(
-        &scene,
-        &before.layout,
-        moved,
-        now + Duration::from_millis(30)
-    ));
+    let drag = |scene: &Node, layout: &xrack_layout::LayoutNode, input: &mut Interaction| {
+        assert!(input.begin_scroll_gesture(
+            scene,
+            layout,
+            start,
+            now,
+            ScrollGestureKind::MouseControl
+        ));
+        assert!(input.move_scroll_gesture(scene, layout, moved, now + Duration::from_millis(30)));
+    };
+    drag(&scene, &before.layout, &mut input);
 
     let preview = renderer.snapshot(&scene, 464, 310, 1.0, &input).unwrap();
+    let interpreted_scene = interpreted.render();
+    let mut interpreted_input = Interaction::default();
+    let interpreted_layout = renderer.layout_with_input(
+        &interpreted_scene,
+        Size::new(464.0, 310.0),
+        &interpreted_input,
+    );
+    drag(
+        &interpreted_scene,
+        &interpreted_layout,
+        &mut interpreted_input,
+    );
     let counterpart = renderer
-        .snapshot(&interpreted.render(), 464, 310, 1.0, &input)
+        .snapshot(&interpreted_scene, 464, 310, 1.0, &interpreted_input)
         .unwrap();
     assert_same_pixels(&counterpart, &preview);
     assert_eq!(
@@ -22739,22 +22753,32 @@ fn switch_thumb_paints_above_its_custom_track_in_both_backends() {
         ..start
     };
     let now = Instant::now();
-    assert!(input.begin_scroll_gesture(
-        &scene,
-        &before.layout,
-        start,
-        now,
-        ScrollGestureKind::MouseControl
-    ));
-    assert!(input.move_scroll_gesture(
-        &scene,
-        &before.layout,
-        end,
-        now + Duration::from_millis(30)
-    ));
+    let drag = |scene: &Node, layout: &xrack_layout::LayoutNode, input: &mut Interaction| {
+        assert!(input.begin_scroll_gesture(
+            scene,
+            layout,
+            start,
+            now,
+            ScrollGestureKind::MouseControl
+        ));
+        assert!(input.move_scroll_gesture(scene, layout, end, now + Duration::from_millis(30)));
+    };
+    drag(&scene, &before.layout, &mut input);
     let moved = renderer.snapshot(&scene, 464, 310, 1.0, &input).unwrap();
+    let interpreted_scene = interpreted.render();
+    let mut interpreted_input = Interaction::default();
+    let interpreted_layout = renderer.layout_with_input(
+        &interpreted_scene,
+        Size::new(464.0, 310.0),
+        &interpreted_input,
+    );
+    drag(
+        &interpreted_scene,
+        &interpreted_layout,
+        &mut interpreted_input,
+    );
     let interpreted = renderer
-        .snapshot(&interpreted.render(), 464, 310, 1.0, &input)
+        .snapshot(&interpreted_scene, 464, 310, 1.0, &interpreted_input)
         .unwrap();
     assert_same_pixels(&interpreted, &moved);
     assert_eq!(
@@ -22849,8 +22873,17 @@ fn rtl_combo_paints_inline_completions_on_each_drafts_visual_side() {
         );
         let painted = renderer.take_painted_combo_completion().unwrap();
         assert_eq!(painted.suffix(), suffix);
+        let interpreted_scene = interpreted.render_shared();
+        let mut interpreted_input = Interaction::default();
+        let interpreted_layout =
+            renderer.layout_with_input(&interpreted_scene, size, &interpreted_input);
+        let target = interpreted_input
+            .accessibility_target(&interpreted_scene, &interpreted_layout, &path)
+            .unwrap();
+        interpreted_input.accessibility_focus(target);
+        interpreted_input.editor = Some(TextEdit::at_end(draft));
         let interpreted = renderer
-            .snapshot(&interpreted.render(), 464, 284, 1.0, &input)
+            .snapshot(&interpreted_scene, 464, 284, 1.0, &interpreted_input)
             .unwrap();
         assert_same_pixels(&interpreted, &frame);
         input.set_painted_combo_completion(Some(painted));
@@ -23044,7 +23077,7 @@ fn animated_button_press_paints_in_the_absence_of_pointer_input() {
         let content = scene
             .children
             .iter()
-            .position(|child| child.kind == "VerticalLayout")
+            .position(|child| child.kind == ItemKind::VerticalLayout)
             .unwrap();
         let target = [content, 0, 0];
         assert_eq!(scene.at_path(&target).unwrap().element_id(), Some("target"));
@@ -23366,7 +23399,7 @@ fn preview_plays_nonvisual_sound_effect_from_click_and_shortcut() {
     let column = scene
         .children
         .iter()
-        .position(|child| child.kind == "VerticalLayout")
+        .position(|child| child.kind == ItemKind::VerticalLayout)
         .unwrap();
     let path = [column, 0];
     assert_eq!(scene.at_path(&path).unwrap().element_id(), Some("confirm"));
@@ -23827,7 +23860,7 @@ fn long_scroll_viewports_preserve_shadows_and_returning_layers()
             move || Length(-current.get()),
             |_| {},
         );
-        view.viewport_handle = Some(handle);
+        view.set_viewport_handle(&handle);
         for index in 0..64 {
             let mut card = Node::new("Rectangle", None);
             card.properties.insert("width", Length(92.0).into());

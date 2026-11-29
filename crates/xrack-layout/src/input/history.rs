@@ -6,6 +6,7 @@ use std::{
     collections::VecDeque,
     time::{Duration, Instant},
 };
+use xrack_runtime::ItemKind;
 use xrack_runtime::{Node, RowKey};
 
 const EDITORS: usize = 16;
@@ -25,7 +26,7 @@ impl EditorKey {
         let row = target.row_key.and_then(|key| {
             (1..=path.len()).rev().find_map(|depth| {
                 let node = scene.at_path(&path[..depth])?;
-                (node.kind == "ListRow" && node.routing_row_key() == Some(key))
+                (node.kind == ItemKind::ListRow && node.routing_row_key() == Some(key))
                     .then_some((depth - 1, key))
             })
         });

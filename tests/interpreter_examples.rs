@@ -3,6 +3,7 @@
 use super::{Component, Program, assert_same_scene, prepare_list};
 use std::{collections::BTreeSet, panic::catch_unwind};
 use xrack_layout::{Interaction, LayoutNode, Point, Size, Target};
+use xrack_runtime::ItemKind;
 use xrack_runtime::{Node, Orientation, RowSelection};
 
 type Example = (&'static str, fn() -> Box<dyn Component>);
@@ -64,7 +65,11 @@ fn assert_same_input_routes(
         }
         if matches!(
             scene.kind,
-            "Button" | "ToolButton" | "RoundButton" | "CheckBox" | "Switch"
+            ItemKind::Button
+                | ItemKind::ToolButton
+                | ItemKind::RoundButton
+                | ItemKind::CheckBox
+                | ItemKind::Switch
         ) {
             let bounds = layout.visible_window_bounds(layout.bounds);
             if bounds.width > 0.0 && bounds.height > 0.0 {
@@ -115,7 +120,11 @@ fn assert_same_input_routes(
                 .is_some_and(|node| {
                     matches!(
                         node.kind,
-                        "Button" | "ToolButton" | "RoundButton" | "CheckBox" | "Switch"
+                        ItemKind::Button
+                            | ItemKind::ToolButton
+                            | ItemKind::RoundButton
+                            | ItemKind::CheckBox
+                            | ItemKind::Switch
                     )
                 })
             && visited.insert(target.path.clone())

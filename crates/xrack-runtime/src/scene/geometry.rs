@@ -1,3 +1,4 @@
+use super::custom_item::CustomItemInstances;
 use crate::{
     Hit3D, Length, Point2D, Point3D, Property, RenderStats3D, Vector3D, ViewportGpuStats,
     scene3d::{SceneModel, SceneTextureSources, camera::SceneViewQuery},
@@ -71,7 +72,10 @@ struct ScenePreloadObservation {
 }
 
 #[derive(Default)]
-struct CustomItemRevisions {
+struct CustomItemState {
+    instances: CustomItemInstances,
+    placement: Cell<crate::CustomItemPlacement>,
+    mounted: Cell<bool>,
     paint: Property<i64>,
     layout: Property<i64>,
     queued: Cell<bool>,
@@ -95,9 +99,7 @@ impl CustomItemUpdater {
 struct Geometry {
     values: [Property<Length>; 11],
     ready: Property<bool>,
-    custom_item_placement: Cell<crate::CustomItemPlacement>,
-    custom_item_mounted: Cell<bool>,
-    custom_item_revisions: OnceCell<CustomItemRevisions>,
+    custom_item: OnceCell<Box<CustomItemState>>,
     scene_view: Option<Box<SceneViewObservation>>,
     scene_texture_size: OnceCell<Box<[Property<u32>; 2]>>,
     scene_preload: OnceCell<ScenePreloadObservation>,
@@ -111,6 +113,33 @@ struct Geometry {
 #[doc(hidden)]
 #[derive(Clone, Default)]
 pub struct GeometryHandle(Rc<Geometry>);
+
+/// A scene's non-owning link to its mounted element's geometry.
+#[doc(hidden)]
+#[derive(Clone, Debug)]
+pub struct GeometryTarget(RcWeak<Geometry>);
+
+impl PartialEq for GeometryTarget {
+    fn eq(&self, other: &Self) -> bool {
+        RcWeak::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for GeometryTarget {}
+
+impl GeometryTarget {
+    pub(crate) fn identity(&self) -> usize {
+        self.0.as_ptr() as usize
+    }
+
+    pub fn resolve(&self) -> Option<GeometryHandle> {
+        self.0.upgrade().map(GeometryHandle)
+    }
+
+    pub(crate) fn custom_item_updater(&self) -> CustomItemUpdater {
+        CustomItemUpdater(self.0.clone())
+    }
+}
 
 impl PartialEq for GeometryHandle {
     fn eq(&self, other: &Self) -> bool {
@@ -128,7 +157,7 @@ impl fmt::Debug for GeometryHandle {
 
 #[doc(hidden)]
 pub struct SceneTouchRequest {
-    pub view: GeometryHandle,
+    pub view: GeometryTarget,
     pub source: String,
     pub position: Point2D,
     pub id: i64,
@@ -136,10 +165,14 @@ pub struct SceneTouchRequest {
 }
 
 impl GeometryHandle {
+    pub(crate) fn target(&self) -> GeometryTarget {
+        GeometryTarget(Rc::downgrade(&self.0))
+    }
+
     pub fn request_scene_touch(&self, source: String, position: Point2D, id: i64, pressed: bool) {
         crate::focus::FocusHandle::enqueue(crate::QueuedFocusRequest::SceneTouch(
             SceneTouchRequest {
-                view: self.clone(),
+                view: self.target(),
                 source,
                 position,
                 id,
@@ -389,46 +422,55 @@ impl GeometryHandle {
         self.0.ready.set_if_changed(ready);
     }
 
-    pub(crate) fn custom_item_updater(&self) -> CustomItemUpdater {
-        CustomItemUpdater(Rc::downgrade(&self.0))
-    }
-
     pub(crate) fn request_custom_item_update(&self, update: crate::CustomItemUpdate) -> bool {
-        if !self.0.custom_item_mounted.get() {
+        let Some(state) = self.0.custom_item.get().filter(|state| state.mounted.get()) else {
             return false;
-        }
-        let revisions = self.0.custom_item_revisions.get_or_init(Default::default);
+        };
         let property = match update {
-            crate::CustomItemUpdate::Layout => &revisions.layout,
-            crate::CustomItemUpdate::Paint => &revisions.paint,
+            crate::CustomItemUpdate::Layout => &state.layout,
+            crate::CustomItemUpdate::Paint => &state.paint,
         };
         property.set(property.cached_value().unwrap_or(0).wrapping_add(1));
-        if !revisions.queued.replace(true) && crate::invoke_from_event_loop(|| {}).is_err() {
-            revisions.queued.set(false);
+        if !state.queued.replace(true) && crate::invoke_from_event_loop(|| {}).is_err() {
+            state.queued.set(false);
         }
         true
     }
 
+    fn custom_item_state(&self) -> &CustomItemState {
+        self.0.custom_item.get_or_init(Default::default)
+    }
+
+    pub(super) fn custom_item_instances(&self) -> &CustomItemInstances {
+        &self.custom_item_state().instances
+    }
+
     pub(crate) fn custom_item_revisions(&self) -> [i64; 2] {
-        let revisions = self.0.custom_item_revisions.get_or_init(Default::default);
-        revisions.queued.set(false);
-        [revisions.paint.get(|| 0), revisions.layout.get(|| 0)]
+        let state = self.custom_item_state();
+        state.queued.set(false);
+        [state.paint.get(|| 0), state.layout.get(|| 0)]
     }
 
     #[doc(hidden)]
     pub fn publish_custom_item_placement(&self, placement: crate::CustomItemPlacement) {
-        self.0.custom_item_placement.set(placement);
-        self.0.custom_item_mounted.set(true);
+        let state = self.custom_item_state();
+        state.placement.set(placement);
+        state.mounted.set(true);
     }
 
     #[doc(hidden)]
     pub fn release_custom_item(&self) {
-        self.0.custom_item_mounted.set(false);
-        self.0.custom_item_placement.set(Default::default());
+        if let Some(state) = self.0.custom_item.get() {
+            state.mounted.set(false);
+            state.placement.set(Default::default());
+        }
     }
 
     pub(crate) fn custom_item_placement(&self) -> crate::CustomItemPlacement {
-        self.0.custom_item_placement.get()
+        self.0
+            .custom_item
+            .get()
+            .map_or_else(Default::default, |state| state.placement.get())
     }
 
     pub fn publish_baseline(&self, offset: f32) {

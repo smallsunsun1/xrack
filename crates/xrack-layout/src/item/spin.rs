@@ -1,6 +1,7 @@
 use super::{ArrangeContext, Item, MeasureContext};
 use crate::grid::Placement;
 use crate::{LayoutNode, Point, Rect, Size, place_in_direction};
+use xrack_runtime::ItemKind;
 use xrack_runtime::{LayoutDirection, Node, SpinAction};
 
 pub struct SpinGeometry {
@@ -120,8 +121,8 @@ impl Item for SpinBox {
                 .iter()
                 .map(|child| {
                     Placement::plain(match child.kind {
-                        "SpinUpIndicator" => geometry.up,
-                        "SpinDownIndicator" => geometry.down,
+                        ItemKind::SpinUpIndicator => geometry.up,
+                        ItemKind::SpinDownIndicator => geometry.down,
                         _ => cx.layout.absolute_child(child, cx.bounds),
                     })
                 })

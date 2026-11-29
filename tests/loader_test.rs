@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 #[allow(dead_code)]
+use xrack_runtime::ItemKind;
 use xrack_testing as ui_driver;
 
 use std::{cell::Cell, rc::Rc};
@@ -320,7 +321,7 @@ fn loader_adopts_content_size_or_fills_explicit_size_in_both_backends() {
             let bounds = driver.bounds(id);
             assert_eq!((bounds.width, bounds.height), (width, height), "{id}");
             let loader = driver.node(id);
-            assert_eq!(loader.children[0].children[0].kind, "Rectangle");
+            assert_eq!(loader.children[0].children[0].kind, ItemKind::Rectangle);
             let mut path = driver.path(id);
             path.extend([0, 0]);
             assert_eq!(

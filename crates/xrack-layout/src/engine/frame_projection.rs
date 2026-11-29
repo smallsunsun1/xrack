@@ -2,6 +2,7 @@ use crate::{
     ClipChain, LayoutNode, Rect, RoundedClip, Transform2D, TransformPlacement, TransformSpace,
 };
 use std::rc::Rc;
+use xrack_runtime::ItemKind;
 use xrack_runtime::Node;
 
 pub(crate) fn apply(
@@ -47,7 +48,7 @@ pub(crate) fn apply(
 /// Reuse measured bounds for transform updates in trees without
 /// viewport-driven layout or placement-dependent controls.
 pub(crate) fn reproject(old: &Node, node: &Node, layout: &LayoutNode) -> Option<LayoutNode> {
-    if node.kind != "Window" || !can_reproject(old, node, layout, None) {
+    if node.kind != ItemKind::Window || !can_reproject(old, node, layout, None) {
         return None;
     }
     let mut projected = layout.clone();
@@ -63,7 +64,7 @@ pub(crate) fn absolute_rectangle_changes(
     node: &Node,
     layout: &LayoutNode,
 ) -> Option<Vec<(Vec<usize>, Rect)>> {
-    if node.kind != "Window" {
+    if node.kind != ItemKind::Window {
         return None;
     }
     let mut moved = false;
@@ -80,7 +81,7 @@ fn collect_rectangle_changes(
     changes: &mut Vec<(Vec<usize>, Rect)>,
     moved: &mut bool,
 ) -> Option<()> {
-    if !matches!(node.kind, "Window" | "Rectangle")
+    if !matches!(node.kind, ItemKind::Window | ItemKind::Rectangle)
         || node.application_window
         || node.list.is_some()
         || node.table_header.is_some()
@@ -93,7 +94,7 @@ fn collect_rectangle_changes(
     {
         return None;
     }
-    let content = if node.kind == "Window" {
+    let content = if node.kind == ItemKind::Window {
         crate::linear::Padding::read(node).inner_rect(crate::window_safe_area(node, layout.bounds))
     } else {
         layout.bounds
@@ -114,7 +115,7 @@ fn collect_rectangle_changes(
             path.pop();
             continue;
         }
-        if child.kind != "Rectangle"
+        if child.kind != ItemKind::Rectangle
             || !crate::participates_in_flow(child)
             || !placed.visible
             || placed.details.is_some()
@@ -195,7 +196,7 @@ fn project(
     let child_clip = if layout.overflow {
         clip
     } else {
-        let bounds = if node.kind == "Rectangle" && node.boolean("clip", false) {
+        let bounds = if node.kind == ItemKind::Rectangle && node.boolean("clip", false) {
             RoundedClip::content_box(node, layout.bounds).bounds
         } else {
             layout.bounds

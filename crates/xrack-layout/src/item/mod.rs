@@ -43,6 +43,15 @@ pub struct ItemRef<'a, 'b> {
 }
 
 impl<'a, 'b> ItemRef<'a, 'b> {
+    /// Fetch a child by its scene index. Virtualized children outside the
+    /// prepared range have no item in this frame.
+    pub fn child_at(self, index: usize) -> Option<Self> {
+        Some(Self {
+            node: self.node.child_at(index)?,
+            layout: self.layout.child_at(index)?,
+        })
+    }
+
     /// Unclipped bounds in the item's own logical coordinates.
     pub fn local_rect(self) -> Rect {
         Rect::new(

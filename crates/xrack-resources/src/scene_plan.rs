@@ -1,5 +1,6 @@
 use xrack_mlir::{OperationRef, scene_children};
 use xrack_runtime::{GridCellSlot, GridPlanner, GridTrackInput};
+use xrack_syntax::builtins::ItemKind;
 
 #[derive(Default)]
 pub struct ScenePlan {
@@ -92,7 +93,7 @@ fn grid(element: OperationRef<'_>) -> Result<Vec<GridCellSlot>, String> {
         Ok(())
     };
     for (index, child) in scene_children(element).enumerate() {
-        if child.attr("kind")? == "Row" {
+        if child.require_item_kind()? == ItemKind::Row {
             if literal_binding(child, "visible")? == Some("false") {
                 continue;
             }

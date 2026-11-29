@@ -2411,7 +2411,7 @@ impl SceneRenderer {
             if geometry
                 .as_ref()
                 .is_some_and(|geometry| geometry.raster_size() > 0.0)
-                && let Some(handle) = &node.geometry_handle
+                && let Some(handle) = node.geometry_handle()
             {
                 handle.publish_scene_raster(raster_size);
             }

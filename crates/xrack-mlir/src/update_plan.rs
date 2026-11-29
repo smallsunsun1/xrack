@@ -53,7 +53,7 @@ fn collect(
             "component": component,
             "operation": op.name(),
             "element": owner.and_then(|op| op.attribute("id")).filter(|name| !name.is_empty()),
-            "kind": owner.and_then(|op| op.attribute("kind")),
+            "kind": owner.and_then(|op| op.item_kind()).map(|kind| kind.name()),
             "property": op.attribute("name"),
             "source": op.source_file().map(|file| json!({
                 "file": file, "line": span.line, "column": span.column,

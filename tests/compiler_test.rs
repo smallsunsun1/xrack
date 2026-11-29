@@ -12,6 +12,29 @@ fn analyze(source: &str) -> Result<ir::Module, String> {
 }
 
 #[test]
+fn builtin_kinds_are_typed_and_legacy_names_are_normalized() {
+    let compiled = compile(
+        "component App inherits Window { ComboBox {} }",
+        "item-kind.xr",
+    )
+    .unwrap();
+    let typed = "kind = #xr.item_kind<ComboBox>";
+    assert!(compiled.mlir.contains(typed));
+
+    let legacy = compiled.mlir.replace(typed, "kind = \"ComboBox\"");
+    let normalized = mlir::Module::parse(&legacy).unwrap().to_mlir();
+    assert!(normalized.contains(typed));
+    assert!(!normalized.contains("kind = \"ComboBox\""));
+
+    let invalid = legacy.replace("kind = \"ComboBox\"", "kind = \"NotAnXRackItem\"");
+    let error = mlir::Module::parse(&invalid).unwrap_err();
+    assert!(
+        error.contains("unknown element kind `NotAnXRackItem`"),
+        "{error}"
+    );
+}
+
+#[test]
 fn repeat_button_properties_are_typed_and_restricted_to_push_buttons() {
     for kind in ["Button", "ToolButton", "RoundButton"] {
         let source = format!(
@@ -30,9 +53,10 @@ fn repeat_button_properties_are_typed_and_restricted_to_push_buttons() {
         ] {
             assert!(compile(&source.replace(from, to), "button-repeat.xr").is_err());
         }
-        let invalid = compiled
-            .mlir
-            .replace(&format!("kind = \"{kind}\""), "kind = \"CheckBox\"");
+        let invalid = compiled.mlir.replace(
+            &format!("kind = #xr.item_kind<{kind}>"),
+            "kind = #xr.item_kind<CheckBox>",
+        );
         assert_ne!(invalid, compiled.mlir);
         assert!(mlir::Module::parse(&invalid).is_err());
     }
@@ -65,9 +89,10 @@ fn push_button_press_and_hold_is_a_typed_zero_argument_event() {
         ] {
             assert!(compile(&source.replace(from, to), "button-hold.xr").is_err());
         }
-        let invalid = compiled
-            .mlir
-            .replace(&format!("kind = \"{kind}\""), "kind = \"CheckBox\"");
+        let invalid = compiled.mlir.replace(
+            &format!("kind = #xr.item_kind<{kind}>"),
+            "kind = #xr.item_kind<CheckBox>",
+        );
         assert_ne!(invalid, compiled.mlir);
         assert!(mlir::Module::parse(&invalid).is_err());
     }
@@ -93,9 +118,10 @@ fn push_buttons_accept_zero_argument_double_click_handlers() {
             )
             .is_err()
         );
-        let invalid = compiled
-            .mlir
-            .replace(&format!("kind = \"{kind}\""), "kind = \"CheckBox\"");
+        let invalid = compiled.mlir.replace(
+            &format!("kind = #xr.item_kind<{kind}>"),
+            "kind = #xr.item_kind<CheckBox>",
+        );
         assert_ne!(compiled.mlir, invalid);
         assert!(mlir::Module::parse(&invalid).is_err());
     }
@@ -118,9 +144,10 @@ fn push_button_pressed_is_a_typed_read_only_state_property() {
     ] {
         assert!(compile(&invalid, "pressed.xr").is_err());
     }
-    let invalid = compiled
-        .mlir
-        .replace("kind = \"Button\"", "kind = \"Label\"");
+    let invalid = compiled.mlir.replace(
+        "kind = #xr.item_kind<Button>",
+        "kind = #xr.item_kind<Label>",
+    );
     assert!(mlir::Module::parse(&invalid).is_err());
 }
 
@@ -135,11 +162,10 @@ fn checked_reads_verify_owners_and_reject_binding_cycles() {
     let compiled = compile(source, "checked.xr").unwrap();
     assert!(compiled.mlir.contains("\"xr.button_checked\""));
     assert!(
-        mlir::Module::parse(
-            &compiled
-                .mlir
-                .replace("kind = \"Button\"", "kind = \"Label\"")
-        )
+        mlir::Module::parse(&compiled.mlir.replace(
+            "kind = #xr.item_kind<Button>",
+            "kind = #xr.item_kind<Label>"
+        ))
         .is_err()
     );
     let assignment = source.replace("checked <- true;", "clicked => { target.checked = false; }");
@@ -969,7 +995,10 @@ fn attached_scroll_metrics_are_read_only_and_follow_layout_phases() {
         assert!(error.contains(expected), "{error}");
     }
     let raw = lower(source, "attached-ranges.xr");
-    let feedback = raw.replace("kind = \"PopupWindow\"", "kind = \"Rectangle\"");
+    let feedback = raw.replace(
+        "kind = #xr.item_kind<PopupWindow>",
+        "kind = #xr.item_kind<Rectangle>",
+    );
     assert_ne!(raw, feedback);
     assert!(
         mlir::process(&feedback)
@@ -1239,7 +1268,10 @@ fn native_window_status_and_commands_have_verified_types_and_scope() {
             .unwrap_err()
             .contains("invalid window command or arguments")
     );
-    let wrong_scope = raw.replace("kind = \"Window\"", "kind = \"Rectangle\"");
+    let wrong_scope = raw.replace(
+        "kind = #xr.item_kind<Window>",
+        "kind = #xr.item_kind<Rectangle>",
+    );
     assert!(
         mlir::process(&wrong_scope)
             .unwrap_err()
@@ -1256,7 +1288,11 @@ fn frameless_window_properties_are_typed_in_source_and_mlir() {
         WindowMoveArea { enabled <- true; Text { text <- "Header"; } }
     }"#;
     let compiled = compile(source, "frameless.xr").unwrap();
-    assert!(compiled.mlir.contains("kind = \"WindowMoveArea\""));
+    assert!(
+        compiled
+            .mlir
+            .contains("kind = #xr.item_kind<WindowMoveArea>")
+    );
     let raw = lower(source, "frameless.xr");
     assert!(
         mlir::process(&raw.replace("name = \"no-frame\"", "name = \"resize-border-width\""))
@@ -1286,7 +1322,10 @@ fn context_menu_opt_out_requires_a_typed_editor_property() {
             .unwrap()
             .contains("type mismatch")
     );
-    let raw = lower(source, "editor-menu.xr").replace("kind = \"LineEdit\"", "kind = \"Button\"");
+    let raw = lower(source, "editor-menu.xr").replace(
+        "kind = #xr.item_kind<LineEdit>",
+        "kind = #xr.item_kind<Button>",
+    );
     assert!(
         mlir::process(&raw)
             .unwrap_err()
@@ -1929,8 +1968,12 @@ fn round_button_and_tool_separator_validate_geometry_and_actions() {
         }
     "#;
     let compiled = compile(source, "round-tools.xr").unwrap();
-    assert!(compiled.mlir.contains("kind = \"RoundButton\""));
-    assert!(compiled.mlir.contains("kind = \"ToolSeparator\""));
+    assert!(compiled.mlir.contains("kind = #xr.item_kind<RoundButton>"));
+    assert!(
+        compiled
+            .mlir
+            .contains("kind = #xr.item_kind<ToolSeparator>")
+    );
     assert!(compiled.mlir.contains("xr.action_ref"));
     for (from, to, expected) in [
         ("radius <- 4px", "radius: false", "type mismatch"),
@@ -1941,9 +1984,12 @@ fn round_button_and_tool_separator_validate_geometry_and_actions() {
     }
     let raw = lower(source, "round-tools.xr");
     assert!(
-        mlir::process(&raw.replace("kind = \"RoundButton\"", "kind = \"Button\""))
-            .unwrap_err()
-            .contains("incorrect RoundButton or ToolSeparator property type")
+        mlir::process(&raw.replace(
+            "kind = #xr.item_kind<RoundButton>",
+            "kind = #xr.item_kind<Button>"
+        ))
+        .unwrap_err()
+        .contains("incorrect RoundButton or ToolSeparator property type")
     );
 }
 
@@ -1963,7 +2009,11 @@ fn application_window_supports_native_commands_and_validates_its_bands() {
         }
     "#;
     let result = compile(source, "application-window.xr").unwrap();
-    assert!(result.mlir.contains("kind = \"ApplicationWindow\""));
+    assert!(
+        result
+            .mlir
+            .contains("kind = #xr.item_kind<ApplicationWindow>")
+    );
     assert!(result.mlir.contains("xr.window_command"));
     assert!(
         result
@@ -2030,9 +2080,12 @@ fn pane_and_frame_validate_padding_available_size_and_layout_feedback() {
     }
     let raw = lower(source, "pane.xr");
     assert!(
-        mlir::process(&raw.replace("kind = \"ControlFrame\"", "kind = \"Rectangle\""))
-            .unwrap_err()
-            .contains("available size requires a Pane or ControlFrame")
+        mlir::process(&raw.replace(
+            "kind = #xr.item_kind<ControlFrame>",
+            "kind = #xr.item_kind<Rectangle>"
+        ))
+        .unwrap_err()
+        .contains("available size requires a Pane or ControlFrame")
     );
 }
 
@@ -2943,7 +2996,10 @@ fn scroll_anchoring_is_a_boolean_for_virtual_views() {
         "component Demo inherits Window { StandardListView { preserve-scroll-anchor <- true; } }",
         "anchor.xr",
     );
-    let invalid = raw.replace("kind = \"StandardListView\"", "kind = \"ScrollView\"");
+    let invalid = raw.replace(
+        "kind = #xr.item_kind<StandardListView>",
+        "kind = #xr.item_kind<ScrollView>",
+    );
     assert!(
         mlir::process(&invalid)
             .unwrap_err()
@@ -2971,8 +3027,10 @@ fn mouse_drag_pan_is_a_boolean_viewport_binding() {
             .unwrap()
             .contains("type mismatch")
     );
-    let invalid =
-        lower(source, "mouse-pan.xr").replace("kind = \"ScrollView\"", "kind = \"Rectangle\"");
+    let invalid = lower(source, "mouse-pan.xr").replace(
+        "kind = #xr.item_kind<ScrollView>",
+        "kind = #xr.item_kind<Rectangle>",
+    );
     assert!(
         mlir::process(&invalid)
             .unwrap_err()
@@ -3055,8 +3113,10 @@ fn scrolled_is_a_zero_argument_viewport_event_in_source_and_mlir() {
             .unwrap()
             .contains("unknown event")
     );
-    let invalid =
-        lower(source, "scrolled.xr").replace("kind = \"ScrollView\"", "kind = \"Rectangle\"");
+    let invalid = lower(source, "scrolled.xr").replace(
+        "kind = #xr.item_kind<ScrollView>",
+        "kind = #xr.item_kind<Rectangle>",
+    );
     assert!(
         mlir::process(&invalid)
             .unwrap_err()
@@ -3159,9 +3219,12 @@ fn wheel_enabled_requires_a_boolean_on_a_numeric_control() {
     }
     let raw = lower(source, "control-wheel.xr");
     assert!(
-        mlir::process(&raw.replace("kind = \"DoubleSpinBox\"", "kind = \"Button\""))
-            .unwrap_err()
-            .contains("wheel-enabled requires a boolean on a numeric control")
+        mlir::process(&raw.replace(
+            "kind = #xr.item_kind<DoubleSpinBox>",
+            "kind = #xr.item_kind<Button>"
+        ))
+        .unwrap_err()
+        .contains("wheel-enabled requires a boolean on a numeric control")
     );
 }
 
@@ -3210,7 +3273,10 @@ fn wheel_handler_checks_payload_fields_result_and_orientation() {
             .unwrap_err()
             .contains("incorrect wheel event field")
     );
-    let wrong_target = raw.replace("kind = \"WheelHandler\"", "kind = \"Rectangle\"");
+    let wrong_target = raw.replace(
+        "kind = #xr.item_kind<WheelHandler>",
+        "kind = #xr.item_kind<Rectangle>",
+    );
     assert!(
         mlir::process(&wrong_target)
             .unwrap_err()
@@ -3306,9 +3372,12 @@ fn touch_area_accepted_buttons_is_a_typed_set() {
     }
     let raw = lower(source, "touch-buttons.xr");
     assert!(
-        mlir::process(&raw.replace("kind = \"TouchArea\"", "kind = \"Button\""))
-            .unwrap_err()
-            .contains("accepted-buttons requires PointerButtons on TouchArea")
+        mlir::process(&raw.replace(
+            "kind = #xr.item_kind<TouchArea>",
+            "kind = #xr.item_kind<Button>"
+        ))
+        .unwrap_err()
+        .contains("accepted-buttons requires PointerButtons on TouchArea")
     );
 }
 
@@ -3341,9 +3410,12 @@ fn touch_area_press_and_hold_verifies_interval_and_callback() {
     }
     let raw = lower(source, "touch-hold.xr");
     assert!(
-        mlir::process(&raw.replace("kind = \"TouchArea\"", "kind = \"Rectangle\""))
-            .unwrap_err()
-            .contains("press-and-hold-interval requires an integer on TouchArea")
+        mlir::process(&raw.replace(
+            "kind = #xr.item_kind<TouchArea>",
+            "kind = #xr.item_kind<Rectangle>"
+        ))
+        .unwrap_err()
+        .contains("press-and-hold-interval requires an integer on TouchArea")
     );
 }
 
@@ -3387,7 +3459,10 @@ fn touch_area_scroll_event_uses_the_wheel_payload_and_result() {
         assert!(error.contains(expected), "{error}");
     }
     let raw = lower(source, "touch-scroll.xr");
-    let wrong_target = raw.replace("kind = \"TouchArea\"", "kind = \"Rectangle\"");
+    let wrong_target = raw.replace(
+        "kind = #xr.item_kind<TouchArea>",
+        "kind = #xr.item_kind<Rectangle>",
+    );
     assert!(
         mlir::process(&wrong_target)
             .unwrap_err()
@@ -3423,9 +3498,12 @@ fn touch_area_reads_are_typed_read_only_and_independent_of_handlers() {
             .contains("incorrect TouchArea state property or type")
     );
     assert!(
-        mlir::process(&raw.replace("kind = \"TouchArea\"", "kind = \"Rectangle\""))
-            .unwrap_err()
-            .contains("requires a statically addressed TouchArea")
+        mlir::process(&raw.replace(
+            "kind = #xr.item_kind<TouchArea>",
+            "kind = #xr.item_kind<Rectangle>"
+        ))
+        .unwrap_err()
+        .contains("requires a statically addressed TouchArea")
     );
 }
 
@@ -3464,7 +3542,10 @@ fn pointer_event_checks_payload_and_handler_type() {
             .unwrap_err()
             .contains("incorrect pointer event field")
     );
-    let wrong_target = raw.replace("kind = \"TouchArea\"", "kind = \"Rectangle\"");
+    let wrong_target = raw.replace(
+        "kind = #xr.item_kind<TouchArea>",
+        "kind = #xr.item_kind<Rectangle>",
+    );
     assert!(
         mlir::process(&wrong_target)
             .unwrap_err()
@@ -3542,7 +3623,10 @@ fn cursor_shape_requires_a_typed_value_on_a_pointer_handler() {
     let raw = lower(source, "cursor.xr");
     let bad_literal = raw.replace("value = \"grab\"", "value = \"unknown-cursor\"");
     assert!(mlir::process(&bad_literal).is_err());
-    let bad_owner = raw.replace("kind = \"TouchArea\"", "kind = \"Rectangle\"");
+    let bad_owner = raw.replace(
+        "kind = #xr.item_kind<TouchArea>",
+        "kind = #xr.item_kind<Rectangle>",
+    );
     assert!(
         mlir::process(&bad_owner)
             .unwrap_err()
@@ -4300,7 +4384,11 @@ fn standard_table_checks_column_fields_in_source_and_mlir() {
         }
     "#;
     let output = compile(source, "standard-table.xr").unwrap();
-    assert!(output.mlir.contains("kind = \"StandardTableView\""));
+    assert!(
+        output
+            .mlir
+            .contains("kind = #xr.item_kind<StandardTableView>")
+    );
     let rust = output.rust.to_string();
     assert!(rust.contains("__table_row_cache_view . render"));
     assert!(rust.contains("TableField :: cell_text (& item . device_name)"));
@@ -4602,7 +4690,10 @@ fn timer_validates_nonvisual_properties_and_effectful_commands() {
             .unwrap_err()
             .contains("requires start, stop, or restart")
     );
-    let invalid = raw.replace("kind = \"Timer\"", "kind = \"Rectangle\"");
+    let invalid = raw.replace(
+        "kind = #xr.item_kind<Timer>",
+        "kind = #xr.item_kind<Rectangle>",
+    );
     assert!(mlir::process(&invalid).is_err());
     let invalid = source.replace("interval <- 80;", "width: 80px;");
     assert!(
@@ -4636,7 +4727,10 @@ fn swipe_delegate_checks_slots_and_the_typed_side() {
     let output = compile(source, "swipe-delegate.xr").unwrap();
     assert!(output.mlir.contains("!xr.swipeside"));
     let raw = lower(source, "swipe-delegate.xr");
-    let missing = raw.replace("kind = \"SwipeRight\"", "kind = \"SwipeContent\"");
+    let missing = raw.replace(
+        "kind = #xr.item_kind<SwipeRight>",
+        "kind = #xr.item_kind<SwipeContent>",
+    );
     assert!(
         mlir::process(&missing)
             .unwrap_err()
@@ -4671,7 +4765,11 @@ fn standard_buttons_use_a_verified_enum_and_button_box() {
     "#;
     let result = compile(source, "buttons.xr").unwrap();
     assert!(result.mlir.contains("!xr.standardbuttonkind"));
-    assert!(result.mlir.contains("kind = \"DialogButtonBox\""));
+    assert!(
+        result
+            .mlir
+            .contains("kind = #xr.item_kind<DialogButtonBox>")
+    );
     assert!(
         result
             .rust
@@ -4687,9 +4785,12 @@ fn standard_buttons_use_a_verified_enum_and_button_box() {
         "{error}"
     );
     assert!(
-        mlir::process(&raw.replace("kind = \"DialogButton\"", "kind = \"Rectangle\""))
-            .unwrap_err()
-            .contains("requires direct button children")
+        mlir::process(&raw.replace(
+            "kind = #xr.item_kind<DialogButton>",
+            "kind = #xr.item_kind<Rectangle>"
+        ))
+        .unwrap_err()
+        .contains("requires direct button children")
     );
     assert!(
         compile(
@@ -4719,7 +4820,11 @@ fn date_picker_popup_verifies_date_binding_and_modal_events() {
         }
     "#;
     let output = compile(source, "date-picker.xr").unwrap();
-    assert!(output.mlir.contains("kind = \"DatePickerPopup\""));
+    assert!(
+        output
+            .mlir
+            .contains("kind = #xr.item_kind<DatePickerPopup>")
+    );
     assert!(output.rust.to_string().contains("DatePopupState"));
     let raw = lower(source, "date-picker.xr");
     assert!(
@@ -5583,7 +5688,7 @@ fn combo_popup_checks_its_dimensions_and_rejects_nested_elements() {
         }
     "#;
     let compiled = compile(source, "combo_popup.xr").unwrap();
-    assert!(compiled.mlir.contains("kind = \"ComboPopup\""));
+    assert!(compiled.mlir.contains("kind = #xr.item_kind<ComboPopup>"));
     assert!(
         compile(
             &source.replace("width <- 208px", "width: 125%; max-height: 60%"),
@@ -5639,7 +5744,7 @@ fn combo_content_is_a_single_static_child() {
         }
     "#;
     let compiled = compile(source, "combo_content.xr").unwrap();
-    assert!(compiled.mlir.contains("kind = \"ComboContent\""));
+    assert!(compiled.mlir.contains("kind = #xr.item_kind<ComboContent>"));
     assert!(compiled.rust.to_string().contains("combo_editable"));
     for (from, to, expected) in [
         (
@@ -5662,9 +5767,10 @@ fn combo_content_is_a_single_static_child() {
         let error = compile(&changed, "combo_content.xr").err().unwrap();
         assert!(error.contains(expected), "{error}");
     }
-    let invalid_ir = compiled
-        .mlir
-        .replace("kind = \"ComboBox\"", "kind = \"Rectangle\"");
+    let invalid_ir = compiled.mlir.replace(
+        "kind = #xr.item_kind<ComboBox>",
+        "kind = #xr.item_kind<Rectangle>",
+    );
     assert!(
         mlir::process(&invalid_ir)
             .unwrap_err()
@@ -5737,7 +5843,7 @@ fn combo_option_templates_are_visual_and_use_typed_row_inputs() {
         }
     "#;
     let compiled = compile(source, "combo_option.xr").unwrap();
-    assert!(compiled.mlir.contains("kind = \"ComboOption\""));
+    assert!(compiled.mlir.contains("kind = #xr.item_kind<ComboOption>"));
     assert!(compiled.rust.to_string().contains("ComboOptionRenderer"));
     for (from, to, expected) in [
         (
@@ -5789,7 +5895,7 @@ fn combo_indicator_is_a_single_static_child_of_a_combo_box() {
         }
     "#;
     let raw = lower(source, "combo_indicator.xr");
-    assert!(raw.contains("kind = \"ComboIndicator\""));
+    assert!(raw.contains("kind = #xr.item_kind<ComboIndicator>"));
     let message = "ComboIndicator requires a static child of ComboBox";
     for misplaced in [
         source.replace("ComboBox {", "Rectangle {"),
@@ -5805,7 +5911,10 @@ fn combo_indicator_is_a_single_static_child_of_a_combo_box() {
             .unwrap()
             .contains("at most one ComboIndicator")
     );
-    let invalid_ir = raw.replace("kind = \"ComboBox\"", "kind = \"Rectangle\"");
+    let invalid_ir = raw.replace(
+        "kind = #xr.item_kind<ComboBox>",
+        "kind = #xr.item_kind<Rectangle>",
+    );
     assert!(
         mlir::process(&invalid_ir)
             .unwrap_err()
@@ -6052,7 +6161,7 @@ fn shortcut_bindings_and_action_links_are_checked_in_mlir() {
         }
     "#;
     let output = compile(source, "shortcuts.xr").unwrap();
-    assert!(output.mlir.contains("kind = \"Shortcut\""));
+    assert!(output.mlir.contains("kind = #xr.item_kind<Shortcut>"));
     assert!(output.rust.to_string().contains("ActivateShortcut"));
     let raw = lower(source, "shortcuts.xr");
     let bad_type = raw.replace("name = \"sequences\"", "name = \"sequence\"");
@@ -6234,7 +6343,7 @@ fn grid_view_checks_geometry_and_repeated_template_in_source_and_mlir() {
         }
     "#;
     let output = compile(source, "grid.xr").unwrap();
-    assert!(output.mlir.contains("kind = \"GridView\""));
+    assert!(output.mlir.contains("kind = #xr.item_kind<GridView>"));
     assert!(output.mlir.contains("xr.row_scene_cache"));
     assert!(output.rust.to_string().contains("render_resolved_indices"));
     let malformed = source.replace("100px", "true");
@@ -6281,14 +6390,20 @@ fn page_slots_have_a_unique_direct_parent_in_source_and_mlir() {
     );
     let raw = lower(source, "page.xr");
     assert!(
-        mlir::process(&raw.replace("kind = \"PageFooter\"", "kind = \"PageHeader\""))
-            .unwrap_err()
-            .contains("only one PageHeader")
+        mlir::process(&raw.replace(
+            "kind = #xr.item_kind<PageFooter>",
+            "kind = #xr.item_kind<PageHeader>"
+        ))
+        .unwrap_err()
+        .contains("only one PageHeader")
     );
     assert!(
-        mlir::process(&raw.replace("kind = \"Page\"", "kind = \"Rectangle\""))
-            .unwrap_err()
-            .contains("requires a direct Page parent")
+        mlir::process(&raw.replace(
+            "kind = #xr.item_kind<Page>",
+            "kind = #xr.item_kind<Rectangle>"
+        ))
+        .unwrap_err()
+        .contains("requires a direct Page parent")
     );
     let repeated = source.replace("PageFooter {", "for n in [1, 2] : PageFooter {");
     assert!(
@@ -6315,7 +6430,11 @@ fn standard_list_uses_a_verified_record_text_field() {
         }
     "#;
     let result = compile(source, "standard-list.xr").unwrap();
-    assert!(result.mlir.contains("kind = \"StandardListView\""));
+    assert!(
+        result
+            .mlir
+            .contains("kind = #xr.item_kind<StandardListView>")
+    );
     assert!(result.rust.to_string().contains("standard_list_rows"));
     assert!(
         compile(
@@ -6382,8 +6501,12 @@ fn progress_artwork_parts_are_unique_static_children_of_the_indicator() {
         }
     "#;
     let compiled = compile(source, "progress_parts.xr").unwrap();
-    assert!(compiled.mlir.contains("kind = \"ProgressTrack\""));
-    assert!(compiled.mlir.contains("kind = \"ProgressFill\""));
+    assert!(
+        compiled
+            .mlir
+            .contains("kind = #xr.item_kind<ProgressTrack>")
+    );
+    assert!(compiled.mlir.contains("kind = #xr.item_kind<ProgressFill>"));
     for (from, to, expected) in [
         (
             "ProgressIndicator {",
@@ -6406,9 +6529,10 @@ fn progress_artwork_parts_are_unique_static_children_of_the_indicator() {
             .unwrap();
         assert!(error.contains(expected), "{error}");
     }
-    let invalid = compiled
-        .mlir
-        .replace("kind = \"ProgressIndicator\"", "kind = \"Rectangle\"");
+    let invalid = compiled.mlir.replace(
+        "kind = #xr.item_kind<ProgressIndicator>",
+        "kind = #xr.item_kind<Rectangle>",
+    );
     assert!(
         mlir::process(&invalid)
             .unwrap_err()
@@ -6435,8 +6559,8 @@ fn spinner_and_busy_indicator_verify_progress_and_motion_types() {
         }
     "#;
     let result = compile(source, "indicators.xr").unwrap();
-    assert!(result.mlir.contains("kind = \"BusyIndicator\""));
-    assert!(result.mlir.contains("kind = \"Spinner\""));
+    assert!(result.mlir.contains("kind = #xr.item_kind<BusyIndicator>"));
+    assert!(result.mlir.contains("kind = #xr.item_kind<Spinner>"));
     let raw = lower(source, "indicators.xr");
     assert!(
         mlir::process(&raw.replace("name = \"stroke-width\"", "name = \"track-color\""))
@@ -6697,7 +6821,10 @@ fn text_editor_constraints_are_verified_in_semantics_and_mlir() {
             .unwrap_err()
             .contains("maximum-length requires an integer")
     );
-    let wrong_kind = raw.replace("kind = \"TextArea\"", "kind = \"Text\"");
+    let wrong_kind = raw.replace(
+        "kind = #xr.item_kind<TextArea>",
+        "kind = #xr.item_kind<Text>",
+    );
     assert!(
         mlir::process(&wrong_kind)
             .unwrap_err()
@@ -6729,7 +6856,13 @@ fn keyboard_assistance_is_typed_and_verified_in_mlir() {
     assert!(compile(&source.replace("TextArea", "Rectangle"), "keyboard.xr").is_err());
     let raw = lower(source, "keyboard.xr");
     assert!(mlir::process(&raw.replace("\"characters\"", "\"uppercase\"")).is_err());
-    assert!(mlir::process(&raw.replace("kind = \"TextArea\"", "kind = \"Rectangle\"")).is_err());
+    assert!(
+        mlir::process(&raw.replace(
+            "kind = #xr.item_kind<TextArea>",
+            "kind = #xr.item_kind<Rectangle>"
+        ))
+        .is_err()
+    );
 }
 
 #[test]
@@ -6759,7 +6892,10 @@ fn keyboard_navigation_is_a_boolean_for_text_editors() {
     );
 
     let raw = lower(source, "keyboard-navigation.xr");
-    let invalid = raw.replace("kind = \"TextArea\"", "kind = \"Rectangle\"");
+    let invalid = raw.replace(
+        "kind = #xr.item_kind<TextArea>",
+        "kind = #xr.item_kind<Rectangle>",
+    );
     assert!(
         mlir::process(&invalid)
             .unwrap_err()
@@ -6791,7 +6927,13 @@ fn return_key_hints_are_typed_and_limited_to_single_line_editors() {
     assert!(compile(&source.replace("TextInput", "TextArea"), "return-key.xr").is_err());
     let raw = lower(source, "return-key.xr");
     assert!(mlir::process(&raw.replace("\"next\"", "\"previous\"")).is_err());
-    assert!(mlir::process(&raw.replace("kind = \"TextInput\"", "kind = \"TextArea\"")).is_err());
+    assert!(
+        mlir::process(&raw.replace(
+            "kind = #xr.item_kind<TextInput>",
+            "kind = #xr.item_kind<TextArea>"
+        ))
+        .is_err()
+    );
 }
 
 #[test]
@@ -6838,9 +6980,12 @@ fn input_purpose_has_a_typed_binding_and_a_verified_mlir_enum() {
         "input-purpose.xr",
     );
     assert!(
-        mlir::process(&single_field.replace("kind = \"LineEdit\"", "kind = \"TextArea\""))
-            .unwrap_err()
-            .contains("input-purpose requires an InputPurpose")
+        mlir::process(&single_field.replace(
+            "kind = #xr.item_kind<LineEdit>",
+            "kind = #xr.item_kind<TextArea>"
+        ))
+        .unwrap_err()
+        .contains("input-purpose requires an InputPurpose")
     );
 }
 
@@ -6935,7 +7080,7 @@ fn day_cell_templates_verify_typed_context_and_visual_content() {
         }
     "#;
     let compiled = compile(source, "day-cell.xr").unwrap();
-    assert!(compiled.mlir.contains("kind = \"DayCell\""));
+    assert!(compiled.mlir.contains("kind = #xr.item_kind<DayCell>"));
     assert!(compiled.mlir.contains("value = \"cell-week\""));
     let raw = lower(source, "day-cell.xr");
     let invalid = raw.replace("value = \"cell-week\"", "value = \"cell-selected\"");
@@ -6989,7 +7134,11 @@ fn calendar_parts_verify_typed_months_weekday_labels_and_activation() {
     "#;
     let compiled = compile(source, "month-grid.xr").unwrap();
     for kind in ["MonthGrid", "DayOfWeekRow", "WeekNumberColumn"] {
-        assert!(compiled.mlir.contains(&format!("kind = \"{kind}\"")));
+        assert!(
+            compiled
+                .mlir
+                .contains(&format!("kind = #xr.item_kind<{kind}>"))
+        );
     }
     for invalid in [
         source.replace("today <- root.selected", "today: 7"),
@@ -7501,7 +7650,10 @@ fn table_column_and_cell_structure_is_verified_in_mlir() {
                 .contains("table interaction flags require a bool value")
         );
     }
-    let malformed = lowered.replace("kind = \"TableColumn\"", "kind = \"Rectangle\"");
+    let malformed = lowered.replace(
+        "kind = #xr.item_kind<TableColumn>",
+        "kind = #xr.item_kind<Rectangle>",
+    );
     assert_ne!(malformed, lowered);
     assert!(
         mlir::process(&malformed)
@@ -7796,7 +7948,7 @@ fn split_handle_template_parameters_are_typed_and_scoped() {
         }
     "#;
     let result = compile(source, "split-handle.xr").unwrap();
-    assert!(result.mlir.contains("kind = \"SplitHandle\""));
+    assert!(result.mlir.contains("kind = #xr.item_kind<SplitHandle>"));
     assert!(result.mlir.contains("value = \"handle-hovered\""));
     assert!(result.rust.to_string().contains(". decorate"));
     let raw = lower(source, "split-handle.xr");
@@ -8347,7 +8499,11 @@ fn section_header_template_has_typed_parameters_and_a_sectioned_list_owner() {
         "#
     );
     let compiled = compile(&source, "section-header.xr").unwrap();
-    assert!(compiled.mlir.contains("kind = \"SectionHeader\""));
+    assert!(
+        compiled
+            .mlir
+            .contains("kind = #xr.item_kind<SectionHeader>")
+    );
     let invalid_type = compiled
         .mlir
         .replace("value = \"section-label\"", "value = \"section-count\"");
@@ -8441,7 +8597,11 @@ fn tree_disclosure_is_a_static_visual_part_of_a_tree_row() {
         "#
     );
     let compiled = compile(&source, "tree-disclosure.xr").unwrap();
-    assert!(compiled.mlir.contains("kind = \"TreeDisclosure\""));
+    assert!(
+        compiled
+            .mlir
+            .contains("kind = #xr.item_kind<TreeDisclosure>")
+    );
     assert!(compiled.mlir.contains("\"xr.tree_query\""));
     for (replacement, message) in [
         (format!("{part} TreeDisclosure {{}}"), "at most one"),
@@ -8466,7 +8626,7 @@ fn tree_disclosure_is_a_static_visual_part_of_a_tree_row() {
 
     let invalid_mlir = compiled
         .mlir
-        .replace("kind = \"Text\"", "kind = \"Button\"");
+        .replace("kind = #xr.item_kind<Text>", "kind = #xr.item_kind<Button>");
     assert_ne!(compiled.mlir, invalid_mlir);
     let error = mlir::Module::parse(&invalid_mlir).err().unwrap();
     assert!(
@@ -8654,7 +8814,10 @@ fn tree_cells_lower_to_verified_writable_record_links() {
     assert!(optimized.contains("selection-changed"));
     assert!(compile(source, "tree-edit.xr").is_ok());
     assert!(compile(&source.replace("CheckBox", "Switch"), "tree-edit.xr").is_ok());
-    let invalid_kind = ir.replace("kind = \"TreeCell\"", "kind = \"TableCell\"");
+    let invalid_kind = ir.replace(
+        "kind = #xr.item_kind<TreeCell>",
+        "kind = #xr.item_kind<TableCell>",
+    );
     assert_ne!(invalid_kind, ir);
     assert!(mlir::process(&invalid_kind).is_err());
     let invalid_link = ir.replace("name = \"value\"", "name = \"checked\"");
@@ -8800,7 +8963,10 @@ fn scroll_bar_policy_is_typed_and_requires_a_supported_axis() {
             .contains("!xr.scrollbarpolicy")
     );
     assert!(compile(source, "scroll-bar.xr").is_ok());
-    let invalid_axis = raw.replace("kind = \"ScrollView\"", "kind = \"Rectangle\"");
+    let invalid_axis = raw.replace(
+        "kind = #xr.item_kind<ScrollView>",
+        "kind = #xr.item_kind<Rectangle>",
+    );
     assert!(
         mlir::process(&invalid_axis)
             .unwrap_err()
@@ -8879,7 +9045,10 @@ fn swipe_view_verifies_static_pages_and_its_index_link() {
             .contains("xr.control_link")
     );
     assert!(compile(source, "swipe.xr").is_ok());
-    let invalid_child = raw.replace("kind = \"SwipePage\"", "kind = \"Rectangle\"");
+    let invalid_child = raw.replace(
+        "kind = #xr.item_kind<SwipePage>",
+        "kind = #xr.item_kind<Rectangle>",
+    );
     assert!(
         mlir::process(&invalid_child)
             .unwrap_err()
@@ -10117,7 +10286,10 @@ fn markdown_literals_are_typed_in_mlir_and_compiled_to_static_style_ranges() {
     );
 
     let raw = lower(source, "markdown.xr");
-    let malformed = raw.replace("kind = \"StyledText\"", "kind = \"Label\"");
+    let malformed = raw.replace(
+        "kind = #xr.item_kind<StyledText>",
+        "kind = #xr.item_kind<Label>",
+    );
     assert!(
         mlir::process(&malformed)
             .unwrap_err()
@@ -10364,7 +10536,10 @@ fn image_colorize_uses_typed_brushes_in_bindings_and_states() {
             .contains("type mismatch")
     );
     let raw = lower(source, "colorize.xr");
-    let invalid = raw.replace("kind = \"Image\"", "kind = \"Rectangle\"");
+    let invalid = raw.replace(
+        "kind = #xr.item_kind<Image>",
+        "kind = #xr.item_kind<Rectangle>",
+    );
     assert!(
         mlir::process(&invalid)
             .unwrap_err()
@@ -10499,7 +10674,10 @@ fn rectangle_clip_is_a_typed_binding_and_state_override() {
             .contains("type mismatch")
     );
     let raw = lower(source, "clip.xr");
-    let invalid = raw.replace("kind = \"Rectangle\"", "kind = \"Image\"");
+    let invalid = raw.replace(
+        "kind = #xr.item_kind<Rectangle>",
+        "kind = #xr.item_kind<Image>",
+    );
     assert!(
         mlir::process(&invalid)
             .unwrap_err()
@@ -11196,7 +11374,10 @@ fn input_validity_is_a_typed_read_only_editor_property() {
             .contains("read-only")
     );
     let raw = lower(source, "input-validity.xr");
-    let wrong_owner = raw.replace(r#"kind = "LineEdit""#, r#"kind = "Button""#);
+    let wrong_owner = raw.replace(
+        "kind = #xr.item_kind<LineEdit>",
+        "kind = #xr.item_kind<Button>",
+    );
     assert_ne!(raw, wrong_owner);
     assert!(
         mlir::process(&wrong_owner)
@@ -11641,7 +11822,10 @@ fn text_selection_colors_are_bound_and_type_checked() {
     );
     assert!(compile(&source.replace("TextArea", "Label"), "selection-colors.xr").is_err());
     let raw = lower(source, "selection-colors.xr");
-    let invalid = raw.replace(r#"kind = "LineEdit""#, r#"kind = "Label""#);
+    let invalid = raw.replace(
+        "kind = #xr.item_kind<LineEdit>",
+        "kind = #xr.item_kind<Label>",
+    );
     assert_ne!(raw, invalid);
     assert!(
         mlir::process(&invalid)
@@ -11701,7 +11885,11 @@ fn persistent_selection_is_a_boolean_editor_binding() {
         .contains("type mismatch")
     );
     let raw = lower(source, "persistent.xr");
-    let bad = raw.replacen(r#"kind = "TextArea""#, r#"kind = "Label""#, 1);
+    let bad = raw.replacen(
+        "kind = #xr.item_kind<TextArea>",
+        "kind = #xr.item_kind<Label>",
+        1,
+    );
     assert_ne!(raw, bad);
     assert!(
         mlir::process(&bad)
@@ -11743,7 +11931,11 @@ fn editor_overwrite_and_select_word_are_checked() {
         assert!(error.contains(expected), "{error}");
     }
     let raw = lower(source, "overwrite.xr");
-    let invalid = raw.replacen(r#"kind = "TextArea""#, r#"kind = "Label""#, 1);
+    let invalid = raw.replacen(
+        "kind = #xr.item_kind<TextArea>",
+        "kind = #xr.item_kind<Label>",
+        1,
+    );
     assert_ne!(raw, invalid);
     assert!(
         mlir::process(&invalid)
@@ -11791,7 +11983,10 @@ fn mouse_selection_mode_is_checked_in_source_and_mlir() {
     let bad_literal = raw.replace(r#"value = "words""#, r#"value = "unknown""#);
     assert_ne!(raw, bad_literal);
     assert!(mlir::process(&bad_literal).is_err());
-    let bad_control = raw.replace(r#"kind = "LineEdit""#, r#"kind = "Button""#);
+    let bad_control = raw.replace(
+        "kind = #xr.item_kind<LineEdit>",
+        "kind = #xr.item_kind<Button>",
+    );
     assert_ne!(raw, bad_control);
     assert!(
         mlir::process(&bad_control)
@@ -11993,7 +12188,7 @@ fn empty_state_is_a_single_static_part_of_a_virtual_view() {
         }
     "#;
     let compiled = compile(source, "empty_state.xr").unwrap();
-    assert!(compiled.mlir.contains("kind = \"EmptyState\""));
+    assert!(compiled.mlir.contains("kind = #xr.item_kind<EmptyState>"));
     for bad in [
         source.replace("ListView", "Rectangle"),
         source.replace("empty := EmptyState", "if true : empty := EmptyState"),
@@ -12001,9 +12196,10 @@ fn empty_state_is_a_single_static_part_of_a_virtual_view() {
     ] {
         assert!(compile(&bad, "empty_state.xr").is_err(), "{bad}");
     }
-    let bad_mlir = compiled
-        .mlir
-        .replace("kind = \"ListView\"", "kind = \"Rectangle\"");
+    let bad_mlir = compiled.mlir.replace(
+        "kind = #xr.item_kind<ListView>",
+        "kind = #xr.item_kind<Rectangle>",
+    );
     let error = mlir::Module::parse(&bad_mlir).err().unwrap();
     assert!(error.contains("static child of virtual view"), "{error}");
 }
@@ -12168,8 +12364,8 @@ fn scroll_artwork_requires_static_unique_parts_owned_by_scroll_controls() {
         }
     "#;
     let valid = compile(source, "scroll-artwork.xr").unwrap();
-    assert!(valid.mlir.contains("kind = \"ScrollTrack\""));
-    assert!(valid.mlir.contains("kind = \"ScrollThumb\""));
+    assert!(valid.mlir.contains("kind = #xr.item_kind<ScrollTrack>"));
+    assert!(valid.mlir.contains("kind = #xr.item_kind<ScrollThumb>"));
     for (from, to, expected) in [
         ("ScrollBar {", "Rectangle {", "static child of ScrollBar"),
         ("ScrollTrack {", "if true : ScrollTrack {", "static child"),

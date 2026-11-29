@@ -1,3 +1,4 @@
+use crate::ItemKind;
 use crate::{LayoutDirection, Node, Orientation, Property, Value};
 use std::{fmt, rc::Rc};
 
@@ -157,8 +158,8 @@ pub const RANGE_VIEW_PROPERTIES: &[&str] = &[
 ];
 
 #[doc(hidden)]
-pub fn range_view_properties(kind: &str) -> &'static [&'static str] {
-    if kind == "ScrollBar" {
+pub fn range_view_properties(kind: ItemKind) -> &'static [&'static str] {
+    if kind == ItemKind::ScrollBar {
         &[
             "size",
             "step-size",
@@ -182,7 +183,7 @@ pub fn try_prepare_range_view<T, E>(
     mut read: impl FnMut(&str) -> Result<Option<Value>, E>,
     values: impl FnOnce() -> Result<T, E>,
 ) -> Result<Option<T>, E> {
-    if node.kind == "ScrollBar"
+    if node.kind == ItemKind::ScrollBar
         && !match action {
             RangeAction::SetFraction(value) => value.is_finite(),
             RangeAction::Increase
@@ -241,18 +242,20 @@ impl Node {
     #[doc(hidden)]
     pub const RANGE_THUMBS: usize = 2;
     #[doc(hidden)]
-    pub const RANGE_HANDLE_PARTS: [&'static str; Self::RANGE_THUMBS] =
-        ["RangeLowerHandle", "RangeUpperHandle"];
+    pub const RANGE_HANDLE_PARTS: [ItemKind; Self::RANGE_THUMBS] =
+        [ItemKind::RangeLowerHandle, ItemKind::RangeUpperHandle];
 
     #[doc(hidden)]
     pub fn range_target(&self, path: &[usize]) -> Option<&Self> {
         let target = self.interactive_at_path(path)?;
         match target.kind {
-            "Slider" | "Dial" | "ScrollBar" | "ColorPlane" => Some(target),
-            "RangeThumb" => {
+            ItemKind::Slider | ItemKind::Dial | ItemKind::ScrollBar | ItemKind::ColorPlane => {
+                Some(target)
+            }
+            ItemKind::RangeThumb => {
                 let (&index, parent) = path.split_last()?;
                 self.at_path(parent)
-                    .filter(|node| node.kind == "RangeSlider" && index < Self::RANGE_THUMBS)
+                    .filter(|node| node.kind == ItemKind::RangeSlider && index < Self::RANGE_THUMBS)
             }
             _ => None,
         }
@@ -260,8 +263,10 @@ impl Node {
 
     #[doc(hidden)]
     pub fn add_range_thumbs(&mut self) {
-        self.children
-            .extend([Self::new("RangeThumb", None), Self::new("RangeThumb", None)]);
+        self.children.extend([
+            Self::new(ItemKind::RangeThumb, None),
+            Self::new(ItemKind::RangeThumb, None),
+        ]);
     }
 }
 
@@ -334,7 +339,7 @@ impl SliderRange {
             node.number("maximum").unwrap_or(100.0),
             node.number("value").unwrap_or(0.0),
             node.number("step").unwrap_or(1.0),
-            node.kind == "Dial" && node.boolean("wrap", false),
+            node.kind == ItemKind::Dial && node.boolean("wrap", false),
             match node.properties.get("snap-mode") {
                 Some(Value::ScrollSnapMode(mode)) => *mode,
                 _ => ScrollSnapMode::None,
@@ -606,15 +611,15 @@ pub enum IndicatorState {
 
 pub fn indicator_state(node: &Node) -> Option<IndicatorState> {
     Some(match node.kind {
-        "BusyIndicator" if node.boolean("running", true) => IndicatorState::Indeterminate,
-        "BusyIndicator" => IndicatorState::Hidden,
-        "Spinner" | "ProgressIndicator" if node.boolean("indeterminate", false) => {
+        ItemKind::BusyIndicator if node.boolean("running", true) => IndicatorState::Indeterminate,
+        ItemKind::BusyIndicator => IndicatorState::Hidden,
+        ItemKind::Spinner | ItemKind::ProgressIndicator if node.boolean("indeterminate", false) => {
             IndicatorState::Indeterminate
         }
-        "ProgressIndicator" => {
+        ItemKind::ProgressIndicator => {
             IndicatorState::Determinate(ProgressRange::from_node(node).position())
         }
-        "Spinner" => IndicatorState::Determinate(progress_value(node)),
+        ItemKind::Spinner => IndicatorState::Determinate(progress_value(node)),
         _ => return None,
     })
 }

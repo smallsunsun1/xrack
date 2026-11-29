@@ -1,3 +1,4 @@
+use crate::ItemKind;
 use crate::{
     ChangeSignal, Component, ExternalComponent, ExternalLoader, LoadedExternal, LoaderMount,
     LoaderSlot, Node, Property, WeakComponent,
@@ -117,7 +118,7 @@ impl Child {
             }
             Content::External { loader, source } => {
                 let node = loader.render(source);
-                if node.kind == "LoaderCandidate" {
+                if node.kind == ItemKind::LoaderCandidate {
                     node.children.first().cloned().unwrap_or_else(Node::hidden)
                 } else {
                     node

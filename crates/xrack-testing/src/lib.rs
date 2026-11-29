@@ -6,9 +6,9 @@ use std::time::{Duration, Instant};
 pub use xrack_layout::{ActivationKey, EditAction, Point, Size, TableEditCommit, TextMeasurer};
 use xrack_layout::{
     ChoiceKey, EditSource, FrameCache, Interaction, LayoutNode, MenuKey, MenuPanel, MenuShortcut,
-    NavigationKey, PreparedFrame, ScrollBarUpdate, ViewportObservers, WindowEffects,
-    prepare_scene_with_input,
+    NavigationKey, PreparedFrame, ScrollBarUpdate, ViewportObservers, prepare_scene_with_input,
 };
+use xrack_runtime::ItemKind;
 pub use xrack_runtime::RowKey;
 use xrack_runtime::{
     Component, ControlAction, Node, RowSelection, ScrollRequests, TextCommand, TimerQueue,
@@ -63,9 +63,9 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
             prepare_scene_with_input(&component, scene, viewport, &mut text, &input)
         });
         let (scene, layout) = frame.parts();
-        input.reconcile(scene, layout);
+        input.reconcile_frame(&frame, None);
         let mut viewport_observers = ViewportObservers::default();
-        viewport_observers.sync(scene, layout);
+        viewport_observers.sync_frame(&frame);
         let now = Instant::now();
         viewport_observers.sync_scroll_activity(scene, layout, &input, now);
         let mut driver = Self {
@@ -116,14 +116,13 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
                 )
             },
         );
-        self.input
-            .reconcile(self.frame.scene(), self.frame.layout());
+        self.input.reconcile_frame(&self.frame, None);
         self.sync_timers();
     }
 
     fn sync_timers(&mut self) {
-        let effects = WindowEffects::collect(self.frame.scene(), self.frame.layout());
-        self.timers.sync(self.now, effects.timers);
+        let effects = self.frame.window_effects();
+        self.timers.sync(self.now, effects.timers());
     }
 
     /// Advance DSL timers and deliver due callbacks using the runtime's timer queue.
@@ -161,8 +160,7 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
         ) {
             self.prepare();
         }
-        self.viewport_observers
-            .sync(self.frame.scene(), self.frame.layout());
+        self.viewport_observers.sync_frame(&self.frame);
         self.viewport_observers.sync_scroll_activity(
             self.frame.scene(),
             self.frame.layout(),
@@ -469,7 +467,7 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
             .frame
             .scene()
             .at_path(&path)
-            .is_some_and(|node| node.kind == "ListRow")
+            .is_some_and(|node| node.kind == ItemKind::ListRow)
         {
             path.push(0);
         }
@@ -477,7 +475,7 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
             .frame
             .scene()
             .at_path(&path)
-            .is_some_and(|node| node.kind == "TableRow" && node.child_at(column).is_some())
+            .is_some_and(|node| node.kind == ItemKind::TableRow && node.child_at(column).is_some())
         {
             path.push(column);
             return Ok(path);
@@ -542,14 +540,9 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
     fn point_at(&self, path: &[usize]) -> Point {
         let item = self
             .frame
-            .layout()
-            .at_path(path)
-            .unwrap_or_else(|| panic!("UI target {path:?} has no layout"));
-        let node = self
-            .frame
-            .scene()
-            .at_path(path)
-            .unwrap_or_else(|| panic!("UI target {path:?} has no scene node"));
+            .item_at(path)
+            .unwrap_or_else(|| panic!("UI target {path:?} is absent from the prepared frame"));
+        let (node, item) = (item.node, item.layout);
         let bounds = if let Some(header) = item.tab_header {
             header
         } else if node.group_checkable() {

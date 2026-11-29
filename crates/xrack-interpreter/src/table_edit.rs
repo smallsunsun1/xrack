@@ -2,6 +2,7 @@ use crate::{
     repeat::{Model, RowScope, ViewModel},
     table, *,
 };
+use xrack_runtime::ItemKind;
 use xrack_runtime::{
     RecordValue, RowContext, RowKey, TableCellEditor, TableColumnOrder, TableEditHistory,
     TableEditPosition, TablePasteInput, TableRowPatch, TableRows, VecModel,
@@ -457,6 +458,7 @@ impl Instance {
                 index: repeat.index.clone(),
                 context: RowContext::with_sample(key, index, item),
                 sampled: true,
+                mounted: false,
             },
         )
     }
@@ -636,8 +638,10 @@ impl Instance {
             );
         }
         let cell = guards[0];
-        if matches!(cell.visual, Visual::Builtin("SpinBox" | "DoubleSpinBox"))
-            && (!self.visual_flag(cell, "editable", true)? || !still_current()?)
+        if matches!(
+            cell.visual,
+            Visual::Builtin(ItemKind::SpinBox | ItemKind::DoubleSpinBox)
+        ) && (!self.visual_flag(cell, "editable", true)? || !still_current()?)
         {
             return Ok(None);
         }
@@ -736,7 +740,7 @@ impl Instance {
         };
         let editor = |column| {
             template.children.get(column).filter(|cell: &&Element| {
-                matches!(cell.visual, Visual::Builtin("TableCell"))
+                matches!(cell.visual, Visual::Builtin(ItemKind::TableCell))
                     && cell.row_links.contains_key("text")
             })
         };

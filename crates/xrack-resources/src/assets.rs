@@ -11,6 +11,7 @@ use xrack_assets::{
     ImageFormat, MAX_ASSET_BYTES, color_lut_size, image_size, parse_path, validate_image_size,
     vector_bounds, vector_segments,
 };
+use xrack_syntax::builtins::ItemKind;
 
 pub(crate) use xrack_assets::files::{asset_path, local_path, read_asset};
 use xrack_scene_import::{MeshSource, generate_mesh_lod, prepare_scene_texture};
@@ -330,7 +331,7 @@ pub fn resolve_assets(
             }
         } else {
             if op.name() == "xr.element"
-                && op.attribute("kind") == Some("SceneView3D")
+                && op.item_kind() == Some(ItemKind::SceneView3D)
                 && let Some(check) = static_lut_check(op, &filename)?
             {
                 lut_images.push(check);
@@ -640,10 +641,10 @@ fn collect_path(
     if op.name() != "xr.element" {
         return Ok(());
     }
-    let kind = op.attr("kind")?;
+    let kind = op.require_item_kind()?;
     let property = match kind {
-        "Path" => "commands",
-        "PathView" => "path",
+        ItemKind::Path => "commands",
+        ItemKind::PathView => "path",
         _ => return Ok(()),
     };
     for binding in op.children() {

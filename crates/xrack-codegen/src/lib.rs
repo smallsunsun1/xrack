@@ -12,10 +12,7 @@ use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashMap},
 };
-use xrack_ir::semantic::{
-    day_cell_inputs, is_window, rust_name, section_header_inputs, split_handle_inputs,
-    visual_template_inputs,
-};
+use xrack_ir::semantic::{day_cell_inputs, rust_name, section_header_inputs, split_handle_inputs};
 use xrack_mlir::{
     AliasGraph, AliasGraphs, AnimationRef, BinaryOperator, CallbackForward, ComponentAnalysis,
     GradientRef, Module, OperationRef, PropertyEndpoint, RecordComboRef, RecordDeclRef,
@@ -32,13 +29,11 @@ use xrack_resources::visual::{
     table_option_configured, text_item,
 };
 pub use xrack_resources::{EmbeddedImage, EmbeddedPath, EmbeddedTranslations, check_nine_slices};
+use xrack_runtime::ItemKind;
 use xrack_runtime::{is_multiline_text_input, is_toggle};
 use xrack_syntax::{
     ast::{Parameter, Type},
-    builtins::{
-        ColorFunction, GeometryFunction, MathFunction, PhysicsFunction, StringFunction,
-        text_submission_rule,
-    },
+    builtins::{ColorFunction, GeometryFunction, MathFunction, PhysicsFunction, StringFunction},
 };
 
 fn ident(s: &str) -> Ident {
@@ -2014,7 +2009,10 @@ fn native_dialog_member(key: &str, member: &str) -> Ident {
 }
 
 fn native_dialog(element: OperationRef<'_>) -> bool {
-    matches!(element.attr("kind"), Ok("FileDialog" | "MessageDialog"))
+    matches!(
+        element.require_item_kind(),
+        Ok(ItemKind::FileDialog | ItemKind::MessageDialog)
+    )
 }
 
 fn secondary_window_member(key: &str, member: &str) -> Ident {
@@ -2207,7 +2205,7 @@ fn combo_value_variant(ty: &Type) -> Result<Ident, String> {
 }
 
 fn table_columns(element: OperationRef<'_>) -> impl Iterator<Item = OperationRef<'_>> {
-    scene_children(element).filter(|column| column.attr("kind") == Ok("TableColumn"))
+    scene_children(element).filter(|column| column.require_item_kind() == Ok(ItemKind::TableColumn))
 }
 
 fn table_history_field(key: &str) -> Ident {
@@ -2310,8 +2308,8 @@ fn repeated_navigation_page(
     view: OperationRef<'_>,
 ) -> Option<(OperationRef<'_>, OperationRef<'_>)> {
     if !matches!(
-        view.attribute("kind"),
-        Some("TabWidget" | "SwipeView" | "StackLayout")
+        view.item_kind(),
+        Some(ItemKind::TabWidget | ItemKind::SwipeView | ItemKind::StackLayout)
     ) {
         return None;
     }
@@ -2322,8 +2320,8 @@ fn repeated_navigation_page(
 
 fn navigation_selects_by_value(element: OperationRef<'_>) -> bool {
     element
-        .attribute("kind")
-        .is_some_and(xrack_syntax::builtins::navigation_group)
+        .item_kind()
+        .is_some_and(ItemKind::is_navigation_group)
         && controlled_property(element).is_some_and(|(name, _)| name == "current-value")
 }
 
@@ -2478,22 +2476,22 @@ fn element_children(op: OperationRef<'_>) -> impl Iterator<Item = OperationRef<'
 
 fn has_virtual_rows(element: OperationRef<'_>) -> bool {
     matches!(
-        element.attribute("kind"),
+        element.item_kind(),
         Some(
-            "ListView"
-                | "GridView"
-                | "StandardListView"
-                | "TableView"
-                | "StandardTableView"
-                | "TreeView"
+            ItemKind::ListView
+                | ItemKind::GridView
+                | ItemKind::StandardListView
+                | ItemKind::TableView
+                | ItemKind::StandardTableView
+                | ItemKind::TreeView
         )
     )
 }
 
 fn has_list_visibility(element: OperationRef<'_>) -> bool {
     matches!(
-        element.attribute("kind"),
-        Some("ListView" | "GridView" | "StandardListView")
+        element.item_kind(),
+        Some(ItemKind::ListView | ItemKind::GridView | ItemKind::StandardListView)
     ) && children(element, "xr.bind").any(|binding| binding.attr("name") == Ok("row-visible-field"))
 }
 
@@ -2527,8 +2525,8 @@ fn list_selection_index_method(key: &str) -> Ident {
 
 fn list_multi_selection(element: OperationRef<'_>) -> bool {
     matches!(
-        element.attr("kind"),
-        Ok("ListView" | "GridView" | "StandardListView")
+        element.require_item_kind(),
+        Ok(ItemKind::ListView | ItemKind::GridView | ItemKind::StandardListView)
     ) && children(element, "xr.bind").any(|binding| binding.attr("name") == Ok("multi-select"))
 }
 
@@ -2585,7 +2583,7 @@ fn list_rows_method(key: &str) -> Ident {
 }
 
 fn day_cell_template(element: OperationRef<'_>) -> Option<OperationRef<'_>> {
-    children(element, "xr.element").find(|child| child.attr("kind") == Ok("DayCell"))
+    children(element, "xr.element").find(|child| child.require_item_kind() == Ok(ItemKind::DayCell))
 }
 
 fn calendar_cells_field(key: &str) -> Ident {
@@ -2594,7 +2592,7 @@ fn calendar_cells_field(key: &str) -> Ident {
 
 fn child_slots(op: OperationRef<'_>) -> impl Iterator<Item = (usize, OperationRef<'_>)> {
     // The first two RangeSlider children are the generated handles.
-    let first = if op.attr("kind") == Ok("RangeSlider") {
+    let first = if op.require_item_kind() == Ok(ItemKind::RangeSlider) {
         xrack_runtime::Node::RANGE_THUMBS
     } else {
         0
@@ -2605,14 +2603,14 @@ fn child_slots(op: OperationRef<'_>) -> impl Iterator<Item = (usize, OperationRe
 }
 
 fn empty_state(view: OperationRef<'_>) -> Option<OperationRef<'_>> {
-    element_children(view).find(|child| child.attribute("kind") == Some("EmptyState"))
+    element_children(view).find(|child| child.item_kind() == Some(ItemKind::EmptyState))
 }
 
 fn static_children(op: OperationRef<'_>) -> impl Iterator<Item = (usize, OperationRef<'_>)> {
     let has_empty_state = has_virtual_rows(op) && empty_state(op).is_some();
     child_slots(op).filter_map(move |(index, child)| {
         if has_empty_state {
-            (child.attribute("kind") == Some("EmptyState")).then_some((0, child))
+            (child.item_kind() == Some(ItemKind::EmptyState)).then_some((0, child))
         } else {
             children(child, "xr.repeat")
                 .next()
@@ -2623,7 +2621,7 @@ fn static_children(op: OperationRef<'_>) -> impl Iterator<Item = (usize, Operati
 }
 
 fn has_repeated_check_state(element: OperationRef<'_>) -> bool {
-    element.attr("kind") == Ok("GroupBox") || has_button_check_state(element)
+    element.require_item_kind() == Ok(ItemKind::GroupBox) || has_button_check_state(element)
 }
 
 type GroupMembers<'a> = BTreeMap<&'a str, Vec<(Vec<usize>, OperationRef<'a>)>>;
@@ -2687,6 +2685,8 @@ type VisualCacheKey<'a> = xrack_mlir::VisualCacheKey<ValueRef<'a>>;
 
 #[derive(Default)]
 struct VisualScope<'a> {
+    static_scene: bool,
+    mounted_row: bool,
     row_index: Option<usize>,
     combo_option: bool,
     bindings: HashMap<VisualCacheKey<'a>, usize>,
@@ -2837,6 +2837,9 @@ impl<'a> VisualScope<'a> {
     fn declare(&self, component: &str, declarations: &mut TokenStream) {
         let name = self.state_name(component);
         let mut fields = TokenStream::new();
+        if self.mounted_row {
+            fields.extend(quote!(__item_mounts: ::xrack_runtime::ItemMounts,));
+        }
         for (id, value_type) in self.binding_types.iter().enumerate() {
             let field = visual_field(id);
             let rust_type = ty(value_type);
@@ -3007,33 +3010,36 @@ impl<'a> Generator<'a> {
             }
             "xr.element" => {
                 let key = element_key(op)?;
-                if repeat.is_some()
-                    && op
-                        .attribute("kind")
-                        .is_some_and(xrack_syntax::builtins::push_button)
-                {
+                if repeat.is_some() && op.item_kind().is_some_and(ItemKind::is_push_button) {
                     self.repeated_buttons.insert(key);
                 }
                 self.elements.insert(key, op);
                 if navigation_selects_by_value(op)
                     || repeated_navigation_page(op).is_some()
-                    || op.attribute("kind") == Some("StackLayout")
+                    || op.item_kind() == Some(ItemKind::StackLayout)
                 {
                     self.navigation_read_groups.insert(key);
                 }
-                if repeat.is_none() && matches!(op.attr("kind"), Ok("TouchArea" | "CustomItem")) {
+                if repeat.is_none()
+                    && matches!(
+                        op.require_item_kind(),
+                        Ok(ItemKind::TouchArea | ItemKind::CustomItem)
+                    )
+                {
                     self.pointer_targets.insert(key);
                 }
-                if op.attr("kind") == Ok("CustomItem") {
+                if op.require_item_kind() == Ok(ItemKind::CustomItem) {
                     self.geometry_targets.insert(key);
                     self.focus_targets.insert(key);
                 }
-                if matches!(op.attr("kind"), Ok("TableView" | "StandardTableView"))
-                    && table_option_configured(op, "edit-on-tab")
+                if matches!(
+                    op.require_item_kind(),
+                    Ok(ItemKind::TableView | ItemKind::StandardTableView)
+                ) && table_option_configured(op, "edit-on-tab")
                 {
                     self.viewport_targets.insert(key);
                 }
-                if op.attr("kind") == Ok("Flickable")
+                if op.require_item_kind() == Ok(ItemKind::Flickable)
                     && children(op, "xr.bind")
                         .any(|bind| bind.attr("name") == Ok("bounds-behavior"))
                 {
@@ -3052,14 +3058,18 @@ impl<'a> Generator<'a> {
                     self.sectioned_lists.insert(key);
                 }
                 if let Some(header) = children(op, "xr.element")
-                    .find(|child| child.attribute("kind") == Some("SectionHeader"))
+                    .find(|child| child.item_kind() == Some(ItemKind::SectionHeader))
                 {
                     self.section_headers.insert(key, header);
                 }
                 if let Some(option) = children(op, "xr.element").find(|child| {
                     matches!(
-                        child.attribute("kind"),
-                        Some("ComboOption" | "TumblerOption" | "PathViewOption")
+                        child.item_kind(),
+                        Some(
+                            ItemKind::ComboOption
+                                | ItemKind::TumblerOption
+                                | ItemKind::PathViewOption
+                        )
                     )
                 }) {
                     self.combo_options.insert(key, option);
@@ -3098,8 +3108,8 @@ impl<'a> Generator<'a> {
                     self.focus_targets.insert(key);
                 }
                 if matches!(
-                    op.attribute("kind"),
-                    Some("Button" | "ToolButton" | "RoundButton")
+                    op.item_kind(),
+                    Some(ItemKind::Button | ItemKind::ToolButton | ItemKind::RoundButton)
                 ) && children(op, "xr.handler").any(|handler| {
                     matches!(
                         handler.attribute("name"),
@@ -3111,51 +3121,60 @@ impl<'a> Generator<'a> {
                 if let Some(combo) = RecordComboRef::from_operation(op)? {
                     self.record_combos.insert(key, combo);
                 }
-                if let Some((_, ty)) = op.attribute("kind").and_then(picker_value) {
+                if let Some((_, ty)) = op.item_kind().and_then(picker_value) {
                     self.picker_popups.push((key, ty));
                 }
-                if matches!(op.attr("kind"), Ok("TableView" | "StandardTableView")) {
+                if matches!(
+                    op.require_item_kind(),
+                    Ok(ItemKind::TableView | ItemKind::StandardTableView)
+                ) {
                     self.tables.push(op);
                 }
-                if op.attr("kind") == Ok("StandardTableView") {
+                if op.require_item_kind() == Ok(ItemKind::StandardTableView) {
                     self.standard_tables
                         .insert(key, StandardTableRef::from_operation(op)?);
                 }
-                if op.attr("kind") == Ok("SplitView") {
+                if op.require_item_kind() == Ok(ItemKind::SplitView) {
                     self.splits.push(key);
                 }
-                if op.attr("kind") == Ok("TreeView") {
+                if op.require_item_kind() == Ok(ItemKind::TreeView) {
                     self.trees.insert(key, TreeViewRef::from_operation(op)?);
                 }
-                if op.attr("kind") == Ok("StackView") {
+                if op.require_item_kind() == Ok(ItemKind::StackView) {
                     self.stacks.insert(key, op);
                 }
-                if op.attr("kind") == Ok("Action") {
+                if op.require_item_kind() == Ok(ItemKind::Action) {
                     self.actions.insert(key, op);
                 }
-                if op.attr("kind") == Ok("AnimatedImage") {
+                if op.require_item_kind() == Ok(ItemKind::AnimatedImage) {
                     self.animated_images.push(op);
                 }
-                if matches!(op.attribute("kind"), Some("MediaPlayer" | "SoundEffect")) {
+                if matches!(
+                    op.item_kind(),
+                    Some(ItemKind::MediaPlayer | ItemKind::SoundEffect)
+                ) {
                     self.media_players.push(op);
                 }
-                if matches!(op.attr("kind"), Ok("Timer" | "FrameAnimation")) {
+                if matches!(
+                    op.require_item_kind(),
+                    Ok(ItemKind::Timer | ItemKind::FrameAnimation)
+                ) {
                     self.timers.push(op);
                 }
-                if op.attr("kind") == Ok("MeshLoader3D") {
+                if op.require_item_kind() == Ok(ItemKind::MeshLoader3D) {
                     self.mesh_loaders.push(op);
                 }
                 if native_dialog(op) {
                     self.native_dialogs.push(op);
                 }
-                if op.attr("kind") == Ok("SecondaryWindow") {
+                if op.require_item_kind() == Ok(ItemKind::SecondaryWindow) {
                     self.secondary_windows.push(op);
                 }
-                if op.attr("kind") == Ok("PopupWindow") {
+                if op.require_item_kind() == Ok(ItemKind::PopupWindow) {
                     self.popups.push(op);
                 }
                 for (property, ty) in controlled_properties(op) {
-                    if op.attr("kind") != Ok("Action")
+                    if op.require_item_kind() != Ok(ItemKind::Action)
                         && control_link(op, property).is_none()
                         && !(repeat.is_some() && has_repeated_check_state(op))
                     {
@@ -3452,7 +3471,10 @@ impl<'a> Generator<'a> {
                 return Err("repeat requires a supported model".into());
             }
             let key = element_key(element)?;
+            let uses_row_identity =
+                xrack_mlir::repeat_uses_row_identity(element, self.use_visual_plan);
             let mut row = VisualScope {
+                mounted_row: uses_row_identity,
                 row_index: Some(*next),
                 ..VisualScope::default()
             };
@@ -3470,11 +3492,8 @@ impl<'a> Generator<'a> {
                     row,
                     delegates,
                     loader,
-                    table: element.attr("kind") == Ok("TableRow"),
-                    uses_row_identity: xrack_mlir::repeat_uses_row_identity(
-                        element,
-                        self.use_visual_plan,
-                    ),
+                    table: element.require_item_kind() == Ok(ItemKind::TableRow),
+                    uses_row_identity,
                 },
             );
         } else {
@@ -3495,7 +3514,7 @@ impl<'a> Generator<'a> {
         for binding in indexed_visual_bindings(element) {
             self.index_visual_binding(binding, scope)?;
         }
-        let loader = (element.attribute("kind") == Some("Loader"))
+        let loader = (element.item_kind() == Some(ItemKind::Loader))
             .then(|| element_key(element))
             .transpose()?;
         if let Some(owner) = loader {
@@ -4276,7 +4295,7 @@ impl<'a> Generator<'a> {
             "xr.radio_checked" => {
                 let group = self.elements[value];
                 let method = radio_choice_method(value);
-                if group.attr("kind") == Ok("RadioGroup") {
+                if group.require_item_kind() == Ok(ItemKind::RadioGroup) {
                     let key = owner(op);
                     let declaration = scene_children(group)
                         .position(|child| element_key(child) == Ok(key))
@@ -4443,8 +4462,8 @@ impl<'a> Generator<'a> {
                 }
                 if self.elements.get(key).is_some_and(|view| {
                     matches!(
-                        view.attr("kind"),
-                        Ok("ListView" | "GridView" | "StandardListView")
+                        view.require_item_kind(),
+                        Ok(ItemKind::ListView | ItemKind::GridView | ItemKind::StandardListView)
                     )
                 }) {
                     let method = list_selection_info_method(key);
@@ -6151,8 +6170,10 @@ impl<'a> Generator<'a> {
                     let tree = self.trees.contains_key(owner);
                     let list = self.elements.get(owner).is_some_and(|view| {
                         matches!(
-                            view.attr("kind"),
-                            Ok("ListView" | "GridView" | "StandardListView")
+                            view.require_item_kind(),
+                            Ok(ItemKind::ListView
+                                | ItemKind::GridView
+                                | ItemKind::StandardListView)
                         )
                     });
                     let method = if tree {
@@ -6289,7 +6310,10 @@ impl<'a> Generator<'a> {
             let mut body = TokenStream::new();
             let name = self.render_element(
                 element,
-                &VisualScope::default(),
+                &VisualScope {
+                    static_scene: true,
+                    ..VisualScope::default()
+                },
                 &mut body,
                 next,
                 RenderContent::Inline,
@@ -6474,7 +6498,7 @@ impl<'a> Generator<'a> {
                 #child.set_loader_mount(__xr_delegates.0.__state.__binding_lifetime.loader_mount().clone());
             });
         }
-        if element.attr("kind") == Ok("TableRow") {
+        if element.require_item_kind() == Ok(ItemKind::TableRow) {
             let cells: BTreeSet<_> = repeat
                 .delegates
                 .iter()
@@ -6589,7 +6613,7 @@ impl<'a> Generator<'a> {
     }
 
     fn list_row_body(&self, element: OperationRef<'a>) -> Result<TokenStream, String> {
-        if element.attr("kind") == Ok("StandardTableView") {
+        if element.require_item_kind() == Ok(ItemKind::StandardTableView) {
             let model = self.table_rows_model(element)?;
             let cache = table_row_cache_field(element_key(element)?);
             let table = self.standard_table(element)?;
@@ -6631,7 +6655,7 @@ impl<'a> Generator<'a> {
                     |column| match column { #(#editors)* _ => ::core::option::Option::None },
                 )
             });
-        } else if element.attr("kind") == Ok("StandardListView") {
+        } else if element.require_item_kind() == Ok(ItemKind::StandardListView) {
             if let Some(binding) = model_binding(element) {
                 let (model, rows, stamp) = if has_list_visibility(element) {
                     let visible = visible_list_model(element_key(element)?);
@@ -6666,8 +6690,8 @@ impl<'a> Generator<'a> {
                 });
             }
         } else if matches!(
-            element.attr("kind"),
-            Ok("ListView" | "GridView" | "TableView" | "TreeView")
+            element.require_item_kind(),
+            Ok(ItemKind::ListView | ItemKind::GridView | ItemKind::TableView | ItemKind::TreeView)
         ) {
             let (row, model) = self.list_template(element)?;
             let repeat = &self.visuals.repeats[element_key(row)?];
@@ -6675,7 +6699,8 @@ impl<'a> Generator<'a> {
             let model_expr = self.expr(self.operand(model, 0)?)?;
             let row_expr = self.repeat_row(row, repeat, model, &mut 0)?;
             let create = if repeat.uses_row_identity() {
-                let table = (element.attr("kind") == Ok("TableView")).then_some(element);
+                let table =
+                    (element.require_item_kind() == Ok(ItemKind::TableView)).then_some(element);
                 let factory = self.repeat_delegate_factory(repeat, model, table)?;
                 quote!(#factory,)
             } else {
@@ -6699,7 +6724,7 @@ impl<'a> Generator<'a> {
                     quote!(repeater.render_resolved_indices(#model, #indices, #cache, #create #row_expr))
                 }
             };
-            if element.attr("kind") == Ok("TreeView") {
+            if element.require_item_kind() == Ok(ItemKind::TreeView) {
                 let tree =
                     self.tree_projection(element, &quote!(repeater.resolve_model(|| #model_expr)))?;
                 let rows = render_resolved(
@@ -6714,8 +6739,10 @@ impl<'a> Generator<'a> {
                         #rows
                 }});
             }
-            if element.attr("kind") == Ok("TableView") || has_list_visibility(element) {
-                let rows = if element.attr("kind") == Ok("TableView") {
+            if element.require_item_kind() == Ok(ItemKind::TableView)
+                || has_list_visibility(element)
+            {
+                let rows = if element.require_item_kind() == Ok(ItemKind::TableView) {
                     self.table_model(element)?
                 } else {
                     let visible = visible_list_model(element_key(element)?);
@@ -6772,7 +6799,7 @@ impl<'a> Generator<'a> {
             path.push(0);
             self.delegate_event_arms(slot, path, &mut slot_events, &mut slot_delegates)?;
             path.pop();
-            let active = quote!(scene.at_path(&[#(#path,)* 0]).is_some_and(|node| node.kind == "EmptyState"));
+            let active = quote!(scene.at_path(&[#(#path,)* 0]).is_some_and(|node| node.kind == ::xrack_runtime::ItemKind::EmptyState));
             out.extend(quote! {
                 [#(#path,)* 0, ..] if #active => match path { #slot_events _ => None },
             });
@@ -6796,7 +6823,7 @@ impl<'a> Generator<'a> {
             if !self.empty_repeat(page) {
                 self.navigation_page_delegate_arms(page, model, path, delegates)?;
             }
-        } else if element.attr("kind") == Ok("StandardTableView") {
+        } else if element.require_item_kind() == Ok(ItemKind::StandardTableView) {
             let editors = self.standard_table_editors(element)?;
             if editors.is_empty() {
                 return Ok(());
@@ -6852,16 +6879,16 @@ impl<'a> Generator<'a> {
                 }
             });
         } else if matches!(
-            element.attr("kind"),
-            Ok("ListView" | "GridView" | "TableView" | "TreeView")
+            element.require_item_kind(),
+            Ok(ItemKind::ListView | ItemKind::GridView | ItemKind::TableView | ItemKind::TreeView)
         ) {
             let (row, model) = self.list_template(element)?;
             let repeat = &self.visuals.repeats[element_key(row)?];
             let field = repeat_field(repeat.index());
             let model_expr = self.expr(self.operand(model, 0)?)?;
             let resolved_model = quote!(repeater.resolve_model(|| #model_expr));
-            let projected_target = match element.attr("kind")? {
-                "TreeView" => {
+            let projected_target = match element.require_item_kind()? {
+                ItemKind::TreeView => {
                     let project = tree_projection_method(element_key(element)?);
                     quote! {
                         let tree = view.tree.as_ref()?;
@@ -6869,8 +6896,8 @@ impl<'a> Generator<'a> {
                         (tree.event_source_index(&live, index, key)?, model)
                     }
                 }
-                kind if kind == "TableView" || has_list_visibility(element) => {
-                    let rows = if kind == "TableView" {
+                kind if kind == ItemKind::TableView || has_list_visibility(element) => {
+                    let rows = if kind == ItemKind::TableView {
                         self.table_rows_model(element)?
                     } else {
                         let visible = visible_list_model(element_key(element)?);
@@ -6958,8 +6985,11 @@ impl<'a> Generator<'a> {
                     }
                 }
             };
-            let edits = if matches!(element.attr("kind"), Ok("TableView" | "TreeView")) {
-                let model_index = if element.attr("kind") == Ok("TreeView") {
+            let edits = if matches!(
+                element.require_item_kind(),
+                Ok(ItemKind::TableView | ItemKind::TreeView)
+            ) {
+                let model_index = if element.require_item_kind() == Ok(ItemKind::TreeView) {
                     let snapshot = tree_snapshot_method(element_key(element)?);
                     quote! {
                         let tree = view.tree.as_ref()?;
@@ -6974,7 +7004,9 @@ impl<'a> Generator<'a> {
                     }
                 };
                 let record_history = table_history_item(element)?.is_some();
-                let (resolve_model, table_rows) = if element.attr("kind") == Ok("TableView") {
+                let (resolve_model, table_rows) = if element.require_item_kind()
+                    == Ok(ItemKind::TableView)
+                {
                     let rows =
                         self.editable_table_rows_model(element, &quote!(self), path.is_empty())?;
                     (TokenStream::new(), Some(rows))
@@ -7025,7 +7057,7 @@ impl<'a> Generator<'a> {
                         Type::Float => quote! {
                             let expected = cell.number("value")?;
                             let next = match action {
-                                ::xrack_runtime::RoutedEvent::Range(action) if cell.kind != "DoubleSpinBox" =>
+                                ::xrack_runtime::RoutedEvent::Range(action) if cell.kind != ::xrack_runtime::ItemKind::DoubleSpinBox =>
                                     ::xrack_runtime::SliderRange::from_node(cell).apply(*action),
                                 ::xrack_runtime::RoutedEvent::Control(::xrack_runtime::ControlAction::Spin(action)) =>
                                     ::xrack_runtime::decimal_spin_value_after(cell, *action),
@@ -7075,7 +7107,10 @@ impl<'a> Generator<'a> {
                         update,
                         record_history.then(|| quote!(record_history)),
                     )?;
-                    let text_editor = matches!(editor.attr("kind"), Ok("TableCell" | "TreeCell"));
+                    let text_editor = matches!(
+                        editor.require_item_kind(),
+                        Ok(ItemKind::TableCell | ItemKind::TreeCell)
+                    );
                     let mut permission = quote!(|| true);
                     let preparation = if text_editor || toggle {
                         let nodes = Self::row_path(row, &cell_path)?;
@@ -7169,8 +7204,11 @@ impl<'a> Generator<'a> {
                             Some(prepare_row)
                         }
                     } else if matches!(
-                        editor.attr("kind"),
-                        Ok("SpinBox" | "DoubleSpinBox" | "Slider" | "Dial")
+                        editor.require_item_kind(),
+                        Ok(ItemKind::SpinBox
+                            | ItemKind::DoubleSpinBox
+                            | ItemKind::Slider
+                            | ItemKind::Dial)
                     ) {
                         let nodes = Self::row_path(row, &cell_path)?;
                         let view_available = if table_rows.is_some() {
@@ -7258,7 +7296,7 @@ impl<'a> Generator<'a> {
                 });
             }
         } else {
-            if element.attr("kind") == Ok("SplitView") {
+            if element.require_item_kind() == Ok(ItemKind::SplitView) {
                 let key = element_key(element)?;
                 let field = split_state_field(key);
                 let resized = self.typed_event_values(element, "resized", &[])?;
@@ -7272,12 +7310,13 @@ impl<'a> Generator<'a> {
                 });
             }
             for (index, child) in child_slots(element) {
-                if child.attribute("kind") == Some("EmptyState") {
+                if child.item_kind() == Some(ItemKind::EmptyState) {
                     continue;
                 }
                 path.push(index);
                 if let Some(model) = children(child, "xr.repeat").next() {
-                    if element.attribute("kind") == Some("Loader") && child.name() == "xr.instance"
+                    if element.item_kind() == Some(ItemKind::Loader)
+                        && child.name() == "xr.instance"
                     {
                         self.loader_event_arm(child, model, path, delegates)?;
                     } else {
@@ -7432,7 +7471,7 @@ impl<'a> Generator<'a> {
                         return ::core::default::Default::default();
                     }
                     let mut ui = #component { __state: __xr_delegates.0.__state.clone() };
-                    if __xr_row_node.loader_mount.as_ref() != Some(ui.__state.__binding_lifetime.loader_mount()) {
+                    if __xr_row_node.loader_mount().as_ref() != Some(ui.__state.__binding_lifetime.loader_mount()) {
                         return ::core::default::Default::default();
                     }
                     visit(&mut ui, __xr_row_node, rest, input.map(|input| {
@@ -7851,7 +7890,7 @@ impl<'a> Generator<'a> {
             let guards = self.row_input_conditions(node, scope)?;
             let prefix = &path[..depth];
             let target = depth == path.len();
-            let scope_guard = if node.attr("kind") == Ok("GroupBox")
+            let scope_guard = if node.require_item_kind() == Ok(ItemKind::GroupBox)
                 && let Some(next) = path.get(depth).copied().or(child_slot)
             {
                 let checkable = self.row_input_flag(
@@ -7900,13 +7939,14 @@ impl<'a> Generator<'a> {
             let enabled = flag(node, "enabled", quote!(true))?;
             let visible = flag(node, "visible", quote!(true))?;
             let guards = self.row_input_conditions(node, scope)?;
-            let group = if index + 1 < nodes.len() && node.attr("kind") == Ok("GroupBox") {
-                let checkable = flag(node, "checkable", quote!(false))?;
-                let checked = self.control_value_in(node, "checked", Type::Bool, scope)?;
-                quote!(&& (!(#checkable) || (#checked)))
-            } else {
-                TokenStream::new()
-            };
+            let group =
+                if index + 1 < nodes.len() && node.require_item_kind() == Ok(ItemKind::GroupBox) {
+                    let checkable = flag(node, "checkable", quote!(false))?;
+                    let checked = self.control_value_in(node, "checked", Type::Bool, scope)?;
+                    quote!(&& (!(#checkable) || (#checked)))
+                } else {
+                    TokenStream::new()
+                };
             checks.push(
                 quote!(#input.available(|| (#enabled) && #((#guards) &&)* (#visible) #group)),
             );
@@ -8011,7 +8051,7 @@ impl<'a> Generator<'a> {
                 expr(self.operand(binding, 0)?)?
             }
         } else {
-            let kind = element.attr("kind")?;
+            let kind = element.require_item_kind()?;
             let default = control_default(kind, name, &ty)
                 .ok_or_else(|| format!("unsupported control default {kind}.{name}"))?;
             let fallback = |value| match value {
@@ -8251,8 +8291,10 @@ impl<'a> Generator<'a> {
         if element.name() == "xr.instance" {
             return Ok(());
         }
-        if matches!(element.attr("kind"), Ok("TableView" | "StandardTableView"))
-            && table_option_configured(element, "edit-on-tab")
+        if matches!(
+            element.require_item_kind(),
+            Ok(ItemKind::TableView | ItemKind::StandardTableView)
+        ) && table_option_configured(element, "edit-on-tab")
             && let Some((guard, projection)) = self.table_edit_navigation_projection(element)?
         {
             let rows = self.table_action_rows_model(
@@ -8283,7 +8325,7 @@ impl<'a> Generator<'a> {
         &self,
         element: OperationRef<'a>,
     ) -> Result<Option<(TokenStream, TokenStream)>, String> {
-        if element.attr("kind") == Ok("StandardTableView") {
+        if element.require_item_kind() == Ok(ItemKind::StandardTableView) {
             let editors = self.standard_table_editors(element)?;
             if editors.is_empty() {
                 return Ok(None);
@@ -8315,7 +8357,7 @@ impl<'a> Generator<'a> {
         let mut columns = Vec::new();
         let mut editors = TokenStream::new();
         for (column, cell) in scene_children(row).enumerate() {
-            if cell.attr("kind") == Ok("TableCell")
+            if cell.require_item_kind() == Ok(ItemKind::TableCell)
                 && children(cell, "xr.row_link").next().is_some()
             {
                 columns.push(column);
@@ -8360,8 +8402,10 @@ impl<'a> Generator<'a> {
         if element.name() == "xr.instance" {
             return Ok(());
         }
-        if matches!(element.attr("kind"), Ok("TableView" | "StandardTableView"))
-            && table_option_configured(element, "copyable")
+        if matches!(
+            element.require_item_kind(),
+            Ok(ItemKind::TableView | ItemKind::StandardTableView)
+        ) && table_option_configured(element, "copyable")
         {
             let model = self.table_action_rows_model(
                 element,
@@ -8369,7 +8413,7 @@ impl<'a> Generator<'a> {
                 &quote!(&node.table_column_order),
                 path.is_empty(),
             )?;
-            let projection = if element.attr("kind") == Ok("StandardTableView") {
+            let projection = if element.require_item_kind() == Ok(ItemKind::StandardTableView) {
                 let table = self.standard_table(element)?;
                 let row_type = ident(&table.record);
                 let arms = table.columns.iter().enumerate().map(|(column, definition)| {
@@ -8641,7 +8685,7 @@ impl<'a> Generator<'a> {
         &self,
         element: OperationRef<'a>,
     ) -> Result<Option<(TokenStream, TokenStream)>, String> {
-        if element.attr("kind") == Ok("StandardTableView") {
+        if element.require_item_kind() == Ok(ItemKind::StandardTableView) {
             let editors = self.standard_table_editors(element)?;
             if editors.is_empty() {
                 return Ok(None);
@@ -8726,8 +8770,8 @@ impl<'a> Generator<'a> {
                 continue;
             }
             let allowed = self.row_editable(cell, &projection)?;
-            let kind = cell.attr("kind")?;
-            let editable = if matches!(kind, "SpinBox" | "DoubleSpinBox") {
+            let kind = cell.require_item_kind()?;
+            let editable = if matches!(kind, ItemKind::SpinBox | ItemKind::DoubleSpinBox) {
                 self.row_binding_or(cell, "editable", quote!(true), &projection)?
             } else {
                 quote!(true)
@@ -9065,7 +9109,7 @@ impl<'a> Generator<'a> {
         }
         if self.key_scroll_targets.contains(element_key(view)?) {
             let locator = list_key_locator_method(element_key(view)?);
-            out.extend(quote!(#name.row_locator = Some(self.#locator());));
+            out.extend(quote!(#name.set_row_locator(Some(self.#locator()));));
         }
         if let Some(slot) = empty_state(view) {
             let mut content = TokenStream::new();
@@ -9155,8 +9199,10 @@ impl<'a> Generator<'a> {
         let field = field_access(field.split('.'));
         let projection = row_height_projection_field(element_key(element)?);
         let base = quote!(::xrack_runtime::ListMetrics::row_height(&#node));
-        let value = if matches!(element.attr("kind"), Ok("TableView" | "StandardTableView"))
-            || has_list_visibility(element)
+        let value = if matches!(
+            element.require_item_kind(),
+            Ok(ItemKind::TableView | ItemKind::StandardTableView)
+        ) || has_list_visibility(element)
         {
             quote!(self.__state.#projection.table_snapshot((#model).source(), #base, (#model).positions(), |row| row #field))
         } else if let Some(tree) = tree {
@@ -9194,8 +9240,8 @@ impl<'a> Generator<'a> {
         model: &TokenStream,
     ) -> Result<TokenStream, String> {
         if !matches!(
-            element.attr("kind"),
-            Ok("ListView" | "GridView" | "StandardListView")
+            element.require_item_kind(),
+            Ok(ItemKind::ListView | ItemKind::GridView | ItemKind::StandardListView)
         ) {
             return Ok(TokenStream::new());
         }
@@ -9206,7 +9252,7 @@ impl<'a> Generator<'a> {
         {
             return Ok(TokenStream::new());
         }
-        let standard = element.attr("kind") == Ok("StandardListView");
+        let standard = element.require_item_kind() == Ok(ItemKind::StandardListView);
         let binding = if standard {
             model_binding(element)
         } else {
@@ -9244,7 +9290,7 @@ impl<'a> Generator<'a> {
         };
         Ok(quote! {
             if #node.boolean("typeahead-enabled", #default_enabled) {
-                #node.list_text_search = Some(::xrack_runtime::ListTextSearch::new(#source, #order, #label));
+                #node.set_list_text_search(Some(::xrack_runtime::ListTextSearch::new(#source, #order, #label)));
             }
         })
     }
@@ -9263,7 +9309,7 @@ impl<'a> Generator<'a> {
         element: OperationRef<'a>,
         receiver: &TokenStream,
     ) -> Result<TokenStream, String> {
-        if element.attr("kind") == Ok("StandardTableView")
+        if element.require_item_kind() == Ok(ItemKind::StandardTableView)
             || children(element, "xr.bind")
                 .any(|binding| binding.attr("name") == Ok("row-visible-field"))
         {
@@ -9315,10 +9361,10 @@ impl<'a> Generator<'a> {
     }
 
     fn view_source_model(&self, element: OperationRef<'a>) -> Result<TokenStream, String> {
-        if element.attr("kind") == Ok("StandardTableView") {
+        if element.require_item_kind() == Ok(ItemKind::StandardTableView) {
             let model = self.standard_table_model(element, &self.visuals)?;
             Ok(quote!(::std::rc::Rc::new(#model)))
-        } else if element.attr("kind") == Ok("StandardListView") {
+        } else if element.require_item_kind() == Ok(ItemKind::StandardListView) {
             let model = model_binding(element)
                 .map(|binding| self.visual_value(binding, &self.visuals))
                 .transpose()?
@@ -9342,7 +9388,7 @@ impl<'a> Generator<'a> {
 
     fn view_index_body(&self, element: OperationRef<'a>) -> Result<TokenStream, String> {
         let key = element_key(element)?;
-        if element.attr("kind") == Ok("TreeView") {
+        if element.require_item_kind() == Ok(ItemKind::TreeView) {
             let snapshot = tree_snapshot_method(key);
             return Ok(quote! {
                 self.#snapshot().view_index(index, direction)
@@ -9362,7 +9408,10 @@ impl<'a> Generator<'a> {
         &self,
         element: OperationRef<'a>,
     ) -> Result<Option<TokenStream>, String> {
-        if matches!(element.attr("kind"), Ok("TableView" | "StandardTableView")) {
+        if matches!(
+            element.require_item_kind(),
+            Ok(ItemKind::TableView | ItemKind::StandardTableView)
+        ) {
             Ok(Some(self.table_model(element)?))
         } else if has_list_visibility(element) {
             let model = visible_list_model(element_key(element)?);
@@ -9375,7 +9424,7 @@ impl<'a> Generator<'a> {
     fn view_count_body(&self, view: OperationRef<'a>) -> Result<TokenStream, String> {
         let model = self.view_source_model(view)?;
         let source = quote!(::xrack_runtime::ListModel::row_count(&*#model));
-        let rows = if view.attr("kind") == Ok("TreeView") {
+        let rows = if view.require_item_kind() == Ok(ItemKind::TreeView) {
             let snapshot = tree_snapshot_method(element_key(view)?);
             quote!(self.#snapshot().rows().len())
         } else if let Some(model) = self.projected_view_model(view)? {
@@ -9548,7 +9597,10 @@ impl<'a> Generator<'a> {
 
     fn source_selection_body(&self, element: OperationRef<'a>) -> Result<TokenStream, String> {
         let key = element_key(element)?;
-        if matches!(element.attr("kind"), Ok("TableView" | "StandardTableView")) {
+        if matches!(
+            element.require_item_kind(),
+            Ok(ItemKind::TableView | ItemKind::StandardTableView)
+        ) {
             let select = table_selection_command_method(key);
             return Ok(quote! {
                 let column = match column {
@@ -9561,7 +9613,7 @@ impl<'a> Generator<'a> {
                 self.#select(::xrack_runtime::TableSelectionCommand::Source { row: source, column });
             });
         }
-        if element.attr("kind") == Ok("TreeView") {
+        if element.require_item_kind() == Ok(ItemKind::TreeView) {
             let select = tree_selection_method(key);
             return Ok(
                 quote!(self.#select(::xrack_runtime::TreeSelectionCommand::Source(source));),
@@ -9605,7 +9657,10 @@ impl<'a> Generator<'a> {
         out: &mut TokenStream,
     ) -> Result<(), String> {
         let items = self.combo_items(element, combo, scope)?;
-        let populate = if matches!(element.attribute("kind"), Some("Tumbler" | "PathView")) {
+        let populate = if matches!(
+            element.item_kind(),
+            Some(ItemKind::Tumbler | ItemKind::PathView)
+        ) {
             format_ident!("populate_tumbler")
         } else {
             format_ident!("populate_scene")
@@ -9643,7 +9698,10 @@ impl<'a> Generator<'a> {
     ) -> Result<TokenStream, String> {
         let model = if let Some(record) = record {
             let items = self.combo_items(element, record, &self.visuals)?;
-            if matches!(element.attribute("kind"), Some("Tumbler" | "PathView")) {
+            if matches!(
+                element.item_kind(),
+                Some(ItemKind::Tumbler | ItemKind::PathView)
+            ) {
                 quote!(::xrack_runtime::ComboStateModel::Tumbler(#items))
             } else {
                 quote!(::xrack_runtime::ComboStateModel::Records(#items))
@@ -10084,8 +10142,8 @@ impl<'a> Generator<'a> {
 
     fn navigation_choice(&self, group: OperationRef<'a>) -> Result<TokenStream, String> {
         let by_value = navigation_selects_by_value(group);
-        let layout = group.attr("kind") == Ok("StackLayout");
-        let exact_index = layout || group.attr("kind") == Ok("TabWidget");
+        let layout = group.require_item_kind() == Ok(ItemKind::StackLayout);
+        let exact_index = layout || group.require_item_kind() == Ok(ItemKind::TabWidget);
         let (property, ty) = controlled_property(group).ok_or("missing navigation selection")?;
         let current = self.control_value(group, property, ty)?;
         let receiver = quote!(self);
@@ -10175,7 +10233,7 @@ impl<'a> Generator<'a> {
                 quote!(::core::primitive::usize::try_from(#current).ok().filter(|index| (#eligible)(*index))),
             );
         }
-        let visible = if group.attr("kind") == Ok("SwipeView") {
+        let visible = if group.require_item_kind() == Ok(ItemKind::SwipeView) {
             self.row_binding_or(group, "visible", quote!(true), &projection)?
         } else {
             quote!(true)
@@ -10388,7 +10446,7 @@ impl<'a> Generator<'a> {
         });
         let visible = self.row_binding_or(page, "visible", quote!(true), &projection)?;
         let enabled = self.row_binding_or(page, "enabled", quote!(true), &projection)?;
-        let kind = page.attr("kind")?;
+        let kind = page.require_item_kind()?;
         let mut properties = TokenStream::new();
         for property in [
             "title",
@@ -10412,7 +10470,7 @@ impl<'a> Generator<'a> {
                 }
             });
         }
-        if kind == "StackItem" {
+        if kind == ItemKind::StackItem {
             for property in [
                 "width",
                 "height",
@@ -10443,7 +10501,7 @@ impl<'a> Generator<'a> {
                 });
             }
         }
-        if kind == "Tab" {
+        if kind == ItemKind::Tab {
             let optional = |value| quote!(::core::option::Option::Some(#value));
             let base = children(page, "xr.bind")
                 .find(|binding| binding.attr("name") == Ok("closable"))
@@ -10462,10 +10520,14 @@ impl<'a> Generator<'a> {
             });
         }
         let selectors = self.input_selectors(&projection)?;
+        let variant = format_ident!("{}", kind.name());
         Ok(quote! {
             #parameters
             #selectors
-            let mut __xr_page = ::xrack_runtime::Node::new(#kind, ::core::option::Option::None);
+            let mut __xr_page = ::xrack_runtime::Node::new(
+                ::xrack_runtime::ItemKind::#variant,
+                ::core::option::Option::None,
+            );
             __xr_page.properties.insert("visible", ::xrack_runtime::Value::from(#visible));
             __xr_page.properties.insert("enabled", ::xrack_runtime::Value::from(#enabled));
             #properties
@@ -10517,7 +10579,7 @@ impl<'a> Generator<'a> {
             return self.render_element_body(element, scope, out, next, render_content);
         }
         let close = element
-            .attribute("kind")
+            .item_kind()
             .and_then(picker_value)
             .map(|_| {
                 let popup = picker_field(element_key(element)?);
@@ -10583,12 +10645,15 @@ impl<'a> Generator<'a> {
             });
             "xr.layout_bind"
         } else {
-            let (kind, application_window) = scene_element(element.attr("kind")?);
-            out.extend(quote!(let mut #name = ::xrack_runtime::Node::new(#kind, #id);));
+            let (kind, application_window) = scene_element(element.require_item_kind()?);
+            let variant = format_ident!("{}", kind.name());
+            out.extend(quote! {
+                let mut #name = ::xrack_runtime::Node::new(::xrack_runtime::ItemKind::#variant, #id);
+            });
             if application_window {
                 out.extend(quote!(#name.application_window = true;));
             }
-            if kind == "StackPage" {
+            if kind == ItemKind::StackPage {
                 let route = element.attr("id")?;
                 out.extend(
                     quote!(#name.properties.insert("__stack-route", #route.to_owned().into());),
@@ -10600,7 +10665,10 @@ impl<'a> Generator<'a> {
             "xr.bind"
         };
         self.render_state_selection(element, scope, out)?;
-        if matches!(element.attribute("kind"), Some("FocusScope" | "CustomItem")) {
+        if matches!(
+            element.item_kind(),
+            Some(ItemKind::FocusScope | ItemKind::CustomItem)
+        ) {
             for handler in children(element, "xr.handler") {
                 if let Some(phase) = key_phase(handler.attr("name")?) {
                     out.extend(
@@ -10610,11 +10678,20 @@ impl<'a> Generator<'a> {
             }
         }
         let key = element_key(element)?;
+        if !scope.static_scene && (scope.row_index.is_none() || scope.mounted_row) {
+            let mounts = if scope.mounted_row {
+                let receiver = scope.receiver();
+                quote!(&#receiver.__item_mounts)
+            } else {
+                quote!(self.__state.__binding_lifetime.item_mounts())
+            };
+            out.extend(quote!(#name.set_item_mount(#mounts, #key);));
+        }
         if has_virtual_rows(element) {
             let field = list_renderer_field(key);
             let method = list_rows_method(key);
             out.extend(quote! {
-                #name.list_row_renderer = Some(self.__state.#field.get_or_init(|| {
+                #name.set_list_row_renderer(self.__state.#field.get_or_init(|| {
                     let __xr_weak = ::std::rc::Rc::downgrade(&self.__state);
                     ::xrack_runtime::ListRowRenderer::with_columns_in_scene(move |__range, __xr_columns, __xr_scene| {
                         __xr_weak.upgrade().map_or_else(::std::vec::Vec::new, |__state| {
@@ -10628,7 +10705,7 @@ impl<'a> Generator<'a> {
             let field = section_renderer_field(key);
             let method = section_header_method(key);
             out.extend(quote! {
-                #name.list_section_renderer = Some(self.__state.#field.get_or_init(|| {
+                #name.set_list_section_renderer(self.__state.#field.get_or_init(|| {
                     let __xr_weak = ::std::rc::Rc::downgrade(&self.__state);
                     ::xrack_runtime::ListSectionRenderer::new(move |__xr_section| {
                         let __state = __xr_weak.upgrade()?;
@@ -10640,7 +10717,7 @@ impl<'a> Generator<'a> {
         if self.combo_options.contains_key(key) {
             let method = combo_option_method(key);
             out.extend(quote! {
-                #name.combo_option_renderer = ::core::option::Option::Some(self.__state.#method.get_or_init(|| {
+                #name.set_combo_option_renderer(self.__state.#method.get_or_init(|| {
                     let __xr_weak = ::std::rc::Rc::downgrade(&self.__state);
                     ::xrack_runtime::ComboOptionRenderer::new(move |__xr_option| {
                         let __state = __xr_weak.upgrade()?;
@@ -10651,33 +10728,35 @@ impl<'a> Generator<'a> {
         }
         if self.focus_targets.contains(key) {
             let handle = focus_handle(key);
-            out.extend(quote!(#name.focus_handle = Some(self.__state.#handle.clone());));
+            out.extend(quote!(#name.set_focus_handle(&self.__state.#handle);));
         }
         if self.combo_popup_targets.contains(key) {
             let handle = combo_popup_handle(key);
-            out.extend(quote!(#name.combo_popup_handle = ::core::option::Option::Some(self.__state.#handle.clone());));
+            out.extend(quote!(#name.set_combo_popup_handle(Some(self.__state.#handle.clone()));));
         }
         if self.range_position_targets.contains_key(key) {
             let handle = range_position_handle(key);
-            out.extend(quote!(#name.range_position_handle = ::core::option::Option::Some(self.__state.#handle.clone());));
+            out.extend(
+                quote!(#name.set_range_position_handle(Some(self.__state.#handle.clone()));),
+            );
         }
         if self.button_press_targets.contains(key) {
             let handle = button_press_handle(key);
-            out.extend(quote!(#name.button_press_handle = ::core::option::Option::Some(self.__state.#handle.clone());));
+            out.extend(quote!(#name.set_button_press_handle(Some(self.__state.#handle.clone()));));
         }
-        if element.attr("kind") == Ok("ScaleRotateGestureHandler") {
+        if element.require_item_kind() == Ok(ItemKind::ScaleRotateGestureHandler) {
             let handle = scale_rotate_handle(key);
-            out.extend(quote!(#name.scale_rotate_handle = Some(self.__state.#handle.clone());));
+            out.extend(quote!(#name.set_scale_rotate_handle(Some(self.__state.#handle.clone()));));
         }
-        if element.attr("kind") == Ok("SwipeGestureHandler") {
+        if element.require_item_kind() == Ok(ItemKind::SwipeGestureHandler) {
             let handle = swipe_handle(key);
-            out.extend(quote!(#name.swipe_handle = Some(self.__state.#handle.clone());));
+            out.extend(quote!(#name.set_swipe_handle(Some(self.__state.#handle.clone()));));
         }
-        if element.attr("kind") == Ok("HoverHandler") {
+        if element.require_item_kind() == Ok(ItemKind::HoverHandler) {
             let handle = hover_handle(key);
-            out.extend(quote!(#name.hover_handle = Some(self.__state.#handle.clone());));
+            out.extend(quote!(#name.set_hover_handle(Some(self.__state.#handle.clone()));));
         }
-        if element.attr("kind") == Ok("CustomItem") {
+        if element.require_item_kind() == Ok(ItemKind::CustomItem) {
             out.extend(
                 quote!(#name.key_handlers |= ::xrack_runtime::KeyPhase::Pressed.mask()
                 | ::xrack_runtime::KeyPhase::Released.mask();),
@@ -10686,7 +10765,7 @@ impl<'a> Generator<'a> {
         }
         if self.pointer_targets.contains(key) {
             let handle = pointer_handle(key);
-            out.extend(quote!(#name.pointer_handle = Some(self.__state.#handle.clone());));
+            out.extend(quote!(#name.set_pointer_handle(Some(self.__state.#handle.clone()));));
             if children(element, "xr.handler")
                 .any(|handler| handler.attr("name") == Ok("scroll-event"))
             {
@@ -10700,28 +10779,26 @@ impl<'a> Generator<'a> {
         }
         if self.viewport_targets.contains(key) {
             let handle = viewport_handle(key);
-            out.extend(quote!(#name.viewport_handle = Some(self.__state.#handle.clone());));
+            out.extend(quote!(#name.set_viewport_handle(&self.__state.#handle);));
         }
         if let Some(target) = children(element, "xr.scroll_target").next() {
             let handle = viewport_handle(target.attr("target")?);
-            out.extend(quote!(#name.scroll_target = Some(self.__state.#handle.clone());));
+            out.extend(quote!(#name.set_scroll_target(&self.__state.#handle);));
         }
         if self.geometry_targets.contains(key) {
             let handle = geometry_handle(key);
             if element.name() == "xr.instance" {
-                out.extend(
-                    quote!(#name.set_instance_geometry_handle(self.__state.#handle.clone());),
-                );
+                out.extend(quote!(#name.set_instance_geometry_handle(&self.__state.#handle);));
             } else {
-                out.extend(quote!(#name.geometry_handle = Some(self.__state.#handle.clone());));
+                out.extend(quote!(#name.set_geometry_handle(&self.__state.#handle);));
             }
         }
-        if element.attr("kind") == Ok("CustomItem") {
+        if element.require_item_kind() == Ok(ItemKind::CustomItem) {
             out.extend(quote!(#name.observe_custom_item_updates();));
         }
         if let Some(target) = children(element, "xr.focus_target").next() {
             let handle = focus_handle(target.attr("target")?);
-            out.extend(quote!(#name.initial_focus = Some(self.__state.#handle.clone());));
+            out.extend(quote!(#name.set_initial_focus(&self.__state.#handle);));
         }
         let mut state_overrides = BTreeMap::<_, Vec<_>>::new();
         for binding in children(element, "xr.state_set") {
@@ -10759,8 +10836,8 @@ impl<'a> Generator<'a> {
                 continue;
             }
             if element
-                .attribute("kind")
-                .is_some_and(|kind| text_submission_rule(kind, key))
+                .item_kind()
+                .is_some_and(|kind| xrack_syntax::builtins::item_text_submission_rule(kind, key))
             {
                 continue;
             }
@@ -10772,13 +10849,13 @@ impl<'a> Generator<'a> {
             {
                 continue;
             }
-            if element.attr("kind") == Ok("StandardListView")
+            if element.require_item_kind() == Ok(ItemKind::StandardListView)
                 && matches!(key, "model" | "text-role")
             {
                 continue;
             }
-            if (element.attr("kind") == Ok("StandardTableView") && key == "model")
-                || (element.attr("kind") == Ok("TableColumn") && key == "field")
+            if (element.require_item_kind() == Ok(ItemKind::StandardTableView) && key == "model")
+                || (element.require_item_kind() == Ok(ItemKind::TableColumn) && key == "field")
             {
                 continue;
             }
@@ -10786,18 +10863,23 @@ impl<'a> Generator<'a> {
                 continue;
             }
             let value = self.visual_value(binding, scope)?;
-            if key == "model" && matches!(element.attr("kind"), Ok("Tumbler" | "PathView")) {
+            if key == "model"
+                && matches!(
+                    element.require_item_kind(),
+                    Ok(ItemKind::Tumbler | ItemKind::PathView)
+                )
+            {
                 out.extend(quote! {
                     #name.set_tumbler_items(::xrack_runtime::TumblerItems::new(#value));
                 });
                 continue;
             }
-            if key == "model" && element.attr("kind") == Ok("ComboBox") {
+            if key == "model" && element.require_item_kind() == Ok(ItemKind::ComboBox) {
                 out.extend(quote!(#name.set_string_combo_model(#value);));
                 continue;
             }
-            let value = match (element.attr("kind"), key) {
-                (Ok("SceneView3D"), "model") => {
+            let value = match (element.require_item_kind(), key) {
+                (Ok(ItemKind::SceneView3D), "model") => {
                     let ty = operand_type(binding).ok_or("missing 3D model type")?;
                     if ty == Type::SceneModel3D {
                         quote!(::xrack_runtime::Value::SceneObjects(#value))
@@ -10813,13 +10895,16 @@ impl<'a> Generator<'a> {
                         quote!(::xrack_runtime::Value::SceneObjects(#objects))
                     }
                 }
-                (Ok("SceneView3D" | "Window" | "ApplicationWindow"), "preload-model") => {
+                (
+                    Ok(ItemKind::SceneView3D | ItemKind::Window | ItemKind::ApplicationWindow),
+                    "preload-model",
+                ) => {
                     quote!(::xrack_runtime::Value::SceneObjects(#value))
                 }
-                (Ok("SceneView3D"), "environment" | "skybox-source") => {
+                (Ok(ItemKind::SceneView3D), "environment" | "skybox-source") => {
                     quote!(::xrack_runtime::Value::SceneEnvironment(__xr_environment(&(#value))))
                 }
-                (Ok("SceneView3D"), "environment-sky" | "skybox-sky" | "scissor-rect") => {
+                (Ok(ItemKind::SceneView3D), "environment-sky" | "skybox-sky" | "scissor-rect") => {
                     let Some(Type::Record(record)) = operand_type(binding) else {
                         return Err(format!("missing SceneView3D {key} record type"));
                     };
@@ -10893,18 +10978,18 @@ impl<'a> Generator<'a> {
                         #prepare
                     })
                 }
-                (Ok("SceneView3D"), "lights") => {
+                (Ok(ItemKind::SceneView3D), "lights") => {
                     let ty = operand_type(binding).ok_or("missing 3D light type")?;
                     let lights = project_scene_lights(&value, self.scene_record_fields(&ty));
                     quote!(::xrack_runtime::Value::SceneLights(#lights))
                 }
-                (Ok("SceneView3D"), "particle-emitters") => {
+                (Ok(ItemKind::SceneView3D), "particle-emitters") => {
                     let ty = operand_type(binding).ok_or("missing particle emitter model type")?;
                     let emitters =
                         project_particles(&value, self.scene_record_fields(&ty), self.records);
                     quote!(::xrack_runtime::Value::SceneParticleEmitters(#emitters))
                 }
-                (Ok("SceneView3D"), "particle-instance-models") => quote!({
+                (Ok(ItemKind::SceneView3D), "particle-instance-models") => quote!({
                     ::xrack_runtime::Value::SceneParticleInstanceModels(
                         __XR_SCENE_PROJECTIONS.with(|cache| cache.particle_instance_models(
                             &(#value),
@@ -10912,30 +10997,30 @@ impl<'a> Generator<'a> {
                         )),
                     )
                 }),
-                (Ok("SceneView3D"), "particle-affectors") => {
+                (Ok(ItemKind::SceneView3D), "particle-affectors") => {
                     let ty = operand_type(binding).ok_or("missing particle affector model type")?;
                     let affectors =
                         project_particle_affectors(&value, self.scene_record_fields(&ty));
                     quote!(::xrack_runtime::Value::SceneParticleAffectors(#affectors))
                 }
-                (Ok("SceneView3D"), "fog-volumes") => {
+                (Ok(ItemKind::SceneView3D), "fog-volumes") => {
                     let ty = operand_type(binding).ok_or("missing fog volume model type")?;
                     let volumes = project_fog_volumes(&value, self.scene_record_fields(&ty));
                     quote!(::xrack_runtime::Value::SceneFogVolumes(#volumes))
                 }
-                (Ok("SceneView3D"), "scene-captures") => {
+                (Ok(ItemKind::SceneView3D), "scene-captures") => {
                     let ty = operand_type(binding).ok_or("missing scene capture list type")?;
                     let captures =
                         project_scene_captures(&value, self.scene_record_fields(&ty), self.records);
                     quote!(::xrack_runtime::Value::SceneCaptures(#captures))
                 }
-                (Ok("SceneView3D"), "scene-effects") => {
+                (Ok(ItemKind::SceneView3D), "scene-effects") => {
                     let ty = operand_type(binding).ok_or("missing 3D effect pass list type")?;
                     let effects =
                         project_scene_effects(&value, self.scene_record_fields(&ty), self.records);
                     quote!(::xrack_runtime::Value::SceneEffects(#effects))
                 }
-                (Ok("SceneView3D"), "reflection-probes") => {
+                (Ok(ItemKind::SceneView3D), "reflection-probes") => {
                     let ty = operand_type(binding).ok_or("missing reflection probe model type")?;
                     let probes = project_reflections(&value, self.scene_record_fields(&ty));
                     quote!(::xrack_runtime::Value::SceneReflections(#probes))
@@ -10964,7 +11049,7 @@ impl<'a> Generator<'a> {
                 }
             }
         }
-        if element.attr("kind") == Ok("SceneView3D")
+        if element.require_item_kind() == Ok(ItemKind::SceneView3D)
             && children(element, "xr.bind").any(|binding| {
                 matches!(
                     binding.attribute("name"),
@@ -11000,7 +11085,7 @@ impl<'a> Generator<'a> {
                 );
             }
         }
-        let popup_value = element.attribute("kind").and_then(picker_value);
+        let popup_value = element.item_kind().and_then(picker_value);
         for (property, ty) in controlled_properties(element) {
             if popup_value
                 .as_ref()
@@ -11032,19 +11117,42 @@ impl<'a> Generator<'a> {
                 #name.properties.insert("enabled", ::xrack_runtime::Value::Bool(#action_enabled));
             });
         }
-        if element.attribute("kind") == Some("MediaPlayer") {
+        let registrations = format_ident!("{name}_window_registrations");
+        let has_window_registrations = matches!(
+            element.item_kind(),
+            Some(ItemKind::MediaPlayer | ItemKind::AnimatedImage)
+        ) || element_children(element).any(|child| {
+            matches!(
+                child.item_kind(),
+                Some(
+                    ItemKind::Timer
+                        | ItemKind::FrameAnimation
+                        | ItemKind::SoundEffect
+                        | ItemKind::FileDialog
+                        | ItemKind::MessageDialog
+                )
+            )
+        });
+        if has_window_registrations {
+            out.extend(
+                quote!(let mut #registrations = ::xrack_runtime::WindowRegistrations::default();),
+            );
+        }
+        if element.item_kind() == Some(ItemKind::MediaPlayer) {
             let slot = media_slot(key);
             let source =
                 xrack_resources::visual::runtime_asset_source_file(element, self.entry_file);
             let source = source.as_ref();
-            out.extend(quote!(self.__state.#slot.populate(&mut #name, #source);));
+            out.extend(quote!(#registrations.media = Some(self.__state.#slot.populate(&mut #name, #source));));
         }
-        if element.attribute("kind") == Some("AnimatedImage") {
+        if element.item_kind() == Some(ItemKind::AnimatedImage) {
             let slot = playback_slot(key);
             let finished = format_ident!("{}_finished", slot);
             out.extend(quote! {
                 let weak = self.as_weak();
-                self.__state.#slot.populate(&mut #name, move || weak.upgrade().is_some_and(|ui| ui.#finished()));
+                #registrations.image_playback = Some(
+                    self.__state.#slot.populate(&mut #name, move || weak.upgrade().is_some_and(|ui| ui.#finished()))
+                );
             });
         }
         for animation in children(element, "xr.animate") {
@@ -11056,17 +11164,20 @@ impl<'a> Generator<'a> {
                 }
             });
         }
-        let kind = element.attribute("kind");
+        let kind = element.item_kind();
         let source_scroll = self.source_scroll_targets.contains(key);
         let mut effects = TokenStream::new();
-        for timer in element_children(element)
-            .filter(|child| matches!(child.attr("kind"), Ok("Timer" | "FrameAnimation")))
-        {
+        for timer in element_children(element).filter(|child| {
+            matches!(
+                child.require_item_kind(),
+                Ok(ItemKind::Timer | ItemKind::FrameAnimation)
+            )
+        }) {
             let register = timer_member(element_key(timer)?, "register");
-            effects.extend(quote! { #name.timers.extend(self.#register()); });
+            effects.extend(quote! { #registrations.timers.extend(self.#register()); });
         }
-        for effect in
-            element_children(element).filter(|child| child.attr("kind") == Ok("SoundEffect"))
+        for effect in element_children(element)
+            .filter(|child| child.require_item_kind() == Ok(ItemKind::SoundEffect))
         {
             let slot = media_slot(element_key(effect)?);
             let file = xrack_resources::visual::runtime_asset_source_file(effect, self.entry_file);
@@ -11083,19 +11194,22 @@ impl<'a> Generator<'a> {
                 })
                 .transpose()?;
             effects.extend(quote! {
-                #name.sound_effects.push(self.__state.#slot.sound_effect(#file, &#source, #volume, #muted)#loops);
+                #registrations.sound_effects.push(self.__state.#slot.sound_effect(#file, &#source, #volume, #muted)#loops);
             });
         }
         for dialog in element_children(element).filter(|child| native_dialog(*child)) {
             let register = native_dialog_member(element_key(dialog)?, "register");
-            effects.extend(quote!(#name.native_dialogs.extend(self.#register());));
+            effects.extend(quote!(#registrations.native_dialogs.extend(self.#register());));
         }
-        if kind == Some("Expander") {
+        if kind == Some(ItemKind::Expander) {
             out.extend(quote! { if !#name.expander_collapsed() { #effects } });
         } else {
             out.extend(effects);
         }
-        if kind == Some("StandardButton") {
+        if has_window_registrations {
+            out.extend(quote!(#name.set_window_registrations(#registrations);));
+        }
+        if kind == Some(ItemKind::StandardButton) {
             out.extend(quote! {
                 #name.properties.entry("kind").or_insert(::xrack_runtime::StandardButtonKind::Ok.into());
             });
@@ -11103,7 +11217,7 @@ impl<'a> Generator<'a> {
         if let Some((property, ty)) = popup_value {
             let popup = picker_field(element_key(element)?);
             let value = self.control_value(element, property, ty)?;
-            let populate = if element.attr("kind") == Ok("ColorPickerPopup") {
+            let populate = if element.require_item_kind() == Ok(ItemKind::ColorPickerPopup) {
                 format_ident!("populate_editor")
             } else {
                 format_ident!("populate")
@@ -11111,26 +11225,29 @@ impl<'a> Generator<'a> {
             out.extend(quote! { self.__state.#popup.#populate(&mut #name, || #value); });
             return Ok(name);
         }
-        if kind == Some("TimePicker") {
+        if kind == Some(ItemKind::TimePicker) {
             out.extend(quote! {
                 let time = #name.time("time").unwrap_or_default();
                 ::xrack_runtime::TimePickerOptions::from_node(&#name).populate(&mut #name, time);
             });
             return Ok(name);
         }
-        if kind == Some("RangeSlider") {
+        if kind == Some(ItemKind::RangeSlider) {
             out.extend(quote! {
                 #name.add_range_thumbs();
             });
         }
-        if matches!(kind, Some("TableView" | "StandardTableView")) {
+        if matches!(
+            kind,
+            Some(ItemKind::TableView | ItemKind::StandardTableView)
+        ) {
             let mut parts = TokenStream::new();
             for (index, kind) in xrack_syntax::builtins::TABLE_SELECTION_PARTS
                 .iter()
                 .enumerate()
             {
                 if let Some(part) =
-                    element_children(element).find(|child| child.attr("kind") == Ok(*kind))
+                    element_children(element).find(|child| child.require_item_kind() == Ok(*kind))
                 {
                     let child = self.render(part, scope, &mut parts, next)?;
                     parts.extend(quote!(#name.set_table_selection_part(#index, #child);));
@@ -11159,7 +11276,7 @@ impl<'a> Generator<'a> {
                 });
                 #name.standard_list_stamp = Some(__xr_view_model.positions().stamp());
                 if #source_scroll || #name.boolean("preserve-scroll-anchor", false) || #name.boolean("drag-auto-scroll", false) {
-                    #name.row_locator = Some(::xrack_runtime::ListRowLocator::new(__xr_view_model.clone()));
+                    #name.set_row_locator(Some(::xrack_runtime::ListRowLocator::new(__xr_view_model.clone())));
                 }
                 #projected
                 #sections
@@ -11174,7 +11291,7 @@ impl<'a> Generator<'a> {
                 Some(&quote!(&*__xr_view_model)),
             );
         }
-        if kind == Some("StandardListView") {
+        if kind == Some(ItemKind::StandardListView) {
             let model = if let Some(binding) = model_binding(element) {
                 let model = self.visual_value(binding, scope)?;
                 let projected = self
@@ -11192,7 +11309,7 @@ impl<'a> Generator<'a> {
                     #sections
                     #search
                     if #source_scroll || #name.boolean("preserve-scroll-anchor", false) || #name.boolean("drag-auto-scroll", false) {
-                        #name.row_locator = Some(::xrack_runtime::ListRowLocator::new(::std::rc::Rc::new(__xr_model.clone())));
+                        #name.set_row_locator(Some(::xrack_runtime::ListRowLocator::new(::std::rc::Rc::new(__xr_model.clone()))));
                     }
                 });
                 Some(quote!(&__xr_model))
@@ -11202,7 +11319,7 @@ impl<'a> Generator<'a> {
             };
             return self.render_view_empty_state(element, scope, out, next, name, model.as_ref());
         }
-        if kind == Some("StandardTableView") {
+        if kind == Some(ItemKind::StandardTableView) {
             let key = element_key(element)?;
             let rows = table_rows_model_method(key);
             out.extend(quote! {
@@ -11215,7 +11332,7 @@ impl<'a> Generator<'a> {
                 });
                 #name.standard_list_stamp = Some(__xr_table_model.positions().stamp());
                 if #source_scroll || #name.boolean("preserve-scroll-anchor", false) || #name.boolean("movable-rows", false) {
-                    #name.row_locator = Some(::xrack_runtime::ListRowLocator::new(__xr_table_model.clone()));
+                    #name.set_row_locator(Some(::xrack_runtime::ListRowLocator::new(__xr_table_model.clone())));
                 }
                 #name.properties.insert("__standard-table", ::xrack_runtime::Value::Bool(true));
                 #name.properties.entry("follow-current").or_insert(::xrack_runtime::Value::Bool(true));
@@ -11232,14 +11349,16 @@ impl<'a> Generator<'a> {
         }
         if matches!(
             kind,
-            Some("ListView" | "GridView" | "TableView" | "TreeView")
+            Some(
+                ItemKind::ListView | ItemKind::GridView | ItemKind::TableView | ItemKind::TreeView
+            )
         ) {
             let (row, model) = self.list_template(element)?;
             let repeat = &scope.repeats[element_key(row)?];
             let receiver = scope.receiver();
             let field = repeat_field(repeat.index());
             let model = self.visual_expr(self.operand(model, 0)?, scope)?;
-            if kind == Some("TreeView") {
+            if kind == Some(ItemKind::TreeView) {
                 let tree = self
                     .tree_projection(element, &quote!(#receiver.#field.resolve_model(|| #model)))?;
                 let state = tree_state_field(element_key(element)?);
@@ -11254,7 +11373,7 @@ impl<'a> Generator<'a> {
                 });
                 return self.render_view_empty_state(element, scope, out, next, name, None);
             }
-            if kind == Some("TableView") {
+            if kind == Some(ItemKind::TableView) {
                 let rows = self.table_rows_model(element)?;
                 out.extend(quote! {
                     let __xr_view_model = ::std::rc::Rc::new(#rows);
@@ -11266,7 +11385,7 @@ impl<'a> Generator<'a> {
                     });
                     #name.standard_list_stamp = Some(__xr_view_model.positions().stamp());
                     if #source_scroll || #name.boolean("preserve-scroll-anchor", false) || #name.boolean("movable-rows", false) {
-                        #name.row_locator = Some(::xrack_runtime::ListRowLocator::new(__xr_view_model.clone()));
+                        #name.set_row_locator(Some(::xrack_runtime::ListRowLocator::new(__xr_view_model.clone())));
                     }
                 });
                 self.render_table_header(
@@ -11286,7 +11405,7 @@ impl<'a> Generator<'a> {
                 });
                 #name.standard_list_stamp = Some(::xrack_runtime::ListModel::structure_stamp(&*__xr_view_model));
                 if #source_scroll || #name.boolean("preserve-scroll-anchor", false) || #name.boolean("drag-auto-scroll", false) {
-                    #name.row_locator = Some(::xrack_runtime::ListRowLocator::new(__xr_view_model.clone()));
+                    #name.set_row_locator(Some(::xrack_runtime::ListRowLocator::new(__xr_view_model.clone())));
                 }
             });
             if let Some(projected) =
@@ -11306,25 +11425,27 @@ impl<'a> Generator<'a> {
             );
         }
         let mut content = TokenStream::new();
-        if kind == Some("SwipeView") {
+        if kind == Some(ItemKind::SwipeView) {
             let handle = swipe_preview_handle(key);
             content.extend(quote! { #name.enable_swipe_preview(self.__state.#handle.clone()); });
         }
-        if kind == Some("StackView") {
+        if kind == Some(ItemKind::StackView) {
             let snapshot = stack_snapshot_method(element_key(element)?);
             content.extend(quote! {
                 let __xr_stack = self.#snapshot();
                 #name.stack = Some(__xr_stack.clone());
             });
         }
-        let radio_blocks = kind == Some("RadioGroup")
+        let radio_blocks = kind == Some(ItemKind::RadioGroup)
             && scene_children(element).any(|child| children(child, "xr.repeat").next().is_some());
         let mut swipe_mounts = TokenStream::new();
         let mut table_cells = TokenStream::new();
         let mut table_columns = 0usize;
         for (index, child) in scene_children(element).enumerate() {
-            if matches!(kind, Some("SwipeView" | "TabWidget" | "StackLayout"))
-                && let Some(repeat) = children(child, "xr.repeat").next()
+            if matches!(
+                kind,
+                Some(ItemKind::SwipeView | ItemKind::TabWidget | ItemKind::StackLayout)
+            ) && let Some(repeat) = children(child, "xr.repeat").next()
             {
                 if !self.empty_repeat(child) {
                     self.append_repeated_navigation_pages(
@@ -11338,7 +11459,7 @@ impl<'a> Generator<'a> {
                 }
                 continue;
             }
-            if kind == Some("TableRow") {
+            if kind == Some(ItemKind::TableRow) {
                 let mut cell = TokenStream::new();
                 let child = self.render(child, scope, &mut cell, next)?;
                 table_cells.extend(quote! {
@@ -11352,7 +11473,7 @@ impl<'a> Generator<'a> {
             }
             let repeat_op = children(child, "xr.repeat")
                 .next()
-                .filter(|_| matches!(kind, Some("RadioGroup" | "TabBar")));
+                .filter(|_| matches!(kind, Some(ItemKind::RadioGroup | ItemKind::TabBar)));
             if let Some(repeat_op) = repeat_op
                 && let Some(model) = self.group_template_model(child, scope)?
             {
@@ -11371,7 +11492,7 @@ impl<'a> Generator<'a> {
                 });
                 continue;
             }
-            let child = if kind == Some("TabWidget") {
+            let child = if kind == Some(ItemKind::TabWidget) {
                 let index = index as i64;
                 let active = if navigation_selects_by_value(element) {
                     let method = navigation_choice_method(element_key(element)?);
@@ -11387,7 +11508,7 @@ impl<'a> Generator<'a> {
                     next,
                     RenderContent::Active(active),
                 )?
-            } else if kind == Some("SwipeView") {
+            } else if kind == Some(ItemKind::SwipeView) {
                 let mount = format_ident!("{name}_mount_{index}");
                 swipe_mounts.extend(quote!(#index => #mount(page),));
                 self.render_element(
@@ -11397,7 +11518,7 @@ impl<'a> Generator<'a> {
                     next,
                     RenderContent::Deferred(mount),
                 )?
-            } else if kind == Some("StackView") {
+            } else if kind == Some(ItemKind::StackView) {
                 let route = child.attr("id")?;
                 let active = quote!(#name.is_visible() && __xr_stack.current() == Some(#route));
                 self.render_element(
@@ -11407,7 +11528,7 @@ impl<'a> Generator<'a> {
                     next,
                     RenderContent::Active(active),
                 )?
-            } else if child.attribute("kind") == Some("ComboContent") {
+            } else if child.item_kind() == Some(ItemKind::ComboContent) {
                 let mut display = TokenStream::new();
                 let child = self.render(child, scope, &mut display, next)?;
                 content.extend(quote! {
@@ -11439,7 +11560,7 @@ impl<'a> Generator<'a> {
                 });
             });
         }
-        if kind == Some("TableRow") {
+        if kind == Some(ItemKind::TableRow) {
             content.extend(quote! {
                 #name.table_column_window = __xr_columns.clone();
                 for __xr_column in __xr_columns.columns(#table_columns) {
@@ -11470,7 +11591,7 @@ impl<'a> Generator<'a> {
                 }
             });
         }
-        if kind == Some("Loader")
+        if kind == Some(ItemKind::Loader)
             && let Some(source) = children(element, "xr.bind")
                 .find(|bind| bind.attribute("name") == Some("source-url"))
         {
@@ -11479,7 +11600,7 @@ impl<'a> Generator<'a> {
             let receiver = scope.receiver();
             content.extend(quote!(#name.children.push(#receiver.#slot.render(&#source));));
         }
-        if kind == Some("DynamicContainer") {
+        if kind == Some(ItemKind::DynamicContainer) {
             let slot = dynamic_children(element_key(element)?);
             content.extend(quote!(#name.children.extend(self.__state.#slot.render());));
         }
@@ -11487,7 +11608,7 @@ impl<'a> Generator<'a> {
             RenderContent::Inline if kind.is_some_and(xrack_runtime::is_window_overlay) => {
                 out.extend(quote! { if #name.is_visible() { #content } });
             }
-            RenderContent::Inline if kind == Some("Expander") => out.extend(quote! {
+            RenderContent::Inline if kind == Some(ItemKind::Expander) => out.extend(quote! {
                 if !#name.expander_collapsed() { #content }
             }),
             RenderContent::Inline => out.extend(content),
@@ -11500,7 +11621,7 @@ impl<'a> Generator<'a> {
                 let mut #mount = |#name: &mut ::xrack_runtime::Node| { #content };
             }),
         }
-        if kind == Some("RadioGroup") {
+        if kind == Some(ItemKind::RadioGroup) {
             out.extend(quote! {
                 let __xr_selected = ::xrack_runtime::group_index(&#name);
                 for (__xr_index, __xr_child) in #name.children.iter_mut().enumerate() {
@@ -11508,14 +11629,14 @@ impl<'a> Generator<'a> {
                 }
             });
         }
-        if kind == Some("SplitView") {
+        if kind == Some(ItemKind::SplitView) {
             let key = element_key(element)?;
             let field = split_state_field(key);
             let fill = xrack_mlir::split_fill_slot(element)?
                 .map_or_else(|| quote!(None), |slot| quote!(Some(#slot)));
             out.extend(quote!(self.__state.#field.populate(&mut #name, #fill);));
             if let Some(template) = children(element, "xr.element")
-                .find(|child| child.attr("kind") == Ok("SplitHandle"))
+                .find(|child| child.require_item_kind() == Ok(ItemKind::SplitHandle))
             {
                 let mut decoration = TokenStream::new();
                 let template =
@@ -11645,7 +11766,7 @@ impl<'a> Generator<'a> {
     ) -> Result<TokenStream, String> {
         let key = element_key(control)?;
         let handle = range_position_handle(key);
-        if control.attr("kind")? == "ProgressIndicator" {
+        if control.require_item_kind()? == ItemKind::ProgressIndicator {
             let receiver = quote!(self);
             let projection = TableProjection::new(ExpressionContext::new(&receiver));
             let number = |name, fallback| {
@@ -11663,10 +11784,10 @@ impl<'a> Generator<'a> {
                 position
             });
         }
-        let interval = control.attr("kind")? == "RangeSlider";
+        let interval = control.require_item_kind()? == ItemKind::RangeSlider;
         let min = self.binding_value_or(control, "minimum", quote!(0.0_f64))?;
         let max = self.binding_value_or(control, "maximum", quote!(100.0_f64))?;
-        let live = if control.attr("kind")? == "Dial" {
+        let live = if control.require_item_kind()? == ItemKind::Dial {
             quote!(true)
         } else {
             self.binding_value_or(control, "live", quote!(true))?
@@ -11801,8 +11922,11 @@ impl<'a> Generator<'a> {
         let ancestors = Self::row_path(root, path)?;
         let mut checks = Vec::new();
         for (depth, &element) in ancestors.iter().enumerate() {
-            let kind = element.attr("kind")?;
-            let page = matches!(kind, "Tab" | "StackPage" | "SwipePage" | "StackItem");
+            let kind = element.require_item_kind()?;
+            let page = matches!(
+                kind,
+                ItemKind::Tab | ItemKind::StackPage | ItemKind::SwipePage | ItemKind::StackItem
+            );
             checks.push(if page {
                 self.element_allows_editing(element, projection)?
             } else {
@@ -11811,28 +11935,30 @@ impl<'a> Generator<'a> {
             let Some(&slot) = path.get(depth) else {
                 continue;
             };
-            if kind == "StackView" || kind == "SwipeView" || xrack_runtime::is_window_overlay(kind)
+            if kind == ItemKind::StackView
+                || kind == ItemKind::SwipeView
+                || xrack_runtime::is_window_overlay(kind)
             {
                 checks.push(self.row_binding_or(element, "visible", quote!(true), projection)?);
             }
             match kind {
-                "StackView" => {
+                ItemKind::StackView => {
                     let snapshot = stack_snapshot_method(element_key(element)?);
                     let route = ancestors[depth + 1].attr("id")?;
                     checks.push(
                         quote!(self.#snapshot().current() == ::core::option::Option::Some(#route)),
                     );
                 }
-                "StackLayout" => {
+                ItemKind::StackLayout => {
                     let method = navigation_choice_method(element_key(element)?);
                     checks.push(quote!(self.#method() == ::core::option::Option::Some(#slot)));
                 }
-                "TabWidget" => {
+                ItemKind::TabWidget => {
                     let current = self.control_value(element, "current-index", Type::Int)?;
                     let slot = slot as i64;
                     checks.push(quote!((#current) == #slot));
                 }
-                "SwipeView" => {
+                ItemKind::SwipeView => {
                     let current = self.control_value(element, "current-index", Type::Int)?;
                     let pages = static_children(element)
                         .map(|(_, page)| self.element_allows_editing(page, projection))
@@ -12057,7 +12183,7 @@ impl<'a> Generator<'a> {
             return Ok(());
         }
         let id = element.attr("id")?;
-        let kind = element.attr("kind")?;
+        let kind = element.require_item_kind()?;
         let stores_checked = has_button_check_state(element);
         let mut local_handlers = TokenStream::new();
         for handler in children(element, "xr.handler") {
@@ -12074,8 +12200,8 @@ impl<'a> Generator<'a> {
             }
         }
         if matches!(
-            element.attr("kind"),
-            Ok("Button" | "ToolButton" | "RoundButton")
+            element.require_item_kind(),
+            Ok(ItemKind::Button | ItemKind::ToolButton | ItemKind::RoundButton)
         ) && let Some(action) = action_ref(element)
         {
             let activate = action_activate_method(action);
@@ -12092,7 +12218,7 @@ impl<'a> Generator<'a> {
             if !id.is_empty() {
                 local.extend(quote!((#id, "clicked") => self.#activate(|| #available, None),));
             }
-        } else if xrack_syntax::builtins::push_button(kind) && radio_group_ref(element).is_some() {
+        } else if kind.is_push_button() && radio_group_ref(element).is_some() {
             paths.extend(quote!([#(#path),*] => self.__dispatch_handler(path, event),));
             if !id.is_empty() {
                 local.extend(quote!((#id, "clicked") => {
@@ -12125,7 +12251,7 @@ impl<'a> Generator<'a> {
                 )?;
                 local.extend(quote!((#id, "clicked") => #click,));
             }
-        } else if element.attr("kind") == Ok("Expander") {
+        } else if element.require_item_kind() == Ok(ItemKind::Expander) {
             let routed_click =
                 self.expander_change(element, &quote!(Some(input)), &quote!(None))?;
             paths.extend(quote!([#(#path),*] => event == "clicked" && #routed_click,));
@@ -12136,7 +12262,7 @@ impl<'a> Generator<'a> {
                 let click = self.expander_change(element, &quote!(None), &quote!(None))?;
                 local.extend(quote!((#id, "clicked") => (#available) && #click,));
             }
-        } else if element.attr("kind") == Ok("GroupBox") {
+        } else if element.require_item_kind() == Ok(ItemKind::GroupBox) {
             let routed_click =
                 self.group_box_toggle(element, &self.visuals, &quote!(Some(input)))?;
             paths.extend(quote!([#(#path),*] => event == "clicked" && #routed_click,));
@@ -12144,7 +12270,7 @@ impl<'a> Generator<'a> {
                 let click = self.group_box_toggle(element, &self.visuals, &quote!(None))?;
                 local.extend(quote!((#id, "clicked") => #click,));
             }
-        } else if element.attr("kind").is_ok_and(is_toggle) {
+        } else if element.item_kind().is_some_and(is_toggle) {
             let group_guard = if let Some(key) = check_group_ref(element) {
                 let group = *self.elements.get(key).ok_or("unknown check ButtonGroup")?;
                 let receiver = quote!(self);
@@ -12197,7 +12323,9 @@ impl<'a> Generator<'a> {
                 let click = click(quote!(None));
                 local.extend(quote!((#id, "clicked") => #click,));
             }
-        } else if matches!(kind, "TextInput" | "LineEdit") && has_editing_finished(element) {
+        } else if matches!(kind, ItemKind::TextInput | ItemKind::LineEdit)
+            && has_editing_finished(element)
+        {
             let handle = focus_handle(element_key(element)?);
             let current = self.control_value(element, "text", Type::String)?;
             let accepts = self.check_text_submission(element, quote!(&__xr_value))?;
@@ -12218,7 +12346,7 @@ impl<'a> Generator<'a> {
                 },
             });
         } else if !local_handlers.is_empty() {
-            let submission = if matches!(kind, "TextInput" | "LineEdit")
+            let submission = if matches!(kind, ItemKind::TextInput | ItemKind::LineEdit)
                 && children(element, "xr.handler")
                     .any(|handler| handler.attr("name") == Ok("accepted"))
             {
@@ -12340,7 +12468,7 @@ impl<'a> Generator<'a> {
         element: OperationRef<'a>,
         detailed: bool,
     ) -> Result<TokenStream, String> {
-        if element.attr("kind")? == "ComboBox" {
+        if element.require_item_kind()? == ItemKind::ComboBox {
             let editable = self.binding_value_or(element, "editable", quote!(false))?;
             let (_, draft) = self.combo_state_value(element, "edit-text")?;
             let validation = self.text_validation_call(element, quote!(&__xr_draft), detailed)?;
@@ -12419,7 +12547,7 @@ impl<'a> Generator<'a> {
     }
 
     fn live_editor_guard(&self, element: OperationRef<'a>) -> Result<TokenStream, String> {
-        let kind = element.attr("kind")?;
+        let kind = element.require_item_kind()?;
         let (mode, separator, limit) = self.text_input_constraints(element)?;
         let mask =
             self.binding_value_or(element, "input-mask", quote!(::std::string::String::new()))?;
@@ -12433,7 +12561,7 @@ impl<'a> Generator<'a> {
                 && #pattern == node.text("input-pattern").unwrap_or_default()
                 && node.allows_text_edit_with(&text, #mode, || #separator, || #limit)
         };
-        let allowed = if kind == "ComboBox" {
+        let allowed = if kind == ItemKind::ComboBox {
             let editable = self.binding_value_or(element, "editable", quote!(false))?;
             let model_current = self.combo_model_current(element)?;
             let draft_current = self.combo_draft_current(element, &model_current)?;
@@ -12470,7 +12598,7 @@ impl<'a> Generator<'a> {
             let set = self.set_control_property(element, "edit-text", &quote!(text.clone()))?;
             let edited = self.typed_event(element, "edited", &quote!(text))?;
             out.extend(quote!([#(#path),*] => { #guard #set #track #edited true },));
-        } else if element.attr("kind") == Ok("ColorPickerPopup") {
+        } else if element.require_item_kind() == Ok(ItemKind::ColorPickerPopup) {
             let popup = picker_field(element_key(element)?);
             let show_alpha = self.binding_value_or(element, "show-alpha", quote!(false))?;
             out.extend(quote! {
@@ -12480,15 +12608,15 @@ impl<'a> Generator<'a> {
                     input.is_current() && self.__state.#popup.edit_hex(show_alpha, node, text)
                 },
             });
-        } else if element.attr("kind") == Ok("SearchField") {
+        } else if element.require_item_kind() == Ok(ItemKind::SearchField) {
             let guard = self.live_editor_guard(element)?;
             let edit = search_method(element_key(element)?, "input");
             out.extend(
                 quote!([#(#path),*] => { #guard self.#edit(::xrack_runtime::SearchInput::Edit(text)) },),
             );
-        } else if element.attr("kind").is_ok_and(is_multiline_text_input) || text_item(element) {
+        } else if element.item_kind().is_some_and(is_multiline_text_input) || text_item(element) {
             let guard = self.live_editor_guard(element)?;
-            let multiline = element.attr("kind").is_ok_and(is_multiline_text_input);
+            let multiline = element.item_kind().is_some_and(is_multiline_text_input);
             let finish = has_editing_finished(element);
             let preserve = finish
                 || multiline
@@ -12608,13 +12736,14 @@ impl<'a> Generator<'a> {
             );
             return Ok(());
         }
-        if matches!(element.attr("kind")?, "FocusScope" | "CustomItem")
-            && children(element, "xr.handler").any(|handler| {
-                handler
-                    .attribute("name")
-                    .is_some_and(xrack_runtime::is_focus_handler)
-            })
-        {
+        if matches!(
+            element.require_item_kind()?,
+            ItemKind::FocusScope | ItemKind::CustomItem
+        ) && children(element, "xr.handler").any(|handler| {
+            handler
+                .attribute("name")
+                .is_some_and(xrack_runtime::is_focus_handler)
+        }) {
             let mut handlers = TokenStream::new();
             for handler in xrack_runtime::FocusHandler::ALL {
                 let name = handler.name();
@@ -12639,7 +12768,7 @@ impl<'a> Generator<'a> {
         }
         if has_editing_finished(element) {
             let handle = focus_handle(element_key(element)?);
-            let (available, current) = if element.attr("kind") == Ok("ComboBox") {
+            let (available, current) = if element.require_item_kind() == Ok(ItemKind::ComboBox) {
                 let editable = self.binding_value_or(element, "editable", quote!(false))?;
                 let (_, draft) = self.combo_state_value(element, "edit-text")?;
                 (quote!(#editable), quote!((|| { #draft })()))
@@ -12695,7 +12824,10 @@ impl<'a> Generator<'a> {
             out.extend(quote!([#(#path,)* rest @ ..] => self.__state.#instance.__key_path(rest, phase, event),));
             return Ok(());
         }
-        if matches!(element.attr("kind")?, "FocusScope" | "CustomItem") {
+        if matches!(
+            element.require_item_kind()?,
+            ItemKind::FocusScope | ItemKind::CustomItem
+        ) {
             let mut phases = TokenStream::new();
             for handler in children(element, "xr.handler") {
                 let Some(phase) = key_phase(handler.attr("name")?) else {
@@ -12770,7 +12902,7 @@ impl<'a> Generator<'a> {
             );
             return Ok(());
         }
-        let kind = element.attr("kind")?;
+        let kind = element.require_item_kind()?;
         let enabled = self.row_binding_or(element, "enabled", quote!(true), projection)?;
         let visible = self.row_binding_or(element, "visible", quote!(true), projection)?;
         let next = quote!(path.get(depth).and_then(|index| node.child_at(*index)));
@@ -12780,41 +12912,41 @@ impl<'a> Generator<'a> {
                 let open = self.control_value(element, "open", Type::Bool)?;
                 quote!(&& node.input_scope_available(#next, || input.can_open_drawer(node, depth == path.len()) || (#open), || false, || true, || #closed))
             }
-            "Expander" => {
+            ItemKind::Expander => {
                 let expanded = self.control_value(element, "expanded", Type::Bool)?;
                 quote!(&& (depth == path.len() || (#expanded)))
             }
-            "GroupBox" => {
+            ItemKind::GroupBox => {
                 let checkable =
                     self.row_binding_or(element, "checkable", quote!(false), projection)?;
                 let checked = self.control_value(element, "checked", Type::Bool)?;
                 quote!(&& node.input_scope_available(#next, || false, || #checkable, || #checked, || #closed))
             }
-            "SwipeDelegate" => {
+            ItemKind::SwipeDelegate => {
                 let side = self.control_value(element, "open-side", Type::SwipeSide)?;
                 quote!(&& node.input_scope_available(#next, || false, || false, || true, || #side))
             }
-            "StackLayout" => {
+            ItemKind::StackLayout => {
                 let method = navigation_choice_method(element_key(element)?);
                 quote!(&& (depth == path.len() || self.#method() == path.get(depth).copied()))
             }
-            "TabWidget" | "SwipeView"
+            ItemKind::TabWidget | ItemKind::SwipeView
                 if navigation_selects_by_value(element)
                     || repeated_navigation_page(element).is_some() =>
             {
                 let method = navigation_choice_method(element_key(element)?);
-                let page = if kind == "TabWidget" {
+                let page = if kind == ItemKind::TabWidget {
                     quote!(depth + 1 >= path.len())
                 } else {
                     quote!(depth == path.len())
                 };
                 quote!(&& (#page || self.#method() == path.get(depth).copied()))
             }
-            "TabWidget" => {
+            ItemKind::TabWidget => {
                 let index = self.control_value(element, "current-index", Type::Int)?;
                 quote!(&& (depth + 1 >= path.len() || ::core::primitive::usize::try_from(#index).ok() == path.get(depth).copied()))
             }
-            "SwipeView" => {
+            ItemKind::SwipeView => {
                 let index = self.control_value(element, "current-index", Type::Int)?;
                 let mut pages = TokenStream::new();
                 let mut count = 0;
@@ -12830,7 +12962,7 @@ impl<'a> Generator<'a> {
                     ) == path.get(depth).copied())
                 }
             }
-            "StackView" => {
+            ItemKind::StackView => {
                 let snapshot = stack_snapshot_method(element_key(element)?);
                 quote! {
                     && (depth == path.len() || self.#snapshot().current()
@@ -12845,8 +12977,9 @@ impl<'a> Generator<'a> {
         });
         for handler in children(element, "xr.handler") {
             let returns_result = match (kind, handler.attr("name")?) {
-                ("WheelHandler", "wheel") | ("TouchArea" | "CustomItem", "scroll-event") => true,
-                ("TouchArea" | "CustomItem", "pointer-event") => false,
+                (ItemKind::WheelHandler, "wheel")
+                | (ItemKind::TouchArea | ItemKind::CustomItem, "scroll-event") => true,
+                (ItemKind::TouchArea | ItemKind::CustomItem, "pointer-event") => false,
                 _ => continue,
             };
             let params = handler.parameters()?;
@@ -12886,7 +13019,7 @@ impl<'a> Generator<'a> {
             );
             return Ok(());
         }
-        let kind = element.attr("kind")?;
+        let kind = element.require_item_kind()?;
         if xrack_runtime::is_drag_area(kind) {
             let mut handlers = TokenStream::new();
             for handler in children(element, "xr.handler") {
@@ -12915,9 +13048,10 @@ impl<'a> Generator<'a> {
                     (#name, ::xrack_runtime::DragArguments::#pattern) => { #body }
                 });
             }
+            let variant = format_ident!("{}", kind.name());
             out.extend(quote! {
                 [#(#path),*] => {
-                    if event.target_kind() != #kind { return false; }
+                    if event.target_kind() != ::xrack_runtime::ItemKind::#variant { return false; }
                     match event.notification() {
                         #handlers
                         _ => {}
@@ -12976,8 +13110,8 @@ impl<'a> Generator<'a> {
         let repeater = repeat_field(repeat.index());
         let row = row_local(repeat.index());
         let source = self.expr(self.operand(model, 0)?)?;
-        let kind = editor.attr("kind")?;
-        let range = matches!(kind, "Slider" | "Dial");
+        let kind = editor.require_item_kind()?;
+        let range = matches!(kind, ItemKind::Slider | ItemKind::Dial);
         let properties = if range {
             xrack_runtime::range_view_properties(kind)
         } else {
@@ -13065,7 +13199,7 @@ impl<'a> Generator<'a> {
         let settings = self.control_view_settings(
             element,
             &self.visuals,
-            xrack_runtime::range_view_properties(element.attr("kind")?),
+            xrack_runtime::range_view_properties(element.require_item_kind()?),
         )?;
         Ok(quote! {
             ::xrack_runtime::prepare_range_view(
@@ -13095,7 +13229,10 @@ impl<'a> Generator<'a> {
         if element.name() == "xr.instance" {
             return Ok(());
         }
-        if matches!(element.attr("kind"), Ok("Slider" | "Dial")) {
+        if matches!(
+            element.require_item_kind(),
+            Ok(ItemKind::Slider | ItemKind::Dial)
+        ) {
             let current = self.control_value(element, "value", Type::Float)?;
             let prepared = self.range_view_preparation(element, path, current.clone())?;
             let set = self.set_control(element, &quote!(value))?;
@@ -13124,7 +13261,7 @@ impl<'a> Generator<'a> {
                     )
                 },
             });
-        } else if element.attr("kind") == Ok("ScrollBar")
+        } else if element.require_item_kind() == Ok(ItemKind::ScrollBar)
             && children(element, "xr.scroll_target").next().is_none()
         {
             let position = self.control_value(element, "position", Type::Float)?;
@@ -13145,7 +13282,7 @@ impl<'a> Generator<'a> {
                     true
                 },
             });
-        } else if element.attr("kind") == Ok("ColorPickerPopup") {
+        } else if element.require_item_kind() == Ok(ItemKind::ColorPickerPopup) {
             let popup = picker_field(element_key(element)?);
             let show_alpha = self.binding_value_or(element, "show-alpha", quote!(false))?;
             let show_plane = self.binding_value_or(element, "show-color-plane", quote!(false))?;
@@ -13158,7 +13295,7 @@ impl<'a> Generator<'a> {
                     input.is_current() && self.__state.#popup.slide(show_alpha, node, action)
                 },
             });
-        } else if element.attr("kind") == Ok("RangeSlider") {
+        } else if element.require_item_kind() == Ok(ItemKind::RangeSlider) {
             let lower = self.control_value(element, "lower-value", Type::Float)?;
             let upper = self.control_value(element, "upper-value", Type::Float)?;
             let prepared = self.range_view_preparation(element, path, quote!([#lower, #upper]))?;
@@ -13409,7 +13546,7 @@ impl<'a> Generator<'a> {
         group: OperationRef<'a>,
         valid: TokenStream,
     ) -> Result<TokenStream, String> {
-        let event = xrack_syntax::builtins::navigation_move_event(group.attr("kind")?)
+        let event = xrack_syntax::builtins::item_navigation_move_event(group.require_item_kind()?)
             .ok_or("missing navigation move event")?;
         let event =
             self.typed_event_values(group, event, &[quote!(from as i64), quote!(to as i64)])?;
@@ -13478,15 +13615,15 @@ impl<'a> Generator<'a> {
         if element.name() == "xr.instance" {
             return Ok(());
         }
-        match element.attr("kind")? {
-            "TextInput" | "LineEdit" | "TextEdit" | "TextArea" => {
+        match element.require_item_kind()? {
+            ItemKind::TextInput | ItemKind::LineEdit | ItemKind::TextEdit | ItemKind::TextArea => {
                 let accepts = self.text_acceptance_expression(element)?;
                 out.extend(quote! {
                     [#(#path),*] => action == ::xrack_runtime::ControlAction::ValidateTextSubmission
                         && input.available(|| #accepts),
                 });
             }
-            "Expander" => {
+            ItemKind::Expander => {
                 let change =
                     self.expander_change(element, &quote!(Some(input)), &quote!(Some(expanded)))?;
                 out.extend(quote! {
@@ -13496,11 +13633,11 @@ impl<'a> Generator<'a> {
                     },
                 });
             }
-            "Switch" => out.extend(quote! {
+            ItemKind::Switch => out.extend(quote! {
                 [#(#path),*] => matches!(action, ::xrack_runtime::ControlAction::SetSwitch(_))
                     && self.__dispatch_path(path, "clicked", input),
             }),
-            "StyledText" if xrack_mlir::has_text_link_handler(element) => {
+            ItemKind::StyledText if xrack_mlir::has_text_link_handler(element) => {
                 let receiver = quote!(self);
                 let activate =
                     self.text_link_activation(element, ExpressionContext::new(&receiver))?;
@@ -13512,14 +13649,18 @@ impl<'a> Generator<'a> {
                 });
             }
 
-            kind @ ("MenuItem" | "Button" | "ToolButton" | "RoundButton" | "Shortcut")
+            kind @ (ItemKind::MenuItem
+            | ItemKind::Button
+            | ItemKind::ToolButton
+            | ItemKind::RoundButton
+            | ItemKind::Shortcut)
                 if action_ref(element).is_some() =>
             {
                 let activate =
                     action_activate_method(action_ref(element).ok_or("missing action reference")?);
                 let expected = match kind {
-                    "MenuItem" => quote!(ActivateMenuItem),
-                    "Shortcut" => quote!(ActivateShortcut),
+                    ItemKind::MenuItem => quote!(ActivateMenuItem),
+                    ItemKind::Shortcut => quote!(ActivateShortcut),
                     _ => quote!(ActivateAction),
                 };
                 out.extend(quote! {
@@ -13527,7 +13668,7 @@ impl<'a> Generator<'a> {
                         && self.#activate(|| true, Some(input)),
                 });
             }
-            "Shortcut" => {
+            ItemKind::Shortcut => {
                 let activated = self.typed_event_values(element, "activated", &[])?;
                 let ambiguous = self.typed_event_values(element, "activated-ambiguously", &[])?;
                 out.extend(quote! {
@@ -13541,7 +13682,7 @@ impl<'a> Generator<'a> {
                     },
                 });
             }
-            "MenuItem" => {
+            ItemKind::MenuItem => {
                 let checked = self.control_value(element, "checked", Type::Bool)?;
                 let toggle = self.set_control(element, &quote!(__xr_next))?;
                 let receiver = quote!(self);
@@ -13567,7 +13708,7 @@ impl<'a> Generator<'a> {
                     },
                 });
             }
-            "Dialog" => {
+            ItemKind::Dialog => {
                 let open = self.control_value(element, "open", Type::Bool)?;
                 let close = self.set_control(element, &quote!(false))?;
                 let mut handlers = TokenStream::new();
@@ -13589,7 +13730,7 @@ impl<'a> Generator<'a> {
                     ),
                 });
             }
-            "Drawer" => {
+            ItemKind::Drawer => {
                 let open = self.control_value(element, "open", Type::Bool)?;
                 let set = self.set_control(element, &quote!(__xr_open))?;
                 let opened = self.typed_event_values(element, "opened", &[])?;
@@ -13604,7 +13745,7 @@ impl<'a> Generator<'a> {
                     },
                 });
             }
-            "PopupWindow" => {
+            ItemKind::PopupWindow => {
                 let method = popup_method(element_key(element)?);
                 out.extend(quote! {
                     [#(#path),*] => {
@@ -13613,7 +13754,7 @@ impl<'a> Generator<'a> {
                     },
                 });
             }
-            "SwipeDelegate" => {
+            ItemKind::SwipeDelegate => {
                 let current = self.control_value(element, "open-side", Type::SwipeSide)?;
                 let set = self.set_control(element, &quote!(__xr_side))?;
                 let changed = self.typed_event(element, "changed", &quote!(__xr_side))?;
@@ -13621,11 +13762,12 @@ impl<'a> Generator<'a> {
                 let projection = TableProjection::for_input(&receiver);
                 let mut panels = TokenStream::new();
                 for panel in scene_children(element) {
-                    let kind = panel.attr("kind")?;
-                    if matches!(kind, "SwipeLeft" | "SwipeRight") {
+                    let kind = panel.require_item_kind()?;
+                    if matches!(kind, ItemKind::SwipeLeft | ItemKind::SwipeRight) {
                         let visible =
                             self.row_binding_or(panel, "visible", quote!(true), &projection)?;
-                        panels.extend(quote!(#kind => #visible,));
+                        let variant = format_ident!("{}", kind.name());
+                        panels.extend(quote!(::xrack_runtime::ItemKind::#variant => #visible,));
                     }
                 }
                 out.extend(quote! {
@@ -13643,8 +13785,8 @@ impl<'a> Generator<'a> {
                     },
                 });
             }
-            kind @ ("SpinBox" | "DoubleSpinBox") => {
-                let (apply, ty) = if kind == "DoubleSpinBox" {
+            kind @ (ItemKind::SpinBox | ItemKind::DoubleSpinBox) => {
+                let (apply, ty) = if kind == ItemKind::DoubleSpinBox {
                     (
                         quote!(::xrack_runtime::decimal_spin_value_after),
                         Type::Float,
@@ -13683,11 +13825,11 @@ impl<'a> Generator<'a> {
                     },
                 });
             }
-            "TreeView" => {
+            ItemKind::TreeView => {
                 let method = tree_input_method(element_key(element)?);
                 out.extend(quote!([#(#path),*] => self.#method(node, input),));
             }
-            "TableView" | "StandardTableView" => {
+            ItemKind::TableView | ItemKind::StandardTableView => {
                 let key = element_key(element)?;
                 let field = table_sort_field(key);
                 let sort_table = table_sort_method(key);
@@ -13752,11 +13894,11 @@ impl<'a> Generator<'a> {
                     },
                 });
             }
-            kind @ ("ListView" | "GridView" | "StandardListView") => {
+            kind @ (ItemKind::ListView | ItemKind::GridView | ItemKind::StandardListView) => {
                 let stamp = if has_list_visibility(element) {
                     let model = visible_list_model(element_key(element)?);
                     quote!(Some(self.#model().positions().stamp()))
-                } else if kind == "StandardListView" {
+                } else if kind == ItemKind::StandardListView {
                     if let Some(binding) = model_binding(element) {
                         let model = self.visual_value(binding, &self.visuals)?;
                         quote!(Some(::xrack_runtime::ListModel::structure_stamp(&#model)))
@@ -13806,7 +13948,10 @@ impl<'a> Generator<'a> {
                     },
                 });
             }
-            kind @ ("RadioButton" | "Button" | "ToolButton" | "RoundButton")
+            kind @ (ItemKind::RadioButton
+            | ItemKind::Button
+            | ItemKind::ToolButton
+            | ItemKind::RoundButton)
                 if radio_group_ref(element).is_some() =>
             {
                 let key = radio_group_ref(element).ok_or("missing ButtonGroup reference")?;
@@ -13832,7 +13977,7 @@ impl<'a> Generator<'a> {
                 let selected = self.typed_event(group, "selected", &quote!(__xr_value))?;
                 let toggled = self.typed_event_values(element, "toggled", &[])?;
                 let clicked = self.typed_event_values(element, "clicked", &[])?;
-                let push_button = xrack_syntax::builtins::push_button(kind);
+                let push_button = kind.is_push_button();
                 out.extend(quote! {
                     [#(#path),*] => {
                         if action != ::xrack_runtime::ControlAction::ActivateRadioOption { return false; }
@@ -13852,8 +13997,8 @@ impl<'a> Generator<'a> {
                     },
                 });
             }
-            "RadioGroup" | "TabWidget" | "TabBar" | "SwipeView" => {
-                let radio = element.attr("kind")? == "RadioGroup";
+            ItemKind::RadioGroup | ItemKind::TabWidget | ItemKind::TabBar | ItemKind::SwipeView => {
+                let radio = element.require_item_kind()? == ItemKind::RadioGroup;
                 let (model_current, read_option) = if radio
                     && scene_children(element)
                         .any(|child| children(child, "xr.repeat").next().is_some())
@@ -13898,17 +14043,21 @@ impl<'a> Generator<'a> {
                 } else {
                     self.typed_event(element, "changed", &quote!(index as ::core::primitive::i64))?
                 };
-                let move_tab = if matches!(element.attribute("kind"), Some("TabBar" | "TabWidget"))
-                    && children(element, "xr.bind")
-                        .any(|bind| bind.attribute("name") == Some("reorderable"))
+                let move_tab = if matches!(
+                    element.item_kind(),
+                    Some(ItemKind::TabBar | ItemKind::TabWidget)
+                ) && children(element, "xr.bind")
+                    .any(|bind| bind.attribute("name") == Some("reorderable"))
                 {
                     self.tab_move_arm(element)?
                 } else {
                     TokenStream::new()
                 };
-                let close_tab = if matches!(element.attribute("kind"), Some("TabBar" | "TabWidget"))
-                    && children(element, "xr.handler")
-                        .any(|handler| handler.attr("name") == Ok("tab-close-requested"))
+                let close_tab = if matches!(
+                    element.item_kind(),
+                    Some(ItemKind::TabBar | ItemKind::TabWidget)
+                ) && children(element, "xr.handler")
+                    .any(|handler| handler.attr("name") == Ok("tab-close-requested"))
                 {
                     let read = self.group_option_reader(element, GroupOptionRead::Close)?;
                     let receiver = quote!(self);
@@ -13948,11 +14097,11 @@ impl<'a> Generator<'a> {
                     },
                 });
             }
-            "SearchField" => {
+            ItemKind::SearchField => {
                 let control = search_method(element_key(element)?, "control");
                 out.extend(quote!([#(#path),*] => self.#control(node, action, input),));
             }
-            "DelayButton" => {
+            ItemKind::DelayButton => {
                 let current = self.control_value(element, "checked", Type::Bool)?;
                 let set = self.set_control(element, &quote!(__xr_checked))?;
                 let activated = self.typed_event_values(element, "activated", &[])?;
@@ -13983,7 +14132,7 @@ impl<'a> Generator<'a> {
                     },
                 });
             }
-            "Tumbler" | "PathView" => {
+            ItemKind::Tumbler | ItemKind::PathView => {
                 let receiver = quote!(self);
                 let projection = TableProjection::for_input(&receiver);
                 let available =
@@ -14056,14 +14205,14 @@ impl<'a> Generator<'a> {
                 });
                 }
             }
-            kind @ ("Calendar" | "MonthGrid") => {
+            kind @ (ItemKind::Calendar | ItemKind::MonthGrid) => {
                 let set_date = self.set_control_property(element, "date", &quote!(__xr_date))?;
                 let set_month =
                     self.set_control_property(element, "display-month", &quote!(__xr_month))?;
                 let date_changed = self.typed_event(element, "changed", &quote!(__xr_date))?;
                 let month_changed =
                     self.typed_event(element, "month-changed", &quote!(__xr_month))?;
-                let activated = if kind == "MonthGrid" {
+                let activated = if kind == ItemKind::MonthGrid {
                     self.typed_event(element, "activated", &quote!(__xr_activated))?
                 } else {
                     TokenStream::new()
@@ -14099,7 +14248,7 @@ impl<'a> Generator<'a> {
                     },
                 });
             }
-            "TimePicker" => {
+            ItemKind::TimePicker => {
                 let current = self.control_value(element, "time", Type::Time)?;
                 let options = self.time_picker_options(element)?;
                 let set = self.set_control(element, &quote!(__xr_time))?;
@@ -14115,12 +14264,14 @@ impl<'a> Generator<'a> {
                     },
                 });
             }
-            kind @ ("TimePickerPopup" | "DatePickerPopup" | "ColorPickerPopup"
-            | "FontPickerPopup") => {
+            kind @ (ItemKind::TimePickerPopup
+            | ItemKind::DatePickerPopup
+            | ItemKind::ColorPickerPopup
+            | ItemKind::FontPickerPopup) => {
                 let popup = picker_field(element_key(element)?);
                 let close = self.set_control_property(element, "open", &quote!(false))?;
                 let (property, _) = picker_value(kind).ok_or("missing picker value")?;
-                let assignment = if kind == "FontPickerPopup" {
+                let assignment = if kind == ItemKind::FontPickerPopup {
                     quote!(__xr_value.clone())
                 } else {
                     quote!(__xr_value)
@@ -14129,7 +14280,7 @@ impl<'a> Generator<'a> {
                 let accepted = self.typed_event(element, "accepted", &quote!(__xr_value))?;
                 let canceled = self.typed_event_values(element, "canceled", &[])?;
                 let finish = match kind {
-                    "TimePickerPopup" => {
+                    ItemKind::TimePickerPopup => {
                         let options = self.time_picker_options(element)?;
                         out.extend(quote! {
                             [#(#path,)* 0, slot] => {
@@ -14138,7 +14289,7 @@ impl<'a> Generator<'a> {
                         });
                         quote!(self.__state.#popup.finish_input(node, role, input, || #options))
                     }
-                    "DatePickerPopup" => {
+                    ItemKind::DatePickerPopup => {
                         let bounds = self.date_picker_bounds(element)?;
                         out.extend(quote! {
                             [#(#path,)* 0] => {
@@ -14149,7 +14300,7 @@ impl<'a> Generator<'a> {
                         });
                         quote!(self.__state.#popup.finish_input(node, role, input, || #bounds))
                     }
-                    "FontPickerPopup" => {
+                    ItemKind::FontPickerPopup => {
                         out.extend(quote! {
                             [#(#path,)* 0, 0, ..] => input.is_current() && self.__state.#popup.edit(node, action),
                         });
@@ -14182,11 +14333,11 @@ impl<'a> Generator<'a> {
                     },
                 });
             }
-            "ComboBox" => {
+            ItemKind::ComboBox => {
                 let body = self.combo_actions(element, path.is_empty())?;
                 out.extend(quote!([#(#path),*] => { #body },));
             }
-            "PageIndicator" => {
+            ItemKind::PageIndicator => {
                 let value = quote!(__xr_index);
                 let set = self.set_control(element, &value)?;
                 let changed = self.typed_event(element, "changed", &value)?;
@@ -14210,7 +14361,7 @@ impl<'a> Generator<'a> {
                     },
                 });
             }
-            "StackView" => {
+            ItemKind::StackView => {
                 let method = stack_navigate_method(element_key(element)?);
                 out.extend(quote! {
                     [#(#path),*] => {
@@ -14684,7 +14835,7 @@ impl<'a> Generator<'a> {
             __visuals: ::core::default::Default::default(),
         };
         for (&owner, element) in &self.elements {
-            if element.attribute("kind") == Some("DynamicContainer") {
+            if element.item_kind() == Some(ItemKind::DynamicContainer) {
                 let slot = dynamic_children(owner);
                 fields.extend(quote!(#slot: ::xrack_runtime::DynamicChildren,));
                 defaults.extend(quote!(#slot: ::core::default::Default::default(),));
@@ -14763,8 +14914,8 @@ impl<'a> Generator<'a> {
                 ..VisualScope::default()
             };
             let node = self.render(template, &scope, &mut body, &mut 0)?;
-            let kind = template.attr("kind")?;
-            let inputs = visual_template_inputs(kind)
+            let kind = template.require_item_kind()?;
+            let inputs = xrack_ir::semantic::item_visual_template_inputs(kind)
                 .ok_or("missing choice option inputs")?
                 .into_iter()
                 .map(|(name, _)| {
@@ -14785,7 +14936,7 @@ impl<'a> Generator<'a> {
                         .get_or_init(|| __xr_option.record_data::<#record>().unwrap_or_default())
                         .clone();
                 }
-            } else if kind != "ComboOption"
+            } else if kind != ItemKind::ComboOption
                 && !children(self.elements[combo], "xr.bind")
                     .any(|binding| binding.attribute("name") == Some("model"))
             {
@@ -14877,7 +15028,7 @@ impl<'a> Generator<'a> {
         for &key in &self.radio_read_groups {
             let group = self.elements[key];
             let method = radio_choice_method(key);
-            if group.attr("kind") == Ok("RadioGroup") {
+            if group.require_item_kind() == Ok(ItemKind::RadioGroup) {
                 let selected = self.radio_choice(group)?;
                 fields.extend(quote!(#method: ::xrack_runtime::Property<::core::option::Option<(usize, usize)>>,));
                 defaults.extend(quote!(#method: ::core::default::Default::default(),));
@@ -14920,25 +15071,25 @@ impl<'a> Generator<'a> {
             defaults.extend(quote!(#handle: #initial,));
         }
         for (&key, &element) in &self.elements {
-            if element.attr("kind") == Ok("SwipeView") {
+            if element.require_item_kind() == Ok(ItemKind::SwipeView) {
                 let handle = swipe_preview_handle(key);
                 fields.extend(quote!(#handle: ::xrack_runtime::SwipePreviewHandle,));
                 defaults.extend(quote!(#handle: ::core::default::Default::default(),));
             }
-            if element.attr("kind") == Ok("SearchField") {
+            if element.require_item_kind() == Ok(ItemKind::SearchField) {
                 methods.extend(self.search_methods(element, key == root_key)?);
             }
-            if element.attr("kind") == Ok("ScaleRotateGestureHandler") {
+            if element.require_item_kind() == Ok(ItemKind::ScaleRotateGestureHandler) {
                 let handle = scale_rotate_handle(key);
                 fields.extend(quote!(#handle: ::xrack_runtime::ScaleRotateHandle,));
                 defaults.extend(quote!(#handle: ::core::default::Default::default(),));
             }
-            if element.attr("kind") == Ok("SwipeGestureHandler") {
+            if element.require_item_kind() == Ok(ItemKind::SwipeGestureHandler) {
                 let handle = swipe_handle(key);
                 fields.extend(quote!(#handle: ::xrack_runtime::SwipeHandle,));
                 defaults.extend(quote!(#handle: ::core::default::Default::default(),));
             }
-            if element.attr("kind") == Ok("HoverHandler") {
+            if element.require_item_kind() == Ok(ItemKind::HoverHandler) {
                 let handle = hover_handle(key);
                 fields.extend(quote!(#handle: ::xrack_runtime::HoverHandle,));
                 defaults.extend(quote!(#handle: ::core::default::Default::default(),));
@@ -14955,8 +15106,8 @@ impl<'a> Generator<'a> {
             let notify = self.scroll_observers.contains(target);
             if self.elements.get(target).is_some_and(|element| {
                 matches!(
-                    element.attr("kind"),
-                    Ok("Flickable" | "Tumbler" | "PathView")
+                    element.require_item_kind(),
+                    Ok(ItemKind::Flickable | ItemKind::Tumbler | ItemKind::PathView)
                 )
             }) {
                 defaults.extend(
@@ -15022,7 +15173,10 @@ impl<'a> Generator<'a> {
         }
 
         for (&key, &element) in &self.elements {
-            if !matches!(element.attr("kind"), Ok("ScrollBar" | "ScrollIndicator")) {
+            if !matches!(
+                element.require_item_kind(),
+                Ok(ItemKind::ScrollBar | ItemKind::ScrollIndicator)
+            ) {
                 continue;
             }
             let size_getter = scroll_control_getter(key, "size");
@@ -15049,7 +15203,7 @@ impl<'a> Generator<'a> {
                 "size",
                 quote!(::xrack_runtime::ScrollBarRange::DEFAULT_SIZE),
             )?;
-            let position = if element.attr("kind") == Ok("ScrollBar") {
+            let position = if element.require_item_kind() == Ok(ItemKind::ScrollBar) {
                 self.control_value(element, "position", Type::Float)?
             } else {
                 self.binding_value_or(element, "position", quote!(0.0_f64))?
@@ -15321,7 +15475,7 @@ impl<'a> Generator<'a> {
                 fields.extend(quote!(#field: ::xrack_runtime::CalendarCells,));
                 defaults.extend(quote!(#field: ::core::default::Default::default(),));
             }
-            if group.attr("kind") != Ok("ActionGroup") {
+            if group.require_item_kind() != Ok(ItemKind::ActionGroup) {
                 continue;
             }
             if !non_exclusive_group(group) {
@@ -15474,7 +15628,9 @@ impl<'a> Generator<'a> {
             let string =
                 |name| self.binding_value_or(dialog, name, quote!(::std::string::String::new()));
             let title = string("title")?;
-            let (options, selection, handlers) = if dialog.attr("kind") == Ok("FileDialog") {
+            let (options, selection, handlers) = if dialog.require_item_kind()
+                == Ok(ItemKind::FileDialog)
+            {
                 let selection = native_dialog_member(key, "selection");
                 fields.extend(quote!(#selection: ::xrack_runtime::FileDialogSelection,));
                 defaults.extend(quote!(#selection: ::core::default::Default::default(),));
@@ -15603,7 +15759,7 @@ impl<'a> Generator<'a> {
             let running = self.control_value(timer, "running", Type::Bool)?;
             let set_running = self.set_control(timer, &quote!(__xr_running))?;
             let stop = self.set_control(timer, &quote!(false))?;
-            let frame_clock = timer.attr("kind") == Ok("FrameAnimation");
+            let frame_clock = timer.require_item_kind() == Ok(ItemKind::FrameAnimation);
             let (config, triggered) = if frame_clock {
                 let trigger = self.typed_event_values(
                     timer,
@@ -15874,13 +16030,13 @@ impl<'a> Generator<'a> {
                 }
             }
 
-            let auto_sort = table.attr("kind") == Ok("StandardTableView")
+            let auto_sort = table.require_item_kind() == Ok(ItemKind::StandardTableView)
                 && children(table, "xr.bind").any(|bind| bind.attr("name") == Ok("auto-sort"));
             let auto_sort_enabled = self.binding_value_or(table, "auto-sort", quote!(false))?;
             let filter_field = self.record_field_binding(table, "filter-field")?;
             let visible_field = self.record_field_binding(table, "row-visible-field")?;
             let projected = auto_sort || filter_field.is_some() || visible_field.is_some();
-            let standard = table.attr("kind") == Ok("StandardTableView");
+            let standard = table.require_item_kind() == Ok(ItemKind::StandardTableView);
             if standard {
                 let cache = table_row_cache_field(key);
                 fields.extend(quote!(#cache: ::xrack_runtime::StandardTableRowCache,));
@@ -16534,7 +16690,10 @@ impl<'a> Generator<'a> {
             }
         };
 
-        let window_lifecycle = if root.attr("kind").is_ok_and(is_window) {
+        let window_lifecycle = if root
+            .require_item_kind()
+            .is_ok_and(|kind| matches!(kind, ItemKind::Window | ItemKind::ApplicationWindow))
+        {
             fields.extend(quote! {
                 __window: ::xrack_runtime::WindowLifecycle,
             });
@@ -16584,9 +16743,7 @@ impl<'a> Generator<'a> {
             .values()
             .flatten()
             .filter(|(_, member)| {
-                member
-                    .attribute("kind")
-                    .is_some_and(xrack_syntax::builtins::push_button)
+                member.item_kind().is_some_and(ItemKind::is_push_button)
                     && radio_group_ref(*member).is_some()
             })
             .map(|(path, _)| quote!([#(#path),*]))
@@ -16671,8 +16828,8 @@ impl<'a> Generator<'a> {
                 continue;
             }
             if matches!(
-                view.attr("kind"),
-                Ok("ListView" | "GridView" | "StandardListView")
+                view.require_item_kind(),
+                Ok(ItemKind::ListView | ItemKind::GridView | ItemKind::StandardListView)
             ) {
                 methods.extend(self.list_selection_methods(view)?);
             }
@@ -16705,8 +16862,8 @@ impl<'a> Generator<'a> {
             let lookup = view_index_method(key);
             let index_body = self.view_index_body(view)?;
             if matches!(
-                view.attr("kind"),
-                Ok("ListView" | "GridView" | "StandardListView")
+                view.require_item_kind(),
+                Ok(ItemKind::ListView | ItemKind::GridView | ItemKind::StandardListView)
             ) && let Some(field) = self.record_field_binding(view, "row-key-field")?
             {
                 let field = field_access(field.split('.'));
@@ -16854,7 +17011,9 @@ impl<'a> Generator<'a> {
                 }
             });
             if has_list_visibility(view) {
-                let (binding, source) = if view.attr("kind") == Ok("StandardListView") {
+                let (binding, source) = if view.require_item_kind()
+                    == Ok(ItemKind::StandardListView)
+                {
                     let binding = model_binding(view).ok_or("list visibility requires a model")?;
                     let model = self.visual_value(binding, &self.visuals)?;
                     (binding, quote!(::std::rc::Rc::new(#model)))
@@ -16918,8 +17077,8 @@ impl<'a> Generator<'a> {
         defaults.extend(history_defaults);
         methods.extend(history_methods);
         let record_editor_visibility = matches!(
-            root.attr("kind"),
-            Ok("TableView" | "StandardTableView" | "TreeView")
+            root.require_item_kind(),
+            Ok(ItemKind::TableView | ItemKind::StandardTableView | ItemKind::TreeView)
         )
         .then(|| quote!(input.record_root_visibility_override(&self.__state.__binding_lifetime);));
         let mut delegate_events = TokenStream::new();
@@ -17096,7 +17255,7 @@ impl<'a> Generator<'a> {
                             }
                             if let ::core::option::Option::Some(&index) = path.get(depth) {
                                 node = node.child_at(index)?;
-                                if node.kind == "ListRow" {
+                                if node.kind == ::xrack_runtime::ItemKind::ListRow {
                                     // The row route validates its own delegate and model.
                                     break;
                                 }
@@ -17591,7 +17750,7 @@ fn uses_locale(op: OperationRef<'_>) -> bool {
 }
 
 fn uses_scene_meshes(op: OperationRef<'_>) -> bool {
-    op.name() == "xr.element" && op.attribute("kind") == Some("SceneView3D")
+    op.name() == "xr.element" && op.item_kind() == Some(ItemKind::SceneView3D)
         || op.name() == "xr.geometry_function"
             && op
                 .attribute("value")
@@ -17621,7 +17780,7 @@ fn uses_scene_meshes(op: OperationRef<'_>) -> bool {
 
 fn binds_scene_environment(op: OperationRef<'_>) -> bool {
     op.name() == "xr.element"
-        && op.attribute("kind") == Some("SceneView3D")
+        && op.item_kind() == Some(ItemKind::SceneView3D)
         && op.children().any(|child| {
             child.name() == "xr.bind"
                 && matches!(
@@ -18729,7 +18888,7 @@ fn generate_with_resources(
     let with_locale = translations.is_some() || module.operations().any(uses_locale);
     let mut out = quote! {
         const _: () = assert!(
-            ::xrack_runtime::CODEGEN_ABI_VERSION == 69,
+            ::xrack_runtime::CODEGEN_ABI_VERSION == 73,
             "xrackc and xrack-runtime have incompatible code generation interfaces"
         );
     };
@@ -19163,7 +19322,7 @@ fn generate_with_resources(
             for &effect in generator
                 .media_players
                 .iter()
-                .filter(|effect| effect.attr("kind") == Ok("SoundEffect"))
+                .filter(|effect| effect.require_item_kind() == Ok(ItemKind::SoundEffect))
             {
                 generator.index_visual_bindings(effect, &mut visuals, &mut 0, None)?;
             }
