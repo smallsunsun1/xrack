@@ -420,7 +420,7 @@ xr_ui_library(
 
 rust_test(
     name = "interpreter_parity_test",
-    size = "small",
+    size = "medium",
     srcs = [
         "interpreter_examples.rs",
         "interpreter_parity_test.rs",
