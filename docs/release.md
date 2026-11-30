@@ -40,11 +40,11 @@ XRack 0.10.0 继续降低复杂界面的绘制开销，扩展可交互的 3D 视
 `python3 tools/package_xrackc.py` 用 Bazel 构建当前宿主平台的 `xrackc` 和原生 MLIR 静态库，在 `.tools/dist/` 生成压缩包和 SHA-256 校验文件。压缩包也携带生成的 Rust 绑定、ANTLR 解析器源码和许可证。编译器和 MLIR 的 Cargo 包暂存模板分别在 `bundles/compiler` 和 `bundles/mlir`。
 
 ```sh
-cargo package --locked -p xrack-runtime -p xrack-assets -p xrack-layout \
-  -p xrack-renderer-femtovg -p xrack-platform-winit
+cargo package --locked -p xrack-syntax -p xrack-runtime -p xrack-assets \
+  -p xrack-layout -p xrack-testing -p xrack-renderer-femtovg
 ```
 
-Cargo 会验证打包后的源码，并在发布时按依赖顺序上传这些 crate。Cargo 版桌面宿主使用上游 AccessKit，Bazel 版带有 macOS 三态复选框无障碍值修补。
+这条命令和 CI 使用同一组 crate。Cargo 在同一批次打包并验证它们，以当前检出中的 `xrack-syntax` 验证运行时。Cargo 版桌面宿主使用上游 AccessKit，Bazel 版带有 macOS 三态复选框无障碍值修补。
 
 发布版 `xrack-renderer-femtovg` 通过精确版本依赖取得同版本的 `xrack-femtovg`。打包工具从 `Cargo.lock` 校验 FemtoVG 上游源码，在暂存区应用与 Bazel 相同的补丁。应用继续通过 `xrack` 使用渲染器，使用底层 FemtoVG 类型时从 `xrack::renderer::femtovg` 导入。
 

@@ -60,9 +60,10 @@ jobs:
           -p xrack-renderer-femtovg -p xrack-platform-winit -p xrack
       - name: Verify publishable crates
         if: matrix.os == 'ubuntu-24.04'
+        # Verify against the syntax crate from this checkout.
         run: >-
           cargo package --locked
-          -p xrack-runtime -p xrack-assets -p xrack-layout -p xrack-testing
+          -p xrack-syntax -p xrack-runtime -p xrack-assets -p xrack-layout -p xrack-testing
           -p xrack-renderer-femtovg
       - name: Upload Cargo packages
         if: matrix.os == 'ubuntu-24.04'
