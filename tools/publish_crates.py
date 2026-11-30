@@ -128,11 +128,15 @@ def pending_bundles(workspace, archives, version, commit):
 
     for host in bundles.hosts():
         provenance = bundles.install_bundle(workspace, archives, version, host, commit)
-        add(bundles.crate_name(host), {
+        compiler_identity = {
             key: provenance[key] for key in (
                 "version", "host", "source_commit", "compiler_sha256", "mlir_tail_sha256"
             )
-        })
+        }
+        if "compiler_tail_sha256" in provenance:
+            compiler_identity["compiler_tail_sha256"] = provenance["compiler_tail_sha256"]
+            add(bundles.compiler_tail_crate_name(host), compiler_identity)
+        add(bundles.crate_name(host), compiler_identity)
         archive, _ = bundles.verified_archive(archives, version, host)
         native = {
             "version": version, "host": host, "source_commit": commit,

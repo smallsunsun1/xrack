@@ -1,0 +1,12 @@
+[package]
+name = "xrackc-bin-aarch64-pc-windows-msvc-tail"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Additional compressed XRack compiler payload for aarch64-pc-windows-msvc"
+publish = false
+
+[lib]
+path = "../stub.rs"

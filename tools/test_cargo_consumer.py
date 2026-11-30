@@ -162,7 +162,8 @@ fn main() {
         let until = Instant::now() + Duration::from_secs(12);
         loop {
             let scene = ui.render_shared();
-            queue.sync(scene.find("player").unwrap().media.as_ref());
+            let registrations = scene.find("player").unwrap().window_registrations();
+            queue.sync(registrations.as_deref().and_then(|window| window.media.as_ref()));
             queue.advance(Instant::now());
             assert!(ui.get_error().is_empty(), "{}", ui.get_error());
             if done(ui) { break; }
@@ -281,6 +282,9 @@ def main():
             for host in bundles.hosts():
                 if not args.interpreter or "windows" in host:
                     patches[bundles.crate_name(host)] = workspace / "bundles/compiler" / host
+                compiler_tail = bundles.compiler_tail_package(workspace, host)
+                if compiler_tail is not None:
+                    patches[bundles.compiler_tail_crate_name(host)] = compiler_tail
                 patches[f"xrack-mlir-bin-{host}"] = workspace / "bundles/mlir" / host
                 patches[f"xrack-media-bin-{host}"] = workspace / "bundles/media" / host
             for name, directory in patches.items():
@@ -290,6 +294,8 @@ def main():
                 names = [f"xrack-media-bin-{args.host}" if args.media else f"xrack-mlir-bin-{args.host}"]
                 if args.interpreter:
                     names.append(bundles.crate_name(args.host))
+                    if bundles.compiler_tail_package(workspace, args.host) is not None:
+                        names.append(bundles.compiler_tail_crate_name(args.host))
                 packages = ["cargo", "package", "--locked", "--no-verify", "--allow-dirty"]
                 for name in names:
                     packages.extend(("-p", name))

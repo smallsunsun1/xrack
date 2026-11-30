@@ -109,7 +109,6 @@ def main():
     llvm = external / "llvm++llvm+llvm-project"
     rust_docs = Path(output("rustc", "--print", "sysroot")) / "share" / "doc" / "rust"
     files = [
-        (compiler, exe),
         (ROOT / "LICENSE-APACHE", "LICENSE-APACHE"),
         (ROOT / "LICENSE-MIT", "LICENSE-MIT"),
         (llvm / "llvm" / "LICENSE.TXT", "licenses/llvm.txt"),
@@ -126,6 +125,12 @@ def main():
     archive = dist / f"{name}.tar.gz"
     with tempfile.TemporaryDirectory(dir=dist) as staging:
         staging = Path(staging)
+        if "linux" in host:
+            # Strip the staged ELF so Cargo can bundle it within the registry limit.
+            stripped = staging / exe
+            subprocess.run(("strip", "--strip-unneeded", "-o", stripped, compiler), check=True)
+            compiler = stripped
+        files.insert(0, (compiler, exe))
         files.extend(mlir_bundles.native_inputs(bazel, BAZEL_OPTIONS, bin_dir, host, staging))
         files.extend(media_bundles.native_inputs(media_bin_dir, external, host, staging))
         notice = staging / "media-sources.txt"

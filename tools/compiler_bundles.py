@@ -14,6 +14,7 @@ import tomllib
 ROOT = Path(
     os.environ.get("XRACK_RELEASE_SOURCE_ROOT", Path(__file__).resolve().parents[1])
 ).resolve()
+COMPILER_HEAD_SIZE = 8_900_000
 
 
 def hosts():
@@ -22,6 +23,17 @@ def hosts():
 
 def crate_name(host):
     return f"xrackc-bin-{host}"
+
+
+def compiler_tail_package(workspace: Path, host: str) -> Path | None:
+    package = workspace / "bundles/compiler-tail" / host
+    if (package / "Cargo.toml").is_file():
+        return package
+    return None
+
+
+def compiler_tail_crate_name(host: str) -> str:
+    return f"{crate_name(host)}-tail"
 
 
 def workspace_version():
@@ -139,6 +151,35 @@ def install_bundle(
     if not found:
         raise ValueError(f"{archive}: missing {executable}")
 
+    tail_package = compiler_tail_package(workspace, host)
+    compiler_tail_digest: str | None = None
+    if tail_package is not None:
+        # Windows compiler crates also carry the existing compressed MLIR tail.
+        head_size = COMPILER_HEAD_SIZE - len(native_tail or b"")
+        if head_size < 6:
+            raise ValueError(f"{archive}: MLIR tail leaves no room for the compiler header")
+        with (package / payload).open("r+b") as head:
+            head.seek(head_size)
+            tail: bytes = head.read()
+            if tail:
+                head.truncate(head_size)
+        (tail_package / "compiler-tail").write_bytes(tail)
+        compiler_tail_digest = hashlib.sha256(tail).hexdigest()
+        tail_manifest = tail_package / "Cargo.toml"
+        tail_text = tail_manifest.read_text()
+        if 'publish = false' not in tail_text or 'path = "../stub.rs"' not in tail_text:
+            raise ValueError(f"{tail_manifest}: expected a compiler tail placeholder")
+        tail_manifest.write_text(tail_text.replace("publish = false\n", "").replace("../stub.rs", "src/lib.rs"))
+        (tail_package / "src").mkdir()
+        (tail_package / "src/lib.rs").write_text(
+            'pub const COMPILER_TAIL: &[u8] = include_bytes!("../compiler-tail");\n'
+        )
+        if (package / "licenses").is_dir():
+            shutil.copytree(package / "licenses", tail_package / "licenses")
+        for license_name in ("LICENSE-MIT", "LICENSE-APACHE"):
+            if (package / license_name).is_file():
+                shutil.copyfile(package / license_name, tail_package / license_name)
+
     manifest = package / "Cargo.toml"
     text = manifest.read_text()
     if 'publish = false' not in text or 'path = "../stub.rs"' not in text:
@@ -146,6 +187,9 @@ def install_bundle(
     manifest.write_text(text.replace("publish = false\n", "").replace('../stub.rs', 'src/lib.rs'))
     (package / "src").mkdir()
     source = f'pub const COMPILER: &[u8] = include_bytes!("../{payload}");\n'
+    if tail_package is not None:
+        tail_module = compiler_tail_crate_name(host).replace("-", "_")
+        source += f"pub use {tail_module}::COMPILER_TAIL;\n"
     if windows:
         source += ('pub const MLIR_TAIL: &[u8] = include_bytes!("../mlir-tail.xz");\n'
                    if native_tail else 'pub const MLIR_TAIL: &[u8] = &[];\n')
@@ -158,5 +202,8 @@ def install_bundle(
         "compiler_sha256": compiler_digest.hexdigest(),
         "mlir_tail_sha256": hashlib.sha256(native_tail).hexdigest() if native_tail else None,
     }
+    if tail_package is not None:
+        provenance["compiler_tail_sha256"] = compiler_tail_digest
+        (tail_package / "release.json").write_text(json.dumps(provenance, sort_keys=True) + "\n")
     (package / "release.json").write_text(json.dumps(provenance, sort_keys=True) + "\n")
     return provenance

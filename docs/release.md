@@ -2,6 +2,13 @@
 
 [返回项目首页](../README.md)
 
+## 0.11.0 发布说明
+
+- **布局与自定义控件**。双边锚点决定实际尺寸，静态冗余的宽高会收到编译和编辑器提示。`CustomItem` 可以通过工厂注册独立的 Rust 实例。
+- **场景与交互**。运行时把已挂载控件的状态与场景快照分开。准备好的帧提供节点和布局的配对查询，布局、命中和绘制共用帧内几何。
+- **3D 与媒体**。扩展 `SceneView3D` 的局部细节层级、纹理捕获和调试统计，加入更多材质、粒子和碰撞查询路径。独立 Cargo 媒体示例覆盖 MP4 和直播 HLS。
+- **开发工具**。支持以声明式场景验证界面，解释器和 Rust AOT 可以运行同一份用例。VS Code 预览支持源码断点，补全可在工作区索引期间返回本地建议。
+
 ## 0.10.0 发布说明
 
 XRack 0.10.0 继续降低复杂界面的绘制开销，扩展可交互的 3D 视口，并在编译期明确属性初始化、绑定和写入的行为。
@@ -37,9 +44,11 @@ XRack 0.10.0 继续降低复杂界面的绘制开销，扩展可交互的 3D 视
 
 ## 准备发布包
 
-`python3 tools/package_xrackc.py` 用 Bazel 构建当前宿主平台的 `xrackc` 和原生 MLIR 静态库，在 `.tools/dist/` 生成压缩包和 SHA-256 校验文件。压缩包也携带生成的 Rust 绑定、ANTLR 解析器源码和许可证。编译器和 MLIR 的 Cargo 包暂存模板分别在 `bundles/compiler` 和 `bundles/mlir`。
+`python3 tools/package_xrackc.py` 用 Bazel 构建当前宿主平台的 `xrackc` 和原生 MLIR 静态库，在 `.tools/dist/` 生成压缩包和 SHA-256 校验文件。Linux 归档使用 `strip` 去除可执行文件的非运行时符号。压缩包也携带生成的 Rust 绑定、ANTLR 解析器源码和许可证。编译器和 MLIR 的 Cargo 包暂存模板分别在 `bundles/compiler` 和 `bundles/mlir`。
 
 将 macOS 或 Linux ARM64 的编译器归档暂存为 Cargo 包时，使用 XZ Utils 5.4 或更新版本的 ARM64 过滤器压缩可执行文件。Cargo 解压后获得归档中的原始二进制。
+
+Linux x64 和 Windows ARM64 的编译器 Cargo 包依赖同版本的编译器尾包。安装时按顺序读取两段压缩数据，解压出归档中的完整编译器。Windows 主包的体积预算也包含现有的 MLIR 尾段。CI 分别检查最终 `.crate` 的体积。
 
 ```sh
 cargo package --locked -p xrack-syntax -p xrack-runtime -p xrack-assets \
