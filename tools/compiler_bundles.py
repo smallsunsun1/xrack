@@ -7,6 +7,7 @@ import lzma
 import os
 from pathlib import Path, PurePosixPath
 import shutil
+import subprocess
 import tarfile
 import tomllib
 
@@ -90,6 +91,7 @@ def install_bundle(
         bundled = tomllib.load(manifest).get("features", {}).get("bundled", ())
     supports_xz = "dep:lzma-rust2" in bundled
     payload = "xrackc.xz" if supports_xz else "xrackc.gz"
+    arm64_filter = supports_xz and host.startswith("aarch64-") and not windows
     filters = [{"id": lzma.FILTER_LZMA2, "preset": 8}]
     if host.startswith("x86_64-"):
         # Normalize relative branch targets before compressing x86 instructions.
@@ -103,15 +105,28 @@ def install_bundle(
                 if found or entry.size == 0:
                     raise ValueError(f"{archive}: invalid compiler entry")
                 with bundle.extractfile(entry) as source, (package / payload).open("wb") as output:
-                    writer = (
-                        lzma.LZMAFile(output, "wb", filters=filters)
-                        if supports_xz
-                        else gzip.GzipFile(filename="", mode="wb", fileobj=output, mtime=0)
-                    )
-                    with writer as compressed:
-                        for chunk in iter(lambda: source.read(1024 * 1024), b""):
-                            compiler_digest.update(chunk)
-                            compressed.write(chunk)
+                    if arm64_filter:
+                        # Use XZ Utils for ARM64 BCJ on older Python versions.
+                        # The bundled Rust decoder supports the filter.
+                        xz = shutil.which("xz")
+                        if xz is None:
+                            raise RuntimeError(f"XZ Utils 5.4 or later is required to package {host}")
+                        contents: bytes = source.read()
+                        compiler_digest.update(contents)
+                        subprocess.run(
+                            (xz, "--threads=1", "--arm64", "--lzma2=preset=8", "--stdout"),
+                            input=contents, stdout=output, check=True,
+                        )
+                    else:
+                        writer = (
+                            lzma.LZMAFile(output, "wb", filters=filters)
+                            if supports_xz
+                            else gzip.GzipFile(filename="", mode="wb", fileobj=output, mtime=0)
+                        )
+                        with writer as compressed:
+                            for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                                compiler_digest.update(chunk)
+                                compressed.write(chunk)
                 found = True
             elif relative.as_posix() == "mlir/xrack_mlir_native.lib.xz.tail" and windows:
                 native_tail = bundle.extractfile(entry).read()

@@ -185,7 +185,15 @@ jobs:
         run: python tools/package_xrackc.py
       - name: Install Linux dependencies for the standalone Cargo consumers
         if: runner.os == 'Linux'
-        run: bash tools/install_ci_linux_deps.sh
+        run: bash tools/install_ci_linux_deps.sh xz-utils
+      - name: Ensure XZ supports the ARM64 filter on macOS
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          if ! xz --arm64 --lzma2=preset=0 --stdout </dev/null >/dev/null 2>&1; then
+            brew install xz
+            echo "$(brew --prefix xz)/bin" >> "$GITHUB_PATH"
+          fi
       - name: Run the standalone Cargo consumer with the bundled compiler
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/.tools/cargo-consumer
