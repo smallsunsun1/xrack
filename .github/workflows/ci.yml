@@ -41,9 +41,10 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-      - name: Install Linux desktop build dependencies
+      - name: Install Linux desktop dependencies and software Vulkan
         if: runner.os == 'Linux'
-        run: bash tools/install_ci_linux_deps.sh
+        # The offscreen renderer tests need a Vulkan adapter on runners without a GPU.
+        run: bash tools/install_ci_linux_deps.sh libvulkan1 mesa-vulkan-drivers
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         if: inputs.source-sha && inputs.source-sha != github.sha
         with:

@@ -22,6 +22,7 @@ apt=(sudo apt-get
     -o Dir::Etc::sourceparts=-
     -o Acquire::Retries=1
     -o Acquire::https::Timeout=15)
+packages=(pkg-config libdbus-1-dev libfontconfig-dev libwayland-dev libxkbcommon-dev "$@")
 
 for mirror in "${mirrors[@]}"; do
     echo "Installing Ubuntu desktop build dependencies from $mirror"
@@ -33,7 +34,7 @@ Components: main
 Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
 EOF
     if "${apt[@]}" -o APT::Update::Error-Mode=any update &&
-        "${apt[@]}" install -y --no-install-recommends pkg-config libdbus-1-dev libfontconfig-dev libwayland-dev libxkbcommon-dev; then
+        "${apt[@]}" install -y --no-install-recommends "${packages[@]}"; then
         exit 0
     fi
 done
