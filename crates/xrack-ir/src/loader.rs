@@ -1,6 +1,6 @@
 use crate::semantic::{
-    LOADER_ASYNC, LOADER_EXTERNAL_STATUS_CALL, LOADER_MOUNTED_CALL, LOADER_REPEAT_ITEM,
-    LOADER_SELECTED, LOADER_SOURCE, check_name, is_builtin,
+    LOADER_ASYNC, LOADER_EXTERNAL_SCENE_CALL, LOADER_EXTERNAL_STATUS_CALL, LOADER_MOUNTED_CALL,
+    LOADER_REPEAT_ITEM, LOADER_SCENE_CALL, LOADER_SELECTED, LOADER_SOURCE, check_name, is_builtin,
 };
 use std::collections::BTreeSet;
 use xrack_syntax::ast::{
@@ -51,13 +51,19 @@ fn elaborate_loader(members: &mut Vec<Member>, span: Span) -> Result<(), Diagnos
                 }
                 *slot = Some(binding);
             }
-            Member::Binding(binding) if binding.name == "status" => {
-                return Err(error(binding.span, "Loader status is read-only"));
+            Member::Binding(binding)
+                if xrack_syntax::builtins::loader_output_type("Loader", &binding.name)
+                    .is_some() =>
+            {
+                return Err(error(
+                    binding.span,
+                    format!("Loader {} is read-only", binding.name),
+                ));
             }
             Member::Property(property)
                 if matches!(
                     property.name.as_str(),
-                    "status" | LOADER_SELECTED | LOADER_SOURCE | LOADER_ASYNC
+                    "status" | "scene-model" | LOADER_SELECTED | LOADER_SOURCE | LOADER_ASYNC
                 ) =>
             {
                 return Err(error(property.span, "property name is reserved by Loader"));
@@ -117,6 +123,11 @@ fn elaborate_loader(members: &mut Vec<Member>, span: Span) -> Result<(), Diagnos
                 }),
                 span,
             },
+        ));
+        ordinary_members.push(scene_output(
+            LOADER_EXTERNAL_SCENE_CALL,
+            LOADER_SOURCE,
+            span,
         ));
         *members = ordinary_members;
         return Ok(());
@@ -246,8 +257,25 @@ fn elaborate_loader(members: &mut Vec<Member>, span: Span) -> Result<(), Diagnos
         span,
     );
     ordinary_members.push(property("status", Type::String, "out", status));
+    ordinary_members.push(scene_output(LOADER_SCENE_CALL, LOADER_SELECTED, span));
     *members = ordinary_members;
     Ok(())
+}
+
+fn scene_output(callee: &str, input: &str, span: Span) -> Member {
+    property(
+        "scene-model",
+        Type::SceneModel3D,
+        "out",
+        Expr {
+            kind: ExprKind::Call(Call {
+                callee: callee.into(),
+                arguments: vec![read(input, span)],
+                span,
+            }),
+            span,
+        },
+    )
 }
 
 fn property(name: &str, ty: Type, visibility: &str, value: Expr) -> Member {

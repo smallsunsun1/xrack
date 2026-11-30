@@ -2,11 +2,11 @@ use crate::{CanvasTransform, canvas_transform};
 use femtovg::renderer::WGPURenderer;
 use femtovg::{Atlas, Canvas, ImageFlags, ImageId, ImageInfo, PixelFormat, Quad};
 use std::rc::Rc;
-use xrack_layout::Rect;
+use xrack_layout::{Rect, RoundedClip};
 
 const EDGE: usize = 1024;
 const MAX_TILES: usize = 1024;
-const INSTANCE_BYTES: u64 = 68;
+const INSTANCE_BYTES: u64 = 92;
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
 // Each instance samples one original PNG and writes straight RGBA with the
@@ -24,6 +24,9 @@ struct Vertex {
     @location(2) @interpolate(flat) uv: vec4f,
     @location(3) @interpolate(flat) source: vec4f,
     @location(4) @interpolate(flat) dpi: f32,
+    @location(5) @interpolate(flat) clip: vec4f,
+    @location(6) @interpolate(flat) opacity: f32,
+    @location(7) @interpolate(flat) radius: f32,
 }
 
 @vertex fn vertex(
@@ -33,11 +36,14 @@ struct Vertex {
     @location(2) uv: vec4f,
     @location(3) source: vec4f,
     @location(4) dpi: f32,
+    @location(5) clip: vec4f,
+    @location(6) opacity: f32,
+    @location(7) radius: f32,
 ) -> Vertex {
     let corner = vec2f(f32(index & 1u), f32(index >> 1u));
     let pixel = tile.xy + corner * tile.zw;
     let ndc = pixel * vec2f(2.0, -2.0) / edge + vec2f(-1.0, 1.0);
-    return Vertex(vec4f(ndc, 0.0, 1.0), tile.xy, paint, uv, source, dpi);
+    return Vertex(vec4f(ndc, 0.0, 1.0), tile.xy, paint, uv, source, dpi, clip, opacity, radius);
 }
 
 @fragment fn fragment(input: Vertex) -> @location(0) vec4f {
@@ -45,10 +51,36 @@ struct Vertex {
     // FemtoVG convex fills extend a half-fringe to either side. At a
     // rectangle corner the miter interpolates the nearer edge's coverage.
     let fill = min(p - input.paint.xy, input.paint.zw - p);
-    let aa = clamp(0.5 + min(fill.x, fill.y) * input.dpi, 0.0, 1.0);
+    let dpi = abs(input.dpi);
+    let aa = clamp(0.5 + min(fill.x, fill.y) * dpi, 0.0, 1.0);
     let uv = clamp(input.uv.xy + p * input.uv.zw, input.source.xy, input.source.zw);
     let rgba = textureSampleLevel(images, linear, uv, 0.0);
-    return vec4f(rgba.rgb, rgba.a * aa);
+    if input.radius > 0.0 {
+        // A full-cover image shares the rounded outline. Its square
+        // fringe is replaced by the clip coverage, never multiplied in.
+        let corner = vec2f(input.radius) - fill;
+        let ramp = clamp(vec2f(0.5) + fill * dpi, vec2f(0.0), vec2f(1.0));
+        let coverage = select(ramp.x * ramp.y,
+            clamp(0.5 + (input.radius - length(corner)) * dpi, 0.0, 1.0),
+            all(corner > vec2f(0.0)));
+        return vec4f(rgba.rgb, rgba.a * coverage);
+    }
+    if input.opacity == 1.0 {
+        return vec4f(rgba.rgb, rgba.a * aa);
+    }
+    let stored = isolated_image_color(vec4f(rgba.rgb * rgba.a, rgba.a) * aa);
+    let alpha = stored.a * input.opacity;
+    var clipped_alpha = 0.0;
+    if input.dpi < 0.0 {
+        // A translational scissor clips the isolated image blit at pixel centers.
+        clipped_alpha = select(0.0, alpha, all(p >= input.clip.xy) && all(p < input.clip.zw));
+    } else {
+        let distance = min(p - input.clip.xy, input.clip.zw - p);
+        let clip = clamp(vec2f(0.5) + distance * dpi, vec2f(0.0), vec2f(1.0));
+        clipped_alpha = alpha * (clip.x * clip.y);
+    }
+    // Canvas composites color-atlas pixels from straight RGBA.
+    return vec4f(stored.rgb / max(stored.a, 1.0 / 255.0), clipped_alpha);
 }
 "#;
 
@@ -57,6 +89,9 @@ pub(crate) struct Coverage {
     paint: Rect,
     pattern: Rect,
     dpi: f32,
+    clip: Rect,
+    opacity: f32,
+    radius: f32,
 }
 
 impl Coverage {
@@ -67,7 +102,9 @@ impl Coverage {
         pattern: Rect,
         display_clip: Rect,
         dpi: f32,
+        opacity: f32,
     ) -> Option<Self> {
+        let hard_clip = opacity < 1.0 && transform.axis_scales() == Some([1.0, 1.0]);
         let paint = transform.map_rect(paint);
         let clip = transform.map_rect(clip);
         let pattern = transform.map_rect(pattern);
@@ -89,18 +126,100 @@ impl Coverage {
             && pattern.height > 0.0
             && visible.width > 1.0
             && visible.height > 1.0
-            && (1.0..=64.0).contains(&width)
-            && (1.0..=64.0).contains(&height)
             && raster == raster.intersect(interior))
         {
             return None;
         }
         Some(Self {
             raster,
-            paint: visible,
+            paint: if opacity == 1.0 { visible } else { paint },
             pattern,
-            dpi,
+            dpi: if hard_clip { -dpi } else { dpi },
+            clip,
+            opacity,
+            radius: 0.0,
         })
+    }
+
+    pub(super) fn fits_atlas_tile(&self) -> bool {
+        (1.0..=64.0).contains(&self.raster.width) && (1.0..=64.0).contains(&self.raster.height)
+    }
+
+    pub(crate) fn rounded(
+        transform: CanvasTransform,
+        shape: RoundedClip,
+        pattern: Rect,
+        display_clip: Rect,
+        dpi: f32,
+    ) -> Option<Self> {
+        let [sx, sy] = transform.axis_scales()?;
+        let radius = shape.radii[0];
+        if sx != sy || radius * sx * dpi < 1.0 || shape.radii != [radius; 4] {
+            return None;
+        }
+        let mut tile = Self::new(
+            transform,
+            shape.bounds,
+            shape.bounds,
+            pattern,
+            display_clip,
+            dpi,
+            1.0,
+        )?;
+        tile.radius = radius * sx;
+        Some(tile)
+    }
+
+    fn sampling(
+        &self,
+        source: [usize; 2],
+        size: [u32; 2],
+        source_edge: usize,
+    ) -> ([f32; 4], [f32; 4]) {
+        let [source_x, source_y] = source.map(|n| n as f32 / source_edge as f32);
+        let [width, height] = size.map(|n| n as f32 / source_edge as f32);
+        let du = width / self.pattern.width;
+        let dv = height / self.pattern.height;
+        (
+            [
+                source_x + (self.raster.x - self.pattern.x) * du,
+                source_y + (self.raster.y - self.pattern.y) * dv,
+                du,
+                dv,
+            ],
+            [source_x, source_y, source_x + width, source_y + height],
+        )
+    }
+
+    #[cfg(xrack_femtovg_glyph_samples)]
+    pub(super) fn rounded_tile(
+        self,
+        source: [usize; 2],
+        size: [u32; 2],
+        source_edge: usize,
+    ) -> femtovg::renderer::RoundedImageTile {
+        let ([u, v, du, dv], source) = self.sampling(source, size, source_edge);
+        let raster = self.raster;
+        let paint_x = self.paint.x - raster.x;
+        let paint_y = self.paint.y - raster.y;
+        femtovg::renderer::RoundedImageTile {
+            raster: [
+                raster.x,
+                raster.y,
+                raster.x + raster.width,
+                raster.y + raster.height,
+            ],
+            uv: [du, dv, u, v],
+            source,
+            shape: [
+                paint_x,
+                paint_y,
+                paint_x + self.paint.width,
+                paint_y + self.paint.height,
+            ],
+            radius: self.radius,
+            dpi: self.dpi,
+        }
     }
 }
 
@@ -201,44 +320,34 @@ impl CoverageAtlas {
         if self.bytes.len() >= INSTANCE_BYTES as usize * MAX_TILES {
             return None;
         }
+        let (uv, source) = coverage.sampling(source, size, source_edge);
         let Coverage {
             raster,
             paint,
-            pattern,
             dpi,
+            clip,
+            opacity,
+            radius,
+            ..
         } = coverage;
         let bounds = canvas_transform(canvas).inverse()?.map_rect(raster);
         let (x, y) = self
             .packing
             .add_rect(raster.width as usize, raster.height as usize)?;
-        let [source_x, source_y] = source.map(|n| n as f32 / source_edge as f32);
-        let [uv_width, uv_height] = size.map(|n| n as f32 / source_edge as f32);
-        let du = uv_width / pattern.width;
-        let dv = uv_height / pattern.height;
         let relative = |rect: Rect| {
             let dx = rect.x - raster.x;
             let dy = rect.y - raster.y;
             [dx, dy, dx + rect.width, dy + rect.height]
         };
         let tile = [x as f32, y as f32, raster.width, raster.height];
-        let uv = [
-            source_x + (raster.x - pattern.x) * du,
-            source_y + (raster.y - pattern.y) * dv,
-            du,
-            dv,
-        ];
-        let source = [
-            source_x,
-            source_y,
-            source_x + uv_width,
-            source_y + uv_height,
-        ];
         for value in tile
             .into_iter()
             .chain(relative(paint))
             .chain(uv)
             .chain(source)
             .chain([dpi])
+            .chain(relative(clip))
+            .chain([opacity, radius])
         {
             self.bytes.extend_from_slice(&value.to_ne_bytes());
         }
@@ -353,10 +462,13 @@ impl CoverageAtlas {
 fn pipeline(device: &wgpu::Device) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("XRack antialiased image shader"),
-        source: wgpu::ShaderSource::Wgsl(SHADER.into()),
+        source: wgpu::ShaderSource::Wgsl(
+            format!("{SHADER}{}", super::ISOLATED_IMAGE_SHADER).into(),
+        ),
     });
     let attributes = wgpu::vertex_attr_array![
         0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32,
+        5 => Float32x4, 6 => Float32, 7 => Float32,
     ];
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("XRack antialiased image pipeline"),

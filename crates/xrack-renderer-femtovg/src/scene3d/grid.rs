@@ -1,3 +1,4 @@
+use crate::viewport_gpu_timing::RecordedRenderPass;
 use std::collections::{HashMap, VecDeque};
 
 use xrack_runtime::{Color, Node, scene3d::SceneCamera};
@@ -97,7 +98,7 @@ impl GridPass {
     pub(super) fn draw(
         &mut self,
         device: &wgpu::Device,
-        pass: &mut wgpu::RenderPass<'_>,
+        pass: &mut RecordedRenderPass<'_>,
         camera: SceneCamera,
         output: ColorOutput,
         style: GridSettings,

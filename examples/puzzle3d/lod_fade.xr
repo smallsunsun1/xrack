@@ -7,6 +7,7 @@ struct FadeActor {
     yaw: float, pitch: float, roll: float, color: color,
     camera-kind: string, camera-height: float, camera-lod-bias: float,
     camera-reverse-depth: bool, lod-of: string, lod-max-size: length,
+    lod-min-distance: float,
 }
 
 export component LodFadeDemo inherits Window {
@@ -26,6 +27,7 @@ export component LodFadeDemo inherits Window {
         yaw: 0, pitch: 0, roll: 0, color: #ffbc62,
         camera-kind: "", camera-height: root.span, camera-lod-bias: 1,
         camera-reverse-depth: root.reversed, lod-of: "", lod-max-size: 0px,
+        lod-min-distance: 0,
     };
     property <FadeActor> eye <- FadeActor { z: 5, camera-kind: "orthographic", ..root.defaults };
     property <scenemodel3d> world <- Scene3D.prepare([
@@ -64,5 +66,78 @@ export component LodFadeDemo inherits Window {
     samples-toggle := CheckBox {
         x <- 160px; y <- 274px; width <- 140px; height <- 24px;
         text <- "MSAA"; checked <-> root.msaa;
+    }
+}
+
+struct DistanceCapture { name: string, camera: string, background: color }
+
+export component DistanceLodDemo inherits Window {
+    title: "XRack · 距离 LOD";
+    width: 320px; height: 307px; background: #182535;
+    in-out property <float> distance: 5;
+    in-out property <float> span: 2.4;
+    in-out property <float> bias: 1;
+    in-out property <bool> fade: true;
+    in-out property <bool> capture: false;
+
+    property <FadeActor> defaults: FadeActor {
+        id: "", geometry: FadeShape { shape: "", width: 1.6, height: 1 },
+        material: FadeMaterial { unlit: true },
+        x: 0, y: 0, z: 0, scale-x: 1, scale-y: 1, scale-z: 1,
+        yaw: 0, pitch: 0, roll: 0, color: #ffbc62,
+        camera-kind: "", camera-height: 2.4, camera-lod-bias: 1,
+        camera-reverse-depth: false, lod-of: "", lod-max-size: 0px, lod-min-distance: 0,
+    };
+    property <FadeActor> eye <- FadeActor {
+        id: "eye", z: root.distance, camera-kind: "orthographic",
+        camera-height: root.span, camera-lod-bias: root.bias, ..root.defaults
+    };
+    property <scenemodel3d> world <- Scene3D.prepare([
+        root.eye,
+        FadeActor { id: "turned", yaw: 7, camera-height: 3.5, ..root.eye },
+        FadeActor { id: "panel", geometry: FadeShape { shape: "plane", ..root.defaults.geometry }, ..root.defaults },
+        FadeActor {
+            lod-of: "panel", lod-min-distance: 6,
+            geometry: FadeShape { shape: "plane", width: 1.14, height: 0.9 }, ..root.defaults
+        },
+        FadeActor {
+            lod-of: "panel", lod-min-distance: 9,
+            geometry: FadeShape { shape: "plane", width: 0.68, height: 0.76 }, ..root.defaults
+        },
+        FadeActor {
+            lod-of: "panel", lod-max-size: 3000px,
+            geometry: FadeShape { shape: "plane", width: 0.1, height: 0.1 }, ..root.defaults
+        },
+    ]);
+    property <[DistanceCapture]> empty-captures: [];
+    out property <bool> viewport-hit <- scene.pick(Point2D.new(231px, 120px)) == "panel";
+    property <hit3d> world-result <- Scene3D.ray-hit(
+        root.world, Point3D.new(0.71, 0, 15), Vector3D.new(0, 0, -1), 20);
+    out property <bool> world-hit <- root.world-result.valid;
+
+    scene := SceneView3D {
+        width: 320px; height: 240px;
+        model <- root.world; camera: "eye";
+        lod-fade-distance <- root.fade ? 2 : 0;
+        scene-background: #243952; scene-tone-map: none;
+        shadows: true; shadow-map-size: 128; cache-rendering: true;
+        scene-captures <- root.capture ? [
+            DistanceCapture { name: "other", camera: "eye", background: #243952 },
+        ] : root.empty-captures;
+        scene-color-capture <- root.capture ? "other" : "";
+        render-overrides <- root.capture ? "disable-internal-passes" : "none";
+    }
+
+    distance-slider := Slider {
+        x: 12px; y: 244px; width: 291px; height: 27px;
+        minimum: 3; maximum: 12; value <-> root.distance;
+    }
+    fade-toggle := CheckBox {
+        x: 12px; y: 275px; width: 140px; height: 24px;
+        text: "距离淡变"; checked <-> root.fade;
+    }
+    capture-toggle := CheckBox {
+        x: 160px; y: 275px; width: 144px; height: 24px;
+        text: "具名捕获"; checked <-> root.capture;
     }
 }

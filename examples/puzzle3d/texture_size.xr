@@ -209,6 +209,12 @@ export component RenderStatsDemo inherits Window {
     in-out property <bool> cached: true;
     out property <renderstats3d> left-sample <- left-view.render-stats();
     out property <renderstats3d> right-sample <- right-view.render-stats();
+    out property <int> left-draw-calls <- root.left-sample.draw-calls;
+    out property <bool> left-commands-complete <- root.left-sample.commands-complete;
+    out property <int> left-mesh-bytes <- root.left-sample.cached-mesh-bytes;
+    out property <string> gpu-backend <- root.left-sample.graphics-backend;
+    out property <int> submitted-per-second <- root.left-sample.frames-per-second;
+    out property <int> presented-per-second <- root.left-sample.presentations-per-second;
 
     property <StatsActor> defaults: StatsActor {
         id: "", mesh: "primitive:box", x: 0, y: 0, z: 0,
@@ -223,6 +229,7 @@ export component RenderStatsDemo inherits Window {
     left-view := SceneView3D {
         x <- 10px; y <- 10px; width <- 168px; height <- 132px;
         model <- root.shapes; camera-distance <- 7; scene-background <- #24364c;
+        scene-hdr: true;
         render-stats-revision <- root.left-ticket;
     }
     right-view := SceneView3D {
@@ -235,7 +242,7 @@ export component RenderStatsDemo inherits Window {
     Text {
         x <- 10px; y <- 150px; width <- 168px; color <- #d2ebff;
         text <- root.left-sample.valid
-            ? "网格绘制 " + root.left-sample.mesh-draws
+            ? "绘制 " + root.left-draw-calls + " · 通道 " + root.left-sample.render-passes
             : "左视口等待采样";
     }
     Text {
@@ -247,6 +254,11 @@ export component RenderStatsDemo inherits Window {
         text <- root.right-sample.valid
             ? root.right-sample.work + " · " + root.right-sample.output-width + " px"
             : "右视口等待采样";
+    }
+    Text {
+        x <- 194px; y <- 170px; width <- 200px; color <- #d2ebff;
+        text <- root.left-sample.valid ? root.gpu-backend + " · 提交 " + root.submitted-per-second + "/s"
+            + (root.presented-per-second > 0 ? " · 呈现 " + root.presented-per-second + "/s" : "") : "";
     }
     HorizontalLayout {
         x <- 10px; y <- 194px; width <- 384px; height <- 32px; spacing <- 8px;

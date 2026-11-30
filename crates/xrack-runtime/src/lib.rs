@@ -2,7 +2,10 @@
 
 /// Compatibility level expected by the Rust code emitted by xrackc.
 #[doc(hidden)]
-pub const CODEGEN_ABI_VERSION: u32 = 73;
+pub const CODEGEN_ABI_VERSION: u32 = 83;
+
+#[doc(hidden)]
+pub use xrack_syntax::builtins::{CAPTURE_TEXTURE_PREFIX, NATIVE_TEXTURE_PREFIX};
 
 mod component;
 mod controls;
@@ -121,6 +124,11 @@ pub use control_semantics::{
 #[doc(hidden)]
 pub use delegate::{ComponentRepeater, RowContext};
 #[doc(hidden)]
+pub use diagnostics::frame_timing::{
+    FrameCadence, FrameCadenceSample, PresentationCadenceFeedback, PresentationTiming,
+    WindowFrameTiming,
+};
+#[doc(hidden)]
 pub use diagnostics::ui_trace;
 #[doc(hidden)]
 pub use diagnostics::update_profile;
@@ -132,9 +140,9 @@ pub use drag::DragArguments;
 pub use drag::{DragAction, DragEvent, is_drag_area};
 #[doc(hidden)]
 pub use dynamic_children::DynamicChildren;
-#[doc(hidden)]
-pub use event_loop::EventLoopRegistration;
 pub use event_loop::{EventLoopError, WeakComponent, invoke_from_event_loop};
+#[doc(hidden)]
+pub use event_loop::{EventLoopRegistration, event_loop_is_current_thread};
 #[doc(hidden)]
 pub use external_loader::{
     ExternalComponent, ExternalLoader, ExternalSource, LoadedExternal, register_external_loader,
@@ -168,9 +176,10 @@ pub use input_pattern::InputValidity;
 pub use input_pattern::input_pattern_accepts;
 #[doc(hidden)]
 pub use inspection::{
-    InspectionInput, PresentationFeedback, PresentedFrame, RecordedAction, ViewportGpuFrame,
-    ViewportGpuPass, ViewportGpuStats, ViewportRenderStats, ViewportRenderWork, ViewportStatistics,
-    WindowInspector,
+    DeviceAllocatorStats, InspectionInput, PresentationFeedback, PresentedFrame, RecordedAction,
+    SceneResourceStats, ViewportCommandStats, ViewportGpuFrame, ViewportGpuPass, ViewportGpuStats,
+    ViewportParticleEmitterStats, ViewportParticleStats, ViewportRenderStats, ViewportRenderWork,
+    ViewportStatistics, WindowInspector,
 };
 pub use keyboard::{EventResult, KeyEvent, KeyModifiers, KeyPhase, WheelEvent};
 pub use list::{ListMetrics, RowKey};
@@ -201,7 +210,8 @@ pub use localization::LocaleContext;
 pub use localization::{LocaleBinding, LocaleId, TranslationCatalog, TranslationValue};
 pub use media::{
     MediaCommand, MediaFrame, MediaOptions, MediaQueue, MediaRegistration, MediaSession, MediaSlot,
-    MediaState, MediaStatus, open_media_session, register_media_backend, register_sound_backend,
+    MediaState, MediaStatus, SoundDistanceModel, SoundSpatial, open_media_session,
+    register_media_backend, register_sound_backend,
 };
 #[doc(hidden)]
 pub use model::ModelEdit;
@@ -356,6 +366,12 @@ pub use xrack_syntax::builtins::ItemKind;
 /// The backend-independent interface implemented by generated UI components.
 pub trait Component {
     fn render(&self) -> Node;
+
+    /// The public `scene` property of a component mounted by a Loader.
+    #[doc(hidden)]
+    fn exported_scene3d(&self) -> Option<std::sync::Arc<scene3d::SceneModel>> {
+        None
+    }
 
     /// Revision of the source currently applied to this instance.
     #[doc(hidden)]
@@ -578,6 +594,10 @@ pub trait Component {
 }
 
 impl<T: Component + ?Sized> Component for Box<T> {
+    fn exported_scene3d(&self) -> Option<std::sync::Arc<scene3d::SceneModel>> {
+        (**self).exported_scene3d()
+    }
+
     fn route_input(&mut self, scene: &Node, path: &[usize], input: InputRoute<'_>) -> bool {
         (**self).route_input(scene, path, input)
     }
@@ -1722,6 +1742,7 @@ pub enum Value {
     SceneFogVolumes(Arc<[scene3d::FogVolume3D]>),
     #[doc(hidden)]
     SceneEffects(Arc<scene3d::effect::Chain>),
+    ScenePreloadTextures(Arc<scene3d::effect::PreloadTextures>),
     SceneCaptures(Arc<scene3d::effect::Captures>),
     #[doc(hidden)]
     SceneParticleEmitters(Arc<[scene3d::ParticleEmitter]>),
@@ -2641,6 +2662,24 @@ impl Node {
             .get_or_init(|| self.collect_scene_features())
     }
 
+    #[doc(hidden)]
+    pub fn preload_requests(
+        &self,
+    ) -> (
+        Option<&Arc<scene3d::SceneModel>>,
+        Option<&Arc<scene3d::effect::PreloadTextures>>,
+    ) {
+        let model = match self.properties.get("preload-model") {
+            Some(Value::SceneObjects(model)) => Some(model),
+            _ => None,
+        };
+        let textures = match self.properties.get("preload-textures") {
+            Some(Value::ScenePreloadTextures(textures)) => Some(textures),
+            _ => None,
+        };
+        (model, textures)
+    }
+
     fn collect_scene_features(&self) -> u16 {
         use SceneFeature::*;
 
@@ -2663,7 +2702,9 @@ impl Node {
         if self.kind == ItemKind::CustomItem {
             features |= CustomItem as u16;
         }
-        if self.properties.contains_key("preload-model") {
+        if self.properties.contains_key("preload-model")
+            || self.properties.contains_key("preload-textures")
+        {
             features |= ScenePreload as u16;
         }
         if self.list.is_some() {
@@ -2827,10 +2868,15 @@ impl Node {
             (ItemKind::Image, "source") => 8,
             (ItemKind::StyledText, "link-color") => 64,
             (
+                ItemKind::Window | ItemKind::ApplicationWindow | ItemKind::SceneView3D,
+                "preload-textures",
+            ) => 128,
+            (
                 ItemKind::SceneView3D,
                 "model"
                 | "preload-model"
                 | "lod-fade-width"
+                | "lod-fade-distance"
                 | "render-mode"
                 | "render-format"
                 | "render-overrides"
@@ -2925,6 +2971,14 @@ impl Node {
                 | "bloom-strength"
                 | "bloom-threshold"
                 | "bloom-levels"
+                | "bloom-blend-mode"
+                | "bloom-level-mask"
+                | "bloom-soft-knee"
+                | "bloom-hdr-scale"
+                | "bloom-bleed"
+                | "bloom-hdr-max"
+                | "bloom-high-quality"
+                | "bloom-bicubic-upscale"
                 | "depth-of-field"
                 | "dof-blur-radius"
                 | "dof-focus-distance"
@@ -2935,6 +2989,7 @@ impl Node {
                 | "particle-emitters"
                 | "particle-affectors"
                 | "particle-time"
+                | "particle-budget"
                 | "fog-volumes"
                 | "fog-volume-scattering"
                 | "fog-volume-anisotropy"
@@ -2975,11 +3030,18 @@ impl Node {
                 | "lens-flare"
                 | "lens-flare-strength"
                 | "lens-flare-threshold"
+                | "lens-flare-bloom-bias"
+                | "lens-flare-bloom-scale"
+                | "lens-flare-blur-amount"
+                | "lens-flare-stretch-to-aspect"
+                | "lens-flare-apply-dirt-texture"
+                | "lens-flare-apply-starburst-texture"
                 | "lens-flare-ghost-count"
                 | "lens-flare-ghost-dispersal"
                 | "lens-flare-halo-width"
                 | "lens-flare-halo-strength"
                 | "lens-flare-distortion"
+                | "lens-flare-camera-direction"
                 | "lens-flare-rotation"
                 | "lens-flare-aspect-corrected"
                 | "lens-flare-blur-levels"
@@ -2990,6 +3052,8 @@ impl Node {
                 | "scene-effect-strength"
                 | "scene-effect-depth"
                 | "scene-effect-history-revision"
+                | "render-extensions"
+                | "render-extension-revision"
                 | "scene-effect-animate"
                 | "scene-effects"
                 | "scene-color-capture"

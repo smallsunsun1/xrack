@@ -535,10 +535,11 @@ impl LayoutCache {
                     total_bytes: bytes,
                 });
             };
+            let defer_geometry = document.text().len() >= 4096;
             let mut shape = |text: &str, style: TextStyle| {
                 let paint = paints[shaping_style_index(style)]
                     .get_or_insert_with(|| shaping_paint(system, node, style));
-                Arc::new(system.shape_visual_line(text, &paint.paint))
+                Arc::new(system.shape_visual_line(text, &paint.paint, defer_geometry))
             };
             if let Some(spans) = self
                 .shaped_spans
@@ -904,7 +905,7 @@ mod layout_cache_tests {
             let key = LayoutKey {
                 document: document_identity(&document),
                 settings: LayoutSettings {
-                    kind: "StyledText",
+                    kind: ItemKind::StyledText,
                     available: [available.width.to_bits(), available.height.to_bits()],
                     font: LayoutFont {
                         size: 16.0_f32.to_bits(),

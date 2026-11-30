@@ -28,6 +28,13 @@ pub(super) struct ModelBlendBuffers {
 }
 
 impl ModelBlendBuffers {
+    pub fn cached_meshes(&self) -> impl Iterator<Item = &MeshBuffers> {
+        self.inputs
+            .values()
+            .map(|(_, mesh)| mesh)
+            .chain(self.outputs.iter().map(|entry| entry.mesh.as_ref()))
+    }
+
     pub fn begin_frame(&mut self, frame: u64) {
         self.inputs
             .retain(|_, (source, _)| source.strong_count() != 0);

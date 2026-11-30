@@ -3623,6 +3623,13 @@ fn lens_flare_shares_highlights_and_keeps_optical_inputs_resident() -> TestResul
         grading: bool,
         gain: f64,
         threshold: f64,
+        bias: f64,
+        scale: f64,
+        blur: f64,
+        aspect: f64,
+        dirt: bool,
+        starburst: bool,
+        heading: xrack_runtime::Vector3D,
         ghosts: i64,
         halo: f64,
         distortion: f64,
@@ -3649,6 +3656,13 @@ fn lens_flare_shares_highlights_and_keeps_optical_inputs_resident() -> TestResul
         app.set_grading(state.grading);
         app.set_gain(state.gain);
         app.set_threshold(state.threshold);
+        app.set_color_bias(state.bias);
+        app.set_source_scale(state.scale);
+        app.set_detail_blur(state.blur);
+        app.set_aspect(state.aspect);
+        app.set_dirt(state.dirt);
+        app.set_starburst(state.starburst);
+        app.set_camera_heading(state.heading);
         app.set_ghost_count(state.ghosts);
         app.set_halo(state.halo);
         app.set_distortion(state.distortion);
@@ -3661,6 +3675,13 @@ fn lens_flare_shares_highlights_and_keeps_optical_inputs_resident() -> TestResul
             ("grading", Value::Bool(state.grading)),
             ("gain", Value::Float(state.gain)),
             ("threshold", Value::Float(state.threshold)),
+            ("color-bias", Value::Float(state.bias)),
+            ("source-scale", Value::Float(state.scale)),
+            ("detail-blur", Value::Float(state.blur)),
+            ("aspect", Value::Float(state.aspect)),
+            ("dirt", Value::Bool(state.dirt)),
+            ("starburst", Value::Bool(state.starburst)),
+            ("camera-heading", Value::Vector3D(state.heading)),
             ("ghost-count", Value::Int(state.ghosts)),
             ("halo", Value::Float(state.halo)),
             ("distortion", Value::Float(state.distortion)),
@@ -3673,7 +3694,7 @@ fn lens_flare_shares_highlights_and_keeps_optical_inputs_resident() -> TestResul
         let after = gpu.scene_draw_stats();
         assert!(png.as_slice() == interpreted.render(&mut preview_gpu)?);
         let image = xrack_assets::decode_png(&png)?;
-        assert_eq!(image.size, [384, 224]);
+        assert_eq!(image.size, [384, 264]);
         Ok((
             image.rgba[..384 * 176 * 4].to_vec(),
             Work {
@@ -3697,6 +3718,13 @@ fn lens_flare_shares_highlights_and_keeps_optical_inputs_resident() -> TestResul
         grading: false,
         gain: 1.25,
         threshold: 1.0,
+        bias: -1.0,
+        scale: 1.0,
+        blur: 0.0,
+        aspect: 1.0,
+        dirt: true,
+        starburst: true,
+        heading: xrack_runtime::Vector3D::new(0.0, 0.0, -1.0),
         ghosts: 4,
         halo: 0.65,
         distortion: 1.0,
@@ -3777,7 +3805,7 @@ fn lens_flare_shares_highlights_and_keeps_optical_inputs_resident() -> TestResul
     assert_ne!(shared, separate);
     assert_eq!(
         [work.bloom, work.flare, work.highlight, work.shared],
-        [5, 1, 5, 0]
+        [0, 1, 5, 0]
     );
     let (masked, work) = draw(State {
         artwork: true,
@@ -3792,7 +3820,113 @@ fn lens_flare_shares_highlights_and_keeps_optical_inputs_resident() -> TestResul
         ..combined
     })?;
     assert_ne!(masked, rotated);
-    assert_eq!(work.uploads, 0);
+    assert_eq!(
+        [
+            work.uploads,
+            work.highlight,
+            work.bloom,
+            work.geometry,
+            work.reuse
+        ],
+        [0, 0, 0, 0, 1]
+    );
+    let optics = State {
+        artwork: true,
+        grading: true,
+        ..combined
+    };
+    let (headed, work) = draw(State {
+        heading: xrack_runtime::Vector3D::new(1.0, 0.0, -1.0),
+        ..optics
+    })?;
+    assert_ne!(headed, masked);
+    let assert_optics_only = |work: &Work| {
+        assert_eq!(
+            [
+                work.highlight,
+                work.bloom,
+                work.geometry,
+                work.reuse,
+                work.uploads
+            ],
+            [0, 0, 0, 1, 0],
+            "{work:?}"
+        );
+    };
+    assert_optics_only(&work);
+    for (state, before) in [
+        (
+            State {
+                dirt: false,
+                ..optics
+            },
+            &masked,
+        ),
+        (
+            State {
+                starburst: false,
+                ..optics
+            },
+            &masked,
+        ),
+        (
+            State {
+                aspect: 0.25,
+                ..optics
+            },
+            &masked,
+        ),
+    ] {
+        let (image, work) = draw(state)?;
+        assert_ne!(&image, before);
+        assert_optics_only(&work);
+    }
+    let biased = State {
+        bias: 0.95,
+        ..combined
+    };
+    let (clipped_channels, work) = draw(biased)?;
+    assert_ne!(clipped_channels, shared);
+    assert_eq!(
+        [
+            work.flare,
+            work.highlight,
+            work.bloom,
+            work.geometry,
+            work.reuse
+        ],
+        [1, 5, 0, 0, 1]
+    );
+    let (softened, work) = draw(State {
+        blur: 20.0,
+        ..biased
+    })?;
+    assert_ne!(softened, clipped_channels);
+    assert_optics_only(&work);
+    assert_eq!([work.flare, work.pixels], [3, 3 * 96 * 44]);
+    let (bright, work) = draw(State {
+        scale: 2.0,
+        ..biased
+    })?;
+    assert_ne!(bright, clipped_channels);
+    assert_eq!(
+        [work.highlight, work.bloom, work.geometry, work.reuse],
+        [5, 0, 0, 1]
+    );
+    let (off, work) = draw(State {
+        scale: 0.0,
+        ..biased
+    })?;
+    assert_eq!([work.flare, work.highlight], [0, 0]);
+    assert_eq!(
+        off,
+        draw(State {
+            flare: false,
+            ..combined
+        })?
+        .0
+    );
+
     let (occluded, _) = draw(State {
         covered: true,
         ..base
@@ -3827,6 +3961,11 @@ fn hdr_bloom_uses_visible_radiance_and_matches_both_backends() -> TestResult {
         None,
     ))?;
 
+    let mut interpreter_gpu = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+
     #[derive(Clone, Copy)]
     struct View {
         glow: bool,
@@ -3837,6 +3976,15 @@ fn hdr_bloom_uses_visible_radiance_and_matches_both_backends() -> TestResult {
         strength: f64,
         threshold: f64,
         levels: i64,
+        mask: i64,
+        knee: f64,
+        highlight_scale: f64,
+        highlight_max: f64,
+        bleed: f64,
+        quality: bool,
+        bicubic: bool,
+        blend: &'static str,
+        retain: bool,
         exposure: f64,
         width: f64,
     }
@@ -3849,6 +3997,15 @@ fn hdr_bloom_uses_visible_radiance_and_matches_both_backends() -> TestResult {
         strength: 0.75,
         threshold: 1.0,
         levels: 5,
+        mask: -1,
+        knee: 0.5,
+        highlight_scale: 1.0,
+        highlight_max: 65_504.0,
+        bleed: 0.0,
+        quality: false,
+        bicubic: false,
+        blend: "additive",
+        retain: false,
         exposure: 1.0,
         width: 480.0,
     };
@@ -3862,6 +4019,15 @@ fn hdr_bloom_uses_visible_radiance_and_matches_both_backends() -> TestResult {
         aot.set_strength(view.strength);
         aot.set_threshold(view.threshold);
         aot.set_levels(view.levels);
+        aot.set_level_mask(view.mask);
+        aot.set_soft_knee(view.knee);
+        aot.set_highlight_scale(view.highlight_scale);
+        aot.set_highlight_max(view.highlight_max);
+        aot.set_bleed(view.bleed);
+        aot.set_high_quality(view.quality);
+        aot.set_bicubic(view.bicubic);
+        aot.set_blend(view.blend.into());
+        aot.set_retain_frame(view.retain);
         aot.set_exposure(view.exposure);
         aot.set_view_width(xrack_runtime::Length(view.width));
         for (name, value) in [
@@ -3873,6 +4039,15 @@ fn hdr_bloom_uses_visible_radiance_and_matches_both_backends() -> TestResult {
             ("strength", Value::Float(view.strength)),
             ("threshold", Value::Float(view.threshold)),
             ("levels", Value::Int(view.levels)),
+            ("level-mask", Value::Int(view.mask)),
+            ("soft-knee", Value::Float(view.knee)),
+            ("highlight-scale", Value::Float(view.highlight_scale)),
+            ("highlight-max", Value::Float(view.highlight_max)),
+            ("bleed", Value::Float(view.bleed)),
+            ("high-quality", Value::Bool(view.quality)),
+            ("bicubic", Value::Bool(view.bicubic)),
+            ("blend", Value::String(view.blend.into())),
+            ("retain-frame", Value::Bool(view.retain)),
             ("exposure", Value::Float(view.exposure)),
             (
                 "view-width",
@@ -3885,7 +4060,7 @@ fn hdr_bloom_uses_visible_radiance_and_matches_both_backends() -> TestResult {
         let png = aot_view.render(&mut renderer)?.to_vec();
         let after = renderer.scene_draw_stats();
         assert!(
-            png.as_slice() == dynamic_view.render(&mut renderer)?,
+            png.as_slice() == dynamic_view.render(&mut interpreter_gpu)?,
             "the bloom backends diverged"
         );
         let pick = if view.glass {
@@ -3906,7 +4081,7 @@ fn hdr_bloom_uses_visible_radiance_and_matches_both_backends() -> TestResult {
             u64::from(view.glass)
         );
         let image = xrack_assets::decode_png(&png)?;
-        assert_eq!(image.size, [480, 300]);
+        assert_eq!(image.size, [480, 348]);
         Ok((
             image,
             [
@@ -3915,6 +4090,7 @@ fn hdr_bloom_uses_visible_radiance_and_matches_both_backends() -> TestResult {
                 after.bloom_pixels - before.bloom_pixels,
                 after.color_draws - before.color_draws,
                 after.bloom_target_allocations - before.bloom_target_allocations,
+                after.display_input_cache_hits - before.display_input_cache_hits,
             ],
         ))
     };
@@ -3945,8 +4121,8 @@ fn hdr_bloom_uses_visible_radiance_and_matches_both_backends() -> TestResult {
     let enabled = View { glow: true, ..base };
     let (bright, pyramid) = render(enabled)?;
     assert_eq!(
-        pyramid,
-        [1, 9, 79_200, ordinary[3], 5],
+        &pyramid[..5],
+        &[1, 9, 79_200, ordinary[3], 5],
         "all bloom filtering is below full resolution"
     );
     let spread = halo(&plain, &bright);
@@ -4023,6 +4199,80 @@ fn hdr_bloom_uses_visible_radiance_and_matches_both_backends() -> TestResult {
         ..enabled
     })?;
     assert_eq!(reused_smaller[4], 0);
+    let (sparse, work) = render(View {
+        mask: 64,
+        ..enabled
+    })?;
+    assert_eq!(work[1], 13);
+    assert!(!same_view(&sparse, &bright));
+    let (no_levels, work) = render(View { mask: 0, ..enabled })?;
+    assert_eq!(work[1], 0);
+    assert!(same_view(&plain, &no_levels));
+    let (cap, _) = render(View {
+        highlight_max: 0.2,
+        ..enabled
+    })?;
+    assert!(halo(&plain, &cap) < spread);
+    let (scale, _) = render(View {
+        highlight_scale: 2.0,
+        ..enabled
+    })?;
+    assert!(halo(&plain, &scale) >= spread && !same_view(&bright, &scale));
+    let (bleed, _) = render(View {
+        threshold: 64.0,
+        bleed: 0.5,
+        ..enabled
+    })?;
+    assert!(!same_view(&plain, &bleed));
+    let (clean_knee, _) = render(View {
+        threshold: 12.0,
+        knee: 0.0,
+        ..enabled
+    })?;
+    let (soft_knee, _) = render(View {
+        threshold: 12.0,
+        knee: 1.0,
+        ..enabled
+    })?;
+    assert!(!same_view(&clean_knee, &soft_knee));
+
+    let cached = View {
+        retain: true,
+        ..enabled
+    };
+    let (additive, _) = render(cached)?;
+    let assert_display_only = |work: [u64; 6]| {
+        assert_eq!(
+            [work[1], work[2], work[3], work[4], work[5]],
+            [0, 0, 0, 0, 1]
+        );
+    };
+    let mut previous = additive;
+    for blend in ["screen", "soft-light", "replace", "additive"] {
+        let (image, work) = render(View { blend, ..cached })?;
+        assert!(!same_view(&previous, &image), "blend mode {blend}");
+        assert_display_only(work);
+        previous = image;
+    }
+    let (bicubic, work) = render(View {
+        bicubic: true,
+        ..cached
+    })?;
+    assert!(!same_view(&previous, &bicubic));
+    assert_display_only(work);
+    let (weaker, work) = render(View {
+        strength: 0.3,
+        bicubic: true,
+        ..cached
+    })?;
+    assert!(!same_view(&bicubic, &weaker));
+    assert_display_only(work);
+    let (high_quality, work) = render(View {
+        quality: true,
+        ..cached
+    })?;
+    assert!(!same_view(&previous, &high_quality));
+    assert_eq!(&work[1..3], &[pyramid[1], pyramid[2]]);
     eprintln!(
         "Bloom filtered {} pixels and illuminated {spread} neighboring pixels in the test crop",
         pyramid[2]
@@ -5085,8 +5335,17 @@ fn gltf_cameras_preserve_framing_rays_and_infinite_far_in_both_backends() -> Tes
             dynamic.set(property, value)?;
         }
         let before = renderer.scene_draw_stats();
+        let meshes = renderer.scene_mesh_uploads();
         let png = aot.render(&mut renderer)?.to_vec();
         let after = renderer.scene_draw_stats();
+        if app.get_edit_camera() {
+            assert_eq!(renderer.scene_mesh_uploads(), meshes);
+            assert_eq!(after.instance_upload_bytes, before.instance_upload_bytes);
+            assert_eq!(
+                after.instance_buffer_allocations,
+                before.instance_buffer_allocations
+            );
+        }
         assert!(png.as_slice() == interpreted.render(&mut renderer)?);
         assert_eq!(dynamic.get("picked")?, Value::String(app.get_picked()));
         assert_eq!(
@@ -5171,6 +5430,147 @@ fn gltf_cameras_preserve_framing_rays_and_infinite_far_in_both_backends() -> Tes
         "glTF camera dolly x={}; far target at depth {} with an infinite projection",
         eye[0], distant.depth
     );
+    let mut app = weak.upgrade().ok_or("missing editable camera")?;
+    app.set_edit_camera(true);
+    app.set_edit_fov(120.0);
+    dynamic.set("edit-camera", Value::Bool(true))?;
+    dynamic.set("edit-fov", Value::Float(120.0))?;
+    let (wide, rest, _, marker) = render("rig/Hero", 0.0, false, 35.0)?;
+    near(marker.point.x.0, 240.0 + 240.0 / (6.0 * 3.0_f64.sqrt()));
+    assert_ne!(&wide.rgba[..480 * 240 * 4], &hero.rgba[..480 * 240 * 4]);
+    let wide_camera = rest.camera("rig/Hero", frames).ok_or("missing wide lens")?;
+    assert_eq!(wide_camera.content_rect(), [120.0, 0.0, 240.0, 240.0]);
+    assert_eq!(wide_camera.eye_position(), authored.eye_position());
+    let (_, dolly_scene, _, _) = render("rig/Hero", 2.0, false, 240.0)?;
+    assert_eq!(
+        dolly_scene
+            .camera("rig/Hero", frames)
+            .ok_or("missing edited dolly")?
+            .eye_position(),
+        eye
+    );
+
+    app.set_edit_node("#1".into());
+    app.set_edit_fov(90.0);
+    app.set_edit_axis("horizontal".into());
+    app.set_edit_aspect(0.0);
+    for (name, property) in [
+        ("edit-node", Value::String("#1".into())),
+        ("edit-fov", Value::Float(90.0)),
+        ("edit-axis", Value::String("horizontal".into())),
+        ("edit-aspect", Value::Float(0.0)),
+    ] {
+        dynamic.set(name, property)?;
+    }
+    let (_, horizontal, _, marker) = render("rig/Hero", 0.0, false, 240.0)?;
+    assert_eq!(
+        horizontal
+            .camera("rig/#1", frames)
+            .ok_or("missing horizontal lens")?
+            .content_rect(),
+        [0.0, 0.0, 480.0, 240.0]
+    );
+    near(marker.point.x.0, 320.0);
+
+    app.set_edit_node("/Camera rig/Map".into());
+    app.set_edit_width(8.0);
+    app.set_edit_height(4.0);
+    dynamic.set("edit-node", Value::String("/Camera rig/Map".into()))?;
+    dynamic.set("edit-width", Value::Float(8.0))?;
+    dynamic.set("edit-height", Value::Float(4.0))?;
+    let (_, edited_map, hit, marker) = render("rig/Map", 0.0, false, 240.0)?;
+    assert!(
+        edited_map
+            .camera("rig/Map", frames)
+            .ok_or("missing edited map")?
+            .is_orthographic()
+    );
+    assert_eq!(hit, "subject");
+    near(marker.point.x.0, 360.0);
+
+    app.set_edit_node("#3".into());
+    app.set_edit_fov(-1.0);
+    app.set_edit_axis(String::new());
+    app.set_edit_near(0.5);
+    app.set_edit_far(10.0);
+    app.set_edit_reverse(true);
+    for (name, property) in [
+        ("edit-node", Value::String("#3".into())),
+        ("edit-fov", Value::Float(-1.0)),
+        ("edit-axis", Value::String(String::new())),
+        ("edit-near", Value::Float(0.5)),
+        ("edit-far", Value::Float(10.0)),
+        ("edit-reverse", Value::Bool(true)),
+    ] {
+        dynamic.set(name, property)?;
+    }
+    let (_, clipped_scene, hit, _) = render("rig/Far", 0.0, false, 301.0)?;
+    let clipped = clipped_scene
+        .camera("rig/Far", frames)
+        .ok_or("missing clipped lens")?;
+    assert_eq!(clipped.depth_limits(), [0.5, 10.0]);
+    assert!(clipped.reverse_depth());
+    assert!(!clipped.project(Point3D::new(32.0, 0.0, -155.0)).inside);
+    assert!(hit.is_empty());
+
+    app.set_edit_far(0.0);
+    dynamic.set("edit-far", Value::Float(0.0))?;
+    let (_, infinite, hit, _) = render("rig/Far", 0.0, false, 301.0)?;
+    assert!(
+        infinite
+            .camera("rig/Far", frames)
+            .ok_or("missing infinite lens")?
+            .depth_limits()[1]
+            .is_infinite()
+    );
+    assert_eq!(hit, "far-item");
+
+    app.set_edit_enabled(false);
+    dynamic.set("edit-enabled", Value::Bool(false))?;
+    let (_, disabled, hit, marker) = render("rig/Far", 0.0, false, 301.0)?;
+    assert!(disabled.camera("rig/Far", frames).is_none());
+    assert!(disabled.camera("rig/Hero", frames).is_some());
+    assert!(!marker.valid && hit.is_empty());
+
+    app.set_edit_node("Hero".into());
+    app.set_edit_enabled(true);
+    app.set_edit_near(10.0);
+    app.set_edit_far(4.0);
+    app.set_edit_reverse(false);
+    for (name, property) in [
+        ("edit-node", Value::String("Hero".into())),
+        ("edit-enabled", Value::Bool(true)),
+        ("edit-near", Value::Float(10.0)),
+        ("edit-far", Value::Float(4.0)),
+        ("edit-reverse", Value::Bool(false)),
+    ] {
+        dynamic.set(name, property)?;
+    }
+    let (_, invalid, _, _) = render("rig/Hero", 0.0, false, 240.0)?;
+    assert!(invalid.camera("rig/Hero", frames) == Some(authored));
+
+    app.set_edit_near(0.5);
+    app.set_edit_far(10.0);
+    app.set_runtime_load(true);
+    dynamic.set("edit-near", Value::Float(0.5))?;
+    dynamic.set("edit-far", Value::Float(10.0))?;
+    dynamic.set("runtime-load", Value::Bool(true))?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let (_, loaded, _, _) = render("rig/Hero", 2.0, false, 240.0)?;
+        let camera = loaded
+            .camera("rig/Hero", frames)
+            .ok_or("runtime camera missing")?;
+        assert_eq!(camera.depth_limits(), [0.5, 10.0]);
+        assert_eq!(camera.eye_position(), eye);
+        if app.get_asset_ready() && dynamic.get("asset-ready")? == Value::Bool(true) {
+            break;
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err("runtime camera rig did not load".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
     Ok(())
 }
 
@@ -6349,6 +6749,170 @@ fn scene_texture_resolution_is_independent_of_projection_and_device_scale() -> T
 }
 
 #[test]
+fn particle_budget_limits_submission_and_reports_only_new_viewport_work() -> TestResult {
+    use particle_affectors_ui::ParticleBudgetDemo;
+    use xrack_runtime::RenderStats3D;
+
+    fn exercise(
+        scene: &mut PreviewScene,
+        renderer: &mut Renderer,
+        mut set: impl FnMut([i64; 3], i64, f64) -> TestResult,
+        read: impl Fn() -> TestResult<(RenderStats3D, i64, i64)>,
+    ) -> TestResult<Vec<Vec<u8>>> {
+        let mut images = Vec::new();
+        for (index, (limits, time, counts, retained)) in [
+            ([12, 4096, 4096], 0.7, [8, 4], false),
+            ([5, 4096, 4096], 0.7, [5, 0], false),
+            ([5, 4096, 4096], 0.7, [0, 0], true),
+            ([-1, 4096, 4096], 0.7, [0, 0], false),
+            ([-1, 4096, 4096], 1.1, [0, 0], true),
+            ([i64::MAX, i64::MAX, 4096], 0.7, [8, 8], false),
+            ([i64::MAX, i64::MAX, 4096], 3.0, [0, 0], false),
+            ([12, 4, 4096], 0.7, [4, 8], false),
+            ([12, 0, 2], 0.7, [0, 2], false),
+            ([12, -1, 0], 0.7, [0, 0], false),
+            ([12, 0, -1], 1.1, [0, 0], true),
+            ([12, 4096, 4096], 0.7, [8, 4], false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let ticket = 10 + index as i64;
+            let budget = limits[0].clamp(0, 8192);
+            let [sprites, models] = counts;
+            let candidates = sprites + models;
+            set(limits, ticket, time)?;
+            let before = renderer.scene_draw_stats().particle_model_instances;
+            let image = xrack_assets::decode_png(scene.render(renderer)?)?;
+            let (stats, candidates_in_xr, submitted_in_xr) = read()?;
+            assert!(stats.valid);
+            assert_eq!(stats.revision, ticket);
+            assert_eq!(
+                stats.work == "retained",
+                retained,
+                "step {index}: {stats:?}"
+            );
+            assert_eq!(
+                [
+                    stats.particle_budget,
+                    stats.particle_candidates,
+                    stats.particle_submitted
+                ],
+                [budget, candidates, candidates],
+            );
+            assert_eq!([candidates_in_xr, submitted_in_xr], [candidates; 2]);
+            assert_eq!(stats.sprites, sprites);
+            assert_eq!(
+                renderer.scene_draw_stats().particle_model_instances - before,
+                models as u64,
+            );
+            if candidates == 0 {
+                assert_eq!(stats.particle_prepare_micros, 0);
+            }
+            let report = renderer.viewport_statistics().ok_or("missing 3D stats")?;
+            let work = report
+                .views
+                .iter()
+                .find(|view| view.id.as_deref() == Some("view"))
+                .and_then(|view| view.particles.as_ref())
+                .ok_or("missing particle work")?;
+            assert_eq!(
+                [work.budget, work.candidates, work.submitted].map(i64::from),
+                [budget, candidates, candidates],
+            );
+            for (index, emitter) in work.emitters.iter().enumerate() {
+                assert_eq!(emitter.id.as_ref(), ["sparks", "boxes"][index]);
+                assert_eq!(i64::from(emitter.limit), limits[index + 1].clamp(0, 4096));
+                assert_eq!(i64::from(emitter.candidates), counts[index]);
+            }
+            assert_eq!(work.emitters.len(), 2);
+            let viewport_bytes = image.size[0] as usize * 222 * 4;
+            images.push(image.rgba[..viewport_bytes].to_vec());
+        }
+        assert_ne!(
+            images[0], images[1],
+            "the model particles fit only the larger budget"
+        );
+        assert_eq!(images[1], images[2], "sampling reused pixels");
+        assert_eq!(
+            images[3], images[4],
+            "disabled particles reused pixels while time changed"
+        );
+        assert_eq!(images[9], images[10], "disabled emitters reused the output");
+        assert_eq!(
+            images[0], images[11],
+            "rewinding restored the same particles"
+        );
+        Ok(images)
+    }
+
+    const NAME: &str = "examples/puzzle3d/particle_affectors.xr";
+    let preview =
+        xrack_compiler::prepare_preview(&std::fs::read_to_string(NAME)?, NAME, Default::default())?;
+    let (program, _) =
+        xrack_interpreter::Program::from_module_with_file_resources(&preview.module, NAME, None)?;
+    let dynamic = program.create("ParticleBudgetDemo")?;
+    let app = ParticleBudgetDemo::new();
+    let weak = app.as_weak();
+    let mut aot = PreviewScene::new(Box::new(app));
+    let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
+    let device = pollster::block_on(xrack_renderer_femtovg::RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    // Keep the same adapter while giving each backend a cold viewport cache.
+    let mut aot_renderer = Renderer::with_device(device.clone())?;
+    let mut interpreter_renderer = Renderer::with_device(device)?;
+    aot_renderer.set_viewport_statistics_enabled(true);
+    interpreter_renderer.set_viewport_statistics_enabled(true);
+    let aot_images = exercise(
+        &mut aot,
+        &mut aot_renderer,
+        |[limit, sparks, models], ticket, time| {
+            let mut app = weak.upgrade().ok_or("missing ParticleBudgetDemo")?;
+            app.set_limit(limit);
+            app.set_spark_limit(sparks);
+            app.set_model_limit(models);
+            app.set_ticket(ticket);
+            app.set_time(time);
+            Ok(())
+        },
+        || {
+            let app = weak.upgrade().ok_or("missing ParticleBudgetDemo")?;
+            Ok((
+                app.get_sample(),
+                app.get_candidate_count(),
+                app.get_submitted_count(),
+            ))
+        },
+    )?;
+    let interpreted_images = exercise(
+        &mut interpreted,
+        &mut interpreter_renderer,
+        |[limit, sparks, models], ticket, time| {
+            dynamic.set("limit", limit.into())?;
+            dynamic.set("spark-limit", sparks.into())?;
+            dynamic.set("model-limit", models.into())?;
+            dynamic.set("ticket", ticket.into())?;
+            dynamic.set("time", time.into())?;
+            Ok(())
+        },
+        || match (
+            dynamic.get("sample")?,
+            dynamic.get("candidate-count")?,
+            dynamic.get("submitted-count")?,
+        ) {
+            (Value::RenderStats3D(stats), Value::Int(candidates), Value::Int(submitted)) => {
+                Ok((stats, candidates, submitted))
+            }
+            _ => Err("invalid interpreted particle statistics".into()),
+        },
+    )?;
+    assert_eq!(aot_images, interpreted_images);
+    Ok(())
+}
+
+#[test]
 fn viewport_render_samples_publish_once_and_keep_their_gpu_owner() -> TestResult {
     use std::time::Duration;
     use texture_size_ui::RenderStatsDemo;
@@ -6376,6 +6940,11 @@ fn viewport_render_samples_publish_once_and_keep_their_gpu_owner() -> TestResult
     };
     let mut app = weak.upgrade().ok_or("missing 3D statistics demo")?;
     aot.render(&mut renderer)?;
+    let first_present = renderer.presentation_cadence_feedback();
+    aot.render(&mut renderer)?;
+    let second_present = renderer.presentation_cadence_feedback();
+    second_present.record(1_016_667);
+    first_present.record(1_000_000);
     assert!(!app.get_left_sample().valid && !read("left-sample")?.valid);
     assert!(!renderer.viewport_gpu_timing_pending());
 
@@ -6384,6 +6953,13 @@ fn viewport_render_samples_publish_once_and_keep_their_gpu_owner() -> TestResult
     aot.render(&mut renderer)?;
     let aot_left = app.get_left_sample();
     let aot_right = app.get_right_sample();
+    assert!(aot_left.presentation_timing_valid && aot_right.presentation_timing_valid);
+    assert_eq!(aot_left.presentation_frame, aot_left.frame - 1);
+    assert_eq!(aot_left.presentation_frame, aot_right.presentation_frame);
+    assert_eq!(aot_left.presentation_interval_micros, 16_667);
+    assert_eq!(aot_left.max_presentation_interval_micros, 16_667);
+    assert_eq!(aot_left.presentations_per_second, 2);
+    assert_eq!(app.get_presented_per_second(), 2);
 
     // A separate preview has a separate model identity. Warm each preview
     // immediately before requesting a sample of its retained viewport.
@@ -6398,6 +6974,28 @@ fn viewport_render_samples_publish_once_and_keep_their_gpu_owner() -> TestResult
         assert!(left.valid && right.valid);
         assert_eq!((left.revision, right.revision), (11, 22));
         assert_eq!(left.frame, right.frame);
+        assert!(left.frame_timing_valid && right.frame_timing_valid);
+        assert_eq!(left.frame_interval_micros, right.frame_interval_micros);
+        assert_eq!(left.frames_per_second, right.frames_per_second);
+        assert!(left.frames_per_second > 0);
+        assert!(left.max_frame_interval_micros >= left.frame_interval_micros);
+        assert_eq!(
+            (left.resource_frame, right.resource_frame),
+            (left.frame, right.frame)
+        );
+        assert_eq!(left.graphics_backend, right.graphics_backend);
+        assert!(!left.graphics_backend.is_empty());
+        assert_eq!(left.cached_mesh_bytes, right.cached_mesh_bytes);
+        assert_eq!(left.cached_mesh_buffers, right.cached_mesh_buffers);
+        assert!(left.cached_mesh_bytes > 0 && left.cached_mesh_buffers > 0);
+        assert!(left.scene_draw_pipelines > 0);
+        assert!(left.viewport_cache_bytes >= 200 * 132 * 4);
+        assert_eq!(left.viewport_cache_bytes, right.viewport_cache_bytes);
+        assert_eq!(left.allocator_available, right.allocator_available);
+        if left.allocator_available {
+            assert!(left.device_allocations > 0);
+            assert!(left.device_reserved_bytes >= left.device_allocated_bytes);
+        }
         assert_eq!((left.output_width, right.output_width), (168, 200));
         assert_eq!((left.output_height, right.output_height), (132, 132));
         assert_eq!(
@@ -6407,10 +7005,48 @@ fn viewport_render_samples_publish_once_and_keep_their_gpu_owner() -> TestResult
         assert_eq!((left.raster_width, right.raster_width), (168, 0));
         assert!(left.mesh_draws > 0 && left.mesh_vertices > 0);
         assert_eq!(right.mesh_draws, 0);
+        assert!(left.commands_complete && right.commands_complete);
+        assert_eq!(left.render_passes, 2, "scene color plus HDR display");
+        assert_eq!(left.draw_calls, left.mesh_draws + 1);
+        assert_eq!(left.draw_vertex_references, left.mesh_vertices + 3);
+        assert_eq!([left.compute_passes, left.compute_dispatches], [0, 0]);
+        assert_eq!(
+            [
+                right.render_passes,
+                right.compute_passes,
+                right.compute_dispatches,
+                right.draw_calls,
+                right.draw_vertex_references
+            ],
+            [0; 5],
+        );
     }
     assert_ne!(aot_left.frame, dynamic_left.frame);
     assert_eq!(aot_left.mesh_draws, dynamic_left.mesh_draws);
     assert_eq!(aot_left.mesh_vertices, dynamic_left.mesh_vertices);
+    assert_eq!(aot_left.cached_mesh_bytes, dynamic_left.cached_mesh_bytes);
+    assert_eq!(app.get_left_mesh_bytes(), aot_left.cached_mesh_bytes);
+    assert_eq!(app.get_gpu_backend(), aot_left.graphics_backend);
+    assert_eq!(app.get_submitted_per_second(), aot_left.frames_per_second);
+    assert_eq!(
+        dynamic.get("submitted-per-second")?,
+        Value::Int(dynamic_left.frames_per_second)
+    );
+    assert_eq!(
+        dynamic.get("left-mesh-bytes")?,
+        Value::Int(dynamic_left.cached_mesh_bytes)
+    );
+    assert_eq!(
+        dynamic.get("gpu-backend")?,
+        Value::String(dynamic_left.graphics_backend.clone())
+    );
+    assert_eq!(app.get_left_draw_calls(), aot_left.draw_calls);
+    assert!(app.get_left_commands_complete());
+    assert_eq!(
+        dynamic.get("left-draw-calls")?,
+        Value::Int(dynamic_left.draw_calls)
+    );
+    assert_eq!(dynamic.get("left-commands-complete")?, Value::Bool(true));
 
     // Toggling the inspector cannot discard a pending application sample.
     renderer.set_viewport_statistics_enabled(true);
@@ -8294,8 +8930,9 @@ fn volume_texture_interpolates_xyz_and_reuses_uploads() -> TestResult {
             stats.mesh_vertex_bytes_uploaded,
             stats.custom_material_pipeline_builds,
             stats.custom_effect_pipelines,
+            stats.material_mip_levels_uploaded,
         ];
-        Ok((post, work))
+        Ok((post, work, sample(16)?))
     };
     let mut app = weak.upgrade().ok_or("missing volume demo")?;
     assert_eq!(app.get_current().depth(), 2);
@@ -8320,7 +8957,8 @@ fn volume_texture_interpolates_xyz_and_reuses_uploads() -> TestResult {
         ([0.75, 0.75, 0.75], [255, 255, 255]),
     ] {
         coordinates(&mut app, position)?;
-        assert_eq!(frame()?, (color, initial.1));
+        let (observed, work, _) = frame()?;
+        assert_eq!((observed, work), (color, initial.1));
     }
     coordinates(&mut app, [0.5; 3])?;
     let midpoint = frame()?;
@@ -8339,7 +8977,8 @@ fn volume_texture_interpolates_xyz_and_reuses_uploads() -> TestResult {
     dynamic.invoke("set-byte", &[Value::Int(4), Value::Int(128)])?;
     let mut edited_work = initial.1;
     edited_work[0] += 1;
-    assert_eq!(frame()?, ([128, 0, 0], edited_work));
+    let (edited, work, _) = frame()?;
+    assert_eq!((edited, work), ([128, 0, 0], edited_work));
     assert_eq!(
         before.image().ok_or("missing original volume")?.rgba()[4],
         255
@@ -8355,9 +8994,122 @@ fn volume_texture_interpolates_xyz_and_reuses_uploads() -> TestResult {
     dynamic.set("enabled", Value::Bool(true))?;
     dynamic.set("preset", Value::Bool(true))?;
     assert_eq!(app.get_current().depth(), 1);
-    let (packed, work) = frame()?;
+    let (packed, work, _) = frame()?;
     assert_eq!(packed, [23, 147, 251]);
     assert_eq!(work[..2], [4, initial.1[1]]);
+
+    app.set_preset(false);
+    app.set_show_sky(true);
+    dynamic.set("preset", Value::Bool(false))?;
+    dynamic.set("show-sky", Value::Bool(true))?;
+    let (_, base, _) = frame()?;
+    let wrap = |app: &mut VolumeTextureDemo, mode: &str| -> TestResult {
+        app.set_wrap_depth(mode.into());
+        dynamic.set("wrap-depth", Value::String(mode.into()))?;
+        Ok(())
+    };
+    for (mode, w, expected) in [
+        ("clamp", 1.25, [255, 0, 255]),
+        ("repeat", 1.25, [128, 0, 0]),
+        ("mirror", 1.75, [128, 0, 0]),
+        ("repeat", 1.0, [205, 0, 188]),
+    ] {
+        wrap(&mut app, mode)?;
+        coordinates(&mut app, [0.75, 0.25, w])?;
+        let (effect, work, sky) = frame()?;
+        assert!(
+            effect
+                .into_iter()
+                .zip(expected)
+                .all(|(a, b)| a.abs_diff(b) <= 2),
+            "{mode} {w}: {effect:?} vs {expected:?}"
+        );
+        assert!(
+            sky.into_iter().zip(effect).all(|(a, b)| a.abs_diff(b) <= 2),
+            "sky {sky:?} vs effect {effect:?}"
+        );
+        assert_eq!(work, base, "changing wrap only updates sampler state");
+    }
+    coordinates(&mut app, [0.75, 0.25, 0.63])?;
+    app.set_filter("nearest".into());
+    dynamic.set("filter", Value::String("nearest".into()))?;
+    let (nearest, work, _) = frame()?;
+    assert_eq!(nearest, [255, 0, 255]);
+    assert_eq!(work, base);
+    app.set_filter("linear".into());
+    dynamic.set("filter", Value::String("linear".into()))?;
+
+    let set_lod = |app: &mut VolumeTextureDemo, lod: f64, filter: &str| -> TestResult {
+        app.set_lod(lod);
+        app.set_mip_filter(filter.into());
+        dynamic.set("lod", Value::Float(lod))?;
+        dynamic.set("mip-filter", Value::String(filter.into()))?;
+        Ok(())
+    };
+    app.set_min_filter("nearest".into());
+    dynamic.set("min-filter", Value::String("nearest".into()))?;
+    set_lod(&mut app, 0.0, "none")?;
+    let (magnified, work, sky) = frame()?;
+    assert!((222..=230).contains(&magnified[2]), "{magnified:?}");
+    assert!(
+        sky.into_iter()
+            .zip(magnified)
+            .all(|(a, b)| a.abs_diff(b) <= 2),
+        "sky {sky:?} vs effect {magnified:?}"
+    );
+    assert_eq!(work, base);
+    set_lod(&mut app, 0.25, "none")?;
+    let (minified, work, sky) = frame()?;
+    assert_eq!((minified, sky, work), ([255, 0, 255], [255, 0, 255], base));
+    app.set_min_filter(String::new());
+    dynamic.set("min-filter", Value::String(String::new()))?;
+    coordinates(&mut app, [0.75, 0.25, 0.25])?;
+    set_lod(&mut app, 1.0, "none")?;
+    let (limited, work, _) = frame()?;
+    assert_eq!((limited, work), ([128, 0, 0], base));
+    set_lod(&mut app, 1.0, "linear")?;
+    let (mip, mip_work, sky) = frame()?;
+    let close = |actual: [u8; 3], expected: [u8; 3]| {
+        assert!(
+            actual
+                .into_iter()
+                .zip(expected)
+                .all(|(a, b)| a.abs_diff(b) <= 2),
+            "{actual:?} vs {expected:?}"
+        );
+    };
+    close(mip, [170, 188, 188]);
+    close(sky, mip);
+    assert_eq!(
+        mip_work,
+        [base[0] + 1, base[1], base[2], base[3], base[4] + 1]
+    );
+    set_lod(&mut app, 0.5, "linear")?;
+    let (mixed, work, sky) = frame()?;
+    assert_ne!(mixed, mip);
+    assert_ne!(mixed, limited);
+    close(sky, mixed);
+    assert_eq!(work, mip_work);
+    set_lod(&mut app, 0.75, "nearest")?;
+    let (rounded, work, _) = frame()?;
+    close(rounded, mip);
+    assert_eq!(work, mip_work);
+
+    app.set_color_space("linear".into());
+    dynamic.set("color-space", Value::String("linear".into()))?;
+    let (data_mip, work, sky) = frame()?;
+    close(data_mip, [177, 188, 188]);
+    close(sky, data_mip);
+    assert_eq!(work[0], mip_work[0] + 1);
+    assert_eq!(work[4], mip_work[4] + 1);
+    app.set_color_space("srgb".into());
+    dynamic.set("color-space", Value::String("srgb".into()))?;
+    let (color_mip, final_work, _) = frame()?;
+    close(color_mip, mip);
+    assert_eq!(
+        work, final_work,
+        "both color interpretations keep their uploaded mip chains"
+    );
     Ok(())
 }
 
@@ -11149,7 +11901,6 @@ fn viewport_statistics_report_two_views_and_distinguish_retained_work() -> TestR
         Renderer::with_device(device.clone())?,
         Renderer::with_device(device)?,
     );
-    aot.render(&mut aot_gpu)?;
     assert!(aot_gpu.viewport_statistics().is_none());
     aot_gpu.set_viewport_statistics_enabled(true);
     preview_gpu.set_viewport_statistics_enabled(true);
@@ -11173,6 +11924,7 @@ fn viewport_statistics_report_two_views_and_distinguish_retained_work() -> TestR
                     view.samples,
                     view.mesh_draws,
                     view.mesh_vertices,
+                    view.commands,
                 )
             })
             .collect::<Vec<_>>())
@@ -11194,6 +11946,16 @@ fn viewport_statistics_report_two_views_and_distinguish_retained_work() -> TestR
         assert_eq!(view.5, Some(1));
         assert_eq!(view.6, 2);
         assert!(view.7 > 0);
+        assert!(view.8.complete);
+        if id == "mini-view" {
+            assert_eq!(view.8.render_passes, 1);
+            assert_eq!(view.8.draw_calls, view.6);
+            assert_eq!(view.8.draw_vertex_references, view.7);
+        } else {
+            assert!(view.8.render_passes > 1, "shadow passes must be counted");
+            assert!(view.8.draw_calls > view.6);
+            assert!(view.8.draw_vertex_references > view.7);
+        }
     }
     assert_ne!(inline[0].1, inline[1].1);
 
@@ -11254,6 +12016,8 @@ fn viewport_statistics_report_two_views_and_distinguish_retained_work() -> TestR
         assert_eq!(primary.2, work);
         let rendered = work == ViewportRenderWork::Offscreen;
         assert_eq!(primary.6, if rendered { 2 } else { 0 });
+        assert_eq!(primary.8.draw_calls > 0, rendered);
+        assert_eq!(primary.8.render_passes > 0, rendered);
         assert_eq!(primary.4, rendered.then_some([296, 184]));
         assert_eq!(primary.5, rendered.then_some(1));
         assert_eq!(views[1].2, ViewportRenderWork::Offscreen);
@@ -11387,6 +12151,130 @@ fn viewport_scissor_preserves_projection_clear_and_cached_meshes() -> TestResult
             let (_, warm) = frame(scale, true, 0.0)?;
             assert_eq!(warm[..4], [0, 0, 0, 1]);
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn world_distance_lod_switches_orthographic_geometry_and_fades_in_captures() -> TestResult {
+    use lod_fade_ui::DistanceLodDemo;
+    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_runtime::scene3d::SceneLodFade;
+
+    const NAME: &str = "examples/puzzle3d/lod_fade.xr";
+    let source = std::fs::read_to_string(NAME)?;
+    let preview = xrack_compiler::prepare_preview(&source, NAME, Default::default())?;
+    let dynamic =
+        xrack_interpreter::Program::from_module(&preview.module)?.create("DistanceLodDemo")?;
+    let app = DistanceLodDemo::new();
+    let weak = app.as_weak();
+    let mut aot = PreviewScene::new(Box::new(app));
+    let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let (mut gpu, mut other) = (
+        Renderer::with_device(device.clone())?,
+        Renderer::with_device(device)?,
+    );
+    let mut app = weak.upgrade().ok_or("missing distance LOD demo")?;
+    let mut render =
+        |distance: f64, bias: f64, fade: bool, capture: bool, hit: bool| -> TestResult<_> {
+            app.set_distance(distance);
+            app.set_bias(bias);
+            app.set_fade(fade);
+            app.set_capture(capture);
+            for (name, value) in [
+                ("distance", distance.into()),
+                ("bias", bias.into()),
+                ("fade", fade.into()),
+                ("capture", capture.into()),
+            ] {
+                dynamic.set(name, value)?;
+            }
+            let before = gpu.scene_draw_stats().scene_capture_passes;
+            let png = aot.render(&mut gpu)?.to_vec();
+            assert_eq!(
+                png,
+                interpreted.render(&mut other)?,
+                "distance {distance}, bias {bias}, fade {fade}, capture {capture}"
+            );
+            assert_eq!(app.get_viewport_hit(), hit);
+            assert_eq!(dynamic.get("viewport-hit")?, Value::Bool(hit));
+            assert!(app.get_world_hit());
+            assert_eq!(dynamic.get("world-hit")?, Value::Bool(true));
+            if capture {
+                assert!(gpu.scene_draw_stats().scene_capture_passes > before);
+            }
+            let mut pixels = xrack_assets::decode_png(&png)?.rgba;
+            pixels.truncate(320 * 240 * 4);
+            Ok(pixels)
+        };
+    let covered = |pixels: &[u8], x0: usize| {
+        let pixels = pixels.as_chunks::<4>().0;
+        (113..121)
+            .flat_map(|y| &pixels[y * 320 + x0..y * 320 + x0 + 8])
+            .filter(|pixel| pixel[0] > 140 && pixel[1] > 110)
+            .count()
+    };
+    let near = render(5.0, 1.0, false, false, true)?;
+    let middle = render(7.5, 1.0, false, false, false)?;
+    let far = render(10.0, 1.0, false, false, false)?;
+    assert_eq!([covered(&near, 226), covered(&near, 201)], [64, 64]);
+    assert_eq!([covered(&middle, 226), covered(&middle, 201)], [0, 64]);
+    assert_eq!(
+        [covered(&far, 226), covered(&far, 201), covered(&far, 156)],
+        [0, 0, 64]
+    );
+    assert_eq!(render(5.0, 2.0, false, false, false)?, far);
+    assert_eq!(render(10.0, 0.0, true, false, true)?, near);
+
+    for capture in [false, true] {
+        let near_transition = render(6.0, 1.0, true, capture, false)?;
+        assert!((26..=38).contains(&covered(&near_transition, 226)));
+        let far_transition = render(9.0, 1.0, true, capture, false)?;
+        assert!((26..=38).contains(&covered(&far_transition, 201)));
+        assert_eq!(covered(&far_transition, 156), 64);
+    }
+    render(6.0, 1.0, false, false, false)?;
+    for renderer in [&gpu, &other] {
+        assert_eq!(renderer.scene_mesh_uploads(), 3);
+        assert!(renderer.scene_shadow_passes() > 0);
+    }
+
+    // Turning or changing the projection at the same camera position leaves
+    // the distance selection hot, even when generating a fade.
+    for scene in [&aot, &interpreted] {
+        let (view, _) = inspect(scene)?;
+        let Some(Value::SceneObjects(model)) = view.properties.get("model") else {
+            return Err("missing distance LOD model".into());
+        };
+        let eye = model.camera("eye", [320.0, 240.0]).ok_or("missing eye")?;
+        let turned = model
+            .camera("turned", [640.0, 240.0])
+            .ok_or("missing turned eye")?;
+        assert_eq!(eye.eye_position(), turned.eye_position());
+        assert!(!eye.same_frustum(&turned));
+        let fade = SceneLodFade {
+            pixels: 400.0,
+            distance: 2.5,
+        };
+        let sample = xrack_runtime::update_profile::measure(|| {
+            let first = model.render_geometry(&eye, fade);
+            let second = model.render_geometry(
+                &turned,
+                SceneLodFade {
+                    pixels: 0.0,
+                    ..fade
+                },
+            );
+            assert!(first.lod_fade);
+            assert!(std::sync::Arc::ptr_eq(&first, &second));
+        })
+        .ok_or("missing LOD profile")?;
+        assert_eq!(sample.scene_lod_groups_evaluated, 1);
+        assert_eq!(sample.scene_lod_view_cache_hits, 1);
     }
     Ok(())
 }
@@ -12445,6 +13333,7 @@ fn gltf_lights_follow_animated_nodes_and_use_the_same_buffers_in_both_backends()
             dynamic.set(name, value)?;
         }
         let before = renderer.scene_draw_stats();
+        let meshes = renderer.scene_mesh_uploads();
         let png = aot.render(&mut renderer)?.to_vec();
         let after = renderer.scene_draw_stats();
         assert_eq!(
@@ -12457,6 +13346,14 @@ fn gltf_lights_follow_animated_nodes_and_use_the_same_buffers_in_both_backends()
             1,
             "boxes share one batch"
         );
+        if app.get_edit_light() {
+            assert_eq!(renderer.scene_mesh_uploads(), meshes);
+            assert_eq!(after.instance_upload_bytes, before.instance_upload_bytes);
+            assert_eq!(
+                after.instance_buffer_allocations,
+                before.instance_buffer_allocations
+            );
+        }
         assert!(png.as_slice() == interpreted.render(&mut renderer)?);
         let read = |preview: &PreviewScene| -> TestResult<Option<std::sync::Arc<[SceneLight]>>> {
             let (node, _) = inspect(preview)?;
@@ -12580,6 +13477,74 @@ fn gltf_lights_follow_animated_nodes_and_use_the_same_buffers_in_both_backends()
     eprintln!(
         "imported animated point red [left, right] {start_red:?} → {end_red:?}; {shadows} shadow maps"
     );
+    let mut app = weak.upgrade().ok_or("missing light overrides demo")?;
+    let (original, _, initial_uploads, _) = render(base)?;
+    app.set_edit_light(true);
+    app.set_light_level(0.5);
+    app.set_light_tint(xrack_runtime::Color(0x00ff00ff));
+    app.set_light_shadow(false);
+    for (name, value) in [
+        ("edit-light", Value::Bool(true)),
+        ("light-level", Value::Float(0.5)),
+        ("light-tint", Value::Color(xrack_runtime::Color(0x00ff00ff))),
+        ("light-shadow", Value::Bool(false)),
+    ] {
+        dynamic.set(name, value)?;
+    }
+    let (edited, tinted, new_uploads, _) = render(base)?;
+    let tinted = tinted.ok_or("missing edited lights")?;
+    assert_eq!(tinted[0].source, lights[0].source);
+    assert_eq!(tinted[0].radiance, [0.0, lights[0].radiance[1] * 0.5, 0.0]);
+    assert!(!tinted[0].casts_shadow);
+    assert_eq!(&tinted[1..], &lights[1..]);
+    assert_ne!(&edited.rgba[..view_bytes], &original.rgba[..view_bytes]);
+    assert!(new_uploads > initial_uploads);
+
+    // The numeric selector addresses the source node, independently of the
+    // other punctual lights and the original animated placement.
+    app.set_light_node("#2".into());
+    app.set_light_enabled(false);
+    dynamic.set("light-node", Value::String("#2".into()))?;
+    dynamic.set("light-enabled", Value::Bool(false))?;
+    let (_, muted, _, _) = render(base)?;
+    assert_eq!(muted.as_deref(), Some(&[lights[0], lights[2]][..]));
+    let (_, muted_animation, _, _) = render(View { time: 2.0, ..base })?;
+    assert_ne!(
+        muted_animation.ok_or("missing animated muted lights")?[0].source,
+        lights[0].source
+    );
+
+    app.set_light_node("/Nonuniform parent/Moving light".into());
+    dynamic.set(
+        "light-node",
+        Value::String("/Nonuniform parent/Moving light".into()),
+    )?;
+    let (_, path, _, _) = render(base)?;
+    assert_eq!(path.as_deref(), Some(&lights[1..]));
+
+    app.set_light_node("Nonuniform parent".into());
+    dynamic.set("light-node", Value::String("Nonuniform parent".into()))?;
+    assert_eq!(render(base)?.1.as_deref(), Some(lights.as_ref()));
+
+    // A runtime-loaded asset uses the same selector and produces the same lights.
+    app.set_light_node("#1".into());
+    app.set_runtime_load(true);
+    dynamic.set("light-node", Value::String("#1".into()))?;
+    dynamic.set("runtime-load", true.into())?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        // The two background imports can complete on different frames, but
+        // both scenes continue to use the equivalent embedded asset meanwhile.
+        assert_eq!(render(base)?.1.as_deref(), Some(&lights[1..]));
+        if app.get_asset_ready() && dynamic.get("asset-ready")? == Value::Bool(true) {
+            break;
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err("runtime light rig did not load".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(render(base)?.1.as_deref(), Some(&lights[1..]));
     Ok(())
 }
 
@@ -17252,6 +18217,8 @@ fn following_particles_sample_the_source_at_birth_and_keep_their_own_lifetime() 
     struct State {
         time: f64,
         visible: bool,
+        source_limit: i64,
+        follower_limit: i64,
         rotated: bool,
         model: bool,
         ribbons: bool,
@@ -17262,6 +18229,8 @@ fn following_particles_sample_the_source_at_birth_and_keep_their_own_lifetime() 
     let base = State {
         time: 0.88,
         visible: false,
+        source_limit: 4096,
+        follower_limit: 4096,
         rotated: false,
         model: false,
         ribbons: false,
@@ -17273,6 +18242,8 @@ fn following_particles_sample_the_source_at_birth_and_keep_their_own_lifetime() 
         let mut app = weak.upgrade().ok_or("missing follower demo")?;
         app.set_time(state.time);
         app.set_show_source(state.visible);
+        app.set_source_limit(state.source_limit);
+        app.set_follower_limit(state.follower_limit);
         app.set_rotate_path(state.rotated);
         app.set_model_sparks(state.model);
         app.set_ribbons(state.ribbons);
@@ -17282,6 +18253,8 @@ fn following_particles_sample_the_source_at_birth_and_keep_their_own_lifetime() 
         for (name, value) in [
             ("time", Value::Float(state.time)),
             ("show-source", Value::Bool(state.visible)),
+            ("source-limit", Value::Int(state.source_limit)),
+            ("follower-limit", Value::Int(state.follower_limit)),
             ("rotate-path", Value::Bool(state.rotated)),
             ("model-sparks", Value::Bool(state.model)),
             ("ribbons", Value::Bool(state.ribbons)),
@@ -17378,6 +18351,25 @@ fn following_particles_sample_the_source_at_birth_and_keep_their_own_lifetime() 
     );
 
     let after_death = State { time: 1.51, ..base };
+    let (without_source, count, _, _) = render(State {
+        visible: true,
+        source_limit: 0,
+        ..base
+    })?;
+    assert_eq!(count, 7);
+    assert_eq!(
+        without_source.rgba[..600 * 300 * 4],
+        image.rgba[..600 * 300 * 4]
+    );
+    assert_eq!(
+        render(State {
+            follower_limit: 3,
+            ..base
+        })?
+        .1,
+        3
+    );
+
     let (image_after, count, _, _) = render(after_death)?;
     assert_eq!(count, 12);
     let [left, right] = positions(&image_after, cyan).ok_or("death did not emit")?;
@@ -17393,6 +18385,16 @@ fn following_particles_sample_the_source_at_birth_and_keep_their_own_lifetime() 
         })?
         .2,
         7
+    );
+    assert_eq!(
+        render(State {
+            source_limit: 0,
+            follower_limit: 2,
+            model: true,
+            ..after_death
+        })?
+        .2,
+        2
     );
     let [left, right] = positions(
         &render(State {
@@ -19233,17 +20235,25 @@ fn scene_shape_particles_share_posed_surface_across_backends_and_consumers() -> 
     assert!(in_band(&targets, 175, 293) > 1200 && in_band(&targets, 366, 443) > 300);
     assert!(targets.iter().all(|[_, y]| *y < 201));
 
-    let (filtered, _) = render(State {
+    let (filtered, filtered_uploads) = render(State {
         exclude: true,
         ..base
     })?;
+    assert_eq!(
+        filtered_uploads, 1,
+        "changing the sampled triangles builds a new table"
+    );
     assert!(in_band(&filtered, 175, 293) > 1000);
     assert_eq!(
         in_band(&filtered, 360, 443),
         0,
         "excluding a group excludes its children"
     );
-    let (hidden, _) = render(State { hide: true, ..base })?;
+    let (hidden, hidden_uploads) = render(State { hide: true, ..base })?;
+    assert_eq!(
+        hidden_uploads, 0,
+        "hiding and excluding select identical triangles"
+    );
     assert!(in_band(&hidden, 175, 293) > 1000);
     assert_eq!(in_band(&hidden, 360, 443), 0);
     assert!(
@@ -19256,7 +20266,8 @@ fn scene_shape_particles_share_posed_surface_across_backends_and_consumers() -> 
     );
 
     let crop = State { crop: true, ..base };
-    let (clipped, _) = render(crop)?;
+    let (clipped, clipped_uploads) = render(crop)?;
+    assert_eq!(clipped_uploads, 1, "new clipping bounds use a new table");
     assert!(clipped.len() > 300 && clipped.iter().all(|[x, _]| (192..252).contains(x)));
     let (moved, _) = render(State {
         move_root: 1.3,
@@ -19730,6 +20741,32 @@ fn model_particle_shadows_and_sliced_reflections_match_in_both_backends() -> Tes
         render(1.6, false, true, true, "individual-faces")?.1,
         [0, 0, 0, 0]
     );
+
+    // Keep transform, time, and emitters fixed while changing capacity.
+    // Both the shadow atlas and the reflection cubemap must be regenerated.
+    let mut app = weak.upgrade().ok_or("missing particle lighting demo")?;
+    app.set_population(3);
+    dynamic.set("population", 3_i64.into())?;
+    for (view_limit, emitter_limit, budget) in [
+        (2_i64, 4096_i64, 2_u64),
+        (1, 4096, 1),
+        (0, 4096, 0),
+        (8192, 2, 2),
+        (8192, 1, 1),
+        (8192, 0, 0),
+    ] {
+        app.set_particle_limit(view_limit);
+        app.set_emitter_limit(emitter_limit);
+        dynamic.set("particle-limit", view_limit.into())?;
+        dynamic.set("emitter-limit", emitter_limit.into())?;
+        let (_, counters) = render(0.65, true, true, true, "none")?;
+        assert_eq!(
+            counters,
+            [2 * u64::from(budget > 0), budget, 6, 1],
+            "budget {budget}"
+        );
+        assert_eq!(render(0.65, true, true, true, "none")?.1, [0, 0, 0, 0]);
+    }
     Ok(())
 }
 
@@ -29817,6 +30854,68 @@ fn gltf_gpu_instancing_shares_meshes_and_keeps_animation_picking_and_culling_in_
     let (blue, blue_uploads) = render(1.0, true)?;
     assert_ne!(moved, blue);
     assert_eq!(moved_uploads, blue_uploads);
+    let mut app = weak.upgrade().ok_or("missing GPU instancing demo")?;
+    app.set_time(0.0);
+    app.set_cull(false);
+    dynamic.set("time", 0.0_f64.into())?;
+    dynamic.set("cull", false.into())?;
+    let png = aot.render(&mut gpu)?.to_vec();
+    assert_eq!(png, interpreted.render(&mut preview_gpu)?);
+    let resident = gpu.scene_draw_stats();
+    for (start, count, visible) in [
+        (1, 2, 1_u32..3),
+        (30, -1, 30..32),
+        (1, 0, 1..1),
+        (i64::MAX, -1, 32..32),
+        (0, 2, 0..2),
+        (0, -1, 0..32),
+    ] {
+        app.set_start_index(start);
+        app.set_count_limit(count);
+        dynamic.set("start-index", start.into())?;
+        dynamic.set("count-limit", count.into())?;
+        let before = gpu.scene_draw_stats();
+        let png = aot.render(&mut gpu)?.to_vec();
+        assert_eq!(png, interpreted.render(&mut preview_gpu)?);
+        let (view, _) = inspect(&aot)?;
+        let Some(Value::SceneObjects(model)) = view.properties.get("model") else {
+            return Err("missing glTF instance range".into());
+        };
+        assert_eq!(model.len(), visible.len() + 1);
+        let slots: Vec<_> = model[..visible.len()]
+            .iter()
+            .map(|object| object.imported_placement())
+            .collect();
+        assert_eq!(
+            slots,
+            visible
+                .clone()
+                .map(|index| Some((1, Some(index))))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(model[visible.len()].imported_placement(), Some((2, None)));
+        let hit = if visible.contains(&0) {
+            "triangles"
+        } else {
+            ""
+        };
+        assert_eq!(app.get_left_hit(), hit);
+        assert_eq!(dynamic.get("left-hit")?, Value::String(hit.into()));
+        let after = gpu.scene_draw_stats();
+        assert_eq!(
+            after.color_instances - before.color_instances,
+            (visible.len() + 1) as u64
+        );
+        assert_eq!(
+            after.instance_upload_bytes, resident.instance_upload_bytes,
+            "start {start}, count {count}, previous uploads {}",
+            before.instance_upload_bytes
+        );
+        assert_eq!(
+            after.instance_buffer_allocations,
+            resident.instance_buffer_allocations
+        );
+    }
     Ok(())
 }
 
@@ -30294,6 +31393,58 @@ fn file_instance_tables_share_xml_and_qtir_placements_and_prefixes() -> TestResu
         viewport(&frame(true, 100, 0.0)?.0)? == viewport(&binary)?,
         "limit saturates at the table size"
     );
+    // Change the starting row without repacking either model's resident instance range.
+    frame(true, -1, 0.0)?;
+    let retained = gpu.scene_draw_stats();
+    let mut app = weak.upgrade().ok_or("missing file instances demo")?;
+    for (start, count, visible) in [
+        (1, 2, 1..3),
+        (2, 1, 2..3),
+        (1, -1, 1..3),
+        (i64::MAX, -1, 3..3),
+        (-5, 1, 0..1),
+        (2, 0, 2..2),
+        (0, -1, 0..3),
+    ] {
+        app.set_start_index(start);
+        app.set_limit(count);
+        dynamic.set("start-index", start.into())?;
+        dynamic.set("limit", count.into())?;
+        let png = aot.render(&mut gpu)?.to_vec();
+        assert_eq!(png, interpreted.render(&mut preview_gpu)?);
+        let active = app.get_snapshot();
+        for row in [1, 2] {
+            for index in 0..3 {
+                let avatar = active.instance([row, -1, index]);
+                assert_eq!(avatar.valid, visible.contains(&index));
+                if avatar.valid {
+                    assert_eq!(avatar.instance_index, index);
+                    let source = table.instance(index);
+                    assert_eq!(avatar.color, source.color);
+                    assert_eq!(avatar.data_w, source.data_w);
+                }
+            }
+        }
+        let overlap = xrack_runtime::scene3d::sphere_overlap(
+            &active,
+            Point3D::new(-2.0, 1.0, 0.0),
+            0.08,
+            None,
+        );
+        assert_eq!(!overlap.is_empty(), visible.contains(&0));
+        assert_eq!(app.get_exact().valid, visible.contains(&0));
+        assert_eq!(dynamic.get("exact")?, Value::Hit3D(app.get_exact()));
+        assert!(
+            app.get_source_instance().valid,
+            "the source table still contains row 2"
+        );
+        let stats = gpu.scene_draw_stats();
+        assert_eq!(stats.instance_upload_bytes, retained.instance_upload_bytes);
+        assert_eq!(
+            stats.instance_buffer_allocations,
+            retained.instance_buffer_allocations
+        );
+    }
     Ok(())
 }
 
@@ -31087,6 +32238,37 @@ fn random_instance_table_keeps_prefixes_and_shares_lod_picking_and_colliders() -
             assert_eq!(old.axis_x, new.axis_x);
             assert_eq!(old.data_w, new.data_w);
         }
+    }
+    // Both the standalone generator and the shared random table use the
+    // same outer source rows. Nested glTF indices preserve the original stride.
+    let (_, full_nested, _) = frame(8, 7, true, false, 0.0, true)?;
+    let resident = gpu.scene_draw_stats();
+    app.set_start_index(1);
+    app.set_draw_limit(1);
+    dynamic.set("start-index", 1_i64.into())?;
+    dynamic.set("draw-limit", 1_i64.into())?;
+    for shared in [true, false] {
+        app.set_shared_table(shared);
+        dynamic.set("shared-table", shared.into())?;
+        let image = aot.render(&mut gpu)?.to_vec();
+        assert_eq!(image, interpreted.render(&mut preview_gpu)?);
+        let model = app.get_snapshot();
+        assert!(!model.instance([1, 0, 0]).valid);
+        assert_eq!(model.instance([1, 0, 4096]), full_nested[1]);
+        assert!(model.instance([1, 0, 4097]).valid);
+        assert!(!model.instance([1, 0, 8192]).valid);
+        let center = app.get_table().instance(1).origin;
+        let contacts = xrack_runtime::scene3d::sphere_overlap(&model, center, 0.05, None);
+        assert!(
+            contacts
+                .snapshot()
+                .iter()
+                .any(|hit| hit.row_index == 1 && hit.instance_index == 1)
+        );
+        assert_eq!(
+            gpu.scene_draw_stats().instance_upload_bytes,
+            resident.instance_upload_bytes
+        );
     }
     Ok(())
 }
@@ -33376,6 +34558,973 @@ fn anisotropic_material_rotates_highlights_and_imports_direction_maps_in_both_ba
     );
     assert_eq!(before.environment, after.environment);
     assert_eq!(before.meshes, after.meshes);
+    Ok(())
+}
+
+#[test]
+fn material_light_probes_override_both_ibl_lobes_and_share_gpu_resources() -> TestResult {
+    use material_probe_ui::MaterialProbeDemo;
+
+    const NAME: &str = "examples/puzzle3d/material_probe.xr";
+    let source = std::fs::read_to_string(NAME)?;
+    let preview = xrack_compiler::prepare_preview(&source, NAME, Default::default())?;
+    let (program, _) =
+        xrack_interpreter::Program::from_module_with_file_resources(&preview.module, NAME, None)?;
+    let dynamic = program.create("MaterialProbeDemo")?;
+    let generated = MaterialProbeDemo::new();
+    let weak = generated.as_weak();
+    let mut aot = PreviewScene::new(Box::new(generated));
+    let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
+    let renderer = || {
+        pollster::block_on(Renderer::new(
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+            None,
+        ))
+    };
+    let (mut gpu, mut preview_gpu) = (renderer()?, renderer()?);
+
+    #[derive(Clone, Copy, Debug)]
+    struct Options {
+        material: bool,
+        swapped: bool,
+        global: bool,
+        local: bool,
+        transparent: bool,
+        intensity: f64,
+        horizon: f64,
+    }
+    let mut render = |options: Options| -> TestResult<_> {
+        let mut app = weak.upgrade().ok_or("missing material probe demo")?;
+        app.set_overrides(options.material);
+        app.set_swapped(options.swapped);
+        app.set_global_probe(options.global);
+        app.set_local_probe(options.local);
+        app.set_transparent(options.transparent);
+        app.set_intensity(options.intensity);
+        app.set_horizon(options.horizon);
+        for (name, value) in [
+            ("overrides", Value::Bool(options.material)),
+            ("swapped", Value::Bool(options.swapped)),
+            ("global-probe", Value::Bool(options.global)),
+            ("local-probe", Value::Bool(options.local)),
+            ("transparent", Value::Bool(options.transparent)),
+            ("intensity", Value::Float(options.intensity)),
+            ("horizon", Value::Float(options.horizon)),
+        ] {
+            dynamic.set(name, value)?;
+        }
+        let png = aot.render(&mut gpu)?.to_vec();
+        assert_eq!(
+            png.as_slice(),
+            interpreted.render(&mut preview_gpu)?,
+            "{options:?}"
+        );
+        let raster = xrack_assets::decode_png(&png)?;
+        assert_eq!(raster.size, [420, 264]);
+        let pixel = |x: usize, y: usize| {
+            let start = (y * 420 + x) * 4;
+            [
+                raster.rgba[start],
+                raster.rgba[start + 1],
+                raster.rgba[start + 2],
+            ]
+        };
+        let counters = [&gpu, &preview_gpu].map(|gpu| {
+            let stats = gpu.scene_draw_stats();
+            (
+                gpu.scene_environment_uploads(),
+                stats.mesh_vertex_bytes_uploaded,
+                stats.environment_horizon_prefilters,
+            )
+        });
+        Ok(([pixel(162, 96), pixel(258, 96), pixel(8, 8)], counters))
+    };
+    let initial = Options {
+        material: true,
+        swapped: false,
+        global: true,
+        local: false,
+        transparent: false,
+        intensity: 1.0,
+        horizon: 0.0,
+    };
+    let warm = |p: [u8; 3]| p[0] > p[2].saturating_add(24);
+    let cool = |p: [u8; 3]| p[2] > p[0].saturating_add(24);
+    let (mixed, initial_counters) = render(initial)?;
+    assert!(warm(mixed[0]) && cool(mixed[1]), "{mixed:?}");
+    assert!(initial_counters.iter().all(|&(uploads, ..)| uploads == 2));
+
+    let (swapped, swapped_counters) = render(Options {
+        swapped: true,
+        ..initial
+    })?;
+    assert!(cool(swapped[0]) && warm(swapped[1]), "{swapped:?}");
+    assert_eq!(initial_counters, swapped_counters);
+    assert_eq!(mixed[2], swapped[2]);
+
+    let (fallback, _) = render(Options {
+        material: false,
+        ..initial
+    })?;
+    assert_eq!(fallback[0], swapped[0]);
+    assert_eq!(fallback[1], mixed[1]);
+    let (local, _) = render(Options {
+        swapped: true,
+        local: true,
+        ..initial
+    })?;
+    assert_eq!(local[0], swapped[0]);
+    assert_eq!(local[1], fallback[1]);
+    assert_ne!(local[1], swapped[1]);
+
+    let material_only = Options {
+        global: false,
+        ..initial
+    };
+    let (only, _) = render(material_only)?;
+    assert_eq!(only, mixed);
+    let (dark, _) = render(Options {
+        intensity: 0.0,
+        ..material_only
+    })?;
+    assert!(dark[..2].iter().flatten().all(|&v| v < 12), "{dark:?}");
+    assert_eq!(dark[2], only[2]);
+    let masked = Options {
+        horizon: 1.0,
+        ..material_only
+    };
+    let (occluded, masked_counters) = render(masked)?;
+    assert_ne!(occluded[0], only[0]);
+    assert_eq!(
+        masked_counters.map(|(uploads, _, masks)| (uploads, masks)),
+        [(2, 2); 2]
+    );
+    let (blended, blended_counters) = render(Options {
+        transparent: true,
+        ..masked
+    })?;
+    assert!(warm(blended[0]) && cool(blended[1]), "{blended:?}");
+    assert_eq!(blended_counters, masked_counters);
+    Ok(())
+}
+
+#[test]
+fn subtree_lod_filters_particle_work_by_camera_and_preserves_timeline() -> TestResult {
+    use subtree_lod_particles_ui::SubtreeLodParticlesDemo;
+
+    const NAME: &str = "examples/puzzle3d/subtree_lod_particles.xr";
+    let source = std::fs::read_to_string(NAME)?;
+    let preview = xrack_compiler::prepare_preview(&source, NAME, Default::default())?;
+    let (program, _) =
+        xrack_interpreter::Program::from_module_with_file_resources(&preview.module, NAME, None)?;
+    let dynamic = program.create("SubtreeLodParticlesDemo")?;
+    let generated = SubtreeLodParticlesDemo::new();
+    let weak = generated.as_weak();
+    let mut aot = PreviewScene::new(Box::new(generated));
+    let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
+    let renderer = || {
+        pollster::block_on(Renderer::new(
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+            None,
+        ))
+    };
+    let (mut gpu, mut preview_gpu) = (renderer()?, renderer()?);
+    gpu.set_viewport_statistics_enabled(true);
+    preview_gpu.set_viewport_statistics_enabled(true);
+
+    #[derive(Clone, Copy, Debug)]
+    struct State {
+        z: f64,
+        time: f64,
+        fade: f64,
+        probe: bool,
+    }
+    let report = |gpu: &Renderer| -> TestResult<_> {
+        let stats = gpu
+            .viewport_statistics()
+            .ok_or("missing viewport particle stats")?;
+        let read = |id: &str| -> TestResult<[u32; 4]> {
+            let work = stats
+                .views
+                .iter()
+                .find(|view| view.id.as_deref() == Some(id))
+                .and_then(|view| view.particles.as_ref())
+                .ok_or("missing particle work for view")?;
+            let count = |name| {
+                work.emitters
+                    .iter()
+                    .find(|emitter| emitter.id.as_ref() == name)
+                    .map(|emitter| emitter.candidates)
+                    .unwrap_or(0)
+            };
+            Ok([
+                work.candidates,
+                count("near-source"),
+                count("near-follower"),
+                count("far-sprite"),
+            ])
+        };
+        Ok([read("moving-view")?, read("fixed-view")?])
+    };
+    let mut render = |state: State| -> TestResult<_> {
+        let mut app = weak.upgrade().ok_or("missing particle LOD demo")?;
+        app.set_camera_z(state.z);
+        app.set_time(state.time);
+        app.set_fade(state.fade);
+        app.set_probe(state.probe);
+        for (name, value) in [
+            ("camera-z", Value::Float(state.z)),
+            ("time", Value::Float(state.time)),
+            ("fade", Value::Float(state.fade)),
+            ("probe", Value::Bool(state.probe)),
+        ] {
+            dynamic.set(name, value)?;
+        }
+        let png = aot.render_animated(&mut gpu)?.to_vec();
+        assert_eq!(
+            png.as_slice(),
+            interpreted.render_animated(&mut preview_gpu)?,
+            "{state:?}"
+        );
+        let measured = report(&gpu)?;
+        assert_eq!(measured, report(&preview_gpu)?);
+        let counters = [&gpu, &preview_gpu].map(|gpu| {
+            let stats = gpu.scene_draw_stats();
+            [
+                stats.particle_affector_uploads,
+                stats.particle_trail_dispatches,
+                stats.particle_reflection_instances,
+                stats.reflection_capture_faces,
+                stats.particle_mesh_uploads,
+            ]
+        });
+        Ok((xrack_assets::decode_png(&png)?, measured, counters))
+    };
+    let initial = State {
+        z: 4.0,
+        time: 1.0,
+        fade: 0.0,
+        probe: false,
+    };
+    let (split, work, initial_stats) = render(initial)?;
+    assert_eq!(split.size, [420, 230]);
+    assert_eq!(work, [[16, 1, 1, 0], [2, 0, 0, 1]]);
+    assert!(initial_stats.iter().all(|stats| stats[1] > 0));
+    assert!(initial_stats.iter().all(|stats| stats[4] > 0));
+    let green_center = |raster: &xrack_assets::Raster, origin: usize| {
+        let mut total = 0;
+        let mut count = 0;
+        for y in 0..68 {
+            for x in 0..210 {
+                let offset = (y * 420 + origin + x) * 4;
+                let pixel = &raster.rgba[offset..offset + 4];
+                if pixel[1] > pixel[0].saturating_add(40) && pixel[1] > pixel[2].saturating_add(40)
+                {
+                    total += x;
+                    count += 1;
+                }
+            }
+        }
+        assert!(count > 10);
+        total as f32 / count as f32
+    };
+    assert!(green_center(&split, 0) > 133.0);
+    assert!(green_center(&split, 210) < 77.0);
+
+    let (far, work, far_stats) = render(State { z: 12.0, ..initial })?;
+    assert_eq!(work, [[2, 0, 0, 1]; 2]);
+    assert!(green_center(&far, 0) < 77.0);
+    for (old, new) in initial_stats.iter().zip(&far_stats) {
+        assert_eq!(
+            old[..2],
+            new[..2],
+            "far view reused the active GPU fields and skipped the trail"
+        );
+        assert_eq!(
+            old[4], new[4],
+            "moving a camera reuses the named surface table"
+        );
+    }
+    let (_, work, _) = render(State {
+        z: 8.0,
+        fade: 4.0,
+        ..initial
+    })?;
+    assert_eq!(work[0], [2, 0, 0, 1]);
+    render(State {
+        time: 0.3,
+        ..initial
+    })?;
+    let (rewound, work, before_reflection) = render(initial)?;
+    assert_eq!(rewound.rgba[..420 * 160 * 4], split.rgba[..420 * 160 * 4]);
+    assert_eq!(work, [[16, 1, 1, 0], [2, 0, 0, 1]]);
+
+    let (_, work, reflected) = render(State {
+        probe: true,
+        ..initial
+    })?;
+    assert_eq!(
+        work[0],
+        [16, 1, 1, 0],
+        "main camera still sees the near branch"
+    );
+    assert_eq!(work[1], [5, 0, 0, 1]);
+    for (before, after) in before_reflection.iter().zip(&reflected) {
+        assert_eq!(
+            after[2] - before[2],
+            3,
+            "the probe samples the far model emitter"
+        );
+        assert_eq!(
+            after[3] - before[3],
+            6,
+            "one source sample serves all cube faces"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn fog_attachments_follow_affine_poses_and_each_camera_lod_in_both_backends() -> TestResult {
+    use subtree_lod_fog_ui::SubtreeLodFogDemo;
+
+    const NAME: &str = "examples/puzzle3d/subtree_lod_fog.xr";
+    let source = std::fs::read_to_string(NAME)?;
+    let preview = xrack_compiler::prepare_preview(&source, NAME, Default::default())?;
+    let (program, _) =
+        xrack_interpreter::Program::from_module_with_file_resources(&preview.module, NAME, None)?;
+    let dynamic = program.create("SubtreeLodFogDemo")?;
+    let app = SubtreeLodFogDemo::new();
+    let weak = app.as_weak();
+    let mut aot = PreviewScene::new(Box::new(app));
+    let mut interpreter = PreviewScene::new(Box::new(dynamic.clone()));
+    let renderer = || {
+        pollster::block_on(Renderer::new(
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+            None,
+        ))
+    };
+    let (mut gpu, mut other_gpu) = (renderer()?, renderer()?);
+
+    #[derive(Clone, Copy)]
+    struct State {
+        camera: f64,
+        x: f64,
+        roll: f64,
+        scale: f64,
+        visible: bool,
+        anchor: &'static str,
+        node: &'static str,
+        fade: f64,
+    }
+    let initial = State {
+        camera: 5.0,
+        x: 0.0,
+        roll: 0.0,
+        scale: 1.0,
+        visible: true,
+        anchor: "near-fog",
+        node: "",
+        fade: 0.0,
+    };
+    let mut render = |state: State| -> TestResult<_> {
+        let mut app = weak.upgrade().ok_or("missing fog scene")?;
+        app.set_camera_z(state.camera);
+        app.set_near_x(state.x);
+        app.set_near_roll(state.roll);
+        app.set_near_scale_x(state.scale);
+        app.set_near_visible(state.visible);
+        app.set_near_anchor(state.anchor.into());
+        app.set_imported_node(state.node.into());
+        app.set_fade(state.fade);
+        for (name, value) in [
+            ("camera-z", Value::Float(state.camera)),
+            ("near-x", Value::Float(state.x)),
+            ("near-roll", Value::Float(state.roll)),
+            ("near-scale-x", Value::Float(state.scale)),
+            ("near-visible", Value::Bool(state.visible)),
+            ("near-anchor", Value::String(state.anchor.into())),
+            ("imported-node", Value::String(state.node.into())),
+            ("fade", Value::Float(state.fade)),
+        ] {
+            dynamic.set(name, value)?;
+        }
+        let png = aot.render(&mut gpu)?.to_vec();
+        assert!(png.as_slice() == interpreter.render(&mut other_gpu)?);
+        Ok((
+            xrack_assets::decode_png(&png)?,
+            gpu.scene_draw_stats(),
+            other_gpu.scene_draw_stats(),
+        ))
+    };
+    let pixel = |image: &xrack_assets::Raster, view: usize, x: usize, y: usize| -> [u8; 3] {
+        let offset = (y * image.size[0] as usize + view * 180 + x) * 4;
+        std::array::from_fn(|channel| image.rgba[offset + channel])
+    };
+    let orange = |[r, _, b]: [u8; 3]| r > b.saturating_add(80);
+    let blue = |[r, g, b]: [u8; 3]| b > r.saturating_add(60) && g > 95;
+    let blank = |[r, _, b]: [u8; 3]| r < 70 && b < 90;
+    let (near, first, other_first) = render(initial)?;
+    assert_eq!(near.size, [540, 200]);
+    assert!(orange(pixel(&near, 0, 111, 72)));
+    assert!(blue(pixel(&near, 1, 90, 72)));
+    assert!(orange(pixel(&near, 2, 111, 72)));
+
+    // The moving camera and the named capture choose the same dominant branch.
+    let (fade_near, _, _) = render(State {
+        camera: 7.8,
+        fade: 2.0,
+        ..initial
+    })?;
+    assert!(orange(pixel(&fade_near, 0, 111, 72)));
+    let (fade_far, _, _) = render(State {
+        camera: 8.2,
+        fade: 2.0,
+        ..initial
+    })?;
+    assert!(blue(pixel(&fade_far, 0, 90, 72)));
+    assert!(blue(pixel(&fade_far, 2, 90, 72)));
+    let (far, _, _) = render(State {
+        camera: 12.0,
+        ..initial
+    })?;
+    assert!((0..3).all(|view| blue(pixel(&far, view, 90, 72))));
+
+    // The local offset is mirrored and stretched before rotation and translation.
+    let (rotated, _, _) = render(State {
+        x: -1.1,
+        roll: 90.0,
+        scale: -1.5,
+        ..initial
+    })?;
+    assert!(orange(pixel(&rotated, 0, 50, 105)));
+    assert!(blank(pixel(&rotated, 0, 111, 72)));
+    assert!(orange(pixel(&rotated, 2, 50, 105)));
+    let (imported, _, _) = render(State {
+        node: "Moving light",
+        ..initial
+    })?;
+    assert!(orange(pixel(&imported, 0, 54, 61)));
+    assert!(blank(pixel(&imported, 0, 142, 72)));
+    for state in [
+        State {
+            anchor: "missing",
+            ..initial
+        },
+        State {
+            node: "missing",
+            ..initial
+        },
+        State {
+            visible: false,
+            ..initial
+        },
+    ] {
+        let (missing, _, _) = render(state)?;
+        assert!(blank(pixel(&missing, 0, 111, 72)));
+        assert!(blank(pixel(&missing, 2, 111, 72)));
+        assert!(blue(pixel(&missing, 1, 90, 72)));
+    }
+    let (restored, changed, other_changed) = render(initial)?;
+    assert_eq!(restored.rgba, near.rgba);
+    let (warm, cached, other_cached) = render(initial)?;
+    assert_eq!(warm.rgba, near.rgba);
+    for (first, changed, cached) in [
+        (first, changed, cached),
+        (other_first, other_changed, other_cached),
+    ] {
+        assert_eq!(
+            first.mesh_vertex_bytes_uploaded,
+            changed.mesh_vertex_bytes_uploaded
+        );
+        assert_eq!(changed.viewport_renders, cached.viewport_renders);
+        assert!(cached.viewport_cache_hits > changed.viewport_cache_hits);
+    }
+    Ok(())
+}
+
+#[test]
+fn subtree_lod_lights_follow_each_view_and_reuse_gpu_buffers() -> TestResult {
+    use subtree_lod_lights_ui::SubtreeLodLightingDemo;
+    use xrack_runtime::scene3d::{MAX_SCENE_LIGHTS, viewport_lighting};
+
+    const NAME: &str = "examples/puzzle3d/subtree_lod_lights.xr";
+    let source = std::fs::read_to_string(NAME)?;
+    let preview = xrack_compiler::prepare_preview(&source, NAME, Default::default())?;
+    let (program, _) =
+        xrack_interpreter::Program::from_module_with_file_resources(&preview.module, NAME, None)?;
+    let dynamic = program.create("SubtreeLodLightingDemo")?;
+    let generated = SubtreeLodLightingDemo::new();
+    let weak = generated.as_weak();
+    let mut aot = PreviewScene::new(Box::new(generated));
+    let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
+    let renderer = || {
+        pollster::block_on(Renderer::new(
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+            None,
+        ))
+    };
+    let (mut gpu, mut preview_gpu) = (renderer()?, renderer()?);
+
+    #[derive(Clone, Copy, Debug)]
+    struct Options {
+        imported: bool,
+        enabled: bool,
+        z: f64,
+        fade: f64,
+    }
+    let mut render = |options: Options| -> TestResult<_> {
+        let mut app = weak.upgrade().ok_or("missing scene light demo")?;
+        app.set_imported(options.imported);
+        app.set_group_enabled(options.enabled);
+        app.set_camera_z(options.z);
+        app.set_fade(options.fade);
+        for (name, value) in [
+            ("imported", Value::Bool(options.imported)),
+            ("group-enabled", Value::Bool(options.enabled)),
+            ("camera-z", Value::Float(options.z)),
+            ("fade", Value::Float(options.fade)),
+        ] {
+            dynamic.set(name, value)?;
+        }
+        let png = aot.render(&mut gpu)?.to_vec();
+        assert_eq!(
+            png.as_slice(),
+            interpreted.render(&mut preview_gpu)?,
+            "{options:?}"
+        );
+        let raster = xrack_assets::decode_png(&png)?;
+        assert_eq!(raster.size, [420, 215]);
+        let rgb = [105, 315].map(|x| {
+            let offset = (80 * 420 + x) * 4;
+            [
+                raster.rgba[offset],
+                raster.rgba[offset + 1],
+                raster.rgba[offset + 2],
+            ]
+        });
+        let (viewport, _) = inspect(&aot)?;
+        let Some(Value::SceneObjects(model)) = viewport.properties.get("model") else {
+            return Err("missing composed scene".into());
+        };
+        assert_eq!(
+            model.objects().len(),
+            1,
+            "only the common receiver is geometry"
+        );
+        let (offline, _, _) = viewport_lighting(viewport, Some(model), 1);
+        let offline = offline.ok_or("missing offline light list")?;
+        assert_eq!(offline.len(), MAX_SCENE_LIGHTS);
+        assert!(offline[0].radiance[0] > offline[0].radiance[2]);
+        assert!(offline.iter().all(|light| light.node_rank > 1));
+        let stats = [gpu.scene_draw_stats(), preview_gpu.scene_draw_stats()];
+        Ok((rgb, stats))
+    };
+    let warm = |rgb: [u8; 3]| rgb[0] > rgb[2].saturating_add(30);
+    let cool = |rgb: [u8; 3]| rgb[2] > rgb[0].saturating_add(30);
+    let options = Options {
+        imported: false,
+        enabled: true,
+        z: 4.0,
+        fade: 0.0,
+    };
+
+    for imported in [false, true] {
+        let initial = Options {
+            imported,
+            ..options
+        };
+        let (split, original) = render(initial)?;
+        assert!(warm(split[0]) && cool(split[1]), "{initial:?}: {split:?}");
+        let (repeat, cached) = render(initial)?;
+        assert_eq!(repeat, split);
+        for (before, after) in original.iter().zip(&cached) {
+            assert!(after.viewport_cache_hits > before.viewport_cache_hits);
+            assert_eq!(before.light_buffer_uploads, after.light_buffer_uploads);
+        }
+        let (far, far_stats) = render(Options { z: 12.0, ..initial })?;
+        assert_eq!(far, [split[1]; 2]);
+        for (before, after) in original.iter().zip(&far_stats) {
+            assert_eq!(
+                before.mesh_vertex_bytes_uploaded,
+                after.mesh_vertex_bytes_uploaded
+            );
+            assert_eq!(before.light_buffer_uploads, after.light_buffer_uploads);
+        }
+        let (approach, _) = render(Options {
+            z: 7.75,
+            fade: 4.0,
+            ..initial
+        })?;
+        assert_eq!(approach, split);
+        let (crossed, _) = render(Options {
+            z: 8.0,
+            fade: 4.0,
+            ..initial
+        })?;
+        assert_eq!(crossed, far);
+        let (all, _) = render(Options {
+            z: 12.0,
+            enabled: false,
+            ..initial
+        })?;
+        assert_eq!(all, [split[0]; 2]);
+    }
+    Ok(())
+}
+
+#[test]
+fn subtree_lod_shares_per_view_choices_between_rendering_and_picking() -> TestResult {
+    use std::sync::Arc;
+    use subtree_lod_ui::SubtreeLodDemo;
+    use xrack_runtime::scene3d::{ScenePreloadCursor, ScenePreloadStep};
+
+    const NAME: &str = "examples/puzzle3d/subtree_lod.xr";
+    let source = std::fs::read_to_string(NAME)?;
+    let preview = xrack_compiler::prepare_preview(&source, NAME, Default::default())?;
+    let (program, _) =
+        xrack_interpreter::Program::from_module_with_file_resources(&preview.module, NAME, None)?;
+    let dynamic = program.create("SubtreeLodDemo")?;
+    let generated = SubtreeLodDemo::new();
+    let weak = generated.as_weak();
+    let mut aot = PreviewScene::new(Box::new(generated));
+    let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
+    let renderer = || {
+        pollster::block_on(Renderer::new(
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+            None,
+        ))
+    };
+    let (mut gpu, mut preview_gpu) = (renderer()?, renderer()?);
+
+    #[derive(Clone, Copy, Debug)]
+    struct Options {
+        z: f64,
+        group_z: f64,
+        fade: f64,
+        enabled: bool,
+    }
+    let mut render = |options: Options| -> TestResult<_> {
+        let mut app = weak.upgrade().ok_or("missing scene detail demo")?;
+        app.set_camera_z(options.z);
+        app.set_group_z(options.group_z);
+        app.set_fade(options.fade);
+        app.set_group_enabled(options.enabled);
+        for (name, value) in [
+            ("camera-z", Value::Float(options.z)),
+            ("group-z", Value::Float(options.group_z)),
+            ("fade", Value::Float(options.fade)),
+            ("group-enabled", Value::Bool(options.enabled)),
+        ] {
+            dynamic.set(name, value)?;
+        }
+        let png = aot.render(&mut gpu)?.to_vec();
+        assert_eq!(
+            png.as_slice(),
+            interpreted.render(&mut preview_gpu)?,
+            "{options:?}"
+        );
+        let names = [
+            app.get_left_object(),
+            app.get_right_object(),
+            app.get_world_object(),
+        ];
+        for (name, value) in ["left-object", "right-object", "world-object"]
+            .into_iter()
+            .zip(&names)
+        {
+            assert_eq!(dynamic.get(name)?, Value::String(value.clone()));
+        }
+        let hit = app.get_left_hit();
+        assert_eq!(dynamic.get("left-hit")?, Value::Hit3D(hit.clone()));
+        let (viewport, _) = inspect(&aot)?;
+        let Some(Value::SceneObjects(model)) = viewport.properties.get("model") else {
+            return Err("missing composed scene".into());
+        };
+        let mut preload = ScenePreloadCursor::default();
+        let mut budget = 4;
+        let mut count = 0;
+        for _ in 0..16 {
+            match preload.advance(model, &mut budget) {
+                Some(ScenePreloadStep::Mesh(_)) => count += 1,
+                Some(ScenePreloadStep::Skipped) => (),
+                Some(ScenePreloadStep::Deferred) => return Err("unexpected preload defer".into()),
+                None => break,
+            }
+        }
+        assert!(!preload.pending(model));
+        assert_eq!(count, 6);
+        let projections = [
+            model.camera("right-camera", [220.0, 160.0]),
+            model.camera("right-camera", [440.0, 320.0]),
+        ];
+        let first = model.geometry(&projections[0].ok_or("missing right camera")?);
+        let second = model.geometry(&projections[1].ok_or("missing resized camera")?);
+        assert!(Arc::ptr_eq(&first, &second));
+        let objects: Vec<_> = first.iter().map(|object| object.id.clone()).collect();
+        if options.enabled {
+            let face = |side| {
+                SceneCamera::reflection_face([0.0, 0.0, 12.0], side, 1).ok_or("missing cube face")
+            };
+            let first_face = model.geometry(&face(0)?);
+            let last_face = model.geometry(&face(5)?);
+            assert!(
+                Arc::ptr_eq(&first_face, &last_face),
+                "cube faces reuse one subtree choice"
+            );
+            assert!(first_face.iter().any(|object| object.id == "far-core"));
+            assert!(
+                first_face
+                    .iter()
+                    .all(|object| !object.id.starts_with("near-"))
+            );
+            assert!(objects.iter().any(|id| id == "far-core"));
+            assert!(objects.iter().any(|id| id == "far-marker"));
+            assert!(objects.iter().all(|id| !id.starts_with("near-")));
+        } else {
+            assert_eq!(objects.iter().filter(|id| id.ends_with("-core")).count(), 2);
+        }
+        let stats = [gpu.scene_draw_stats(), preview_gpu.scene_draw_stats()];
+        Ok((xrack_assets::decode_png(&png)?, names, hit, stats))
+    };
+
+    let base = Options {
+        z: 4.0,
+        group_z: 0.0,
+        fade: 0.0,
+        enabled: true,
+    };
+    let (near, names, hit, stats) = render(base)?;
+    assert_eq!(near.size, [440, 234]);
+    assert_eq!(
+        names.map(|name| name.to_string()),
+        ["near-core", "far-core", "near-core"]
+    );
+    assert_eq!(hit.row_index, 3);
+    let (_, _, _, repeated) = render(base)?;
+    for (original, cached) in stats.iter().zip(&repeated) {
+        assert!(cached.viewport_cache_hits > original.viewport_cache_hits);
+        assert_eq!(cached.color_draws, original.color_draws);
+    }
+    let (_, names, hit, far_stats) = render(Options { z: 12.0, ..base })?;
+    assert_eq!(
+        names.map(|name| name.to_string()),
+        ["far-core", "far-core", "near-core"]
+    );
+    assert_eq!(hit.row_index, 7);
+    for (before, after) in stats.iter().zip(&far_stats) {
+        assert_eq!(
+            before.mesh_vertex_bytes_uploaded,
+            after.mesh_vertex_bytes_uploaded
+        );
+    }
+    let (_, names, hit, _) = render(Options { z: 17.0, ..base })?;
+    assert_eq!(names[0].as_str(), "");
+    assert!(!hit.valid);
+    let (_, names, _, _) = render(Options {
+        z: 9.0,
+        group_z: 2.0,
+        ..base
+    })?;
+    assert_eq!(names[0].as_str(), "near-core");
+
+    let (fade, names, _, _) = render(Options {
+        z: 8.0,
+        fade: 4.0,
+        ..base
+    })?;
+    assert_eq!(names[0].as_str(), "far-core");
+    let mut red = 0;
+    let mut blue = 0;
+    for y in 72..88 {
+        for x in 102..118 {
+            let offset = (y * 440 + x) * 4;
+            let pixel = &fade.rgba[offset..offset + 4];
+            red += usize::from(pixel[0] > 190 && pixel[2] < 135);
+            blue += usize::from(pixel[2] > 190 && pixel[0] < 135);
+        }
+    }
+    assert!(
+        red > 80 && blue > 80,
+        "fade coverage: red={red}, blue={blue}"
+    );
+    render(Options {
+        enabled: false,
+        ..base
+    })?;
+    Ok(())
+}
+
+#[test]
+fn axis_grid_uses_local_transforms_and_reuses_gpu_geometry() -> TestResult {
+    use axis_grid_ui::AxisGridDemo;
+    use xrack_runtime::Color;
+
+    const NAME: &str = "examples/puzzle3d/axis_grid.xr";
+    let source = std::fs::read_to_string(NAME)?;
+    let preview = xrack_compiler::prepare_preview(&source, NAME, Default::default())?;
+    let (program, _) =
+        xrack_interpreter::Program::from_module_with_file_resources(&preview.module, NAME, None)?;
+    let dynamic = program.create("AxisGridDemo")?;
+    let generated = AxisGridDemo::new();
+    let weak = generated.as_weak();
+    let mut aot = PreviewScene::new(Box::new(generated));
+    let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
+    let renderer = || {
+        pollster::block_on(Renderer::new(
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+            None,
+        ))
+    };
+    let (mut gpu, mut interpreter_gpu) = (renderer()?, renderer()?);
+
+    #[derive(Clone, Copy, Debug)]
+    struct State {
+        axes: bool,
+        planes: [bool; 3],
+        x: f64,
+        yaw: f64,
+        tint: Color,
+        opacity: f64,
+    }
+    let mut render = |state: State| -> TestResult<_> {
+        let [xy, xz, yz] = state.planes;
+        let mut app = weak.upgrade().ok_or("missing axis grid demo")?;
+        app.set_axes(state.axes);
+        app.set_xy(xy);
+        app.set_xz(xz);
+        app.set_yz(yz);
+        app.set_guide_x(state.x);
+        app.set_guide_yaw(state.yaw);
+        app.set_grid_tint(state.tint);
+        app.set_grid_opacity(state.opacity);
+        for (name, value) in [
+            ("axes", Value::Bool(state.axes)),
+            ("xy", Value::Bool(xy)),
+            ("xz", Value::Bool(xz)),
+            ("yz", Value::Bool(yz)),
+            ("guide-x", Value::Float(state.x)),
+            ("guide-yaw", Value::Float(state.yaw)),
+            ("grid-tint", Value::Color(state.tint)),
+            ("grid-opacity", Value::Float(state.opacity)),
+        ] {
+            dynamic.set(name, value)?;
+        }
+        let png = aot.render(&mut gpu)?.to_vec();
+        assert_eq!(
+            png.as_slice(),
+            interpreted.render(&mut interpreter_gpu)?,
+            "{state:?}"
+        );
+        let marker = app.get_marker_position();
+        assert!((marker.x - state.x).abs() < 1e-6, "{marker:?}");
+        assert_eq!(dynamic.get("marker-position")?, Value::Point3D(marker));
+        assert_eq!(app.get_marker_hit().as_str(), "marker");
+        assert_eq!(
+            dynamic.get("marker-hit")?,
+            Value::String(app.get_marker_hit())
+        );
+        let has_guide = state.axes || state.planes.into_iter().any(|enabled| enabled);
+        assert_eq!(
+            app.get_guide_status().as_str(),
+            if has_guide { "ready" } else { "empty" }
+        );
+        assert_eq!(
+            dynamic.get("guide-status")?,
+            Value::String(app.get_guide_status())
+        );
+        let raster = xrack_assets::decode_png(&png)?;
+        assert_eq!(raster.size, [480, 384]);
+        let viewport = raster.rgba[..480 * 300 * 4].to_vec();
+        let stats = [gpu.scene_draw_stats(), interpreter_gpu.scene_draw_stats()];
+        Ok((viewport, stats))
+    };
+    let initial = State {
+        axes: true,
+        planes: [false, true, false],
+        x: 0.0,
+        yaw: 0.0,
+        tint: Color(0xccccccff),
+        opacity: 0.5,
+    };
+    let (floor, before) = render(initial)?;
+    let (steady, retained) = render(initial)?;
+    assert_eq!(floor, steady);
+    for (before, after) in before.iter().zip(&retained) {
+        assert!(after.viewport_cache_hits > before.viewport_cache_hits);
+        assert_eq!(after.color_draws, before.color_draws);
+    }
+    let (moved, moved_stats) = render(State {
+        x: 0.75,
+        yaw: 24.0,
+        ..initial
+    })?;
+    let (styled, styled_stats) = render(State {
+        x: 0.75,
+        yaw: 24.0,
+        tint: Color(0x53e5caff),
+        opacity: 0.72,
+        ..initial
+    })?;
+    assert_ne!(floor, moved);
+    assert_ne!(moved, styled);
+    for ((before, moved), styled) in before.iter().zip(&moved_stats).zip(&styled_stats) {
+        assert_eq!(
+            moved.mesh_vertex_bytes_uploaded,
+            before.mesh_vertex_bytes_uploaded
+        );
+        assert_eq!(
+            styled.mesh_vertex_bytes_uploaded,
+            before.mesh_vertex_bytes_uploaded
+        );
+        assert_eq!(
+            styled.mesh_index_bytes_uploaded,
+            before.mesh_index_bytes_uploaded
+        );
+    }
+
+    let (off, _) = render(State {
+        axes: false,
+        planes: [false; 3],
+        ..initial
+    })?;
+    let (axes, _) = render(State {
+        planes: [false; 3],
+        ..initial
+    })?;
+    for axis in 0..3 {
+        let lines = axes
+            .chunks_exact(4)
+            .zip(off.chunks_exact(4))
+            .filter(|(a, b)| {
+                a != b
+                    && a[axis] > 90
+                    && [0, 1, 2]
+                        .into_iter()
+                        .filter(|&other| other != axis)
+                        .all(|other| a[axis] > a[other].saturating_add(22))
+            })
+            .count();
+        assert!(lines >= 10, "only {lines} pixels for axis {axis}");
+    }
+    let mut planes = Vec::new();
+    for plane in 0..3 {
+        let mask = std::array::from_fn(|index| index == plane);
+        let (single, _) = render(State {
+            axes: false,
+            planes: mask,
+            ..initial
+        })?;
+        assert_ne!(single, off);
+        assert!(!planes.contains(&single));
+        planes.push(single);
+    }
+    let (all, _) = render(State {
+        axes: false,
+        planes: [true; 3],
+        ..initial
+    })?;
+    assert!(!planes.contains(&all));
     Ok(())
 }
 
@@ -39949,7 +42098,7 @@ fn named_stencil_capture_masks_another_camera_and_reuses_the_output() -> TestRes
         ))
     };
     let (mut gpu, mut other_gpu) = (renderer()?, renderer()?);
-    let mut draw = || -> TestResult<([[u8; 3]; 2], [u64; 5])> {
+    let mut draw = || -> TestResult<([[u8; 3]; 2], [u64; 6])> {
         let image = aot.render(&mut gpu)?;
         assert!(image == interpreted.render(&mut other_gpu)?);
         let image = xrack_assets::decode_png(image)?;
@@ -39965,6 +42114,7 @@ fn named_stencil_capture_masks_another_camera_and_reuses_the_output() -> TestRes
                 stats.scene_capture_stencil_copies,
                 stats.mesh_vertex_bytes_uploaded,
                 stats.transparency_composites,
+                stats.scene_capture_stencil_reuses,
             ]
         };
         let stats = counts(&gpu);
@@ -39976,7 +42126,8 @@ fn named_stencil_capture_masks_another_camera_and_reuses_the_output() -> TestRes
         masked[0][0] > 150 && masked[1][2] > masked[1][0] + 90,
         "{masked:?}"
     );
-    assert_eq!(first[..3], [4, 480 * 288 * 52, 1]);
+    assert_eq!(first[..3], [4, 480 * 288 * 52, 0]);
+    assert_eq!(first[5], 1);
     assert_eq!(
         draw()?.1,
         first,
@@ -39994,7 +42145,14 @@ fn named_stencil_capture_masks_another_camera_and_reuses_the_output() -> TestRes
     let background = [outside[0], masked[1]];
     assert_eq!(
         changed,
-        [first[0] + 1, first[1], first[2] + 1, first[3], first[4]]
+        [
+            first[0] + 1,
+            first[1],
+            first[2],
+            first[3],
+            first[4],
+            first[5] + 1
+        ]
     );
 
     app.set_stencil_read_ref(3);
@@ -40017,9 +42175,10 @@ fn named_stencil_capture_masks_another_camera_and_reuses_the_output() -> TestRes
         [
             before_fail[0] + 2,
             before_fail[1],
-            before_fail[2] + 1,
+            before_fail[2],
             before_fail[3],
-            before_fail[4]
+            before_fail[4],
+            before_fail[5] + 1,
         ]
     );
 
@@ -40716,7 +42875,7 @@ fn capture_mrt_schedules_upstream_reads_without_merging_dependent_outputs() -> T
                   background: &str,
                   source: &str,
                   mask: bool|
-     -> TestResult<(Vec<u8>, [u64; 5])> {
+     -> TestResult<(Vec<u8>, [u64; 6])> {
         let dynamic = program.create("CaptureCompositeDemo")?;
         let mut app = CaptureCompositeDemo::new();
         app.set_offscreen_composition(true);
@@ -40766,6 +42925,7 @@ fn capture_mrt_schedules_upstream_reads_without_merging_dependent_outputs() -> T
                 stats.scene_capture_composite_draws,
                 stats.scene_capture_feedback_edges,
                 stats.scene_capture_stencil_copies,
+                stats.scene_capture_stencil_reuses,
             ]
         };
         let work = counts(&gpu);
@@ -40791,8 +42951,8 @@ fn capture_mrt_schedules_upstream_reads_without_merging_dependent_outputs() -> T
             separate == combined,
             "visible result for {background} {source} {mask}"
         );
-        assert_eq!(a, [split, 0, seeded, feedback, if mask { 3 } else { 0 }]);
-        assert_eq!(b, [joined, 1, seeded, feedback, u64::from(mask)]);
+        assert_eq!(a, [split, 0, seeded, feedback, 0, if mask { 3 } else { 0 }]);
+        assert_eq!(b, [joined, 1, seeded, feedback, 0, u64::from(mask)]);
         if background == "accent" {
             assert!(
                 sample(&combined, 50, 144, 1) > 180,
@@ -40806,6 +42966,147 @@ fn capture_mrt_schedules_upstream_reads_without_merging_dependent_outputs() -> T
             );
         }
     }
+    Ok(())
+}
+
+#[test]
+fn loader_subscene_follows_component_lifetime_and_input_bindings() -> TestResult {
+    use loader_subscene_ui::LoaderSubsceneDemo;
+    use std::time::{Duration, Instant};
+    use xrack_renderer_femtovg::RenderDevice;
+
+    const SOURCE: &str = "examples/puzzle3d/loader_subscene.xr";
+    let source = std::fs::read_to_string(SOURCE)?;
+    let prepared = xrack_compiler::prepare_preview(&source, SOURCE, Default::default())?;
+    let (program, _) = xrack_interpreter::Program::from_module_with_file_resources(
+        &prepared.module,
+        SOURCE,
+        None,
+    )?;
+    let dynamic = program.create("LoaderSubsceneDemo")?;
+    let app = LoaderSubsceneDemo::new();
+    let weak = app.as_weak();
+    let mut aot = PreviewScene::new(Box::new(app));
+    let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
+    let mut app = weak.upgrade().ok_or("missing loader demo")?;
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut preview_gpu = Renderer::with_device(device)?;
+    let center = |png: &[u8]| -> TestResult<[u8; 4]> {
+        let image = xrack_assets::decode_png(png)?;
+        let offset = (93 * image.size[0] as usize + 160) * 4;
+        Ok(image.rgba[offset..offset + 4].try_into()?)
+    };
+    let empty = {
+        let left = aot.render_animated(&mut gpu)?;
+        let right = interpreted.render_animated(&mut preview_gpu)?;
+        assert!(left == right, "initial pending loader frames differ");
+        assert_eq!(app.get_state(), "loading");
+        assert_eq!(dynamic.get("state")?, Value::String("loading".into()));
+        assert!(!app.get_hit());
+        assert_eq!(dynamic.get("hit")?, Value::Bool(false));
+        center(left)?
+    };
+    // Each loader has a per-frame time budget. Compare the completed scenes
+    // once both backends have mounted, even if one needs an extra frame.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mounted = loop {
+        let left = aot.render_animated(&mut gpu)?;
+        let right = interpreted.render_animated(&mut preview_gpu)?;
+        let aot_ready = app.get_state() == "ready";
+        let interpreter_ready = dynamic.get("state")? == Value::String("ready".into());
+        if aot_ready && interpreter_ready {
+            assert!(left == right, "completed loader frames differ");
+            break center(left)?;
+        }
+        if !aot_ready {
+            assert_eq!(center(left)?, empty);
+            assert!(!app.get_hit());
+        }
+        if !interpreter_ready {
+            assert_eq!(center(right)?, empty);
+            assert_eq!(dynamic.get("hit")?, Value::Bool(false));
+        }
+        assert!(
+            Instant::now() < deadline,
+            "local subscenes never finished loading"
+        );
+    };
+    assert_ne!(mounted, empty);
+    assert!(app.get_hit());
+    assert_eq!(dynamic.get("hit")?, Value::Bool(true));
+    assert_eq!(app.get_loads(), 1);
+    assert_eq!(dynamic.get("loads")?, Value::Int(1));
+    {
+        let mut draw = |app: &LoaderSubsceneDemo| -> TestResult<_> {
+            let left = aot.render_animated(&mut gpu)?;
+            let right = interpreted.render_animated(&mut preview_gpu)?;
+            assert!(left == right, "AOT and interpreter loader frames differ");
+            assert_eq!(dynamic.get("state")?, Value::String(app.get_state().into()));
+            assert_eq!(dynamic.get("hit")?, Value::Bool(app.get_hit()));
+            assert_eq!(dynamic.get("loads")?, Value::Int(app.get_loads()));
+            center(left)
+        };
+
+        app.set_offset(4.0);
+        dynamic.set("offset", Value::Float(4.0))?;
+        assert_eq!(draw(&app)?, empty);
+        assert!(!app.get_hit());
+        assert_eq!(app.get_loads(), 1);
+        app.set_offset(0.0);
+        dynamic.set("offset", Value::Float(0.0))?;
+        assert_eq!(draw(&app)?, mounted);
+
+        app.set_selected_chunk("sphere".into());
+        dynamic.set("selected-chunk", Value::String("sphere".into()))?;
+        assert_eq!(draw(&app)?, empty);
+        assert!(
+            !app.get_hit(),
+            "a new pending source must not return the outgoing scene"
+        );
+        app.set_enabled_scene(false);
+        dynamic.set("enabled-scene", Value::Bool(false))?;
+        for _ in 0..3 {
+            assert_eq!(draw(&app)?, empty);
+        }
+        assert_eq!(app.get_state(), "null");
+        assert_eq!(app.get_loads(), 1);
+
+        app.set_deferred(false);
+        dynamic.set("deferred", Value::Bool(false))?;
+        app.set_selected_chunk("private-source".into());
+        dynamic.set("selected-chunk", Value::String("private-source".into()))?;
+        app.set_enabled_scene(true);
+        dynamic.set("enabled-scene", Value::Bool(true))?;
+        assert_eq!(draw(&app)?, empty);
+        assert_eq!(app.get_state(), "ready");
+        assert!(!app.get_hit(), "private scene properties are not exported");
+    }
+    xrack_interpreter::install_external_loader();
+    let url = format!("{}#SceneDepot", std::fs::canonicalize(SOURCE)?.display());
+    app.set_external_url(url.clone().into());
+    dynamic.set("external-url", Value::String(url))?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        aot.render_animated(&mut gpu)?;
+        interpreted.render_animated(&mut preview_gpu)?;
+        if app.get_hit() && dynamic.get("hit")? == Value::Bool(true) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "external subscene never mounted");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let left = aot.render_animated(&mut gpu)?;
+    assert!(left == interpreted.render_animated(&mut preview_gpu)?);
+    assert_eq!(app.get_state(), "ready");
+    app.set_enabled_scene(false);
+    dynamic.set("enabled-scene", Value::Bool(false))?;
+    assert!(aot.render_animated(&mut gpu)? == interpreted.render_animated(&mut preview_gpu)?);
+    assert!(!app.get_hit());
+    assert_eq!(dynamic.get("hit")?, Value::Bool(false));
     Ok(())
 }
 
@@ -40893,6 +43194,251 @@ fn fragment_keys_survive_reorder_and_keep_repeated_subtrees_separate() -> TestRe
     });
     assert_eq!(aot.component().get_selected_row(), -1);
     assert_eq!(instance.get("selected-row")?, Value::Int(-1));
+    Ok(())
+}
+
+#[test]
+fn repeated_placement_rows_keep_selection_and_render_in_both_backends() -> TestResult {
+    use scene3d_model_ui::{FragmentPlacement, RepeatedPlacementScene};
+    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_runtime::{Point3D, RecordValue};
+
+    const SOURCE: &str = "tests/scene3d_model.xr";
+    let preview = xrack_compiler::prepare_preview(
+        include_str!("scene3d_model.xr"),
+        SOURCE,
+        Default::default(),
+    )?;
+    let (program, _) =
+        xrack_interpreter::Program::from_module_with_file_resources(&preview.module, SOURCE, None)?;
+    let dynamic = program.create("RepeatedPlacementScene")?;
+    let mut app = RepeatedPlacementScene::new();
+    let rows = VecModel::from(app.get_placements());
+    app.bind_model_placements(rows.clone());
+    let Value::RecordList(dynamic_rows) = dynamic.get("placements")? else {
+        return Err("missing interpreted placement rows".into());
+    };
+    let weak = app.as_weak();
+    let mut rendered = PreviewScene::new(Box::new(app));
+    let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
+    let mut app = weak.upgrade().ok_or("missing AOT component")?;
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut preview_gpu = Renderer::with_device(device)?;
+    let mut draw = || -> TestResult<Vec<u8>> {
+        let aot = rendered.render_animated(&mut gpu)?.to_vec();
+        assert!(
+            aot == interpreted.render_animated(&mut preview_gpu)?,
+            "repeated frames differ"
+        );
+        Ok(aot)
+    };
+    let start = draw()?;
+    assert!(!app.get_first_reference().is_empty());
+    assert_eq!(app.get_picked(), app.get_first_reference());
+    assert_eq!(dynamic.get("picked")?, dynamic.get("first-reference")?);
+    app.set_selection(app.get_child_reference());
+    dynamic.set("selection", dynamic.get("child-reference")?)?;
+    let check = |app: &RepeatedPlacementScene, row, x| -> TestResult {
+        assert_eq!(app.get_selected_row(), row);
+        assert_eq!(dynamic.get("selected-row")?, Value::Int(row));
+        assert_eq!(app.get_selected_x(), x);
+        assert_eq!(dynamic.get("selected-x")?, Value::Float(x));
+        Ok(())
+    };
+    check(&app, 1, 0.0)?;
+
+    assert!(rows.move_row(0, 1));
+    assert!(dynamic_rows.model().move_row(0, 1));
+    check(&app, 3, 0.0)?;
+    assert!(
+        start == draw()?,
+        "reordering independent objects changed the frame"
+    );
+
+    let replacement = |x| FragmentPlacement {
+        position: Point3D::new(x, 0.0, 0.0),
+    };
+    let record = |x| {
+        RecordValue::new(
+            "FragmentPlacement",
+            [("position".into(), Value::Point3D(Point3D::new(x, 0.0, 0.0)))]
+                .into_iter()
+                .collect(),
+        )
+    };
+    assert!(rows.insert(0, replacement(-2.0)));
+    assert!(dynamic_rows.model().insert(0, record(-2.0)));
+    check(&app, 5, 0.0)?;
+    assert!(rows.set_row(2, replacement(5.0)));
+    assert!(dynamic_rows.model().set_row(2, record(5.0)));
+    check(&app, 5, 5.0)?;
+    assert!(
+        start != draw()?,
+        "edited placement did not move in the frame"
+    );
+    assert!(app.get_picked().is_empty());
+    assert_eq!(dynamic.get("picked")?, Value::String(String::new()));
+    assert!(rows.remove(2).is_some());
+    assert!(dynamic_rows.model().remove(2).is_some());
+    check(&app, -1, 999.0)?;
+
+    app.set_use_names(true);
+    dynamic.set("use-names", Value::Bool(true))?;
+    let mut named = app.get_named_placements();
+    let initial_name = dynamic.get("first-reference")?;
+    app.set_selection(app.get_first_reference());
+    dynamic.set("selection", initial_name.clone())?;
+    check(&app, 0, 0.0)?;
+    named[0].active = false;
+    app.set_named_placements(named.clone());
+    let Value::RecordList(named_rows) = dynamic.get("named-placements")? else {
+        return Err("missing interpreted named placement rows".into());
+    };
+    let named_row = named_rows.model().row(0).ok_or("missing named placement")?;
+    let disabled = named_row
+        .with_field(&["active".into()], Value::Bool(false))
+        .ok_or("missing active field")?;
+    assert!(named_rows.model().set_row(0, disabled));
+    check(&app, -1, 999.0)?;
+    let empty = draw()?;
+    named[0].active = true;
+    app.set_named_placements(named);
+    assert!(named_rows.model().set_row(0, named_row));
+    check(&app, 0, 0.0)?;
+    assert_eq!(dynamic.get("first-reference")?, initial_name);
+    assert!(empty != draw()?, "reactivated placement did not render");
+    Ok(())
+}
+
+#[test]
+fn window_texture_preloads_share_the_render_cache_in_both_backends() -> TestResult {
+    use resource_preload_ui::TexturePreloadDemo;
+    use xrack_renderer_femtovg::RenderDevice;
+
+    const NAME: &str = "examples/puzzle3d/resource_preload.xr";
+    let source = std::fs::read_to_string(NAME)?;
+    let preview = xrack_compiler::prepare_preview(&source, NAME, Default::default())?;
+    let (program, _) =
+        xrack_interpreter::Program::from_module_with_file_resources(&preview.module, NAME, None)?;
+    let dynamic = program.create("TexturePreloadDemo")?;
+    let app = TexturePreloadDemo::new();
+    let weak = app.as_weak();
+    let mut aot = PreviewScene::new(Box::new(app));
+    let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let (mut gpu, mut other) = (
+        Renderer::with_device(device.clone())?,
+        Renderer::with_device(device)?,
+    );
+    let mut app = weak.upgrade().ok_or("missing texture preload demo")?;
+    app.set_warm_geometry(true);
+    dynamic.set("warm-geometry", true.into())?;
+
+    assert!(!app.get_ready());
+    assert_eq!(dynamic.get("ready")?, Value::Bool(false));
+    assert_eq!(
+        aot.render_animated(&mut gpu)?,
+        interpreted.render_animated(&mut other)?
+    );
+    for renderer in [&gpu, &other] {
+        let stats = renderer.scene_draw_stats();
+        assert_eq!(stats.preloaded_meshes, 1);
+        assert_eq!(
+            (stats.preloaded_textures, stats.scene_image_uploads),
+            (1, 1)
+        );
+        assert_eq!(stats.viewport_renders, 0);
+    }
+    assert!(!app.get_ready());
+    assert_eq!(dynamic.get("ready")?, Value::Bool(false));
+
+    // Replace the pending generated image before it reaches the upload queue.
+    app.set_alternate(true);
+    dynamic.set("alternate", true.into())?;
+    assert_eq!(
+        aot.render_animated(&mut gpu)?,
+        interpreted.render_animated(&mut other)?
+    );
+    for renderer in [&gpu, &other] {
+        let stats = renderer.scene_draw_stats();
+        assert_eq!((stats.preloaded_meshes, stats.preloaded_textures), (1, 3));
+    }
+    assert!(!app.get_ready());
+    assert_eq!(dynamic.get("ready")?, Value::Bool(false));
+    assert_eq!(
+        aot.render_animated(&mut gpu)?,
+        interpreted.render_animated(&mut other)?
+    );
+    for renderer in [&gpu, &other] {
+        let stats = renderer.scene_draw_stats();
+        assert_eq!(
+            (stats.preloaded_textures, stats.scene_image_uploads),
+            (4, 4)
+        );
+        assert_eq!(stats.viewport_renders, 0);
+    }
+    assert!(app.get_ready());
+    assert_eq!(dynamic.get("ready")?, Value::Bool(true));
+
+    // Both RGBA resources and the cubemap must use the same allocations as the effects.
+    app.set_show_textures(true);
+    dynamic.set("show-textures", true.into())?;
+    for flat in [false, true] {
+        app.set_flat(flat);
+        dynamic.set("flat", flat.into())?;
+        let rendered = aot.render_animated(&mut gpu)?.to_vec();
+        assert_eq!(rendered, interpreted.render_animated(&mut other)?);
+        let raster = xrack_assets::decode_png(&rendered)?;
+        let center = |x: usize| raster.rgba.as_chunks::<4>().0[82 * 360 + x];
+        let [_, green, blue, _] = center(180);
+        assert!(green > 120 && blue > 120, "missing generated 2D texture");
+        let [red, green, _, _] = center(300);
+        assert!(green > red.saturating_add(60), "missing volume texture");
+        assert_ne!(center(60), [0x18, 0x25, 0x35, 0xff], "missing file texture");
+        assert_eq!(gpu.scene_draw_stats().scene_image_uploads, 4);
+        assert_eq!(other.scene_draw_stats().scene_image_uploads, 4);
+    }
+
+    assert!(app.get_viewports_ready());
+    assert_eq!(dynamic.get("viewports-ready")?, Value::Bool(true));
+    for _ in 0..2 {
+        assert_eq!(
+            aot.render_animated(&mut gpu)?,
+            interpreted.render_animated(&mut other)?
+        );
+    }
+    assert!(!gpu.needs_redraw() && !other.needs_redraw());
+
+    app.set_show_textures(false);
+    dynamic.set("show-textures", false.into())?;
+    app.set_warm(false);
+    dynamic.set("warm", false.into())?;
+    assert_eq!(
+        aot.render_animated(&mut gpu)?,
+        interpreted.render_animated(&mut other)?
+    );
+    assert!(!app.get_ready());
+    assert_eq!(dynamic.get("ready")?, Value::Bool(false));
+
+    // The superseded image was never uploaded. Requesting it now uploads once.
+    app.set_alternate(false);
+    app.set_warm(true);
+    dynamic.set("alternate", false.into())?;
+    dynamic.set("warm", true.into())?;
+    assert_eq!(
+        aot.render_animated(&mut gpu)?,
+        interpreted.render_animated(&mut other)?
+    );
+    assert_eq!(gpu.scene_draw_stats().preloaded_textures, 5);
+    assert_eq!(other.scene_draw_stats().preloaded_textures, 5);
+    assert!(app.get_ready());
     Ok(())
 }
 

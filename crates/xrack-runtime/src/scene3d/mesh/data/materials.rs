@@ -1,20 +1,11 @@
-//! Material assignment, draw coverage, and cached capture variants.
+//! Material assignment, named slots, and cached render metadata.
 
-use crate::Color;
-use std::{
-    collections::VecDeque,
-    ops::Range,
-    sync::{Arc, Mutex, OnceLock, Weak},
-};
+use std::sync::{Arc, OnceLock};
 
 use super::{Mesh3D, MeshData, MeshGeometry, Primitive};
-use crate::scene3d::{
-    effect::CaptureRenderables,
-    mesh::material::{
-        MeshAlphaMode, MeshCullMode, MeshDepthDraw, MeshLighting, MeshMaterial, MeshMaterialSlot,
-        MeshPart, MeshPbr, MeshShader, MeshTopology, SceneAppearance, SceneItemTexture,
-        SceneMaterial,
-    },
+use crate::scene3d::mesh::material::{
+    MeshAlphaMode, MeshCullMode, MeshDepthDraw, MeshLighting, MeshMaterial, MeshMaterialSlot,
+    MeshPart, MeshPbr, MeshShader, MeshTopology, SceneAppearance, SceneItemTexture,
 };
 
 impl MeshData {
@@ -69,16 +60,6 @@ impl MeshData {
     #[doc(hidden)]
     pub fn uses_capture_positions(&self) -> bool {
         self.capture_positions
-    }
-
-    #[doc(hidden)]
-    pub fn wide_points(&self) -> Option<&Arc<[Range<usize>]>> {
-        self.wide_points.as_ref()
-    }
-
-    #[doc(hidden)]
-    pub fn wide_lines(&self) -> Option<&Arc<[Range<usize>]>> {
-        self.wide_lines.as_ref()
     }
 
     pub(super) fn with_materials(
@@ -148,6 +129,12 @@ impl MeshData {
             model_blend: None,
             material_slots: Arc::from([]),
             slot_selectors: Default::default(),
+            has_material_probe: materials.iter().any(|material| {
+                material
+                    .pbr
+                    .as_ref()
+                    .is_some_and(|pbr| pbr.light_probe.is_some())
+            }),
             uses_base_items: materials.iter().any(|material| {
                 material.base_item.is_some()
                     || material
@@ -228,7 +215,7 @@ impl MeshData {
     }
 }
 
-fn default_mesh_material() -> MeshMaterial {
+pub(super) fn default_mesh_material() -> MeshMaterial {
     MeshMaterial {
         point_size: 1.0,
         line_width: 1.0,
@@ -261,88 +248,6 @@ pub(super) fn model_blend_primitive_materials() -> &'static Arc<[MeshMaterial]> 
     })
 }
 
-#[derive(Debug)]
-#[doc(hidden)]
-pub struct CaptureMaterial {
-    style: SceneMaterial,
-    replacement: Arc<[MeshMaterial]>,
-    meshes: Mutex<VecDeque<CaptureMesh>>,
-}
-
-#[derive(Debug)]
-struct CaptureMesh {
-    source: Weak<MeshData>,
-    filter: CaptureRenderables,
-    mesh: Option<Mesh3D>,
-}
-
-impl PartialEq for CaptureMaterial {
-    fn eq(&self, other: &Self) -> bool {
-        self.style == other.style
-    }
-}
-
-impl CaptureMaterial {
-    pub(crate) fn new(style: SceneMaterial) -> Arc<Self> {
-        let replacement = Arc::from([style.prepare(&default_mesh_material())]);
-        Arc::new(Self {
-            style,
-            replacement,
-            meshes: Mutex::default(),
-        })
-    }
-
-    pub fn material(&self) -> &MeshMaterial {
-        &self.replacement[0]
-    }
-
-    pub fn project(&self, mesh: &Mesh3D, filter: CaptureRenderables) -> Option<Mesh3D> {
-        let source = mesh.material_source()?;
-        let mut meshes = self
-            .meshes
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(index) = meshes.iter().position(|entry| {
-            entry.source.as_ptr() == Arc::as_ptr(source) && entry.filter == filter
-        }) && let Some(entry) = meshes.remove(index)
-        {
-            let mesh = entry.mesh.clone();
-            meshes.push_front(entry);
-            return mesh;
-        }
-        let mut geometry = source.geometry.as_ref().clone();
-        let sections = geometry
-            .parts
-            .drain(..)
-            .zip(geometry.part_centers.drain(..))
-            .filter(|(part, _)| filter.includes(source.materials[part.material].is_blended()))
-            .map(|(mut part, center)| {
-                part.material = 0;
-                (part, center)
-            });
-        let (parts, centers): (Vec<_>, Vec<_>) = sections.unzip();
-        let mesh = (!parts.is_empty()).then(|| {
-            geometry.parts = parts;
-            geometry.part_centers = centers;
-            geometry.pick_tree = OnceLock::new();
-            geometry.raster_tree = OnceLock::new();
-            let mut data =
-                MeshData::with_materials(Arc::new(geometry), self.replacement.clone(), None);
-            data.model_blend.clone_from(&source.model_blend);
-            data.derivative_normals = vec![self.style.overrides_normal_texture()];
-            Mesh3D::Imported(Arc::new(data))
-        });
-        meshes.retain(|entry| entry.source.strong_count() > 0);
-        meshes.truncate(63);
-        meshes.push_front(CaptureMesh {
-            source: Arc::downgrade(source),
-            filter,
-            mesh: mesh.clone(),
-        });
-        mesh
-    }
-}
-
 impl Mesh3D {
     pub(in crate::scene3d) fn material_source(&self) -> Option<&Arc<MeshData>> {
         let builtin = |mesh: &Mesh3D| {
@@ -370,170 +275,6 @@ impl Mesh3D {
             Self::Sphere => SPHERE.get_or_init(|| builtin(self)).as_ref(),
             Self::Imported(data) => Some(data),
         }
-    }
-
-    pub(crate) fn styled(self, style: Option<&Arc<SceneAppearance>>) -> Self {
-        let Some(style) = style else {
-            return self;
-        };
-        let Some(source) = self.material_source() else {
-            return self;
-        };
-        let mut changed = false;
-        let mut derivative_normals = Vec::with_capacity(source.materials.len());
-        let materials = source
-            .materials
-            .iter()
-            .enumerate()
-            .map(|(index, material)| {
-                let style = style
-                    .styles(source.material_slots.get(index), index)
-                    .cloned()
-                    .reduce(|mut before, later| {
-                        before.overlay(&later);
-                        before
-                    });
-                let Some(resolved) = style else {
-                    derivative_normals.push(false);
-                    return material.clone();
-                };
-                changed = true;
-                let prepared = resolved.prepare(material);
-                let authored_basis = source.authored_tangents
-                    && prepared
-                        .pbr
-                        .as_ref()
-                        .and_then(MeshPbr::tangent_normal_map)
-                        .is_some_and(|map| {
-                            let texture = &map.texture;
-                            texture.uv_slot == 0
-                                && texture.transform.map_linear([1.0, 0.0]) == [1.0, 0.0]
-                                && texture.transform.map_linear([0.0, 1.0]) == [0.0, 1.0]
-                        });
-                derivative_normals.push(resolved.overrides_normal_texture() && !authored_basis);
-                prepared
-            })
-            .collect();
-        if !changed {
-            return self;
-        }
-        let mut result =
-            MeshData::with_materials(source.geometry.clone(), materials, Some(style.clone()));
-        result.source_materials = Some(source.materials.clone());
-        result.model_blend.clone_from(&source.model_blend);
-        result.derivative_normals = derivative_normals;
-        result.material_slots = source.material_slots.clone();
-        Self::Imported(Arc::new(result))
-    }
-
-    pub(in crate::scene3d) fn with_particle_tint(self, tint: Color) -> Option<Self> {
-        if tint.0 == 0xffffffff {
-            return Some(self);
-        }
-        let source = self.material_source()?;
-        let [r, g, b] = crate::scene3d::lighting::linear_color(tint);
-        let rgba = [r, g, b, f32::from(tint.0 as u8) / 255.0];
-        let materials = source
-            .materials
-            .iter()
-            .cloned()
-            .map(|mut material| {
-                for (value, scale) in material.base_color.iter_mut().zip(rgba) {
-                    *value *= scale;
-                }
-                material
-            })
-            .collect();
-        let mut result = MeshData::with_materials(source.geometry.clone(), materials, None);
-        result
-            .derivative_normals
-            .clone_from(&source.derivative_normals);
-        result.material_slots = source.material_slots.clone();
-        Some(Self::Imported(Arc::new(result)))
-    }
-
-    pub(in crate::scene3d) fn with_particle_basis(
-        mut self,
-        binormals: Vec<super::MeshTangent>,
-        source: &MeshData,
-    ) -> Option<Self> {
-        let Self::Imported(data) = &mut self else {
-            return None;
-        };
-        let data = Arc::get_mut(data)?;
-        data.derivative_normals
-            .clone_from(&source.derivative_normals);
-        if !binormals.is_empty() {
-            let geometry = Arc::get_mut(&mut data.geometry)?;
-            let streams = Arc::get_mut(&mut geometry.streams)?;
-            if streams.tangents.len() != streams.vertices.len()
-                || binormals.len() != streams.vertices.len()
-            {
-                return None;
-            }
-            streams.binormals = binormals;
-            streams.invalidate_indices();
-        }
-        Some(self)
-    }
-
-    pub(crate) fn with_instance_blending(self) -> Self {
-        let builtin = matches!(self, Self::Box | Self::Sphere);
-        let Some(source) = self.material_source() else {
-            return self;
-        };
-        if source.materials.iter().all(|material| {
-            matches!(
-                material.effective_alpha_mode(),
-                MeshAlphaMode::Blend | MeshAlphaMode::InstanceBlend { .. }
-            )
-        }) {
-            return self;
-        }
-        let materials = source
-            .materials
-            .iter()
-            .cloned()
-            .map(|mut material| {
-                material.alpha_mode = match material.alpha_mode {
-                    MeshAlphaMode::Default => MeshAlphaMode::InstanceBlend {
-                        cutoff: None,
-                        builtin: false,
-                        source_alpha: true,
-                    },
-                    MeshAlphaMode::Opaque => MeshAlphaMode::InstanceBlend {
-                        cutoff: None,
-                        builtin,
-                        source_alpha: false,
-                    },
-                    MeshAlphaMode::Mask(cutoff) => MeshAlphaMode::InstanceBlend {
-                        cutoff: Some(cutoff),
-                        builtin,
-                        source_alpha: false,
-                    },
-                    mode => mode,
-                };
-                if builtin {
-                    material.pbr = None;
-                    material.cull_mode = MeshCullMode::None;
-                }
-                material
-            })
-            .collect();
-        let mut mesh =
-            MeshData::with_materials(source.geometry.clone(), materials, source.authored.clone());
-        mesh.model_blend.clone_from(&source.model_blend);
-        mesh.derivative_normals
-            .clone_from(&source.derivative_normals);
-        mesh.material_slots = source.material_slots.clone();
-        mesh.source_materials = Some(
-            source
-                .source_materials
-                .as_ref()
-                .unwrap_or(&source.materials)
-                .clone(),
-        );
-        Self::Imported(Arc::new(mesh))
     }
 
     #[doc(hidden)]
@@ -575,6 +316,11 @@ impl Mesh3D {
         matches!(self, Self::Imported(mesh) if mesh.uses_base_items())
     }
 
+    #[doc(hidden)]
+    pub fn has_material_probe(&self) -> bool {
+        matches!(self, Self::Imported(mesh) if mesh.has_material_probe)
+    }
+
     pub fn materials(&self) -> &[MeshMaterial] {
         match self {
             Self::Imported(mesh) => &mesh.materials,
@@ -587,124 +333,5 @@ impl Mesh3D {
     pub fn uses_vertex_tangents(&self, material: usize) -> bool {
         matches!(self, Self::Imported(mesh) if !mesh.tangents.is_empty()
             && !mesh.derivative_normals.get(material).copied().unwrap_or(false))
-    }
-
-    pub fn transmission_blur(&self) -> Option<f32> {
-        match self {
-            Self::Imported(mesh) => mesh.transmission_blur,
-            _ => None,
-        }
-    }
-
-    pub fn has_volume(&self) -> bool {
-        matches!(self, Self::Imported(mesh) if mesh.has_volume)
-    }
-
-    pub fn has_depth_writing_transmission(&self) -> bool {
-        matches!(self, Self::Imported(mesh) if mesh.has_depth_writing_transmission)
-    }
-
-    #[doc(hidden)]
-    pub fn shader_displacement(&self) -> f32 {
-        match self {
-            Self::Imported(mesh) => mesh.shader_displacement,
-            _ => 0.0,
-        }
-    }
-
-    /// Geometry and material state used by the scene's depth-only passes.
-    #[doc(hidden)]
-    pub fn same_shadow_mesh(&self, other: &Self) -> bool {
-        self == other
-            || match (self, other) {
-                (Self::Imported(a), Self::Imported(b)) => {
-                    Arc::ptr_eq(a.vertex_streams(), b.vertex_streams())
-                        && a.model_blend == b.model_blend
-                        && a.parts.len() == b.parts.len()
-                        && a.parts.iter().zip(&b.parts).all(|(left, right)| {
-                            let before = &a.materials[left.material];
-                            let after = &b.materials[right.material];
-                            let same_size = match left.topology {
-                                MeshTopology::Triangles => true,
-                                MeshTopology::Points => before.point_size == after.point_size,
-                                MeshTopology::Lines => before.line_width == after.line_width,
-                            };
-                            left.vertices == right.vertices
-                                && left.topology == right.topology
-                                && same_size
-                                && before.same_shadow_surface(after)
-                        })
-                }
-                _ => false,
-            }
-    }
-
-    #[doc(hidden)]
-    pub fn has_auxiliary_depth(&self) -> bool {
-        match self {
-            Self::Imported(mesh) => mesh.has_auxiliary_depth,
-            _ => true,
-        }
-    }
-
-    #[doc(hidden)]
-    pub fn has_opaque_depth_prepass(&self) -> bool {
-        match self {
-            Self::Imported(mesh) => mesh.has_opaque_depth_prepass,
-            _ => true,
-        }
-    }
-
-    #[doc(hidden)]
-    pub fn depth_participation(&self) -> ([bool; 2], bool) {
-        match self {
-            Self::Imported(mesh) => (mesh.depth_prepasses, mesh.blended_depth),
-            _ => ([false; 2], false),
-        }
-    }
-
-    pub fn has_opaque_parts(&self) -> bool {
-        match self {
-            Self::Imported(mesh) => mesh.has_opaque_parts,
-            _ => true,
-        }
-    }
-
-    /// Model-space bounds centers of the blend parts, in source order.
-    pub fn blended_parts(&self) -> &[(usize, [f32; 3])] {
-        match self {
-            Self::Imported(mesh) => &mesh.blended_parts,
-            _ => &[],
-        }
-    }
-
-    pub fn sections(&self) -> impl Iterator<Item = (Range<usize>, Option<&MeshMaterial>)> {
-        self.sections_with_topology()
-            .map(|(_, vertices, material)| (vertices, material))
-    }
-
-    /// Sections with surface area, used by CPU geometry queries and lightmapping.
-    #[doc(hidden)]
-    pub fn triangle_sections(&self) -> impl Iterator<Item = (Range<usize>, Option<&MeshMaterial>)> {
-        self.sections_with_topology()
-            .filter_map(|(topology, vertices, material)| {
-                (topology == MeshTopology::Triangles).then_some((vertices, material))
-            })
-    }
-
-    fn sections_with_topology(
-        &self,
-    ) -> impl Iterator<Item = (MeshTopology, Range<usize>, Option<&MeshMaterial>)> {
-        let builtin = self
-            .parts()
-            .is_empty()
-            .then(|| (MeshTopology::Triangles, 0..self.vertices().len(), None));
-        builtin.into_iter().chain(self.parts().iter().map(|part| {
-            (
-                part.topology,
-                part.vertices.clone(),
-                Some(&self.materials()[part.material]),
-            )
-        }))
     }
 }

@@ -262,6 +262,10 @@ crate.annotation(
         "//bazel:femtovg_xrack_zzzzzzzzzzz_skip_blank_glyph_clears.patch",
         "//bazel:femtovg_xrack_zzzzzzzzzzzz_batch_short_word_clusters.patch",
         "//bazel:femtovg_xrack_zzzzzzzzzzzzz_prepare_window_text_pipelines.patch",
+        "//bazel:femtovg_xrack_zzzzzzzzzzzzzz_clipped_glyph_runs.patch",
+        "//bazel:femtovg_xrack_zzzzzzzzzzzzzzz_rounded_glyph_runs.patch",
+        "//bazel:femtovg_xrack_zzzzzzzzzzzzzzzz_rounded_image_tiles.patch",
+        "//bazel:femtovg_xrack_zzzzzzzzzzzzzzzzz_selection_advances.patch",
     ],
 )
 

@@ -1,12 +1,13 @@
 mod bake_cli;
+mod ui_test_cli;
 
 use clap::{Parser, ValueEnum};
 use proc_macro2::{Group, Ident, Spacing, TokenStream, TokenTree};
 use std::{fs, io, path::PathBuf, process::ExitCode};
 use xrack_compiler::{
-    CompilerError, check_document, compile_live_with_inputs, compile_with_inputs, export_mlir,
-    export_mlir_to, generate_document, generate_live_document, mlir, parse, parse_document,
-    semantic,
+    CompilerError, anchor_warning_messages, check_document, compile_cargo_with_warnings,
+    export_mlir, export_mlir_to, generate_document, generate_live_document, mlir, parse,
+    parse_document, semantic,
 };
 
 #[derive(Clone, Copy, Debug, Default, ValueEnum)]
@@ -35,6 +36,10 @@ enum Emit {
     Preview,
     /// Read saved source buffers as JSON on stdin and emit optimized MLIR and source paths.
     LiveModule,
+    /// Run a declarative UI test with the interpreter and print a JSON report.
+    UiTest,
+    /// Generate a Rust test with a compiled component for the same scenario.
+    UiTestRust,
 }
 
 #[derive(Debug, Parser)]
@@ -44,7 +49,7 @@ enum Emit {
     about = "Compile XRack UI files with ANTLR4 and MLIR"
 )]
 struct Args {
-    /// Source .xr file or offline lightmap samples for replay.
+    /// Source .xr file, UI test scenario, or offline lightmap samples.
     #[arg(value_name = "INPUT")]
     input: String,
 
@@ -90,9 +95,31 @@ struct Args {
     /// Declare an imported .xr file. May be supplied multiple times.
     #[arg(long = "source", value_name = "FILE")]
     sources: Vec<PathBuf>,
+
+    /// Component declaring the test in a .xr test file with several definitions.
+    #[arg(long)]
+    test_definition: Option<String>,
 }
 
 fn run(args: Args) -> Result<(), CompilerError> {
+    if matches!(args.emit, Emit::UiTest | Emit::UiTestRust) {
+        if args.check {
+            return Err(CompilerError::UiTest(
+                "--check does not run UI tests".into(),
+            ));
+        }
+        return ui_test_cli::run(
+            std::path::Path::new(&args.input),
+            matches!(args.emit, Emit::UiTestRust),
+            args.test_definition.as_deref(),
+            args.output,
+        );
+    }
+    if args.test_definition.is_some() {
+        return Err(CompilerError::UiTest(
+            "--test-definition requires UI test mode".into(),
+        ));
+    }
     if matches!(args.emit, Emit::LightmapsFromSamples) {
         if args.check
             || args.restrict_assets
@@ -181,12 +208,8 @@ fn run(args: Args) -> Result<(), CompilerError> {
         return bake_cli::run(&program, &args.bake, output);
     }
     if args.cargo {
-        let compile = if args.live_reload {
-            compile_live_with_inputs
-        } else {
-            compile_with_inputs
-        };
-        let (rust, inputs) = compile(&source, &args.input, sources, assets)?;
+        let (rust, inputs, warnings) =
+            compile_cargo_with_warnings(&source, &args.input, sources, assets, args.live_reload)?;
         let directives = inputs
             .iter()
             .map(|path| {
@@ -204,6 +227,9 @@ fn run(args: Args) -> Result<(), CompilerError> {
             rust
         };
         write_output(args.output, rust_source(rust))?;
+        for warning in warnings {
+            println!("cargo::warning={}", warning.replace(['\r', '\n'], " "));
+        }
         for path in directives {
             println!("cargo::rerun-if-changed={path}");
         }
@@ -215,7 +241,13 @@ fn run(args: Args) -> Result<(), CompilerError> {
         parse_document(&source, &args.input, sources)?
     };
     let text = match args.emit {
-        _ if args.check => return check_document(&doc, &args.input, assets),
+        _ if args.check => {
+            check_document(&doc, &args.input, assets)?;
+            for warning in anchor_warning_messages(&doc, &args.input) {
+                eprintln!("warning: {warning}");
+            }
+            return Ok(());
+        }
         Emit::Ast => serde_json::to_string_pretty(&doc)?,
         Emit::Hir => serde_json::to_string_pretty(&semantic::analyze(&doc).map_err(diagnostic)?)?,
         Emit::UpdatePlan => {
@@ -230,7 +262,9 @@ fn run(args: Args) -> Result<(), CompilerError> {
         | Emit::LiveModule
         | Emit::Package
         | Emit::Lightmaps
-        | Emit::LightmapsFromSamples => {
+        | Emit::LightmapsFromSamples
+        | Emit::UiTest
+        | Emit::UiTestRust => {
             unreachable!("handled before emitting text")
         }
         Emit::Rust => {
@@ -239,6 +273,11 @@ fn run(args: Args) -> Result<(), CompilerError> {
         }
         Emit::RustLive => rust_source(generate_live_document(&doc, &args.input, assets)?),
     };
+    if !matches!(args.emit, Emit::Ast) {
+        for warning in anchor_warning_messages(&doc, &args.input) {
+            eprintln!("warning: {warning}");
+        }
+    }
     write_output(args.output, text)
 }
 

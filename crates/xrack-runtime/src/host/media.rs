@@ -1,5 +1,9 @@
 //! Host-independent media state shared by compiled and interpreted components.
 
+mod spatial;
+
+pub use spatial::{SoundDistanceModel, SoundSpatial};
+
 use crate::{Node, Property, Value};
 use std::{
     cell::{Cell, RefCell},
@@ -142,6 +146,8 @@ pub trait MediaSession {
     fn command(&mut self, command: MediaCommand);
     fn set_volume(&mut self, volume: f64);
     fn configure(&mut self, _options: &MediaOptions) {}
+    /// Update a sound's routing without altering the current playback cursor.
+    fn set_sound_spatial(&mut self, _stereo_gains: Option<[f32; 2]>) {}
     fn sample(&mut self, now: Instant) -> MediaState;
     fn active(&self) -> bool;
 
@@ -332,6 +338,7 @@ impl MediaSlot {
             slot: self.clone(),
             path,
             sound_effect: false,
+            spatial: None,
             autoplay: node.boolean("autoplay", false),
             options: MediaOptions {
                 playback_rate: if rate.is_finite() {
@@ -365,6 +372,7 @@ impl MediaSlot {
             slot: self.clone(),
             path: local_source(file, source),
             sound_effect: true,
+            spatial: None,
             autoplay: false,
             volume: effective_volume(volume, muted),
             options: MediaOptions::default(),
@@ -394,6 +402,7 @@ pub struct MediaRegistration {
     slot: Rc<MediaSlot>,
     path: Option<PathBuf>,
     sound_effect: bool,
+    spatial: Option<[f32; 2]>,
     autoplay: bool,
     volume: f64,
     options: MediaOptions,
@@ -402,6 +411,11 @@ pub struct MediaRegistration {
 impl MediaRegistration {
     pub fn with_sound_loops(mut self, loops: i64) -> Self {
         self.options.loops = if loops == -1 { -1 } else { loops.max(1) };
+        self
+    }
+
+    pub fn with_sound_spatial(mut self, stereo_gains: Option<[f32; 2]>) -> Self {
+        self.spatial = stereo_gains;
         self
     }
 
@@ -426,6 +440,7 @@ impl PartialEq for MediaRegistration {
         Rc::ptr_eq(&self.slot, &other.slot)
             && self.path == other.path
             && self.sound_effect == other.sound_effect
+            && self.spatial == other.spatial
             && self.autoplay == other.autoplay
             && self.volume == other.volume
             && self.options == other.options
@@ -481,6 +496,9 @@ impl MediaQueue {
                                 Ok(mut session) => {
                                     state.status = MediaStatus::Loading;
                                     session.configure(&registration.options);
+                                    if registration.spatial.is_some() {
+                                        session.set_sound_spatial(registration.spatial);
+                                    }
                                     Some(session)
                                 }
                                 Err(error) => {
@@ -505,6 +523,11 @@ impl MediaQueue {
                 && let Some(session) = &mut entry.session
             {
                 session.configure(&registration.options);
+            }
+            if entry.registration.spatial != registration.spatial
+                && let Some(session) = &mut entry.session
+            {
+                session.set_sound_spatial(registration.spatial);
             }
             entry.registration = registration.clone();
             self.entries.insert(key, entry);

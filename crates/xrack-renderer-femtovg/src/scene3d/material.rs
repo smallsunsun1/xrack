@@ -19,7 +19,7 @@ use xrack_runtime::scene3d::{
 use super::{
     buffer,
     color_capture::{CaptureViews, SharedProjectionBuffers},
-    item_textures::ItemTextureViews,
+    item_textures::{ItemTextureViews, sampled_item},
 };
 
 pub(super) const MATERIAL_TEXTURES: u32 = 10;
@@ -107,6 +107,7 @@ fn shader_texture_flags(sampling: BufferSampling, encoding: u32) -> u32 {
         | (u32::from(sampling.mip_filter == Some(TextureFilter::Linear)) << 8)
         | (u32::from(sampling.min_filter == TextureFilter::Linear) << 9)
         | (sampling.anisotropy_bits() << 10)
+        | (wrap(sampling.wrap_w) << 14)
 }
 
 #[derive(Clone)]
@@ -120,6 +121,7 @@ pub(super) struct MaterialBindings {
     pub iridescent: bool,
     pub sheen: bool,
     pub reflection_map: Option<(wgpu::TextureView, wgpu::Sampler)>,
+    pub light_probe: Option<Arc<xrack_runtime::scene3d::EnvironmentProbe>>,
     shader: Option<(Arc<str>, usize)>,
     kinds: ShaderTextureKinds,
     program_layout: Option<wgpu::BindGroupLayout>,
@@ -206,6 +208,11 @@ struct UploadedImage {
     compressed: OnceCell<Option<UploadedTexture>>,
 }
 
+struct UploadedVolume {
+    owner: Weak<VolumeImage3D>,
+    variants: [Option<UploadedTexture>; 3],
+}
+
 type PackedInput<'a> = (&'a MeshTexture, TextureChannel);
 type PackedMapKey = (usize, u8, bool);
 type PackedBindingKey = ([Option<PackedMapKey>; 3], bool);
@@ -220,7 +227,7 @@ pub(super) struct Images {
     images: HashMap<usize, UploadedImage>,
     packed_maps: HashMap<PackedBindingKey, UploadedMaps>,
     cubemaps: HashMap<usize, (Weak<CubeTexture3D>, wgpu::TextureView)>,
-    volumes: HashMap<usize, (Weak<VolumeImage3D>, ImageViews)>,
+    volumes: HashMap<usize, UploadedVolume>,
     pub mip_levels_uploaded: u64,
     pub uploads: u64,
     pub block_bytes_uploaded: u64,
@@ -229,6 +236,32 @@ pub(super) struct Images {
 pub(super) type SharedImages = Rc<RefCell<Images>>;
 
 impl Images {
+    pub fn cached_textures(&self) -> impl Iterator<Item = &wgpu::Texture> {
+        self.images
+            .values()
+            .flat_map(|image| {
+                image
+                    .variants
+                    .iter()
+                    .flatten()
+                    .chain(image.compressed.get().and_then(Option::as_ref))
+            })
+            .chain(
+                self.volumes
+                    .values()
+                    .flat_map(|volume| volume.variants.iter().flatten()),
+            )
+            .map(|entry| entry.full.linear.texture())
+            .chain(self.cubemaps.values().map(|(_, view)| view.texture()))
+    }
+
+    pub fn packed_texture_bytes(&self) -> u64 {
+        self.packed_maps
+            .values()
+            .map(|entry| entry.buffer.size())
+            .sum()
+    }
+
     pub fn prune(&mut self) {
         self.packed_maps.retain(|_, maps| {
             maps.owners
@@ -241,7 +274,7 @@ impl Images {
         self.cubemaps
             .retain(|_, (owner, _)| owner.strong_count() != 0);
         self.volumes
-            .retain(|_, (owner, _)| owner.strong_count() != 0);
+            .retain(|_, volume| volume.owner.strong_count() != 0);
     }
 
     fn packed_map(
@@ -302,57 +335,81 @@ impl Images {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         volume: &EffectVolume,
+        sampling: BufferSampling,
     ) -> Option<wgpu::TextureView> {
-        let [width, height, depth_or_array_layers] = volume.image.size();
-        if [width, height, depth_or_array_layers].into_iter().max()?
-            > device.limits().max_texture_dimension_3d
-        {
+        let size = volume.image.size();
+        let side = size.into_iter().max()?;
+        if side > device.limits().max_texture_dimension_3d {
             return None;
         }
-        let (_, views) = self
+        let variants = &mut self
             .volumes
             .entry(Arc::as_ptr(&volume.image) as usize)
-            .or_insert_with(|| {
-                let size = wgpu::Extent3d {
-                    width,
-                    height,
-                    depth_or_array_layers,
-                };
-                let texture = device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("XRack shader volume"),
-                    size,
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D3,
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                    usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
-                    view_formats: &[wgpu::TextureFormat::Rgba8UnormSrgb],
-                });
+            .or_insert_with(|| UploadedVolume {
+                owner: Arc::downgrade(&volume.image),
+                variants: Default::default(),
+            })
+            .variants;
+        let mipmapped = side > 1 && sampling.mip_filter.is_some();
+        let slot = if mipmapped {
+            1 + volume.color.slot()
+        } else {
+            variants.iter().position(Option::is_some).unwrap_or(0)
+        };
+        let uploaded = variants[slot].get_or_insert_with(|| {
+            let extent = |[width, height, depth_or_array_layers]: [u32; 3]| wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers,
+            };
+            let mip_count = if mipmapped { side.ilog2() + 1 } else { 1 };
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("XRack shader volume"),
+                size: extent(size),
+                mip_level_count: mip_count,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D3,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[wgpu::TextureFormat::Rgba8UnormSrgb],
+            });
+            let write = |level, size: wgpu::Extent3d, bytes| {
                 queue.write_texture(
                     wgpu::TexelCopyTextureInfo {
                         texture: &texture,
-                        mip_level: 0,
+                        mip_level: level,
                         origin: wgpu::Origin3d::ZERO,
                         aspect: wgpu::TextureAspect::All,
                     },
-                    volume.image.rgba(),
+                    bytes,
                     wgpu::TexelCopyBufferLayout {
                         offset: 0,
-                        bytes_per_row: Some(width * 4),
-                        rows_per_image: Some(height),
+                        bytes_per_row: Some(size.width * 4),
+                        rows_per_image: Some(size.height),
                     },
                     size,
                 );
-                self.uploads += 1;
-                (
-                    Arc::downgrade(&volume.image),
-                    ImageViews::new(&texture, None),
-                )
-            });
-        Some(match volume.color {
-            TextureColorSpace::Linear => views.linear.clone(),
-            TextureColorSpace::Srgb => views.srgb.clone(),
-        })
+            };
+            write(0, extent(size), volume.image.rgba());
+            if mipmapped {
+                let mut mips = volume.image.prepare_mips(volume.color);
+                for (index, size) in volume.image.mip_extents().enumerate() {
+                    let size = extent(size);
+                    let count =
+                        (size.width * size.height * size.depth_or_array_layers * 4) as usize;
+                    let (pixels, remaining) = mips.split_at(count);
+                    write(1 + index as u32, size, pixels);
+                    mips = remaining;
+                }
+                self.mip_levels_uploaded += u64::from(mip_count - 1);
+            }
+            self.uploads += 1;
+            UploadedTexture {
+                full: ImageViews::new(&texture, None),
+                base: mipmapped.then(|| ImageViews::new(&texture, Some(1))),
+            }
+        });
+        Some(uploaded.view(volume.color, mipmapped))
     }
 
     pub fn cubemap_view(
@@ -703,7 +760,7 @@ impl Materials {
     ) -> MaterialBindings {
         let item = material
             .and_then(|material| material.base_item.as_deref())
-            .and_then(|item| Some((item, self.items.get(item.source())?.clone())));
+            .and_then(|item| Some((item, sampled_item(&self.items, item.source())?.clone())));
         let base_texture = material.and_then(|material| material.base_texture.as_ref());
         let pbr = material.and_then(|material| material.pbr.as_ref());
         let separate = pbr.and_then(|pbr| pbr.separate_surface_maps.as_deref());
@@ -746,7 +803,7 @@ impl Materials {
         let reflection = pbr.and_then(|pbr| pbr.specular_reflection.as_deref());
         let live_reflection = reflection
             .and_then(|reflection| reflection.item.as_deref())
-            .and_then(|item| Some((item, self.items.get(item.source())?.clone())));
+            .and_then(|item| Some((item, sampled_item(&self.items, item.source())?.clone())));
         let mut reflection_options = [0.0; 4];
         let mut reflection_uv = transform_words(TextureTransform::IDENTITY, 1);
         let reflection_map = if let Some((item, view)) = live_reflection {
@@ -1182,6 +1239,7 @@ impl Materials {
             iridescent: film.is_some(),
             sheen: sheen.is_some(),
             reflection_map,
+            light_probe: pbr.and_then(|pbr| pbr.light_probe.clone()),
             shader: shader.map(|shader| (shader.source.clone(), slots)),
             kinds,
             program_layout,
@@ -1282,18 +1340,32 @@ impl Materials {
                         (view, 0)
                     }
                     Some(ExternalTexture::Volume(volume)) if allow_nonplanar => {
-                        let Some(view) =
-                            self.images.borrow_mut().volume_view(device, queue, volume)
+                        let Some(view) = self
+                            .images
+                            .borrow_mut()
+                            .volume_view(device, queue, volume, sampling)
                         else {
                             return self.white.linear.clone();
                         };
                         kinds.volumes |= 1 << index;
                         (view, 0)
                     }
-                    Some(ExternalTexture::Item(name)) if let Some(item) = self.items.get(name) => (
-                        item.view.clone(),
-                        if item.linear_premultiplied { 1 } else { 2 },
-                    ),
+                    Some(ExternalTexture::Item(name))
+                        if let Some(item) = sampled_item(&self.items, name) =>
+                    {
+                        (
+                            item.view.clone(),
+                            if item.capture.as_ref().is_some_and(|(attachment, _)| {
+                                *attachment != CaptureAttachment::Color
+                            }) {
+                                0
+                            } else if item.linear_premultiplied {
+                                1
+                            } else {
+                                2
+                            },
+                        )
+                    }
                     Some(ExternalTexture::Capture(read))
                         if let Some(capture) = self.captures.get(read) =>
                     {

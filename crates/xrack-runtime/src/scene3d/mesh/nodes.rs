@@ -1,4 +1,4 @@
-use crate::{Point3D, VecModel, Vector3D};
+use crate::{Point3D, VecModel, Vector3D, scene3d::SceneMeshInputs};
 use nalgebra::Matrix4;
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -91,6 +91,25 @@ impl MeshNodeCatalog {
             paths,
             sources,
         })
+    }
+
+    pub(crate) fn resolve_overrides<T>(
+        &self,
+        edits: Vec<T>,
+        selector: impl Fn(&T) -> &str,
+        accepts: impl Fn(&MeshNode3D) -> bool,
+    ) -> Option<Arc<BTreeMap<u32, T>>> {
+        let edits: BTreeMap<_, _> = edits
+            .into_iter()
+            .filter_map(|edit| {
+                let node = self.nodes.get(self.selector_ordinal(selector(&edit))?)?;
+                if !accepts(node) {
+                    return None;
+                }
+                Some((u32::try_from(node.source_index).ok()?, edit))
+            })
+            .collect();
+        (!edits.is_empty()).then(|| Arc::new(edits))
     }
 
     pub fn entries(&self) -> &[MeshNode3D] {
@@ -236,4 +255,16 @@ impl MeshNodeCatalog {
         }
         Some(Self::new(nodes))
     }
+}
+
+#[doc(hidden)]
+pub fn prepare_imported_node_overrides<T: 'static, Edit>(
+    inputs: &SceneMeshInputs,
+    model: &VecModel<T>,
+    prepare: impl FnMut(&T) -> Edit,
+) -> Vec<Edit> {
+    inputs.remember(model);
+    model
+        .inspect_rows(0, super::animation::MAX_ANIMATION_NODES, prepare)
+        .1
 }

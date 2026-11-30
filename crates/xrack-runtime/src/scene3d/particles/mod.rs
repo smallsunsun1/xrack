@@ -8,7 +8,7 @@ pub(crate) mod points;
 pub(crate) mod surface;
 pub(crate) mod track;
 
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 use self::surface::ParticleSceneShape;
 
@@ -21,7 +21,10 @@ use crate::scene3d::particles::track::{
 use crate::scene3d::projection::SceneProjectionCache;
 use crate::{Color, Image, ImageAsset, ImageFormat, Node, RecordList, Value, VecModel, Vector3D};
 
-use super::{MAIN_LAYER, Mesh3D, MeshAsset, ParticleMeshSurface, Point3D};
+use super::{
+    MAIN_LAYER, Mesh3D, MeshAsset, ParticleMeshSurface, Point3D, SceneGeometry,
+    hierarchy::{MAX_NODES, SceneNodeAttachment},
+};
 
 pub const MAX_PARTICLE_EMITTERS: usize = 16;
 pub const MAX_PARTICLES: u32 = 8192;
@@ -52,6 +55,7 @@ pub struct ParticleEmitterDefinition {
     pub end_size_variation: Option<f64>,
     pub start_time: f64,
     pub rate: f64,
+    pub max_particles: i64,
     pub bursts: ParticleBurstSchedule,
     pub velocity: Vector3D,
     pub velocity_spread: Vector3D,
@@ -153,6 +157,7 @@ impl Default for ParticleEmitterDefinition {
             end_size_variation: None,
             start_time: 0.0,
             rate: 0.0,
+            max_particles: i64::from(MAX_PER_EMITTER),
             bursts: ParticleBurstSchedule::default(),
             velocity: Vector3D::default(),
             velocity_spread: Vector3D::default(),
@@ -299,27 +304,13 @@ pub struct ParticleEmitter {
     pub model: Option<ParticleModel>,
     pub instances_only: bool,
     model_shadows: [bool; 2],
-    parent: Option<Arc<ParticleParent>>,
+    parent: Option<Arc<SceneNodeAttachment>>,
+    node_rank: u16,
     pub(super) group: Option<Arc<str>>,
     start_time: f64,
     rate: f64,
+    pub max_particles: u32,
     bursts: ParticleBurstSchedule,
-}
-
-#[derive(Debug, PartialEq)]
-pub(super) struct ParticleParent {
-    object: String,
-    node: String,
-}
-
-impl ParticleParent {
-    pub(super) fn new(object: String, node: String) -> Option<Arc<Self>> {
-        (!object.is_empty()).then(|| Arc::new(Self { object, node }))
-    }
-
-    pub(super) fn rows(&self, scene: &super::SceneModel) -> Option<[[f32; 4]; 3]> {
-        scene.particle_parent_rows(&self.object, &self.node)
-    }
 }
 
 #[doc(hidden)]
@@ -710,6 +701,7 @@ impl ParticleEmitterDefinition {
             motion.as_mut()?.shape.weights = points;
         }
         Some(ParticleEmitter {
+            node_rank: 0,
             position: position.map(|value| value as f32),
             emitter_id: self.emitter_id.as_str().into(),
             follow_emitter: self.follow_emitter.as_str().into(),
@@ -730,6 +722,7 @@ impl ParticleEmitterDefinition {
                 ParticleFadeEffect::from_name(&self.fade_out_effect),
             ],
             lifetime: self.lifetime,
+            max_particles: self.max_particles.clamp(0, i64::from(MAX_PER_EMITTER)) as u32,
             reversed: self.reversed,
             lifetime_variation: self.lifetime_variation as f32,
             rotation: [
@@ -765,7 +758,7 @@ impl ParticleEmitterDefinition {
             scene_shape,
             color_table: particle_png(&self.color_table).map(|_| self.color_table),
             parent: (!tracked)
-                .then(|| ParticleParent::new(self.parent, self.parent_node))
+                .then(|| SceneNodeAttachment::new(self.parent, self.parent_node))
                 .flatten(),
             group: (!self.particle_group.is_empty()).then(|| self.particle_group.into()),
             emission_track: self.emission_track,
@@ -847,6 +840,14 @@ impl ParticleSample {
 }
 
 impl ParticleEmitter {
+    pub fn visible_in(&self, geometry: Option<&SceneGeometry>) -> bool {
+        geometry.is_none_or(|geometry| geometry.node_visible(self.node_rank))
+    }
+
+    pub fn particle_group(&self) -> Option<&str> {
+        self.group.as_deref()
+    }
+
     pub fn follows_surface(&self) -> bool {
         !self.follow_emitter.is_empty()
             && self
@@ -873,7 +874,7 @@ impl ParticleEmitter {
             groups: Vec::new(),
             count: 0,
         };
-        let budget = remaining.min(MAX_PER_EMITTER);
+        let budget = remaining.min(self.max_particles);
         if budget == 0 {
             return plan;
         }
@@ -896,6 +897,7 @@ impl ParticleEmitter {
         let history = (source.longest_lifetime() + last_burst + lifetime - earliest).next_up();
         let mut spans = Vec::new();
         let mut jobs = Vec::new();
+        // A source's draw limit does not change the birth history used by followers.
         for source_span in source.spans_in_window(time - offset, MAX_FOLLOW_SOURCES, history) {
             let age_at_index = move |reverse| {
                 f64::from(reverse).mul_add(source_span.interval, source_span.youngest_age) + offset
@@ -1261,9 +1263,17 @@ impl ParticleEmitter {
         }
     }
 
+    pub fn has_output(&self) -> bool {
+        self.max_particles > 0 && (!self.instances_only || self.model.is_some())
+    }
+
     pub fn samples(&self, time: f64, remaining: u32) -> impl Iterator<Item = ParticleSample> {
-        self.spans_in_window(time, remaining.min(MAX_PER_EMITTER), self.render_lifetime())
-            .map(|span| self.sample_span(span))
+        self.spans_in_window(
+            time,
+            remaining.min(self.max_particles),
+            self.render_lifetime(),
+        )
+        .map(|span| self.sample_span(span))
     }
 
     fn render_lifetime(&self) -> f64 {
@@ -1405,27 +1415,34 @@ impl Node {
             Some(Value::SceneObjects(scene)) => Some(scene.as_ref()),
             _ => None,
         };
+        let mut instance_meshes: HashMap<&str, Vec<_>> = HashMap::new();
+        for binding in instance_models.iter() {
+            instance_meshes
+                .entry(binding.emitter.as_str())
+                .or_default()
+                .push(&binding.meshes);
+        }
+        let mut named = HashMap::new();
+        if !instance_meshes.is_empty() {
+            for emitter in emitters
+                .iter()
+                .filter(|emitter| !emitter.emitter_id.is_empty())
+            {
+                named
+                    .entry(emitter.emitter_id.as_ref())
+                    .and_modify(|unique| *unique = false)
+                    .or_insert(true);
+            }
+        }
         let emitters = emitters
             .iter()
             .filter_map(|emitter| {
                 let mut emitter = emitter.clone();
-                if !emitter.emitter_id.is_empty()
-                    && instance_models
-                        .iter()
-                        .any(|model| model.emitter.as_str() == emitter.emitter_id.as_ref())
-                    && emitters
-                        .iter()
-                        .filter(|source| source.emitter_id == emitter.emitter_id)
-                        .count()
-                        == 1
+                let id = emitter.emitter_id.as_ref();
+                if named.get(id) == Some(&true)
+                    && let Some(meshes) = instance_meshes.get(id)
                 {
-                    let id = emitter.emitter_id.clone();
-                    emitter.attach_instance_models(
-                        instance_models
-                            .iter()
-                            .filter(|model| model.emitter.as_str() == id.as_ref())
-                            .map(|model| model.meshes.clone()),
-                    );
+                    emitter.attach_instance_models(meshes.iter().map(|meshes| (*meshes).clone()));
                 }
 
                 if let Some(shape) = emitter.scene_shape.as_ref() {
@@ -1441,9 +1458,10 @@ impl Node {
                 let Some(parent) = &emitter.parent else {
                     return Some(emitter);
                 };
-                let Some(rows) = scene.and_then(|scene| parent.rows(scene)) else {
+                let Some((rows, rank)) = scene.and_then(|scene| parent.attachment(scene)) else {
                     return emitter.bursts.has_fixed_placement().then_some(emitter);
                 };
+                emitter.node_rank = rank;
                 emitter
                     .motion
                     .get_or_insert_with(ParticleMotion::default)
@@ -1461,9 +1479,8 @@ pub fn model_particles<T: Clone>(
     list: &VecModel<T>,
     project: impl Fn(T) -> Option<ParticleEmitter>,
 ) -> Arc<[ParticleEmitter]> {
-    (0..list.len())
+    (0..list.len().min(MAX_NODES))
         .filter_map(|index| project(list.row(index)?))
-        .take(MAX_PARTICLE_EMITTERS)
         .collect()
 }
 
@@ -1560,6 +1577,7 @@ pub fn record_particles(
             end_size_variation: float("end-size-variation"),
             start_time: float("start-time").unwrap_or(defaults.start_time),
             rate: float("rate").unwrap_or(defaults.rate),
+            max_particles: integer("max-particles").unwrap_or(defaults.max_particles),
             bursts: match row.field("bursts") {
                 Some(Value::RecordList(events)) => cache.record_particle_bursts(events)?,
                 None => ParticleBurstSchedule::default(),

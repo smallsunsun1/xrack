@@ -11,7 +11,10 @@ use crate::{
     scene3d::{Mesh3D, MeshVertex},
 };
 
-use super::text::{PreparedText, SceneTextFonts, TextGeometry};
+use super::{
+    axis_grid::AxisGrid,
+    text::{PreparedText, SceneTextFonts, TextGeometry},
+};
 
 const CACHE_ENTRIES: usize = 16;
 const CACHE_VERTICES: usize = 250_000;
@@ -29,6 +32,10 @@ pub struct SceneParametricGeometry<'a> {
     pub segments: Option<i64>,
     pub rings: Option<i64>,
     pub capped: Option<bool>,
+    pub axis_lines: Option<bool>,
+    pub grid_xy: Option<bool>,
+    pub grid_xz: Option<bool>,
+    pub grid_yz: Option<bool>,
     pub text: Option<&'a str>,
     pub font: Option<&'a Font>,
     pub text_scale: Option<f64>,
@@ -38,6 +45,7 @@ pub struct SceneParametricGeometry<'a> {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Shape {
+    AxisGrid(AxisGrid),
     Plane {
         width: f32,
         height: f32,
@@ -88,6 +96,10 @@ impl<'a> SceneParametricGeometry<'a> {
             Some(Value::Int(value)) => Some(*value),
             _ => None,
         };
+        let boolean = |name| match record.field(name) {
+            Some(Value::Bool(value)) => Some(*value),
+            _ => None,
+        };
         Some(Self {
             shape: shape.as_str(),
             width: number("width"),
@@ -98,10 +110,11 @@ impl<'a> SceneParametricGeometry<'a> {
             tube_radius: number("tube-radius"),
             segments: integer("segments"),
             rings: integer("rings"),
-            capped: match record.field("capped") {
-                Some(Value::Bool(value)) => Some(*value),
-                _ => None,
-            },
+            capped: boolean("capped"),
+            axis_lines: boolean("axis-lines"),
+            grid_xy: boolean("grid-xy"),
+            grid_xz: boolean("grid-xz"),
+            grid_yz: boolean("grid-yz"),
             text: match record.field("text") {
                 Some(Value::String(text)) => Some(text.as_str()),
                 _ => None,
@@ -138,10 +151,10 @@ impl<'a> SceneParametricGeometry<'a> {
             return Some(mesh);
         }
         let parts = recipe.vertices();
-        let mesh = if matches!(recipe.shape, Shape::Capsule { .. }) {
-            Mesh3D::prepare_capsule(parts)
-        } else {
-            Mesh3D::prepare_procedural(parts)
+        let mesh = match recipe.shape {
+            Shape::AxisGrid(_) => Mesh3D::prepare_axis_grid(parts),
+            Shape::Capsule { .. } => Mesh3D::prepare_capsule(parts),
+            _ => Mesh3D::prepare_procedural(parts),
         }?;
         if let Ok(mut cache) = cache.lock() {
             // Two windows may prepare the same geometry at the same time.
@@ -172,6 +185,20 @@ impl<'a> SceneParametricGeometry<'a> {
         }
     }
 
+    fn grid_planes(self) -> [bool; 3] {
+        [
+            self.grid_xy.unwrap_or(false),
+            self.grid_xz.unwrap_or(true),
+            self.grid_yz.unwrap_or(false),
+        ]
+    }
+
+    pub(crate) fn is_disabled_axis_grid(self) -> bool {
+        self.shape == "axis-grid"
+            && self.axis_lines == Some(false)
+            && self.grid_planes() == [false; 3]
+    }
+
     fn recipe(self) -> Option<Recipe> {
         let size = |value: Option<f64>, default: f64| {
             let value = value.unwrap_or(default);
@@ -181,6 +208,17 @@ impl<'a> SceneParametricGeometry<'a> {
             value.unwrap_or(default).clamp(min, 64) as usize
         };
         let (shape, min_segments, min_rings, segments, rings) = match self.shape {
+            "axis-grid" => (
+                Shape::AxisGrid(AxisGrid {
+                    radius: size(self.radius, 5.0)?,
+                    planes: self.grid_planes(),
+                    axes: self.axis_lines.unwrap_or(true),
+                }),
+                1,
+                1,
+                5,
+                1,
+            ),
             "plane" => (
                 Shape::Plane {
                     width: size(self.width, 1.0)?,
@@ -294,6 +332,7 @@ impl Recipe {
     fn vertices(self) -> PrimitiveParts {
         let (segments, rings) = (self.segments, self.rings);
         match self.shape {
+            Shape::AxisGrid(grid) => grid.vertices(segments),
             Shape::Plane { width, height } => vec![(
                 "surface",
                 panel(

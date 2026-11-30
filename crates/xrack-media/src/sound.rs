@@ -22,6 +22,45 @@ use std::{
 use xrack_runtime::{MediaCommand, MediaOptions, MediaSession, MediaState, MediaStatus};
 
 const MAX_SAMPLES: usize = 10 * RATE as usize * CHANNELS;
+const ROUTING_RAMP_FRAMES: usize = RATE as usize / 200;
+const STEREO_IDENTITY: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+
+struct StereoRouting {
+    current: [f32; 4],
+    target: [f32; 4],
+    remaining: usize,
+}
+
+impl StereoRouting {
+    fn coefficients(gains: Option<[f32; 2]>) -> [f32; 4] {
+        gains.map_or(STEREO_IDENTITY, |[left, right]| {
+            let [left, right] = [left * 0.5, right * 0.5];
+            [left, left, right, right]
+        })
+    }
+
+    fn new(spatial: Option<[f32; 2]>) -> Self {
+        let current = Self::coefficients(spatial);
+        Self {
+            current,
+            target: current,
+            remaining: 0,
+        }
+    }
+
+    fn advance(&mut self) -> [f32; 4] {
+        if self.remaining > 0 {
+            for (current, target) in self.current.iter_mut().zip(self.target) {
+                *current += (target - *current) / self.remaining as f32;
+            }
+            self.remaining -= 1;
+            if self.remaining == 0 {
+                self.current = self.target;
+            }
+        }
+        self.current
+    }
+}
 
 type Voices = Mutex<BTreeMap<u64, Voice>>;
 
@@ -30,16 +69,40 @@ struct Voice {
     cursor: usize,
     volume: f32,
     loops_remaining: i64,
+    routing: Option<StereoRouting>,
 }
 
 impl Voice {
+    fn set_spatial(&mut self, gains: Option<[f32; 2]>) {
+        if self.routing.is_none() && gains.is_none() {
+            return;
+        }
+        let routing = self.routing.get_or_insert_with(|| StereoRouting::new(None));
+        let target = StereoRouting::coefficients(gains);
+        if routing.target != target {
+            routing.target = target;
+            routing.remaining = ROUTING_RAMP_FRAMES;
+        }
+    }
+
     fn mix(&mut self, mut output: &mut [f32]) {
         while self.playing() && !output.is_empty() {
             let remaining = &self.samples[self.cursor..];
             let count = remaining.len().min(output.len());
             let (current, rest) = output.split_at_mut(count);
-            for (dest, &sample) in current.iter_mut().zip(remaining) {
-                *dest += sample * self.volume;
+            if let Some(routing) = &mut self.routing {
+                for (dest, source) in current.chunks_exact_mut(2).zip(remaining.chunks_exact(2)) {
+                    let [ll, lr, rl, rr] = routing.advance();
+                    dest[0] += (ll * source[0] + lr * source[1]) * self.volume;
+                    dest[1] += (rl * source[0] + rr * source[1]) * self.volume;
+                }
+                if routing.remaining == 0 && routing.current == STEREO_IDENTITY {
+                    self.routing = None;
+                }
+            } else {
+                for (dest, &sample) in current.iter_mut().zip(remaining) {
+                    *dest += sample * self.volume;
+                }
             }
             output = rest;
             self.cursor += count;
@@ -121,6 +184,7 @@ struct Sound {
     mixer: Rc<Mixer>,
     id: u64,
     volume: f32,
+    spatial: Option<[f32; 2]>,
     loops: i64,
     preload: Option<mpsc::Receiver<Samples>>,
     samples: Option<Samples>,
@@ -147,6 +211,7 @@ pub(super) fn open(path: &Path, volume: f64) -> Result<Box<dyn MediaSession>, St
         mixer,
         id,
         volume: volume as f32,
+        spatial: None,
         loops: 1,
         preload: Some(preload),
         samples: None,
@@ -246,6 +311,19 @@ impl MediaSession for Sound {
         }
     }
 
+    fn set_sound_spatial(&mut self, stereo_gains: Option<[f32; 2]>) {
+        self.spatial = stereo_gains;
+        if let Some(voice) = self
+            .mixer
+            .voices
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_mut(&self.id)
+        {
+            voice.set_spatial(stereo_gains);
+        }
+    }
+
     fn sample(&mut self, _now: Instant) -> MediaState {
         if let Some(preload) = &self.preload {
             self.samples = match preload.try_recv() {
@@ -288,6 +366,7 @@ impl MediaSession for Sound {
                         cursor: 0,
                         volume: self.volume,
                         loops_remaining: self.loops,
+                        routing: self.spatial.map(|gains| StereoRouting::new(Some(gains))),
                     },
                 );
             }
@@ -359,12 +438,14 @@ mod tests {
             cursor: 0,
             volume: 0.5,
             loops_remaining: 1,
+            routing: None,
         };
         let mut notification = Voice {
             samples: [-0.5, 0.5].into(),
             cursor: 0,
             volume: 0.25,
             loops_remaining: 1,
+            routing: None,
         };
         let mut output = [0.0; 2];
         confirmation.mix(&mut output);
@@ -383,12 +464,45 @@ mod tests {
     }
 
     #[test]
+    fn spatial_routing_moves_playing_voices_without_restarting_audio() {
+        let mut voice = Voice {
+            samples: (0..ROUTING_RAMP_FRAMES * 4)
+                .flat_map(|_| [0.5, 0.25])
+                .collect::<Vec<_>>()
+                .into(),
+            cursor: 0,
+            volume: 1.0,
+            loops_remaining: 2,
+            routing: Some(StereoRouting::new(Some([1.0, 0.0]))),
+        };
+        let mut output = [0.0; 2];
+        voice.mix(&mut output);
+        assert_eq!(output, [0.375, 0.0]);
+        voice.set_spatial(Some([0.0, 1.0]));
+        assert_eq!(voice.cursor, 2);
+        assert_eq!(voice.loops_remaining, 2);
+
+        let mut ramp = [0.0; 2 * ROUTING_RAMP_FRAMES];
+        voice.mix(&mut ramp);
+        assert!(ramp[0] > 0.37 && ramp[1] > 0.0);
+        assert_eq!(ramp[ramp.len() - 2..], [0.0, 0.375]);
+        assert_eq!(voice.cursor, 2 + ramp.len());
+        voice.set_spatial(None);
+        ramp.fill(0.0);
+        voice.mix(&mut ramp);
+        assert_eq!(ramp[ramp.len() - 2..], [0.5, 0.25]);
+        assert!(voice.routing.is_none());
+        assert_eq!(voice.loops_remaining, 2);
+    }
+
+    #[test]
     fn loops_fill_the_same_audio_buffer_and_end_without_a_gap() {
         let mut voice = Voice {
             samples: [0.25, -0.25, 0.5, -0.5].into(),
             cursor: 0,
             volume: 1.0,
             loops_remaining: 2,
+            routing: None,
         };
         let mut first = [0.0; 6];
         voice.mix(&mut first);

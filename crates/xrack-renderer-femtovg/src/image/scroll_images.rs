@@ -17,6 +17,10 @@ pub(crate) enum WindowImageBatch {
     Visible {
         atlas: ImageId,
         quads: Vec<Quad>,
+        opacities: Vec<f32>,
+        fractional_edges: Vec<Option<ImageCoverage>>,
+        scale: f32,
+        hard_clip: bool,
     },
     Scrolling {
         atlas: ImageId,
@@ -27,6 +31,11 @@ pub(crate) enum WindowImageBatch {
     },
 }
 
+pub(crate) struct ImageCoverage {
+    pub(crate) paint: Rect,
+    pub(crate) clip: Rect,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct ImageMotion {
     pub(crate) offset: [f32; 2],
@@ -34,16 +43,21 @@ pub(crate) struct ImageMotion {
 }
 
 impl WindowImageBatch {
-    pub(crate) fn parts(&self) -> (ImageId, &[Quad], usize, Option<ImageMotion>) {
+    pub(crate) fn parts(&self) -> (ImageId, &[Quad], &[f32], usize, Option<ImageMotion>) {
         match self {
-            Self::Visible { atlas, quads } => (*atlas, quads, quads.len(), None),
+            Self::Visible {
+                atlas,
+                quads,
+                opacities,
+                ..
+            } => (*atlas, quads, opacities, quads.len(), None),
             Self::Scrolling {
                 atlas,
                 quads,
                 image_count,
                 motion,
                 ..
-            } => (*atlas, quads, *image_count, Some(*motion)),
+            } => (*atlas, quads, &[], *image_count, Some(*motion)),
         }
     }
 }
@@ -300,7 +314,7 @@ impl Capture {
         transform: CanvasTransform,
         clip: Rect,
     ) -> Result<bool, String> {
-        let Some(options) = PlainImage::from_node(node, layout) else {
+        let Some(options) = PlainImage::from_node(node, layout, false) else {
             return Ok(false);
         };
         if !fills_visible_part(layout, clip)
@@ -317,6 +331,7 @@ impl Capture {
             &mut renderer.canvas,
             ImageQuad {
                 asset: &asset,
+                rounded_clip: None,
                 bounds: layout.bounds,
                 clip: layout.bounds,
                 coverage: QuadBounds::Aligned(None),

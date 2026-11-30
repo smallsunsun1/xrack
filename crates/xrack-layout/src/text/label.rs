@@ -720,25 +720,20 @@ impl PreparedLabel {
             replayed_breaks: Cell::new(false),
             replayed_paragraph_at: Cell::new(None),
         };
-        let mut word_count = 0;
-        let mut grapheme_count = 0;
-        let mut previous_nonempty: Option<(usize, usize)> = None;
+        let mut probe_count = 0u32;
+        let mut previous_nonempty = None;
         for source in paragraphs(text) {
             let content = &text[source.clone()];
             if result.paragraphs.len() == MAX_PARAGRAPHS || content.len() > MAX_BOUNDARIES {
                 return None;
             }
             let grapheme_start = result.graphemes.len();
-            let before = word_count;
             let template = previous_nonempty
-                .map(|(index, count)| (&result.paragraphs[index], count))
-                .filter(|(previous, _)| {
-                    same_break_characters(content, &text[previous.source.clone()])
-                });
-            let (graphemes, rtl) = if let Some((previous, count)) = template {
+                .map(|index: usize| &result.paragraphs[index])
+                .filter(|previous| same_break_characters(content, &text[previous.source.clone()]));
+            let (graphemes, rtl) = if let Some(previous) = template {
                 // ASCII digits share Unicode word, grapheme and bidi classes.
                 // Width probes still measure the original text of each paragraph.
-                word_count += count;
                 (previous.graphemes.clone(), previous.rtl)
             } else {
                 if is_basic_han_text(content) {
@@ -746,7 +741,6 @@ impl PreparedLabel {
                     let count = content.len() / 3;
                     result.graphemes.extend((0..=content.len()).step_by(3));
                     result.word_ends.extend((0..=count).map(|i| i as u32));
-                    word_count += count;
                 } else {
                     result
                         .graphemes
@@ -760,7 +754,6 @@ impl PreparedLabel {
                     for (index, &boundary) in result.graphemes[grapheme_start..].iter().enumerate()
                     {
                         while let Some(word) = words.next_if(|&word| word <= boundary) {
-                            word_count += 1;
                             // A word boundary can land inside a grapheme. The
                             // existing wrap falls back to the grapheme in that case.
                             end = if word == boundary { index as u32 } else { 0 };
@@ -773,13 +766,15 @@ impl PreparedLabel {
                     get_base_direction(content) == Direction::Rtl,
                 )
             };
-            let probe_start = grapheme_count as u32;
-            grapheme_count += graphemes.len();
-            if grapheme_count + word_count > MAX_BOUNDARIES {
+            // Paragraphs can share boundary arrays, but their width probes
+            // still need separate identities because the text may differ.
+            let probe_start = probe_count;
+            probe_count = probe_count.checked_add(u32::try_from(graphemes.len()).ok()?)?;
+            if result.graphemes.len() > MAX_BOUNDARIES {
                 return None;
             }
             if !content.is_empty() {
-                previous_nonempty = Some((result.paragraphs.len(), word_count - before));
+                previous_nonempty = Some(result.paragraphs.len());
             }
             result.paragraphs.push(PreparedParagraph {
                 trimmed_end: source.start + content.trim_end().len(),
@@ -1643,6 +1638,26 @@ fn elided(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_paragraphs_share_boundaries_but_not_probe_positions() {
+        use std::fmt::Write;
+
+        let mut text = String::new();
+        for index in 0..12_000 {
+            writeln!(
+                text,
+                "Line {index:05} contains a repeated phrase with fixed boundaries"
+            )
+            .unwrap();
+        }
+        let prepared = PreparedLabel::new(&text).unwrap();
+        let first = &prepared.paragraphs[0];
+        let last = &prepared.paragraphs[11_999];
+        assert_eq!(first.graphemes, last.graphemes);
+        assert!((last.probe_start as usize) > 512 * 1024);
+        assert!(prepared.graphemes.len() < 128);
+    }
 
     #[test]
     fn retained_line_breaks_match_fresh_layout_and_retry_after_font_change() {

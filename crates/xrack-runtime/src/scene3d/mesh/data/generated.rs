@@ -1,15 +1,16 @@
-//! Built-in meshes and preparation of generated triangle parts.
+//! Built-in meshes and preparation of generated mesh parts.
 
 use std::sync::{Arc, OnceLock};
 
-use super::{Mesh3D, MeshTangent, MeshVertex};
+use super::{Mesh3D, MeshTangent, MeshVertex, materials::default_mesh_material};
 use crate::scene3d::mesh::{
     material::{
-        MeshAlphaMode, MeshCullMode, MeshMaterial, MeshMaterialSlot, MeshPart, MeshPbr,
+        MeshAlphaMode, MeshCullMode, MeshDepthDraw, MeshMaterial, MeshMaterialSlot, MeshPart,
         MeshTopology,
     },
     primitives::{self, PrimitiveParts},
 };
+use crate::{Color, scene3d::lighting::linear_color};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(in crate::scene3d) enum Primitive {
@@ -52,7 +53,13 @@ impl Mesh3D {
     }
 
     fn prepare_primitive(kind: Primitive, parts: PrimitiveParts) -> Option<Self> {
-        Self::prepare_parts(Some(kind), MeshTopology::Triangles, parts, Vec::new())
+        Self::prepare_parts(
+            Some(kind),
+            MeshTopology::Triangles,
+            parts,
+            Vec::new(),
+            surface_material,
+        )
     }
 
     pub(crate) fn prepare_capsule(parts: PrimitiveParts) -> Option<Self> {
@@ -60,7 +67,13 @@ impl Mesh3D {
     }
 
     pub(crate) fn prepare_procedural(parts: PrimitiveParts) -> Option<Self> {
-        Self::prepare_parts(None, MeshTopology::Triangles, parts, Vec::new())
+        Self::prepare_parts(
+            None,
+            MeshTopology::Triangles,
+            parts,
+            Vec::new(),
+            surface_material,
+        )
     }
 
     pub(crate) fn prepare_authored_mesh(
@@ -68,7 +81,32 @@ impl Mesh3D {
         vertices: Vec<MeshVertex>,
         tangents: Vec<MeshTangent>,
     ) -> Option<Self> {
-        Self::prepare_parts(None, topology, vec![("surface", vertices)], tangents)
+        Self::prepare_parts(
+            None,
+            topology,
+            vec![("surface", vertices)],
+            tangents,
+            surface_material,
+        )
+    }
+
+    pub(in crate::scene3d::mesh) fn prepare_axis_grid(parts: PrimitiveParts) -> Option<Self> {
+        Self::prepare_parts(None, MeshTopology::Lines, parts, Vec::new(), |name| {
+            let mut material = MeshMaterial {
+                pbr: None,
+                ..surface_material(name)
+            };
+            if name == "grid" {
+                let [r, g, b] = linear_color(Color(0xccccccff));
+                material.base_color = [r, g, b, 1.0];
+                material.opacity = 0.5;
+                material.alpha_mode = MeshAlphaMode::Blend;
+                material.depth_draw_mode = MeshDepthDraw::Never;
+            } else {
+                material.line_width = 2.0;
+            }
+            material
+        })
     }
 
     fn prepare_parts(
@@ -76,6 +114,7 @@ impl Mesh3D {
         topology: MeshTopology,
         parts: PrimitiveParts,
         tangents: Vec<MeshTangent>,
+        material: impl Fn(&str) -> MeshMaterial,
     ) -> Option<Self> {
         let mut vertices = Vec::new();
         let mut ranges = Vec::new();
@@ -95,25 +134,7 @@ impl Mesh3D {
                 source_index: Some(index as u32),
                 name: Some(name.into()),
             });
-            materials.push(MeshMaterial {
-                point_size: 1.0,
-                line_width: 1.0,
-                opacity: 1.0,
-                opacity_texture: None,
-                invert_opacity_map_value: false,
-                shader: None,
-                channels: Default::default(),
-                vertex_colors: true,
-                vertex_masks: Default::default(),
-                cull_mode: MeshCullMode::None,
-                depth_draw_mode: Default::default(),
-                blend_mode: Default::default(),
-                base_color: [1.0; 4],
-                base_texture: None,
-                base_item: None,
-                alpha_mode: MeshAlphaMode::Opaque,
-                pbr: Some(MeshPbr::principled()),
-            });
+            materials.push(material(name));
         }
         let Self::Imported(mut mesh) = Self::imported(vertices, tangents, ranges, materials)
             .ok()?
@@ -145,5 +166,12 @@ impl Mesh3D {
             Self::Sphere => SPHERE.get_or_init(primitives::sphere_vertices),
             Self::Imported(mesh) => &mesh.vertices,
         }
+    }
+}
+
+fn surface_material(_name: &str) -> MeshMaterial {
+    MeshMaterial {
+        cull_mode: MeshCullMode::None,
+        ..default_mesh_material()
     }
 }

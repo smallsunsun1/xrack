@@ -32,6 +32,17 @@ pub(crate) struct TemporalSample {
 }
 
 impl TemporalHistory {
+    pub fn visit_cached_textures(&self, mut visit: impl FnMut(&wgpu::Texture)) {
+        for view in self.last.iter().chain(self.spare.as_ref()) {
+            visit(view.texture());
+        }
+        if let Some(history) = &self.motion {
+            for view in history.borrow().cached_ids() {
+                visit(view.texture());
+            }
+        }
+    }
+
     pub fn sample(
         &mut self,
         device: &wgpu::Device,

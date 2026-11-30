@@ -1,4 +1,5 @@
 //! Weighted blended transparency with per-sample composition when MSAA is active.
+use crate::viewport_gpu_timing::RecordedRenderPass;
 use std::collections::HashMap;
 
 use super::{
@@ -216,7 +217,7 @@ impl TransparencyFrame<'_> {
         encoder: &'a mut wgpu::CommandEncoder,
         retain_depth: bool,
         stencil_ops: Option<wgpu::Operations<u32>>,
-    ) -> wgpu::RenderPass<'a> {
+    ) -> RecordedRenderPass<'a> {
         crate::viewport_gpu_timing::render_pass(
             encoder,
             &wgpu::RenderPassDescriptor {

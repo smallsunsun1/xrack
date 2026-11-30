@@ -12840,26 +12840,26 @@ fn retained_label_layout_matches_fresh_rendering_after_text_style_and_size_chang
     }
 }
 
+// Two 3×5 PNGs with distinct colors and alternating alpha levels.
+const ALPHA_TEST_RED_PNG: &[u8] = &[
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 3, 0, 0, 0, 5, 8, 6, 0,
+    0, 0, 128, 113, 86, 162, 0, 0, 0, 31, 73, 68, 65, 84, 120, 156, 99, 120, 38, 233, 246, 31, 136,
+    29, 128, 120, 21, 3, 140, 1, 18, 100, 128, 49, 64, 130, 12, 56, 149, 1, 0, 164, 164, 28, 153,
+    64, 188, 218, 32, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+];
+const ALPHA_TEST_BLUE_PNG: &[u8] = &[
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 3, 0, 0, 0, 5, 8, 6, 0,
+    0, 0, 128, 113, 86, 162, 0, 0, 0, 31, 73, 68, 65, 84, 120, 156, 99, 144, 171, 61, 251, 31, 136,
+    29, 128, 120, 21, 3, 140, 1, 18, 100, 128, 49, 64, 130, 12, 56, 149, 1, 0, 212, 176, 30, 166,
+    15, 240, 97, 2, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+];
+
 #[test]
 fn distinct_pngs_share_an_image_batch_without_changing_pixels() {
     use xrack_runtime::{
         Color, Image, ImageFit, ImageFormat, ImageHorizontalAlignment, ImageRendering,
         ImageVerticalAlignment, Length, LoadedImage, Node, Orientation,
     };
-
-    // Two 3×5 PNGs with distinct colors and alternating alpha levels.
-    const RED: &[u8] = &[
-        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 3, 0, 0, 0, 5, 8, 6,
-        0, 0, 0, 128, 113, 86, 162, 0, 0, 0, 31, 73, 68, 65, 84, 120, 156, 99, 120, 38, 233, 246,
-        31, 136, 29, 128, 120, 21, 3, 140, 1, 18, 100, 128, 49, 64, 130, 12, 56, 149, 1, 0, 164,
-        164, 28, 153, 64, 188, 218, 32, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
-    ];
-    const BLUE: &[u8] = &[
-        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 3, 0, 0, 0, 5, 8, 6,
-        0, 0, 0, 128, 113, 86, 162, 0, 0, 0, 31, 73, 68, 65, 84, 120, 156, 99, 144, 171, 61, 251,
-        31, 136, 29, 128, 120, 21, 3, 140, 1, 18, 100, 128, 49, 64, 130, 12, 56, 149, 1, 0, 212,
-        176, 30, 166, 15, 240, 97, 2, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
-    ];
 
     let gpu = pollster::block_on(xrack_renderer_femtovg::RenderDevice::request(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
@@ -12871,7 +12871,11 @@ fn distinct_pngs_share_an_image_batch_without_changing_pixels() {
     scene
         .properties
         .insert("background", Color(0x241e_34ff).into());
-    for (x, bytes) in [(3.0, RED), (8.0, BLUE), (16.0, RED)] {
+    for (x, bytes) in [
+        (3.0, ALPHA_TEST_RED_PNG),
+        (8.0, ALPHA_TEST_BLUE_PNG),
+        (16.0, ALPHA_TEST_RED_PNG),
+    ] {
         let mut image = Node::new("Image", None);
         let asset = Image::Loaded(LoadedImage::new(ImageFormat::Png, bytes.to_vec(), [3, 5]));
         image.properties.insert("source", asset.into());
@@ -12909,6 +12913,82 @@ fn distinct_pngs_share_an_image_batch_without_changing_pixels() {
     for x in [3.0, 2.0] {
         scene.children[0].properties.insert("x", Length(x).into());
         compare(&mut renderer, &scene, &input, [56, 40], 2);
+    }
+
+    // Window instancing should keep the blending order when translucent
+    // images move and overlap, including the first column at the window clip.
+    let mut moving = scene.clone();
+    moving.children = (0..80)
+        .map(|index| {
+            let mut image = scene.children[index % 2].clone();
+            image
+                .properties
+                .insert("x", Length((index % 10 * 7) as f64 - 2.0).into());
+            image
+                .properties
+                .insert("y", Length((index / 10 * 11) as f64 + 1.0).into());
+            image.properties.insert("z", ((index % 3) as i64).into());
+            image
+        })
+        .collect();
+    let mut compositor = Renderer::with_device(gpu.clone()).unwrap();
+    let mut direct = Renderer::with_device(gpu.clone()).unwrap();
+    direct.set_display_batching_enabled(false);
+    direct.set_opacity_atlas_enabled(false);
+    for (frame, (scale, shift, clipped)) in [
+        (1.0, 0.0, false),
+        (2.0, 0.0, false),
+        (1.0, 0.31, false),
+        (1.25, 0.21, false),
+        (2.0, 0.18, false),
+        (2.0, 0.27, false),
+        (2.0, 0.16, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for (index, image) in moving.children.iter_mut().enumerate() {
+            if index % 10 != 0 || clipped {
+                let x = (index % 10 * 7) as f64 - 2.0 + shift;
+                let y = (index / 10 * 11) as f64 + 1.0 + shift * 0.8;
+                image.properties.insert("x", Length(x).into());
+                image.properties.insert("y", Length(y).into());
+            }
+            image.properties.insert(
+                "opacity",
+                [0.35, 0.59, 0.82, 1.0][(index + frame) % 4].into(),
+            );
+        }
+        let width = (72.0 * scale) as u32;
+        let height = (96.0 * scale) as u32;
+        let before = compositor.display_batch_stats();
+        let actual = compositor
+            .snapshot(&moving, width, height, scale, &input)
+            .unwrap();
+        let after = compositor.display_batch_stats();
+        assert_eq!(
+            after.image_batches - before.image_batches,
+            1,
+            "scale={scale}, shift={shift}"
+        );
+        assert_eq!(after.images - before.images, 80);
+        let expected = direct
+            .snapshot(&moving, width, height, scale, &input)
+            .unwrap();
+        assert_eq!(actual.layout, expected.layout);
+        // Fractional coverage and two overlapping RGBA8 blends can each
+        // contribute one unit of rounding.
+        let tolerance = if shift == 0.0 { 1 } else { 2 };
+        for (index, (actual, expected)) in actual.rgba.iter().zip(&expected.rgba).enumerate() {
+            let delta = actual.abs_diff(*expected);
+            assert!(
+                delta <= tolerance,
+                "scale={scale}, shift={shift}, clipped={clipped}, pixel ({}, {}), channel {}: {actual} vs {expected}",
+                index / 4 % width as usize,
+                index / 4 / width as usize,
+                index % 4
+            );
+        }
     }
 
     // An inactive conditional slot is retained in the scene for routing.
@@ -13080,7 +13160,11 @@ fn distinct_pngs_share_an_image_batch_without_changing_pixels() {
         assert_same_pixels(&actual, &repeated);
         if phase == 1 {
             let mut changed = fractional.clone();
-            let image = Image::Loaded(LoadedImage::new(ImageFormat::Png, RED.to_vec(), [3, 5]));
+            let image = Image::Loaded(LoadedImage::new(
+                ImageFormat::Png,
+                ALPHA_TEST_RED_PNG.to_vec(),
+                [3, 5],
+            ));
             changed.children[1].children[1]
                 .properties
                 .insert("source", image.into());
@@ -13603,6 +13687,118 @@ fn distinct_pngs_share_an_image_batch_without_changing_pixels() {
 }
 
 #[test]
+fn faded_pngs_share_mixed_display_lists_in_paint_order() {
+    use xrack_runtime::{Color, Image, ImageFormat, Length, LoadedImage, Node};
+
+    let gpu = pollster::block_on(xrack_renderer_femtovg::RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))
+    .unwrap();
+    let mut renderer = Renderer::with_device(gpu.clone()).unwrap();
+    let mut scene = Node::new("Window", None);
+    scene
+        .properties
+        .insert("background", Color(0x241e_34ff).into());
+    for (x, bytes) in [
+        (3.0, ALPHA_TEST_RED_PNG),
+        (8.0, ALPHA_TEST_BLUE_PNG),
+        (16.0, ALPHA_TEST_RED_PNG),
+    ] {
+        let mut image = Node::new("Image", None);
+        let asset = Image::Loaded(LoadedImage::new(ImageFormat::Png, bytes.to_vec(), [3, 5]));
+        image.properties.insert("source", asset.into());
+        image.properties.insert("x", Length(x).into());
+        image.properties.insert("y", Length(2.0).into());
+        image.properties.insert("width", Length(9.0).into());
+        image.properties.insert("height", Length(15.0).into());
+        scene.children.push(image);
+    }
+
+    let mut direct = Renderer::with_device(gpu).unwrap();
+    direct.set_display_batching_enabled(false);
+    direct.set_opacity_atlas_enabled(false);
+    let templates = std::mem::take(&mut scene.children);
+    let input = Interaction::default();
+    for (scale, shift, spacing) in [
+        (2.0_f32, 0.0, 12.0),
+        (1.0, 0.31, 12.0),
+        (2.0, 0.27, 12.0),
+        (2.0, 0.18, 8.0),
+    ] {
+        scene.children = (0..80)
+            .map(|index| {
+                let mut panel = Node::new("Rectangle", None);
+                let dx = shift * (1 + index % 2) as f64;
+                for (name, value) in [
+                    ("x", 3.0 + (index % 10) as f64 * spacing + dx),
+                    ("y", 3.0 + (index / 10) as f64 * 17.0 + shift),
+                    ("width", 9.0),
+                    ("height", 15.0),
+                ] {
+                    panel.properties.insert(name, Length(value).into());
+                }
+                let mut background = Node::new("Rectangle", None);
+                background.properties.insert("width", Length(9.0).into());
+                background.properties.insert("height", Length(15.0).into());
+                background
+                    .properties
+                    .insert("background", Color(0x5269_89bb).into());
+                let mut image = templates[index % 2].clone();
+                image.properties.insert("x", Length(0.0).into());
+                image.properties.insert("y", Length(0.0).into());
+                image
+                    .properties
+                    .insert("opacity", [0.35, 0.59, 0.81][index % 3].into());
+                let mut label = Node::new("Label", None);
+                label
+                    .properties
+                    .insert("text", (index % 10).to_string().into());
+                label.properties.insert("font-size", Length(6.0).into());
+                label.properties.insert("color", Color(0x1929_5aff).into());
+                label.properties.insert("x", Length(1.0).into());
+                label.properties.insert("y", Length(7.0).into());
+                label.properties.insert("width", Length(7.0).into());
+                label.properties.insert("height", Length(7.0).into());
+                panel.children.extend([background, image, label]);
+                panel
+            })
+            .collect();
+        let width = (128.0 * scale) as u32;
+        let height = (140.0 * scale) as u32;
+        let before = renderer.display_batch_stats();
+        let actual = renderer
+            .snapshot(&scene, width, height, scale, &input)
+            .unwrap();
+        let after = renderer.display_batch_stats();
+        if spacing > 9.0 {
+            assert_eq!(
+                after.images - before.images,
+                80,
+                "scale={scale}, shift={shift}"
+            );
+            assert!(
+                after.image_batches - before.image_batches < 4,
+                "scale={scale}, shift={shift}"
+            );
+        }
+        let expected = direct
+            .snapshot(&scene, width, height, scale, &input)
+            .unwrap();
+        assert_eq!(actual.layout, expected.layout);
+        for (index, (actual, expected)) in actual.rgba.iter().zip(&expected.rgba).enumerate() {
+            assert!(
+                actual.abs_diff(*expected) <= 2,
+                "scale={scale}, shift={shift}, spacing={spacing}, pixel ({}, {}), channel {}: {actual} vs {expected}",
+                index / 4 % width as usize,
+                index / 4 / width as usize,
+                index % 4
+            );
+        }
+    }
+}
+
+#[test]
 fn full_image_atlas_recycles_retired_tiles_without_overwriting_current_draws() {
     check_image_atlas_recycling([0.0, 0.0]);
     check_image_atlas_recycling([0.768, 0.734]);
@@ -13685,6 +13881,253 @@ fn check_image_atlas_recycling([x_offset, y_offset]: [f64; 2]) {
 }
 
 #[test]
+fn opacity_groups_share_a_capture_atlas_in_paint_order() {
+    use xrack_runtime::{Color, Image, ImageFormat, LayoutDirection, Length, LoadedImage, Node};
+
+    let gpu = pollster::block_on(xrack_renderer_femtovg::RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))
+    .unwrap();
+    let mut renderer = Renderer::with_device(gpu.clone()).unwrap();
+    let mut scene = Node::new("Window", None);
+    scene
+        .properties
+        .insert("background", Color(0x241e_34ff).into());
+    for (x, bytes) in [
+        (3.0, ALPHA_TEST_RED_PNG),
+        (8.0, ALPHA_TEST_BLUE_PNG),
+        (16.0, ALPHA_TEST_RED_PNG),
+    ] {
+        let mut image = Node::new("Image", None);
+        let asset = Image::Loaded(LoadedImage::new(ImageFormat::Png, bytes.to_vec(), [3, 5]));
+        image.properties.insert("source", asset.into());
+        image.properties.insert("x", Length(x).into());
+        image.properties.insert("y", Length(2.0).into());
+        image.properties.insert("width", Length(9.0).into());
+        image.properties.insert("height", Length(15.0).into());
+        scene.children.push(image);
+    }
+
+    let mut direct = Renderer::with_device(gpu).unwrap();
+    direct.set_display_batching_enabled(false);
+    // The cache-free renderer implements group isolation directly.
+    direct.set_layer_budget(0);
+    let templates = std::mem::take(&mut scene.children);
+    let input = Interaction::default();
+    for (scale, shift, spacing, nested, rounded, clip_shape) in [
+        (2.0_f32, 0.0, 12.0, false, false, false),
+        (1.0, 0.31, 12.0, false, false, false),
+        (2.0, 0.27, 12.0, false, false, false),
+        (2.0, 0.18, 8.0, false, false, false),
+        (2.0, 0.27, 12.0, true, false, false),
+        (2.0, 0.0, 12.0, false, true, false),
+        (2.0, 0.27, 12.0, true, true, false),
+        (2.0, 0.23, 8.0, true, true, true),
+        (1.0, 0.0, 8.0, true, true, true),
+        (5.0, 0.0, 8.0, true, true, true),
+    ] {
+        let all_clipped = clip_shape && scale != 2.0;
+        scene.children = (0..80)
+            .map(|index| {
+                let mut panel = Node::new("Rectangle", None);
+                let dx = shift * (1 + index % 2) as f64;
+                for (name, value) in [
+                    ("x", 3.0 + (index % 10) as f64 * spacing + dx),
+                    ("y", 3.0 + (index / 10) as f64 * 17.0 + shift),
+                    ("width", 9.0),
+                    ("height", 15.0),
+                ] {
+                    panel.properties.insert(name, Length(value).into());
+                }
+                let tint = if nested && index >= 40 {
+                    0x3a86_52bb
+                } else {
+                    0x5269_89bb
+                };
+                let mut background = Node::new("Rectangle", None);
+                background.properties.insert("width", Length(9.0).into());
+                background.properties.insert("height", Length(15.0).into());
+                background
+                    .properties
+                    .insert("background", Color(tint).into());
+                let mut image = templates[index % 2].clone();
+                image.properties.insert("x", Length(0.0).into());
+                image.properties.insert("y", Length(0.0).into());
+                if rounded {
+                    // Keep the rounded fill visible below the image.
+                    for (name, value) in [("x", 1.5), ("y", 1.5), ("width", 6.0), ("height", 12.0)]
+                    {
+                        image.properties.insert(name, Length(value).into());
+                    }
+                    let surface = if index % 2 == 0 {
+                        &mut background
+                    } else {
+                        &mut panel
+                    };
+                    surface
+                        .properties
+                        .insert("border-radius", Length(3.0).into());
+                    surface
+                        .properties
+                        .insert("border-top-right-radius", Length(1.5).into());
+                }
+                if all_clipped || clip_shape && index % 3 != 0 {
+                    panel.properties.insert("clip", true.into());
+                    panel.properties.insert("border-radius", Length(4.0).into());
+                    // Mix leading images under uniform clips with the
+                    // existing asymmetric clips and preceding backgrounds.
+                    if all_clipped || index % 5 != 1 {
+                        panel.properties.remove("border-top-right-radius");
+                    }
+                    for (name, value) in
+                        [("x", -0.9), ("y", -1.5), ("width", 10.8), ("height", 18.0)]
+                    {
+                        image.properties.insert(name, Length(value).into());
+                    }
+                }
+                panel
+                    .properties
+                    .insert("opacity", [0.35, 0.59, 0.81][index % 3].into());
+                let mut label = Node::new("Label", None);
+                label
+                    .properties
+                    .insert("text", (index % 10).to_string().into());
+                label.properties.insert("font-size", Length(6.0).into());
+                label.properties.insert("color", Color(0x1929_5aff).into());
+                label.properties.insert("x", Length(1.0).into());
+                label.properties.insert("y", Length(7.0).into());
+                label.properties.insert("width", Length(7.0).into());
+                label.properties.insert("height", Length(7.0).into());
+                if nested && index % 13 == 0 {
+                    // A multiline label cannot join the single-line glyph batch.
+                    label.properties.insert("text", "1\n2".to_owned().into());
+                    label.properties.insert("font-size", Length(4.0).into());
+                    label.properties.insert("y", Length(1.0).into());
+                    label.properties.insert("height", Length(13.0).into());
+                    label
+                        .properties
+                        .insert("layout-direction", LayoutDirection::RightToLeft.into());
+                } else if clip_shape && !all_clipped && index % 3 != 0 && index % 5 != 0 {
+                    for (name, value) in [
+                        ("x", 2.0),
+                        ("y", 5.0),
+                        ("width", 5.0),
+                        ("height", 5.0),
+                        ("font-size", 4.0),
+                    ] {
+                        label.properties.insert(name, Length(value).into());
+                    }
+                }
+                if index % 2 == 0 && !all_clipped {
+                    panel.children.push(background);
+                } else {
+                    panel.properties.insert("background", Color(tint).into());
+                }
+                if spacing < 9.0 && !all_clipped {
+                    let mut overlapping = label.clone();
+                    overlapping.properties.insert("x", Length(1.75).into());
+                    overlapping
+                        .properties
+                        .insert("color", Color(0x8c2b_44ca).into());
+                    panel.children.extend([image, label, overlapping]);
+                } else {
+                    panel.children.extend([image, label]);
+                }
+                panel
+            })
+            .collect();
+        if nested {
+            let band = |y, height, color: u32| {
+                let mut node = Node::new("Rectangle", None);
+                node.properties.insert("y", Length(y).into());
+                node.properties.insert("width", Length(128.0).into());
+                node.properties.insert("height", Length(height).into());
+                node.properties.insert("background", Color(color).into());
+                node
+            };
+            let mut container = band(0.0, 140.0, 0xf2f4ffff);
+            container.children = std::mem::take(&mut scene.children);
+            container.children.insert(40, band(66.0, 12.0, 0x6640_a999));
+            scene
+                .children
+                .extend([container, band(4.0, 6.0, 0x6b9c_35bb)]);
+        }
+        let width = (128.0 * scale) as u32;
+        let height = (140.0 * scale) as u32;
+        // Warm this scale's glyph atlas before testing the cached clip path.
+        let cold = renderer
+            .snapshot(&scene, width, height, scale, &input)
+            .unwrap();
+        let before = renderer.display_batch_stats();
+        let atlas_before = renderer.opacity_atlas_stats();
+        let actual = renderer
+            .snapshot(&scene, width, height, scale, &input)
+            .unwrap();
+        let after = renderer.display_batch_stats();
+        if all_clipped {
+            // No unclipped image batch can upload this batch's PNGs for it.
+            if scale == 1.0 {
+                assert_eq!(after.images - before.images, 80);
+                assert!(after.clipped_text_runs > before.clipped_text_runs);
+            } else {
+                // Each image is 75 device pixels tall, so any batching here
+                // requires the direct path. The pixel check covers fallbacks too.
+                assert!(after.images > before.images);
+            }
+        } else if clip_shape && scale == 2.0 {
+            // The 27 unclipped cards contribute at most two labels each.
+            assert!(after.text_runs - before.text_runs > 54);
+            assert!(after.images - before.images > 27);
+        } else if !clip_shape {
+            assert_eq!(
+                after.images - before.images,
+                80,
+                "scale={scale}, shift={shift}, rounded={rounded}"
+            );
+            assert!(
+                after.image_batches - before.image_batches < if nested { 8 } else { 4 },
+                "scale={scale}, shift={shift}, rounded={rounded}"
+            );
+        }
+        if nested {
+            let atlas_after = renderer.opacity_atlas_stats();
+            assert_eq!(atlas_after.groups - atlas_before.groups, 80);
+            assert_eq!(atlas_after.submissions - atlas_before.submissions, 1);
+        }
+        let expected = direct
+            .snapshot(&scene, width, height, scale, &input)
+            .unwrap();
+        let without_instances = rounded.then(|| {
+            renderer.set_direct_rounded_fills_enabled(false);
+            let result = renderer
+                .snapshot(&scene, width, height, scale, &input)
+                .unwrap();
+            renderer.set_direct_rounded_fills_enabled(true);
+            result
+        });
+        let comparisons = [("cold", &cold), ("warm", &actual)].into_iter().chain(
+            without_instances
+                .as_ref()
+                .map(|snapshot| ("paths", snapshot)),
+        );
+        for (cache, rendered) in comparisons {
+            assert_eq!(rendered.layout, expected.layout);
+            for (index, (actual, expected)) in rendered.rgba.iter().zip(&expected.rgba).enumerate()
+            {
+                assert!(
+                    actual.abs_diff(*expected) <= 2,
+                    "{cache} scale={scale}, shift={shift}, spacing={spacing}, rounded={rounded}, clip={clip_shape}, pixel ({}, {}), channel {}: {actual} vs {expected}",
+                    index / 4 % width as usize,
+                    index / 4 / width as usize,
+                    index % 4
+                );
+            }
+        }
+    }
+}
+
+#[test]
 #[ignore = "manual GPU measurement; XRACK_IMAGE_BENCH_ASSETS contains numbered 16×16 PNGs"]
 fn benchmark_moving_image_grid() -> Result<(), Box<dyn std::error::Error>> {
     use std::{
@@ -13724,6 +14167,7 @@ fn benchmark_moving_image_grid() -> Result<(), Box<dyn std::error::Error>> {
     const FRAMES: usize = 70;
     let scaled = std::env::var_os("XRACK_IMAGE_BENCH_SCALED").is_some();
     let scrolling = std::env::var_os("XRACK_IMAGE_BENCH_SCROLL").is_some();
+    let fading = std::env::var_os("XRACK_IMAGE_BENCH_FADING").is_some();
     let chrome = scrolling && std::env::var_os("XRACK_IMAGE_BENCH_CHROME").is_some();
     let split = scrolling && std::env::var_os("XRACK_IMAGE_BENCH_SPLIT").is_some();
     let split_churn = split && std::env::var_os("XRACK_IMAGE_BENCH_SPLIT_CHURN").is_some();
@@ -13739,6 +14183,8 @@ fn benchmark_moving_image_grid() -> Result<(), Box<dyn std::error::Error>> {
     let labels_only = labeled && std::env::var_os("XRACK_IMAGE_BENCH_LABELS_ONLY").is_some();
     let mixed = labeled || std::env::var_os("XRACK_IMAGE_BENCH_MIXED").is_some();
     let grouped = mixed || std::env::var_os("XRACK_IMAGE_BENCH_GROUPED").is_some();
+    let fade_images =
+        grouped && !labels_only && std::env::var_os("XRACK_IMAGE_BENCH_FADE_IMAGES").is_some();
     let prepare_scene = std::env::var_os("XRACK_IMAGE_BENCH_PREPARED").is_some();
     let factor = if scaled { 2.0 } else { 1.0 };
     // Keep the first tile visible and scroll by 100 images each frame. This
@@ -13991,6 +14437,15 @@ fn benchmark_moving_image_grid() -> Result<(), Box<dyn std::error::Error>> {
                     let y = ((index / 30) * 22 + 3 + (phase / 3 + index * 3) % 5) as f64 + shift;
                     tile.properties.insert("x", Length(x / factor).into());
                     tile.properties.insert("y", Length(y / factor).into());
+                    if fading {
+                        let opacity = 0.35 + 0.55 * ((phase + index * 7) % 31) as f64 / 30.0;
+                        let fading_item = if fade_images {
+                            &mut tile.children[usize::from(mixed)]
+                        } else {
+                            &mut *tile
+                        };
+                        fading_item.properties.insert("opacity", opacity.into());
+                    }
                 }
                 if index != 0 && advance != 0 && !labels_only {
                     let image = if grouped {
@@ -20138,33 +20593,36 @@ fn selectable_styled_text_keeps_link_activation_and_copies_plain_text_in_both_ba
         None,
     ))
     .unwrap();
-    let document = StyledText::from_markdown(
-        "**Bold** [long link](#target), éclair and `code`.\n\nمرحبا XRack",
-    )
-    .unwrap();
-    let mut aot = StyledTextDemo::new();
-    aot.set_selectable(true);
-    aot.set_body(document.clone());
-    let control = aot.as_weak().upgrade().unwrap();
-    exercise(&mut renderer, Box::new(aot), document.text(), || {
-        (control.get_selected(), control.get_last_link())
-    });
-    let interpreted = interpret_example("examples/layout/layout.xr")
-        .create("StyledTextDemo")
-        .unwrap();
-    interpreted.set("selectable", true.into()).unwrap();
-    interpreted.set("body", document.clone().into()).unwrap();
-    let control = interpreted.clone();
-    let get = |name| match control.get(name).unwrap() {
-        Value::String(value) => value,
-        value => panic!("expected string, got {value:?}"),
-    };
-    exercise(
-        &mut renderer,
-        Box::new(interpreted),
-        document.text(),
-        || (get("selected"), get("last-link")),
+    let intro = "**Bold** [long link](#target), éclair and `code`.\n\nمرحبا XRack";
+    let long = format!(
+        "{intro}\n\n{}",
+        "More content in the same selectable reply. ".repeat(128)
     );
+    let module = interpret_example("examples/layout/layout.xr");
+    for source in [intro, long.as_str()] {
+        let document = StyledText::from_markdown(source).unwrap();
+        let mut aot = StyledTextDemo::new();
+        aot.set_selectable(true);
+        aot.set_body(document.clone());
+        let control = aot.as_weak().upgrade().unwrap();
+        exercise(&mut renderer, Box::new(aot), document.text(), || {
+            (control.get_selected(), control.get_last_link())
+        });
+        let interpreted = module.create("StyledTextDemo").unwrap();
+        interpreted.set("selectable", true.into()).unwrap();
+        interpreted.set("body", document.clone().into()).unwrap();
+        let control = interpreted.clone();
+        let get = |name| match control.get(name).unwrap() {
+            Value::String(value) => value,
+            value => panic!("expected string, got {value:?}"),
+        };
+        exercise(
+            &mut renderer,
+            Box::new(interpreted),
+            document.text(),
+            || (get("selected"), get("last-link")),
+        );
+    }
 }
 
 #[test]

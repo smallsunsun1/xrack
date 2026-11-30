@@ -2,10 +2,12 @@ const { spawn } = require('node:child_process');
 const files = require('node:fs/promises');
 
 class PreviewProcess {
-    constructor(program, component, cwd, scale = 1, onLog) {
+    constructor(program, component, cwd, scale = 1, onLog, onDebugStop) {
         this.program = program;
         this.temporary = component !== undefined;
-        this.child = spawn(program, this.temporary ? [component, String(scale)] : [], { cwd, windowsHide: true });
+        this.onDebugStop = onDebugStop;
+        const args = this.temporary ? [component, String(scale)] : onDebugStop ? ['--debug'] : [];
+        this.child = spawn(program, args, { cwd, windowsHide: true });
         this.stderr = '';
         this.remaining = Buffer.alloc(0);
         this.stdout = this.child.stdout[Symbol.asyncIterator]();
@@ -51,38 +53,56 @@ class PreviewProcess {
     }
 
     request(message) {
-        return this.exchange(JSON.stringify(message), async () => {
-            const length = (await this.read(4)).readUInt32BE();
-            if (!length || length > 4 * 1024 * 1024) throw new Error('Invalid preview reply length');
-            const response = JSON.parse((await this.read(length)).toString('utf8'));
-            const size = response.image_length;
-            if (!Number.isSafeInteger(size) || size < 0 || size > 32 * 1024 * 1024) {
-                throw new Error('Invalid preview image length');
+        return this.exchange(JSON.stringify(message), async (pauseTimeout, startTimeout) => {
+            for (;;) {
+                const length = (await this.read(4)).readUInt32BE();
+                if (!length || length > 4 * 1024 * 1024) throw new Error('Invalid preview reply length');
+                const response = JSON.parse((await this.read(length)).toString('utf8'));
+                const size = response.image_length;
+                if (!Number.isSafeInteger(size) || size < 0 || size > 32 * 1024 * 1024) {
+                    throw new Error('Invalid preview image length');
+                }
+                if (size) response.image = (await this.read(size)).toString('base64');
+                if (!response.debug_stop) return response;
+                if (!this.onDebugStop) throw new Error('Unexpected preview debug stop');
+                pauseTimeout();
+                this.resumeDebug = (action, breakpoints) => {
+                    this.resumeDebug = undefined;
+                    startTimeout();
+                    return this.write(JSON.stringify({ type: 'debug_resume', action, breakpoints }));
+                };
+                this.onDebugStop(response.debug_stop);
             }
-            if (size) response.image = (await this.read(size)).toString('base64');
-            return response;
         });
+    }
+
+    write(command) {
+        return new Promise((resolve, reject) => this.child.stdin.write(command + '\n',
+            error => error ? reject(error) : resolve()));
     }
 
     exchange(command, response) {
         const request = this.pending.then(async () => {
             let timedOut = false;
-            const timeout = setTimeout(() => {
-                timedOut = true;
-                this.child.kill();
-            }, 30_000);
+            let timeout;
+            const pauseTimeout = () => clearTimeout(timeout);
+            const startTimeout = () => {
+                timeout = setTimeout(() => {
+                    timedOut = true;
+                    this.child.kill();
+                }, 30_000);
+            };
+            startTimeout();
             try {
-                if (command) {
-                    await new Promise((resolve, reject) => this.child.stdin.write(command + '\n',
-                        error => error ? reject(error) : resolve()));
-                }
-                return await response();
+                if (command) await this.write(command);
+                return await response(pauseTimeout, startTimeout);
             } catch (error) {
                 void this.stop();
                 if (timedOut) throw new Error('Preview renderer timed out');
                 throw new Error(this.stderr.trim() || this.error?.message || error.message);
             } finally {
-                clearTimeout(timeout);
+                pauseTimeout();
+                this.resumeDebug = undefined;
             }
         });
         this.pending = request.catch(() => {});

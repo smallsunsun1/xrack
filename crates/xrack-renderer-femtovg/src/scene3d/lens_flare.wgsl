@@ -47,7 +47,7 @@ fn tint(radial: f32) -> vec3<f32> {
 @fragment
 fn fragment(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let uv = position.xy / settings.extent.xy;
-    let aspect = select(1.0, settings.extent.z, settings.optics.y > 0.5);
+    let aspect = mix(1.0, settings.extent.z, settings.optics.y);
     let axes = vec2<f32>(aspect, 1.0);
     let offset = uv - vec2<f32>(0.5);
     let radial = offset * axes;
@@ -80,5 +80,18 @@ fn fragment(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
         let at = rotated / axes + 0.5;
         color *= textureSampleLevel(starburst, filtering, at, 0.0).rgb;
     }
-    return vec4<f32>(max(color, vec3<f32>(0.0)), 1.0);
+    return vec4<f32>(clamp(color, vec3<f32>(0.0), vec3<f32>(65504.0)), 1.0);
+}
+
+@fragment
+fn blur_fragment(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+    let uv = position.xy / vec2<f32>(textureDimensions(highlights));
+    let step = settings.ghosts.xy;
+    let inner = step * 1.384615;
+    let outer = step * 3.230769;
+    return textureSampleLevel(highlights, filtering, uv, 0.0) * 0.227027
+        + (textureSampleLevel(highlights, filtering, uv - inner, 0.0)
+            + textureSampleLevel(highlights, filtering, uv + inner, 0.0)) * 0.316216
+        + (textureSampleLevel(highlights, filtering, uv - outer, 0.0)
+            + textureSampleLevel(highlights, filtering, uv + outer, 0.0)) * 0.070270;
 }

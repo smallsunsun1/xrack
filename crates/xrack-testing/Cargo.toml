@@ -8,6 +8,8 @@ repository.workspace = true
 description = "Headless interaction testing for XRack applications"
 
 [dependencies]
+serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 xrack-layout.workspace = true
 xrack-runtime.workspace = true

@@ -303,7 +303,7 @@ struct FollowEmitter {
     bursts: [ParticleBurst], rate: float, seed: int, fade-out: float,
     particle-sort-mode: string, trail-segments: int, trail-length: float,
     particle-model: string, particle-casts-shadow: bool, particle-casts-reflections: bool,
-    emission-track: [EmissionKey],
+    emission-track: [EmissionKey], max-particles: int,
 }
 
 export component ParticleFollowDemo inherits Window {
@@ -317,6 +317,8 @@ export component ParticleFollowDemo inherits Window {
     in-out property <bool> ribbons: false;
     in-out property <bool> tracked: false;
     in-out property <string> source-name: "spark";
+    in-out property <int> source-limit: 4096;
+    in-out property <int> follower-limit: 4096;
     in-out property <string> burst-event: "death";
     property <[EmissionKey]> no-track: [];
 
@@ -344,6 +346,7 @@ export component ParticleFollowDemo inherits Window {
         }];
         particle-emitters <- [
             FollowEmitter {
+                max-particles: root.source-limit,
                 emitter-id: "spark", follow-emitter: "", follow-burst-at: "",
                 position: Point3D.new(-3, -0.5, 0.5), color: #ff6678, size: 0.32, lifetime: 1.25, layers: 2,
                 velocity: Vector3D.new(4, 2.8, 0), gravity: Vector3D.new(0,-3,0),
@@ -357,6 +360,7 @@ export component ParticleFollowDemo inherits Window {
                 ] : root.no-track,
             },
             FollowEmitter {
+                max-particles: root.follower-limit,
                 emitter-id: "", follow-emitter: root.source-name, follow-burst-at: "birth",
                 position: Point3D.new(0,0,0), color: #ffcc4d, size: 0.22, lifetime: 0.86, layers: 1,
                 velocity: Vector3D.new(0,-0.6,0), gravity: Vector3D.new(0,0,0),
@@ -367,6 +371,7 @@ export component ParticleFollowDemo inherits Window {
                 emission-track: [],
             },
             FollowEmitter {
+                max-particles: root.follower-limit,
                 emitter-id: "", follow-emitter: "spark", follow-burst-at: root.burst-event,
                 position: Point3D.new(0,0,0.1), color: #44dfff, size: 0.26, lifetime: 1, layers: 1,
                 velocity: Vector3D.new(0,0.8,0), gravity: Vector3D.new(0,0,0),

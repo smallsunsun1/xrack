@@ -1,0 +1,303 @@
+use crate::{ActivationKey, EditAction, Point, Size, UiDriver};
+use serde::{Deserialize, Serialize};
+use serde_json::Value as Json;
+use std::time::Duration;
+use xrack_runtime::{Component, Value};
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Scenario {
+    pub version: u32,
+    pub source: String,
+    pub component: String,
+    #[serde(default = "default_viewport")]
+    pub viewport: [f32; 2],
+    #[serde(default)]
+    pub truncated: bool,
+    pub steps: Vec<Step>,
+}
+
+pub fn default_viewport() -> [f32; 2] {
+    [640.0, 480.0]
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Key {
+    Enter,
+    Space,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Step {
+    Click {
+        id: String,
+    },
+    Fill {
+        id: String,
+        text: String,
+    },
+    Tab {
+        #[serde(default)]
+        backward: bool,
+    },
+    Activate {
+        key: Key,
+    },
+    Scroll {
+        id: String,
+        dx: f32,
+        dy: f32,
+    },
+    AdvanceTime {
+        milliseconds: u64,
+    },
+    ExpectProperty {
+        name: String,
+        value: Json,
+    },
+    ExpectNode {
+        id: String,
+        name: String,
+        value: Json,
+    },
+    ExpectFocus {
+        id: Option<String>,
+    },
+}
+
+#[derive(Debug, Serialize)]
+pub struct Report {
+    pub component: String,
+    pub backend: &'static str,
+    pub completed_steps: usize,
+    pub failure: Option<Failure>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Failure {
+    pub step: usize,
+    pub action: Step,
+    pub message: String,
+    pub focused: Option<String>,
+    pub expected: Option<Json>,
+    pub actual: Option<Json>,
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "step {}: {}", self.step, self.message)?;
+        if let (Some(expected), Some(actual)) = (&self.expected, &self.actual) {
+            write!(f, " (expected {expected}, actual {actual})")?;
+        }
+        write!(f, " [focus: {}]", self.focused.as_deref().unwrap_or("none"))
+    }
+}
+
+pub fn value_json(value: &Value) -> Option<Json> {
+    match value {
+        Value::Bool(value) => Some(Json::from(*value)),
+        Value::Int(value) => Some(Json::from(*value)),
+        Value::Float(value) => serde_json::Number::from_f64(*value).map(Json::Number),
+        Value::Length(value) => serde_json::Number::from_f64(value.0).map(Json::Number),
+        Value::String(value) => Some(Json::from(value.as_str())),
+        Value::IntList(values) => Some(Json::Array(
+            values.iter().copied().map(Json::from).collect(),
+        )),
+        Value::StringList(values) => Some(Json::Array(
+            values.iter().map(|s| Json::from(s.as_str())).collect(),
+        )),
+        _ => None,
+    }
+}
+
+impl Scenario {
+    pub fn parse(data: &str) -> Result<Self, String> {
+        serde_json::from_str(data).map_err(|error| error.to_string())
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.version != 1 {
+            return Err(format!(
+                "unsupported UI test scenario version {}",
+                self.version
+            ));
+        }
+        if self.truncated {
+            return Err("the recording was truncated".into());
+        }
+        if self.source.trim().is_empty() || self.component.trim().is_empty() {
+            return Err("a scenario requires a source file and component name".into());
+        }
+        if self.viewport.iter().any(|v| !v.is_finite() || *v <= 0.0) {
+            return Err("viewport dimensions must be finite and positive".into());
+        }
+        if self.steps.is_empty() {
+            return Err("scenario has no steps".into());
+        }
+        for step in &self.steps {
+            if let Step::Scroll { dx, dy, .. } = step
+                && (!dx.is_finite() || !dy.is_finite())
+            {
+                return Err("scroll deltas must be finite".into());
+            }
+        }
+        Ok(())
+    }
+
+    pub fn run<C: Component>(
+        &self,
+        component: C,
+        backend: &'static str,
+        read: impl Fn(&C, &str) -> Result<Json, String>,
+        take_error: impl Fn(&C) -> Option<String>,
+    ) -> Result<Report, String> {
+        self.validate()?;
+        let mut report = Report {
+            component: self.component.clone(),
+            backend,
+            completed_steps: 0,
+            failure: None,
+        };
+        let mut ui = UiDriver::headless(component, Size::new(self.viewport[0], self.viewport[1]));
+        if let Some(error) = take_error(ui.component()) {
+            return Err(format!("failed to prepare the initial frame: {error}"));
+        }
+        for (index, action) in self.steps.iter().enumerate() {
+            let result = apply(&mut ui, action, &read);
+            let result = match take_error(ui.component()) {
+                Some(error) => Err(error.into()),
+                None => result,
+            };
+            if let Err(failure) = result {
+                report.failure = Some(Failure {
+                    step: index + 1,
+                    action: action.clone(),
+                    message: failure.message,
+                    expected: failure.expected,
+                    actual: failure.actual,
+                    focused: ui
+                        .input()
+                        .focused
+                        .as_ref()
+                        .map(|target| target.element_id().unwrap_or("<unnamed>").to_owned()),
+                });
+                break;
+            }
+            report.completed_steps += 1;
+        }
+        Ok(report)
+    }
+}
+
+struct FailedStep {
+    message: String,
+    expected: Option<Json>,
+    actual: Option<Json>,
+}
+
+impl From<String> for FailedStep {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            expected: None,
+            actual: None,
+        }
+    }
+}
+
+fn compare(message: String, expected: &Json, actual: Json) -> Result<(), FailedStep> {
+    let same_number = expected
+        .as_number()
+        .zip(actual.as_number())
+        .is_some_and(|(expected, actual)| actual.is_f64() && expected.as_f64() == actual.as_f64());
+    if *expected == actual || same_number {
+        Ok(())
+    } else {
+        Err(FailedStep {
+            message,
+            expected: Some(expected.clone()),
+            actual: Some(actual),
+        })
+    }
+}
+
+fn apply<C: Component>(
+    ui: &mut UiDriver<C>,
+    action: &Step,
+    read: &impl Fn(&C, &str) -> Result<Json, String>,
+) -> Result<(), FailedStep> {
+    let target_error = |error: crate::TargetError| error.to_string();
+    match action {
+        Step::Click { id } => ui.try_click(id).map_err(target_error)?,
+        Step::Fill { id, text } => {
+            ui.try_click(id).map_err(target_error)?;
+            let target = ui.find_path(id).map_err(target_error)?;
+            if !ui
+                .input()
+                .focused
+                .as_ref()
+                .is_some_and(|focus| focus.path == target)
+            {
+                return Err(format!("{id} did not receive keyboard focus").into());
+            }
+            if !ui.edit_focused(EditAction::ReplaceAll(text)) {
+                return Err(format!("{id} did not accept text input").into());
+            }
+        }
+        Step::Tab { backward } => ui.tab_with_direction(*backward),
+        Step::Activate { key } => {
+            let key = match key {
+                Key::Enter => ActivationKey::Enter,
+                Key::Space => ActivationKey::Space,
+            };
+            if !ui.activate(key) {
+                return Err("the focused control did not activate".to_owned().into());
+            }
+        }
+        Step::Scroll { id, dx, dy } => {
+            let target = ui.find_path(id).map_err(target_error)?;
+            let point = ui.hit_point(&target).map_err(target_error)?;
+            if !ui.scroll_at(point, Point { x: *dx, y: *dy }) {
+                return Err(format!("scroll did not move {id}").into());
+            }
+        }
+        Step::AdvanceTime { milliseconds } => ui.advance_time(Duration::from_millis(*milliseconds)),
+        Step::ExpectProperty { name, value } => {
+            compare(
+                format!("property {name}"),
+                value,
+                read(ui.component(), name)?,
+            )?;
+        }
+        Step::ExpectNode { id, name, value } => {
+            let target = ui.find_path(id).map_err(target_error)?;
+            let item = ui
+                .prepared_frame()
+                .item_at(&target)
+                .ok_or_else(|| format!("{id} has no prepared layout"))?;
+            let actual = match name.as_str() {
+                "visible" => Some(Json::Bool(item.layout.visible)),
+                "enabled" => Some(Json::Bool(item.layout.enabled)),
+                "text" if item.node.is_password() => None,
+                _ => item.node.properties.get(name.as_str()).and_then(value_json),
+            }
+            .ok_or_else(|| format!("{id}.{name} is missing or not available for assertions"))?;
+            compare(format!("node {id}.{name}"), value, actual)?;
+        }
+        Step::ExpectFocus { id } => {
+            let actual = ui
+                .input()
+                .focused
+                .as_ref()
+                .map(|target| target.element_id().unwrap_or("<unnamed>"));
+            compare(
+                "keyboard focus".into(),
+                &Json::from(id.as_deref()),
+                Json::from(actual),
+            )?;
+        }
+    }
+    Ok(())
+}

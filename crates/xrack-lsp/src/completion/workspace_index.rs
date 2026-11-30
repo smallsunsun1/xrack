@@ -18,6 +18,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
+        atomic::{AtomicUsize, Ordering},
         mpsc::{self, Sender},
     },
     thread::{self, JoinHandle},
@@ -1329,6 +1330,7 @@ pub(crate) struct BackgroundIndex {
     sender: Option<Sender<Message>>,
     worker: Option<JoinHandle<()>>,
     stop: Cancellation,
+    scans: Arc<AtomicUsize>,
 }
 
 impl BackgroundIndex {
@@ -1336,6 +1338,8 @@ impl BackgroundIndex {
         let (sender, receiver) = mpsc::channel();
         let stop = Cancellation::default();
         let worker_stop = stop.clone();
+        let scans = Arc::new(AtomicUsize::new(0));
+        let worker_scans = scans.clone();
         let worker = thread::Builder::new()
             .name("xrack-workspace-index".into())
             .spawn(move || {
@@ -1366,6 +1370,7 @@ impl BackgroundIndex {
                                         let _ = events.send(Event::Progress(id, update));
                                     }
                                 });
+                            worker_scans.fetch_sub(1, Ordering::Release);
                         }
                         Message::Watched(paths) => {
                             index.watched(paths);
@@ -1415,6 +1420,7 @@ impl BackgroundIndex {
             sender: Some(sender),
             worker: Some(worker),
             stop,
+            scans,
         })
     }
 
@@ -1443,7 +1449,16 @@ impl BackgroundIndex {
         roots: BTreeSet<PathBuf>,
         progress: Option<u64>,
     ) -> io::Result<()> {
-        self.send(Message::Roots(roots, progress))
+        self.scans.fetch_add(1, Ordering::Relaxed);
+        if let Err(error) = self.send(Message::Roots(roots, progress)) {
+            self.scans.fetch_sub(1, Ordering::Release);
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn scanning_roots(&self) -> bool {
+        self.scans.load(Ordering::Acquire) != 0
     }
 
     pub(crate) fn watched(&self, paths: Vec<(PathBuf, bool)>) -> io::Result<()> {

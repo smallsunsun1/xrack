@@ -172,6 +172,14 @@ impl LoaderSlot {
         self.mounted.get(|| None) == usize::try_from(candidate).ok() && candidate >= 0
     }
 
+    /// Observe the mount before reading the live child. A changed selection
+    /// must never expose the outgoing candidate while it is still in storage.
+    pub fn read_mounted<T: 'static>(&self, candidate: usize) -> Option<Rc<T>> {
+        (self.mounted.get(|| None) == Some(candidate))
+            .then(|| self.storage(candidate))
+            .flatten()
+    }
+
     pub fn render<T: Default + 'static>(
         &self,
         candidate: usize,

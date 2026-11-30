@@ -2,7 +2,7 @@
 use objc2::{msg_send, rc::Retained, runtime::AnyObject};
 use std::time::Instant;
 use wgpu::hal::{api::Metal, metal};
-use xrack_runtime::PresentationFeedback;
+use xrack_runtime::{PresentationCadenceFeedback, PresentationFeedback};
 
 #[link(name = "QuartzCore", kind = "framework")]
 unsafe extern "C" {
@@ -69,7 +69,7 @@ impl Frame {
         self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        feedback: Option<PresentationFeedback>,
+        (feedback, cadence): (Option<PresentationFeedback>, PresentationCadenceFeedback),
         input: Option<Instant>,
     ) -> Result<(), String> {
         // Both clocks are sampled together on the UI thread. The callback
@@ -86,6 +86,7 @@ impl Frame {
                     .filter(|input| presented >= *input)
                     .map(|input| ((presented - input) * 1_000_000.0) as u64);
                 let host_micros = (presented * 1_000_000.0) as u64;
+                cadence.record(host_micros);
                 if let Some(feedback) = &feedback {
                     feedback.record(host_micros, latency);
                 }

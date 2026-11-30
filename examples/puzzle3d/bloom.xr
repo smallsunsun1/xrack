@@ -8,7 +8,7 @@ struct BloomActor {
 export component BloomDemo inherits Window {
     title <- "XRack · HDR 泛光";
     width <- 480px;
-    height <- 300px;
+    height <- 348px;
     background <- #141d29;
 
     in-out property <bool> glow: true;
@@ -19,6 +19,15 @@ export component BloomDemo inherits Window {
     in-out property <float> strength: 0.75;
     in-out property <float> threshold: 1;
     in-out property <int> levels: 5;
+    in-out property <int> level-mask: -1;
+    in-out property <float> soft-knee: 0.5;
+    in-out property <float> highlight-scale: 1;
+    in-out property <float> highlight-max: 65504;
+    in-out property <float> bleed: 0;
+    in-out property <bool> high-quality: false;
+    in-out property <bool> bicubic: false;
+    in-out property <string> blend: "additive";
+    in-out property <bool> retain-frame: true;
     in-out property <float> exposure: 1;
     in-out property <length> view-width: 480px;
 
@@ -59,6 +68,15 @@ export component BloomDemo inherits Window {
         bloom-strength <- root.strength;
         bloom-threshold <- root.threshold;
         bloom-levels <- root.levels;
+        bloom-level-mask <- root.level-mask;
+        bloom-soft-knee <- root.soft-knee;
+        bloom-hdr-scale <- root.highlight-scale;
+        bloom-hdr-max <- root.highlight-max;
+        bloom-bleed <- root.bleed;
+        bloom-high-quality <- root.high-quality;
+        bloom-bicubic-upscale <- root.bicubic;
+        bloom-blend-mode <- root.blend;
+        cache-rendering <- root.retain-frame;
         environment <- root.probe ? @environment-url("models/studio.hdr") : "";
         multisampling <- root.glass;
         order-independent-transparency <- root.glass;
@@ -75,5 +93,24 @@ export component BloomDemo inherits Window {
         glass-toggle := CheckBox { width <- 76px; text <- "玻璃"; checked <-> root.glass; }
         Label { width <- 36px; text <- "强度"; }
         strength-slider := Slider { width <- 86px; minimum <- 0; maximum <- 1.5; value <-> root.strength; }
+    }
+    HorizontalLayout {
+        y: 300px; width: 480px; height: 48px; padding: 10px; spacing: 8px;
+        blend-toggle := Button {
+            width: 110px;
+            text <- root.blend == "additive" ? "混合 · 加法" : root.blend == "screen" ? "混合 · 滤色"
+                : root.blend == "soft-light" ? "混合 · 柔光" : "混合 · 仅泛光";
+            clicked => {
+                root.blend = root.blend == "additive" ? "screen" : root.blend == "screen" ? "soft-light"
+                    : root.blend == "soft-light" ? "replace" : "additive";
+            }
+        }
+        quality-toggle := CheckBox { width: 126px; text: "高质量缩小"; checked <-> root.high-quality; }
+        bicubic-toggle := CheckBox { width: 100px; text: "双三次"; checked <-> root.bicubic; }
+        levels-toggle := Button {
+            width: 92px;
+            text <- root.level-mask < 0 ? "全部级别" : "最远级别";
+            clicked => { root.level-mask = root.level-mask < 0 ? 64 : -1; }
+        }
     }
 }

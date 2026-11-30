@@ -334,10 +334,15 @@ impl Builder<'_> {
     fn statements(&mut self, statements: &[ir::Statement]) -> BuildResult<()> {
         for statement in statements {
             match statement {
-                ir::Statement::Let { local, value, span } => {
+                ir::Statement::Let {
+                    local,
+                    source_name,
+                    value,
+                    span,
+                } => {
                     let input = self.expr(value)?;
                     let ty = self.result_type(&value.ty, *span)?;
-                    let attrs = self.strings(&[("name", local)]);
+                    let attrs = self.strings(&[("name", local), ("xr.source_name", source_name)]);
                     let operation = self.emit("local", *span, &[input], &[ty], &attrs)?;
                     self.locals.insert(local.clone(), unsafe {
                         ffi::mlirOperationGetResult(operation, 0)

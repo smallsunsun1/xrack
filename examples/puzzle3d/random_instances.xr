@@ -12,7 +12,7 @@ struct GardenCollider { shape: string, position: point3d, size: vector3d }
 struct GardenActor {
     id: string, mesh: string, parent: string, instance-root: string,
     random-instances: SampleRange, collision-shapes: [GardenCollider],
-    instance-table: instancetable3d, instance-count-override: int,
+    instance-table: instancetable3d, instance-start-index: int, instance-count-override: int,
     visible: bool, collidable: bool,
     x: float, y: float, z: float, scale-x: float, scale-y: float, scale-z: float,
     yaw: float, pitch: float, roll: float, color: color,
@@ -35,6 +35,7 @@ export component RandomInstancesDemo inherits Window {
     in-out property <string> color-model: "rgb";
     in-out property <bool> proportional-color: false;
     in-out property <int> draw-limit: -1;
+    in-out property <int> start-index: 0;
     property <instancetable3d> unloaded;
     in-out property <float> offset: 0;
     in-out property <point2d> pointer: root.first-screen.point;
@@ -51,7 +52,7 @@ export component RandomInstancesDemo inherits Window {
     };
     property <GardenActor> base <- GardenActor {
         id: "", mesh: "", parent: "", instance-root: "", random-instances: root.no-spread, collision-shapes: [],
-        instance-table: root.unloaded, instance-count-override: -1, visible: true, collidable: true,
+        instance-table: root.unloaded, instance-start-index: 0, instance-count-override: -1, visible: true, collidable: true,
         x: 0, y: 0, z: 0, scale-x: 1, scale-y: 1, scale-z: 1,
         yaw: 0, pitch: 0, roll: 0, color: #fff,
         camera-kind: "", camera-height: 5,
@@ -81,7 +82,7 @@ export component RandomInstancesDemo inherits Window {
             ],
             random-instances: root.shared-table ? root.no-spread : root.settings,
             instance-table: root.shared-table ? root.table : root.unloaded,
-            instance-count-override: root.draw-limit,
+            instance-start-index: root.start-index, instance-count-override: root.draw-limit,
             ..root.base
         },
         GardenActor { id: "origin", x: root.offset, ..root.base },
@@ -150,5 +151,10 @@ export component RandomInstancesDemo inherits Window {
     proportional-switch := CheckBox {
         x <- 150px; y <- 349px; width <- 198px; height <- 28px; text <- "Proportional color";
         checked <-> root.proportional-color;
+    }
+    start-switch := Button {
+        x: 365px; y: 349px; width: 154px; height: 28px;
+        text <- "Start row " + root.start-index;
+        clicked => { root.start-index = root.start-index == 0 ? 1 : 0; }
     }
 }

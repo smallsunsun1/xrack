@@ -1,6 +1,8 @@
 //! Immutable instance-table resources shared by the 3D backends.
 
-use std::sync::Arc;
+use std::{ops::Range, sync::Arc};
+
+use nalgebra::Rotation3;
 
 use crate::{
     Color, Instance3D, Point3D, Quaternion3D, RecordValue, Value, VecModel, Vector3D,
@@ -36,7 +38,7 @@ impl Default for InstanceTableRow {
 }
 
 impl InstanceTableRow {
-    pub(crate) fn from_record(row: &RecordValue) -> Self {
+    pub(super) fn pose_from_record(row: &RecordValue) -> Self {
         let mut result = Self::default();
         if let Some(Value::Point3D(position)) = row.field("position") {
             result.position = *position;
@@ -50,6 +52,11 @@ impl InstanceTableRow {
         if let Some(Value::Quaternion3D(orientation)) = row.field("orientation") {
             result.orientation = Some(*orientation);
         }
+        result
+    }
+
+    pub(crate) fn from_record(row: &RecordValue) -> Self {
+        let mut result = Self::pose_from_record(row);
         if let Some(Value::Color(color)) = row.field("color") {
             result.color = *color;
         }
@@ -60,26 +67,30 @@ impl InstanceTableRow {
         result
     }
 
-    fn placement(self) -> Option<InstancePlacement> {
+    pub(super) fn local_pose(&self) -> Option<(SceneTransform, Rotation3<f32>)> {
         let scale = self.scale;
         let rotation = self.rotation;
         let position = self.position.narrow()?;
         let scale = [scale.x as f32, scale.y as f32, scale.z as f32];
-        let (transform, _) = if let Some(orientation) = self.orientation {
+        if let Some(orientation) = self.orientation {
             SceneTransform::local_with_rotation(
                 position,
                 scale,
                 [0.0; 3],
                 orientation.rotation_f32(),
-            )?
+            )
         } else {
             SceneTransform::local(
                 position,
                 scale,
                 [rotation.y as f32, rotation.x as f32, rotation.z as f32],
                 [0.0; 3],
-            )?
-        };
+            )
+        }
+    }
+
+    fn placement(self) -> Option<InstancePlacement> {
+        let (transform, _) = self.local_pose()?;
         let data = self.data.map(|value| value as f32);
         let [r, g, b] = linear_color(self.color);
         data.into_iter()
@@ -257,17 +268,44 @@ impl InstanceTable3D {
     }
 }
 
+/// A window in the original source table, preserving its row indices.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct InstanceRange {
+    start: usize,
+    count: usize,
+}
+
+impl InstanceRange {
+    pub fn new(start: i64, count: i64) -> Self {
+        Self {
+            start: usize::try_from(start.max(0)).unwrap_or(usize::MAX),
+            count: usize::try_from(count).unwrap_or(usize::MAX),
+        }
+    }
+
+    pub fn indices(self, rows: usize) -> Range<usize> {
+        let start = self.start.min(rows);
+        start..start + self.count.min(rows - start)
+    }
+}
+
+impl Default for InstanceRange {
+    fn default() -> Self {
+        Self::new(0, -1)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct InstancePlacements {
     table: InstanceTable3D,
-    limit: usize,
+    rows: Range<usize>,
 }
 
 impl InstancePlacements {
     pub fn new(
         table: InstanceTable3D,
         random: Option<SceneRandomInstances>,
-        override_count: i64,
+        range: InstanceRange,
         scene_limit: usize,
     ) -> Option<Self> {
         let table = if table.is_loaded() {
@@ -275,15 +313,17 @@ impl InstancePlacements {
         } else {
             InstanceTable3D::from_random(random?)
         };
-        let limit = table
-            .len()
-            .min(scene_limit)
-            .min(usize::try_from(override_count).unwrap_or(usize::MAX));
-        table.is_loaded().then_some(Self { table, limit })
+        let mut rows = range.indices(table.len());
+        rows.end = rows.end.min(rows.start.saturating_add(scene_limit));
+        table.is_loaded().then_some(Self { table, rows })
     }
 
     pub fn len(&self) -> usize {
-        self.limit
+        self.rows.len()
+    }
+
+    pub fn indices(&self) -> Range<usize> {
+        self.rows.clone()
     }
 
     pub fn sample(&self, index: usize) -> Option<InstancePlacement> {

@@ -29,6 +29,11 @@ pub fn load_mlir(source: &str) -> Result<Program> {
     Program::from_module(&module.optimize().map_err(Error::Invalid)?)
 }
 
+pub(crate) struct SourceContext<'a> {
+    pub filename: &'a str,
+    pub debugger: Option<Rc<debugger::Debugger>>,
+}
+
 pub(crate) fn program(
     module: &Module,
     translations: Option<TranslationCatalog>,
@@ -36,7 +41,7 @@ pub(crate) fn program(
     images: BTreeMap<String, ImageAsset>,
     paths: BTreeMap<String, xrack_resources::EmbeddedPath>,
     scene_assets: xrack_resources::SceneAssets,
-    entry_file: &str,
+    source: SourceContext<'_>,
 ) -> Result<Program> {
     xrack_resources::install_mesh_importer();
     xrack_resources::require_scene_assets(module, &scene_assets).map_err(Error::Invalid)?;
@@ -82,7 +87,7 @@ pub(crate) fn program(
         images,
         effects: scene_assets.effects.clone(),
         instance_tables: scene_assets.instance_tables.clone(),
-        entry_file: entry_file.to_owned(),
+        entry_file: source.filename.to_owned(),
         markdown: xrack_resources::collect_markdown(module).map_err(Error::Invalid)?,
         paths: paths
             .into_iter()
@@ -114,6 +119,7 @@ pub(crate) fn program(
                         records.clone(),
                         assets.clone(),
                         &aliases,
+                        source.debugger.clone(),
                     ),
                 );
             }
@@ -140,6 +146,7 @@ pub(crate) fn program(
             .any(|op| op.name() == "xr.bind" && op.attribute("initial") == Some("true"))
         });
     Ok(Program {
+        debugger: source.debugger,
         initialize_once,
         #[cfg(all(feature = "live-reload", unix))]
         update_plan: Rc::new(module.update_plan()),
@@ -348,6 +355,8 @@ fn static_cache<T>(
 
 #[derive(Default)]
 struct Loader<'m> {
+    debugger: Option<Rc<debugger::Debugger>>,
+    local_source_names: HashMap<String, String>,
     properties: BTreeMap<Member, PropertyDef>,
     callbacks: BTreeMap<Member, Function>,
     expressions: HashMap<(ValueRef<'m>, bool), Expr>,
@@ -392,6 +401,7 @@ impl<'m> Loader<'m> {
         records: Rc<RecordSchemas>,
         assets: Rc<AssetValues<'m>>,
         aliases: &AliasGraphs<'m>,
+        debugger: Option<Rc<debugger::Debugger>>,
     ) -> Result<Definition> {
         let visual_bindings = op
             .children()
@@ -399,6 +409,7 @@ impl<'m> Loader<'m> {
             .map(|root| VisualBindings::new(root, use_visual_plan))
             .unwrap_or_default();
         let mut loader = Self {
+            debugger,
             use_visual_plan,
             visual_bindings,
             analysis: ComponentAnalysis::from_component(
@@ -534,6 +545,10 @@ impl<'m> Loader<'m> {
             .transpose()?;
         let body = self.statement_block(&mut op.children(), &parameters)?;
         Ok(Function {
+            debug_name: self
+                .debugger
+                .as_ref()
+                .map(|_| op.attribute("name").unwrap_or(op.name()).into()),
             #[cfg(all(feature = "live-reload", unix))]
             name: op.attribute("name").unwrap_or(op.name()).into(),
             #[cfg(all(feature = "live-reload", unix))]
@@ -561,14 +576,22 @@ impl<'m> Loader<'m> {
         let mut body = Vec::new();
         let mut locals = parameters.to_vec();
         for statement in operations {
+            let statement_count = body.len();
             let parameters = locals.as_slice();
             let expression =
                 |this: &mut Self, index| this.expression(operand(statement, index)?, parameters);
             match statement.name() {
                 "xr.local" => {
                     body.push(Statement::Local(expression(self, 0)?));
+                    let name = attribute(statement, "name")?;
+                    if self.debugger.is_some()
+                        && let Some(source) = statement.attribute("xr.source_name")
+                        && !source.is_empty()
+                    {
+                        self.local_source_names.insert(name.into(), source.into());
+                    }
                     locals.push(Parameter {
-                        name: attribute(statement, "name")?.into(),
+                        name: name.into(),
                         ty: value_type(statement, operand(statement, 0)?)?,
                     });
                 }
@@ -859,6 +882,27 @@ impl<'m> Loader<'m> {
                 "xr.end" => {}
                 _ if statement.result_count() != 0 => {}
                 _ => return Err(unsupported(statement, statement.name())),
+            }
+            if body.len() > statement_count
+                && let Some(debugger) = &self.debugger
+                && let Some(location) = debugger::Location::from_operation(statement)
+                && let Some(operation) = body.pop()
+            {
+                debugger.register_location(&location);
+                // A declared local enters scope after the declaration has run.
+                let scope = &locals[..locals.len() - usize::from(statement.name() == "xr.local")];
+                let names = scope
+                    .iter()
+                    .map(|local| {
+                        self.local_source_names
+                            .get(&local.name)
+                            .unwrap_or(&local.name)
+                            .clone()
+                    })
+                    .collect();
+                body.push(Statement::Located(Box::new(
+                    debugger::LocatedStatement::new(operation, location, names),
+                )));
             }
         }
         Ok(body)
@@ -1918,6 +1962,12 @@ impl<'m> Loader<'m> {
             "xr.loader_mounted" => {
                 Expression::LoaderMounted(attribute(op, "owner")?.into(), argument(self, 0)?)
             }
+            "xr.loader_external_scene" => {
+                Expression::LoaderExternalScene(attribute(op, "owner")?.into(), argument(self, 0)?)
+            }
+            "xr.loader_scene" => {
+                Expression::LoaderScene(attribute(op, "owner")?.into(), argument(self, 0)?)
+            }
             "xr.stack_read" => Expression::StackRead(
                 attribute(op, "owner")?.into(),
                 StackRead::from_operation(op).map_err(|error| invalid(op, error))?,
@@ -2630,6 +2680,7 @@ fn property_name(op: Op<'_>) -> Result<&'static str> {
         .or_else(|| {
             xrack_syntax::builtins::MESH_LOADER_INPUTS
                 .iter()
+                .chain(xrack_syntax::builtins::SOUND_SPATIAL_FIELDS)
                 .find_map(|(field, _)| (*field == name).then_some(*field))
         })
         .ok_or_else(|| unsupported(op, &format!("visual property {name}")))
@@ -2713,6 +2764,7 @@ const PROPERTIES: &[&str] = &[
     "paused",
     "speed",
     "loops",
+    "spatial",
     "commands",
     "viewbox-x",
     "viewbox-y",
@@ -2957,6 +3009,7 @@ const PROPERTIES: &[&str] = &[
     "particle-instance-models",
     "particle-affectors",
     "particle-time",
+    "particle-budget",
     "fog-volumes",
     "fog-volume-scattering",
     "fog-volume-anisotropy",
@@ -3033,7 +3086,9 @@ const PROPERTIES: &[&str] = &[
     "layer-mask",
     "cache-rendering",
     "preload-model",
+    "preload-textures",
     "lod-fade-width",
+    "lod-fade-distance",
     "render-mode",
     "render-format",
     "render-overrides",
@@ -3045,6 +3100,14 @@ const PROPERTIES: &[&str] = &[
     "bloom-strength",
     "bloom-threshold",
     "bloom-levels",
+    "bloom-blend-mode",
+    "bloom-level-mask",
+    "bloom-soft-knee",
+    "bloom-hdr-scale",
+    "bloom-bleed",
+    "bloom-hdr-max",
+    "bloom-high-quality",
+    "bloom-bicubic-upscale",
     "depth-of-field",
     "dof-blur-radius",
     "dof-focus-distance",
@@ -3087,11 +3150,18 @@ const PROPERTIES: &[&str] = &[
     "lens-flare",
     "lens-flare-strength",
     "lens-flare-threshold",
+    "lens-flare-bloom-bias",
+    "lens-flare-bloom-scale",
+    "lens-flare-blur-amount",
+    "lens-flare-stretch-to-aspect",
+    "lens-flare-apply-dirt-texture",
+    "lens-flare-apply-starburst-texture",
     "lens-flare-ghost-count",
     "lens-flare-ghost-dispersal",
     "lens-flare-halo-width",
     "lens-flare-halo-strength",
     "lens-flare-distortion",
+    "lens-flare-camera-direction",
     "lens-flare-rotation",
     "lens-flare-aspect-corrected",
     "lens-flare-blur-levels",
@@ -3102,6 +3172,8 @@ const PROPERTIES: &[&str] = &[
     "scene-effect-strength",
     "scene-effect-depth",
     "scene-effect-history-revision",
+    "render-extensions",
+    "render-extension-revision",
     "scene-effect-animate",
     "scene-effects",
     "scene-captures",

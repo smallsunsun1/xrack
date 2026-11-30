@@ -2,8 +2,9 @@ use std::{collections::VecDeque, sync::Arc};
 use xrack_runtime::{
     Node,
     scene3d::{
-        LightBakeMode, MAX_SCENE_LIGHTS, SceneLight, SceneLightModel, SceneLightSource, SceneModel,
-        ShadowRadius, viewport_ambient, viewport_lighting,
+        LightBakeMode, MAX_SCENE_LIGHTS, SceneGeometry, SceneLight, SceneLightModel,
+        SceneLightSource, SceneModel, ShadowRadius, viewport_ambient,
+        viewport_lighting_for_geometry,
     },
 };
 
@@ -46,8 +47,14 @@ impl LightSet {
         self.ambient.iter().any(|&channel| channel > 0.0)
     }
 
-    pub(super) fn from_node(node: &Node, model: Option<&SceneModel>, layers: u64) -> Self {
-        let (lights, fallback, ambient) = viewport_lighting(node, model, layers);
+    pub(super) fn from_node(
+        node: &Node,
+        model: Option<&SceneModel>,
+        geometry: Option<&SceneGeometry>,
+        layers: u64,
+    ) -> Self {
+        let (lights, fallback, ambient) =
+            viewport_lighting_for_geometry(node, model, geometry, layers);
         Self {
             lights,
             shadow_slots: [0; MAX_SCENE_LIGHTS],
@@ -61,24 +68,26 @@ impl LightSet {
         }
     }
 
-    pub(super) fn for_particles(node: &Node, lights: &SceneLightModel, layers: u64) -> Self {
+    pub(super) fn for_particles(
+        node: &Node,
+        lights: &SceneLightModel,
+        geometry: Option<&SceneGeometry>,
+        layers: u64,
+    ) -> Self {
         let model = match node.properties.get("model") {
             Some(xrack_runtime::Value::SceneObjects(model)) => Some(model.as_ref()),
             _ => None,
         };
-        let mut lights = lights.resolve(model);
+        let mut lights = lights.resolve_view(model, geometry, layers);
         let mut ambient = viewport_ambient(node);
-        if lights.iter().any(|light| {
-            light.layers & layers == 0
-                || matches!(light.source, SceneLightSource::Directional { .. })
-        }) {
+        if lights
+            .iter()
+            .any(|light| matches!(light.source, SceneLightSource::Directional { .. }))
+        {
             lights = lights
                 .iter()
                 .copied()
                 .filter(|light| {
-                    if light.layers & layers == 0 {
-                        return false;
-                    }
                     // Directional illumination of a sprite is uniform. Only
                     // punctual lights need evaluation along its trajectory.
                     if matches!(light.source, SceneLightSource::Directional { .. }) {

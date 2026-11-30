@@ -17,6 +17,8 @@ pub const LOADER_SOURCE: &str = "__loader_source";
 pub const LOADER_ASYNC: &str = "__loader_async";
 pub(crate) const LOADER_MOUNTED_CALL: &str = "$loader-mounted";
 pub(crate) const LOADER_EXTERNAL_STATUS_CALL: &str = "$loader-external-status";
+pub(crate) const LOADER_SCENE_CALL: &str = "$loader-scene";
+pub(crate) const LOADER_EXTERNAL_SCENE_CALL: &str = "$loader-external-scene";
 
 fn fail<T>(span: Span, message: impl Into<String>) -> Result<T> {
     Err(Diagnostic {
@@ -446,6 +448,9 @@ pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
     if name == "preload-model" && item_is_window(kind) {
         return Some(Type::SceneModel3D);
     }
+    if name == "preload-textures" && (item_is_window(kind) || kind == ItemKind::SceneView3D) {
+        return Some(Type::RecordList("PreloadTexture3D".into()));
+    }
     if !item_geometry_owner(kind)
         && (anchor_target_lines(name).is_some() || name == "anchor-margin")
     {
@@ -708,7 +713,12 @@ pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
             "volume" => Some(Type::Float),
             "muted" => Some(Type::Bool),
             "loops" => Some(Type::Int),
-            _ => item_media_object_read_type(kind, name),
+            "spatial" => Some(Type::Bool),
+            _ => builtins::SOUND_SPATIAL_FIELDS
+                .iter()
+                .find(|(field, _)| *field == name)
+                .map(|(_, ty)| ty.clone())
+                .or_else(|| item_media_object_read_type(kind, name)),
         };
     }
     if kind == ItemKind::FrameAnimation {
@@ -1826,6 +1836,8 @@ pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
         "environment-sky" | "skybox-sky" if kind == ItemKind::SceneView3D => {
             Type::Record("ProceduralSky3D".into())
         }
+        "lens-flare-camera-direction" if kind == ItemKind::SceneView3D => Type::Vector3D,
+        "render-extensions" if kind == ItemKind::SceneView3D => Type::StringList,
         "selected-object"
         | "environment"
         | "skybox-source"
@@ -1836,6 +1848,7 @@ pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
         | "render-overrides"
         | "shadow-map-precision"
         | "oit-method"
+        | "bloom-blend-mode"
         | "material-debug"
         | "scene-effect"
         | "scene-color-capture"
@@ -1874,8 +1887,12 @@ pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
         | "scene-hdr"
         | "scene-dithering"
         | "bloom"
+        | "bloom-high-quality"
+        | "bloom-bicubic-upscale"
         | "lens-flare"
         | "lens-flare-aspect-corrected"
+        | "lens-flare-apply-dirt-texture"
+        | "lens-flare-apply-starburst-texture"
         | "depth-of-field"
         | "scene-effect-depth"
         | "scene-effect-animate"
@@ -1886,6 +1903,7 @@ pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
         "shadow-map-size"
         | "shadow-cascades"
         | "bloom-levels"
+        | "bloom-level-mask"
         | "lens-flare-ghost-count"
         | "lens-flare-blur-levels"
         | "texture-width"
@@ -1902,7 +1920,9 @@ pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
         | "fog-volume-samples"
         | "fog-volume-density-samples"
         | "scene-effect-history-revision"
+        | "render-extension-revision"
         | "render-stats-revision"
+        | "particle-budget"
             if kind == ItemKind::SceneView3D =>
         {
             Type::Int
@@ -1917,6 +1937,7 @@ pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
             Type::Color
         }
         "dof-blur-radius" | "lod-fade-width" if kind == ItemKind::SceneView3D => Type::Length,
+        "lod-fade-distance" if kind == ItemKind::SceneView3D => Type::Float,
         "scene-tone-map" if kind == ItemKind::SceneView3D => Type::SceneToneMap,
         "scene-lut"
         | "lens-flare-color-map"
@@ -1994,8 +2015,16 @@ pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
         | "ao-bias"
         | "bloom-strength"
         | "bloom-threshold"
+        | "bloom-soft-knee"
+        | "bloom-hdr-scale"
+        | "bloom-bleed"
+        | "bloom-hdr-max"
         | "lens-flare-strength"
         | "lens-flare-threshold"
+        | "lens-flare-bloom-bias"
+        | "lens-flare-bloom-scale"
+        | "lens-flare-blur-amount"
+        | "lens-flare-stretch-to-aspect"
         | "lens-flare-ghost-dispersal"
         | "lens-flare-halo-width"
         | "lens-flare-halo-strength"
@@ -2101,18 +2130,148 @@ pub fn item_geometry_owner(kind: ItemKind) -> bool {
         )
 }
 
+const HORIZONTAL_ANCHOR_LINES: &str = "left right horizontal-center";
+const VERTICAL_ANCHOR_LINES: &str = "top bottom vertical-center baseline";
+const ANCHOR_TARGETS: &[(&str, &str)] = &[
+    ("anchor-fill", ""),
+    ("anchor-center-in", ""),
+    ("anchor-left", HORIZONTAL_ANCHOR_LINES),
+    ("anchor-right", HORIZONTAL_ANCHOR_LINES),
+    ("anchor-horizontal-center", HORIZONTAL_ANCHOR_LINES),
+    ("anchor-top", VERTICAL_ANCHOR_LINES),
+    ("anchor-bottom", VERTICAL_ANCHOR_LINES),
+    ("anchor-vertical-center", VERTICAL_ANCHOR_LINES),
+    ("anchor-baseline", VERTICAL_ANCHOR_LINES),
+];
+
 /// An empty line list denotes an anchor to a whole item.
 pub fn anchor_target_lines(name: &str) -> Option<&'static str> {
-    match name {
-        "anchor-fill" | "anchor-center-in" => Some(""),
-        "anchor-left" | "anchor-right" | "anchor-horizontal-center" => {
-            Some("left right horizontal-center")
+    ANCHOR_TARGETS
+        .iter()
+        .find_map(|&(property, lines)| (property == name).then_some(lines))
+}
+
+/// Warn about authored sizes whose axis is always supplied by parent anchors.
+/// Run on source that has already passed semantic validation.
+pub fn anchor_size_warnings(document: &ast::Document) -> Vec<Diagnostic> {
+    const AXES: [(&str, &str, &str); 2] = [
+        ("width", "anchor-left", "anchor-right"),
+        ("height", "anchor-top", "anchor-bottom"),
+    ];
+
+    fn walk(members: &[Member], visit: &mut impl FnMut(&Member)) {
+        for member in members {
+            visit(member);
+            match member {
+                Member::Element(element) => walk(&element.members, visit),
+                Member::SlotFill { members, .. } => walk(members, visit),
+                _ => {}
+            }
         }
-        "anchor-top" | "anchor-bottom" | "anchor-vertical-center" | "anchor-baseline" => {
-            Some("top bottom vertical-center baseline")
-        }
-        _ => None,
     }
+
+    fn parent_anchor(binding: &ast::Binding) -> bool {
+        if binding.two_way {
+            return false;
+        }
+        let target = match &binding.value.kind {
+            ExprKind::Reference(target) => target.as_str(),
+            ExprKind::Literal {
+                value,
+                ty: Type::String,
+            } => {
+                let Some(text) = value
+                    .strip_prefix('"')
+                    .and_then(|value| value.strip_suffix('"'))
+                else {
+                    return false;
+                };
+                text
+            }
+            _ => return false,
+        };
+        if binding.name == "anchor-fill" {
+            return target == "parent";
+        }
+        target.strip_prefix("parent.").is_some_and(|line| {
+            anchor_target_lines(&binding.name).is_some_and(|lines| {
+                lines
+                    .split_ascii_whitespace()
+                    .any(|allowed| line == allowed)
+            })
+        })
+    }
+
+    let components: BTreeMap<_, _> = document
+        .components
+        .iter()
+        .map(|component| (component.name.as_str(), component))
+        .collect();
+    let mut state_axes = BTreeMap::<&str, [bool; 2]>::new();
+    for component in &document.components {
+        let mut changed = [false; 2];
+        walk(&component.members, &mut |member| {
+            if let Member::States(block) = member {
+                for change in block.states.iter().flat_map(|state| &state.changes) {
+                    let name = change.name.rsplit('.').next().unwrap_or_default();
+                    for (axis, (_, start, end)) in AXES.iter().enumerate() {
+                        changed[axis] |= name == "anchor-fill" || name == *start || name == *end;
+                    }
+                }
+            }
+        });
+        // A derived component can change anchors declared in a base component.
+        let mut current = Some(component);
+        while let Some(component) = current {
+            let axes = state_axes.entry(component.name.as_str()).or_default();
+            let combined = [axes[0] || changed[0], axes[1] || changed[1]];
+            if combined == *axes {
+                break;
+            }
+            *axes = combined;
+            current = components.get(component.base.as_str()).copied();
+        }
+    }
+
+    let mut warnings = Vec::new();
+    for component in &document.components {
+        let changed = state_axes
+            .get(component.name.as_str())
+            .copied()
+            .unwrap_or_default();
+        walk(&component.members, &mut |member| {
+            let Member::Element(element) = member else {
+                return;
+            };
+            let bindings = &element.members;
+            let fill = named_binding(bindings, "anchor-fill").is_some_and(parent_anchor);
+            for (axis, (size, start, end)) in AXES.iter().enumerate() {
+                let Some(binding) = named_binding(bindings, size) else {
+                    continue;
+                };
+                if changed[axis] || binding.two_way {
+                    continue;
+                }
+                let start_anchor = named_binding(bindings, start);
+                let end_anchor = named_binding(bindings, end);
+                if start_anchor.map_or(fill, parent_anchor)
+                    && end_anchor.map_or(fill, parent_anchor)
+                {
+                    let anchors = match (start_anchor, end_anchor) {
+                        (Some(_), Some(_)) => format!("`{start}` and `{end}`"),
+                        _ => "`anchor-fill`".into(),
+                    };
+                    warnings.push(Diagnostic {
+                        span: binding.span,
+                        message: format!(
+                            "`{size}` does not set the actual layout size because both edges are set by {anchors}"
+                        ),
+                    });
+                }
+            }
+        });
+    }
+    warnings
 }
 
 pub fn anchor_placement_allowed(parent: &str, child: &str) -> bool {
@@ -2188,22 +2347,53 @@ pub fn anchor_placement_allowed(parent: &str, child: &str) -> bool {
     )
 }
 
+const LAYOUT_ITEM_PROPERTIES: &[(&str, Type)] = &[
+    ("x", Type::Length),
+    ("y", Type::Length),
+    ("width", Type::Length),
+    ("height", Type::Length),
+    ("min-width", Type::Length),
+    ("min-height", Type::Length),
+    ("preferred-width", Type::Length),
+    ("preferred-height", Type::Length),
+    ("max-width", Type::Length),
+    ("max-height", Type::Length),
+    ("anchor-margin", Type::Length),
+    ("transform-origin-x", Type::Length),
+    ("transform-origin-y", Type::Length),
+    ("horizontal-stretch", Type::Float),
+    ("vertical-stretch", Type::Float),
+    ("z", Type::Float),
+    ("opacity", Type::Float),
+    ("transform-rotation", Type::Float),
+    ("transform-scale", Type::Float),
+    ("transform-scale-x", Type::Float),
+    ("transform-scale-y", Type::Float),
+    ("transform", Type::Transform2D),
+    ("visible", Type::Bool),
+    ("cache-rendering-hint", Type::Bool),
+    ("layout-direction", Type::LayoutDirection),
+    ("layout-order", Type::Int),
+    ("row", Type::Int),
+    ("col", Type::Int),
+    ("rowspan", Type::Int),
+    ("colspan", Type::Int),
+    ("cross-axis-self-alignment", Type::CrossAxisAlignment),
+];
+
+pub fn layout_item_property_names() -> impl Iterator<Item = &'static str> {
+    LAYOUT_ITEM_PROPERTIES
+        .iter()
+        .map(|(name, _)| *name)
+        .chain(ANCHOR_TARGETS.iter().map(|(name, _)| *name))
+}
+
 pub fn layout_item_property(name: &str) -> Option<Type> {
-    Some(match name {
-        name if anchor_target_lines(name).is_some() => Type::String,
-        "anchor-margin" => Type::Length,
-        "width" | "height" | "x" | "y" | "min-width" | "min-height" | "preferred-width"
-        | "preferred-height" | "max-width" | "max-height" | "transform-origin-x"
-        | "transform-origin-y" => Type::Length,
-        "horizontal-stretch" | "vertical-stretch" | "z" | "opacity" | "transform-rotation"
-        | "transform-scale" | "transform-scale-x" | "transform-scale-y" => Type::Float,
-        "transform" => Type::Transform2D,
-        "visible" | "cache-rendering-hint" => Type::Bool,
-        "layout-direction" => Type::LayoutDirection,
-        "layout-order" | "row" | "col" | "rowspan" | "colspan" => Type::Int,
-        "cross-axis-self-alignment" => Type::CrossAxisAlignment,
-        _ => return None,
-    })
+    LAYOUT_ITEM_PROPERTIES
+        .iter()
+        .find(|(property, _)| *property == name)
+        .map(|(_, ty)| ty.clone())
+        .or_else(|| anchor_target_lines(name).map(|_| Type::String))
 }
 
 fn item_linear_layout(kind: ItemKind) -> bool {
@@ -2739,6 +2929,24 @@ pub fn builtin_event(kind: &str, event: &str) -> bool {
         ItemKind::from_name(kind).unwrap_or(ItemKind::Other("")),
         event,
     )
+}
+
+pub fn supports_linked_action(kind: &str) -> bool {
+    matches!(
+        kind,
+        "Button" | "ToolButton" | "RoundButton" | "MenuItem" | "Shortcut"
+    )
+}
+
+pub fn linked_action_owns_handler(event: &str) -> bool {
+    !matches!(
+        event,
+        "press-and-hold" | "double-clicked" | "pressed" | "released" | "canceled"
+    )
+}
+
+pub fn linked_action_owns_property(property: &str) -> bool {
+    matches!(property, "checked" | "checkable" | "shortcut")
 }
 
 pub fn item_builtin_event(kind: ItemKind, event: &str) -> bool {
@@ -3420,6 +3628,26 @@ fn validate_scene_model(value: &ir::Expr, scope: &Scope<'_>) -> Result<()> {
             builtins::SCENE_ANIMATION_NODE_OVERRIDE_OPTIONAL_FIELDS,
         )?;
     }
+    if let Some(ty) = record_field_type(&scope.records, record, "imported-camera-overrides") {
+        validate_scene_record_list_type(
+            &ty,
+            value.span,
+            scope,
+            "3D imported-camera-overrides",
+            &[("node", Type::String)],
+            builtins::SCENE_IMPORTED_CAMERA_OVERRIDE_OPTIONAL_FIELDS,
+        )?;
+    }
+    if let Some(ty) = record_field_type(&scope.records, record, "imported-light-overrides") {
+        validate_scene_record_list_type(
+            &ty,
+            value.span,
+            scope,
+            "3D imported-light-overrides",
+            &[("node", Type::String)],
+            builtins::SCENE_IMPORTED_LIGHT_OVERRIDE_OPTIONAL_FIELDS,
+        )?;
+    }
     let collision_shapes = record_field_type(&scope.records, record, "collision-shapes");
     if let Some(ty) = &collision_shapes {
         validate_collision_shapes(ty, value.span, scope)?;
@@ -3732,6 +3960,7 @@ fn validate_shader_texture_inputs(
     let input = match property {
         "shader-textures" => "material shader texture",
         "sky shader-textures" => "sky shader texture",
+        "preload-textures" => "texture preload",
         _ => "capture augment texture",
     };
     let Type::RecordList(inputs) = ty else {
@@ -3751,30 +3980,43 @@ fn validate_shader_texture_inputs(
             format!("3D {input} field `data` requires {expected}"),
         );
     }
-    let sky = property == "sky shader-textures";
-    if sky
+    let static_only = matches!(property, "sky shader-textures" | "preload-textures");
+    if static_only
         && ["item", "capture"]
             .into_iter()
             .any(|name| ty(name).is_some())
     {
         return fail(
             value.span,
-            "3D sky shader textures use texture assets or direct texture data",
+            format!("3D {input} uses texture assets or direct texture data"),
         );
     }
-    let sources: &[_] = if sky {
+    let sources: &[_] = if static_only {
         &["texture"]
     } else {
         &["texture", "item", "capture"]
     };
-    if !ty("data").is_some_and(valid_data)
+    let volume_data = (property == "preload-textures")
+        .then(|| ty("volume-data"))
+        .flatten();
+    if volume_data
+        .as_ref()
+        .is_some_and(|ty| *ty != Type::TextureData3D)
+    {
+        return fail(
+            value.span,
+            "3D texture preload field `volume-data` requires texturedata3d",
+        );
+    }
+    if volume_data.is_none()
+        && !ty("data").is_some_and(valid_data)
         && sources.iter().all(|name| ty(name) != Some(Type::String))
     {
         return fail(
             value.span,
             format!(
                 "3D {input} requires a shader texture data field or a string field named {}",
-                if sky {
+                if static_only {
                     "texture"
                 } else {
                     "texture, item or capture"
@@ -3793,6 +4035,7 @@ fn validate_shader_texture_inputs(
         "mip-filter",
         "wrap-u",
         "wrap-v",
+        "wrap-w",
         "color-space",
     ]
     .map(|name| (name, Type::String))
@@ -3929,6 +4172,42 @@ fn validate_scene_records(
         fields,
         optional_fields,
     )
+}
+
+fn validate_scene_effect_list(
+    ty: &Type,
+    span: Span,
+    scope: &Scope<'_>,
+    subject: &str,
+) -> Result<()> {
+    validate_scene_record_list_type(
+        ty,
+        span,
+        scope,
+        subject,
+        builtins::SCENE_EFFECT_FIELDS,
+        builtins::SCENE_EFFECT_OPTIONAL_FIELDS,
+    )?;
+    if let Type::RecordList(pass) = ty
+        && let Some(buffers) = record_field_type(&scope.records, pass, "buffers")
+        && !matches!(buffers, Type::RecordList(buffer)
+            if (["name", "texture", "item", "capture"].iter().any(|field|
+                    record_field_type(&scope.records, &buffer, field) == Some(Type::String))
+                || matches!(record_field_type(&scope.records, &buffer, "data"), Some(Type::TextureData2D | Type::TextureData3D)))
+                && record_field_type(&scope.records, &buffer, "data").is_none_or(|ty| matches!(ty, Type::TextureData2D | Type::TextureData3D))
+                && ["previous-frame", "enabled"].iter().all(|field|
+                    record_field_type(&scope.records, &buffer, field).is_none_or(|ty| ty == Type::Bool))
+                && record_field_type(&scope.records, &buffer, "max-anisotropy").is_none_or(|ty| ty == Type::Int)
+                && ["name", "texture", "item", "capture", "attachment", "filter", "min-filter", "mag-filter", "mip-filter", "wrap-u", "wrap-v", "wrap-w", "color-space"].into_iter().all(|field|
+                    record_field_type(&scope.records, &buffer, field)
+                        .is_none_or(|ty| ty == Type::String)))
+    {
+        return fail(
+            span,
+            "3D effect pass buffers requires a record list with a string field named `name`, `texture`, `item` or `capture` or a texturedata2d or texturedata3d field named `data`, optional bool fields `previous-frame` and `enabled`, and optional string fields including `filter`, `wrap-u`, `wrap-v` and `wrap-w`, string settings for mip and texel filters, and an optional int field `max-anisotropy`",
+        );
+    }
+    Ok(())
 }
 
 fn validate_scene_record_list_type(
@@ -4367,12 +4646,9 @@ impl CallbackResolver<'_, '_> {
                 builtin: false,
             }
         } else if builtin_event(&element.kind, name) {
-            if matches!(
-                element.kind.as_str(),
-                "Button" | "ToolButton" | "RoundButton" | "MenuItem" | "Shortcut"
-            ) && element.members.iter().any(
-                |member| matches!(member, Member::Binding(binding) if binding.name == "action"),
-            ) {
+            if supports_linked_action(&element.kind)
+                && named_binding(element.members, "action").is_some()
+            {
                 return fail(span, "alias the linked Action callback");
             }
             let combo = if matches!(element.kind.as_str(), "ComboBox" | "Tumbler" | "PathView")
@@ -8941,12 +9217,7 @@ fn element<'a>(
     } else {
         None
     };
-    let has_action = matches!(
-        kind,
-        "Button" | "ToolButton" | "RoundButton" | "MenuItem" | "Shortcut"
-    ) && members
-        .iter()
-        .any(|member| matches!(member, Member::Binding(binding) if binding.name == "action"));
+    let has_action = supports_linked_action(kind) && named_binding(members, "action").is_some();
     let clipboard = if instance && scope.row_template == Some(RowTemplate::Table) {
         custom_clipboard_paste(members, scope, owner)?
     } else {
@@ -9458,7 +9729,7 @@ fn element<'a>(
                         "group requires the id of a ButtonGroup in this component",
                     );
                 }
-                if has_action && matches!(b.name.as_str(), "checked" | "checkable" | "shortcut") {
+                if has_action && linked_action_owns_property(&b.name) {
                     return fail(
                         b.span,
                         "checked, checkable and shortcut belong to the linked Action",
@@ -9721,6 +9992,17 @@ fn element<'a>(
                         initial: b.initial,
                         name: b.name.clone(),
                         value: combo.model.clone(),
+                        span: b.span,
+                    }));
+                    continue;
+                }
+                if b.name == "preload-textures" && builtin_property(kind, &b.name).is_some() {
+                    let value = expression(&b.value, scope, owner)?;
+                    validate_shader_texture_inputs(&value, scope, &value.ty, &b.name)?;
+                    lowered.push(LoweredMember::Binding(ir::Binding {
+                        initial: b.initial,
+                        name: b.name.clone(),
+                        value,
                         span: b.span,
                     }));
                     continue;
@@ -10047,6 +10329,17 @@ fn element<'a>(
                             builtins::SCENE_CAPTURE_OPTIONAL_FIELDS,
                         )?;
                         if let Type::RecordList(capture) = &value.ty
+                            && let Some(effects) =
+                                record_field_type(&scope.records, capture, "effects")
+                        {
+                            validate_scene_effect_list(
+                                &effects,
+                                value.span,
+                                scope,
+                                "3D capture effects",
+                            )?;
+                        }
+                        if let Type::RecordList(capture) = &value.ty
                             && let Some(material) =
                                 record_field_type(&scope.records, capture, "override-material")
                         {
@@ -10161,33 +10454,12 @@ fn element<'a>(
                             }
                         }
                     } else if b.name == "scene-effects" {
-                        validate_scene_records(
-                            &value,
+                        validate_scene_effect_list(
+                            &value.ty,
+                            value.span,
                             scope,
                             "3D effect passes",
-                            builtins::SCENE_EFFECT_FIELDS,
-                            builtins::SCENE_EFFECT_OPTIONAL_FIELDS,
                         )?;
-                        if let Type::RecordList(pass) = &value.ty
-                            && let Some(buffers) =
-                                record_field_type(&scope.records, pass, "buffers")
-                            && !matches!(buffers, Type::RecordList(buffer)
-                                if (["name", "texture", "item", "capture"].iter().any(|field|
-                                        record_field_type(&scope.records, &buffer, field) == Some(Type::String))
-                                    || matches!(record_field_type(&scope.records, &buffer, "data"), Some(Type::TextureData2D | Type::TextureData3D)))
-                                    && record_field_type(&scope.records, &buffer, "data").is_none_or(|ty| matches!(ty, Type::TextureData2D | Type::TextureData3D))
-                                    && ["previous-frame", "enabled"].iter().all(|field|
-                                        record_field_type(&scope.records, &buffer, field).is_none_or(|ty| ty == Type::Bool))
-                                    && record_field_type(&scope.records, &buffer, "max-anisotropy").is_none_or(|ty| ty == Type::Int)
-                                    && ["name", "texture", "item", "capture", "attachment", "filter", "min-filter", "mag-filter", "mip-filter", "wrap-u", "wrap-v", "color-space"].into_iter().all(|field|
-                                        record_field_type(&scope.records, &buffer, field)
-                                            .is_none_or(|ty| ty == Type::String)))
-                        {
-                            return fail(
-                                value.span,
-                                "3D effect pass buffers requires a record list with a string field named `name`, `texture`, `item` or `capture` or a texturedata2d or texturedata3d field named `data`, optional bool fields `previous-frame` and `enabled`, and optional string fields `filter`, `wrap-u` and `wrap-v`, string settings for mip and texel filters, and an optional int field `max-anisotropy`",
-                            );
-                        }
                     } else if b.name == "reflection-probes" {
                         validate_scene_records(
                             &value,
@@ -10393,12 +10665,7 @@ fn element<'a>(
             }
             Member::Handler(h) if scope.callback_info(owner, &h.name).is_some() => {}
             Member::Handler(h) if !root || control_event(kind, &h.name) => {
-                if has_action
-                    && !matches!(
-                        h.name.as_str(),
-                        "press-and-hold" | "double-clicked" | "pressed" | "released" | "canceled"
-                    )
-                {
+                if has_action && linked_action_owns_handler(&h.name) {
                     return fail(h.span, "activation handler belongs to the linked Action");
                 }
                 if !builtin_event(kind, &h.name) {
@@ -11806,6 +12073,7 @@ fn statement_block(
                     scope.enum_locals.remove(local);
                     return Ok(ir::Statement::Let {
                         local: name,
+                        source_name: local.clone(),
                         value,
                         span: *span,
                     });
@@ -12836,6 +13104,30 @@ fn expression(e: &ast::Expr, scope: &Scope<'_>, owner: &str) -> Result<ir::Expr>
                 )
             }
         }
+        ExprKind::Call(call)
+            if matches!(
+                call.callee.as_str(),
+                LOADER_SCENE_CALL | LOADER_EXTERNAL_SCENE_CALL
+            ) =>
+        {
+            let [input] = call.arguments.as_slice() else {
+                return fail(span, "invalid Loader scene selection");
+            };
+            let (op, input_type) = if call.callee == LOADER_SCENE_CALL {
+                ("loader_scene", Type::Int)
+            } else {
+                ("loader_external_scene", Type::String)
+            };
+            ir::Expr {
+                owner: Some(owner.into()),
+                ..ir::Expr::operation(
+                    op,
+                    Type::SceneModel3D,
+                    vec![expression_as(input, scope, owner, input_type)?],
+                    span,
+                )
+            }
+        }
         ExprKind::Call(call) if call.callee == LOADER_MOUNTED_CALL => {
             let [selection] = call.arguments.as_slice() else {
                 return fail(span, "invalid Loader selection");
@@ -12914,6 +13206,17 @@ fn expression(e: &ast::Expr, scope: &Scope<'_>, owner: &str) -> Result<ir::Expr>
                                 "Scene3D.instance-table",
                                 &[],
                                 builtins::INSTANCE_TABLE_ROW_FIELDS,
+                            )?;
+                        }
+                        if kind == builtins::GeometryFunction::RepeatRows3D
+                            && let Some(rows) = args.get(1)
+                        {
+                            validate_scene_records(
+                                rows,
+                                scope,
+                                "Scene3D.repeat-rows",
+                                builtins::SCENE_REPEAT_POSITION_FIELDS,
+                                builtins::SCENE_REPEAT_OPTIONAL_FIELDS,
                             )?;
                         }
                         if kind == builtins::GeometryFunction::RandomInstanceTable3D

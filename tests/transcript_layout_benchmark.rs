@@ -40,6 +40,9 @@ fn styled(text: StyledText, y: f64, history: bool) -> Node {
     node.properties
         .insert("font-family", "Helvetica Neue".to_owned().into());
     node.properties.insert("color", Color(0x18233dff).into());
+    if !history && std::env::var_os("XRACK_PEER_SELECTABLE").is_some() {
+        node.properties.insert("selectable", true.into());
+    }
     node.properties.insert("text", text.into());
     node
 }

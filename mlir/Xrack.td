@@ -544,6 +544,8 @@ def XR_LoaderExternalStatusOp : XR_ExpressionOp<"loader_external_status", (ins X
 def XR_DynamicActionOp : XR_ExpressionOp<"dynamic_action", (ins Variadic<XR_Value>:$inputs, StrAttr:$owner), XR_Value, [MemoryEffects<[MemWrite]>]>;
 def XR_DynamicReadOp : XR_ExpressionOp<"dynamic_read", (ins Variadic<XR_Value>:$inputs, StrAttr:$owner), XR_Value, [MemoryEffects<[MemRead]>]>;
 def XR_LoaderMountedOp : XR_ExpressionOp<"loader_mounted", (ins XR_Int:$selection, StrAttr:$owner), XR_Bool, [MemoryEffects<[MemRead]>]>;
+def XR_LoaderSceneOp : XR_ExpressionOp<"loader_scene", (ins XR_Int:$selection, StrAttr:$owner), XR_SceneModel3D, [MemoryEffects<[MemRead]>]>;
+def XR_LoaderExternalSceneOp : XR_ExpressionOp<"loader_external_scene", (ins XR_String:$source, StrAttr:$owner), XR_SceneModel3D, [MemoryEffects<[MemRead]>]>;
 def XR_TableSelectionReadOp : XR_ExpressionOp<"table_selection_read", (ins StrAttr:$owner), AnyTypeOf<[XR_Int, XR_Bool]>> {
   let hasVerifier = 1;
 }

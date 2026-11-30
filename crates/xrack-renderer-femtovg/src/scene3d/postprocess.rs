@@ -21,7 +21,7 @@ use super::{
     lut::{LutCache, LutSettings},
     motion::MotionInputs,
     progressive::Accumulator,
-    retained_view::{AaSample, DisplayFrame},
+    retained_view::{AaSample, DisplayFlare, DisplayFrame},
     supersampling::Supersampling,
     temporal::TemporalFilter,
 };
@@ -217,12 +217,7 @@ pub(super) struct PostStats {
     pub bloom_passes: u64,
     pub bloom_pixels: u64,
     pub bloom_target_allocations: u64,
-    pub lens_flare_passes: u64,
-    pub lens_flare_pixels: u64,
-    pub lens_flare_highlight_passes: u64,
-    pub lens_flare_shared_highlights: u64,
-    pub lens_flare_image_uploads: u64,
-    pub lens_flare_target_allocations: u64,
+    pub flare: FlareStats,
     pub focus_filtered_pixels: u64,
     pub custom_effect_passes: u64,
     pub custom_effect_pipelines: u64,
@@ -234,6 +229,16 @@ pub(super) struct PostStats {
     pub lut_uploads: u64,
 }
 
+#[derive(Default)]
+pub(super) struct FlareStats {
+    pub passes: u64,
+    pub pixels: u64,
+    pub highlight_passes: u64,
+    pub shared_highlights: u64,
+    pub uploads: u64,
+    pub allocations: u64,
+}
+
 pub(super) const RETAINED_VIEW_SIZES: usize = 2;
 
 #[derive(Default)]
@@ -241,17 +246,10 @@ pub(super) struct DisplayLeases(Vec<Weak<DisplayFrame>>);
 
 impl DisplayLeases {
     pub(super) fn contains(&self, view: &wgpu::TextureView) -> bool {
-        self.0.iter().filter_map(Weak::upgrade).any(|frame| {
-            frame.color.texture() == view.texture()
-                || frame
-                    .glow
-                    .as_ref()
-                    .is_some_and(|glow| glow.texture() == view.texture())
-                || frame
-                    .flare
-                    .as_ref()
-                    .is_some_and(|flare| flare.texture() == view.texture())
-        })
+        self.0
+            .iter()
+            .filter_map(Weak::upgrade)
+            .any(|frame| frame.views().any(|input| input.texture() == view.texture()))
     }
 }
 
@@ -274,6 +272,45 @@ pub(super) struct PostProcess {
 }
 
 impl PostProcess {
+    pub(super) fn capture_effects(
+        &mut self,
+        ctx: &mut GpuPaintContext<'_>,
+        source: &wgpu::TextureView,
+        chain: &xrack_runtime::scene_effect::Chain,
+        owner: Owner<'_>,
+        inputs: (
+            &wgpu::Queue,
+            &super::item_textures::ItemTextureViews,
+            Option<&CaptureViews>,
+        ),
+    ) -> (super::custom_effect::EffectStats, bool) {
+        let target = Attachment {
+            size: ctx.size,
+            view: ctx.target.clone(),
+        };
+        let (result, work) = self.effects.render(
+            ctx,
+            source,
+            (None, None),
+            &EffectList::from_chain(chain),
+            Some(owner),
+            inputs,
+            (&self.leases, Some(&target)),
+        );
+        let result = result.as_ref().map_or(source, |output| &output.view);
+        let resolve = result != ctx.target;
+        if resolve {
+            self.area_filter(ctx.device).resolve(
+                ctx.device,
+                ctx.encoder,
+                (result, ctx.target),
+                ctx.size,
+                ctx.format,
+            );
+        }
+        (work, resolve)
+    }
+
     pub(super) fn area_filter(&mut self, device: &wgpu::Device) -> &mut Supersampling {
         self.supersampling
             .get_or_insert_with(|| Supersampling::new(device))
@@ -423,7 +460,7 @@ impl PostProcess {
             &settings.effects,
             owner,
             (queue, items, captures),
-            &self.leases,
+            (&self.leases, None),
         );
         let (source, source_size) = effect_output
             .as_ref()
@@ -440,48 +477,24 @@ impl PostProcess {
                     (&self.leases, None),
                 )
         });
-        let mut flare_highlight_passes = 0;
-        let mut shared_highlights = 0;
-        let flare = settings.flare.as_ref().and_then(|settings_flare| {
-            let highlights = if let Some(glow) = glow.as_ref().filter(|_| {
-                settings
-                    .bloom
-                    .is_some_and(|bloom| bloom.source == settings_flare.source)
-            }) {
-                shared_highlights = 1;
-                glow.view.clone()
-            } else {
-                let output = self
-                    .bloom
-                    .get_or_insert_with(|| Bloom::new(ctx.device))
-                    .render(
-                        ctx.device,
-                        ctx.encoder,
-                        source,
-                        source_size,
-                        settings_flare.source,
-                        (&self.leases, glow.as_ref().map(|glow| &glow.view)),
-                    )?;
-                flare_highlight_passes = output.passes;
-                output.view
-            };
-            let flare = self
-                .lens_flare
-                .get_or_insert_with(|| LensFlare::new(ctx.device, queue));
-            Some(flare.render(
-                ctx.device,
+        let flare = settings.flare.as_ref().and_then(|flare| {
+            self.build_flare(
+                ctx,
                 queue,
-                ctx.encoder,
-                &highlights,
-                ctx.size,
-                settings_flare,
-                &self.leases,
-            ))
+                source,
+                settings.bloom.zip(glow.as_ref().map(|glow| &glow.view)),
+                flare,
+                None,
+            )
         });
+        let (flare, flare_work) = flare.map_or_else(
+            || (None, FlareStats::default()),
+            |(flare, work)| (Some(flare), work),
+        );
         let frame = DisplayFrame {
             color: source.clone(),
             glow: glow.as_ref().map(|glow| glow.view.clone()),
-            flare: flare.as_ref().map(|flare| flare.view.clone()),
+            flare,
             hdr: settings.hdr,
             composite_alpha: settings.composite_alpha,
         };
@@ -489,12 +502,7 @@ impl PostProcess {
         work.bloom_passes = glow.as_ref().map_or(0, |glow| glow.passes);
         work.bloom_pixels = glow.as_ref().map_or(0, |glow| glow.pixels);
         work.bloom_target_allocations = glow.as_ref().map_or(0, |glow| glow.allocations);
-        work.lens_flare_passes = u64::from(flare.is_some());
-        work.lens_flare_pixels = flare.as_ref().map_or(0, |flare| flare.pixels);
-        work.lens_flare_highlight_passes = flare_highlight_passes;
-        work.lens_flare_shared_highlights = shared_highlights;
-        work.lens_flare_image_uploads = flare.as_ref().map_or(0, |flare| flare.uploads);
-        work.lens_flare_target_allocations = flare.as_ref().map_or(0, |flare| flare.allocations);
+        work.flare = flare_work;
         work.focus_filtered_pixels = focus_filtered_pixels;
         work.custom_effect_passes = effect_stats.passes;
         work.custom_effect_pipelines = effect_stats.pipelines;
@@ -503,6 +511,98 @@ impl PostProcess {
         work.custom_effect_history_allocations = effect_stats.history_allocations;
         work.custom_effect_bytes_allocated = effect_stats.allocated_bytes;
         (work, retain_display.then(|| self.pin(frame)))
+    }
+
+    fn build_flare(
+        &mut self,
+        ctx: &mut GpuPaintContext<'_>,
+        queue: &wgpu::Queue,
+        source: &wgpu::TextureView,
+        glow: Option<(BloomSettings, &wgpu::TextureView)>,
+        settings: &FlareSettings,
+        previous: Option<&DisplayFlare>,
+    ) -> Option<(DisplayFlare, FlareStats)> {
+        let mut work = FlareStats::default();
+        let highlights = if let Some(previous) =
+            previous.filter(|old| old.settings.source == settings.source)
+        {
+            previous.highlights.clone()
+        } else if let Some((_, view)) = glow.filter(|(bloom, _)| bloom.source == settings.source) {
+            work.shared_highlights = 1;
+            view.clone()
+        } else {
+            let texture = source.texture();
+            let output = self
+                .bloom
+                .get_or_insert_with(|| Bloom::new(ctx.device))
+                .render(
+                    ctx.device,
+                    ctx.encoder,
+                    source,
+                    [texture.width(), texture.height()],
+                    settings.source,
+                    (&self.leases, glow.map(|(_, view)| view)),
+                )?;
+            work.highlight_passes = output.passes;
+            output.view
+        };
+        let output = self
+            .lens_flare
+            .get_or_insert_with(|| LensFlare::new(ctx.device, queue))
+            .render(
+                ctx.device,
+                queue,
+                ctx.encoder,
+                &highlights,
+                ctx.size,
+                settings,
+                &self.leases,
+            );
+        work.passes = output.passes;
+        work.pixels = output.pixels;
+        work.uploads = output.uploads;
+        work.allocations = output.allocations;
+        Some((
+            DisplayFlare {
+                settings: settings.clone(),
+                highlights,
+                color: output.view,
+            },
+            work,
+        ))
+    }
+
+    pub fn reprocess_display(
+        &mut self,
+        ctx: &mut GpuPaintContext<'_>,
+        queue: &wgpu::Queue,
+        frame: &DisplayFrame,
+        settings: &PostSettings<'_>,
+    ) -> (PostStats, Option<Rc<DisplayFrame>>) {
+        if let Some(flare) = &settings.flare
+            && let Some(previous) = &frame.flare
+            && !previous.settings.same_render(flare)
+            && let Some((flare, flare_work)) = self.build_flare(
+                ctx,
+                queue,
+                &frame.color,
+                settings.bloom.zip(frame.glow.as_ref()),
+                flare,
+                Some(previous),
+            )
+        {
+            let frame = DisplayFrame {
+                color: frame.color.clone(),
+                glow: frame.glow.clone(),
+                flare: Some(flare),
+                hdr: frame.hdr,
+                composite_alpha: frame.composite_alpha,
+            };
+            let mut work = self.render_display(ctx, queue, &frame, settings);
+            work.flare = flare_work;
+            return (work, Some(self.pin(frame)));
+        }
+        (self.render_display(ctx, queue, frame, settings), None)
     }
 
     pub fn pin_direct(&mut self, color: &wgpu::TextureView) -> Rc<DisplayFrame> {
@@ -677,8 +777,10 @@ impl PostProcess {
             &mut bytes,
             [
                 settings.flare.as_ref().map_or(0.0, |flare| flare.strength),
-                0.0,
-                0.0,
+                settings.bloom.map_or(0.0, |bloom| bloom.blend as u8 as f32),
+                settings
+                    .bloom
+                    .map_or(0.0, |bloom| f32::from(u8::from(bloom.bicubic))),
                 0.0,
             ],
         );
@@ -729,7 +831,7 @@ impl PostProcess {
         if let Some(flare) = &frame.flare {
             inputs.push(wgpu::BindGroupEntry {
                 binding: 7,
-                resource: wgpu::BindingResource::TextureView(flare),
+                resource: wgpu::BindingResource::TextureView(&flare.color),
             });
         }
         let bindings = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {

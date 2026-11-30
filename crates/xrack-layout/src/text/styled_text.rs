@@ -172,22 +172,28 @@ impl PreparedSpans {
     const PAGE_BYTES: usize = 64;
 
     fn new(document: &StyledText, bidi: &StyledBidi) -> Option<Self> {
+        const MAX_STYLE_INDEX_BYTES: usize = 4 * 1024 * 1024;
         let len = document.text().len();
-        if len == 0
-            || len > 1024 * 1024
-            || document.runs().len().saturating_add(document.links().len()) > 65_536
-        {
+        if len == 0 || len > 1024 * 1024 {
             return None;
         }
 
+        let max_styles = MAX_STYLE_INDEX_BYTES / std::mem::size_of::<StyleSpan>();
         let mut styles = Vec::new();
         visit_style_spans(document, 0..len, |range, style, link| {
-            styles.push(StyleSpan {
-                end: range.end as u32,
-                style,
-                link: link.map_or(0, |link| link as u32 + 1),
-            });
+            // Runs and links may cover the same bytes. Cap the compact index
+            // by the spans it actually stores after combining both ranges.
+            if styles.len() <= max_styles {
+                styles.push(StyleSpan {
+                    end: range.end as u32,
+                    style,
+                    link: link.map_or(0, |link| link as u32 + 1),
+                });
+            }
         });
+        if styles.len() > max_styles {
+            return None;
+        }
         let mut level_ends: Vec<_> = bidi
             .levels
             .windows(2)
@@ -1082,7 +1088,7 @@ impl StyledFragment {
         self.glyphs.as_deref()
     }
 
-    fn visual(&self) -> Option<&Arc<VisualTextLine>> {
+    pub(super) fn visual(&self) -> Option<&Arc<VisualTextLine>> {
         self.visual
             .as_ref()
             .or_else(|| self.shaped_run()?.visual.as_ref())
@@ -1369,26 +1375,29 @@ impl StyledTextLayout {
             }
             fragment.visual = Some(line);
         }
+        self.fragments.update_selection_bounds(start);
         bytes
     }
 
     #[doc(hidden)]
     pub fn selection_hit(&self, point: Point) -> Option<TextPosition> {
-        let distance = |point: f32, start: f32, size: f32| {
-            (start - point).max(point - (start + size)).max(0.0)
-        };
-        let (fragment, _) = self
-            .fragments
-            .placed()
-            .filter(|(fragment, _)| fragment.visual().is_some())
-            .map(|(fragment, offset)| {
-                let y = distance(point.y, fragment.bounds.y + offset, fragment.bounds.height);
-                (fragment, y)
-            })
-            .min_by(|(a, ay), (b, by)| {
-                let x = |f: &StyledFragment| distance(point.x, f.bounds.x, f.bounds.width);
-                ay.total_cmp(by).then_with(|| x(a).total_cmp(&x(b)))
-            })?;
+        let distance = |point: f32, start: f32, end: f32| (start - point).max(point - end).max(0.0);
+        let (_, fragment, _) = self.fragments.closest_selection(
+            |bounds| {
+                let y = distance(point.y, bounds.y.start, bounds.y.end);
+                (if y == 0.0 { -0.0 } else { y }, -0.0)
+            },
+            |fragment, offset| {
+                fragment.visual()?;
+                let bounds = fragment.bounds;
+                let y = bounds.y + offset;
+                Some((
+                    distance(point.y, y, y + bounds.height),
+                    distance(point.x, bounds.x, bounds.x + bounds.width),
+                ))
+            },
+            |(ay, ax), (by, bx)| ay.total_cmp(by).then_with(|| ax.total_cmp(bx)),
+        )?;
         fragment.position(fragment.visual()?.hit(point.x - fragment.bounds.x))
     }
 
@@ -1401,26 +1410,25 @@ impl StyledTextLayout {
         selecting: bool,
     ) -> bool {
         let caret = editor.position(text);
-        let items = self
-            .fragments
-            .placed()
-            .enumerate()
-            .filter_map(|(index, (fragment, y))| {
-                let (visual, range, prefix) = fragment.selection_geometry()?;
-                Some((index, fragment, y, visual, range, prefix))
-            });
-        let Some((index, fragment, y, visual, range, prefix)) =
-            items.min_by_key(|(_, _, _, _, range, _)| {
-                let distance = range.start.saturating_sub(caret.offset)
-                    + caret.offset.saturating_sub(range.end);
+        let distance = |range: &Range<usize>| {
+            range.start.saturating_sub(caret.offset) + caret.offset.saturating_sub(range.end)
+        };
+        let Some((index, fragment, y)) = self.fragments.closest_selection(
+            |bounds| (distance(&bounds.source), false),
+            |fragment, _| {
+                let (_, range, _) = fragment.selection_geometry()?;
                 let wrong_edge = if caret.trailing {
                     caret.offset == range.start
                 } else {
                     caret.offset == range.end
                 };
-                (distance, wrong_edge)
-            })
-        else {
+                Some((distance(&range), wrong_edge))
+            },
+            Ord::cmp,
+        ) else {
+            return false;
+        };
+        let Some((visual, range, prefix)) = fragment.selection_geometry() else {
             return false;
         };
         let local = TextPosition {
@@ -1435,18 +1443,8 @@ impl StyledTextLayout {
                     .step(local, right)
                     .and_then(|position| fragment.position(position))
                     .or_else(|| {
-                        let (adjacent, adjacent_y) = if right {
-                            self.fragments
-                                .placed()
-                                .skip(index + 1)
-                                .find(|(fragment, _)| fragment.visual().is_some())
-                        } else {
-                            self.fragments
-                                .placed()
-                                .rev()
-                                .skip(self.fragments.len() - index)
-                                .find(|(fragment, _)| fragment.visual().is_some())
-                        }?;
+                        let (adjacent, adjacent_y) =
+                            self.fragments.adjacent_selection(index, right)?;
                         let visual = adjacent.visual()?;
                         let edge = visual.edge(!right);
                         let position = adjacent.position(edge)?;
@@ -1515,17 +1513,8 @@ impl StyledTextLayout {
     ) {
         let alignment =
             TextAlignment::from_node(node, Some(direction), TextHorizontalAlignment::Start);
-        for line in self
-            .fragments
-            .chunk_by_mut(|left, right| left.bounds.y == right.bounds.y)
-        {
-            let first = line[0].bounds.x;
-            let last = line[line.len() - 1].bounds;
-            let shift = alignment.offset(width - (last.x + last.width - first), false) - first;
-            for fragment in line {
-                fragment.bounds.x += shift;
-            }
-        }
+        self.fragments
+            .align_horizontally(|line_width| alignment.offset(width - line_width, false));
     }
 
     pub fn new(
@@ -1909,7 +1898,11 @@ impl StyledTextLayout {
         }
         Self {
             size: plan.size,
-            fragments: StyledFragments::from_replayed_layout(fragments, duplicate_ink),
+            fragments: StyledFragments::from_replayed_layout(
+                fragments,
+                duplicate_ink,
+                font_size * 1.4,
+            ),
         }
     }
 }
@@ -2179,6 +2172,37 @@ fn visit_style_spans(
 mod tests {
     use super::*;
     use xrack_runtime::{StyledLink, StyledRun};
+
+    #[test]
+    fn overlapping_styles_and_links_share_the_index_budget() {
+        let count = 40_000;
+        let text = "x ".repeat(count);
+        let style = TextStyle {
+            bold: true,
+            ..TextStyle::default()
+        };
+        let runs = (0..count)
+            .map(|index| StyledRun {
+                start: index * 2,
+                end: index * 2 + 1,
+                style,
+            })
+            .collect();
+        let links = (0..count)
+            .map(|index| StyledLink {
+                start: index * 2,
+                end: index * 2 + 1,
+                href: "https://example.invalid".into(),
+            })
+            .collect();
+        let document = StyledText::from_parts(&text, runs, links).unwrap();
+        assert!(document.runs().len() + document.links().len() > 65_536);
+        let bidi = StyledBidi::new(document.text());
+        let prepared = PreparedSpans::new(&document, &bidi).unwrap();
+        let last_link = &prepared.styles[prepared.first_style((count - 1) * 2)];
+        assert_eq!(last_link.style, style);
+        assert_eq!(last_link.link as usize, count);
+    }
 
     #[test]
     fn full_width_cache_keeps_recent_probes_and_admits_new_ones() {
@@ -2586,6 +2610,103 @@ mod tests {
         assert_eq!(before_bytes, visual.allocated_bytes());
         for fragment in &resized.fragments {
             assert!(Arc::ptr_eq(fragment.visual.as_ref().unwrap(), visual));
+        }
+    }
+
+    #[test]
+    fn selection_search_matches_linear_search_across_retained_text_and_an_edited_tail() {
+        let prefix = "left العربية right\n\n".repeat(601);
+        let original = StyledText::from_plain_text(&format!("{prefix}ישן end"));
+        let new_tail = "replacing the tail\n\nآخر سطر";
+        let edited = StyledText::from_plain_text(&format!("{prefix}{new_tail}"));
+        let node = Node::new("StyledText", None);
+        let build = |text: &StyledText| {
+            let mut node = node.clone();
+            node.properties.insert("text", text.clone().into());
+            StyledTextLayout::indexed(&node, text, Size::new(86.0, f32::INFINITY), 12.0, |s, _| {
+                s.chars().count() as f32 * 5.0
+            })
+        };
+        let shape = |s: &str, _| {
+            VisualTextLine::deferred(s, s.char_indices().map(|(offset, _)| (offset, 5.0)))
+        };
+        let (mut layout, lines) = build(&original);
+        layout.shape_selection(&original, shape);
+        assert!(layout.fragments.len() > 512);
+        let (mut changed, _, start) = layout.replace_tail(
+            &lines,
+            prefix.len(),
+            build(&StyledText::from_plain_text(new_tail)),
+            0,
+            12.0,
+        );
+        changed.shape_selection_from(&edited, start, shape);
+        let mut aligned = changed.clone();
+        aligned.align_in_direction(&node, 86.0, LayoutDirection::RightToLeft);
+
+        for (plan, document) in [
+            (layout, original),
+            (changed, edited.clone()),
+            (aligned, edited),
+        ] {
+            let text = document.text();
+            let linear = StyledTextLayout {
+                size: plan.size,
+                fragments: plan.fragments.to_vec().into(),
+            };
+            let last = plan.fragments.len() - 1;
+            let indices = [0, 254, 255, 256, 257, 511, 512, last - 2, last - 1, last];
+            for index in indices {
+                let fragment = plan.fragments.iter_range(index..index + 1).next().unwrap();
+                let bounds = fragment.bounds;
+                for dy in [
+                    -0.25,
+                    0.0,
+                    bounds.height * 0.5,
+                    bounds.height,
+                    bounds.height + 0.25,
+                ] {
+                    for px in [
+                        bounds.x - 8.0,
+                        bounds.x,
+                        bounds.x + bounds.width * 0.5,
+                        100.0,
+                    ] {
+                        let point = Point {
+                            x: px,
+                            y: bounds.y + dy,
+                        };
+                        assert_eq!(
+                            plan.selection_hit(point),
+                            linear.selection_hit(point),
+                            "{point:?}"
+                        );
+                    }
+                }
+                let Some((_, range, _)) = fragment.selection_geometry() else {
+                    continue;
+                };
+                for offset in [range.start, range.end] {
+                    for trailing in [false, true] {
+                        for motion in [
+                            TextAreaMotion::Left,
+                            TextAreaMotion::Right,
+                            TextAreaMotion::Up,
+                            TextAreaMotion::Down,
+                        ] {
+                            let mut indexed = TextEdit::default();
+                            indexed.place_caret(text, TextPosition { offset, trailing }, false);
+                            let mut direct = indexed.clone();
+                            assert_eq!(
+                                plan.move_selection(text, &mut indexed, motion, true),
+                                linear.move_selection(text, &mut direct, motion, true)
+                            );
+                            assert_eq!(indexed.position(text), direct.position(text));
+                            assert_eq!(indexed.selection(text), direct.selection(text));
+                        }
+                    }
+                }
+            }
         }
     }
 

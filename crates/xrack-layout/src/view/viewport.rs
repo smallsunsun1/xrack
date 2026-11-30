@@ -346,10 +346,8 @@ impl LayoutObservers {
                     let Some(handle) = target.resolve() else {
                         continue;
                     };
-                    handle.publish_preload_request(match node.properties.get("preload-model") {
-                        Some(xrack_runtime::Value::SceneObjects(model)) => Some(model),
-                        _ => None,
-                    });
+                    let (model, textures) = node.preload_requests();
+                    handle.publish_preload_request(model, textures);
                     handle.publish_scene_view(
                         node,
                         [rect.width.into(), rect.height.into()],

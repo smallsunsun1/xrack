@@ -1,6 +1,6 @@
 //! Reuse prepared 3D geometry and spatial queries throughout one program.
 use std::{
-    cell::RefCell,
+    cell::{OnceCell, RefCell},
     collections::VecDeque,
     sync::{Arc, Weak},
 };
@@ -9,13 +9,14 @@ use crate::{
     Quaternion3D, RecordList, RotationTrack3D, Value, VecModel,
     scene3d::camera::{CameraMatrixCache, SceneCameraSettings},
     scene3d::hierarchy::{
-        SceneModel, SceneNode, prepare_model, prepare_record_scene, rest_mesh_objects,
+        FragmentPlacementRow, RepeatProjectionCache, SceneModel, SceneNode, prepare_model,
+        prepare_record_scene, rest_mesh_objects,
     },
     scene3d::instance_table::{InstanceTable3D, InstanceTableRow},
     scene3d::mesh::animation::{AnimatedMesh, MeshAsset},
     scene3d::mesh::authored::SceneMeshInputs,
     scene3d::particles::bursts::{ParticleBurstDefinition, ParticleBurstSchedule},
-    scene3d::particles::surface::{ParticleMeshSurface, ParticleSurfaceCache},
+    scene3d::particles::surface::{ParticleMeshSurface, ParticleSurfaceCache, SceneSurfaceTables},
     scene3d::particles::track::{ParticleEmissionAnimation, ParticleEmissionTrack},
     scene3d::{
         MAX_IMPORTED_VERTICES, Mesh3D, ParticleInstanceModel, ParticleModelSource,
@@ -49,6 +50,7 @@ struct SceneCombination {
 pub struct SceneProjectionCache {
     projections: RefCell<VecDeque<Projection>>,
     combinations: RefCell<VecDeque<SceneCombination>>,
+    repeats: RepeatProjectionCache,
     camera_matrices: CameraMatrixCache,
     instance_tables: ModelProjectionCache<InstanceTable3D>,
     rotation_tracks: ModelProjectionCache<RotationTrack3D>,
@@ -56,6 +58,7 @@ pub struct SceneProjectionCache {
     particle_bursts: ModelProjectionCache<Option<ParticleBurstSchedule>>,
     animation_tracks: RefCell<VecDeque<AnimationTrackProjection>>,
     particle_surfaces: ParticleSurfaceCache,
+    scene_surface_tables: OnceCell<Arc<SceneSurfaceTables>>,
     particle_models: RefCell<VecDeque<CachedParticleModel>>,
 }
 
@@ -138,6 +141,7 @@ impl SceneProjectionCache {
         Self {
             projections: RefCell::new(VecDeque::new()),
             combinations: RefCell::new(VecDeque::new()),
+            repeats: RepeatProjectionCache::new(),
             camera_matrices: CameraMatrixCache::new(),
             instance_tables: ModelProjectionCache::new(),
             rotation_tracks: ModelProjectionCache::new(),
@@ -145,8 +149,15 @@ impl SceneProjectionCache {
             particle_bursts: ModelProjectionCache::new(),
             animation_tracks: RefCell::new(VecDeque::new()),
             particle_surfaces: ParticleSurfaceCache::new(),
+            scene_surface_tables: OnceCell::new(),
             particle_models: RefCell::new(VecDeque::new()),
         }
+    }
+
+    fn share_particle_surface_tables(&self, scene: &SceneModel) {
+        scene
+            .scene_particle_surfaces
+            .share(self.scene_surface_tables.get_or_init(Default::default));
     }
 
     pub fn combine_scenes(
@@ -184,6 +195,7 @@ impl SceneProjectionCache {
             return scene;
         }
         let scene = SceneModel::combine(shared, local);
+        self.share_particle_surface_tables(&scene);
         crate::update_profile::scene_projection(false);
         combinations.truncate(CAPACITY - 1);
         combinations.push_front(SceneCombination {
@@ -212,6 +224,27 @@ impl SceneProjectionCache {
 
     pub fn record_instance_table(&self, model: &RecordList) -> InstanceTable3D {
         self.instance_table(model.model(), InstanceTableRow::from_record)
+    }
+
+    pub fn repeat_fragment_rows<T>(
+        &self,
+        fragment: &Arc<SceneModel>,
+        rows: &VecModel<T>,
+        project: impl for<'a> FnMut(&'a T) -> FragmentPlacementRow<'a>,
+    ) -> Arc<SceneModel> {
+        let scene = self.repeats.project(fragment, rows, project);
+        self.share_particle_surface_tables(&scene);
+        scene
+    }
+
+    pub fn repeat_record_rows(
+        &self,
+        fragment: &Arc<SceneModel>,
+        rows: &RecordList,
+    ) -> Arc<SceneModel> {
+        self.repeat_fragment_rows(fragment, rows.model(), |row| {
+            FragmentPlacementRow::from_record(row)
+        })
     }
 
     pub fn rotation_track<T>(
@@ -382,7 +415,7 @@ impl SceneProjectionCache {
         mut project: impl FnMut(&T) -> Option<(String, Arc<SceneModel>)>,
     ) -> Arc<[ParticleInstanceModel]> {
         let mut links = Vec::new();
-        model.visit_row_data(super::MAX_PARTICLE_EMITTERS * 2, |_, _, value| {
+        model.visit_row_data(super::hierarchy::MAX_NODES, |_, _, value| {
             if let Some((emitter, scene)) = project(value)
                 && !emitter.is_empty()
                 && let Some(meshes) =
@@ -470,8 +503,11 @@ impl SceneProjectionCache {
         &self,
         model: &RecordList,
         imported: impl Fn(&str) -> Option<MeshAsset>,
-        textures: impl Fn(&str) -> Option<TextureAsset3D>,
-        shaders: impl Fn(&str) -> Option<Arc<str>>,
+        assets: (
+            impl Fn(&str) -> Option<TextureAsset3D>,
+            impl Fn(&str) -> Option<Arc<str>>,
+            impl Fn(&str) -> Option<Arc<super::EnvironmentProbe>>,
+        ),
         text_fonts: super::SceneTextFonts<'_>,
         retain_fragment: bool,
     ) -> Arc<SceneModel> {
@@ -483,7 +519,7 @@ impl SceneProjectionCache {
                 prepare_record_scene(
                     model,
                     imported,
-                    (textures, shaders),
+                    assets,
                     (true, observe_rows, retain_fragment),
                     inputs,
                     &self.camera_matrices,
@@ -506,7 +542,7 @@ impl SceneProjectionCache {
                 prepare_record_scene(
                     model,
                     imported,
-                    (|_| None, |_| None),
+                    (|_| None, |_| None, |_| None),
                     (false, observe_rows, false),
                     inputs,
                     &self.camera_matrices,
@@ -527,7 +563,11 @@ impl SceneProjectionCache {
             crate::update_profile::scene_projection(false);
             // Its dependency signals would be dropped with the evaluated
             // argument, immediately invalidating the prepared scene.
-            return build(&SceneMeshInputs::default(), false);
+            let scene = build(&SceneMeshInputs::default(), false);
+            if renderables {
+                self.share_particle_surface_tables(&scene);
+            }
+            return scene;
         }
         // Register the model dependency even when this binding gets a cache
         // hit prepared earlier by a different binding or a ray query.
@@ -553,6 +593,9 @@ impl SceneProjectionCache {
         crate::update_profile::scene_projection(false);
         let mesh_inputs = SceneMeshInputs::default();
         let scene = build(&mesh_inputs, true);
+        if renderables {
+            self.share_particle_surface_tables(&scene);
+        }
         if model.edit_stamp().1 == revision {
             let mut projections = self.projections.borrow_mut();
             // A complete scene can serve camera-only queries as well.

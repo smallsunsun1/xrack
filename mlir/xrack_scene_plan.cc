@@ -108,8 +108,11 @@ struct SceneAnalysis {
                                .Cases({"model",
                                        "preload-model",
                                        "lod-fade-width",
+                                       "lod-fade-distance",
                                        "texture-mipmaps",
                                        "render-format",
+                                       "render-extensions",
+                                       "render-extension-revision",
                                        "render-overrides",
                                        "lights",
                                        "ambient-color",
@@ -216,6 +219,7 @@ struct SceneAnalysis {
                                        "particle-instance-models",
                                        "particle-affectors",
                                        "particle-time",
+                                       "particle-budget",
                                        "fog-volumes",
                                        "fog-depth-enabled",
                                        "fog-depth-curve",
@@ -238,14 +242,29 @@ struct SceneAnalysis {
                                        "bloom-strength",
                                        "bloom-threshold",
                                        "bloom-levels",
+                                       "bloom-blend-mode",
+                                       "bloom-level-mask",
+                                       "bloom-soft-knee",
+                                       "bloom-hdr-scale",
+                                       "bloom-bleed",
+                                       "bloom-hdr-max",
+                                       "bloom-high-quality",
+                                       "bloom-bicubic-upscale",
                                        "lens-flare",
                                        "lens-flare-strength",
                                        "lens-flare-threshold",
+                                       "lens-flare-bloom-bias",
+                                       "lens-flare-bloom-scale",
+                                       "lens-flare-blur-amount",
+                                       "lens-flare-stretch-to-aspect",
+                                       "lens-flare-apply-dirt-texture",
+                                       "lens-flare-apply-starburst-texture",
                                        "lens-flare-ghost-count",
                                        "lens-flare-ghost-dispersal",
                                        "lens-flare-halo-width",
                                        "lens-flare-halo-strength",
                                        "lens-flare-distortion",
+                                       "lens-flare-camera-direction",
                                        "lens-flare-rotation",
                                        "lens-flare-aspect-corrected",
                                        "lens-flare-blur-levels",
@@ -293,6 +312,8 @@ struct SceneAnalysis {
             kind == ItemKind::StandardButton) &&
            name == "flat") ||
           sceneViewport ||
+          (name == "preload-textures" &&
+           (kind == ItemKind::Window || kind == ItemKind::ApplicationWindow || kind == ItemKind::SceneView3D)) ||
           (kind == ItemKind::SceneView3D && name == "render-mode" &&
            knownWindowLayer(binding.getInput()).has_value()))
         paintOnly.insert(binding);

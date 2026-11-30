@@ -1,3 +1,5 @@
+mod gpu_readback;
+
 use custom_render_ui::CustomRenderProbe;
 use std::{
     cell::{Cell, OnceCell},
@@ -164,6 +166,2191 @@ fn custom_pass_and_shader_effect_share_the_aot_and_interpreter_frame()
     assert_eq!(compiled.rgba, interpreted.rgba);
     assert_eq!(pixel(&compiled, 26, 26), [0, 255, 0, 255]);
     assert_eq!(pixel(&compiled, 40, 40), [0, 0, 255, 255]);
+    Ok(())
+}
+
+#[test]
+fn native_scene_extensions_share_depth_order_and_retention_in_both_backends()
+-> Result<(), Box<dyn std::error::Error>> {
+    use custom_render_ui::SceneExtensionProbe;
+    use std::cell::RefCell;
+    use xrack_renderer_femtovg::{
+        RenderDevice, SceneExtensionPrepare, SceneExtensionRender, SceneRenderExtension,
+        register_scene_extension,
+    };
+    use xrack_runtime::Value;
+
+    #[derive(Clone)]
+    struct Extension {
+        name: &'static str,
+        calls: Rc<RefCell<Vec<(&'static str, &'static str)>>>,
+        draws: bool,
+    }
+
+    impl SceneRenderExtension for Extension {
+        fn needs_depth(&self) -> bool {
+            self.draws
+        }
+
+        fn prepare(&self, ctx: SceneExtensionPrepare<'_>) -> Result<(), String> {
+            assert_eq!(ctx.frame.viewport_id, Some("view"));
+            assert_eq!(ctx.frame.size, [96, 80]);
+            self.calls.borrow_mut().push((self.name, "prepare"));
+            Ok(())
+        }
+
+        fn render(&self, mut ctx: SceneExtensionRender<'_>) -> Result<(), String> {
+            self.calls.borrow_mut().push((self.name, "render"));
+            if !self.draws {
+                assert!(ctx.depth.is_none());
+                return Ok(());
+            }
+            let depth = ctx.depth.ok_or("expected main scene depth")?;
+            let multisampled = depth.sample_count > 1;
+            let far = ctx.frame.camera.depth_clear();
+            let declaration = if multisampled {
+                "@group(0) @binding(0) var scene_depth: texture_depth_multisampled_2d;"
+            } else {
+                ""
+            };
+            let depth_test = if multisampled {
+                "if textureLoad(scene_depth, vec2<i32>(position.xy), 0) != position.z { discard; }"
+            } else {
+                ""
+            };
+            let green = u8::from(ctx.frame.revision > 0);
+            let source = format!(
+                r#"
+                {declaration}
+                @vertex fn vertex(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {{
+                    let points = array(vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0));
+                    return vec4(points[index], {far:.1}, 1.0);
+                }}
+                @fragment fn fragment(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {{
+                    {depth_test}
+                    return vec4(1.0, {green}.0, 0.0, 1.0);
+                }}
+            "#
+            );
+            let shader = ctx
+                .device
+                .create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("scene extension test shader"),
+                    source: wgpu::ShaderSource::Wgsl(source.into()),
+                });
+            let pipeline = ctx
+                .device
+                .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some("scene extension test pipeline"),
+                    layout: None,
+                    vertex: wgpu::VertexState {
+                        module: &shader,
+                        entry_point: Some("vertex"),
+                        compilation_options: Default::default(),
+                        buffers: &[],
+                    },
+                    primitive: Default::default(),
+                    depth_stencil: (!multisampled).then(|| wgpu::DepthStencilState {
+                        format: depth.format,
+                        depth_write_enabled: Some(false),
+                        depth_compare: Some(wgpu::CompareFunction::Equal),
+                        stencil: Default::default(),
+                        bias: Default::default(),
+                    }),
+                    multisample: Default::default(),
+                    fragment: Some(wgpu::FragmentState {
+                        module: &shader,
+                        entry_point: Some("fragment"),
+                        compilation_options: Default::default(),
+                        targets: &[Some(ctx.color_format.into())],
+                    }),
+                    multiview_mask: None,
+                    cache: None,
+                });
+            let binding = multisampled.then(|| {
+                ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("scene extension test depth"),
+                    layout: &pipeline.get_bind_group_layout(0),
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(depth.view),
+                    }],
+                })
+            });
+            let mut pass = ctx.begin_color_pass();
+            pass.set_pipeline(&pipeline);
+            if let Some(binding) = &binding {
+                pass.set_bind_group(0, binding, &[]);
+            }
+            pass.draw(0..3, 0..1);
+            Ok(())
+        }
+    }
+
+    let gpu = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut generated_renderer = Renderer::with_device(gpu.clone())?;
+    let mut interpreted_renderer = Renderer::with_device(gpu)?;
+    generated_renderer.set_viewport_statistics_enabled(true);
+    interpreted_renderer.set_viewport_statistics_enabled(true);
+    let mut app = SceneExtensionProbe::new();
+    let program = xrack_compiler::prepare_preview(
+        include_str!("custom_render.xr"),
+        "custom_render.xr",
+        Default::default(),
+    )?;
+    let instance = Program::from_module(&program.module)?.create("SceneExtensionProbe")?;
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let first = Extension {
+        name: "first",
+        calls: calls.clone(),
+        draws: true,
+    };
+    let registration = register_scene_extension("custom-render-test/scene", first.clone())?;
+    let observer = register_scene_extension(
+        "custom-render-test/observer",
+        Extension {
+            name: "second",
+            calls: calls.clone(),
+            draws: false,
+        },
+    )?;
+    assert!(register_scene_extension("custom-render-test/scene", first).is_err());
+    let input = Interaction::default();
+    let mut compare = |app: &SceneExtensionProbe| -> Result<Snapshot, Box<dyn std::error::Error>> {
+        let before = calls.borrow().len();
+        let compiled = generated_renderer.snapshot(&app.render_shared(), 96, 80, 1.0, &input)?;
+        let after_compiled = calls.borrow().len();
+        let interpreted =
+            interpreted_renderer.snapshot(&instance.render_shared(), 96, 80, 1.0, &input)?;
+        assert_eq!(compiled.rgba, interpreted.rgba);
+        for (renderer, complete) in [
+            (&generated_renderer, before == after_compiled),
+            (
+                &interpreted_renderer,
+                after_compiled == calls.borrow().len(),
+            ),
+        ] {
+            let report = renderer
+                .viewport_statistics()
+                .ok_or("missing command statistics")?;
+            let view = report
+                .views
+                .iter()
+                .find(|view| view.id.as_deref() == Some("view"))
+                .ok_or("missing extension viewport statistics")?;
+            assert_eq!(view.commands.complete, complete);
+        }
+        Ok(compiled)
+    };
+    let initial = compare(&app)?;
+    let order = [
+        ("first", "prepare"),
+        ("second", "prepare"),
+        ("first", "render"),
+        ("second", "render"),
+    ];
+    assert_eq!(calls.borrow().as_slice(), order.repeat(2));
+    assert_eq!(pixel(&initial, 4, 4), [255, 0, 0, 255]);
+    assert_ne!(pixel(&initial, 48, 40), pixel(&initial, 4, 4));
+    calls.borrow_mut().clear();
+    assert_eq!(compare(&app)?.rgba, initial.rgba);
+    assert!(
+        calls.borrow().is_empty(),
+        "retained viewport invoked its extensions"
+    );
+
+    app.set_extension_revision(1);
+    instance.set("extension-revision", Value::Int(1))?;
+    let edited = compare(&app)?;
+    assert_eq!(pixel(&edited, 4, 4), [255, 255, 0, 255]);
+    assert_eq!(calls.borrow().as_slice(), order.repeat(2));
+
+    app.set_msaa(true);
+    instance.set("msaa", Value::Bool(true))?;
+    let msaa = compare(&app)?;
+    assert_eq!(pixel(&msaa, 4, 4), [255, 255, 0, 255]);
+    assert_ne!(pixel(&msaa, 48, 40), pixel(&msaa, 4, 4));
+
+    app.set_actor(false);
+    instance.set("actor", Value::Bool(false))?;
+    let empty = compare(&app)?;
+    assert_eq!(pixel(&empty, 48, 40), [255, 255, 0, 255]);
+    drop(registration);
+    drop(observer);
+    calls.borrow_mut().clear();
+    let unregistered = compare(&app)?;
+    assert_eq!(pixel(&unregistered, 48, 40), [17, 34, 51, 255]);
+    assert!(calls.borrow().is_empty());
+
+    struct ViewIdentity(Rc<RefCell<Vec<String>>>);
+    impl SceneRenderExtension for ViewIdentity {
+        fn render(&self, ctx: SceneExtensionRender<'_>) -> Result<(), String> {
+            let name = ctx.frame.viewport_id.ok_or("expected a named viewport")?;
+            self.0.borrow_mut().push(name.to_string());
+            Ok(())
+        }
+    }
+    let identities = Rc::new(RefCell::new(Vec::new()));
+    let _identity = register_scene_extension(
+        "custom-render-test/identity",
+        ViewIdentity(identities.clone()),
+    )?;
+    app.set_extensions(vec!["custom-render-test/identity".into()]);
+    let view = app.render_shared();
+    generated_renderer.snapshot(&view, 96, 80, 1.0, &input)?;
+    let mut renamed = (*view).clone();
+    renamed.children[0].set_static_id(Some("renamed"));
+    generated_renderer.snapshot(&renamed, 96, 80, 1.0, &input)?;
+    assert_eq!(identities.borrow().as_slice(), ["view", "renamed"]);
+    Ok(())
+}
+
+#[test]
+fn pre_color_extensions_share_native_depth_and_samples_with_builtin_geometry()
+-> Result<(), Box<dyn std::error::Error>> {
+    use custom_render_ui::SceneExtensionProbe;
+    use std::cell::RefCell;
+    use xrack_renderer_femtovg::{
+        RenderDevice, SceneExtensionPreColor, SceneExtensionPrepare, SceneExtensionRender,
+        SceneExtensionStage, SceneRenderExtension, register_scene_extension,
+    };
+    use xrack_runtime::Value;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Call {
+        Prepare(SceneExtensionStage),
+        PreColor { samples: u32, targets: usize },
+        PostColor,
+    }
+
+    struct Extension {
+        stage: SceneExtensionStage,
+        calls: Rc<RefCell<Vec<Call>>>,
+    }
+
+    impl SceneRenderExtension for Extension {
+        fn stage(&self) -> SceneExtensionStage {
+            self.stage
+        }
+
+        fn prepare(&self, ctx: SceneExtensionPrepare<'_>) -> Result<(), String> {
+            assert_eq!(ctx.frame.viewport_id, Some("view"));
+            self.calls.borrow_mut().push(Call::Prepare(self.stage));
+            Ok(())
+        }
+
+        fn render(&self, _ctx: SceneExtensionRender<'_>) -> Result<(), String> {
+            assert_eq!(self.stage, SceneExtensionStage::PostColor);
+            self.calls.borrow_mut().push(Call::PostColor);
+            Ok(())
+        }
+
+        fn render_pre_color(&self, ctx: SceneExtensionPreColor<'_, '_>) -> Result<(), String> {
+            assert_eq!(self.stage, SceneExtensionStage::PreColor);
+            assert_eq!(ctx.frame.scissor, [0, 0, 96, 80]);
+            self.calls.borrow_mut().push(Call::PreColor {
+                samples: ctx.sample_count,
+                targets: ctx.color_formats.len(),
+            });
+            let far = ctx.frame.camera.depth_clear();
+            let near = 1.0 - far;
+            let shader = ctx.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("XRack pre-color test shader"),
+                source: wgpu::ShaderSource::Wgsl(
+                    format!(
+                        r#"
+                        struct Output {{
+                            @location(0) color: vec4<f32>,
+                            @builtin(frag_depth) depth: f32,
+                        }}
+                        @vertex fn vertex(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {{
+                            let positions = array(vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0));
+                            return vec4(positions[index], 0.5, 1.0);
+                        }}
+                        @fragment fn fragment(@builtin(position) point: vec4<f32>) -> Output {{
+                            if point.x < 48.0 {{
+                                return Output(vec4(1.0, 0.0, 0.0, 1.0), {near:.1});
+                            }}
+                            return Output(vec4(0.0, 1.0, 0.0, 1.0), {far:.1});
+                        }}
+                        "#
+                    )
+                    .into(),
+                ),
+            });
+            let targets: Vec<_> = ctx
+                .color_formats
+                .iter()
+                .enumerate()
+                .map(|(index, &format)| {
+                    Some(wgpu::ColorTargetState {
+                        format,
+                        blend: None,
+                        write_mask: if index == 0 {
+                            wgpu::ColorWrites::ALL
+                        } else {
+                            wgpu::ColorWrites::empty()
+                        },
+                    })
+                })
+                .collect();
+            let pipeline = ctx
+                .device
+                .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some("XRack pre-color test pipeline"),
+                    layout: None,
+                    vertex: wgpu::VertexState {
+                        module: &shader,
+                        entry_point: Some("vertex"),
+                        compilation_options: Default::default(),
+                        buffers: &[],
+                    },
+                    primitive: Default::default(),
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: ctx.depth_format,
+                        depth_write_enabled: Some(true),
+                        depth_compare: Some(if far == 1.0 {
+                            wgpu::CompareFunction::LessEqual
+                        } else {
+                            wgpu::CompareFunction::GreaterEqual
+                        }),
+                        stencil: Default::default(),
+                        bias: Default::default(),
+                    }),
+                    multisample: wgpu::MultisampleState {
+                        count: ctx.sample_count,
+                        ..Default::default()
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &shader,
+                        entry_point: Some("fragment"),
+                        compilation_options: Default::default(),
+                        targets: &targets,
+                    }),
+                    multiview_mask: None,
+                    cache: None,
+                });
+            ctx.pass.set_pipeline(&pipeline);
+            ctx.pass.draw(0..3, 0..1);
+            // The built-in renderer must restore both raster states.
+            ctx.pass.set_viewport(0., 0., 1., 1., 0., 1.);
+            ctx.pass.set_scissor_rect(0, 0, 1, 1);
+            Ok(())
+        }
+    }
+
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut aot = Renderer::with_device(device.clone())?;
+    let mut interpreted = Renderer::with_device(device)?;
+    let mut app = SceneExtensionProbe::new();
+    let program = xrack_compiler::prepare_preview(
+        include_str!("custom_render.xr"),
+        "custom_render.xr",
+        Default::default(),
+    )?;
+    let instance = Program::from_module(&program.module)?.create("SceneExtensionProbe")?;
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let pre_name = "custom-render-test/pre-color";
+    let post_name = "custom-render-test/post-color";
+    let pre = register_scene_extension(
+        pre_name,
+        Extension {
+            stage: SceneExtensionStage::PreColor,
+            calls: calls.clone(),
+        },
+    )?;
+    let _post = register_scene_extension(
+        post_name,
+        Extension {
+            stage: SceneExtensionStage::PostColor,
+            calls: calls.clone(),
+        },
+    )?;
+    let names = [post_name, pre_name, pre_name];
+    app.set_extensions(names.map(|name| name.to_owned()).to_vec());
+    instance.set(
+        "extensions",
+        Value::StringList(names.map(|name| name.to_owned()).to_vec()),
+    )?;
+    let input = Interaction::default();
+    let mut compare = |app: &SceneExtensionProbe,
+                       expected: &[Call]|
+     -> Result<Snapshot, Box<dyn std::error::Error>> {
+        calls.borrow_mut().clear();
+        let compiled = aot.snapshot(&app.render_shared(), 96, 80, 1.0, &input)?;
+        let dynamic = interpreted.snapshot(&instance.render_shared(), 96, 80, 1.0, &input)?;
+        assert_eq!(compiled.rgba, dynamic.rgba);
+        assert_eq!(calls.borrow().as_slice(), expected.repeat(2));
+        Ok(compiled)
+    };
+    let order = |samples, targets| {
+        [
+            Call::Prepare(SceneExtensionStage::PostColor),
+            Call::Prepare(SceneExtensionStage::PreColor),
+            Call::PreColor { samples, targets },
+            Call::PostColor,
+        ]
+    };
+    let asserts_depth = |scene: &Snapshot| {
+        assert_eq!(
+            pixel(scene, 43, 40),
+            [255, 0, 0, 255],
+            "extension depth occludes the cube"
+        );
+        assert_eq!(pixel(scene, 88, 40), [0, 255, 0, 255]);
+        assert_ne!(
+            pixel(scene, 53, 40),
+            [0, 255, 0, 255],
+            "cube occludes the far extension"
+        );
+    };
+
+    let initial = compare(&app, &order(1, 1))?;
+    asserts_depth(&initial);
+    assert_eq!(compare(&app, &[])?.rgba, initial.rgba);
+
+    app.set_msaa(true);
+    instance.set("msaa", Value::Bool(true))?;
+    asserts_depth(&compare(&app, &order(4, 1))?);
+
+    app.set_prepass(true);
+    instance.set("prepass", Value::Bool(true))?;
+    asserts_depth(&compare(&app, &order(4, 1))?);
+
+    app.set_indirect(true);
+    instance.set("indirect", Value::Bool(true))?;
+    asserts_depth(&compare(&app, &order(4, 4))?);
+
+    app.set_actor(false);
+    instance.set("actor", Value::Bool(false))?;
+    let empty = compare(&app, &order(4, 1))?;
+    assert_eq!(pixel(&empty, 53, 40), [0, 255, 0, 255]);
+
+    drop(pre);
+    let unregistered = compare(
+        &app,
+        &[
+            Call::Prepare(SceneExtensionStage::PostColor),
+            Call::PostColor,
+        ],
+    )?;
+    assert_eq!(pixel(&unregistered, 53, 40), [17, 34, 51, 255]);
+    Ok(())
+}
+
+#[test]
+fn native_extension_redraws_continue_only_the_requesting_viewports()
+-> Result<(), Box<dyn std::error::Error>> {
+    use custom_render_ui::SceneExtensionAnimationProbe;
+    use std::cell::RefCell;
+    use xrack_layout::{Size, StackTransitions};
+    use xrack_renderer_femtovg::{
+        RenderDevice, SceneExtensionPrepare, SceneExtensionRender, SceneRenderExtension,
+        WindowDamage, register_scene_extension,
+    };
+    use xrack_runtime::Value;
+
+    const COLORS: [[u8; 4]; 3] = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]];
+    const STILL: [u8; 4] = [255, 255, 0, 255];
+    struct Animation {
+        step: Rc<Cell<usize>>,
+        views: Rc<RefCell<Vec<String>>>,
+    }
+
+    impl SceneRenderExtension for Animation {
+        fn prepare(&self, ctx: SceneExtensionPrepare<'_>) -> Result<(), String> {
+            if ctx.frame.viewport_id == Some("moving") && self.step.get() < 2 {
+                ctx.frame.request_redraw();
+            }
+            Ok(())
+        }
+
+        fn render(&self, ctx: SceneExtensionRender<'_>) -> Result<(), String> {
+            let id = ctx.frame.viewport_id.ok_or("expected a named viewport")?;
+            self.views.borrow_mut().push(id.to_string());
+            let step = self.step.get();
+            let [r, g, b, a] = if id == "still" { STILL } else { COLORS[step] };
+            let unit = |value: u8| f64::from(value) / 255.0;
+            drop(ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("XRack native extension animation color"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: ctx.color,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: unit(r),
+                            g: unit(g),
+                            b: unit(b),
+                            a: unit(a),
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            }));
+            if id == "exported" && step < 2 {
+                ctx.frame.request_redraw();
+            }
+            Ok(())
+        }
+    }
+
+    let step = Rc::new(Cell::new(0));
+    let views = Rc::new(RefCell::new(Vec::new()));
+    let registration = register_scene_extension(
+        "custom-render-test/animation",
+        Animation {
+            step: step.clone(),
+            views: views.clone(),
+        },
+    )?;
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut aot = Renderer::with_device(device.clone())?;
+    let mut interpreted = Renderer::with_device(device.clone())?;
+    aot.set_retained_geometry_enabled(true);
+    interpreted.set_retained_geometry_enabled(true);
+    aot.set_cached_layer_compositing_enabled(false);
+    interpreted.set_cached_layer_compositing_enabled(false);
+    let mut app = SceneExtensionAnimationProbe::new();
+    let program = xrack_compiler::prepare_preview(
+        include_str!("custom_render.xr"),
+        "custom_render.xr",
+        Default::default(),
+    )?;
+    let instance = Program::from_module(&program.module)?.create("SceneExtensionAnimationProbe")?;
+    let scene = app.render_shared();
+    let dynamic_scene = instance.render_shared();
+    let input = Interaction::default();
+    let mut previous = None;
+    for frame in 0_usize..4 {
+        step.set(frame.min(2));
+        views.borrow_mut().clear();
+        let generated = aot.snapshot(&scene, 144, 48, 1.0, &input)?;
+        let dynamic = interpreted.snapshot(&dynamic_scene, 144, 48, 1.0, &input)?;
+        assert_eq!(generated.rgba, dynamic.rgba);
+        assert_eq!(aot.needs_redraw(), frame < 2);
+        assert_eq!(interpreted.needs_redraw(), frame < 2);
+        assert_eq!(pixel(&generated, 72, 24), STILL);
+        assert_eq!(pixel(&generated, 120, 24), COLORS[step.get()]);
+        let mut called = views.borrow_mut();
+        called.sort_unstable();
+        let expected: &[&str] = match frame {
+            0 => &["exported", "exported", "moving", "moving", "still", "still"],
+            1 | 2 => &["exported", "exported", "moving", "moving"],
+            _ => &[],
+        };
+        assert_eq!(called.as_slice(), expected);
+        let moving = pixel(&generated, 24, 24);
+        assert!(
+            (180..255).contains(&moving[step.get()]),
+            "translucent view: {moving:?}"
+        );
+        if let Some(previous) = &previous {
+            assert_eq!(moving == pixel(previous, 24, 24), frame == 3);
+        }
+        previous = Some(generated);
+    }
+    assert!(
+        aot.opacity_layer_stats().rasterized > 0,
+        "the exported texture was drawn into a retained layer"
+    );
+
+    // Remove the visible 3D views so a window containing only a 2D image
+    // would otherwise reuse its backing without visiting the offscreen producer.
+    app.set_show_direct(false);
+    instance.set("show-direct", Value::Bool(false))?;
+    let scene = app.render_shared();
+    let dynamic_scene = instance.render_shared();
+    let mut window = Renderer::with_device(device.clone())?;
+    let mut reference = Renderer::with_device(device)?;
+    window.set_window_damage_forced(true);
+    let layout = Rc::new(window.layout_with_input(&scene, Size::new(144., 48.), &input));
+    let target = window.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("XRack extension animation window"),
+        size: wgpu::Extent3d {
+            width: 144,
+            height: 48,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    for frame in 0_usize..4 {
+        step.set(frame.min(2));
+        views.borrow_mut().clear();
+        let damage = window.draw_window_prepared(
+            &scene,
+            &layout,
+            &target,
+            1.0,
+            &input,
+            &StackTransitions::default(),
+        )?;
+        let full = reference.snapshot(&dynamic_scene, 144, 48, 1.0, &input)?;
+        assert_eq!(gpu_readback::read_texture(&window, &target)?, full.rgba);
+        assert_eq!(pixel(&full, 120, 24), COLORS[step.get()]);
+        assert_eq!(window.needs_redraw(), frame < 2);
+        assert_eq!(
+            views.borrow().as_slice(),
+            if frame < 3 {
+                &["exported", "exported"][..]
+            } else {
+                &[]
+            }
+        );
+        if frame < 3 {
+            assert_ne!(damage, WindowDamage::Unchanged);
+        }
+    }
+    // Do not accumulate new extension colors against earlier animation frames.
+    app.set_progressive(true);
+    instance.set("progressive", Value::Bool(true))?;
+    let scene = app.render_shared();
+    let dynamic_scene = instance.render_shared();
+    for sample in 0_usize..5 {
+        step.set(sample.min(2));
+        let rendered = window.snapshot(&scene, 144, 48, 1.0, &input)?;
+        let dynamic = reference.snapshot(&dynamic_scene, 144, 48, 1.0, &input)?;
+        assert_eq!(rendered.rgba, dynamic.rgba);
+        assert_eq!(pixel(&rendered, 120, 24), COLORS[step.get()]);
+        assert_eq!(window.needs_redraw(), sample < 4);
+    }
+    drop(registration);
+    Ok(())
+}
+
+#[test]
+fn invalidating_one_extension_wakes_its_consumer_and_keeps_other_views_cached()
+-> Result<(), Box<dyn std::error::Error>> {
+    use custom_render_ui::SceneExtensionInvalidationProbe;
+    use std::sync::mpsc;
+    use xrack_layout::{Size, StackTransitions};
+    use xrack_renderer_femtovg::{
+        RenderDevice, SceneExtensionRender, SceneRenderExtension, WindowDamage,
+        register_scene_extension,
+    };
+    use xrack_runtime::{EventLoopError, EventLoopRegistration, Value};
+
+    struct Swatch {
+        color: Rc<Cell<Color>>,
+        calls: Rc<Cell<u32>>,
+    }
+
+    impl SceneRenderExtension for Swatch {
+        fn render(&self, ctx: SceneExtensionRender<'_>) -> Result<(), String> {
+            self.calls.set(self.calls.get() + 1);
+            let [r, g, b, a] = self
+                .color
+                .get()
+                .0
+                .to_be_bytes()
+                .map(|v| f64::from(v) / 255.0);
+            drop(ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("XRack extension invalidation color"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: ctx.color,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            }));
+            Ok(())
+        }
+    }
+
+    let left_color = Rc::new(Cell::new(Color(0xff0000ff)));
+    let left_calls = Rc::new(Cell::new(0));
+    let right_calls = Rc::new(Cell::new(0));
+    let left = register_scene_extension(
+        "custom-render-test/invalidate-left",
+        Swatch {
+            color: left_color.clone(),
+            calls: left_calls.clone(),
+        },
+    )?;
+    let _right = register_scene_extension(
+        "custom-render-test/invalidate-right",
+        Swatch {
+            color: Rc::new(Cell::new(Color(0x0000ffff))),
+            calls: right_calls.clone(),
+        },
+    )?;
+    type Wake = Box<dyn FnOnce() + Send>;
+    let (send, wakes) = mpsc::channel::<Wake>();
+    let _event_loop = EventLoopRegistration::new(move |callback| {
+        send.send(callback).map_err(|_| EventLoopError::NotRunning)
+    })?;
+    let wake_once = || -> Result<(), Box<dyn std::error::Error>> {
+        wakes.try_recv()?();
+        assert!(matches!(wakes.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        Ok(())
+    };
+
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut aot = Renderer::with_device(device.clone())?;
+    let mut interpreted = Renderer::with_device(device.clone())?;
+    let mut other_window = Renderer::with_device(device)?;
+    let mut app = SceneExtensionInvalidationProbe::new();
+    let program = xrack_compiler::prepare_preview(
+        include_str!("custom_render.xr"),
+        "custom_render.xr",
+        Default::default(),
+    )?;
+    let instance =
+        Program::from_module(&program.module)?.create("SceneExtensionInvalidationProbe")?;
+    let scene = app.render_shared();
+    let dynamic_scene = instance.render_shared();
+    let input = Interaction::default();
+    let compare = |aot: &mut Renderer,
+                   interpreted: &mut Renderer,
+                   color: [u8; 4]|
+     -> Result<(), Box<dyn std::error::Error>> {
+        let a = aot.snapshot(&scene, 96, 48, 1.0, &input)?;
+        let i = interpreted.snapshot(&dynamic_scene, 96, 48, 1.0, &input)?;
+        assert_eq!(a.rgba, i.rgba);
+        assert_eq!(pixel(&a, 24, 24), color);
+        assert_eq!(pixel(&a, 72, 24), [0, 0, 255, 255]);
+        assert!(!aot.needs_redraw() && !interpreted.needs_redraw());
+        Ok(())
+    };
+    compare(&mut aot, &mut interpreted, [255, 0, 0, 255])?;
+    compare(&mut aot, &mut interpreted, [255, 0, 0, 255])?;
+    assert_eq!((left_calls.get(), right_calls.get()), (2, 2));
+
+    let mut other_scene = (*scene).clone();
+    other_scene
+        .children
+        .retain(|node| node.element_id() == Some("right"));
+    left_color.set(Color(0x00ff00ff));
+    left.invalidate();
+    left.invalidate();
+    wake_once()?;
+    assert!(aot.sync_scene_render_extensions(&scene));
+    assert!(interpreted.sync_scene_render_extensions(&dynamic_scene));
+    assert!(!other_window.sync_scene_render_extensions(&other_scene));
+    assert!(!aot.sync_scene_render_extensions(&scene));
+    compare(&mut aot, &mut interpreted, [0, 255, 0, 255])?;
+    compare(&mut aot, &mut interpreted, [0, 255, 0, 255])?;
+    assert_eq!((left_calls.get(), right_calls.get()), (4, 2));
+
+    // Now the producer is consumed only by a 2D image and the window is idle.
+    app.set_show_direct(false);
+    instance.set("show-direct", Value::Bool(false))?;
+    let scene = app.render_shared();
+    let dynamic_scene = instance.render_shared();
+    aot.set_window_damage_forced(true);
+    let layout = Rc::new(aot.layout_with_input(&scene, Size::new(96., 48.), &input));
+    let target = aot.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("XRack idle extension window"),
+        size: wgpu::Extent3d {
+            width: 96,
+            height: 48,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let present = |renderer: &mut Renderer| {
+        renderer.draw_window_prepared(
+            &scene,
+            &layout,
+            &target,
+            1.0,
+            &input,
+            &StackTransitions::default(),
+        )
+    };
+    present(&mut aot)?;
+    assert_eq!(present(&mut aot)?, WindowDamage::Unchanged);
+
+    left_color.set(Color(0xffff00ff));
+    left.invalidate();
+    wake_once()?;
+    // The native host synchronizes before the actual window drawing.
+    assert!(aot.sync_scene_render_extensions(&scene));
+    assert_ne!(present(&mut aot)?, WindowDamage::Unchanged);
+    let expected = interpreted.snapshot(&dynamic_scene, 96, 48, 1.0, &input)?;
+    assert_eq!(pixel(&expected, 24, 24), [255, 255, 0, 255]);
+    assert_eq!(gpu_readback::read_texture(&aot, &target)?, expected.rgba);
+
+    drop(left);
+    wake_once()?;
+    assert_ne!(present(&mut aot)?, WindowDamage::Unchanged);
+    let fallback = interpreted.snapshot(&dynamic_scene, 96, 48, 1.0, &input)?;
+    assert_eq!(pixel(&fallback, 24, 24), [17, 34, 51, 255]);
+    assert_eq!(gpu_readback::read_texture(&aot, &target)?, fallback.rgba);
+
+    left_color.set(Color(0x00ffffff));
+    let _replacement = register_scene_extension(
+        "custom-render-test/invalidate-left",
+        Swatch {
+            color: left_color,
+            calls: left_calls,
+        },
+    )?;
+    wake_once()?;
+    assert_ne!(present(&mut aot)?, WindowDamage::Unchanged);
+    let replacement = interpreted.snapshot(&dynamic_scene, 96, 48, 1.0, &input)?;
+    assert_eq!(pixel(&replacement, 24, 24), [0, 255, 255, 255]);
+    assert_eq!(gpu_readback::read_texture(&aot, &target)?, replacement.rgba);
+    assert_eq!(right_calls.get(), 2);
+    Ok(())
+}
+
+#[test]
+fn native_texture_providers_feed_two_dimensional_and_scene_consumers_on_demand()
+-> Result<(), Box<dyn std::error::Error>> {
+    use custom_render_ui::NativeTextureProbe;
+    use xrack_renderer_femtovg::{
+        RenderDevice, SceneTextureContext, SceneTextureDescriptor, SceneTextureFormat,
+        SceneTextureProvider, register_scene_texture,
+    };
+    use xrack_runtime::Value;
+
+    #[derive(Clone)]
+    struct Feed {
+        state: Rc<Cell<u8>>,
+        records: Rc<Cell<u32>>,
+    }
+
+    impl SceneTextureProvider for Feed {
+        fn descriptor(&self) -> SceneTextureDescriptor {
+            let compute = self.state.get() == 2;
+            SceneTextureDescriptor {
+                size: if compute { [32, 16] } else { [16, 16] },
+                format: if compute {
+                    SceneTextureFormat::Linear16Float
+                } else {
+                    SceneTextureFormat::Srgb8
+                },
+                mipmaps: true,
+                storage: compute,
+            }
+        }
+
+        fn record(&self, ctx: SceneTextureContext<'_>) -> Result<(), String> {
+            self.records.set(self.records.get() + 1);
+            if self.state.get() == 2 {
+                assert_eq!(ctx.size, [32, 16]);
+                let shader = ctx
+                    .device
+                    .create_shader_module(wgpu::ShaderModuleDescriptor {
+                        label: Some("native texture test compute"),
+                        source: wgpu::ShaderSource::Wgsl(
+                            r#"
+                        @group(0) @binding(0) var output: texture_storage_2d<rgba16float, write>;
+                        @compute @workgroup_size(8, 8)
+                        fn update(@builtin(global_invocation_id) id: vec3<u32>) {
+                            textureStore(output, vec2<i32>(id.xy), vec4(0.0, 0.0, 1.0, 1.0));
+                        }
+                    "#
+                            .into(),
+                        ),
+                    });
+                let pipeline =
+                    ctx.device
+                        .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                            label: Some("native texture test compute"),
+                            layout: None,
+                            module: &shader,
+                            entry_point: Some("update"),
+                            compilation_options: Default::default(),
+                            cache: None,
+                        });
+                let output = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: None,
+                    layout: &pipeline.get_bind_group_layout(0),
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(ctx.target),
+                    }],
+                });
+                let mut pass = ctx.encoder.begin_compute_pass(&Default::default());
+                pass.set_pipeline(&pipeline);
+                pass.set_bind_group(0, &output, &[]);
+                pass.dispatch_workgroups(4, 2, 1);
+            } else {
+                let clear = if self.state.get() == 0 {
+                    wgpu::Color::RED
+                } else {
+                    wgpu::Color::GREEN
+                };
+                drop(ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("native texture test clear"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: ctx.target,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(clear),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    ..Default::default()
+                }));
+            }
+            Ok(())
+        }
+    }
+
+    let feed = Feed {
+        state: Rc::new(Cell::new(0)),
+        records: Rc::new(Cell::new(0)),
+    };
+    let registration = register_scene_texture("custom-render-test/feed", feed.clone())?;
+    let _unused = register_scene_texture("custom-render-test/unused", feed.clone())?;
+    assert!(register_scene_texture("custom-render-test/feed", feed.clone()).is_err());
+    let gpu = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut generated = Renderer::with_device(gpu.clone())?;
+    let mut interpreted = Renderer::with_device(gpu)?;
+    let mut app = NativeTextureProbe::new();
+    let preview = xrack_compiler::prepare_preview(
+        include_str!("custom_render.xr"),
+        "custom_render.xr",
+        Default::default(),
+    )?;
+    let instance = Program::from_module(&preview.module)?.create("NativeTextureProbe")?;
+    let input = Interaction::default();
+    let compare = |generated: &mut Renderer,
+                   interpreted: &mut Renderer,
+                   app: &NativeTextureProbe|
+     -> Result<Snapshot, Box<dyn std::error::Error>> {
+        let frame = generated.snapshot(&app.render_shared(), 112, 64, 1.0, &input)?;
+        let dynamic = interpreted.snapshot(&instance.render_shared(), 112, 64, 1.0, &input)?;
+        assert_eq!(frame.rgba, dynamic.rgba);
+        Ok(frame)
+    };
+    compare(&mut generated, &mut interpreted, &app)?;
+    assert_eq!(feed.records.get(), 0);
+
+    app.set_active(true);
+    instance.set("active", Value::Bool(true))?;
+    let red = compare(&mut generated, &mut interpreted, &app)?;
+    assert_eq!(pixel(&red, 24, 24), [255, 0, 0, 255]);
+    assert_eq!(pixel(&red, 84, 28), [255, 0, 0, 255]);
+    assert_eq!(
+        feed.records.get(),
+        2,
+        "one run per renderer, shared across consumers"
+    );
+    let stats = generated.scene_draw_stats();
+    assert!(stats.item_texture_mip_passes > 0);
+    assert_eq!(
+        compare(&mut generated, &mut interpreted, &app)?.rgba,
+        red.rgba
+    );
+    assert_eq!(feed.records.get(), 2);
+
+    feed.state.set(1);
+    registration.invalidate();
+    let green = compare(&mut generated, &mut interpreted, &app)?;
+    assert_eq!(pixel(&green, 24, 24), [0, 255, 0, 255]);
+    assert_eq!(pixel(&green, 84, 28), [0, 255, 0, 255]);
+    assert_eq!(feed.records.get(), 4);
+    assert_eq!(
+        generated.scene_draw_stats().item_texture_allocations,
+        stats.item_texture_allocations
+    );
+
+    feed.state.set(2);
+    registration.invalidate();
+    let blue = compare(&mut generated, &mut interpreted, &app)?;
+    assert_eq!(pixel(&blue, 24, 24), [0, 0, 255, 255]);
+    assert_eq!(pixel(&blue, 84, 28), [0, 0, 255, 255]);
+    assert_eq!(feed.records.get(), 6);
+    assert_eq!(
+        generated.scene_draw_stats().item_texture_allocations,
+        stats.item_texture_allocations + 1
+    );
+
+    app.set_relay(true);
+    instance.set("relay", Value::Bool(true))?;
+    let relay = compare(&mut generated, &mut interpreted, &app)?;
+    assert_eq!(pixel(&relay, 24, 24), [0, 0, 255, 255]);
+    assert_eq!(
+        feed.records.get(),
+        6,
+        "the consumer graph reuses an unchanged producer"
+    );
+    drop(registration);
+    let missing = compare(&mut generated, &mut interpreted, &app)?;
+    assert_eq!(pixel(&missing, 24, 24), [17, 34, 51, 255]);
+    assert_eq!(feed.records.get(), 6);
+    Ok(())
+}
+
+#[test]
+fn published_capture_attachments_share_a_pass_and_keep_the_source_camera()
+-> Result<(), Box<dyn std::error::Error>> {
+    use published_capture_ui::PublishedCaptureProbe;
+    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_runtime::Value;
+
+    let gpu = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut aot = Renderer::with_device(gpu.clone())?;
+    let mut interpreted = Renderer::with_device(gpu)?;
+    const SOURCE: &str = "tests/published_capture.xr";
+    let preview = xrack_compiler::prepare_preview(
+        include_str!("published_capture.xr"),
+        SOURCE,
+        Default::default(),
+    )?;
+    let (program, _) = Program::from_module_with_file_resources(&preview.module, SOURCE, None)?;
+    let instance = program.create("PublishedCaptureProbe")?;
+    let mut app = PublishedCaptureProbe::new();
+    let input = Interaction::default();
+    let compare = |aot: &mut Renderer,
+                   interpreted: &mut Renderer,
+                   app: &PublishedCaptureProbe|
+     -> Result<Snapshot, Box<dyn std::error::Error>> {
+        let generated = aot.snapshot(&app.render_shared(), 128, 72, 1.0, &input)?;
+        let dynamic = interpreted.snapshot(&instance.render_shared(), 128, 72, 1.0, &input)?;
+        assert_eq!(generated.rgba, dynamic.rgba);
+        Ok(generated)
+    };
+    compare(&mut aot, &mut interpreted, &app)?;
+    assert_eq!(aot.scene_draw_stats().scene_capture_passes, 0);
+    app.set_show_outputs(true);
+    instance.set("show-outputs", Value::Bool(true))?;
+    let images = compare(&mut aot, &mut interpreted, &app)?;
+    let first = aot.scene_draw_stats();
+    assert_eq!(
+        first.scene_capture_passes, 1,
+        "requested attachments must share the producer pass"
+    );
+    assert_eq!(first.scene_capture_mrt_passes, 1);
+    assert_eq!(
+        first.viewport_renders, 2,
+        "the capture-only producer must skip its viewport color pass"
+    );
+    assert_eq!(pixel(&images, 16, 16), [255, 0, 0, 255]);
+    assert_eq!(pixel(&images, 112, 16), [255, 0, 0, 255]);
+    assert_eq!(pixel(&images, 80, 16), [128, 128, 255, 255]);
+    let depth = pixel(&images, 48, 16);
+    assert_eq!(depth, [depth[0], depth[0], depth[0], 255]);
+    assert_ne!(depth, pixel(&images, 33, 1));
+    assert_eq!(
+        pixel(&images, 16, 56),
+        [0, 255, 0, 255],
+        "raw depth must retain the producer's inverse projection"
+    );
+    assert_eq!(compare(&mut aot, &mut interpreted, &app)?.rgba, images.rgba);
+    assert_eq!(
+        aot.scene_draw_stats().scene_capture_passes,
+        first.scene_capture_passes
+    );
+
+    app.set_show_producer(true);
+    instance.set("show-producer", Value::Bool(true))?;
+    let visible_producer = compare(&mut aot, &mut interpreted, &app)?;
+    assert_eq!(pixel(&visible_producer, 112, 56), [255, 0, 0, 255]);
+    assert_eq!(
+        aot.scene_draw_stats().scene_capture_passes,
+        first.scene_capture_passes
+    );
+
+    app.set_tone(Color(0x00ff00ff));
+    instance.set("tone", Value::Color(Color(0x00ff00ff)))?;
+    let edited = compare(&mut aot, &mut interpreted, &app)?;
+    assert_eq!(pixel(&edited, 16, 16), [0, 255, 0, 255]);
+    assert_eq!(pixel(&edited, 112, 16), [0, 255, 0, 255]);
+    assert_eq!(
+        aot.scene_draw_stats().scene_capture_passes,
+        first.scene_capture_passes + 1
+    );
+
+    app.set_capture_enabled(false);
+    instance.set("capture-enabled", Value::Bool(false))?;
+    let missing = compare(&mut aot, &mut interpreted, &app)?;
+    assert_eq!(pixel(&missing, 16, 16), [17, 34, 51, 255]);
+    assert_eq!(pixel(&missing, 48, 16), [17, 34, 51, 255]);
+    assert_eq!(pixel(&missing, 16, 56), [0, 0, 0, 255]);
+    assert_eq!(
+        aot.scene_draw_stats().scene_capture_passes,
+        first.scene_capture_passes + 1
+    );
+    Ok(())
+}
+
+#[test]
+fn shared_capture_depth_occludes_separate_and_combined_attachments()
+-> Result<(), Box<dyn std::error::Error>> {
+    use published_capture_ui::CaptureDepthChainProbe;
+    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_runtime::Value;
+
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut aot = Renderer::with_device(device.clone())?;
+    let mut interpreted = Renderer::with_device(device)?;
+    const SOURCE: &str = "tests/published_capture.xr";
+    let preview = xrack_compiler::prepare_preview(
+        include_str!("published_capture.xr"),
+        SOURCE,
+        Default::default(),
+    )?;
+    let (program, _) = Program::from_module_with_file_resources(&preview.module, SOURCE, None)?;
+    let instance = program.create("CaptureDepthChainProbe")?;
+    let mut app = CaptureDepthChainProbe::new();
+    let input = Interaction::default();
+    let compare = |aot: &mut Renderer,
+                   interpreted: &mut Renderer,
+                   app: &CaptureDepthChainProbe|
+     -> Result<Snapshot, Box<dyn std::error::Error>> {
+        let generated = aot.snapshot(&app.render_shared(), 240, 96, 1.0, &input)?;
+        let dynamic = interpreted.snapshot(&instance.render_shared(), 240, 96, 1.0, &input)?;
+        assert_eq!(generated.rgba, dynamic.rgba);
+        assert_eq!(
+            aot.scene_draw_stats().scene_capture_passes,
+            interpreted.scene_draw_stats().scene_capture_passes
+        );
+        Ok(generated)
+    };
+    let assert_occluded = |frame: &Snapshot| {
+        assert_eq!(pixel(frame, 24, 24), [0, 0, 0, 255]);
+        assert_eq!(pixel(frame, 16, 24), [255, 0, 0, 255]);
+        assert_eq!(pixel(frame, 72, 24), [128, 128, 128, 255]);
+        assert_eq!(pixel(frame, 64, 24), [128, 128, 255, 255]);
+        assert_eq!(pixel(frame, 216, 24), [0, 0, 0, 255]);
+        assert_eq!(pixel(frame, 208, 24), [0, 255, 0, 255]);
+        assert_eq!(
+            pixel(frame, 168, 24),
+            pixel(frame, 120, 24),
+            "retained upstream depth at the blocker"
+        );
+        assert_ne!(
+            pixel(frame, 160, 24),
+            pixel(frame, 112, 24),
+            "new depth outside the blocker"
+        );
+        assert_eq!(
+            pixel(frame, 24, 72),
+            pixel(frame, 120, 24),
+            "depth-only relay used the source"
+        );
+        assert_eq!(
+            pixel(frame, 1, 49),
+            pixel(frame, 97, 1),
+            "relay preserves the clear pixel"
+        );
+        assert_eq!(pixel(frame, 72, 72), [0, 255, 0, 255]);
+        assert_eq!(
+            pixel(frame, 49, 49),
+            [0, 0, 0, 255],
+            "the relayed clear marker must still be invalid for unprojection"
+        );
+    };
+
+    let separate = compare(&mut aot, &mut interpreted, &app)?;
+    assert_occluded(&separate);
+    let first = aot.scene_draw_stats();
+    assert_eq!(first.scene_capture_passes, 5);
+    assert_eq!(first.scene_capture_composite_draws, 4);
+    assert_eq!(first.scene_capture_mrt_passes, 0);
+    assert_eq!(
+        compare(&mut aot, &mut interpreted, &app)?.rgba,
+        separate.rgba
+    );
+    assert_eq!(
+        aot.scene_draw_stats().scene_capture_passes,
+        first.scene_capture_passes
+    );
+
+    app.set_combined(true);
+    instance.set("combined", Value::Bool(true))?;
+    let combined = compare(&mut aot, &mut interpreted, &app)?;
+    assert!(
+        combined.rgba == separate.rgba,
+        "merged and separate captures differ"
+    );
+    let combined_stats = aot.scene_draw_stats();
+    assert!(combined_stats.scene_capture_mrt_passes > first.scene_capture_mrt_passes);
+    assert!(
+        combined_stats.scene_capture_passes - first.scene_capture_passes < 3,
+        "color and geometry with the same input depth should share a pass"
+    );
+
+    app.set_shared_depth(false);
+    instance.set("shared-depth", Value::Bool(false))?;
+    let independent = compare(&mut aot, &mut interpreted, &app)?;
+    assert_eq!(pixel(&independent, 24, 24), [255, 0, 0, 255]);
+    assert_eq!(pixel(&independent, 72, 24), [128, 128, 255, 255]);
+    assert_eq!(pixel(&independent, 216, 24), [0, 255, 0, 255]);
+    assert_ne!(pixel(&independent, 168, 24), pixel(&independent, 120, 24));
+
+    app.set_shared_depth(true);
+    instance.set("shared-depth", Value::Bool(true))?;
+    app.set_mismatched(true);
+    instance.set("mismatched", Value::Bool(true))?;
+    let mismatched = compare(&mut aot, &mut interpreted, &app)?;
+    for x in [24, 72, 168, 216] {
+        assert_eq!(pixel(&mismatched, x, 24), pixel(&independent, x, 24));
+    }
+
+    app.set_mismatched(false);
+    instance.set("mismatched", Value::Bool(false))?;
+    app.set_reverse_depth(true);
+    instance.set("reverse-depth", Value::Bool(true))?;
+    assert_occluded(&compare(&mut aot, &mut interpreted, &app)?);
+    Ok(())
+}
+
+#[test]
+fn published_color_and_depth_seed_a_viewport_and_a_forward_capture()
+-> Result<(), Box<dyn std::error::Error>> {
+    use published_capture_ui::CrossViewCompositeProbe;
+    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_runtime::Value;
+
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut aot = Renderer::with_device(device.clone())?;
+    let mut interpreted = Renderer::with_device(device)?;
+    const SOURCE: &str = "tests/published_capture.xr";
+    let preview = xrack_compiler::prepare_preview(
+        include_str!("published_capture.xr"),
+        SOURCE,
+        Default::default(),
+    )?;
+    let (program, _) = Program::from_module_with_file_resources(&preview.module, SOURCE, None)?;
+    let instance = program.create("CrossViewCompositeProbe")?;
+    let mut app = CrossViewCompositeProbe::new();
+    let input = Interaction::default();
+    let compare = |aot: &mut Renderer,
+                   interpreted: &mut Renderer,
+                   app: &CrossViewCompositeProbe|
+     -> Result<Snapshot, Box<dyn std::error::Error>> {
+        let generated = aot.snapshot(&app.render_shared(), 192, 48, 1.0, &input)?;
+        let dynamic = interpreted.snapshot(&instance.render_shared(), 192, 48, 1.0, &input)?;
+        assert!(
+            generated.rgba == dynamic.rgba,
+            "cross-viewport composition differs between backends"
+        );
+        assert_eq!(
+            aot.scene_draw_stats().scene_capture_passes,
+            interpreted.scene_draw_stats().scene_capture_passes
+        );
+        Ok(generated)
+    };
+    let seeded = compare(&mut aot, &mut interpreted, &app)?;
+    for x in [24, 72, 120] {
+        assert_eq!(pixel(&seeded, x, 24), [0, 0, 255, 255]);
+    }
+    for x in [16, 64] {
+        assert_eq!(pixel(&seeded, x, 24), [255, 0, 0, 255]);
+    }
+    assert_eq!(pixel(&seeded, 168, 24), [128, 128, 128, 255]);
+    let first = aot.scene_draw_stats();
+    assert_eq!(first.scene_capture_passes, 2, "one pass per named producer");
+    assert_eq!(first.scene_capture_mrt_passes, 2);
+    assert_eq!(
+        first.scene_capture_sample_resolves, 0,
+        "composition can load the raw depth directly"
+    );
+    assert_eq!(compare(&mut aot, &mut interpreted, &app)?.rgba, seeded.rgba);
+    assert_eq!(
+        aot.scene_draw_stats().scene_capture_passes,
+        first.scene_capture_passes
+    );
+    assert_eq!(
+        aot.scene_draw_stats().viewport_renders,
+        first.viewport_renders
+    );
+
+    app.set_cycle(true);
+    instance.set("cycle", Value::Bool(true))?;
+    let cyclic = compare(&mut aot, &mut interpreted, &app)?;
+    assert!(
+        cyclic.rgba == seeded.rgba,
+        "a back edge must not use a previous-frame attachment"
+    );
+    app.set_cycle(false);
+    instance.set("cycle", Value::Bool(false))?;
+
+    app.set_blocker_color(Color(0x00ff00ff));
+    instance.set("blocker-color", Value::Color(Color(0x00ff00ff)))?;
+    let reloaded = compare(&mut aot, &mut interpreted, &app)?;
+    for x in [24, 72, 120] {
+        assert_eq!(
+            pixel(&reloaded, x, 24),
+            [0, 255, 0, 255],
+            "updated color at {x}"
+        );
+    }
+    assert_eq!(
+        aot.scene_draw_stats().scene_capture_passes,
+        first.scene_capture_passes + 2
+    );
+
+    app.set_shared_depth(false);
+    instance.set("shared-depth", Value::Bool(false))?;
+    let color_only = compare(&mut aot, &mut interpreted, &app)?;
+    for x in [24, 72] {
+        assert_eq!(pixel(&color_only, x, 24), [255, 0, 0, 255]);
+    }
+    assert_eq!(pixel(&color_only, 168, 24), [128, 128, 255, 255]);
+    assert_eq!(pixel(&color_only, 120, 24), [0, 255, 0, 255]);
+
+    app.set_shared_depth(true);
+    instance.set("shared-depth", Value::Bool(true))?;
+    app.set_mismatched(true);
+    instance.set("mismatched", Value::Bool(true))?;
+    let mismatched = compare(&mut aot, &mut interpreted, &app)?;
+    for x in [24, 72, 120, 168] {
+        assert_eq!(pixel(&mismatched, x, 24), pixel(&color_only, x, 24));
+    }
+    app.set_mismatched(false);
+    instance.set("mismatched", Value::Bool(false))?;
+    app.set_producer_enabled(false);
+    instance.set("producer-enabled", Value::Bool(false))?;
+    let missing = compare(&mut aot, &mut interpreted, &app)?;
+    for x in [24, 72] {
+        assert_eq!(pixel(&missing, x, 24), [255, 0, 0, 255]);
+    }
+    assert_eq!(pixel(&missing, 120, 24), [17, 34, 51, 255]);
+    Ok(())
+}
+
+#[test]
+fn published_stencil_is_reused_for_reads_and_copied_for_writes()
+-> Result<(), Box<dyn std::error::Error>> {
+    use published_capture_ui::CrossViewStencilProbe;
+    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_runtime::Value;
+
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut aot = Renderer::with_device(device.clone())?;
+    let mut interpreted = Renderer::with_device(device)?;
+    const SOURCE: &str = "tests/published_capture.xr";
+    let preview = xrack_compiler::prepare_preview(
+        include_str!("published_capture.xr"),
+        SOURCE,
+        Default::default(),
+    )?;
+    let (program, _) = Program::from_module_with_file_resources(&preview.module, SOURCE, None)?;
+    let instance = program.create("CrossViewStencilProbe")?;
+    let mut app = CrossViewStencilProbe::new();
+    let input = Interaction::default();
+    let counts = |renderer: &Renderer| {
+        let stats = renderer.scene_draw_stats();
+        [
+            stats.scene_capture_passes,
+            stats.scene_capture_stencil_reuses,
+            stats.scene_capture_stencil_copies,
+        ]
+    };
+    let compare = |aot: &mut Renderer,
+                   interpreted: &mut Renderer,
+                   app: &CrossViewStencilProbe|
+     -> Result<Snapshot, Box<dyn std::error::Error>> {
+        let generated = aot.snapshot(&app.render_shared(), 192, 48, 1.0, &input)?;
+        let dynamic = interpreted.snapshot(&instance.render_shared(), 192, 48, 1.0, &input)?;
+        assert!(
+            generated.rgba == dynamic.rgba,
+            "published stencil differs between backends"
+        );
+        assert_eq!(counts(aot), counts(interpreted));
+        Ok(generated)
+    };
+
+    let masked = compare(&mut aot, &mut interpreted, &app)?;
+    assert_eq!(pixel(&masked, 24, 24), [255, 0, 0, 255]);
+    assert_eq!(pixel(&masked, 72, 24), [255, 0, 0, 255]);
+    assert_eq!(pixel(&masked, 16, 24), [0, 0, 0, 255]);
+    assert_eq!(pixel(&masked, 64, 24), [16, 24, 32, 255]);
+    assert_eq!(pixel(&masked, 120, 24), [17, 34, 51, 255]);
+    assert_eq!(pixel(&masked, 168, 24), [0, 255, 0, 255]);
+    assert_eq!(
+        counts(&aot),
+        [3, 2, 0],
+        "read-only consumers use the same stencil"
+    );
+    assert_eq!(compare(&mut aot, &mut interpreted, &app)?.rgba, masked.rgba);
+    assert_eq!(counts(&aot), [3, 2, 0]);
+
+    app.set_mutate(true);
+    instance.set("mutate", Value::Bool(true))?;
+    let modified = compare(&mut aot, &mut interpreted, &app)?;
+    assert_eq!(pixel(&modified, 24, 24), [255, 0, 0, 255]);
+    assert_eq!(
+        pixel(&modified, 72, 24),
+        [255, 0, 0, 255],
+        "the writable pass must not erase the source mask"
+    );
+    assert_eq!(pixel(&modified, 64, 24), [34, 51, 68, 255]);
+    assert_eq!(counts(&aot), [5, 3, 1]);
+
+    app.set_mask_x(0.8);
+    instance.set("mask-x", Value::Float(0.8))?;
+    let moved = compare(&mut aot, &mut interpreted, &app)?;
+    assert_eq!(pixel(&moved, 24, 24), [0, 0, 0, 255]);
+    assert_eq!(pixel(&moved, 72, 24), [34, 51, 68, 255]);
+    assert_eq!(pixel(&moved, 34, 24), [255, 0, 0, 255]);
+    assert_eq!(pixel(&moved, 82, 24), [255, 0, 0, 255]);
+    assert_eq!(counts(&aot), [8, 4, 2]);
+
+    app.set_mask_scale(0.5);
+    instance.set("mask-scale", Value::Float(0.5))?;
+    let mismatched = compare(&mut aot, &mut interpreted, &app)?;
+    assert_eq!(pixel(&mismatched, 34, 24), [0, 0, 0, 255]);
+    assert_eq!(pixel(&mismatched, 82, 24), [34, 51, 68, 255]);
+    assert_eq!(
+        counts(&aot),
+        [11, 4, 2],
+        "a different-sized stencil falls back to the local clear"
+    );
+
+    app.set_use_mask(false);
+    instance.set("use-mask", Value::Bool(false))?;
+    app.set_mask_x(-0.8);
+    instance.set("mask-x", Value::Float(-0.8))?;
+    assert_eq!(
+        compare(&mut aot, &mut interpreted, &app)?.rgba,
+        mismatched.rgba
+    );
+    assert_eq!(
+        counts(&aot),
+        [11, 4, 2],
+        "sampled inputs cannot schedule a stencil-only attachment"
+    );
+    Ok(())
+}
+
+#[test]
+fn named_capture_effects_chain_dependencies_and_write_the_terminal_target()
+-> Result<(), Box<dyn std::error::Error>> {
+    use published_capture_ui::NamedCaptureEffectsProbe;
+    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_runtime::Value;
+
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut aot = Renderer::with_device(device.clone())?;
+    let mut interpreted = Renderer::with_device(device)?;
+    const SOURCE: &str = "tests/published_capture.xr";
+    let preview = xrack_compiler::prepare_preview(
+        include_str!("published_capture.xr"),
+        SOURCE,
+        Default::default(),
+    )?;
+    let (program, _) = Program::from_module_with_file_resources(&preview.module, SOURCE, None)?;
+    let instance = program.create("NamedCaptureEffectsProbe")?;
+    let mut app = NamedCaptureEffectsProbe::new();
+    let input = Interaction::default();
+    let counts = |renderer: &Renderer| {
+        let stats = renderer.scene_draw_stats();
+        [
+            stats.scene_capture_passes,
+            stats.scene_capture_mrt_passes,
+            stats.scene_capture_effect_passes,
+            stats.scene_capture_effect_resolves,
+            stats.custom_effect_target_allocations,
+        ]
+    };
+    let compare = |aot: &mut Renderer,
+                   interpreted: &mut Renderer,
+                   app: &NamedCaptureEffectsProbe|
+     -> Result<Snapshot, Box<dyn std::error::Error>> {
+        let generated = aot.snapshot(&app.render_shared(), 144, 48, 1.0, &input)?;
+        let dynamic = interpreted.snapshot(&instance.render_shared(), 144, 48, 1.0, &input)?;
+        assert!(
+            generated.rgba == dynamic.rgba,
+            "named effects differ between backends"
+        );
+        assert_eq!(counts(aot), counts(interpreted));
+        Ok(generated)
+    };
+
+    let initial = compare(&mut aot, &mut interpreted, &app)?;
+    for x in [24, 72] {
+        assert_eq!(pixel(&initial, x, 24), [0, 255, 0, 255]);
+    }
+    assert_eq!(
+        pixel(&initial, 2, 2),
+        [17, 34, 51, 255],
+        "named depth buffers preserve their source projection"
+    );
+    assert_eq!(
+        counts(&aot),
+        [3, 1, 2, 0, 1],
+        "the terminal pass writes directly and the unused effect is not scheduled"
+    );
+    assert_eq!(
+        compare(&mut aot, &mut interpreted, &app)?.rgba,
+        initial.rgba
+    );
+    assert_eq!(counts(&aot), [3, 1, 2, 0, 1]);
+
+    app.set_tone(Color(0x0000ffff));
+    instance.set("tone", Value::Color(Color(0x0000ffff)))?;
+    let changed = compare(&mut aot, &mut interpreted, &app)?;
+    for x in [24, 72] {
+        assert_eq!(pixel(&changed, x, 24), [255, 0, 0, 255]);
+    }
+    assert_eq!(counts(&aot), [5, 2, 4, 0, 1]);
+
+    app.set_half_output(true);
+    instance.set("half-output", Value::Bool(true))?;
+    let scaled = compare(&mut aot, &mut interpreted, &app)?;
+    assert_eq!(pixel(&scaled, 24, 24), [255, 0, 0, 255]);
+    assert_eq!(counts(&aot), [6, 2, 6, 1, 2]);
+
+    app.set_geometry_effect(true);
+    instance.set("geometry-effect", Value::Bool(true))?;
+    let geometry = compare(&mut aot, &mut interpreted, &app)?;
+    assert_eq!(
+        pixel(&geometry, 120, 24),
+        [0, 255, 0, 255],
+        "an effect can also read geometry rendered by the capture"
+    );
+    assert_eq!(counts(&aot), [7, 2, 7, 1, 2]);
+    Ok(())
+}
+
+#[test]
+fn named_color_captures_run_native_stages_before_effects_and_keep_independent_caches()
+-> Result<(), Box<dyn std::error::Error>> {
+    use published_capture_ui::NativeCaptureExtensionProbe;
+    use std::cell::RefCell;
+    use xrack_renderer_femtovg::{
+        RenderDevice, SceneExtensionPreColor, SceneExtensionRender, SceneExtensionStage,
+        SceneRenderExtension, register_scene_extension,
+    };
+    use xrack_runtime::Value;
+
+    struct Pre(Rc<Cell<usize>>);
+    impl SceneRenderExtension for Pre {
+        fn stage(&self) -> SceneExtensionStage {
+            SceneExtensionStage::PreColor
+        }
+
+        fn render_pre_color(&self, ctx: SceneExtensionPreColor<'_, '_>) -> Result<(), String> {
+            assert_eq!(ctx.frame.size, [32, 32]);
+            assert_eq!(ctx.color_formats.len(), 1);
+            assert_eq!(ctx.sample_count, 1);
+            let [r, g, b] = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]][self.0.get()];
+            let shader = ctx.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("XRack native capture color test"),
+                source: wgpu::ShaderSource::Wgsl(
+                    format!(
+                        r#"
+                        @vertex fn vertex(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {{
+                            let points = array(vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0));
+                            return vec4(points[index], 0.5, 1.0);
+                        }}
+                        @fragment fn fragment() -> @location(0) vec4<f32> {{
+                            return vec4({r:.1}, {g:.1}, {b:.1}, 1.0);
+                        }}
+                        "#
+                    ).into(),
+                ),
+            });
+            let pipeline = ctx
+                .device
+                .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some("XRack native capture color pipeline"),
+                    layout: None,
+                    vertex: wgpu::VertexState {
+                        module: &shader,
+                        entry_point: Some("vertex"),
+                        compilation_options: Default::default(),
+                        buffers: &[],
+                    },
+                    primitive: Default::default(),
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: ctx.depth_format,
+                        depth_write_enabled: Some(true),
+                        depth_compare: Some(wgpu::CompareFunction::Always),
+                        stencil: Default::default(),
+                        bias: Default::default(),
+                    }),
+                    multisample: Default::default(),
+                    fragment: Some(wgpu::FragmentState {
+                        module: &shader,
+                        entry_point: Some("fragment"),
+                        compilation_options: Default::default(),
+                        targets: &[Some(ctx.color_formats[0].into())],
+                    }),
+                    multiview_mask: None,
+                    cache: None,
+                });
+            ctx.pass.set_pipeline(&pipeline);
+            ctx.pass.draw(0..3, 0..1);
+            Ok(())
+        }
+    }
+
+    type Calls = Rc<RefCell<Vec<(String, i64)>>>;
+    struct Post {
+        step: Rc<Cell<usize>>,
+        calls: Calls,
+    }
+    impl SceneRenderExtension for Post {
+        fn needs_depth(&self) -> bool {
+            true
+        }
+
+        fn render(&self, ctx: SceneExtensionRender<'_>) -> Result<(), String> {
+            let name = ctx.frame.capture_name.ok_or("expected a named capture")?;
+            let expected_view = match name {
+                "native" => "source",
+                "local" => "local",
+                _ => panic!("undemanded extension ran in {name}"),
+            };
+            assert_eq!(ctx.frame.viewport_id, Some(expected_view));
+            assert_eq!(
+                ctx.depth
+                    .ok_or("named capture depth was not retained")?
+                    .sample_count,
+                1
+            );
+            self.calls
+                .borrow_mut()
+                .push((name.into(), ctx.frame.revision));
+            if self.step.get() == 0 || (name == "native" && self.step.get() == 1) {
+                ctx.frame.request_redraw();
+            }
+            Ok(())
+        }
+    }
+
+    let step = Rc::new(Cell::new(0));
+    let calls = Calls::default();
+    let pre = register_scene_extension("custom-render-test/capture-pre", Pre(step.clone()))?;
+    let _post = register_scene_extension(
+        "custom-render-test/capture-post",
+        Post {
+            step: step.clone(),
+            calls: calls.clone(),
+        },
+    )?;
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut aot = Renderer::with_device(device.clone())?;
+    let mut interpreted = Renderer::with_device(device)?;
+    let mut app = NativeCaptureExtensionProbe::new();
+    const SOURCE: &str = "tests/published_capture.xr";
+    let preview = xrack_compiler::prepare_preview(
+        include_str!("published_capture.xr"),
+        SOURCE,
+        Default::default(),
+    )?;
+    let (program, _) = Program::from_module_with_file_resources(&preview.module, SOURCE, None)?;
+    let instance = program.create("NativeCaptureExtensionProbe")?;
+    let input = Interaction::default();
+    let mut compare = |app: &NativeCaptureExtensionProbe,
+                       expected: &[(&str, i64)],
+                       colors: [[u8; 4]; 2],
+                       animated: bool,
+                       viewport_draws: u64|
+     -> Result<(), Box<dyn std::error::Error>> {
+        calls.borrow_mut().clear();
+        let before = aot.scene_draw_stats().viewport_renders;
+        let compiled = aot.snapshot(&app.render_shared(), 128, 32, 1.0, &input)?;
+        let dynamic = interpreted.snapshot(&instance.render_shared(), 128, 32, 1.0, &input)?;
+        assert_eq!(
+            aot.scene_draw_stats().viewport_renders - before,
+            viewport_draws
+        );
+        assert_eq!(
+            aot.scene_draw_stats().viewport_renders,
+            interpreted.scene_draw_stats().viewport_renders
+        );
+        assert_eq!(compiled.rgba, dynamic.rgba);
+        assert_eq!(aot.needs_redraw(), animated);
+        assert_eq!(interpreted.needs_redraw(), animated);
+        assert_eq!(pixel(&compiled, 16, 16), colors[0]);
+        assert_eq!(pixel(&compiled, 48, 16), colors[1]);
+        assert_eq!(pixel(&compiled, 80, 16), [34, 68, 85, 255]);
+        assert_eq!(pixel(&compiled, 112, 16), [51, 85, 119, 255]);
+        assert_eq!(
+            calls
+                .borrow()
+                .iter()
+                .map(|(name, revision)| (name.as_str(), *revision))
+                .collect::<Vec<_>>(),
+            expected.repeat(2)
+        );
+        Ok(())
+    };
+    let red = [255, 0, 0, 255];
+    let green = [0, 255, 0, 255];
+    let blue = [0, 0, 255, 255];
+    let both = [("native", 0), ("local", 0)];
+    compare(&app, &both, [blue, red], true, 2)?;
+    step.set(1);
+    compare(&app, &both, [red, green], true, 1)?;
+    step.set(2);
+    compare(&app, &[("native", 0)], [green, green], false, 0)?;
+    compare(&app, &[], [green, green], false, 0)?;
+    pre.invalidate();
+    compare(&app, &both, [green, blue], false, 1)?;
+    app.set_revision(4);
+    instance.set("revision", Value::Int(4))?;
+    compare(&app, &[("native", 4)], [green, blue], false, 1)?;
+    Ok(())
+}
+
+#[test]
+fn live_texture_alpha_updates_only_the_shadow_tiles_that_sample_it()
+-> Result<(), Box<dyn std::error::Error>> {
+    use published_capture_ui::IndependentDepthInputsProbe;
+    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_runtime::Value;
+
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut aot = Renderer::with_device(device.clone())?;
+    let mut interpreted = Renderer::with_device(device.clone())?;
+    const SOURCE: &str = "tests/published_capture.xr";
+    let preview = xrack_compiler::prepare_preview(
+        include_str!("published_capture.xr"),
+        SOURCE,
+        Default::default(),
+    )?;
+    let (program, _) = Program::from_module_with_file_resources(&preview.module, SOURCE, None)?;
+    let instance = program.create("IndependentDepthInputsProbe")?;
+    let mut app = IndependentDepthInputsProbe::new();
+    let input = Interaction::default();
+    let work = |renderer: &Renderer| {
+        let stats = renderer.scene_draw_stats();
+        [
+            renderer.scene_shadow_passes(),
+            stats.shadow_packed_passes,
+            stats.occlusion_depth_draws,
+            stats.occlusion_evaluations,
+        ]
+    };
+    let compare = |aot: &mut Renderer,
+                   interpreted: &mut Renderer,
+                   app: &IndependentDepthInputsProbe|
+     -> Result<(Snapshot, [u64; 4]), Box<dyn std::error::Error>> {
+        let before = work(aot);
+        let generated = aot.snapshot(&app.render_shared(), 144, 72, 1.0, &input)?;
+        let dynamic = interpreted.snapshot(&instance.render_shared(), 144, 72, 1.0, &input)?;
+        assert_eq!(generated.rgba, dynamic.rgba);
+        let after = work(aot);
+        assert_eq!(after, work(interpreted));
+        Ok((generated, std::array::from_fn(|i| after[i] - before[i])))
+    };
+
+    let (initial, cold) = compare(&mut aot, &mut interpreted, &app)?;
+    assert_eq!(&cold[..2], &[2, 1], "two shadow faces with one packed tile");
+    assert!(cold[2] > 0 && cold[3] == 1, "{cold:?}");
+    assert_eq!(pixel(&initial, 36, 36), [255, 255, 255, 255]);
+    assert_eq!(pixel(&initial, 72, 36), [0, 0, 255, 255]);
+    assert_eq!(pixel(&initial, 108, 36), [255, 255, 255, 255]);
+    assert_eq!(compare(&mut aot, &mut interpreted, &app)?.1, [0; 4]);
+
+    app.set_accent(Color(0x00ff00ff));
+    instance.set("accent", Value::Color(Color(0x00ff00ff)))?;
+    let (accent, color_work) = compare(&mut aot, &mut interpreted, &app)?;
+    assert_eq!(pixel(&accent, 72, 36), [0, 255, 0, 255]);
+    assert_eq!(color_work, [0; 4], "opaque RGB changes cannot modify depth");
+
+    app.set_mask_visible(false);
+    instance.set("mask-visible", Value::Bool(false))?;
+    let (cutout, alpha_work) = compare(&mut aot, &mut interpreted, &app)?;
+    assert_eq!(
+        &alpha_work[..2],
+        &[1, 1],
+        "only the left light redraws and packs its shadow face"
+    );
+    assert_eq!(&alpha_work[2..], &cold[2..], "AO sees the updated coverage");
+    assert_ne!(pixel(&cutout, 36, 36), pixel(&accent, 36, 36));
+    assert_eq!(pixel(&cutout, 108, 36), pixel(&accent, 108, 36));
+    let mut fresh = Renderer::with_device(device)?;
+    let rebuilt = fresh.snapshot(&app.render_shared(), 144, 72, 1.0, &input)?;
+    assert_eq!(
+        cutout.rgba, rebuilt.rgba,
+        "partial shadow updates match a cold atlas"
+    );
+    assert_eq!(compare(&mut aot, &mut interpreted, &app)?.1, [0; 4]);
+
+    app.set_mask_visible(true);
+    instance.set("mask-visible", Value::Bool(true))?;
+    let (restored, restored_work) = compare(&mut aot, &mut interpreted, &app)?;
+    assert_eq!(restored_work, alpha_work);
+    assert_eq!(restored.rgba, accent.rgba);
+    Ok(())
+}
+
+#[test]
+fn changing_one_texture_keeps_unrelated_viewports_and_named_material_passes_cached()
+-> Result<(), Box<dyn std::error::Error>> {
+    use published_capture_ui::IndependentCaptureInputsProbe;
+    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_runtime::Value;
+
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut aot = Renderer::with_device(device.clone())?;
+    let mut interpreted = Renderer::with_device(device)?;
+    const SOURCE: &str = "tests/published_capture.xr";
+    let preview = xrack_compiler::prepare_preview(
+        include_str!("published_capture.xr"),
+        SOURCE,
+        Default::default(),
+    )?;
+    let (program, _) = Program::from_module_with_file_resources(&preview.module, SOURCE, None)?;
+    let instance = program.create("IndependentCaptureInputsProbe")?;
+    let mut app = IndependentCaptureInputsProbe::new();
+    let input = Interaction::default();
+    let work = |renderer: &Renderer| {
+        let stats = renderer.scene_draw_stats();
+        [stats.viewport_renders, stats.scene_capture_passes]
+    };
+    let compare = |aot: &mut Renderer,
+                   interpreted: &mut Renderer,
+                   app: &IndependentCaptureInputsProbe,
+                   expected: [u64; 2]|
+     -> Result<Snapshot, Box<dyn std::error::Error>> {
+        let before = work(aot);
+        let generated = aot.snapshot(&app.render_shared(), 128, 32, 1.0, &input)?;
+        let dynamic = interpreted.snapshot(&instance.render_shared(), 128, 32, 1.0, &input)?;
+        assert_eq!(generated.rgba, dynamic.rgba);
+        assert_eq!(work(aot), work(interpreted));
+        let after = work(aot);
+        assert_eq!([after[0] - before[0], after[1] - before[1]], expected);
+        Ok(generated)
+    };
+    let check = |snapshot: &Snapshot, right: [u8; 4]| {
+        for x in [16, 80] {
+            assert_eq!(pixel(snapshot, x, 16), [255, 0, 0, 255]);
+        }
+        for x in [48, 112] {
+            assert_eq!(pixel(snapshot, x, 16), right);
+        }
+    };
+
+    let initial = compare(&mut aot, &mut interpreted, &app, [2, 4])?;
+    check(&initial, [0, 0, 255, 255]);
+    assert_eq!(
+        compare(&mut aot, &mut interpreted, &app, [0, 0])?.rgba,
+        initial.rgba,
+    );
+
+    app.set_second_color(Color(0x00ff00ff));
+    instance.set("second-color", Value::Color(Color(0x00ff00ff)))?;
+    let changed = compare(&mut aot, &mut interpreted, &app, [1, 2])?;
+    check(&changed, [0, 255, 0, 255]);
+
+    app.set_show_second(false);
+    instance.set("show-second", Value::Bool(false))?;
+    let missing = compare(&mut aot, &mut interpreted, &app, [1, 1])?;
+    assert_eq!(pixel(&missing, 48, 16), [17, 34, 51, 255]);
+    assert_eq!(pixel(&missing, 112, 16), [255, 255, 255, 255]);
+    for x in [16, 80] {
+        assert_eq!(pixel(&missing, x, 16), [255, 0, 0, 255]);
+    }
+    assert_eq!(
+        compare(&mut aot, &mut interpreted, &app, [0, 0])?.rgba,
+        missing.rgba,
+    );
+
+    app.set_show_second(true);
+    instance.set("show-second", Value::Bool(true))?;
+    let restored = compare(&mut aot, &mut interpreted, &app, [1, 1])?;
+    assert_eq!(restored.rgba, changed.rgba);
+    Ok(())
+}
+
+#[test]
+fn named_capture_history_advances_once_per_frame_and_only_on_demand()
+-> Result<(), Box<dyn std::error::Error>> {
+    use published_capture_ui::CaptureFeedbackProbe;
+    use xrack_layout::{Size, StackTransitions};
+    use xrack_renderer_femtovg::{RenderDevice, WindowDamage};
+    use xrack_runtime::Value;
+
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut aot = Renderer::with_device(device.clone())?;
+    let mut interpreted = Renderer::with_device(device)?;
+    const SOURCE: &str = "tests/published_capture.xr";
+    let preview = xrack_compiler::prepare_preview(
+        include_str!("published_capture.xr"),
+        SOURCE,
+        Default::default(),
+    )?;
+    let (program, _) = Program::from_module_with_file_resources(&preview.module, SOURCE, None)?;
+    let instance = program.create("CaptureFeedbackProbe")?;
+    let mut app = CaptureFeedbackProbe::new();
+    let input = Interaction::default();
+    let counts = |renderer: &Renderer| renderer.scene_draw_stats().scene_capture_effect_passes;
+    let compare = |aot: &mut Renderer,
+                   interpreted: &mut Renderer,
+                   app: &CaptureFeedbackProbe,
+                   passes: u64|
+     -> Result<Snapshot, Box<dyn std::error::Error>> {
+        let before = counts(aot);
+        let generated = aot.snapshot(&app.render_shared(), 128, 32, 1.0, &input)?;
+        let dynamic = interpreted.snapshot(&instance.render_shared(), 128, 32, 1.0, &input)?;
+        assert_eq!(generated.rgba, dynamic.rgba);
+        assert_eq!(counts(aot) - before, passes);
+        assert_eq!(counts(aot), counts(interpreted));
+        assert_eq!(aot.needs_redraw(), interpreted.needs_redraw());
+        Ok(generated)
+    };
+    let red = |snapshot: &Snapshot| [16, 48, 80, 112].map(|x| pixel(snapshot, x, 16)[0]);
+
+    let initial = compare(&mut aot, &mut interpreted, &app, 2)?;
+    assert_eq!(red(&initial), [99, 99, 17, 99]);
+    assert!(aot.needs_redraw());
+    let next = compare(&mut aot, &mut interpreted, &app, 2)?;
+    assert_eq!(red(&next), [137, 137, 17, 137]);
+
+    app.set_show_late(true);
+    instance.set("show-late", Value::Bool(true))?;
+    let late = compare(&mut aot, &mut interpreted, &app, 3)?;
+    assert_eq!(red(&late), [165, 165, 99, 165]);
+
+    app.set_advancing(false);
+    instance.set("advancing", Value::Bool(false))?;
+    assert_eq!(
+        compare(&mut aot, &mut interpreted, &app, 0)?.rgba,
+        late.rgba
+    );
+    assert!(!aot.needs_redraw());
+
+    app.set_history_revision(1);
+    instance.set("history-revision", Value::Int(1))?;
+    let reset = compare(&mut aot, &mut interpreted, &app, 3)?;
+    assert_eq!(red(&reset), [99, 99, 99, 99]);
+    // Keep a visible paused viewport cached past the GPU caches' idle TTL.
+    for _ in 0..125 {
+        assert_eq!(
+            compare(&mut aot, &mut interpreted, &app, 0)?.rgba,
+            reset.rgba
+        );
+    }
+
+    app.set_advancing(true);
+    instance.set("advancing", Value::Bool(true))?;
+    let resumed = compare(&mut aot, &mut interpreted, &app, 3)?;
+    assert_eq!(red(&resumed), [137, 137, 137, 137]);
+    app.set_show_local(false);
+    app.set_show_late(false);
+    app.set_show_static(true);
+    app.set_second_x(xrack_runtime::Length(96.0));
+    instance.set("show-local", Value::Bool(false))?;
+    instance.set("show-late", Value::Bool(false))?;
+    instance.set("show-static", Value::Bool(true))?;
+    instance.set("second-x", Value::Length(xrack_runtime::Length(96.0)))?;
+
+    // The visible 3D pixels now come from two disjoint images of one hidden
+    // producer. The static capture between them must keep its backing pixels.
+    aot.set_window_damage_forced(true);
+    let scene = app.render_shared();
+    let layout = Rc::new(aot.layout_with_input(&scene, Size::new(128., 32.), &input));
+    let present = |aot: &mut Renderer,
+                   interpreted: &mut Renderer,
+                   scene: &xrack_runtime::Node,
+                   layout: &Rc<xrack_layout::LayoutNode>,
+                   expected: [u8; 4],
+                   effect_passes: u64|
+     -> Result<WindowDamage, Box<dyn std::error::Error>> {
+        let target = aot.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("XRack named capture feedback window"),
+            size: wgpu::Extent3d {
+                width: 128,
+                height: 32,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let before = counts(aot);
+        let damage = aot.draw_window_prepared(
+            scene,
+            layout,
+            &target,
+            1.0,
+            &input,
+            &StackTransitions::default(),
+        )?;
+        let reference = interpreted.snapshot(&instance.render_shared(), 128, 32, 1.0, &input)?;
+        let pixels = gpu_readback::read_texture(aot, &target)?;
+        assert_eq!(pixels, reference.rgba);
+        assert_eq!(red(&reference), expected);
+        assert_eq!(counts(aot) - before, effect_passes);
+        assert_eq!(aot.needs_redraw(), interpreted.needs_redraw());
+        Ok(damage)
+    };
+    assert_eq!(
+        present(
+            &mut aot,
+            &mut interpreted,
+            &scene,
+            &layout,
+            [165, 0, 17, 165],
+            1
+        )?,
+        WindowDamage::Full,
+    );
+    let assert_local = |damage: WindowDamage| {
+        let WindowDamage::PartialRegions(regions) = damage else {
+            panic!("expected disjoint image damage, got {damage:?}");
+        };
+        let regions = regions.rectangles();
+        assert_eq!(regions.len(), 2);
+        assert!(regions[0].x + regions[0].width < 48, "{regions:?}");
+        assert!(regions[1].x >= 80, "{regions:?}");
+    };
+    for expected in [188, 207] {
+        assert_local(present(
+            &mut aot,
+            &mut interpreted,
+            &scene,
+            &layout,
+            [expected, 0, 17, expected],
+            1,
+        )?);
+        assert!(aot.needs_redraw());
+    }
+
+    app.set_advancing(false);
+    instance.set("advancing", Value::Bool(false))?;
+    assert_eq!(
+        present(
+            &mut aot,
+            &mut interpreted,
+            &app.render_shared(),
+            &layout,
+            [207, 0, 17, 207],
+            0,
+        )?,
+        WindowDamage::Unchanged,
+    );
+    assert!(!aot.needs_redraw());
+
+    app.set_history_revision(2);
+    instance.set("history-revision", Value::Int(2))?;
+    assert_local(present(
+        &mut aot,
+        &mut interpreted,
+        &app.render_shared(),
+        &layout,
+        [99, 0, 17, 99],
+        1,
+    )?);
+
+    app.set_show_producer(false);
+    instance.set("show-producer", Value::Bool(false))?;
+    let scene = app.render_shared();
+    let layout = Rc::new(aot.layout_with_input(&scene, Size::new(128., 32.), &input));
+    assert_ne!(
+        present(&mut aot, &mut interpreted, &scene, &layout, [17; 4], 0)?,
+        WindowDamage::Unchanged,
+        "removing a producer invalidates all images of its outputs",
+    );
+
+    app.set_show_images(false);
+    instance.set("show-images", Value::Bool(false))?;
+    app.set_show_static(false);
+    instance.set("show-static", Value::Bool(false))?;
+    app.set_show_producer(true);
+    instance.set("show-producer", Value::Bool(true))?;
+    app.set_advancing(true);
+    instance.set("advancing", Value::Bool(true))?;
+    app.set_history_revision(3);
+    instance.set("history-revision", Value::Int(3))?;
+    app.set_show_scroll(true);
+    instance.set("show-scroll", Value::Bool(true))?;
+    let scene = app.render_shared();
+    let layout = Rc::new(aot.layout_with_input(&scene, Size::new(128., 32.), &input));
+    // Replacing three images with one viewport invalidates the prior backing.
+    for expected in [99, 137] {
+        assert_eq!(
+            present(
+                &mut aot,
+                &mut interpreted,
+                &scene,
+                &layout,
+                [17, 17, 17, expected],
+                1,
+            )?,
+            WindowDamage::Full,
+        );
+    }
+    let damage = present(
+        &mut aot,
+        &mut interpreted,
+        &scene,
+        &layout,
+        [17, 17, 17, 165],
+        1,
+    )?;
+    assert!(
+        matches!(damage, WindowDamage::Partial { x, .. } if x >= 94),
+        "{damage:?}"
+    );
+
+    app.set_show_scroll(false);
+    instance.set("show-scroll", Value::Bool(false))?;
+    compare(&mut aot, &mut interpreted, &app, 0)?;
+    assert!(
+        !aot.needs_redraw(),
+        "unused histories cannot schedule a frame"
+    );
     Ok(())
 }
 

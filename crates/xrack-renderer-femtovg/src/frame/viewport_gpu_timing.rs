@@ -1,7 +1,13 @@
-//! GPU pass timestamps attributed to the viewport that records each pass.
-use std::{cell::RefCell, collections::BTreeMap, rc::Rc, sync::mpsc};
+//! Commands and GPU timestamps attributed to their recording viewport.
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
+    ops::Range,
+    rc::Rc,
+    sync::mpsc,
+};
 
-use xrack_runtime::{ViewportGpuFrame, ViewportGpuPass, ViewportGpuStats};
+use xrack_runtime::{ViewportCommandStats, ViewportGpuFrame, ViewportGpuPass, ViewportGpuStats};
 
 use crate::scene3d::RenderSampleTarget;
 
@@ -50,6 +56,11 @@ struct Viewport {
 }
 
 struct ActiveViewport {
+    counts: Rc<Cell<ViewportCommandStats>>,
+    timing: Option<ActiveTiming>,
+}
+
+struct ActiveTiming {
     passes: Rc<RefCell<Passes>>,
     view: usize,
 }
@@ -113,7 +124,24 @@ impl ViewportGpuTimer {
         path: &[usize],
         id: Option<&str>,
         samples: &[RenderSampleTarget],
-    ) -> Option<ViewportScope> {
+        counts: &Rc<Cell<ViewportCommandStats>>,
+    ) -> ViewportScope {
+        let timing = self.timed_view(device, path, id, samples);
+        ViewportScope(ACTIVE.with(|active| {
+            active.replace(Some(ActiveViewport {
+                counts: Rc::clone(counts),
+                timing,
+            }))
+        }))
+    }
+
+    fn timed_view(
+        &mut self,
+        device: &wgpu::Device,
+        path: &[usize],
+        id: Option<&str>,
+        samples: &[RenderSampleTarget],
+    ) -> Option<ActiveTiming> {
         let frame = self.frame?;
         if self.recording.is_none() {
             let index = self
@@ -141,9 +169,7 @@ impl ViewportGpuTimer {
             samples: samples.to_vec(),
         });
         drop(collection);
-        Some(ViewportScope(ACTIVE.with(|active| {
-            active.replace(Some(ActiveViewport { view, passes }))
-        })))
+        Some(ActiveTiming { view, passes })
     }
 
     pub fn finish(&mut self, device: &wgpu::Device, encoder: &mut Option<wgpu::CommandEncoder>) {
@@ -322,30 +348,170 @@ fn sum_passes(frame: u64, passes: Passes, bytes: &[u8], period: f32) -> (Viewpor
     )
 }
 
-fn timestamp_pair(label: Option<&str>) -> Option<(wgpu::QuerySet, u32)> {
+pub(crate) fn mark_untracked_commands() {
+    ACTIVE.with(|active| {
+        if let Some(active) = active.borrow().as_ref() {
+            let mut counts = active.counts.get();
+            counts.complete = false;
+            active.counts.set(counts);
+        }
+    });
+}
+
+type CommandCounters = Rc<Cell<ViewportCommandStats>>;
+
+fn observe_pass(
+    render: bool,
+    label: Option<&str>,
+    timestamp: bool,
+) -> (Option<CommandCounters>, Option<(wgpu::QuerySet, u32)>) {
     ACTIVE.with(|active| {
         let active = active.borrow();
-        let active = active.as_ref()?;
-        let mut passes = active.passes.borrow_mut();
-        if passes.entries.len() == MAX_PASSES {
-            passes.truncated = true;
-            return None;
+        let Some(active) = active.as_ref() else {
+            return (None, None);
+        };
+        let mut counts = active.counts.get();
+        if render {
+            counts.render_passes += 1;
+        } else {
+            counts.compute_passes += 1;
         }
-        let begin = 2 * passes.entries.len() as u32;
-        passes
-            .entries
-            .push((active.view, label.unwrap_or("3D pass").to_owned()));
-        Some((passes.queries.clone(), begin))
+        active.counts.set(counts);
+        let query = active
+            .timing
+            .as_ref()
+            .filter(|_| timestamp)
+            .and_then(|timing| {
+                let mut passes = timing.passes.borrow_mut();
+                if passes.entries.len() == MAX_PASSES {
+                    passes.truncated = true;
+                    return None;
+                }
+                let begin = 2 * passes.entries.len() as u32;
+                passes
+                    .entries
+                    .push((timing.view, label.unwrap_or("3D pass").to_owned()));
+                Some((passes.queries.clone(), begin))
+            });
+        (Some(Rc::clone(&active.counts)), query)
     })
+}
+
+pub(crate) struct RecordedRenderPass<'a> {
+    pass: wgpu::RenderPass<'a>,
+    counts: Option<CommandCounters>,
+}
+
+impl<'a> RecordedRenderPass<'a> {
+    pub fn untracked(self) -> wgpu::RenderPass<'a> {
+        mark_untracked_commands();
+        self.pass
+    }
+
+    pub fn untracked_mut(&mut self) -> &mut wgpu::RenderPass<'a> {
+        mark_untracked_commands();
+        &mut self.pass
+    }
+
+    pub fn set_bind_group<'b, BG>(&mut self, index: u32, group: BG, offsets: &[u32])
+    where
+        Option<&'b wgpu::BindGroup>: From<BG>,
+    {
+        self.pass.set_bind_group(index, group, offsets);
+    }
+
+    pub fn set_pipeline(&mut self, pipeline: &wgpu::RenderPipeline) {
+        self.pass.set_pipeline(pipeline);
+    }
+
+    pub fn set_blend_constant(&mut self, color: wgpu::Color) {
+        self.pass.set_blend_constant(color);
+    }
+
+    pub fn set_index_buffer(&mut self, buffer: wgpu::BufferSlice<'_>, format: wgpu::IndexFormat) {
+        self.pass.set_index_buffer(buffer, format);
+    }
+
+    pub fn set_vertex_buffer<'b, B>(&mut self, slot: u32, buffer: B)
+    where
+        Option<wgpu::BufferSlice<'b>>: From<B>,
+    {
+        self.pass.set_vertex_buffer(slot, buffer);
+    }
+
+    pub fn set_scissor_rect(&mut self, x: u32, y: u32, width: u32, height: u32) {
+        self.pass.set_scissor_rect(x, y, width, height);
+    }
+
+    pub fn set_viewport(&mut self, x: f32, y: f32, width: f32, height: f32, near: f32, far: f32) {
+        self.pass.set_viewport(x, y, width, height, near, far);
+    }
+
+    pub fn set_stencil_reference(&mut self, reference: u32) {
+        self.pass.set_stencil_reference(reference);
+    }
+
+    pub fn draw(&mut self, vertices: Range<u32>, instances: Range<u32>) {
+        self.record_draw(&vertices, &instances);
+        self.pass.draw(vertices, instances);
+    }
+
+    pub fn draw_indexed(&mut self, indices: Range<u32>, base_vertex: i32, instances: Range<u32>) {
+        self.record_draw(&indices, &instances);
+        self.pass.draw_indexed(indices, base_vertex, instances);
+    }
+
+    fn record_draw(&self, elements: &Range<u32>, instances: &Range<u32>) {
+        if let Some(counts) = &self.counts {
+            let mut sample = counts.get();
+            sample.draw_calls += 1;
+            let elements = u64::from(elements.end.saturating_sub(elements.start));
+            let instances = u64::from(instances.end.saturating_sub(instances.start));
+            sample.draw_vertex_references = sample
+                .draw_vertex_references
+                .saturating_add(elements * instances);
+            counts.set(sample);
+        }
+    }
+}
+
+pub(crate) struct RecordedComputePass<'a> {
+    pass: wgpu::ComputePass<'a>,
+    counts: Option<CommandCounters>,
+}
+
+impl RecordedComputePass<'_> {
+    pub fn set_bind_group<'b, BG>(&mut self, index: u32, group: BG, offsets: &[u32])
+    where
+        Option<&'b wgpu::BindGroup>: From<BG>,
+    {
+        self.pass.set_bind_group(index, group, offsets);
+    }
+
+    pub fn set_pipeline(&mut self, pipeline: &wgpu::ComputePipeline) {
+        self.pass.set_pipeline(pipeline);
+    }
+
+    pub fn dispatch_workgroups(&mut self, x: u32, y: u32, z: u32) {
+        if let Some(counts) = &self.counts {
+            let mut sample = counts.get();
+            sample.compute_dispatches += 1;
+            counts.set(sample);
+        }
+        self.pass.dispatch_workgroups(x, y, z);
+    }
 }
 
 pub(crate) fn render_pass<'a>(
     encoder: &'a mut wgpu::CommandEncoder,
     descriptor: &wgpu::RenderPassDescriptor<'_>,
-) -> wgpu::RenderPass<'a> {
-    if descriptor.timestamp_writes.is_none()
-        && let Some((queries, begin)) = timestamp_pair(descriptor.label)
-    {
+) -> RecordedRenderPass<'a> {
+    let (counts, query) = observe_pass(
+        true,
+        descriptor.label,
+        descriptor.timestamp_writes.is_none(),
+    );
+    let pass = if let Some((queries, begin)) = query {
         let mut descriptor = descriptor.clone();
         descriptor.timestamp_writes = Some(wgpu::RenderPassTimestampWrites {
             query_set: &queries,
@@ -355,16 +521,20 @@ pub(crate) fn render_pass<'a>(
         encoder.begin_render_pass(&descriptor)
     } else {
         encoder.begin_render_pass(descriptor)
-    }
+    };
+    RecordedRenderPass { pass, counts }
 }
 
 pub(crate) fn compute_pass<'a>(
     encoder: &'a mut wgpu::CommandEncoder,
     descriptor: &wgpu::ComputePassDescriptor<'_>,
-) -> wgpu::ComputePass<'a> {
-    if descriptor.timestamp_writes.is_none()
-        && let Some((queries, begin)) = timestamp_pair(descriptor.label)
-    {
+) -> RecordedComputePass<'a> {
+    let (counts, query) = observe_pass(
+        false,
+        descriptor.label,
+        descriptor.timestamp_writes.is_none(),
+    );
+    let pass = if let Some((queries, begin)) = query {
         let mut descriptor = descriptor.clone();
         descriptor.timestamp_writes = Some(wgpu::ComputePassTimestampWrites {
             query_set: &queries,
@@ -374,5 +544,6 @@ pub(crate) fn compute_pass<'a>(
         encoder.begin_compute_pass(&descriptor)
     } else {
         encoder.begin_compute_pass(descriptor)
-    }
+    };
+    RecordedComputePass { pass, counts }
 }

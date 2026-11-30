@@ -1,6 +1,8 @@
 use crate::{
     Canvas, Color, LayoutNode, Node, Paint, PaintFrame, Palette, Path, Point, Rect, Renderer,
-    WGPURenderer, append_rect, canvas_transform, has_device_scale, image, shadow, vector_masks,
+    WGPURenderer, append_rect, canvas_transform,
+    display_list::{DisplayList, batch_order, contains_rect},
+    has_device_scale, image, shadow, vector_masks,
 };
 use femtovg::{Atlas, FillRule, ImageFlags, ImageId, ImageInfo, PixelFormat, RenderTarget};
 use std::{
@@ -9,7 +11,7 @@ use std::{
     rc::{Rc, Weak},
 };
 use xrack_layout::RoundedClip;
-use xrack_layout::item::{ContainerPaint, ItemPaint, paint as item_paint};
+use xrack_layout::item::{ContainerPaint, ItemPaint, ItemRef, paint as item_paint};
 use xrack_runtime::{SceneIndex, SceneNodeId};
 
 const MAX_LAYERS: usize = 64;
@@ -17,6 +19,8 @@ const MAX_SHADOW_MASKS: usize = 24;
 const MAX_NEW_SHADOW_MASKS: usize = 4;
 const SHADOW_MASK_LIFETIME: u64 = 60;
 const MAX_OPACITY_ATLAS_EDGE: u32 = 1536;
+pub(crate) const MAX_OPACITY_GROUP_BATCH: usize = 1024;
+const MIN_OPACITY_GROUP_BATCH: usize = 16;
 const OPACITY_ATLAS_LIFETIME: u64 = 60;
 const MAX_SHARED_OPACITY_TILES: usize = 32;
 const MIN_WINDOW_ATLAS_EDGE: u32 = 512;
@@ -766,16 +770,34 @@ struct OpacityRectangle {
     opacity: f32,
 }
 
+struct ClippedOpacityGroup<'a> {
+    slot: usize,
+    index: usize,
+    node: &'a Node,
+    layout: &'a LayoutNode,
+    shape: RoundedClip,
+    children: std::ops::Range<usize>,
+}
+
 struct OpacityAtlas {
     image: ImageId,
     texture: wgpu::Texture,
     slots: Atlas,
+    allocations: Vec<(usize, usize)>,
     tiles: Vec<OpacityTile>,
     previous_tiles: Vec<OpacityTile>,
     composited: OnceCell<Rc<CachedLayerImage>>,
     pending: bool,
     cleared: bool,
     last_frame: u64,
+}
+
+impl OpacityAtlas {
+    fn allocate_slot(&mut self, width: usize, height: usize) -> Option<(usize, usize)> {
+        let position = self.slots.add_rect(width, height)?;
+        self.allocations.push((width, height));
+        Some(position)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -964,6 +986,12 @@ impl OpacityDemand {
         self.edge = self.edge.max(width).max(height);
     }
 
+    fn merge(&mut self, other: Self) {
+        self.groups += other.groups;
+        self.pixels = self.pixels.saturating_add(other.pixels);
+        self.edge = self.edge.max(other.edge);
+    }
+
     fn atlas_edge(self, width: u32, height: u32, limit: u32) -> u32 {
         let area = self.pixels.min(u64::from(limit) * u64::from(limit));
         // Reserve some slack for rectangular slots that do not pack tightly.
@@ -1064,6 +1092,7 @@ pub(crate) struct RetainedLayers {
     previous_opacity_demand: OpacityDemand,
     capturing: bool,
     capture: Option<(Canvas<WGPURenderer>, image::Images)>,
+    capture_rectangles: crate::rectangle::RectangleBatches,
     budget: u64,
     stats: LayerStats,
     font: FontDefaults,
@@ -1095,6 +1124,7 @@ impl Default for RetainedLayers {
             previous_opacity_demand: Default::default(),
             capturing: false,
             capture: None,
+            capture_rectangles: Default::default(),
             budget: 32 * 1024 * 1024,
             stats: LayerStats::default(),
             font: FontDefaults::default(),
@@ -1104,12 +1134,25 @@ impl Default for RetainedLayers {
 
 impl RetainedLayers {
     pub(crate) fn invalidate_live_image_layers(&mut self, canvas: &mut Canvas<WGPURenderer>) {
-        let has_live_image = |node: &Node| {
-            node.contains_scene_feature(xrack_runtime::SceneFeature::SceneImageTexture)
-        };
+        self.invalidate_feature_layers(canvas, xrack_runtime::SceneFeature::SceneImageTexture);
+    }
+
+    pub(crate) fn invalidate_feature_layers(
+        &mut self,
+        canvas: &mut Canvas<WGPURenderer>,
+        feature: xrack_runtime::SceneFeature,
+    ) {
+        self.invalidate_layers_where(canvas, |node| node.contains_scene_feature(feature));
+    }
+
+    pub(crate) fn invalidate_layers_where(
+        &mut self,
+        canvas: &mut Canvas<WGPURenderer>,
+        affected: impl Fn(&Node) -> bool,
+    ) {
         for cache in [&mut self.opacity, &mut self.alternate_opacity] {
             cache.retain(|_, layer| {
-                if has_live_image(&layer.node) {
+                if affected(&layer.node) {
                     layer.release_image(canvas);
                     false
                 } else {
@@ -1118,11 +1161,7 @@ impl RetainedLayers {
             });
         }
         self.layers.retain(|layer| {
-            if layer
-                .page
-                .upgrade()
-                .is_some_and(|page| has_live_image(&page.0))
-            {
+            if layer.page.upgrade().is_some_and(|page| affected(&page.0)) {
                 canvas.delete_image(layer.raster.image);
                 false
             } else {
@@ -1144,6 +1183,7 @@ impl RetainedLayers {
         self.opacity_demand = Default::default();
         self.previous_opacity_demand = Default::default();
         self.capture = None;
+        self.capture_rectangles = Default::default();
     }
 
     pub(crate) fn begin_frame(&mut self, canvas: &mut Canvas<WGPURenderer>) {
@@ -1173,6 +1213,7 @@ impl RetainedLayers {
         if let Some(atlas) = &mut self.opacity_atlas {
             let edge = atlas.texture.width() as usize;
             atlas.slots.reset(edge, edge);
+            atlas.allocations.clear();
             std::mem::swap(&mut atlas.tiles, &mut atlas.previous_tiles);
             atlas.tiles.clear();
             atlas.cleared = false;
@@ -1540,6 +1581,7 @@ impl Renderer {
         self.retained_layers.clear_images(&mut self.canvas);
         if bytes == 0 {
             self.retained_layers.capture = None;
+            self.retained_layers.capture_rectangles = Default::default();
             self.rectangle_batches.reset_capture_canvas();
         }
     }
@@ -3364,7 +3406,7 @@ impl Renderer {
             self.retained_layers.opacity_atlas_stats.reused_tiles += 1;
             position
         } else {
-            let Some((x, y)) = atlas.slots.add_rect(width as usize, height as usize) else {
+            let Some((x, y)) = atlas.allocate_slot(width as usize, height as usize) else {
                 return Ok(None);
             };
             [x as u32, y as u32]
@@ -3488,7 +3530,7 @@ impl Renderer {
             return None;
         }
         self.retained_layers.opacity_demand.record(width, height);
-        let Some((x, y)) = atlas.slots.add_rect(width as usize, height as usize) else {
+        let Some((x, y)) = atlas.allocate_slot(width as usize, height as usize) else {
             return None;
         };
         let raster = logical_bounds(device, scale);
@@ -3579,45 +3621,658 @@ impl Renderer {
             return Ok(());
         }
         #[cfg(xrack_femtovg_glyph_samples)]
-        if rectangles.len() > 1 {
-            let image = rectangles[0].tile.image;
-            if rectangles
+        if rectangles.len() > 1
+            && rectangles
                 .iter()
-                .all(|rectangle| rectangle.tile.image == image)
-            {
-                let rect = |bounds: Rect| [bounds.x, bounds.y, bounds.width, bounds.height];
-                let tiles: Vec<_> = rectangles
+                .all(|rectangle| rectangle.tile.image == first.image)
+            && self.draw_batched_opacity_tiles(
+                first.image,
+                rectangles
                     .iter()
-                    .map(|rectangle| {
-                        let tile = rectangle.tile;
-                        let extent = tile.edge as f32 / tile.scale;
-                        femtovg::renderer::OpacityTile {
-                            bounds: rect(tile.raster),
-                            clip: rect(rectangle.clip),
-                            mapping: [
-                                tile.raster.x - tile.offset.x,
-                                tile.raster.y - tile.offset.y,
-                                extent,
-                                extent,
-                            ],
-                            opacity: rectangle.opacity,
-                        }
-                    })
-                    .collect();
-                if let Some(upload) = self.canvas.draw_opacity_tiles(image, &tiles) {
-                    if upload != 0 {
-                        xrack_runtime::update_profile::quad_batch_upload(upload);
-                    }
-                    self.retained_layers.opacity_atlas_stats.groups += tiles.len() as u64;
-                    rectangles.clear();
-                    return Ok(());
-                }
-            }
+                    .map(|rect| (rect.tile, rect.clip, rect.opacity)),
+            )
+        {
+            rectangles.clear();
+            return Ok(());
         }
         for rectangle in rectangles.drain(..) {
             self.draw_opacity_tile(rectangle.tile, rectangle.clip, rectangle.opacity, false);
         }
         Ok(())
+    }
+
+    #[cfg(xrack_femtovg_glyph_samples)]
+    fn draw_batched_opacity_tiles(
+        &mut self,
+        image: ImageId,
+        tiles: impl ExactSizeIterator<Item = (OpacityTilePlacement, Rect, f32)>,
+    ) -> bool {
+        let as_array = |bounds: Rect| [bounds.x, bounds.y, bounds.width, bounds.height];
+        let instances: Vec<_> = tiles
+            .map(|(tile, clip, opacity)| {
+                let extent = tile.edge as f32 / tile.scale;
+                femtovg::renderer::OpacityTile {
+                    bounds: as_array(tile.raster),
+                    clip: as_array(clip),
+                    mapping: [
+                        tile.raster.x - tile.offset.x,
+                        tile.raster.y - tile.offset.y,
+                        extent,
+                        extent,
+                    ],
+                    opacity,
+                }
+            })
+            .collect();
+        let Some(upload) = self.canvas.draw_opacity_tiles(image, &instances) else {
+            return false;
+        };
+        if upload != 0 {
+            xrack_runtime::update_profile::quad_batch_upload(upload);
+        }
+        self.retained_layers.opacity_atlas_stats.groups += instances.len() as u64;
+        true
+    }
+
+    fn is_plain_opacity_group(node: &Node, item: &LayoutNode, scale: f32) -> bool {
+        let opacity = node.opacity();
+        if node.kind != xrack_runtime::ItemKind::Rectangle
+            || !(0.0 < opacity && opacity < 1.0)
+            || node.children.is_empty()
+            || !item.visible
+            || node.scene_texture_only()
+            || !shadow::nonempty(item.bounds.intersect(item.clip))
+            || !Self::plain_paint_group(node, item)
+            || item.has_ancestor_clip_chain()
+            || item.allows_overflow()
+            || !item.local_transform().is_identity()
+        {
+            return false;
+        }
+        if item.child_clip_shape().is_some() {
+            return passive_content(node);
+        }
+        let Some(tint) = node.color("background") else {
+            return !node.properties.contains_key("background");
+        };
+        let radii = xrack_layout::corner_radii(node, item.bounds);
+        radii == [0.0; 4]
+            || (contains_rect(item.clip, item.bounds)
+                && crate::rectangle::Solid::capture_background(
+                    item.bounds,
+                    item.clip,
+                    radii,
+                    tint,
+                    scale,
+                )
+                .is_some())
+    }
+
+    fn is_direct_opacity_child(child: &Node, placed: &LayoutNode) -> bool {
+        child.opacity() == 1.0
+            && child.children.is_empty()
+            && placed.local_transform().is_identity()
+            && !placed.has_ancestor_clip_chain()
+            && placed.child_clip_shape().is_none()
+            && !placed.allows_overflow()
+            && placed.table_pane_clip().is_none()
+    }
+
+    pub(crate) fn is_batchable_opacity_group(node: &Node, item: &LayoutNode, scale: f32) -> bool {
+        Self::is_plain_opacity_group(node, item, scale)
+            && (item.child_clip_shape().is_some()
+                || item
+                    .children_in_paint_order(node)
+                    .all(|(_, child, placed)| {
+                        if !placed.visible || child.opacity() == 0.0 || child.scene_texture_only() {
+                            return true;
+                        }
+                        Self::is_direct_opacity_child(child, placed)
+                            && match item_paint(child) {
+                                ItemPaint::Rectangle => {
+                                    child.color("background").is_some()
+                                        && crate::rectangle::plain_surface(child, placed)
+                                }
+                                ItemPaint::Image { animated: false } => {
+                                    Self::is_plain_image(child, placed)
+                                }
+                                ItemPaint::Label => Self::is_plain_label(child, placed),
+                                _ => false,
+                            }
+                    }))
+    }
+
+    pub(crate) fn draw_window_opacity_groups(
+        &mut self,
+        root: &Node,
+        layout: &LayoutNode,
+        frame: PaintFrame<'_>,
+    ) -> Result<bool, String> {
+        if !(MIN_OPACITY_GROUP_BATCH..=MAX_OPACITY_GROUP_BATCH).contains(&root.children.len())
+            || !self.display_batching
+            || self.rectangle_batches.disabled
+            || !self.can_capture_transient_rectangles(frame.scale)
+            || frame.damage.is_some()
+            || frame
+                .transitions
+                .is_some_and(crate::StackTransitions::is_active)
+            || !DisplayList::plain_window(root)
+            || layout.has_ancestor_clip_chain()
+            || layout.child_clip_shape().is_some()
+            || layout.allows_overflow()
+            || canvas_transform(&self.canvas).translation() != [0.0, 0.0]
+        {
+            return Ok(false);
+        }
+        let mut groups = Vec::with_capacity(root.children.len());
+        for (index, node, item) in layout.children_in_paint_order(root) {
+            if !item.visible
+                || node.opacity() == 0.0
+                || node.scene_texture_only()
+                || !shadow::nonempty(item.bounds.intersect(item.clip))
+            {
+                continue;
+            }
+            if !Self::is_plain_opacity_group(node, item, frame.scale) {
+                return Ok(false);
+            }
+            groups.push((index, node, item));
+        }
+        self.draw_opacity_group_batch(&groups, None, &mut Vec::new(), frame, false)
+    }
+
+    /// Paint a run of opacity groups into disjoint atlas slots in one
+    /// display list. The destination still composites each group as a unit.
+    pub(crate) fn draw_opacity_group_batch(
+        &mut self,
+        children: &[(usize, &Node, &LayoutNode)],
+        parent_hint: Option<(&Node, &LayoutNode)>,
+        path: &mut Vec<usize>,
+        frame: PaintFrame<'_>,
+        in_layout: bool,
+    ) -> Result<bool, String> {
+        let scale = frame.scale;
+        if children.len() < MIN_OPACITY_GROUP_BATCH || !self.can_capture_transient_rectangles(scale)
+        {
+            return Ok(false);
+        }
+        let transform = canvas_transform(&self.canvas);
+        let limit = self.opacity_atlas_limit();
+        let mut demand = OpacityDemand::default();
+        let mut groups = Vec::with_capacity(children.len());
+        for &(index, node, item) in children {
+            let clip = item.bounds.intersect(item.clip);
+            let device = device_bounds(clip, scale);
+            let [width, height] = [device.width as u32, device.height as u32];
+            if !opacity_tile_fits(width + 2, height + 2, limit) {
+                return Ok(false);
+            }
+            demand.record(width + 2, height + 2);
+            groups.push((index, node, item, clip, device, node.opacity()));
+        }
+        let existing = self.retained_layers.opacity_atlas.as_ref();
+        let in_use = existing.is_some_and(|atlas| atlas.cleared);
+        let existing_edge = existing.map_or(0, |atlas| atlas.texture.width());
+        let mut estimate = self.retained_layers.previous_opacity_demand;
+        if !in_use
+            && estimate.groups == 0
+            && let Some((parent, parent_layout)) = parent_hint
+            && parent.children.len() > children.len()
+        {
+            // Reserve for later runs separated by other painters, even on
+            // the first frame when there is no demand history.
+            for (_, node, item) in parent_layout.children_in_paint_order(parent) {
+                if Self::is_batchable_opacity_group(node, item, scale) {
+                    let device = device_bounds(item.bounds.intersect(item.clip), scale);
+                    let width = device.width as u32 + 2;
+                    let height = device.height as u32 + 2;
+                    if opacity_tile_fits(width, height, limit) {
+                        estimate.record(width, height);
+                    }
+                }
+            }
+        }
+        let edge = if in_use {
+            existing_edge
+        } else {
+            existing_edge
+                .max(demand.atlas_edge(0, 0, limit))
+                .max(estimate.atlas_edge(0, 0, limit))
+        };
+        if u64::from(edge) * u64::from(edge) * 4 > self.opacity_atlas_replacement_budget() {
+            return Ok(false);
+        }
+        // Rebuild the packing from committed sizes so a failed placement
+        // cannot reserve slots needed by the ordinary painter.
+        let mut packing = Atlas::new(edge as usize, edge as usize);
+        let committed = existing
+            .filter(|atlas| atlas.cleared)
+            .map_or(&[][..], |atlas| atlas.allocations.as_slice());
+        let mut allocations = Vec::with_capacity(committed.len() + groups.len());
+        for &(width, height) in committed {
+            if packing.add_rect(width, height).is_none() {
+                return Ok(false);
+            }
+        }
+        allocations.extend_from_slice(committed);
+        let atlas_clip = Rect::new(0.0, 0.0, edge as f32 / scale, edge as f32 / scale);
+        let mut primitives = Vec::with_capacity(groups.len());
+        let mut tiles = Vec::with_capacity(groups.len());
+        let mut clipped_groups = Vec::new();
+        let mut clipped_labels = Vec::new();
+        for (index, node, item, clip, device, opacity) in groups {
+            // The transparent margin is disjoint from the other tiles even
+            // when the source rectangle's antialias fringe crosses an edge.
+            let size = (device.width as usize + 2, device.height as usize + 2);
+            let Some((x, y)) = packing.add_rect(size.0, size.1) else {
+                // Include this run when sizing the atlas for the next frame.
+                self.retained_layers.opacity_demand.merge(demand);
+                return Ok(false);
+            };
+            allocations.push(size);
+            let position = [x as u32 + 1, y as u32 + 1];
+            let slot = tiles.len();
+            let raster = logical_bounds(device, scale);
+            tiles.push((position, raster, clip, opacity));
+            let dx = position[0] as f32 / scale - raster.x;
+            let dy = position[1] as f32 / scale - raster.y;
+            let moved = |rect: Rect| Rect::new(rect.x + dx, rect.y + dy, rect.width, rect.height);
+            if let Some(shape) = item.child_clip_shape() {
+                // Keep the original clip on the prefix. Trailing labels can
+                // be submitted together after the other draws in their slots.
+                let start = clipped_labels.len();
+                let mut order = item.children_in_paint_order(node);
+                let rounded_glyphs = cfg!(xrack_femtovg_glyph_samples)
+                    && matches!(scale, 1.0 | 2.0 | 4.0)
+                    && shape.radii[0] > 0.0
+                    && shape.radii == [shape.radii[0]; 4];
+                let child_limit = loop {
+                    let Some((_, child, placed)) = order.next_back() else {
+                        break 0;
+                    };
+                    let clip = placed.bounds.intersect(placed.clip).intersect(raster);
+                    let interior = shape.contains_rect(clip.inset(-1.0 / scale));
+                    let label = (node.swipe_preview.is_none()
+                        && placed.visible
+                        && !child.scene_texture_only()
+                        && matches!(item_paint(child), ItemPaint::Label)
+                        && shadow::nonempty(clip)
+                        && (interior || rounded_glyphs))
+                        .then(|| {
+                            self.display_label_at(
+                                child,
+                                placed,
+                                moved(placed.bounds),
+                                moved(clip),
+                                frame.theme,
+                                scale,
+                            )
+                        })
+                        .flatten();
+                    let Some(mut label) = label else {
+                        break if clipped_labels.len() == start {
+                            usize::MAX
+                        } else {
+                            order.count() + 1
+                        };
+                    };
+                    if let crate::Primitive::Label {
+                        capture_slot,
+                        rounded_clip,
+                        ..
+                    } = &mut label
+                    {
+                        *capture_slot = Some(slot);
+                        *rounded_clip = (!interior).then(|| RoundedClip {
+                            bounds: moved(shape.bounds),
+                            radii: shape.radii,
+                        });
+                    }
+                    clipped_labels.push(label);
+                };
+                clipped_labels[start..].reverse();
+                clipped_groups.push(ClippedOpacityGroup {
+                    slot,
+                    index,
+                    node,
+                    layout: item,
+                    shape,
+                    children: 0..child_limit,
+                });
+                continue;
+            }
+            if node.properties.contains_key("background") {
+                let radii = xrack_layout::corner_radii(node, item.bounds);
+                let clip = if radii == [0.0; 4] {
+                    item.clip.intersect(raster)
+                } else {
+                    // Preserve the room for the rounded antialias fringe.
+                    // Packing leaves a transparent device pixel around each slot.
+                    item.clip
+                };
+                let Some(rect) = node.color("background").and_then(|tint| {
+                    crate::rectangle::Solid::capture_background(
+                        moved(item.bounds),
+                        moved(clip),
+                        radii,
+                        tint,
+                        scale,
+                    )
+                }) else {
+                    return Ok(false);
+                };
+                let primitive = if rect.rounded() {
+                    crate::Primitive::OpacityBackground(rect)
+                } else {
+                    crate::Primitive::Rectangle(rect)
+                };
+                primitives.push((slot, primitive));
+            }
+            for (_, child, placed) in item.children_in_paint_order(node) {
+                if !placed.visible || child.opacity() == 0.0 || child.scene_texture_only() {
+                    continue;
+                }
+                if !Self::is_direct_opacity_child(child, placed)
+                    || placed.bounds.x < raster.x
+                    || placed.bounds.y < raster.y
+                    || placed.bounds.x + placed.bounds.width > raster.x + raster.width
+                    || placed.bounds.y + placed.bounds.height > raster.y + raster.height
+                {
+                    return Ok(false);
+                }
+                let bounds = moved(placed.bounds);
+                let clip = moved(placed.clip.intersect(raster));
+                let primitive = match item_paint(child) {
+                    ItemPaint::Label => {
+                        self.display_label_at(child, placed, bounds, clip, frame.theme, scale)
+                    }
+                    ItemPaint::Rectangle => {
+                        let radii = xrack_layout::corner_radii(child, placed.bounds);
+                        if radii != [0.0; 4] {
+                            // The leaf can inherit a tight fractional clip
+                            // from its card. Preserve its path scissor.
+                            if !crate::rectangle::plain_surface(child, placed) {
+                                return Ok(false);
+                            }
+                            child
+                                .color("background")
+                                .map(|tint| crate::Primitive::RoundedSurface {
+                                    bounds,
+                                    clip: bounds.intersect(clip),
+                                    radii,
+                                    tint: crate::color(tint),
+                                })
+                        } else {
+                            let mut translated = placed.clone();
+                            translated.bounds = bounds;
+                            translated.clip = clip;
+                            crate::rectangle::Solid::from_node(child, &translated, scale)
+                                .map(crate::Primitive::Rectangle)
+                        }
+                    }
+                    ItemPaint::Image { animated: false } => {
+                        let mut translated = placed.clone();
+                        translated.bounds = bounds;
+                        translated.clip = clip;
+                        self.display_image(child, &translated, false, scale, transform, false)
+                    }
+                    _ => None,
+                };
+                let Some(primitive) = primitive else {
+                    return Ok(false);
+                };
+                primitives.push((slot, primitive));
+            }
+        }
+        if primitives.is_empty() && clipped_groups.is_empty() {
+            return Ok(false);
+        }
+        // Atlas slots (including their fringes) are disjoint. Group runs by
+        // material when doing so preserves the order inside every slot.
+        if primitives.windows(2).all(|pair| {
+            pair[0].0 != pair[1].0 || batch_order(&pair[0].1) <= batch_order(&pair[1].1)
+        }) {
+            primitives.sort_by_key(|(_, primitive)| batch_order(primitive));
+        }
+        let mut list = DisplayList::new(self, atlas_clip, scale);
+        for (slot, mut primitive) in primitives {
+            if let crate::Primitive::Label { capture_slot, .. } = &mut primitive {
+                *capture_slot = Some(slot);
+            }
+            list.push(primitive);
+        }
+        let mut label_list = DisplayList::new(self, atlas_clip, scale);
+        for label in clipped_labels {
+            label_list.push(label);
+        }
+        if self
+            .retained_layers
+            .opacity_atlas
+            .as_ref()
+            .is_none_or(|atlas| atlas.texture.width() < edge)
+        {
+            self.create_opacity_atlas(edge);
+        }
+        let Some(atlas) = self.retained_layers.opacity_atlas.as_mut() else {
+            return Ok(false);
+        };
+        if atlas.texture.width() != edge {
+            return Ok(false);
+        }
+        let image = atlas.image;
+        let tile =
+            |position, raster| OpacityTilePlacement::new(image, edge, scale, raster, position);
+        let first = tile(tiles[0].0, tiles[0].1);
+        if !self.record_opacity_tiles(first, |renderer| {
+            renderer.canvas.reset();
+            renderer.canvas.scale(scale, scale);
+            std::mem::swap(
+                &mut renderer.rectangle_batches,
+                &mut renderer.retained_layers.capture_rectangles,
+            );
+            let recorded = list.submit(renderer).and_then(|()| {
+                // A leading image may share the rounded outline. Paint the
+                // surfaces below those images before recording the shared batch.
+                let mut rounded_image = None;
+                let mut rounded_tiles = Vec::new();
+                #[cfg(xrack_femtovg_glyph_samples)]
+                let can_batch_images = renderer.canvas.supports_rounded_image_tiles();
+                #[cfg(not(xrack_femtovg_glyph_samples))]
+                let can_batch_images = true;
+                for group in clipped_groups.iter_mut().filter(|_| can_batch_images) {
+                    let (position, raster, _, _) = tiles[group.slot];
+                    let placement = tile(position, raster);
+                    let Some((image, image_tile)) =
+                        renderer.prepare_opacity_group_image(group, placement, atlas_clip)?
+                    else {
+                        continue;
+                    };
+                    debug_assert!(rounded_image.is_none_or(|previous| previous == image));
+                    rounded_image = Some(image);
+                    rounded_tiles.push(image_tile);
+                    group.children.start = 1;
+                    group.children.end = group
+                        .children
+                        .end
+                        .min(group.layout.children_in_paint_order(group.node).count());
+                    if group.node.properties.contains_key("background") {
+                        renderer.canvas.save();
+                        renderer.canvas.translate(
+                            placement.offset.x - raster.x,
+                            placement.offset.y - raster.y,
+                        );
+                        path.push(group.index);
+                        let result = renderer.with_paint_context(group.node, |renderer| {
+                            renderer.paint_group(raster, 1.0, |renderer| {
+                                renderer.paint_surface(
+                                    ItemRef {
+                                        node: group.node,
+                                        layout: group.layout,
+                                    },
+                                    ItemPaint::Rectangle,
+                                    path,
+                                    frame,
+                                    in_layout,
+                                )
+                            })
+                        });
+                        path.pop();
+                        renderer.canvas.restore();
+                        result?;
+                    }
+                }
+                if let Some(image) = rounded_image {
+                    renderer.images.flush_batch_uploads(&mut renderer.canvas)?;
+                    #[cfg(xrack_femtovg_glyph_samples)]
+                    {
+                        let bytes = renderer
+                            .canvas
+                            .draw_rounded_image_tiles(image, &rounded_tiles)
+                            .ok_or("rounded image batch requires an unclipped capture canvas")?;
+                        xrack_runtime::update_profile::quad_batch_upload(bytes);
+                        xrack_runtime::update_profile::quad_batch(rounded_tiles.len());
+                        renderer.display_batch_stats.image_batches += 1;
+                        renderer.display_batch_stats.images += rounded_tiles.len() as u64;
+                    }
+                    #[cfg(not(xrack_femtovg_glyph_samples))]
+                    renderer.draw_image_batch(image, rounded_tiles);
+                }
+                // The slots do not overlap. The remaining draws retain their
+                // original order and per-child coverage within each slot.
+                for group in clipped_groups {
+                    if group.children.start == 1 && group.children.is_empty() {
+                        continue;
+                    }
+                    let (position, raster, _, _) = tiles[group.slot];
+                    renderer.position_capture_tile(tile(position, raster));
+                    path.push(group.index);
+                    let result = renderer.with_paint_context(group.node, |renderer| {
+                        renderer.paint_group(raster, 1.0, |renderer| {
+                            if group.children.start == 0 {
+                                renderer.paint_element_prefix(
+                                    group.node,
+                                    group.layout,
+                                    path,
+                                    frame,
+                                    in_layout,
+                                    group.children.end,
+                                )
+                            } else {
+                                renderer.with_rounded_clip(group.shape, |renderer| {
+                                    renderer.paint_children(
+                                        group.node,
+                                        group.layout,
+                                        path,
+                                        frame,
+                                        group.children,
+                                    )
+                                })
+                            }
+                        })
+                    });
+                    path.pop();
+                    result?;
+                }
+                if !label_list.is_empty() {
+                    renderer.canvas.reset();
+                    renderer.canvas.scale(scale, scale);
+                    label_list.submit(renderer)?;
+                }
+                renderer
+                    .rectangle_batches
+                    .upload_capture_palette(&mut renderer.canvas)
+            });
+            std::mem::swap(
+                &mut renderer.rectangle_batches,
+                &mut renderer.retained_layers.capture_rectangles,
+            );
+            recorded
+        })? {
+            return Ok(false);
+        }
+        if let Some(atlas) = self.retained_layers.opacity_atlas.as_mut() {
+            atlas.slots = packing;
+            atlas.allocations = allocations;
+            atlas.last_frame = self.retained_layers.frame_number;
+        }
+        self.retained_layers.opacity_demand.merge(demand);
+        #[cfg(xrack_femtovg_glyph_samples)]
+        if self.draw_batched_opacity_tiles(
+            image,
+            tiles
+                .iter()
+                .map(|&(position, raster, clip, opacity)| (tile(position, raster), clip, opacity)),
+        ) {
+            return Ok(true);
+        }
+        for (position, raster, clip, opacity) in tiles {
+            self.draw_opacity_tile(tile(position, raster), clip, opacity, false);
+        }
+        Ok(true)
+    }
+
+    fn prepare_opacity_group_image(
+        &mut self,
+        group: &ClippedOpacityGroup<'_>,
+        tile: OpacityTilePlacement,
+        atlas_clip: Rect,
+    ) -> Result<Option<(ImageId, image::RoundedImageTile)>, String> {
+        let Some((_, node, layout)) = group.layout.children_in_paint_order(group.node).next()
+        else {
+            return Ok(None);
+        };
+        let shape = group.shape;
+        if group.children.is_empty()
+            || group.node.swipe_preview.is_some()
+            || !layout.visible
+            || node.scene_texture_only()
+            || !matches!(item_paint(node), ItemPaint::Image { animated: false })
+            || !contains_rect(layout.clip, shape.bounds)
+            || !contains_rect(tile.raster, shape.bounds)
+        {
+            return Ok(None);
+        }
+        let Some(plain) = image::PlainImage::from_node(node, layout, false) else {
+            return Ok(None);
+        };
+        let Some(asset) = plain.asset() else {
+            return Ok(None);
+        };
+        let offset = Point {
+            x: tile.offset.x - tile.raster.x,
+            y: tile.offset.y - tile.raster.y,
+        };
+        let moved = |rect: Rect| {
+            Rect::new(
+                rect.x + offset.x,
+                rect.y + offset.y,
+                rect.width,
+                rect.height,
+            )
+        };
+        let bounds = moved(layout.bounds);
+        let shape = RoundedClip {
+            bounds: moved(shape.bounds),
+            ..shape
+        };
+        let transform = canvas_transform(&self.canvas);
+        self.images.batch_rounded_image(
+            &self.device,
+            &mut self.canvas,
+            image::ImageQuad {
+                asset: &asset,
+                bounds,
+                clip: atlas_clip,
+                coverage: image::QuadBounds::Antialiased {
+                    clip: shape.bounds,
+                    dpi: tile.scale,
+                    opacity: 1.0,
+                },
+                rounded_clip: Some(shape),
+                presentation: plain.presentation(asset.size(), false),
+                transform,
+            },
+        )
     }
 
     fn record_opacity_tile(
@@ -3655,6 +4310,10 @@ impl Renderer {
             if !was_pending {
                 renderer.canvas.set_size(tile.edge, tile.edge, tile.scale);
                 renderer.images.begin_frame();
+                renderer
+                    .retained_layers
+                    .capture_rectangles
+                    .begin_frame(false);
             }
             if clear {
                 renderer.canvas.reset();
@@ -3771,6 +4430,7 @@ impl Renderer {
             image,
             texture,
             slots: Atlas::new(edge, edge),
+            allocations: Vec::new(),
             tiles: Vec::new(),
             previous_tiles: Vec::new(),
             composited: OnceCell::new(),
@@ -3781,26 +4441,35 @@ impl Renderer {
     }
 
     pub(crate) fn submit_opacity_atlas(&mut self) {
-        if let Some(opacity) = self.take_opacity_atlas_commands() {
+        let opacity = self.take_opacity_atlas_commands();
+        if opacity.iter().any(Option::is_some) {
             xrack_runtime::update_profile::submit_gpu();
             let rounded = self.rectangle_batches.take_rounded_commands();
-            self.queue.submit(rounded.into_iter().chain([opacity]));
+            self.queue
+                .submit(rounded.into_iter().chain(opacity.into_iter().flatten()));
         }
     }
 
-    pub(crate) fn take_opacity_atlas_commands(&mut self) -> Option<wgpu::CommandBuffer> {
-        let atlas = self.retained_layers.opacity_atlas.as_mut()?;
+    pub(crate) fn take_opacity_atlas_commands(&mut self) -> [Option<wgpu::CommandBuffer>; 2] {
+        let Some((atlas, (canvas, images))) = self
+            .retained_layers
+            .opacity_atlas
+            .as_mut()
+            .zip(self.retained_layers.capture.as_mut())
+        else {
+            return [None, None];
+        };
         if !atlas.pending {
-            return None;
+            return [None, None];
         }
-        let (canvas, images) = self.retained_layers.capture.as_mut()?;
         atlas.pending = false;
+        let coverage = images.encode_coverage(&self.device, &self.queue);
         #[cfg(xrack_femtovg_glyph_samples)]
         canvas.batch_opacity_atlas_fills();
         let commands = canvas.flush_to_output(&atlas.texture);
         images.end_frame(canvas);
         self.retained_layers.opacity_atlas_stats.submissions += 1;
-        commands
+        [coverage, commands]
     }
 
     fn stack_layer_image(

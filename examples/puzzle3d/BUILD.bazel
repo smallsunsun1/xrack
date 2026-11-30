@@ -284,9 +284,12 @@ xr_ui_library(
     name = "resource_preload_ui",
     src = "resource_preload.xr",
     assets = [
+        "effects/cube_effect.wgsl",
+        "effects/volume_effect.wgsl",
         "models/focus-grid.png",
         "models/lod-surface.bin",
         "models/lod-surface.gltf",
+        "models/shader-cube.ktx2",
     ],
     visibility = ["//tests:__pkg__"],
 )
@@ -2666,6 +2669,121 @@ rust_binary(
     ],
 )
 
+exports_files(["material_probe.xr"], visibility = ["//tests:__pkg__"])
+
+xr_ui_library(
+    name = "material_probe_ui",
+    src = "material_probe.xr",
+    assets = [
+        "models/probe-amber.hdr",
+        "models/probe-blue.hdr",
+    ],
+    visibility = ["//tests:__pkg__"],
+)
+
+rust_binary(
+    name = "play_material_probe",
+    srcs = ["play_material_probe.rs"],
+    edition = "2024",
+    deps = [
+        ":material_probe_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+exports_files(["subtree_lod_particles.xr"], visibility = ["//tests:__pkg__"])
+
+exports_files(["subtree_lod_fog.xr"], visibility = ["//tests:__pkg__"])
+
+xr_ui_library(
+    name = "subtree_lod_fog_ui",
+    src = "subtree_lod_fog.xr",
+    assets = ["models/punctual-rig.gltf"],
+    visibility = ["//tests:__pkg__"],
+)
+
+rust_binary(
+    name = "play_subtree_lod_fog",
+    srcs = ["play_subtree_lod_fog.rs"],
+    edition = "2024",
+    deps = [
+        ":subtree_lod_fog_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+xr_ui_library(
+    name = "subtree_lod_particles_ui",
+    src = "subtree_lod_particles.xr",
+    assets = ["models/probe-sphere.gltf"],
+    visibility = ["//tests:__pkg__"],
+)
+
+rust_binary(
+    name = "play_subtree_lod_particles",
+    srcs = ["play_subtree_lod_particles.rs"],
+    edition = "2024",
+    deps = [
+        ":subtree_lod_particles_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+exports_files(["subtree_lod_lights.xr"], visibility = ["//tests:__pkg__"])
+
+xr_ui_library(
+    name = "subtree_lod_lights_ui",
+    src = "subtree_lod_lights.xr",
+    assets = ["models/punctual-rig.gltf"],
+    visibility = ["//tests:__pkg__"],
+)
+
+rust_binary(
+    name = "play_subtree_lod_lights",
+    srcs = ["play_subtree_lod_lights.rs"],
+    edition = "2024",
+    deps = [
+        ":subtree_lod_lights_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+exports_files(["subtree_lod.xr"], visibility = ["//tests:__pkg__"])
+
+xr_ui_library(
+    name = "subtree_lod_ui",
+    src = "subtree_lod.xr",
+    visibility = ["//tests:__pkg__"],
+)
+
+rust_binary(
+    name = "play_subtree_lod",
+    srcs = ["play_subtree_lod.rs"],
+    edition = "2024",
+    deps = [
+        ":subtree_lod_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+exports_files(["axis_grid.xr"], visibility = ["//tests:__pkg__"])
+
+xr_ui_library(
+    name = "axis_grid_ui",
+    src = "axis_grid.xr",
+    visibility = ["//tests:__pkg__"],
+)
+
+rust_binary(
+    name = "play_axis_grid",
+    srcs = ["play_axis_grid.rs"],
+    edition = "2024",
+    deps = [
+        ":axis_grid_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
 CUBE_ENVIRONMENT_ASSETS = ["models/direction-cube.ktx", "models/direction-cube.ktx2"]
 
 exports_files(["cube_environment.xr"] + CUBE_ENVIRONMENT_ASSETS, visibility = ["//tests:__pkg__"])
@@ -2751,11 +2869,12 @@ rust_binary(
 VOLUME_TEXTURE_ASSETS = [
     "effects/volume_effect.wgsl",
     "effects/volume_material.wgsl",
+    "effects/volume_sky.wgsl",
     "models/channel-swatch.png",
 ]
 
 exports_files(
-    ["volume_texture.xr", "effects/volume_effect.wgsl", "effects/volume_material.wgsl"],
+    ["volume_texture.xr", "effects/volume_effect.wgsl", "effects/volume_material.wgsl", "effects/volume_sky.wgsl"],
     visibility = ["//tests:__pkg__"],
 )
 
@@ -3713,4 +3832,12 @@ rust_binary(
         ":camera_controls_ui",
         "//crates/xrack-platform-winit:xrack_platform_winit",
     ],
+)
+
+exports_files(["loader_subscene.xr"], visibility = ["//tests:__pkg__"])
+
+xr_ui_library(
+    name = "loader_subscene_ui",
+    src = "loader_subscene.xr",
+    visibility = ["//tests:__pkg__"],
 )

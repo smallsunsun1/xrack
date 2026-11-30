@@ -466,21 +466,16 @@ impl InstanceBuffers {
     }
 
     fn retained_rows(&self, objects: &[SceneObject], selected: &str) -> Option<InstanceView> {
+        if objects.is_empty() {
+            return None;
+        }
         let mut residents = self
             .sets
             .iter()
             .map(|set| set.view.as_ref().map_or(set, |view| &view.resident))
-            .filter(|resident| resident.keys.len() > objects.len())
-            .peekable();
-        if residents.peek().is_none()
-            || !objects.iter().any(|object| {
-                object
-                    .imported_placement()
-                    .is_some_and(|(_, index)| index.is_some())
-            })
-        {
-            return None;
-        }
+            .filter(|resident| resident.has_instance_rows && resident.keys.len() >= objects.len());
+        // A zero-count override can leave only ordinary glTF nodes in a scene
+        // that previously contained an instance table.
         residents.find_map(|resident| {
             let mut available = resident.keys.iter().enumerate();
             let mut offsets = Vec::with_capacity(objects.len());
@@ -667,6 +662,7 @@ pub(super) struct InstanceSet {
     selected: String,
     keys: Vec<InstanceKey>,
     view: Option<InstanceView>,
+    has_instance_rows: bool,
     rigid: bool,
     rigid_visibility: OnceLock<Option<VisibilityIndex>>,
     pub buffer: wgpu::Buffer,
@@ -988,6 +984,7 @@ impl InstanceSet {
         let mut blended_depth = Vec::new();
         let mut transmissive = Vec::new();
         let mut rigid = true;
+        let mut has_instance_rows = false;
         for (index, object) in objects.iter().enumerate() {
             let vertex = InstanceVertex::from_object(object, selected);
             let transform = vertex.transform;
@@ -1008,6 +1005,7 @@ impl InstanceSet {
                     })
                     .push(lightmap);
             }
+            has_instance_rows |= key.order.is_some();
             keys.push(key);
             let instance = index as u32;
             let (depth_prepasses, depth_transparency) = object.mesh.depth_participation();
@@ -1106,6 +1104,7 @@ impl InstanceSet {
             selected: selected.to_owned(),
             keys,
             view,
+            has_instance_rows,
             rigid,
             rigid_visibility: OnceLock::new(),
             buffer: vertex_buffer,

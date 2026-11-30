@@ -1,0 +1,20 @@
+export component UiTestCase inherits Rectangle {
+    in property <string> source;
+    in property <string> component-name;
+    in property <length> viewport-width: 640px;
+    in property <length> viewport-height: 480px;
+
+    callback click(string);
+    callback fill(string, string);
+    callback tab(bool);
+    callback activate(string);
+    callback scroll(string, length, length);
+    callback advance-time(int);
+    callback expect(string, string);
+    callback expect-int(string, int);
+    callback expect-text(string, string);
+    callback expect-bool(string, bool);
+    callback expect-node(string, string, string);
+    callback expect-focus(string);
+    callback run();
+}

@@ -1,0 +1,124 @@
+struct ParticleLevelNode {
+    id: string, parent: string, mesh: string,
+    x: float, y: float, z: float, scale-x: float, scale-y: float, scale-z: float,
+    yaw: float, pitch: float, roll: float, color: color, camera-kind: string, camera-height: float,
+    lod-switch: bool, lod-min-distance: float, layers: int,
+}
+struct LevelBurst { time: float, count: int }
+struct LevelEmitter {
+    emitter-id: string, follow-emitter: string, parent: string, particle-group: string,
+    position: point3d, size: float, color: color, lifetime: float, bursts: [LevelBurst],
+    velocity: vector3d, particle-model: string, max-particles: int, particle-casts-reflections: bool,
+    trail-segments: int, trail-duration: float, trail-length: float, emitter-shape: string, emitter-scene-root: string,
+}
+struct LevelField {
+    affector-kind: string, parent: string, particle-group: string, direction: vector3d, strength: float,
+}
+struct LevelReflection {
+    position: point3d, box-size: vector3d, capture-size: int, refresh-mode: string, visible: bool,
+}
+
+export component SubtreeLodParticlesDemo inherits Window {
+    title: "XRack · Scene subtree particles";
+    width: 420px;
+    height: 230px;
+    background: #162033;
+    in-out property <float> camera-z: 4;
+    in-out property <float> time: 1.0;
+    in-out property <float> fade: 0;
+    in-out property <bool> probe: false;
+
+    property <ParticleLevelNode> node: ParticleLevelNode {
+        id: "", parent: "", mesh: "", x: 0, y: 0, z: 0,
+        scale-x: 1, scale-y: 1, scale-z: 1, yaw: 0, pitch: 0, roll: 0, color: #fff,
+        camera-kind: "", camera-height: 4, lod-switch: false, lod-min-distance: 0, layers: 1,
+    };
+    property <scenemodel3d> scene <- Scene3D.combine(
+        Scene3D.prepare([
+            ParticleLevelNode {
+                id: "mirror", mesh: root.probe ? @mesh-url("models/probe-sphere.gltf") : "",
+                y: -0.8, z: -0.8, scale-x: 0.7, scale-y: 0.7, scale-z: 0.7, ..root.node
+            },
+        ]),
+        Scene3D.prepare([
+            ParticleLevelNode { id: "moving", camera-kind: "orthographic", z: root.camera-z, ..root.node },
+            ParticleLevelNode { id: "fixed", camera-kind: "orthographic", z: 12, ..root.node },
+            ParticleLevelNode { id: "detail", lod-switch: true, ..root.node },
+            ParticleLevelNode { id: "near", parent: "detail", ..root.node },
+            ParticleLevelNode { id: "far", parent: "detail", lod-min-distance: 8, ..root.node },
+            ParticleLevelNode { id: "far-surface", parent: "far", mesh: "primitive:box", layers: 2,
+                x: 1.2, scale-x: 0.2, scale-y: 0.2, scale-z: 0.2, ..root.node },
+        ]));
+    property <LevelEmitter> base: LevelEmitter {
+        emitter-id: "", follow-emitter: "", parent: "", particle-group: "",
+        position: Point3D.new(0, 0, 0), size: 0.35, color: #fff,
+        lifetime: 4.0, bursts: [LevelBurst { time: 0, count: 1 }],
+        velocity: Vector3D.new(0, 0, 0), particle-model: "", max-particles: 1,
+        particle-casts-reflections: true, trail-segments: 0, trail-duration: 0.5, trail-length: -1,
+        emitter-shape: "", emitter-scene-root: "",
+    };
+    property <LevelEmitter> near-fill: LevelEmitter {
+        parent: "near", position: Point3D.new(-1.5, 0.2, 0), size: 0.22,
+        color: #ee694a, ..root.base
+    };
+    property <[LevelEmitter]> emitters <- [
+        LevelEmitter {
+            emitter-id: "shared", particle-group: "shared", position: Point3D.new(0, 1.15, 0),
+            color: #45ed82, ..root.base
+        },
+        LevelEmitter {
+            emitter-id: "near-follower", follow-emitter: "near-source",
+            velocity: Vector3D.new(0, -0.65, 0), color: #ff65c4, size: 0.22,
+            trail-segments: 5, trail-length: 0.6, ..root.base
+        },
+        LevelEmitter {
+            emitter-id: "near-source", parent: "near", position: Point3D.new(-1.2, 0, 0),
+            color: #ff7850, ..root.base
+        },
+        root.near-fill, root.near-fill, root.near-fill, root.near-fill,
+        root.near-fill, root.near-fill, root.near-fill, root.near-fill,
+        root.near-fill, root.near-fill, root.near-fill, root.near-fill, root.near-fill,
+        LevelEmitter {
+            emitter-id: "far-sprite", parent: "far", position: Point3D.new(1.2, 0, 0),
+            emitter-shape: "scene", emitter-scene-root: "far-surface", color: #4a8dff, ..root.base
+        },
+        LevelEmitter {
+            emitter-id: "far-probe-model", parent: "far", position: Point3D.new(0.75, -0.6, 1.0),
+            velocity: Vector3D.new(0.4, 0.15, 0), color: #7bb6ff, size: 0.32,
+            max-particles: root.probe ? 3 : 0, bursts: [LevelBurst { time: 0, count: 3 }],
+            particle-model: "primitive:box", ..root.base
+        },
+    ];
+    property <LevelField> near-field: LevelField {
+        affector-kind: "gravity", parent: "near", particle-group: "shared",
+        direction: Vector3D.new(1, 0, 0), strength: 0.125,
+    };
+    property <[LevelField]> fields: [
+        root.near-field, root.near-field, root.near-field, root.near-field,
+        root.near-field, root.near-field, root.near-field, root.near-field,
+        root.near-field, root.near-field, root.near-field, root.near-field,
+        root.near-field, root.near-field, root.near-field, root.near-field,
+        LevelField { parent: "far", direction: Vector3D.new(-1, 0, 0), strength: 2, ..root.near-field },
+    ];
+
+    moving-view := SceneView3D {
+        width: 210px; height: 160px; camera: "moving"; model <- root.scene;
+        scene-background: #222e43; cache-rendering: true; lod-fade-distance <- root.fade;
+        particle-emitters <- root.emitters; particle-affectors <- root.fields; particle-time <- root.time;
+        reflection-probes <- [LevelReflection {
+            position: Point3D.new(0, 0, 12), box-size: Vector3D.new(34, 34, 34),
+            capture-size: 32, refresh-mode: "on-change", visible: root.probe,
+        }];
+        reflection-faces-per-frame: 6;
+    }
+    fixed-view := SceneView3D {
+        x: 210px; width: 210px; height: 160px; camera: "fixed"; model <- root.scene;
+        scene-background: #222e43; cache-rendering: true;
+        particle-emitters <- root.emitters; particle-affectors <- root.fields; particle-time <- root.time;
+    }
+    Label { x: 12px; y: 168px; height: 25px; text: "Camera"; }
+    Slider { x: 84px; y: 166px; width: 194px; height: 29px; minimum: 3; maximum: 15; value <-> root.camera-z; }
+    CheckBox { x: 289px; y: 167px; text: "Reflection"; checked <-> root.probe; }
+    Label { x: 12px; y: 199px; height: 25px; text: "Time"; }
+    Slider { x: 84px; y: 197px; width: 320px; height: 29px; minimum: 0.15; maximum: 2.5; value <-> root.time; }
+}

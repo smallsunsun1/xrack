@@ -53,6 +53,9 @@ enum Filter {
     Area,
     DecodeItem,
     ViewportDisplay,
+    CaptureDepth,
+    CaptureDataDisplay,
+    CaptureNormalDisplay,
 }
 
 pub(super) fn mip_count(size: [u32; 2]) -> u32 {
@@ -77,7 +80,7 @@ pub(super) fn mip_views(texture: &wgpu::Texture) -> Vec<wgpu::TextureView> {
 
 pub(super) struct Supersampling {
     shader: wgpu::ShaderModule,
-    pipelines: [Option<wgpu::RenderPipeline>; 4],
+    pipelines: [Option<wgpu::RenderPipeline>; 7],
     capture_pipelines: HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
 }
 
@@ -88,7 +91,7 @@ impl Supersampling {
                 label: Some("XRack 3D supersampling"),
                 source: wgpu::ShaderSource::Wgsl(include_str!("supersampling.wgsl").into()),
             }),
-            pipelines: [None, None, None, None],
+            pipelines: Default::default(),
             capture_pipelines: HashMap::new(),
         }
     }
@@ -164,6 +167,32 @@ impl Supersampling {
         Self::draw(device, encoder, views, pipeline, None);
     }
 
+    pub fn export_depth(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        views: (&wgpu::TextureView, &wgpu::TextureView),
+    ) {
+        let pipeline = self.pipeline(device, HDR_FORMAT, Filter::CaptureDepth);
+        Self::draw(device, encoder, views, pipeline, None);
+    }
+
+    pub fn display_capture_data(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        views: (&wgpu::TextureView, &wgpu::TextureView),
+        normal: bool,
+    ) {
+        let filter = if normal {
+            Filter::CaptureNormalDisplay
+        } else {
+            Filter::CaptureDataDisplay
+        };
+        let pipeline = self.pipeline(device, wgpu::TextureFormat::Rgba8Unorm, filter);
+        Self::draw(device, encoder, views, pipeline, None);
+    }
+
     fn pipeline(
         &mut self,
         device: &wgpu::Device,
@@ -186,6 +215,9 @@ impl Supersampling {
                         Filter::Area => "fragment",
                         Filter::DecodeItem => "decode_item",
                         Filter::ViewportDisplay => "viewport_display",
+                        Filter::CaptureDepth => "capture_depth",
+                        Filter::CaptureDataDisplay => "capture_data_display",
+                        Filter::CaptureNormalDisplay => "capture_normal_display",
                     }),
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {
@@ -206,6 +238,9 @@ impl Supersampling {
             (Filter::Area, HDR_FORMAT) => 1,
             (Filter::DecodeItem, _) => 2,
             (Filter::ViewportDisplay, _) => 3,
+            (Filter::CaptureDepth, _) => 4,
+            (Filter::CaptureDataDisplay, _) => 5,
+            (Filter::CaptureNormalDisplay, _) => 6,
             (Filter::Area, format) => {
                 return self.capture_pipelines.entry(format).or_insert_with(create);
             }

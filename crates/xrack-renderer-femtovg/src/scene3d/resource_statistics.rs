@@ -1,0 +1,110 @@
+//! Resource-cache footprint sampled after a submitted frame.
+
+use std::collections::HashSet;
+
+use xrack_runtime::{DeviceAllocatorStats, SceneResourceStats};
+
+use super::{MeshBuffers, MeshCache, SceneRenderer, retained_view::ViewportTextures};
+
+/// Described texel storage, including mip levels, layers, and compression blocks.
+pub(super) fn texture_bytes(texture: &wgpu::Texture) -> u64 {
+    let format = texture.format();
+    let (block_width, block_height) = format.block_dimensions();
+    let block_bytes = u64::from(format.block_copy_size(None).unwrap_or_default());
+    let samples = u64::from(texture.sample_count());
+    (0..texture.mip_level_count())
+        .map(|level| {
+            let extent = texture.size().mip_level_size(level, texture.dimension());
+            u64::from(extent.width.div_ceil(block_width))
+                * u64::from(extent.height.div_ceil(block_height))
+                * u64::from(extent.depth_or_array_layers)
+                * block_bytes
+                * samples
+        })
+        .sum()
+}
+
+impl MeshBuffers {
+    fn gpu_buffers(&self) -> impl Iterator<Item = &wgpu::Buffer> {
+        [
+            Some(&self.vertices),
+            self.index.as_ref().map(|(buffer, _)| buffer),
+            self.tangents.as_ref(),
+            self.binormals.as_ref(),
+            self.skin_weights.as_ref(),
+            self.lightmap_uv.get(),
+            self.line_vertices.as_ref().map(|lines| &lines.endpoints),
+        ]
+        .into_iter()
+        .flatten()
+        .chain(self.morph.iter().flat_map(|morph| {
+            [Some(&morph.entries), morph.remap.as_ref()]
+                .into_iter()
+                .flatten()
+        }))
+    }
+}
+
+impl MeshCache {
+    fn cached_gpu_buffers(&self) -> impl Iterator<Item = &wgpu::Buffer> {
+        [&self.box_mesh, &self.sphere_mesh]
+            .into_iter()
+            .chain(self.wire_sphere.as_ref())
+            .chain(
+                self.imported
+                    .values()
+                    .chain(self.captured.values())
+                    .map(|entry| &entry.buffer),
+            )
+            .map(|mesh| mesh.geometry.as_ref())
+            .chain(self.geometry.values().map(|(_, entry)| entry.as_ref()))
+            .chain(self.model_blends.cached_meshes())
+            .flat_map(MeshBuffers::gpu_buffers)
+    }
+}
+
+impl SceneRenderer {
+    #[expect(
+        clippy::mutable_key_type,
+        reason = "wgpu hashes resource handles by stable identity"
+    )]
+    pub(crate) fn resource_snapshot(
+        &self,
+        graphics_backend: &'static str,
+        device: &wgpu::Device,
+        views: &ViewportTextures,
+    ) -> SceneResourceStats {
+        let (mesh_buffers, mesh_bytes, scene_draw_pipelines, sky_compute_pipelines) =
+            self.scene.as_ref().map_or((0, 0, 0, 0), |scene| {
+                let buffers: HashSet<_> = scene.meshes.cached_gpu_buffers().collect();
+                (
+                    buffers.len() as u64,
+                    buffers.into_iter().map(wgpu::Buffer::size).sum(),
+                    scene.pipelines.cached_draw_pipelines() as u64,
+                    scene.environment.sky_programs.cached_pipelines() as u64,
+                )
+            });
+        let images = self.postprocess.effects.images.borrow();
+        let textures: HashSet<_> = images.cached_textures().collect();
+        SceneResourceStats {
+            frame: self.viewport_collector.frame(),
+            graphics_backend,
+            mesh_buffers,
+            mesh_bytes,
+            textures: textures.len() as u64,
+            texture_bytes: textures.into_iter().map(texture_bytes).sum(),
+            packed_texture_bytes: images.packed_texture_bytes(),
+            viewport_cache_bytes: views.cached_texture_bytes(),
+            scene_draw_pipelines,
+            effect_pipelines: self.postprocess.effects.cached_pipelines() as u64,
+            sky_compute_pipelines,
+            allocator: device
+                .generate_allocator_report()
+                .map(|report| DeviceAllocatorStats {
+                    allocations: report.allocations.len() as u64,
+                    allocated_bytes: report.total_allocated_bytes,
+                    reserved_bytes: report.total_reserved_bytes,
+                }),
+        }
+    }
+}

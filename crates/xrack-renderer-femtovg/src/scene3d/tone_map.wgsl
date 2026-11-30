@@ -13,8 +13,8 @@ struct Settings {
     vignette: vec4<f32>,
     // Inner radius, sharpening amount, dithering enabled, inverse half-diagonal.
     finish: vec4<f32>,
-    // Lens flare gain, applied to the separately rendered low-resolution image.
-    flare: vec4<f32>,
+    // Lens flare gain, bloom blend mode and bicubic upscale flag.
+    optics: vec4<f32>,
 }
 
 @group(0) @binding(0) var source: texture_2d<f32>;
@@ -175,12 +175,51 @@ fn scene_sample(position: vec2<f32>) -> vec4<f32> {
 
 fn bloom_glow(position: vec4<f32>) -> vec3<f32> {
     let uv = position.xy / settings.lut.zw;
-    return textureSampleLevel(bloom, bloom_sampler, uv, 0.0).rgb * settings.tone.y;
+    if settings.optics.z == 0.0 {
+        return textureSampleLevel(bloom, bloom_sampler, uv, 0.0).rgb * settings.tone.y;
+    }
+    // A cubic B-spline factored into four bilinear reads.
+    let size = vec2<f32>(textureDimensions(bloom));
+    let at = uv * size - vec2<f32>(0.5);
+    let f = fract(at);
+    let g = vec2<f32>(1.0) - f;
+    let a = g * g * g / 6.0;
+    let b = (4.0 + f * f * (3.0 * f - 6.0)) / 6.0;
+    let c = (4.0 + g * g * (3.0 * g - 6.0)) / 6.0;
+    let d = f * f * f / 6.0;
+    let left = a + b;
+    let right = c + d;
+    let lo = (floor(at) - vec2<f32>(0.5) + b / left) / size;
+    let hi = (floor(at) + vec2<f32>(1.5) + d / right) / size;
+    let top = textureSampleLevel(bloom, bloom_sampler, lo, 0.0).rgb * left.x
+        + textureSampleLevel(bloom, bloom_sampler, vec2<f32>(hi.x, lo.y), 0.0).rgb * right.x;
+    let bottom = textureSampleLevel(bloom, bloom_sampler, vec2<f32>(lo.x, hi.y), 0.0).rgb * left.x
+        + textureSampleLevel(bloom, bloom_sampler, hi, 0.0).rgb * right.x;
+    return (top * left.y + bottom * right.y) * settings.tone.y;
+}
+
+fn display_with_bloom(sample: vec4<f32>, glow: vec3<f32>, flare: vec3<f32>) -> vec4<f32> {
+    switch u32(settings.optics.y) {
+        case 1u: {
+            let available = vec3<f32>(1.0) - clamp(sample.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+            return display_sample(sample, available * glow + flare);
+        }
+        case 2u: {
+            let base = clamp(sample.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+            let curve = select(sqrt(base), ((16.0 * base - 12.0) * base + 4.0) * base, base <= vec3<f32>(0.25));
+            let lifted = (curve - base) * clamp(glow, vec3<f32>(0.0), vec3<f32>(1.0));
+            return display_sample(sample, lifted + flare);
+        }
+        case 3u: {
+            return display_sample(vec4<f32>(vec3<f32>(0.0), sample.a), glow + flare);
+        }
+        default: { return display_sample(sample, glow + flare); }
+    }
 }
 
 fn flare_glow(position: vec4<f32>) -> vec3<f32> {
     let uv = position.xy / settings.lut.zw;
-    return textureSampleLevel(lens_flare, source_sampler, uv, 0.0).rgb * settings.flare.x;
+    return textureSampleLevel(lens_flare, source_sampler, uv, 0.0).rgb * settings.optics.x;
 }
 
 @fragment
@@ -190,7 +229,7 @@ fn fragment(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 
 @fragment
 fn fragment_bloom(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
-    return encode_composite(display_sample(scene_sample(position.xy), bloom_glow(position)), position.xy);
+    return encode_composite(display_with_bloom(scene_sample(position.xy), bloom_glow(position), vec3<f32>(0.0)), position.xy);
 }
 
 @fragment
@@ -200,7 +239,7 @@ fn fragment_lut(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 
 @fragment
 fn fragment_bloom_lut(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
-    return encode_composite(lut_color(display_sample(scene_sample(position.xy), bloom_glow(position))), position.xy);
+    return encode_composite(lut_color(display_with_bloom(scene_sample(position.xy), bloom_glow(position), vec3<f32>(0.0))), position.xy);
 }
 
 @fragment
@@ -210,8 +249,7 @@ fn fragment_flare(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f
 
 @fragment
 fn fragment_bloom_flare(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
-    let glow = bloom_glow(position) + flare_glow(position);
-    return encode_composite(display_sample(scene_sample(position.xy), glow), position.xy);
+    return encode_composite(display_with_bloom(scene_sample(position.xy), bloom_glow(position), flare_glow(position)), position.xy);
 }
 
 @fragment
@@ -221,6 +259,5 @@ fn fragment_flare_lut(@builtin(position) position: vec4<f32>) -> @location(0) ve
 
 @fragment
 fn fragment_bloom_flare_lut(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
-    let glow = bloom_glow(position) + flare_glow(position);
-    return encode_composite(lut_color(display_sample(scene_sample(position.xy), glow)), position.xy);
+    return encode_composite(lut_color(display_with_bloom(scene_sample(position.xy), bloom_glow(position), flare_glow(position))), position.xy);
 }

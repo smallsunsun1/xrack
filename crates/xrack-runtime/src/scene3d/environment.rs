@@ -177,23 +177,29 @@ impl<'a> EnvironmentSource<'a> {
 impl<'a> ViewportEnvironment<'a> {
     pub fn from_node(node: &'a Node) -> Option<Self> {
         let source = EnvironmentSource::from_node(node, "environment-sky", "environment")?;
+        let (intensity, horizon) = Self::probe_controls(node);
         Some(Self {
             source,
-            intensity: node
-                .number("environment-intensity")
-                .filter(|value| !value.is_nan())
-                .unwrap_or(1.0)
-                .clamp(0.0, 100.0) as f32,
+            intensity,
             orientation: EnvironmentOrientation::degrees(
                 ["environment-yaw", "environment-pitch", "environment-roll"]
                     .map(|field| node.number(field).unwrap_or(0.0)),
             ),
-            horizon: node
-                .number("environment-horizon")
+            horizon,
+        })
+    }
+
+    pub fn probe_controls(node: &Node) -> (f32, f32) {
+        (
+            node.number("environment-intensity")
+                .filter(|value| !value.is_nan())
+                .unwrap_or(1.0)
+                .clamp(0.0, 100.0) as f32,
+            node.number("environment-horizon")
                 .filter(|value| !value.is_nan())
                 .unwrap_or(0.0)
                 .clamp(0.0, 1.0) as f32,
-        })
+        )
     }
 
     pub fn contributes_light(&self) -> bool {

@@ -16,7 +16,7 @@ use super::{
     color_capture::{CaptureViews, FrozenCaptureViews},
     effect_history::Owner,
     environment::SKYBOX_PROPERTIES,
-    item_textures::{FrozenItemTextures, ItemTextureViews},
+    item_textures::{FrozenItemTextures, ItemTextureVersions, ItemTextureViews},
 };
 
 const MAX_PROBES: usize = 8;
@@ -184,7 +184,7 @@ struct CaptureImage {
     capture: ReflectionCapture,
     scene: Node,
     feeds: Vec<(CaptureRead, u64)>,
-    items: Vec<(String, u64)>,
+    items: ItemTextureVersions,
     cube: CapturedCube,
 }
 
@@ -192,7 +192,6 @@ pub(super) struct ProbeInputs<'a> {
     pub scene: &'a Node,
     pub feeds: &'a CaptureViews,
     pub items: &'a ItemTextureViews,
-    pub item_revision: u64,
 }
 
 impl CaptureImage {
@@ -213,14 +212,7 @@ impl CaptureImage {
                         .feeds
                         .iter()
                         .map(|(name, image)| (name, image.revision)))
-                    && self
-                        .items
-                        .iter()
-                        .map(|(name, revision)| (name, *revision))
-                        .eq(sources
-                            .items
-                            .iter()
-                            .map(|(name, image)| (name, image.revision)))
+                    && self.items == ItemTextureVersions::select(sources.items, |_| true)
                     && same_inputs(&self.scene, sources.scene)))
     }
 }
@@ -538,11 +530,7 @@ impl Reflections {
                         .iter()
                         .map(|(name, image)| (name.clone(), image.revision))
                         .collect(),
-                    items: sources
-                        .items
-                        .iter()
-                        .map(|(name, image)| (name.clone(), image.revision))
-                        .collect(),
+                    items: ItemTextureVersions::select(sources.items, |_| true),
                     cube,
                 },
                 slicing,
@@ -556,7 +544,7 @@ impl Reflections {
                     .then(|| {
                         Arc::new(FrozenProbeInputs {
                             feeds: FrozenCaptureViews::new(sources.feeds),
-                            items: FrozenItemTextures::new(sources.items, sources.item_revision),
+                            items: FrozenItemTextures::new(sources.items),
                         })
                     }),
             }
@@ -715,6 +703,7 @@ pub(super) fn capture_node(view: &Node, layers: u64) -> Node {
     for name in [
         "model",
         "lod-fade-width",
+        "lod-fade-distance",
         "lights",
         "imported-lights",
         "environment",
@@ -743,22 +732,26 @@ pub(super) fn capture_node(view: &Node, layers: u64) -> Node {
             scene.properties.insert(name, value.clone());
         }
     }
-    if let Some(Value::SceneParticleEmitters(emitters)) = view.properties.get("particle-emitters") {
+    if super::particles::particle_budget(view) > 0
+        && let Some(Value::SceneParticleEmitters(emitters)) =
+            view.properties.get("particle-emitters")
+    {
+        let follows = super::particles::FollowSources::new(emitters);
         let casts = |emitter: &xrack_runtime::scene3d::ParticleEmitter| {
-            emitter.layers & layers != 0
+            emitter.has_output()
+                && emitter.layers & layers != 0
                 && emitter.casts_reflections
-                && (emitter.follow_emitter.is_empty() || emitter.follow_source(emitters).is_some())
+                && (emitter.follow_emitter.is_empty() || follows.source(emitter).is_some())
         };
-        let sources: Vec<_> = emitters
+        let sources: std::collections::HashSet<_> = emitters
             .iter()
             .filter(|emitter| casts(emitter))
-            .filter_map(|emitter| emitter.follow_source(emitters))
+            .filter_map(|emitter| follows.source(emitter))
+            .map(std::ptr::from_ref)
             .collect();
         let reflected: Arc<[_]> = emitters
             .iter()
-            .filter(|emitter| {
-                casts(emitter) || sources.iter().any(|source| std::ptr::eq(*emitter, *source))
-            })
+            .filter(|emitter| casts(emitter) || sources.contains(&std::ptr::from_ref(*emitter)))
             .cloned()
             .collect();
         if !reflected.is_empty() {
@@ -774,26 +767,40 @@ pub(super) fn capture_node(view: &Node, layers: u64) -> Node {
                     Value::Bool(matches!(mode, "weighted" | "linked-list")),
                 );
             }
-            if let Some(time) = view.properties.get("particle-time") {
-                scene.properties.insert("particle-time", time.clone());
+            for key in ["particle-time", "particle-budget"] {
+                if let Some(value) = view.properties.get(key) {
+                    scene.properties.insert(key, value.clone());
+                }
             }
             if let Some(Value::SceneParticleAffectors(affectors)) =
                 view.properties.get("particle-affectors")
             {
+                let mut all_layers = 0;
+                let mut groups: std::collections::HashMap<&str, u64> =
+                    std::collections::HashMap::new();
+                for emitter in reflected.iter() {
+                    let projected = emitter.layers & layers;
+                    let active = if projected == 0 {
+                        emitter.layers
+                    } else {
+                        projected
+                    };
+                    all_layers |= active;
+                    if let Some(group) = emitter.particle_group() {
+                        *groups.entry(group).or_default() |= active;
+                    }
+                }
                 scene.properties.insert(
                     "particle-affectors",
                     Value::SceneParticleAffectors(
                         affectors
                             .iter()
                             .filter(|affector| {
-                                reflected.iter().any(|emitter| {
-                                    let mask = if emitter.layers & layers == 0 {
-                                        emitter.layers
-                                    } else {
-                                        layers
-                                    };
-                                    affector.matches_emitter(emitter, mask)
-                                })
+                                let active =
+                                    affector.particle_group().map_or(all_layers, |group| {
+                                        groups.get(group).copied().unwrap_or(0)
+                                    });
+                                affector.active_for_layers(active)
                             })
                             .cloned()
                             .collect(),

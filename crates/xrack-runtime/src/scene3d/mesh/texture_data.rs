@@ -3,10 +3,10 @@
 use std::{
     cell::RefCell,
     collections::VecDeque,
-    sync::{Arc, Weak},
+    sync::{Arc, OnceLock, Weak},
 };
 
-use super::material::MeshImage;
+use super::material::{MeshImage, TextureColorSpace, mip_color_decode, mip_encode, mip_extents};
 use crate::VecModel;
 
 type SnapshotCache<const D: usize, T> = RefCell<VecDeque<(((u64, u64), [u32; D]), Weak<T>)>>;
@@ -244,6 +244,7 @@ impl TextureData3D {
 pub struct VolumeImage3D {
     size: [u32; 3],
     rgba: Box<[u8]>,
+    mips: [OnceLock<Box<[u8]>>; 2],
 }
 
 impl VolumeImage3D {
@@ -251,6 +252,7 @@ impl VolumeImage3D {
         (bytes.len() == count).then(|| Self {
             size,
             rgba: bytes.into_boxed_slice(),
+            mips: Default::default(),
         })
     }
 
@@ -259,6 +261,83 @@ impl VolumeImage3D {
     }
     pub fn rgba(&self) -> &[u8] {
         &self.rgba
+    }
+
+    pub fn mip_extents(&self) -> impl Iterator<Item = [u32; 3]> + use<> {
+        mip_extents(self.size)
+    }
+
+    pub fn prepare_mips(&self, color: TextureColorSpace) -> &[u8] {
+        self.mips[color.slot()].get_or_init(|| {
+            let decode = mip_color_decode(color);
+            let mut chain = Vec::with_capacity(self.mip_extents().map(volume_bytes).sum());
+            let mut previous = self.size;
+            let mut previous_start = 0;
+            for size in self.mip_extents() {
+                let start = chain.len();
+                chain.resize(start + volume_bytes(size), 0);
+                let (levels, output) = chain.split_at_mut(start);
+                let pixels = if levels.is_empty() {
+                    self.rgba()
+                } else {
+                    &levels[previous_start..]
+                };
+                reduce_volume(pixels, previous, output, size, decode.as_ref());
+                previous = size;
+                previous_start = start;
+            }
+            chain.into_boxed_slice()
+        })
+    }
+}
+
+fn volume_bytes(size: [u32; 3]) -> usize {
+    size.into_iter()
+        .map(|side| side as usize)
+        .product::<usize>()
+        * 4
+}
+
+fn weighted_voxels(index: u32, source: u32, target: u32) -> impl Iterator<Item = (u32, u32)> {
+    let start = index * source;
+    let end = start + source;
+    (start / target..end.div_ceil(target)).map(move |voxel| {
+        let weight = end.min((voxel + 1) * target) - start.max(voxel * target);
+        (voxel, weight)
+    })
+}
+
+fn reduce_volume(
+    pixels: &[u8],
+    [width, height, depth]: [u32; 3],
+    output: &mut [u8],
+    [next_width, next_height, next_depth]: [u32; 3],
+    decode: Option<&[f32; 256]>,
+) {
+    let area = (width * height * depth) as f32;
+    let plane = next_width * next_height;
+    let (pixels, _) = pixels.as_chunks::<4>();
+    let (output, _) = output.as_chunks_mut::<4>();
+    for (index, voxel) in (0u32..).zip(output) {
+        let x = index % next_width;
+        let y = index % plane / next_width;
+        let z = index / plane;
+        let mut sum = [0.0; 4];
+        for (z, z_weight) in weighted_voxels(z, depth, next_depth) {
+            for (y, y_weight) in weighted_voxels(y, height, next_height) {
+                for (x, x_weight) in weighted_voxels(x, width, next_width) {
+                    let weight = (x_weight * y_weight * z_weight) as f32;
+                    let [r, g, b, a] = pixels[(x + width * (y + height * z)) as usize];
+                    let rgb = [r, g, b].map(|v| decode.map_or(f32::from(v), |lut| lut[v as usize]));
+                    for (sum, value) in sum.iter_mut().zip([rgb[0], rgb[1], rgb[2], f32::from(a)]) {
+                        *sum += value * weight;
+                    }
+                }
+            }
+        }
+        for (channel, (out, value)) in voxel.iter_mut().zip(sum).enumerate() {
+            *out = mip_encode(value / area, decode.is_some() && channel < 3);
+        }
     }
 }
 
@@ -280,6 +359,26 @@ impl std::fmt::Debug for VolumeImage3D {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn volume_mips_include_the_last_slice_and_filter_color_in_linear_light() {
+        let texture = TextureData3D::from_rgba8(
+            1,
+            1,
+            3,
+            vec![0, 0, 0, 0, 255, 255, 255, 128, 255, 255, 255, 255],
+        );
+        let volume = texture.image().unwrap();
+        assert_eq!(volume.mip_extents().collect::<Vec<_>>(), [[1, 1, 1]]);
+        assert_eq!(
+            volume.prepare_mips(TextureColorSpace::Linear),
+            [170, 170, 170, 128]
+        );
+        assert_eq!(
+            volume.prepare_mips(TextureColorSpace::Srgb),
+            [213, 213, 213, 128]
+        );
+    }
 
     #[test]
     fn volume_snapshots_keep_slice_order_and_apply_bounds() {

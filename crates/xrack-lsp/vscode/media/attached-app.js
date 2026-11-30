@@ -303,6 +303,8 @@
     }
 
     const copyRecording = byId('copy-recording');
+    const saveUiTest = byId('save-ui-test');
+    saveUiTest.addEventListener('click', () => vscode.postMessage({ type: 'saveUiTest' }));
     copyRecording.addEventListener('click', () => vscode.postMessage({ type: 'copyRecording' }));
     source.addEventListener('click', () => open(false));
     componentSource.addEventListener('click', () => open(true));
@@ -315,6 +317,8 @@
         const recording = data.recording;
         copyRecording.hidden = !recording;
         copyRecording.disabled = !recording?.count;
+        saveUiTest.hidden = !recording?.canSave;
+        saveUiTest.disabled = !recording?.count;
         if (recording) copyRecording.textContent = 'Copy Recording (' + recording.count + (recording.truncated ? '+' : '') + ')';
         byId('app').textContent = data.app;
         byId('status').textContent = data.status;

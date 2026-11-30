@@ -1,5 +1,6 @@
 use crate::StyledFragment;
 use std::{
+    cmp::Ordering,
     fmt,
     ops::{Deref, DerefMut, Range},
     slice,
@@ -14,6 +15,14 @@ use std::{
 pub struct StyledFragments {
     storage: Storage,
     duplicate_ink: Option<DuplicateInk>,
+    selection_bounds: Option<Arc<[Option<SelectionBounds>]>>,
+    ordered_line_height: Option<f32>,
+}
+
+#[derive(Clone)]
+pub(crate) struct SelectionBounds {
+    pub y: Range<f32>,
+    pub source: Range<usize>,
 }
 
 #[derive(Clone)]
@@ -30,6 +39,7 @@ enum Storage {
 }
 
 const FRAGMENTS_PER_CHUNK: usize = 256;
+const SELECTION_GROUP_SIZE: usize = 256;
 
 struct FragmentChunks {
     // Every chunk except the last is full. Indexed access can skip to the
@@ -134,6 +144,8 @@ impl StyledFragments {
                 flat: OnceLock::new(),
             })),
             duplicate_ink: None,
+            selection_bounds: None,
+            ordered_line_height: None,
         }
     }
 
@@ -166,14 +178,23 @@ impl StyledFragments {
     pub(crate) fn from_replayed_layout(
         fragments: Vec<StyledFragment>,
         ranges: Vec<Range<usize>>,
+        line_height: f32,
     ) -> Self {
         let duplicate_ink = (!ranges.is_empty()).then(|| DuplicateInk {
             ranges: ranges.into(),
             end: fragments.len(),
         });
+        // LabelPlan places lines in increasing Y order at a common height.
+        let ordered_line_height = (line_height.is_finite()
+            && line_height >= 0.0
+            && fragments.first().is_none_or(|f| f.bounds.y.is_finite())
+            && fragments.last().is_none_or(|f| f.bounds.y.is_finite()))
+        .then_some(line_height);
         Self {
             storage: Storage::Flat(fragments),
             duplicate_ink,
+            selection_bounds: None,
+            ordered_line_height,
         }
     }
 
@@ -184,6 +205,10 @@ impl StyledFragments {
                 .duplicate_ink
                 .as_ref()
                 .map_or(0, |ink| std::mem::size_of_val(&*ink.ranges))
+            + self
+                .selection_bounds
+                .as_deref()
+                .map_or(0, std::mem::size_of_val)
     }
 
     /// A full ink scan can measure one representative for each repeated run.
@@ -214,6 +239,20 @@ impl StyledFragments {
                 end,
             })
         });
+        let ordered_line_height = self.ordered_line_height.and_then(|height| {
+            let mut previous = if let Some(last) = prefix.checked_sub(1) {
+                self.iter_range(last..prefix).next()?.bounds.y
+            } else {
+                f32::NEG_INFINITY
+            };
+            let ordered = tail.iter().all(|fragment| {
+                let y = fragment.bounds.y;
+                let ordered = y.is_finite() && y >= previous && fragment.bounds.height == height;
+                previous = y;
+                ordered
+            });
+            ordered.then_some(height)
+        });
         if prefix < FRAGMENTS_PER_CHUNK {
             let mut fragments = Vec::with_capacity(prefix + tail.len());
             fragments.extend(self.iter_range(0..prefix).cloned());
@@ -221,6 +260,8 @@ impl StyledFragments {
             return Self {
                 storage: Storage::Flat(fragments),
                 duplicate_ink,
+                selection_bounds: None,
+                ordered_line_height,
             };
         }
 
@@ -244,14 +285,211 @@ impl StyledFragments {
             }
             chunks.push(Arc::new(chunk));
         }
-        Self {
+        let mut result = Self {
             storage: Storage::Chunked(Arc::new(FragmentChunks {
                 chunks,
                 len,
                 flat: OnceLock::new(),
             })),
             duplicate_ink,
+            selection_bounds: self.selection_bounds.clone(),
+            ordered_line_height,
+        };
+        if result.selection_bounds.is_some() {
+            result.update_selection_bounds(prefix);
         }
+        result
+    }
+
+    pub(crate) fn update_selection_bounds(&mut self, changed: usize) {
+        let len = self.len();
+        if len < 2 * SELECTION_GROUP_SIZE {
+            self.selection_bounds = None;
+            return;
+        }
+
+        let groups = len.div_ceil(SELECTION_GROUP_SIZE);
+        let old = self.selection_bounds.as_deref().unwrap_or_default();
+        let retained = (changed / SELECTION_GROUP_SIZE).min(old.len());
+        let mut bounds = Vec::with_capacity(groups);
+        bounds.extend_from_slice(&old[..retained]);
+        for group in retained..groups {
+            let first = group * SELECTION_GROUP_SIZE;
+            let Ok(union) =
+                self.selection_group_bounds(first..(first + SELECTION_GROUP_SIZE).min(len))
+            else {
+                self.selection_bounds = None;
+                return;
+            };
+            bounds.push(union);
+        }
+        self.selection_bounds = Some(bounds.into());
+    }
+
+    fn selection_group_bounds(&self, range: Range<usize>) -> Result<Option<SelectionBounds>, ()> {
+        let mut union: Option<SelectionBounds> = None;
+        for fragment in self.iter_range(range) {
+            let Some((_, source, _)) = fragment.selection_geometry() else {
+                if fragment.visual().is_some() {
+                    return Err(());
+                }
+                continue;
+            };
+            let top = fragment.bounds.y;
+            let bottom = top + fragment.bounds.height;
+            if !top.is_finite() || !bottom.is_finite() || bottom < top {
+                return Err(());
+            }
+            match &mut union {
+                Some(bounds) => {
+                    bounds.y.start = bounds.y.start.min(top);
+                    bounds.y.end = bounds.y.end.max(bottom);
+                    bounds.source.start = bounds.source.start.min(source.start);
+                    bounds.source.end = bounds.source.end.max(source.end);
+                }
+                None => {
+                    union = Some(SelectionBounds {
+                        y: top..bottom,
+                        source,
+                    });
+                }
+            }
+        }
+        Ok(union)
+    }
+
+    /// The closest group by its bounds gives a quick upper bound on the best
+    /// fragment distance. Check every group that can still tie or beat it.
+    pub(crate) fn closest_selection<S>(
+        &self,
+        bound: impl Fn(&SelectionBounds) -> S,
+        score: impl Fn(&StyledFragment, f32) -> Option<S>,
+        compare: impl Fn(&S, &S) -> Ordering,
+    ) -> Option<(usize, &StyledFragment, f32)> {
+        let Some(bounds) = &self.selection_bounds else {
+            return self
+                .placed()
+                .enumerate()
+                .filter_map(|(index, (fragment, y))| {
+                    Some(((index, fragment, y), score(fragment, y)?))
+                })
+                .min_by(|(_, left), (_, right)| compare(left, right))
+                .map(|(entry, _)| entry);
+        };
+
+        let groups = bounds
+            .iter()
+            .enumerate()
+            .filter_map(|(group, bounds)| Some((group, bound(bounds.as_ref()?))));
+        let first = groups
+            .clone()
+            .min_by(|(_, left), (_, right)| compare(left, right))?;
+        let nearest = first.0;
+        let len = self.len();
+        let mut best: Option<((usize, &StyledFragment, f32), S)> = None;
+        for (group, lower) in
+            std::iter::once(first).chain(groups.filter(|(group, _)| *group != nearest))
+        {
+            if best
+                .as_ref()
+                .is_some_and(|(_, upper)| compare(&lower, upper).is_gt())
+            {
+                continue;
+            }
+            let start = group * SELECTION_GROUP_SIZE;
+            for (offset, fragment) in self
+                .iter_range(start..(start + SELECTION_GROUP_SIZE).min(len))
+                .enumerate()
+            {
+                let index = start + offset;
+                let Some(score) = score(fragment, 0.0) else {
+                    continue;
+                };
+                if best.as_ref().is_none_or(|((previous, _, _), upper)| {
+                    compare(&score, upper)
+                        .then_with(|| index.cmp(previous))
+                        .is_lt()
+                }) {
+                    best = Some(((index, fragment, 0.0), score));
+                }
+            }
+        }
+        best.map(|(entry, _)| entry)
+    }
+
+    pub(crate) fn adjacent_selection(
+        &self,
+        index: usize,
+        right: bool,
+    ) -> Option<(&StyledFragment, f32)> {
+        if matches!(self.storage, Storage::Paragraphs(_)) {
+            return if right {
+                self.placed()
+                    .skip(index + 1)
+                    .find(|(fragment, _)| fragment.visual().is_some())
+            } else {
+                self.placed()
+                    .rev()
+                    .skip(self.len() - index)
+                    .find(|(fragment, _)| fragment.visual().is_some())
+            };
+        }
+        let adjacent = if right {
+            self.iter_range(index + 1..self.len())
+                .find(|fragment| fragment.visual().is_some())
+        } else {
+            self.iter_range(0..index)
+                .rev()
+                .find(|fragment| fragment.visual().is_some())
+        }?;
+        Some((adjacent, 0.0))
+    }
+
+    pub(crate) fn align_horizontally(&mut self, mut offset: impl FnMut(f32) -> f32) {
+        let selection_bounds = self.selection_bounds.take();
+        let ordered_line_height = self.ordered_line_height;
+        for line in self.chunk_by_mut(|left, right| left.bounds.y == right.bounds.y) {
+            let first = line[0].bounds.x;
+            let last = line[line.len() - 1].bounds;
+            let shift = offset(last.x + last.width - first) - first;
+            for fragment in line {
+                fragment.bounds.x += shift;
+            }
+        }
+        self.selection_bounds = selection_bounds;
+        self.ordered_line_height = ordered_line_height;
+    }
+
+    /// Find fragments whose layout bounds can contribute to visible link regions.
+    pub(crate) fn link_candidates(
+        &self,
+        origin_y: f32,
+        top: f32,
+        bottom: f32,
+    ) -> impl Iterator<Item = (&StyledFragment, f32)> {
+        let range = if let Some(height) = self.ordered_line_height
+            && self.len() >= 32
+            && origin_y.is_finite()
+            && top <= bottom
+        {
+            // Keep the same additions as the final clip test. Subtracting
+            // the origin from the clip can round differently at a boundary.
+            let y = |fragment: &StyledFragment| origin_y + (fragment.bounds.y + 0.0);
+            let first = self.partition_point(|fragment| y(fragment) + height < top);
+            let end = self.partition_point(|fragment| y(fragment) <= bottom);
+            Some(first..end)
+        } else {
+            None
+        };
+        let unindexed = range
+            .is_none()
+            .then(|| self.placed_in_y_range(Some((top - origin_y, bottom - origin_y))));
+        range
+            .map(|range| self.iter_range(range))
+            .into_iter()
+            .flatten()
+            .map(|fragment| (fragment, 0.0))
+            .chain(unindexed.into_iter().flatten())
     }
 
     /// Iterates a range in document coordinates without flattening an indexed layout.
@@ -284,8 +522,8 @@ impl StyledFragments {
             }))
     }
 
-    // Selection updates only assign the caret geometry of existing fragments.
-    // Keep the proof for their unchanged text and decoration during this edit.
+    // Only assign caret geometry here. The text, decoration and positions
+    // still back the placement bounds and duplicate ink information.
     pub(crate) fn selection_fragments_mut(
         &mut self,
         start: usize,
@@ -424,6 +662,8 @@ impl From<Vec<StyledFragment>> for StyledFragments {
         Self {
             storage: Storage::Flat(fragments),
             duplicate_ink: None,
+            selection_bounds: None,
+            ordered_line_height: None,
         }
     }
 }
@@ -445,6 +685,8 @@ impl Deref for StyledFragments {
 impl DerefMut for StyledFragments {
     fn deref_mut(&mut self) -> &mut Self::Target {
         self.duplicate_ink = None;
+        self.selection_bounds = None;
+        self.ordered_line_height = None;
         if !matches!(self.storage, Storage::Flat(_)) {
             self.storage = Storage::Flat(self.as_slice().to_vec());
         }
@@ -563,6 +805,63 @@ mod tests {
         assert_eq!(next[count + 1].bounds.y, (count + 6) as f32);
         assert_eq!(snapshot[count + 1].bounds.y, (count + 4) as f32);
         assert_eq!(previous[count + 1].bounds.y, (count + 1) as f32);
+    }
+
+    #[test]
+    fn link_candidate_range_matches_clipping_after_append_and_geometry_edits() {
+        let document =
+            StyledText::from_markdown(&"prefix [link](route) suffix\n\n".repeat(325)).unwrap();
+        let mut node = Node::new("StyledText", None);
+        node.properties.insert("text", document.clone().into());
+        let plan = StyledTextLayout::new(
+            &node,
+            &document,
+            Size::new(180.0, f32::INFINITY),
+            13.0,
+            |text, _| text.len() as f32 * 7.0,
+        );
+        let fragments = &plan.fragments;
+        let seam = 2 * FRAGMENTS_PER_CHUNK;
+        assert!(fragments.len() > seam + 2);
+        let mut tail: Vec<_> = fragments.iter_range(seam..seam + 2).cloned().collect();
+        let updated = fragments.replace_tail(seam, tail.clone());
+        tail[0].bounds.y -= 40.0;
+        let unordered = fragments.replace_tail(seam, tail);
+        let mut edited = fragments.clone();
+        edited[0].bounds.y = fragments[seam].bounds.y;
+
+        let origin = -fragments[seam].bounds.y - 0.25;
+        let edge = origin + fragments[seam].bounds.y + fragments[seam].bounds.height;
+        for (layout, indexed) in [
+            (fragments, true),
+            (&updated, true),
+            (&unordered, false),
+            (&edited, false),
+        ] {
+            for (top, bottom) in [
+                (0.0, 60.0),
+                (edge, edge),
+                (edge.next_up(), edge + 60.0),
+                (100_000.0, 101_000.0),
+            ] {
+                let visible = |(fragment, offset): &(&StyledFragment, f32)| {
+                    let y = origin + (fragment.bounds.y + offset);
+                    y <= bottom && y + fragment.bounds.height >= top
+                };
+                let expected: Vec<_> = layout.placed().filter(visible).collect();
+                let candidates: Vec<_> = layout.link_candidates(origin, top, bottom).collect();
+                assert_eq!(
+                    candidates.len(),
+                    if indexed {
+                        expected.len()
+                    } else {
+                        layout.len()
+                    }
+                );
+                let found: Vec<_> = candidates.into_iter().filter(visible).collect();
+                assert_eq!(found, expected);
+            }
+        }
     }
 
     #[test]

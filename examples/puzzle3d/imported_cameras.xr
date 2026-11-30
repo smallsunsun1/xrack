@@ -1,5 +1,12 @@
+struct ImportedLensEdit {
+    node: string, enabled: bool, camera-fov: float, camera-fov-axis: string,
+    camera-width: float, camera-height: float, camera-aspect-ratio: float,
+    camera-near: float, camera-far: float, camera-reverse-depth: bool,
+}
+
 struct CameraActor {
-    id: string, mesh: string, parent: string,
+    id: string, mesh: string, mesh-asset: meshasset3d, parent: string,
+    imported-camera-overrides: [ImportedLensEdit],
     x: float, y: float, z: float,
     scale-x: float, scale-y: float, scale-z: float,
     yaw: float, pitch: float, roll: float,
@@ -10,16 +17,43 @@ struct CameraActor {
 export component ImportedCamerasDemo inherits Window {
     title <- "XRack · glTF 相机";
     width <- 480px;
-    height <- 296px;
+    height <- 338px;
     background <- #141d29;
 
     in-out property <string> selected-camera: "rig/Hero";
     in-out property <float> time: 0;
     in-out property <bool> effects: false;
+    in-out property <bool> edit-camera: false;
+    in-out property <string> edit-node: "Hero";
+    in-out property <bool> edit-enabled: true;
+    in-out property <float> edit-fov: 90;
+    in-out property <string> edit-axis: "vertical";
+    in-out property <float> edit-width: -1;
+    in-out property <float> edit-height: -1;
+    in-out property <float> edit-aspect: -1;
+    in-out property <float> edit-near: -1;
+    in-out property <float> edit-far: -1;
+    in-out property <bool> edit-reverse: false;
+    in-out property <bool> runtime-load: false;
+    out property <bool> asset-ready <- importer.status == "ready";
+
+    importer := MeshLoader3D { source: "models/camera-rig.gltf"; active <- root.runtime-load; }
+    property <meshasset3d> no-asset;
+    property <[ImportedLensEdit]> no-edits: [];
+    property <[ImportedLensEdit]> edits <- root.edit-camera ? [
+        ImportedLensEdit {
+            node: root.edit-node, enabled: root.edit-enabled,
+            camera-fov: root.edit-fov, camera-fov-axis: root.edit-axis,
+            camera-width: root.edit-width, camera-height: root.edit-height,
+            camera-aspect-ratio: root.edit-aspect, camera-near: root.edit-near,
+            camera-far: root.edit-far, camera-reverse-depth: root.edit-reverse,
+        },
+    ] : root.no-edits;
     in-out property <point2d> cursor: Point2D.new(240px, 120px);
     property <point2d> viewport-size <- Point2D.new(480px, 240px);
     property <CameraActor> defaults: CameraActor {
-        id: "", mesh: "", parent: "", x: 0, y: 0, z: 0,
+        id: "", mesh: "", mesh-asset: root.no-asset, parent: "", x: 0, y: 0, z: 0,
+        imported-camera-overrides: root.no-edits,
         scale-x: 1, scale-y: 1, scale-z: 1, yaw: 0, pitch: 0, roll: 0,
         color: #ffffff, visible: true, animation: "", animation-time: 0,
     };
@@ -27,6 +61,7 @@ export component ImportedCamerasDemo inherits Window {
         CameraActor { id: "mount", scale-y: 1.3, scale-z: 2, ..root.defaults },
         CameraActor {
             id: "rig", parent: "mount", mesh: @mesh-url("models/camera-rig.gltf"),
+            mesh-asset: importer.asset, imported-camera-overrides: root.edits,
             animation: "Dolly", animation-time: root.time, ..root.defaults
         },
         CameraActor {
@@ -72,5 +107,12 @@ export component ImportedCamerasDemo inherits Window {
         orthographic := Button { width <- 92px; text <- "正交"; clicked => { root.selected-camera = "rig/Map"; } }
         infinite := Button { width <- 108px; text <- "无限远"; clicked => { root.selected-camera = "rig/Far"; } }
         timeline := Slider { width <- 130px; minimum <- 0; maximum <- 2; value <-> root.time; }
+    }
+    edit-toggle := CheckBox {
+        x: 16px; y: 294px; width: 125px; height: 32px; text: "镜头覆盖"; checked <-> root.edit-camera;
+    }
+    Slider {
+        x: 154px; y: 294px; width: 300px; height: 32px;
+        minimum: 30; maximum: 120; enabled <- root.edit-camera; value <-> root.edit-fov;
     }
 }

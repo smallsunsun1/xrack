@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "source": "counter.xr",
+  "component": "TestCounter",
+  "viewport": [240, 120],
+  "steps": [
+    { "type": "click", "id": "increment" },
+    { "type": "expect_property", "name": "count", "value": 1 },
+    { "type": "expect_node", "id": "label", "name": "text", "value": "Count 1" },
+    { "type": "expect_focus", "id": "increment" },
+    { "type": "activate", "key": "enter" },
+    { "type": "expect_property", "name": "count", "value": 2 },
+    { "type": "tab" },
+    { "type": "expect_focus", "id": "editor" },
+    { "type": "fill", "id": "editor", "text": "hello" },
+    { "type": "expect_property", "name": "draft", "value": "hello" }
+  ]
+}

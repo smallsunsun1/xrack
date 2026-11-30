@@ -1,15 +1,19 @@
 //! Mesh geometry and shared vertex storage.
 
+mod appearance;
+mod capture;
 mod deformation;
+mod draw;
 mod generated;
 mod import;
 mod materials;
 mod shape;
+mod spatial;
 mod topology;
 
+pub use capture::CaptureMaterial;
 pub(in crate::scene3d) use generated::Primitive;
 pub use import::{MAX_IMPORTED_VERTICES, MeshAsset3D, MeshImportOptions, mesh_resource_key};
-pub use materials::CaptureMaterial;
 pub use shape::Mesh3D;
 
 use crate::scene3d::{ModelBlendPose, pick::PickTree, screen_pick::RasterTree};
@@ -95,13 +99,6 @@ impl MeshHeightField {
     }
 }
 
-impl MeshGeometry {
-    pub(in crate::scene3d) fn pick_tree(&self) -> &PickTree {
-        self.pick_tree
-            .get_or_init(|| Arc::new(PickTree::new(&self.vertices, &self.parts)))
-    }
-}
-
 impl std::ops::Deref for MeshGeometry {
     type Target = MeshVertexStreams;
 
@@ -119,6 +116,7 @@ pub struct MeshData {
     pub(in crate::scene3d) materials: Arc<[MeshMaterial]>,
     source_materials: Option<Arc<[MeshMaterial]>>,
     uses_base_items: bool,
+    has_material_probe: bool,
     item_sources: Box<[String]>,
     capture_sources: Box<[crate::scene3d::effect::CaptureRead]>,
     capture_positions: bool,

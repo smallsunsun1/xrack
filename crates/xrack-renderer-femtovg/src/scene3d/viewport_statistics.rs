@@ -1,13 +1,20 @@
-use std::time::Instant;
+use std::{
+    cell::Cell,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use xrack_runtime::{
-    GeometryTarget, Node, RenderStats3D, ViewportGpuFrame, ViewportRenderStats, ViewportRenderWork,
-    ViewportStatistics,
+    FrameCadence, GeometryTarget, Node, PresentationCadenceFeedback, PresentationTiming,
+    RenderStats3D, SceneResourceStats, Value, ViewportCommandStats, ViewportGpuFrame,
+    ViewportParticleEmitterStats, ViewportParticleStats, ViewportRenderStats, ViewportRenderWork,
+    ViewportStatistics, WindowFrameTiming,
 };
 
 use super::{SceneDrawStats, SceneRenderer, effect_history::Owner};
 
 const MAX_VIEWPORT_REPORTS: usize = 64;
+const RESOURCE_INTERVAL: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
 pub(crate) struct ViewportCollector {
@@ -15,6 +22,11 @@ pub(crate) struct ViewportCollector {
     inspector_first_frame: u64,
     statistics: ViewportStatistics,
     pending: Vec<(GeometryTarget, RenderStats3D)>,
+    last_resource_sample: Option<Instant>,
+    submission_epoch: Option<Instant>,
+    submitted_frames: FrameCadence,
+    presentation: Option<PresentationTiming>,
+    pub(super) particles: Option<ViewportParticleStats>,
 }
 
 #[derive(Clone)]
@@ -29,6 +41,7 @@ pub(crate) struct RecordedViewport {
     shadows: u64,
     mesh_bytes: u64,
     inspector: bool,
+    pub commands: Rc<Cell<ViewportCommandStats>>,
     pub samples: Vec<RenderSampleTarget>,
 }
 
@@ -39,6 +52,9 @@ impl ViewportCollector {
             self.enabled = enabled;
             self.inspector_first_frame = self.statistics.frame.saturating_add(1);
             self.statistics.gpu = None;
+            self.statistics.resources = None;
+            self.statistics.frame_timing = None;
+            self.last_resource_sample = None;
             self.clear();
         }
     }
@@ -77,10 +93,80 @@ impl ViewportCollector {
             .then_some(self.statistics.frame)
     }
 
-    pub fn finish_samples(&mut self, submitted: bool) -> bool {
+    pub fn frame(&self) -> u64 {
+        self.statistics.frame
+    }
+
+    pub fn reset_frame_timing(&mut self) {
+        self.submission_epoch = None;
+        self.submitted_frames = FrameCadence::default();
+        self.presentation = None;
+        self.statistics.frame_timing = None;
+    }
+
+    pub fn tracks_frame_timing(&self) -> bool {
+        self.enabled || self.submission_epoch.is_some()
+    }
+
+    pub fn presentation_cadence_feedback(&mut self) -> PresentationCadenceFeedback {
+        self.presentation
+            .get_or_insert_with(PresentationTiming::default)
+            .feedback(self.statistics.frame)
+    }
+
+    pub fn resource_sample_due(&self) -> Option<Instant> {
+        let requested = self.pending.iter().any(|(_, sample)| sample.valid);
+        if !requested && (!self.enabled || self.statistics.views.is_empty()) {
+            return None;
+        }
+        let now = Instant::now();
+        (requested
+            || self
+                .last_resource_sample
+                .is_none_or(|last| now.duration_since(last) >= RESOURCE_INTERVAL))
+        .then_some(now)
+    }
+
+    pub fn finish_samples(
+        &mut self,
+        submitted: bool,
+        submitted_at: Option<Instant>,
+        resources: Option<(Instant, SceneResourceStats)>,
+    ) -> bool {
+        if let Some((time, resources)) = resources {
+            self.last_resource_sample = Some(time);
+            self.statistics.resources = Some(resources);
+        }
+        let timing = submitted_at.and_then(|now| {
+            let epoch = *self.submission_epoch.get_or_insert(now);
+            let micros =
+                u64::try_from(now.saturating_duration_since(epoch).as_micros()).unwrap_or(u64::MAX);
+            self.submitted_frames.record(self.statistics.frame, micros);
+            if !self.enabled && !self.pending.iter().any(|(_, sample)| sample.valid) {
+                return None;
+            }
+            Some(WindowFrameTiming {
+                submitted: self.submitted_frames.sample(micros)?,
+                presented: self
+                    .presentation
+                    .as_ref()
+                    .and_then(|timing| timing.sample(now)),
+            })
+        });
+        self.statistics.frame_timing = timing;
         let mut changed = false;
         for (target, sample) in self.pending.drain(..) {
             if submitted && let Some(handle) = target.resolve() {
+                let sample = if let Some((_, resources)) = resources {
+                    sample.with_resources(resources)
+                } else {
+                    sample
+                };
+                let sample = if let Some(timing) = timing {
+                    sample.with_frame_timing(timing)
+                } else {
+                    sample
+                };
                 changed |= handle.publish_render_stats(sample);
             }
         }
@@ -126,8 +212,30 @@ impl SceneRenderer {
         let room = collector.statistics.views.len() < MAX_VIEWPORT_REPORTS;
         let inspector = collector.enabled && room;
         collector.statistics.truncated |= collector.enabled && !room;
+        collector.particles = None;
         if !inspector && samples.is_empty() {
             return None;
+        }
+        if let Some(Value::SceneParticleEmitters(emitters)) =
+            node.properties.get("particle-emitters")
+            && !emitters.is_empty()
+        {
+            collector.particles = Some(ViewportParticleStats {
+                budget: super::particles::particle_budget(node),
+                emitters: if inspector {
+                    emitters
+                        .iter()
+                        .map(|emitter| ViewportParticleEmitterStats {
+                            id: emitter.emitter_id.clone(),
+                            limit: emitter.max_particles,
+                            candidates: 0,
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                },
+                ..Default::default()
+            });
         }
         Some(RecordedViewport {
             started: Instant::now(),
@@ -135,6 +243,10 @@ impl SceneRenderer {
             shadows: self.shadow_passes(),
             mesh_bytes: self.mesh_bytes_uploaded(),
             inspector,
+            commands: Rc::new(Cell::new(ViewportCommandStats {
+                complete: true,
+                ..Default::default()
+            })),
             samples,
         })
     }
@@ -173,6 +285,7 @@ impl SceneRenderer {
             samples: raster_size.map(|_| after.last_sample_count),
             cpu_record_micros: u64::try_from(before.started.elapsed().as_micros())
                 .unwrap_or(u64::MAX),
+            commands: before.commands.get(),
             mesh_draws: after
                 .color_draws
                 .saturating_sub(before.counters.color_draws),
@@ -185,6 +298,7 @@ impl SceneRenderer {
             sprites: after
                 .particle_instances
                 .saturating_sub(before.counters.particle_instances),
+            particles: self.viewport_collector.particles.take(),
             shadow_passes: self.shadow_passes().saturating_sub(before.shadows),
             reflection_faces: after
                 .reflection_capture_faces

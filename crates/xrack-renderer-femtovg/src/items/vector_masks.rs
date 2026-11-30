@@ -226,37 +226,42 @@ impl Renderer {
             scale: scale.to_bits(),
             alpha: [fill, stroke].map(|paint| paint.map_or(0, |paint| paint.alpha().to_bits())),
         };
-        let present = if let Some(entry) = cache.entries.get_mut(&key) {
+        let cached = if let Some(entry) = cache.entries.get_mut(&key) {
             if !entry.source.matches(geometry) {
                 return Ok(false);
             }
             entry.used = true;
-            entry.rasters.map(|raster| raster.is_some())
+            entry.rasters
         } else {
             if !cache.repeated(key) {
                 return Ok(false);
             }
-            [false; 2]
+            [None; 2]
         };
-        let missing = [fill, stroke]
-            .into_iter()
-            .zip(present)
-            .filter(|(paint, present)| paint.is_some() && !present)
-            .count();
-        if missing != 0 && !cache.can_capture(local, scale, missing) {
-            return Ok(false);
-        }
-
-        // Prepare both planes before touching the destination. A failed
-        // allocation can then fall through to the complete direct draw.
-        let mut draw = [None, None];
-        for (plane, paint) in [(Plane::Fill, fill), (Plane::Stroke, stroke)] {
-            let Some(paint) = paint else { continue };
-            let Some(raster) = self.vector_mask(key, geometry, local, scale, plane)? else {
+        let mut draw = [cached[0].zip(fill), cached[1].zip(stroke)];
+        let reused = usize::from(draw[0].is_some()) + usize::from(draw[1].is_some());
+        let missing = usize::from(fill.is_some()) + usize::from(stroke.is_some()) - reused;
+        if missing != 0 {
+            if !cache.can_capture(local, scale, missing) {
+                return Ok(false);
+            }
+            // Both coverage planes use the same mapped path and flattened contours.
+            let Some(path) = self.vector_paths.build(geometry, local)? else {
                 return Ok(false);
             };
-            draw[plane.index()] = Some((raster, paint));
+            for (plane, paint) in [(Plane::Fill, fill), (Plane::Stroke, stroke)] {
+                let slot = &mut draw[plane.index()];
+                let Some(paint) = paint.filter(|_| slot.is_none()) else {
+                    continue;
+                };
+                let Some(raster) = self.capture_vector_mask(key, geometry, local, plane, &path)?
+                else {
+                    return Ok(false);
+                };
+                *slot = Some((raster, paint));
+            }
         }
+        self.retained_layers.vectors.stats.reused += reused as u64;
         let mut rect = Path::new();
         rect.rect(bounds.x, bounds.y, bounds.width, bounds.height);
         for (raster, paint) in draw.into_iter().flatten() {
@@ -284,27 +289,17 @@ impl Renderer {
         Ok(true)
     }
 
-    fn vector_mask(
+    fn capture_vector_mask(
         &mut self,
         key: Key,
         geometry: &Geometry<'_>,
         bounds: Rect,
-        scale: f32,
         plane: Plane,
+        path: &Path,
     ) -> Result<Option<Raster>, String> {
         let cache = &mut self.retained_layers.vectors;
-        if let Some(raster) = cache
-            .entries
-            .get(&key)
-            .and_then(|entry| entry.rasters[plane.index()])
-        {
-            cache.stats.reused += 1;
-            return Ok(Some(raster));
-        }
-        let Some(path) = self.vector_paths.build(geometry, bounds)? else {
-            return Ok(None);
-        };
         cache.captures += 1;
+        let scale = f32::from_bits(key.scale);
         let alpha = f32::from_bits(key.alpha[plane.index()]);
         // A white coverage mask samples identically from either linear format.
         // Match a BGRA window so the capture can share the window's pipelines.
@@ -316,10 +311,10 @@ impl Renderer {
             self.capture_layer(bounds, scale, format, ImageFlags::NEAREST, |renderer| {
                 let mut paint = Paint::color(Color::rgbaf(1.0, 1.0, 1.0, alpha));
                 match plane {
-                    Plane::Fill => renderer.canvas.fill_path(&path, &paint),
+                    Plane::Fill => renderer.canvas.fill_path(path, &paint),
                     Plane::Stroke => {
                         paint.set_line_width(geometry.stroke);
-                        renderer.canvas.stroke_path(&path, &paint);
+                        renderer.canvas.stroke_path(path, &paint);
                     }
                 }
                 Ok(())

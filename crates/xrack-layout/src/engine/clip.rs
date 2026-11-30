@@ -11,6 +11,22 @@ pub struct RoundedClip {
 }
 
 impl RoundedClip {
+    #[doc(hidden)]
+    pub fn contains_rect(self, rect: Rect) -> bool {
+        let end = Point {
+            x: rect.x + rect.width,
+            y: rect.y + rect.height,
+        };
+        self.bounds.contains(Point {
+            x: rect.x,
+            y: rect.y,
+        }) && self.bounds.contains(end)
+            && [rect.y, end.y].into_iter().all(|y| {
+                let [left, right] = self.horizontal_bounds_at(y);
+                rect.x >= left && end.x <= right
+            })
+    }
+
     pub(crate) fn content_box(node: &Node, bounds: Rect) -> Self {
         let border = node
             .length("border-width")
@@ -42,11 +58,19 @@ impl RoundedClip {
         if !self.bounds.contains(point) {
             return false;
         }
+        let [left, right] = self.horizontal_bounds_at(point.y);
+        point.x >= left && point.x <= right
+    }
+
+    fn horizontal_bounds_at(self, y: f32) -> [f32; 2] {
         let [tl, tr, br, bl] = self.radii;
-        let y = point.y - self.bounds.y;
+        let y = y - self.bounds.y;
         let left = inset_over(y, y, self.bounds.height, tl, bl);
         let right = inset_over(y, y, self.bounds.height, tr, br);
-        point.x >= self.bounds.x + left && point.x <= self.bounds.x + self.bounds.width - right
+        [
+            self.bounds.x + left,
+            self.bounds.x + self.bounds.width - right,
+        ]
     }
 
     pub(crate) fn clip_rect(self, rect: Rect) -> Rect {

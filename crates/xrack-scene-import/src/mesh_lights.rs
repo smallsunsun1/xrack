@@ -123,6 +123,7 @@ impl Light {
             bake_mode: Default::default(),
             layers: xrack_runtime::scene3d::MAIN_LAYER,
             scope: Default::default(),
+            node_rank: 0,
         })
     }
 }

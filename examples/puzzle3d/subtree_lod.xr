@@ -1,0 +1,71 @@
+struct DetailNode {
+    id: string, parent: string, mesh: string,
+    x: float, y: float, z: float,
+    scale-x: float, scale-y: float, scale-z: float, yaw: float, pitch: float, roll: float,
+    color: color, material: DetailMaterial, lod-switch: bool, lod-min-distance: float,
+    lod-of: string, camera-kind: string, camera-height: float,
+}
+struct DetailMaterial { unlit: bool }
+
+export component SubtreeLodDemo inherits Window {
+    title: "XRack · Scene subtree LOD";
+    width: 440px;
+    height: 234px;
+    background: #131f32;
+
+    in-out property <float> camera-z: 4;
+    in-out property <float> fade: 0;
+    in-out property <bool> group-enabled: true;
+    in-out property <float> group-z: 0;
+
+    property <DetailNode> node: DetailNode {
+        id: "", parent: "", mesh: "", x: 0, y: 0, z: 0,
+        scale-x: 1, scale-y: 1, scale-z: 1, yaw: 0, pitch: 0, roll: 0,
+        color: #ffffff, material: DetailMaterial { unlit: true },
+        lod-switch: false, lod-min-distance: 0, lod-of: "",
+        camera-kind: "", camera-height: 4,
+    };
+    property <scenemodel3d> detail-scene <- Scene3D.prepare([
+        DetailNode { id: "left-camera", z: root.camera-z, camera-kind: "orthographic", ..root.node },
+        DetailNode { id: "right-camera", z: 12, camera-kind: "orthographic", ..root.node },
+        DetailNode { id: "near-core", parent: "near", mesh: "primitive:box", color: #f16c4f, ..root.node },
+        DetailNode { id: "far-marker", parent: "far", mesh: "primitive:box",
+            x: -1.4, scale-x: 0.4, scale-y: 0.4, scale-z: 0.4, color: #58cc9a, ..root.node },
+        DetailNode { id: "detail", z: root.group-z, lod-switch: root.group-enabled, ..root.node },
+        DetailNode { id: "near", parent: "detail", ..root.node },
+        DetailNode { id: "far-core", parent: "far", mesh: "primitive:sphere",
+            scale-x: 0.55, scale-y: 0.55, scale-z: 0.55, color: #4c9df1, ..root.node },
+        DetailNode { id: "far", parent: "detail", lod-min-distance: 8, ..root.node },
+        DetailNode { id: "near-marker", parent: "near", mesh: "primitive:box",
+            x: 1.4, scale-x: 0.4, scale-y: 0.4, scale-z: 0.4, color: #f4c361, ..root.node },
+        DetailNode { id: "invisible", parent: "detail", lod-min-distance: 16, ..root.node },
+        DetailNode { id: "medium-mesh", mesh: "primitive:sphere",
+            lod-of: "near-marker", lod-min-distance: 5, ..root.node },
+    ]);
+    property <scenemodel3d> world <- Scene3D.combine(
+        Scene3D.prepare([DetailNode { id: "unrelated", mesh: "primitive:box", x: 20, ..root.node }]),
+        root.detail-scene);
+    property <hit3d> world-hit <- Scene3D.ray-hit(
+        root.world, Point3D.new(0, 0, 24), Vector3D.new(0, 0, -1), 32);
+    out property <string> world-object <- root.world-hit.object-id;
+    out property <string> left-object <- left.pick(Point2D.new(110px, 80px));
+    out property <string> right-object <- right.pick(Point2D.new(110px, 80px));
+    out property <hit3d> left-hit <- left.hit(Point2D.new(110px, 80px));
+
+    left := SceneView3D {
+        width: 220px; height: 160px; camera: "left-camera"; model <- root.world;
+        scene-background: #1a2234; lod-fade-distance <- root.fade; cache-rendering: true;
+    }
+    right := SceneView3D {
+        x: 220px; width: 220px; height: 160px; camera: "right-camera"; model <- root.world;
+        scene-background: #1a2234; cache-rendering: true;
+    }
+    Label { x: 12px; y: 169px; height: 23px; text: "Moving camera"; }
+    Label { x: 224px; y: 169px; height: 23px; text: "Fixed camera"; }
+    Slider { x: 10px; y: 200px; width: 205px; height: 26px; minimum: 3; maximum: 20; value <-> root.camera-z; }
+    CheckBox { x: 224px; y: 200px; text: "Switch"; checked <-> root.group-enabled; }
+    fade-control := CheckBox {
+        x: 336px; y: 200px; text: "Fade"; checked <- root.fade > 0;
+        toggled => { root.fade = root.fade > 0 ? 0 : 4; }
+    }
+}

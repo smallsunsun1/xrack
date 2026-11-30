@@ -18,6 +18,8 @@ pub enum CompilerError {
     #[error("{0}")]
     Resources(String),
     #[error("{0}")]
+    UiTest(String),
+    #[error("{0}")]
     Mlir(String),
     #[error("Rust code generation failed: {0}")]
     Codegen(String),

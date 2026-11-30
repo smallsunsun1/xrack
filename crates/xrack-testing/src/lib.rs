@@ -14,6 +14,9 @@ use xrack_runtime::{
     Component, ControlAction, Node, RowSelection, ScrollRequests, TextCommand, TimerQueue,
 };
 
+mod scenario;
+pub use scenario::{Failure, Key, Report, Scenario, Step, value_json};
+
 /// Approximate text metrics independent of installed fonts.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FixedText;
@@ -31,6 +34,10 @@ pub enum TargetError {
     Missing(String),
     #[error("multiple UI targets match {0}; scope the query to a view and row")]
     Ambiguous(String),
+    #[error("UI target {0} is invisible, disabled, or outside the viewport")]
+    Unavailable(String),
+    #[error("click did not reach {0}; hit target was {1}")]
+    Missed(String, String),
 }
 
 /// Drives a component on the test thread with an explicit clock for DSL timers.
@@ -538,10 +545,15 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
 
     #[track_caller]
     fn point_at(&self, path: &[usize]) -> Point {
+        self.hit_point(path)
+            .unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    fn hit_point(&self, path: &[usize]) -> Result<Point, TargetError> {
         let item = self
             .frame
             .item_at(path)
-            .unwrap_or_else(|| panic!("UI target {path:?} is absent from the prepared frame"));
+            .ok_or_else(|| TargetError::Missing(format!("{path:?}")))?;
         let (node, item) = (item.node, item.layout);
         let bounds = if let Some(header) = item.tab_header {
             header
@@ -551,14 +563,16 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
             item.bounds
         };
         let hit = item.clip.intersect(bounds);
-        assert!(
-            hit.width > 0.0 && hit.height > 0.0,
-            "target is outside the viewport"
-        );
-        Point {
+        if hit.width <= 0.0 || hit.height <= 0.0 {
+            return Err(TargetError::Unavailable(
+                node.element_id()
+                    .map_or_else(|| format!("{path:?}"), str::to_owned),
+            ));
+        }
+        Ok(Point {
             x: hit.x + hit.width * 0.5,
             y: hit.y + hit.height * 0.5,
-        }
+        })
     }
 
     #[track_caller]
@@ -568,15 +582,24 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
 
     #[track_caller]
     pub fn click_at_path(&mut self, path: &[usize]) {
+        self.try_click_at_path(path)
+            .unwrap_or_else(|error| panic!("{error}"));
+    }
+
+    pub fn try_click(&mut self, id: &str) -> Result<(), TargetError> {
+        self.try_click_at_path(&self.find_path(id)?)
+    }
+
+    fn try_click_at_path(&mut self, path: &[usize]) -> Result<(), TargetError> {
         let _focus = self.focus_requests.enter();
         let _scroll = self.scroll_requests.enter();
-        self.move_to(path);
+        self.try_move_to(path)?;
         if self
             .input
             .menu_press(self.frame.scene(), self.frame.layout())
         {
             self.release_menu();
-            return;
+            return Ok(());
         }
         if let Some(close) = self
             .input
@@ -587,7 +610,7 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
                     .control_at(self.frame.scene(), &close.path, close.action)
             );
             self.refresh();
-            self.move_to(path);
+            self.try_move_to(path)?;
         }
         if let Some(update) = self
             .input
@@ -600,16 +623,32 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
             {
                 self.apply_scroll_bar(update);
             }
-            return;
+            return Ok(());
         }
         self.input
             .pointer_press_in_scene(self.frame.scene(), self.frame.layout());
-        let target = self
+        let target = self.input.pointer_release_target();
+        let wanted = self.frame.scene().at_path(path).and_then(Node::element_id);
+        if let Some(target) = target.filter(|target| target.path == path) {
+            self.activate_target(target);
+            return Ok(());
+        }
+        let hit = self
             .input
-            .pointer_release_target()
-            .unwrap_or_else(|| panic!("click did not reach {path:?}"));
-        assert_eq!(target.path, path, "click hit a different control");
-        self.activate_target(target);
+            .hovered
+            .as_ref()
+            .and_then(|target| target.element_id());
+        Err(TargetError::Missed(
+            wanted.map_or_else(|| format!("{path:?}"), str::to_owned),
+            hit.unwrap_or("no named control").to_owned(),
+        ))
+    }
+
+    fn try_move_to(&mut self, path: &[usize]) -> Result<(), TargetError> {
+        let point = self.hit_point(path)?;
+        self.input
+            .pointer_move(self.frame.scene(), self.frame.layout(), point);
+        Ok(())
     }
 
     fn activate_target(&mut self, mut target: xrack_layout::Target) -> bool {

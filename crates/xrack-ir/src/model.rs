@@ -74,6 +74,8 @@ pub enum Statement {
     },
     Let {
         local: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        source_name: String,
         value: Expr,
         span: Span,
     },

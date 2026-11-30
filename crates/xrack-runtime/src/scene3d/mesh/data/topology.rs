@@ -2,16 +2,63 @@
 
 use std::{
     collections::BTreeMap,
+    ops::Range,
     sync::{Arc, OnceLock},
 };
 
 use super::{Mesh3D, MeshData, MeshGeometry};
 use crate::scene3d::mesh::{
     authored::SceneMeshPart,
-    material::{MeshMaterialSlot, MeshPart},
+    material::{MeshMaterial, MeshMaterialSlot, MeshPart, MeshTopology},
 };
 
 impl Mesh3D {
+    pub fn parts(&self) -> &[MeshPart] {
+        match self {
+            Self::Imported(mesh) => &mesh.parts,
+            _ => &[],
+        }
+    }
+
+    pub(in crate::scene3d) fn has_triangle_surface(&self) -> bool {
+        !matches!(self, Self::Imported(mesh)
+            if !mesh.parts.iter().any(|part| part.topology == MeshTopology::Triangles))
+    }
+
+    pub(in crate::scene3d) fn triangle_at(&self, vertex: usize) -> &[super::MeshVertex; 3] {
+        &self.vertices()[vertex..].as_chunks::<3>().0[0]
+    }
+
+    pub fn sections(&self) -> impl Iterator<Item = (Range<usize>, Option<&MeshMaterial>)> {
+        self.sections_with_topology()
+            .map(|(_, vertices, material)| (vertices, material))
+    }
+
+    /// Sections with surface area, used by CPU geometry queries and lightmapping.
+    #[doc(hidden)]
+    pub fn triangle_sections(&self) -> impl Iterator<Item = (Range<usize>, Option<&MeshMaterial>)> {
+        self.sections_with_topology()
+            .filter_map(|(topology, vertices, material)| {
+                (topology == MeshTopology::Triangles).then_some((vertices, material))
+            })
+    }
+
+    fn sections_with_topology(
+        &self,
+    ) -> impl Iterator<Item = (MeshTopology, Range<usize>, Option<&MeshMaterial>)> {
+        let builtin = self
+            .parts()
+            .is_empty()
+            .then(|| (MeshTopology::Triangles, 0..self.vertices().len(), None));
+        builtin.into_iter().chain(self.parts().iter().map(|part| {
+            (
+                part.topology,
+                part.vertices.clone(),
+                Some(&self.materials()[part.material]),
+            )
+        }))
+    }
+
     pub(crate) fn with_procedural_layout(&self, layout: &[SceneMeshPart]) -> Option<Self> {
         let Self::Imported(base) = self else {
             return None;

@@ -6,6 +6,10 @@
 
 安装 XRack 扩展后，可以在 `.xr` 中输入 `Math.`、`Strings.`、`Model.`、`Colors.`、`Dates.`、`I18n.` 和 `Log.` 查看内建函数及常量。扩展提供悬停、参数提示与诊断。 [XRack 扩展文档](../crates/xrack-lsp/vscode/README.md)
 
+在 `Button {` 或其他组件体内，可直接查看当前类型的属性和事件。在适用的布局位置输入 `x`、`y` 或 `anchor-r`，可以补全坐标和锚点。绑定 `Action` 后，按钮的激活逻辑写在 `Action.activated`，按钮仍可补全 `pressed`、`released` 等交互事件。
+
+选择 `clicked` 或自定义组件的回调会插入处理器模板。模板沿用声明中的参数名，并显示返回类型。`close-requested` 的模板带有可编辑的布尔返回值。在回调里输入 `self.` 或控件 ID 加点，可查看该对象的属性和方法。按 **Ctrl+Space** 可以随时重新打开补全。
+
 打开仓库根目录，安装推荐的 Rust Analyzer 和 CodeLLDB 扩展。用 **Terminal → Run Task → Bazel: Generate rust-project.json** 生成本机项目图，或在终端运行：
 
 ```sh
@@ -47,6 +51,16 @@ Rust 宿主可用 `xrack_interpreter::load_mlir_file` 加载文本 MLIR。图片
 
 `Instance::string_model`、`record_model` 和 `touch_points_model` 返回共享模型。宿主可以通过 `RecordList::from_model` 包装已有的记录模型，再用 `Instance::set` 绑定到可写属性，保留模型和行身份。
 
+### 逐句调试 .xr
+
+更新 XRack 扩展和预览宿主后，打开 [计数器](../examples/counter/counter.xr)，在「加一」按钮的 `clicked` 语句所在行设置编辑器断点。运行 **XRack: Debug Preview**，在预览里点击「加一」。调试器会停在赋值前，**Variables** 里的 **Cached component properties** 会显示当前的 `count`。
+
+- **Continue** 运行到下一个断点。**Step Over** 执行当前语句，停在同一调用或调用者的下一条语句。
+- **Step Into** 可进入被调用的 XR 回调或函数。**Step Out** 运行到调用者的下一条语句。回调结束后预览会刷新画面。
+- **Call Stack** 可跳到 XR 调用位置。最内层调用的 **Locals** 显示已初始化的局部变量和参数。查看属性只读取缓存，界面绑定仍按原来的时机求值。
+
+调试预览通过解释器执行启动时的编辑缓冲区。编辑后重新启动调试以使用新的源码位置。调试支持回调和函数内的可执行语句，包括分支及循环，断点按源码行设置。宿主 Rust 逻辑继续通过 CodeLLDB 调试。
+
 ### 预览 3D 场景
 
 打开 [解谜场景](../examples/puzzle3d/puzzle.xr) 并启动实时预览，在视口内拖动绕视、滚轮缩放、点击选择物体。运行仓库任务 **XRack: Play 3D Puzzle** 可启动原生窗口，再用 **XRack: Sync Editor to Running App** 修改运行中的灯光和布局。[解谜示例说明](../examples/puzzle3d/README.md)
@@ -54,6 +68,12 @@ Rust 宿主可用 `xrack_interpreter::load_mlir_file` 加载文本 MLIR。图片
 ## 3D 视口统计
 
 在 VS Code 预览工具栏点击 **3D Stats**，可查看当帧各个视口的输出尺寸、光栅尺寸和采样数，以及网格绘制、顶点引用、粒子、阴影、捕获、深度预通道和透明合成等计数。视口用声明 ID 或场景路径标识。复用的纹理和仅重做显示处理的视口会标出各自的状态。面板显示 CPU 录制耗时。支持时间戳查询的设备也会异步回读实际完成的 GPU 通道时间，逐视口显示通道次数和耗时总和。GPU 数据带有独立的帧号，可对应较早的一帧。动态预览的后续帧会随画面更新这些数据，再点一次 **3D Stats** 可关闭采样。
+
+面板的绘制调用、顶点或索引引用数以及渲染、计算通道数来自 CPU 侧的命令录制，在 GPU 时间戳不可用时也有数据。计数覆盖视口内的阴影、捕获和后处理。执行原生渲染扩展时，面板提示其直接记录的命令可能没有计入。
+
+面板还会显示共享的 3D 网格、纹理、保留视口和管线缓存。资源统计按秒刷新并带独立帧号，应用请求指定采样序号时会立即在该帧结束时取样。支持分配器报告的后端同时显示设备级已用和保留字节。
+
+提交帧和实际呈现帧分别显示每秒帧数、最近间隔和一秒内最大间隔。普通预览显示渲染器的提交帧。macOS 原生窗口可用 `XRACK_PROFILE_PRESENT=1` 启动，Metal 回调拿到的实际呈现帧会带独立帧号。
 
 以 `XRACK_PROFILE_UI=1` 启动的实时附加应用也会提供当前窗口的视口统计，附加面板显示同一组字段。MCP 的 `get_update_profile` 也包含 `viewportStatistics`。CPU 录制耗时覆盖命令录制区间。GPU 总和覆盖已采样的 3D 渲染和计算通道。最终的 2D 合成和呈现属于其它阶段，Live Attach 的呈现反馈单独显示。每帧最多收集 64 条视口记录与 512 对通道时间戳，三个读回槽全忙时跳过当帧的 GPU 采样。
 
@@ -104,6 +124,8 @@ bazel test //tests:ui_replay_test
 XRACK_REPLAY_FILE=/absolute/path/recording.json \
   bazel run //tests:ui_replay_test -- replay_recorded_actions
 ```
+
+要把同一源码版本里的点击和填值变成可独立运行的测试，在 Attach 面板点 **Save UI Test**。选定保存位置后，可以为生成的 `.xrtest` 加上公开属性或焦点断言。打开测试文件并运行 **XRack: Run UI Test**，输出面板会显示通过的步骤数和首个失败的现场。带热重载步骤的录制仍可用 **Copy Recording** 导出供专用回放使用。参见 [声明式 UI 测试](testing.md#声明式-ui-测试)。
 
 ### 回放异步搜索场景
 

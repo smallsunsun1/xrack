@@ -7,6 +7,7 @@ use std::{
     rc::Weak,
 };
 use xrack_runtime::ItemKind;
+use xrack_runtime::scene3d::SceneModel;
 use xrack_runtime::{
     Brush, CallbackSlot, Component, ComponentLifetime, ControlAction, DragEvent, EffectfulCallback,
     EventResult, FocusEvent, GradientStop, ImagePlaybackSlot, InputProperty, InputRoute, Length,
@@ -911,6 +912,20 @@ impl Instance {
         let slot = Rc::default();
         loaders.insert(owner.into(), Rc::clone(&slot));
         slot
+    }
+
+    fn mounted_loader_scene(&self, owner: &str, index: usize) -> Option<Arc<SceneModel>> {
+        let state = self.loader_slot(owner).read_mounted::<RepeatState>(index)?;
+        let loader = self.definition().root.find_key(owner)?;
+        let (element, repeat) = loader.children.iter().find_map(|element| {
+            let repeat = element.repeat.as_ref()?;
+            (repeat.loader.as_ref()?.1 == index).then_some((element, repeat))
+        })?;
+        let key = xrack_runtime::ListModel::row_key(&1i64, 0);
+        let row = self
+            .capture_result(state.row(self, repeat, 0, key, false))
+            .flatten()?;
+        row.children().get(&element.key)?.exported_scene3d()
     }
 
     pub(crate) fn repeat_state(&self, template: &Element) -> Rc<RepeatState> {
@@ -1842,6 +1857,12 @@ impl Instance {
         args: &[Value],
         slot: Option<&CallbackSlot<CallbackBinding>>,
     ) -> Result<Option<Value>> {
+        let _frame = self.program().debugger.as_ref().map(|debugger| {
+            debugger.enter(
+                &self.0.name,
+                function.debug_name.as_deref().unwrap_or("callback"),
+            )
+        });
         if slot.is_none()
             && (args.len() != function.parameters.len()
                 || !args
@@ -1882,7 +1903,31 @@ impl Instance {
         let mut locals = std::borrow::Cow::Borrowed(args);
         for statement in body {
             let args = locals.as_ref();
+            let statement = match statement {
+                Statement::Located(located) => {
+                    if let Some(debugger) = &self.program().debugger {
+                        debugger.before(located, args, || {
+                            self.0
+                                .values
+                                .iter()
+                                .filter(|(member, _)| member.owner == "root")
+                                .take(128)
+                                .map(|(member, property)| {
+                                    let value = property
+                                        .cached_value()
+                                        .as_ref()
+                                        .map_or_else(|| "<not cached>".into(), debugger::describe);
+                                    (member.name.clone(), value)
+                                })
+                                .collect()
+                        });
+                    }
+                    &located.statement
+                }
+                statement => statement,
+            };
             match statement {
+                Statement::Located(_) => unreachable!("locations wrap a single statement"),
                 Statement::Local(expression) => {
                     let value = self.evaluate(expression, args)?;
                     locals.to_mut().push(value);
@@ -2284,6 +2329,22 @@ impl Instance {
                 self.loader_slot(target)
                     .is_mounted(self.int_argument(selection, args)?),
             )),
+            LoaderExternalScene(target, source) => {
+                let Value::String(source) = self.evaluate(source, args)? else {
+                    return Err(evaluation("expected Loader source URL"));
+                };
+                Ok(Value::SceneObjects(
+                    self.external_loader(target)
+                        .scene_model(&source)
+                        .unwrap_or_default(),
+                ))
+            }
+            LoaderScene(target, selection) => {
+                let model = usize::try_from(self.int_argument(selection, args)?)
+                    .ok()
+                    .and_then(|index| self.mounted_loader_scene(target, index));
+                Ok(Value::SceneObjects(model.unwrap_or_default()))
+            }
             StackRead(target, read) => Ok(crate::stack::read(
                 self.stack_snapshot_by_key(target)?.as_ref(),
                 read,
@@ -3906,6 +3967,18 @@ impl Instance {
                     name,
                     Value::SceneFogVolumes(xrack_runtime::scene3d::record_fog_volumes(&model)),
                 );
+            } else if name == "preload-textures" {
+                let Value::RecordList(model) = value else {
+                    return Err(evaluation("expected a texture preload record list"));
+                };
+                node.properties.insert(
+                    name,
+                    Value::ScenePreloadTextures(
+                        xrack_runtime::scene_effect::record_preload_textures(&model, &|key| {
+                            self.program().scene_assets.textures.get(key).cloned()
+                        }),
+                    ),
+                );
             } else if node.kind == ItemKind::SceneView3D && name == "scene-captures" {
                 let Value::RecordList(model) = value else {
                     return Err(evaluation("expected a scene capture record list"));
@@ -3922,6 +3995,7 @@ impl Instance {
                                 .get(key)
                                 .cloned()
                         },
+                        |key| self.program().scene_assets.environments.get(key).cloned(),
                     )),
                 );
             } else if node.kind == ItemKind::SceneView3D && name == "scene-effects" {
@@ -4138,11 +4212,23 @@ impl Instance {
                 Some(Value::Int(value)) => value,
                 _ => 1,
             };
+            let spatial = if self.binding_value(effect, "spatial")? == Some(Value::Bool(true)) {
+                let mut settings = xrack_runtime::SoundSpatial::default();
+                for (name, _) in xrack_syntax::builtins::SOUND_SPATIAL_FIELDS {
+                    if let Some(value) = self.binding_value(effect, name)? {
+                        settings.set_binding(name, value);
+                    }
+                }
+                Some(settings.stereo_gains())
+            } else {
+                None
+            };
             let file = effect.media_source_file.as_deref().unwrap_or_default();
             registrations.sound_effects.push(
                 self.media_slot(&effect.key)
                     .sound_effect(file, &source, volume, muted)
-                    .with_sound_loops(loops),
+                    .with_sound_loops(loops)
+                    .with_sound_spatial(spatial),
             );
         }
         for timer in &element.timers {
@@ -5947,6 +6033,18 @@ impl Element {
 }
 
 impl Component for Instance {
+    fn exported_scene3d(&self) -> Option<Arc<SceneModel>> {
+        let member = Member::root("scene");
+        let property = self.definition().properties.get(&member)?;
+        if !property.public || property.ty != ValueType::SceneModel3D {
+            return None;
+        }
+        match self.capture_result(self.read(&member))? {
+            Value::SceneObjects(scene) => Some(scene),
+            _ => None,
+        }
+    }
+
     fn set_locale_context(&self, context: xrack_runtime::LocaleContext) {
         self.0.locale.set_context(context);
     }
@@ -8093,6 +8191,9 @@ fn geometry_function(
                 _ => return Err(evaluation("expected string keys for the repeated scene")),
             };
             Value::SceneObjects(fragment.repeat_fragment(&keys, placements))
+        }
+        (RepeatRows3D, [Value::SceneObjects(fragment), Value::RecordList(rows)]) => {
+            Value::SceneObjects(program.scene_projections.repeat_record_rows(fragment, rows))
         }
         (Prepare3D, [Value::RecordList(records)]) => {
             Value::SceneObjects(program.prepare_scene(records, true))

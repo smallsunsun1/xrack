@@ -196,11 +196,7 @@ pub(crate) fn signature_help(
         let Some(member) = symbols.callback_declaration(symbol.site.as_ref()) else {
             continue;
         };
-        let mut label = format!("{name}({})", member.parameter_labels.join(", "));
-        if let Some(result) = &member.return_label {
-            label.push_str(" -> ");
-            label.push_str(result);
-        }
+        let label = member.signature(name);
         let parameters: Vec<_> = member
             .parameter_labels
             .iter()
@@ -261,7 +257,7 @@ pub(crate) fn query(
         && let Some(target) =
             super::imports::scene_light_scope_definition(&source, &tokens, cursor, uri)
                 .or_else(|| {
-                    super::imports::scene_particle_parent_definition(&source, &tokens, cursor, uri)
+                    super::imports::scene_attachment_definition(&source, &tokens, cursor, uri)
                 })
                 .or_else(|| {
                     super::imports::scene_particle_emitter_definition(&source, &tokens, cursor, uri)
@@ -998,7 +994,7 @@ impl<'a, 'w> Symbols<'a, 'w> {
         .or_else(|| xrack_ir::semantic::text_command_property(kind, name).then_some(Type::Bool))
         .or_else(|| xrack_ir::semantic::media_object_read_type(kind, name))
         .or_else(|| builtins::mesh_loader_output_type(kind, name))
-        .or_else(|| (kind == "Loader" && name == "status").then_some(Type::String))
+        .or_else(|| builtins::loader_output_type(kind, name))
         .or_else(|| {
             builtins::text_submission_editor(kind).then_some(())?;
             match name {

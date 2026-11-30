@@ -73,6 +73,9 @@ macro_rules! read_member {
     (RenderStats3D, $input:ident, work) => {
         $input.work.clone()
     };
+    (RenderStats3D, $input:ident, graphics_backend) => {
+        $input.graphics_backend.clone()
+    };
     (Hit3D, $input:ident, object_id) => {
         $input.object_id.clone()
     };

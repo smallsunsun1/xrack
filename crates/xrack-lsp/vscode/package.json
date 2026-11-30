@@ -27,6 +27,42 @@
     }
   },
   "contributes": {
+    "breakpoints": [
+      {
+        "language": "xrack"
+      }
+    ],
+    "debuggers": [
+      {
+        "type": "xrack",
+        "label": "XRack Preview",
+        "languages": ["xrack"],
+        "configurationAttributes": {
+          "launch": {
+            "required": ["program"],
+            "properties": {
+              "program": {
+                "type": "string",
+                "description": "The .xr file to debug in the preview.",
+                "default": "${file}"
+              },
+              "component": {
+                "type": "string",
+                "description": "The component to preview."
+              }
+            }
+          }
+        },
+        "initialConfigurations": [
+          {
+            "type": "xrack",
+            "request": "launch",
+            "name": "XRack: Debug Preview",
+            "program": "${file}"
+          }
+        ]
+      }
+    ],
     "languages": [
       {
         "id": "xrack",
@@ -60,6 +96,14 @@
         }
       },
       {
+        "command": "xrack.runUiTest",
+        "title": "XRack: Run UI Test"
+      },
+      {
+        "command": "xrack.debugPreview",
+        "title": "XRack: Debug Preview"
+      },
+      {
         "command": "xrack.attachRunningApp",
         "title": "XRack: Attach to Running App"
       },
@@ -83,7 +127,8 @@
     },
     "configurationDefaults": {
       "[xrack]": {
-        "editor.semanticHighlighting.enabled": true
+        "editor.semanticHighlighting.enabled": true,
+        "editor.wordBasedSuggestions": "off"
       }
     },
     "semanticTokenScopes": [

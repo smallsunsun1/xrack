@@ -22,11 +22,28 @@ struct Composite {
     @builtin(frag_depth) depth: f32,
 }
 
+struct CaptureSample {
+    color: vec4<f32>,
+    depth: f32,
+    raw_depth: f32,
+}
+
+struct NamedColor {
+    @location(3) captured_depth: f32,
+    @location(4) color: vec4<f32>,
+    @builtin(frag_depth) depth: f32,
+}
+
+struct NamedGeometry {
+    @location(3) captured_depth: f32,
+    @builtin(frag_depth) depth: f32,
+}
+
 fn pixel(uv: vec2<f32>, size: vec2<u32>) -> vec2<u32> {
     return min(vec2<u32>(uv * vec2<f32>(size)), size - 1u);
 }
 
-fn source_pixel(vertex: Vertex) -> Composite {
+fn source_pixel(vertex: Vertex) -> CaptureSample {
     // A capture uses the stable camera. Match a jittered viewport sample to
     // the same ray, without modifying the camera-space depth value.
     let uv = vertex.uv + uv_offset;
@@ -35,27 +52,44 @@ fn source_pixel(vertex: Vertex) -> Composite {
     }
     let clear_depth = select(1.0, 0.0, REVERSE_DEVICE_DEPTH);
     var depth = clear_depth;
+    var raw_depth = select(-1.0, -2.0, REVERSE_DEVICE_DEPTH);
     if HAS_DEPTH {
-        depth = xr_capture_depth_value(
-            textureLoad(capture_depth, pixel(uv, textureDimensions(capture_depth)), 0).r,
-        );
+        raw_depth = textureLoad(capture_depth, pixel(uv, textureDimensions(capture_depth)), 0).r;
+        depth = xr_capture_depth_value(raw_depth);
     }
     var color = vec4(0.0);
     if HAS_COLOR {
         color = textureLoad(capture_color, pixel(uv, textureDimensions(capture_color)), 0);
     }
-    if depth == clear_depth && color.a == 0.0 {
+    if !HAS_DEPTH && color.a == 0.0 {
         discard;
     }
-    return Composite(color, depth);
+    return CaptureSample(color, depth, raw_depth);
 }
 
 @fragment
 fn composite(vertex: Vertex) -> Composite {
-    return source_pixel(vertex);
+    let input = source_pixel(vertex);
+    let clear_depth = select(1.0, 0.0, REVERSE_DEVICE_DEPTH);
+    if input.depth == clear_depth && input.color.a == 0.0 {
+        discard;
+    }
+    return Composite(input.color, input.depth);
 }
 
 @fragment
-fn composite_named_color(vertex: Vertex) -> @location(4) vec4<f32> {
-    return source_pixel(vertex).color;
+fn composite_named_color(vertex: Vertex) -> NamedColor {
+    let input = source_pixel(vertex);
+    return NamedColor(input.raw_depth, input.color, input.depth);
+}
+
+@fragment
+fn composite_named_geometry(vertex: Vertex) -> NamedGeometry {
+    let input = source_pixel(vertex);
+    return NamedGeometry(input.raw_depth, input.depth);
+}
+
+@fragment
+fn composite_named_data(vertex: Vertex) -> @builtin(frag_depth) f32 {
+    return source_pixel(vertex).depth;
 }

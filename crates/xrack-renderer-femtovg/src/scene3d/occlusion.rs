@@ -6,12 +6,17 @@ use std::{
 
 use xrack_runtime::{
     Node,
+    scene_effect::CaptureRenderables,
     scene3d::{SceneCamera, SceneObject, SceneVisibility},
 };
 
 use super::{
-    DEPTH_FORMAT, append_floats, attachment_view, buffer, deform::DeformationBinding,
-    depth::DepthPipelines, instances::InstanceSet, screen_depth,
+    DEPTH_FORMAT, append_floats, attachment_view, buffer,
+    deform::DeformationBinding,
+    depth::DepthPipelines,
+    instances::InstanceSet,
+    item_textures::{ItemTextureVersions, ItemTextureViews, depth_item_versions},
+    screen_depth,
 };
 
 const AO_HEADER_BYTES: u64 = 16;
@@ -61,7 +66,8 @@ pub(super) struct OcclusionSource<'a> {
     pub visibility: Option<&'a Arc<SceneVisibility>>,
     pub objects: &'a Arc<[SceneObject]>,
     pub deformation: &'a [Option<DeformationBinding>],
-    pub item_revision: u64,
+    pub items: &'a ItemTextureViews,
+    pub renderables: CaptureRenderables,
 }
 
 impl OcclusionSource<'_> {
@@ -113,7 +119,8 @@ struct Entry {
     objects: Arc<[SceneObject]>,
     visibility: Option<Arc<SceneVisibility>>,
     pose_groups: Vec<(u32, wgpu::BindGroup)>,
-    item_revision: u64,
+    items: ItemTextureVersions,
+    renderables: CaptureRenderables,
     camera: SceneCamera,
     parameters: [f32; 2],
     size: [u32; 2],
@@ -160,20 +167,21 @@ impl AmbientOcclusion {
         }
         let map_bytes = bytes(size);
         let parameters = [settings.radius, settings.bias];
-        let item_revision = if source.item_revision != 0
-            && source.objects.iter().enumerate().any(|(index, object)| {
+        let meshes = source
+            .objects
+            .iter()
+            .enumerate()
+            .filter_map(|(index, object)| {
                 source
                     .visibility
                     .is_none_or(|visible| visible.contains(index as u32))
-                    && super::mesh_samples_item_alpha(&object.mesh)
-            }) {
-            source.item_revision
-        } else {
-            0
-        };
+                    .then_some(&object.mesh)
+            });
+        let items = depth_item_versions(source.items, meshes, source.renderables);
         let hit = self.entries.iter().position(|entry| {
             entry.size == size
-                && entry.item_revision == item_revision
+                && entry.items == items
+                && entry.renderables == source.renderables
                 && entry.camera.same_frustum(&camera)
                 && entry.visibility.as_deref() == source.visibility.map(Arc::as_ref)
                 && (entry.source.as_ptr() == Arc::as_ptr(source.instances)
@@ -223,7 +231,8 @@ impl AmbientOcclusion {
                     .pose_groups()
                     .map(|(slot, group)| (slot, group.clone()))
                     .collect(),
-                item_revision,
+                items,
+                renderables: source.renderables,
                 camera,
                 parameters,
                 size,

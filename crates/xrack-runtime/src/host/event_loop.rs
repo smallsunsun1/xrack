@@ -10,7 +10,23 @@ use std::{
 
 type UiCallback = Box<dyn FnOnce() + Send>;
 type Post = dyn Fn(UiCallback) -> Result<(), EventLoopError> + Send + Sync;
-static EVENT_LOOP: Mutex<Option<Arc<Post>>> = Mutex::new(None);
+
+struct RegisteredEventLoop {
+    owner: ThreadId,
+    post: Arc<Post>,
+}
+
+static EVENT_LOOP: Mutex<Option<RegisteredEventLoop>> = Mutex::new(None);
+
+/// Whether the currently registered event loop owns this thread.
+#[doc(hidden)]
+pub fn event_loop_is_current_thread() -> bool {
+    EVENT_LOOP
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .is_some_and(|event_loop| event_loop.owner == thread::current().id())
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum EventLoopError {
@@ -32,7 +48,8 @@ pub fn invoke_from_event_loop(
     let post = EVENT_LOOP
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone();
+        .as_ref()
+        .map(|event_loop| event_loop.post.clone());
     post.ok_or(EventLoopError::NotRunning)?(Box::new(callback))
 }
 
@@ -50,7 +67,10 @@ impl EventLoopRegistration {
         if active.is_some() {
             return Err(EventLoopError::AlreadyRunning);
         }
-        *active = Some(Arc::new(post));
+        *active = Some(RegisteredEventLoop {
+            owner: thread::current().id(),
+            post: Arc::new(post),
+        });
         Ok(Self(()))
     }
 }
@@ -185,6 +205,7 @@ mod tests {
             send.send(callback).map_err(|_| EventLoopError::NotRunning)
         })
         .unwrap();
+        assert!(event_loop_is_current_thread());
         let ui_thread = thread::current().id();
         let state = Rc::new(ComponentState::default());
         let weak = WeakComponent::new(&state, &state.lifetime, |state| state);
@@ -194,6 +215,7 @@ mod tests {
         let (done, observed) = mpsc::channel();
 
         thread::spawn(move || {
+            assert!(!event_loop_is_current_thread());
             assert!(weak.upgrade().is_none());
             invoke_from_event_loop(move || done.send(thread::current().id()).unwrap()).unwrap();
             weak.upgrade_in_event_loop(move |state| {

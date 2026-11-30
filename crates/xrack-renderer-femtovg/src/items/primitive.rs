@@ -5,11 +5,20 @@ use crate::{
 use femtovg::{ImageFlags, ImageInfo, PixelFormat};
 use std::{
     cell::RefCell,
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     rc::{Rc, Weak},
 };
 use xrack_runtime::{Color as UiColor, ImageAsset, ImageFit};
 use xrack_runtime::{Value, ViewportRenderWork, scene_effect::SceneScissor, scene3d::SceneCamera};
+
+pub(crate) enum SceneOutput<'a> {
+    Paint,
+    Export {
+        color: bool,
+        reads: &'a BTreeSet<xrack_runtime::scene_effect::CaptureRead>,
+        captures: &'a mut crate::scene3d::color_capture::CaptureViews,
+    },
+}
 
 pub(crate) fn scene_view_content(
     node: &Node,
@@ -172,7 +181,14 @@ fn register(name: String, source: Source) -> Result<PaintRegistration, String> {
 /// Drawable content in paint order within the current canvas transform and clip.
 pub(crate) enum Primitive<'a> {
     Rectangle(rectangle::Solid),
+    OpacityBackground(rectangle::Solid),
     FillRect(Rect, Color),
+    RoundedSurface {
+        bounds: Rect,
+        clip: Rect,
+        radii: [f32; 4],
+        tint: Color,
+    },
     Shape {
         points: &'a [Point],
         stroke_width: Option<f32>,
@@ -209,10 +225,15 @@ pub(crate) enum Primitive<'a> {
     },
     Label {
         node: &'a Node,
-        layout: &'a LayoutNode,
+        bounds: Rect,
+        direction: Option<xrack_runtime::LayoutDirection>,
         clip: Rect,
+        rounded_clip: Option<xrack_layout::RoundedClip>,
         tint: UiColor,
         scale: f32,
+        // Atlas captures may supply a slot that is disjoint from other slots
+        // in this display list. Ordinary labels have no such guarantee.
+        capture_slot: Option<usize>,
     },
     Native {
         bounds: Rect,
@@ -226,9 +247,21 @@ impl Renderer {
         xrack_runtime::update_profile::draw_primitive();
         match primitive {
             Primitive::Rectangle(rectangle) => rectangle.draw(&mut self.canvas),
+            Primitive::OpacityBackground(background) => {
+                background.draw_capture_background(&mut self.canvas)
+            }
             Primitive::FillRect(bounds, color) => {
                 fill_rect(&mut self.canvas, bounds, &Paint::color(color))
             }
+            Primitive::RoundedSurface {
+                bounds,
+                clip,
+                radii,
+                tint,
+            } => self.paint_group(clip, 1.0, |renderer| {
+                rectangle::fill_surface(&mut renderer.canvas, bounds, radii, Paint::color(tint));
+                Ok(())
+            })?,
             Primitive::Shape {
                 points,
                 stroke_width,
@@ -263,8 +296,22 @@ impl Renderer {
                 presentation,
                 colorize,
                 scale,
-                ..
+                quad,
             } => {
+                if let Some(crate::image::QuadBounds::Antialiased { clip, opacity, .. }) = quad
+                    && opacity < 1.0
+                {
+                    return self.paint_group(clip, opacity, |renderer| {
+                        renderer.images.draw(
+                            &mut renderer.canvas,
+                            &asset,
+                            bounds,
+                            scale,
+                            presentation,
+                            colorize,
+                        )
+                    });
+                }
                 if let Some(clip) = clip {
                     self.canvas.save();
                     self.canvas
@@ -352,14 +399,24 @@ impl Renderer {
             }
             Primitive::Label {
                 node,
-                layout,
+                bounds,
+                direction,
                 clip,
+                rounded_clip,
                 tint,
                 scale,
+                ..
             } => {
-                self.paint_group(clip, 1.0, |renderer| {
-                    renderer.paint_label(node, layout, tint, scale)
-                })?;
+                let draw = |renderer: &mut Self| {
+                    renderer.paint_group(clip, 1.0, |renderer| {
+                        renderer.paint_label_at(node, bounds, direction, tint, scale)
+                    })
+                };
+                if let Some(shape) = rounded_clip {
+                    self.with_rounded_clip(shape, draw)?;
+                } else {
+                    draw(self)?;
+                }
             }
             Primitive::Native {
                 bounds,
@@ -642,6 +699,7 @@ impl Renderer {
             generation: self.scene_generation,
             scope,
             id: node.element_id(),
+            capture: None,
             logical_size: [content.width, content.height],
             revision: node.int("scene-effect-history-revision").unwrap_or(0),
         };
@@ -667,12 +725,13 @@ impl Renderer {
             self.rectangle_batches.upload(&mut self.canvas)?;
             self.submit_canvas(&target);
             let view = target.create_view(&Default::default());
-            let _gpu_scope = recording.as_ref().and_then(|recording| {
+            let _gpu_scope = recording.as_ref().map(|recording| {
                 self.viewport_gpu_timing.enter(
                     &self.device,
                     effect_owner.path,
                     effect_owner.id,
                     &recording.samples,
+                    &recording.commands,
                 )
             });
             let encoder = native_encoder(&mut self.custom_encoder, &self.device);
@@ -713,7 +772,7 @@ impl Renderer {
             effect_owner,
             size,
             pixel_scale,
-            false,
+            SceneOutput::Paint,
         )? {
             self.scene_texture_sizes.record(
                 node,
@@ -735,7 +794,7 @@ impl Renderer {
         effect_owner: crate::scene3d::effect_history::Owner<'_>,
         size: crate::scene3d::retained_view::ViewSize,
         pixel_scale: f32,
-        export: bool,
+        output_mode: SceneOutput<'_>,
     ) -> Result<Option<crate::scene3d::retained_view::ViewOutput>, String> {
         use crate::scene3d::retained_view::{Sampling, ViewInputs, ViewOutput, ViewTexture};
 
@@ -747,18 +806,20 @@ impl Renderer {
             self.device.limits().max_texture_dimension_2d,
         )?;
         let recording = self.scene3d.begin_viewport_recording(node);
-        let _gpu_scope = recording.as_ref().and_then(|recording| {
+        let _gpu_scope = recording.as_ref().map(|recording| {
             self.viewport_gpu_timing.enter(
                 &self.device,
                 effect_owner.path,
                 effect_owner.id,
                 &recording.samples,
+                &recording.commands,
             )
         });
         let feedback = crate::scene3d::has_effect_history(node);
         let animate_feedback = feedback && node.boolean("scene-effect-animate", false);
         self.needs_redraw |= animate_feedback;
         let internal_passes = !node.scene_internal_passes_disabled();
+        let original_node = node;
         let prepared_sky = if internal_passes
             && camera.is_some()
             && matches!(
@@ -777,7 +838,8 @@ impl Renderer {
             None
         };
         let node = prepared_sky.as_ref().unwrap_or(node);
-        let reflections = if internal_passes
+        let no_reads = BTreeSet::new();
+        let mut reflections = if internal_passes
             && crate::scene3d::has_scene_reflections(node)
             && let Some(camera) = camera
         {
@@ -788,17 +850,62 @@ impl Renderer {
                 (effect_owner, size.pixels),
                 camera,
                 context,
+                match &output_mode {
+                    SceneOutput::Paint => &no_reads,
+                    SceneOutput::Export { reads, .. } => reads,
+                },
             )
         } else {
             crate::scene3d::ReflectionFrame::default()
         };
         self.needs_redraw |= reflections.needs_redraw;
+        let export = match output_mode {
+            SceneOutput::Paint => false,
+            SceneOutput::Export {
+                color,
+                reads,
+                captures,
+            } => {
+                if !reads.is_empty() {
+                    let encoder = native_encoder(&mut self.custom_encoder, &self.device);
+                    *captures = self.scene3d.prepare_capture_exports(
+                        node,
+                        (&self.device, &self.queue, encoder),
+                        (effect_owner, size.pixels, camera, context),
+                        &mut reflections,
+                        reads,
+                    );
+                }
+                if !color {
+                    self.scene3d.finish_viewport_recording(
+                        recording,
+                        effect_owner,
+                        ViewportRenderWork::Offscreen,
+                        size.pixels,
+                    );
+                    return Ok(None);
+                }
+                true
+            }
+        };
+        let capture_history = crate::scene3d::has_capture_history(node);
+        let animate_captures = capture_history
+            && node.boolean("scene-effect-animate", false)
+            && self.scene3d.animate_view_captures(
+                node,
+                &self.device,
+                (size.pixels, camera),
+                &mut reflections.captures,
+            );
         let cubes = reflections.cubes;
         self.scene3d.visit_viewport(effect_owner, node, feedback);
         let sampling = camera
             .filter(|_| internal_passes)
             .map_or_else(Sampling::default, |_| Sampling::from_node(node))
-            .with_feedback(feedback, animate_feedback);
+            .with_feedback(
+                feedback || capture_history,
+                animate_feedback || animate_captures,
+            );
         let owner = (
             effect_owner.path,
             effect_owner.generation,
@@ -807,6 +914,31 @@ impl Renderer {
         self.viewport_textures
             .clear_disabled_temporal(owner, sampling);
         let cached = if export || sampling.is_active() || node.boolean("cache-rendering", false) {
+            self.scene3d.prepare_view_capture_extensions(
+                node,
+                &self.device,
+                (size.pixels, camera),
+                &mut reflections.captures,
+            );
+            let main_extensions = node
+                .strings("render-extensions")
+                .iter()
+                .map(String::as_str)
+                .filter(|_| internal_passes);
+            let capture_extensions = reflections.captures.extension_inputs();
+            let extensions =
+                self.scene_extensions.selected(main_extensions.chain(
+                    capture_extensions.flat_map(|(_, names)| names.iter().map(String::as_str)),
+                ));
+            let redraws = &self.scene3d.extension_redraws;
+            let extension_redraw = redraws.requested(effect_owner)
+                || (redraws.active()
+                    && reflections.captures.extension_inputs().any(|(capture, _)| {
+                        redraws.requested(crate::scene3d::effect_history::Owner {
+                            capture: Some(capture),
+                            ..effect_owner
+                        })
+                    }));
             let automatic_camera = if node.boolean("auto-camera", false)
                 && node.text("camera").is_none_or(str::is_empty)
                 && let Some(Value::SceneObjects(model)) = node.properties.get("model")
@@ -827,10 +959,11 @@ impl Renderer {
                             .and_then(Option::as_ref)
                             .map_or(0, |cube| cube.revision)
                     }),
-                    items: self.scene3d.item_texture_revision(node),
+                    items: self.scene3d.viewport_item_versions(node, &self.device),
+                    extensions,
                     automatic_camera,
                 },
-                sampling,
+                (sampling, extension_redraw),
             );
             self.scene3d.stats.viewport_cache_allocations = self.viewport_textures.allocations;
             target
@@ -839,6 +972,9 @@ impl Renderer {
         };
         let (output, sample) = match cached {
             Some(ViewTexture::Ready(output)) => {
+                if capture_history {
+                    self.scene3d.keep_view_capture_history(effect_owner, node);
+                }
                 self.scene3d.stats.viewport_cache_hits =
                     self.scene3d.stats.viewport_cache_hits.saturating_add(1);
                 self.scene3d.finish_viewport_recording(
@@ -852,7 +988,7 @@ impl Renderer {
             Some(ViewTexture::Reprocess(output, frame)) => {
                 let view = output.attachment();
                 let encoder = native_encoder(&mut self.custom_encoder, &self.device);
-                self.scene3d.reprocess_display(
+                let updated = self.scene3d.reprocess_display(
                     node,
                     &mut GpuPaintContext {
                         paint: context,
@@ -865,6 +1001,9 @@ impl Renderer {
                     &self.queue,
                     &frame,
                 );
+                if let Some(updated) = updated {
+                    self.viewport_textures.keep_display_frame(&output, updated);
+                }
                 self.scene3d.finish_viewport_recording(
                     recording,
                     effect_owner,
@@ -900,7 +1039,7 @@ impl Renderer {
         };
         let view = output.attachment();
         let encoder = native_encoder(&mut self.custom_encoder, &self.device);
-        let frame = self.scene3d.draw(
+        let (frame, extension_redraw) = self.scene3d.draw(
             node,
             GpuPaintContext {
                 paint: context,
@@ -919,6 +1058,11 @@ impl Renderer {
                 size.scissor,
             ),
         );
+        if extension_redraw {
+            self.scene3d
+                .extension_redraws
+                .request(effect_owner, original_node);
+        }
         if let Some(frame) = frame {
             self.viewport_textures.keep_display_frame(&output, frame);
         }

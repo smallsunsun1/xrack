@@ -69,6 +69,23 @@ pub struct ExternalLoader {
 }
 
 impl ExternalLoader {
+    pub fn scene_model(&self, source: &str) -> Option<std::sync::Arc<crate::scene3d::SceneModel>> {
+        if source.is_empty() || self.status.get(|| "loading") != "ready" {
+            return None;
+        }
+        let component = {
+            let current = self.current.try_borrow().ok()?;
+            let selection = current
+                .as_ref()
+                .filter(|selection| selection.source == source)?;
+            let Content::Ready(component, _) = &selection.content else {
+                return None;
+            };
+            Rc::clone(component)
+        };
+        component.try_borrow().ok()?.ui.exported_scene3d()
+    }
+
     pub fn item<T: 'static>(&self) -> Option<LoaderItem<T>> {
         let current = self.current.borrow();
         let Content::Ready(component, _) = &current.as_ref()?.content else {

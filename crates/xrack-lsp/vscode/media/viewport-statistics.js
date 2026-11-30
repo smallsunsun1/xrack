@@ -12,6 +12,13 @@ globalThis.formatViewportStatistics = function (report) {
             + (view.rasterSize ? ' · Raster ' + dimensions(view.rasterSize) + ' · ' + view.samples + '× sampling' : '');
         const drawing = (view.cpuRecordMicros / 1000).toFixed(2) + ' ms CPU recording'
             + ' · ' + view.meshDraws + ' mesh color draws · ' + view.meshVertices + ' vertex references';
+        const commands = Number.isFinite(view.drawCalls)
+            ? view.drawCalls.toLocaleString() + ' draw calls · '
+                + view.drawVertexReferences.toLocaleString() + ' vertex/index references\n'
+                + view.renderPasses + ' render passes · '
+                + view.computePasses + ' compute passes · ' + view.computeDispatches + ' dispatches'
+                + (view.commandsComplete === false ? ' · Native commands may be missing' : '')
+            : '';
         const workCounts = [
             [view.spriteDraws, 'sprite draws'],
             [view.shadowPasses, 'shadow passes'],
@@ -23,12 +30,54 @@ globalThis.formatViewportStatistics = function (report) {
             [view.meshUploadBytes, 'mesh upload bytes'],
             [view.linkedWorkingBytes, 'linked bytes'],
         ].filter(([count]) => count > 0).map(([count, label]) => count.toLocaleString() + ' ' + label);
-        return [name + ' · ' + (work[view.work] ?? view.work), size, drawing, workCounts.join(' · ')]
+        const particles = view.particles;
+        const particleWork = particles
+            ? 'Particles · ' + particles.candidates.toLocaleString() + ' / '
+                + particles.budget.toLocaleString() + ' candidates'
+                + ' · ' + particles.submitted.toLocaleString() + ' submitted'
+                + ' · ' + (particles.cpuPrepareMicros / 1000).toFixed(2) + ' ms CPU preparation'
+            : '';
+        const emitters = (particles?.emitters ?? []).map((emitter, index) =>
+            (emitter.id || 'Emitter ' + (index + 1)) + ' · ' + emitter.candidates.toLocaleString()
+            + ' / ' + emitter.limit.toLocaleString() + ' candidates');
+        return [name + ' · ' + (work[view.work] ?? view.work), size, commands, drawing, particleWork,
+            ...emitters, workCounts.join(' · ')]
             .filter(Boolean).join('\n');
     });
     if (lines.length) lines.unshift('CPU recording · frame ' + report.frame);
     else lines.push('No 3D viewport work in this frame');
     if (report.truncated) lines.push('Showing the first 64 viewport recordings');
+    if (report.frameTiming) {
+        const timing = (sample, event) => event + ' · frame ' + sample.frame
+            + ' · ' + sample.framesPerSecond + '/s'
+            + (sample.intervalMicros == null ? '' : ' · ' + (sample.intervalMicros / 1000).toFixed(2)
+                + ' ms interval · ' + (sample.maxIntervalMicros / 1000).toFixed(2) + ' ms max')
+            + (sample.truncated ? ' · Limited history' : '');
+        const cadence = [timing(report.frameTiming.submitted, 'Submitted frames')];
+        if (report.frameTiming.presented) {
+            cadence.push(timing(report.frameTiming.presented, 'Presented frames'));
+        }
+        lines.push(cadence.join('\n'));
+    }
+    if (report.resources) {
+        const resource = report.resources;
+        const bytes = number => number.toLocaleString() + ' B';
+        const cache = [
+            '3D resource caches · frame ' + resource.frame + ' · ' + resource.graphicsBackend,
+            'Meshes · ' + resource.meshBuffers + ' buffers · ' + bytes(resource.meshBytes),
+            'Textures · ' + resource.textures + ' textures · ' + bytes(resource.textureBytes),
+            'Packed maps · ' + bytes(resource.packedTextureBytes)
+                + ' · Retained views · ' + bytes(resource.viewportCacheBytes),
+            'Cached pipelines · ' + resource.sceneDrawPipelines + ' scene draw · '
+                + resource.effectPipelines + ' effect · ' + resource.skyComputePipelines + ' sky compute',
+        ];
+        const allocator = resource.deviceAllocator;
+        cache.push(allocator
+            ? 'Device allocator · ' + allocator.allocations.toLocaleString() + ' allocations · '
+                + bytes(allocator.allocatedBytes) + ' in use · ' + bytes(allocator.reservedBytes) + ' reserved'
+            : 'Device allocator report unavailable');
+        lines.push(cache.join('\n'));
+    }
     if (report.gpu?.views?.length) {
         const milliseconds = nanos => (nanos / 1_000_000).toFixed(3) + ' ms';
         lines.push('GPU pass times · frame ' + report.gpu.frame);

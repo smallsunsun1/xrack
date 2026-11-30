@@ -58,18 +58,25 @@ export component BoxDemo inherits Window {
 
 ## 按功能找示例
 
-下表中的目标可用 `bazel run //examples/puzzle3d:<目标>` 启动。在 VS Code 中也可以直接打开对应的 `.xr` 学习声明和绑定。
+下表中的 `play_*` 目标可用 `bazel run //examples/puzzle3d:<目标>` 启动。在 VS Code 中也可以直接打开对应的 `.xr` 学习声明和绑定。
 
 | 功能 | 示例源码 | Bazel 目标 |
 | --- | --- | --- |
 | 基础图元与拾取 | [primitive_meshes.xr](../examples/puzzle3d/primitive_meshes.xr) | `play_primitive_meshes` |
+| 随场景节点移动的坐标轴与三面网格 | [axis_grid.xr](../examples/puzzle3d/axis_grid.xr) | `play_axis_grid` |
 | 本地模型加载与点击拾取 | [declarative_mesh.xr](../examples/puzzle3d/declarative_mesh.xr) | `play_declarative_mesh` |
+| 按相机距离切换整棵子树 | [subtree_lod.xr](../examples/puzzle3d/subtree_lod.xr) | `play_subtree_lod` |
+| 子树 LOD 的声明式和导入灯光 | [subtree_lod_lights.xr](../examples/puzzle3d/subtree_lod_lights.xr) | `play_subtree_lod_lights` |
+| 子树 LOD 的粒子、跟随发射与力场 | [subtree_lod_particles.xr](../examples/puzzle3d/subtree_lod_particles.xr) | `play_subtree_lod_particles` |
+| 跟随节点和视口 LOD 的体积雾 | [subtree_lod_fog.xr](../examples/puzzle3d/subtree_lod_fog.xr) | `play_subtree_lod_fog` |
 | 2D / 3D 叠层 | [window_layers.xr](../examples/puzzle3d/window_layers.xr) | `play_window_layers` |
 | 视口输出作为纹理 | [viewport_texture.xr](../examples/puzzle3d/viewport_texture.xr) | `play_viewport_texture` |
+| 每个材质独立的 HDR 环境探针 | [material_probe.xr](../examples/puzzle3d/material_probe.xr) | `play_material_probe` |
 | 自定义 WGSL 材质 | [material_shader.xr](../examples/puzzle3d/material_shader.xr) | `play_material_shader` |
 | 命名渲染捕获 | [scene_capture.xr](../examples/puzzle3d/scene_capture.xr) | `play_scene_capture` |
 | 光照贴图 | [lightmaps.xr](../examples/puzzle3d/lightmaps.xr) | `play_lightmaps` |
 | 刚体关节 | [physics_joints.xr](../examples/puzzle3d/physics_joints.xr) | `play_physics_joints` |
+| 随场景节点变化的立体声音效 | [sound_effect.xr](../examples/sound_effect/sound_effect.xr) | `bazel run --config=media //examples/sound_effect -- --spatial` |
 | 粒子拖尾 | [particle_trails.xr](../examples/puzzle3d/particle_trails.xr) | `play_particle_trails` |
 
 [完整视口属性与材质参考](controls.md#sceneview3d) · [视口查询方法用法](controls.md#直接查询-sceneview3d) · [全部 3D 示例](../examples/puzzle3d/)

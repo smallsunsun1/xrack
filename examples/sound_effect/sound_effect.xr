@@ -58,3 +58,77 @@ export component SoundDemo inherits Window {
         }
     }
 }
+
+struct SoundMarker {
+    id: string, mesh: string, x: float, y: float, z: float,
+    scale-x: float, scale-y: float, scale-z: float, yaw: float, pitch: float, roll: float,
+    color: color, camera-kind: string,
+}
+
+export component SpatialSoundDemo inherits Window {
+    title: "XRack · Spatial sound";
+    width: 480px;
+    height: 310px;
+    background: #152136;
+
+    in-out property <float> emitter-x: -2.0;
+    in-out property <float> listener-x: 0.0;
+    in-out property <bool> listener-reversed: false;
+    in-out property <bool> spatial-enabled: true;
+    in-out property <bool> repeat-effect: false;
+    in-out property <string> attenuation: "linear";
+    out property <bool> sound-playing <- emitter-audio.playing;
+    out property <int> loops-remaining <- emitter-audio.loops-remaining;
+    callback start();
+    callback stop-sound();
+    start => { emitter-audio.play(); }
+    stop-sound => { emitter-audio.stop(); }
+
+    property <SoundMarker> marker: SoundMarker {
+        id: "", mesh: "primitive:sphere", x: 0, y: 0, z: 0,
+        scale-x: 0.45, scale-y: 0.45, scale-z: 0.45, yaw: 0, pitch: 0, roll: 0,
+        color: #d8e6ff, camera-kind: "",
+    };
+    property <scenemodel3d> stage <- Scene3D.prepare([
+        SoundMarker { id: "speaker", x: root.emitter-x, color: #ffae61, ..root.marker },
+        SoundMarker { id: "listener", x: root.listener-x,
+            mesh: "primitive:box", yaw: root.listener-reversed ? 180 : 0, color: #70cbed, ..root.marker },
+        SoundMarker { id: "camera", mesh: "", y: 3.5, z: 8, pitch: -23.6,
+            camera-kind: "perspective", ..root.marker },
+    ]);
+
+    emitter-audio := SoundEffect {
+        source: "click.wav";
+        volume: 0.65;
+        loops <- root.repeat-effect ? -1 : 2;
+        spatial <- root.spatial-enabled;
+        position <- Scene3D.map-position(
+            root.stage, "speaker", "", Point3D.new(0, 0, 0), Point3D.new(0, 0, 0));
+        listener-position <- Scene3D.map-position(
+            root.stage, "listener", "", Point3D.new(0, 0, 0), Point3D.new(0, 0, 0));
+        listener-right <- Scene3D.map-direction(
+            root.stage, "listener", "", Vector3D.new(1, 0, 0), Vector3D.new(1, 0, 0));
+        reference-distance: 1;
+        distance-cutoff: 9;
+        distance-model <- root.attenuation;
+    }
+
+    SceneView3D {
+        width: 480px; height: 177px; model <- root.stage; camera: "camera";
+        scene-grid: true; scene-grid-height: -0.5; scene-background: #22324a;
+        light-yaw: -30; light-elevation: 45;
+    }
+    HorizontalLayout {
+        x: 10px; y: 184px; width: 460px; height: 30px; spacing: 8px;
+        play-button := Button { text: "Play"; clicked => { root.start(); } }
+        stop-button := Button { text: "Stop"; clicked => { root.stop-sound(); } }
+        CheckBox { text: "Loop"; checked <-> root.repeat-effect; }
+        CheckBox { text: "Spatial"; checked <-> root.spatial-enabled; }
+        CheckBox { text: "Turn listener"; checked <-> root.listener-reversed; }
+    }
+    Label { x: 12px; y: 221px; height: 25px; text: "Source"; color: #ffae61; }
+    Slider { x: 90px; y: 220px; width: 375px; height: 28px; minimum: -4; maximum: 4; value <-> root.emitter-x; }
+    Label { x: 12px; y: 252px; height: 25px; text: "Listener"; color: #70cbed; }
+    Slider { x: 90px; y: 251px; width: 375px; height: 28px; minimum: -4; maximum: 4; value <-> root.listener-x; }
+    Label { x: 12px; y: 283px; height: 23px; text <- emitter-audio.error; }
+}

@@ -6,8 +6,8 @@ use super::{
 use crate::{
     Color, RecordValue, Value, Vector3D,
     scene3d::effect::{BufferInput, CaptureRead, ExternalTexture, record_buffer_inputs},
-    scene3d::lighting::linear_color,
     scene3d::material_shader::{MAX_TEXTURES, MaterialHooks},
+    scene3d::{EnvironmentProbe, lighting::linear_color},
 };
 use std::{
     io::Read,
@@ -259,16 +259,7 @@ impl MeshImage {
             return self.mips[0].get_or_init(|| basis.rgba(1..basis.level_count()));
         }
         self.mips[color.slot()].get_or_init(|| {
-            let decode = (color == TextureColorSpace::Srgb).then(|| {
-                std::array::from_fn(|index| {
-                    let value = index as f32 / 255.0;
-                    if value <= 0.04045 {
-                        value / 12.92
-                    } else {
-                        ((value + 0.055) / 1.055).powf(2.4)
-                    }
-                })
-            });
+            let decode = mip_color_decode(color);
             let mut chain = Vec::with_capacity(self.mip_byte_len());
             let mut previous_size = self.size;
             let mut previous_start = 0;
@@ -300,11 +291,37 @@ fn rgba_len([width, height]: [u32; 2]) -> usize {
     width as usize * height as usize * 4
 }
 
-fn mip_extents(size: [u32; 2]) -> impl Iterator<Item = [u32; 2]> {
+pub(super) fn mip_extents<const N: usize>(size: [u32; N]) -> impl Iterator<Item = [u32; N]> {
     std::iter::successors(Some(size), |&size| {
-        (size != [1, 1]).then(|| size.map(|side| (side / 2).max(1)))
+        (size != [1; N]).then(|| size.map(|side| (side / 2).max(1)))
     })
     .skip(1)
+}
+
+pub(super) fn mip_color_decode(color: TextureColorSpace) -> Option<[f32; 256]> {
+    (color == TextureColorSpace::Srgb).then(|| {
+        std::array::from_fn(|index| {
+            let value = index as f32 / 255.0;
+            if value <= 0.04045 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        })
+    })
+}
+
+pub(super) fn mip_encode(value: f32, srgb: bool) -> u8 {
+    let encoded = if srgb {
+        if value <= 0.0031308 {
+            value * 12.92 * 255.0
+        } else {
+            (1.055 * value.powf(1.0 / 2.4) - 0.055) * 255.0
+        }
+    } else {
+        value
+    };
+    encoded.round() as u8
 }
 
 fn reduce_mip(
@@ -335,17 +352,7 @@ fn reduce_mip(
             }
         }
         for (channel, (out, value)) in pixel.iter_mut().zip(sum).enumerate() {
-            let value = value / area;
-            let encoded = if decode.is_some() && channel < 3 {
-                if value <= 0.0031308 {
-                    value * 12.92 * 255.0
-                } else {
-                    (1.055 * value.powf(1.0 / 2.4) - 0.055) * 255.0
-                }
-            } else {
-                value
-            };
-            *out = encoded.round() as u8;
+            *out = mip_encode(value / area, decode.is_some() && channel < 3);
         }
     }
 }
@@ -1308,6 +1315,7 @@ pub struct MeshPbr {
     pub iridescence: Option<Box<MeshIridescence>>,
     pub sheen: Option<Box<MeshSheen>>,
     pub specular_reflection: Option<Box<MeshSpecularReflection>>,
+    pub light_probe: Option<Arc<EnvironmentProbe>>,
     pub separate_surface_maps: Option<Box<MeshSurfaceMaps>>,
     pub emissive_texture: Option<MeshTexture>,
     pub occlusion_texture: Option<MeshTexture>,
@@ -1815,6 +1823,7 @@ pub struct SceneMaterial {
     pub line_width: Option<f64>,
     pub base_item: Option<Option<Arc<SceneItemTexture>>>,
     pub specular_reflection_item: Option<Option<Arc<SceneItemTexture>>>,
+    pub light_probe: Option<Option<Arc<EnvironmentProbe>>>,
     pub channels: MaterialChannels,
     pub vertex_colors: Option<bool>,
     pub vertex_masks: VertexColorMasks,
@@ -1889,6 +1898,7 @@ impl SceneMaterial {
         record: &RecordValue,
         textures: &impl Fn(&str) -> Option<TextureAsset3D>,
         shaders: &impl Fn(&str) -> Option<Arc<str>>,
+        probes: &impl Fn(&str) -> Option<Arc<EnvironmentProbe>>,
     ) -> Option<Self> {
         let boolean = |name| match record.field(name) {
             Some(Value::Bool(value)) => Some(*value),
@@ -1907,6 +1917,10 @@ impl SceneMaterial {
         };
         let alpha_cutoff = number("alpha-cutoff");
         Some(Self {
+            light_probe: match record.field("light-probe") {
+                Some(Value::String(key)) => Some(probes(key)),
+                _ => None,
+            },
             material_shader: match record.field("material-shader") {
                 Some(Value::String(key)) => Some(shaders(key)),
                 _ => None,
@@ -2087,6 +2101,9 @@ impl SceneMaterial {
         }
         self.channels.overlay(later.channels);
         self.vertex_masks.overlay(later.vertex_masks);
+        if let Some(probe) = &later.light_probe {
+            self.light_probe = Some(probe.clone());
+        }
         if let Some(shader) = &later.material_shader {
             self.material_shader = Some(shader.clone());
         }
@@ -2268,6 +2285,9 @@ impl SceneMaterial {
             result.pbr = Some(MeshPbr::principled());
         }
         if let Some(pbr) = &mut result.pbr {
+            if let Some(probe) = &self.light_probe {
+                pbr.light_probe.clone_from(probe);
+            }
             if maps.height_map.is_some()
                 || self.height_amount.is_some()
                 || self.min_height_map_samples.is_some()
@@ -2620,6 +2640,7 @@ impl MeshPbr {
             iridescence: None,
             sheen: None,
             specular_reflection: None,
+            light_probe: None,
             separate_surface_maps: None,
             emissive_texture: None,
             occlusion_texture: None,

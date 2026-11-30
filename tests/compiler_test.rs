@@ -12,6 +12,95 @@ fn analyze(source: &str) -> Result<ir::Module, String> {
 }
 
 #[test]
+fn capture_effects_require_a_typed_effect_list() {
+    let scalar = r#"
+        struct Feed { name: string, effects: int }
+        component App inherits Window { SceneView3D { scene-captures: [Feed { name: "pass", effects: 1 }]; } }
+    "#;
+    assert!(
+        analyze(scalar)
+            .unwrap_err()
+            .contains("3D capture effects requires a record list")
+    );
+    let bad_shader = r#"
+        struct Effect { shader: int }
+        struct Feed { name: string, effects: [Effect] }
+        component App inherits Window { SceneView3D { scene-captures: [Feed { name: "pass", effects: [Effect { shader: 1 }] }]; } }
+    "#;
+    assert!(
+        analyze(bad_shader)
+            .unwrap_err()
+            .contains("requires a string field named `shader`")
+    );
+
+    let raw = lower(
+        r#"
+        struct Effect { shader: string }
+        struct Feed { name: string, effects: [Effect] }
+        component App inherits Window { SceneView3D { scene-captures: [Feed { name: "pass", effects: [Effect { shader: "" }] }]; } }
+        "#,
+        "named-effect-schema.xr",
+    );
+    let renamed = raw.replacen(r"\22name\22:\22shader\22", r"\22name\22:\22source\22", 1);
+    assert_ne!(raw, renamed);
+    let error = mlir::Module::parse(&renamed).unwrap_err();
+    assert!(
+        error.contains("3D effect passes requires a string field named shader"),
+        "{error}"
+    );
+}
+
+#[test]
+fn capture_native_extensions_require_strings_and_an_integer_revision() {
+    let valid = r#"
+        struct Feed { name: string, render-extensions: [string], render-extension-revision: int }
+        component App inherits Window {
+            SceneView3D { scene-captures: [Feed {
+                name: "native", render-extensions: ["app/sample"], render-extension-revision: 0,
+            }]; }
+        }
+    "#;
+    analyze(valid).unwrap();
+    let wrong_list = valid
+        .replace("render-extensions: [string]", "render-extensions: string")
+        .replace(
+            r#"render-extensions: ["app/sample"]"#,
+            r#"render-extensions: "app/sample""#,
+        );
+    assert!(
+        analyze(&wrong_list)
+            .unwrap_err()
+            .contains("render-extensions")
+    );
+    let wrong_revision = valid
+        .replace(
+            "render-extension-revision: int",
+            "render-extension-revision: string",
+        )
+        .replace(
+            "render-extension-revision: 0",
+            r#"render-extension-revision: "0""#,
+        );
+    assert!(
+        analyze(&wrong_revision)
+            .unwrap_err()
+            .contains("render-extension-revision")
+    );
+
+    let raw = lower(
+        &wrong_list.replace("render-extensions", "custom-renderer"),
+        "capture-extension-schema.xr",
+    );
+    let broken = raw.replace("custom-renderer", "render-extensions");
+    assert_ne!(raw, broken);
+    let error = mlir::Module::parse(&broken).unwrap_err();
+    assert!(
+        error.contains("3D scene captures") && error.contains("render-extensions"),
+        "{error}"
+    );
+}
+
+#[test]
 fn builtin_kinds_are_typed_and_legacy_names_are_normalized() {
     let compiled = compile(
         "component App inherits Window { ComboBox {} }",
@@ -2312,14 +2401,16 @@ fn authored_morph_targets_require_source_indices_and_vector_channels() {
 fn scene_particle_model_fields_are_verified_and_passed_to_codegen() {
     let source = r#"struct Emitter {
         position: point3d, size: float, color: color, lifetime: float,
-        particle-model: string, particle-model-scene: scenemodel3d,
+        particle-model: string, particle-model-scene: scenemodel3d, max-particles: int,
     }
     component Demo inherits Window {
         in property <[Emitter]> emitters;
         SceneView3D { particle-emitters: root.emitters; }
     }"#;
     let compiled = compile(source, "particle-scene.xr").unwrap();
-    assert!(compiled.rust.to_string().contains("particle_model_scene"));
+    let rust = compiled.rust.to_string();
+    assert!(rust.contains("particle_model_scene"));
+    assert!(rust.contains("max_particles : emitter . max_particles"));
     let invalid = source.replace(
         "particle-model-scene: scenemodel3d",
         "particle-model-scene: string",
@@ -2329,7 +2420,19 @@ fn scene_particle_model_fields_are_verified_and_passed_to_codegen() {
             .unwrap_err()
             .contains("particle-model-scene")
     );
+    let invalid = source.replace("max-particles: int", "max-particles: float");
+    assert!(analyze(&invalid).unwrap_err().contains("max-particles"));
     let raw = lower(source, "particle-scene.xr");
+    let invalid_budget = raw.replace(
+        r#"\22max-particles\22,\22ty\22:\22int\22"#,
+        r#"\22max-particles\22,\22ty\22:\22float\22"#,
+    );
+    assert_ne!(raw, invalid_budget);
+    assert!(
+        mlir::process(&invalid_budget)
+            .unwrap_err()
+            .contains("max-particles")
+    );
     let invalid = raw.replace(
         r#"\22particle-model-scene\22,\22ty\22:\22scenemodel3d\22"#,
         r#"\22particle-model-scene\22,\22ty\22:\22string\22"#,
@@ -2491,12 +2594,187 @@ fn mesh_catalog_uses_typed_results_and_fresh_model_snapshots() {
 }
 
 #[test]
+fn imported_node_overrides_have_verified_light_and_camera_schemas() {
+    let source = r#"
+        struct Edit { node: string, enabled: bool, intensity-multiplier: float, tint: color, casts-shadow: bool }
+        struct Lens { node: string, camera-fov: float, camera-far: float, camera-reverse-depth: bool }
+        struct Actor {
+            id: string, mesh: string, color: color, x: float, y: float, z: float,
+            scale-x: float, scale-y: float, scale-z: float, yaw: float, pitch: float, roll: float,
+            imported-light-overrides: [Edit], imported-camera-overrides: [Lens]
+        }
+        export component Demo inherits Window {
+            in property <[Actor]> rows;
+            SceneView3D { model <- root.rows; }
+        }
+    "#;
+    let compiled = compile(source, "imported-lights.xr").unwrap();
+    assert!(
+        compiled
+            .rust
+            .to_string()
+            .contains("prepare_imported_node_overrides")
+    );
+    assert!(compiled.rust.to_string().contains("ImportedCameraOverride"));
+    let invalid_clip = source.replace("camera-far: float", "camera-far: length");
+    assert!(analyze(&invalid_clip).unwrap_err().contains("camera-far"));
+    let wrong = source.replace(
+        "intensity-multiplier: float",
+        "intensity-multiplier: length",
+    );
+    assert!(
+        analyze(&wrong)
+            .unwrap_err()
+            .contains("intensity-multiplier")
+    );
+    let raw = lower(source, "imported-lights.xr");
+    let wrong = raw.replace(
+        r#"\22tint\22,\22ty\22:\22color\22"#,
+        r#"\22tint\22,\22ty\22:\22int\22"#,
+    );
+    assert_ne!(raw, wrong);
+    assert!(
+        mlir::process(&wrong)
+            .unwrap_err()
+            .contains("imported-light-overrides")
+    );
+    let wrong_clip = raw.replace(
+        r#"\22camera-far\22,\22ty\22:\22float\22"#,
+        r#"\22camera-far\22,\22ty\22:\22length\22"#,
+    );
+    assert_ne!(raw, wrong_clip);
+    assert!(
+        mlir::process(&wrong_clip)
+            .unwrap_err()
+            .contains("imported-camera-overrides")
+    );
+}
+
+#[test]
+fn scene_instance_ranges_validate_and_reach_the_rust_backend() {
+    let source = r#"
+        struct Actor {
+            id: string, mesh: string, color: color,
+            x: float, y: float, z: float, scale-x: float, scale-y: float, scale-z: float,
+            yaw: float, pitch: float, roll: float,
+            instance-start-index: int, instance-count-override: int,
+        }
+        export component Demo inherits Window {
+            in property <[Actor]> rows;
+            SceneView3D { model <- root.rows; }
+        }
+    "#;
+    let compiled = compile(source, "instance-range.xr").unwrap();
+    assert!(
+        compiled
+            .rust
+            .to_string()
+            .contains("instance_start_index : object . instance_start_index")
+    );
+    let wrong = source.replace("instance-start-index: int", "instance-start-index: float");
+    assert!(
+        analyze(&wrong)
+            .unwrap_err()
+            .contains("instance-start-index")
+    );
+    let raw = lower(source, "instance-range.xr");
+    let wrong = raw.replace(
+        r#"\22instance-start-index\22,\22ty\22:\22int\22"#,
+        r#"\22instance-start-index\22,\22ty\22:\22float\22"#,
+    );
+    assert_ne!(raw, wrong);
+    assert!(
+        mlir::process(&wrong)
+            .unwrap_err()
+            .contains("instance-start-index")
+    );
+}
+
+#[test]
+fn world_distance_lod_settings_validate_and_lower_to_paint() {
+    let source = r#"
+        struct Actor {
+            id: string, mesh: string, color: color,
+            x: float, y: float, z: float,
+            scale-x: float, scale-y: float, scale-z: float,
+            yaw: float, pitch: float, roll: float,
+            lod-of: string, lod-min-distance: float
+        }
+        export component Demo inherits Window {
+            in property <[Actor]> rows;
+            in property <float> fade: 2;
+            SceneView3D { model <- root.rows; lod-fade-distance <- root.fade; }
+        }
+    "#;
+    let compiled = compile(source, "distance-lod.xr").unwrap();
+    assert!(
+        compiled
+            .rust
+            .to_string()
+            .contains("lod_min_distance : object . lod_min_distance")
+    );
+    assert!(compiled.mlir.lines().any(|line| {
+        line.contains("lod-fade-distance") && line.contains("xr.update_effect = \"paint\"")
+    }));
+    let invalid = source.replace("lod-min-distance: float", "lod-min-distance: length");
+    assert!(analyze(&invalid).unwrap_err().contains("lod-min-distance"));
+    let raw = lower(source, "distance-lod.xr");
+    let invalid = raw.replace(
+        r#"\22lod-min-distance\22,\22ty\22:\22float\22"#,
+        r#"\22lod-min-distance\22,\22ty\22:\22length\22"#,
+    );
+    assert_ne!(raw, invalid);
+    assert!(
+        mlir::process(&invalid)
+            .unwrap_err()
+            .contains("lod-min-distance")
+    );
+}
+
+#[test]
+fn static_texture_preloads_validate_and_keep_the_paint_only_plan() {
+    let source = r#"
+        struct Texture { texture: string, data: texturedata2d, volume-data: texturedata3d }
+        export component Demo inherits Window {
+            in property <[Texture]> pending;
+            preload-textures <- root.pending;
+            SceneView3D { preload-textures <- root.pending; }
+        }
+    "#;
+    let compiled = compile(source, "preload-textures.xr").unwrap();
+    assert_eq!(
+        compiled
+            .mlir
+            .lines()
+            .filter(|line| {
+                line.contains("preload-textures") && line.contains("xr.update_effect = \"paint\"")
+            })
+            .count(),
+        2
+    );
+    assert!(compiled.rust.to_string().contains("PreloadTextures :: new"));
+    let invalid = source.replace("texture: string", "texture: int");
+    assert!(analyze(&invalid).unwrap_err().contains("texture preload"));
+    let raw = lower(source, "preload-textures.xr");
+    let invalid = raw.replace(
+        r#"\22volume-data\22,\22ty\22:\22texturedata3d\22"#,
+        r#"\22volume-data\22,\22ty\22:\22int\22"#,
+    );
+    assert_ne!(raw, invalid);
+    assert!(
+        mlir::process(&invalid)
+            .unwrap_err()
+            .contains("preload-textures")
+    );
+}
+
+#[test]
 fn scene_render_stats_read_and_field_types_survive_optimization() {
     let source = r#"component Demo inherits Window {
         in property <int> ticket: 1;
-        view := SceneView3D { render-stats-revision: root.ticket; }
+        view := SceneView3D { render-stats-revision: root.ticket; particle-budget <- root.ticket; }
         out property <renderstats3d> stats: view.render-stats();
-        out property <int> draws: root.stats.mesh-draws;
+        out property <int> draws: root.stats.particle-submitted;
         out property <string> work-name: root.stats.work;
         Text { text: root.stats.work; }
     }"#;
@@ -2508,16 +2786,13 @@ fn scene_render_stats_read_and_field_types_survive_optimization() {
         line.contains("xr.render_stats3d_field") && line.contains("-> !xr.string")
     }));
     assert!(compiled.mlir.lines().any(|line| {
-        line.contains("render-stats-revision") && line.contains("xr.update_effect = \"paint\"")
+        line.contains("particle-budget") && line.contains("xr.update_effect = \"paint\"")
     }));
     assert!(compiled.rust.to_string().contains("with_render_stats"));
-    let invalid = source.replace(
-        "render-stats-revision: root.ticket",
-        "render-stats-revision: true",
-    );
+    let invalid = source.replace("particle-budget <- root.ticket", "particle-budget <- true");
     assert!(analyze(&invalid).is_err());
     let raw = lower(source, "render-stats.xr");
-    let invalid = raw.replace("value = \"mesh-draws\"", "value = \"valid\"");
+    let invalid = raw.replace("value = \"particle-submitted\"", "value = \"valid\"");
     assert_ne!(raw, invalid);
     assert!(
         mlir::process(&invalid)
@@ -2561,6 +2836,112 @@ fn scene_look_at_fields_keep_types_on_the_prepared_scene_path() {
         error.contains("look-at") && error.contains("string"),
         "{error}"
     );
+}
+
+#[test]
+fn material_light_probe_is_a_typed_environment_resource_key() {
+    let source = r#"struct Style { light-probe: string }
+    struct Actor {
+        id: string, mesh: string, material: Style, x: float, y: float, z: float,
+        scale-x: float, scale-y: float, scale-z: float,
+        yaw: float, pitch: float, roll: float, color: color,
+    }
+    component Demo inherits Window {
+        in property <[Actor]> actors;
+        SceneView3D { model <- Scene3D.prepare(root.actors); }
+    }"#;
+    let compiled = compile(source, "material-light-probe.xr").unwrap();
+    assert!(
+        compiled
+            .rust
+            .to_string()
+            .contains("__xr_environment (& __style . light_probe)")
+    );
+    let error = analyze(&source.replace("light-probe: string", "light-probe: bool")).unwrap_err();
+    assert!(
+        error.contains("light-probe") && error.contains("string"),
+        "{error}"
+    );
+    let raw = lower(source, "material-light-probe.xr");
+    let invalid = raw.replace(
+        r"\22light-probe\22,\22ty\22:\22string\22",
+        r"\22light-probe\22,\22ty\22:\22bool\22",
+    );
+    assert_ne!(raw, invalid);
+    let error = mlir::process(&invalid).unwrap_err();
+    assert!(
+        error.contains("light-probe") && error.contains("string"),
+        "{error}"
+    );
+}
+
+#[test]
+fn lod_switch_is_preserved_and_type_checked_in_prepared_scenes() {
+    let source = r#"struct DetailRow {
+        id: string, mesh: string, parent: string, x: float, y: float, z: float,
+        scale-x: float, scale-y: float, scale-z: float, yaw: float, pitch: float,
+        roll: float, color: color, lod-switch: bool, lod-min-distance: float,
+    }
+    component Demo inherits Window {
+        in property <[DetailRow]> rows;
+        SceneView3D { model <- Scene3D.prepare(root.rows); }
+    }"#;
+    let result = compile(source, "subtree-lod.xr").unwrap();
+    assert!(
+        result
+            .rust
+            .to_string()
+            .contains("lod_switch : object . lod_switch")
+    );
+    let error = analyze(&source.replace("lod-switch: bool", "lod-switch: float")).unwrap_err();
+    assert!(
+        error.contains("lod-switch") && error.contains("bool"),
+        "{error}"
+    );
+    let raw = lower(source, "subtree-lod.xr");
+    let invalid = raw.replace(
+        r"\22lod-switch\22,\22ty\22:\22bool\22",
+        r"\22lod-switch\22,\22ty\22:\22float\22",
+    );
+    assert_ne!(raw, invalid);
+    let error = mlir::process(&invalid).unwrap_err();
+    assert!(
+        error.contains("lod-switch") && error.contains("bool"),
+        "{error}"
+    );
+}
+
+#[test]
+fn axis_grid_fields_are_typed_on_the_scene_prepare_path() {
+    let source = r#"struct Guide {
+        shape: string, radius: float, segments: int,
+        axis-lines: bool, grid-xy: bool, grid-xz: bool, grid-yz: bool,
+    }
+    struct Actor {
+        id: string, geometry: Guide, x: float, y: float, z: float,
+        scale-x: float, scale-y: float, scale-z: float,
+        yaw: float, pitch: float, roll: float, color: color,
+    }
+    component Demo inherits Window {
+        in property <[Actor]> actors;
+        SceneView3D { model <- Scene3D.prepare(root.actors); }
+    }"#;
+    let compiled = compile(source, "axis-grid.xr").unwrap();
+    let generated = compiled.rust.to_string();
+    let raw = lower(source, "axis-grid.xr");
+    for field in ["axis-lines", "grid-xy", "grid-xz", "grid-yz"] {
+        assert!(generated.contains(&format!("object . geometry . {}", field.replace('-', "_"))));
+        let error = analyze(&source.replace(&format!("{field}: bool"), &format!("{field}: int")))
+            .unwrap_err();
+        assert!(error.contains(field) && error.contains("bool"), "{error}");
+        let invalid = raw.replace(
+            &format!(r"\22{field}\22,\22ty\22:\22bool\22"),
+            &format!(r"\22{field}\22,\22ty\22:\22int\22"),
+        );
+        assert_ne!(raw, invalid);
+        let error = mlir::process(&invalid).unwrap_err();
+        assert!(error.contains(field) && error.contains("bool"), "{error}");
+    }
 }
 
 #[test]
@@ -11238,6 +11619,39 @@ fn sound_effect_verifies_nonvisual_bindings_and_playback_commands() {
 }
 
 #[test]
+fn sound_effect_spatial_bindings_are_typed_and_lazy_in_aot() {
+    let source = r#"
+        export component App inherits Window {
+            in property <bool> space: false;
+            in property <point3d> emitter;
+            chime := SoundEffect {
+                source: "click.wav"; spatial <- root.space;
+                position <- root.emitter; listener-position: Point3D.new(0, 0, 0);
+                listener-right: Vector3D.new(1, 0, 0); distance-model: "linear";
+                distance-cutoff: 10; directivity: 0.5;
+            }
+        }
+    "#;
+    let result = compile(source, "spatial-sound.xr").unwrap();
+    let rust = result.rust.to_string();
+    assert!(rust.contains("with_sound_spatial") && rust.contains(". then (||"));
+    assert!(rust.contains("SoundDistanceModel :: named") && rust.contains("stereo_gains"));
+    assert!(
+        analyze(&source.replace("listener-right: Vector3D", "listener-right: Point3D")).is_err()
+    );
+    let wrong = result.mlir.replace(
+        r#"name = "listener-position""#,
+        r#"name = "emitter-forward""#,
+    );
+    assert_ne!(wrong, result.mlir);
+    let error = mlir::process(&wrong).unwrap_err();
+    assert!(
+        error.contains("incorrect SoundEffect property or type"),
+        "{error}"
+    );
+}
+
+#[test]
 fn combo_submission_rules_are_typed_and_follow_the_draft() {
     let source = r#"
         export component App inherits Window {
@@ -12783,7 +13197,7 @@ fn scene_effect_output_format_and_sampling_fields_have_string_types() {
             "\"rg16f\"",
             "int",
             "1",
-            "optional string fields `filter`, `wrap-u` and `wrap-v`",
+            "optional string fields including `filter`, `wrap-u`, `wrap-v` and `wrap-w`",
         ),
     ] {
         let source = format!(

@@ -20,7 +20,10 @@ use std::{
     rc::Rc,
 };
 use xrack_assets::{MAX_IMAGE_DIMENSION, Raster, decode_png, rasterize_svg_region};
-use xrack_layout::{ImagePresentation, ImageRegion, LayoutNode, Point, Rect, Size, Transform2D};
+use xrack_layout::{
+    ImagePlacement, ImagePresentation, ImageRegion, LayoutNode, Point, Rect, RoundedClip, Size,
+    Transform2D,
+};
 use xrack_runtime::ItemKind;
 use xrack_runtime::{
     Color as UiColor, ImageAsset, ImageFit, ImageFormat, ImageHorizontalAlignment, ImageIdentity,
@@ -36,9 +39,13 @@ pub(super) struct PlainImage<'a> {
 }
 
 impl<'a> PlainImage<'a> {
-    pub(super) fn from_node(node: &'a Node, layout: &LayoutNode) -> Option<Self> {
+    pub(super) fn from_node(
+        node: &'a Node,
+        layout: &LayoutNode,
+        allow_opacity: bool,
+    ) -> Option<Self> {
         if node.kind != ItemKind::Image
-            || node.opacity() != 1.0
+            || !allow_opacity && node.opacity() != 1.0
             || !node.children.is_empty()
             || !layout.local_transform().is_identity()
             || layout.table_pane_clip().is_some()
@@ -143,11 +150,26 @@ pub(super) fn quad_edges_are_pixel_aligned(bounds: Rect, transform: CanvasTransf
         .all(|pixel| pixel.is_finite() && pixel.fract() == 0.0)
 }
 
+pub(crate) const ISOLATED_IMAGE_SHADER: &str = r#"
+fn isolated_image_color(premultiplied: vec4f) -> vec4f {
+    // The isolated image path rounds the premultiplied pixels into RGBA8
+    // before applying the element opacity. Match that storage conversion.
+    let encoded = premultiplied * 255.0;
+    let low = floor(encoded);
+    let fraction = encoded - low;
+    let odd = (vec4u(low) & vec4u(1u)) != vec4u(0u);
+    let up = select(vec4f(0.0), vec4f(1.0), fraction > vec4f(0.5));
+    let tie = select(vec4f(0.0), vec4f(1.0), odd);
+    return (low + select(up, tie, fraction == vec4f(0.5))) / 255.0;
+}
+
+ "#;
+
 #[derive(Clone, Copy)]
 pub(super) enum QuadBounds {
     Aligned(Option<Rect>),
     Snapped(Rect),
-    Antialiased(Rect, f32),
+    Antialiased { clip: Rect, dpi: f32, opacity: f32 },
 }
 
 pub(super) struct ImageQuad<'a> {
@@ -155,8 +177,30 @@ pub(super) struct ImageQuad<'a> {
     pub(super) bounds: Rect,
     pub(super) clip: Rect,
     pub(super) coverage: QuadBounds,
+    pub(super) rounded_clip: Option<RoundedClip>,
     pub(super) presentation: ImagePresentation,
     pub(super) transform: CanvasTransform,
+}
+
+#[cfg(xrack_femtovg_glyph_samples)]
+pub(super) type RoundedImageTile = femtovg::renderer::RoundedImageTile;
+#[cfg(not(xrack_femtovg_glyph_samples))]
+pub(super) type RoundedImageTile = Quad;
+
+impl ImageQuad<'_> {
+    fn rounded_coverage(&self, placement: ImagePlacement) -> Option<Coverage> {
+        let shape = self.rounded_clip?;
+        let QuadBounds::Antialiased {
+            dpi, opacity: 1.0, ..
+        } = self.coverage
+        else {
+            return None;
+        };
+        if !crate::display_list::contains_rect(placement.visible, shape.bounds) {
+            return None;
+        }
+        Coverage::rounded(self.transform, shape, placement.pattern, self.clip, dpi)
+    }
 }
 
 pub(super) fn quad_pixel_coverage(
@@ -216,6 +260,45 @@ struct Key {
     repeat: [bool; 2],
     nearest: bool,
     alpha_mask: bool,
+}
+
+fn batch_source(
+    image: &ImageAsset,
+    bounds: Rect,
+    presentation: ImagePresentation,
+) -> Option<(Key, &[u8], ImagePlacement)> {
+    let ImagePixels {
+        identity,
+        format: ImageFormat::Png,
+        bytes,
+        size,
+        edges: None,
+    } = image.pixels()?
+    else {
+        return None;
+    };
+    let placement = presentation.placement(bounds);
+    if presentation.region != ImageRegion::full(size)
+        || placement.repeat != [false; 2]
+        || placement.pattern.width <= 0.0
+        || placement.pattern.height <= 0.0
+    {
+        return None;
+    }
+    let key = Key {
+        raster: RasterKey {
+            identity,
+            len: bytes.len(),
+            format: ImageFormat::Png,
+            size,
+            svg_region: None,
+        },
+        region: None,
+        repeat: [false; 2],
+        nearest: presentation.rendering == ImageRendering::Pixelated,
+        alpha_mask: false,
+    };
+    Some((key, bytes, placement))
 }
 
 impl Key {
@@ -753,49 +836,17 @@ impl Images {
         canvas: &mut Canvas<WGPURenderer>,
         image: ImageQuad<'_>,
     ) -> Result<Option<(ImageId, Quad)>, String> {
-        let ImageQuad {
-            asset,
-            bounds,
-            clip,
-            coverage,
-            presentation,
-            transform,
-        } = image;
-        let image = asset.frame(0);
-        let Some(ImagePixels {
-            identity,
-            format: ImageFormat::Png,
-            bytes,
-            size,
-            edges: None,
-        }) = image.pixels()
+        let frame = image.asset.frame(0);
+        let Some((key, bytes, placement)) = batch_source(&frame, image.bounds, image.presentation)
         else {
             return Ok(None);
         };
-        let placement = presentation.placement(bounds);
+        let transform = image.transform;
+        let clip = image.clip;
         let pattern = placement.pattern;
-        if presentation.region != ImageRegion::full(size)
-            || placement.repeat != [false; 2]
-            || pattern.width <= 0.0
-            || pattern.height <= 0.0
-        {
-            return Ok(None);
-        }
-        let key = Key {
-            raster: RasterKey {
-                identity,
-                len: bytes.len(),
-                format: ImageFormat::Png,
-                size,
-                svg_region: None,
-            },
-            region: None,
-            repeat: [false; 2],
-            nearest: presentation.rendering == ImageRendering::Pixelated,
-            alpha_mask: false,
-        };
+        let size = key.raster.size;
         let mut decoded = None;
-        let rect = match coverage {
+        let rect = match image.coverage {
             QuadBounds::Aligned(clip) => {
                 let visible = placement.visible;
                 let rect = clip.map_or(visible, |clip| visible.intersect(clip));
@@ -805,10 +856,25 @@ impl Images {
                 rect
             }
             QuadBounds::Snapped(rect) => rect,
-            QuadBounds::Antialiased(leaf_clip, dpi) => {
-                let Some(coverage) =
-                    Coverage::new(transform, placement.visible, leaf_clip, pattern, clip, dpi)
-                else {
+            QuadBounds::Antialiased {
+                clip: leaf_clip,
+                dpi,
+                opacity,
+            } => {
+                let coverage = if image.rounded_clip.is_some() {
+                    image.rounded_coverage(placement)
+                } else {
+                    Coverage::new(
+                        transform,
+                        placement.visible,
+                        leaf_clip,
+                        pattern,
+                        clip,
+                        dpi,
+                        opacity,
+                    )
+                };
+                let Some(coverage) = coverage.filter(Coverage::fits_atlas_tile) else {
                     return Ok(None);
                 };
                 let Some((_, source)) =
@@ -855,6 +921,41 @@ impl Images {
         }
         let texture = self.texture(canvas, key, bytes, &mut decoded, size, Colorize::Original)?;
         Ok(Some((texture, quad)))
+    }
+
+    #[cfg(not(xrack_femtovg_glyph_samples))]
+    pub(super) fn batch_rounded_image(
+        &mut self,
+        device: &wgpu::Device,
+        canvas: &mut Canvas<WGPURenderer>,
+        image: ImageQuad<'_>,
+    ) -> Result<Option<(ImageId, RoundedImageTile)>, String> {
+        self.batch_quad(device, canvas, image)
+    }
+
+    #[cfg(xrack_femtovg_glyph_samples)]
+    pub(super) fn batch_rounded_image(
+        &mut self,
+        device: &wgpu::Device,
+        canvas: &mut Canvas<WGPURenderer>,
+        image: ImageQuad<'_>,
+    ) -> Result<Option<(ImageId, RoundedImageTile)>, String> {
+        let frame = image.asset.frame(0);
+        let Some((key, bytes, placement)) = batch_source(&frame, image.bounds, image.presentation)
+        else {
+            return Ok(None);
+        };
+        let Some(coverage) = image.rounded_coverage(placement) else {
+            return Ok(None);
+        };
+        Ok(self
+            .batch_atlas_tile(device, canvas, key, bytes, &mut None)?
+            .map(|(image, source)| {
+                (
+                    image,
+                    coverage.rounded_tile(source, key.raster.size, BATCH_ATLAS_SIZE),
+                )
+            }))
     }
 
     fn batch_atlas_tile(

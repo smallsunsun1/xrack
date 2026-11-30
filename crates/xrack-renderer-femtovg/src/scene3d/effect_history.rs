@@ -16,6 +16,7 @@ pub(crate) struct Owner<'a> {
     pub generation: u64,
     pub scope: [Option<RowKey>; 2],
     pub id: Option<&'a str>,
+    pub capture: Option<&'a str>,
     pub logical_size: [f32; 2],
     pub revision: i64,
 }
@@ -53,6 +54,7 @@ struct View {
     generation: u64,
     scope: [Option<RowKey>; 2],
     id: Option<String>,
+    capture: Option<String>,
     frame: u64,
     current: Option<Version>,
     pending: Option<Version>,
@@ -66,6 +68,7 @@ impl View {
             generation: owner.generation,
             scope: owner.scope,
             id: owner.id.map(str::to_owned),
+            capture: owner.capture.map(str::to_owned),
             frame,
             current: None,
             pending: None,
@@ -78,6 +81,7 @@ impl View {
             && self.generation == owner.generation
             && self.scope == owner.scope
             && self.id.as_deref() == owner.id
+            && self.capture.as_deref() == owner.capture
     }
 
     fn bytes(&self) -> u64 {

@@ -759,6 +759,32 @@ pub const POSITION_CHILD_METHOD: BuiltinSignature = BuiltinSignature {
     documentation: "Positions the view at a named descendant after layout. The two alignments use logical directions.",
 };
 
+pub const SOUND_SPATIAL_FIELDS: &[(&str, Type)] = &[
+    ("position", Type::Point3D),
+    ("listener-position", Type::Point3D),
+    ("listener-right", Type::Vector3D),
+    ("emitter-forward", Type::Vector3D),
+    ("reference-distance", Type::Float),
+    ("distance-cutoff", Type::Float),
+    ("distance-model", Type::String),
+    ("manual-attenuation", Type::Float),
+    ("directivity", Type::Float),
+    ("directivity-order", Type::Float),
+    ("occlusion-attenuation", Type::Float),
+];
+
+pub const SOUND_DISTANCE_MODELS: &[(&str, &str)] = &[
+    (
+        "logarithmic",
+        "Inverse-distance gain with a smooth falloff to the cutoff",
+    ),
+    (
+        "linear",
+        "Linear gain between the reference distance and cutoff",
+    ),
+    ("manual", "Use manual-attenuation independently of distance"),
+];
+
 pub fn media_methods(kind: &str) -> &'static [BuiltinSignature] {
     match kind {
         "MediaPlayer" => MEDIA_METHODS,
@@ -1104,6 +1130,7 @@ operations!(GeometryFunction {
     Mount3D => "mount-3d",
     Attach3D => "attach-3d",
     Repeat3D => "repeat-3d",
+    RepeatRows3D => "repeat-rows-3d",
     Bounds3D => "bounds-3d",
     GeometryStatus3D => "geometry-status-3d",
     GeometryError3D => "geometry-error-3d",
@@ -1188,7 +1215,8 @@ impl GeometryFunction {
             | Self::Fragment3D
             | Self::Mount3D
             | Self::Attach3D
-            | Self::Repeat3D => Type::SceneModel3D,
+            | Self::Repeat3D
+            | Self::RepeatRows3D => Type::SceneModel3D,
             Self::Bounds3D => Type::Bounds3D,
             Self::GeometryStatus3D | Self::GeometryError3D | Self::NodeReference3D => Type::String,
             Self::ResolveNode3D => Type::Int,
@@ -1796,6 +1824,11 @@ const fn math(
 
 use crate::ast::Type;
 
+/// Prefix for live GPU texture sources registered by the host.
+pub const NATIVE_TEXTURE_PREFIX: &str = "native:";
+/// Prefix for a window texture sourced from an existing scene capture attachment.
+pub const CAPTURE_TEXTURE_PREFIX: &str = "capture:";
+
 const DATE: Parameter = Parameter::with_type("date: Date", &Type::Date);
 const DATE_FALLBACK: Parameter = Parameter::with_type("fallback: Date", &Type::Date);
 const TEXT: Parameter = Parameter::with_type("text: string", &Type::String);
@@ -1951,6 +1984,7 @@ pub const SCENE_MATERIAL_FIELDS: &[(&str, Type)] = &[
     ("min-height-map-samples", Type::Int),
     ("max-height-map-samples", Type::Int),
     ("material-shader", Type::String),
+    ("light-probe", Type::String),
     ("shader-parameters", Type::Vector3D),
     ("shader-displacement", Type::Float),
     ("material-workflow", Type::String),
@@ -2217,6 +2251,25 @@ pub const SCENE_ANIMATION_LAYER_FIELDS: &[(&str, Type)] = &[
 ];
 pub const SCENE_ANIMATION_LAYER_MODES: &[&str] = &["override", "additive"];
 
+pub const SCENE_IMPORTED_CAMERA_OVERRIDE_OPTIONAL_FIELDS: &[(&str, Type)] = &[
+    ("enabled", Type::Bool),
+    ("camera-fov", Type::Float),
+    ("camera-fov-axis", Type::String),
+    ("camera-width", Type::Float),
+    ("camera-height", Type::Float),
+    ("camera-aspect-ratio", Type::Float),
+    ("camera-near", Type::Float),
+    ("camera-far", Type::Float),
+    ("camera-reverse-depth", Type::Bool),
+];
+
+pub const SCENE_IMPORTED_LIGHT_OVERRIDE_OPTIONAL_FIELDS: &[(&str, Type)] = &[
+    ("enabled", Type::Bool),
+    ("intensity-multiplier", Type::Float),
+    ("tint", Type::Color),
+    ("casts-shadow", Type::Bool),
+];
+
 pub const SCENE_ANIMATION_NODE_OVERRIDE_OPTIONAL_FIELDS: &[(&str, Type)] = &[
     ("translation", Type::Vector3D),
     ("rotation", Type::Quaternion3D),
@@ -2258,6 +2311,15 @@ pub const INSTANCE_TABLE_ROW_FIELDS: &[(&str, Type)] = &[
     ("data-y", Type::Float),
     ("data-z", Type::Float),
     ("data-w", Type::Float),
+];
+
+pub const SCENE_REPEAT_POSITION_FIELDS: &[(&str, Type)] = &[("position", Type::Point3D)];
+pub const SCENE_REPEAT_OPTIONAL_FIELDS: &[(&str, Type)] = &[
+    ("scale", Type::Vector3D),
+    ("rotation", Type::Vector3D),
+    ("orientation", Type::Quaternion3D),
+    ("key", Type::String),
+    ("active", Type::Bool),
 ];
 
 pub const SCENE_RANDOM_INSTANCE_FIELDS: &[(&str, Type)] = &[
@@ -2323,6 +2385,7 @@ pub const SCENE_OBJECT_OPTIONAL_FIELDS: &[(&str, Type)] = &[
     ("instance-of", Type::String),
     ("instance-root", Type::String),
     ("instance-table", Type::InstanceTable3D),
+    ("instance-start-index", Type::Int),
     ("instance-count-override", Type::Int),
     ("instance-has-transparency", Type::Bool),
     ("instance-depth-sorting", Type::Bool),
@@ -2340,8 +2403,10 @@ pub const SCENE_OBJECT_OPTIONAL_FIELDS: &[(&str, Type)] = &[
     ("parent-node", Type::String),
     ("visible", Type::Bool),
     ("opacity", Type::Float),
+    ("lod-switch", Type::Bool),
     ("lod-of", Type::String),
     ("lod-max-size", Type::Length),
+    ("lod-min-distance", Type::Float),
     ("lod-bias", Type::Float),
     ("camera-lod-bias", Type::Float),
     ("pickable", Type::Bool),
@@ -2428,6 +2493,8 @@ pub const SCENE_CAPTURE_OPTIONAL_FIELDS: &[(&str, Type)] = &[
     ("material-data-2-format", Type::String),
     ("augment-shader", Type::String),
     ("augment-parameters", Type::Vector3D),
+    ("render-extensions", Type::StringList),
+    ("render-extension-revision", Type::Int),
     ("combine-attachments", Type::Bool),
     ("depth-source", Type::String),
     ("depth-clear", Type::Float),
@@ -2706,6 +2773,7 @@ pub const SCENE_PARTICLE_OPTIONAL_FIELDS: &[(&str, Type)] = &[
     ("end-size", Type::Float),
     ("start-time", Type::Float),
     ("rate", Type::Float),
+    ("max-particles", Type::Int),
     ("velocity", Type::Vector3D),
     ("velocity-spread", Type::Vector3D),
     ("gravity", Type::Vector3D),
@@ -3043,6 +3111,8 @@ pub const SCENE_FOG_VOLUME_FIELDS: &[(&str, Type)] = &[
 ];
 
 pub const SCENE_FOG_VOLUME_OPTIONAL_FIELDS: &[(&str, Type)] = &[
+    ("parent", Type::String),
+    ("parent-node", Type::String),
     ("fog-shape", Type::String),
     ("visible", Type::Bool),
     ("layers", Type::Int),
@@ -3106,6 +3176,19 @@ pub const MESH_LOADER_OUTPUTS: &[(&str, Type)] = &[
     ("status", Type::String),
     ("error", Type::String),
 ];
+
+pub const LOADER_OUTPUTS: &[(&str, Type)] = &[
+    ("status", Type::String),
+    ("scene-model", Type::SceneModel3D),
+];
+
+pub fn loader_output_type(kind: &str, property: &str) -> Option<Type> {
+    (kind == "Loader").then_some(())?;
+    LOADER_OUTPUTS
+        .iter()
+        .find(|(name, _)| *name == property)
+        .map(|(_, ty)| ty.clone())
+}
 
 pub fn mesh_loader_output_type(kind: &str, property: &str) -> Option<Type> {
     if kind != "MeshLoader3D" {
@@ -3187,6 +3270,19 @@ pub const SCENE_OIT_METHODS: &[(&str, &str)] = &[
     (
         "linked-list",
         "Sort visible fragments per pixel, with weighted fallback when the fragment budget is exceeded.",
+    ),
+];
+
+pub const SCENE_BLOOM_BLEND_MODES: &[(&str, &str)] = &[
+    ("additive", "Add bloom radiance before tone mapping"),
+    (
+        "screen",
+        "Lift dark scene colors and preserve existing highlights",
+    ),
+    ("soft-light", "Brighten midtones with a soft-light curve"),
+    (
+        "replace",
+        "Display only the bloom contribution and lens flare",
     ),
 ];
 
@@ -3335,6 +3431,10 @@ pub const SCENE_PARAMETRIC_FIELDS: &[(&str, Type)] = &[
     ("segments", Type::Int),
     ("rings", Type::Int),
     ("capped", Type::Bool),
+    ("axis-lines", Type::Bool),
+    ("grid-xy", Type::Bool),
+    ("grid-xz", Type::Bool),
+    ("grid-yz", Type::Bool),
     ("text", Type::String),
     ("font", Type::Font),
     ("text-scale", Type::Float),
@@ -3343,6 +3443,10 @@ pub const SCENE_PARAMETRIC_FIELDS: &[(&str, Type)] = &[
 
 pub const SCENE_PARAMETRIC_SHAPES: &[(&str, &str)] = &[
     ("plane", "Subdivided XY plane"),
+    (
+        "axis-grid",
+        "Local coordinate axes and optional XY, XZ, and YZ grid planes",
+    ),
     ("box", "Box with six material slots"),
     (
         "sphere",
@@ -3500,6 +3604,7 @@ const fn geometry(
         GeometryFunction::Mount3D => ("Scene3D", "mount", "scenemodel3d"),
         GeometryFunction::Attach3D => ("Scene3D", "attach", "scenemodel3d"),
         GeometryFunction::Repeat3D => ("Scene3D", "repeat", "scenemodel3d"),
+        GeometryFunction::RepeatRows3D => ("Scene3D", "repeat-rows", "scenemodel3d"),
         GeometryFunction::Bounds3D => ("Scene3D", "bounds", "bounds3d"),
         GeometryFunction::GeometryStatus3D => ("Scene3D", "geometry-status", "string"),
         GeometryFunction::GeometryError3D => ("Scene3D", "geometry-error", "string"),
@@ -4998,6 +5103,14 @@ pub const FUNCTIONS: &[Function] = &[
             Parameter::with_type("placements: instancetable3d", &Type::InstanceTable3D),
         ],
         "Creates one fragment per placement and nonempty unique key, keeping each subtree in its own identity namespace.",
+    ),
+    geometry(
+        GeometryFunction::RepeatRows3D,
+        &[
+            Parameter::with_type("fragment: scenemodel3d", &Type::SceneModel3D),
+            Parameter::new("rows: [record]"),
+        ],
+        "Places a copy of the fragment for each active model row. Requires position (point3d). Optional fields are scale and rotation (vector3d), orientation (quaternion3d), active (bool), and key (string). Without a key field, each row's stable identity names its copy.",
     ),
     geometry(
         GeometryFunction::VolumeRgba8,

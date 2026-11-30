@@ -1,4 +1,6 @@
-use super::{Attachment, HDR_FORMAT, attachment_view};
+use super::{Attachment, HDR_FORMAT, attachment_view, pipeline::stencil_state};
+use crate::viewport_gpu_timing::RecordedRenderPass;
+use xrack_runtime::scene_effect::CapturePipelineState;
 
 pub(super) const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
 
@@ -14,21 +16,22 @@ pub(super) struct StencilPass {
     clear: u8,
     load: bool,
     reference: u8,
+    pub read_only: bool,
 }
 
 impl StencilPass {
-    pub fn operations(&self, first: bool) -> wgpu::Operations<u32> {
-        wgpu::Operations {
+    pub fn operations(&self, first: bool) -> Option<wgpu::Operations<u32>> {
+        (!self.read_only).then_some(wgpu::Operations {
             load: if first && !self.load {
                 wgpu::LoadOp::Clear(u32::from(self.clear))
             } else {
                 wgpu::LoadOp::Load
             },
             store: wgpu::StoreOp::Store,
-        }
+        })
     }
 
-    pub fn set_reference(&self, pass: &mut wgpu::RenderPass<'_>) {
+    pub fn set_reference(&self, pass: &mut RecordedRenderPass<'_>) {
         pass.set_stencil_reference(u32::from(self.reference));
     }
 }
@@ -44,8 +47,29 @@ impl StencilBuffers {
         size: [u32; 2],
         exported: Option<&wgpu::TextureView>,
         source: Option<&wgpu::TextureView>,
-        (clear, reference): (u8, u8),
+        (clear, pipeline): (u8, CapturePipelineState),
     ) -> (StencilPass, bool) {
+        let reference = pipeline.stencil.map_or(0, |stencil| stencil.reference);
+        if exported.is_none()
+            && stencil_state(pipeline).is_read_only(None)
+            && let Some(source) = source.filter(|view| {
+                let texture = view.texture();
+                [texture.width(), texture.height()] == size
+            })
+        {
+            // Only the stencil aspect belongs to the producer. Depth is cleared
+            // for the consumer and is never published from this attachment.
+            return (
+                StencilPass {
+                    view: source.clone(),
+                    clear,
+                    load: true,
+                    reference,
+                    read_only: true,
+                },
+                false,
+            );
+        }
         let view = exported.cloned().unwrap_or_else(|| {
             if self
                 .depth
@@ -80,6 +104,7 @@ impl StencilBuffers {
                 clear,
                 load,
                 reference,
+                read_only: false,
             },
             load,
         )

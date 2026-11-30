@@ -1,0 +1,28 @@
+export component TestCounter inherits Window {
+    width: 240px;
+    height: 180px;
+    out property <int> count: 0;
+    in-out property <string> draft: "";
+    increment := Button {
+        x: 0px;
+        y: 0px;
+        width: 120px;
+        height: 48px;
+        text: "Increment";
+        clicked => {
+            root.count += 1;
+        }
+    }
+    label := Label {
+        x: 0px;
+        y: 60px;
+        text <- "Count " + root.count;
+    }
+    editor := LineEdit {
+        x: 0px;
+        y: 100px;
+        width: 160px;
+        height: 32px;
+        text <-> root.draft;
+    }
+}

@@ -671,9 +671,8 @@ fn describe(value: &Value, property: &mut Json, depth: usize, remaining: &mut us
                 "depth": value.depth, "valid": value.valid, "inside": value.inside,
             }),
         ),
-        Value::RenderStats3D(value) => (
-            "RenderStats3D",
-            json!({
+        Value::RenderStats3D(value) => {
+            let mut sample = json!({
                 "valid": value.valid,
                 "revision": value.revision,
                 "frame": value.frame,
@@ -684,10 +683,20 @@ fn describe(value: &Value, property: &mut Json, depth: usize, remaining: &mut us
                 "raster-height": value.raster_height,
                 "samples": value.samples,
                 "cpu-micros": value.cpu_micros,
+                "commands-complete": value.commands_complete,
+                "render-passes": value.render_passes,
+                "compute-passes": value.compute_passes,
+                "compute-dispatches": value.compute_dispatches,
+                "draw-calls": value.draw_calls,
+                "draw-vertex-references": value.draw_vertex_references,
                 "mesh-draws": value.mesh_draws,
                 "mesh-vertices": value.mesh_vertices,
                 "sprite-draws": value.sprite_draws,
                 "sprites": value.sprites,
+                "particle-budget": value.particle_budget,
+                "particle-candidates": value.particle_candidates,
+                "particle-submitted": value.particle_submitted,
+                "particle-prepare-micros": value.particle_prepare_micros,
                 "shadow-passes": value.shadow_passes,
                 "reflection-faces": value.reflection_faces,
                 "capture-passes": value.capture_passes,
@@ -698,8 +707,63 @@ fn describe(value: &Value, property: &mut Json, depth: usize, remaining: &mut us
                 "gpu-nanos": value.gpu_nanos,
                 "gpu-passes": value.gpu_passes,
                 "gpu-truncated": value.gpu_truncated,
-            }),
-        ),
+            });
+            for (name, metric) in [
+                ("frame-timing-valid", json!(value.frame_timing_valid)),
+                ("frame-interval-micros", json!(value.frame_interval_micros)),
+                (
+                    "max-frame-interval-micros",
+                    json!(value.max_frame_interval_micros),
+                ),
+                ("frames-per-second", json!(value.frames_per_second)),
+                (
+                    "frame-timing-truncated",
+                    json!(value.frame_timing_truncated),
+                ),
+                ("presentation-frame", json!(value.presentation_frame)),
+                (
+                    "presentation-timing-valid",
+                    json!(value.presentation_timing_valid),
+                ),
+                (
+                    "presentation-interval-micros",
+                    json!(value.presentation_interval_micros),
+                ),
+                (
+                    "max-presentation-interval-micros",
+                    json!(value.max_presentation_interval_micros),
+                ),
+                (
+                    "presentations-per-second",
+                    json!(value.presentations_per_second),
+                ),
+                (
+                    "presentation-timing-truncated",
+                    json!(value.presentation_timing_truncated),
+                ),
+                ("resource-frame", json!(value.resource_frame)),
+                ("graphics-backend", json!(value.graphics_backend)),
+                ("cached-mesh-buffers", json!(value.cached_mesh_buffers)),
+                ("cached-mesh-bytes", json!(value.cached_mesh_bytes)),
+                ("cached-textures", json!(value.cached_textures)),
+                ("cached-texture-bytes", json!(value.cached_texture_bytes)),
+                ("packed-texture-bytes", json!(value.packed_texture_bytes)),
+                ("viewport-cache-bytes", json!(value.viewport_cache_bytes)),
+                ("scene-draw-pipelines", json!(value.scene_draw_pipelines)),
+                ("effect-pipelines", json!(value.effect_pipelines)),
+                ("sky-compute-pipelines", json!(value.sky_compute_pipelines)),
+                ("allocator-available", json!(value.allocator_available)),
+                ("device-allocations", json!(value.device_allocations)),
+                (
+                    "device-allocated-bytes",
+                    json!(value.device_allocated_bytes),
+                ),
+                ("device-reserved-bytes", json!(value.device_reserved_bytes)),
+            ] {
+                sample[name] = metric;
+            }
+            ("RenderStats3D", sample)
+        }
         Value::Point2D(value) => ("Point2D", json!({"x": value.x.0, "y": value.y.0})),
         Value::Vector2D(value) => ("Vector2D", json!({"x": value.x.0, "y": value.y.0})),
         Value::Transform2D(value) => ("Transform2D", json!(value.coefficients())),
@@ -1063,7 +1127,15 @@ fn viewport_statistics_json(report: &xrack_runtime::ViewportStatistics) -> serde
                 "path": view.path, "id": view.id, "work": view.work.name(),
                 "outputSize": view.output_size, "rasterSize": view.raster_size,
                 "samples": view.samples, "cpuRecordMicros": view.cpu_record_micros,
+                "commandsComplete": view.commands.complete,
                 "linkedWorkingBytes": view.linked_working_bytes,
+                "particles": view.particles.as_ref().map(|work| json!({
+                    "budget": work.budget, "candidates": work.candidates, "submitted": work.submitted,
+                    "cpuPrepareMicros": work.cpu_prepare_micros,
+                    "emitters": work.emitters.iter().map(|emitter| json!({
+                        "id": emitter.id.as_ref(), "limit": emitter.limit, "candidates": emitter.candidates,
+                    })).collect::<Vec<_>>(),
+                })),
             });
             for (key, value) in view.counts() {
                 result[key] = value.into();
@@ -1083,11 +1155,43 @@ fn viewport_statistics_json(report: &xrack_runtime::ViewportStatistics) -> serde
             })).collect::<Vec<_>>(),
         })
     });
+    let resources = report.resources.map(|stats| {
+        let mut result = json!({
+            "frame": stats.frame,
+            "graphicsBackend": stats.graphics_backend,
+            "deviceAllocator": stats.allocator.map(|memory| json!({
+                "allocations": memory.allocations,
+                "allocatedBytes": memory.allocated_bytes,
+                "reservedBytes": memory.reserved_bytes,
+            })),
+        });
+        for (key, value) in stats.counts() {
+            result[key] = value.into();
+        }
+        result
+    });
+    let frame_timing = report.frame_timing.map(|timing| {
+        let cadence = |sample: xrack_runtime::FrameCadenceSample| {
+            json!({
+                "frame": sample.frame,
+                "framesPerSecond": sample.frames_per_second,
+                "intervalMicros": sample.interval_micros,
+                "maxIntervalMicros": sample.max_interval_micros,
+                "truncated": sample.truncated,
+            })
+        };
+        json!({
+            "submitted": cadence(timing.submitted),
+            "presented": timing.presented.map(cadence),
+        })
+    });
     json!({
         "frame": report.frame,
         "views": views,
         "truncated": report.truncated,
         "gpuTimingSupported": report.gpu_timing_supported,
         "gpu": gpu,
+        "resources": resources,
+        "frameTiming": frame_timing,
     })
 }

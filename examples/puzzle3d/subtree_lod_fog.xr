@@ -1,0 +1,88 @@
+struct FogSceneNode {
+    id: string, parent: string, mesh: string, x: float, y: float, z: float,
+    scale-x: float, scale-y: float, scale-z: float, yaw: float, pitch: float, roll: float,
+    color: color, visible: bool,
+    lod-switch: bool, lod-min-distance: float, camera-kind: string, camera-height: float,
+}
+
+struct MountedFog {
+    parent: string, parent-node: string, position: point3d, size: vector3d, density: float,
+    color: color, fog-shape: string, layers: int,
+}
+
+struct FogCameraFeed { name: string, camera: string, renderables: string, background: color }
+
+export component SubtreeLodFogDemo inherits Window {
+    title: "XRack · Fog attached to 3D nodes";
+    width: 540px; height: 200px; background: #131f32;
+    in-out property <float> camera-z: 5;
+    in-out property <float> near-x: 0;
+    in-out property <float> near-roll: 0;
+    in-out property <float> near-scale-x: 1;
+    in-out property <bool> near-visible: true;
+    in-out property <string> near-anchor: "near-fog";
+    in-out property <string> imported-node: "";
+    in-out property <float> fade: 0;
+
+    property <FogSceneNode> node: FogSceneNode {
+        id: "", parent: "", mesh: "", x: 0, y: 0, z: 0,
+        scale-x: 1, scale-y: 1, scale-z: 1, yaw: 0, pitch: 0, roll: 0,
+        color: #fff, visible: true,
+        lod-switch: false, lod-min-distance: 0, camera-kind: "", camera-height: 4,
+    };
+    property <[FogSceneNode]> nodes <- [
+        FogSceneNode { id: "moving", z: root.camera-z, camera-kind: "orthographic", ..root.node },
+        FogSceneNode { id: "fixed", z: 12, camera-kind: "orthographic", ..root.node },
+        FogSceneNode { id: "fog-detail", lod-switch: true, ..root.node },
+        FogSceneNode {
+            id: "near-fog", parent: "fog-detail", x: root.near-x, roll: root.near-roll,
+            scale-x: root.near-scale-x, visible: root.near-visible,
+            mesh: @mesh-url("models/punctual-rig.gltf"), ..root.node
+        },
+        FogSceneNode { id: "far-fog", parent: "fog-detail", lod-min-distance: 8, ..root.node },
+        FogSceneNode {
+            id: "marker", mesh: "primitive:box", x: -1.8, y: -1.3,
+            scale-x: 0.3, scale-y: 0.3, scale-z: 0.3, ..root.node
+        },
+    ];
+    property <scenemodel3d> scene <- Scene3D.prepare(root.nodes);
+    property <[MountedFog]> air <- [
+        MountedFog {
+            parent: root.near-anchor, parent-node: root.imported-node,
+            position: Point3D.new(0.6, 0, 0), size: Vector3D.new(1.8, 0.7, 1.4),
+            density: 1.7, color: #f06c30, fog-shape: "box", layers: 1,
+        },
+        MountedFog {
+            parent: "far-fog", parent-node: "",
+            position: Point3D.new(0, 0, 0), size: Vector3D.new(2.5, 2, 2),
+            density: 1.7, color: #4d9fee, fog-shape: "sphere", layers: 1,
+        },
+    ];
+
+    SceneView3D {
+        width: 180px; height: 144px; model <- root.scene; camera: "moving";
+        scene-background: #202b3e; cache-rendering: true; imported-lights: false;
+        fog-volumes <- root.air; lod-fade-distance <- root.fade;
+    }
+    SceneView3D {
+        x: 180px; width: 180px; height: 144px; model <- root.scene; camera: "fixed";
+        scene-background: #202b3e; cache-rendering: true; imported-lights: false;
+        fog-volumes <- root.air;
+    }
+    SceneView3D {
+        x: 360px; width: 180px; height: 144px; model <- root.scene; camera: "fixed";
+        cache-rendering: true; imported-lights: false; fog-volumes <- root.air;
+        scene-captures: [
+            FogCameraFeed { name: "moving-fog", camera: "moving", renderables: "none", background: #202b3e },
+        ];
+        scene-color-capture: "moving-fog";
+        render-overrides: "disable-internal-passes";
+        lod-fade-distance <- root.fade;
+    }
+    Label { x: 14px; y: 144px; text: "Moving camera"; }
+    Label { x: 194px; y: 144px; text: "Fixed camera"; }
+    Label { x: 374px; y: 144px; text: "Moving camera capture"; }
+    Slider { x: 14px; y: 167px; width: 160px; minimum: 3; maximum: 15; value <-> root.camera-z; }
+    Slider { x: 194px; y: 167px; width: 160px; minimum: -90; maximum: 90; value <-> root.near-roll; }
+    CheckBox { x: 374px; y: 167px; text: "Show near branch"; checked <-> root.near-visible; }
+}

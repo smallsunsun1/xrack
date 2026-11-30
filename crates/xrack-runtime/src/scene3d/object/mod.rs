@@ -8,12 +8,15 @@ mod instances;
 mod picking;
 mod pose;
 mod raster;
+mod selection;
+mod spatial;
 
 use crate::Color;
 use std::{num::NonZeroU32, sync::Arc};
 
 pub use instances::InstanceOrder;
 pub(crate) use instances::InstancingLodRange;
+pub(crate) use pose::ParticleTriangleSource;
 
 use super::{
     BakeRole, BakedLightmap, LightmapResolution, Mesh3D, SceneTransform,

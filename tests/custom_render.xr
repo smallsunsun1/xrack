@@ -54,6 +54,83 @@ export component CustomRenderProbe inherits Window {
     }
 }
 
+struct ExtensionActor {
+    id: string, mesh: string, x: float, y: float, z: float,
+    scale-x: float, scale-y: float, scale-z: float,
+    yaw: float, pitch: float, roll: float, color: color, visible: bool,
+}
+
+export component SceneExtensionProbe inherits Window {
+    width: 96px; height: 80px;
+    in-out property <int> extension-revision: 0;
+    in-out property <bool> msaa: false;
+    in-out property <bool> prepass: false;
+    in-out property <bool> indirect: false;
+    in-out property <bool> actor: true;
+    in-out property <[string]> extensions: [
+        "custom-render-test/scene", "custom-render-test/observer", "custom-render-test/scene",
+    ];
+    view := SceneView3D {
+        width: 96px; height: 80px;
+        cache-rendering: true;
+        camera-yaw: 0; camera-pitch: 0; camera-distance: 5;
+        scene-background: #112233;
+        shadows: false;
+        multisampling <- root.msaa;
+        depth-prepass <- root.prepass;
+        screen-space-global-illumination <- root.indirect;
+        render-extensions <- root.extensions;
+        render-extension-revision <- root.extension-revision;
+        model <- [ExtensionActor {
+            id: "center", mesh: "primitive:box", x: 0, y: 0, z: 0,
+            scale-x: 1, scale-y: 1, scale-z: 1, yaw: 0, pitch: 0, roll: 0,
+            color: #bfc2ce, visible: root.actor,
+        }];
+    }
+}
+
+struct NativeTextureMaterial { base-item: string, unlit: bool }
+struct NativeTextureActor {
+    id: string, mesh: string, material: NativeTextureMaterial,
+    x: float, y: float, z: float, scale-x: float, scale-y: float, scale-z: float,
+    yaw: float, pitch: float, roll: float, color: color,
+}
+
+export component NativeTextureProbe inherits Window {
+    width: 112px; height: 64px;
+    background: #112233;
+    in-out property <bool> active: false;
+    in-out property <bool> relay: false;
+    property <string> feed: "native:custom-render-test/feed";
+
+    if root.relay: Rectangle {
+        texture-source: "relay"; texture-only: true;
+        width: 48px; height: 48px;
+        Image { width: 48px; height: 48px; texture-input <- root.feed; }
+    }
+    Image {
+        visible <- root.active;
+        width: 48px; height: 48px;
+        texture-input <- root.relay ? "relay" : root.feed;
+    }
+    Rectangle {
+        visible <- root.active && !root.relay;
+        x: 56px; width: 56px; height: 56px;
+        cache-rendering-hint: true;
+        SceneView3D {
+            width: 56px; height: 56px;
+            camera-yaw: 0; camera-pitch: 0; camera-distance: 4;
+            cache-rendering: true; shadows: false;
+            model <- [NativeTextureActor {
+                id: "screen", mesh: "primitive:rectangle",
+                material: NativeTextureMaterial { base-item: root.feed, unlit: true },
+                x: 0, y: 0, z: 0, scale-x: 2, scale-y: 2, scale-z: 1,
+                yaw: 0, pitch: 0, roll: 0, color: #fff,
+            }];
+        }
+    }
+}
+
 export component RetainedSceneProbe inherits Window {
     width <- 128px;
     height <- 64px;
@@ -124,5 +201,59 @@ export component RetainedGeometryProbe inherits Window {
         width <- 7px;
         height <- 7px;
         background <- #ff355f;
+    }
+}
+
+export component SceneExtensionAnimationProbe inherits Window {
+    width: 144px; height: 48px; background: #112233;
+    in-out property <bool> show-direct: true;
+    in-out property <bool> progressive: false;
+    Rectangle {
+        visible <- root.show-direct;
+        width: 48px; height: 48px; background: #112233; opacity: 0.75; clip: true; cache-rendering-hint: true;
+        moving := SceneView3D {
+            width: 48px; height: 48px; cache-rendering: true;
+            render-extensions: ["custom-render-test/animation"];
+        }
+        Rectangle { width: 4px; height: 4px; background: #ffffff; }
+    }
+    still := SceneView3D {
+        visible <- root.show-direct;
+        x: 48px; width: 48px; height: 48px; cache-rendering: true;
+        render-extensions: ["custom-render-test/animation"];
+    }
+    exported := SceneView3D {
+        width: 48px; height: 48px; texture-only: true; texture-source: "animated-extension";
+        progressive-aa <- root.progressive ? 2 : 0;
+        render-extensions: ["custom-render-test/animation"];
+    }
+    Rectangle {
+        visible <- root.show-direct;
+        x: 96px; width: 48px; height: 48px; clip: true; cache-rendering-hint: true;
+        Image { width: 48px; height: 48px; texture-input: "animated-extension"; }
+    }
+    Image {
+        visible <- !root.show-direct;
+        x: 96px; width: 48px; height: 48px; texture-input: "animated-extension";
+    }
+}
+
+export component SceneExtensionInvalidationProbe inherits Window {
+    width: 96px; height: 48px; background: #112233;
+    in-out property <bool> show-direct: true;
+    left := SceneView3D {
+        width: 48px; height: 48px; cache-rendering: true;
+        texture-source: "extension-output"; texture-only <- !root.show-direct;
+        scene-background: #112233;
+        render-extensions: ["custom-render-test/invalidate-left"];
+    }
+    right := SceneView3D {
+        visible <- root.show-direct;
+        x: 48px; width: 48px; height: 48px; cache-rendering: true;
+        render-extensions: ["custom-render-test/invalidate-right"];
+    }
+    Image {
+        visible <- !root.show-direct;
+        width: 48px; height: 48px; texture-input: "extension-output";
     }
 }

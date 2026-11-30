@@ -1657,6 +1657,30 @@ impl RenderStats3D {
         self.0.cpu_micros
     }
     #[getter]
+    fn commands_complete(&self) -> bool {
+        self.0.commands_complete
+    }
+    #[getter]
+    fn render_passes(&self) -> i64 {
+        self.0.render_passes
+    }
+    #[getter]
+    fn compute_passes(&self) -> i64 {
+        self.0.compute_passes
+    }
+    #[getter]
+    fn compute_dispatches(&self) -> i64 {
+        self.0.compute_dispatches
+    }
+    #[getter]
+    fn draw_calls(&self) -> i64 {
+        self.0.draw_calls
+    }
+    #[getter]
+    fn draw_vertex_references(&self) -> i64 {
+        self.0.draw_vertex_references
+    }
+    #[getter]
     fn mesh_draws(&self) -> i64 {
         self.0.mesh_draws
     }
@@ -1671,6 +1695,22 @@ impl RenderStats3D {
     #[getter]
     fn sprites(&self) -> i64 {
         self.0.sprites
+    }
+    #[getter]
+    fn particle_budget(&self) -> i64 {
+        self.0.particle_budget
+    }
+    #[getter]
+    fn particle_candidates(&self) -> i64 {
+        self.0.particle_candidates
+    }
+    #[getter]
+    fn particle_submitted(&self) -> i64 {
+        self.0.particle_submitted
+    }
+    #[getter]
+    fn particle_prepare_micros(&self) -> i64 {
+        self.0.particle_prepare_micros
     }
     #[getter]
     fn shadow_passes(&self) -> i64 {
@@ -1691,6 +1731,110 @@ impl RenderStats3D {
     #[getter]
     fn mesh_upload_bytes(&self) -> i64 {
         self.0.mesh_upload_bytes
+    }
+    #[getter]
+    fn frame_timing_valid(&self) -> bool {
+        self.0.frame_timing_valid
+    }
+    #[getter]
+    fn frame_interval_micros(&self) -> i64 {
+        self.0.frame_interval_micros
+    }
+    #[getter]
+    fn max_frame_interval_micros(&self) -> i64 {
+        self.0.max_frame_interval_micros
+    }
+    #[getter]
+    fn frames_per_second(&self) -> i64 {
+        self.0.frames_per_second
+    }
+    #[getter]
+    fn frame_timing_truncated(&self) -> bool {
+        self.0.frame_timing_truncated
+    }
+    #[getter]
+    fn presentation_frame(&self) -> i64 {
+        self.0.presentation_frame
+    }
+    #[getter]
+    fn presentation_timing_valid(&self) -> bool {
+        self.0.presentation_timing_valid
+    }
+    #[getter]
+    fn presentation_interval_micros(&self) -> i64 {
+        self.0.presentation_interval_micros
+    }
+    #[getter]
+    fn max_presentation_interval_micros(&self) -> i64 {
+        self.0.max_presentation_interval_micros
+    }
+    #[getter]
+    fn presentations_per_second(&self) -> i64 {
+        self.0.presentations_per_second
+    }
+    #[getter]
+    fn presentation_timing_truncated(&self) -> bool {
+        self.0.presentation_timing_truncated
+    }
+    #[getter]
+    fn resource_frame(&self) -> i64 {
+        self.0.resource_frame
+    }
+    #[getter]
+    fn graphics_backend(&self) -> String {
+        self.0.graphics_backend.clone()
+    }
+    #[getter]
+    fn cached_mesh_buffers(&self) -> i64 {
+        self.0.cached_mesh_buffers
+    }
+    #[getter]
+    fn cached_mesh_bytes(&self) -> i64 {
+        self.0.cached_mesh_bytes
+    }
+    #[getter]
+    fn cached_textures(&self) -> i64 {
+        self.0.cached_textures
+    }
+    #[getter]
+    fn cached_texture_bytes(&self) -> i64 {
+        self.0.cached_texture_bytes
+    }
+    #[getter]
+    fn packed_texture_bytes(&self) -> i64 {
+        self.0.packed_texture_bytes
+    }
+    #[getter]
+    fn viewport_cache_bytes(&self) -> i64 {
+        self.0.viewport_cache_bytes
+    }
+    #[getter]
+    fn scene_draw_pipelines(&self) -> i64 {
+        self.0.scene_draw_pipelines
+    }
+    #[getter]
+    fn effect_pipelines(&self) -> i64 {
+        self.0.effect_pipelines
+    }
+    #[getter]
+    fn sky_compute_pipelines(&self) -> i64 {
+        self.0.sky_compute_pipelines
+    }
+    #[getter]
+    fn allocator_available(&self) -> bool {
+        self.0.allocator_available
+    }
+    #[getter]
+    fn device_allocations(&self) -> i64 {
+        self.0.device_allocations
+    }
+    #[getter]
+    fn device_allocated_bytes(&self) -> i64 {
+        self.0.device_allocated_bytes
+    }
+    #[getter]
+    fn device_reserved_bytes(&self) -> i64 {
+        self.0.device_reserved_bytes
     }
     #[getter]
     fn gpu_supported(&self) -> bool {
@@ -2416,6 +2560,7 @@ macro_rules! bridge_values {
                 | HostValue::PhysicsDebugLines(_)
                 | HostValue::SceneFogVolumes(_)
                 | HostValue::SceneEffects(_)
+                | HostValue::ScenePreloadTextures(_)
                 | HostValue::SceneCaptures(_)
                 | HostValue::SceneParticleEmitters(_)
                 | HostValue::SceneParticleInstanceModels(_)
@@ -2487,7 +2632,7 @@ bridge_values! {
         CheckState { Unchecked, PartiallyChecked, Checked },
         ColorScheme { System, Light, Dark },
         SceneToneMap { #[pyo3(name = "None_")] None, Linear, Reinhard, Aces, HejlDawson, Filmic },
-        CrossAxisAlignment { Auto, Stretch, Start, End, Center },
+        CrossAxisAlignment { Auto, Stretch, Start, End, Center, Baseline },
         CursorShape { Auto, Default, Pointer, Text, Crosshair, Move, Grab, Grabbing, NotAllowed, Wait, Help, ResizeHorizontal, ResizeVertical, ZoomIn, ZoomOut },
         DialInputMode { Circular, Horizontal, Vertical },
         DialogRole { Accept, Reject },

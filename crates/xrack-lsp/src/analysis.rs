@@ -133,6 +133,31 @@ pub(crate) fn analyze(uri: &str, text: &str, workspace: Option<&Workspace<'_>>) 
                     .push(source.diagnostic(error, "semantic"));
             }
         }
+    } else {
+        for warning in xrack_ir::semantic::anchor_size_warnings(&document) {
+            let file = warning
+                .span
+                .source
+                .checked_sub(1)
+                .and_then(|index| files.get(index));
+            if let Some((workspace, file)) = workspace.zip(file)
+                && *file != normalize_source_path(&workspace.entry)
+            {
+                if let Some((target, text)) = workspace.uri(file).zip(workspace.load(file)) {
+                    analysis
+                        .diagnostics
+                        .entry(target)
+                        .or_default()
+                        .push(Source::new(&text).anchor_warning(warning));
+                }
+            } else {
+                analysis
+                    .diagnostics
+                    .entry(uri.into())
+                    .or_default()
+                    .push(source.anchor_warning(warning));
+            }
+        }
     }
     analysis
 }
@@ -263,6 +288,12 @@ impl<'a> Source<'a> {
             .into_iter()
             .map(|error| self.diagnostic(error, phase))
             .collect()
+    }
+
+    fn anchor_warning(&self, warning: Diagnostic) -> Value {
+        let mut diagnostic = self.diagnostic(warning, "redundant-anchor-size");
+        diagnostic["severity"] = json!(2);
+        diagnostic
     }
 
     fn diagnostic(&self, error: Diagnostic, phase: &str) -> Value {

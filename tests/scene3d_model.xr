@@ -1035,7 +1035,8 @@ export component CullPoseScene inherits Window {
     }
 }
 
-struct FragmentPlacement { position: point3d }
+export struct FragmentPlacement { position: point3d }
+export struct NamedFragmentPlacement { position: point3d, active: bool, key: string }
 export struct FragmentActor {
     id: string, parent: string, mesh: string,
     x: float, y: float, z: float,
@@ -1084,5 +1085,45 @@ export component FragmentScene inherits Window {
     view := SceneView3D {
         width: 240px; height: 180px; model <- root.mounted-scene;
         camera-yaw: 0; camera-pitch: 0; camera-distance: 8;
+    }
+}
+
+export component RepeatedPlacementScene inherits Window {
+    width: 240px; height: 180px;
+    in-out property <bool> use-names: false;
+    in-out property <string> selection: "";
+    in-out property <[FragmentPlacement]> placements: [
+        FragmentPlacement { position: Point3D.new(0, 0, 0) },
+        FragmentPlacement { position: Point3D.new(2, 0, 0) },
+    ];
+    in-out property <[NamedFragmentPlacement]> named-placements: [
+        NamedFragmentPlacement { position: Point3D.new(0, 0, 0), active: true, key: "door" },
+    ];
+    property <[FragmentActor]> actors: [
+        FragmentActor {
+            id: "hinge", parent: "", mesh: "primitive:box", x: 0, y: 0, z: 0,
+            scale-x: 1, scale-y: 1, scale-z: 1, yaw: 0, pitch: 0, roll: 0, color: #e88f41,
+        },
+        FragmentActor {
+            id: "handle", parent: "hinge", mesh: "primitive:sphere", x: 0, y: 1, z: 0,
+            scale-x: 0.3, scale-y: 0.3, scale-z: 0.3, yaw: 0, pitch: 0, roll: 0, color: #65c7e9,
+        },
+    ];
+    property <scenemodel3d> fragment <- Scene3D.fragment(root.actors);
+    property <scenemodel3d> scene <- root.use-names
+        ? Scene3D.repeat-rows(root.fragment, root.named-placements)
+        : Scene3D.repeat-rows(root.fragment, root.placements);
+    out property <string> first-reference <- Scene3D.node-reference(root.scene, 0);
+    out property <string> child-reference <- Scene3D.node-reference(root.scene, 1);
+    out property <string> picked <- view.pick-node(Point2D.new(120px, 90px));
+    out property <int> selected-row <- Scene3D.resolve-node(root.scene, root.selection);
+    property <point3d> selected-position <- Scene3D.map-position(
+        root.scene, root.selection, "", Point3D.new(0, 0, 0), Point3D.new(999, 0, 0));
+    out property <float> selected-x <- root.selected-position.x;
+
+    view := SceneView3D {
+        width: 240px; height: 180px; model <- root.scene;
+        camera-yaw: 0; camera-pitch: 0; camera-distance: 8;
+        shadows: false;
     }
 }

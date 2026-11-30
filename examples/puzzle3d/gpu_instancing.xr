@@ -4,6 +4,7 @@ struct InstancedActor {
     scale-x: float, scale-y: float, scale-z: float, yaw: float, pitch: float, roll: float,
     color: color, camera-kind: string, camera-height: float,
     animation: string, animation-time: float, material-variant: string, material: SharedCoat,
+    instance-start-index: int, instance-count-override: int,
 }
 
 export component GpuInstancingDemo inherits Window {
@@ -13,17 +14,22 @@ export component GpuInstancingDemo inherits Window {
 
     in-out property <float> time: 0;
     in-out property <bool> blue: false;
+    in-out property <int> start-index: 0;
+    in-out property <int> count-limit: -1;
+    in-out property <bool> cull: true;
     property <InstancedActor> base: InstancedActor {
         id: "", mesh: "", x: 0, y: 0, z: 0,
         scale-x: 1, scale-y: 1, scale-z: 1, yaw: 0, pitch: 0, roll: 0,
         color: #fff, camera-kind: "", camera-height: 4,
         animation: "", animation-time: 0, material-variant: "",
+        instance-start-index: 0, instance-count-override: -1,
         material: SharedCoat { roughness: 0.7 },
     };
     property <[InstancedActor]> world <- [
         InstancedActor { id: "eye", z: 8, camera-kind: "orthographic", ..root.base },
         InstancedActor {
             id: "triangles", mesh: @mesh-url("models/gpu-instances.gltf"),
+            instance-start-index: root.start-index, instance-count-override: root.count-limit,
             animation: "Slide", animation-time: root.time, material-variant: root.blue ? "Blue" : "",
             ..root.base
         },
@@ -37,13 +43,23 @@ export component GpuInstancingDemo inherits Window {
         root.world, "eye", Point2D.new(640px, 320px), Point2D.new(400px, 240px));
     SceneView3D {
         width <- 640px; height <- 320px; model <- root.world; camera <- "eye";
-        scene-background <- #263b54; frustum-culling <- true;
+        scene-background <- #263b54; frustum-culling <- root.cull;
     }
     slide-button := Button {
         x <- 12px; y <- 332px; width <- 140px; text <- "Move group";
         clicked => { root.time = root.time == 0 ? 1 : 0; }
     }
     tint-toggle := CheckBox { x <- 164px; y <- 332px; width <- 130px; text <- "Blue coat"; checked <-> root.blue; }
+    start-switch := Button {
+        x: 305px; y: 332px; width: 145px;
+        text <- "Start row " + root.start-index;
+        clicked => { root.start-index = root.start-index == 0 ? 1 : (root.start-index == 1 ? 2 : 0); }
+    }
+    count-switch := Button {
+        x: 462px; y: 332px; width: 155px;
+        text <- root.count-limit < 0 ? "All rows" : "Limit " + root.count-limit;
+        clicked => { root.count-limit = root.count-limit < 0 ? 2 : (root.count-limit == 2 ? 0 : -1); }
+    }
 }
 
 struct CatalogActor {

@@ -1,4 +1,5 @@
 //! The cube and screen sky passes share uploaded images, samplers and shader layouts.
+use crate::viewport_gpu_timing::RecordedComputePass;
 use std::{
     collections::{HashMap, VecDeque},
     sync::Arc,
@@ -70,7 +71,7 @@ impl SkyBindings {
 
     pub fn dispatch(
         &self,
-        pass: &mut wgpu::ComputePass<'_>,
+        pass: &mut RecordedComputePass<'_>,
         output: &wgpu::BindGroup,
         [x, y, z]: [u32; 3],
     ) {
@@ -85,7 +86,7 @@ impl SkyBindings {
 
 pub(super) struct SkyShaders {
     images: SharedImages,
-    samplers: HashMap<BufferSampling, wgpu::Sampler>,
+    samplers: HashMap<(BufferSampling, bool), wgpu::Sampler>,
     pipelines: VecDeque<ProgramPipeline>,
     uniforms: VecDeque<(UniformWords, wgpu::Buffer)>,
     native_anisotropy: bool,
@@ -94,6 +95,10 @@ pub(super) struct SkyShaders {
 }
 
 impl SkyShaders {
+    pub fn cached_pipelines(&self) -> usize {
+        self.pipelines.len()
+    }
+
     pub fn new(images: SharedImages, native_anisotropy: bool) -> Self {
         Self {
             images,
@@ -135,16 +140,23 @@ impl SkyShaders {
                     ),
                     Some(ExternalTexture::Volume(volume)) => (
                         SkyTextureKind::Volume,
-                        images.volume_view(device, queue, volume),
+                        images.volume_view(device, queue, volume, input.sampling),
                     ),
                     _ => continue,
                 };
                 if let Some(view) = view {
                     kinds[index] = Some(kind);
                     let sampling = input.sampling;
-                    let sampler = self.samplers.entry(sampling).or_insert_with(|| {
-                        create_sampler(device, sampling, self.native_anisotropy)
-                    });
+                    // A base-only volume view still uses minification filtering
+                    // at positive LOD, just like the material and effect paths.
+                    let clamp_to_base =
+                        sampling.mip_filter.is_none() && kind != SkyTextureKind::Volume;
+                    let sampler = self
+                        .samplers
+                        .entry((sampling, clamp_to_base))
+                        .or_insert_with(|| {
+                            create_sampler(device, sampling, self.native_anisotropy, clamp_to_base)
+                        });
                     textures.push((index as u32, view, sampler.clone()));
                 }
             }
@@ -230,6 +242,7 @@ fn create_sampler(
     device: &wgpu::Device,
     sampling: BufferSampling,
     native_anisotropy: bool,
+    clamp_to_base: bool,
 ) -> wgpu::Sampler {
     let filter = |filter| match filter {
         TextureFilter::Nearest => wgpu::FilterMode::Nearest,
@@ -248,17 +261,14 @@ fn create_sampler(
         label: Some("XRack sky shader sampler"),
         address_mode_u: wrap(sampling.wrap[0]),
         address_mode_v: wrap(sampling.wrap[1]),
+        address_mode_w: wrap(sampling.wrap_w),
         min_filter: filter(sampling.min_filter),
         mag_filter: filter(sampling.mag_filter),
         mipmap_filter: match sampling.mip_filter {
             Some(TextureFilter::Linear) => wgpu::MipmapFilterMode::Linear,
             _ => wgpu::MipmapFilterMode::Nearest,
         },
-        lod_max_clamp: if sampling.mip_filter.is_some() {
-            32.0
-        } else {
-            0.0
-        },
+        lod_max_clamp: if clamp_to_base { 0.0 } else { 32.0 },
         anisotropy_clamp: if anisotropy {
             u16::from(sampling.max_anisotropy.clamp(1, 16))
         } else {

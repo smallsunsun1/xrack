@@ -21,8 +21,9 @@ use std::{
     hash::BuildHasher,
     num::NonZeroUsize,
     ops::Range,
+    path::PathBuf,
     rc::{Rc, Weak},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 use xrack_layout::{
     LabelMeasurements, LabelPlan, LabelStyle, LayoutNode, Point, Rect, Size, StyledTextLayout,
@@ -1433,8 +1434,10 @@ impl FontCatalog {
     }
 }
 
+type FontData = dyn AsRef<[u8]> + Send + Sync;
+
 #[derive(Clone)]
-struct FontBytes(Arc<dyn AsRef<[u8]> + Send + Sync>);
+struct FontBytes(Arc<FontData>);
 
 impl AsRef<[u8]> for FontBytes {
     fn as_ref(&self) -> &[u8] {
@@ -1467,6 +1470,99 @@ impl FontSource {
             .add_shared_font_with_index(self.bytes.clone(), self.index)
             .map_err(|error| error.to_string())
     }
+}
+
+/// System font metadata and a cache of file data used by live renderers.
+/// Font IDs and mutable shaping state belong to each renderer's own context.
+pub(super) struct SystemFonts {
+    database: Database,
+    fallback_files: Mutex<HashMap<PathBuf, std::sync::Weak<FontData>>>,
+}
+
+impl SystemFonts {
+    pub(super) fn discover() -> Self {
+        let mut database = Database::new();
+        database.load_system_fonts();
+        // fontdb's Apple system font discovery targets macOS.
+        #[cfg(target_os = "ios")]
+        database.load_fonts_dir("/System/Library/Fonts");
+        #[cfg(target_os = "android")]
+        {
+            database.load_fonts_dir("/system/fonts");
+            database.set_sans_serif_family("Roboto");
+        }
+        Self {
+            database,
+            fallback_files: Mutex::default(),
+        }
+    }
+
+    fn register_fallback(
+        &self,
+        id: fontdb::ID,
+        context: &TextContext,
+    ) -> Option<(FontSource, Option<FontId>)> {
+        let face = self.database.face(id)?;
+        let fontdb::Source::File(path) = &face.source else {
+            let source = FontSource::from_database(&self.database, id)?;
+            let font = source.load(context).ok();
+            return Some((source, font));
+        };
+        let mut files = self
+            .fallback_files
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let cached = files.get(path).and_then(std::sync::Weak::upgrade);
+        let was_cached = cached.is_some();
+        let source = match cached {
+            Some(bytes) => FontSource {
+                bytes: FontBytes(bytes),
+                index: face.index,
+            },
+            None => FontSource::from_database(&self.database, id)?,
+        };
+        let font = source.load(context).ok();
+        if !was_cached && font.is_some() {
+            // A font collection can supply multiple faces. Store its bytes
+            // once and let the last renderer release them.
+            files.insert(path.clone(), Arc::downgrade(&source.bytes.0));
+        }
+        Some((source, font))
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn system_fallback_files_are_shared_across_independent_font_contexts() {
+    let fonts = SystemFonts::discover();
+    let first = TextSystem::from_system_fonts(&fonts).unwrap();
+    let second = TextSystem::from_system_fonts(&fonts).unwrap();
+    assert!(!Rc::ptr_eq(first.context_key(), second.context_key()));
+    assert_eq!(first.fallback_sources.len(), second.fallback_sources.len());
+    let mut shared_files = 0;
+    for (first, second) in first.fallback_sources.iter().zip(&second.fallback_sources) {
+        assert_eq!(first.id, second.id);
+        assert_eq!(first.source.index, second.source.index);
+        if first
+            .id
+            .and_then(|id| fonts.database.face(id))
+            .is_some_and(|face| matches!(face.source, fontdb::Source::File(_)))
+        {
+            assert!(Arc::ptr_eq(&first.source.bytes.0, &second.source.bytes.0));
+            shared_files += 1;
+        }
+    }
+    assert!(shared_files > 0);
+    drop(first);
+    drop(second);
+    assert!(
+        fonts
+            .fallback_files
+            .lock()
+            .unwrap()
+            .values()
+            .all(|bytes| bytes.strong_count() == 0)
+    );
 }
 
 struct FallbackFace {
@@ -1769,24 +1865,11 @@ impl TextSystem {
     }
 
     pub fn system() -> Result<Self, String> {
-        Self::from_system_database(Self::discover_system_fonts())
+        Self::from_system_fonts(&SystemFonts::discover())
     }
 
-    pub(super) fn discover_system_fonts() -> Database {
-        let mut db = Database::new();
-        db.load_system_fonts();
-        // fontdb's Apple system font discovery targets macOS.
-        #[cfg(target_os = "ios")]
-        db.load_fonts_dir("/System/Library/Fonts");
-        #[cfg(target_os = "android")]
-        {
-            db.load_fonts_dir("/system/fonts");
-            db.set_sans_serif_family("Roboto");
-        }
-        db
-    }
-
-    pub(super) fn from_system_database(db: Database) -> Result<Self, String> {
+    pub(super) fn from_system_fonts(system: &SystemFonts) -> Result<Self, String> {
+        let db = &system.database;
         let mut selected = Vec::new();
         if let Some(id) = db.query(&Query {
             families: &[Family::SansSerif],
@@ -1838,8 +1921,7 @@ impl TextSystem {
             {
                 continue;
             }
-            if let Some(source) = FontSource::from_database(&db, id) {
-                let font = source.load(&context).ok();
+            if let Some((source, font)) = system.register_fallback(id, &context) {
                 loaded.insert(id, font);
                 if let Some(font) = font {
                     sources.push(FallbackFace {
@@ -1853,7 +1935,7 @@ impl TextSystem {
                 break;
             }
         }
-        let system = Self::new(db, context, fonts, loaded, sources);
+        let system = Self::new(db.clone(), context, fonts, loaded, sources);
         #[cfg(target_os = "ios")]
         let system = if let Some(regular) = NativeFont::with_post_script_name("PingFangSC-Regular")
         {
@@ -2626,18 +2708,30 @@ impl TextSystem {
         }
     }
 
-    pub(crate) fn shape_visual_line(&self, text: &str, paint: &Paint) -> VisualTextLine {
-        let metrics = self
+    pub(crate) fn shape_visual_line(
+        &self,
+        text: &str,
+        paint: &Paint,
+        defer_geometry: bool,
+    ) -> VisualTextLine {
+        #[cfg(xrack_femtovg_glyph_samples)]
+        let advances = self
+            .context()
+            .selection_advances(text, paint)
+            .unwrap_or_default();
+        #[cfg(not(xrack_femtovg_glyph_samples))]
+        let advances = self
             .context()
             .measure_text(0.0, 0.0, text, paint)
-            .unwrap_or_default();
-        VisualTextLine::new(
-            text,
-            metrics
-                .glyphs
-                .into_iter()
-                .map(|glyph| (glyph.byte_index, glyph.advance_x)),
-        )
+            .unwrap_or_default()
+            .glyphs
+            .into_iter()
+            .map(|glyph| (glyph.byte_index, glyph.advance_x));
+        if defer_geometry {
+            VisualTextLine::deferred(text, advances)
+        } else {
+            VisualTextLine::new(text, advances)
+        }
     }
 
     pub fn single_line_layout(&self, node: &Node, text: &str) -> Rc<VisualTextLine> {
@@ -2660,7 +2754,7 @@ impl TextSystem {
             return last.geometry.clone();
         }
         let paint = self.paint_face(face, size, Color::white(), false);
-        let geometry = Rc::new(self.shape_visual_line(text, &paint));
+        let geometry = Rc::new(self.shape_visual_line(text, &paint, false));
         self.edit_line.replace(Some(EditLine {
             text: text.into(),
             size,
@@ -2709,7 +2803,7 @@ impl TextSystem {
                     .break_text(area.width + 0.01, text, &paint)
                     .unwrap_or(text.len())
             },
-            |text| self.shape_visual_line(text, &paint),
+            |text| self.shape_visual_line(text, &paint, false),
         )
         .aligned(text, alignment, |text| self.advance_painted(text, &paint));
         self.edit_layout.replace(Some(EditLayout {

@@ -138,6 +138,7 @@ fn decode(bytes: &[u8]) -> Result<Mesh3D, String> {
                 surface_texture: None,
                 separate_surface_maps: None,
                 specular_reflection: None,
+                light_probe: None,
                 height_map: None,
                 iridescence: None,
                 sheen: None,

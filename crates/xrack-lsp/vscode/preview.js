@@ -782,13 +782,12 @@ function registerPreview(context) {
         }
         output.append(text);
     };
-    context.subscriptions.push(vscode.commands.registerCommand('xrack.openPreview', async () => {
-        const document = vscode.window.activeTextEditor?.document;
+    function openPreview(document, debug) {
         if (document?.languageId !== 'xrack' || document.uri.scheme !== 'file') {
             void vscode.window.showInformationMessage('Open a saved .xr file to start its preview.');
             return;
         }
-        if (current?.uri === document.uri.toString()) {
+        if (!debug && current?.uri === document.uri.toString()) {
             current.panel.reveal(vscode.ViewColumn.Beside, true);
             return;
         }
@@ -809,7 +808,7 @@ function registerPreview(context) {
         let dependencies;
         const target = path.join(context.globalStorageUri.fsPath, 'preview-target');
         const name = `xrack-editor-preview-${randomBytes(6).toString('hex')}`;
-        let component;
+        let component = debug?.component;
         let session;
         let starting;
         let interpreter;
@@ -843,7 +842,8 @@ function registerPreview(context) {
                 const executable = interpreterFor(context, checkout);
                 if (executable) {
                     if (!interpreter?.alive) {
-                        interpreter = new PreviewProcess(executable, undefined, cwd, 1, appendLog);
+                        interpreter = new PreviewProcess(executable, undefined, cwd, 1, appendLog,
+                            debug && (snapshot => debug.stop(snapshot)));
                     }
                     const renderer = interpreter;
                     const requestedScale = scale;
@@ -855,6 +855,7 @@ function registerPreview(context) {
                     if (!reply.unsupported) {
                         if (reply.error) throw new Error(reply.error);
                         if (!reply.image) throw new Error('Preview interpreter returned no image');
+                        if (debug) await debug.loaded(renderer, reply.debug_locations);
                         const activate = interactions.then(async () => {
                             if (!isCurrent()) return;
                             const activated = await renderer.request({ type: 'activate' });
@@ -872,8 +873,8 @@ function registerPreview(context) {
                                 viewportStatistics: reply.viewport_statistics,
                             };
                             showFrame(reply.image, {
-                                status: 'Live preview', phase: 'live',
-                                components: reply.components, component: selected,
+                                status: debug ? 'Debug preview' : 'Live preview', phase: 'live',
+                                components: debug ? [selected] : reply.components, component: selected,
                                 windows: reply.windows, window: reply.window,
                                 imeArea: reply.ime_area,
                                 windowMinimized: reply.window_minimized,
@@ -888,8 +889,10 @@ function registerPreview(context) {
                         await activate;
                         return;
                     }
+                    if (debug) throw new Error(reply.error ?? 'Component is unavailable in the XRack interpreter.');
                     post({ status: 'Building preview for this component…', phase: 'busy' });
                 }
+                if (debug) throw new Error('Build xrack-preview or use an extension with a bundled interpreter.');
                 const output = await run(compiler, [document.uri.fsPath, '--emit', 'preview'], cwd,
                     JSON.stringify({ text: document.getText(), buffers }));
                 if (!isCurrent()) return;
@@ -942,6 +945,7 @@ function registerPreview(context) {
                     if (session?.renderer !== renderer) void renderer.stop();
                 }
             } catch (error) {
+                if (debug && isCurrent()) debug.fail(error);
                 if (isCurrent()) dependencies = undefined;
                 post({ status: 'Preview unavailable', phase: 'error', error: error.message });
             }
@@ -1003,6 +1007,7 @@ function registerPreview(context) {
             }
         }
         function interact(message) {
+            if (debug?.stopped) return;
             const pointer = message.type === 'pointer';
             const composing = message.type === 'composition';
             const ending = pointer && (message.phase === 'release' || message.phase === 'cancel')
@@ -1151,13 +1156,14 @@ function registerPreview(context) {
                     }
                 } catch (error) {
                     if (!disposed && session === active) {
+                        debug?.fail(error);
                         session = undefined;
                         void panel.webview.postMessage({ status: 'Preview unavailable', phase: 'error', error: error.message });
                     }
                 }
             });
         }
-        const affected = uri => ready && uri.scheme === 'file' && (
+        const affected = uri => !debug && ready && uri.scheme === 'file' && (
             uri.toString() === document.uri.toString()
             || (dependencies ? dependencies.has(canonical(uri.fsPath)) : path.extname(uri.fsPath) === '.xr')
         );
@@ -1178,7 +1184,7 @@ function registerPreview(context) {
                 } else if (message.type === 'scale' && Number.isFinite(message.scale)) {
                     scale = Math.min(4, Math.max(1, message.scale));
                     updateScale();
-                } else if (message.type === 'select' && typeof message.component === 'string') {
+                } else if (!debug && message.type === 'select' && typeof message.component === 'string') {
                     component = message.component;
                     queue.refresh(0);
                 } else if (['click', 'wheel', 'edit', 'composition', 'escape', 'pointer', 'delay_key', 'key', 'context_menu', 'hover', 'leave', 'select_window', 'restore_window', 'file_drop', 'inspect', 'viewport_statistics'].includes(message.type)) {
@@ -1200,6 +1206,7 @@ function registerPreview(context) {
         ];
         panel.onDidDispose(() => {
             disposed = true;
+            debug?.finish();
             clearTimeout(animationTimer);
             if (current?.panel === panel) current = undefined;
             for (const event of events) event.dispose();
@@ -1218,7 +1225,12 @@ function registerPreview(context) {
                 .catch(() => {});
         });
         panel.webview.html = page(panel.webview, media, path.basename(document.fileName));
-    }));
+        return panel;
+    }
+
+    context.subscriptions.push(vscode.commands.registerCommand('xrack.openPreview', () =>
+        openPreview(vscode.window.activeTextEditor?.document)));
+    return openPreview;
 }
 
-module.exports = { registerPreview };
+module.exports = { compilerFor, findCheckout, registerPreview };

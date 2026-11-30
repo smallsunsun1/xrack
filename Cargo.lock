@@ -5187,6 +5187,7 @@ version = "0.10.0"
 dependencies = [
  "clap",
  "proc-macro2",
+ "quote",
  "serde_json",
  "thiserror 2.0.21",
  "xrack-codegen",
@@ -5197,6 +5198,7 @@ dependencies = [
  "xrack-resources",
  "xrack-runtime",
  "xrack-syntax",
+ "xrack-testing",
 ]
 
 [[package]]
@@ -5533,6 +5535,8 @@ dependencies = [
 name = "xrack-testing"
 version = "0.10.0"
 dependencies = [
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "xrack-layout",
  "xrack-runtime",

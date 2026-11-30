@@ -7,7 +7,7 @@ use crate::{
     Node, Point3D, RecordList, Value, VecModel, Vector3D,
     scene3d::particles::motion::ParticleShape,
     scene3d::particles::surface::{ParticleMeshSurface, ParticleSceneShape},
-    scene3d::particles::{ParticleEmitter, ParticleParent},
+    scene3d::{hierarchy::SceneNodeAttachment, particles::ParticleEmitter},
 };
 
 pub const MAX_PARTICLE_AFFECTORS: usize = 16;
@@ -131,7 +131,8 @@ pub struct ParticleAffector {
     pub shape: ParticleShape,
     pub shape_mesh: Option<Arc<ParticleMeshSurface>>,
     scene_shape: Option<Arc<ParticleSceneShape>>,
-    parent: Option<Arc<ParticleParent>>,
+    parent: Option<Arc<SceneNodeAttachment>>,
+    node_rank: u16,
     group: Option<Arc<str>>,
 }
 
@@ -181,12 +182,23 @@ enum Kind {
 
 impl ParticleAffector {
     pub fn matches_emitter(&self, emitter: &ParticleEmitter, layers: u64) -> bool {
-        self.layers & emitter.layers & layers != 0
-            && (self.parent.is_none() || self.frame.is_some())
+        self.active_for_layers(emitter.layers & layers)
             && self
                 .group
                 .as_ref()
                 .is_none_or(|group| emitter.group.as_ref() == Some(group))
+    }
+
+    pub fn visible_in(&self, geometry: Option<&super::SceneGeometry>) -> bool {
+        geometry.is_none_or(|geometry| geometry.node_visible(self.node_rank))
+    }
+
+    pub fn particle_group(&self) -> Option<&str> {
+        self.group.as_deref()
+    }
+
+    pub fn active_for_layers(&self, layers: u64) -> bool {
+        self.layers & layers != 0 && (self.parent.is_none() || self.frame.is_some())
     }
 
     /// Only the projected parameters participate in the GPU uniform cache key.
@@ -367,6 +379,7 @@ impl ParticleAffectorDefinition {
             shape_mesh: None,
             scene_shape: None,
             parent: None,
+            node_rank: 0,
             group: None,
         };
         if matches!(kind, Kind::Attractor | Kind::Repeller | Kind::PointRotator) {
@@ -423,7 +436,7 @@ impl ParticleAffectorDefinition {
             Kind::Wander => self.prepare_wander(&mut result)?,
             Kind::Scale => self.prepare_scale(&mut result)?,
         }
-        result.parent = ParticleParent::new(self.parent, self.parent_node);
+        result.parent = SceneNodeAttachment::new(self.parent, self.parent_node);
         result.group = (!self.particle_group.is_empty()).then(|| self.particle_group.into());
         Some(result)
     }
@@ -660,7 +673,9 @@ impl Node {
                     }
                 }
                 if let Some(parent) = &affector.parent {
-                    affector.frame = Some(ParticleAffectorFrame::new(parent.rows(scene?)?)?);
+                    let (rows, rank) = parent.attachment(scene?)?;
+                    affector.frame = Some(ParticleAffectorFrame::new(rows)?);
+                    affector.node_rank = rank;
                 }
                 Some(affector)
             })
@@ -675,9 +690,8 @@ pub fn model_particle_affectors<T: Clone>(
     model: &VecModel<T>,
     project: impl Fn(T) -> Option<ParticleAffector>,
 ) -> Arc<[ParticleAffector]> {
-    (0..model.len())
+    (0..model.len().min(super::MAX_NODES))
         .filter_map(|index| project(model.row(index)?))
-        .take(MAX_PARTICLE_AFFECTORS)
         .collect()
 }
 

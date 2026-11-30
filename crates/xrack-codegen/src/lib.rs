@@ -174,10 +174,10 @@ fn project_scene_material(
         })
         .map(|name| {
             let field = ident(name);
-            if name == "material-shader" {
-                quote!(#field: ::core::option::Option::Some(__xr_material_shader(&__style.#field)))
-            } else {
-                quote!(#field: ::core::option::Option::Some(__style.#field))
+            match name {
+                "material-shader" => quote!(#field: ::core::option::Option::Some(__xr_material_shader(&__style.#field))),
+                "light-probe" => quote!(#field: ::core::option::Option::Some(__xr_environment(&__style.#field))),
+                _ => quote!(#field: ::core::option::Option::Some(__style.#field)),
             }
         });
     let workflow = has("material-workflow").then(|| {
@@ -561,6 +561,7 @@ fn project_scene_objects(
     } else {
         quote!(::xrack_runtime::InstanceTable3D::default())
     };
+    let instance_start_index = field("instance-start-index", quote!(0));
     let instance_count_override = field("instance-count-override", quote!(-1));
     let instance_has_transparency = field("instance-has-transparency", quote!(false));
     let instance_depth_sorting = field("instance-depth-sorting", quote!(false));
@@ -727,6 +728,81 @@ fn project_scene_objects(
                 )
             },
         );
+    let imported_camera_overrides = fields
+        .iter()
+        .find(|field| field.name == "imported-camera-overrides")
+        .and_then(|field| match &field.ty {
+            Type::RecordList(name) => records.get(name.as_ref()),
+            _ => None,
+        })
+        .map_or_else(
+            || quote!(::std::vec::Vec::new()),
+            |schema| {
+                let [fov, width, height, aspect, near, far] = [
+                    "camera-fov",
+                    "camera-width",
+                    "camera-height",
+                    "camera-aspect-ratio",
+                    "camera-near",
+                    "camera-far",
+                ]
+                .map(|name| {
+                    if schema.iter().any(|field| field.name == name) {
+                        let field = ident(name);
+                        quote!(::core::option::Option::Some(entry.#field))
+                    } else {
+                        quote!(::core::option::Option::None)
+                    }
+                });
+                let enabled = scene_field(schema, "enabled", "entry", quote!(true));
+                let axis = scene_field(schema, "camera-fov-axis", "entry", quote!(""));
+                let reverse_depth =
+                    scene_field(schema, "camera-reverse-depth", "entry", quote!(false));
+                quote!(::xrack_runtime::scene3d::prepare_imported_node_overrides(
+                    mesh_inputs, &object.imported_camera_overrides, |entry| {
+                        ::xrack_runtime::scene3d::ImportedCameraOverride {
+                            node: entry.node.clone(), enabled: #enabled,
+                            fov: #fov, fov_axis: (#axis).to_owned(),
+                            width: #width, height: #height, aspect_ratio: #aspect,
+                            near: #near, far: #far, reverse_depth: #reverse_depth,
+                        }
+                    }
+                ))
+            },
+        );
+    let imported_light_overrides = fields
+        .iter()
+        .find(|field| field.name == "imported-light-overrides")
+        .and_then(|field| match &field.ty {
+            Type::RecordList(name) => records.get(name.as_ref()),
+            _ => None,
+        })
+        .map_or_else(
+            || quote!(::std::vec::Vec::new()),
+            |schema| {
+                let enabled = scene_field(schema, "enabled", "entry", quote!(true));
+                let intensity = scene_field(schema, "intensity-multiplier", "entry", quote!(1.0));
+                let tint = scene_field(
+                    schema,
+                    "tint",
+                    "entry",
+                    quote!(::xrack_runtime::Color(0xffffffff)),
+                );
+                let casts = if schema.iter().any(|field| field.name == "casts-shadow") {
+                    quote!(::core::option::Option::Some(entry.casts_shadow))
+                } else {
+                    quote!(::core::option::Option::None)
+                };
+                quote!(::xrack_runtime::scene3d::prepare_imported_node_overrides(
+                    mesh_inputs, &object.imported_light_overrides, |entry| {
+                        ::xrack_runtime::scene3d::ImportedLightOverride {
+                            node: entry.node.clone(), enabled: #enabled,
+                            intensity_multiplier: #intensity, tint: #tint, casts_shadow: #casts,
+                        }
+                    }
+                ))
+            },
+        );
     let weight_fields = fields
         .iter()
         .find(|field| !cameras_only && field.name == "morph-weights")
@@ -814,8 +890,10 @@ fn project_scene_objects(
     let pickable = field("pickable", quote!(true));
     let collidable = field("collidable", quote!(true));
     let trigger = field("trigger", quote!(false));
+    let lod_switch = field("lod-switch", quote!(false));
     let lod_of = field("lod-of", quote!(::std::string::String::new()));
     let lod_size = field("lod-max-size", quote!(::xrack_runtime::Length(0.0)));
+    let lod_distance = field("lod-min-distance", quote!(0.0));
     let lod_bias = field("lod-bias", quote!(1.0));
     let depth_bias = field("depth-bias", quote!(0.0));
     let motion_vector_enabled = field("motion-vector-enabled", quote!(true));
@@ -871,11 +949,14 @@ fn project_scene_objects(
                 instance_data: #instance_data,
                 random_instances: #random_instances,
                 instance_table: #instance_table,
+                instance_start_index: #instance_start_index,
                 instance_count_override: #instance_count_override,
                 instance_has_transparency: #instance_has_transparency,
                 instance_depth_sorting: #instance_depth_sorting,
                 instance_shadow_bounds: #instance_shadow_bounds,
                 instance_template: #instance_template,
+                imported_light_overrides: #imported_light_overrides,
+                imported_camera_overrides: #imported_camera_overrides,
                 animation: ::xrack_runtime::scene3d::MeshAnimationBlend {
                     from: #from, to: #to, weight: #weight, layers: #animation_layers,
                     node_overrides: #node_overrides,
@@ -919,8 +1000,10 @@ fn project_scene_objects(
                 pickable: #pickable,
                 collidable: #collidable,
                 trigger: #trigger,
+                lod_switch: #lod_switch,
                 lod_of: #lod_of,
                 lod_max_size: (#lod_size).0,
+                lod_min_distance: #lod_distance,
                 lod_bias: #lod_bias,
                 camera_lod_bias: #camera_lod_bias,
             }.prepare(__xr_scene_mesh, #renderables)
@@ -1172,20 +1255,30 @@ fn project_particle_affectors(model: &TokenStream, fields: &[Parameter]) -> Toke
 }
 
 fn project_buffer_inputs(model: &TokenStream, fields: &[Parameter], named: bool) -> TokenStream {
+    let limit = if named {
+        quote!(::xrack_runtime::scene_effect::MAX_BUFFERS)
+    } else {
+        quote!(::xrack_runtime::material_shader::MAX_TEXTURES)
+    };
+    project_texture_inputs(model, fields, named, limit, false)
+}
+
+fn project_texture_inputs(
+    model: &TokenStream,
+    fields: &[Parameter],
+    named: bool,
+    limit: TokenStream,
+    preload: bool,
+) -> TokenStream {
     let string = |name| scene_field(fields, name, "buffer", quote!(""));
     let empty_name = quote!(::std::string::String::new());
-    let (name, previous, limit) = if named {
+    let (name, previous) = if named {
         (
             scene_field(fields, "name", "buffer", empty_name),
             scene_field(fields, "previous-frame", "buffer", quote!(false)),
-            quote!(::xrack_runtime::scene_effect::MAX_BUFFERS),
         )
     } else {
-        (
-            empty_name,
-            quote!(false),
-            quote!(::xrack_runtime::material_shader::MAX_TEXTURES),
-        )
+        (empty_name, quote!(false))
     };
     let texture = string("texture");
     let data = match fields
@@ -1201,15 +1294,32 @@ fn project_buffer_inputs(model: &TokenStream, fields: &[Parameter], named: bool)
         )),
         _ => quote!(::core::option::Option::None),
     };
-    let item = string("item");
-    let capture = string("capture");
+    let data = if preload && fields.iter().any(|field| field.name == "volume-data") {
+        quote!(if buffer.volume_data.image().is_some() {
+            ::core::option::Option::Some(
+                ::xrack_runtime::scene_effect::ShaderInputData::Volume(&buffer.volume_data)
+            )
+        } else {
+            #data
+        })
+    } else {
+        data
+    };
+    let item = if preload { quote!("") } else { string("item") };
+    let capture = if preload {
+        quote!("")
+    } else {
+        string("capture")
+    };
     let attachment = string("attachment");
     let space = string("color-space");
     let enabled = scene_field(fields, "enabled", "buffer", quote!(true));
     let filter = scene_field(fields, "filter", "buffer", quote!("linear"));
     let wrap_u = scene_field(fields, "wrap-u", "buffer", quote!("clamp"));
     let wrap_v = scene_field(fields, "wrap-v", "buffer", quote!("clamp"));
-    let mip_filter = scene_field(fields, "mip-filter", "buffer", quote!(""));
+    let wrap_w = scene_field(fields, "wrap-w", "buffer", quote!("clamp"));
+    let default_mip = if preload { "linear" } else { "" };
+    let mip_filter = scene_field(fields, "mip-filter", "buffer", quote!(#default_mip));
     let min_filter = scene_field(fields, "min-filter", "buffer", quote!(""));
     let mag_filter = scene_field(fields, "mag-filter", "buffer", quote!(""));
     let max_anisotropy = scene_field(fields, "max-anisotropy", "buffer", quote!(1));
@@ -1229,6 +1339,7 @@ fn project_buffer_inputs(model: &TokenStream, fields: &[Parameter], named: bool)
             sampling: ::xrack_runtime::scene_effect::BufferSampling::new(
                 &(#filter), &(#wrap_u), &(#wrap_v)
             ).with_filters(&(#min_filter), &(#mag_filter))
+                .with_wrap_w(&(#wrap_w))
                 .with_mip_filter(&(#mip_filter))
                 .with_max_anisotropy(#max_anisotropy),
         }.prepare(__xr_texture)
@@ -1266,6 +1377,22 @@ fn project_scene_captures(
         .map_or_else(
             || quote!(::std::vec::Vec::new()),
             |fields| project_buffer_inputs(&quote!(&capture.augment_textures), fields, false),
+        );
+    let effects = fields
+        .iter()
+        .find(|field| field.name == "effects")
+        .and_then(|field| {
+            let Type::RecordList(record) = &field.ty else {
+                return None;
+            };
+            records.get(record.as_ref())
+        })
+        .map_or_else(
+            || quote!(::core::option::Option::None),
+            |fields| {
+                let chain = project_scene_effects(&quote!(capture.effects), fields, records);
+                quote!(::core::option::Option::Some(#chain))
+            },
         );
     let override_material = fields
         .iter()
@@ -1335,6 +1462,11 @@ fn project_scene_captures(
     let data_formats = xrack_runtime::scene_effect::MATERIAL_DATA_FORMAT_FIELDS
         .map(|name| field(name, quote!("rgba16f")));
     let combine_attachments = field("combine-attachments", quote!(false));
+    let render_extensions = field(
+        "render-extensions",
+        quote!(::xrack_runtime::VecModel::default()),
+    );
+    let render_extension_revision = field("render-extension-revision", quote!(0));
     let depth_clear = field("depth-clear", quote!(1.0));
     let enabled = field("enabled", quote!(true));
     let layers = if fields.iter().any(|param| param.name == "layers") {
@@ -1359,6 +1491,9 @@ fn project_scene_captures(
                 augment_shader: #augment_shader,
                 augment_parameters: #augment_parameters,
                 augment_textures: #augment_textures,
+                effects: #effects,
+                render_extensions: (#render_extensions).into_snapshot().into(),
+                render_extension_revision: #render_extension_revision,
                 pipeline_state, raster,
             }.prepare()
         })
@@ -1497,6 +1632,8 @@ fn project_scene_effects(
 fn project_fog_volumes(model: &TokenStream, fields: &[Parameter]) -> TokenStream {
     let field = |name, default| scene_field(fields, name, "volume", default);
     let visible = field("visible", quote!(true));
+    let parent = field("parent", quote!(::std::string::String::new()));
+    let parent_node = field("parent-node", quote!(::std::string::String::new()));
     let shape = field("fog-shape", quote!("box"));
     let layers = field(
         "layers",
@@ -1523,7 +1660,7 @@ fn project_fog_volumes(model: &TokenStream, fields: &[Parameter]) -> TokenStream
                 angles: [#yaw, #pitch, #roll],
                 height: (#height_enabled).then(|| [#height_start, #height_end]),
                 noise: ::xrack_runtime::scene3d::FogNoise::prepare(#noise_amount, #noise_scale, #noise_offset),
-            }.prepare()
+            }.prepare().map(|fog| fog.with_parent(#parent, #parent_node))
         })
     }
 }
@@ -4041,8 +4178,10 @@ impl<'a> Generator<'a> {
                     quote!((#record).valid())
                 } else if op.name() == "xr.mesh_node3d_field" && matches!(value, "name" | "path") {
                     quote!((#record).#field.clone())
-                } else if op.name() == "xr.render_stats3d_field" && value == "work" {
-                    quote!((#record).work.clone())
+                } else if op.name() == "xr.render_stats3d_field"
+                    && matches!(value, "work" | "graphics-backend")
+                {
+                    quote!((#record).#field.clone())
                 } else if op.name() == "xr.instance_table3d_field" {
                     if value == "loaded" {
                         quote!((#record).is_loaded())
@@ -4449,6 +4588,32 @@ impl<'a> Generator<'a> {
                     StackRead::PageIndex(route) => quote!(#snapshot.page_index(#route)),
                 }
             }
+            "xr.loader_external_scene" => {
+                let slot = external_loader_slot(owner(op));
+                let source = arg(0)?;
+                quote!(#receiver.__state.__visuals.#slot.scene_model(&#source).unwrap_or_default())
+            }
+            "xr.loader_scene" => {
+                let owner = owner(op);
+                let slot = loader_slot(owner);
+                let selection = arg(0)?;
+                let cases = self.visuals.repeats.values().filter_map(|repeat| {
+                    let (loader, index) = repeat.loader?;
+                    if loader != owner {
+                        return None;
+                    }
+                    let storage = repeat.storage_type(&rust_name(self.component_name));
+                    let selection = Literal::i64_unsuffixed(index as i64);
+                    Some(quote! {
+                        #selection => #receiver.__state.__visuals.#slot.read_mounted::<#storage>(#index)
+                            .and_then(|repeater| repeater.with_event_row(
+                                || 1, 0, ::xrack_runtime::ListModel::row_key(&1i64, 0), false,
+                                |delegates| ::xrack_runtime::Component::exported_scene3d(&delegates.0),
+                            ).flatten()),
+                    })
+                });
+                quote!((match #selection { #(#cases)* _ => ::core::option::Option::None }).unwrap_or_default())
+            }
             "xr.table_selection_read" | "xr.table_sort_read" | "xr.table_history_read" => {
                 let key = owner(op);
                 if self.trees.contains_key(key) {
@@ -4717,6 +4882,18 @@ impl<'a> Generator<'a> {
                     .map(arg)
                     .collect::<Result<Vec<_>, _>>()?;
                 use GeometryFunction::*;
+                let instance_pose = |fields: &[Parameter]| {
+                    let field = |name, default| scene_field(fields, name, "row", default);
+                    let position = field("position", quote!(defaults.position));
+                    let scale = field("scale", quote!(defaults.scale));
+                    let rotation = field("rotation", quote!(defaults.rotation));
+                    let orientation = if fields.iter().any(|field| field.name == "orientation") {
+                        quote!(::core::option::Option::Some(row.orientation))
+                    } else {
+                        quote!(::core::option::Option::None)
+                    };
+                    quote!(position: #position, scale: #scale, rotation: #rotation, orientation: #orientation,)
+                };
                 let optional_layers = |tail: &[TokenStream]| {
                     tail.first().map_or_else(
                         || quote!(::core::option::Option::None),
@@ -4873,6 +5050,33 @@ impl<'a> Generator<'a> {
                     (Repeat3D, [fragment, keys, placements]) => {
                         quote!((#fragment).repeat_fragment(&(#keys).snapshot(), &(#placements)))
                     }
+                    (RepeatRows3D, [fragment, model]) => {
+                        let ty = value_type(self.operand(op, 1)?)?;
+                        let fields = self.scene_record_fields(&ty);
+                        let field = |name, default| scene_field(fields, name, "row", default);
+                        let pose = instance_pose(fields);
+                        let key = if fields.iter().any(|field| field.name == "key") {
+                            quote!(::core::option::Option::Some(row.key.as_str()))
+                        } else {
+                            quote!(::core::option::Option::None)
+                        };
+                        let active = field("active", quote!(true));
+                        quote! {
+                            __XR_SCENE_PROJECTIONS.with(|cache| cache.repeat_fragment_rows(
+                                &(#fragment), &(#model), |row| {
+                                    let defaults = ::xrack_runtime::scene3d::InstanceTableRow::default();
+                                    ::xrack_runtime::scene3d::FragmentPlacementRow {
+                                        key: #key,
+                                        active: #active,
+                                        pose: ::xrack_runtime::scene3d::InstanceTableRow {
+                                            #pose
+                                            ..defaults
+                                        },
+                                    }
+                                }
+                            ))
+                        }
+                    }
                     (Prepare3D, [model, world]) => {
                         let scene = query_model(model, false)?;
                         quote!((#scene).resolve_physics(&(#world)))
@@ -4900,15 +5104,7 @@ impl<'a> Generator<'a> {
                         let ty = value_type(self.operand(op, 0)?)?;
                         let fields = self.scene_record_fields(&ty);
                         let field = |name, default| scene_field(fields, name, "row", default);
-                        let position = field("position", quote!(defaults.position));
-                        let scale = field("scale", quote!(defaults.scale));
-                        let rotation = field("rotation", quote!(defaults.rotation));
-                        let orientation = if fields.iter().any(|field| field.name == "orientation")
-                        {
-                            quote!(::core::option::Option::Some(row.orientation))
-                        } else {
-                            quote!(::core::option::Option::None)
-                        };
+                        let pose = instance_pose(fields);
                         let color = field("color", quote!(defaults.color));
                         let data = ["data-x", "data-y", "data-z", "data-w"]
                             .map(|name| field(name, quote!(0.0)));
@@ -4916,10 +5112,7 @@ impl<'a> Generator<'a> {
                             __XR_SCENE_PROJECTIONS.with(|cache| cache.instance_table(&(#model), |row| {
                                 let defaults = ::xrack_runtime::scene3d::InstanceTableRow::default();
                                 ::xrack_runtime::scene3d::InstanceTableRow {
-                                    position: #position,
-                                    scale: #scale,
-                                    rotation: #rotation,
-                                    orientation: #orientation,
+                                    #pose
                                     color: #color,
                                     data: [#(#data),*],
                                 }
@@ -10901,6 +11094,22 @@ impl<'a> Generator<'a> {
                 ) => {
                     quote!(::xrack_runtime::Value::SceneObjects(#value))
                 }
+                (
+                    Ok(ItemKind::SceneView3D | ItemKind::Window | ItemKind::ApplicationWindow),
+                    "preload-textures",
+                ) => {
+                    let ty = operand_type(binding).ok_or("missing texture preload record type")?;
+                    let inputs = project_texture_inputs(
+                        &quote!(&(#value)),
+                        self.scene_record_fields(&ty),
+                        false,
+                        quote!(::core::primitive::usize::MAX),
+                        true,
+                    );
+                    quote!(::xrack_runtime::Value::ScenePreloadTextures(
+                        ::xrack_runtime::scene_effect::PreloadTextures::new(#inputs)
+                    ))
+                }
                 (Ok(ItemKind::SceneView3D), "environment" | "skybox-source") => {
                     quote!(::xrack_runtime::Value::SceneEnvironment(__xr_environment(&(#value))))
                 }
@@ -11193,8 +11402,35 @@ impl<'a> Generator<'a> {
                     Ok::<_, String>(quote!(.with_sound_loops(#value)))
                 })
                 .transpose()?;
+            let spatial = children(effect, "xr.bind")
+                .find(|binding| binding.attribute("name") == Some("spatial"))
+                .map(|binding| {
+                    let enabled = self.visual_value(binding, &self.visuals)?;
+                    let mut fields = Vec::new();
+                    for (name, _) in xrack_syntax::builtins::SOUND_SPATIAL_FIELDS {
+                        if let Some(binding) = children(effect, "xr.bind")
+                            .find(|binding| binding.attribute("name") == Some(*name))
+                        {
+                            let field = ident(name);
+                            let value = self.visual_value(binding, &self.visuals)?;
+                            let value = if *name == "distance-model" {
+                                quote!(::xrack_runtime::SoundDistanceModel::named(&(#value)))
+                            } else {
+                                value
+                            };
+                            fields.push(quote!(#field: #value,));
+                        }
+                    }
+                    Ok::<_, String>(quote!(.with_sound_spatial((#enabled).then(|| {
+                        ::xrack_runtime::SoundSpatial {
+                            #(#fields)*
+                            ..::core::default::Default::default()
+                        }.stereo_gains()
+                    }))))
+                })
+                .transpose()?;
             effects.extend(quote! {
-                #registrations.sound_effects.push(self.__state.#slot.sound_effect(#file, &#source, #volume, #muted)#loops);
+                #registrations.sound_effects.push(self.__state.#slot.sound_effect(#file, &#source, #volume, #muted)#loops #spatial);
             });
         }
         for dialog in element_children(element).filter(|child| native_dialog(*child)) {
@@ -16739,6 +16975,17 @@ impl<'a> Generator<'a> {
         };
 
         let groups = button_group_members(root);
+        let exported_scene = children(component, "xr.property")
+            .find(|property| property.attribute("name") == Some("scene")
+                && property.attribute("visibility") != Some("private"))
+            .map(|property| self.operand(property, 0).and_then(value_type))
+            .transpose()?
+            .filter(|ty| *ty == Type::SceneModel3D)
+            .map(|_| quote! {
+                fn exported_scene3d(&self) -> ::core::option::Option<::std::sync::Arc<::xrack_runtime::scene3d::SceneModel>> {
+                    ::core::option::Option::Some(self.get_scene())
+                }
+            });
         let exclusive_button_paths: Vec<_> = groups
             .values()
             .flatten()
@@ -17277,7 +17524,7 @@ impl<'a> Generator<'a> {
                     let follow_row = event.follows_row(scene, path);
                     let child_input = input.with_root_visibility_override(child_visibility_overridden);
                     if let ::core::option::Option::Some(result) = self.__with_delegate(scene, path, follow_row, Some(child_input), |ui, child, rest, input| {
-                        ui.route_input(child, rest, input.expect("routed input"))
+                        input.is_some_and(|input| ui.route_input(child, rest, input))
                     }) {
                         return result;
                     }
@@ -17416,6 +17663,7 @@ impl<'a> Generator<'a> {
             }
 
             impl ::xrack_runtime::Component for #name {
+                #exported_scene
                 #set_locale_context
                 #window_lifecycle
                 #secondary_windows
@@ -17456,7 +17704,7 @@ impl<'a> Generator<'a> {
                     let overridden = self.__input_path_available(scene, path, input)?;
                     let child_input = input.with_root_visibility_override(overridden);
                     if let ::core::option::Option::Some(result) = self.__with_delegate(scene, path, false, Some(child_input), |ui, child, rest, input| {
-                        ui.route_table_query(child, rest, input.expect("routed table query"))
+                        input.and_then(|input| ui.route_table_query(child, rest, input))
                     }) {
                         return result;
                     }
@@ -18411,6 +18659,7 @@ fn embed_mesh_geometry(
                     iridescence: #iridescence,
                     sheen: #sheen,
                     specular_reflection: #specular_reflection,
+                    light_probe: ::core::option::Option::None,
                     emissive_texture: #emissive_texture,
                     occlusion_texture: #occlusion,
                     normal_map: #normal_map,
@@ -18631,6 +18880,7 @@ fn embed_mesh_light(mount: &xrack_runtime::scene3d::MeshLight) -> TokenStream {
             shadow_projection: ::core::default::Default::default(),
             bake_mode: ::core::default::Default::default(),
             scope: ::core::default::Default::default(),
+            node_rank: 0,
         },
     })
 }
@@ -18888,7 +19138,7 @@ fn generate_with_resources(
     let with_locale = translations.is_some() || module.operations().any(uses_locale);
     let mut out = quote! {
         const _: () = assert!(
-            ::xrack_runtime::CODEGEN_ABI_VERSION == 73,
+            ::xrack_runtime::CODEGEN_ABI_VERSION == 83,
             "xrackc and xrack-runtime have incompatible code generation interfaces"
         );
     };

@@ -35,6 +35,15 @@ struct MotionFrame {
     region: CaptureRegion,
 }
 
+impl MotionHistory {
+    pub fn cached_ids(&self) -> impl Iterator<Item = &wgpu::TextureView> {
+        self.last
+            .iter()
+            .map(|frame| &frame.ids)
+            .chain(self.spare.as_ref())
+    }
+}
+
 pub(super) struct MotionInputs {
     pub vectors: wgpu::TextureView,
     pub ids: wgpu::TextureView,

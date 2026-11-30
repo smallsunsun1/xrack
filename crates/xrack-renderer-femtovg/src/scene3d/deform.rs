@@ -1,3 +1,4 @@
+use crate::viewport_gpu_timing::RecordedRenderPass;
 use std::{
     collections::VecDeque,
     sync::{Arc, Weak},
@@ -147,7 +148,7 @@ impl GeometryBindings<'_> {
             .unwrap_or_default()
     }
 
-    pub fn bind_instances(&self, pass: &mut wgpu::RenderPass<'_>, offset: u32) {
+    pub fn bind_instances(&self, pass: &mut RecordedRenderPass<'_>, offset: u32) {
         pass.set_vertex_buffer(
             1,
             self.instances
@@ -164,7 +165,7 @@ impl GeometryBindings<'_> {
 
     pub fn bind_instance_range(
         &self,
-        pass: &mut wgpu::RenderPass<'_>,
+        pass: &mut RecordedRenderPass<'_>,
         active: &mut Option<u32>,
         first: u32,
     ) {
@@ -222,7 +223,7 @@ impl GeometryBindings<'_> {
 }
 
 pub(super) fn bind_instance_streams(
-    pass: &mut wgpu::RenderPass<'_>,
+    pass: &mut RecordedRenderPass<'_>,
     instances: &wgpu::Buffer,
     data: &wgpu::Buffer,
 ) {

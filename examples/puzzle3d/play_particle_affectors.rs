@@ -4,12 +4,15 @@ fn main() -> Result<(), String> {
         .find(|arg| {
             matches!(
                 arg.to_str(),
-                Some("--waves" | "--appearance" | "--sorting" | "--shape")
+                Some("--waves" | "--appearance" | "--sorting" | "--shape" | "--budget")
             )
         })
         .as_deref()
         .and_then(std::ffi::OsStr::to_str)
     {
+        Some("--budget") => {
+            xrack_platform_winit::run(particle_affectors_ui::ParticleBudgetDemo::new())
+        }
         Some("--waves") => {
             xrack_platform_winit::run(particle_affectors_ui::ParticleWavesDemo::new())
         }

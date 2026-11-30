@@ -1,19 +1,34 @@
 //! Offscreen captures of window-local 2D sources used by materials and effects.
+mod native;
+mod outputs;
+
+pub(crate) use native::registry_revision as native_texture_revision;
+pub use native::{
+    SceneTextureContext, SceneTextureDescriptor, SceneTextureFormat, SceneTextureProvider,
+    SceneTextureRegistration, register_scene_texture,
+};
+
 use std::{
-    collections::{BTreeMap, BTreeSet},
-    hash::{DefaultHasher, Hash, Hasher},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     sync::{Arc, Weak},
 };
 use xrack_runtime::ItemKind;
 
 use xrack_layout::{Interaction, LayoutNode, Target};
-use xrack_runtime::{Node, SceneFeature, Value};
+use xrack_runtime::{
+    CAPTURE_TEXTURE_PREFIX, NATIVE_TEXTURE_PREFIX, Node, SceneFeature, SharedNodeIdentity, Value,
+    scene_effect::{CaptureAttachment, CaptureRead, CaptureRenderables},
+    scene3d::{Mesh3D, MeshData, MeshMaterial},
+};
 
-use crate::{PaintContext, PaintFrame, Palette, Renderer, primitive::scene_view_content};
+use crate::{
+    PaintContext, PaintFrame, Palette, Renderer,
+    primitive::{SceneOutput, scene_view_content},
+};
 
 use super::{
     COLOR_FORMAT,
-    color_capture::capture_postorder,
+    color_capture::{CaptureAllocation, CaptureViews, CapturedTexture, capture_postorder},
     effect_history::Owner,
     retained_view::{ViewOutput, ViewSize, viewport_bytes, viewport_format},
     supersampling::{mip_count, mip_extent, mip_views},
@@ -25,6 +40,134 @@ const MAX_BYTES: u64 = 16 * 1024 * 1024;
 
 pub(super) type ItemTextureViews = BTreeMap<String, ItemTextureView>;
 
+/// GPU allocation and content versions of the selected window-local inputs.
+/// The publication budget bounds the number of allocated inputs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ItemTextureVersions([[u64; 2]; MAX_SOURCES]);
+
+impl ItemTextureVersions {
+    pub(super) fn select(items: &ItemTextureViews, mut selected: impl FnMut(&str) -> bool) -> Self {
+        let mut versions = items
+            .iter()
+            .filter(|(name, _)| selected(name))
+            .map(|(_, item)| [item.allocation, item.revision]);
+        Self(std::array::from_fn(|_| versions.next().unwrap_or_default()))
+    }
+}
+
+#[derive(Default)]
+pub(super) struct ViewportTextureNames(VecDeque<(SharedNodeIdentity, BTreeSet<String>)>);
+
+impl ViewportTextureNames {
+    pub fn versions(
+        &mut self,
+        node: &Node,
+        device: &wgpu::Device,
+        items: &ItemTextureViews,
+    ) -> ItemTextureVersions {
+        if items.is_empty() {
+            return ItemTextureVersions::default();
+        }
+        // An instance stream can pick different particle meshes after projection.
+        if has_particle_instances(node) {
+            return ItemTextureVersions::select(items, |_| true);
+        }
+        let position = self.0.iter().position(|(entry, _)| entry.matches(node));
+        let entry = position
+            .and_then(|position| self.0.remove(position))
+            .unwrap_or_else(|| {
+                let slots = super::material::augment_texture_slots(
+                    device,
+                    super::material::BASE_MATERIAL_TEXTURES,
+                );
+                let names = item_references(node, slots)
+                    .names
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect();
+                (node.snapshot_identity(), names)
+            });
+        let versions = ItemTextureVersions::select(items, |name| entry.1.contains(name));
+        self.0.truncate(31);
+        self.0.push_front(entry);
+        versions
+    }
+}
+
+pub(super) fn has_particle_instances(node: &Node) -> bool {
+    matches!(node.properties.get("particle-instance-models"), Some(Value::SceneParticleInstanceModels(models))
+        if !models.is_empty())
+        && super::particles::has_active_emitters(node)
+}
+
+fn model_mesh_data(node: &Node) -> impl Iterator<Item = &MeshData> {
+    let objects = match node.properties.get("model") {
+        Some(Value::SceneObjects(model)) => Some(model.iter()),
+        _ => None,
+    };
+    let particles = match node.properties.get("particle-emitters") {
+        Some(Value::SceneParticleEmitters(emitters))
+            if super::particles::particle_budget(node) > 0 =>
+        {
+            Some(emitters.iter())
+        }
+        _ => None,
+    };
+    objects
+        .into_iter()
+        .flatten()
+        .map(|object| &object.mesh)
+        .chain(
+            particles
+                .into_iter()
+                .flatten()
+                .filter(|emitter| emitter.has_output())
+                .filter_map(|emitter| emitter.model.as_ref())
+                .flat_map(|model| model.meshes.iter()),
+        )
+        .filter_map(|mesh| match mesh {
+            Mesh3D::Imported(mesh) => Some(mesh.as_ref()),
+            _ => None,
+        })
+}
+
+pub(super) fn model_item_sources(node: &Node) -> impl Iterator<Item = &str> {
+    model_mesh_data(node).flat_map(|mesh| mesh.item_sources().iter().map(String::as_str))
+}
+
+pub(super) fn material_item_sources(material: &MeshMaterial) -> impl Iterator<Item = &str> {
+    material.base_item.iter().map(|item| item.source()).chain(
+        material
+            .shader
+            .iter()
+            .flat_map(|shader| shader.item_sources()),
+    )
+}
+
+/// Versions read by alpha-tested depths in the selected draw set.
+pub(super) fn depth_item_versions<'a>(
+    items: &ItemTextureViews,
+    meshes: impl Iterator<Item = &'a Mesh3D>,
+    renderables: CaptureRenderables,
+) -> ItemTextureVersions {
+    if items.is_empty() {
+        return ItemTextureVersions::default();
+    }
+    let names: BTreeSet<_> = meshes
+        .filter(|mesh| mesh.uses_base_items())
+        .flat_map(|mesh| mesh.sections().filter_map(|(_, material)| material))
+        .filter_map(|material| {
+            let item = material.base_item.as_ref()?;
+            (renderables.includes(material.is_blended())
+                && material
+                    .depth_coverage()
+                    .is_some_and(|coverage| coverage.samples_alpha()))
+            .then(|| item.source())
+        })
+        .collect();
+    ItemTextureVersions::select(items, |name| names.contains(name))
+}
+
 #[derive(Clone)]
 pub(super) struct ItemTextureView {
     pub view: wgpu::TextureView,
@@ -34,22 +177,37 @@ pub(super) struct ItemTextureView {
     pub allocation: u64,
     pub revision: u64,
     readers: Weak<()>,
+    pub capture: Option<(CaptureAttachment, CapturedTexture)>,
+}
+
+pub(super) fn sampled_item<'a>(
+    items: &'a ItemTextureViews,
+    name: &str,
+) -> Option<&'a ItemTextureView> {
+    items.get(name).filter(|item| {
+        item.capture
+            .as_ref()
+            .is_none_or(|(attachment, _)| *attachment != CaptureAttachment::Stencil)
+    })
 }
 
 pub(super) struct FrozenItemTextures {
     pub views: Arc<ItemTextureViews>,
-    pub revision: u64,
     _readers: Vec<Arc<()>>,
+    _captures: Vec<Arc<CaptureAllocation>>,
 }
 
 impl FrozenItemTextures {
-    pub fn new(views: &ItemTextureViews, revision: u64) -> Self {
+    pub fn new(views: &ItemTextureViews) -> Self {
         Self {
             views: Arc::new(views.clone()),
-            revision,
             _readers: views
                 .values()
                 .filter_map(|view| view.readers.upgrade())
+                .collect(),
+            _captures: views
+                .values()
+                .filter_map(|view| view.capture.as_ref()?.1.pin())
                 .collect(),
         }
     }
@@ -155,6 +313,9 @@ fn chain_bytes(size: [u32; 2], format: wgpu::TextureFormat) -> u64 {
 pub(crate) struct ItemTextures {
     current: BTreeMap<String, Capture>,
     viewports: BTreeMap<String, ViewportCapture>,
+    native: BTreeMap<String, native::NativeTexture>,
+    captures: BTreeMap<String, outputs::PublishedCapture>,
+    capture_changes: BTreeSet<String>,
     reset: bool,
     revision: u64,
     next_allocation: u64,
@@ -198,6 +359,7 @@ impl ViewportCapture {
                 .as_ref()
                 .and_then(|chain| chain.levels.first().cloned()),
             revision: self.output.revision,
+            capture: None,
         }
     }
 }
@@ -212,7 +374,7 @@ struct Capture {
     image: ItemImage,
     mipmaps: Option<MipChain>,
     revision: u64,
-    item_revision: u64,
+    item_versions: ItemTextureVersions,
 }
 
 impl Capture {
@@ -232,6 +394,7 @@ impl Capture {
             allocation: image.allocation,
             revision: self.revision,
             readers: Arc::downgrade(&image.readers),
+            capture: None,
         }
     }
 }
@@ -289,13 +452,24 @@ struct Source<'a> {
 
 impl ItemTextures {
     pub(crate) fn is_idle(&self) -> bool {
-        self.current.is_empty() && self.viewports.is_empty() && !self.reset
+        self.current.is_empty()
+            && self.viewports.is_empty()
+            && self.native.is_empty()
+            && self.captures.is_empty()
+            && !self.reset
     }
 
     pub(crate) fn clear(&mut self) {
-        self.reset |= !self.current.is_empty() || !self.viewports.is_empty();
+        self.reset |= !self.is_idle();
         self.current.clear();
         self.viewports.clear();
+        self.native.clear();
+        self.captures.clear();
+        self.capture_changes.clear();
+    }
+
+    pub(crate) fn capture_changes(&self) -> &BTreeSet<String> {
+        &self.capture_changes
     }
 
     pub(crate) fn viewport_output(&self, node: &Node, path: &[usize]) -> Option<wgpu::Texture> {
@@ -308,6 +482,16 @@ impl ItemTextures {
             .get(name)
             .map(Capture::material_view)
             .or_else(|| self.viewports.get(name).map(ViewportCapture::material_view))
+            .or_else(|| {
+                self.native
+                    .get(name)
+                    .map(native::NativeTexture::material_view)
+            })
+            .or_else(|| {
+                self.captures
+                    .get(name)
+                    .map(outputs::PublishedCapture::material_view)
+            })
     }
 
     fn views(&self) -> ItemTextureViews {
@@ -319,27 +503,39 @@ impl ItemTextures {
                     .iter()
                     .map(|(name, capture)| (name.clone(), capture.material_view())),
             )
+            .chain(
+                self.native
+                    .iter()
+                    .map(|(name, texture)| (name.clone(), texture.material_view())),
+            )
+            .chain(
+                self.captures
+                    .iter()
+                    .map(|(name, texture)| (name.clone(), texture.material_view())),
+            )
             .collect()
     }
 }
 
-fn item_references(node: &Node, augment_slots: usize) -> BTreeSet<&str> {
-    let mut names = BTreeSet::new();
+fn item_references(node: &Node, augment_slots: usize) -> TextureReferences<'_> {
+    let mut references = TextureReferences::default();
+    references.names.extend(
+        super::composite_input::viewport_sources(node)
+            .filter(|(name, attachment)| is_published_attachment(name, *attachment))
+            .map(|(name, _)| name),
+    );
     if let Some(Value::SceneEffects(effects)) = node.properties.get("scene-effects") {
-        names.extend(effects.item_sources());
+        references.sampled(effects.item_sources());
     }
     if let Some(Value::SceneCaptures(captures)) = node.properties.get("scene-captures") {
-        for style in captures
-            .values()
-            .filter_map(|capture| capture.override_material.as_ref())
-        {
-            let material = style.material();
-            names.extend(material.base_item.as_ref().map(|item| item.source()));
-            if let Some(shader) = &material.shader {
-                names.extend(shader.item_sources());
-            }
-        }
-        if captures
+        if captures.values().any(|capture| {
+            capture.effects.is_some()
+                || capture.override_material.is_some()
+                || capture
+                    .inputs
+                    .iter()
+                    .any(|read| is_published_attachment(&read.name, read.attachment))
+        }) || captures
             .values()
             .filter_map(|capture| capture.augment.as_ref())
             .any(|augment| {
@@ -349,56 +545,76 @@ fn item_references(node: &Node, augment_slots: usize) -> BTreeSet<&str> {
                     .is_some()
             })
         {
-            let mut pending = Vec::new();
+            let mut roots: Vec<_> = super::composite_input::capture_reads(node)
+                .iter()
+                .cloned()
+                .collect();
             if let Some(Value::SceneEffects(effects)) = node.properties.get("scene-effects") {
-                pending.extend(effects.capture_sources());
+                roots.extend(effects.capture_sources().cloned());
             }
-            if let Some(Value::SceneObjects(model)) = node.properties.get("model") {
-                for object in model.iter() {
-                    if let xrack_runtime::scene3d::Mesh3D::Imported(mesh) = &object.mesh {
-                        pending.extend(mesh.capture_sources());
-                    }
-                }
+            roots.extend(
+                model_mesh_data(node).flat_map(|mesh| mesh.capture_sources().iter().cloned()),
+            );
+            if has_particle_instances(node) {
+                // Instance streams resolve their material meshes when sampled.
+                roots.extend(captures.keys().map(|name| CaptureRead {
+                    name: Arc::from(name.as_str()),
+                    attachment: CaptureAttachment::Color,
+                }));
             }
-            for shader in captures
-                .values()
-                .filter_map(|capture| capture.override_material.as_ref())
-                .filter_map(|style| style.material().shader.as_ref())
-            {
-                pending
-                    .extend(shader.capture_sources(xrack_runtime::material_shader::MAX_TEXTURES));
-            }
-            let mut seen = BTreeSet::new();
-            while let Some(read) = pending.pop() {
-                if read.attachment.material_data_slot().is_none()
-                    || !seen.insert(read.name.as_ref())
-                {
-                    continue;
-                }
-                if let Some(augment) = captures
-                    .get(read.name.as_ref())
-                    .and_then(|capture| capture.augment.as_ref())
-                {
-                    names.extend(augment.item_sources(augment_slots));
-                    pending.extend(augment.capture_sources(augment_slots));
-                }
+            references.extend(capture_item_dependencies(node, roots, augment_slots));
+        }
+    }
+    references.sampled(model_item_sources(node));
+    references
+}
+
+#[derive(Default)]
+struct TextureReferences<'a> {
+    names: BTreeSet<&'a str>,
+    displays: BTreeSet<&'a str>,
+    sampled_captures: BTreeSet<&'a str>,
+    stencil_inputs: BTreeSet<&'a str>,
+}
+
+impl<'a> TextureReferences<'a> {
+    fn sampled(&mut self, names: impl IntoIterator<Item = &'a str>) {
+        for name in names {
+            self.names.insert(name);
+            if name.starts_with(CAPTURE_TEXTURE_PREFIX) {
+                self.sampled_captures.insert(name);
             }
         }
     }
-    if let Some(Value::SceneObjects(model)) = node.properties.get("model") {
-        for object in model.iter() {
-            if let xrack_runtime::scene3d::Mesh3D::Imported(mesh) = &object.mesh {
-                names.extend(mesh.item_sources().iter().map(String::as_str));
+
+    fn extend(&mut self, other: Self) {
+        self.names.extend(other.names);
+        self.displays.extend(other.displays);
+        self.sampled_captures.extend(other.sampled_captures);
+        self.stencil_inputs.extend(other.stencil_inputs);
+    }
+
+    fn dependencies(&mut self, other: Self, pending: &mut Vec<&'a str>) -> BTreeSet<&'a str> {
+        self.displays.extend(other.displays);
+        self.sampled_captures.extend(other.sampled_captures);
+        for name in other.stencil_inputs {
+            if self.stencil_inputs.insert(name) && self.names.contains(name) {
+                pending.push(name);
             }
         }
+        for &name in &other.names {
+            if self.names.insert(name) {
+                pending.push(name);
+            }
+        }
+        other.names
     }
-    names
 }
 
 fn collect_visible_references<'a>(
     node: &'a Node,
     layout: &'a LayoutNode,
-    names: &mut BTreeSet<&'a str>,
+    references: &mut TextureReferences<'a>,
     augment_slots: usize,
 ) {
     if !layout.visible
@@ -408,12 +624,17 @@ fn collect_visible_references<'a>(
     {
         return;
     }
-    names.extend(node.image_texture_input());
+    if let Some(name) = node.image_texture_input() {
+        references.names.insert(name);
+        if name.starts_with(NATIVE_TEXTURE_PREFIX) || name.starts_with(CAPTURE_TEXTURE_PREFIX) {
+            references.displays.insert(name);
+        }
+    }
     if node.kind == ItemKind::SceneView3D {
-        names.extend(item_references(node, augment_slots));
+        references.extend(item_references(node, augment_slots));
     }
     for (_, child, placed) in layout.children_in_paint_order(node) {
-        collect_visible_references(child, placed, names, augment_slots);
+        collect_visible_references(child, placed, references, augment_slots);
     }
 }
 
@@ -421,65 +642,253 @@ fn source_references<'a>(
     node: &'a Node,
     layout: &'a LayoutNode,
     augment_slots: usize,
-) -> BTreeSet<&'a str> {
+) -> TextureReferences<'a> {
     if node.kind == ItemKind::SceneView3D {
         return item_references(node, augment_slots);
     }
-    let mut names = BTreeSet::new();
+    let mut references = TextureReferences::default();
     for (_, child, placed) in layout.children_in_paint_order(node) {
-        collect_visible_references(child, placed, &mut names, augment_slots);
+        collect_visible_references(child, placed, &mut references, augment_slots);
     }
-    names
+    references
+}
+
+struct TextureSchedule<'a> {
+    sources: Vec<ScheduledSource<'a>>,
+    native: Vec<(&'a str, bool)>,
+}
+
+struct ScheduledSource<'a> {
+    name: &'a str,
+    source: Source<'a>,
+    color: bool,
+    aliases: Vec<CaptureOutput<'a>>,
+    dependencies: BTreeSet<&'a str>,
+}
+
+struct CaptureOutput<'a> {
+    reference: &'a str,
+    read: CaptureRead,
+    display: bool,
+    sampled: bool,
+}
+
+#[derive(Default)]
+struct OutputRequests<'a> {
+    color: bool,
+    captures: Vec<(&'a str, CaptureRead)>,
+    dependencies: BTreeSet<&'a str>,
+}
+
+fn capture_reference(reference: &str) -> Option<(&str, CaptureRead)> {
+    let (source, capture, attachment) = capture_parts(reference)?;
+    Some((
+        source,
+        CaptureRead {
+            name: Arc::from(capture),
+            attachment,
+        },
+    ))
+}
+
+fn capture_parts(reference: &str) -> Option<(&str, &str, CaptureAttachment)> {
+    let (path, attachment) = reference
+        .strip_prefix(CAPTURE_TEXTURE_PREFIX)?
+        .rsplit_once('/')?;
+    let (source, capture) = path.rsplit_once('/')?;
+    if source.is_empty() || capture.is_empty() {
+        return None;
+    }
+    Some((
+        source,
+        capture,
+        if attachment == "stencil" {
+            CaptureAttachment::Stencil
+        } else {
+            CaptureAttachment::from_texture_name(attachment)?
+        },
+    ))
+}
+
+pub(super) fn is_published_attachment(name: &str, attachment: CaptureAttachment) -> bool {
+    matches!(
+        attachment,
+        CaptureAttachment::Color | CaptureAttachment::Depth | CaptureAttachment::Stencil
+    ) && capture_parts(name).is_some_and(|(_, _, actual)| actual == attachment)
+}
+
+pub(super) fn published_capture<'a>(
+    items: &'a ItemTextureViews,
+    read: &CaptureRead,
+) -> Option<&'a CapturedTexture> {
+    if !is_published_attachment(&read.name, read.attachment) {
+        return None;
+    }
+    let (attachment, capture) = items.get(read.name.as_ref())?.capture.as_ref()?;
+    (*attachment == read.attachment).then_some(capture)
+}
+
+fn capture_item_dependencies<'a>(
+    node: &'a Node,
+    mut pending: Vec<CaptureRead>,
+    augment_slots: usize,
+) -> TextureReferences<'a> {
+    let Some(Value::SceneCaptures(captures)) = node.properties.get("scene-captures") else {
+        return TextureReferences::default();
+    };
+    let mut references = TextureReferences::default();
+    let mut seen = BTreeSet::new();
+    while let Some(read) = pending.pop() {
+        let Some(capture) = captures.get(read.name.as_ref()) else {
+            continue;
+        };
+        if !seen.insert(read.clone()) {
+            continue;
+        }
+        if read.attachment == CaptureAttachment::Color
+            && let Some(effects) = &capture.effects
+        {
+            references.sampled(effects.item_sources());
+            pending.extend(effects.capture_sources().cloned());
+        }
+        for input in capture.inputs.iter() {
+            if is_published_attachment(&input.name, input.attachment) {
+                references.names.insert(input.name.as_ref());
+                if input.attachment == CaptureAttachment::Stencil {
+                    references.stencil_inputs.insert(input.name.as_ref());
+                }
+            } else {
+                pending.push(input.clone());
+            }
+        }
+        if let Some(style) = &capture.override_material {
+            let material = style.material();
+            references.sampled(material_item_sources(material));
+            if let Some(shader) = &material.shader {
+                pending.extend(
+                    shader
+                        .capture_sources(xrack_runtime::material_shader::MAX_TEXTURES)
+                        .cloned(),
+                );
+            }
+        }
+        if read.attachment.material_data_slot().is_some()
+            && let Some(augment) = &capture.augment
+        {
+            references.sampled(augment.item_sources(augment_slots));
+            pending.extend(augment.capture_sources(augment_slots).cloned());
+        }
+    }
+    references
 }
 
 fn prepare_order<'a>(
-    sources: BTreeMap<&'a str, Option<Source<'a>>>,
-    mut wanted: BTreeSet<&'a str>,
+    mut sources: BTreeMap<&'a str, Option<Source<'a>>>,
+    mut wanted: TextureReferences<'a>,
     augment_slots: usize,
-) -> Vec<(&'a str, Source<'a>)> {
-    let mut pending: Vec<_> = wanted.iter().copied().collect();
-    while let Some(name) = pending.pop() {
-        if let Some(Some(source)) = sources.get(name) {
-            for dependency in source_references(source.node, source.layout, augment_slots) {
-                if wanted.insert(dependency) {
-                    pending.push(dependency);
-                }
+) -> TextureSchedule<'a> {
+    let mut requests = BTreeMap::<&str, OutputRequests<'a>>::new();
+    let mut producers = BTreeMap::new();
+    let mut pending: Vec<_> = wanted.names.iter().copied().collect();
+    while let Some(reference) = pending.pop() {
+        if producers.contains_key(reference) {
+            continue;
+        }
+        let (name, capture) = if sources.contains_key(reference) {
+            (reference, None)
+        } else if let Some((name, read)) = capture_reference(reference) {
+            if read.attachment == CaptureAttachment::Stencil
+                && !wanted.stencil_inputs.contains(reference)
+            {
+                continue;
             }
+            (name, Some(read))
+        } else {
+            continue;
+        };
+        let Some(source) = sources.get(name).and_then(Option::as_ref) else {
+            continue;
+        };
+        if capture.is_some() && source.node.kind != ItemKind::SceneView3D {
+            continue;
+        }
+        producers.insert(reference, name);
+        let request = requests.entry(name).or_insert_with(|| {
+            let dependencies = source_references(source.node, source.layout, augment_slots);
+            OutputRequests {
+                dependencies: wanted.dependencies(dependencies, &mut pending),
+                ..Default::default()
+            }
+        });
+        if let Some(read) = capture {
+            let dependencies =
+                capture_item_dependencies(source.node, vec![read.clone()], augment_slots);
+            request
+                .dependencies
+                .extend(wanted.dependencies(dependencies, &mut pending));
+            request.captures.push((reference, read));
+        } else {
+            request.color = true;
         }
     }
-    let mut sources: Vec<_> = sources
-        .into_iter()
-        .filter(|(name, _)| wanted.contains(name))
-        .filter_map(|(name, source)| Some((name, Some(source?))))
-        .collect();
-    let indices: BTreeMap<_, _> = sources
+    let native = wanted
+        .names
         .iter()
+        .copied()
+        .filter(|name| name.starts_with(NATIVE_TEXTURE_PREFIX) && !sources.contains_key(name))
+        .map(|name| (name, wanted.displays.contains(name)))
+        .collect();
+    let indices: BTreeMap<_, _> = requests
+        .keys()
         .enumerate()
-        .map(|(index, (name, _))| (*name, index))
+        .map(|(index, name)| (*name, index))
         .collect();
-    let dependencies: Vec<Vec<_>> = sources
-        .iter()
-        .map(|(_, source)| {
-            source
-                .as_ref()
-                .map(|source| {
-                    source_references(source.node, source.layout, augment_slots)
-                        .into_iter()
-                        .filter_map(|name| indices.get(name).copied())
-                        .collect()
-                })
-                .unwrap_or_default()
+    let dependencies: Vec<Vec<_>> = requests
+        .values()
+        .map(|request| {
+            request
+                .dependencies
+                .iter()
+                .filter_map(|name| indices.get(producers.get(name)?).copied())
+                .collect()
         })
         .collect();
-    capture_postorder(sources.len(), |source, index| {
+    let mut ordered: Vec<_> = requests
+        .into_iter()
+        .map(|(name, mut request)| {
+            let source = sources.remove(name).flatten()?;
+            request.captures.sort_unstable_by_key(|(alias, _)| *alias);
+            Some(ScheduledSource {
+                name,
+                color: request.color || !source.node.scene_texture_only(),
+                source,
+                aliases: request
+                    .captures
+                    .into_iter()
+                    .map(|(reference, read)| {
+                        let sampleable = read.attachment != CaptureAttachment::Stencil;
+                        CaptureOutput {
+                            reference,
+                            read,
+                            display: sampleable && wanted.displays.contains(reference),
+                            sampled: sampleable && wanted.sampled_captures.contains(reference),
+                        }
+                    })
+                    .collect(),
+                dependencies: request.dependencies,
+            })
+        })
+        .collect();
+    let ordered = capture_postorder(ordered.len(), |source, index| {
         dependencies[source].get(index).copied()
     })
     .into_iter()
-    .filter_map(|index| {
-        let (name, source) = &mut sources[index];
-        Some((*name, source.take()?))
-    })
-    .collect()
+    .filter_map(|index| ordered[index].take())
+    .collect();
+    TextureSchedule {
+        sources: ordered,
+        native,
+    }
 }
 
 pub(super) fn visit<'a>(
@@ -501,6 +910,8 @@ pub(super) fn visit<'a>(
 }
 
 impl Renderer {
+    /// Prepare offscreen textures and report changes to ordinary or native sources.
+    /// Named attachment changes are recorded individually for window damage.
     pub(crate) fn prepare_scene_item_textures(
         &mut self,
         root: &Node,
@@ -528,12 +939,12 @@ impl Renderer {
             &self.device,
             super::material::BASE_MATERIAL_TEXTURES,
         );
-        let mut wanted = BTreeSet::new();
-        if root.contains_scene_feature(SceneTextureSource) {
+        let mut wanted = TextureReferences::default();
+        if root.contains_scene_feature(SceneTextureSource) || native::has_providers() {
             collect_visible_references(root, layout, &mut wanted, augment_slots);
         }
         let mut sources = BTreeMap::new();
-        if !wanted.is_empty() {
+        if !wanted.names.is_empty() {
             visit(
                 root,
                 layout,
@@ -576,11 +987,13 @@ impl Renderer {
         frame: PaintFrame<'_>,
         cache: &mut ItemTextures,
         previous: &mut BTreeMap<String, Capture>,
-        sources: Vec<(&str, Source<'_>)>,
+        TextureSchedule { sources, native }: TextureSchedule<'_>,
         mut changed: bool,
     ) -> Result<bool, String> {
         let mut budget = MAX_BYTES;
         let mut previous_viewports = std::mem::take(&mut cache.viewports);
+        let mut previous_captures = std::mem::take(&mut cache.captures);
+        cache.capture_changes.clear();
         let mut staged_views = false;
         let source_frame = PaintFrame {
             damage: None,
@@ -593,10 +1006,12 @@ impl Renderer {
         // Reserve each ordinary capture first. An optional mip chain must
         // not evict a different named panel.
         let mut accepted = Vec::new();
-        for (name, source) in sources {
-            if accepted.len() == MAX_SOURCES {
+        let mut admitted = 0;
+        for mut scheduled in sources {
+            if admitted == MAX_SOURCES {
                 break;
             }
+            let source = &scheduled.source;
             let size = if source.node.kind == ItemKind::SceneView3D {
                 let (_, content, _) = scene_view_content(source.node, source.layout.bounds);
                 let scale = source.layout.world_transform().max_scale() * frame.scale;
@@ -634,36 +1049,76 @@ impl Renderer {
             } else {
                 (COLOR_FORMAT, crate::transient_textures::bytes(size))
             };
-            if bytes <= budget {
-                accepted.push((name, source, size, format));
-                budget -= bytes;
+            let color_bytes = if scheduled.color { bytes } else { 0 };
+            if color_bytes <= budget {
+                let color_slots = usize::from(scheduled.color);
+                scheduled
+                    .aliases
+                    .truncate(MAX_SOURCES - admitted - color_slots);
+                admitted += color_slots + scheduled.aliases.len();
+                if scheduled.color || !scheduled.aliases.is_empty() {
+                    accepted.push((scheduled, size, format));
+                    budget -= color_bytes;
+                }
             }
         }
-        let augment_slots = super::material::augment_texture_slots(
-            &self.device,
-            super::material::BASE_MATERIAL_TEXTURES,
-        );
+        let mut previous_native = std::mem::take(&mut cache.native);
+        for (name, display) in native {
+            if cache.native.len() + admitted == MAX_SOURCES {
+                break;
+            }
+            let Some(producer) = native::producer(name) else {
+                continue;
+            };
+            let previous = previous_native.remove(name);
+            let had_previous = previous.is_some();
+            let Some((plan, bytes)) =
+                producer.plan(&self.device, previous.as_ref(), display, budget)
+            else {
+                changed |= had_previous;
+                continue;
+            };
+            if let Some((texture, updated)) = native::NativeTexture::update(
+                self,
+                &producer,
+                plan,
+                previous,
+                &mut cache.next_allocation,
+            ) {
+                budget -= bytes;
+                cache.native.insert(name.to_owned(), texture);
+                changed |= updated;
+            } else {
+                changed |= had_previous;
+            }
+        }
+        changed |= !previous_native.is_empty();
         for (
-            name,
-            Source {
-                node,
-                layout,
-                mut path,
+            ScheduledSource {
+                name,
+                source:
+                    Source {
+                        node,
+                        layout,
+                        mut path,
+                    },
+                color,
+                aliases,
+                dependencies: references,
             },
             size,
             format,
         ) in accepted
         {
             let mut wants_mips = false;
-            if node.boolean("texture-mipmaps", false) {
+            if color && node.boolean("texture-mipmaps", false) {
                 let bytes = chain_bytes(size, format);
                 wants_mips = bytes <= budget;
                 if wants_mips {
                     budget -= bytes;
                 }
             }
-            let references = source_references(node, layout, augment_slots);
-            let mut item_revision = 0;
+            let mut item_versions = ItemTextureVersions::default();
             if node.kind == ItemKind::SceneView3D || !references.is_empty() {
                 // Publish only producers already recorded in this frame. A
                 // back edge, including a self reference, sees a missing input.
@@ -672,28 +1127,57 @@ impl Renderer {
                     .into_iter()
                     .filter_map(|name| Some((name.to_owned(), cache.view(name)?)))
                     .collect();
-                let mut hash = DefaultHasher::new();
-                for (name, image) in &dependencies {
-                    (name, image.allocation, image.revision).hash(&mut hash);
-                }
-                item_revision = if dependencies.is_empty() {
-                    0
-                } else {
-                    hash.finish().max(1)
-                };
-                self.scene3d.set_item_textures(item_revision, dependencies);
+                item_versions = ItemTextureVersions::select(&dependencies, |_| true);
+                self.scene3d.set_item_textures(dependencies);
             }
             if node.kind == ItemKind::SceneView3D {
                 let old = previous_viewports.remove(name);
-                let Some(output) = self.capture_viewport_output(
+                let reads = aliases.iter().map(|output| output.read.clone()).collect();
+                let mut published = CaptureViews::new();
+                let output = self.capture_viewport_output(
                     root,
                     node,
                     layout,
                     &path,
                     (size, format),
                     frame.scale,
-                )?
-                else {
+                    SceneOutput::Export {
+                        color,
+                        reads: &reads,
+                        captures: &mut published,
+                    },
+                )?;
+                for CaptureOutput {
+                    reference,
+                    read,
+                    display,
+                    sampled,
+                } in aliases
+                {
+                    let previous = previous_captures.remove(reference);
+                    let had_previous = previous.is_some();
+                    let prepared = published.remove(&read).and_then(|raw| {
+                        outputs::PublishedCapture::prepare(
+                            self,
+                            raw,
+                            read.attachment,
+                            (display, sampled, budget),
+                            previous,
+                            &mut cache.next_allocation,
+                        )
+                    });
+                    let updated = if let Some((capture, updated, bytes)) = prepared {
+                        budget -= bytes;
+                        cache.captures.insert(reference.to_owned(), capture);
+                        updated
+                    } else {
+                        had_previous
+                    };
+                    if updated {
+                        cache.capture_changes.insert(reference.to_owned());
+                    }
+                }
+                let Some(output) = output else {
                     changed |= old.is_some();
                     continue;
                 };
@@ -766,7 +1250,7 @@ impl Renderer {
                     if old.scale == frame.scale
                         && old.palette == frame.theme
                         && old.feedback == feedback
-                        && old.item_revision == item_revision
+                        && old.item_versions == item_versions
                         && old.mipmaps.is_some() == wants_mips
                         && old.source == *node
                         && old.layout == *layout =>
@@ -831,19 +1315,24 @@ impl Renderer {
                         image,
                         mipmaps,
                         revision: cache.revision.wrapping_add(1).max(1),
-                        item_revision,
+                        item_versions,
                     }
                 }
             };
             cache.current.insert(name.to_owned(), capture);
         }
+        cache.capture_changes.extend(previous_captures.into_keys());
+        let published_changed = !cache.capture_changes.is_empty();
+        if published_changed {
+            self.retained_layers
+                .invalidate_feature_layers(&mut self.canvas, SceneFeature::SceneViewport);
+        }
         changed |= !previous.is_empty() || !previous_viewports.is_empty();
-        if changed {
+        if changed || published_changed {
             cache.revision = cache.revision.wrapping_add(1).max(1);
         }
-        if changed || staged_views {
-            self.scene3d
-                .set_item_textures(cache.revision, cache.views());
+        if changed || published_changed || staged_views {
+            self.scene3d.set_item_textures(cache.views());
         }
         Ok(changed)
     }
@@ -856,6 +1345,7 @@ impl Renderer {
         path: &[usize],
         (pixels, format): ([u32; 2], wgpu::TextureFormat),
         scale: f32,
+        output_mode: SceneOutput<'_>,
     ) -> Result<Option<ViewOutput>, String> {
         let mut scope = [None, None];
         let mut ancestor = root;
@@ -883,6 +1373,7 @@ impl Renderer {
                 generation: self.scene_generation,
                 scope,
                 id: node.element_id(),
+                capture: None,
                 logical_size: logical,
                 revision: node.int("scene-effect-history-revision").unwrap_or(0),
             },
@@ -893,7 +1384,7 @@ impl Renderer {
                 format,
             },
             scale * layout.world_transform().max_scale(),
-            true,
+            output_mode,
         )
     }
 }

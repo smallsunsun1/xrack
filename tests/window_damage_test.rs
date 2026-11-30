@@ -118,6 +118,445 @@ fn assert_small(work: WindowDamage, screen: [u32; 2]) {
     assert!(width * height < screen[0] * screen[1] / 4, "{work:?}");
 }
 
+fn dashboard_scene(columns: usize, rows: usize, overlays: bool) -> Node {
+    use xrack_runtime::Color;
+    let place = |kind, bounds: [f64; 4]| {
+        let mut node = Node::new(kind, None);
+        for (name, value) in ["x", "y", "width", "height"].into_iter().zip(bounds) {
+            node.properties.insert(name, Length(value).into());
+        }
+        node
+    };
+    let mut panel = place(
+        ItemKind::Rectangle,
+        [0.0, 0.0, columns as f64 * 15.0, rows as f64 * 8.0],
+    );
+    panel
+        .properties
+        .insert("background", Color(0xf4f4f9ff).into());
+    panel.properties.insert("clip", true.into());
+    for index in 0..columns * rows {
+        let x = (index % columns * 15 + 2) as f64;
+        let y = (index / columns * 8 + 2) as f64;
+        let mut tile = place(ItemKind::Rectangle, [x, y, 12.0, 5.0]);
+        tile.properties.insert(
+            "background",
+            Color([0x6484a0ff, 0x759da6ff, 0x251c42ff, 0x5681a9ff][index % 4]).into(),
+        );
+        tile.mark_paint_only_background();
+        panel.children.push(tile);
+    }
+    if overlays {
+        let mut card = place(ItemKind::Rectangle, [188.0, 1.0, 105.0, 33.0]);
+        card.properties
+            .insert("background", Color(0x345989a0).into());
+        card.properties.insert("border-radius", Length(5.0).into());
+        let mut shade = place(ItemKind::Rectangle, [210.0, 10.0, 104.0, 28.0]);
+        shade
+            .properties
+            .insert("background", Color(0xffb74277).into());
+        let mut label = place(ItemKind::Label, [193.0, 1.0, 120.0, 18.0]);
+        label
+            .properties
+            .insert("text", "Rendering status".to_owned().into());
+        label.properties.insert("font-size", Length(12.0).into());
+        label.properties.insert("color", Color(0x342259ff).into());
+        panel.children.extend([card, shade, label]);
+    }
+    let mut scene = Node::new(ItemKind::Window, None);
+    scene
+        .properties
+        .insert("background", Color(0xffffffff).into());
+    scene.children.push(panel);
+    scene
+}
+
+#[test]
+#[ignore]
+fn benchmark_independent_damaged_tiles() -> TestResult {
+    use std::time::{Duration, Instant};
+    use xrack_runtime::Color;
+
+    let updates = std::env::var("XRACK_DAMAGE_BENCH_UPDATES")
+        .map_or(Ok(8), |value| value.parse::<usize>())?;
+    assert!((1..=256).contains(&updates));
+    let overlays = std::env::var_os("XRACK_DAMAGE_BENCH_OVERLAYS").is_some();
+    let unique_colors = std::env::var_os("XRACK_DAMAGE_BENCH_UNIQUE_COLORS").is_some();
+    let copy_target = std::env::var_os("XRACK_DAMAGE_BENCH_COPY_TARGET").is_some();
+    let force_damage = std::env::var_os("XRACK_DAMAGE_BENCH_FORCE_DAMAGE").is_some();
+    let stride = if std::env::var_os("XRACK_DAMAGE_BENCH_CLUSTERED").is_some() {
+        1
+    } else {
+        341
+    };
+    let scale = 2.0;
+    let viewport = Size::new(960.0, 540.0);
+    let input = Interaction::default();
+    let transitions = StackTransitions::default();
+    let mut cache = FrameCache::default();
+    let mut scene = Rc::new(dashboard_scene(64, 64, overlays));
+    let gpu = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut renderer = Renderer::with_device(gpu)?;
+    renderer.set_window_damage_forced(force_damage);
+    let mut usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
+    if copy_target {
+        usage |= wgpu::TextureUsages::COPY_DST;
+    }
+    let targets = [(); 2].map(|()| {
+        renderer.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("dashboard benchmark destination"),
+            size: wgpu::Extent3d {
+                width: 1920,
+                height: 1080,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Bgra8Unorm,
+            usage,
+            view_formats: &[],
+        })
+    });
+    let mut times = Vec::new();
+    let mut phases = [Vec::new(), Vec::new(), Vec::new()];
+    let mut pieces = 0;
+    let mut full = 0;
+    let mut partial = 0;
+    let mut unchanged = 0;
+    for step in 0..192 {
+        let start = Instant::now();
+        let tint = if unique_colors {
+            Color(0x465381ff + step as u32 * 0x00010300)
+        } else {
+            Color([0x818ac4ff, 0xc6934fff][step / 16 % 2])
+        };
+        let base = (step % 16) * 249 + 13;
+        let tiles = &mut Rc::make_mut(&mut scene).children[0].children;
+        for offset in 0..updates {
+            let index = (base + offset * stride) % 4096;
+            tiles[index].properties.insert("background", tint.into());
+        }
+        let prepared = cache.prepare_reusing(scene.clone(), viewport, &input, |scene, _| {
+            let layout = renderer.layout_with_input(&scene, viewport, &input);
+            (scene, layout)
+        });
+        let prepared_at = Instant::now();
+        let work = renderer.draw_window_prepared(
+            prepared.scene(),
+            prepared.layout(),
+            &targets[step % 2],
+            scale,
+            &input,
+            &transitions,
+        )?;
+        let submitted_at = Instant::now();
+        renderer.device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(Duration::from_secs(10)),
+        })?;
+        if step >= 32 {
+            let finished_at = Instant::now();
+            times.push((finished_at - start).as_secs_f64() * 1000.0);
+            phases[0].push(prepared_at - start);
+            phases[1].push(submitted_at - prepared_at);
+            phases[2].push(finished_at - submitted_at);
+            match work {
+                WindowDamage::Full => full += 1,
+                WindowDamage::Unchanged => unchanged += 1,
+                WindowDamage::Partial { .. } => {
+                    partial += 1;
+                    pieces += 1;
+                }
+                WindowDamage::PartialRegions(regions) => {
+                    partial += 1;
+                    pieces += regions.rectangles().len();
+                }
+            }
+        }
+    }
+    times.sort_by(f64::total_cmp);
+    println!(
+        "dashboard updates={updates} overlays={overlays} unique_colors={unique_colors} force_damage={force_damage} full={full} partial={partial} unchanged={unchanged} regions={pieces} p50={:.6} p95={:.6}",
+        times[79], times[151],
+    );
+    for (phase, samples) in ["prepare", "draw", "gpu_wait"].into_iter().zip(&mut phases) {
+        samples.sort_unstable();
+        println!(
+            "{phase}_ms p50={:.6} p95={:.6}",
+            samples[79].as_secs_f64() * 1000.0,
+            samples[151].as_secs_f64() * 1000.0,
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn independently_updated_tiles_keep_disjoint_damage_regions() -> TestResult {
+    use xrack_runtime::Color;
+    let gpu = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut harness = Harness {
+        incremental: Renderer::with_device(gpu.clone())?,
+        reference: Renderer::with_device(gpu)?,
+        scale: 2.0,
+        width: 640,
+        height: 400,
+        format: wgpu::TextureFormat::Bgra8Unorm,
+        sample: Default::default(),
+    };
+    harness.incremental.set_window_damage_forced(true);
+    let mut scene = dashboard_scene(20, 20, false);
+    let mut wide = Node::new(ItemKind::Rectangle, None);
+    for (name, value) in [("x", 7.0), ("y", 170.0), ("width", 35.0), ("height", 3.0)] {
+        wide.properties.insert(name, Length(value).into());
+    }
+    wide.properties
+        .insert("background", Color(0xf8e2aaff).into());
+    wide.mark_paint_only_background();
+    scene.children.push(wide);
+    let input = Interaction::default();
+    let layout = Rc::new(harness.incremental.layout_with_input(
+        &scene,
+        Size::new(320.0, 200.0),
+        &input,
+    ));
+    assert_eq!(
+        harness.compare_prepared(&scene, &layout, &input, true)?.0,
+        WindowDamage::Full
+    );
+    // Give every update distinct pixels and exercise both 256- and 512-byte
+    // staging pitches over successive submissions.
+    for frame in 0..2 {
+        for offset in 0..63 {
+            let tint = Color(0x204860ff + (frame * 63 + offset) * 0x01010000);
+            scene.children[0].children[((offset * 31 + 1) % 400) as usize]
+                .properties
+                .insert("background", tint.into());
+        }
+        scene.children[1].properties.insert(
+            "background",
+            Color([0x2745a4ff, 0x73a828ff][frame as usize]).into(),
+        );
+        let (work, _) = harness.compare_prepared(&scene, &layout, &input, true)?;
+        let WindowDamage::PartialRegions(regions) = work else {
+            panic!("expected disjoint damage, got {work:?}");
+        };
+        let regions = regions.rectangles();
+        assert_eq!(regions.len(), 64);
+        assert_eq!(
+            regions
+                .iter()
+                .filter(|rect| rect.width == 24 && rect.height == 10)
+                .count(),
+            63,
+        );
+        assert!(
+            regions
+                .iter()
+                .any(|rect| rect.width == 70 && rect.height == 6)
+        );
+        assert_eq!(harness.sample.window_geometry_builds, 0);
+        if harness.sample.texture_upload_bytes == 0 {
+            assert_eq!(harness.sample.geometry_upload_bytes, 64 * 32);
+        } else {
+            assert_eq!(
+                harness.sample.texture_upload_bytes,
+                (63 * 24 * 10 + 70 * 6) * 4
+            );
+        }
+        assert_eq!(harness.sample.gpu_submissions, 1);
+    }
+    let recolor_cluster = |scene: &mut Node, frame: u32| {
+        for (index, tile) in scene.children[0].children[..128].iter_mut().enumerate() {
+            let color = Color(0x22553dff + (index as u32 + frame * 4) * 0x01008000);
+            tile.properties.insert("background", color.into());
+        }
+    };
+    for frame in 0..2 {
+        recolor_cluster(&mut scene, frame);
+        let (work, _) = harness.compare_prepared(&scene, &layout, &input, true)?;
+        let WindowDamage::PartialRegions(regions) = work else {
+            panic!("clustered updates should remain partial, got {work:?}");
+        };
+        assert_eq!(regions.rectangles().len(), 64);
+        assert!(
+            regions
+                .rectangles()
+                .iter()
+                .any(|rect| rect.width > 24 || rect.height > 10)
+        );
+        assert_eq!(harness.sample.window_geometry_builds, 0);
+        assert_eq!(harness.sample.gpu_submissions, 1);
+    }
+
+    let mut overlay = Node::new(ItemKind::Rectangle, None);
+    for (name, value) in [("x", 76.0), ("y", 2.0), ("width", 90.0), ("height", 28.0)] {
+        overlay.properties.insert(name, Length(value).into());
+    }
+    overlay
+        .properties
+        .insert("border-radius", Length(3.0).into());
+    overlay
+        .properties
+        .insert("background", Color(0x74365c99).into());
+    scene.children[0].children.push(overlay);
+    let layout = Rc::new(harness.incremental.layout_with_input(
+        &scene,
+        Size::new(320.0, 200.0),
+        &input,
+    ));
+    harness.compare_prepared(&scene, &layout, &input, true)?;
+    harness.compare_prepared(&scene, &layout, &input, true)?;
+    recolor_cluster(&mut scene, 2);
+    let (work, _) = harness.compare_prepared(&scene, &layout, &input, true)?;
+    assert!(matches!(work, WindowDamage::PartialRegions(_)), "{work:?}");
+    Ok(())
+}
+
+#[test]
+fn scattered_updates_remain_independent_past_the_compaction_threshold() -> TestResult {
+    use xrack_runtime::Color;
+
+    let gpu = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut harness = Harness {
+        incremental: Renderer::with_device(gpu.clone())?,
+        reference: Renderer::with_device(gpu)?,
+        scale: 2.0,
+        width: 720,
+        height: 400,
+        format: wgpu::TextureFormat::Bgra8Unorm,
+        sample: Default::default(),
+    };
+    harness.incremental.set_window_damage_forced(true);
+    let mut scene = dashboard_scene(24, 24, false);
+    let input = Interaction::default();
+    let layout = Rc::new(harness.incremental.layout_with_input(
+        &scene,
+        Size::new(360.0, 200.0),
+        &input,
+    ));
+    assert_eq!(
+        harness.compare_prepared(&scene, &layout, &input, true)?.0,
+        WindowDamage::Full
+    );
+    for (frame, updates) in [128, 256].into_iter().enumerate() {
+        for (index, tile) in scene.children[0]
+            .children
+            .iter_mut()
+            .enumerate()
+            .filter(|(index, _)| (index / 24 + index % 24) % 2 == 0)
+            .take(updates)
+        {
+            let color = Color(0x1b284cff + (index + frame) as u32 * 0x00010300);
+            tile.properties.insert("background", color.into());
+        }
+        let (work, _) = harness.compare_prepared(&scene, &layout, &input, frame == 0)?;
+        let WindowDamage::PartialRegions(regions) = work else {
+            panic!("expected independent updates, got {work:?}");
+        };
+        assert_eq!(regions.rectangles().len(), updates);
+        assert!(
+            regions
+                .rectangles()
+                .iter()
+                .all(|rect| rect.width == 24 && rect.height == 10)
+        );
+        if harness.sample.texture_upload_bytes == 0 {
+            assert_eq!(harness.sample.geometry_upload_bytes, updates * 32);
+        } else {
+            assert_eq!(harness.sample.texture_upload_bytes, updates * 24 * 10 * 4);
+        }
+        assert_eq!(harness.sample.window_geometry_builds, 0);
+        assert_eq!(harness.sample.gpu_submissions, 1);
+    }
+    // Adjacent pairs introduce gap fills alongside the independent updates.
+    // This frame needs more records than the preceding 256-rectangle frame.
+    let used_compute = harness.sample.texture_upload_bytes == 0;
+    let clustered = (0..24 * 12).filter(|index| index % 24 % 4 < 2).take(128);
+    let scattered = (24 * 12..24 * 24)
+        .filter(|index| (index / 24 + index % 24) % 2 == 0)
+        .take(128);
+    for index in clustered.chain(scattered) {
+        let color = Color(0x21357bff + index as u32 * 0x00020100);
+        scene.children[0].children[index]
+            .properties
+            .insert("background", color.into());
+    }
+    let (work, _) = harness.compare_prepared(&scene, &layout, &input, true)?;
+    assert!(matches!(work, WindowDamage::PartialRegions(_)), "{work:?}");
+    if used_compute {
+        assert_eq!(harness.sample.texture_upload_bytes, 0);
+        assert!(harness.sample.geometry_upload_bytes > 256 * 32);
+    }
+    assert_eq!(harness.sample.gpu_submissions, 1);
+    Ok(())
+}
+
+#[test]
+fn large_mixed_damage_shares_the_canvas_pass_without_changing_pixels() -> TestResult {
+    use xrack_runtime::Color;
+
+    let gpu = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut harness = Harness {
+        incremental: Renderer::with_device(gpu.clone())?,
+        reference: Renderer::with_device(gpu)?,
+        scale: 2.0,
+        width: 1920,
+        height: 1080,
+        format: wgpu::TextureFormat::Bgra8Unorm,
+        sample: Default::default(),
+    };
+    harness.incremental.set_window_damage_forced(true);
+    let mut scene = dashboard_scene(64, 64, true);
+    let input = Interaction::default();
+    let layout = Rc::new(harness.incremental.layout_with_input(
+        &scene,
+        Size::new(960.0, 540.0),
+        &input,
+    ));
+    assert_eq!(
+        harness.compare_prepared(&scene, &layout, &input, false)?.0,
+        WindowDamage::Full
+    );
+    for (frame, tint) in [Color(0x465381ff), Color(0xa75e32ff)]
+        .into_iter()
+        .enumerate()
+    {
+        for offset in 0..256 {
+            let index = (13 + offset * 341) % 4096;
+            scene.children[0].children[index]
+                .properties
+                .insert("background", tint.into());
+        }
+        let (work, _) = harness.compare_prepared(&scene, &layout, &input, frame == 0)?;
+        let WindowDamage::PartialRegions(regions) = work else {
+            panic!("expected mixed regions, got {work:?}");
+        };
+        assert!(regions.rectangles().len() >= 128);
+        // The same canvas records both the overlay and the batched opaque
+        // fills. The texture transfer does not upload or dispatch any fills.
+        assert!(harness.sample.draw_primitives > 0);
+        assert!(harness.sample.quad_batches > 0);
+        assert!(harness.sample.vertex_bytes >= 128 * 6 * 16);
+        assert_eq!(harness.sample.geometry_upload_bytes, 0);
+        assert!(harness.sample.texture_upload_bytes < 8192);
+        assert_eq!(harness.sample.gpu_submissions, 1);
+    }
+    Ok(())
+}
+
 #[test]
 fn flat_opaque_rectangles_replay_local_damage_in_paint_order() -> TestResult {
     use xrack_runtime::Color;
@@ -360,14 +799,32 @@ fn opaque_tile_damage_stays_local_under_text_and_translucent_overlays() -> TestR
     assert_eq!(harness.sample.window_geometry_builds, 0);
 
     let tints = [Color(0x517abaff), Color(0x355794ff)];
+    let changed_tiles = [
+        1, 61, 79, 92, 104, 117, 123, 135, 143, 151, 168, 189, 197, 203, 225, 237,
+    ];
     let mut states = [Vec::new(), Vec::new()];
     for step in 0..6 {
         let state = step % tints.len();
-        Rc::make_mut(&mut scene).children[1]
-            .properties
-            .insert("background", tints[state].into());
-        let (work, pixels) = harness.compare_prepared(&scene, &layout, &input, true)?;
-        assert_small(work, [320, 200]);
+        // Only one of these disjoint regions has translucent paint.
+        for index in changed_tiles {
+            Rc::make_mut(&mut scene).children[index]
+                .properties
+                .insert("background", tints[state].into());
+        }
+        let (work, pixels) = harness.compare_prepared(&scene, &layout, &input, step % 2 == 0)?;
+        let WindowDamage::PartialRegions(regions) = work else {
+            panic!("expected mixed regions, got {work:?}");
+        };
+        assert_eq!(regions.rectangles().len(), changed_tiles.len());
+        if harness.sample.texture_upload_bytes == 0 {
+            assert!(harness.sample.geometry_upload_bytes >= (changed_tiles.len() - 1) * 32);
+        } else {
+            assert_eq!(
+                harness.sample.texture_upload_bytes,
+                (changed_tiles.len() - 1) * 12 * 12 * 4
+            );
+        }
+        assert_eq!(harness.sample.gpu_submissions, 1);
         if step < tints.len() {
             states[state] = pixels;
         } else {
@@ -381,9 +838,11 @@ fn opaque_tile_damage_stays_local_under_text_and_translucent_overlays() -> TestR
     Rc::make_mut(&mut scene).children[242]
         .properties
         .insert("text", "Updated".to_owned().into());
-    Rc::make_mut(&mut scene).children[1]
-        .properties
-        .insert("background", tints[0].into());
+    for index in changed_tiles {
+        Rc::make_mut(&mut scene).children[index]
+            .properties
+            .insert("background", tints[0].into());
+    }
     let layout = prepare(&mut cache, &mut harness.incremental, &scene, &input);
     let (_, updated) = harness.compare_prepared(&scene, &layout, &input, true)?;
     assert_ne!(updated, states[0]);

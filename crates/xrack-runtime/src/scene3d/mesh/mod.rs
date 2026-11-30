@@ -2,6 +2,7 @@
 
 pub(crate) mod animation;
 pub(crate) mod authored;
+mod axis_grid;
 pub(super) mod basis;
 pub(super) mod blocks;
 mod catalog;

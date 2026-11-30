@@ -22,6 +22,15 @@ pub mod preview;
 mod preview_pointer;
 mod scene3d;
 pub use scene3d::SceneDrawStats;
+pub use scene3d::extensions::{
+    SceneExtensionDepth, SceneExtensionFrame, SceneExtensionPreColor, SceneExtensionPrepare,
+    SceneExtensionRegistration, SceneExtensionRender, SceneExtensionStage, SceneRenderExtension,
+    register_scene_extension,
+};
+pub use scene3d::item_textures::{
+    SceneTextureContext, SceneTextureDescriptor, SceneTextureFormat, SceneTextureProvider,
+    SceneTextureRegistration, register_scene_texture,
+};
 mod theme;
 #[cfg(target_os = "android")]
 #[doc(hidden)]
@@ -85,8 +94,9 @@ struct PaintFrame<'a> {
 
 #[derive(Clone, Copy)]
 struct PaintDamage<'a> {
-    regions: DamageRegions,
+    regions: &'a DamageRegions,
     replay: Option<&'a window_damage::PaintReplay<'a>>,
+    solid_fills: &'a [rectangle::Solid],
 }
 
 #[derive(Clone, Copy)]
@@ -334,6 +344,8 @@ pub struct Renderer {
     scene_changes: xrack_runtime::SceneChanges,
     transient_textures: transient_textures::TransientTextures,
     scene3d: scene3d::SceneRenderer,
+    scene_extensions: scene3d::extensions::RegistrySnapshot,
+    native_texture_revision: u64,
     viewport_gpu_timing: viewport_gpu_timing::ViewportGpuTimer,
     viewport_textures: scene3d::retained_view::ViewportTextures,
     scene_texture_sizes: scene3d::retained_view::TextureSizeObservations,
@@ -383,7 +395,7 @@ pub struct RenderDevice {
     adapter: wgpu::Adapter,
     device: wgpu::Device,
     queue: wgpu::Queue,
-    system_fonts: Arc<OnceLock<fontdb::Database>>,
+    system_fonts: Arc<OnceLock<text::SystemFonts>>,
 }
 
 impl RenderDevice {
@@ -462,6 +474,7 @@ impl RenderDevice {
                 | wgpu::Features::TEXTURE_COMPRESSION_ASTC);
         // Timestamp queries are only recorded when viewport statistics are enabled.
         required_features |= features & wgpu::Features::TIMESTAMP_QUERY;
+        required_features |= features & wgpu::Features::BGRA8UNORM_STORAGE;
         let normalized_targets = wgpu::Features::TEXTURE_FORMAT_16BIT_NORM
             | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
         if features.contains(normalized_targets) {
@@ -515,10 +528,8 @@ impl Renderer {
 
     /// Creates a renderer using the system font snapshot of this device.
     pub fn with_device(gpu: RenderDevice) -> Result<Self, String> {
-        let database = gpu
-            .system_fonts
-            .get_or_init(TextSystem::discover_system_fonts);
-        let text = TextSystem::from_system_database(database.clone())?;
+        let fonts = gpu.system_fonts.get_or_init(text::SystemFonts::discover);
+        let text = TextSystem::from_system_fonts(fonts)?;
         Self::with_device_and_text(gpu, text)
     }
 
@@ -556,6 +567,8 @@ impl Renderer {
             ),
             transient_textures: Default::default(),
             scene3d,
+            scene_extensions: scene3d::extensions::RegistrySnapshot::current(),
+            native_texture_revision: scene3d::item_textures::native_texture_revision(),
             viewport_gpu_timing: viewport_gpu_timing::ViewportGpuTimer::default(),
             viewport_textures: Default::default(),
             scene_texture_sizes: Default::default(),
@@ -773,6 +786,13 @@ impl Renderer {
         self.scene3d.viewport_collector.statistics()
     }
 
+    #[doc(hidden)]
+    pub fn presentation_cadence_feedback(&mut self) -> xrack_runtime::PresentationCadenceFeedback {
+        self.scene3d
+            .viewport_collector
+            .presentation_cadence_feedback()
+    }
+
     /// Consume the latest completed query readback without waiting for GPU work.
     pub fn poll_viewport_gpu_timing(&mut self) -> bool {
         let (frame, sampled) = self.viewport_gpu_timing.poll(&self.device, &self.queue);
@@ -811,6 +831,7 @@ impl Renderer {
         if self.scene_generation != generation {
             self.viewport_gpu_timing.invalidate();
             self.scene3d.viewport_collector.set_gpu(None);
+            self.scene3d.viewport_collector.reset_frame_timing();
         }
         self.scene_generation = generation;
         self.inspect_scene = enabled;
@@ -1058,6 +1079,7 @@ impl Renderer {
             scale,
             self.device.limits().max_texture_dimension_2d,
         )?;
+        self.sync_scene_producers(scene);
         self.paint_window(
             scene,
             layout,
@@ -1088,7 +1110,7 @@ impl Renderer {
         target: &wgpu::Texture,
         frame: PaintFrame<'_>,
     ) -> Result<(), String> {
-        self.paint_frame_with_transfer(scene, layout, target, frame, None)
+        self.paint_frame_with_transfer(scene, layout, target, frame, None, None)
     }
 
     fn paint_frame_with_transfer(
@@ -1098,22 +1120,56 @@ impl Renderer {
         target: &wgpu::Texture,
         frame: PaintFrame<'_>,
         transfer: Option<wgpu::CommandBuffer>,
+        capture_damage: Option<&mut window_damage::WindowCaptureDamage<'_>>,
     ) -> Result<(), String> {
+        self.sync_scene_producers(scene);
+        if self.scene3d.animated_capture_history() {
+            self.retained_layers.invalidate_layers_where(
+                &mut self.canvas,
+                scene3d::contains_animated_capture_history,
+            );
+        }
+        let extension_redraws = &self.scene3d.extension_redraws;
+        if extension_redraws.active() {
+            self.retained_layers
+                .invalidate_layers_where(&mut self.canvas, |node| {
+                    extension_redraws.affects_layer(node)
+                });
+        }
         self.text.begin_label_frame();
         self.inline_target = (frame.damage.is_none()
+            && capture_damage.is_none()
             && matches!(item_paint(scene), ItemPaint::Window)
             && scene.opacity() == 1.0
             && !layout.has_ancestor_clip_chain()
             && layout.child_clip_shape().is_none()
             && !frame.transitions.is_some_and(StackTransitions::is_active))
         .then(|| target.clone());
-        let result = self.record_frame(scene, layout, target, frame, transfer);
+        let result = self.record_frame(scene, layout, target, frame, transfer, capture_damage);
+        let submitted_at = (result.is_ok()
+            && (self.scene3d.viewport_collector.tracks_frame_timing()
+                || scene.contains_scene_feature(xrack_runtime::SceneFeature::SceneViewport)))
+        .then(Instant::now);
         self.viewport_textures.finish_frame(result.is_ok());
         self.scene3d.finish_frame(result.is_ok());
-        self.needs_redraw |= self
-            .scene3d
-            .viewport_collector
-            .finish_samples(result.is_ok());
+        self.needs_redraw |= result.is_ok()
+            && (self.scene3d.animated_capture_history() || self.scene3d.extension_redraws.active());
+        let resources = result
+            .as_ref()
+            .ok()
+            .and_then(|()| self.scene3d.viewport_collector.resource_sample_due())
+            .map(|time| {
+                let backend = self.adapter.get_info().backend.to_str();
+                (
+                    time,
+                    self.scene3d
+                        .resource_snapshot(backend, &self.device, &self.viewport_textures),
+                )
+            });
+        self.needs_redraw |=
+            self.scene3d
+                .viewport_collector
+                .finish_samples(result.is_ok(), submitted_at, resources);
         self.needs_redraw |= self.scene_texture_sizes.finish_frame(result.is_ok());
         self.inline_target = None;
         if result.is_err() {
@@ -1130,6 +1186,38 @@ impl Renderer {
         result
     }
 
+    fn sync_scene_producers(&mut self, scene: &Node) {
+        self.sync_scene_render_extensions(scene);
+        let native = scene3d::item_textures::native_texture_revision();
+        if self.native_texture_revision != native {
+            self.native_texture_revision = native;
+            self.window_damage = Default::default();
+            self.retained_layers.invalidate_feature_layers(
+                &mut self.canvas,
+                xrack_runtime::SceneFeature::SceneViewport,
+            );
+        }
+    }
+
+    /// Synchronize native render extensions and report whether this scene needs painting.
+    #[doc(hidden)]
+    pub fn sync_scene_render_extensions(&mut self, scene: &Node) -> bool {
+        if self.scene_extensions.is_current() {
+            return false;
+        }
+        let current = scene3d::extensions::RegistrySnapshot::current();
+        let changed = self.scene_extensions.changed_names(&current);
+        let affected = |node: &Node| scene3d::extensions::uses_changed_extension(node, &changed);
+        let redraw = affected(scene);
+        self.retained_layers
+            .invalidate_layers_where(&mut self.canvas, affected);
+        if redraw {
+            self.window_damage.invalidate_scene_sources();
+        }
+        self.scene_extensions = current;
+        redraw
+    }
+
     fn record_frame(
         &mut self,
         scene: &Node,
@@ -1137,6 +1225,7 @@ impl Renderer {
         target: &wgpu::Texture,
         frame: PaintFrame<'_>,
         transfer: Option<wgpu::CommandBuffer>,
+        mut capture_damage: Option<&mut window_damage::WindowCaptureDamage<'_>>,
     ) -> Result<(), String> {
         #[cfg(not(xrack_femtovg_glyph_samples))]
         let warmup_start = self
@@ -1200,15 +1289,33 @@ impl Renderer {
         let window_background = window_clear_background(scene, layout, scrim_bounds, scale);
         self.images.begin_frame();
         self.scroll_images.begin_frame();
-        let frame = if self.prepare_scene_item_textures(scene, layout, frame)? {
+        let other_textures_changed = self.prepare_scene_item_textures(scene, layout, frame)?;
+        let changed_captures = self.scene_item_textures.capture_changes();
+        let textures_changed = other_textures_changed || !changed_captures.is_empty();
+        if textures_changed {
             self.retained_layers
                 .invalidate_live_image_layers(&mut self.canvas);
-            PaintFrame {
-                damage: None,
-                ..frame
-            }
-        } else {
-            frame
+        }
+        let regions = capture_damage
+            .as_mut()
+            .and_then(|plan| plan.resolve(other_textures_changed, changed_captures));
+        let replay = capture_damage
+            .as_ref()
+            .zip(regions.as_ref())
+            .and_then(|(plan, regions)| plan.replay(regions));
+        let frame = PaintFrame {
+            damage: if capture_damage.is_some() {
+                regions.as_ref().map(|regions| PaintDamage {
+                    regions,
+                    replay: replay.as_ref(),
+                    solid_fills: &[],
+                })
+            } else if textures_changed {
+                None
+            } else {
+                frame.damage
+            },
+            ..frame
         };
         let mut live_paints = Vec::new();
         let composed = if self.cached_layer_compositing
@@ -1253,7 +1360,11 @@ impl Renderer {
             false
         };
         let mut canvas_started = false;
-        if !composed {
+        if !composed
+            && !frame
+                .damage
+                .is_some_and(|damage| damage.regions.rectangles().is_empty())
+        {
             let cleared_background = self
                 .display_batching
                 .then(|| table_frame_background(scene, layout, scrim_bounds, frame))
@@ -1293,7 +1404,9 @@ impl Renderer {
                     cleared_background: cleared_background.as_ref(),
                     ..frame
                 };
-                self.paint(scene, layout, &mut Vec::new(), root_frame, false)?;
+                if !self.draw_window_opacity_groups(scene, layout, root_frame)? {
+                    self.paint(scene, layout, &mut Vec::new(), root_frame, false)?;
+                }
             }
         }
         for paint in live_paints {
@@ -1402,6 +1515,20 @@ impl Renderer {
         self.needs_redraw |=
             self.scene3d
                 .preload_resources(scene, layout, &self.device, &self.queue);
+        if let Some(damage) = frame.damage
+            && !damage.solid_fills.is_empty()
+        {
+            // These disjoint opaque writes replace the raw GPU fills that
+            // would follow the replay. Keep them in the same canvas pass.
+            self.canvas.reset();
+            self.canvas.scale(scale, scale);
+            self.rectangle_batches.draw_squares(
+                &mut self.canvas,
+                scale,
+                scrim_bounds,
+                damage.solid_fills,
+            );
+        }
         self.rectangle_batches.warm_capsules(&self.queue);
         self.rectangle_batches.upload(&mut self.canvas)?;
         #[cfg(not(xrack_femtovg_glyph_samples))]
@@ -1479,7 +1606,7 @@ impl Renderer {
         self.queue.submit(
             rounded
                 .into_iter()
-                .chain(opacity)
+                .chain(opacity.into_iter().flatten())
                 .chain(commands)
                 .chain(image_coverage)
                 .chain(self.canvas.flush_to_output(target))
@@ -1509,11 +1636,6 @@ impl Renderer {
         frame: PaintFrame<'_>,
         in_layout: bool,
     ) -> Result<(), String> {
-        let previous = self.geometry_row;
-        let previous_mount = self.effect_mount;
-        let row = node.routing_row_key().or(previous);
-        self.geometry_row = row;
-        self.effect_mount = node.dynamic_mount_key().or(previous_mount);
         // The damage plan expands to a viewport's complete paint extent.
         // Replay that viewport with its usual clips and batch boundaries.
         let frame = if frame.damage.is_some() && window_damage::is_paint_viewport(item_paint(node))
@@ -1525,8 +1647,18 @@ impl Renderer {
         } else {
             frame
         };
-        let result = self.paint_with_transform(node, layout, path, frame, in_layout);
-        self.geometry_row = previous;
+        self.with_paint_context(node, |renderer| {
+            renderer.paint_with_transform(node, layout, path, frame, in_layout)
+        })
+    }
+
+    fn with_paint_context<T>(&mut self, node: &Node, paint: impl FnOnce(&mut Self) -> T) -> T {
+        let previous_row = self.geometry_row;
+        let previous_mount = self.effect_mount;
+        self.geometry_row = node.routing_row_key().or(previous_row);
+        self.effect_mount = node.dynamic_mount_key().or(previous_mount);
+        let result = paint(self);
+        self.geometry_row = previous_row;
         self.effect_mount = previous_mount;
         result
     }
@@ -1814,6 +1946,18 @@ impl Renderer {
         frame: PaintFrame<'_>,
         in_layout: bool,
     ) -> Result<(), String> {
+        self.paint_element_prefix(node, layout, path, frame, in_layout, usize::MAX)
+    }
+
+    fn paint_element_prefix(
+        &mut self,
+        node: &Node,
+        layout: &LayoutNode,
+        path: &mut Vec<usize>,
+        frame: PaintFrame<'_>,
+        in_layout: bool,
+        child_limit: usize,
+    ) -> Result<(), String> {
         let item = ItemRef { node, layout };
         let paint = item.paint();
         let content = layout.clip.intersect(layout.bounds);
@@ -1847,7 +1991,7 @@ impl Renderer {
         let visible_viewport = layout.scroll_viewport(Orientation::Vertical);
         if matches!(paint, ItemPaint::ScrollView) && visible_viewport != layout.bounds {
             self.paint_group(visible_viewport.intersect(layout.clip), 1.0, |renderer| {
-                renderer.paint_children(node, layout, path, frame)
+                renderer.paint_children(node, layout, path, frame, 0..child_limit)
             })?;
         } else if let Some(close) = layout.tab_close
             && matches!(paint, ItemPaint::TabButton)
@@ -1855,18 +1999,14 @@ impl Renderer {
             let content =
                 xrack_layout::tab_content_rect(layout.bounds, close).intersect(layout.clip);
             self.paint_group(content, 1.0, |renderer| {
-                renderer.paint_children(node, layout, path, frame)
+                renderer.paint_children(node, layout, path, frame, 0..child_limit)
             })?;
         } else if let Some(clip) = layout.child_clip_shape() {
-            let mut path_clip = Path::new();
-            append_rect(&mut path_clip, clip.bounds, clip.radii);
-            self.canvas.save();
-            self.canvas.clip_path(&path_clip, FillRule::NonZero);
-            let result = self.paint_children(node, layout, path, frame);
-            self.canvas.restore();
-            result?;
+            self.with_rounded_clip(clip, |renderer| {
+                renderer.paint_children(node, layout, path, frame, 0..child_limit)
+            })?;
         } else {
-            self.paint_children(node, layout, path, frame)?;
+            self.paint_children(node, layout, path, frame, 0..child_limit)?;
         }
         if frame.theme.button_shapes && matches!(paint, ItemPaint::Button(_)) {
             let bounds = layout.bounds;
@@ -2844,12 +2984,27 @@ impl Renderer {
         Ok(())
     }
 
+    fn with_rounded_clip(
+        &mut self,
+        clip: xrack_layout::RoundedClip,
+        paint: impl FnOnce(&mut Self) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let mut path_clip = Path::new();
+        append_rect(&mut path_clip, clip.bounds, clip.radii);
+        self.canvas.save();
+        self.canvas.clip_path(&path_clip, FillRule::NonZero);
+        let result = paint(self);
+        self.canvas.restore();
+        result
+    }
+
     fn paint_children(
         &mut self,
         node: &Node,
         layout: &LayoutNode,
         path: &mut Vec<usize>,
         frame: PaintFrame<'_>,
+        child_range: std::ops::Range<usize>,
     ) -> Result<(), String> {
         let paint = item_paint(node);
         if matches!(paint, ItemPaint::RangeSlider)
@@ -2994,7 +3149,12 @@ impl Renderer {
             })
             .filter(|(index, _, _)| Some(*index) != thumb_index)
             .chain(thumb)
-            .take(if selected.is_some() { 0 } else { usize::MAX })
+            .take(if selected.is_some() {
+                0
+            } else {
+                child_range.end
+            })
+            .skip(child_range.start)
             .map(|(index, node, layout)| (index, node, layout, false))
             .chain(selected.into_iter().flatten().filter_map(|child| {
                 let index = child.index;
@@ -3077,7 +3237,17 @@ impl Renderer {
                     self.canvas.width() as f32,
                     self.canvas.height() as f32,
                 );
-        for (i, node, layout, flush_before) in children {
+        let batch_opacity_groups = batch_groups
+            && plain_canvas
+            && frame.damage.is_none()
+            && !self.rectangle_batches.disabled
+            && self.can_capture_transient_rectangles(scale)
+            && !layout.has_ancestor_clip_chain()
+            && layout.child_clip_shape().is_none()
+            && !layout.allows_overflow();
+        let mut children = children.peekable();
+        let mut opacity_run = Vec::new();
+        while let Some((i, node, layout, flush_before)) = children.next() {
             if flush_before {
                 display.submit(self)?;
             }
@@ -3112,6 +3282,40 @@ impl Renderer {
                 display.submit(self)?;
                 continue;
             }
+            if batch_opacity_groups && Self::is_batchable_opacity_group(node, layout, scale) {
+                display.submit(self)?;
+                opacity_run.push((i, node, layout));
+                while opacity_run.len() < retained_layers::MAX_OPACITY_GROUP_BATCH {
+                    let Some((index, child, item, _)) =
+                        children.next_if(|(_, child, item, flush)| {
+                            !*flush && Self::is_batchable_opacity_group(child, item, scale)
+                        })
+                    else {
+                        break;
+                    };
+                    opacity_run.push((index, child, item));
+                }
+                if self.draw_opacity_group_batch(
+                    &opacity_run,
+                    prepare_opacity_for,
+                    path,
+                    frame,
+                    is_layout,
+                )? {
+                    opacity_run.clear();
+                } else {
+                    if let Some((parent, parent_layout)) = prepare_opacity_for.take() {
+                        self.prepare_opacity_atlas_for_children(parent, parent_layout, frame)?;
+                    }
+                    for (index, child, item) in opacity_run.drain(..) {
+                        path.push(index);
+                        let result = self.paint(child, item, path, frame, is_layout);
+                        path.pop();
+                        result?;
+                    }
+                }
+                continue;
+            }
             if batch_table_rows
                 && layout.enabled == row_enabled
                 && (resizing_row.is_none() || resizing_row != node.row_key)
@@ -3141,7 +3345,8 @@ impl Renderer {
                 continue;
             }
             if batch_images
-                && let Some(image) = self.display_image(node, layout, is_layout, scale, transform)
+                && let Some(image) =
+                    self.display_image(node, layout, is_layout, scale, transform, false)
             {
                 display.push(image);
                 continue;
@@ -3346,8 +3551,18 @@ impl Renderer {
         in_layout: bool,
         scale: f32,
         transform: CanvasTransform,
+        allow_opacity: bool,
     ) -> Option<Primitive<'a>> {
-        let image = image::PlainImage::from_node(node, layout)?;
+        let opacity = node.opacity();
+        let faded = !allow_opacity && (0.0..1.0).contains(&opacity) && opacity > 0.0;
+        if faded
+            && (scale < 1.0
+                || layout.has_ancestor_clip_chain()
+                || !image::supports_quad_transform(transform))
+        {
+            return None;
+        }
+        let image = image::PlainImage::from_node(node, layout, allow_opacity || faded)?;
         let bounds = layout.bounds;
         let visible = bounds.intersect(layout.clip);
         if visible.width <= 0.0 || visible.height <= 0.0 {
@@ -3357,7 +3572,13 @@ impl Renderer {
         let aligned = image::quad_edges_are_pixel_aligned(bounds, transform);
         let presentation = image.presentation(asset.size(), in_layout);
         let clip = (!aligned || visible != bounds).then_some(visible);
-        let quad = if aligned
+        let quad = if faded {
+            Some(image::QuadBounds::Antialiased {
+                clip: visible,
+                dpi: scale,
+                opacity,
+            })
+        } else if aligned
             && (visible == bounds || image::quad_edges_are_pixel_aligned(visible, transform))
         {
             Some(image::QuadBounds::Aligned(clip))
@@ -3366,8 +3587,13 @@ impl Renderer {
             image::quad_pixel_coverage(visible, transform, scale).map(image::QuadBounds::Snapped)
         };
         let quad = quad.or_else(|| {
-            (scale >= 1.0 && !layout.has_ancestor_clip_chain())
-                .then_some(image::QuadBounds::Antialiased(visible, scale))
+            (scale >= 1.0 && !layout.has_ancestor_clip_chain()).then_some(
+                image::QuadBounds::Antialiased {
+                    clip: visible,
+                    dpi: scale,
+                    opacity: 1.0,
+                },
+            )
         });
         if quad.is_none() && scale < 1.0 {
             return None;
@@ -3386,7 +3612,7 @@ impl Renderer {
     }
 
     fn is_plain_image(node: &Node, layout: &LayoutNode) -> bool {
-        image::PlainImage::from_node(node, layout).is_some()
+        image::PlainImage::from_node(node, layout, false).is_some()
     }
 
     fn draw_rectangle_batch(
@@ -3404,6 +3630,7 @@ impl Renderer {
         } else {
             self.rectangle_batches
                 .draw_squares(&mut self.canvas, scale, clip, rectangles);
+            rectangles.clear();
         }
         Ok(())
     }

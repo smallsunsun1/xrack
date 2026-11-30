@@ -45,12 +45,61 @@ impl ShaderTextureKinds {
     }
 }
 
-const VOLUME_SAMPLING: &str = r#"
-fn xr_sample_volume(image: texture_3d<f32>, filtering: sampler, uvw: vec3<f32>) -> vec4<f32> {
-    if !all(abs(uvw) <= vec3(1e20)) {
-        return vec4(0.0);
+const MATERIAL_VOLUME_SAMPLING: &str = r#"
+fn xr_volume_coordinate(uvw: vec3<f32>, wrap: vec3<u32>) -> vec3<f32> {
+    let mirror = 1.0 - abs(1.0 - (uvw - 2.0 * floor(0.5 * uvw)));
+    let clamped = select(clamp(uvw, vec3(0.0), vec3(1.0)), mirror, wrap == vec3(2u));
+    return select(clamped, fract(uvw), wrap == vec3(1u));
+}
+
+fn xr_volume_address(index: vec3<i32>, size: vec3<i32>, wrap: vec3<u32>) -> vec3<i32> {
+    let clamped = clamp(index, vec3(0), size - 1);
+    let repeated = (index + size) % size;
+    return select(clamped, repeated, wrap == vec3(1u));
+}
+
+fn xr_volume_level(image: texture_3d<f32>, uvw: vec3<f32>, level: i32,
+                    wrap: vec3<u32>, linear: bool) -> vec4<f32> {
+    let size = vec3<i32>(textureDimensions(image, level));
+    let position = uvw * vec3<f32>(size);
+    if !linear {
+        let texel = xr_volume_address(vec3<i32>(floor(position)), size, wrap);
+        return textureLoad(image, texel, level);
     }
-    return textureSampleLevel(image, filtering, clamp(uvw, vec3(0.0), vec3(1.0)), 0.0);
+    let at = position - 0.5;
+    let low = vec3<i32>(floor(at));
+    let a = xr_volume_address(low, size, wrap);
+    let b = xr_volume_address(low + 1, size, wrap);
+    let t = fract(at);
+    let z0 = mix(
+        mix(textureLoad(image, a, level), textureLoad(image, vec3(b.x, a.yz), level), t.x),
+        mix(textureLoad(image, vec3(a.x, b.y, a.z), level), textureLoad(image, vec3(b.xy, a.z), level), t.x),
+        t.y);
+    let z1 = mix(
+        mix(textureLoad(image, vec3(a.xy, b.z), level), textureLoad(image, vec3(b.x, a.y, b.z), level), t.x),
+        mix(textureLoad(image, vec3(a.x, b.yz), level), textureLoad(image, b, level), t.x),
+        t.y);
+    return mix(z0, z1, t.z);
+}
+
+fn xr_sample_material_volume(image: texture_3d<f32>, filtering: sampler, uvw: vec3<f32>,
+                             lod: f32, flags: u32) -> vec4<f32> {
+    let wrap = (vec3(flags) >> vec3(2u, 4u, 14u)) & vec3(3u);
+    let linear = (flags & select(2u, 512u, lod > 0.0)) != 0u;
+    let mip_linear = (flags & 256u) != 0u;
+    let highest = i32(textureNumLevels(image)) - 1;
+    let level = clamp(lod, 0.0, f32(highest));
+    let selected = select(floor(level + 0.5), level, mip_linear);
+    if linear && all(wrap == vec3(0u)) {
+        return textureSampleLevel(image, filtering, uvw, selected);
+    }
+    let normalized = xr_volume_coordinate(uvw, wrap);
+    let lower = i32(floor(selected));
+    let a = xr_volume_level(image, normalized, lower, wrap, linear);
+    if selected == f32(lower) {
+        return a;
+    }
+    return mix(a, xr_volume_level(image, normalized, lower + 1, wrap, linear), fract(selected));
 }
 "#;
 
@@ -71,8 +120,8 @@ pub fn write_volume_interface(shader: &mut String, volumes: u8, material: bool) 
             "xr_effect_buffer",
         )
     };
-    if volumes != 0 {
-        shader.push_str(VOLUME_SAMPLING);
+    if material && volumes != 0 {
+        shader.push_str(MATERIAL_VOLUME_SAMPLING);
     }
     let _ = writeln!(
         shader,
@@ -81,20 +130,26 @@ pub fn write_volume_interface(shader: &mut String, volumes: u8, material: bool) 
             return {available}(index) && ({volumes}u & (1u << (index & 31u))) != 0u;
         }}
         fn {sample}(index: u32, uvw: vec3<f32>) -> vec4<f32> {{
-            if !{present}(index) {{ return vec4(0.0); }}
+            return {sample}_lod(index, uvw, 0.0);
+        }}
+        fn {sample}_lod(index: u32, uvw: vec3<f32>, lod: f32) -> vec4<f32> {{
+            if !{present}(index) || !all(abs(uvw) <= vec3(1e20)) || !(abs(lod) <= 1e20) {{
+                return vec4(0.0);
+            }}
             switch index {{"
     );
     let slots = (0..8).filter(|index| volumes & (1 << index) != 0);
     for index in slots.clone() {
-        let sampler = if material {
-            "xr_material_spatial_sampler".to_owned()
+        let sample = if material {
+            format!(
+                "xr_sample_material_volume({image}_{index}, xr_material_spatial_sampler, uvw, lod, material.shader_texture_flags[index])"
+            )
         } else {
-            format!("xr_effect_buffer_sampler_{index}")
+            format!(
+                "textureSampleLevel({image}_{index}, xr_effect_buffer_sampler_{index}, uvw, lod)"
+            )
         };
-        let _ = writeln!(
-            shader,
-            "case {index}u: {{ return xr_sample_volume({image}_{index}, {sampler}, uvw); }}"
-        );
+        let _ = writeln!(shader, "case {index}u: {{ return {sample}; }}");
     }
     shader.push_str("default: { return vec4(0.0); }\n}\n}\n");
     let _ = writeln!(
@@ -230,6 +285,9 @@ pub struct Capture {
     pub renderables: CaptureRenderables,
     pub override_material: Option<Arc<crate::scene3d::CaptureMaterial>>,
     pub augment: Option<CaptureAugment>,
+    pub effects: Option<Arc<Chain>>,
+    pub render_extensions: Arc<[String]>,
+    pub render_extension_revision: i64,
     pub pipeline_state: CapturePipelineState,
     pub raster: CaptureRasterSettings,
 }
@@ -255,6 +313,9 @@ pub struct CaptureDefinition<'a> {
     pub augment_shader: Option<Arc<str>>,
     pub augment_parameters: Vector3D,
     pub augment_textures: Vec<BufferInput>,
+    pub effects: Option<Arc<Chain>>,
+    pub render_extensions: Arc<[String]>,
+    pub render_extension_revision: i64,
     pub pipeline_state: CapturePipelineState,
     pub raster: CaptureRasterSettings,
 }
@@ -296,6 +357,9 @@ impl CaptureDefinition<'_> {
                             textures: self.augment_textures,
                         })
                     }),
+                    effects: self.effects.filter(|effects| !effects.passes().is_empty()),
+                    render_extensions: self.render_extensions,
+                    render_extension_revision: self.render_extension_revision,
                     pipeline_state: self.pipeline_state,
                     raster: self.raster,
                 },
@@ -343,7 +407,13 @@ impl CaptureAttachment {
     ];
 
     pub fn parse(name: &str) -> Self {
-        match name {
+        Self::from_texture_name(name).unwrap_or_default()
+    }
+
+    /// Float-sampled attachments that can be published as window textures.
+    pub fn from_texture_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "color" => Self::Color,
             "depth" => Self::Depth,
             "normal-roughness" => Self::NormalRoughness,
             "base-color-metalness" => Self::BaseColorMetalness,
@@ -351,8 +421,8 @@ impl CaptureAttachment {
             "material-data" => Self::MaterialData,
             "material-data-1" => Self::MaterialData1,
             "material-data-2" => Self::MaterialData2,
-            _ => Self::Color,
-        }
+            _ => return None,
+        })
     }
 
     pub const fn index(self) -> usize {
@@ -950,6 +1020,7 @@ pub fn record_captures(
     model: &RecordList,
     textures: impl Fn(&str) -> Option<TextureAsset3D>,
     shaders: impl Fn(&str) -> Option<Arc<str>>,
+    probes: impl Fn(&str) -> Option<Arc<crate::scene3d::EnvironmentProbe>>,
 ) -> Arc<Captures> {
     model_captures(model.model(), |row| {
         let (pipeline_state, raster) = match row.field("pipeline-state") {
@@ -994,9 +1065,9 @@ pub fn record_captures(
             stencil_source: text("stencil-source"),
             renderables: text("renderables"),
             override_material: match row.field("override-material") {
-                Some(Value::Record(material)) => {
-                    crate::scene3d::SceneMaterial::from_record(material, &textures, &shaders)
-                }
+                Some(Value::Record(material)) => crate::scene3d::SceneMaterial::from_record(
+                    material, &textures, &shaders, &probes,
+                ),
                 _ => None,
             },
             augment_shader: shaders(text("augment-shader")),
@@ -1011,6 +1082,19 @@ pub fn record_captures(
                     &textures,
                 ),
                 _ => Vec::new(),
+            },
+            effects: match row.field("effects") {
+                Some(Value::RecordList(effects)) => Some(record_passes(effects, &textures)),
+                _ => None,
+            },
+            render_extensions: match row.field("render-extensions") {
+                Some(Value::StringList(names)) => names.as_slice().into(),
+                Some(Value::StringModel(names)) => names.snapshot().into(),
+                _ => Arc::default(),
+            },
+            render_extension_revision: match row.field("render-extension-revision") {
+                Some(Value::Int(revision)) => *revision,
+                _ => 0,
             },
             pipeline_state,
             raster,
@@ -1071,6 +1155,7 @@ pub struct BufferSampling {
     pub min_filter: TextureFilter,
     pub mag_filter: TextureFilter,
     pub wrap: [TextureWrap; 2],
+    pub wrap_w: TextureWrap,
     pub mip_filter: Option<TextureFilter>,
     pub max_anisotropy: u8,
 }
@@ -1080,6 +1165,7 @@ impl BufferSampling {
         min_filter: TextureFilter::Linear,
         mag_filter: TextureFilter::Linear,
         wrap: [TextureWrap::Clamp; 2],
+        wrap_w: TextureWrap::Clamp,
         mip_filter: None,
         max_anisotropy: 1,
     };
@@ -1091,6 +1177,7 @@ impl BufferSampling {
             mag_filter: filter,
             wrap: [wrap_u, wrap_v]
                 .map(|mode| TextureWrap::parse(mode).unwrap_or(TextureWrap::Clamp)),
+            wrap_w: TextureWrap::Clamp,
             mip_filter: None,
             max_anisotropy: 1,
         }
@@ -1107,6 +1194,11 @@ impl BufferSampling {
 
     pub fn with_mip_filter(mut self, value: &str) -> Self {
         self.mip_filter = sampling_filter(value);
+        self
+    }
+
+    pub fn with_wrap_w(mut self, value: &str) -> Self {
+        self.wrap_w = TextureWrap::parse(value).unwrap_or(TextureWrap::Clamp);
         self
     }
     pub fn with_max_anisotropy(mut self, maximum: i64) -> Self {
@@ -1507,10 +1599,50 @@ pub fn model_buffer_inputs<T: Clone>(
         .collect()
 }
 
+/// Static texture descriptors held by a mounted preload request.
+#[derive(Debug, PartialEq)]
+pub struct PreloadTextures(Vec<BufferInput>);
+
+impl PreloadTextures {
+    pub fn new(mut textures: Vec<BufferInput>) -> Arc<Self> {
+        textures.retain(|texture| {
+            matches!(
+                texture.external_texture(),
+                Some(
+                    ExternalTexture::Image(_)
+                        | ExternalTexture::Volume(_)
+                        | ExternalTexture::Cubemap(_)
+                )
+            )
+        });
+        Arc::new(Self(textures))
+    }
+
+    pub fn inputs(&self) -> &[BufferInput] {
+        &self.0
+    }
+}
+
+pub fn record_preload_textures(
+    buffers: &RecordList,
+    resolve: &impl Fn(&str) -> Option<TextureAsset3D>,
+) -> Arc<PreloadTextures> {
+    PreloadTextures::new(record_inputs(buffers, usize::MAX, resolve, true))
+}
+
 pub fn record_buffer_inputs(
     buffers: &RecordList,
     limit: usize,
     resolve: &impl Fn(&str) -> Option<TextureAsset3D>,
+) -> Vec<BufferInput> {
+    record_inputs(buffers, limit, resolve, false)
+}
+
+fn record_inputs(
+    buffers: &RecordList,
+    limit: usize,
+    resolve: &impl Fn(&str) -> Option<TextureAsset3D>,
+    preload: bool,
 ) -> Vec<BufferInput> {
     model_buffer_inputs(buffers.model(), limit, |item| {
         let text = |field| match item.field(field) {
@@ -1521,19 +1653,31 @@ pub fn record_buffer_inputs(
             name: text("name").to_owned(),
             previous_frame: item.field("previous-frame") == Some(&Value::Bool(true)),
             texture: text("texture"),
-            data: match item.field("data") {
-                Some(Value::TextureData2D(data)) => Some(ShaderInputData::Plane(data)),
-                Some(Value::TextureData3D(data)) => Some(ShaderInputData::Volume(data)),
-                _ => None,
+            data: if preload
+                && let Some(Value::TextureData3D(volume)) = item.field("volume-data")
+                && volume.image().is_some()
+            {
+                Some(ShaderInputData::Volume(volume))
+            } else {
+                match item.field("data") {
+                    Some(Value::TextureData2D(data)) => Some(ShaderInputData::Plane(data)),
+                    Some(Value::TextureData3D(data)) => Some(ShaderInputData::Volume(data)),
+                    _ => None,
+                }
             },
-            item: text("item"),
-            capture: text("capture"),
+            item: if preload { "" } else { text("item") },
+            capture: if preload { "" } else { text("capture") },
             attachment: CaptureAttachment::parse(text("attachment")),
             color_space: text("color-space"),
             enabled: item.field("enabled") != Some(&Value::Bool(false)),
             sampling: BufferSampling::new(text("filter"), text("wrap-u"), text("wrap-v"))
                 .with_filters(text("min-filter"), text("mag-filter"))
-                .with_mip_filter(text("mip-filter"))
+                .with_wrap_w(text("wrap-w"))
+                .with_mip_filter(if preload && item.field("mip-filter").is_none() {
+                    "linear"
+                } else {
+                    text("mip-filter")
+                })
                 .with_max_anisotropy(match item.field("max-anisotropy") {
                     Some(Value::Int(maximum)) => *maximum,
                     _ => 1,

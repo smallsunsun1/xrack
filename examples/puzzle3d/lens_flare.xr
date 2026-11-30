@@ -6,7 +6,7 @@ struct LensActor {
 
 export component LensFlareDemo inherits Window {
     title <- "XRack · 镜头光晕";
-    width <- 384px; height <- 224px; resizable <- false;
+    width <- 384px; height <- 264px; resizable <- false;
     background <- #182334;
     in-out property <bool> flare-enabled: true;
     in-out property <bool> glow: false;
@@ -15,6 +15,13 @@ export component LensFlareDemo inherits Window {
     in-out property <bool> grading: false;
     in-out property <float> gain: 1.25;
     in-out property <float> threshold: 1;
+    in-out property <float> color-bias: -1;
+    in-out property <float> source-scale: 1;
+    in-out property <float> detail-blur: 0;
+    in-out property <float> aspect: 1;
+    in-out property <bool> dirt: true;
+    in-out property <bool> starburst: true;
+    in-out property <vector3d> camera-heading: Vector3D.new(0, 0, -1);
     in-out property <int> ghost-count: 4;
     in-out property <float> halo: 0.65;
     in-out property <float> distortion: 1;
@@ -45,6 +52,10 @@ export component LensFlareDemo inherits Window {
         bloom <- root.glow; bloom-levels <- 3; bloom-threshold <- 1;
         lens-flare <- root.flare-enabled;
         lens-flare-strength <- root.gain; lens-flare-threshold <- root.threshold;
+        lens-flare-bloom-bias <- root.color-bias; lens-flare-bloom-scale <- root.source-scale;
+        lens-flare-blur-amount <- root.detail-blur; lens-flare-stretch-to-aspect <- root.aspect;
+        lens-flare-apply-dirt-texture <- root.dirt; lens-flare-apply-starburst-texture <- root.starburst;
+        lens-flare-camera-direction <- root.camera-heading;
         lens-flare-blur-levels <- 3; lens-flare-ghost-count <- root.ghost-count;
         lens-flare-halo-width <- 0.30; lens-flare-halo-strength <- root.halo;
         lens-flare-distortion <- root.distortion; lens-flare-rotation <- root.spin;
@@ -57,4 +68,22 @@ export component LensFlareDemo inherits Window {
     bloom-toggle := CheckBox { x <- 99px; y <- 184px; width <- 81px; height <- 30px; text <- "泛光"; checked <-> root.glow; }
     map-toggle := CheckBox { x <- 181px; y <- 184px; width <- 111px; height <- 30px; text <- "镜头纹理"; checked <-> root.artwork; }
     cover-toggle := CheckBox { x <- 293px; y <- 184px; width <- 87px; height <- 30px; text <- "遮挡"; checked <-> root.covered; }
+    bias-toggle := CheckBox {
+        x: 10px; y: 224px; width: 115px; height: 30px; text: "逐通道筛选";
+        checked <- root.color-bias >= 0;
+        toggled => { root.color-bias = root.color-bias >= 0 ? -1 : 0.95; }
+    }
+    blur-toggle := CheckBox {
+        x: 132px; y: 224px; width: 105px; height: 30px; text: "光晕模糊";
+        checked <- root.detail-blur > 0;
+        toggled => { root.detail-blur = root.detail-blur > 0 ? 0 : 20; }
+    }
+    heading-toggle := Button {
+        x: 244px; y: 224px; width: 130px; height: 30px; text: "切换镜头方向";
+        clicked => {
+            root.artwork = true;
+            root.camera-heading = root.camera-heading.x == 0
+                ? Vector3D.new(1, 0, -1) : Vector3D.new(0, 0, -1);
+        }
+    }
 }

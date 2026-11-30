@@ -1,3 +1,4 @@
+use crate::viewport_gpu_timing::RecordedRenderPass;
 use std::{collections::VecDeque, ops::Range, sync::Arc};
 
 use xrack_runtime::{
@@ -159,7 +160,7 @@ impl DepthPipelines {
     pub fn draw(
         &mut self,
         device: &wgpu::Device,
-        pass: &mut wgpu::RenderPass<'_>,
+        pass: &mut RecordedRenderPass<'_>,
         active: &mut Option<DepthPipelineKey>,
         mesh: &MeshBuffer,
         (range, deformation, reflected, stage): (

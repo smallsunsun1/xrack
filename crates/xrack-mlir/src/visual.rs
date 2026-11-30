@@ -175,6 +175,11 @@ pub(crate) fn verify_element_interfaces(module: &Module) -> Result<(), String> {
                 || kind == ItemKind::SceneView3D
                     && name == "model"
                     && actual == Type::SceneModel3D
+                || matches!(
+                    kind,
+                    ItemKind::Window | ItemKind::ApplicationWindow | ItemKind::SceneView3D
+                ) && name == "preload-textures"
+                    && matches!(actual, Type::RecordList(_))
                 || kind == ItemKind::SceneView3D
                     && matches!(name, "environment-sky" | "skybox-sky" | "scissor-rect")
                     && matches!(actual, Type::Record(_))

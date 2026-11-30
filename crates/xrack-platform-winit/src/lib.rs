@@ -8151,10 +8151,11 @@ impl<C: Component> Application<C> {
         }
         #[cfg(target_os = "macos")]
         if let Some(frame) = metal_frame {
+            let cadence = state.renderer.presentation_cadence_feedback();
             frame.present(
                 &state.renderer.device,
                 &state.renderer.queue,
-                feedback,
+                (feedback, cadence),
                 self.profile_input_at,
             )?;
             if profile.is_none() {
@@ -8248,6 +8249,13 @@ impl<C: Component> HostedWindow for Application<C> {
         let _focus = self.focus_requests.enter();
         let _scroll = self.scroll_requests.enter();
         self.refresh_after_update(false);
+        if let Some(state) = &mut self.state
+            && state
+                .renderer
+                .sync_scene_render_extensions(self.frame.scene())
+        {
+            state.window.request_redraw();
+        }
         if let Some(inspector) = self.component.window_inspector(&self.base_scene)
             && let Some(input) = inspector.take_input()
         {

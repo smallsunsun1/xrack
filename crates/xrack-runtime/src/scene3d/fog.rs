@@ -1,12 +1,16 @@
 //! Typed local fog volumes shared by generated and interpreted scene views.
-use std::sync::Arc;
+use std::{borrow::Cow, sync::Arc};
+
+use nalgebra::{Matrix3, Vector3};
 
 use crate::{
     Color, RecordList, Value, VecModel, Vector3D,
     scene3d::MAIN_LAYER,
     scene3d::bounds::Bounds3D,
     scene3d::camera::{Point3D, SceneCamera},
-    scene3d::hierarchy::euler_rotation,
+    scene3d::hierarchy::{
+        SceneGeometry, SceneModel, SceneNodeAttachment, SceneTransform, euler_rotation,
+    },
     scene3d::lighting::linear_color,
     scene3d::visibility::Frustum,
 };
@@ -14,7 +18,7 @@ use crate::{
 #[doc(hidden)]
 pub const MAX_FOG_VOLUMES: usize = 8;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct FogVolume3D {
     pub center: [f32; 3],
     pub half_size: [f32; 3],
@@ -23,10 +27,11 @@ pub struct FogVolume3D {
     pub ellipsoid: bool,
     pub layers: u64,
     pub local_from_world: [[f32; 3]; 3],
-    pub rotated: bool,
+    pub transformed: bool,
     pub height: Option<[f32; 3]>,
     pub noise: Option<FogNoise>,
     bounds: Bounds3D,
+    parent: Option<Arc<SceneNodeAttachment>>,
 }
 
 #[doc(hidden)]
@@ -114,31 +119,9 @@ impl FogVolumeDefinition<'_> {
             return None;
         }
         let rotation = euler_rotation(angles);
-        let local_from_world =
-            std::array::from_fn(|axis| std::array::from_fn(|world| rotation[(world, axis)]));
-        let rotated = *rotation.matrix() != nalgebra::Matrix3::identity();
-        let radius: [f32; 3] = if rotated {
-            std::array::from_fn(|axis| {
-                let lengths = std::array::from_fn::<_, 3, _>(|local| {
-                    f64::from(rotation[(axis, local)].abs()) * f64::from(half_size[local])
-                });
-                let radius = if ellipsoid {
-                    lengths.into_iter().map(|r| r * r).sum::<f64>().sqrt()
-                } else {
-                    lengths.into_iter().sum()
-                };
-                (radius as f32).next_up()
-            })
-        } else {
-            half_size
-        };
-        let bounds = Bounds3D {
-            min: std::array::from_fn(|i| (center[i] - radius[i]).next_down()),
-            max: std::array::from_fn(|i| (center[i] + radius[i]).next_up()),
-        };
-        if !bounds.is_finite() {
-            return None;
-        }
+        let local_from_world = matrix_rows(rotation.inverse().matrix());
+        let transformed = *rotation.matrix() != Matrix3::identity();
+        let bounds = volume_bounds(center, half_size, rotation.matrix(), ellipsoid, transformed)?;
         let height = height.and_then(|[clear, dense]| {
             let (clear, dense) = (clear as f32, dense as f32);
             let span = dense - clear;
@@ -154,15 +137,84 @@ impl FogVolumeDefinition<'_> {
             ellipsoid,
             layers,
             local_from_world,
-            rotated,
+            transformed,
             height,
             noise,
             bounds,
+            parent: None,
         })
     }
 }
 
+fn matrix_rows(matrix: &Matrix3<f32>) -> [[f32; 3]; 3] {
+    std::array::from_fn(|row| std::array::from_fn(|column| matrix[(row, column)]))
+}
+
+fn volume_bounds(
+    center: [f32; 3],
+    half_size: [f32; 3],
+    linear: &Matrix3<f32>,
+    ellipsoid: bool,
+    transformed: bool,
+) -> Option<Bounds3D> {
+    let radius = if transformed {
+        std::array::from_fn(|axis| {
+            let lengths = std::array::from_fn::<_, 3, _>(|local| {
+                f64::from(linear[(axis, local)].abs()) * f64::from(half_size[local])
+            });
+            let radius = if ellipsoid {
+                lengths.into_iter().map(|r| r * r).sum::<f64>().sqrt()
+            } else {
+                lengths.into_iter().sum()
+            };
+            (radius as f32).next_up()
+        })
+    } else {
+        half_size
+    };
+    let bounds = Bounds3D {
+        min: std::array::from_fn(|i| (center[i] - radius[i]).next_down()),
+        max: std::array::from_fn(|i| (center[i] + radius[i]).next_up()),
+    };
+    bounds.is_finite().then_some(bounds)
+}
+
 impl FogVolume3D {
+    #[doc(hidden)]
+    pub fn with_parent(mut self, parent: String, node: String) -> Self {
+        self.parent = SceneNodeAttachment::new(parent, node);
+        self
+    }
+
+    fn for_view(
+        &self,
+        model: Option<&SceneModel>,
+        selection: Option<&SceneGeometry>,
+    ) -> Option<Cow<'_, Self>> {
+        let Some(parent) = &self.parent else {
+            return Some(Cow::Borrowed(self));
+        };
+        let (rows, rank) = parent.attachment(model?)?;
+        if selection.is_some_and(|geometry| !geometry.node_visible(rank)) {
+            return None;
+        }
+        let parent = SceneTransform::from_instance_rows(rows)?;
+        let inverse = Matrix3::from_fn(|row, col| self.local_from_world[row][col]);
+        let center = (parent.origin + parent.linear * Vector3::from(self.center)).into();
+        let linear = parent.linear * inverse.transpose();
+        let local_from_world = matrix_rows(&(inverse * parent.inverse));
+        let transformed = linear != Matrix3::identity();
+        let bounds = volume_bounds(center, self.half_size, &linear, self.ellipsoid, transformed)?;
+        Some(Cow::Owned(Self {
+            center,
+            local_from_world,
+            transformed,
+            bounds,
+            parent: None,
+            ..self.clone()
+        }))
+    }
+
     pub fn world_bounds(&self) -> [[f32; 3]; 2] {
         [self.bounds.min, self.bounds.max]
     }
@@ -172,12 +224,16 @@ impl FogVolume3D {
 pub fn visible_fog_volumes<'a>(
     volumes: &'a [FogVolume3D],
     camera: &SceneCamera,
-) -> impl Iterator<Item = &'a FogVolume3D> + use<'a> {
+    model: Option<&'a SceneModel>,
+    selection: Option<&'a SceneGeometry>,
+) -> impl Iterator<Item = Cow<'a, FogVolume3D>> + use<'a> {
     let layers = camera.layer_mask();
     let clip = Frustum::new(camera);
     volumes
         .iter()
-        .filter(move |volume| volume.layers & layers != 0 && clip.intersects(volume.bounds))
+        .filter(move |volume| volume.layers & layers != 0)
+        .filter_map(move |volume| volume.for_view(model, selection))
+        .filter(move |volume| clip.intersects(volume.bounds))
         .take(MAX_FOG_VOLUMES)
 }
 
@@ -225,6 +281,10 @@ pub fn record_fog_volumes(list: &RecordList) -> Arc<[FogVolume3D]> {
             Some(Value::Vector3D(offset)) => *offset,
             _ => Vector3D::default(),
         };
+        let text = |name| match row.field(name) {
+            Some(Value::String(value)) => value.clone(),
+            _ => String::new(),
+        };
         FogVolumeDefinition {
             position: *position,
             size: *size,
@@ -250,5 +310,6 @@ pub fn record_fog_volumes(list: &RecordList) -> Arc<[FogVolume3D]> {
             }),
         }
         .prepare()
+        .map(|volume| volume.with_parent(text("parent"), text("parent-node")))
     })
 }

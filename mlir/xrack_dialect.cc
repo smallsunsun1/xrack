@@ -50,7 +50,7 @@ void XrackDialect::initialize() {
 }
 
 bool isExpression(Operation &op) {
-  return isa<LiteralOp, ReadOp, DynamicActionOp, DynamicReadOp, LoaderMountedOp, LoaderExternalStatusOp, ControlReadOp, GeometryReadOp, SceneViewQueryOp, StackReadOp, TreeQueryOp, TreeSelectionKeysOp, ListSelectionKeysOp, ViewIndexOp, ViewCountOp, ListSelectionReadOp, TableSortReadOp, TableSelectionReadOp, TableHistoryReadOp, SplitStateReadOp, SplitResizingOp, ImagePlaybackReadOp, MediaReadOp, TextAcceptsOp, TextValidityOp, WindowReadOp, CheckGroupReadOp, ActionGroupReadOp, NativeDialogReadOp, MeshLoaderReadOp, FocusReadOp, TextSelectionReadOp, TextCommandAvailableOp, ViewportReadOp, FlickMotionReadOp, ScrollControlReadOp, ScaleRotateReadOp, SwipeReadOp, HoverReadOp, TouchAreaReadOp, ButtonPressedOp, ButtonCheckedOp, RadioCheckedOp, NavigationActiveOp, NavigationIndexOp, NavigationCountOp, ToggleStateReadOp, NumericValueReadOp, ComboStateReadOp, ComboPopupReadOp, RangePositionReadOp, ParamOp, UnaryOp, CastOp,
+  return isa<LiteralOp, ReadOp, DynamicActionOp, DynamicReadOp, LoaderMountedOp, LoaderExternalStatusOp, LoaderSceneOp, LoaderExternalSceneOp, ControlReadOp, GeometryReadOp, SceneViewQueryOp, StackReadOp, TreeQueryOp, TreeSelectionKeysOp, ListSelectionKeysOp, ViewIndexOp, ViewCountOp, ListSelectionReadOp, TableSortReadOp, TableSelectionReadOp, TableHistoryReadOp, SplitStateReadOp, SplitResizingOp, ImagePlaybackReadOp, MediaReadOp, TextAcceptsOp, TextValidityOp, WindowReadOp, CheckGroupReadOp, ActionGroupReadOp, NativeDialogReadOp, MeshLoaderReadOp, FocusReadOp, TextSelectionReadOp, TextCommandAvailableOp, ViewportReadOp, FlickMotionReadOp, ScrollControlReadOp, ScaleRotateReadOp, SwipeReadOp, HoverReadOp, TouchAreaReadOp, ButtonPressedOp, ButtonCheckedOp, RadioCheckedOp, NavigationActiveOp, NavigationIndexOp, NavigationCountOp, ToggleStateReadOp, NumericValueReadOp, ComboStateReadOp, ComboPopupReadOp, RangePositionReadOp, ParamOp, UnaryOp, CastOp,
              ListRowSelectedOp, StringifyOp, BinaryOp, ConcatOp, SelectOp, SolidBrushOp, GradientStopOp,
              LinearGradientOp, RadialGradientOp, ImageUrlOp, MeshUrlOp, MeshLodUrlOp, MeshLightmapUrlOp, MeshLodLightmapUrlOp, TextureUrlOp, ShaderUrlOp, MaterialShaderUrlOp, SkyShaderUrlOp, InstanceTableUrlOp, ParticleShapeUrlOp, EnvironmentUrlOp, ImageDimensionOp, NineSliceOp, MarkdownOp, TranslateOp, LocaleOp, FormatNumberOp, ParseNumberOp, ArrayOp, IntArrayOp, DateArrayOp, Hit3DArrayOp, PointerButtonsOp, CallOp,
              RoundOp, MathFunctionOp, GeometryFunctionOp, PhysicsFunctionOp, Point2DFieldOp, Point3DFieldOp,
@@ -1343,10 +1343,15 @@ LogicalResult ElementOp::verify() {
       if (auto bind = dyn_cast<BindOp>(child)) {
         auto name = bind.getName();
         auto type = bind.getInput().getType();
-        if (!((name == "source" && isa<StringType>(type)) ||
-              (name == "volume" && isa<FloatType>(type)) ||
-              (name == "muted" && isa<BoolType>(type)) ||
-              (name == "loops" && isa<IntType>(type))))
+        if (!(((name == "source" || name == "distance-model") && isa<StringType>(type)) ||
+              ((name == "volume" || name == "reference-distance" ||
+                name == "distance-cutoff" || name == "manual-attenuation" ||
+                name == "directivity" || name == "directivity-order" ||
+                name == "occlusion-attenuation") && isa<FloatType>(type)) ||
+              ((name == "muted" || name == "spatial") && isa<BoolType>(type)) ||
+              (name == "loops" && isa<IntType>(type)) ||
+              ((name == "position" || name == "listener-position") && isa<Point3DType>(type)) ||
+              ((name == "listener-right" || name == "emitter-forward") && isa<Vector3DType>(type))))
           return child.emitOpError("incorrect SoundEffect property or type");
         if (!properties.insert(name).second)
           return child.emitOpError("duplicate SoundEffect property");
@@ -1840,8 +1845,12 @@ LogicalResult ElementOp::verify() {
           (((name == "renderer" || name == "data") && !isa<StringType>(type)) ||
            (name == "revision" && !isa<IntType>(type))))
         return child.emitOpError("CustomRender requires string renderer and data and integer revision");
+      if ((isWindow(kind) || kind == ItemKind::SceneView3D) &&
+          name == "preload-textures" && !isa<RecordListType>(type))
+        return child.emitOpError("preload-textures requires a record list");
       if (kind == ItemKind::SceneView3D &&
           ((name == "model" && !isa<RecordListType, SceneModel3DType>(type)) ||
+           (name == "render-extensions" && !isa<StringListType>(type)) ||
            (name == "preload-model" && !isa<SceneModel3DType>(type)) ||
            (name == "camera-fit" && !isa<Bounds3DType>(type)) ||
            ((name == "environment-sky" || name == "skybox-sky" ||
@@ -1860,7 +1869,7 @@ LogicalResult ElementOp::verify() {
              name == "render-mode" || name == "render-format" ||
              name == "render-overrides" || name == "texture-source" ||
              name == "shadow-map-precision" || name == "material-debug" ||
-             name == "oit-method") &&
+             name == "oit-method" || name == "bloom-blend-mode") &&
             !isa<StringType>(type)) ||
            ((name == "shadows" || name == "imported-lights" ||
              name == "environment-skybox" || name == "frustum-culling" ||
@@ -1876,10 +1885,12 @@ LogicalResult ElementOp::verify() {
              name == "temporal-aa" ||
              name == "order-independent-transparency" ||
              name == "ambient-occlusion" || name == "scene-hdr" ||
-             name == "bloom" || name == "screen-space-reflections" ||
+             name == "bloom" || name == "bloom-high-quality" ||
+             name == "bloom-bicubic-upscale" || name == "screen-space-reflections" ||
              name == "screen-space-global-illumination" ||
              name == "scene-dithering" || name == "fxaa" ||
              name == "lens-flare" || name == "lens-flare-aspect-corrected" ||
+             name == "lens-flare-apply-dirt-texture" || name == "lens-flare-apply-starburst-texture" ||
              name == "fog-depth-enabled" || name == "fog-height-enabled" ||
              name == "fog-transmit-enabled" || name == "depth-of-field" ||
              name == "scene-effect-depth" || name == "scene-effect-animate" ||
@@ -1887,15 +1898,16 @@ LogicalResult ElementOp::verify() {
              name == "auto-camera") &&
             !isa<BoolType>(type)) ||
            ((name == "shadow-map-size" || name == "shadow-cascades" ||
-             name == "bloom-levels" || name == "lens-flare-ghost-count" ||
+             name == "bloom-levels" || name == "bloom-level-mask" ||
+             name == "lens-flare-ghost-count" ||
              name == "lens-flare-blur-levels" || name == "fxaa-search-steps" ||
              name == "scene-lut-size" || name == "texture-width" ||
              name == "texture-height" || name == "progressive-aa" ||
              name == "ssr-steps" || name == "ssgi-rays" ||
              name == "ssgi-steps" || name == "fog-volume-samples" ||
              name == "fog-volume-density-samples" || name == "layer-mask" ||
-             name == "scene-effect-history-revision" ||
-             name == "render-stats-revision" ||
+             name == "scene-effect-history-revision" || name == "render-extension-revision" ||
+             name == "render-stats-revision" || name == "particle-budget" ||
              name == "reflection-faces-per-frame" ||
              name == "reflection-filter-passes-per-frame" ||
              name == "reflection-filter-texels-per-frame" ||
@@ -1908,8 +1920,10 @@ LogicalResult ElementOp::verify() {
              name == "lens-flare-dirt-map" ||
              name == "lens-flare-starburst-map") &&
             !isa<ImageType>(type)) ||
+           (name == "lod-fade-distance" && !isa<FloatType>(type)) ||
            ((name == "dof-blur-radius" || name == "lod-fade-width") &&
             !isa<LengthType>(type)) ||
+           (name == "lens-flare-camera-direction" && !isa<Vector3DType>(type)) ||
            (name == "scene-tone-map" && !isa<SceneToneMapType>(type)) ||
            ((name == "scene-background" || name == "ambient-color" ||
              name == "fog-color" || name == "scene-vignette-color" ||
@@ -1947,8 +1961,13 @@ LogicalResult ElementOp::verify() {
              name == "fog-volume-anisotropy" || name == "particle-time" ||
              name == "ao-strength" || name == "ao-distance" ||
              name == "ao-bias" || name == "bloom-strength" ||
-             name == "bloom-threshold" || name == "lens-flare-strength" ||
-             name == "lens-flare-threshold" ||
+             name == "bloom-threshold" || name == "bloom-soft-knee" ||
+             name == "bloom-bleed" ||
+             name == "bloom-hdr-scale" || name == "bloom-hdr-max" ||
+             name == "lens-flare-strength" ||
+             name == "lens-flare-threshold" || name == "lens-flare-bloom-bias" ||
+             name == "lens-flare-bloom-scale" || name == "lens-flare-blur-amount" ||
+             name == "lens-flare-stretch-to-aspect" ||
              name == "lens-flare-ghost-dispersal" ||
              name == "lens-flare-halo-width" ||
              name == "lens-flare-halo-strength" ||
@@ -5042,6 +5061,12 @@ LogicalResult GeometryFunctionOp::verify() {
     auto scene = SceneModel3DType::get(getContext());
     inputs = {scene, StringListType::get(getContext()), InstanceTable3DType::get(getContext())};
     output = scene;
+  } else if (operation == "repeat-rows-3d") {
+    if (getInputs().size() != 2 || !isa<RecordListType>(getInputs()[1].getType()))
+      return emitOpError("scene repetition requires a fragment and a placement record list");
+    auto scene = SceneModel3DType::get(getContext());
+    inputs = {scene, getInputs()[1].getType()};
+    output = scene;
   } else if (operation == "node-reference-3d") {
     inputs = {SceneModel3DType::get(getContext()), IntType::get(getContext())};
     output = StringType::get(getContext());
@@ -5363,13 +5388,23 @@ LogicalResult ProjectedPoint3DFieldOp::verify() {
 LogicalResult RenderStats3DFieldOp::verify() {
   auto *context = getContext();
   Type expected = llvm::StringSwitch<Type>(getValue())
-      .Cases({"valid", "gpu-supported", "gpu-valid", "gpu-truncated"}, BoolType::get(context))
-      .Case("work", StringType::get(context))
+      .Cases({"valid",  "commands-complete", "allocator-available", "gpu-supported", "gpu-valid", "gpu-truncated",
+              "frame-timing-valid", "frame-timing-truncated", "presentation-timing-valid",
+              "presentation-timing-truncated"},
+             BoolType::get(context))
+      .Cases({"work", "graphics-backend"}, StringType::get(context))
       .Cases({"revision", "frame", "output-width", "output-height", "raster-width",
-              "raster-height", "samples", "cpu-micros", "mesh-draws", "mesh-vertices",
-              "sprite-draws", "sprites", "shadow-passes", "reflection-faces",
+              "raster-height", "samples", "cpu-micros", "render-passes", "compute-passes",
+              "compute-dispatches", "draw-calls", "draw-vertex-references", "mesh-draws", "mesh-vertices",
+              "sprite-draws", "sprites", "particle-budget", "particle-candidates",
+              "particle-submitted", "particle-prepare-micros", "shadow-passes", "reflection-faces",
               "capture-passes", "depth-prepass-draws", "mesh-upload-bytes", "gpu-nanos",
-              "gpu-passes"}, IntType::get(context))
+              "frame-interval-micros", "max-frame-interval-micros", "frames-per-second",
+              "presentation-frame", "presentation-interval-micros", "max-presentation-interval-micros",
+              "presentations-per-second", "resource-frame", "cached-mesh-buffers", "cached-mesh-bytes", "cached-textures",
+              "cached-texture-bytes", "packed-texture-bytes", "viewport-cache-bytes",
+              "scene-draw-pipelines", "effect-pipelines", "sky-compute-pipelines",
+              "device-allocations", "device-allocated-bytes", "device-reserved-bytes", "gpu-passes"}, IntType::get(context))
       .Default(Type());
   if (expected != getResult().getType())
     return emitOpError("invalid render statistics field or result type");
@@ -6546,13 +6581,8 @@ static LogicalResult verifyReferences(ComponentOp component,
         if (!op->getParentOfType<HandlerOp>() && (!callback || callback.getPure()))
           result = op->emitOpError("dynamic component mutations require an effectful callback");
       }
-    } else if (auto read = dyn_cast<LoaderExternalStatusOp>(op)) {
-      auto loader = elementOwner(read.getOwner());
-      if (!loader || loader.getItemKind() != ItemKind::Loader ||
-          !staticPropertyOwner(loader))
-        result = op->emitOpError("requires a statically addressed Loader owner");
-    } else if (auto read = dyn_cast<LoaderMountedOp>(op)) {
-      auto loader = elementOwner(read.getOwner());
+    } else if (isa<LoaderExternalStatusOp, LoaderMountedOp, LoaderSceneOp, LoaderExternalSceneOp>(op)) {
+      auto loader = elementOwner(op->getAttrOfType<StringAttr>("owner").getValue());
       if (!loader || loader.getItemKind() != ItemKind::Loader ||
           !staticPropertyOwner(loader))
         result = op->emitOpError("requires a statically addressed Loader owner");
@@ -7935,7 +7965,7 @@ static LogicalResult verifySceneSky(BindOp binding, const Records &records,
     if (recordFieldType(records, enums, *element, "item") || recordFieldType(records, enums, *element, "capture"))
       return binding.emitOpError("3D sky shader textures use texture assets or direct texture data");
     for (llvm::StringRef name : {"texture", "color-space", "filter", "min-filter", "mag-filter",
-                                 "mip-filter", "wrap-u", "wrap-v"})
+                                 "mip-filter", "wrap-u", "wrap-v", "wrap-w"})
       if (auto field = recordFieldType(records, enums, *element, name); field && *field != "string")
         return binding.emitOpError("3D sky shader texture requires a string field named ") << name;
     if (auto enabled = recordFieldType(records, enums, *element, "enabled"); enabled && *enabled != "bool")
@@ -7946,6 +7976,30 @@ static LogicalResult verifySceneSky(BindOp binding, const Records &records,
   return success();
 }
 
+static LogicalResult verifyPreloadTextures(BindOp binding, const Records &records,
+                                           const EnumLayouts &enums) {
+  auto list = dyn_cast<RecordListType>(binding.getInput().getType());
+  if (!list)
+    return binding.emitOpError("preload-textures requires a record list");
+  auto row = list.getName();
+  auto field = [&](llvm::StringRef name) { return recordFieldType(records, enums, row, name); };
+  auto data = field("data");
+  auto texture = field("texture");
+  auto volume = field("volume-data");
+  if (volume && *volume != "texturedata3d")
+    return binding.emitOpError("preload-textures volume-data requires texturedata3d");
+  if ((data && *data != "texturedata2d" && *data != "texturedata3d") ||
+      (!data && !volume && texture != "string"))
+    return binding.emitOpError("preload-textures requires texturedata2d or texturedata3d data or a string texture");
+  if (field("item") || field("capture"))
+    return binding.emitOpError("preload-textures requires static textures");
+  return verifySceneRecords(binding, list, records, enums, "3D texture preload", {},
+                            {{"texture", "string"}, {"color-space", "string"}, {"filter", "string"},
+                             {"wrap-u", "string"}, {"wrap-v", "string"}, {"wrap-w", "string"}, {"min-filter", "string"},
+                             {"mag-filter", "string"}, {"mip-filter", "string"}, {"attachment", "string"},
+                             {"enabled", "bool"}, {"max-anisotropy", "int"}});
+}
+
 static LogicalResult verifySceneMaterial(Operation *op, llvm::StringRef material,
                                          const Records &records, const EnumLayouts &enums) {
   auto style = records.find(material);
@@ -7954,7 +8008,8 @@ static LogicalResult verifySceneMaterial(Operation *op, llvm::StringRef material
     for (const auto &[name, expected] :
         std::initializer_list<std::pair<llvm::StringRef, llvm::StringRef>>{
           {"enabled", "bool"}, {"vertex-colors", "bool"}, {"base-color", "color"}, {"metalness", "float"},
-          {"material-shader", "string"}, {"shader-parameters", "vector3d"}, {"shader-displacement", "float"},
+          {"material-shader", "string"}, {"light-probe", "string"},
+          {"shader-parameters", "vector3d"}, {"shader-displacement", "float"},
           {"roughness", "float"}, {"glossiness", "float"}, {"material-workflow", "string"},
           {"emissive-color", "color"}, {"emissive-factor", "vector3d"}, {"emissive-strength", "float"},
           {"alpha-mode", "string"}, {"blend-mode", "string"}, {"depth-draw-mode", "string"}, {"cull-mode", "string"}, {"alpha-cutoff", "float"}, {"opacity", "float"},
@@ -7989,7 +8044,7 @@ static LogicalResult verifySceneMaterial(Operation *op, llvm::StringRef material
         return op->emitOpError("3D material shader-textures requires a record list with texturedata2d or texturedata3d data or a string texture, item or capture");
       if (auto data = recordFieldType(records, enums, *element, "data"); data && *data != "texturedata2d" && *data != "texturedata3d")
         return op->emitOpError("3D material shader texture requires a texturedata2d or texturedata3d field named data");
-      for (llvm::StringRef name : {"texture", "item", "capture", "attachment", "filter", "wrap-u", "wrap-v", "color-space"})
+      for (llvm::StringRef name : {"texture", "item", "capture", "attachment", "filter", "min-filter", "mag-filter", "mip-filter", "wrap-u", "wrap-v", "wrap-w", "color-space"})
         if (auto field = recordFieldType(records, enums, *element, name); field && *field != "string")
           return op->emitOpError("3D material shader texture requires a string field named ") << name;
       if (auto enabled = recordFieldType(records, enums, *element, "enabled"); enabled && *enabled != "bool")
@@ -8134,7 +8189,8 @@ static LogicalResult verifySceneModel(Operation *op, Type type, const Records &r
        {"model-blend-axis", "vector3d"}, {"model-blend-seed", "int"},
        {"instancing-lod-min", "float"}, {"instancing-lod-max", "float"},
        {"instancing-lod-factor", "float"},
-       {"lod-of", "string"}, {"lod-max-size", "length"}, {"lod-bias", "float"},
+       {"lod-switch", "bool"}, {"lod-of", "string"}, {"lod-max-size", "length"},
+       {"lod-min-distance", "float"}, {"lod-bias", "float"},
        {"camera-lod-bias", "float"}, {"pickable", "bool"}, {"collidable", "bool"}, {"trigger", "bool"}, {"pivot-x", "float"}, {"pivot-y", "float"}, {"pivot-z", "float"},
        {"camera-kind", "string"}, {"camera-fov", "float"}, {"camera-height", "float"}, {"camera-width", "float"},
        {"camera-fov-axis", "string"},
@@ -8146,7 +8202,7 @@ static LogicalResult verifySceneModel(Operation *op, Type type, const Records &r
        {"camera-left", "float"}, {"camera-right", "float"},
        {"camera-bottom", "float"}, {"camera-top", "float"},
        {"material-variant", "string"}, {"instance-of", "string"}, {"instance-template", "bool"},
-       {"instance-root", "string"}, {"instance-table", "instancetable3d"}, {"instance-count-override", "int"},
+       {"instance-root", "string"}, {"instance-table", "instancetable3d"}, {"instance-start-index", "int"}, {"instance-count-override", "int"},
        {"instance-has-transparency", "bool"},
        {"instance-depth-sorting", "bool"},
        {"instance-shadow-bounds-min", "vector3d"}, {"instance-shadow-bounds-max", "vector3d"},
@@ -8209,6 +8265,34 @@ static LogicalResult verifySceneModel(Operation *op, Type type, const Records &r
         auto field = recordFieldType(records, enums, *entry, name);
         if ((name == "node" || field) && field != expected)
           return op->emitOpError("3D animation-node-overrides requires a ") << expected << " field named " << name;
+      }
+    }
+    if (auto overrides = recordFieldType(records, enums, model.getName(), "imported-camera-overrides")) {
+      auto entry = recordListElement(*overrides);
+      if (!entry || !records.contains(*entry) || enums.contains(*entry))
+        return op->emitOpError("3D imported-camera-overrides requires a list of camera override records");
+      for (const auto &[name, expected] :
+           std::initializer_list<std::pair<llvm::StringRef, llvm::StringRef>>{
+               {"node", "string"}, {"enabled", "bool"}, {"camera-fov", "float"},
+               {"camera-fov-axis", "string"}, {"camera-width", "float"}, {"camera-height", "float"},
+               {"camera-aspect-ratio", "float"}, {"camera-near", "float"}, {"camera-far", "float"},
+               {"camera-reverse-depth", "bool"}}) {
+        auto field = recordFieldType(records, enums, *entry, name);
+        if ((name == "node" || field) && field != expected)
+          return op->emitOpError("3D imported-camera-overrides requires a ") << expected << " field named " << name;
+      }
+    }
+    if (auto overrides = recordFieldType(records, enums, model.getName(), "imported-light-overrides")) {
+      auto entry = recordListElement(*overrides);
+      if (!entry || !records.contains(*entry) || enums.contains(*entry))
+        return op->emitOpError("3D imported-light-overrides requires a list of light override records");
+      for (const auto &[name, expected] :
+           std::initializer_list<std::pair<llvm::StringRef, llvm::StringRef>>{
+               {"node", "string"}, {"enabled", "bool"}, {"intensity-multiplier", "float"},
+               {"tint", "color"}, {"casts-shadow", "bool"}}) {
+        auto field = recordFieldType(records, enums, *entry, name);
+        if ((name == "node" || field) && field != expected)
+          return op->emitOpError("3D imported-light-overrides requires a ") << expected << " field named " << name;
       }
     }
     auto collisionShapes = recordFieldType(records, enums, model.getName(), "collision-shapes");
@@ -8324,8 +8408,9 @@ static LogicalResult verifySceneModel(Operation *op, Type type, const Records &r
                  {"shape", "string"}, {"width", "float"}, {"height", "float"},
                  {"depth", "float"}, {"radius", "float"}, {"top-radius", "float"},
                  {"tube-radius", "float"}, {"segments", "int"}, {"rings", "int"},
-                 {"capped", "bool"}, {"text", "string"}, {"font", "Font"}, {"text-scale", "float"},
-                 {"asynchronous", "bool"}}) {
+                 {"capped", "bool"}, {"axis-lines", "bool"}, {"grid-xy", "bool"},
+                 {"grid-xz", "bool"}, {"grid-yz", "bool"}, {"text", "string"},
+                 {"font", "Font"}, {"text-scale", "float"}, {"asynchronous", "bool"}}) {
           auto field = recordFieldType(records, enums, *geometry, name);
           if ((name == "shape" || field) && (!field || *field != expected))
             return op->emitOpError("invalid 3D geometry field ") << name << ", expected " << expected;
@@ -8396,6 +8481,7 @@ static LogicalResult verifyParticleEmitters(BindOp emitters, const Records &reco
        {"emitter-id", "string"}, {"follow-emitter", "string"}, {"follow-burst-at", "string"},
        {"lifetime-variation", "float"}, {"reversed", "bool"}, {"size-variation", "float"}, {"end-size-variation", "float"},
        {"emission-loop", "bool"}, {"end-size", "float"}, {"start-time", "float"}, {"rate", "float"},
+       {"max-particles", "int"},
        {"velocity", "vector3d"}, {"velocity-spread", "vector3d"},
        {"gravity", "vector3d"}, {"fade-in", "float"}, {"fade-out", "float"},
        {"fade-in-effect", "string"}, {"fade-out-effect", "string"}, {"unified-color-variation", "bool"},
@@ -8523,7 +8609,8 @@ static LogicalResult verifyFogVolumes(BindOp volumes, const Records &records,
   return verifySceneRecords(
       volumes, volumes.getInput().getType(), records, enums, "3D fog volumes",
       {{"position", "point3d"}, {"size", "vector3d"}, {"density", "float"}, {"color", "color"}},
-      {{"fog-shape", "string"}, {"visible", "bool"}, {"layers", "int"},
+      {{"parent", "string"}, {"parent-node", "string"}, {"fog-shape", "string"},
+       {"visible", "bool"}, {"layers", "int"},
        {"yaw", "float"}, {"pitch", "float"}, {"roll", "float"},
        {"fog-height-enabled", "bool"}, {"fog-height-start", "float"}, {"fog-height-end", "float"},
        {"fog-noise-amount", "float"}, {"fog-noise-scale", "float"}, {"fog-noise-offset", "vector3d"}});
@@ -8542,6 +8629,9 @@ static LogicalResult verifySceneReflections(BindOp probes, const Records &record
        {"debug-view", "bool"}});
 }
 
+static LogicalResult verifySceneEffectRows(Operation *op, llvm::StringRef record,
+                                           const Records &records, const EnumLayouts &enums);
+
 static LogicalResult verifySceneCaptures(BindOp captures, const Records &records,
                                           const EnumLayouts &enums) {
   auto type = captures.getInput().getType();
@@ -8550,11 +8640,19 @@ static LogicalResult verifySceneCaptures(BindOp captures, const Records &records
           {{"camera", "string"}, {"layers", "int"}, {"scale", "float"},
            {"background", "color"}, {"enabled", "bool"}, {"color-source", "string"},
            {"color-format", "string"}, {"material-data-format", "string"},
-           {"combine-attachments", "bool"},
+           {"combine-attachments", "bool"}, {"render-extensions", "[string]"},
+           {"render-extension-revision", "int"},
            {"depth-source", "string"}, {"depth-clear", "float"}, {"stencil-source", "string"},
            {"stencil-clear", "int"}, {"renderables", "string"}})))
     return failure();
   if (auto list = dyn_cast<RecordListType>(type)) {
+    if (auto effects = recordFieldType(records, enums, list.getName(), "effects")) {
+      if (!effects->consume_front("[") || !effects->consume_back("]") ||
+          !records.contains(*effects) || enums.contains(*effects))
+        return captures.emitOpError("3D capture effects requires a record list");
+      if (failed(verifySceneEffectRows(captures, *effects, records, enums)))
+        return failure();
+    }
     if (auto material = recordFieldType(records, enums, list.getName(), "override-material")) {
       if (records.find(*material) == records.end() || enums.contains(*material))
         return captures.emitOpError("3D scene captures requires a record field named override-material");
@@ -8615,17 +8713,15 @@ static LogicalResult verifySceneCaptures(BindOp captures, const Records &records
   return success();
 }
 
-static LogicalResult verifySceneEffects(BindOp effects, const Records &records,
-                                        const EnumLayouts &enums) {
-  auto type = effects.getInput().getType();
-  if (failed(verifySceneRecords(
-      effects, effects.getInput().getType(), records, enums, "3D effect passes",
+static LogicalResult verifySceneEffectRows(Operation *effects, llvm::StringRef record,
+                                          const Records &records, const EnumLayouts &enums) {
+  if (failed(verifySceneRecordFields(
+      effects, record, records, enums, "3D effect passes",
       {{"shader", "string"}},
       {{"depth", "bool"}, {"strength", "float"}, {"scale", "float"}, {"parameters", "vector3d"},
        {"input", "string"}, {"output", "string"}, {"history", "bool"}, {"output-format", "string"}})))
     return failure();
-  if (auto model = dyn_cast<RecordListType>(type))
-    if (auto buffers = recordFieldType(records, enums, model.getName(), "buffers")) {
+  if (auto buffers = recordFieldType(records, enums, record, "buffers")) {
       if (!buffers->consume_front("[") || !buffers->consume_back("]") ||
           (recordFieldType(records, enums, *buffers, "data") != "texturedata2d" &&
            recordFieldType(records, enums, *buffers, "data") != "texturedata3d" &&
@@ -8633,16 +8729,23 @@ static LogicalResult verifySceneEffects(BindOp effects, const Records &records,
            recordFieldType(records, enums, *buffers, "texture") != "string" &&
            recordFieldType(records, enums, *buffers, "item") != "string" &&
            recordFieldType(records, enums, *buffers, "capture") != "string"))
-        return effects.emitOpError("3D effect pass buffers require texturedata2d or texturedata3d data or a string name, texture, item or capture");
+        return effects->emitOpError("3D effect pass buffers require texturedata2d or texturedata3d data or a string name, texture, item or capture");
       if (auto data = recordFieldType(records, enums, *buffers, "data"); data && *data != "texturedata2d" && *data != "texturedata3d")
-        return effects.emitOpError("3D effect pass buffer requires a texturedata2d or texturedata3d field named data");
+        return effects->emitOpError("3D effect pass buffer requires a texturedata2d or texturedata3d field named data");
       for (llvm::StringRef name : {"previous-frame", "enabled"})
         if (auto type = recordFieldType(records, enums, *buffers, name); type && *type != "bool")
-          return effects.emitOpError("3D effect pass buffer requires a bool field named ") << name;
-      for (llvm::StringRef name : {"name", "texture", "item", "capture", "attachment", "filter", "wrap-u", "wrap-v", "color-space"})
+          return effects->emitOpError("3D effect pass buffer requires a bool field named ") << name;
+      for (llvm::StringRef name : {"name", "texture", "item", "capture", "attachment", "filter", "min-filter", "mag-filter", "mip-filter", "wrap-u", "wrap-v", "wrap-w", "color-space"})
         if (auto type = recordFieldType(records, enums, *buffers, name); type && *type != "string")
-          return effects.emitOpError("3D effect pass buffer requires a string field named ") << name;
+          return effects->emitOpError("3D effect pass buffer requires a string field named ") << name;
     }
+  return success();
+}
+
+static LogicalResult verifySceneEffects(BindOp effects, const Records &records,
+                                        const EnumLayouts &enums) {
+  if (auto model = dyn_cast<RecordListType>(effects.getInput().getType()))
+    return verifySceneEffectRows(effects, model.getName(), records, enums);
   return success();
 }
 
@@ -8701,6 +8804,15 @@ static LogicalResult verifyRecords(ModuleOp module, const Records &records,
            {"data-z", "float"}, {"data-w", "float"}})))
         return WalkResult::interrupt();
     }
+    if (auto repeat = dyn_cast<GeometryFunctionOp>(op);
+        repeat && repeat.getValue() == "repeat-rows-3d") {
+      if (repeat.getInputs().size() != 2 ||
+          failed(verifySceneRecords(op, repeat.getInputs()[1].getType(), records, enums,
+             "3D fragment placements", {{"position", "point3d"}},
+             {{"scale", "vector3d"}, {"rotation", "vector3d"},
+              {"orientation", "quaternion3d"}, {"key", "string"}, {"active", "bool"}})))
+        return WalkResult::interrupt();
+    }
     if (auto table = dyn_cast<GeometryFunctionOp>(op);
         table && table.getValue() == "random-instance-table-3d") {
       if (table.getInputs().size() != 1)
@@ -8739,6 +8851,12 @@ static LogicalResult verifyRecords(ModuleOp module, const Records &records,
         !picking.getInputs().empty() &&
         failed(verifySceneModel(op, picking.getInputs().front().getType(), records, enums)))
       return WalkResult::interrupt();
+    if (auto element = dyn_cast<ElementOp>(op);
+        element && (isWindow(element.getItemKind()) || element.getItemKind() == ItemKind::SceneView3D))
+      for (auto binding : element.getBody().front().getOps<BindOp>())
+        if (binding.getName() == "preload-textures" &&
+            failed(verifyPreloadTextures(binding, records, enums)))
+          return WalkResult::interrupt();
     if (auto scene = dyn_cast<ElementOp>(op);
         scene && scene.getItemKind() == ItemKind::SceneView3D)
       for (auto binding : scene.getBody().front().getOps<BindOp>())

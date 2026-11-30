@@ -25,7 +25,9 @@ Use **Format Document** to format a `.xr` file. The formatter uses the editor's 
 }
 ```
 
-Type `root.` or `self.` for properties and callbacks in scope, or press **Ctrl+Space** to complete element types, bindings, event handlers and enum values. If `import { Card as Tile } from "widgets.xr";` introduces a component, `card := Tile { }` makes its public properties and callbacks available after `card.`. The instance body also suggests its input properties. Open files are read from the editor buffer, so unsaved changes to exported members show up in completions.
+Type `{` to see the current component's writable properties and event handlers. Type a prefix such as `anchor-r` to narrow the list, or select `clicked` to insert a handler body. Handler snippets include editable parameter names and can give an unnamed control a unique ID. In an expression or handler, use `root.`, `self.`, or a named element such as `field.` to see the receiver's properties and methods. Press **Ctrl+Space** to reopen suggestions.
+
+If `import { Card as Tile } from "widgets.xr";` introduces a component, `card := Tile { }` makes its public properties and callbacks available after `card.`. In the instance body, selecting a callback inserts a handler using its declared parameter names and shows the return type. Open files are read from the editor buffer, so unsaved changes to exported members show up in completions.
 
 With the `from "widgets.xr"` path in place, completion inside the import braces suggests exported components and records. A preceding font import can stay in the same file. In `for item[index] in root.people : Text { ... }`, a declared `[Person]` model lets `item.` suggest the record's fields and shows `index` as an `int`.
 
@@ -48,6 +50,10 @@ Open **View → Output** and select **XRack Preview** to see UI logs as handlers
 Window presentation commands update the preview component's window state inside the panel. If the component calls `minimize()`, use **Restore preview window** to show it again.
 
 In the interpreter preview, open **Inspect** to see the rendered element tree and the component's public property declarations. Select an element to highlight its visible bounds. The tree shows which element has focus and which elements are disabled.
+
+## Source debugging
+
+Set a breakpoint on a statement in a `.xr` callback or function, then run **XRack: Debug Preview**. Interact with the preview to reach the breakpoint. Use **Step Over**, **Step Into**, and **Step Out** in the VS Code debug toolbar. The **Call Stack** links to XR source, and **Variables** shows locals and cached properties for the innermost call. Restart the debug session after editing the source.
 
 ## Development
 

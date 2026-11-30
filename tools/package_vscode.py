@@ -41,6 +41,7 @@ EXTENSION_FILES = (
     "package-lock.json",
     "extension.js",
     "attach.js",
+    "debugger.js",
     "live-client.js",
     "xrack-mcp.js",
     "language-configuration.json",
@@ -48,6 +49,7 @@ EXTENSION_FILES = (
     "preview-host.rs",
     "preview-process.js",
     "preview-queue.js",
+    "ui-test.js",
 )
 SAMPLE = """export component PreviewProbe inherits Window {
     width <- 120px;
@@ -170,6 +172,8 @@ def verify_vsix(package, extension, target):
             "extension/preview-host.rs",
             "extension/live-client.js",
             "extension/xrack-mcp.js",
+            "extension/debugger.js",
+            "extension/ui-test.js",
             "extension/preview-sdk/Cargo.toml",
             *(f"extension/preview-sdk/crates/{crate}/src/lib.rs" for crate in RUNTIME_CRATES),
         ):

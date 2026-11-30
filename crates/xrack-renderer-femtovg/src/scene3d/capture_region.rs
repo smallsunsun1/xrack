@@ -1,3 +1,4 @@
+use crate::viewport_gpu_timing::RecordedRenderPass;
 use xrack_runtime::{
     scene_effect::{CaptureRasterSettings, CaptureRect},
     scene3d::SceneCamera,
@@ -94,7 +95,7 @@ impl CaptureRegion {
         }
     }
 
-    pub fn clip(self, pass: &mut wgpu::RenderPass<'_>) -> bool {
+    pub fn clip(self, pass: &mut RecordedRenderPass<'_>) -> bool {
         match self {
             Self::Full => true,
             Self::Empty => false,

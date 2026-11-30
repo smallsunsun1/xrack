@@ -1,11 +1,16 @@
 struct RigObject {
-    id: string, mesh: string, parent: string,
+    id: string, mesh: string, mesh-asset: meshasset3d, parent: string,
+    imported-light-overrides: [ImportedLampEdit],
     x: float, y: float, z: float,
     scale-x: float, scale-y: float, scale-z: float,
     yaw: float, pitch: float, roll: float,
     color: color, visible: bool,
     animation: string, animation-time: float, animation-loop: bool,
     camera-kind: string, camera-height: float,
+}
+
+struct ImportedLampEdit {
+    node: string, enabled: bool, intensity-multiplier: float, tint: color, casts-shadow: bool,
 }
 
 struct RigLamp {
@@ -18,7 +23,7 @@ struct RigLamp {
 export component PunctualLightsDemo inherits Window {
     title <- "XRack · glTF 布光";
     width <- 460px;
-    height <- 280px;
+    height <- 327px;
     background <- #141d29;
 
     in-out property <bool> imported: true;
@@ -28,8 +33,27 @@ export component PunctualLightsDemo inherits Window {
     in-out property <float> camera-x: 0;
     in-out property <float> rig-yaw: 0;
     in-out property <bool> rig-visible: true;
+    in-out property <bool> edit-light: false;
+    in-out property <string> light-node: "Moving light";
+    in-out property <bool> light-enabled: true;
+    in-out property <float> light-level: 1.0;
+    in-out property <color> light-tint: #fff;
+    in-out property <bool> light-shadow: true;
+    in-out property <bool> runtime-load: false;
+    out property <bool> asset-ready <- importer.status == "ready";
+
+    importer := MeshLoader3D { source: "models/punctual-rig.gltf"; active <- root.runtime-load; }
+    property <meshasset3d> no-asset;
+    property <[ImportedLampEdit]> no-edits: [];
+    property <[ImportedLampEdit]> edits <- root.edit-light ? [
+        ImportedLampEdit {
+            node: root.light-node, enabled: root.light-enabled,
+            intensity-multiplier: root.light-level, tint: root.light-tint, casts-shadow: root.light-shadow,
+        },
+    ] : root.no-edits;
     property <RigObject> defaults: RigObject {
-        id: "", mesh: "", parent: "", x: 0, y: 0, z: 0,
+        id: "", mesh: "", mesh-asset: root.no-asset, parent: "", x: 0, y: 0, z: 0,
+        imported-light-overrides: root.no-edits,
         scale-x: 1, scale-y: 1, scale-z: 1,
         yaw: 0, pitch: 0, roll: 0, color: #ffffff, visible: true,
         animation: "", animation-time: 0, animation-loop: false,
@@ -42,6 +66,7 @@ export component PunctualLightsDemo inherits Window {
         },
         RigObject {
             id: "lights", parent: "mount", mesh: @mesh-url("models/punctual-rig.gltf"),
+            mesh-asset: importer.asset, imported-light-overrides: root.edits,
             animation: "Sweep", animation-time: root.time, ..root.defaults
         },
         RigObject {
@@ -82,4 +107,15 @@ export component PunctualLightsDemo inherits Window {
     manual-toggle := CheckBox { x <- 130px; y <- 228px; width <- 104px; height <- 42px; text <- "手写补光"; checked <-> root.manual; }
     Label { x <- 242px; y <- 228px; width <- 65px; height <- 42px; text <- "时间"; }
     timeline := Slider { x <- 306px; y <- 228px; width <- 138px; height <- 42px; minimum <- 0; maximum <- 2; value <-> root.time; }
+    edits-toggle := CheckBox {
+        x: 15px; y: 277px; width: 104px; height: 35px; text: "调节主灯"; checked <-> root.edit-light;
+    }
+    key-toggle := CheckBox {
+        x: 130px; y: 277px; width: 94px; height: 35px; text: "开启";
+        enabled <- root.edit-light; checked <-> root.light-enabled;
+    }
+    key-level := Slider {
+        x: 230px; y: 279px; width: 214px; height: 32px;
+        minimum: 0; maximum: 2; enabled <- root.edit-light; value <-> root.light-level;
+    }
 }

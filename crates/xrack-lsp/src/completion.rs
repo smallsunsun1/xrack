@@ -18,7 +18,8 @@ use std::{
 use xrack_ir::semantic::{
     builtin_event, builtin_property, content_viewport, control_alias_type, focus_property,
     geometry_owner, geometry_property, hover_property, is_builtin, layout_item_property,
-    nonvisual_element, scale_rotate_property, state_property, swipe_property,
+    linked_action_owns_handler, linked_action_owns_property, nonvisual_element,
+    scale_rotate_property, state_property, supports_linked_action, swipe_property,
     table_history_property, table_selection_property, table_sort_property, text_command_property,
     text_selection_property, touch_area_property, view_count_property, viewport_kind,
     viewport_offset_property, window_status_property,
@@ -28,6 +29,13 @@ use xrack_parser::{ast::Type, builtins};
 pub(crate) use imports::{Workspace, document_links, file_path, import_definition};
 pub(crate) use symbols::{legend, query, signature_help};
 pub(crate) use workspace_index::{BackgroundIndex, Index as WorkspaceIndex};
+
+fn completion_type_name(ty: &Type) -> std::borrow::Cow<'static, str> {
+    match ty {
+        Type::StringList => "[string]".into(),
+        _ => ty.name(),
+    }
+}
 
 const CLASS: u32 = 7;
 const FIELD: u32 = 5;
@@ -74,6 +82,7 @@ struct Member {
     ty: Option<Type>,
     visibility: String,
     kind: u32,
+    is_callback: bool,
     range: Range<usize>,
     file: Option<PathBuf>,
     type_file: Option<PathBuf>,
@@ -81,6 +90,17 @@ struct Member {
     parameter_labels: Vec<String>,
     return_label: Option<String>,
     callback_alias: Option<String>,
+}
+
+impl Member {
+    fn signature(&self, name: &str) -> String {
+        let mut label = format!("{name}({})", self.parameter_labels.join(", "));
+        if let Some(result) = &self.return_label {
+            label.push_str(" -> ");
+            label.push_str(result);
+        }
+        label
+    }
 }
 
 struct Scope<'a> {
@@ -100,6 +120,7 @@ struct Index<'a> {
     imports: Vec<&'a str>,
     combo_models: BTreeMap<usize, ComboModelHint<'a>>,
     value_navigation: BTreeSet<usize>,
+    action_links: BTreeSet<usize>,
     choice_roles: BTreeMap<(usize, &'a str), String>,
     imported_members: BTreeMap<String, Vec<Member>>,
     imported_globals: BTreeSet<String>,
@@ -114,6 +135,10 @@ enum ComboModelHint<'a> {
 
 impl<'a> Index<'a> {
     fn new(tokens: &[&Token<'a>], end: usize) -> Self {
+        Self::build(tokens, end, None)
+    }
+
+    fn build(tokens: &[&Token<'a>], end: usize, source: Option<(&str, &[Token<'a>])>) -> Self {
         let mut scopes = vec![Scope {
             role: Role::File,
             parent: 0,
@@ -128,6 +153,7 @@ impl<'a> Index<'a> {
         let mut imports = Vec::new();
         let mut combo_models = BTreeMap::new();
         let mut value_navigation = BTreeSet::new();
+        let mut action_links = BTreeSet::new();
         let mut current = 0;
         for (i, token) in tokens.iter().enumerate() {
             match token.text {
@@ -160,6 +186,19 @@ impl<'a> Index<'a> {
                 }
                 "{" => {
                     let head = &tokens[scopes[current].statement..i];
+                    let head = if matches!(
+                        scopes[current].role,
+                        Role::Component { .. } | Role::Element { .. }
+                    ) && let Some((text, source_tokens)) = source
+                        && let Some(last) = head.last()
+                        && let Some(recovered) =
+                            after_binding_line(text, source_tokens, head, last.range.start)
+                                .filter(|head| matches!(role(head, false), Role::Element { .. }))
+                    {
+                        recovered
+                    } else {
+                        head
+                    };
                     let role = match scopes[current].role {
                         Role::States
                             if scopes[current].brackets == 1
@@ -178,7 +217,7 @@ impl<'a> Index<'a> {
                         _ => role(head, current == 0),
                     };
                     let members = locals(head, role);
-                    let header = scopes[current].statement..i;
+                    let header = (i - head.len())..i;
                     scopes.push(Scope {
                         role,
                         parent: current,
@@ -219,6 +258,28 @@ impl<'a> Index<'a> {
                     }
                 }
                 ";" => scopes[current].statement = i + 1,
+                "action"
+                    if (scopes[current].statement == i
+                        || source.is_some_and(|(text, source_tokens)| {
+                            let head = &tokens[scopes[current].statement..i];
+                            let start = token.range.start;
+                            matches!(head, [partial] if name(partial.text)
+                                && text[partial.range.end..start].contains(['\n', '\r']))
+                                || after_binding_line(text, source_tokens, head, start)
+                                    .is_some_and(|current| current.is_empty())
+                        }))
+                        && tokens
+                            .get(i + 1)
+                            .is_some_and(|op| matches!(op.text, ":" | "<-" | "<->"))
+                        && match scopes[current].role {
+                            Role::Element { kind, .. } | Role::Component { base: kind, .. } => {
+                                supports_linked_action(kind)
+                            }
+                            _ => false,
+                        } =>
+                {
+                    action_links.insert(current);
+                }
                 "current-value"
                     if scopes[current].statement == i
                         && tokens
@@ -285,6 +346,7 @@ impl<'a> Index<'a> {
                             ty: Some(ty),
                             visibility: visibility.into(),
                             kind: PROPERTY,
+                            is_callback: false,
                             range: member.range.clone(),
                             file: None,
                             type_file: None,
@@ -308,6 +370,7 @@ impl<'a> Index<'a> {
                             ty: None,
                             visibility: "out".into(),
                             kind: FUNCTION,
+                            is_callback: token.text == "callback",
                             range: member.range.clone(),
                             file: None,
                             type_file: None,
@@ -330,6 +393,7 @@ impl<'a> Index<'a> {
                             ty: Some(ty),
                             visibility: "in-out".into(),
                             kind: FIELD,
+                            is_callback: false,
                             range: token.range.clone(),
                             file: None,
                             type_file: None,
@@ -348,6 +412,7 @@ impl<'a> Index<'a> {
             imports,
             combo_models,
             value_navigation,
+            action_links,
             choice_roles: BTreeMap::new(),
             imported_members: BTreeMap::new(),
             imported_globals: BTreeSet::new(),
@@ -624,38 +689,30 @@ impl<'a> Index<'a> {
             let Some(name) = code.get(scope.header.start).map(|token| token.text) else {
                 continue;
             };
-            let signature = self.ancestors(scope.parent).find_map(|owner| {
-                self.members(owner, false)
-                    .into_iter()
-                    .find(|member| member.kind == FUNCTION && member.name == name)
-                    .map(|member| (member.parameters.clone(), member.file.clone()))
-            });
+            let signature = self
+                .members(scope.parent, false)
+                .into_iter()
+                .find(|member| member.is_callback && member.name == name)
+                .map(|member| (member.parameters.clone(), member.file.clone()));
             let signature = signature.or_else(|| {
-                (name == "value-selected")
-                    .then(|| self.choice_value_type(scope.parent))
-                    .flatten()
-                    .map(|ty| (vec![ty], None))
-            });
-            let signature = signature.or_else(|| {
-                if name != "triggered"
-                    || !matches!(
-                        self.scopes[scope.parent].role,
-                        Role::Element {
-                            kind: "FrameAnimation",
-                            ..
-                        }
-                    )
-                {
+                let kind = match self.scopes[scope.parent].role {
+                    Role::Element { kind, .. } | Role::Component { base: kind, .. } => kind,
+                    _ => return None,
+                };
+                if !builtin_event(kind, name) {
                     return None;
                 }
-                let types = xrack_ir::semantic::event_parameters(
-                    "FrameAnimation",
+                let value_type = (name == "value-selected")
+                    .then(|| self.choice_value_type(scope.parent))
+                    .flatten();
+                xrack_ir::semantic::event_parameters(
+                    kind,
                     name,
-                    None,
+                    value_type.as_ref(),
                     Default::default(),
                 )
-                .ok()?;
-                Some((types.to_vec(), None))
+                .ok()
+                .map(|types| (types.to_vec(), None))
             });
             if let Some((types, file)) = signature {
                 for (parameter, ty) in self.scopes[i].members.iter_mut().zip(types) {
@@ -822,6 +879,7 @@ fn locals(head: &[&Token<'_>], role: Role<'_>) -> Vec<Member> {
             },
             visibility: "private".into(),
             kind: VARIABLE,
+            is_callback: false,
             range: t.range.clone(),
             file: None,
             type_file: None,
@@ -959,19 +1017,108 @@ struct Items<'a> {
     seen: BTreeSet<String>,
     values: Vec<Value>,
     import_kind: Option<u32>,
+    member_body: bool,
+    handler_snippet: bool,
+    handler_id_edit: Option<Value>,
 }
 
 impl<'a> Items<'a> {
     fn add(&mut self, label: &str, kind: u32, detail: &str) {
         if label.starts_with(self.prefix) && self.seen.insert(label.into()) {
-            self.values.push(json!({
+            let mut item = json!({
                 "label": label, "kind": kind, "detail": detail,
                 "textEdit": { "range": self.range, "newText": label },
-            }));
+            });
+            if self.member_body {
+                let group = u8::from(!matches!(kind, PROPERTY | FUNCTION));
+                item["sortText"] = json!(format!("{group}:{label}"));
+            }
+            self.values.push(item);
         }
     }
 
+    fn handler(
+        &mut self,
+        label: &str,
+        detail: &str,
+        parameters: Option<&[Type]>,
+        parameter_labels: &[String],
+        result: Option<&Type>,
+    ) {
+        let count = self.values.len();
+        self.add(label, FUNCTION, detail);
+        if self.handler_snippet
+            && let Some(parameters) = parameters
+            && let Some(item) = self.values.get_mut(count)
+        {
+            let arguments = if parameters.is_empty() {
+                String::new()
+            } else {
+                let arguments = parameters
+                    .iter()
+                    .enumerate()
+                    .map(|(i, ty)| {
+                        let name = parameter_labels
+                            .get(i)
+                            .and_then(|label| {
+                                label.split_once(": ").map(|(name, _)| name.to_owned())
+                            })
+                            .unwrap_or_else(|| match ty {
+                                Type::KeyEvent | Type::WheelEvent | Type::PointerEvent => {
+                                    "event".into()
+                                }
+                                _ if parameters.len() == 1 => "value".into(),
+                                _ => format!("arg{}", i + 1),
+                            });
+                        format!("${{{}:{name}}}", i + 1)
+                    })
+                    .collect::<Vec<_>>();
+                format!("({})", arguments.join(", "))
+            };
+            let default = match result {
+                Some(Type::Bool) if matches!(label, "close-requested" | "leave-requested") => {
+                    Some("true")
+                }
+                Some(Type::Bool) => Some("false"),
+                Some(Type::EventResult) => Some("reject"),
+                Some(Type::String) => Some("\"\""),
+                Some(Type::Int) => Some("0"),
+                Some(Type::Float) => Some("0.0"),
+                Some(Type::Length) => Some("0px"),
+                _ => None,
+            };
+            let body = default.map_or_else(
+                || "$0".to_owned(),
+                |value| format!("${{{}:{value}}}$0", parameters.len() + 1),
+            );
+            item["insertTextFormat"] = json!(2);
+            item["textEdit"]["newText"] = json!(format!("{label}{arguments} => {{\n\t{body}\n}}"));
+            if let Some(edit) = &self.handler_id_edit {
+                item["additionalTextEdits"] = json!([edit]);
+            }
+        }
+    }
+
+    fn callback_handler(&mut self, member: &Member) {
+        if member.callback_alias.is_some() {
+            self.member(member);
+            return;
+        }
+        let result = member.return_label.as_deref().map(Type::from_source);
+        self.handler(
+            &member.name,
+            &member.signature(&member.name),
+            Some(&member.parameters),
+            &member.parameter_labels,
+            result.as_ref(),
+        );
+    }
+
     fn member(&mut self, member: &Member) {
+        if member.kind == FUNCTION && member.callback_alias.is_none() {
+            self.add(&member.name, FUNCTION, &member.signature(&member.name));
+            return;
+        }
         let detail = member.ty.as_ref().map_or_else(
             || {
                 if member.kind == FUNCTION {
@@ -980,7 +1127,7 @@ impl<'a> Items<'a> {
                     "local binding".into()
                 }
             },
-            Type::name,
+            completion_type_name,
         );
         self.add(&member.name, member.kind, &detail);
     }
@@ -1313,10 +1460,10 @@ pub(crate) fn complete_with_imports(
     if let Some(kinds) = imports::scene_string_options(&source, &tokens, cursor, text.len()) {
         return kinds;
     }
-    if let Some(items) = imports::scene_effect_buffer_values(&source, &tokens, cursor) {
+    if let Some(items) = imports::scene_item_texture_values(&source, &tokens, cursor, text.len()) {
         return items;
     }
-    if let Some(items) = imports::scene_item_texture_values(&source, &tokens, cursor, text.len()) {
+    if let Some(items) = imports::scene_effect_buffer_values(&source, &tokens, cursor) {
         return items;
     }
     if let Some(scopes) = imports::scene_light_scope_values(&source, &tokens, cursor) {
@@ -1348,8 +1495,7 @@ pub(crate) fn complete_with_imports(
     if let Some(emitters) = imports::scene_particle_emitter_values(&source, &tokens, cursor) {
         return emitters;
     }
-    if let Some(nodes) = imports::scene_particle_parent_values(&source, &tokens, cursor, workspace)
-    {
+    if let Some(nodes) = imports::scene_attachment_values(&source, &tokens, cursor, workspace) {
         return nodes;
     }
     if let Some(nodes) = workspace.and_then(|workspace| {
@@ -1387,8 +1533,11 @@ pub(crate) fn complete_with_imports(
         seen: BTreeSet::new(),
         values: vec![],
         import_kind: None,
+        member_body: false,
+        handler_snippet: false,
+        handler_id_edit: None,
     };
-    let mut index = Index::new(&code, text.len());
+    let mut index = Index::build(&code, text.len(), Some((text, &tokens)));
     let scope = index.scope_at(cursor);
     if matches!(index.scopes[scope].role, Role::Import)
         && let Some(symbols) =
@@ -1474,6 +1623,16 @@ pub(crate) fn complete_with_imports(
         .map_or(0, |i| i + 1)..];
     let role = index.scopes[scope].role;
     let head = member_head(text, &tokens, head, start, role);
+    items.member_body =
+        head.is_empty() && matches!(role, Role::Component { .. } | Role::Element { .. });
+    // A name edit in an existing handler should leave its parameters and body intact.
+    items.handler_snippet = items.member_body
+        && code[code.partition_point(|token| token.range.start < end)..]
+            .first()
+            .is_none_or(|token| !matches!(token.text, "(" | "=>" | ":" | "<-" | "<->" | ";" | "{"));
+    if items.handler_snippet {
+        items.handler_id_edit = handler_id_edit(&index, scope, &code, &source);
+    }
     if matches!(head, [keyword] if keyword.text == "slot")
         && let Role::Element { kind, .. } = role
         && let Some(declaration) = index.declared_component(kind)
@@ -1575,6 +1734,45 @@ pub(crate) fn complete_with_imports(
     items.values
 }
 
+fn handler_id_edit(
+    index: &Index<'_>,
+    scope: usize,
+    code: &[&Token<'_>],
+    source: &Source<'_>,
+) -> Option<Value> {
+    let current = &index.scopes[scope];
+    let Role::Element { kind, id: None } = current.role else {
+        return None;
+    };
+    if !is_builtin(kind) || matches!(kind, "MenuItem" | "Shortcut") {
+        return None;
+    }
+    let component = index.component(scope)?;
+    let type_token = code.get(current.header.end.checked_sub(1)?)?;
+    let mut occupied: BTreeSet<_> = index
+        .members(component, false)
+        .iter()
+        .map(|member| xrack_ir::semantic::rust_name(&member.name))
+        .collect();
+    for (scope, entry) in index.scopes.iter().enumerate() {
+        if let Role::Element { id: Some(id), .. } = entry.role
+            && index.component(scope) == Some(component)
+        {
+            occupied.insert(xrack_ir::semantic::rust_name(id));
+        }
+    }
+    let stem = kind.to_ascii_lowercase();
+    let id = if occupied.contains(&stem) {
+        (2..)
+            .map(|suffix| format!("{stem}{suffix}"))
+            .find(|id| !occupied.contains(id))?
+    } else {
+        stem
+    };
+    let offset = type_token.range.start;
+    Some(json!({ "range": source.range(offset, offset), "newText": format!("{id} := ") }))
+}
+
 fn full_width_assignment<'a, 't>(head: &[&'t Token<'a>]) -> Option<&'t Token<'a>> {
     match head {
         [id, colon, equals]
@@ -1599,20 +1797,32 @@ fn member_head<'a, 't>(
     if !matches!(role, Role::Component { .. } | Role::Element { .. }) {
         return head;
     }
+    after_binding_line(text, tokens, head, start)
+        .filter(|current| {
+            current.is_empty()
+                || matches!(current, [id, assign] if name(id.text) && assign.text == ":=")
+                || full_width_assignment(current).is_some()
+        })
+        .unwrap_or(head)
+}
+
+fn after_binding_line<'a, 't>(
+    text: &str,
+    tokens: &[Token<'a>],
+    head: &'t [&'t Token<'a>],
+    start: usize,
+) -> Option<&'t [&'t Token<'a>]> {
     let line = text[..start].rfind(['\n', '\r']).map_or(0, |end| end + 1);
     let (previous, current) = head.split_at(head.partition_point(|token| token.range.end <= line));
-    if !current.is_empty()
-        && !matches!(current, [id, assign] if name(id.text) && assign.text == ":=")
-        && full_width_assignment(current).is_none()
-    {
-        return head;
-    }
-    let Some(binding) = previous
+    let binding = previous
         .iter()
-        .position(|token| matches!(token.text, ":" | "<-" | "<->" | "="))
-    else {
-        return head;
-    };
+        .position(|token| matches!(token.text, ":" | "<-" | "<->" | "="))?;
+    if previous[binding + 1..]
+        .first()
+        .is_some_and(|token| matches!(token.text, "if" | "match"))
+    {
+        return None;
+    }
     // A complete binding on the preceding line may be missing its semicolon.
     // Keep the original expression context for continuations and open calls.
     let last = tokens[..tokens.partition_point(|token| token.range.end <= line)]
@@ -1627,7 +1837,7 @@ fn member_head<'a, 't>(
                     .starts_with(|c: char| c.is_ascii_digit() || c == '#')
                 || matches!(token.text, ")" | "]"))
     }) {
-        return head;
+        return None;
     }
     let mut open = Vec::new();
     for token in &previous[binding + 1..] {
@@ -1637,13 +1847,13 @@ fn member_head<'a, 't>(
             "?" => open.push(":"),
             ")" | "]" | ":" => {
                 if open.pop() != Some(token.text) {
-                    return head;
+                    return None;
                 }
             }
             _ => {}
         }
     }
-    if open.is_empty() { current } else { head }
+    open.is_empty().then_some(current)
 }
 
 fn import_names(index: &Index<'_>) -> BTreeSet<String> {
@@ -1738,7 +1948,9 @@ fn anchor_completion_allowed(index: &Index<'_>, scope: usize, property: &str) ->
     let Role::Element { kind, .. } = index.scopes[scope].role else {
         return false;
     };
-    let parent = index.scopes[scope].parent;
+    let Some(parent) = index.element(index.scopes[scope].parent) else {
+        return false;
+    };
     match index.scopes[parent].role {
         Role::Element { kind: parent, .. } | Role::Component { base: parent, .. } => {
             xrack_ir::semantic::anchor_placement_allowed(parent, kind)
@@ -2073,12 +2285,11 @@ fn suggest<'a>(index: &Index<'a>, scope: usize, head: &[&Token<'a>], items: &mut
     }
     if !kind.is_empty() {
         let animation = first == "animate";
+        let has_action = index.action_links.contains(&scope);
         let prefix = items.prefix;
-        for property in catalog::PROPERTIES
-            .split_ascii_whitespace()
-            .filter(|property| property.starts_with(prefix))
-        {
+        for property in catalog::property_names().filter(|property| property.starts_with(prefix)) {
             if !anchor_completion_allowed(index, scope, property)
+                || has_action && linked_action_owns_property(property)
                 || xrack_ir::semantic::media_object_read_type(kind, property).is_some()
                 || (builtins::text_submission_editor(kind)
                     && matches!(property, "acceptable-input" | "input-validity"))
@@ -2106,7 +2317,7 @@ fn suggest<'a>(index: &Index<'a>, scope: usize, head: &[&Token<'a>], items: &mut
                 || table_sort_property(kind, property).is_some()
                 || table_selection_property(kind, property).is_some()
                 || table_history_property(kind, property).is_some()
-                || (kind == "Loader" && property == "status")
+                || xrack_parser::builtins::loader_output_type(kind, property).is_some()
                 || (kind == "StackView"
                     && matches!(property, "current-page" | "depth" | "can-go-back"))
                 || (kind == "StackPage" && matches!(property, "visible" | "active" | "stack-index"))
@@ -2134,13 +2345,13 @@ fn suggest<'a>(index: &Index<'a>, scope: usize, head: &[&Token<'a>], items: &mut
                         )
                     }
                     ("Tumbler" | "PathView", "model") => "[string] or [Record]".into(),
-                    _ => ty.name().into_owned(),
+                    _ => completion_type_name(&ty).into_owned(),
                 };
                 items.add(property, PROPERTY, &detail);
             }
         }
         if kind == "Loader" && !animation {
-            items.add("loaded", FUNCTION, "event handler");
+            items.handler("loaded", "event handler", Some(&[]), &[], None);
             items.components(index);
             return;
         }
@@ -2154,7 +2365,14 @@ fn suggest<'a>(index: &Index<'a>, scope: usize, head: &[&Token<'a>], items: &mut
                 } else {
                     "event handler"
                 };
-                items.add("triggered", FUNCTION, signature);
+                let parameters = xrack_ir::semantic::event_parameters(
+                    kind,
+                    "triggered",
+                    None,
+                    Default::default(),
+                )
+                .ok();
+                items.handler("triggered", signature, parameters, &[], None);
             }
             return;
         }
@@ -2191,10 +2409,7 @@ fn suggest<'a>(index: &Index<'a>, scope: usize, head: &[&Token<'a>], items: &mut
                     "(string) → { accepted, value }",
                 );
             }
-            if matches!(
-                kind,
-                "Button" | "ToolButton" | "RoundButton" | "MenuItem" | "ItemDelegate"
-            ) {
+            if supports_linked_action(kind) || kind == "ItemDelegate" {
                 items.add("action", PROPERTY, "Action id");
             }
             if kind == "Action" {
@@ -2217,7 +2432,9 @@ fn suggest<'a>(index: &Index<'a>, scope: usize, head: &[&Token<'a>], items: &mut
                 items.add("SplitHandle", CLASS, "split handle template");
             }
             for member in index.members(scope, false) {
-                if instance
+                if member.is_callback {
+                    items.callback_handler(member);
+                } else if instance
                     && member.visibility == "in-out"
                     && let Some(ty) = &member.ty
                 {
@@ -2226,9 +2443,7 @@ fn suggest<'a>(index: &Index<'a>, scope: usize, head: &[&Token<'a>], items: &mut
                         member.kind,
                         &format!("{} · supports two-way binding", ty.name()),
                     );
-                } else if member.kind == FUNCTION
-                    || matches!(member.visibility.as_str(), "in" | "in-out")
-                {
+                } else if matches!(member.visibility.as_str(), "in" | "in-out") {
                     items.member(member);
                 }
             }
@@ -2280,23 +2495,41 @@ fn suggest<'a>(index: &Index<'a>, scope: usize, head: &[&Token<'a>], items: &mut
                 KEYWORD,
                 "component function with no side effects",
             );
-            for event in catalog::EVENTS
-                .split_ascii_whitespace()
-                .filter(|event| builtin_event(kind, event))
-            {
-                if event == "value-selected" {
-                    let detail = index.choice_value_type(scope).map_or_else(
+            for event in catalog::EVENTS.split_ascii_whitespace().filter(|event| {
+                builtin_event(kind, event) && (!has_action || !linked_action_owns_handler(event))
+            }) {
+                let value_type = if event == "value-selected" {
+                    index.choice_value_type(scope)
+                } else {
+                    None
+                };
+                let parameters = xrack_ir::semantic::event_parameters(
+                    kind,
+                    event,
+                    value_type.as_ref(),
+                    Default::default(),
+                )
+                .ok();
+                let result = xrack_ir::semantic::event_return_type(kind, event);
+                let mut detail = if event == "value-selected" {
+                    value_type.as_ref().map_or_else(
                         || "event handler · value-role".into(),
                         |ty| format!("event handler ({})", ty.name()),
-                    );
-                    items.add(event, FUNCTION, &detail);
-                } else if event == "editing-finished" {
-                    items.add(event, FUNCTION, "event handler (string, bool)");
-                } else if matches!(event, "files-failed" | "link-activated") {
-                    items.add(event, FUNCTION, "event handler (string)");
+                    )
+                } else if let Some(parameters) = parameters.filter(|types| !types.is_empty()) {
+                    let types = parameters
+                        .iter()
+                        .map(completion_type_name)
+                        .collect::<Vec<_>>();
+                    format!("event handler ({})", types.join(", "))
                 } else {
-                    items.add(event, FUNCTION, "event handler");
+                    "event handler".into()
+                };
+                if let Some(ty) = &result {
+                    detail.push_str(" -> ");
+                    detail.push_str(&completion_type_name(ty));
                 }
+                items.handler(event, &detail, parameters, &[], result.as_ref());
             }
             if radio_group {
                 items.add("RadioButton", CLASS, "RadioGroup option");
@@ -2344,7 +2577,7 @@ fn add_state_properties(index: &Index<'_>, owner: usize, timing: bool, items: &m
         _ => return,
     };
     let instance = matches!(role, Role::Element { .. }) && !is_builtin(kind);
-    for property in catalog::PROPERTIES.split_ascii_whitespace() {
+    for property in catalog::property_names() {
         if !anchor_completion_allowed(index, owner, property) {
             continue;
         }
@@ -2485,12 +2718,20 @@ fn qualified<'a>(index: &Index<'a>, scope: usize, head: &[&Token<'a>], items: &m
             Role::Element { kind, .. } | Role::Component { base: kind, .. } => kind,
             _ => "",
         };
-        for event in catalog::EVENTS
-            .split_ascii_whitespace()
-            .filter(|event| builtin_event(kind, event))
-        {
-            items.add(event, FUNCTION, "event");
+        if !index.action_links.contains(&owner) {
+            for event in catalog::EVENTS
+                .split_ascii_whitespace()
+                .filter(|event| builtin_event(kind, event))
+            {
+                items.add(event, FUNCTION, "event");
+            }
         }
+        for member in index.members(owner, false) {
+            if member.kind == FUNCTION {
+                items.member(member);
+            }
+        }
+        return;
     }
     if receiver.is_empty()
         && let Some(owner) = owner
@@ -2501,7 +2742,7 @@ fn qualified<'a>(index: &Index<'a>, scope: usize, head: &[&Token<'a>], items: &m
             Role::Element { kind, .. } | Role::Component { base: kind, .. } => kind,
             _ => "",
         };
-        for property in catalog::PROPERTIES.split_ascii_whitespace() {
+        for property in catalog::property_names() {
             if let Some(ty) = control_alias_type(kind, property) {
                 items.add(property, PROPERTY, &ty.name());
             }
@@ -2515,7 +2756,9 @@ fn qualified<'a>(index: &Index<'a>, scope: usize, head: &[&Token<'a>], items: &m
             _ => "",
         };
         if kind == "Loader" {
-            items.add("status", PROPERTY, "read-only string");
+            for (property, ty) in builtins::LOADER_OUTPUTS {
+                items.add(property, PROPERTY, &format!("read-only {}", ty.name()));
+            }
         }
         if builtins::navigation_group(kind) {
             items.add(
@@ -2780,7 +3023,9 @@ fn qualified<'a>(index: &Index<'a>, scope: usize, head: &[&Token<'a>], items: &m
             }
         }
         if kind == "Loader" {
-            items.add("status", PROPERTY, "read-only string");
+            for (property, ty) in builtins::LOADER_OUTPUTS {
+                items.add(property, PROPERTY, &format!("read-only {}", ty.name()));
+            }
         }
         if matches!(kind, "ScrollBar" | "ScrollIndicator") {
             items.words(

@@ -3,7 +3,7 @@ struct FileActor {
     x: float, y: float, z: float, scale-x: float, scale-y: float, scale-z: float,
     yaw: float, pitch: float, roll: float, color: color,
     camera-kind: string, camera-height: float,
-    instance-table: instancetable3d, instance-count-override: int,
+    instance-table: instancetable3d, instance-start-index: int, instance-count-override: int,
 }
 
 struct InstanceRow {
@@ -17,6 +17,7 @@ export component FileInstancesDemo inherits Window {
     in-out property <bool> binary: false;
     in-out property <bool> authored: false;
     in-out property <int> limit: -1;
+    in-out property <int> start-index: 0;
     in-out property <int> inspect-index: 2;
     in-out property <float> offset: 0;
     property <point2d> viewport <- Point2D.new(580px, 282px);
@@ -51,14 +52,16 @@ export component FileInstancesDemo inherits Window {
         id: "", mesh: "", parent: "", x: 0, y: 0, z: 0,
         scale-x: 1, scale-y: 1, scale-z: 1, yaw: 0, pitch: 0, roll: 0, color: #fff,
         camera-kind: "", camera-height: 5,
-        instance-table: root.unbound, instance-count-override: -1,
+        instance-table: root.unbound, instance-start-index: 0, instance-count-override: -1,
     };
     property <[FileActor]> world <- [
         FileActor { id: "eye", z: 10, camera-kind: "orthographic", ..root.base },
         FileActor { id: "spheres", parent: "origin", mesh: "primitive:sphere", y: 1,
-            instance-table: root.table, instance-count-override: root.limit, ..root.base },
+            instance-table: root.table, instance-start-index: root.start-index,
+            instance-count-override: root.limit, ..root.base },
         FileActor { id: "boxes", parent: "origin", mesh: "primitive:box", y: -1,
-            instance-table: root.table, instance-count-override: root.limit, ..root.base },
+            instance-table: root.table, instance-start-index: root.start-index,
+            instance-count-override: root.limit, ..root.base },
         FileActor { id: "origin", x: root.offset, ..root.base },
     ];
     out property <scenemodel3d> snapshot <- Scene3D.prepare(root.world);
@@ -108,5 +111,9 @@ export component FileInstancesDemo inherits Window {
         x <- 161px; y <- 308px; width <- 133px; text <- root.limit < 0 ? "All rows" : "Limit " + root.limit;
         clicked => { root.limit = root.limit < 0 ? 1 : (root.limit == 1 ? 0 : -1); }
     }
-    Slider { x <- 308px; y <- 310px; width <- 258px; minimum <- -1; maximum <- 1; value <-> root.offset; }
+    start-switch := Button {
+        x <- 308px; y <- 308px; width <- 122px; text <- "Start row " + root.start-index;
+        clicked => { root.start-index = root.start-index + 1 < root.table.count ? root.start-index + 1 : 0; }
+    }
+    Slider { x <- 442px; y <- 310px; width <- 124px; minimum <- -1; maximum <- 1; value <-> root.offset; }
 }

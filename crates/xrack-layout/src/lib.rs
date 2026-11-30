@@ -1202,10 +1202,7 @@ impl LayoutNode {
         self.styled_text
             .iter()
             .filter(|_| self.visible)
-            .flat_map(move |plan| {
-                plan.fragments
-                    .placed_in_y_range(Some((top - self.bounds.y, bottom - self.bounds.y)))
-            })
+            .flat_map(move |plan| plan.fragments.link_candidates(self.bounds.y, top, bottom))
             .filter_map(move |(fragment, offset)| {
                 let link = fragment.link()?;
                 let rect = fragment.bounds;
@@ -1878,6 +1875,8 @@ fn populate_font_choices(node: &Node, families: &[String]) -> Option<Node> {
 struct ScrollContent {
     extent: Size,
     children: Vec<Option<ScrollChildMeasurement>>,
+    has_anchors: bool,
+    updated_rects: Option<Rc<[Rect]>>,
 }
 
 #[derive(Clone, Copy)]
@@ -3794,13 +3793,23 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
         });
         let (mut area, extent, rects) = measured.unwrap_or_else(|| {
             let local = Rect::new(0.0, 0.0, size.width, size.height);
-            let (area, ScrollContent { extent, children }) =
-                self.fit_scroll_content(node, local, horizontal_reversed, &mut previous);
-            let rects: Rc<[Rect]> = children
-                .iter()
-                .map(|child| child.map_or_else(Rect::default, |child| child.bounds(extent.height)))
-                .collect::<Vec<_>>()
-                .into();
+            let (
+                area,
+                ScrollContent {
+                    extent,
+                    children,
+                    has_anchors,
+                    updated_rects,
+                },
+            ) = self.fit_scroll_content(node, local, horizontal_reversed, &mut previous);
+            let rects = updated_rects.unwrap_or_else(|| {
+                children
+                    .iter()
+                    .map(|child| {
+                        child.map_or_else(Rect::default, |child| child.bounds(extent.height))
+                    })
+                    .collect()
+            });
             if cache_ready && let Some((geometry, _)) = self.scroll_geometry(node, path_len) {
                 // Retain the resolved local rectangles. Scrolling only adds
                 // the content origin to these positions.
@@ -3809,6 +3818,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
                     mirrored: horizontal_reversed,
                     viewport: area,
                     extent,
+                    has_anchors,
                     child_rects: rects.clone(),
                     children,
                     changed_children: Vec::new(),
@@ -3941,13 +3951,29 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
             viewport.width.max(explicit_width.unwrap_or(0.0)),
             viewport.height.max(explicit_height.unwrap_or(0.0)),
         );
-        let has_anchors = node.children.iter().any(anchors::has_anchors);
+        let anchor_free = previous
+            .as_ref()
+            .filter(|last| !last.has_anchors && last.children.len() == node.children.len());
+        let has_anchors = if let Some(last) = anchor_free {
+            // A retained measurement lists every child whose layout inputs
+            // changed. Only those children can introduce an anchor.
+            last.changed_children
+                .iter()
+                .any(|&index| anchors::has_anchors(&node.children[index]))
+        } else {
+            node.children.iter().any(anchors::has_anchors)
+        };
+        let mut retained = None;
         let mut children: Vec<_> = if let Some(mut last) = previous.take_if(|last| {
-            !has_anchors && last.viewport == viewport && last.children.len() == node.children.len()
+            !has_anchors
+                && !last.has_anchors
+                && last.viewport == viewport
+                && last.children.len() == node.children.len()
         }) {
-            for index in last.changed_children {
+            for &index in &last.changed_children {
                 last.children[index] = self.measure_scroll_child(&node.children[index], reference);
             }
+            retained = Some((last.extent.height, last.child_rects, last.changed_children));
             last.children
         } else {
             node.children
@@ -3990,15 +4016,35 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
             }
         }
         let mut extent = reference;
+        let mut height_dependent = false;
         for child in children.iter().flatten() {
             extent.width = extent.width.max(child.x + child.width);
             extent.height = extent.height.max(child.y + child.preferred_height());
+            height_dependent |= matches!(child.height, ScrollChildHeight::Available(_));
         }
         if node.kind == ItemKind::Flickable {
             extent.width = explicit_width.unwrap_or(extent.width).max(0.0);
             extent.height = explicit_height.unwrap_or(extent.height).max(0.0);
         }
-        ScrollContent { extent, children }
+        let updated_rects = retained
+            .filter(|(last_height, _, _)| !height_dependent || *last_height == extent.height)
+            .map(|(_, mut rects, changed)| {
+                // Fixed-height children keep their local positions when
+                // the content height changes. The viewport origin is
+                // applied independently during projection.
+                let rects_mut = Rc::make_mut(&mut rects);
+                for index in changed {
+                    rects_mut[index] = children[index]
+                        .map_or_else(Rect::default, |child| child.bounds(extent.height));
+                }
+                rects
+            });
+        ScrollContent {
+            extent,
+            children,
+            has_anchors,
+            updated_rects,
+        }
     }
 
     fn fit_scroll_content(

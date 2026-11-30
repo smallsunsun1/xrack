@@ -1,0 +1,86 @@
+struct LoadedPiece {
+    id: string, mesh: string, color: color,
+    x: float, y: float, z: float, yaw: float, pitch: float, roll: float,
+    scale-x: float, scale-y: float, scale-z: float,
+}
+
+export component SceneDepot inherits Rectangle {
+    in property <float> offset: 0;
+    in property <string> shape: "primitive:box";
+    in property <color> tint: #73d0ad;
+    private property <[LoadedPiece]> pieces <- [LoadedPiece {
+        id: "payload", mesh: root.shape, color: root.tint,
+        x: root.offset, y: 0, z: 0, yaw: 15, pitch: 0, roll: 0,
+        scale-x: 1, scale-y: 1, scale-z: 1,
+    }];
+    out property <scenemodel3d> scene <- Scene3D.fragment(root.pieces);
+}
+
+component PrivateDepot inherits Rectangle {
+    depot := SceneDepot { }
+    private property <scenemodel3d> scene <- depot.scene;
+}
+
+export component LoaderSubsceneDemo inherits Window {
+    title: "XRack · Lazy 3D subscene";
+    width: 320px;
+    height: 230px;
+    in-out property <bool> enabled-scene: true;
+    in-out property <bool> deferred: true;
+    in-out property <string> selected-chunk: "box";
+    in-out property <float> offset: 0;
+    in-out property <string> external-url: "";
+    out property <int> loads: 0;
+    out property <string> state <- root.external-url == "" ? chunk.status : external.status;
+    private property <hit3d> contact <- Scene3D.ray-hit(
+        root.world, Point3D.new(0, 0, 5), Vector3D.new(0, 0, -1), 10);
+    out property <bool> hit <- root.contact.valid;
+    private property <scenemodel3d> world <- Scene3D.mount(
+        root.external-url == "" ? chunk.scene-model : external.scene-model,
+        "stage", Point3D.new(0, 0, 0));
+
+    view := SceneView3D {
+        width: 320px;
+        height: 186px;
+        model <- root.world;
+        camera-yaw: 18;
+        camera-pitch: 15;
+        camera-distance: 5;
+        scene-grid: true;
+        scene-grid-height: -0.55;
+        scene-background: #253446;
+    }
+    chunk := Loader {
+        width: 0px;
+        height: 0px;
+        active <- root.enabled-scene && root.external-url == "";
+        source <- root.selected-chunk;
+        asynchronous <- root.deferred;
+        loaded => { root.loads += 1; }
+        box := SceneDepot { offset <- root.offset; }
+        sphere := SceneDepot {
+            offset <- root.offset;
+            shape: "primitive:sphere";
+            tint: #e6a253;
+        }
+        private-source := PrivateDepot { }
+    }
+    external := Loader {
+        width: 0px;
+        height: 0px;
+        active <- root.enabled-scene;
+        source-url <- root.external-url;
+        loaded => { root.loads += 1; }
+    }
+    toggle := Button {
+        x: 12px; y: 192px; width: 128px; height: 30px;
+        text <- root.enabled-scene ? "卸载子场景" : "加载子场景";
+        clicked => { root.enabled-scene = !root.enabled-scene; }
+    }
+    switch-chunk := Button {
+        x: 150px; y: 192px; width: 96px; height: 30px;
+        text: "切换模型";
+        clicked => { root.selected-chunk = root.selected-chunk == "box" ? "sphere" : "box"; }
+    }
+    Label { x: 253px; y: 197px; text <- root.state; }
+}

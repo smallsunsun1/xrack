@@ -214,16 +214,8 @@ pub fn compile_with_inputs(
     declared_sources: Option<&[PathBuf]>,
     declared_assets: Option<&[PathBuf]>,
 ) -> Result<(TokenStream, BTreeSet<PathBuf>), CompilerError> {
-    let (document, mut inputs) =
-        modules::parse_document_with_inputs(source, filename, declared_sources)?;
-    let (module, translations) = prepare(&document, filename, declared_assets, &BTreeMap::new())?;
-    let rust = emit_with_inputs(
-        &module,
-        filename,
-        declared_assets,
-        translations,
-        &mut inputs,
-    )?;
+    let (rust, inputs, _) =
+        compile_inputs(source, filename, declared_sources, declared_assets, false)?;
     Ok((rust, inputs))
 }
 
@@ -233,13 +225,48 @@ pub fn compile_live_with_inputs(
     declared_sources: Option<&[PathBuf]>,
     declared_assets: Option<&[PathBuf]>,
 ) -> Result<(TokenStream, BTreeSet<PathBuf>), CompilerError> {
+    let (rust, inputs, _) =
+        compile_inputs(source, filename, declared_sources, declared_assets, true)?;
+    Ok((rust, inputs))
+}
+
+#[doc(hidden)]
+pub fn compile_cargo_with_warnings(
+    source: &str,
+    filename: &str,
+    declared_sources: Option<&[PathBuf]>,
+    declared_assets: Option<&[PathBuf]>,
+    live: bool,
+) -> Result<(TokenStream, BTreeSet<PathBuf>, Vec<String>), CompilerError> {
+    let (rust, inputs, document) =
+        compile_inputs(source, filename, declared_sources, declared_assets, live)?;
+    Ok((rust, inputs, anchor_warning_messages(&document, filename)))
+}
+
+fn compile_inputs(
+    source: &str,
+    filename: &str,
+    declared_sources: Option<&[PathBuf]>,
+    declared_assets: Option<&[PathBuf]>,
+    live: bool,
+) -> Result<(TokenStream, BTreeSet<PathBuf>, ast::Document), CompilerError> {
     let (document, mut inputs) =
         modules::parse_document_with_inputs(source, filename, declared_sources)?;
     let (module, translations) = prepare(&document, filename, declared_assets, &BTreeMap::new())?;
-    inputs.extend(translations.inputs);
-    inputs.extend(check_output_resources(&module, filename, declared_assets)?);
-    let rust = codegen::generate_live(&module, filename, true).map_err(CompilerError::Codegen)?;
-    Ok((rust, inputs))
+    let rust = if live {
+        inputs.extend(translations.inputs);
+        inputs.extend(check_output_resources(&module, filename, declared_assets)?);
+        codegen::generate_live(&module, filename, true).map_err(CompilerError::Codegen)?
+    } else {
+        emit_with_inputs(
+            &module,
+            filename,
+            declared_assets,
+            translations,
+            &mut inputs,
+        )?
+    };
+    Ok((rust, inputs, document))
 }
 
 fn emit_with_inputs(
@@ -460,4 +487,20 @@ pub fn format_diagnostics(filename: &str, diagnostics: &[ast::Diagnostic]) -> St
         .map(|d| format!("{filename}:{d}"))
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+#[doc(hidden)]
+pub fn anchor_warning_messages(document: &ast::Document, filename: &str) -> Vec<String> {
+    semantic::anchor_size_warnings(document)
+        .into_iter()
+        .map(|warning| {
+            let file = warning
+                .span
+                .source
+                .checked_sub(1)
+                .and_then(|index| document.source_files.get(index))
+                .map_or(filename, String::as_str);
+            format!("{file}:{warning}")
+        })
+        .collect()
 }

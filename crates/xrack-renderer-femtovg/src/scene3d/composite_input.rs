@@ -1,23 +1,56 @@
+use crate::viewport_gpu_timing::RecordedRenderPass;
 use std::collections::{HashMap, VecDeque};
 
 use xrack_runtime::{
     Node,
-    scene_effect::{CAPTURE_DEPTH_READ, CaptureInputs},
+    scene_effect::{CAPTURE_DEPTH_READ, CaptureAttachment, CaptureInputs, CaptureRead},
     scene3d::SceneCamera,
 };
 
 use super::{
     buffer,
-    color_capture::CaptureViews,
+    color_capture::{CaptureViews, CapturedTexture},
+    item_textures::{ItemTextureViews, published_capture},
     pipeline::{ColorOutput, GeometryOutput, orient_depth_compare},
 };
 
+pub(super) fn viewport_sources(node: &Node) -> impl Iterator<Item = (&str, CaptureAttachment)> {
+    let depth = !node.scene_internal_passes_disabled();
+    [
+        (node.text("scene-color-capture"), CaptureAttachment::Color),
+        (
+            node.text("scene-depth-capture").filter(|_| depth),
+            CaptureAttachment::Depth,
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(name, attachment)| Some((name.filter(|name| !name.is_empty())?, attachment)))
+}
+
 pub(super) fn capture_reads(node: &Node) -> CaptureInputs {
-    CaptureInputs::new(
-        node.text("scene-color-capture").unwrap_or_default(),
-        node.text("scene-depth-capture").unwrap_or_default(),
-        "",
-    )
+    let mut reads = CaptureInputs::default();
+    for (name, attachment) in viewport_sources(node) {
+        let read = Some(CaptureRead {
+            name: name.into(),
+            attachment,
+        });
+        if attachment == CaptureAttachment::Color {
+            reads.color = read;
+        } else {
+            reads.depth = read;
+        }
+    }
+    reads
+}
+
+pub(super) fn capture_input<'a>(
+    read: &CaptureRead,
+    captures: &'a CaptureViews,
+    items: &'a ItemTextureViews,
+) -> Option<&'a CapturedTexture> {
+    captures
+        .get(read)
+        .or_else(|| published_capture(items, read))
 }
 
 #[derive(Clone, Copy)]
@@ -31,8 +64,15 @@ impl<'a> CompositeInput<'a> {
         self.depth.is_some()
     }
 
-    pub fn from_node(node: &Node, camera: SceneCamera, captures: &'a CaptureViews) -> Option<Self> {
-        Self::from_reads(&capture_reads(node), camera, captures)
+    pub fn from_node(
+        node: &Node,
+        camera: SceneCamera,
+        captures: &'a CaptureViews,
+        items: &'a ItemTextureViews,
+    ) -> Option<Self> {
+        Self::resolve(&capture_reads(node), camera, |read| {
+            capture_input(read, captures, items)
+        })
     }
 
     pub fn from_reads(
@@ -40,21 +80,24 @@ impl<'a> CompositeInput<'a> {
         camera: SceneCamera,
         captures: &'a CaptureViews,
     ) -> Option<Self> {
+        Self::resolve(reads, camera, |read| captures.get(read))
+    }
+
+    fn resolve(
+        reads: &CaptureInputs,
+        camera: SceneCamera,
+        get: impl Fn(&CaptureRead) -> Option<&'a CapturedTexture>,
+    ) -> Option<Self> {
         let color = reads
             .color
             .as_ref()
-            .and_then(|read| captures.get(read))
+            .and_then(&get)
             .map(|capture| &capture.view);
         let depth = reads
             .depth
             .as_ref()
-            .and_then(|read| captures.get(read))
-            .filter(|capture| {
-                capture
-                    .projection
-                    .as_ref()
-                    .is_some_and(|projection| Some(projection.rows) == camera.inverse_clip_rows())
-            })
+            .and_then(get)
+            .filter(|capture| capture.has_projection(camera))
             .map(|capture| &capture.view);
         (color.is_some() || depth.is_some()).then_some(Self { color, depth })
     }
@@ -91,7 +134,7 @@ impl CompositeInputs {
     pub fn draw(
         &mut self,
         device: &wgpu::Device,
-        pass: &mut wgpu::RenderPass<'_>,
+        pass: &mut RecordedRenderPass<'_>,
         source: CompositeInput<'_>,
         output: ColorOutput,
         clip_offset: [f32; 2],
@@ -104,9 +147,7 @@ impl CompositeInputs {
             msaa: output.multisampling,
             surfaces: output.screen_reflections || output.screen_indirect_light,
             indirect: output.screen_indirect_light,
-            geometry: output
-                .capture_geometry
-                .filter(|geometry| geometry.combined()),
+            geometry: output.capture_geometry.filter(|_| output.named_geometry),
             reverse_depth: output.reverse_depth,
         };
         let Some(fallback) = source.color.or(source.depth) else {
@@ -176,9 +217,31 @@ impl CompositeInputs {
                     wgpu::ColorWrites::empty()
                 },
             };
+            let depth_output = |targets: &mut [Option<wgpu::ColorTargetState>]| {
+                if key.depth
+                    && let Some(target) = &mut targets[3]
+                {
+                    target.write_mask = wgpu::ColorWrites::ALL;
+                }
+            };
             let combined_targets = key.geometry.and_then(|geometry| {
-                geometry.combined_targets(color.clone(), wgpu::ColorWrites::empty())
+                let (mut targets, len) =
+                    geometry.combined_targets(color.clone(), wgpu::ColorWrites::empty())?;
+                depth_output(&mut targets);
+                Some((targets, len))
             });
+            let geometry_targets = key
+                .geometry
+                .filter(|geometry| matches!(geometry, GeometryOutput::Named(_)))
+                .map(|geometry| {
+                    let mut targets = geometry.geometry_targets(wgpu::ColorWrites::empty());
+                    depth_output(&mut targets);
+                    targets
+                });
+            let data_targets = key
+                .geometry
+                .filter(|geometry| matches!(geometry, GeometryOutput::Data(_)))
+                .map(|geometry| geometry.data_targets(wgpu::ColorWrites::empty()));
             targets[0] = Some(color);
             for target in targets[1..].iter_mut().flatten() {
                 target.write_mask = wgpu::ColorWrites::empty();
@@ -194,10 +257,11 @@ impl CompositeInputs {
                 },
                 fragment: Some(wgpu::FragmentState {
                     module: shader,
-                    entry_point: Some(if key.geometry.is_some() {
-                        "composite_named_color"
-                    } else {
-                        "composite"
+                    entry_point: Some(match key.geometry {
+                        Some(GeometryOutput::Combined(..)) => "composite_named_color",
+                        Some(GeometryOutput::Named(_)) => "composite_named_geometry",
+                        Some(GeometryOutput::Data(_)) => "composite_named_data",
+                        _ => "composite",
                     }),
                     compilation_options: wgpu::PipelineCompilationOptions {
                         constants: &[
@@ -209,6 +273,14 @@ impl CompositeInputs {
                     },
                     targets: if let Some((targets, len)) = &combined_targets {
                         &targets[..*len]
+                    } else if let Some(targets) = &geometry_targets {
+                        targets
+                    } else if let Some(targets) = &data_targets {
+                        let len = targets
+                            .iter()
+                            .rposition(Option::is_some)
+                            .map_or(0, |last| last + 1);
+                        &targets[..len]
                     } else if key.surfaces {
                         &targets
                     } else {
@@ -219,7 +291,7 @@ impl CompositeInputs {
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: output.depth_format(),
                     depth_write_enabled: Some(key.depth),
-                    depth_compare: Some(if key.depth {
+                    depth_compare: Some(if key.depth && key.geometry.is_none() {
                         orient_depth_compare(wgpu::CompareFunction::LessEqual, key.reverse_depth)
                     } else {
                         wgpu::CompareFunction::Always

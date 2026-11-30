@@ -72,6 +72,50 @@ pub struct ViewportStatistics {
     pub truncated: bool,
     pub gpu_timing_supported: bool,
     pub gpu: Option<ViewportGpuFrame>,
+    pub resources: Option<SceneResourceStats>,
+    pub frame_timing: Option<crate::WindowFrameTiming>,
+}
+
+/// The resource caches shared by the viewports of one renderer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SceneResourceStats {
+    pub frame: u64,
+    pub graphics_backend: &'static str,
+    pub mesh_buffers: u64,
+    pub mesh_bytes: u64,
+    pub textures: u64,
+    pub texture_bytes: u64,
+    pub packed_texture_bytes: u64,
+    pub viewport_cache_bytes: u64,
+    pub scene_draw_pipelines: u64,
+    pub effect_pipelines: u64,
+    pub sky_compute_pipelines: u64,
+    /// Backend allocator totals for the whole device, if available.
+    pub allocator: Option<DeviceAllocatorStats>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DeviceAllocatorStats {
+    pub allocations: u64,
+    pub allocated_bytes: u64,
+    pub reserved_bytes: u64,
+}
+
+impl SceneResourceStats {
+    #[doc(hidden)]
+    pub fn counts(self) -> [(&'static str, u64); 9] {
+        [
+            ("meshBuffers", self.mesh_buffers),
+            ("meshBytes", self.mesh_bytes),
+            ("textures", self.textures),
+            ("textureBytes", self.texture_bytes),
+            ("packedTextureBytes", self.packed_texture_bytes),
+            ("viewportCacheBytes", self.viewport_cache_bytes),
+            ("sceneDrawPipelines", self.scene_draw_pipelines),
+            ("effectPipelines", self.effect_pipelines),
+            ("skyComputePipelines", self.sky_compute_pipelines),
+        ]
+    }
 }
 
 /// The latest completed timestamp readback, which can precede the CPU frame.
@@ -116,6 +160,24 @@ impl ViewportRenderWork {
     }
 }
 
+/// Candidate slots assigned to one projected emitter in the main color render.
+#[derive(Clone, Debug)]
+pub struct ViewportParticleEmitterStats {
+    pub id: Arc<str>,
+    pub limit: u32,
+    pub candidates: u32,
+}
+
+/// Particle work prepared for the main color render of a viewport.
+#[derive(Clone, Debug, Default)]
+pub struct ViewportParticleStats {
+    pub budget: u32,
+    pub candidates: u32,
+    pub submitted: u32,
+    pub cpu_prepare_micros: u64,
+    pub emitters: Vec<ViewportParticleEmitterStats>,
+}
+
 #[derive(Clone, Debug)]
 pub struct ViewportRenderStats {
     pub path: Vec<usize>,
@@ -125,10 +187,12 @@ pub struct ViewportRenderStats {
     pub raster_size: Option<[u32; 2]>,
     pub samples: Option<u32>,
     pub cpu_record_micros: u64,
+    pub commands: ViewportCommandStats,
     pub mesh_draws: u64,
     pub mesh_vertices: u64,
     pub sprite_draws: u64,
     pub sprites: u64,
+    pub particles: Option<ViewportParticleStats>,
     pub shadow_passes: u64,
     pub reflection_faces: u64,
     pub capture_passes: u64,
@@ -139,10 +203,26 @@ pub struct ViewportRenderStats {
     pub linked_working_bytes: Option<u64>,
 }
 
+/// Recorded commands issued by the viewport's built-in renderer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ViewportCommandStats {
+    pub complete: bool,
+    pub render_passes: u64,
+    pub compute_passes: u64,
+    pub compute_dispatches: u64,
+    pub draw_calls: u64,
+    pub draw_vertex_references: u64,
+}
+
 impl ViewportRenderStats {
     #[doc(hidden)]
-    pub fn counts(&self) -> [(&'static str, u64); 11] {
+    pub fn counts(&self) -> [(&'static str, u64); 16] {
         [
+            ("renderPasses", self.commands.render_passes),
+            ("computePasses", self.commands.compute_passes),
+            ("computeDispatches", self.commands.compute_dispatches),
+            ("drawCalls", self.commands.draw_calls),
+            ("drawVertexReferences", self.commands.draw_vertex_references),
             ("meshDraws", self.mesh_draws),
             ("meshVertices", self.mesh_vertices),
             ("spriteDraws", self.sprite_draws),

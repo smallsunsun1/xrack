@@ -6,8 +6,8 @@ use std::{
 };
 
 use super::{
-    LodGroup, MAX_NODES, MAX_SCENE_LIGHTS, NodeFrame, SceneCamera, SceneGeometry, SceneModel,
-    SceneObject, SelectedCamera,
+    LodGroup, LodSceneNodes, MAX_NODES, MAX_SCENE_LIGHTS, NodeFrame, SceneCamera, SceneGeometry,
+    SceneLodFade, SceneModel, SceneObject, SceneVisibility, SelectedCamera,
 };
 use crate::PhysicsWorld3D;
 
@@ -51,6 +51,8 @@ struct ViewGeometry {
 pub(super) struct SceneComposition {
     parts: Box<[ScenePart]>,
     has_lods: bool,
+    pub(super) has_subtree_lods: bool,
+    pub(super) preload_count: usize,
     pub(super) has_colliders: bool,
     views: Mutex<VecDeque<ViewGeometry>>,
     physics: Mutex<Option<Arc<SceneModel>>>,
@@ -63,6 +65,38 @@ impl PartialEq for SceneComposition {
                 Arc::ptr_eq(&left.model, &right.model) || left.model == right.model
             })
     }
+}
+
+fn combined_geometry<'a>(
+    parts: impl Iterator<Item = (&'a ScenePart, &'a SceneGeometry)> + Clone,
+    lod_objects: usize,
+) -> Arc<SceneGeometry> {
+    let lod_nodes = if parts
+        .clone()
+        .any(|(_, geometry)| geometry.lod_nodes.is_some())
+    {
+        let count = parts.clone().last().map_or(0, |(part, _)| {
+            usize::from(part.scope_offset) + usize::from(part.model.scope_span)
+        }) + 1;
+        let excluded = parts
+            .clone()
+            .filter(|(_, geometry)| geometry.lod_nodes.is_some())
+            .flat_map(|(part, geometry)| {
+                (1..=part.model.scope_span).filter_map(move |rank| {
+                    (!geometry.node_visible(rank)).then_some(usize::from(rank + part.scope_offset))
+                })
+            });
+        Some(LodSceneNodes::new(SceneVisibility::excluding(
+            count, excluded,
+        )))
+    } else {
+        None
+    };
+    let objects = parts
+        .flat_map(|(part, geometry)| part.objects(geometry))
+        .take(MAX_NODES)
+        .collect();
+    SceneGeometry::with_lod_nodes(objects, lod_objects, lod_nodes)
 }
 
 impl SceneComposition {
@@ -126,6 +160,20 @@ impl SceneComposition {
         })
     }
 
+    pub(super) fn preload_object(&self, mut index: usize) -> Option<&SceneObject> {
+        if index >= self.preload_count {
+            return None;
+        }
+        for part in &self.parts {
+            let count = part.model.preload_count();
+            if index < count {
+                return part.model.preload_object(index);
+            }
+            index -= count;
+        }
+        None
+    }
+
     pub(super) fn lod_group(&self, mut index: usize) -> Option<&LodGroup> {
         for part in &self.parts {
             if let Some(group) = part.model.lod_groups.get(index) {
@@ -150,7 +198,7 @@ impl SceneComposition {
         &self,
         primary: &Arc<SceneGeometry>,
         camera: &SceneCamera,
-        fade_width: f64,
+        fade: SceneLodFade,
     ) -> Arc<SceneGeometry> {
         if !self.has_lods {
             return primary.clone();
@@ -159,7 +207,7 @@ impl SceneComposition {
         let mut geometries: Vec<_> = self
             .parts
             .iter()
-            .map(|part| part.model.render_geometry(camera, fade_width))
+            .map(|part| part.model.render_geometry(camera, fade))
             .collect();
         // A fade needs both variants. Use hard choices when concatenation
         // would cut through a coarse/fine pair at the instance limit.
@@ -178,7 +226,7 @@ impl SceneComposition {
             .parts
             .iter()
             .zip(&geometries)
-            .all(|(part, geometry)| Arc::ptr_eq(&part.model.geometry, geometry))
+            .all(|(part, geometry)| Arc::ptr_eq(part.model.primary_geometry(), geometry))
         {
             return primary.clone();
         }
@@ -196,17 +244,13 @@ impl SceneComposition {
         let entry = cached
             .and_then(|index| views.remove(index))
             .unwrap_or_else(|| {
-                let objects = self
-                    .parts
-                    .iter()
-                    .zip(&geometries)
-                    .flat_map(|(part, geometry)| part.objects(geometry))
-                    .take(MAX_NODES)
-                    .collect();
                 let count = geometries.iter().map(|geometry| geometry.lod_objects).sum();
                 ViewGeometry {
                     inputs: geometries.iter().map(Arc::downgrade).collect(),
-                    combined: SceneGeometry::new(objects, count),
+                    combined: combined_geometry(
+                        self.parts.iter().zip(geometries.iter().map(Arc::as_ref)),
+                        count,
+                    ),
                 }
             });
         let combined = entry.combined.clone();
@@ -234,13 +278,7 @@ impl SceneComposition {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(previous) = cache.as_ref()
-            && let Some(composition) = previous.composition.as_ref()
-            && composition.parts.len() == parts.len()
-            && composition
-                .parts
-                .iter()
-                .zip(&parts)
-                .all(|(before, after)| Arc::ptr_eq(&before.model, after))
+            && previous.has_parts(&parts)
         {
             return Some(previous.clone());
         }
@@ -251,6 +289,21 @@ impl SceneComposition {
 }
 
 impl SceneModel {
+    pub(super) fn has_parts(self: &Arc<Self>, parts: &[Arc<Self>]) -> bool {
+        match parts {
+            [] => self.source_rows == 0,
+            [part] => Arc::ptr_eq(self, part),
+            parts => self.composition.as_ref().is_some_and(|composition| {
+                composition.parts.len() == parts.len()
+                    && composition
+                        .parts
+                        .iter()
+                        .zip(parts)
+                        .all(|(before, after)| Arc::ptr_eq(&before.model, after))
+            }),
+        }
+    }
+
     pub(super) fn from_parts(models: impl IntoIterator<Item = Arc<Self>>) -> Arc<Self> {
         let mut parts = Vec::new();
         let mut source_rows = 0u32;
@@ -276,11 +329,13 @@ impl SceneModel {
         if let [part] = parts.as_slice() {
             return part.model.clone();
         }
-        let objects = parts
-            .iter()
-            .flat_map(|part| part.objects(&part.model.geometry))
-            .take(MAX_NODES)
-            .collect();
+        let geometry = combined_geometry(
+            parts
+                .iter()
+                .map(|part| (part, part.model.primary_geometry().as_ref())),
+            0,
+        );
+        let has_subtree_lods = parts.iter().any(|part| part.model.has_subtree_lods());
         let imported_lights: Vec<_> = parts
             .iter()
             .flat_map(|part| {
@@ -292,13 +347,33 @@ impl SceneModel {
                     .map(|light| {
                         let mut light = *light;
                         light.scope = light.scope.shifted(part.scope_offset);
+                        if light.node_rank != 0 {
+                            light.node_rank += part.scope_offset;
+                        }
                         light
                     })
             })
-            .take(MAX_SCENE_LIGHTS)
+            .take(if has_subtree_lods {
+                usize::MAX
+            } else {
+                MAX_SCENE_LIGHTS
+            })
             .collect();
         let has_colliders = parts.iter().any(|part| part.model.has_collision_shapes());
-        let has_lods = parts.iter().any(|part| !part.model.lod_groups.is_empty());
+        let has_lods = parts.iter().any(|part| {
+            !part.model.lod_groups.is_empty()
+                || part.model.subtree_lods.is_some()
+                || part
+                    .model
+                    .composition
+                    .as_ref()
+                    .is_some_and(|parts| parts.has_lods)
+        });
+        let preload_count = parts
+            .iter()
+            .map(|part| part.model.preload_count())
+            .sum::<usize>()
+            .min(MAX_NODES);
         let mut first_camera = parts.iter().find_map(|part| {
             let mut camera = part.model.first_camera.clone()?;
             camera.entry.row += part.row_offset;
@@ -314,9 +389,17 @@ impl SceneModel {
                 camera.name = None;
             }
         }
+        let scene_particle_surfaces =
+            crate::scene3d::particles::surface::SceneSurfaceCache::default();
+        if let Some(tables) = parts
+            .iter()
+            .find_map(|part| part.model.scene_particle_surfaces.owner())
+        {
+            scene_particle_surfaces.share(tables);
+        }
         Arc::new(Self {
-            geometry: SceneGeometry::new(objects, 0),
-            scene_particle_surfaces: Default::default(),
+            geometry,
+            scene_particle_surfaces,
             collision_rows: Vec::new(),
             collision_geometry: OnceLock::new(),
             cameras: Default::default(),
@@ -324,6 +407,7 @@ impl SceneModel {
             imported_lights: (!imported_lights.is_empty()).then(|| Arc::from(imported_lights)),
             frames: Default::default(),
             lod_groups: Vec::new(),
+            subtree_lods: None,
             lod_selection: super::SceneLodSelection::Primary,
             physics: None,
             source_rows,
@@ -334,6 +418,8 @@ impl SceneModel {
             composition: Some(Box::new(SceneComposition {
                 parts: parts.into_boxed_slice(),
                 has_lods,
+                has_subtree_lods,
+                preload_count,
                 has_colliders,
                 views: Mutex::default(),
                 physics: Mutex::default(),

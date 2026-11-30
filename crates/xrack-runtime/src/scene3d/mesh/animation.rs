@@ -3,7 +3,8 @@ mod overrides;
 use crate::{
     Point3D, Quaternion3D, RecordValue, Value, VecModel,
     scene3d::camera::{CameraNode, SceneCameraSettings},
-    scene3d::lighting::{MAX_SCENE_LIGHTS, SceneLight, SceneLightSource},
+    scene3d::instance_table::InstanceRange,
+    scene3d::lighting::{ImportedLightOverride, MAX_SCENE_LIGHTS, SceneLight, SceneLightSource},
     scene3d::mesh::authored::SceneMeshInputs,
     scene3d::mesh::morph::MorphOverrides,
     scene3d::particles::track::{
@@ -16,7 +17,7 @@ pub use overrides::{MeshAnimationNodeOverride, prepare_animation_node_overrides}
 use std::{
     borrow::Cow,
     cmp::Ordering,
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     ops::Range,
     sync::{Arc, OnceLock},
 };
@@ -1167,6 +1168,80 @@ impl MeshCameraProjection {
     }
 }
 
+/// Lens settings for one camera in a glTF asset, independent of its pose.
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImportedCameraOverride {
+    pub node: String,
+    pub enabled: bool,
+    pub fov: Option<f64>,
+    pub fov_axis: String,
+    pub width: Option<f64>,
+    pub height: Option<f64>,
+    pub aspect_ratio: Option<f64>,
+    pub near: Option<f64>,
+    pub far: Option<f64>,
+    pub reverse_depth: bool,
+}
+
+impl ImportedCameraOverride {
+    fn apply(
+        &self,
+        lens: MeshCameraProjection,
+        original: SceneCameraSettings,
+    ) -> Option<SceneCameraSettings> {
+        if !self.enabled {
+            return None;
+        }
+        let clip = |value: Option<f64>| {
+            value
+                .filter(|value| *value >= 0.0)
+                .map(|value| value as f32)
+        };
+        let settings = match lens {
+            MeshCameraProjection::Perspective {
+                yfov,
+                aspect,
+                near,
+                far,
+            } => {
+                let fov = self
+                    .fov
+                    .filter(|fov| *fov > 0.0)
+                    .map_or(yfov, |fov| fov.to_radians() as f32);
+                let aspect =
+                    clip(self.aspect_ratio).map_or(aspect, |ratio| (ratio != 0.0).then_some(ratio));
+                let far = clip(self.far).map_or(far, |plane| (plane != 0.0).then_some(plane));
+                SceneCameraSettings::perspective(fov, aspect, clip(self.near).unwrap_or(near), far)
+                    .and_then(|settings| settings.with_fov_axis(&self.fov_axis))
+            }
+            MeshCameraProjection::Orthographic {
+                xmag,
+                ymag,
+                near,
+                far,
+            } => {
+                let half_extent = |value: Option<f64>, inherited| {
+                    value
+                        .filter(|value| *value > 0.0)
+                        .map_or(inherited, |value| (0.5 * value) as f32)
+                };
+                SceneCameraSettings::orthographic(
+                    half_extent(self.width, xmag),
+                    half_extent(self.height, ymag),
+                    clip(self.near).unwrap_or(near),
+                    clip(self.far).unwrap_or(far),
+                )
+            }
+        };
+        Some(
+            settings
+                .unwrap_or(original)
+                .with_reverse_depth(self.reverse_depth),
+        )
+    }
+}
+
 pub(crate) struct CameraPlacement {
     pub source_node: usize,
     pub name: Option<String>,
@@ -1200,6 +1275,9 @@ pub(crate) struct MeshSampleOptions<'a> {
     pub lights: Option<&'a mut Vec<SceneLight>>,
     pub cameras: Option<&'a mut Vec<CameraPlacement>>,
     pub instance_space: Option<&'a MeshInstanceSpace>,
+    pub instance_range: InstanceRange,
+    pub light_overrides: Option<&'a BTreeMap<u32, ImportedLightOverride>>,
+    pub camera_overrides: Option<&'a BTreeMap<u32, ImportedCameraOverride>>,
 }
 
 #[derive(Debug)]
@@ -1474,6 +1552,9 @@ impl AnimatedMesh {
             lights: None,
             cameras: None,
             instance_space: None,
+            instance_range: InstanceRange::default(),
+            light_overrides: None,
+            camera_overrides: None,
         };
         let mut motion = MeshAnimationBlend::default();
         record(self.sample(&motion, motion_options()).placements);
@@ -1836,6 +1917,9 @@ impl AnimatedMesh {
             lights,
             cameras,
             instance_space,
+            instance_range,
+            light_overrides,
+            camera_overrides,
         } = options;
         let samples = self.motion_samples(motion);
         let layers = if renderables || pose.is_none() {
@@ -1867,7 +1951,15 @@ impl AnimatedMesh {
                 if lights.len() >= MAX_SCENE_LIGHTS {
                     break;
                 }
-                if mount.light.radiance == [0.0; 3] {
+                let source = self.nodes[mount.node].source_node;
+                let mut light = mount.light;
+                if let Some(edit) = light_overrides.and_then(|edits| edits.get(&source)) {
+                    let Some(adjusted) = edit.apply(light) else {
+                        continue;
+                    };
+                    light = adjusted;
+                }
+                if light.radiance == [0.0; 3] {
                     continue;
                 }
                 let Some(matrix) = world[mount.node] else {
@@ -1880,9 +1972,8 @@ impl AnimatedMesh {
                 } else {
                     continue;
                 };
-                if let Some(light) = mount
-                    .light
-                    .placed(matrix.fixed_view::<3, 1>(0, 3).into_owned(), rotation)
+                if let Some(light) =
+                    light.placed(matrix.fixed_view::<3, 1>(0, 3).into_owned(), rotation)
                 {
                     lights.push(light);
                 }
@@ -1890,6 +1981,16 @@ impl AnimatedMesh {
         }
         if let Some((cameras, orientations)) = cameras.zip(orientations) {
             for (camera, &settings) in self.cameras.iter().zip(self.camera_settings.iter()) {
+                let settings = if let Some(edit) =
+                    camera_overrides.and_then(|edits| edits.get(&(camera.source_node as u32)))
+                {
+                    let Some(adjusted) = edit.apply(camera.lens, settings) else {
+                        continue;
+                    };
+                    adjusted
+                } else {
+                    settings
+                };
                 let Some((matrix, rotation)) = world[camera.node].zip(orientations[camera.node])
                 else {
                     continue;
@@ -2020,6 +2121,8 @@ impl AnimatedMesh {
                 let Some(matrix) = matrix else {
                     continue;
                 };
+                let indices = instance_range.indices(instances.transforms.len());
+                let selected = indices.clone().zip(&instances.transforms[indices]);
                 if let Some(space) = instance_space {
                     // Skinned vertices use the joint palette in scene space.
                     let local = if palette.is_some() {
@@ -2027,7 +2130,7 @@ impl AnimatedMesh {
                     } else {
                         space.to_root * matrix
                     };
-                    for (index, instance) in instances.transforms.iter().enumerate() {
+                    for (index, instance) in selected {
                         push(
                             &mut placements,
                             Some(index as u32),
@@ -2041,7 +2144,7 @@ impl AnimatedMesh {
                     let Some(inverse) = matrix.try_inverse() else {
                         continue;
                     };
-                    for (i, instance) in instances.transforms.iter().enumerate() {
+                    for (i, instance) in selected {
                         push(
                             &mut placements,
                             Some(i as u32),
@@ -2050,7 +2153,7 @@ impl AnimatedMesh {
                         );
                     }
                 } else {
-                    for (i, instance) in instances.transforms.iter().enumerate() {
+                    for (i, instance) in selected {
                         push(&mut placements, Some(i as u32), matrix * instance, None);
                     }
                 }

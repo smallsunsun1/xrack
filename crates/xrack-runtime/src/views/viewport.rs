@@ -647,7 +647,12 @@ impl ScrollRequests {
     pub fn drain(&self) -> Vec<ScrollRequest> {
         std::mem::take(&mut *self.0.borrow_mut())
             .into_iter()
-            .filter_map(|(target, action)| Some(ScrollRequest { target: target.resolve()?, action }))
+            .filter_map(|(target, action)| {
+                Some(ScrollRequest {
+                    target: target.resolve()?,
+                    action,
+                })
+            })
             .collect()
     }
 

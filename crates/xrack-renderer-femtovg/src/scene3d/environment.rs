@@ -1,19 +1,22 @@
+use crate::viewport_gpu_timing::RecordedRenderPass;
 use std::{
-    cell::{OnceCell, RefCell},
+    cell::RefCell,
     collections::{HashMap, VecDeque},
     sync::{Arc, Weak},
 };
 
 pub(super) use xrack_runtime::scene3d::ViewportEnvironment as EnvironmentInput;
 use xrack_runtime::scene3d::{
-    EnvironmentOrientation, EnvironmentProbe, EnvironmentSource, ReflectionProbe, ReflectionSource,
-    SceneObject, SceneVisibility, SkyProgram, SkyProgramSettings, SkySettings, SkyShader,
+    EnvironmentOrientation, EnvironmentProbe, EnvironmentSource, Mesh3D, ReflectionProbe,
+    ReflectionSource, SceneObject, SceneVisibility, SkyProgram, SkyProgramSettings, SkySettings,
+    SkyShader,
 };
 use xrack_runtime::{Node, RowKey, Value, scene_effect::BufferInput};
 
 use super::{
     append_floats, buffer,
     effect_history::Owner,
+    material::MaterialBindings,
     reflection_capture::CapturedCube,
     screen_sky::ScreenSkyInput,
     sky_cube::{SkyGenerator, SkyPrefilter},
@@ -137,6 +140,7 @@ struct ResidentProbe {
     identity: Weak<EnvironmentProbe>,
     view: wgpu::TextureView,
     binding: Option<(LightingSettings, wgpu::BindGroup)>,
+    material_binding: Option<(LightingSettings, wgpu::BindGroup)>,
     skybox: Option<(SkyboxRows, wgpu::BindGroup)>,
 }
 
@@ -239,6 +243,7 @@ struct MaskedProbe {
     horizon: f32,
     view: wgpu::TextureView,
     binding: Option<(LightingSettings, wgpu::BindGroup)>,
+    material_binding: Option<(LightingSettings, wgpu::BindGroup)>,
     committed: bool,
 }
 
@@ -259,22 +264,39 @@ impl LocalReflections<'_> {
         self.slots[source as usize]
     }
 
-    fn binding<'a>(&'a self, slot: u8, fallback: &'a wgpu::BindGroup) -> &'a wgpu::BindGroup {
+    fn binding(&self, slot: u8) -> Option<&wgpu::BindGroup> {
         slot.checked_sub(1)
             .and_then(|i| self.bindings.get(usize::from(i)))
             .and_then(Option::as_ref)
-            .unwrap_or(fallback)
     }
 }
 
 type PanoramaKey = (wgpu::TextureView, wgpu::Sampler);
+type ProbeKey = *const EnvironmentProbe;
+
+pub(super) struct MaterialProbes {
+    bindings: HashMap<ProbeKey, wgpu::BindGroup>,
+    intensity: f32,
+    horizon: f32,
+}
+
+impl MaterialProbes {
+    fn input<'a>(&self, probe: &'a Arc<EnvironmentProbe>) -> EnvironmentInput<'a> {
+        EnvironmentInput {
+            source: EnvironmentSource::Panorama(probe),
+            intensity: self.intensity,
+            orientation: EnvironmentOrientation::default(),
+            horizon: self.horizon,
+        }
+    }
+}
 
 pub(super) struct MaterialReflections<'a> {
     device: &'a wgpu::Device,
     layout: wgpu::BindGroupLayout,
     global: Option<&'a EnvironmentInput<'a>>,
-    uniform: OnceCell<wgpu::Buffer>,
-    groups: RefCell<HashMap<PanoramaKey, wgpu::BindGroup>>,
+    uniforms: RefCell<HashMap<Option<ProbeKey>, wgpu::Buffer>>,
+    groups: RefCell<HashMap<(PanoramaKey, Option<ProbeKey>), wgpu::BindGroup>>,
 }
 
 impl<'a> MaterialReflections<'a> {
@@ -287,21 +309,29 @@ impl<'a> MaterialReflections<'a> {
             device,
             layout,
             global,
-            uniform: OnceCell::new(),
+            uniforms: RefCell::default(),
             groups: RefCell::default(),
         }
     }
 
-    fn binding(&self, map: &PanoramaKey) -> wgpu::BindGroup {
+    fn binding(
+        &self,
+        map: &PanoramaKey,
+        probe: Option<&Arc<EnvironmentProbe>>,
+        probes: &MaterialProbes,
+    ) -> wgpu::BindGroup {
+        let key = probe.map(Arc::as_ptr);
         self.groups
             .borrow_mut()
-            .entry(map.clone())
+            .entry((map.clone(), key))
             .or_insert_with(|| {
-                let settings = self.uniform.get_or_init(|| {
+                let mut uniforms = self.uniforms.borrow_mut();
+                let settings = uniforms.entry(key).or_insert_with(|| {
+                    let material = probe.map(|probe| probes.input(probe));
                     buffer(
                         self.device,
                         "XRack material reflection view lighting",
-                        &environment_uniforms(self.global, None),
+                        &environment_uniforms(material.as_ref().or(self.global), None),
                         wgpu::BufferUsages::UNIFORM,
                     )
                 });
@@ -316,26 +346,31 @@ pub(super) struct ColorEnvironments<'a> {
     pub fallback: &'a wgpu::BindGroup,
     pub local: Option<&'a LocalReflections<'a>>,
     pub material: &'a MaterialReflections<'a>,
+    pub probes: &'a MaterialProbes,
 }
 
 impl ColorEnvironments<'_> {
     pub fn bind(
         self,
-        pass: &mut wgpu::RenderPass<'_>,
+        pass: &mut RecordedRenderPass<'_>,
         active: &mut wgpu::BindGroup,
         object: Option<u32>,
-        material: Option<&PanoramaKey>,
+        material: &MaterialBindings,
     ) {
+        let local = self
+            .local
+            .zip(object)
+            .and_then(|(local, object)| local.binding(local.slot(object)));
+        // A ready local capture takes priority over a material's light probe.
+        let probe = material.light_probe.as_ref().filter(|_| local.is_none());
         let map;
-        let binding = if let Some(reflection) = material {
-            map = self.material.binding(reflection);
+        let binding = if let Some(reflection) = &material.reflection_map {
+            map = self.material.binding(reflection, probe, self.probes);
             &map
         } else {
-            self.local
-                .zip(object)
-                .map_or(self.fallback, |(local, object)| {
-                    local.binding(local.slot(object), self.fallback)
-                })
+            local
+                .or_else(|| self.probes.bindings.get(&Arc::as_ptr(probe?)))
+                .unwrap_or(self.fallback)
         };
         if active != binding {
             pass.set_bind_group(2, binding, &[]);
@@ -343,7 +378,7 @@ impl ColorEnvironments<'_> {
         }
     }
 
-    pub fn restore(self, pass: &mut wgpu::RenderPass<'_>, active: &wgpu::BindGroup) {
+    pub fn restore(self, pass: &mut RecordedRenderPass<'_>, active: &wgpu::BindGroup) {
         if active != self.fallback {
             pass.set_bind_group(2, self.fallback, &[]);
         }
@@ -575,20 +610,8 @@ impl EnvironmentGpu {
             return self.fallback.clone();
         };
         match input.source {
-            EnvironmentSource::Panorama(probe) if input.horizon > 0.0 => {
-                let mut entry = self.resident_masked(device, queue, encoder, probe, input.horizon);
-                let binding =
-                    self.global_binding(device, input, &entry.view, &mut entry.binding, None);
-                self.masked_probes.truncate(3);
-                self.masked_probes.push_front(entry);
-                binding
-            }
             EnvironmentSource::Panorama(probe) => {
-                let mut entry = self.resident(device, queue, probe);
-                let binding =
-                    self.global_binding(device, input, &entry.view, &mut entry.binding, None);
-                self.retain(entry);
-                binding
+                self.bind_panorama((device, queue, encoder), input, probe, false)
             }
             EnvironmentSource::Sky(sky) => {
                 let mut entry = self.resident_sky(device, encoder, sky, input.horizon);
@@ -614,6 +637,67 @@ impl EnvironmentGpu {
                 binding
             }
         }
+    }
+
+    fn bind_panorama(
+        &mut self,
+        (device, queue, encoder): (&wgpu::Device, &wgpu::Queue, &mut wgpu::CommandEncoder),
+        input: &EnvironmentInput<'_>,
+        probe: &Arc<EnvironmentProbe>,
+        material: bool,
+    ) -> wgpu::BindGroup {
+        if input.horizon > 0.0 {
+            let mut entry = self.resident_masked(device, queue, encoder, probe, input.horizon);
+            let cache = if material {
+                &mut entry.material_binding
+            } else {
+                &mut entry.binding
+            };
+            let group = self.global_binding(device, input, &entry.view, cache, None);
+            self.masked_probes.truncate(3);
+            self.masked_probes.push_front(entry);
+            group
+        } else {
+            let mut entry = self.resident(device, queue, probe);
+            let cache = if material {
+                &mut entry.material_binding
+            } else {
+                &mut entry.binding
+            };
+            let group = self.global_binding(device, input, &entry.view, cache, None);
+            self.retain(entry);
+            group
+        }
+    }
+
+    pub fn material_probes<'a>(
+        &mut self,
+        (device, queue, encoder): (&wgpu::Device, &wgpu::Queue, &mut wgpu::CommandEncoder),
+        node: &Node,
+        meshes: impl Iterator<Item = &'a Mesh3D>,
+    ) -> MaterialProbes {
+        let mut probes = meshes
+            .flat_map(Mesh3D::materials)
+            .filter_map(|material| material.pbr.as_ref()?.light_probe.as_ref())
+            .peekable();
+        let (intensity, horizon) = probes
+            .peek()
+            .map_or((1.0, 0.0), |_| EnvironmentInput::probe_controls(node));
+        let mut result = MaterialProbes {
+            bindings: HashMap::new(),
+            intensity,
+            horizon,
+        };
+        for probe in probes {
+            let input = result.input(probe);
+            result
+                .bindings
+                .entry(Arc::as_ptr(probe))
+                .or_insert_with(|| {
+                    self.bind_panorama((device, queue, encoder), &input, probe, true)
+                });
+        }
+        result
     }
 
     pub fn bind_skybox(
@@ -833,6 +917,7 @@ impl EnvironmentGpu {
                     horizon,
                     view,
                     binding: None,
+                    material_binding: None,
                     committed: false,
                 }
             })
@@ -1046,6 +1131,7 @@ impl EnvironmentGpu {
                     identity: Arc::downgrade(probe),
                     view: upload_probe(device, queue, probe),
                     binding: None,
+                    material_binding: None,
                     skybox: None,
                 }
             })

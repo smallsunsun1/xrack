@@ -39,6 +39,21 @@ fn increments_from_mouse_and_keyboard() {
 - 测试可通过 `ui.update(|component| { … })` 注入业务结果并刷新场景。异步请求用测试桩控制完成顺序，DSL Timer 用 `advance_time(Duration)` 推进。该时钟用于 DSL Timer、编辑和测试驱动产生的交互时间，应用的 Tokio runtime 由应用测试自行控制。
 - `UiDriver::headless` 使用近似字宽。需验证字体、像素输出、IME 或系统窗口行为时，应使用对应的原生测试。GPU 用例可复用驱动的 `scene()`、`layout()` 和 `input()`。
 
+## 声明式 UI 测试
+
+独立的场景文件可以选中任意一个 `.xr` 组件，用与 Rust 测试相同的无窗口驱动执行。解释器模式由 `xrackc --emit ui-test` 加载界面，失败时返回非零退出码，并输出包含步骤序号、操作、预期值、实际值和焦点的 JSON 报告。
+
+```sh
+xrackc --emit ui-test tests/declarative_ui/counter.xrtest
+xrackc --emit ui-test tests/declarative_ui/tst_counter.xr
+```
+
+- [`counter.xrtest`](../tests/declarative_ui/counter.xrtest) 使用 JSON。填写 `version: 1`、`source`、`component` 和 `steps`。源路径相对场景文件解析。可用 `viewport` 设置逻辑尺寸。
+- [`tst_counter.xr`](../tests/declarative_ui/tst_counter.xr) 使用普通 .xr 语法。导入 [`UiTestCase`](../tests/declarative_ui/test-case.xr)，填写 `source` 与 `component-name`，在 `run` 回调里写点击、输入和断言。测试组件用来描述步骤，可通过 `--test-definition` 选择同一文件中的一个测试组件。
+- 支持通过唯一控件 ID 点击、填值和滚动，也支持 Tab 导航、Enter 或 Space 激活以及推进 DSL Timer。断言可以读取组件公开属性、节点值和焦点。JSON 数组可断言字符串和整数列表。
+- `--emit ui-test-rust` 为同一场景生成完整的 Rust 测试源码，由 AOT 生成的类型化 getter 读取公开属性。使用与编译器同版本的 `xrack-runtime` 与 `xrack-testing` 编译该文件。仓库的 `//tests:declarative_ui_aot_test` 演示这条 Bazel 路径。
+- Attach 的 **Save UI Test** 可把单一源码版本的录制保存为 `.xrtest`，然后添加断言。VS Code 的 **XRack: Run UI Test** 运行打开的测试文件并在输出面板显示报告。录制跨源码版本的热重载，以及需要注入业务回调或验证原生输入的场景，可继续使用专用回放和 Rust 测试。
+
 ## 帧准备与布局回归
 
 `FrameCache` 产出 `PreparedFrame`，其中包含最终场景、对应的布局、逻辑视口和代次。桌面、预览和 `UiDriver::prepared_frame()` 都从这份结果读取布局。虚拟视图先布局视口，计算可见行与列，再请求委托内容并放入同一帧。事件、视口和虚拟化服务由组件实例持有，帧使用可失效的绑定。窗口通过 `PreparedFrame::window_effects()` 获取当前帧的注册，释放组件或替换注册后，旧帧无法继续调度效果。
@@ -140,6 +155,8 @@ bazel test //tests:transcript_layout_benchmark -c opt --nocache_test_results --t
 `XRACK_PEER_LOAD_DOCUMENT=1` 在首帧计时内装载整条回复并滚到末尾。使用 `XRACK_PEER_LIVE_START=1` 可以在计时前解析原有 Markdown，再从首次追加开始计时。每帧输出分别报告更新、布局、提交和 GPU 等待，稳态分位数从第 11 帧开始统计。做跨框架对比时，各框架应在相同的装载边界开始计时。设置 `XRACK_PEER_VERIFY_LAYOUT=1` 可对照关闭富文本增量与剔除的渲染结果。同时启用逐帧跟踪时，输出还会附上采样帧的像素哈希，供同一机器上的构建间对照。
 
 对照已装载文档的首个追加帧时，单独记录首次设置整份文档的耗时。有些框架在设置文本时同步完成部分排版，这段工作属于全量装载。
+
+加上 `--test_env=XRACK_PEER_SELECTABLE=1` 可为流式回复开启文字选择，测量装载和追加时准备选区几何的成本。
 
 在 macOS Metal 的 Bazel 构建上，基准把窗口文字管线的后台准备算进首帧。设 `XRACK_PEER_LAZY_PIPELINES=1` 可在同一二进制中对照按需创建。
 

@@ -3,13 +3,14 @@ mod bloom;
 mod capture_region;
 mod capture_stencil;
 mod cascade;
-mod color_capture;
+pub(super) mod color_capture;
 mod composite_input;
 mod custom_effect;
 mod deform;
 mod depth;
 mod depth_of_field;
 pub(super) mod effect_history;
+pub(super) mod extensions;
 mod fxaa;
 pub(super) use custom_effect::has_history as has_effect_history;
 mod environment;
@@ -45,6 +46,7 @@ mod primitive_raster;
 mod probe_debug;
 mod progressive;
 pub(super) mod reflection_capture;
+mod resource_statistics;
 pub(super) mod retained_view;
 mod screen_depth;
 mod screen_lighting;
@@ -67,7 +69,7 @@ pub(crate) use viewport_statistics::RenderSampleTarget;
 mod volumetric_fog;
 mod wireframe;
 
-use crate::{GpuPaintContext, Node};
+use crate::{GpuPaintContext, Node, viewport_gpu_timing::RecordedRenderPass};
 use capture_region::CaptureRegion;
 use capture_stencil::{StencilBuffers, StencilPass};
 use color_capture::{
@@ -85,7 +87,9 @@ use environment::{
 };
 use fog::Fog;
 use instances::{ColorPlan, InstanceBuffers, InstanceSet};
-use item_textures::{FrozenItemTextures, ItemTextureViews};
+use item_textures::{
+    FrozenItemTextures, ItemTextureVersions, ItemTextureViews, ViewportTextureNames,
+};
 use lighting::{LightBuffers, LightSet};
 use lightmap::{LightmapBindings, LightmapTextures};
 use material::{MaterialBindings, Materials};
@@ -119,7 +123,7 @@ use wireframe::RasterMode;
 use xrack_runtime::{
     Color, Value,
     scene_effect::{
-        CaptureAttachment, CaptureAugment, CapturePipelineState, CaptureRenderables,
+        CaptureAttachment, CaptureAugment, CapturePipelineState, CaptureRead, CaptureRenderables,
         MATERIAL_DATA_ATTACHMENTS, encode_capture_depth_clear,
     },
     scene3d::{
@@ -209,6 +213,8 @@ pub struct SceneDrawStats {
     pub indexed_mesh_uploads: u64,
     /// Preload steps that transferred mesh buffers or static material images.
     pub preloaded_meshes: u64,
+    /// Texture uploads performed by explicit preload requests.
+    pub preloaded_textures: u64,
     /// Instanced sprite draws, independent of the number of particles.
     pub particle_draws: u64,
     /// Live sprites submitted to the GPU before hardware clipping.
@@ -361,8 +367,16 @@ pub struct SceneDrawStats {
     pub scene_capture_mip_passes: u64,
     /// Named color and depth imported by a fullscreen draw in the opaque pass.
     pub scene_capture_composite_draws: u64,
+    /// Fullscreen WGSL passes executed for named captures.
+    pub scene_capture_effect_passes: u64,
+    /// Resolves needed when a terminal effect used a different size or format.
+    pub scene_capture_effect_resolves: u64,
+    /// Format conversions for consumers that need a filterable or displayable attachment.
+    pub scene_capture_sample_resolves: u64,
     /// Stencil aspects copied between named captures.
     pub scene_capture_stencil_copies: u64,
+    /// Named capture passes that tested the producer's stencil attachment in place.
+    pub scene_capture_stencil_reuses: u64,
     /// Geometry draws for retained depth and normal-roughness attachments.
     pub scene_capture_geometry_draws: u64,
     /// Named feeds served by a completed or shared capture.
@@ -445,10 +459,13 @@ pub(super) struct SceneRenderer {
     debug_lines: physics_debug::DebugLineRenderer,
     shadow_cameras: shadow_debug::FrozenCameras,
     color_captures: ColorCaptures,
+    animated_capture_history: bool,
+    pub(super) extension_redraws: extensions::ExtensionRedraws,
+    capture_effect_input: Option<Attachment>,
     composite_inputs: CompositeInputs,
     stencil_buffers: StencilBuffers,
     item_textures: Arc<ItemTextureViews>,
-    item_texture_revision: u64,
+    viewport_texture_names: ViewportTextureNames,
     preloads: preload::Preloads,
     scene: Option<SceneGpu>,
     native_anisotropy: bool,
@@ -492,6 +509,7 @@ enum DrawTarget<'a> {
         inline: Option<InlineViewport<'a>>,
         retain_display: bool,
         scissor: Option<[f64; 4]>,
+        extension_redraw: Option<&'a std::cell::Cell<bool>>,
     },
     ColorCapture {
         cubes: &'a [Option<CapturedCube>],
@@ -505,12 +523,21 @@ enum DrawTarget<'a> {
         override_material: Option<&'a Arc<CaptureMaterial>>,
         augment: Option<&'a CaptureAugment>,
         composite: Option<CompositeInput<'a>>,
+        extension: Option<CaptureExtension<'a>>,
     },
     Reflection(
         Option<ReflectionParticles<'a>>,
         &'a CaptureViews,
         Option<&'a FrozenItemTextures>,
     ),
+}
+
+#[derive(Clone, Copy)]
+struct CaptureExtension<'a> {
+    extensions: &'a extensions::ViewExtensions,
+    owner: effect_history::Owner<'a>,
+    revision: i64,
+    redraw: &'a std::cell::Cell<bool>,
 }
 
 #[derive(Clone, Copy)]
@@ -542,7 +569,7 @@ impl NamedGeometry<'_> {
         depth_clear: f32,
         stencil: Option<&StencilPass>,
         color: Option<(&wgpu::TextureView, wgpu::Color)>,
-    ) -> wgpu::RenderPass<'a> {
+    ) -> RecordedRenderPass<'a> {
         fn clear(
             view: &wgpu::TextureView,
             color: wgpu::Color,
@@ -611,7 +638,7 @@ impl NamedGeometry<'_> {
                             load: wgpu::LoadOp::Clear(depth_clear),
                             store: wgpu::StoreOp::Discard,
                         }),
-                        stencil_ops: stencil.map(|pass| pass.operations(true)),
+                        stencil_ops: stencil.and_then(|pass| pass.operations(true)),
                     }
                 }),
                 ..Default::default()
@@ -624,6 +651,41 @@ impl NamedGeometry<'_> {
 pub(super) struct PreparedCaptures {
     plan: Option<CapturePlan>,
     ready: CaptureViews,
+    animated_history: bool,
+    early_extensions: Vec<(Arc<str>, Arc<[String]>)>,
+}
+
+impl PreparedCaptures {
+    fn record_extensions(&mut self, stages: &[CaptureStage]) {
+        self.early_extensions.extend(
+            stages
+                .iter()
+                .filter(|stage| stage.feeds_viewport && !stage.extensions.is_empty())
+                .filter_map(|stage| {
+                    Some((
+                        stage.outputs.first()?.name.clone(),
+                        stage.extensions.clone(),
+                    ))
+                }),
+        );
+    }
+
+    pub(super) fn extension_inputs(&self) -> impl Iterator<Item = (&str, &[String])> {
+        self.early_extensions
+            .iter()
+            .map(|(capture, names)| (capture.as_ref(), names.as_ref()))
+            .chain(self.plan.iter().flat_map(|plan| {
+                plan.stages
+                    .iter()
+                    .filter(|stage| stage.feeds_viewport && !stage.extensions.is_empty())
+                    .filter_map(|stage| {
+                        Some((
+                            stage.outputs.first()?.name.as_ref(),
+                            stage.extensions.as_ref(),
+                        ))
+                    })
+            }))
+    }
 }
 
 #[derive(Default)]
@@ -639,6 +701,18 @@ struct CaptureContext<'a> {
     encoder: &'a mut wgpu::CommandEncoder,
     owner: effect_history::Owner<'a>,
     paint: crate::PaintContext<'a>,
+}
+
+pub(super) fn has_capture_history(node: &Node) -> bool {
+    matches!(node.properties.get("scene-captures"), Some(Value::SceneCaptures(captures))
+        if captures.values().filter_map(|capture| capture.effects.as_ref())
+            .any(|effects| !effects.history_writers().is_empty()))
+}
+
+pub(super) fn contains_animated_capture_history(node: &Node) -> bool {
+    node.contains_scene_feature(xrack_runtime::SceneFeature::SceneViewport)
+        && (node.boolean("scene-effect-animate", false) && has_capture_history(node)
+            || node.children.iter().any(contains_animated_capture_history))
 }
 
 pub(super) fn has_scene_reflections(node: &Node) -> bool {
@@ -728,7 +802,7 @@ impl MeshTransfers {
 }
 
 impl MeshBuffer {
-    fn bind_geometry(&self, pass: &mut wgpu::RenderPass<'_>) {
+    fn bind_geometry(&self, pass: &mut RecordedRenderPass<'_>) {
         pass.set_vertex_buffer(0, self.vertices.slice(..));
         if let Some((buffer, format)) = &self.index {
             pass.set_index_buffer(buffer.slice(..), *format);
@@ -737,7 +811,7 @@ impl MeshBuffer {
 
     fn draw_range(
         &self,
-        pass: &mut wgpu::RenderPass<'_>,
+        pass: &mut RecordedRenderPass<'_>,
         elements: Range<u32>,
         instances: Range<u32>,
     ) {
@@ -748,7 +822,7 @@ impl MeshBuffer {
         }
     }
 
-    fn bind(&self, pass: &mut wgpu::RenderPass<'_>) {
+    fn bind(&self, pass: &mut RecordedRenderPass<'_>) {
         self.bind_geometry(pass);
         if let Some(tangents) = &self.tangents {
             pass.set_vertex_buffer(2, tangents.slice(..));
@@ -762,7 +836,7 @@ impl MeshBuffer {
     fn bind_lightmap_uv(
         &self,
         device: &wgpu::Device,
-        pass: &mut wgpu::RenderPass<'_>,
+        pass: &mut RecordedRenderPass<'_>,
         mesh: &Mesh3D,
     ) {
         let uv = self.lightmap_uv.get_or_init(|| {
@@ -788,7 +862,7 @@ impl MeshBuffer {
 
     fn bind_deformation(
         &self,
-        pass: &mut wgpu::RenderPass<'_>,
+        pass: &mut RecordedRenderPass<'_>,
         binding: Option<&DeformationBinding>,
         wide_lines: bool,
     ) {
@@ -803,7 +877,7 @@ impl MeshBuffer {
         }
     }
 
-    fn bind_skin(&self, pass: &mut wgpu::RenderPass<'_>) {
+    fn bind_skin(&self, pass: &mut RecordedRenderPass<'_>) {
         if let Some(weights) = &self.skin_weights {
             pass.set_vertex_buffer(3, weights.slice(..));
         }
@@ -817,7 +891,6 @@ struct MeshCache {
     sphere_mesh: MeshBuffer,
     wire_sphere: Option<MeshBuffer>,
     materials: Materials,
-    item_texture_revision: u64,
     imported: HashMap<(usize, bool), ImportedMesh>,
     captured: HashMap<((usize, bool), Vec<(u64, u64)>), ImportedMesh>,
     frame: u64,
@@ -968,7 +1041,6 @@ impl SceneGpu {
                 wire_sphere: None,
                 transfers,
                 materials,
-                item_texture_revision: 0,
                 imported: HashMap::new(),
                 captured: HashMap::new(),
                 frame: 0,
@@ -1279,9 +1351,8 @@ impl SceneRenderer {
         scene
     }
 
-    fn set_item_textures(&mut self, revision: u64, items: ItemTextureViews) {
+    fn set_item_textures(&mut self, items: ItemTextureViews) {
         self.item_textures = Arc::new(items);
-        self.item_texture_revision = revision;
     }
 
     pub(super) fn resolve_viewport_display(
@@ -1297,35 +1368,20 @@ impl SceneRenderer {
     }
 
     pub(super) fn item_color_texture(&self, name: &str) -> Option<wgpu::Texture> {
-        Some(self.item_textures.get(name)?.color_texture.clone())
+        Some(
+            item_textures::sampled_item(&self.item_textures, name)?
+                .color_texture
+                .clone(),
+        )
     }
 
-    pub(super) fn item_texture_revision(&self, node: &Node) -> u64 {
-        if self.item_texture_revision == 0 {
-            return 0;
-        }
-        if Self::uses_material_items(node)
-            || matches!(node.properties.get("scene-captures"), Some(Value::SceneCaptures(captures))
-                if captures.values().filter_map(|capture| capture.augment.as_ref())
-                    .any(|augment| augment.item_sources(augment.textures.len()).next().is_some()))
-            || matches!(node.properties.get("scene-effects"), Some(Value::SceneEffects(effects))
-                if effects.item_sources().next().is_some())
-        {
-            self.item_texture_revision
-        } else {
-            0
-        }
-    }
-
-    fn uses_material_items(node: &Node) -> bool {
-        matches!(node.properties.get("model"), Some(Value::SceneObjects(model))
-            if model.iter().any(|object| matches!(&object.mesh, Mesh3D::Imported(mesh) if mesh.uses_item_textures())))
-            || matches!(node.properties.get("scene-captures"), Some(Value::SceneCaptures(captures))
-            if captures.values().filter_map(|capture| capture.override_material.as_ref()).any(|style| {
-                let material = style.material();
-                material.base_item.is_some()
-                    || material.shader.as_ref().is_some_and(|shader| shader.item_sources().next().is_some())
-            }))
+    pub(super) fn viewport_item_versions(
+        &mut self,
+        node: &Node,
+        device: &wgpu::Device,
+    ) -> ItemTextureVersions {
+        self.viewport_texture_names
+            .versions(node, device, &self.item_textures)
     }
 
     pub(super) fn begin_frame(&mut self, gpu_supported: bool) {
@@ -1333,6 +1389,7 @@ impl SceneRenderer {
         self.reflections.begin_frame();
         self.shadow_cameras.begin_frame();
         self.color_captures.begin_frame();
+        self.animated_capture_history = false;
         self.postprocess.effects.history.begin_frame();
         self.postprocess.effects.images.borrow_mut().prune();
         if let Some(scene) = &mut self.scene {
@@ -1349,6 +1406,7 @@ impl SceneRenderer {
         self.reflections.finish_frame(submitted);
         self.shadow_cameras.finish_frame(submitted);
         self.color_captures.finish_frame(submitted);
+        self.extension_redraws.finish_frame(submitted);
         self.postprocess.effects.history.finish_frame(submitted);
         let images = self.postprocess.effects.images.borrow();
         self.stats.material_mip_levels_uploaded = images.mip_levels_uploaded;
@@ -1378,6 +1436,10 @@ impl SceneRenderer {
                 .environment
                 .retain_captured_bindings(|view| self.reflections.contains_view(view));
         }
+    }
+
+    pub(super) fn animated_capture_history(&self) -> bool {
+        self.animated_capture_history
     }
 
     pub(super) fn discard_recorded_passes(&mut self) {
@@ -1455,6 +1517,71 @@ impl SceneRenderer {
             .prepare_program((device, queue, encoder), node, owner)
     }
 
+    pub(super) fn keep_view_capture_history(
+        &mut self,
+        owner: effect_history::Owner<'_>,
+        node: &Node,
+    ) {
+        if let Some(Value::SceneCaptures(captures)) = node.properties.get("scene-captures") {
+            self.color_captures.keep_effect_history(
+                owner,
+                captures,
+                &mut self.postprocess.effects.history,
+            );
+        }
+    }
+
+    fn viewport_capture_plan<'a>(
+        &self,
+        node: &Node,
+        device: &wgpu::Device,
+        (size, camera): ([u32; 2], Option<SceneCamera>),
+        captures: &'a mut PreparedCaptures,
+    ) -> &'a CapturePlan {
+        captures.plan.get_or_insert_with(|| {
+            CapturePlan::for_view(
+                node,
+                (
+                    device,
+                    self.postprocess.effects.formats,
+                    &self.item_textures,
+                ),
+                size,
+                camera,
+                &BTreeSet::new(),
+            )
+        })
+    }
+
+    pub(super) fn animate_view_captures(
+        &self,
+        node: &Node,
+        device: &wgpu::Device,
+        view: ([u32; 2], Option<SceneCamera>),
+        captures: &mut PreparedCaptures,
+    ) -> bool {
+        captures.animated_history
+            || self
+                .viewport_capture_plan(node, device, view, captures)
+                .stages
+                .iter()
+                .any(CaptureStage::has_effect_history)
+    }
+
+    pub(super) fn prepare_view_capture_extensions(
+        &self,
+        node: &Node,
+        device: &wgpu::Device,
+        view: ([u32; 2], Option<SceneCamera>),
+        captures: &mut PreparedCaptures,
+    ) {
+        if matches!(node.properties.get("scene-captures"), Some(Value::SceneCaptures(definitions))
+            if definitions.values().any(|capture| !capture.render_extensions.is_empty()))
+        {
+            self.viewport_capture_plan(node, device, view, captures);
+        }
+    }
+
     pub(super) fn draw(
         &mut self,
         node: &Node,
@@ -1468,12 +1595,17 @@ impl SceneRenderer {
             PreparedCaptures,
         ),
         (retain_display, scissor): (bool, Option<[f64; 4]>),
-    ) -> Option<Rc<DisplayFrame>> {
+    ) -> (Option<Rc<DisplayFrame>>, bool) {
+        let extension_redraw = std::cell::Cell::new(false);
         self.stats.viewport_renders = self.stats.viewport_renders.saturating_add(1);
         let plan = captures.plan.take().unwrap_or_else(|| {
             CapturePlan::for_view(
                 node,
-                (ctx.device, self.postprocess.effects.formats),
+                (
+                    ctx.device,
+                    self.postprocess.effects.formats,
+                    &self.item_textures,
+                ),
                 ctx.size,
                 camera,
                 &BTreeSet::new(),
@@ -1496,7 +1628,7 @@ impl SceneRenderer {
         );
         if !internal_passes {
             self.draw_custom_pipeline(node, &mut ctx, queue, owner, &captures.ready);
-            return None;
+            return (None, false);
         }
         let prepared = self.draw_target(
             node,
@@ -1516,6 +1648,7 @@ impl SceneRenderer {
                 retain_display: retain_display
                     && !node.properties.contains_key("__xr-physics-debug-lines"),
                 scissor,
+                extension_redraw: Some(&extension_redraw),
             },
         );
         let region = CaptureRegion::scissor(scissor, ctx.size);
@@ -1529,7 +1662,7 @@ impl SceneRenderer {
             self.stats.physics_debug_lines += u64::from(lines);
             self.stats.physics_debug_uploads += u64::from(uploaded);
         }
-        prepared
+        (prepared, extension_redraw.get())
     }
 
     fn draw_custom_pipeline(
@@ -1546,7 +1679,7 @@ impl SceneRenderer {
         let settings = PostSettings::custom(node);
         let source = composite_input::capture_reads(node)
             .color
-            .and_then(|read| captures.get(&read));
+            .and_then(|read| composite_input::capture_input(&read, captures, &self.item_textures));
         let source = match source {
             Some(capture) => capture.view.clone(),
             None if settings.has_effects() => {
@@ -1603,6 +1736,7 @@ impl SceneRenderer {
                 inline: Some(InlineViewport { origin, geometry }),
                 retain_display: false,
                 scissor,
+                extension_redraw: None,
             },
         );
     }
@@ -1614,10 +1748,12 @@ impl SceneRenderer {
         cubes: Option<&[Option<CapturedCube>]>,
         stages: Vec<CaptureStage>,
         views: &mut CaptureViews,
-    ) {
+    ) -> bool {
         if stages.is_empty() {
-            return;
+            return false;
         }
+        let animate_history = node.boolean("scene-effect-animate", false);
+        let mut animated = false;
         let CaptureContext {
             device,
             queue,
@@ -1625,25 +1761,38 @@ impl SceneRenderer {
             owner,
             paint,
         } = context;
-        let revision = if Self::uses_material_items(node) {
-            self.item_texture_revision
+        let model_items = if self.item_textures.is_empty() {
+            BTreeSet::new()
         } else {
-            0
+            item_textures::model_item_sources(node).collect()
         };
+        let particle_instances = item_textures::has_particle_instances(node);
         let static_probes = cubes.is_none();
         let cubes = cubes.unwrap_or_default();
         let cubes_stamp = cube_revisions(cubes);
         for stage in stages {
             let target = stage.target;
-            let inputs = stage.inputs(views);
-            let scene = if target.geometry {
+            let items = &self.item_textures;
+            let inputs = stage.inputs(views, items);
+            let extensions = extensions::ViewExtensions::for_names(&stage.extensions);
+            let direct_effect_input = extensions.is_empty()
+                && stage.effects.is_some()
+                && target.renderables == CaptureRenderables::None
+                && target.background == Color(0)
+                && !stage.has_geometry()
+                && stage.composition.stencil.is_none()
+                && target.pipeline_state.stencil.is_none()
+                && stage.attachments() & (1 << CaptureAttachment::Stencil.index()) == 0;
+            let scene = if direct_effect_input {
+                Node::new("SceneView3D", None)
+            } else if target.geometry {
                 if target.renderables == CaptureRenderables::None || target.region.is_empty() {
                     Node::new("SceneView3D", None)
                 } else {
-                    geometry_scene(node, revision)
+                    geometry_scene(node)
                 }
             } else {
-                capture_scene(node, target.background, revision, static_probes)
+                capture_scene(node, target.background, static_probes)
             };
             let Some(primary) = stage.outputs.first() else {
                 continue;
@@ -1654,6 +1803,13 @@ impl SceneRenderer {
             } else {
                 target.color_format
             };
+            let capture_owner = effect_history::Owner {
+                capture: Some(primary.name.as_ref()),
+                ..owner
+            };
+            let history = stage.has_effect_history();
+            let advance_history = history && animate_history;
+            let advance_extension = self.extension_redraws.requested(capture_owner);
             let work = self.color_captures.prepare(
                 device,
                 owner,
@@ -1671,7 +1827,7 @@ impl SceneRenderer {
                             HDR_FORMAT
                         }
                     }),
-                    cubes: if target.geometry {
+                    cubes: if target.geometry || direct_effect_input {
                         Vec::new()
                     } else {
                         cubes_stamp.clone()
@@ -1684,26 +1840,31 @@ impl SceneRenderer {
                     composition: stage.composition.clone(),
                     renderables: target.renderables,
                     override_material: stage.override_material.clone(),
+                    items: stage.item_versions(items, &model_items, particle_instances),
                     augment: stage.augment.clone(),
-                    augment_items: stage.augment.as_ref().map_or_else(Vec::new, |augment| {
-                        augment
-                            .item_sources(augment.textures.len())
-                            .map(|name| {
-                                self.item_textures
-                                    .get(name)
-                                    .map(|view| [view.allocation, view.revision])
-                            })
-                            .collect()
-                    }),
+                    effects: stage.effects.clone(),
+                    effect_history_revision: history.then_some(owner.revision),
+                    extension_versions: extensions.versions(),
+                    extension_revision: stage.extension_revision,
                     pipeline_state: target.pipeline_state,
                     region: target.region,
                     depth_clear: target.depth_clear,
                     stencil_clear: target.stencil_clear,
                 },
+                advance_history || advance_extension,
             );
+            if attachments & (1 << CaptureAttachment::Color.index()) != 0
+                && (history || work.render)
+            {
+                self.postprocess
+                    .effects
+                    .history
+                    .visit(capture_owner, history);
+            }
+            animated |= advance_history;
             self.stats.scene_capture_bytes_allocated += work.allocated_bytes;
             if work.render {
-                let target_view = if target.geometry {
+                let output_view = if target.geometry {
                     let Some(primary) = &work.views[primary.attachment.index()] else {
                         continue;
                     };
@@ -1731,15 +1892,10 @@ impl SceneRenderer {
                         target.size,
                         stencil_output.map(|output| &output.view),
                         stencil_input.map(|input| &input.view),
-                        (
-                            target.stencil_clear,
-                            target
-                                .pipeline_state
-                                .stencil
-                                .map_or(0, |state| state.reference),
-                        ),
+                        (target.stencil_clear, target.pipeline_state),
                     );
                     self.stats.scene_capture_stencil_copies += u64::from(copied);
+                    self.stats.scene_capture_stencil_reuses += u64::from(pass.read_only);
                     pass
                 });
                 let mut path = owner.path.to_vec();
@@ -1758,37 +1914,100 @@ impl SceneRenderer {
                     mask: attachments,
                     combined: !target.geometry,
                 });
-                self.draw_target(
-                    &scene,
-                    GpuPaintContext {
-                        paint,
+                let need_input_draw = !direct_effect_input;
+                let target_view = if need_input_draw && stage.effects.is_some() {
+                    Attachment::get(
+                        &mut self.capture_effect_input,
                         device,
-                        encoder: &mut *encoder,
-                        target: &target_view,
-                        size: target.size,
-                        format: target_view.texture().format(),
-                    },
-                    queue,
-                    &path,
-                    Some(target.camera),
-                    DrawTarget::ColorCapture {
-                        cubes,
-                        inputs: &inputs,
-                        geometry,
-                        renderables: target.renderables,
-                        override_material: stage.override_material.as_ref(),
-                        augment: stage.augment.as_ref(),
-                        pipeline_state: target.pipeline_state,
-                        region: target.region,
-                        depth_clear: target.depth_clear,
-                        stencil: stencil.as_ref(),
-                        composite: CompositeInput::from_reads(
-                            &stage.composition,
-                            target.raster_camera(),
-                            &inputs,
-                        ),
-                    },
-                );
+                        target.size,
+                        output_view.texture().format(),
+                        1,
+                        true,
+                    )
+                    .clone()
+                } else {
+                    output_view.clone()
+                };
+                if need_input_draw {
+                    let redraw = std::cell::Cell::new(false);
+                    self.draw_target(
+                        &scene,
+                        GpuPaintContext {
+                            paint,
+                            device,
+                            encoder: &mut *encoder,
+                            target: &target_view,
+                            size: target.size,
+                            format: target_view.texture().format(),
+                        },
+                        queue,
+                        &path,
+                        Some(target.camera),
+                        DrawTarget::ColorCapture {
+                            cubes,
+                            inputs: &inputs,
+                            geometry,
+                            renderables: target.renderables,
+                            override_material: stage.override_material.as_ref(),
+                            augment: stage.augment.as_ref(),
+                            pipeline_state: target.pipeline_state,
+                            region: target.region,
+                            depth_clear: target.depth_clear,
+                            stencil: stencil.as_ref(),
+                            composite: CompositeInput::from_reads(
+                                &stage.composition,
+                                target.raster_camera(),
+                                &inputs,
+                            ),
+                            extension: (!extensions.is_empty()).then_some(CaptureExtension {
+                                extensions: &extensions,
+                                owner: capture_owner,
+                                revision: stage.extension_revision,
+                                redraw: &redraw,
+                            }),
+                        },
+                    );
+                    if redraw.get() {
+                        self.extension_redraws.request(capture_owner, node);
+                    }
+                }
+                if let Some(effects) = &stage.effects {
+                    let source = if need_input_draw {
+                        &target_view
+                    } else if let Some(input) = stage
+                        .composition
+                        .color
+                        .as_ref()
+                        .and_then(|read| inputs.get(read))
+                    {
+                        &input.view
+                    } else {
+                        self.postprocess.transparent_source(device)
+                    }
+                    .clone();
+                    let (work, resolved) = self.postprocess.capture_effects(
+                        &mut GpuPaintContext {
+                            paint,
+                            device,
+                            encoder: &mut *encoder,
+                            target: &output_view,
+                            size: target.size,
+                            format: output_view.texture().format(),
+                        },
+                        &source,
+                        effects,
+                        capture_owner,
+                        (queue, &self.item_textures, Some(&inputs)),
+                    );
+                    self.stats.scene_capture_effect_passes += work.passes;
+                    self.stats.scene_capture_effect_resolves += u64::from(resolved);
+                    self.stats.custom_effect_passes += work.passes;
+                    self.stats.custom_effect_pipelines += work.pipelines;
+                    self.stats.custom_effect_pixels += work.pixels;
+                    self.stats.custom_effect_target_allocations += work.allocations;
+                    self.stats.custom_effect_history_allocations += work.history_allocations;
+                    self.stats.custom_effect_bytes_allocated += work.allocated_bytes;
+                }
                 if let Some(levels) = work.views[CaptureAttachment::Color.index()]
                     .as_ref()
                     .and_then(|color| color.mip_views.as_deref())
@@ -1815,6 +2034,57 @@ impl SceneRenderer {
                 }
             }
         }
+        self.animated_capture_history |= animated;
+        animated
+    }
+
+    pub(super) fn prepare_capture_exports(
+        &mut self,
+        node: &Node,
+        (device, queue, encoder): (&wgpu::Device, &wgpu::Queue, &mut wgpu::CommandEncoder),
+        (owner, size, camera, paint): (
+            effect_history::Owner<'_>,
+            [u32; 2],
+            Option<SceneCamera>,
+            crate::PaintContext<'_>,
+        ),
+        reflections: &mut ReflectionFrame,
+        additional: &BTreeSet<CaptureRead>,
+    ) -> CaptureViews {
+        let captures = &mut reflections.captures;
+        let mut plan = captures.plan.take().unwrap_or_else(|| {
+            CapturePlan::for_view(
+                node,
+                (
+                    device,
+                    self.postprocess.effects.formats,
+                    &self.item_textures,
+                ),
+                size,
+                camera,
+                additional,
+            )
+        });
+        let stages = plan.take_dependencies(additional);
+        captures.record_extensions(&stages);
+        captures.animated_history |= self.draw_color_captures(
+            node,
+            CaptureContext {
+                device,
+                queue,
+                encoder,
+                owner,
+                paint,
+            },
+            (!node.scene_internal_passes_disabled()).then_some(reflections.cubes.as_slice()),
+            stages,
+            &mut captures.ready,
+        );
+        captures.plan = Some(plan);
+        additional
+            .iter()
+            .filter_map(|read| Some((read.clone(), captures.ready.get(read)?.clone())))
+            .collect()
     }
 
     pub(super) fn capture_reflections(
@@ -1824,6 +2094,7 @@ impl SceneRenderer {
         (owner, texture_size): (effect_history::Owner<'_>, [u32; 2]),
         camera: SceneCamera,
         paint: crate::PaintContext<'_>,
+        additional: &BTreeSet<CaptureRead>,
     ) -> ReflectionFrame {
         let path = owner.path;
         let (Some(Value::SceneObjects(model)), Some(Value::SceneReflections(probes))) = (
@@ -1834,7 +2105,7 @@ impl SceneRenderer {
         };
         let geometry = model.render_geometry(
             &camera,
-            f64::from(node.length("lod-fade-width").unwrap_or_default()),
+            xrack_runtime::scene3d::SceneLodFade::from_node(node),
         );
         let scene = self.scene.get_or_insert_with(|| {
             SceneGpu::new(
@@ -1908,17 +2179,23 @@ impl SceneRenderer {
         let roots: BTreeSet<_> = feed_names.iter().flatten().cloned().collect();
         let mut captures = PreparedCaptures::default();
         if !roots.is_empty() {
+            let requested: BTreeSet<_> = roots.union(additional).cloned().collect();
             let mut plan = CapturePlan::for_view(
                 node,
-                (device, self.postprocess.effects.formats),
+                (
+                    device,
+                    self.postprocess.effects.formats,
+                    &self.item_textures,
+                ),
                 texture_size,
                 Some(camera),
-                &roots,
+                &requested,
             );
             let upstream = plan.take_dependencies(&roots);
+            captures.record_extensions(&upstream);
             // Probe inputs precede scene-derived cubemaps. Static environment
             // inputs remain available without recursively reading the probes.
-            self.draw_color_captures(
+            captures.animated_history |= self.draw_color_captures(
                 node,
                 CaptureContext {
                     device,
@@ -1966,7 +2243,6 @@ impl SceneRenderer {
                     scene: &source,
                     feeds: &feeds,
                     items: &item_inputs[index],
-                    item_revision: self.item_texture_revision,
                 },
                 (owner, index, layers),
                 probe,
@@ -1978,9 +2254,20 @@ impl SceneRenderer {
                 let particle_camera = (!step.faces.is_empty())
                     .then(|| SceneCamera::reflection_face(step.cube.position, 0, layers))
                     .flatten();
+                let lod = particle_camera.as_ref().and_then(|camera| {
+                    match step.scene.properties.get("model") {
+                        Some(Value::SceneObjects(model)) if model.has_subtree_lods() => {
+                            Some(model.render_geometry(
+                                camera,
+                                xrack_runtime::scene3d::SceneLodFade::from_node(&step.scene),
+                            ))
+                        }
+                        _ => None,
+                    }
+                });
                 let particle_draw = particle_camera
                     .as_ref()
-                    .and_then(|camera| ParticleDraw::sample(&step.scene, camera));
+                    .and_then(|camera| ParticleDraw::sample(&step.scene, camera, lod.as_deref()));
                 let mut particle_batches =
                     particle_draw
                         .as_ref()
@@ -1991,7 +2278,7 @@ impl SceneRenderer {
                             let batches = self.particles.prepare(
                                 draw,
                                 (device, queue, encoder),
-                                (camera.layer_mask(), None),
+                                (camera.layer_mask(), None, lod.as_deref()),
                                 (weighted, step.scene.boolean("shadows", false)),
                             );
                             self.stats.particle_reflection_instances += batches
@@ -2163,6 +2450,18 @@ impl SceneRenderer {
             depth_clear
         };
         let offscreen = !matches!(kind, DrawTarget::Viewport { .. });
+        let viewport_extensions = if !offscreen && inline_origin.is_none() {
+            extensions::ViewExtensions::for_names(node.strings("render-extensions"))
+        } else {
+            extensions::ViewExtensions::default()
+        };
+        let extensions = match kind {
+            DrawTarget::ColorCapture {
+                extension: Some(extension),
+                ..
+            } => extension.extensions,
+            _ => &viewport_extensions,
+        };
         let requested_raster = if !offscreen && camera.is_some() {
             supersampling::extent(
                 ctx.device,
@@ -2203,7 +2502,7 @@ impl SceneRenderer {
             let a = f64::from(color.0 as u8) / 255.0;
             wgpu::Color { r, g, b, a }
         });
-        let prepare_pass = |pass: &mut wgpu::RenderPass<'_>| {
+        let prepare_pass = |pass: &mut RecordedRenderPass<'_>| {
             if let Some(stencil) = stencil {
                 stencil.set_reference(pass);
             }
@@ -2222,9 +2521,9 @@ impl SceneRenderer {
                     retain_display,
                     ..
                 } => {
-                    let composite = camera
-                        .filter(|_| !region.is_empty())
-                        .and_then(|camera| CompositeInput::from_node(node, camera, captures));
+                    let composite = camera.filter(|_| !region.is_empty()).and_then(|camera| {
+                        CompositeInput::from_node(node, camera, captures, &self.item_textures)
+                    });
                     (
                         cubes,
                         sample,
@@ -2267,7 +2566,7 @@ impl SceneRenderer {
                 .map(|(model, camera)| {
                     let geometry = model.render_geometry(
                         camera,
-                        f64::from(node.length("lod-fade-width").unwrap_or_default()),
+                        xrack_runtime::scene3d::SceneLodFade::from_node(node),
                     );
                     match override_material {
                         Some(material) => geometry.with_capture_material(
@@ -2279,6 +2578,16 @@ impl SceneRenderer {
                     }
                 })
         };
+        let lod_geometry = model
+            .filter(|model| !region.is_empty() && geometry.is_none() && model.has_subtree_lods())
+            .zip(camera.as_ref())
+            .map(|(model, camera)| {
+                model.render_geometry(
+                    camera,
+                    xrack_runtime::scene3d::SceneLodFade::from_node(node),
+                )
+            });
+        let selection = geometry.as_deref().or(lod_geometry.as_deref());
         let lod_fade = geometry.as_ref().is_some_and(|geometry| geometry.lod_fade);
         let objects = geometry
             .as_ref()
@@ -2320,25 +2629,49 @@ impl SceneRenderer {
             .distance_filtered_instances
             .saturating_add((layer_count - eligible_count) as u64);
         let has_geometry = eligible_count != 0;
+        let particle_sample_start = (!offscreen
+            && self
+                .viewport_collector
+                .particles
+                .as_ref()
+                .is_some_and(|stats| stats.budget != 0))
+        .then(std::time::Instant::now);
         let particle_draw = camera
             .as_ref()
             .filter(|_| !reflection && !region.is_empty())
             .and_then(|camera| {
-                ParticleDraw::sample_with_capture_material(
-                    node,
-                    camera,
-                    source_filter,
-                    override_material,
-                )
+                if offscreen {
+                    ParticleDraw::sample_with_capture_material(
+                        node,
+                        camera,
+                        selection,
+                        source_filter,
+                        override_material,
+                    )
+                } else {
+                    let work = self
+                        .viewport_collector
+                        .particles
+                        .as_mut()
+                        .map(|stats| stats.emitters.as_mut_slice())
+                        .unwrap_or_default();
+                    ParticleDraw::sample_viewport(node, camera, selection, work)
+                }
             });
+        let particle_sampling = particle_sample_start
+            .zip(particle_draw.as_ref())
+            .map(|(start, _)| start.elapsed());
         let particles = captured_particles
             .map(|particles| particles.draw)
             .or(particle_draw.as_ref());
         let has_particles = particles.is_some();
         let has_model_particles =
             particles.is_some_and(|draw| draw.model_meshes().next().is_some());
-        let has_drawables =
-            has_geometry || has_particles || composite.is_some() || ground_grid.is_some();
+        let has_drawables = has_geometry
+            || has_particles
+            || composite.is_some()
+            || ground_grid.is_some()
+            || !extensions.is_empty();
         self.stats.lod_objects = self.stats.lod_objects.saturating_add(
             geometry
                 .as_ref()
@@ -2358,6 +2691,10 @@ impl SceneRenderer {
             a: alpha,
         };
         let environment = EnvironmentInput::from_node(node);
+        let has_material_probes = geometry
+            .as_ref()
+            .is_some_and(|geometry| !geometry.material_probe_rows().is_empty())
+            || particles.is_some_and(|draw| draw.model_meshes().any(Mesh3D::has_material_probe));
         let sky = (!debug_material)
             .then(|| SkyboxInput::from_node(node, environment.as_ref()))
             .flatten();
@@ -2365,7 +2702,7 @@ impl SceneRenderer {
         let fog_volumes = if debug_material {
             Vec::new()
         } else {
-            volumetric_fog::prepare(node, camera.as_ref())
+            volumetric_fog::prepare(node, camera.as_ref(), model.map(Arc::as_ref), selection)
         };
         let fog_background = !fog_volumes.is_empty();
 
@@ -2389,7 +2726,10 @@ impl SceneRenderer {
             PostSettings::from_node(
                 node,
                 camera.is_some()
-                    && (environment.is_some() || skybox || probes.is_some() && has_geometry),
+                    && (environment.is_some()
+                        || skybox
+                        || has_material_probes
+                        || probes.is_some() && has_geometry),
                 has_geometry || has_model_particles,
                 composite_alpha,
             )
@@ -2397,8 +2737,8 @@ impl SceneRenderer {
         if !offscreen && matches!(ctx.format, HDR_FORMAT | wgpu::TextureFormat::Rgba32Float) {
             post.require_linear_intermediate();
         }
-        let retain_depth =
-            !offscreen && (debug_probes || post.focus.is_some() || post.needs_effect_depth());
+        let retain_depth = extensions.needs_depth()
+            || !offscreen && (debug_probes || post.focus.is_some() || post.needs_effect_depth());
         let raster_size =
             if (has_drawables || skybox || fog_background) && (offscreen || !region.is_empty()) {
                 requested_raster
@@ -2470,7 +2810,7 @@ impl SceneRenderer {
                 (
                     Some(clear),
                     wgpu::LoadOp::Clear(depth_clear),
-                    stencil.map(|pass| pass.operations(true)),
+                    stencil.and_then(|pass| pass.operations(true)),
                 ),
                 false,
             );
@@ -2488,6 +2828,37 @@ impl SceneRenderer {
         let clip_offset = sample.map_or([0.0; 2], |sample| sample.clip_offset(raster_size));
         let culling_camera = sample.map_or(camera, |_| camera.with_clip_offset(clip_offset));
         let raster_camera = region.camera(culling_camera);
+        let extensions = match kind {
+            DrawTarget::Viewport {
+                extension_redraw: Some(redraw),
+                ..
+            } => extensions.begin(
+                (
+                    node.element_id(),
+                    None,
+                    node.int("render-extension-revision").unwrap_or(0),
+                ),
+                (raster_camera, raster_size, region),
+                &mut ctx,
+                queue,
+                redraw,
+            ),
+            DrawTarget::ColorCapture {
+                extension: Some(extension),
+                ..
+            } => extensions.begin(
+                (
+                    extension.owner.id,
+                    extension.owner.capture,
+                    extension.revision,
+                ),
+                (raster_camera, raster_size, region),
+                &mut ctx,
+                queue,
+                extension.redraw,
+            ),
+            _ => None,
+        };
         let multisampling = !supersampled
             && (has_drawables || fog_background)
             && node.boolean("multisampling", false);
@@ -2513,10 +2884,8 @@ impl SceneRenderer {
         scene.pipelines.capture_augment = augment.map(|augment| augment.source.clone());
         if let DrawTarget::Reflection(_, _, Some(items)) = kind {
             scene.meshes.materials.items.clone_from(&items.views);
-            scene.meshes.item_texture_revision = items.revision;
         } else {
             scene.meshes.materials.items.clone_from(&self.item_textures);
-            scene.meshes.item_texture_revision = self.item_texture_revision;
         }
         if let Some(captures) = captures {
             scene.meshes.materials.captures.clone_from(captures);
@@ -2558,6 +2927,17 @@ impl SceneRenderer {
             .or_else(|| eligibility.clone());
         let all = SceneVisibility::all(object_count);
         let visibility = culled.as_deref().unwrap_or(&all);
+        let material_meshes = geometry
+            .as_ref()
+            .into_iter()
+            .flat_map(|geometry| {
+                geometry.material_probe_rows().iter().filter_map(|&row| {
+                    visibility
+                        .contains(row)
+                        .then(|| &geometry.objects()[row as usize].mesh)
+                })
+            })
+            .chain(particles.into_iter().flat_map(|draw| draw.model_meshes()));
         let has_custom_blend = particles.is_some_and(ParticleDraw::has_custom_blend);
         let visible_transparency = renderables.includes(true)
             && instances
@@ -2670,7 +3050,8 @@ impl SceneRenderer {
                 effects.indirect.is_some(),
             )
         });
-        let lights = LightSet::from_node(node, model.map(Arc::as_ref), camera.layer_mask());
+        let lights =
+            LightSet::from_node(node, model.map(Arc::as_ref), selection, camera.layer_mask());
         let scattering = volumetric_fog::Scattering::for_view(
             node,
             fog_background,
@@ -2880,6 +3261,7 @@ impl SceneRenderer {
                 || environment
                     .as_ref()
                     .is_some_and(EnvironmentInput::contributes_light)
+                || has_material_probes && EnvironmentInput::probe_controls(node).0 > 0.0
                 || probe_slots.is_some())
                 && instances
                     .as_ref()
@@ -2929,19 +3311,25 @@ impl SceneRenderer {
             (particles.batches, particles.view)
         } else {
             viewport_particles = if let Some(draw) = particle_draw.as_ref() {
+                let particle_prepare_start = particle_sampling.map(|_| std::time::Instant::now());
                 let batches = self.particles.prepare(
                     draw,
                     (ctx.device, queue, ctx.encoder),
-                    (raster_camera.layer_mask(), viewport_particle_view.as_ref()),
+                    (
+                        raster_camera.layer_mask(),
+                        viewport_particle_view.as_ref(),
+                        selection,
+                    ),
                     (weighted, node.boolean("shadows", false)),
                 );
                 self.stats.particle_draws += (batches.direct.len() + batches.weighted.len()) as u64;
-                self.stats.particle_instances += batches
+                let sprites = batches
                     .direct
                     .iter()
                     .chain(&batches.weighted)
-                    .map(|batch| u64::from(batch.instances))
-                    .sum::<u64>();
+                    .map(|batch| batch.instances)
+                    .sum::<u32>();
+                self.stats.particle_instances += u64::from(sprites);
                 self.stats.particle_sort_dispatches = self.particles.sort_dispatches();
                 self.stats.particle_texture_uploads = self.particles.texture_uploads();
                 self.stats.particle_lighting_uploads = self.particles.lighting_uploads();
@@ -2958,18 +3346,23 @@ impl SceneRenderer {
                     .chain(&batches.weighted)
                     .map(|batch| batch.trail_segments())
                     .sum::<u64>();
-                self.stats.particle_model_instances += batches
-                    .models
-                    .iter()
-                    .map(|batch| u64::from(batch.count))
-                    .sum::<u64>();
+                let models = batches.models.iter().map(|batch| batch.count).sum::<u32>();
+                self.stats.particle_model_instances += u64::from(models);
+                if let Some((sampling, start)) = particle_sampling.zip(particle_prepare_start)
+                    && let Some(stats) = self.viewport_collector.particles.as_mut()
+                {
+                    stats.candidates = draw.candidates;
+                    stats.submitted = sprites + models;
+                    stats.cpu_prepare_micros =
+                        u64::try_from((sampling + start.elapsed()).as_micros()).unwrap_or(u64::MAX);
+                }
                 batches
             } else {
                 Default::default()
             };
             (&viewport_particles, viewport_particle_view.as_ref())
         };
-        let mut draw_particles = |pass: &mut wgpu::RenderPass<'_>, accumulation, scene_depth| {
+        let mut draw_particles = |pass: &mut RecordedRenderPass<'_>, accumulation, scene_depth| {
             let Some(view) = particle_view else {
                 return;
             };
@@ -3190,7 +3583,8 @@ impl SceneRenderer {
                             visibility: culled.as_ref(),
                             objects,
                             deformation: &deformations,
-                            item_revision: scene.meshes.item_texture_revision,
+                            items: &scene.meshes.materials.items,
+                            renderables,
                         },
                         raster_camera,
                         settings,
@@ -3470,6 +3864,11 @@ impl SceneRenderer {
             .as_deref()
             .zip(local_bindings.as_deref())
             .map(|(slots, bindings)| LocalReflections { slots, bindings });
+        let material_probes = scene.environment.material_probes(
+            (ctx.device, queue, ctx.encoder),
+            node,
+            material_meshes,
+        );
         let panoramas = MaterialReflections::new(
             ctx.device,
             scene.pipelines.panorama.clone(),
@@ -3479,6 +3878,7 @@ impl SceneRenderer {
             fallback: &environment_bindings,
             local: local.as_ref(),
             material: &panoramas,
+            probes: &material_probes,
         };
         let global_reflections = ColorEnvironments {
             local: None,
@@ -3497,7 +3897,7 @@ impl SceneRenderer {
                 named_geometry: true,
                 ..output
             };
-            if let Some(composite) = composite.filter(|_| named.combined) {
+            if let Some(composite) = composite {
                 self.composite_inputs
                     .draw(ctx.device, &mut pass, composite, capture, clip_offset);
                 self.stats.scene_capture_composite_draws += 1;
@@ -3588,7 +3988,7 @@ impl SceneRenderer {
                 );
             }
         }
-        let draw_direct_models = |pass: &mut wgpu::RenderPass<'_>,
+        let draw_direct_models = |pass: &mut RecordedRenderPass<'_>,
                                   meshes: (&mut MeshCache, &mut Pipelines),
                                   globals: &wgpu::BindGroup,
                                   stats: &mut SceneDrawStats| {
@@ -3677,7 +4077,7 @@ impl SceneRenderer {
                     (
                         inline_origin.is_none().then_some(clear),
                         depth_load,
-                        stencil.map(|pass| pass.operations(true)),
+                        stencil.and_then(|pass| pass.operations(true)),
                     ),
                     capturing,
                 ),
@@ -3729,6 +4129,25 @@ impl SceneRenderer {
         }
         if offscreen {
             prepare_pass(&mut pass);
+        }
+        if let Some(extensions) = extensions
+            .as_ref()
+            .filter(|extensions| extensions.has_pre_color())
+        {
+            let single = [opaque_output.format()];
+            let multiple = surfaces.as_ref().map(|surfaces| surfaces.color_formats());
+            extensions.render_pre_color(
+                &mut pass,
+                (ctx.device, queue),
+                multiple
+                    .as_ref()
+                    .map_or(single.as_slice(), |formats| formats.as_slice()),
+                (opaque_output.depth_format(), opaque_output.samples()),
+            );
+            // Extension pipelines can replace the bindings and raster state.
+            prepare_pass(&mut pass);
+            pass.set_bind_group(0, &bind_group, &[]);
+            pass.set_bind_group(2, &environment_bindings, &[]);
         }
         draw_model_particles(
             global_reflections,
@@ -3835,7 +4254,7 @@ impl SceneRenderer {
                 (
                     None,
                     wgpu::LoadOp::Load,
-                    stencil.map(|pass| pass.operations(false)),
+                    stencil.and_then(|pass| pass.operations(false)),
                 ),
                 false,
             );
@@ -3885,7 +4304,7 @@ impl SceneRenderer {
                     (
                         None,
                         wgpu::LoadOp::Load,
-                        stencil.map(|pass| pass.operations(false)),
+                        stencil.and_then(|pass| pass.operations(false)),
                     ),
                     false,
                 );
@@ -3945,7 +4364,7 @@ impl SceneRenderer {
                     (
                         None,
                         wgpu::LoadOp::Load,
-                        stencil.map(|pass| pass.operations(false)),
+                        stencil.and_then(|pass| pass.operations(false)),
                     ),
                     false,
                 );
@@ -4001,7 +4420,7 @@ impl SceneRenderer {
             let mut pass = transparency.accumulate(
                 ctx.encoder,
                 retain_depth,
-                stencil.map(|pass| pass.operations(false)),
+                stencil.and_then(|pass| pass.operations(false)),
             );
             prepare_pass(&mut pass);
             let transparency_group = linked_group.as_ref().unwrap_or(resumed_group);
@@ -4044,6 +4463,9 @@ impl SceneRenderer {
             self.stats.linked_transparency_composites += u64::from(linked_frame.is_some());
             self.stats.transparency_composites =
                 self.stats.transparency_composites.saturating_add(1);
+        }
+        if let Some(extensions) = extensions {
+            extensions.render(&mut ctx, queue, (target, output.format()), depth);
         }
         let motion = motion_history.and_then(|history| {
             let mut history = history.borrow_mut();
@@ -4180,12 +4602,6 @@ impl SceneRenderer {
             .stats
             .bloom_target_allocations
             .saturating_add(work.bloom_target_allocations);
-        self.stats.lens_flare_passes += work.lens_flare_passes;
-        self.stats.lens_flare_pixels += work.lens_flare_pixels;
-        self.stats.lens_flare_highlight_passes += work.lens_flare_highlight_passes;
-        self.stats.lens_flare_shared_highlights += work.lens_flare_shared_highlights;
-        self.stats.lens_flare_image_uploads += work.lens_flare_image_uploads;
-        self.stats.lens_flare_target_allocations += work.lens_flare_target_allocations;
         if work.focus_filtered_pixels != 0 {
             self.stats.depth_of_field_passes = self.stats.depth_of_field_passes.saturating_add(3);
             self.stats.depth_of_field_pixels = self
@@ -4202,16 +4618,23 @@ impl SceneRenderer {
         ctx: &mut GpuPaintContext<'_>,
         queue: &wgpu::Queue,
         frame: &DisplayFrame,
-    ) {
+    ) -> Option<Rc<DisplayFrame>> {
         let settings = PostSettings::for_retained(node, frame);
-        let work = self
+        let (work, prepared) = self
             .postprocess
-            .render_display(ctx, queue, frame, &settings);
+            .reprocess_display(ctx, queue, frame, &settings);
         self.record_display_work(&settings, &work);
         self.stats.display_input_cache_hits += 1;
+        prepared
     }
 
     fn record_display_work(&mut self, settings: &PostSettings<'_>, work: &PostStats) {
+        self.stats.lens_flare_passes += work.flare.passes;
+        self.stats.lens_flare_pixels += work.flare.pixels;
+        self.stats.lens_flare_highlight_passes += work.flare.highlight_passes;
+        self.stats.lens_flare_shared_highlights += work.flare.shared_highlights;
+        self.stats.lens_flare_image_uploads += work.flare.uploads;
+        self.stats.lens_flare_target_allocations += work.flare.allocations;
         self.stats.fxaa_passes += work.fxaa_passes;
         self.stats.fxaa_pixels += work.fxaa_pixels;
         self.stats.fxaa_input_allocations += work.fxaa_input_allocations;
@@ -4254,7 +4677,7 @@ struct MeshColorDraws<'a> {
 impl MeshColorDraws<'_> {
     fn bind_instances(
         &self,
-        pass: &mut wgpu::RenderPass<'_>,
+        pass: &mut RecordedRenderPass<'_>,
         active: &mut Option<(bool, u32)>,
         draw: &instances::ColorDraw,
     ) {
@@ -4382,7 +4805,7 @@ impl MeshColorDraws<'_> {
         &self,
         (meshes, pipelines): (&mut MeshCache, &mut Pipelines),
         (device, queue): (&wgpu::Device, &wgpu::Queue),
-        pass: &mut wgpu::RenderPass<'_>,
+        pass: &mut RecordedRenderPass<'_>,
         stats: &mut SceneDrawStats,
         output: ColorOutput,
         (reflections, lightmaps): (ColorEnvironments<'_>, Option<&LightmapBindings<'_>>),
@@ -4454,7 +4877,7 @@ impl MeshColorDraws<'_> {
                     pass,
                     &mut active_environment,
                     Some(draw.source),
-                    part.material.reflection_map.as_ref(),
+                    &part.material,
                 );
                 draw_part(
                     device,
@@ -4481,7 +4904,7 @@ impl MeshColorDraws<'_> {
         &self,
         (meshes, pipelines): (&mut MeshCache, &mut Pipelines),
         (device, queue): (&wgpu::Device, &wgpu::Queue),
-        pass: &mut wgpu::RenderPass<'_>,
+        pass: &mut RecordedRenderPass<'_>,
         stats: &mut SceneDrawStats,
         output: ColorOutput,
         camera: &SceneCamera,
@@ -4540,7 +4963,7 @@ impl MeshColorDraws<'_> {
                 pass,
                 &mut active_environment,
                 Some(draw.instance),
-                part.material.reflection_map.as_ref(),
+                &part.material,
             );
             draw_part(
                 device,
@@ -4613,7 +5036,7 @@ fn receives_occlusion(mesh: &Mesh3D) -> bool {
         })
 }
 
-fn set_inline_rect(pass: &mut wgpu::RenderPass<'_>, [x, y]: [u32; 2], [w, h]: [u32; 2]) {
+fn set_inline_rect(pass: &mut RecordedRenderPass<'_>, [x, y]: [u32; 2], [w, h]: [u32; 2]) {
     pass.set_viewport(x as f32, y as f32, w as f32, h as f32, 0.0, 1.0);
     pass.set_scissor_rect(x, y, w, h);
 }
@@ -4630,7 +5053,7 @@ fn viewport_pass<'a>(
         Option<wgpu::Operations<u32>>,
     ),
     keep_multisampled: bool,
-) -> wgpu::RenderPass<'a> {
+) -> RecordedRenderPass<'a> {
     crate::viewport_gpu_timing::render_pass(
         encoder,
         &wgpu::RenderPassDescriptor {
@@ -4670,7 +5093,7 @@ fn draw_model_particles(
     (batches, zero_data): (&[ModelParticleBatch], &wgpu::Buffer),
     (meshes, pipelines): (&mut MeshCache, &mut Pipelines),
     (device, queue): (&wgpu::Device, &wgpu::Queue),
-    pass: &mut wgpu::RenderPass<'_>,
+    pass: &mut RecordedRenderPass<'_>,
     stats: &mut SceneDrawStats,
     output: ColorOutput,
 ) {
@@ -4716,12 +5139,7 @@ fn draw_model_particles(
                     stats.submit(&range, &part.vertices);
                     stats.particle_model_draws += 1;
                 }
-                reflections.bind(
-                    pass,
-                    &mut active_environment,
-                    None,
-                    part.material.reflection_map.as_ref(),
-                );
+                reflections.bind(pass, &mut active_environment, None, &part.material);
                 draw_part(
                     device,
                     pipelines,
@@ -4753,7 +5171,7 @@ struct MeshPipelineKey {
 fn draw_part(
     device: &wgpu::Device,
     pipelines: &mut Pipelines,
-    pass: &mut wgpu::RenderPass<'_>,
+    pass: &mut RecordedRenderPass<'_>,
     active: &mut Option<MeshPipelineKey>,
     (mesh, part): (&MeshBuffer, &GpuPart),
     (instances, deformation): (Range<u32>, Option<&DeformationBinding>),
@@ -5015,16 +5433,6 @@ fn mesh_buffer(
     }
 }
 
-fn mesh_samples_item_alpha(mesh: &Mesh3D) -> bool {
-    mesh.uses_base_items()
-        && mesh.materials().iter().any(|material| {
-            material.base_item.is_some()
-                && material
-                    .depth_coverage()
-                    .is_some_and(|coverage| coverage.samples_alpha())
-        })
-}
-
 pub(super) fn prepare_inline_geometry(
     node: &Node,
     camera: &SceneCamera,
@@ -5037,6 +5445,8 @@ pub(super) fn prepare_inline_geometry(
             | wgpu::TextureFormat::Rgba8UnormSrgb
             | wgpu::TextureFormat::Bgra8UnormSrgb
     ) || background(node).0 as u8 != 255
+        || composite_input::viewport_sources(node).next().is_some()
+        || !node.strings("render-extensions").is_empty()
         || [
             "multisampling",
             "cache-rendering",
@@ -5053,7 +5463,7 @@ pub(super) fn prepare_inline_geometry(
         || node.properties.contains_key("__xr-physics-debug-lines")
         || shadow_debug::Settings::from_node(node).active()
         || matches!(node.properties.get("scene-captures"), Some(Value::SceneCaptures(captures)) if !captures.is_empty())
-        || matches!(node.properties.get("particle-emitters"), Some(Value::SceneParticleEmitters(emitters)) if !emitters.is_empty())
+        || particles::has_active_emitters(node)
         || matches!(node.properties.get("fog-volumes"), Some(Value::SceneFogVolumes(volumes)) if !volumes.is_empty())
     {
         return None;
@@ -5070,9 +5480,10 @@ pub(super) fn prepare_inline_geometry(
     };
     let geometry = model.render_geometry(
         camera,
-        f64::from(node.length("lod-fade-width").unwrap_or_default()),
+        xrack_runtime::scene3d::SceneLodFade::from_node(node),
     );
     (!geometry.lod_fade
+        && geometry.material_probe_rows().is_empty()
         && geometry.objects().iter().all(|object| {
             let mesh = &object.mesh;
             mesh.transmission_blur().is_none()

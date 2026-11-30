@@ -1,0 +1,95 @@
+struct ProbeFinish {
+    enabled: bool, slot: string, light-probe: string,
+    metalness: float, roughness: float, alpha-mode: string,
+}
+struct ProbeSlots { surface: ProbeFinish }
+struct ProbeActor {
+    id: string, mesh: string, x: float, y: float, z: float,
+    scale-x: float, scale-y: float, scale-z: float, yaw: float, pitch: float, roll: float,
+    color: color, material: ProbeFinish, material-slots: ProbeSlots, camera-kind: string,
+}
+struct ProbeLamp {
+    kind: string, x: float, y: float, z: float, yaw: float, elevation: float,
+    intensity: float, color: color, range: float, inner-angle: float, outer-angle: float,
+}
+struct LocalProbe {
+    source: string, position: point3d, box-size: vector3d, visible: bool,
+}
+
+export component MaterialProbeDemo inherits Window {
+    title: "XRack · Material light probes";
+    width: 420px;
+    height: 264px;
+    background: #162235;
+
+    in-out property <bool> overrides: true;
+    in-out property <bool> swapped: false;
+    in-out property <bool> global-probe: true;
+    in-out property <bool> local-probe: false;
+    in-out property <bool> transparent: false;
+    in-out property <float> intensity: 1;
+    in-out property <float> horizon: 0;
+
+    property <string> blue: @environment-url("models/probe-blue.hdr");
+    property <string> amber: @environment-url("models/probe-amber.hdr");
+    property <ProbeFinish> finish <- ProbeFinish {
+        enabled: true, slot: "#0", light-probe: "",
+        metalness: 0, roughness: 0.7, alpha-mode: root.transparent ? "blend" : "opaque",
+    };
+    property <ProbeActor> base <- ProbeActor {
+        id: "", mesh: "primitive:sphere", x: 0, y: 0, z: 0,
+        scale-x: 0.88, scale-y: 0.88, scale-z: 0.88, yaw: 0, pitch: 0, roll: 0, color: #fff,
+        material: root.finish, material-slots: ProbeSlots { surface: ProbeFinish {
+            enabled: false, ..root.finish
+        } }, camera-kind: "",
+    };
+    SceneView3D {
+        width: 420px;
+        height: 192px;
+        camera: "eye";
+        scene-background: #232e40;
+        ambient-intensity: 0;
+        scene-hdr: true;
+        cache-rendering: true;
+        environment <- root.global-probe ? root.blue : "";
+        environment-intensity <- root.intensity;
+        environment-horizon <- root.horizon;
+        lights <- [ProbeLamp {
+            kind: "directional", x: 0, y: 0, z: 0, yaw: 0, elevation: 0,
+            intensity: 0, color: #fff, range: 0, inner-angle: 0, outer-angle: 0,
+        }];
+        model <- [
+            ProbeActor { id: "eye", mesh: "", z: 6.3, camera-kind: "perspective", ..root.base },
+            ProbeActor {
+                id: "matte", x: -1.3, material: ProbeFinish {
+                    light-probe: root.overrides ? (root.swapped ? root.blue : root.amber) : "",
+                    ..root.finish
+                }, ..root.base
+            },
+            ProbeActor {
+                id: "metal", x: 1.3,
+                material: ProbeFinish { light-probe: root.amber, metalness: 1, roughness: 0.24, ..root.finish },
+                material-slots: ProbeSlots { surface: ProbeFinish {
+                    light-probe: root.overrides ? (root.swapped ? root.amber : root.blue) : "",
+                    metalness: 1, roughness: 0.24, ..root.finish
+                } }, ..root.base
+            },
+        ];
+        reflection-probes <- [LocalProbe {
+            source: root.blue, position: Point3D.new(1.3, 0, 0),
+            box-size: Vector3D.new(2.0, 4.0, 4.0), visible: root.local-probe,
+        }];
+    }
+    HorizontalLayout {
+        x: 10px; y: 199px; width: 400px; height: 24px; spacing: 12px;
+        CheckBox { text: "Material"; checked <-> root.overrides; }
+        CheckBox { text: "Swap"; checked <-> root.swapped; }
+        CheckBox { text: "Local probe"; checked <-> root.local-probe; }
+        CheckBox { text: "Global"; checked <-> root.global-probe; }
+    }
+    Label { x: 12px; y: 229px; height: 28px; text: "Horizon"; }
+    Slider {
+        x: 96px; y: 228px; width: 313px; height: 28px;
+        minimum: 0; maximum: 1; value <-> root.horizon;
+    }
+}

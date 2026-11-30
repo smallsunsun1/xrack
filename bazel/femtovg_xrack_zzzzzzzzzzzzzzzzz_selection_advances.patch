@@ -1,0 +1,44 @@
+diff --git a/src/text/textlayout.rs b/src/text/textlayout.rs
+index b4b6d16..c68e5a5 100644
+--- a/src/text/textlayout.rs
++++ b/src/text/textlayout.rs
+@@ -371,6 +371,39 @@ impl super::TextContext {
+         Ok((baseline_offset(settings.text_baseline, ascender, descender), metrics.glyphs))
+     }
+ 
++    /// Unwrapped source-byte indices and horizontal glyph advances for carets.
++    #[doc(hidden)]
++    pub fn selection_advances(&self, text: &str, paint: &Paint) -> Result<Vec<(usize, f32)>, ErrorKind> {
++        let settings = &paint.text;
++        let mut context = self.0.borrow_mut();
++        let id = unwrapped_shaping_id(text, settings);
++        if let Some(run) = context.shaping_run_cache.get(&id) {
++            return Ok(run.metrics.glyphs.iter().map(|glyph| (glyph.byte_index, glyph.advance_x)).collect());
++        }
++        // A simple LTR paragraph has the same word order as shape_run.
++        // Keep its bidi and first-paragraph handling for all other spans.
++        if !text.chars().all(|ch| unified_ideograph(ch) || simple_ltr_character(ch)) {
++            drop(context);
++            return self.glyph_placements(text, paint).map(|(_, glyphs)| {
++                glyphs.into_iter().map(|glyph| (glyph.byte_index, glyph.advance_x)).collect()
++            });
++        }
++        let style = WordStyle::new(settings.font_ids, &settings.font_variations);
++        let mut advances = Vec::with_capacity(text.len());
++        for (start, word) in text.split_word_bound_indices() {
++            if let Some(word) = cached_word(
++                &mut context, word, rustybuzz::Direction::LeftToRight, &style, WordMetrics::Advances,
++            ) {
++                let scale = word.scale(settings.font_size);
++                advances.extend(word.glyphs.iter().map(|glyph| {
++                    (start + glyph.byte_index, glyph.advance_x * scale)
++                }));
++            }
++        }
++        context.find_font(&settings.font_ids, |_| (false, ()))?;
++        Ok(advances)
++    }
++
+     /// Measures the line width without copying or placing the cached glyphs.
+     pub fn measure_text_width(&self, text: &str, paint: &Paint) -> Result<f32, ErrorKind> {
+         let mut context = self.0.borrow_mut();

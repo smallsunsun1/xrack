@@ -28,6 +28,8 @@ async function runningApps() {
                 await fs.access(app.socket);
                 results.push({
                     label: app.component,
+                    source: typeof app.source === 'string' && path.isAbsolute(app.source)
+                        ? app.source : undefined,
                     description: 'PID ' + app.pid + ' · ' + folder.name,
                     socket: app.socket,
                     editorSocket: typeof app.editorSocket === 'string' && path.isAbsolute(app.editorSocket)
@@ -52,7 +54,7 @@ function page(webview, media) {
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${nonce}'; style-src ${webview.cspSource};">
 <link rel="stylesheet" href="${stylesheet}">
 </head><body>
-<header><h1 id="app"></h1><span id="status"></span><button id="copy-recording" hidden>Copy Recording</button></header>
+<header><h1 id="app"></h1><span id="status"></span><button id="copy-recording" hidden>Copy Recording</button><button id="save-ui-test" hidden>Save UI Test</button></header>
 <p id="error" role="status">Waiting for the application…</p>
 <main>
 <section id="tree-section" hidden aria-labelledby="tree-title">
@@ -129,6 +131,33 @@ async function openSource(connection, message) {
     await vscode.window.showTextDocument(document, { viewColumn: editor?.viewColumn ?? vscode.ViewColumn.One, selection });
 }
 
+async function saveUiTest(connection) {
+    const recording = connection.snapshot?.recording;
+    if (!connection.source || !recording?.steps.length) return;
+    if (recording.truncated || recording.steps.some(step => !['click', 'fill'].includes(step.type))) {
+        void vscode.window.showWarningMessage(
+            'Save UI Test needs a complete recording on a single source revision. Copy Recording can export the original trace.',
+        );
+        return;
+    }
+    const destination = await vscode.window.showSaveDialog({
+        defaultUri: vscode.Uri.file(connection.source.replace(/\.xr$/i, '.xrtest')),
+        filters: { 'XRack UI Test': ['xrtest'] },
+    });
+    if (destination?.scheme !== 'file') return;
+    const relative = path.relative(path.dirname(destination.fsPath), connection.source);
+    const scenario = {
+        version: 1,
+        source: relative.split(path.sep).join('/'),
+        component: connection.label,
+        steps: recording.steps.map(step => step.type === 'click'
+            ? { type: 'click', id: step.id }
+            : { type: 'fill', id: step.id, text: step.text }),
+    };
+    await vscode.workspace.fs.writeFile(destination, Buffer.from(JSON.stringify(scenario, null, 2) + '\n'));
+    await vscode.window.showTextDocument(destination);
+}
+
 function registerAttach(context) {
     let active;
     let timer;
@@ -180,6 +209,7 @@ function registerAttach(context) {
             diagnostics: snapshot?.diagnostics,
             recording: snapshot?.recording && {
                 count: snapshot.recording.steps.length, truncated: snapshot.recording.truncated,
+                canSave: !!connection.source,
             },
             error: connection.error ?? connection.syncError ?? snapshot?.reloadDiagnostic ?? snapshot?.treeError,
         };
@@ -313,6 +343,10 @@ function registerAttach(context) {
                     const recording = JSON.stringify(connection.snapshot.recording, null, 2);
                     void vscode.env.clipboard.writeText(recording).catch(error => {
                         void vscode.window.showErrorMessage('XRack recording: ' + error.message);
+                    });
+                } else if (message?.type === 'saveUiTest') {
+                    void saveUiTest(connection).catch(error => {
+                        void vscode.window.showErrorMessage('XRack UI test: ' + error.message);
                     });
                 } else if (message?.type === 'source') {
                     void openSource(connection, message).catch(error => {

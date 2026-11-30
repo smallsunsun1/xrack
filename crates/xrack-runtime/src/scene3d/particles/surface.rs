@@ -2,7 +2,7 @@
 use std::{
     cell::RefCell,
     collections::VecDeque,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use nalgebra::Vector3;
@@ -11,7 +11,8 @@ use crate::{
     Point3D, Value, VecModel, Vector3D,
     scene3d::hierarchy::rest_mesh_objects,
     scene3d::{
-        MAX_IMPORTED_VERTICES, MeshAsset, ParticlePointCloud, SceneModel, random_instances::mix,
+        MAX_IMPORTED_VERTICES, MeshAsset, ParticlePointCloud, SceneLightScope, SceneModel,
+        SceneObject, SceneTransform, object::ParticleTriangleSource, random_instances::mix,
     },
 };
 
@@ -208,19 +209,36 @@ pub(crate) struct SceneSurface {
     pub placement: Option<[[f32; 4]; 3]>,
 }
 
+type SurfaceProjections = VecDeque<(Arc<ParticleSceneShape>, Option<SceneSurface>)>;
+
 #[derive(Debug, Default)]
-pub(crate) struct SceneSurfaceCache(
-    Mutex<VecDeque<(Arc<ParticleSceneShape>, Option<SceneSurface>)>>,
-);
+pub(crate) struct SceneSurfaceCache {
+    projections: Mutex<SurfaceProjections>,
+    shared: OnceLock<Arc<SceneSurfaceTables>>,
+}
 
 impl SceneSurfaceCache {
+    pub(crate) fn share(&self, tables: &Arc<SceneSurfaceTables>) {
+        let _ = self.shared.set(tables.clone());
+    }
+
+    pub(crate) fn owner(&self) -> Option<&Arc<SceneSurfaceTables>> {
+        self.shared.get()
+    }
+
+    pub(crate) fn inherit(&self, previous: &Self) {
+        if let Some(tables) = previous.owner() {
+            self.share(tables);
+        }
+    }
+
     pub(crate) fn project(
         &self,
         scene: &SceneModel,
         shape: &Arc<ParticleSceneShape>,
     ) -> Option<SceneSurface> {
         let mut cache = self
-            .0
+            .projections
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(index) = cache.iter().position(|(key, _)| key == shape)
@@ -230,7 +248,16 @@ impl SceneSurfaceCache {
             cache.push_front(entry);
             return result;
         }
-        let result = scene_surface(scene, shape);
+        let result = SamplingScene::resolve(scene, shape).and_then(|input| {
+            let mesh = match self.shared.get() {
+                Some(tables) => tables.get(&input, shape),
+                None => input.build(shape),
+            }?;
+            Some(SceneSurface {
+                mesh,
+                placement: input.root.map(|root| root.rows()),
+            })
+        });
         let mut bytes = result.as_ref().map_or(0, |source| source.mesh.bytes.len());
         cache.truncate(CACHE_ENTRIES - 1);
         cache.retain(|(_, cached)| {
@@ -242,49 +269,154 @@ impl SceneSurfaceCache {
     }
 }
 
-fn scene_surface(scene: &SceneModel, shape: &ParticleSceneShape) -> Option<SceneSurface> {
-    let (scope, root) = if shape.root.is_empty() {
-        (None, None)
-    } else {
-        let (scope, root) = scene.particle_surface_frame(&shape.root)?;
-        (Some(scope), Some(root))
-    };
-    let excluded: Vec<_> = shape
-        .excluded
-        .iter()
-        .filter_map(|node| scene.light_scope(node))
-        .collect();
-    let included = |index: u16| {
-        scope.is_none_or(|scope| scope.contains(index))
-            && !excluded.iter().any(|scope| scope.contains(index))
-    };
-    let posed = scene
-        .objects()
-        .iter()
-        .filter(|object| included(object.lighting_index()))
-        .flat_map(|object| object.posed_triangles())
-        .map(|mut triangle| {
-            if let Some(root) = root {
-                if root.reflected {
-                    triangle.swap(1, 2);
-                }
-                triangle = triangle
-                    .map(|point| (root.inverse * (Vector3::from(point) - root.origin)).into());
-            }
-            triangle
+/// Bounded sampling tables shared by scene snapshots in one program.
+#[derive(Debug, Default)]
+pub(crate) struct SceneSurfaceTables(Mutex<VecDeque<SceneSurfaceTable>>);
+
+#[derive(Debug)]
+struct SceneSurfaceTable {
+    root: Option<SceneTransform>,
+    clip: Option<[[f32; 3]; 2]>,
+    scale: [f32; 3],
+    sources: Box<[ParticleTriangleSource]>,
+    mesh: Option<Arc<ParticleMeshSurface>>,
+    bytes: usize,
+}
+
+impl SceneSurfaceTable {
+    fn matches(&self, input: &SamplingScene<'_>, shape: &ParticleSceneShape) -> bool {
+        if self.root != input.root || self.clip != shape.clip || self.scale != shape.scale {
+            return false;
+        }
+        let mut objects = input.sources();
+        self.sources
+            .iter()
+            .all(|source| objects.next().is_some_and(|object| source.matches(object)))
+            && objects.next().is_none()
+    }
+}
+
+impl SceneSurfaceTables {
+    fn get(
+        &self,
+        input: &SamplingScene<'_>,
+        shape: &ParticleSceneShape,
+    ) -> Option<Arc<ParticleMeshSurface>> {
+        let acquire = || {
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        let find = |entries: &mut VecDeque<SceneSurfaceTable>| {
+            let index = entries
+                .iter()
+                .position(|entry| entry.matches(input, shape))?;
+            let entry = entries.remove(index)?;
+            let mesh = entry.mesh.clone();
+            entries.push_front(entry);
+            Some(mesh)
+        };
+        if let Some(mesh) = find(&mut acquire()) {
+            return mesh;
+        }
+
+        // Triangulation and alias table generation do not hold the shared lock.
+        let mesh = input.build(shape);
+        let sources: Box<[_]> = input.sources().map(ParticleTriangleSource::new).collect();
+        let bytes = mesh.as_ref().map_or(0, |mesh| mesh.bytes.len())
+            + sources
+                .iter()
+                .map(ParticleTriangleSource::retained_bytes)
+                .sum::<usize>();
+        if bytes > CACHE_BYTES {
+            return mesh;
+        }
+        let mut entries = acquire();
+        if let Some(mesh) = find(&mut entries) {
+            return mesh;
+        }
+        let mut retained = bytes;
+        entries.truncate(CACHE_ENTRIES - 1);
+        entries.retain(|entry| {
+            retained += entry.bytes;
+            retained <= CACHE_BYTES
         });
-    let surface = if let Some(clip) = shape.clip {
-        build_surface_table(
-            posed.flat_map(|triangle| clip_triangle(triangle, clip)),
-            shape.scale,
-        )
-    } else {
-        build_surface_table(posed, shape.scale)
-    }?;
-    Some(SceneSurface {
-        mesh: Arc::new(surface),
-        placement: root.map(|root| root.rows()),
-    })
+        entries.push_front(SceneSurfaceTable {
+            root: input.root,
+            clip: shape.clip,
+            scale: shape.scale,
+            sources,
+            mesh: mesh.clone(),
+            bytes,
+        });
+        mesh
+    }
+}
+
+struct SamplingScene<'a> {
+    objects: &'a [SceneObject],
+    scope: Option<SceneLightScope>,
+    root: Option<SceneTransform>,
+    offset: u16,
+    excluded: Vec<SceneLightScope>,
+}
+
+impl<'a> SamplingScene<'a> {
+    fn resolve(scene: &'a SceneModel, shape: &ParticleSceneShape) -> Option<Self> {
+        let (objects, scope, root, offset) = if shape.root.is_empty() {
+            (scene.objects().as_ref(), None, None, 0)
+        } else {
+            // A named surface samples the authored subtree even when another LOD is selected.
+            let (objects, scope, root, offset) = scene.particle_surface_frame(&shape.root)?;
+            (objects, Some(scope), Some(root), offset)
+        };
+        let excluded = shape
+            .excluded
+            .iter()
+            .filter_map(|node| scene.light_scope(node))
+            .collect();
+        Some(Self {
+            objects,
+            scope,
+            root,
+            offset,
+            excluded,
+        })
+    }
+
+    fn sources(&self) -> impl Iterator<Item = &'a SceneObject> + '_ {
+        self.objects.iter().filter(|object| {
+            let index = object.lighting_index() + self.offset;
+            object.mesh.has_triangle_surface()
+                && self.scope.is_none_or(|scope| scope.contains(index))
+                && !self.excluded.iter().any(|scope| scope.contains(index))
+        })
+    }
+
+    fn build(&self, shape: &ParticleSceneShape) -> Option<Arc<ParticleMeshSurface>> {
+        let posed = self
+            .sources()
+            .flat_map(SceneObject::posed_triangles)
+            .map(|mut triangle| {
+                if let Some(root) = self.root {
+                    if root.reflected {
+                        triangle.swap(1, 2);
+                    }
+                    triangle = triangle
+                        .map(|point| (root.inverse * (Vector3::from(point) - root.origin)).into());
+                }
+                triangle
+            });
+        let surface = if let Some(clip) = shape.clip {
+            build_surface_table(
+                posed.flat_map(|triangle| clip_triangle(triangle, clip)),
+                shape.scale,
+            )
+        } else {
+            build_surface_table(posed, shape.scale)
+        }?;
+        Some(Arc::new(surface))
+    }
 }
 
 /// Closing a convex triangle against six planes creates at most nine

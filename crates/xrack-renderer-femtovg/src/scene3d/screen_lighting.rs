@@ -1,4 +1,5 @@
 //! Shared opaque data, tracing and composition for screen-space lighting.
+use crate::viewport_gpu_timing::RecordedRenderPass;
 use xrack_runtime::{
     Node,
     scene3d::{Mesh3D, MeshDepthDraw, SceneCamera},
@@ -131,6 +132,15 @@ pub(super) struct OpaqueSurfaces {
 }
 
 impl OpaqueSurfaces {
+    pub fn color_formats(&self) -> [wgpu::TextureFormat; 4] {
+        [
+            self.radiance.texture().format(),
+            self.data[0].texture().format(),
+            self.data[1].texture().format(),
+            self.data[2].texture().format(),
+        ]
+    }
+
     pub fn begin<'a>(
         &self,
         encoder: &'a mut wgpu::CommandEncoder,
@@ -138,7 +148,7 @@ impl OpaqueSurfaces {
         clear: wgpu::Color,
         multisampled_color: Option<&wgpu::TextureView>,
         depth_load: wgpu::LoadOp<f32>,
-    ) -> wgpu::RenderPass<'a> {
+    ) -> RecordedRenderPass<'a> {
         let colors = [
             Some(wgpu::RenderPassColorAttachment {
                 resolve_target: multisampled_color.map(|_| &self.radiance),

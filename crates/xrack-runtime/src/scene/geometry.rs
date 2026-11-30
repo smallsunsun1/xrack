@@ -1,7 +1,7 @@
 use super::custom_item::CustomItemInstances;
 use crate::{
     Hit3D, Length, Point2D, Point3D, Property, RenderStats3D, Vector3D, ViewportGpuStats,
-    scene3d::{SceneModel, SceneTextureSources, camera::SceneViewQuery},
+    scene3d::{SceneModel, SceneTextureSources, camera::SceneViewQuery, effect::PreloadTextures},
 };
 use std::{
     cell::{Cell, OnceCell, RefCell},
@@ -66,9 +66,15 @@ struct SceneViewObservation {
 
 #[derive(Default)]
 struct ScenePreloadObservation {
-    requested: RefCell<Option<Weak<SceneModel>>>,
+    requested: RefCell<PreloadRequest>,
     ready: Property<bool>,
     observed: Cell<bool>,
+}
+
+#[derive(Default)]
+struct PreloadRequest {
+    model: Option<Weak<SceneModel>>,
+    textures: Option<Weak<PreloadTextures>>,
 }
 
 #[derive(Default)]
@@ -282,27 +288,49 @@ impl GeometryHandle {
         observation.ready.get(|| false)
     }
 
-    pub fn publish_preload_request(&self, model: Option<&Arc<SceneModel>>) {
-        let observation = match model {
-            Some(_) => self.0.scene_preload.get_or_init(Default::default),
-            None => match self.0.scene_preload.get() {
-                Some(observation) => observation,
-                None => return,
-            },
+    pub fn publish_preload_request(
+        &self,
+        model: Option<&Arc<SceneModel>>,
+        textures: Option<&Arc<PreloadTextures>>,
+    ) {
+        let observation = if model.is_some() || textures.is_some() {
+            self.0.scene_preload.get_or_init(Default::default)
+        } else if let Some(observation) = self.0.scene_preload.get() {
+            observation
+        } else {
+            return;
         };
         let mut requested = observation.requested.borrow_mut();
-        let before = requested.as_ref().map(Weak::as_ptr);
-        if before != model.map(Arc::as_ptr) {
-            *requested = model.map(Arc::downgrade);
+        let same_model = requested.model.as_ref().map(Weak::as_ptr) == model.map(Arc::as_ptr);
+        let same_textures = match (&requested.textures, textures) {
+            (Some(old), Some(new)) => {
+                old.as_ptr() == Arc::as_ptr(new) || old.upgrade().is_some_and(|old| old == *new)
+            }
+            (None, None) => true,
+            _ => false,
+        };
+        if !same_model || !same_textures {
+            *requested = PreloadRequest {
+                model: model.map(Arc::downgrade),
+                textures: textures.map(Arc::downgrade),
+            };
             observation.ready.set_if_changed(false);
         }
     }
 
-    pub fn publish_preload_ready(&self, model: &Arc<SceneModel>, ready: bool) -> bool {
-        self.publish_preload_request(Some(model));
+    pub fn publish_preload_ready(
+        &self,
+        model: Option<&Arc<SceneModel>>,
+        textures: Option<&Arc<PreloadTextures>>,
+        ready: bool,
+    ) -> bool {
+        self.publish_preload_request(model, textures);
         let Some(observation) = self.0.scene_preload.get() else {
             return false;
         };
+        // Equivalent descriptors can be rebuilt by different views. Observe the
+        // shared request held by the renderer across geometry publications.
+        observation.requested.borrow_mut().textures = textures.map(Arc::downgrade);
         if observation.ready.cached_value().unwrap_or(false) == ready {
             return false;
         }
@@ -534,7 +562,7 @@ impl GeometryHandle {
                 sources.set_if_changed(None);
             }
         }
-        self.publish_preload_request(None);
+        self.publish_preload_request(None, None);
         self.publish_baseline(0.0);
         self.publish_scene_texture_size([0; 2]);
         if let Some(view) = &self.0.scene_view {

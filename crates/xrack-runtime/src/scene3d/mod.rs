@@ -48,25 +48,27 @@ pub use crate::scene3d::fog::{
     FogNoise, FogVolume3D, FogVolumeDefinition, MAX_FOG_VOLUMES, model_fog_volumes,
     record_fog_volumes, visible_fog_volumes,
 };
-use crate::scene3d::hierarchy::{NO_MESH_NODE, SceneTransform};
 pub use crate::scene3d::hierarchy::{
-    SceneCollisionShape, SceneGeometry, SceneGeometryInput, SceneModel, SceneNodeDefinition,
-    ScenePreloadCursor, ScenePreloadStep, model_cameras, model_nodes, prepare_collision_shapes,
-    record_cameras, record_objects,
+    FragmentPlacementRow, SceneCollisionShape, SceneGeometry, SceneGeometryInput, SceneLodFade,
+    SceneModel, SceneNodeDefinition, ScenePreloadCursor, ScenePreloadStep, model_cameras,
+    model_nodes, prepare_collision_shapes, record_cameras, record_objects,
 };
+use crate::scene3d::hierarchy::{NO_MESH_NODE, SceneTransform};
 pub use crate::scene3d::instance_table::{InstanceTable3D, InstanceTableRow};
 pub use crate::scene3d::lighting::{
-    DirectionalShadowSpace, LightBakeMode, MAX_SCENE_LIGHTS, PointShadowProjection, SceneLight,
-    SceneLightDefinition, SceneLightModel, SceneLightScope, SceneLightSource, ShadowFilter,
-    ShadowLight, ShadowMapPrecision, ShadowProjectionSettings, ShadowRadius, ShadowSampling,
-    linear_color, model_lights, record_lights, shadow_clip_corners, viewport_ambient,
+    DirectionalShadowSpace, ImportedLightOverride, LightBakeMode, MAX_SCENE_LIGHTS,
+    PointShadowProjection, SceneLight, SceneLightDefinition, SceneLightModel, SceneLightScope,
+    SceneLightSource, ShadowFilter, ShadowLight, ShadowMapPrecision, ShadowProjectionSettings,
+    ShadowRadius, ShadowSampling, linear_color, model_lights, record_lights, shadow_clip_corners,
+    viewport_ambient,
 };
 pub use crate::scene3d::mesh::animation::{
-    AnimatedMesh, MAX_ANIMATION_KEYS, MAX_ANIMATION_NODES, MAX_MESH_INSTANCES, MeshAnimationBlend,
-    MeshAnimationClip, MeshAnimationLayer, MeshAnimationNode, MeshAnimationNodeOverride,
-    MeshAnimationProperty, MeshAnimationTrack, MeshAsset, MeshCamera, MeshCameraProjection,
-    MeshInstances, MeshInterpolation, MeshLight, MeshLods, MeshNodeTransform, MeshPlayback,
-    MorphAnimationTrack, prepare_animation_layers, prepare_animation_node_overrides,
+    AnimatedMesh, ImportedCameraOverride, MAX_ANIMATION_KEYS, MAX_ANIMATION_NODES,
+    MAX_MESH_INSTANCES, MeshAnimationBlend, MeshAnimationClip, MeshAnimationLayer,
+    MeshAnimationNode, MeshAnimationNodeOverride, MeshAnimationProperty, MeshAnimationTrack,
+    MeshAsset, MeshCamera, MeshCameraProjection, MeshInstances, MeshInterpolation, MeshLight,
+    MeshLods, MeshNodeTransform, MeshPlayback, MorphAnimationTrack, prepare_animation_layers,
+    prepare_animation_node_overrides,
 };
 pub use crate::scene3d::mesh::basis::MeshBasisTexture;
 pub use crate::scene3d::mesh::blocks::{MeshBlockFormat, MeshTextureBlocks};
@@ -86,7 +88,7 @@ pub use crate::scene3d::mesh::material::{
 pub use crate::scene3d::mesh::morph::{
     MAX_MORPH_DELTAS, MAX_MORPH_TARGETS, MorphDelta, MorphGeometry, MorphWeights,
 };
-pub use crate::scene3d::mesh::nodes::MeshNodeCatalog;
+pub use crate::scene3d::mesh::nodes::{MeshNodeCatalog, prepare_imported_node_overrides};
 pub use crate::scene3d::mesh::skin::{
     JointPalette, JointRows, MAX_SKIN_JOINTS, MeshInfluence, MeshSkin, MeshSkinJoint,
     SKIN_INFLUENCES, SceneSkinJoint, prepare_scene_skin_joints,
@@ -126,7 +128,7 @@ pub use crate::scene3d::surface::{SurfaceSample, corresponding_vertices};
 pub use crate::scene3d::visibility::{SceneVisibility, VisibilityIndex};
 
 /// The default content layer for an authored model, light or camera.
-pub use crate::scene3d::lighting::viewport_lighting;
+pub use crate::scene3d::lighting::{viewport_lighting, viewport_lighting_for_geometry};
 pub use crate::scene3d::lightmap::{
     BakeRole, BakedLightmap, LightmapMode, LightmapResolution, LightmapTrace,
 };

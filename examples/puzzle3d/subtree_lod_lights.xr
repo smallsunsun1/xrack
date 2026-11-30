@@ -1,0 +1,93 @@
+struct LevelLightEdit {
+    node: string, enabled: bool, intensity-multiplier: float, tint: color, casts-shadow: bool,
+}
+struct LightDetailNode {
+    id: string, parent: string, mesh: string, x: float, y: float, z: float,
+    scale-x: float, scale-y: float, scale-z: float, yaw: float, pitch: float, roll: float,
+    color: color, lod-switch: bool, lod-min-distance: float,
+    camera-kind: string, camera-height: float, imported-light-overrides: [LevelLightEdit],
+}
+struct LevelLamp {
+    parent: string, kind: string, x: float, y: float, z: float, yaw: float, elevation: float,
+    intensity: float, color: color, range: float, inner-angle: float, outer-angle: float,
+    casts-shadow: bool,
+}
+
+export component SubtreeLodLightingDemo inherits Window {
+    title: "XRack · Scene subtree lighting";
+    width: 420px;
+    height: 215px;
+    background: #131f32;
+    in-out property <float> camera-z: 4;
+    in-out property <bool> imported: false;
+    in-out property <bool> group-enabled: true;
+    in-out property <float> fade: 0;
+
+    property <LightDetailNode> node: LightDetailNode {
+        id: "", parent: "", mesh: "", x: 0, y: 0, z: 0,
+        scale-x: 1, scale-y: 1, scale-z: 1, yaw: 0, pitch: 0, roll: 0,
+        color: #fff, lod-switch: false, lod-min-distance: 0,
+        camera-kind: "", camera-height: 4, imported-light-overrides: [],
+    };
+    property <LevelLightEdit> lamp-edit: LevelLightEdit {
+        node: "", enabled: true, intensity-multiplier: 1, tint: #fff, casts-shadow: false,
+    };
+    property <LightDetailNode> near-rig <- LightDetailNode {
+        parent: "near-lights", x: 2.2, mesh: @mesh-url("models/punctual-rig.gltf"),
+        imported-light-overrides: [
+            LevelLightEdit { node: "Sweeping cone", intensity-multiplier: 0.002, ..root.lamp-edit },
+            LevelLightEdit { node: "Fill matrix", intensity-multiplier: 0.002, ..root.lamp-edit },
+        ],
+        ..root.node
+    };
+    property <LightDetailNode> far-rig <- LightDetailNode {
+        parent: "far-lights", mesh: @mesh-url("models/punctual-rig.gltf"),
+        imported-light-overrides: [
+            LevelLightEdit { node: "Moving light", enabled: false, ..root.lamp-edit },
+            LevelLightEdit { node: "Sweeping cone", enabled: false, ..root.lamp-edit },
+            LevelLightEdit { node: "Fill matrix", intensity-multiplier: 3.0, ..root.lamp-edit },
+        ],
+        ..root.node
+    };
+    property <scenemodel3d> scene <- Scene3D.combine(
+        Scene3D.prepare([
+            LightDetailNode { id: "receiver", mesh: "primitive:box", scale-x: 4, scale-y: 3, scale-z: 0.18, ..root.node }
+        ]),
+        Scene3D.prepare([
+            LightDetailNode { id: "moving", camera-kind: "orthographic", z: root.camera-z, ..root.node },
+            LightDetailNode { id: "fixed", camera-kind: "orthographic", z: 12, ..root.node },
+            LightDetailNode { id: "light-detail", lod-switch: root.group-enabled, ..root.node },
+            LightDetailNode { id: "near-lights", parent: "light-detail", ..root.node },
+            root.near-rig, root.near-rig, root.near-rig, root.near-rig, root.near-rig, root.near-rig,
+            LightDetailNode { id: "far-lights", parent: "light-detail", lod-min-distance: 8, ..root.node },
+            root.far-rig,
+        ]));
+    property <LevelLamp> near-lamp: LevelLamp {
+        parent: "near-lights", kind: "directional", x: 0, y: 0, z: 0, yaw: 0, elevation: 0,
+        intensity: 0.10, color: #ed4d28, range: 0, inner-angle: 0, outer-angle: 0, casts-shadow: false,
+    };
+    property <[LevelLamp]> lights <- [
+        root.near-lamp, root.near-lamp, root.near-lamp, root.near-lamp,
+        root.near-lamp, root.near-lamp, root.near-lamp, root.near-lamp,
+        root.near-lamp, root.near-lamp, root.near-lamp, root.near-lamp,
+        root.near-lamp, root.near-lamp, root.near-lamp, root.near-lamp,
+        LevelLamp { parent: "far-lights", intensity: 1.6, color: #357df5, ..root.near-lamp },
+    ];
+    property <[LevelLamp]> no-lights: [];
+    SceneView3D {
+        width: 210px; height: 160px; model <- root.scene; camera: "moving";
+        ambient-intensity: 0; scene-background: #202b3e; cache-rendering: true;
+        lights <- root.imported ? root.no-lights : root.lights;
+        imported-lights <- root.imported;
+        lod-fade-distance <- root.fade;
+    }
+    SceneView3D {
+        x: 210px; width: 210px; height: 160px; model <- root.scene; camera: "fixed";
+        ambient-intensity: 0; scene-background: #202b3e; cache-rendering: true;
+        lights <- root.imported ? root.no-lights : root.lights;
+        imported-lights <- root.imported;
+    }
+    Slider { x: 12px; y: 168px; width: 176px; height: 31px; minimum: 3; maximum: 15; value <-> root.camera-z; }
+    CheckBox { x: 198px; y: 168px; text: "glTF lights"; checked <-> root.imported; }
+    CheckBox { x: 316px; y: 168px; text: "LOD"; checked <-> root.group-enabled; }
+}

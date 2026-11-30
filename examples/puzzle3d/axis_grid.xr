@@ -1,0 +1,81 @@
+struct AxisGridSpec {
+    shape: string, radius: float, segments: int,
+    axis-lines: bool, grid-xy: bool, grid-xz: bool, grid-yz: bool,
+}
+struct GridStyle { base-color: color, opacity: float }
+struct GuideMaterials { grid: GridStyle }
+struct GuideActor {
+    id: string, parent: string, mesh: string,
+    x: float, y: float, z: float, yaw: float, pitch: float, roll: float,
+    scale-x: float, scale-y: float, scale-z: float, color: color,
+    geometry: AxisGridSpec, material-slots: GuideMaterials,
+    pickable: bool, casts-shadow: bool, camera-kind: string,
+}
+
+export component AxisGridDemo inherits Window {
+    title: "XRack · 3D Coordinate Guide";
+    width: 480px;
+    height: 384px;
+    background: #172332;
+
+    in-out property <bool> axes: true;
+    in-out property <bool> xy: false;
+    in-out property <bool> xz: true;
+    in-out property <bool> yz: false;
+    in-out property <float> guide-x: 0.0;
+    in-out property <float> guide-yaw: 0.0;
+    in-out property <float> grid-opacity: 0.5;
+    in-out property <color> grid-tint: #cccccc;
+
+    property <AxisGridSpec> guide <- AxisGridSpec {
+        shape: "axis-grid", radius: 2.2, segments: 5,
+        axis-lines: root.axes, grid-xy: root.xy, grid-xz: root.xz, grid-yz: root.yz,
+    };
+    property <GuideActor> base <- GuideActor {
+        id: "", parent: "", mesh: "",
+        x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0,
+        scale-x: 1, scale-y: 1, scale-z: 1, color: #fff,
+        geometry: AxisGridSpec { shape: "", ..root.guide },
+        material-slots: GuideMaterials { grid: GridStyle {
+            base-color: root.grid-tint, opacity: root.grid-opacity,
+        } },
+        pickable: false, casts-shadow: false, camera-kind: "",
+    };
+    property <scenemodel3d> scene <- Scene3D.prepare([
+        GuideActor { id: "eye", x: 4.25, y: 3.24, z: 6.06, yaw: 35, pitch: -23.65,
+            camera-kind: "perspective", ..root.base },
+        GuideActor { id: "mount", x: root.guide-x, yaw: root.guide-yaw, ..root.base },
+        GuideActor { id: "guide", parent: "mount", geometry: root.guide, ..root.base },
+        GuideActor { id: "marker", parent: "guide", mesh: "primitive:box",
+            scale-x: 0.65, scale-y: 0.65, scale-z: 0.65,
+            color: #e8b274, pickable: true, ..root.base },
+    ]);
+    out property <point3d> marker-position <- Scene3D.map-position(
+        root.scene, "marker", "", Point3D.new(0, 0, 0), Point3D.new(-99, -99, -99));
+    out property <string> guide-status <- Scene3D.geometry-status(root.scene, "guide");
+    property <projectedpoint3d> marker-screen <- view.project(root.marker-position);
+    out property <string> marker-hit <- view.pick(root.marker-screen.point);
+
+    view := SceneView3D {
+        width: 480px;
+        height: 300px;
+        model <- root.scene;
+        camera: "eye";
+        scene-background: #202b3d;
+        light-yaw: -35;
+        light-elevation: 52;
+        cache-rendering: true;
+    }
+    HorizontalLayout {
+        x: 12px; y: 306px; width: 456px; height: 30px; spacing: 16px;
+        CheckBox { text: "Axes"; checked <-> root.axes; }
+        CheckBox { text: "XY"; checked <-> root.xy; }
+        CheckBox { text: "XZ"; checked <-> root.xz; }
+        CheckBox { text: "YZ"; checked <-> root.yz; }
+    }
+    Label { x: 16px; y: 346px; height: 24px; text: "Guide yaw"; }
+    Slider {
+        x: 118px; y: 344px; width: 344px; height: 30px;
+        minimum: -180; maximum: 180; value <-> root.guide-yaw;
+    }
+}

@@ -1,5 +1,6 @@
 //! Bounded per-pixel fragment lists. The weighted attachments provide the
 //! result on devices with insufficient capacity and for overflowing pixels.
+use crate::viewport_gpu_timing::RecordedRenderPass;
 use std::collections::HashMap;
 
 use super::{buffer, pipeline::PACKED_SHADOW_BINDING};
@@ -339,7 +340,7 @@ impl LinkedFrame<'_> {
         ]
     }
 
-    pub fn resolve(&self, pass: &mut wgpu::RenderPass<'_>) {
+    pub fn resolve(&self, pass: &mut RecordedRenderPass<'_>) {
         // The multisampled composite also resolves opaque samples outside the scissor.
         if !self.multisampling {
             let [x, y, width, height] = self.region.bounds;

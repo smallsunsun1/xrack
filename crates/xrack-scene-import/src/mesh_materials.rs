@@ -336,6 +336,7 @@ impl<'a> Materials<'a> {
                 surface_texture,
                 separate_surface_maps: None,
                 specular_reflection: None,
+                light_probe: None,
                 height_map: None,
                 iridescence: self.iridescence(&material, &mut uv_sets)?.map(Box::new),
                 sheen: self.sheen(&material, &mut uv_sets)?.map(Box::new),

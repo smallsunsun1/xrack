@@ -1,7 +1,9 @@
 //! Renderer-independent light data projected from SceneView3D record models.
 use crate::{
     Color, Node, RecordList, Value, VecModel,
-    scene3d::{MAIN_LAYER, SceneCamera, SceneModel, direction},
+    scene3d::{
+        MAIN_LAYER, SceneCamera, SceneGeometry, SceneModel, direction, hierarchy::MAX_NODES,
+    },
 };
 use nalgebra::{UnitQuaternion, Vector3};
 use std::sync::Arc;
@@ -18,6 +20,9 @@ pub struct SceneLight {
     pub bake_mode: LightBakeMode,
     pub layers: u64,
     pub scope: SceneLightScope,
+    /// Prepared scene rank of the owning node. Zero denotes a world light.
+    #[doc(hidden)]
+    pub node_rank: u16,
 }
 
 /// Inclusive preorder interval in a prepared scene. Zero matches the whole scene.
@@ -242,6 +247,36 @@ pub enum SceneLightSource {
     },
 }
 
+/// A per-model edit to a glTF light, addressed using its source node.
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImportedLightOverride {
+    pub node: String,
+    pub enabled: bool,
+    pub intensity_multiplier: f64,
+    pub tint: Color,
+    pub casts_shadow: Option<bool>,
+}
+
+impl ImportedLightOverride {
+    pub(crate) fn apply(&self, mut light: SceneLight) -> Option<SceneLight> {
+        if !self.enabled {
+            return None;
+        }
+        let multiplier = self.intensity_multiplier as f32;
+        let multiplier = if multiplier.is_finite() {
+            multiplier.max(0.0)
+        } else {
+            1.0
+        };
+        let tint = linear_color(self.tint);
+        light.radiance = std::array::from_fn(|axis| light.radiance[axis] * tint[axis] * multiplier);
+        light.casts_shadow = self.casts_shadow.unwrap_or(light.casts_shadow);
+        (light.radiance != [0.0; 3] && light.radiance.into_iter().all(f32::is_finite))
+            .then_some(light)
+    }
+}
+
 /// Typed input shared by the interpreter and generated Rust bindings.
 #[doc(hidden)]
 pub struct SceneLightDefinition<'a> {
@@ -344,6 +379,7 @@ impl SceneLightDefinition<'_> {
             bake_mode: LightBakeMode::from_name(self.bake_mode),
             layers: self.layers,
             scope: SceneLightScope::default(),
+            node_rank: 0,
         })
     }
 }
@@ -363,8 +399,17 @@ pub(crate) fn linear_srgb_channel(channel: f32) -> f32 {
 }
 
 impl SceneLight {
-    fn mounted(self, model: &SceneModel, parent: &str) -> Option<Self> {
-        let (scene, frame, _) = model.node_frame(parent)?;
+    fn mounted(
+        mut self,
+        model: &SceneModel,
+        parent: &str,
+        geometry: Option<&SceneGeometry>,
+    ) -> Option<Self> {
+        let (scene, frame, offset) = model.node_frame(parent)?;
+        self.node_rank = frame.subtree[0] + offset;
+        if geometry.is_some_and(|geometry| !geometry.node_visible(self.node_rank)) {
+            return None;
+        }
         let position = |local| {
             let world = frame.origin + frame.linear * Vector3::from(local);
             world
@@ -505,9 +550,23 @@ pub struct SceneLightModel {
 
 impl SceneLightModel {
     pub fn resolve(&self, model: Option<&SceneModel>) -> Arc<[SceneLight]> {
-        if self.targets.is_empty() {
+        self.resolve_view(model, None, u64::MAX)
+    }
+
+    #[doc(hidden)]
+    pub fn resolve_view(
+        &self,
+        model: Option<&SceneModel>,
+        geometry: Option<&SceneGeometry>,
+        layers: u64,
+    ) -> Arc<[SceneLight]> {
+        if self.targets.is_empty()
+            && self.lights.len() <= MAX_SCENE_LIGHTS
+            && self.lights.iter().all(|light| light.layers & layers != 0)
+        {
             return self.lights.clone();
         }
+        let geometry = geometry.or_else(|| model.map(|model| model.primary_geometry().as_ref()));
         let mut targets = self.targets.iter().peekable();
         self.lights
             .iter()
@@ -521,14 +580,17 @@ impl SceneLightModel {
                     let (_, parent, scope) = targets.next()?;
                     let model = model?;
                     if !parent.is_empty() {
-                        light = light.mounted(model, parent)?;
+                        light = light.mounted(model, parent, geometry)?;
                     }
                     if !scope.is_empty() {
                         light.scope = model.light_scope(scope)?;
                     }
                 }
-                Some(light)
+                (light.layers & layers != 0
+                    && geometry.is_none_or(|geometry| geometry.node_visible(light.node_rank)))
+                .then_some(light)
             })
+            .take(MAX_SCENE_LIGHTS)
             .collect()
     }
 }
@@ -541,7 +603,7 @@ pub fn model_lights<T: Clone>(
     let mut lights = Vec::new();
     let mut targets = Vec::new();
     for (light, parent, scope) in
-        (0..model.len().min(MAX_SCENE_LIGHTS)).filter_map(|index| project(model.row(index)?))
+        (0..model.len().min(MAX_NODES)).filter_map(|index| project(model.row(index)?))
     {
         if !parent.is_empty() || !scope.is_empty() {
             targets.push((lights.len(), parent, scope));
@@ -1007,26 +1069,28 @@ pub fn viewport_lighting(
     model: Option<&SceneModel>,
     layers: u64,
 ) -> (Option<Arc<[SceneLight]>>, SceneLight, [f32; 3]) {
-    let filter = |lights: Arc<[SceneLight]>| {
-        if lights.iter().all(|light| light.layers & layers != 0) {
-            lights
-        } else {
-            lights
-                .iter()
-                .copied()
-                .filter(|light| light.layers & layers != 0)
-                .collect()
-        }
-    };
+    viewport_lighting_for_geometry(node, model, None, layers)
+}
+
+#[doc(hidden)]
+pub fn viewport_lighting_for_geometry(
+    node: &Node,
+    model: Option<&SceneModel>,
+    geometry: Option<&SceneGeometry>,
+    layers: u64,
+) -> (Option<Arc<[SceneLight]>>, SceneLight, [f32; 3]) {
+    let geometry = geometry.or_else(|| model.map(|model| model.primary_geometry().as_ref()));
     let explicit = match node.properties.get("lights") {
-        Some(Value::SceneLights(lights)) => Some(filter(lights.resolve(model))),
+        Some(Value::SceneLights(lights)) => Some(lights.resolve_view(model, geometry, layers)),
         _ => None,
     };
-    let imported = node
-        .boolean("imported-lights", true)
-        .then(|| model.and_then(SceneModel::imported_lights))
-        .flatten()
-        .map(filter);
+    let imported = if node.boolean("imported-lights", true) {
+        model
+            .zip(geometry)
+            .and_then(|(model, geometry)| model.imported_lights_for(geometry, layers))
+    } else {
+        None
+    };
     let lights = match (explicit, imported) {
         (Some(explicit), Some(imported)) => {
             if explicit.is_empty() {
@@ -1067,6 +1131,7 @@ pub fn viewport_lighting(
         bake_mode: LightBakeMode::Disabled,
         layers: u64::MAX,
         scope: SceneLightScope::default(),
+        node_rank: 0,
     };
     (lights, fallback, viewport_ambient(node))
 }

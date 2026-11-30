@@ -1,0 +1,21 @@
+import { UiTestCase } from "test-case.xr";
+
+export component CounterScenario inherits UiTestCase {
+    source: "counter.xr";
+    component-name: "TestCounter";
+    viewport-width: 240px;
+    viewport-height: 120px;
+
+    run => {
+        root.click("increment");
+        root.expect-int("count", 1);
+        root.expect-node("label", "text", "\"Count 1\"");
+        root.expect-focus("increment");
+        root.activate("enter");
+        root.expect-int("count", 2);
+        root.tab(false);
+        root.expect-focus("editor");
+        root.fill("editor", "hello");
+        root.expect-text("draft", "hello");
+    }
+}

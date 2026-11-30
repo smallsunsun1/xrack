@@ -1,0 +1,189 @@
+diff --git a/src/renderer/params.rs b/src/renderer/params.rs
+index 0f0f369..121f0a3 100644
+--- a/src/renderer/params.rs
++++ b/src/renderer/params.rs
+@@ -42,6 +42,7 @@ pub struct Params {
+     pub(crate) opacity_tiles: bool,
+     pub(crate) clipped_alpha_tiles: bool,
+     pub(crate) rounded_alpha_tiles: bool,
++    pub(crate) rounded_image_tiles: bool,
+     /// The WGPU command carries a batch of independent, shaded convex fills.
+     pub(crate) atlas_fills: bool,
+     /// The atlas geometry is composited directly with intermediate RGBA8 rounding.
+diff --git a/src/renderer/wgpu/opacity_tiles.rs b/src/renderer/wgpu/opacity_tiles.rs
+index 5e28371..761a9bf 100644
+--- a/src/renderer/wgpu/opacity_tiles.rs
++++ b/src/renderer/wgpu/opacity_tiles.rs
+@@ -33,7 +33,79 @@ pub struct RoundedGlyphRun<'a> {
+     pub glyphs: &'a [PositionedGlyph],
+ }
+ 
++/// Image sampling and rounded coverage for a tile in device pixels.
++#[doc(hidden)]
++pub struct RoundedImageTile {
++    /// The raster rectangle as `[left, top, right, bottom]`.
++    pub raster: [f32; 4],
++    /// The normalized UV slope followed by the UV at the raster origin.
++    pub uv: [f32; 4],
++    /// The original image's minimum and maximum UVs in its source atlas.
++    pub source: [f32; 4],
++    /// The rounded bounds as `[left, top, right, bottom]` relative to the raster.
++    pub shape: [f32; 4],
++    /// The uniform radius in device pixels.
++    pub radius: f32,
++    /// The reciprocal of the antialias fringe in device pixels.
++    pub dpi: f32,
++}
++
+ impl Canvas<WGPURenderer> {
++    /// These tiles have already incorporated their per-image clips.
++    #[doc(hidden)]
++    pub fn supports_rounded_image_tiles(&self) -> bool {
++        let state = self.state();
++        state.clip_depth == 0
++            && state.scissor.extent.is_none()
++            && state.alpha == 1.0
++            && !self.shadow_enabled()
++            && state.composite_operation.takes_coverage()
++    }
++
++    /// Sample a straight-RGBA source page and blend the rounded images into
++    /// the active target in submission order.
++    #[doc(hidden)]
++    pub fn draw_rounded_image_tiles(&mut self, image: ImageId, tiles: &[RoundedImageTile]) -> Option<usize> {
++        if !self.supports_rounded_image_tiles()
++            || !self.images.info(image).is_some_and(|info| {
++                info.format() == PixelFormat::Rgba8 && info.flags().is_empty()
++            })
++        {
++            return None;
++        }
++        self.reconcile_current_clip_plane();
++        if self.clip_active() {
++            return None;
++        }
++        if tiles.is_empty() {
++            return Some(0);
++        }
++        let first = self.verts.len();
++        self.verts.reserve(tiles.len() * TILE_VERTICES);
++        for tile in tiles {
++            let [x, y, right, bottom] = tile.raster;
++            let [du, dv, u, v] = tile.uv;
++            let [s, t, s_end, t_end] = tile.source;
++            let [left, top, shape_right, shape_bottom] = tile.shape;
++            self.verts.extend_from_slice(&[
++                Vertex::new(x, y, right, bottom),
++                Vertex::new(du, dv, u, v),
++                Vertex::new(s, t, s_end, t_end),
++                Vertex::new(left, top, shape_right, shape_bottom),
++                Vertex::new(tile.radius, tile.dpi, x, y),
++            ]);
++        }
++        let count = self.verts.len() - first;
++        let mut command = Command::new(CommandType::Triangles {
++            params: Params { opacity_tiles: true, rounded_image_tiles: true, ..Params::default() },
++        });
++        command.image = Some(image);
++        command.composite_operation = self.state().composite_operation;
++        command.triangles_verts = Some((first, count));
++        self.append_cmd(command);
++        Some(count * size_of::<Vertex>())
++    }
++
+     /// Batch the cached glyphs, retaining the ordinary painter's combined
+     /// shape and scissor coverage. Resolve clipping before recording draws
+     /// so a missing glyph or unsupported clip leaves the entire run to the caller.
+diff --git a/src/renderer/wgpu/opacity_tiles.wgsl b/src/renderer/wgpu/opacity_tiles.wgsl
+index be6ccfc..a9fa987 100644
+--- a/src/renderer/wgpu/opacity_tiles.wgsl
++++ b/src/renderer/wgpu/opacity_tiles.wgsl
+@@ -120,3 +120,22 @@ fn rounded_tile_coverage(input: RoundedTileVertex) -> f32 {
+     let ramp = clamp(vec2f(0.5) - distance * input.scissor.zw, vec2f(0.0), vec2f(1.0));
+     return input.color * (mask * (ramp.x * ramp.y) * rounded_tile_coverage(input));
+ }
++
++// Rounded images share the clip's outline. Apply its coverage once and
++// output premultiplied RGBA straight into the opacity capture.
++@fragment fn rounded_image_fragment(input: TileVertex) -> @location(0) vec4f {
++    let p = input.device_point - input.image.zw;
++    let uv = clamp(p * input.paint_mat.xy + input.paint_mat.zw,
++        input.scissor_mat.xy, input.scissor_mat.zw);
++    let rgba = textureSampleLevel(atlas, atlas_sampler, uv, 0.0);
++    let fill = min(p - input.scissor.xy, input.scissor.zw - p);
++    let radius = input.image.x;
++    let dpi = input.image.y;
++    let corner = vec2f(radius) - fill;
++    let ramp = clamp(vec2f(0.5) + fill * dpi, vec2f(0.0), vec2f(1.0));
++    let coverage = select(ramp.x * ramp.y,
++        clamp(0.5 + (radius - length(corner)) * dpi, 0.0, 1.0),
++        all(corner > vec2f(0.0)));
++    let alpha = rgba.a * coverage;
++    return vec4f(rgba.rgb * alpha, alpha);
++}
+diff --git a/src/renderer/wgpu.rs b/src/renderer/wgpu.rs
+index 8eb8475..217da5f 100644
+--- a/src/renderer/wgpu.rs
++++ b/src/renderer/wgpu.rs
+@@ -30,7 +30,7 @@ pub use mesh_instances::{MeshFillInstance, MeshFillOpacity};
+ use mesh_instances::{INSTANCE_SLOTS, ISOLATED_INSTANCE_SLOTS};
+ mod opacity_tiles;
+ use atlas_fills::FILL_VERTEX_SLOTS;
+-pub use opacity_tiles::{OpacityTile, RoundedGlyphRun};
++pub use opacity_tiles::{OpacityTile, RoundedGlyphRun, RoundedImageTile};
+ use opacity_tiles::{ROUNDED_ALPHA_TILE_VERTICES, TILE_VERTICES};
+ 
+ /// Describes the render surface for the WGPU renderer.
+@@ -3376,6 +3376,7 @@ struct PipelineState {
+     opacity_tiles: bool,
+     clipped_alpha_tiles: bool,
+     rounded_alpha_tiles: bool,
++    rounded_image_tiles: bool,
+     atlas_fills: bool,
+     direct_opacity: bool,
+     instanced_fill: bool,
+@@ -3436,6 +3437,7 @@ impl PipelineState {
+             opacity_tiles: false,
+             clipped_alpha_tiles: false,
+             rounded_alpha_tiles: false,
++            rounded_image_tiles: false,
+             atlas_fills: false,
+             direct_opacity: false,
+             instanced_fill: false,
+@@ -3464,6 +3466,7 @@ impl PipelineState {
+             opacity_tiles,
+             clipped_alpha_tiles,
+             rounded_alpha_tiles,
++            rounded_image_tiles,
+             atlas_fills,
+             direct_opacity,
+             instanced_fill,
+@@ -3521,6 +3524,7 @@ impl PipelineState {
+                 (true, _, _, _, _, _) => "direct_fragment",
+                 (false, true, _, _, _, _) => "atlas_fragment",
+                 (false, false, true, _, _, _) if *rounded_alpha_tiles => "rounded_alpha_fragment",
++                (false, false, true, _, _, _) if *rounded_image_tiles => "rounded_image_fragment",
+                 (false, false, true, _, _, _) if *clipped_alpha_tiles => "clipped_alpha_fragment",
+                 (false, false, true, _, _, _) => "opacity_fragment",
+                 (false, false, false, true, false, false) => "fs_stencil",
+@@ -4701,6 +4705,7 @@ impl CommandToPipelineAndBindGroupMapper {
+         pipeline_state.opacity_tiles = params.opacity_tiles;
+         pipeline_state.clipped_alpha_tiles = params.clipped_alpha_tiles;
+         pipeline_state.rounded_alpha_tiles = params.rounded_alpha_tiles;
++        pipeline_state.rounded_image_tiles = params.rounded_image_tiles;
+         pipeline_state.atlas_fills = params.atlas_fills;
+         pipeline_state.direct_opacity = params.direct_opacity;
+         pipeline_state.instanced_fill = params.instanced_fill_vertices != 0;
+diff --git a/src/renderer.rs b/src/renderer.rs
+index 3e30d64..78d5ba6 100644
+--- a/src/renderer.rs
++++ b/src/renderer.rs
+@@ -14,7 +14,7 @@ pub use opengl::OpenGl;
+ #[cfg(feature = "wgpu")]
+ mod wgpu;
+ #[cfg(feature = "wgpu")]
+-pub use wgpu::{DirectOpacityPath, MeshFillInstance, MeshFillOpacity, OpacityTile, RoundedGlyphRun, SubmissionSlicing, WGPURenderOutput, WGPURenderer};
++pub use wgpu::{DirectOpacityPath, MeshFillInstance, MeshFillOpacity, OpacityTile, RoundedGlyphRun, RoundedImageTile, SubmissionSlicing, WGPURenderOutput, WGPURenderer};
+ 
+ mod void;
+ pub use void::Void;

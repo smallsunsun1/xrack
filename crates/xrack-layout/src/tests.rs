@@ -64,6 +64,95 @@ fn scroll_anchors_keep_their_reference_height_when_another_child_overflows() {
 }
 
 #[test]
+fn cached_scroll_rects_follow_edits_to_anchors_and_content_height() {
+    struct View;
+    impl Component for View {
+        fn render(&self) -> Node {
+            Node::hidden()
+        }
+
+        fn dispatch(&mut self, _: &str, _: &str) -> bool {
+            false
+        }
+    }
+
+    struct StableMetrics(Rc<()>);
+    impl TextMeasurer for StableMetrics {
+        fn measure(&mut self, text: &str, size: f32, width: f32) -> Size {
+            Text.measure(text, size, width)
+        }
+
+        fn typography_revision(&self) -> Option<Rc<()>> {
+            Some(self.0.clone())
+        }
+    }
+
+    let mut scroll = node("Flickable", "scroll");
+    let mut fill = node("Rectangle", "fill");
+    length(&mut fill, "x", 13.0);
+    length(&mut fill, "width", 120.0);
+    length(&mut fill, "height", 30.0);
+    let mut tail = node("Rectangle", "tail");
+    length(&mut tail, "y", 80.0);
+    length(&mut tail, "height", 40.0);
+    let mut fixed = Node::new("Rectangle", None);
+    length(&mut fixed, "width", 20.0);
+    length(&mut fixed, "height", 10.0);
+    scroll.children.extend([fill, tail]);
+    scroll.children.extend(std::iter::repeat_n(fixed, 14));
+    let mut window = Node::new("Window", None);
+    window.children.push(scroll);
+    let mut window = Rc::new(window);
+    let viewport = Size::new(200.0, 100.0);
+    let input = Interaction::default();
+    let mut cache = RowLayoutCache::default();
+    let mut text = StableMetrics(Rc::new(()));
+    for (height, anchored, fixed_height) in [
+        (40.0, false, true),
+        (60.0, false, true),
+        (50.0, true, true),
+        (70.0, false, true),
+        (80.0, false, false),
+        (100.0, false, false),
+        (45.0, false, true),
+    ] {
+        let scroll = &mut Rc::make_mut(&mut window).children[0];
+        let fill = &mut scroll.children[0];
+        if anchored {
+            fill.properties
+                .insert("anchor-fill", "parent".to_owned().into());
+        } else {
+            fill.properties.remove("anchor-fill");
+        }
+        if fixed_height {
+            length(fill, "height", 30.0);
+        } else {
+            fill.properties.remove("height");
+        }
+        length(&mut scroll.children[1], "height", height);
+        let (_, cached) = prepare_scene_with_row_cache(
+            &View,
+            window.clone(),
+            viewport,
+            &mut text,
+            &input,
+            &mut cache,
+        );
+        let (_, fresh) =
+            prepare_scene_with_input(&View, window.clone(), viewport, &mut Text, &input);
+        assert_eq!(
+            cached, fresh,
+            "height={height}, anchored={anchored}, fixed={fixed_height}"
+        );
+        let measurement = cache
+            .scroll_geometry(&[0], &window.children[0])
+            .and_then(|geometry| geometry.measured.as_ref())
+            .expect("ordinary scroll children have retained measurements");
+        assert_eq!(measurement.has_anchors, anchored);
+    }
+}
+
+#[test]
 fn moving_small_subtrees_share_the_local_layout_node_budget() {
     struct View;
     impl xrack_runtime::Component for View {

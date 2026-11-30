@@ -5,7 +5,7 @@ use xrack_runtime::{
     Color, Length, Node, RecordList, RecordValue, Value,
     material_shader::prepare_capture_augment,
     scene_effect::{record_captures, record_passes},
-    scene3d::{TextureData2D, record_lights, record_objects},
+    scene3d::{SkyShader, TextureData2D, prepare_sky_record, record_lights, record_objects},
 };
 
 use crate::{RenderDevice, Renderer};
@@ -135,6 +135,7 @@ fn scene(coated: bool, opacity: Option<TextureData2D>) -> Node {
         &RecordList::new("Row", captures),
         |_| None,
         |key| (key == "augment").then(|| shader.clone()),
+        |_| None,
     );
     let reads = RecordList::new(
         "Row",
@@ -275,5 +276,123 @@ fn a_sixteen_texture_device_uses_only_the_current_material_budget()
     // from the coated material, the environment, or the capture.
     assert!(stats.shadow_packed_passes > 0);
     assert_eq!(stats.shadow_atlas_bytes, 128 * 128 * (4 + 2));
+
+    assert!(
+        !renderer
+            .device
+            .features()
+            .contains(wgpu::Features::TIMESTAMP_QUERY)
+    );
+    assert!(renderer.viewport_statistics().is_none());
+    renderer.set_viewport_statistics_enabled(true);
+    let mut window = Node::new("Window", None);
+    let mut view = Node::new("SceneView3D", None);
+    view.properties.insert("width", Length(64.0).into());
+    view.properties.insert("height", Length(64.0).into());
+    view.properties
+        .insert("environment-skybox", Value::Bool(true));
+    let sky = prepare_sky_record(
+        row([
+            ("shader", "test-sky".to_owned().into()),
+            ("skybox-mode", "screen-space-full".to_owned().into()),
+        ]),
+        |_| {
+            Some(Arc::new(SkyShader::new(
+            "fn scene_sky(direction: vec3<f32>, parameters: vec3<f32>) -> vec3<f32> { return vec3(0.5); }".into(),
+            Vec::new(),
+        )))
+        },
+        |_| Vec::new(),
+    );
+    view.properties.insert("skybox-sky", sky);
+    window.children.push(view);
+    renderer.snapshot(&window, 64, 64, 1.0, &input)?;
+    let report = renderer
+        .viewport_statistics()
+        .ok_or("missing untimed viewport statistics")?;
+    assert!(!report.gpu_timing_supported && report.gpu.is_none());
+    let commands = report
+        .views
+        .first()
+        .ok_or("missing sky viewport commands")?
+        .commands;
+    assert!(commands.complete);
+    assert_eq!(
+        (commands.compute_passes, commands.compute_dispatches),
+        (1, 1)
+    );
+    assert!(commands.render_passes > 0 && commands.draw_calls > 0);
+    let resources = report
+        .resources
+        .ok_or("missing renderer resource snapshot")?;
+    assert_eq!(resources.frame, report.frame);
+    assert_eq!(
+        resources.graphics_backend,
+        renderer.adapter.get_info().backend.to_str()
+    );
+    assert!(resources.sky_compute_pipelines > 0);
+
+    use super::{material::Images, resource_statistics::texture_bytes};
+    use xrack_runtime::scene_effect::BufferSampling;
+    use xrack_runtime::scene3d::TextureColorSpace;
+    let image = TextureData2D::from_rgba8(3, 2, vec![128; 24])
+        .image()
+        .ok_or("missing test texture")?;
+    let mut images = Images::default();
+    let image_view = |images: &mut Images, color, sampling| {
+        images.sampled_input_view(&renderer.device, &renderer.queue, &image, color, sampling)
+    };
+    let linear = image_view(
+        &mut images,
+        TextureColorSpace::Linear,
+        BufferSampling::DEFAULT,
+    );
+    let srgb = image_view(
+        &mut images,
+        TextureColorSpace::Srgb,
+        BufferSampling::DEFAULT,
+    );
+    assert_eq!(
+        linear.texture(),
+        srgb.texture(),
+        "color views share level zero"
+    );
+    assert_eq!(
+        images
+            .cached_textures()
+            .map(texture_bytes)
+            .collect::<Vec<_>>(),
+        [24]
+    );
+    let filtered = image_view(
+        &mut images,
+        TextureColorSpace::Srgb,
+        BufferSampling::DEFAULT.with_mip_filter("linear"),
+    );
+    assert_eq!(texture_bytes(filtered.texture()), 28);
+    assert_eq!(images.cached_textures().map(texture_bytes).sum::<u64>(), 52);
+    drop(image);
+    images.prune();
+    assert_eq!(images.cached_textures().count(), 0);
+    for (dimension, depth_or_array_layers, expected) in [
+        (wgpu::TextureDimension::D2, 6, (16 + 4 + 1) * 6 * 4),
+        (wgpu::TextureDimension::D3, 4, (64 + 8 + 1) * 4),
+    ] {
+        let texture = renderer.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("resource statistics mip footprint test"),
+            size: wgpu::Extent3d {
+                width: 4,
+                height: 4,
+                depth_or_array_layers,
+            },
+            mip_level_count: 3,
+            sample_count: 1,
+            dimension,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        assert_eq!(texture_bytes(&texture), expected);
+    }
     Ok(())
 }

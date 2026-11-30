@@ -1,0 +1,569 @@
+struct PublishedCaptureMaterial { base-item: string, unlit: bool }
+struct PublishedCaptureActor {
+    id: string, mesh: string, material: PublishedCaptureMaterial,
+    x: float, y: float, z: float, scale-x: float, scale-y: float, scale-z: float,
+    yaw: float, pitch: float, roll: float, color: color,
+}
+
+struct PublishedCaptureStage {
+    name: string, enabled: bool, renderables: string, combine-attachments: bool,
+}
+struct PublishedCaptureInput { item: string }
+struct PublishedCaptureEffect { shader: string, buffers: [PublishedCaptureInput] }
+
+struct DepthChainActor {
+    id: string, mesh: string, material: PublishedCaptureMaterial,
+    x: float, y: float, z: float, scale-x: float, scale-y: float, scale-z: float,
+    yaw: float, pitch: float, roll: float, color: color, layers: int,
+    camera-kind: string, camera-height: float, camera-near: float, camera-far: float,
+    camera-reverse-depth: bool,
+}
+struct DepthChainPass {
+    name: string, layers: int, camera: string, depth-source: string,
+    renderables: string, combine-attachments: bool, augment-shader: string,
+    background: color,
+}
+
+struct CrossViewPass {
+    name: string, enabled: bool, camera: string, layers: int,
+    color-source: string, depth-source: string, background: color,
+    renderables: string, combine-attachments: bool,
+}
+
+struct CrossViewStencil {
+    reference: int, write-mask: int, compare: string, pass: string,
+}
+struct CrossViewStencilPipeline { color-write: bool, stencil: CrossViewStencil }
+struct CrossViewStencilPass {
+    name: string, scale: float, stencil-source: string, stencil-clear: int,
+    background: color, pipeline-state: CrossViewStencilPipeline,
+}
+
+struct CaptureEffectInput { name: string, capture: string, attachment: string, item: string }
+struct CaptureEffectPass { shader: string, output: string, scale: float, buffers: [CaptureEffectInput] }
+struct CaptureEffectStage {
+    name: string, renderables: string, combine-attachments: bool,
+    color-source: string, background: color, effects: [CaptureEffectPass],
+}
+
+export component PublishedCaptureProbe inherits Window {
+    width: 128px; height: 72px;
+    background: #112233;
+    in-out property <bool> show-outputs: false;
+    in-out property <bool> capture-enabled: true;
+    in-out property <bool> show-producer: false;
+    in-out property <color> tone: #ff0000;
+    property <PublishedCaptureActor> plane <- PublishedCaptureActor {
+        id: "screen", mesh: "primitive:rectangle",
+        material: PublishedCaptureMaterial { base-item: "", unlit: true },
+        x: 0, y: 0, z: 0, scale-x: 1, scale-y: 1, scale-z: 1,
+        yaw: 0, pitch: 0, roll: 0, color: root.tone,
+    };
+    SceneView3D {
+        x: 96px; y: 40px; width: 32px; height: 32px;
+        texture-source: "surface-view"; texture-only <- !root.show-producer;
+        scene-color-capture: "surface"; cache-rendering: true;
+        camera-yaw: 0; camera-pitch: 0; camera-distance: 3; shadows: false;
+        model <- [root.plane];
+        scene-captures <- [PublishedCaptureStage {
+            name: "surface", enabled: root.capture-enabled,
+            renderables: "opaque", combine-attachments: true,
+        }];
+    }
+    Image { visible <- root.show-outputs; width: 32px; height: 32px; texture-input: "capture:surface-view/surface/color"; }
+    Image { visible <- root.show-outputs; x: 32px; width: 32px; height: 32px; texture-input: "capture:surface-view/surface/depth"; }
+    Image { visible <- root.show-outputs; x: 64px; width: 32px; height: 32px; texture-input: "capture:surface-view/surface/normal-roughness"; }
+    SceneView3D {
+        visible <- root.show-outputs;
+        x: 96px; width: 32px; height: 32px;
+        cache-rendering: true; shadows: false;
+        camera-yaw: 0; camera-pitch: 0; camera-distance: 3;
+        model <- [PublishedCaptureActor {
+            material: PublishedCaptureMaterial { base-item: "capture:surface-view/surface/color", unlit: true },
+            color: #ffffff, ..root.plane
+        }];
+    }
+    SceneView3D {
+        visible <- root.show-outputs;
+        y: 40px; width: 32px; height: 32px;
+        cache-rendering: true; render-overrides: "disable-internal-passes";
+        scene-effects <- [PublishedCaptureEffect {
+            shader: @shader-url("published_capture_depth.wgsl"),
+            buffers: [PublishedCaptureInput { item: "capture:surface-view/surface/depth" }],
+        }];
+    }
+}
+
+export component CaptureDepthChainProbe inherits Window {
+    width: 240px; height: 96px; background: #112233;
+    in-out property <bool> shared-depth: true;
+    in-out property <bool> combined: false;
+    in-out property <bool> reverse-depth: false;
+    in-out property <bool> mismatched: false;
+    property <DepthChainActor> unit <- DepthChainActor {
+        id: "unit", mesh: "primitive:rectangle",
+        material: PublishedCaptureMaterial { base-item: "", unlit: true },
+        x: 0, y: 0, z: 0, scale-x: 1.65, scale-y: 1.65, scale-z: 1,
+        yaw: 0, pitch: 0, roll: 0, color: #ff0000, layers: 2,
+        camera-kind: "", camera-height: 4, camera-near: 0.1, camera-far: 8,
+        camera-reverse-depth: root.reverse-depth,
+    };
+    property <DepthChainActor> eye <- DepthChainActor { id: "eye", mesh: "", z: 4, camera-kind: "orthographic", ..root.unit };
+    property <DepthChainPass> stage: DepthChainPass {
+        name: "front", layers: 1, camera: "eye", depth-source: "", renderables: "opaque",
+        combine-attachments: false, augment-shader: "", background: #000000,
+    };
+
+    SceneView3D {
+        width: 48px; height: 48px; texture-source: "depth-chain"; texture-only: true;
+        camera: "eye"; shadows: false;
+        model <- [
+            root.eye,
+            DepthChainActor { id: "shifted-eye", x: 0.3, ..root.eye },
+            DepthChainActor { id: "blocker", z: 1.5, scale-x: 0.55, scale-y: 0.55, layers: 1, ..root.unit },
+            root.unit,
+        ];
+        scene-captures <- [
+            DepthChainPass { camera: root.mismatched ? "shifted-eye" : "eye", ..root.stage },
+            DepthChainPass {
+                name: "next", layers: 2, depth-source: root.shared-depth ? "front" : "",
+                combine-attachments: root.combined,
+                augment-shader: @material-shader-url("shared_capture_depth_data.wgsl"),
+                ..root.stage
+            },
+            DepthChainPass { name: "relay", depth-source: "front", renderables: "none", ..root.stage },
+        ];
+    }
+    Image { width: 48px; height: 48px; texture-input: "capture:depth-chain/next/color"; }
+    Image { x: 48px; width: 48px; height: 48px; texture-input: "capture:depth-chain/next/normal-roughness"; }
+    Image { x: 96px; width: 48px; height: 48px; texture-input: "capture:depth-chain/front/depth"; }
+    Image { x: 144px; width: 48px; height: 48px; texture-input: "capture:depth-chain/next/depth"; }
+    Image { x: 192px; width: 48px; height: 48px; texture-input: "capture:depth-chain/next/material-data"; }
+    Image { y: 48px; width: 48px; height: 48px; texture-input: "capture:depth-chain/relay/depth"; }
+    SceneView3D {
+        x: 48px; y: 48px; width: 48px; height: 48px;
+        cache-rendering: true; render-overrides: "disable-internal-passes";
+        scene-effects <- [PublishedCaptureEffect {
+            shader: @shader-url("published_capture_depth.wgsl"),
+            buffers: [PublishedCaptureInput { item: "capture:depth-chain/relay/depth" }],
+        }];
+    }
+}
+
+export component CrossViewCompositeProbe inherits Window {
+    width: 192px; height: 48px; background: #112233;
+    in-out property <bool> shared-depth: true;
+    in-out property <bool> mismatched: false;
+    in-out property <bool> producer-enabled: true;
+    in-out property <bool> cycle: false;
+    in-out property <color> blocker-color: #0000ff;
+    property <string> color-input: "capture:z-surface/base/color";
+    property <string> depth-input <- root.shared-depth ? "capture:z-surface/base/depth" : "";
+    property <DepthChainActor> unit: DepthChainActor {
+        id: "panel", mesh: "primitive:rectangle",
+        material: PublishedCaptureMaterial { base-item: "", unlit: true },
+        x: 0, y: 0, z: 0, scale-x: 1.65, scale-y: 1.65, scale-z: 1,
+        yaw: 0, pitch: 0, roll: 0, color: #ff0000, layers: 1,
+        camera-kind: "", camera-height: 4, camera-near: 0.1, camera-far: 8,
+        camera-reverse-depth: false,
+    };
+    property <DepthChainActor> eye: DepthChainActor { id: "eye", mesh: "", z: 4, camera-kind: "orthographic", ..root.unit };
+    property <DepthChainActor> consumer-eye <- DepthChainActor { x: root.mismatched ? 0.3 : 0, ..root.eye };
+    property <scenemodel3d> overlay <- Scene3D.prepare([root.consumer-eye, root.unit]);
+    property <CrossViewPass> pass-base: CrossViewPass {
+        name: "base", enabled: true, camera: "eye", layers: 1,
+        color-source: "", depth-source: "", background: #102030,
+        renderables: "opaque", combine-attachments: true,
+    };
+
+    SceneView3D {
+        width: 48px; height: 48px; texture-source: "a-forward"; texture-only: true;
+        camera: "eye"; shadows: false; model <- root.overlay;
+        scene-captures <- [CrossViewPass {
+            name: "overlay", color-source: root.color-input, depth-source: root.depth-input,
+            ..root.pass-base
+        }];
+    }
+    SceneView3D {
+        width: 48px; height: 48px; texture-source: "z-surface"; texture-only: true;
+        camera: "eye"; shadows: false;
+        model <- [root.eye, DepthChainActor {
+            id: "blocker", z: 1.5, scale-x: 0.55, scale-y: 0.55, color: root.blocker-color, ..root.unit
+        }];
+        scene-captures <- [CrossViewPass {
+            enabled: root.producer-enabled,
+            color-source: root.cycle ? "capture:a-forward/overlay/color" : "",
+            ..root.pass-base
+        }];
+    }
+    Rectangle {
+        width: 48px; height: 48px; cache-rendering-hint: true;
+        SceneView3D {
+            width: 48px; height: 48px; camera: "eye"; shadows: false;
+            cache-rendering: true; model <- root.overlay;
+            scene-color-capture <- root.color-input;
+            scene-depth-capture <- root.depth-input;
+        }
+    }
+    Image { x: 48px; width: 48px; height: 48px; texture-input: "capture:a-forward/overlay/color"; }
+    SceneView3D {
+        x: 96px; width: 48px; height: 48px;
+        render-overrides: "disable-internal-passes"; cache-rendering: true;
+        scene-color-capture <- root.color-input;
+    }
+    Image { x: 144px; width: 48px; height: 48px; texture-input: "capture:a-forward/overlay/normal-roughness"; }
+}
+
+export component CrossViewStencilProbe inherits Window {
+    width: 192px; height: 48px; background: #112233;
+    in-out property <bool> mutate: false;
+    in-out property <bool> use-mask: true;
+    in-out property <float> mask-scale: 1;
+    in-out property <float> mask-x: 0;
+    property <string> mask: "capture:z-mask/mark/stencil";
+    property <DepthChainActor> unit: DepthChainActor {
+        id: "panel", mesh: "primitive:rectangle",
+        material: PublishedCaptureMaterial { base-item: "", unlit: true },
+        x: 0, y: 0, z: 0, scale-x: 3, scale-y: 3, scale-z: 1,
+        yaw: 0, pitch: 0, roll: 0, color: #ff0000, layers: 1,
+        camera-kind: "", camera-height: 4, camera-near: 0.1, camera-far: 8,
+        camera-reverse-depth: false,
+    };
+    property <DepthChainActor> eye: DepthChainActor { id: "eye", mesh: "", z: 4, camera-kind: "orthographic", ..root.unit };
+    property <DepthChainActor> shifted-eye: DepthChainActor { x: 0.35, ..root.eye };
+    property <CrossViewStencil> test: CrossViewStencil { reference: 7, write-mask: 0, compare: "equal", pass: "keep" };
+
+    SceneView3D {
+        width: 48px; height: 48px; texture-source: "a-paint"; texture-only: true;
+        camera: "eye"; shadows: false; model <- [root.shifted-eye, root.unit];
+        scene-captures <- [
+            CrossViewStencilPass {
+                name: "paint", scale: 1, stencil-source: root.use-mask ? root.mask : "",
+                stencil-clear: 0, background: #000000,
+                pipeline-state: CrossViewStencilPipeline {
+                    color-write: true,
+                    stencil: CrossViewStencil {
+                        write-mask: root.mutate ? 255 : 0, pass: root.mutate ? "zero" : "keep", ..root.test
+                    },
+                },
+            },
+            CrossViewStencilPass {
+                name: "verify", scale: 1, stencil-source: root.use-mask ? root.mask : "",
+                stencil-clear: 0, background: root.mutate ? #223344 : #101820,
+                pipeline-state: CrossViewStencilPipeline { color-write: true, stencil: root.test },
+            },
+        ];
+    }
+    SceneView3D {
+        width: 48px; height: 48px; texture-source: "z-mask"; texture-only: true;
+        camera: "eye"; shadows: false;
+        model <- [root.eye, DepthChainActor { x: root.mask-x, scale-x: 0.55, scale-y: 1.2, ..root.unit }];
+        scene-captures <- [CrossViewStencilPass {
+            name: "mark", scale: root.mask-scale, stencil-source: "", stencil-clear: 0, background: #000000,
+            pipeline-state: CrossViewStencilPipeline {
+                color-write: false,
+                stencil: CrossViewStencil { reference: 7, write-mask: 255, compare: "always", pass: "replace" },
+            },
+        }];
+    }
+    Image { width: 48px; height: 48px; texture-input: "capture:a-paint/paint/color"; }
+    Image { x: 48px; width: 48px; height: 48px; texture-input: "capture:a-paint/verify/color"; }
+    Image { x: 96px; width: 48px; height: 48px; texture-input <- root.mask; }
+    SceneView3D {
+        x: 144px; width: 48px; height: 48px; camera: "eye"; shadows: false; cache-rendering: true;
+        model <- [root.eye, DepthChainActor {
+            material: PublishedCaptureMaterial { base-item: root.mask, unlit: true }, color: #00ff00, ..root.unit
+        }];
+    }
+}
+
+export component NamedCaptureEffectsProbe inherits Window {
+    width: 144px; height: 48px; background: #112233;
+    in-out property <color> tone: #ff0000;
+    in-out property <bool> half-output: false;
+    in-out property <bool> geometry-effect: false;
+    property <PublishedCaptureActor> plane <- PublishedCaptureActor {
+        id: "surface", mesh: "primitive:rectangle",
+        material: PublishedCaptureMaterial { base-item: "", unlit: true },
+        x: 0, y: 0, z: 0, scale-x: 1, scale-y: 1, scale-z: 1,
+        yaw: 0, pitch: 0, roll: 0, color: root.tone,
+    };
+    property <CaptureEffectStage> stage: CaptureEffectStage {
+        name: "base", renderables: "opaque", combine-attachments: true,
+        color-source: "", background: #00000000, effects: [],
+    };
+    property <CaptureEffectInput> buffer: CaptureEffectInput { name: "", capture: "", attachment: "color", item: "" };
+    property <CaptureEffectPass> swizzle: CaptureEffectPass {
+        shader: @shader-url("capture_effect_swizzle.wgsl"), output: "first", scale: 1, buffers: [],
+    };
+
+    SceneView3D {
+        width: 48px; height: 48px; texture-only: true; texture-source: "a-effects";
+        camera-yaw: 0; camera-pitch: 0; camera-distance: 3; shadows: false;
+        model <- [root.plane];
+        scene-captures <- [
+            root.stage,
+            CaptureEffectStage {
+                name: "filtered", renderables: "none", color-source: "base",
+                effects: [
+                    CaptureEffectPass { scale: 0.5, ..root.swizzle },
+                    CaptureEffectPass {
+                        shader: @shader-url("capture_effect_combine.wgsl"), output: "final",
+                        scale: root.half-output ? 0.5 : 1,
+                        buffers: [
+                            CaptureEffectInput { name: "first", ..root.buffer },
+                            CaptureEffectInput { capture: "base", attachment: "depth", ..root.buffer },
+                            CaptureEffectInput { item: "capture:z-gate/gate/color", ..root.buffer },
+                        ],
+                    },
+                ],
+                ..root.stage
+            },
+            CaptureEffectStage { name: "geometry", effects: [root.swizzle], ..root.stage },
+            CaptureEffectStage { name: "unused", renderables: "none", effects: [root.swizzle], ..root.stage },
+        ];
+    }
+    SceneView3D {
+        width: 48px; height: 48px; texture-only: true; texture-source: "z-gate";
+        scene-captures <- [CaptureEffectStage {
+            name: "gate", renderables: "none", background: #00ff00, ..root.stage
+        }];
+    }
+    Image { width: 48px; height: 48px; texture-input: "capture:a-effects/filtered/color"; }
+    SceneView3D {
+        x: 48px; width: 48px; height: 48px; render-overrides: "disable-internal-passes";
+        scene-color-capture: "capture:a-effects/filtered/color"; cache-rendering: true;
+    }
+    Image { visible <- root.geometry-effect; x: 96px; width: 48px; height: 48px; texture-input: "capture:a-effects/geometry/color"; }
+}
+
+struct CaptureHistoryInput { name: string, previous-frame: bool }
+struct CaptureHistoryPass {
+    shader: string, output: string, history: bool, buffers: [CaptureHistoryInput],
+}
+struct CaptureHistoryStage { name: string, renderables: string, background: color, effects: [CaptureHistoryPass] }
+
+export component CaptureFeedbackProbe inherits Window {
+    width: 128px; height: 32px; background: #112233;
+    in-out property <bool> advancing: true;
+    in-out property <bool> show-producer: true;
+    in-out property <bool> show-images: true;
+    in-out property <length> second-x: 32px;
+    in-out property <bool> show-static: false;
+    in-out property <bool> show-scroll: false;
+    in-out property <bool> show-late: false;
+    in-out property <bool> show-local: true;
+    in-out property <int> history-revision: 0;
+    property <CaptureHistoryStage> stage: CaptureHistoryStage {
+        name: "trail", renderables: "none", background: #00000000, effects: [CaptureHistoryPass {
+            shader: @shader-url("capture_feedback.wgsl"), output: "history", history: true,
+            buffers: [CaptureHistoryInput { name: "history", previous-frame: true }],
+        }],
+    };
+
+    SceneView3D {
+        visible <- root.show-producer; width: 32px; height: 32px; texture-only: true; texture-source: "trail-producer";
+        scene-effect-animate <- root.advancing;
+        scene-effect-history-revision <- root.history-revision;
+        scene-captures <- [
+            root.stage,
+            CaptureHistoryStage { name: "late", ..root.stage },
+            CaptureHistoryStage { name: "stable", background: #00cc88, effects: [], ..root.stage },
+        ];
+    }
+    Image { visible <- root.show-images; width: 32px; height: 32px; texture-input: "capture:trail-producer/trail/color"; }
+    Image { visible <- root.show-images; x <- root.second-x; width: 32px; height: 32px; texture-input: "capture:trail-producer/trail/color"; }
+    Image { visible <- root.show-static; x: 48px; width: 32px; height: 32px; texture-input: "capture:trail-producer/stable/color"; }
+    Image { visible <- root.show-late; x: 64px; width: 32px; height: 32px; texture-input: "capture:trail-producer/late/color"; }
+    ScrollView {
+        visible <- root.show-scroll; x: 96px; width: 32px; height: 32px;
+        Image { width: 25px; height: 64px; texture-input: "capture:trail-producer/trail/color"; }
+    }
+
+    SceneView3D {
+        visible <- root.show-local; x: 96px; width: 32px; height: 32px;
+        render-overrides: "disable-internal-passes"; cache-rendering: true;
+        scene-effect-animate <- root.advancing;
+        scene-effect-history-revision <- root.history-revision;
+        scene-color-capture: "trail";
+        scene-captures <- [root.stage, CaptureHistoryStage { name: "unused", ..root.stage }];
+    }
+}
+
+struct TextureRevisionSource { name: string, renderables: string, background: color }
+struct TextureRevisionSurface {
+    name: string, override-material: PublishedCaptureMaterial,
+}
+
+export component IndependentCaptureInputsProbe inherits Window {
+    width: 128px; height: 32px; background: #112233;
+    in-out property <color> second-color: #0000ff;
+    in-out property <bool> show-second: true;
+    property <TextureRevisionSource> source: TextureRevisionSource {
+        name: "feed", renderables: "none", background: #ff0000,
+    };
+    property <PublishedCaptureActor> surface: PublishedCaptureActor {
+        id: "screen", mesh: "primitive:rectangle",
+        material: PublishedCaptureMaterial { base-item: "", unlit: true },
+        x: 0, y: 0, z: 0, scale-x: 1, scale-y: 1, scale-z: 1,
+        yaw: 0, pitch: 0, roll: 0, color: #ffffff,
+    };
+
+    SceneView3D {
+        width: 32px; height: 32px; texture-source: "input-one"; texture-only: true;
+        scene-captures <- [root.source];
+    }
+    SceneView3D {
+        visible <- root.show-second; width: 32px; height: 32px; texture-source: "input-two"; texture-only: true;
+        scene-captures <- [TextureRevisionSource { background: root.second-color, ..root.source }];
+    }
+    SceneView3D {
+        width: 32px; height: 32px; render-overrides: "disable-internal-passes"; cache-rendering: true;
+        scene-color-capture: "capture:input-one/feed/color";
+        scene-captures <- [TextureRevisionSurface {
+            name: "unused",
+            override-material: PublishedCaptureMaterial { base-item: "capture:input-two/feed/color", unlit: true },
+        }];
+    }
+    SceneView3D {
+        x: 32px; width: 32px; height: 32px; render-overrides: "disable-internal-passes"; cache-rendering: true;
+        scene-color-capture: "capture:input-two/feed/color";
+    }
+    SceneView3D {
+        width: 32px; height: 32px; texture-source: "mapped"; texture-only: true; shadows: false;
+        camera-yaw: 0; camera-pitch: 0; camera-distance: 3;
+        model <- [root.surface];
+        scene-captures <- [
+            TextureRevisionSurface {
+                name: "first",
+                override-material: PublishedCaptureMaterial { base-item: "capture:input-one/feed/color", unlit: true },
+            },
+            TextureRevisionSurface {
+                name: "second",
+                override-material: PublishedCaptureMaterial { base-item: "capture:input-two/feed/color", unlit: true },
+            },
+        ];
+    }
+    Image { x: 64px; width: 32px; height: 32px; texture-input: "capture:mapped/first/color"; }
+    Image { x: 96px; width: 32px; height: 32px; texture-input: "capture:mapped/second/color"; }
+}
+
+struct LiveDepthMaterial { base-item: string, alpha-mode: string, unlit: bool }
+struct LiveDepthActor {
+    id: string, mesh: string, x: float, y: float, z: float,
+    scale-x: float, scale-y: float, scale-z: float, yaw: float, pitch: float, roll: float,
+    color: color, material: LiveDepthMaterial, casts-shadow: bool, receives-shadow: bool,
+    camera-kind: string, camera-height: float,
+}
+struct LiveDepthLight {
+    kind: string, x: float, y: float, z: float,
+    yaw: float, elevation: float, intensity: float, color: color, range: float,
+    inner-angle: float, outer-angle: float, casts-shadow: bool, shadow-map-far: float, shadow-map-size: int, shadow-map-precision: string,
+}
+
+export component IndependentDepthInputsProbe inherits Window {
+    width: 144px; height: 72px; background: #112233;
+    in-out property <color> accent: #0000ff;
+    in-out property <bool> mask-visible: true;
+    property <TextureRevisionSource> source: TextureRevisionSource {
+        name: "feed", renderables: "none", background: #ffffff,
+    };
+    property <LiveDepthActor> surface: LiveDepthActor {
+        id: "", mesh: "primitive:rectangle",
+        x: 0, y: 0, z: 0.5, scale-x: 1, scale-y: 1, scale-z: 1, yaw: 0, pitch: 0, roll: 0,
+        color: #ffffff, casts-shadow: false, receives-shadow: false,
+        material: LiveDepthMaterial { base-item: "", alpha-mode: "opaque", unlit: true },
+        camera-kind: "", camera-height: 4,
+    };
+    property <LiveDepthLight> lamp: LiveDepthLight {
+        kind: "point", x: -2, y: 0, z: 2, yaw: 0, elevation: 0, intensity: 6, color: #ffffff,
+        range: 3.4, inner-angle: 0, outer-angle: 45, casts-shadow: true, shadow-map-far: 2.5, shadow-map-size: 128, shadow-map-precision: "depth16",
+    };
+
+    SceneView3D {
+        width: 32px; height: 32px; texture-source: "mask-left"; texture-only: true;
+        scene-captures <- [TextureRevisionSource {
+            background: root.mask-visible ? #ffffff : #00000000, ..root.source
+        }];
+    }
+    SceneView3D {
+        width: 32px; height: 32px; texture-source: "mask-right"; texture-only: true;
+        scene-captures <- [root.source];
+    }
+    SceneView3D {
+        width: 32px; height: 32px; texture-source: "opaque-accent"; texture-only: true;
+        scene-captures <- [TextureRevisionSource { background: root.accent, ..root.source }];
+    }
+    SceneView3D {
+        width: 144px; height: 72px; camera: "eye"; cache-rendering: true;
+        scene-background: #112233; ambient-intensity: 0.4; shadows: true;
+        ambient-occlusion: true; ao-distance: 1.5;
+        lights <- [root.lamp, LiveDepthLight { x: 2, shadow-map-precision: "depth32", ..root.lamp }];
+        model <- [
+            LiveDepthActor { id: "eye", mesh: "", z: 7, camera-kind: "orthographic", ..root.surface },
+            LiveDepthActor {
+                id: "wall", z: 0, scale-x: 7.3, scale-y: 3.8, receives-shadow: true,
+                material: LiveDepthMaterial { base-item: "", alpha-mode: "opaque", unlit: false },
+                ..root.surface
+            },
+            LiveDepthActor {
+                id: "left", x: -2, casts-shadow: true,
+                material: LiveDepthMaterial { base-item: "capture:mask-left/feed/color", alpha-mode: "mask", unlit: true },
+                ..root.surface
+            },
+            LiveDepthActor {
+                id: "right", x: 2, casts-shadow: true,
+                material: LiveDepthMaterial { base-item: "capture:mask-right/feed/color", alpha-mode: "mask", unlit: true },
+                ..root.surface
+            },
+            LiveDepthActor {
+                id: "accent",
+                material: LiveDepthMaterial { base-item: "capture:opaque-accent/feed/color", alpha-mode: "opaque", unlit: true },
+                ..root.surface
+            },
+        ];
+    }
+}
+
+struct NativeCaptureStage {
+    name: string, renderables: string, background: color,
+    render-extensions: [string], render-extension-revision: int, effects: [CaptureEffectPass],
+}
+
+export component NativeCaptureExtensionProbe inherits Window {
+    width: 128px; height: 32px; background: #112233;
+    in-out property <int> revision: 0;
+
+    property <NativeCaptureStage> feed: NativeCaptureStage {
+        name: "native", renderables: "none", background: #00000000,
+        render-extensions: ["custom-render-test/capture-pre", "custom-render-test/capture-post",
+                           "custom-render-test/capture-pre"],
+        render-extension-revision: 0, effects: [],
+    };
+
+    source := SceneView3D {
+        x: 96px; width: 32px; height: 32px; texture-source: "native-feed";
+        cache-rendering: true; scene-background: #335577;
+        scene-captures <- [
+            NativeCaptureStage {
+                render-extension-revision: root.revision,
+                effects: [CaptureEffectPass {
+                    shader: @shader-url("capture_effect_swizzle.wgsl"), output: "", scale: 1, buffers: [],
+                }],
+                ..root.feed
+            },
+            NativeCaptureStage { name: "unused", ..root.feed },
+            NativeCaptureStage {
+                name: "stable", background: #224455, render-extensions: [], ..root.feed
+            },
+        ];
+    }
+    Image { width: 32px; height: 32px; texture-input: "capture:native-feed/native/color"; }
+    local := SceneView3D {
+        x: 32px; width: 32px; height: 32px; cache-rendering: true;
+        render-overrides: "disable-internal-passes";
+        scene-color-capture: "local";
+        scene-captures <- [NativeCaptureStage { name: "local", ..root.feed }];
+    }
+    Image { x: 64px; width: 32px; height: 32px; texture-input: "capture:native-feed/stable/color"; }
+}

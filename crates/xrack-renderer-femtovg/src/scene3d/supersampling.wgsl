@@ -57,3 +57,21 @@ fn viewport_display(@builtin(position) position: vec4<f32>) -> @location(0) vec4
                          linear > vec3<f32>(0.0031308)) * alpha;
     return vec4<f32>(encoded, alpha);
 }
+
+@fragment
+fn capture_depth(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+    let depth = textureLoad(scene_color, vec2<i32>(position.xy), 0).r;
+    return vec4<f32>(vec3<f32>(depth), 1.0);
+}
+
+@fragment
+fn capture_data_display(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+    let value = textureLoad(scene_color, vec2<i32>(position.xy), 0).rgb;
+    return vec4<f32>(clamp(value, vec3(0.0), vec3(1.0)), 1.0);
+}
+
+@fragment
+fn capture_normal_display(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+    let normal = textureLoad(scene_color, vec2<i32>(position.xy), 0).rgb;
+    return vec4<f32>(clamp(normal * 0.5 + vec3(0.5), vec3(0.0), vec3(1.0)), 1.0);
+}

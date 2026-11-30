@@ -2,7 +2,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vscode = require('vscode');
 const { registerAttach } = require('./attach');
+const { registerDebugger } = require('./debugger');
 const { registerPreview } = require('./preview');
+const { registerUiTests } = require('./ui-test');
 const { LanguageClient, TransportKind } = require('vscode-languageclient/node');
 
 let client;
@@ -35,8 +37,9 @@ function serverCommand(context) {
 }
 
 async function activate(context) {
-    registerPreview(context);
+    registerDebugger(context, registerPreview(context));
     registerAttach(context);
+    registerUiTests(context);
     const command = serverCommand(context);
     const watcher = vscode.workspace.createFileSystemWatcher('**/{*.xr,xrack-module.json}');
     context.subscriptions.push(watcher);

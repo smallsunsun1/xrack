@@ -464,3 +464,89 @@ export component ParticleShapeAttractorDemo inherits Window {
     CheckBox { x <- 372px; y <- 352px; width <- 87px; height <- 34px; text <- "拖尾"; checked <-> root.ribbons; }
     CheckBox { x <- 463px; y <- 352px; width <- 113px; height <- 34px; text <- "跟随发射"; checked <-> root.following; }
 }
+
+struct BudgetEmitter {
+    position: point3d, color: color, size: float, lifetime: float, fade-out: float,
+    bursts: [ParticleBurst], velocity: vector3d,
+    emitter-id: string, max-particles: int, particle-model: string,
+}
+
+export component ParticleBudgetDemo inherits Window {
+    title: "XRack · 粒子预算";
+    width: 420px; height: 344px;
+    background: #182333;
+
+    in-out property <int> limit: 12;
+    in-out property <int> spark-limit: 8;
+    in-out property <int> model-limit: 8;
+    in-out property <int> ticket: 1;
+    in-out property <float> time: 0.7;
+    out property <renderstats3d> sample <- view.render-stats();
+    out property <int> candidate-count <- root.sample.particle-candidates;
+    out property <int> submitted-count <- root.sample.particle-submitted;
+
+    property <BudgetEmitter> sparks <- BudgetEmitter {
+        position: Point3D.new(-1.4, 0, 0), color: #81dcff, size: 0.45,
+        lifetime: 2, fade-out: 0, bursts: [ParticleBurst { time: 0, count: 8 }],
+        velocity: Vector3D.new(0.4, 0.2, 0),
+        emitter-id: "sparks", max-particles: root.spark-limit, particle-model: "",
+    };
+
+    view := SceneView3D {
+        width: 420px; height: 222px;
+        camera-distance: 8;
+        camera-yaw: 0; camera-pitch: 0;
+        scene-background: #101925;
+        cache-rendering: true;
+        particle-budget <- root.limit;
+        particle-time <- root.time;
+        render-stats-revision <- root.ticket;
+        particle-emitters <- [
+            root.sparks,
+            BudgetEmitter {
+                position: Point3D.new(1.4, 0, 0), color: #f7a460,
+                particle-model: "primitive:box", emitter-id: "boxes",
+                max-particles: root.model-limit, ..root.sparks
+            },
+        ];
+    }
+
+    limit-input := SpinBox {
+        x: 12px; y: 229px; width: 105px; height: 32px;
+        minimum: 0; maximum: 32;
+        value <-> root.limit;
+        edited(value) => { root.ticket += 1; }
+    }
+    advance-time := Button {
+        x: 127px; y: 229px; width: 107px; height: 32px;
+        text: "推进时间";
+        clicked => {
+            root.time = root.time < 1.5 ? root.time + 0.2 : 0.2;
+            root.ticket += 1;
+        }
+    }
+    sample-frame := Button {
+        x: 244px; y: 229px; width: 154px; height: 32px;
+        text: "采样当前帧";
+        clicked => { root.ticket += 1; }
+    }
+    Label { x: 12px; y: 266px; width: 78px; height: 32px; text: "精灵上限"; }
+    spark-limit-input := SpinBox {
+        x: 93px; y: 266px; width: 99px; height: 32px;
+        minimum: 0; maximum: 4096;
+        value <-> root.spark-limit;
+        edited(value) => { root.ticket += 1; }
+    }
+    Label { x: 212px; y: 266px; width: 78px; height: 32px; text: "模型上限"; }
+    model-limit-input := SpinBox {
+        x: 293px; y: 266px; width: 105px; height: 32px;
+        minimum: 0; maximum: 4096;
+        value <-> root.model-limit;
+        edited(value) => { root.ticket += 1; }
+    }
+    Label {
+        x: 12px; y: 303px; width: 396px; height: 33px;
+        text <- "候选 " + root.candidate-count + " / " + root.sample.particle-budget
+            + " · 提交 " + root.submitted-count + " · " + root.sample.work;
+    }
+}

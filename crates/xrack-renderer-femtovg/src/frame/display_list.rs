@@ -7,13 +7,13 @@ use crate::{
     primitive::Primitive,
     rectangle::{RoundedPanel, Solid},
     retained_layers::{WindowLayer, WindowLayerSource, passive_content},
-    scroll_images::{MAX_SCROLL_BATCHES, WindowImageBatch},
+    scroll_images::{ImageCoverage, MAX_SCROLL_BATCHES, WindowImageBatch},
 };
 use femtovg::{DrawCommand, FontId, GlyphDrawCommands, ImageId, PositionedGlyph, Quad};
 use std::{cell::OnceCell, rc::Rc};
 use xrack_layout::item::{ContainerPaint, ItemPaint, PartPaint, paint as item_paint};
 use xrack_layout::{LayoutNode, RoundedClip, Size, TextMeasurer};
-use xrack_runtime::{Color as UiColor, Node, Orientation};
+use xrack_runtime::{Color as UiColor, LayoutDirection, Node, Orientation};
 
 const MAX_OCCLUDERS: usize = 4;
 const MIN_OCCLUDER_PIXELS: f32 = 32.0 * 32.0;
@@ -41,6 +41,8 @@ struct LabelBatchContext<'a> {
 struct WindowImages {
     atlas: Option<ImageId>,
     quads: Vec<Quad>,
+    opacities: Vec<f32>,
+    fractional_edges: Vec<Option<ImageCoverage>>,
     transform: CanvasTransform,
     clip: Rect,
     scale: f32,
@@ -56,7 +58,8 @@ impl WindowImages {
     ) -> Result<bool, String> {
         let in_layout = xrack_layout::is_layout(node.kind);
         for (_, node, layout) in layout.children_in_paint_order(node) {
-            if !layout.visible || node.opacity() == 0.0 || node.scene_texture_only() {
+            let opacity = node.opacity();
+            if !layout.visible || opacity == 0.0 || node.scene_texture_only() {
                 continue;
             }
             let visible = layout.bounds.intersect(layout.clip);
@@ -74,18 +77,50 @@ impl WindowImages {
                 }
                 continue;
             }
-            if outside && Renderer::is_plain_image(node, layout) {
+            if outside && crate::image::PlainImage::from_node(node, layout, true).is_some() {
                 continue;
             }
-            let Some(
-                item @ Primitive::Image {
-                    quad: Some(QuadBounds::Aligned(_)),
-                    ..
-                },
-            ) = renderer.display_image(node, layout, in_layout, self.scale, self.transform)
+            if !opacity.is_finite() || opacity < 1.0 && layout.has_ancestor_clip_chain() {
+                return Ok(false);
+            }
+            let Some(mut item @ Primitive::Image { quad: Some(_), .. }) =
+                renderer.display_image(node, layout, in_layout, self.scale, self.transform, true)
             else {
                 return Ok(false);
             };
+            let mut fractional_edge = None;
+            if let Primitive::Image {
+                asset,
+                bounds,
+                presentation,
+                quad: Some(coverage),
+                ..
+            } = &mut item
+                && !matches!(coverage, QuadBounds::Aligned(_))
+            {
+                let placement = presentation.placement(*bounds);
+                let source = asset.size();
+                let clip = self.transform.map_rect(visible);
+                let paint = self.transform.map_rect(placement.visible);
+                let device = paint.intersect(clip);
+                let pattern = self.transform.map_rect(placement.pattern);
+                if layout.has_ancestor_clip_chain()
+                    || device.width <= 1.0
+                    || device.height <= 1.0
+                    || pattern.width < source[0] as f32
+                    || pattern.height < source[1] as f32
+                {
+                    return Ok(false);
+                }
+                let Some(inverse) = self.transform.inverse() else {
+                    return Ok(false);
+                };
+                // Expand to whole device pixels, preserving the UV mapping
+                // of the original unrounded image pattern.
+                let raster = crate::retained_layers::device_bounds(device, 1.0);
+                *coverage = QuadBounds::Snapped(inverse.map_rect(raster));
+                fractional_edge = Some(ImageCoverage { paint, clip });
+            }
             if self.quads.len() == MAX_IMAGE_INSTANCES {
                 return Ok(false);
             }
@@ -101,6 +136,18 @@ impl WindowImages {
                 return Ok(false);
             }
             self.atlas = Some(image);
+            if !self.opacities.is_empty() {
+                self.opacities.push(opacity);
+            } else if opacity < 1.0 {
+                self.opacities.resize(self.quads.len(), 1.0);
+                self.opacities.push(opacity);
+            }
+            if !self.fractional_edges.is_empty() {
+                self.fractional_edges.push(fractional_edge);
+            } else if fractional_edge.is_some() {
+                self.fractional_edges.resize_with(self.quads.len(), || None);
+                self.fractional_edges.push(fractional_edge);
+            }
             self.quads.push(quad);
         }
         Ok(true)
@@ -628,7 +675,7 @@ fn crop_cached_window_layer(
     Some(())
 }
 
-fn contains_rect(clip: Rect, bounds: Rect) -> bool {
+pub(crate) fn contains_rect(clip: Rect, bounds: Rect) -> bool {
     bounds.x >= clip.x
         && bounds.y >= clip.y
         && bounds.x + bounds.width <= clip.x + clip.width
@@ -1115,6 +1162,8 @@ impl<'a> DisplayList<'a> {
         let mut images = WindowImages {
             atlas: None,
             quads: Vec::with_capacity(group.children.len()),
+            opacities: Vec::new(),
+            fractional_edges: Vec::new(),
             transform,
             clip,
             scale,
@@ -1136,6 +1185,12 @@ impl<'a> DisplayList<'a> {
         Ok(Some(WindowImageBatch::Visible {
             atlas,
             quads: images.quads,
+            opacities: images.opacities,
+            fractional_edges: images.fractional_edges,
+            scale,
+            // FemtoVG composites an isolated image through a hard scissor
+            // when its scissor transform is translational.
+            hard_clip: sx == 1.0 && sy == 1.0,
         }))
     }
 
@@ -1212,6 +1267,14 @@ impl<'a> DisplayList<'a> {
 
         while let Some(item) = items.next() {
             match item {
+                Primitive::OpacityBackground(background) if can_batch => {
+                    rectangles.push(background);
+                    while let Some(Primitive::OpacityBackground(next)) = items.peek() {
+                        rectangles.push(*next);
+                        items.next();
+                    }
+                    renderer.draw_opacity_backgrounds(&mut rectangles, self.scale);
+                }
                 Primitive::Rectangle(rectangle) if can_batch => {
                     let rounded = rectangle.rounded();
                     rectangles.push(rectangle);
@@ -1261,6 +1324,13 @@ impl<'a> DisplayList<'a> {
                         quads.insert(0, first.1);
                         renderer.draw_image_batch(first.0, quads);
                     }
+                }
+                #[cfg(xrack_femtovg_glyph_samples)]
+                item @ Primitive::Label {
+                    rounded_clip: Some(_),
+                    ..
+                } if image_quads => {
+                    renderer.draw_rounded_label_batch(item, &mut items)?;
                 }
                 item @ Primitive::Label { .. }
                     if image_quads && matches!(items.peek(), Some(Primitive::Label { .. })) =>
@@ -1363,11 +1433,12 @@ fn collect_window_rectangles(
     Some(())
 }
 
-fn batch_order(item: &Primitive<'_>) -> usize {
+pub(crate) fn batch_order(item: &Primitive<'_>) -> usize {
     match item {
         Primitive::Rectangle(rect) => usize::from(rect.rounded()),
+        Primitive::OpacityBackground(_) | Primitive::RoundedSurface { .. } => 1,
         Primitive::Image {
-            quad: Some(QuadBounds::Antialiased(..)),
+            quad: Some(QuadBounds::Antialiased { .. }),
             ..
         } => 3,
         Primitive::Image { quad: Some(_), .. } | Primitive::Icon { .. } => 2,
@@ -1794,6 +1865,122 @@ pub(crate) fn label_tint(node: &Node, layout: &LayoutNode, theme: Palette) -> Ui
 }
 
 impl Renderer {
+    #[cfg(xrack_femtovg_glyph_samples)]
+    fn draw_rounded_label_batch<'a>(
+        &mut self,
+        first: Primitive<'a>,
+        rest: &mut std::iter::Peekable<impl Iterator<Item = Primitive<'a>>>,
+    ) -> Result<(), String> {
+        let Primitive::Label { tint, scale, .. } = &first else {
+            return self.draw_primitive(first);
+        };
+        let (tint, dpi) = (*tint, *scale);
+        if !matches!(dpi, 1.0 | 2.0 | 4.0)
+            || !crate::has_device_scale(canvas_transform(&self.canvas), dpi)
+        {
+            return self.draw_primitive(first);
+        }
+        let rect = |bounds: Rect| [bounds.x, bounds.y, bounds.width, bounds.height];
+        let mut positions = Vec::new();
+        let mut clips = Vec::new();
+        let mut font = None;
+        let mut label_font = None;
+        let mut paint = None;
+        let mut append = |item: &Primitive<'_>| {
+            let Primitive::Label {
+                node,
+                bounds,
+                direction,
+                clip,
+                rounded_clip: Some(shape),
+                tint: next_tint,
+                scale,
+                ..
+            } = item
+            else {
+                return false;
+            };
+            if *next_tint != tint || *scale != dpi || clip.width <= 0.0 || clip.height <= 0.0 {
+                return false;
+            }
+            let label =
+                self.text
+                    .prepared_label(node, Size::new(bounds.width, bounds.height), *direction);
+            if label_font.is_some_and(|font| font != label.font) {
+                return false;
+            }
+            let Some((origin, _)) = label.only_line() else {
+                return false;
+            };
+            let origin = Point {
+                x: bounds.x + origin.x,
+                y: bounds.y + origin.y,
+            };
+            let start = positions.len();
+            let mut glyph_font = font;
+            let accepted = label.visit_glyphs(
+                self.text.context(),
+                origin,
+                crate::cell_glyphs::measurement_scale(dpi),
+                |id, glyph_id, x, y| {
+                    if glyph_font.is_some_and(|font| font != id) {
+                        return false;
+                    }
+                    glyph_font = Some(id);
+                    positions.push(PositionedGlyph { x, y, glyph_id });
+                    true
+                },
+            );
+            if accepted != Some(true) || positions.len() == start {
+                positions.truncate(start);
+                return false;
+            }
+            font = glyph_font;
+            label_font = Some(label.font);
+            paint.get_or_insert_with(|| label.paint(color(tint)));
+            clips.push((rect(*clip), *shape, start..positions.len()));
+            true
+        };
+        if !append(&first) {
+            return self.draw_primitive(first);
+        }
+        let mut originals = vec![first];
+        while rest.peek().is_some_and(&mut append) {
+            originals.extend(rest.next());
+        }
+        if originals.len() > 1
+            && let (Some(font), Some(paint)) = (font, paint)
+        {
+            let runs: Vec<_> = clips
+                .into_iter()
+                .map(
+                    |(scissor, shape, range)| femtovg::renderer::RoundedGlyphRun {
+                        scissor,
+                        bounds: rect(shape.bounds),
+                        radius: shape.radii[0],
+                        glyphs: &positions[range],
+                    },
+                )
+                .collect();
+            if let Some(uploaded) = self
+                .canvas
+                .fill_cached_rounded_glyph_runs(font, &runs, &paint)
+            {
+                xrack_runtime::update_profile::geometry_upload(uploaded);
+                xrack_runtime::update_profile::glyph_batch();
+                self.display_batch_stats.glyph_batches += 1;
+                self.display_batch_stats.text_runs += originals.len() as u64;
+                self.display_batch_stats.clipped_text_runs += originals.len() as u64;
+                return Ok(());
+            }
+        }
+        // Ordinary draws warm the outline cache on its first use.
+        for item in originals {
+            self.draw_primitive(item)?;
+        }
+        Ok(())
+    }
+
     fn draw_label_batch<'a>(
         &mut self,
         first: Primitive<'a>,
@@ -1805,11 +1992,13 @@ impl Renderer {
         const MAX_DEFERRED_LABELS: usize = 256;
         let Primitive::Label {
             node,
-            layout,
+            bounds,
+            direction,
             clip,
+            rounded_clip: None,
             tint,
             scale: dpi,
-            ..
+            capture_slot,
         } = &first
         else {
             return self.draw_primitive(first);
@@ -1835,26 +2024,21 @@ impl Renderer {
         };
         let style = self.text.font_attributes(Some(node));
         let font = self.text.label_font(style, size);
-        let cached = |node: &Node, layout: &LayoutNode| {
-            let bounds = layout.bounds;
-            self.text.cached_prepared_label(
-                node,
-                Size::new(bounds.width, bounds.height),
-                layout.layout_direction_override(),
-            )
+        let cached = |node: &Node, bounds: Rect, direction| {
+            self.text
+                .cached_prepared_label(node, Size::new(bounds.width, bounds.height), direction)
         };
-        let prepare = |node: &Node, layout: &LayoutNode| {
-            let bounds = layout.bounds;
+        let prepare = |node: &Node, bounds: Rect, direction| {
             self.text.prepared_label_with_font(
                 node,
                 Size::new(bounds.width, bounds.height),
-                layout.layout_direction_override(),
+                direction,
                 font,
             )
         };
-        let first_label = cached(node, layout)
+        let first_label = cached(node, *bounds, *direction)
             .filter(|label| label.font == font)
-            .unwrap_or_else(|| prepare(node, layout));
+            .unwrap_or_else(|| prepare(node, *bounds, *direction));
         let paint = first_label.paint(color(*tint));
         let append = |label: &crate::text::PreparedLabel,
                       bounds: Rect,
@@ -1886,7 +2070,7 @@ impl Renderer {
             )
         };
         let mut batch = GlyphBatch::default();
-        if !append(&first_label, layout.bounds, clip, *dpi, &mut batch) {
+        if !append(&first_label, *bounds, clip, *dpi, &mut batch) {
             return self.draw_primitive(first);
         }
         let mut count = 1;
@@ -1894,20 +2078,35 @@ impl Renderer {
         let mut mixed_styles = false;
         let mut deferred_clips = PaintRegions::default();
         let fringe = edge_reach(*dpi);
+        let mut current_slot = *capture_slot;
         while let Some(Primitive::Label {
             node,
-            layout,
+            bounds,
+            direction,
             clip,
+            rounded_clip: None,
             tint: next_tint,
             scale,
+            capture_slot,
         }) = rest.peek()
         {
+            if current_slot != *capture_slot {
+                if current_slot.is_none() || capture_slot.is_none() {
+                    break;
+                }
+                // Captures visit labels in slot order, including deferred
+                // labels. Only labels within the current slot can overlap.
+                batch.clips.clear();
+                deferred_clips.clear();
+                current_slot = *capture_slot;
+            }
             let Some(clip) = GlyphClip::project(*clip, transform) else {
                 break;
             };
-            let bounds = (!deferred.is_empty()).then(|| sampled_bounds(clip.pixels, fringe));
+            let overlap_bounds =
+                (!deferred_clips.bounds.is_empty()).then(|| sampled_bounds(clip.pixels, fringe));
             let cached_label = if *next_tint == *tint {
-                cached(node, layout)
+                cached(node, *bounds, *direction)
             } else {
                 None
             };
@@ -1920,10 +2119,10 @@ impl Renderer {
                     |label| label.font == font,
                 );
             if same_style
-                && !bounds.is_some_and(|bounds| deferred_clips.overlaps(bounds))
+                && !overlap_bounds.is_some_and(|bounds| deferred_clips.overlaps(bounds))
                 && append(
-                    &cached_label.unwrap_or_else(|| prepare(node, layout)),
-                    layout.bounds,
+                    &cached_label.unwrap_or_else(|| prepare(node, *bounds, *direction)),
+                    *bounds,
                     clip,
                     *scale,
                     &mut batch,
@@ -1938,7 +2137,8 @@ impl Renderer {
                     break;
                 }
                 mixed_styles |= !same_style;
-                deferred_clips.add(bounds.unwrap_or_else(|| sampled_bounds(clip.pixels, fringe)));
+                deferred_clips
+                    .add(overlap_bounds.unwrap_or_else(|| sampled_bounds(clip.pixels, fringe)));
                 deferred.extend(rest.next());
             }
         }
@@ -2228,6 +2428,31 @@ impl Renderer {
         if let Some(scale) = mask_scale {
             self.draw_pixel_clipped_label_bands(font, &mut batch.scissors, paint, scale)?;
         }
+        #[cfg(xrack_femtovg_glyph_samples)]
+        if self.using_capture_canvas()
+            && batch.scissors.len() >= 2
+            && let Some(uploaded) = self.canvas.fill_cached_clipped_glyph_runs(
+                font,
+                batch.scissors.iter().map(|band| {
+                    let clip = band.clip;
+                    (
+                        [clip.x, clip.y, clip.width, clip.height],
+                        band.positions.as_slice(),
+                    )
+                }),
+                paint,
+            )
+        {
+            if uploaded != 0 {
+                let runs = batch.scissors.iter().map(|band| band.runs).sum::<u64>();
+                xrack_runtime::update_profile::geometry_upload(uploaded);
+                xrack_runtime::update_profile::glyph_batch();
+                self.display_batch_stats.glyph_batches += 1;
+                self.display_batch_stats.text_runs += runs;
+                self.display_batch_stats.clipped_text_runs += runs;
+            }
+            return Ok(());
+        }
         // Accepted cells occupy disjoint pixel regions. Only the axis on
         // which each run already fits can be widened to span other cells.
         for band in batch.scissors {
@@ -2505,7 +2730,19 @@ impl Renderer {
     pub(crate) fn display_label<'a>(
         &self,
         node: &'a Node,
-        layout: &'a LayoutNode,
+        layout: &LayoutNode,
+        theme: Palette,
+        scale: f32,
+    ) -> Option<Primitive<'a>> {
+        self.display_label_at(node, layout, layout.bounds, layout.clip, theme, scale)
+    }
+
+    pub(crate) fn display_label_at<'a>(
+        &self,
+        node: &'a Node,
+        layout: &LayoutNode,
+        bounds: Rect,
+        clip: Rect,
         theme: Palette,
         scale: f32,
     ) -> Option<Primitive<'a>> {
@@ -2522,10 +2759,13 @@ impl Renderer {
         };
         Some(Primitive::Label {
             node,
-            layout,
-            clip: layout.clip.intersect(layout.bounds),
+            bounds,
+            direction: layout.layout_direction_override(),
+            clip: clip.intersect(bounds),
+            rounded_clip: None,
             tint,
             scale,
+            capture_slot: None,
         })
     }
 
@@ -2585,12 +2825,26 @@ impl Renderer {
         tint: UiColor,
         scale: f32,
     ) -> Result<(), String> {
-        let bounds = layout.bounds;
-        let label = self.text.prepared_label(
+        self.paint_label_at(
             node,
-            Size::new(bounds.width, bounds.height),
+            layout.bounds,
             layout.layout_direction_override(),
-        );
+            tint,
+            scale,
+        )
+    }
+
+    pub(crate) fn paint_label_at(
+        &mut self,
+        node: &Node,
+        bounds: Rect,
+        direction: Option<LayoutDirection>,
+        tint: UiColor,
+        scale: f32,
+    ) -> Result<(), String> {
+        let label =
+            self.text
+                .prepared_label(node, Size::new(bounds.width, bounds.height), direction);
         let paint = label.paint(color(tint));
         let position = (label.lines().len() >= 16
             && !cfg!(any(target_os = "android", target_os = "ios"))
@@ -2742,9 +2996,14 @@ impl Renderer {
                         }
                         rect.map(Primitive::Rectangle)
                     }
-                    ItemPaint::Image { animated: false } => {
-                        self.display_image(child, item, in_layout, display.scale, display.transform)
-                    }
+                    ItemPaint::Image { animated: false } => self.display_image(
+                        child,
+                        item,
+                        in_layout,
+                        display.scale,
+                        display.transform,
+                        false,
+                    ),
                     ItemPaint::Text | ItemPaint::Label => {
                         self.display_label(child, item, theme, display.scale)
                     }
@@ -2763,14 +3022,19 @@ impl Renderer {
     }
 
     fn is_unpainted_container(node: &Node, layout: &LayoutNode) -> bool {
+        node.opacity() == 1.0
+            && !node.properties.contains_key("background")
+            && Self::plain_paint_group(node, layout)
+    }
+
+    pub(crate) fn plain_paint_group(node: &Node, layout: &LayoutNode) -> bool {
         if !matches!(
             item_paint(node),
             ItemPaint::Rectangle
                 | ItemPaint::Container(
                     ContainerPaint::Horizontal | ContainerPaint::Vertical | ContainerPaint::Grid
                 )
-        ) || node.opacity() != 1.0
-            || layout.table_pane_clip().is_some()
+        ) || layout.table_pane_clip().is_some()
             || layout.scroll.is_some()
             || layout.table.is_some()
             || node.list.is_some()
@@ -2782,6 +3046,7 @@ impl Renderer {
                         | "height"
                         | "z"
                         | "opacity"
+                        | "background"
                         | "visible"
                         | "enabled"
                         | "clip"
@@ -2861,13 +3126,14 @@ impl Renderer {
                 bounds,
                 clip,
                 coverage,
+                rounded_clip: None,
                 presentation,
                 transform,
             },
         )
     }
 
-    fn draw_image_batch(&mut self, image_id: ImageId, quads: Vec<Quad>) {
+    pub(crate) fn draw_image_batch(&mut self, image_id: ImageId, quads: Vec<Quad>) {
         xrack_runtime::update_profile::quad_batch(quads.len());
         self.display_batch_stats.image_batches += 1;
         self.display_batch_stats.images += quads.len() as u64;

@@ -5,11 +5,13 @@ mod windows;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
-    io::{self, BufRead, Write},
+    io::{self, Write},
     path::PathBuf,
+    rc::Rc,
 };
 use windows::Windows;
 use xrack_compiler::PreviewModule;
+use xrack_interpreter::debugger::{Action as DebugAction, Breakpoints, Debugger, Stop};
 use xrack_interpreter::{Error, Instance, Program};
 use xrack_layout::{ActivationKey, EditAction, NavigationKey, Point};
 use xrack_renderer_femtovg::{
@@ -101,6 +103,13 @@ enum Request {
         component: Option<String>,
     },
     Activate,
+    DebugBreakpoints {
+        breakpoints: Breakpoints,
+    },
+    DebugResume {
+        action: ResumeAction,
+        breakpoints: Breakpoints,
+    },
     Frame,
     Inspect,
     ViewportStatistics {
@@ -226,8 +235,20 @@ enum Request {
     },
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ResumeAction {
+    Continue,
+    StepIn,
+    Next,
+    StepOut,
+    Disconnect,
+}
+
 #[derive(Debug, Default, Serialize)]
 struct Reply {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    debug_locations: Option<Breakpoints>,
     components: Vec<String>,
     inputs: Vec<PathBuf>,
     component: Option<String>,
@@ -272,7 +293,15 @@ fn viewport_statistics_json(report: &xrack_runtime::ViewportStatistics) -> serde
                 "path": view.path, "id": view.id, "work": view.work.name(),
                 "outputSize": view.output_size, "rasterSize": view.raster_size,
                 "samples": view.samples, "cpuRecordMicros": view.cpu_record_micros,
+                "commandsComplete": view.commands.complete,
                 "linkedWorkingBytes": view.linked_working_bytes,
+                "particles": view.particles.as_ref().map(|work| json!({
+                    "budget": work.budget, "candidates": work.candidates, "submitted": work.submitted,
+                    "cpuPrepareMicros": work.cpu_prepare_micros,
+                    "emitters": work.emitters.iter().map(|emitter| json!({
+                        "id": emitter.id.as_ref(), "limit": emitter.limit, "candidates": emitter.candidates,
+                    })).collect::<Vec<_>>(),
+                })),
             });
             for (key, value) in view.counts() {
                 result[key] = value.into();
@@ -292,12 +321,44 @@ fn viewport_statistics_json(report: &xrack_runtime::ViewportStatistics) -> serde
             })).collect::<Vec<_>>(),
         })
     });
+    let resources = report.resources.map(|stats| {
+        let mut result = json!({
+            "frame": stats.frame,
+            "graphicsBackend": stats.graphics_backend,
+            "deviceAllocator": stats.allocator.map(|memory| json!({
+                "allocations": memory.allocations,
+                "allocatedBytes": memory.allocated_bytes,
+                "reservedBytes": memory.reserved_bytes,
+            })),
+        });
+        for (key, value) in stats.counts() {
+            result[key] = value.into();
+        }
+        result
+    });
+    let frame_timing = report.frame_timing.map(|timing| {
+        let cadence = |sample: xrack_runtime::FrameCadenceSample| {
+            json!({
+                "frame": sample.frame,
+                "framesPerSecond": sample.frames_per_second,
+                "intervalMicros": sample.interval_micros,
+                "maxIntervalMicros": sample.max_interval_micros,
+                "truncated": sample.truncated,
+            })
+        };
+        json!({
+            "submitted": cadence(timing.submitted),
+            "presented": timing.presented.map(cadence),
+        })
+    });
     json!({
         "frame": report.frame,
         "views": views,
         "truncated": report.truncated,
         "gpuTimingSupported": report.gpu_timing_supported,
         "gpu": gpu,
+        "resources": resources,
+        "frameTiming": frame_timing,
     })
 }
 
@@ -438,6 +499,7 @@ struct Preview {
 
 #[derive(Default)]
 struct Host {
+    debugger: Option<Rc<Debugger>>,
     active: Option<Preview>,
     pending: Option<Preview>,
     renderer: Option<Renderer>,
@@ -467,8 +529,16 @@ impl Host {
         component: Option<String>,
     ) -> Result<(Reply, Vec<u8>), PreviewError> {
         let translations = preview.take_translation_catalog();
-        let (program, assets) =
-            Program::from_module_with_file_resources(&preview.module, filename, translations)?;
+        let (program, assets) = if let Some(debugger) = &self.debugger {
+            Program::from_module_for_debugging(
+                &preview.module,
+                filename,
+                translations,
+                debugger.clone(),
+            )?
+        } else {
+            Program::from_module_with_file_resources(&preview.module, filename, translations)?
+        };
         preview.inputs.extend(assets);
         self.stage(
             filename,
@@ -534,6 +604,7 @@ impl Host {
             return Err(error.into());
         }
         let reply = Reply {
+            debug_locations: self.debugger.as_ref().map(|debugger| debugger.locations()),
             components,
             inputs,
             component: Some(selected.clone()),
@@ -670,6 +741,14 @@ impl Host {
 
     fn request(&mut self, request: Request) -> Result<(Reply, Vec<u8>), PreviewError> {
         match request {
+            Request::DebugBreakpoints { breakpoints } => {
+                self.debugger
+                    .as_ref()
+                    .ok_or_else(|| failure("preview was not started with debugging"))?
+                    .set_breakpoints(breakpoints);
+                Ok((Reply::default(), Vec::new()))
+            }
+            Request::DebugResume { .. } => Err(failure("preview is not paused")),
             Request::Load {
                 filename,
                 text,
@@ -1035,6 +1114,66 @@ fn failure(error: impl Into<String>) -> PreviewError {
     }
 }
 
+fn write_frame(header: &impl Serialize, png: &[u8]) -> io::Result<()> {
+    let header = serde_json::to_vec(header)?;
+    let length = u32::try_from(header.len()).map_err(io::Error::other)?;
+    let mut output = io::stdout().lock();
+    output.write_all(&length.to_be_bytes())?;
+    output.write_all(&header)?;
+    output.write_all(png)?;
+    output.flush()
+}
+
+fn debug_stop(debugger: &Debugger, stop: Stop) -> DebugAction {
+    use serde_json::json;
+    let frames: Vec<_> = stop
+        .frames
+        .iter()
+        .map(|frame| {
+            let location = frame.location.as_ref().map(|location| {
+            json!({ "file": location.file, "line": location.line, "column": location.column })
+        });
+            json!({ "name": frame.name, "location": location })
+        })
+        .collect();
+    let header = json!({
+        "image_length": 0,
+        "debug_stop": {
+            "breakpoint": stop.breakpoint, "frames": frames,
+            "locals": stop.locals, "properties": stop.properties,
+        },
+    });
+    if write_frame(&header, &[]).is_err() {
+        return DebugAction::Disconnect;
+    }
+    // The interpreter is paused on this thread. Only control messages go
+    // through the pipe until the in-flight preview request finishes.
+    let mut line = String::new();
+    if io::stdin()
+        .read_line(&mut line)
+        .ok()
+        .filter(|size| *size != 0)
+        .is_none()
+    {
+        return DebugAction::Disconnect;
+    }
+    let Ok(Request::DebugResume {
+        action,
+        breakpoints,
+    }) = serde_json::from_str(&line)
+    else {
+        return DebugAction::Disconnect;
+    };
+    debugger.set_breakpoints(breakpoints);
+    match action {
+        ResumeAction::Continue => DebugAction::Continue,
+        ResumeAction::StepIn => DebugAction::StepIn,
+        ResumeAction::Next => DebugAction::Next,
+        ResumeAction::StepOut => DebugAction::StepOut,
+        ResumeAction::Disconnect => DebugAction::Disconnect,
+    }
+}
+
 fn run() -> io::Result<()> {
     #[allow(unexpected_cfgs)] // This feature is supplied by the Bazel media profile.
     #[cfg(feature = "media_backend")]
@@ -1056,13 +1195,17 @@ fn run() -> io::Result<()> {
     }
     let mut host = Host {
         check: std::env::args().any(|arg| arg == "--check"),
+        debugger: std::env::args()
+            .any(|arg| arg == "--debug")
+            .then(|| Rc::new(Debugger::new(debug_stop))),
         ..Host::default()
     };
-    let mut output = io::stdout().lock();
-    for line in io::stdin().lock().lines() {
-        let result = serde_json::from_str(&line?)
+    let mut line = String::new();
+    while io::stdin().read_line(&mut line)? != 0 {
+        let result = serde_json::from_str(&line)
             .map_err(|error| failure(error.to_string()))
             .and_then(|request| host.request(request));
+        line.clear();
         let (mut reply, png) = result.unwrap_or_else(|error| {
             (
                 Reply {
@@ -1074,12 +1217,7 @@ fn run() -> io::Result<()> {
             )
         });
         reply.image_length = png.len();
-        let header = serde_json::to_vec(&reply)?;
-        let length = u32::try_from(header.len()).map_err(io::Error::other)?;
-        output.write_all(&length.to_be_bytes())?;
-        output.write_all(&header)?;
-        output.write_all(&png)?;
-        output.flush()?;
+        write_frame(&reply, &png)?;
     }
     Ok(())
 }
@@ -1097,6 +1235,93 @@ fn main() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn debugger_steps_across_assignments_and_nested_callbacks() {
+        use std::cell::RefCell;
+        use std::collections::VecDeque;
+        use xrack_interpreter::HostValue::Int;
+
+        let filename = "/debug-source/stepper.xr";
+        let source = r#"
+export component Stepper inherits Window {
+    out property <int> count: 0;
+    Text { text <- "Count " + root.count; }
+    callback add(int);
+    add(delta) => {
+        let amount = delta + 1;
+        root.count += amount;
+        root.count += 4;
+    }
+    callback run();
+    run => {
+        root.count += 1;
+        root.add(2);
+        root.count += 10;
+    }
+}
+"#;
+        let line = |text| source.lines().position(|line| line.contains(text)).unwrap() + 1;
+        let stops = Rc::new(RefCell::new(Vec::new()));
+        let actions = RefCell::new(VecDeque::from([
+            DebugAction::Next,
+            DebugAction::StepIn,
+            DebugAction::Next,
+            DebugAction::StepOut,
+            DebugAction::Continue,
+        ]));
+        let debugger = Rc::new(Debugger::new({
+            let stops = stops.clone();
+            move |_, stop| {
+                stops.borrow_mut().push(stop);
+                actions
+                    .borrow_mut()
+                    .pop_front()
+                    .unwrap_or(DebugAction::Continue)
+            }
+        }));
+        let mut host = Host {
+            check: true,
+            debugger: Some(debugger.clone()),
+            ..Host::default()
+        };
+        let (reply, _) = host.load(filename, source, BTreeMap::new(), None).unwrap();
+        assert!(reply.debug_locations.unwrap()[filename].contains(&line("count += 1;")));
+        host.request(Request::Activate).unwrap();
+        host.request(Request::DebugBreakpoints {
+            breakpoints: BTreeMap::from([(filename.to_owned(), vec![line("count += 1;")])]),
+        })
+        .unwrap();
+        let instance = &host.active.as_ref().unwrap().instance;
+        instance.invoke("run", &[]).unwrap();
+        assert_eq!(instance.get("count").unwrap(), Int(18));
+
+        let stops = stops.borrow();
+        let current_line = |stop: &Stop| stop.frames[0].location.as_ref().unwrap().line;
+        assert_eq!(
+            stops.iter().map(current_line).collect::<Vec<_>>(),
+            [
+                line("count += 1;"),
+                line("root.add(2)"),
+                line("let amount"),
+                line("count += amount"),
+                line("count += 10"),
+            ]
+        );
+        assert!(stops[0].breakpoint);
+        assert_eq!(stops[0].properties, [("count".into(), "0".into())]);
+        assert_eq!(stops[1].properties, [("count".into(), "1".into())]);
+        assert_eq!(
+            stops[3].locals,
+            [("amount".into(), "3".into()), ("delta".into(), "2".into())]
+        );
+        assert_eq!(stops[3].frames.len(), 2);
+        assert_eq!(
+            stops[3].frames[1].location.as_ref().unwrap().line,
+            line("root.add(2)")
+        );
+        assert_eq!(stops[4].frames.len(), 1);
+    }
 
     #[test]
     fn inspection_reports_frame_geometry_and_omits_password_text() {

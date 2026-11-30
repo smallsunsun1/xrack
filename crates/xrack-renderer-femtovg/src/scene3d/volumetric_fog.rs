@@ -1,9 +1,13 @@
 //! Pack the visible local fog volumes for the color and background shaders.
+use std::borrow::Cow;
+
 use super::append_floats;
 use crate::Node;
 use xrack_runtime::{
     Value,
-    scene3d::{FogVolume3D, MAX_FOG_VOLUMES, SceneCamera, visible_fog_volumes},
+    scene3d::{
+        FogVolume3D, MAX_FOG_VOLUMES, SceneCamera, SceneGeometry, SceneModel, visible_fog_volumes,
+    },
 };
 
 pub(super) const VOLUME_UNIFORM_BYTES: usize = 48 + 128 * MAX_FOG_VOLUMES;
@@ -63,7 +67,7 @@ impl Scattering {
         }
     }
 
-    pub(super) fn mode(&self, volumes: &[&FogVolume3D]) -> FogMode {
+    pub(super) fn mode(&self, volumes: &[Cow<'_, FogVolume3D>]) -> FogMode {
         if volumes.is_empty() {
             return FogMode::Off;
         }
@@ -84,7 +88,7 @@ impl Scattering {
     }
 }
 
-pub(super) fn receiver_corners(volumes: &[&FogVolume3D]) -> Option<[[f32; 3]; 8]> {
+pub(super) fn receiver_corners(volumes: &[Cow<'_, FogVolume3D>]) -> Option<[[f32; 3]; 8]> {
     let [mut min, mut max] = volumes.first()?.world_bounds();
     for volume in &volumes[1..] {
         let [low, high] = volume.world_bounds();
@@ -104,10 +108,15 @@ pub(super) fn receiver_corners(volumes: &[&FogVolume3D]) -> Option<[[f32; 3]; 8]
     }))
 }
 
-pub(super) fn prepare<'a>(node: &'a Node, camera: Option<&SceneCamera>) -> Vec<&'a FogVolume3D> {
+pub(super) fn prepare<'a>(
+    node: &'a Node,
+    camera: Option<&SceneCamera>,
+    model: Option<&'a SceneModel>,
+    selection: Option<&'a SceneGeometry>,
+) -> Vec<Cow<'a, FogVolume3D>> {
     match (node.properties.get("fog-volumes"), camera) {
         (Some(Value::SceneFogVolumes(volumes)), Some(camera)) if !volumes.is_empty() => {
-            visible_fog_volumes(volumes, camera).collect()
+            visible_fog_volumes(volumes, camera, model, selection).collect()
         }
         _ => Vec::new(),
     }
@@ -115,7 +124,7 @@ pub(super) fn prepare<'a>(node: &'a Node, camera: Option<&SceneCamera>) -> Vec<&
 
 pub(super) fn write(
     buffer: &mut Vec<u8>,
-    volumes: &[&FogVolume3D],
+    volumes: &[Cow<'_, FogVolume3D>],
     camera: &SceneCamera,
     background: [f64; 3],
     skybox: bool,
@@ -165,7 +174,7 @@ pub(super) fn write(
             ],
         );
         for [x, y, z] in volume.local_from_world {
-            append_floats(buffer, [x, y, z, f32::from(u8::from(volume.rotated))]);
+            append_floats(buffer, [x, y, z, f32::from(u8::from(volume.transformed))]);
         }
         let parameters = volume.noise.map_or([0.0; 4], |noise| {
             let [x, y, z] = noise.phase;

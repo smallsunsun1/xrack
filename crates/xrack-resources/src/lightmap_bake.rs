@@ -1127,6 +1127,7 @@ mod tests {
                 surface_texture: None,
                 separate_surface_maps: None,
                 specular_reflection: None,
+                light_probe: None,
                 height_map: None,
                 iridescence: None,
                 sheen: None,
@@ -1203,6 +1204,7 @@ mod tests {
             bake_mode: LightBakeMode::All,
             layers: 1,
             scope: Default::default(),
+            node_rank: 0,
         };
         let authored = model_lights(&VecModel::from(vec![light]), |light| {
             Some((light, String::new(), "group".into()))
@@ -1283,6 +1285,7 @@ mod tests {
             bake_mode: LightBakeMode::Disabled,
             layers: 1,
             scope: Default::default(),
+            node_rank: 0,
         };
         let objects = [panel, occluder];
         let settings = BakeOptions {
@@ -1329,6 +1332,7 @@ mod tests {
             bake_mode: LightBakeMode::All,
             layers: 1,
             scope: Default::default(),
+            node_rank: 0,
         };
         let options = BakeOptions {
             size: 16,
@@ -1848,6 +1852,7 @@ mod tests {
                     shadow_projection: Default::default(),
                     layers: 1,
                     scope: Default::default(),
+                    node_rank: 0,
                 }
             })
             .collect();

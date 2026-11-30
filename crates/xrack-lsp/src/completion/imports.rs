@@ -608,15 +608,23 @@ pub(super) fn scene_asset_selector_values(
         .is_some_and(|prefix| {
             prefix[0].text == "emission-animation" && matches!(prefix[1].text, ":" | "<-")
         });
+    let mut node_filter = MeshNodeFilter::All;
     let row = if emission_animation && matches!(kind, "clip" | "node") {
         open
     } else if matches!(kind, "clip" | "root-node" | "mode" | "node") {
         let array = enclosing_array(tokens, open)?;
         let prefix = tokens.get(array.checked_sub(2)?..array)?;
-        let property = if kind == "node" {
-            "animation-node-overrides"
-        } else {
-            "animation-layers"
+        let property = match (kind, prefix[0].text) {
+            ("node", "imported-light-overrides") => {
+                node_filter = MeshNodeFilter::Light;
+                "imported-light-overrides"
+            }
+            ("node", "imported-camera-overrides") => {
+                node_filter = MeshNodeFilter::Camera;
+                "imported-camera-overrides"
+            }
+            ("node", _) => "animation-node-overrides",
+            _ => "animation-layers",
         };
         if prefix[0].text != property || !matches!(prefix[1].text, ":" | "<-") {
             return None;
@@ -647,7 +655,7 @@ pub(super) fn scene_asset_selector_values(
     let workspace = workspace?;
     let path = scene_row_asset_with_bindings(tokens, row)?;
     if matches!(kind, "root-node" | "node") {
-        return mesh_node_selector_items(source, literal, cursor, &path, workspace);
+        return mesh_node_selector_items(source, literal, cursor, &path, workspace, node_filter);
     }
     gltf_selector_items(
         source,
@@ -1046,31 +1054,36 @@ fn second_scene_argument(tokens: &[Token<'_>], first: usize) -> Option<usize> {
     None
 }
 
-fn inline_particle_list<'a>(tokens: &[Token<'a>], row: usize) -> Option<(&'a str, usize)> {
+fn inline_scene_list<'a>(tokens: &[Token<'a>], row: usize) -> Option<(&'a str, usize)> {
     let array = enclosing_array(tokens, row)?;
     let [property, colon] = tokens.get(array.checked_sub(2)?..array)? else {
         return None;
     };
     let view = enclosing_block(tokens, array)?;
-    (matches!(
-        property.text,
-        "particle-emitters" | "particle-affectors" | "particle-instance-models"
-    ) && matches!(colon.text, ":" | "<-")
-        && tokens.get(view.checked_sub(1)?)?.text == "SceneView3D")
+    (matches!(colon.text, ":" | "<-") && tokens.get(view.checked_sub(1)?)?.text == "SceneView3D")
         .then_some((property.text, view))
 }
 
-struct ParticleParentReference<'a> {
+fn inline_particle_list<'a>(tokens: &[Token<'a>], row: usize) -> Option<(&'a str, usize)> {
+    inline_scene_list(tokens, row).filter(|(property, _)| {
+        matches!(
+            *property,
+            "particle-emitters" | "particle-affectors" | "particle-instance-models"
+        )
+    })
+}
+
+struct SceneParentReference<'a> {
     row: usize,
     node_selector: bool,
     literal: &'a Token<'a>,
     rows: BTreeMap<String, Option<usize>>,
 }
 
-fn particle_parent_reference<'a>(
+fn scene_parent_reference<'a>(
     tokens: &'a [Token<'a>],
     cursor: usize,
-) -> Option<ParticleParentReference<'a>> {
+) -> Option<SceneParentReference<'a>> {
     let (field, node_selector, literal) =
         tokens.windows(3).enumerate().find_map(|(index, window)| {
             let [field, colon, literal] = window else {
@@ -1083,9 +1096,34 @@ fn particle_parent_reference<'a>(
             .then_some((index, field.text == "parent-node", literal))
         })?;
     let row = enclosing_block(tokens, field)?;
-    let (_, view) = inline_particle_list(tokens, row)?;
+    let view = inline_particle_list(tokens, row)
+        .or_else(|| inline_scene_list(tokens, row).filter(|(name, _)| *name == "fog-volumes"));
+    let targets: BTreeSet<_> = if let Some((_, view)) = view {
+        scene_view_rows(tokens, view, "model")?
+            .into_iter()
+            .collect()
+    } else {
+        // Property-bound fog lists may feed several views. Count the same
+        // scene row once so two views of one model keep the ID unambiguous.
+        tokens
+            .windows(2)
+            .enumerate()
+            .filter(|(_, window)| window[0].text == "SceneView3D" && window[1].text == "{")
+            .filter_map(|(index, _)| {
+                let view = index + 1;
+                if !scene_view_rows(tokens, view, "fog-volumes")?.contains(&row) {
+                    return None;
+                }
+                scene_view_rows(tokens, view, "model")
+            })
+            .flatten()
+            .collect()
+    };
+    if targets.is_empty() {
+        return None;
+    }
     let mut names = BTreeMap::new();
-    for target in scene_view_rows(tokens, view, "model")? {
+    for target in targets {
         if scene_row_string(tokens, target, "lod-of").is_some_and(|id| !id.is_empty()) {
             continue;
         }
@@ -1096,7 +1134,7 @@ fn particle_parent_reference<'a>(
                 .or_insert(Some(target));
         }
     }
-    Some(ParticleParentReference {
+    Some(SceneParentReference {
         row,
         node_selector,
         literal,
@@ -1104,23 +1142,30 @@ fn particle_parent_reference<'a>(
     })
 }
 
-pub(super) fn scene_particle_parent_values(
+pub(super) fn scene_attachment_values(
     source: &Source<'_>,
     tokens: &[Token<'_>],
     cursor: usize,
     workspace: Option<&Workspace<'_>>,
 ) -> Option<Vec<Value>> {
-    let ParticleParentReference {
+    let SceneParentReference {
         row,
         node_selector,
         literal,
         rows,
-    } = particle_parent_reference(tokens, cursor)?;
+    } = scene_parent_reference(tokens, cursor)?;
     if node_selector {
         let parent = scene_row_string(tokens, row, "parent")?;
         let target = rows.get(&parent).copied().flatten()?;
         let path = scene_row_asset_with_bindings(tokens, target)?;
-        return mesh_node_selector_items(source, literal, cursor, &path, workspace?);
+        return mesh_node_selector_items(
+            source,
+            literal,
+            cursor,
+            &path,
+            workspace?,
+            MeshNodeFilter::All,
+        );
     }
     let prefix = &literal.text[1..cursor - literal.range.start];
     let range = source.range(
@@ -1133,7 +1178,7 @@ pub(super) fn scene_particle_parent_values(
             .map(|(name, _)| {
                 let replacement = json!(name).to_string();
                 json!({
-                    "label": name, "kind": 12, "detail": "Scene particle parent",
+                    "label": name, "kind": 12, "detail": "Scene attachment parent",
                     "textEdit": {"range": range, "newText": &replacement[1..replacement.len() - 1]}
                 })
             })
@@ -1184,18 +1229,18 @@ pub(super) fn scene_particle_group_values(
     )
 }
 
-pub(super) fn scene_particle_parent_definition(
+pub(super) fn scene_attachment_definition(
     source: &Source<'_>,
     tokens: &[Token<'_>],
     cursor: usize,
     uri: &str,
 ) -> Option<Value> {
-    let ParticleParentReference {
+    let SceneParentReference {
         node_selector,
         literal,
         rows,
         ..
-    } = particle_parent_reference(tokens, cursor)?;
+    } = scene_parent_reference(tokens, cursor)?;
     if node_selector {
         return None;
     }
@@ -1909,12 +1954,29 @@ pub(super) fn scene_effect_buffer_values(
         row
     };
     let list = enclosing_array(tokens, pass)?;
-    if !binding_array(list, "scene-effects") {
+    let (view, own_capture) = if binding_array(list, "scene-effects") {
+        (enclosing_block(tokens, list)?, None)
+    } else if binding_array(list, "effects") {
+        let capture = enclosing_block(tokens, list)?;
+        let captures = enclosing_array(tokens, capture)?;
+        if !binding_array(captures, "scene-captures") {
+            return None;
+        }
+        (enclosing_block(tokens, captures)?, Some(capture))
+    } else {
         return None;
-    }
+    };
     if kind == "capture" {
-        let view = enclosing_block(tokens, list)?;
-        return scene_capture_values(source, tokens, view, literal, cursor, None);
+        let reads_color =
+            scene_row_string(tokens, row, "attachment").is_none_or(|name| name == "color");
+        return scene_capture_values(
+            source,
+            tokens,
+            view,
+            literal,
+            cursor,
+            own_capture.filter(|_| reads_color),
+        );
     }
     let prefix = &literal.text[1..cursor - literal.range.start];
     let range = source.range(
@@ -1973,25 +2035,64 @@ pub(super) fn scene_item_texture_values(
     cursor: usize,
     text_len: usize,
 ) -> Option<Vec<Value>> {
-    let (field, literal) = tokens.windows(3).enumerate().find_map(|(index, window)| {
-        let [field, colon, literal] = window else {
-            return None;
+    let (field_index, field, literal) =
+        tokens.windows(3).enumerate().find_map(|(index, window)| {
+            let [field, colon, literal] = window else {
+                return None;
+            };
+            ((matches!(
+                field.text,
+                "base-item"
+                    | "specular-reflection-item"
+                    | "scene-color-capture"
+                    | "scene-depth-capture"
+                    | "color-source"
+                    | "depth-source"
+                    | "stencil-source"
+            ) || field.text == "texture-input"
+                || field.text == "source"
+                    && enclosing_block(tokens, index)
+                        .and_then(|block| tokens.get(block.checked_sub(3)?..block))
+                        .is_some_and(|prefix| {
+                            matches!(prefix[0].text, "base-item" | "specular-reflection-item")
+                                && matches!(prefix[1].text, ":" | "<-")
+                        })
+                || field.text == "item" && in_shader_texture_inputs(tokens, index))
+                && matches!(colon.text, ":" | "<-")
+                && literal.text.starts_with('"')
+                && literal.blocks_completion(cursor))
+            .then_some((index, field, literal))
+        })?;
+    let attachment = match field.text {
+        "scene-color-capture" | "color-source" => Some("color"),
+        "scene-depth-capture" | "depth-source" => Some("depth"),
+        "stencil-source" => Some("stencil"),
+        _ => None,
+    };
+    let consumer = if attachment.is_some() {
+        let row = enclosing_block(tokens, field_index)?;
+        let view = if matches!(
+            field.text,
+            "color-source" | "depth-source" | "stencil-source"
+        ) {
+            let array = enclosing_array(tokens, row)?;
+            let [property, operator] = tokens.get(array.checked_sub(2)?..array)? else {
+                return None;
+            };
+            if property.text != "scene-captures" || !matches!(operator.text, ":" | "<-") {
+                return None;
+            }
+            enclosing_block(tokens, array)?
+        } else {
+            row
         };
-        ((matches!(field.text, "base-item" | "specular-reflection-item")
-            || field.text == "texture-input"
-            || field.text == "source"
-                && enclosing_block(tokens, index)
-                    .and_then(|block| tokens.get(block.checked_sub(3)?..block))
-                    .is_some_and(|prefix| {
-                        matches!(prefix[0].text, "base-item" | "specular-reflection-item")
-                            && matches!(prefix[1].text, ":" | "<-")
-                    })
-            || field.text == "item" && in_shader_texture_inputs(tokens, index))
-            && matches!(colon.text, ":" | "<-")
-            && literal.text.starts_with('"')
-            && literal.blocks_completion(cursor))
-        .then_some((field, literal))
-    })?;
+        if tokens.get(view.checked_sub(1)?)?.text != "SceneView3D" {
+            return None;
+        }
+        Some(view)
+    } else {
+        None
+    };
     let code: Vec<_> = tokens.iter().filter(|token| token.code()).collect();
     let index = Index::new(&code, text_len);
     if field.text == "texture-input"
@@ -2008,6 +2109,107 @@ pub(super) fn scene_item_texture_values(
         literal.range.start + 1,
         literal.range.end - usize::from(literal.quoted()),
     );
+    let capture_prefix = xrack_parser::builtins::CAPTURE_TEXTURE_PREFIX;
+    if let Some(path) = prefix.strip_prefix(capture_prefix) {
+        let mut choices = BTreeMap::<String, &str>::new();
+        for (field_index, window) in tokens.windows(3).enumerate() {
+            let [field, colon, value] = window else {
+                continue;
+            };
+            if field.text != "texture-source"
+                || !matches!(colon.text, ":" | "<-")
+                || !value.quoted()
+            {
+                continue;
+            }
+            let scope = index.scope_at(field.range.start);
+            if index.component(scope) != Some(component)
+                || !matches!(
+                    index.scopes[scope].role,
+                    Role::Element {
+                        kind: "SceneView3D",
+                        ..
+                    }
+                )
+            {
+                continue;
+            }
+            let (Ok(producer), Some(view)) = (
+                serde_json::from_str::<String>(value.text),
+                enclosing_block(tokens, field_index),
+            ) else {
+                continue;
+            };
+            if producer.is_empty() || consumer == Some(view) {
+                continue;
+            }
+            let producer_path = format!("{producer}/");
+            let Some(capture_path) = path.strip_prefix(&producer_path) else {
+                if producer_path.starts_with(path) {
+                    choices.insert(
+                        format!("{capture_prefix}{producer_path}"),
+                        "Capture producer viewport",
+                    );
+                }
+                continue;
+            };
+            for row in scene_view_rows(tokens, view, "scene-captures").unwrap_or_default() {
+                if scene_row_field(tokens, row, "enabled")
+                    .is_some_and(|value| value.text == "false")
+                {
+                    continue;
+                }
+                let Some(capture) = scene_row_string(tokens, row, "name")
+                    .filter(|name| !name.is_empty() && !name.contains('/'))
+                else {
+                    continue;
+                };
+                let pass_path = format!("{capture}/");
+                if let Some(partial) = capture_path.strip_prefix(&pass_path) {
+                    let stencil = (attachment == Some("stencil"))
+                        .then_some(("stencil", "Hardware stencil mask"));
+                    for (candidate, detail) in xrack_parser::builtins::SCENE_CAPTURE_ATTACHMENTS
+                        .iter()
+                        .copied()
+                        .chain(stencil)
+                    {
+                        if candidate.starts_with(partial)
+                            && attachment.is_none_or(|kind| kind == candidate)
+                        {
+                            choices.insert(
+                                format!("{capture_prefix}{producer_path}{pass_path}{candidate}"),
+                                detail,
+                            );
+                        }
+                    }
+                } else if pass_path.starts_with(capture_path) {
+                    choices.insert(
+                        format!("{capture_prefix}{producer_path}{pass_path}"),
+                        "Named scene capture",
+                    );
+                }
+            }
+        }
+        return Some(
+            choices
+                .into_iter()
+                .map(|(name, detail)| {
+                    let escaped = json!(name).to_string();
+                    json!({"label": name, "kind": 12, "detail": detail,
+                "textEdit": {"range": range, "newText": &escaped[1..escaped.len() - 1]}})
+                })
+                .collect(),
+        );
+    }
+    if let Some(kind) = attachment {
+        let mut items = scene_effect_buffer_values(source, tokens, cursor).unwrap_or_default();
+        if !prefix.is_empty() && capture_prefix.starts_with(prefix) {
+            items.push(json!({"label": capture_prefix, "kind": 12, "detail": format!("Published capture {kind}"),
+                "documentation": format!("Use capture:<viewport texture-source>/<capture name>/{kind}."),
+                "textEdit": {"range": range, "newText": capture_prefix}}));
+        }
+        return Some(items);
+    }
     let names: BTreeSet<_> = tokens
         .windows(3)
         .filter_map(|window| {
@@ -2037,16 +2239,32 @@ pub(super) fn scene_item_texture_values(
                 .filter(|name| !name.is_empty() && name.starts_with(prefix))
         })
         .collect();
-    Some(
-        names
-            .into_iter()
-            .map(|name| {
-                let escaped = json!(name).to_string();
-                json!({"label": name, "kind": 12, "detail": "Live item texture source",
+    let mut items: Vec<_> = names
+        .into_iter()
+        .map(|name| {
+            let escaped = json!(name).to_string();
+            json!({"label": name, "kind": 12, "detail": "Live item texture source",
             "textEdit": {"range": range, "newText": &escaped[1..escaped.len() - 1]}})
-            })
-            .collect(),
-    )
+        })
+        .collect();
+    let native = xrack_parser::builtins::NATIVE_TEXTURE_PREFIX;
+    if !prefix.is_empty() && prefix != native && native.starts_with(prefix) {
+        items.push(json!({
+            "label": native,
+            "kind": 12,
+            "detail": "Host GPU texture source",
+            "documentation": "Append the name passed to Rust register_scene_texture. The current host supplies the texture when it is used.",
+            "textEdit": {"range": range, "newText": native},
+        }));
+    }
+    if !prefix.is_empty() && capture_prefix.starts_with(prefix) {
+        items.push(
+            json!({"label": capture_prefix, "kind": 12, "detail": "Scene capture output",
+            "documentation": "Use capture:<viewport texture-source>/<capture name>/<attachment>.",
+            "textEdit": {"range": range, "newText": capture_prefix}}),
+        );
+    }
+    Some(items)
 }
 
 fn in_shader_texture_inputs(tokens: &[Token<'_>], field: usize) -> bool {
@@ -2276,6 +2494,7 @@ pub(super) fn scene_string_options(
         "joint-kind" => xrack_parser::builtins::SCENE_PHYSICS_JOINT_KINDS,
         "camera-kind" => xrack_parser::builtins::SCENE_CAMERA_KINDS,
         "camera-fov-axis" => xrack_parser::builtins::SCENE_CAMERA_FOV_AXES,
+        "distance-model" => xrack_parser::builtins::SOUND_DISTANCE_MODELS,
         "camera-clip-space" => xrack_parser::builtins::SCENE_CAMERA_CLIP_SPACES,
         "skybox-mode" => xrack_parser::builtins::SCENE_SKYBOX_MODES,
         "material-workflow" => xrack_parser::builtins::SCENE_MATERIAL_WORKFLOWS,
@@ -2305,7 +2524,7 @@ pub(super) fn scene_string_options(
         "polygon-mode" => xrack_parser::builtins::SCENE_CAPTURE_POLYGON_MODES,
         "depth-draw-mode" => xrack_parser::builtins::SCENE_DEPTH_DRAW_MODES,
         "cull-mode" => xrack_parser::builtins::SCENE_CULL_MODES,
-        "wrap-u" | "wrap-v" => xrack_parser::builtins::SCENE_TEXTURE_WRAP,
+        "wrap-u" | "wrap-v" | "wrap-w" => xrack_parser::builtins::SCENE_TEXTURE_WRAP,
         "min-filter" | "mag-filter" => xrack_parser::builtins::SCENE_TEXTURE_FILTER,
         "filter" if in_shader_texture_inputs(tokens, end - 3) => {
             xrack_parser::builtins::SCENE_TEXTURE_FILTER
@@ -2368,6 +2587,7 @@ pub(super) fn scene_string_options(
         "render-mode" => xrack_parser::builtins::SCENE_RENDER_MODES,
         "render-format" => xrack_parser::builtins::SCENE_RENDER_FORMATS,
         "oit-method" => xrack_parser::builtins::SCENE_OIT_METHODS,
+        "bloom-blend-mode" => xrack_parser::builtins::SCENE_BLOOM_BLEND_MODES,
         "material-debug" => xrack_parser::builtins::SCENE_MATERIAL_DEBUG_MODES,
         "shadow-map-precision" => xrack_parser::builtins::SCENE_SHADOW_PRECISIONS,
         "render-overrides" => xrack_parser::builtins::SCENE_RENDER_OVERRIDES,
@@ -2394,7 +2614,15 @@ pub(super) fn scene_string_options(
     let code: Vec<_> = tokens.iter().filter(|token| token.code()).collect();
     let index = Index::new(&code, text_len);
     let role = index.scopes[index.scope_at(cursor)].role;
-    if !(if matches!(
+    if !(if field.text == "distance-model" {
+        matches!(
+            role,
+            Role::Element {
+                kind: "SoundEffect",
+                ..
+            }
+        )
+    } else if matches!(
         field.text,
         "temporal-aa-mode"
             | "render-mode"
@@ -2402,6 +2630,7 @@ pub(super) fn scene_string_options(
             | "render-overrides"
             | "material-debug"
             | "oit-method"
+            | "bloom-blend-mode"
     ) {
         matches!(
             role,
@@ -3039,7 +3268,14 @@ pub(super) fn scene_parent_node_values(
     }
     let target = target.filter(|target| *target != row)?;
     let path = scene_row_asset_with_bindings(tokens, target)?;
-    mesh_node_selector_items(source, literal, cursor, &path, workspace)
+    mesh_node_selector_items(
+        source,
+        literal,
+        cursor,
+        &path,
+        workspace,
+        MeshNodeFilter::All,
+    )
 }
 
 fn scene_row_asset_with_bindings(tokens: &[Token<'_>], row: usize) -> Option<String> {
@@ -3143,7 +3379,14 @@ pub(super) fn mesh_asset_query_values(
         "mesh-animation-duration" => {
             gltf_selector_items(source, literal, cursor, &path, workspace, false)
         }
-        _ => mesh_node_selector_items(source, literal, cursor, &path, workspace),
+        _ => mesh_node_selector_items(
+            source,
+            literal,
+            cursor,
+            &path,
+            workspace,
+            MeshNodeFilter::All,
+        ),
     }
 }
 
@@ -3229,12 +3472,20 @@ fn scene_mesh_expression_path(
     })
 }
 
+#[derive(Clone, Copy)]
+enum MeshNodeFilter {
+    All,
+    Camera,
+    Light,
+}
+
 fn mesh_node_selector_items(
     source: &Source<'_>,
     literal: &Token<'_>,
     cursor: usize,
     path: &str,
     workspace: &Workspace<'_>,
+    filter: MeshNodeFilter,
 ) -> Option<Vec<Value>> {
     let prefix = &literal.text[1..cursor - literal.range.start];
     let range = source.range(
@@ -3243,13 +3494,22 @@ fn mesh_node_selector_items(
     );
     let metadata = scene_metadata(path, workspace)?;
     let nodes = metadata.scene_node_addresses().ok()?;
-    let mut labels: BTreeMap<String, Option<String>> = BTreeMap::new();
+    let mut labels: BTreeMap<String, Option<(&str, bool)>> = BTreeMap::new();
     for node in nodes {
-        let detail = match (node.has_mesh, node.has_camera, node.has_light) {
-            (true, _, _) => "glTF mesh node",
-            (_, true, _) => "glTF camera node",
-            (_, _, true) => "glTF light node",
-            _ => "glTF transform node",
+        let accepted = match filter {
+            MeshNodeFilter::All => true,
+            MeshNodeFilter::Camera => node.has_camera,
+            MeshNodeFilter::Light => node.has_light,
+        };
+        let detail = match filter {
+            MeshNodeFilter::Camera => "glTF camera node",
+            MeshNodeFilter::Light => "glTF light node",
+            MeshNodeFilter::All => match (node.has_mesh, node.has_camera, node.has_light) {
+                (true, _, _) => "glTF mesh node",
+                (_, true, _) => "glTF camera node",
+                (_, _, true) => "glTF light node",
+                _ => "glTF transform node",
+            },
         };
         let name = if node.name.starts_with(['#', '/']) {
             ""
@@ -3261,7 +3521,7 @@ fn mesh_node_selector_items(
                 labels
                     .entry(label)
                     .and_modify(|detail| *detail = None)
-                    .or_insert(Some(detail.to_owned()));
+                    .or_insert(Some((detail, accepted)));
             }
         }
     }
@@ -3269,9 +3529,13 @@ fn mesh_node_selector_items(
         labels
             .into_iter()
             .filter_map(|(label, detail)| {
+                let (detail, accepted) = detail?;
+                if !accepted {
+                    return None;
+                }
                 let replacement = json!(label).to_string();
                 Some(json!({
-                    "label": label, "kind": 12, "detail": detail?,
+                    "label": label, "kind": 12, "detail": detail,
                     "textEdit": {"range": range, "newText": &replacement[1..replacement.len() - 1]},
                 }))
             })

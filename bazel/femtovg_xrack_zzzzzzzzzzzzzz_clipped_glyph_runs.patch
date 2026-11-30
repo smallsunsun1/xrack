@@ -1,0 +1,265 @@
+diff --git a/src/text.rs b/src/text.rs
+--- a/src/text.rs
++++ b/src/text.rs
+@@ -905,8 +905,37 @@
+         line_width: f32,
+         scale: f32,
+         context: &TextContextImpl,
+     ) -> Option<GlyphDrawCommands> {
++        let mut commands = GlyphDrawCommands::default();
++        self.visit_cached_outline_runs(
++            runs.into_iter().map(|(font, glyphs)| ((), font, glyphs)),
++            font_size,
++            line_width,
++            scale,
++            context,
++            |(), image, quad| {
++                let draws = &mut commands.alpha_glyphs;
++                if draws.last().is_none_or(|cmd| cmd.image_id != image) {
++                    draws.push(DrawCommand { image_id: image, quads: Vec::new() });
++                }
++                if let Some(draw) = draws.last_mut() {
++                    draw.quads.push(quad);
++                }
++            },
++        )?;
++        Some(commands)
++    }
++
++    pub(crate) fn visit_cached_outline_runs<'a, R: Copy>(
++        &self,
++        runs: impl IntoIterator<Item = (R, FontId, &'a [PositionedGlyph])>,
++        font_size: f32,
++        line_width: f32,
++        scale: f32,
++        context: &TextContextImpl,
++        mut visit: impl FnMut(R, ImageId, Quad),
++    ) -> Option<()> {
+         const REPLAY_SLOTS: usize = 2048;
+         let rendered = self.rendered_glyphs.borrow();
+         let textures = self.glyph_textures.borrow();
+         let mut replay = self.outline_replay.borrow_mut();
+@@ -915,10 +944,9 @@
+             replay.slots.resize(REPLAY_SLOTS, None);
+             replay.slots.fill(None);
+             replay.settings = Some(settings);
+         }
+-        let mut commands = GlyphDrawCommands::default();
+-        for (font_id, glyphs) in runs {
++        for (run, font_id, glyphs) in runs {
+             if context.font(font_id)?.may_have_bitmap_glyphs() {
+                 return None;
+             }
+             let mut page = None;
+@@ -942,16 +970,12 @@
+                 if page.is_some_and(|page| page != tile.page) {
+                     return None;
+                 }
+                 page = Some(tile.page);
+-                let by_image = &mut commands.alpha_glyphs;
+-                if by_image.last().is_none_or(|cmd| cmd.image_id != tile.image) {
+-                    by_image.push(DrawCommand { image_id: tile.image, quads: Vec::new() });
+-                }
+-                by_image.last_mut()?.quads.push(tile.quad(glyph.x * scale, glyph.y * scale));
+-            }
+-        }
+-        Some(commands)
++                visit(run, tile.image, tile.quad(glyph.x * scale, glyph.y * scale));
++            }
++        }
++        Some(())
+     }
+ 
+     #[allow(clippy::too_many_arguments)]
+     pub(crate) fn render_atlas<'a, T: Renderer>(
+diff --git a/src/renderer/params.rs b/src/renderer/params.rs
+--- a/src/renderer/params.rs
++++ b/src/renderer/params.rs
+@@ -39,8 +39,9 @@
+     /// [`set_two_stop_colors`](Self::set_two_stop_colors)).
+     pub(crate) gradient_premultiplied: bool,
+     /// The WGPU command carries atlas tile instances in the vertex stream.
+     pub(crate) opacity_tiles: bool,
++    pub(crate) clipped_alpha_tiles: bool,
+     /// The WGPU command carries a batch of independent, shaded convex fills.
+     pub(crate) atlas_fills: bool,
+     /// The atlas geometry is composited directly with intermediate RGBA8 rounding.
+     pub(crate) direct_opacity: bool,
+diff --git a/src/renderer/wgpu.rs b/src/renderer/wgpu.rs
+--- a/src/renderer/wgpu.rs
++++ b/src/renderer/wgpu.rs
+@@ -3372,8 +3372,9 @@
+     fragment_paint: FragmentPaint,
+     /// A winding draw with no sampled coverage and no color output.
+     stencil_only: bool,
+     opacity_tiles: bool,
++    clipped_alpha_tiles: bool,
+     atlas_fills: bool,
+     direct_opacity: bool,
+     instanced_fill: bool,
+     mesh_palette: bool,
+@@ -3430,8 +3431,9 @@
+             clip_mask: false,
+             fragment_paint: FragmentPaint::Generic,
+             stencil_only: false,
+             opacity_tiles: false,
++            clipped_alpha_tiles: false,
+             atlas_fills: false,
+             direct_opacity: false,
+             instanced_fill: false,
+             mesh_palette: false,
+@@ -3456,8 +3458,9 @@
+             clip_mask,
+             fragment_paint,
+             stencil_only,
+             opacity_tiles,
++            clipped_alpha_tiles,
+             atlas_fills,
+             direct_opacity,
+             instanced_fill,
+             mesh_palette,
+@@ -3510,8 +3513,9 @@
+         } else {
+             match (*direct_opacity, *atlas_fills, *opacity_tiles, *stencil_only, *clip_shape, *clip_mask) {
+                 (true, _, _, _, _, _) => "direct_fragment",
+                 (false, true, _, _, _, _) => "atlas_fragment",
++                (false, false, true, _, _, _) if *clipped_alpha_tiles => "clipped_alpha_fragment",
+                 (false, false, true, _, _, _) => "opacity_fragment",
+                 (false, false, false, true, false, false) => "fs_stencil",
+                 (false, false, false, _, false, false) => "fs_main",
+                 (false, false, false, _, true, false) => "fs_main_clip",
+@@ -4677,8 +4681,9 @@
+                 _ => FragmentPaint::Generic,
+             };
+         }
+         pipeline_state.opacity_tiles = params.opacity_tiles;
++        pipeline_state.clipped_alpha_tiles = params.clipped_alpha_tiles;
+         pipeline_state.atlas_fills = params.atlas_fills;
+         pipeline_state.direct_opacity = params.direct_opacity;
+         pipeline_state.instanced_fill = params.instanced_fill_vertices != 0;
+         pipeline_state.mesh_palette = params.mesh_palette;
+diff --git a/src/renderer/wgpu/opacity_tiles.rs b/src/renderer/wgpu/opacity_tiles.rs
+--- a/src/renderer/wgpu/opacity_tiles.rs
++++ b/src/renderer/wgpu/opacity_tiles.rs
+@@ -1,8 +1,9 @@
+ use super::WGPURenderer;
+ use crate::{
+     geometry::Bounds, paint::GlyphTexture, renderer::{Command, CommandType, Params, Vertex},
+-    Canvas, ImageFlags, ImageId, Paint, PixelFormat, Rect, Scissor, Transform2D,
++    Canvas, ImageFlags, ImageId, Paint, PaintFlavor, PixelFormat, Rect, Scissor, Transform2D,
++    PositionedGlyph, text::Quad,
+ };
+ 
+ // Each instance occupies five ordinary vertex slots. The WGPU backend
+ // binds that range of the frame buffer with an instance-rate layout.
+@@ -22,8 +23,94 @@
+     pub opacity: f32,
+ }
+ 
+ impl Canvas<WGPURenderer> {
++    /// Draw cached outline runs in order, with a separate rectangular
++    /// scissor for each run. A cache miss leaves drawing to the caller.
++    #[doc(hidden)]
++    pub fn fill_cached_clipped_glyph_runs<'a>(
++        &mut self,
++        font: crate::FontId,
++        runs: impl IntoIterator<Item = ([f32; 4], &'a [PositionedGlyph])>,
++        paint: &Paint,
++    ) -> Option<usize> {
++        let state = *self.state();
++        let scale = state.transform.0[0];
++        let size = paint.text.font_size * scale;
++        let Transform2D([_, clip_b, clip_c, _, _, _]) = state.scissor.transform;
++        let PaintFlavor::Color(mut color) = paint.flavor else { return None };
++        if cfg!(feature = "swash")
++            || !matches!(scale, 1.0 | 2.0 | 4.0)
++            || state.transform.0 != [scale, 0.0, 0.0, scale, 0.0, 0.0]
++            || !(size > 0.0 && size <= 92.0)
++            || clip_b != 0.0 || clip_c != 0.0 || state.scissor.radius != 0.0
++            || state.clip_depth != 0 || self.shadow_enabled()
++            || !state.composite_operation.takes_coverage()
++        {
++            return None;
++        }
++        let mut quads: Vec<([f32; 4], ImageId, Quad)> = Vec::new();
++        {
++            let context = self.text_context.borrow();
++            self.glyph_atlas.visit_cached_outline_runs(
++                runs.into_iter().map(|(clip, glyphs)| (clip, font, glyphs)),
++                size, paint.stroke.line_width * scale, scale, &context,
++                |clip, image, quad| quads.push((clip, image, quad)),
++            )?;
++        }
++        self.reconcile_current_clip_plane();
++        if self.clip_active() {
++            return None;
++        }
++
++        color.a *= state.alpha;
++        let [r, g, b, a] = color.premultiplied().to_array();
++        let begin = self.verts.len();
++        self.verts.reserve(quads.len() * TILE_VERTICES);
++        // Keep consecutive pages in the order used by the ordinary renderer.
++        for batch in quads.chunk_by(|first, next| first.1 == next.1) {
++            let first = self.verts.len();
++            for &(scissor, _, quad) in batch {
++                if quad.x0 >= quad.x1 || quad.y0 >= quad.y1 {
++                    continue;
++                }
++                self.state_mut().scissor = state.scissor;
++                let [x, y, w, h] = scissor;
++                self.intersect_scissor(x, y, w, h);
++                let clip = self.draw_clip(
++                    || Bounds { minx: quad.x0, miny: quad.y0, maxx: quad.x1, maxy: quad.y1 },
++                    None,
++                );
++                let params = Params::new(
++                    &self.images, &Transform2D::identity(), &paint.flavor,
++                    &GlyphTexture::None, &clip.scissor, self.fringe_width, self.fringe_width, -1.0,
++                );
++                let du = (quad.s1 - quad.s0) / (quad.x1 - quad.x0);
++                let dv = (quad.t1 - quad.t0) / (quad.y1 - quad.y0);
++                let s = params.scissor_mat;
++                self.verts.extend_from_slice(&[
++                    Vertex::new(quad.x0, quad.y0, quad.x1, quad.y1),
++                    Vertex::new(du, dv, quad.s0 - quad.x0 * du, quad.t0 - quad.y0 * dv),
++                    Vertex::new(s[0], s[5], s[8], s[9]),
++                    Vertex::new(params.scissor_ext[0], params.scissor_ext[1], params.scissor_scale[0], params.scissor_scale[1]),
++                    Vertex::new(r, g, b, a),
++                ]);
++            }
++            let count = self.verts.len() - first;
++            if count != 0 {
++                let mut command = Command::new(CommandType::Triangles {
++                    params: Params { opacity_tiles: true, clipped_alpha_tiles: true, ..Params::default() },
++                });
++                command.image = Some(batch[0].1);
++                command.composite_operation = state.composite_operation;
++                command.triangles_verts = Some((first, count));
++                self.append_cmd(command);
++            }
++        }
++        self.state_mut().scissor = state.scissor;
++        Some((self.verts.len() - begin) * std::mem::size_of::<Vertex>())
++    }
++
+     /// Draws atlas tiles in order and returns the vertex bytes written.
+     /// Returns None if the canvas requires the
+     /// ordinary painter (for example, a rounded scissor or a clip path).
+     #[doc(hidden)]
+diff --git a/src/renderer/wgpu/opacity_tiles.wgsl b/src/renderer/wgpu/opacity_tiles.wgsl
+--- a/src/renderer/wgpu/opacity_tiles.wgsl
++++ b/src/renderer/wgpu/opacity_tiles.wgsl
+@@ -44,4 +44,12 @@
+     let distance = abs(input.device_point * input.scissor_mat.xy + input.scissor_mat.zw) - input.scissor.xy;
+     let fringe = clamp(vec2f(0.5) - distance * input.scissor.zw, vec2f(0.0), vec2f(1.0));
+     return (sample * input.image.z) * (fringe.x * fringe.y);
+ }
++
++@fragment fn clipped_alpha_fragment(input: TileVertex) -> @location(0) vec4f {
++    let uv = input.device_point * input.paint_mat.xy + input.paint_mat.zw;
++    let mask = textureSample(atlas, atlas_sampler, uv).r;
++    let distance = abs(input.device_point * input.scissor_mat.xy + input.scissor_mat.zw) - input.scissor.xy;
++    let fringe = clamp(vec2f(0.5) - distance * input.scissor.zw, vec2f(0.0), vec2f(1.0));
++    return input.image * (mask * (fringe.x * fringe.y));
++}

@@ -1,6 +1,9 @@
 use crate::{TextPosition, edit::word_ranges, text_area::grapheme_boundaries};
-use std::{collections::BTreeMap, ops::Range};
-use unicode_bidi::BidiInfo;
+use std::{
+    ops::Range,
+    sync::{Arc, OnceLock},
+};
+use unicode_bidi::{BidiClass, BidiInfo, bidi_class};
 
 /// One grapheme's logical byte range and its two visual edges.
 #[derive(Clone, Debug, PartialEq)]
@@ -30,12 +33,41 @@ impl VisualGrapheme {
 }
 
 /// Maps logical grapheme boundaries to the advances of a shaped visual line.
+#[derive(Clone, Debug)]
+pub struct VisualTextLine(VisualLineStorage);
+
+#[derive(Clone, Debug)]
+enum VisualLineStorage {
+    Ready(VisualLineGeometry),
+    Deferred(Arc<DeferredVisualLine>),
+}
+
+#[derive(Debug)]
+struct DeferredVisualLine {
+    text: Box<str>,
+    glyphs: Box<[(usize, f32)]>,
+    geometry: OnceLock<VisualLineGeometry>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
-pub struct VisualTextLine {
+struct VisualLineGeometry {
     cells: Vec<VisualGrapheme>,
     visual: Vec<usize>,
     width: f32,
     rtl: bool,
+}
+
+impl PartialEq for VisualTextLine {
+    fn eq(&self, other: &Self) -> bool {
+        if let (VisualLineStorage::Deferred(left), VisualLineStorage::Deferred(right)) =
+            (&self.0, &other.0)
+            && (Arc::ptr_eq(left, right)
+                || (left.text == right.text && left.glyphs == right.glyphs))
+        {
+            return true;
+        }
+        self.geometry() == other.geometry()
+    }
 }
 
 impl VisualTextLine {
@@ -54,29 +86,82 @@ impl VisualTextLine {
                 .start
                 .total_cmp(&cells[right].span().start)
         });
-        Self {
+        Self(VisualLineStorage::Ready(VisualLineGeometry {
             cells,
             visual,
             width,
             rtl,
+        }))
+    }
+
+    /// Retain shaped advances and build the caret geometry when it is used.
+    #[doc(hidden)]
+    pub fn deferred(text: &str, glyphs: impl IntoIterator<Item = (usize, f32)>) -> Self {
+        Self(VisualLineStorage::Deferred(Arc::new(DeferredVisualLine {
+            text: text.into(),
+            glyphs: glyphs.into_iter().collect(),
+            geometry: OnceLock::new(),
+        })))
+    }
+
+    fn geometry(&self) -> &VisualLineGeometry {
+        match &self.0 {
+            VisualLineStorage::Ready(geometry) => geometry,
+            VisualLineStorage::Deferred(line) => line
+                .geometry
+                .get_or_init(|| Self::build_geometry(&line.text, line.glyphs.iter().copied())),
         }
     }
 
     #[doc(hidden)]
     pub fn allocated_bytes(&self) -> usize {
-        std::mem::size_of::<Self>()
-            + self.cells.capacity() * std::mem::size_of::<VisualGrapheme>()
-            + self.visual.capacity() * std::mem::size_of::<usize>()
+        let bytes = match &self.0 {
+            VisualLineStorage::Ready(geometry) => {
+                geometry.cells.capacity() * std::mem::size_of::<VisualGrapheme>()
+                    + geometry.visual.capacity() * std::mem::size_of::<usize>()
+            }
+            VisualLineStorage::Deferred(line) => {
+                // A grapheme takes at least one UTF-8 byte. Reserve space
+                // for the eventual geometry without constructing it here.
+                let geometry = line.text.len().saturating_mul(
+                    1 + std::mem::size_of::<VisualGrapheme>() + std::mem::size_of::<usize>(),
+                );
+                std::mem::size_of::<DeferredVisualLine>()
+                    .saturating_add(geometry)
+                    .saturating_add(std::mem::size_of_val(line.glyphs.as_ref()))
+            }
+        };
+        std::mem::size_of::<Self>().saturating_add(bytes)
     }
 
     /// Each glyph supplies its source byte index and horizontal advance in drawing order.
     pub fn new(text: &str, glyphs: impl IntoIterator<Item = (usize, f32)>) -> Self {
-        let bidi = BidiInfo::new(text, None);
-        let paragraph = bidi.paragraphs.first();
+        Self(VisualLineStorage::Ready(Self::build_geometry(text, glyphs)))
+    }
+
+    fn build_geometry(
+        text: &str,
+        glyphs: impl IntoIterator<Item = (usize, f32)>,
+    ) -> VisualLineGeometry {
+        use BidiClass::{B, BN, CS, EN, ES, ET, L, NSM, ON, S, WS};
+        // These classes stay at level zero in an implicit LTR paragraph.
+        // Resolve the full bidi levels for any other class or directional control.
+        let ltr = text.is_ascii()
+            || text.chars().all(|ch| {
+                ch.is_ascii()
+                    || matches!(
+                        bidi_class(ch),
+                        L | EN | ES | ET | CS | NSM | ON | WS | S | B | BN
+                    )
+            });
+        let bidi = (!ltr).then(|| BidiInfo::new(text, None));
+        let paragraph = bidi.as_ref().and_then(|bidi| bidi.paragraphs.first());
         let rtl = paragraph.is_some_and(|paragraph| paragraph.level.is_rtl());
-        let levels = paragraph
-            .filter(|_| bidi.has_rtl())
-            .map(|paragraph| bidi.reordered_levels(paragraph, paragraph.range.clone()));
+        let levels = bidi
+            .as_ref()
+            .zip(paragraph)
+            .filter(|(bidi, _)| bidi.has_rtl())
+            .map(|(bidi, paragraph)| bidi.reordered_levels(paragraph, paragraph.range.clone()));
         let boundaries = grapheme_boundaries(text);
         let mut cells: Vec<_> = boundaries
             .windows(2)
@@ -91,7 +176,7 @@ impl VisualTextLine {
             })
             .collect();
 
-        let mut clusters: BTreeMap<usize, Range<f32>> = BTreeMap::new();
+        let mut clusters = vec![None; cells.len()];
         let mut pen = 0.0_f32;
         for (byte, advance) in glyphs {
             if byte >= text.len() || !advance.is_finite() {
@@ -101,17 +186,18 @@ impl VisualTextLine {
             let first = boundaries.partition_point(|&boundary| boundary <= byte) - 1;
             let start = pen.min(next);
             let end = pen.max(next);
-            clusters
-                .entry(first)
-                .and_modify(|span| {
-                    span.start = span.start.min(start);
-                    span.end = span.end.max(end);
-                })
-                .or_insert(start..end);
+            let span = clusters[first].get_or_insert(start..end);
+            span.start = span.start.min(start);
+            span.end = span.end.max(end);
             pen = next;
         }
 
-        if let Some((&first, span)) = clusters.first_key_value() {
+        let mut clusters = clusters
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, span)| span.map(|span| (index, span)))
+            .peekable();
+        if let Some(&(first, ref span)) = clusters.peek() {
             let x = if cells[first].rtl {
                 span.end
             } else {
@@ -122,7 +208,6 @@ impl VisualTextLine {
                 cell.trailing = x;
             }
         }
-        let mut clusters = clusters.into_iter().peekable();
         let cell_count = cells.len();
         while let Some((start, span)) = clusters.next() {
             let end = clusters.peek().map_or(cell_count, |(start, _)| *start);
@@ -142,18 +227,20 @@ impl VisualTextLine {
                 cell.rtl = rtl;
             }
         }
-        let mut visual: Vec<_> = cells
-            .iter()
-            .enumerate()
-            .filter_map(|(index, cell)| (cell.leading != cell.trailing).then_some(index))
-            .collect();
+        let mut visual = Vec::with_capacity(cells.len());
+        visual.extend(
+            cells
+                .iter()
+                .enumerate()
+                .filter_map(|(index, cell)| (cell.leading != cell.trailing).then_some(index)),
+        );
         visual.sort_by(|&left, &right| {
             cells[left]
                 .span()
                 .start
                 .total_cmp(&cells[right].span().start)
         });
-        Self {
+        VisualLineGeometry {
             cells,
             visual,
             width: pen.max(0.0),
@@ -162,38 +249,42 @@ impl VisualTextLine {
     }
 
     pub fn width(&self) -> f32 {
-        self.width
+        self.geometry().width
     }
     pub fn is_rtl(&self) -> bool {
-        self.rtl
+        self.geometry().rtl
     }
     pub fn graphemes(&self) -> &[VisualGrapheme] {
-        &self.cells
+        &self.geometry().cells
     }
 
     pub fn caret_x(&self, position: TextPosition) -> f32 {
-        let index = self
-            .cells
-            .partition_point(|cell| cell.bytes.start < position.offset);
+        let cells = &self.geometry().cells;
+        let index = cells.partition_point(|cell| cell.bytes.start < position.offset);
         if let Some(cell) = index
             .checked_sub(1)
-            .and_then(|previous| self.cells.get(previous))
-            && (position.trailing || index == self.cells.len() || position.offset < cell.bytes.end)
+            .and_then(|previous| cells.get(previous))
+            && (position.trailing || index == cells.len() || position.offset < cell.bytes.end)
         {
             cell.trailing
         } else {
-            self.cells.get(index).map_or(0.0, |cell| cell.leading)
+            cells.get(index).map_or(0.0, |cell| cell.leading)
         }
     }
 
     pub fn hit(&self, x: f32) -> TextPosition {
-        let index = self
+        let geometry = self.geometry();
+        let index = geometry
             .visual
-            .partition_point(|&index| self.cells[index].span().end <= x);
-        let Some(&index) = self.visual.get(index).or_else(|| self.visual.last()) else {
+            .partition_point(|&index| geometry.cells[index].span().end <= x);
+        let Some(&index) = geometry
+            .visual
+            .get(index)
+            .or_else(|| geometry.visual.last())
+        else {
             return TextPosition::default();
         };
-        let cell = &self.cells[index];
+        let cell = &geometry.cells[index];
         cell.edge(x > cell.leading.midpoint(cell.trailing))
     }
 
@@ -206,21 +297,25 @@ impl VisualTextLine {
     }
 
     fn step_index(&self, position: TextPosition, right: bool) -> Option<usize> {
+        let geometry = self.geometry();
         let x = self.caret_x(position);
         let index = if right {
-            self.visual
-                .partition_point(|&index| self.cells[index].span().end <= x + 0.001)
+            geometry
+                .visual
+                .partition_point(|&index| geometry.cells[index].span().end <= x + 0.001)
         } else {
-            self.visual
-                .partition_point(|&index| self.cells[index].span().start < x - 0.001)
+            geometry
+                .visual
+                .partition_point(|&index| geometry.cells[index].span().start < x - 0.001)
                 .checked_sub(1)?
         };
-        (index < self.visual.len()).then_some(index)
+        (index < geometry.visual.len()).then_some(index)
     }
 
     pub fn step(&self, position: TextPosition, right: bool) -> Option<TextPosition> {
+        let geometry = self.geometry();
         self.step_index(position, right)
-            .map(|index| self.cells[self.visual[index]].edge(right))
+            .map(|index| geometry.cells[geometry.visual[index]].edge(right))
     }
 
     /// Seek the edge of the next Unicode word in visual order.
@@ -230,19 +325,20 @@ impl VisualTextLine {
         position: TextPosition,
         right: bool,
     ) -> Option<TextPosition> {
+        let geometry = self.geometry();
         let start = self.step_index(position, right)?;
         let words: Vec<_> = word_ranges(text).collect();
         let mut chosen = None;
         let mut end = None;
         let indices = std::iter::successors(Some(start), |&index| {
             if right {
-                (index + 1 < self.visual.len()).then_some(index + 1)
+                (index + 1 < geometry.visual.len()).then_some(index + 1)
             } else {
                 index.checked_sub(1)
             }
         });
         for index in indices {
-            let cell = &self.cells[self.visual[index]];
+            let cell = &geometry.cells[geometry.visual[index]];
             let slot = words.partition_point(|word| word.end <= cell.bytes.start);
             let word = words.get(slot).filter(|word| word.start < cell.bytes.end);
             if chosen.is_some() && word.map(|_| slot) != chosen {
@@ -255,9 +351,11 @@ impl VisualTextLine {
     }
 
     fn selected(&self, bytes: Range<usize>) -> impl DoubleEndedIterator<Item = &VisualGrapheme> {
-        self.visual
+        let geometry = self.geometry();
+        geometry
+            .visual
             .iter()
-            .map(|&index| &self.cells[index])
+            .map(|&index| &geometry.cells[index])
             .filter(move |cell| {
                 !bytes.is_empty() && bytes.start < cell.bytes.end && cell.bytes.start < bytes.end
             })
@@ -298,6 +396,24 @@ impl VisualTextLine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deferred_visual_line_resolves_on_first_selection_query() {
+        let glyphs = [0, 3, 1, 5].map(|index| (index, 10.0));
+        let deferred = VisualTextLine::deferred("aאבb", glyphs);
+        let same = VisualTextLine::deferred("aאבb", glyphs);
+        let VisualLineStorage::Deferred(line) = &deferred.0 else {
+            panic!("expected deferred geometry");
+        };
+        assert_eq!(deferred, same);
+        assert!(deferred.allocated_bytes() > std::mem::size_of::<VisualTextLine>());
+        assert!(line.geometry.get().is_none());
+        let eager = VisualTextLine::new("aאבb", glyphs);
+        assert_eq!(deferred.hit(22.0), eager.hit(22.0));
+        assert_eq!(deferred.selection_spans(0..3), eager.selection_spans(0..3));
+        assert!(line.geometry.get().is_some());
+        assert_eq!(deferred, eager);
+    }
 
     #[test]
     fn words_follow_shaped_order_across_a_bidirectional_run() {
@@ -371,5 +487,11 @@ mod tests {
         let line = VisualTextLine::new("a\u{301}b", [(0, 8.0), (1, 0.0), (3, 8.0)]);
         assert_eq!(line.hit(7.0).offset, 3);
         assert_eq!(line.selection_spans(0..3), [0.0..8.0]);
+        let mixed = VisualTextLine::new(
+            "中a\u{301}12",
+            [(0, 9.0), (3, 5.0), (4, 0.0), (6, 6.0), (7, 6.0)],
+        );
+        assert_eq!(mixed.selection_spans(3..6), [9.0..14.0]);
+        assert_eq!(mixed.width(), 26.0);
     }
 }

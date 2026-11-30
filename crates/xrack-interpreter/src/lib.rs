@@ -2,6 +2,7 @@
 #![deny(clippy::expect_used, clippy::unwrap_used)]
 mod action;
 mod calendar;
+pub mod debugger;
 mod evaluate;
 mod external_loader;
 pub use external_loader::install_external_loader;
@@ -119,6 +120,7 @@ type StaticCache<T> = Rc<OnceCell<Result<T>>>;
 
 #[derive(Clone)]
 pub struct Program {
+    debugger: Option<Rc<debugger::Debugger>>,
     #[cfg(all(feature = "live-reload", unix))]
     update_plan: Rc<serde_json::Value>,
     components: Rc<BTreeMap<String, Result<Definition>>>,
@@ -153,8 +155,11 @@ impl Program {
             self.scene_projections.record_objects(
                 model,
                 imported,
-                |key| self.scene_assets.textures.get(key).cloned(),
-                |key| self.scene_assets.material_shaders.get(key).cloned(),
+                (
+                    |key: &str| self.scene_assets.textures.get(key).cloned(),
+                    |key: &str| self.scene_assets.material_shaders.get(key).cloned(),
+                    |key: &str| self.scene_assets.environments.get(key).cloned(),
+                ),
                 self.fonts.as_ref().map_or(
                     xrack_runtime::scene3d::SceneTextFonts::System,
                     xrack_runtime::scene3d::SceneTextFonts::Loaded,
@@ -213,7 +218,10 @@ impl Program {
             images,
             paths,
             xrack_resources::SceneAssets::default(),
-            "",
+            load::SourceContext {
+                filename: "",
+                debugger: None,
+            },
         )
     }
 
@@ -235,9 +243,35 @@ impl Program {
         translations: Option<EmbeddedTranslations>,
         assets: Option<&[PathBuf]>,
     ) -> Result<(Self, BTreeSet<PathBuf>)> {
+        Self::load_file_resources(module, filename.as_ref(), translations, assets, None)
+    }
+
+    /// Load a program that can pause on XR source statements.
+    pub fn from_module_for_debugging(
+        module: &xrack_mlir::Module,
+        filename: impl AsRef<Path>,
+        translations: Option<EmbeddedTranslations>,
+        debugger: Rc<debugger::Debugger>,
+    ) -> Result<(Self, BTreeSet<PathBuf>)> {
+        Self::load_file_resources(
+            module,
+            filename.as_ref(),
+            translations,
+            None,
+            Some(debugger),
+        )
+    }
+
+    fn load_file_resources(
+        module: &xrack_mlir::Module,
+        filename: &Path,
+        translations: Option<EmbeddedTranslations>,
+        assets: Option<&[PathBuf]>,
+        debugger: Option<Rc<debugger::Debugger>>,
+    ) -> Result<(Self, BTreeSet<PathBuf>)> {
         module.verify().map_err(Error::Invalid)?;
-        let assets = xrack_resources::resolve_assets(module, filename.as_ref(), assets)
-            .map_err(Error::Invalid)?;
+        let assets =
+            xrack_resources::resolve_assets(module, filename, assets).map_err(Error::Invalid)?;
         xrack_resources::validate_module_resources(
             module,
             xrack_resources::ResourceImages::Embedded(&assets.images),
@@ -263,7 +297,10 @@ impl Program {
             images,
             assets.paths,
             assets.scene,
-            &filename.as_ref().to_string_lossy(),
+            load::SourceContext {
+                filename: &filename.to_string_lossy(),
+                debugger,
+            },
         )?;
         Ok((program, assets.inputs))
     }
@@ -505,6 +542,8 @@ enum Expression {
     LoaderMounted(String, Expr),
     Dynamic(String, Vec<String>, Vec<Expr>),
     LoaderExternalStatus(String, Expr),
+    LoaderExternalScene(String, Expr),
+    LoaderScene(String, Expr),
     StackRead(String, xrack_mlir::StackRead),
     SplitResizing(String),
     TableRead(String, xrack_mlir::TableRead),
@@ -583,6 +622,7 @@ enum Expression {
 
 #[derive(Clone)]
 enum Statement {
+    Located(Box<debugger::LocatedStatement>),
     Local(Expr),
     If {
         condition: Expr,
@@ -651,6 +691,7 @@ impl CallSite {
 
 #[derive(Clone)]
 struct Function {
+    debug_name: Option<String>,
     #[cfg(all(feature = "live-reload", unix))]
     name: String,
     #[cfg(all(feature = "live-reload", unix))]

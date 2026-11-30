@@ -1,11 +1,12 @@
 use crate::{LayoutNode, Node, PaintFrame, Palette, Rect, Renderer, Role, TextMeasurer, shadow};
 use std::{
-    cell::OnceCell,
-    collections::BTreeMap,
+    cell::{OnceCell, RefCell},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     rc::Rc,
     time::{Duration, Instant},
 };
 use xrack_layout::item::{ButtonStyle, ContainerPaint, ItemPaint, paint as item_paint};
+use xrack_runtime::{CAPTURE_TEXTURE_PREFIX, SceneFeature};
 
 /// A nonempty rectangle in physical window pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -36,13 +37,28 @@ impl DamageRect {
     }
 }
 
-const MAX_REGIONS: usize = 4;
+const COMPACT_REGIONS: usize = 64;
+const MAX_REGIONS: usize = 256;
+const MAX_FILL_PIECES: usize = 16;
 
 /// Disjoint rectangles whose contents can be redrawn in one paint traversal.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DamageRegions {
     rects: [DamageRect; MAX_REGIONS],
     len: usize,
+    max_height: u32,
+    merged_to_fit: bool,
+}
+
+impl Default for DamageRegions {
+    fn default() -> Self {
+        Self {
+            rects: [DamageRect::default(); MAX_REGIONS],
+            len: 0,
+            max_height: 0,
+            merged_to_fit: false,
+        }
+    }
 }
 
 impl DamageRegions {
@@ -50,20 +66,21 @@ impl DamageRegions {
         &self.rects[..self.len]
     }
 
-    fn intersects(self, extent: Rect) -> bool {
+    fn intersects(&self, extent: Rect) -> bool {
         self.rectangles()
             .iter()
             .any(|rect| overlap(rect.as_rect(), extent))
     }
 
-    fn extend(&mut self, other: Self) -> bool {
+    fn extend(&mut self, other: &Self) -> bool {
+        self.merged_to_fit |= other.merged_to_fit;
         other
             .rectangles()
             .iter()
             .all(|rect| self.insert(rect.as_rect()))
     }
 
-    fn extend_or_union(&mut self, other: Self) {
+    fn extend_or_union(&mut self, other: &Self) {
         if self.extend(other) {
             return;
         }
@@ -83,30 +100,136 @@ impl DamageRegions {
         if !shadow::nonempty(extent) {
             return true;
         }
-        let mut index = 0;
+        let mut index = self.first_possible_overlap(extent.y);
         while index < self.len {
             let region = self.rects[index].as_rect();
+            if region.y >= extent.y + extent.height {
+                break;
+            }
+            if region.y + region.height <= extent.y {
+                index += 1;
+                continue;
+            }
             if overlap(region, extent) {
                 if shadow::union(extent, region) == region {
                     return true;
                 }
                 extent = shadow::union(extent, region);
-                self.len -= 1;
-                self.rects.copy_within(index + 1..=self.len, index);
-                self.rects[self.len] = DamageRect::default();
-                index = 0;
+                self.remove(index);
+                index = self.first_possible_overlap(extent.y);
             } else {
                 index += 1;
             }
         }
-        if self.len == MAX_REGIONS {
-            return false;
+        if matches!(self.len, COMPACT_REGIONS | MAX_REGIONS) {
+            if let Some((neighbor, merged)) = self.neighbor_union(extent) {
+                self.remove(neighbor);
+                extent = merged;
+                self.merged_to_fit = true;
+            } else if self.merge_existing_neighbors(extent) {
+                self.merged_to_fit = true;
+            } else if self.len == MAX_REGIONS {
+                return false;
+            }
         }
-        self.rects[self.len] = DamageRect::from_rect(extent);
-        self.len += 1;
-        self.rects[..self.len].sort_unstable_by_key(|rect| (rect.y, rect.x));
+        let region = DamageRect::from_rect(extent);
+        let index = self
+            .rectangles()
+            .partition_point(|rect| (rect.y, rect.x) < (region.y, region.x));
+        self.insert_at(index, region);
         true
     }
+
+    fn first_possible_overlap(&self, y: f32) -> usize {
+        if self.len < COMPACT_REGIONS {
+            return 0;
+        }
+        // Regions are sorted by y. Even the tallest one in this prefix ends
+        // above the new rectangle, so none can take part in the merge.
+        self.rectangles()
+            .partition_point(|rect| rect.y as f32 + self.max_height as f32 <= y)
+    }
+
+    fn insert_at(&mut self, index: usize, region: DamageRect) {
+        self.rects.copy_within(index..self.len, index + 1);
+        self.rects[index] = region;
+        self.len += 1;
+        self.max_height = self.max_height.max(region.height);
+    }
+
+    fn remove(&mut self, index: usize) {
+        self.len -= 1;
+        self.rects.copy_within(index + 1..=self.len, index);
+        self.rects[self.len] = DamageRect::default();
+    }
+
+    fn neighbor_union(&self, extent: Rect) -> Option<(usize, Rect)> {
+        let mut best: Option<(usize, Rect, f32)> = None;
+        for (index, neighbor) in self.rectangles().iter().enumerate() {
+            let Some(merged) = bounded_union(extent, neighbor.as_rect()) else {
+                continue;
+            };
+            let size = merged.width * merged.height;
+            if best.is_some_and(|(_, _, cost)| cost <= size)
+                || self
+                    .rectangles()
+                    .iter()
+                    .enumerate()
+                    .any(|(other, rect)| index != other && overlap(rect.as_rect(), merged))
+            {
+                continue;
+            }
+            best = Some((index, merged, size));
+        }
+        best.map(|(index, merged, _)| (index, merged))
+    }
+
+    fn merge_existing_neighbors(&mut self, incoming: Rect) -> bool {
+        let mut best: Option<(usize, usize, Rect, f32)> = None;
+        let mut check = |first: usize, second: usize| {
+            let Some(merged) =
+                bounded_union(self.rects[first].as_rect(), self.rects[second].as_rect())
+            else {
+                return;
+            };
+            let size = merged.width * merged.height;
+            if best.is_none_or(|(_, _, _, cost)| size < cost)
+                && !overlap(merged, incoming)
+                && !self.rectangles().iter().enumerate().any(|(index, rect)| {
+                    index != first && index != second && overlap(merged, rect.as_rect())
+                })
+            {
+                best = Some((first, second, merged, size));
+            }
+        };
+        for left in 0..self.len - 1 {
+            check(left, left + 1);
+        }
+        // The row order finds horizontal neighbors. Also look along columns
+        // without searching all pairs in an overflowing plan.
+        let mut columns: [usize; MAX_REGIONS] = std::array::from_fn(|index| index);
+        let columns = &mut columns[..self.len];
+        columns.sort_unstable_by_key(|&index| (self.rects[index].x, self.rects[index].y));
+        for pair in columns.windows(2) {
+            check(pair[0], pair[1]);
+        }
+        let Some((a, b, merged, _)) = best else {
+            return false;
+        };
+        self.remove(a.max(b));
+        self.remove(a.min(b));
+        self.insert(merged)
+    }
+}
+
+fn bounded_union(first: Rect, second: Rect) -> Option<Rect> {
+    // Small gaps are cheaper to replay than a complete window. Bound both
+    // the absolute and relative increase for each merge.
+    const MAX_EXTRA_PIXELS: f32 = 256.0;
+    let merged = shadow::union(first, second);
+    let sum = first.width * first.height + second.width * second.height;
+    let extra = merged.width * merged.height - sum;
+    (extra <= MAX_EXTRA_PIXELS.min(sum / 3.0)).then_some(merged)
 }
 
 struct SolidUpdate {
@@ -117,6 +240,68 @@ struct SolidUpdate {
 enum SolidPixels {
     Single([u8; 4]),
     Pieces(Vec<(DamageRect, [u8; 4])>),
+}
+
+impl SolidUpdate {
+    fn write_pixels(&self, destination: &mut [u8], stride: usize, bgra: bool) {
+        let texture_color = |mut color: [u8; 4]| {
+            if bgra {
+                color.swap(0, 2);
+            }
+            color
+        };
+        let fill_pixels = |bytes: &mut [u8], color: [u8; 4]| {
+            for pixel in bytes.chunks_exact_mut(4) {
+                pixel.copy_from_slice(&color);
+            }
+        };
+        let region = self.region;
+        let row_bytes = region.width as usize * 4;
+        match &self.pixels {
+            SolidPixels::Single(color) => {
+                let color = texture_color(*color);
+                if stride == row_bytes {
+                    fill_pixels(destination, color);
+                } else {
+                    for row in destination.chunks_exact_mut(stride) {
+                        fill_pixels(&mut row[..row_bytes], color);
+                    }
+                }
+            }
+            SolidPixels::Pieces(fills) => {
+                for &(fill, color) in fills {
+                    let color = texture_color(color);
+                    let left = (fill.x - region.x) as usize * 4;
+                    let width = fill.width as usize * 4;
+                    let first_row = (fill.y - region.y) as usize;
+                    for row in first_row..first_row + fill.height as usize {
+                        let start = row * stride + left;
+                        fill_pixels(&mut destination[start..start + width], color);
+                    }
+                }
+            }
+        }
+    }
+
+    fn destination<'a>(&self, texture: &'a wgpu::Texture) -> wgpu::TexelCopyTextureInfo<'a> {
+        let rect = self.region;
+        wgpu::TexelCopyTextureInfo {
+            origin: wgpu::Origin3d {
+                x: rect.x,
+                y: rect.y,
+                z: 0,
+            },
+            ..texture.as_image_copy()
+        }
+    }
+
+    fn extent(&self) -> wgpu::Extent3d {
+        wgpu::Extent3d {
+            width: self.region.width,
+            height: self.region.height,
+            depth_or_array_layers: 1,
+        }
+    }
 }
 
 fn split_uncovered(piece: Rect, covered: Rect, rest: &mut Vec<Rect>) {
@@ -146,6 +331,8 @@ fn overlap(first: Rect, second: Rect) -> bool {
 }
 
 /// Work performed to update the persistent window image, in physical pixels.
+// Keep the bounded region list inline so repaint planning and reporting do not allocate.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WindowDamage {
     Full,
@@ -160,7 +347,7 @@ pub enum WindowDamage {
 }
 
 impl WindowDamage {
-    fn regions(self) -> Option<DamageRegions> {
+    fn regions(&self) -> Option<DamageRegions> {
         match self {
             Self::Partial {
                 x,
@@ -169,16 +356,18 @@ impl WindowDamage {
                 height,
             } => {
                 let mut regions = DamageRegions::default();
-                regions.rects[0] = DamageRect {
-                    x,
-                    y,
-                    width,
-                    height,
-                };
-                regions.len = 1;
+                regions.insert_at(
+                    0,
+                    DamageRect {
+                        x: *x,
+                        y: *y,
+                        width: *width,
+                        height: *height,
+                    },
+                );
                 Some(regions)
             }
-            Self::PartialRegions(regions) => Some(regions),
+            Self::PartialRegions(regions) => Some(*regions),
             Self::Full | Self::Unchanged => None,
         }
     }
@@ -201,17 +390,16 @@ impl WindowDamage {
             }) {
                 return Self::Full;
             }
-        } else if !damage.extend(before.paint_since_geometry)
+        } else if !damage.extend(&before.paint_since_geometry)
             || !before.changed_geometry(after, &mut damage)
         {
             return Self::Full;
         }
-        let previous_batches: &[Rect] = if same_geometry {
-            &[]
+        if same_geometry {
+            after.geometry.resolve_stable_damage(damage)
         } else {
-            &before.geometry.batches
-        };
-        Self::resolve_damage(damage, &after.geometry, previous_batches)
+            Self::resolve_damage(damage, &after.geometry, &before.geometry.batches)
+        }
     }
 
     fn resolve_damage(
@@ -232,9 +420,13 @@ impl WindowDamage {
             for region in old.rectangles() {
                 let query = region.as_rect();
                 if !geometry.index.visit(query, |entry, extent, _| {
-                    geometry.replay_index.as_ref().is_some_and(|replay| {
-                        replay.children[entry].is_some_and(|child| child.clipped_surface)
-                    }) || damage.insert(extent)
+                    // The plan can only grow. A painter already inside this
+                    // region needs no further merge or search of the list.
+                    extent.intersect(query) == extent
+                        || geometry.replay_index.as_ref().is_some_and(|replay| {
+                            replay.children[entry].is_some_and(|child| child.clipped_surface)
+                        })
+                        || damage.insert(extent)
                 }) {
                     return Self::Full;
                 }
@@ -365,20 +557,21 @@ impl Scene {
                 && previous.geometry.scale == frame.scale
                 && previous.geometry.index.viewport.width == target.width() as f32
                 && previous.geometry.index.viewport.height == target.height() as f32
-                && collect_background_changes(
-                    &previous.root,
-                    scene,
-                    layout,
-                    frame,
-                    previous.geometry.index.viewport,
-                    &mut paint_updates,
-                )
+                && (previous.root.shares_storage_with(scene)
+                    || collect_background_changes(
+                        &previous.root,
+                        scene,
+                        layout,
+                        frame,
+                        previous.geometry.index.viewport,
+                        &mut paint_updates,
+                    ))
         });
         let geometry = if let Some(previous) = can_reuse {
             // This history is replayed only when the index is replaced.
             // Keep the current frame's independently bounded paint updates.
             paint_since_geometry = previous.paint_since_geometry;
-            paint_since_geometry.extend_or_union(paint_updates);
+            paint_since_geometry.extend_or_union(&paint_updates);
             previous.geometry.index.enable_grid();
             previous.geometry.clone()
         } else {
@@ -466,7 +659,7 @@ impl Scene {
         for entry in projected.chain(scan) {
             let entry = entry?;
             let child = children[entry]?;
-            if !child.opaque_fill {
+            if geometry.items[child.item].opaque_bounds.is_none() {
                 return None;
             }
             let item = child.item;
@@ -492,9 +685,10 @@ impl Scene {
                 return None;
             }
             let rectangle = crate::rectangle::Solid::from_node(new_node, placed, frame.scale)?;
-            rectangle.opaque_rect()?;
+            let (opaque, _) = rectangle.opaque_rect()?;
+            let opaque = crate::retained_layers::device_bounds(opaque, frame.scale);
             let logical = paint_extent(new_node, placed, frame);
-            let extent = device_extent(new_node, placed, logical, frame.scale)
+            let extent = device_extent(new_node, placed, logical, frame.scale, Some(true))
                 .intersect(geometry.index.viewport);
             if !shadow::nonempty(extent)
                 || !damage.insert(geometry.index.entries[entry].0)
@@ -502,7 +696,7 @@ impl Scene {
             {
                 return None;
             }
-            updates.push((entry, item, new_node, placed.bounds, extent));
+            updates.push((entry, item, new_node, placed.bounds, extent, opaque));
         }
         if updates.is_empty() && changes.is_none() {
             return None;
@@ -522,12 +716,13 @@ impl Scene {
             }
         }
         geometry.index.enable_grid();
-        for (entry, item, node, bounds, extent) in updates {
-            geometry.index.reposition(entry, extent);
+        for (entry, item, node, bounds, extent, opaque) in updates {
+            geometry.reposition(entry, extent);
             let item = &mut geometry.items[item];
             item.node = node.clone();
             item.bounds = bounds;
             item.extent = extent;
+            item.opaque_bounds = Some(opaque);
         }
         self.root = scene.clone();
         self.layout = Some(layout.clone());
@@ -623,9 +818,6 @@ fn collect_background_changes(
     viewport: Rect,
     damage: &mut DamageRegions,
 ) -> bool {
-    if before.shares_storage_with(after) {
-        return true;
-    }
     if is_paint_viewport(item_paint(before))
         || before.children.len() != after.children.len()
         || after.children.len() != layout.children.len()
@@ -639,25 +831,37 @@ fn collect_background_changes(
         {
             return false;
         }
-        let fill = |node| crate::rectangle::Solid::from_node(node, layout, frame.scale);
-        let (Some(old), Some(new)) = (fill(before), fill(after)) else {
+        let (Some(old_color), Some(new_color)) =
+            (before.color("background"), after.color("background"))
+        else {
             return false;
         };
-        // An update behind an ancestor clip cannot change the backing image
-        // or the existing spatial index.
+        let Some(new) = crate::rectangle::Solid::from_node(after, layout, frame.scale) else {
+            return false;
+        };
+        let old_alpha = old_color.0 & 0xff;
+        let new_alpha = new_color.0 & 0xff;
+        // The layout and remaining paint inputs already match. With equal
+        // alpha, the previous fill has the same coverage and visibility.
+        let old = if old_alpha == new_alpha {
+            new
+        } else {
+            let Some(old) = crate::rectangle::Solid::from_node(before, layout, frame.scale) else {
+                return false;
+            };
+            old
+        };
         if !old.visible() && !new.visible() {
             return true;
         }
-        let opaque = |node: &Node| {
-            node.color("background")
-                .is_some_and(|color| color.0 & 0xff == 0xff)
-        };
-        if !old.visible() || !new.visible() || opaque(before) != opaque(after) {
+        if !old.visible() || !new.visible() || (old_alpha == 0xff) != (new_alpha == 0xff) {
             return false;
         }
         let bounds = paint_extent(after, layout, frame);
-        return damage
-            .insert(device_extent(after, layout, bounds, frame.scale).intersect(viewport));
+        return damage.insert(
+            device_extent(after, layout, bounds, frame.scale, Some(!new.uses_mask()))
+                .intersect(viewport),
+        );
     }
     before
         .children
@@ -665,12 +869,19 @@ fn collect_background_changes(
         .zip(&after.children)
         .zip(&layout.children)
         .all(|((before, after), layout)| {
-            collect_background_changes(before, after, layout, frame, viewport, damage)
+            before.shares_storage_with(after)
+                || collect_background_changes(before, after, layout, frame, viewport, damage)
         })
 }
 
 fn same_layout(old: Option<&Rc<LayoutNode>>, new: Option<&Rc<LayoutNode>>) -> bool {
     old.zip(new).is_some_and(|(old, new)| Rc::ptr_eq(old, new))
+}
+
+struct CachedDamage {
+    seed: Box<[DamageRect]>,
+    merged_to_fit: bool,
+    expanded: WindowDamage,
 }
 
 struct Geometry {
@@ -680,12 +891,46 @@ struct Geometry {
     // Text state and synthetic button presses can change without a pointer event.
     independent: Vec<usize>,
     islands: Vec<PaintViewport>,
+    capture_images: BTreeMap<String, Vec<usize>>,
     index: PaintIndex,
     replay_index: Option<PaintReplayIndex>,
+    damage_plans: RefCell<VecDeque<CachedDamage>>,
     scale: f32,
 }
 
 pub(crate) type PaintReplay<'a> = BTreeMap<&'a [usize], Vec<crate::PaintChild>>;
+
+/// The layout's bounded consumers, used after offscreen producers report
+/// which published attachments actually changed.
+pub(crate) struct WindowCaptureDamage<'a> {
+    geometry: &'a Geometry,
+    work: WindowDamage,
+}
+
+impl WindowCaptureDamage<'_> {
+    pub(crate) fn resolve(
+        &mut self,
+        other_textures_changed: bool,
+        changed: &BTreeSet<String>,
+    ) -> Option<DamageRegions> {
+        self.work = if other_textures_changed {
+            WindowDamage::Full
+        } else {
+            self.geometry.with_capture_damage(self.work, changed)
+        };
+        match self.work {
+            WindowDamage::Unchanged => Some(DamageRegions::default()),
+            _ => self.work.regions(),
+        }
+    }
+
+    pub(crate) fn replay(&self, regions: &DamageRegions) -> Option<PaintReplay<'_>> {
+        if regions.rectangles().is_empty() {
+            return None;
+        }
+        self.geometry.damaged_children(regions)
+    }
+}
 
 struct PaintReplayIndex {
     // One entry per spatial index record. Batch bounds have no child.
@@ -704,7 +949,6 @@ struct IndexedChild {
     group: usize,
     index: usize,
     item: usize,
-    opaque_fill: bool,
     // A panel is selected by its whole bounds, then paints only inside the damage.
     clipped_surface: bool,
 }
@@ -759,18 +1003,68 @@ impl Geometry {
             paths: BTreeMap::new(),
             independent: Vec::new(),
             islands: Vec::new(),
+            capture_images: BTreeMap::new(),
             index: PaintIndex::new(viewport),
             replay_index,
+            damage_plans: RefCell::default(),
             scale,
         }
     }
 
-    fn patch_key(&self, scene: &Node, regions: DamageRegions) -> Option<PatchKey> {
+    fn with_capture_damage(&self, work: WindowDamage, changed: &BTreeSet<String>) -> WindowDamage {
+        if work == WindowDamage::Full || changed.is_empty() {
+            return work;
+        }
+        let mut damage = work.regions().unwrap_or_default();
+        for consumers in changed
+            .iter()
+            .filter_map(|name| self.capture_images.get(name))
+        {
+            for &item in consumers {
+                if !damage.insert(self.items[item].extent) {
+                    return WindowDamage::Full;
+                }
+            }
+        }
+        self.resolve_stable_damage(damage)
+    }
+
+    fn resolve_stable_damage(&self, damage: DamageRegions) -> WindowDamage {
+        // Small plans are cheaper to expand than to retain and look up.
+        if damage.len <= 32 {
+            return WindowDamage::resolve_damage(damage, self, &[]);
+        }
+        if let Some(plan) = self.damage_plans.borrow().iter().find(|plan| {
+            plan.merged_to_fit == damage.merged_to_fit && plan.seed.as_ref() == damage.rectangles()
+        }) {
+            return plan.expanded;
+        }
+        let resolved = WindowDamage::resolve_damage(damage, self, &[]);
+        if resolved != WindowDamage::Full {
+            const MAX_CACHED_PLANS: usize = 24;
+            let mut plans = self.damage_plans.borrow_mut();
+            if plans.len() == MAX_CACHED_PLANS {
+                plans.pop_front();
+            }
+            plans.push_back(CachedDamage {
+                seed: damage.rectangles().into(),
+                merged_to_fit: damage.merged_to_fit,
+                expanded: resolved,
+            });
+        }
+        resolved
+    }
+
+    fn reposition(&mut self, entry: usize, extent: Rect) {
+        if self.index.entries[entry].0 != extent {
+            self.damage_plans.get_mut().clear();
+            self.index.reposition(entry, extent);
+        }
+    }
+
+    fn patch_key(&self, scene: &Node, region: DamageRect) -> Option<PatchKey> {
         const MAX_PATCH_PIXELS: u64 = 32_768;
         const MAX_PATCH_FILLS: usize = 256;
-        let [region] = regions.rectangles() else {
-            return None;
-        };
         if u64::from(region.width) * u64::from(region.height) > MAX_PATCH_PIXELS {
             return None;
         }
@@ -804,31 +1098,19 @@ impl Geometry {
             return None;
         }
         fills.sort_unstable_by_key(|&(index, _)| index);
-        Some(PatchKey {
-            region: *region,
-            fills,
-        })
+        Some(PatchKey { region, fills })
     }
 
-    fn solid_updates(
+    fn solid_update(
         &self,
         scene: &Node,
         layout: &LayoutNode,
-        regions: DamageRegions,
+        rect: DamageRect,
         frame: PaintFrame<'_>,
-    ) -> Option<Vec<SolidUpdate>> {
-        const MAX_SOLID_UPLOAD_PIXELS: u64 = 4096;
+        top: Option<usize>,
+    ) -> Option<SolidUpdate> {
         const MAX_PAINTERS: usize = 64;
-        const MAX_PIECES: usize = 16;
         let replay = self.replay_index.as_ref()?;
-        let area = regions
-            .rectangles()
-            .iter()
-            .map(|rect| u64::from(rect.width) * u64::from(rect.height))
-            .sum::<u64>();
-        if area > MAX_SOLID_UPLOAD_PIXELS {
-            return None;
-        }
         let background = || {
             crate::window_clear_background(scene, layout, layout.bounds, frame.scale)
                 .or_else(|| {
@@ -841,10 +1123,14 @@ impl Geometry {
         let opaque_source = |entry: IndexedChild| {
             let path = &replay.groups[entry.group].path;
             let node = scene.at_path(path)?.child_at(entry.index)?;
+            if let Some(bounds) = self.items[entry.item].opaque_bounds {
+                let color = node
+                    .color("background")
+                    .filter(|color| color.0 & 0xff == 0xff)?;
+                return Some((bounds, color.0.to_be_bytes()));
+            }
             let layout = layout.at_path(path)?.child_at(entry.index)?;
-            let (bounds, color) = if entry.opaque_fill {
-                crate::rectangle::Solid::from_node(node, layout, self.scale)?.opaque_rect()?
-            } else if entry.clipped_surface
+            let (bounds, color) = if entry.clipped_surface
                 && crate::rectangle::plain_surface(node, layout)
                 && !node.is_item_delegate()
                 && crate::pixel_aligned(layout.bounds, frame.scale)
@@ -862,85 +1148,84 @@ impl Geometry {
                 color.to_be_bytes(),
             ))
         };
-        regions
-            .rectangles()
-            .iter()
-            .map(|rect| {
-                let region = rect.as_rect();
-                let mut top = None;
-                self.index.visit(region, |index, _, _| {
-                    if replay.children[index].is_some() && top.is_none_or(|top| index > top) {
-                        top = Some(index);
-                    }
-                    true
-                });
-                let Some(top) = top else {
-                    return Some(SolidUpdate {
-                        region: *rect,
-                        pixels: SolidPixels::Single(background()?),
-                    });
-                };
-                let (bounds, color) = opaque_source(replay.children[top]?)?;
-                if region.intersect(bounds) == region {
-                    return Some(SolidUpdate {
-                        region: *rect,
-                        pixels: SolidPixels::Single(color),
-                    });
+        let region = rect.as_rect();
+        let Some(top) = top else {
+            return Some(SolidUpdate {
+                region: rect,
+                pixels: SolidPixels::Single(background()?),
+            });
+        };
+        let (bounds, color) = opaque_source(replay.children[top]?)?;
+        if region.intersect(bounds) == region {
+            return Some(SolidUpdate {
+                region: rect,
+                pixels: SolidPixels::Single(color),
+            });
+        }
+        let mut entries = Vec::new();
+        let collected = self.index.visit(region, |index, extent, _| {
+            if let Some(child) = replay.children[index] {
+                entries.push((index, extent, child));
+            }
+            entries.len() <= MAX_PAINTERS
+        });
+        if !collected {
+            return None;
+        }
+        // Only the topmost visible painter contributes to a filled piece.
+        entries.sort_unstable_by_key(|(index, _, _)| std::cmp::Reverse(*index));
+        let mut pending = vec![region];
+        let mut remainder = Vec::new();
+        let mut fills = Vec::new();
+        for (_, extent, entry) in entries {
+            if !pending.iter().any(|&piece| overlap(piece, extent)) {
+                continue;
+            }
+            let (bounds, color) = opaque_source(entry)?;
+            for piece in pending.drain(..) {
+                let painted = piece.intersect(bounds);
+                if !shadow::nonempty(painted) {
+                    remainder.push(piece);
+                    continue;
                 }
-                let mut entries = Vec::new();
-                let collected = self.index.visit(region, |index, extent, _| {
-                    if let Some(child) = replay.children[index] {
-                        entries.push((index, extent, child));
-                    }
-                    entries.len() <= MAX_PAINTERS
-                });
-                if !collected {
-                    return None;
-                }
-                // Only the topmost visible painter contributes to a filled piece.
-                entries.sort_unstable_by_key(|(index, _, _)| std::cmp::Reverse(*index));
-                let mut pending = vec![region];
-                let mut remainder = Vec::new();
-                let mut fills = Vec::new();
-                for (_, extent, entry) in entries {
-                    if !pending.iter().any(|&piece| overlap(piece, extent)) {
-                        continue;
-                    }
-                    let (bounds, color) = opaque_source(entry)?;
-                    for piece in pending.drain(..) {
-                        let painted = piece.intersect(bounds);
-                        if !shadow::nonempty(painted) {
-                            remainder.push(piece);
-                            continue;
-                        }
-                        fills.push((DamageRect::from_rect(painted), color));
-                        split_uncovered(piece, painted, &mut remainder);
-                    }
-                    std::mem::swap(&mut pending, &mut remainder);
-                    if fills.len() + pending.len() > MAX_PIECES {
-                        return None;
-                    }
-                    if pending.is_empty() {
-                        break;
-                    }
-                }
-                if !pending.is_empty() {
-                    let color = background()?;
-                    fills.extend(
-                        pending
-                            .into_iter()
-                            .map(|piece| (DamageRect::from_rect(piece), color)),
-                    );
-                }
-                Some(SolidUpdate {
-                    region: *rect,
-                    pixels: SolidPixels::Pieces(fills),
-                })
-            })
-            .collect()
+                fills.push((DamageRect::from_rect(painted), color));
+                split_uncovered(piece, painted, &mut remainder);
+            }
+            std::mem::swap(&mut pending, &mut remainder);
+            if fills.len() + pending.len() > MAX_FILL_PIECES {
+                return None;
+            }
+            if pending.is_empty() {
+                break;
+            }
+        }
+        if !pending.is_empty() {
+            let color = background()?;
+            fills.extend(
+                pending
+                    .into_iter()
+                    .map(|piece| (DamageRect::from_rect(piece), color)),
+            );
+        }
+        Some(SolidUpdate {
+            region: rect,
+            pixels: SolidPixels::Pieces(fills),
+        })
     }
 
-    fn damaged_children(&self, regions: DamageRegions) -> Option<PaintReplay<'_>> {
+    fn top_painter(&self, region: DamageRect) -> Option<usize> {
+        let replay = self.replay_index.as_ref()?;
+        let mut top = None;
+        self.index.visit(region.as_rect(), |index, _, _| {
+            if replay.children[index].is_some() && top.is_none_or(|top| index > top) {
+                top = Some(index);
+            }
+            true
+        });
+        top
+    }
+
+    fn damaged_children(&self, regions: &DamageRegions) -> Option<PaintReplay<'_>> {
         let replay = self.replay_index.as_ref()?;
         if replay.children.len() != self.index.entries.len() {
             return None;
@@ -1117,8 +1402,15 @@ impl Geometry {
         {
             return None;
         }
+        let rectangle = if matches!(paint, ItemPaint::Rectangle) {
+            crate::rectangle::Solid::from_node(node, layout, frame.scale)
+        } else {
+            None
+        };
         let extent = if shadow::nonempty(extent) {
-            device_extent(node, layout, extent, frame.scale).intersect(self.index.viewport)
+            let square_fill = rectangle.is_some_and(|rectangle| !rectangle.uses_mask());
+            device_extent(node, layout, extent, frame.scale, Some(square_fill))
+                .intersect(self.index.viewport)
         } else {
             Rect::default()
         };
@@ -1145,6 +1437,7 @@ impl Geometry {
             depth: path.len(),
             bounds,
             extent,
+            opaque_bounds: None,
             clip: layout.clip,
             enabled: layout.enabled,
             direction: layout.layout_direction,
@@ -1156,16 +1449,16 @@ impl Geometry {
         let clip_surface = !path.is_empty() && can_clip_surface(node, layout, frame);
         let clipped_surface = clip_surface && self.replay_index.is_some();
         let indexed = !path.is_empty() && !paintless && (!clip_surface || clipped_surface);
-        let rectangle = if matches!(paint, ItemPaint::Rectangle) {
-            crate::rectangle::Solid::from_node(node, layout, frame.scale)
-        } else {
-            None
-        };
-        let opaque_fill = self.replay_index.is_some()
+        if self.replay_index.is_some()
             && indexed
             && shadow::nonempty(extent)
             && layout.world_transform().is_identity()
-            && rectangle.is_some_and(|rectangle| rectangle.opaque_rect().is_some());
+            && let Some((bounds, _)) = rectangle.and_then(|rectangle| rectangle.opaque_rect())
+        {
+            self.items[index].opaque_bounds =
+                Some(crate::retained_layers::device_bounds(bounds, self.scale));
+        }
+        let opaque_fill = self.items[index].opaque_bounds.is_some();
         let mut child_group = group;
         if let Some(replay) = &mut self.replay_index
             && let Some(&child) = path.last()
@@ -1176,7 +1469,6 @@ impl Geometry {
                     group,
                     index: child,
                     item: index,
-                    opaque_fill,
                     clipped_surface,
                 }));
             }
@@ -1199,8 +1491,15 @@ impl Geometry {
             );
         }
         if let Some(work) = island_work {
+            if node.contains_scene_feature(SceneFeature::SceneImageTexture) {
+                index_capture_images(node, layout, index, &mut self.capture_images, true);
+            }
             self.islands.push(PaintViewport { item: index, work });
             return Some(Batchable::Barrier);
+        }
+        let image_source = node.image_texture_input();
+        if image_source.is_some() {
+            index_capture_images(node, layout, index, &mut self.capture_images, false);
         }
         if tracks_input {
             self.paths.insert(path.clone(), index);
@@ -1237,6 +1536,10 @@ impl Geometry {
             && Renderer::is_unpainted_group(node, layout)
         {
             Batchable::Primitives(run)
+        } else if image_source.is_some() {
+            // Live images use the general painter and separate adjacent
+            // primitive batches, including when they show a fallback asset.
+            Batchable::Barrier
         } else if matches!(
             paint,
             ItemPaint::Text | ItemPaint::Label | ItemPaint::Image { animated: false }
@@ -1247,6 +1550,32 @@ impl Geometry {
             Batchable::Barrier
         };
         Some(batchable)
+    }
+}
+
+fn index_capture_images(
+    node: &Node,
+    layout: &LayoutNode,
+    item: usize,
+    images: &mut BTreeMap<String, Vec<usize>>,
+    in_viewport: bool,
+) {
+    if !layout.visible || node.opacity() == 0.0 || node.scene_texture_only() {
+        return;
+    }
+    if let Some(name) = node
+        .image_texture_input()
+        .filter(|name| name.starts_with(CAPTURE_TEXTURE_PREFIX))
+    {
+        let consumers = images.entry(name.to_owned()).or_default();
+        if consumers.last() != Some(&item) {
+            consumers.push(item);
+        }
+    }
+    if in_viewport && node.contains_scene_feature(SceneFeature::SceneImageTexture) {
+        for (_, child, placed) in layout.children_in_paint_order(node) {
+            index_capture_images(child, placed, item, images, true);
+        }
     }
 }
 
@@ -1378,6 +1707,8 @@ struct Item {
     depth: usize,
     bounds: Rect,
     extent: Rect,
+    // Device-space coverage, independent of the current background color.
+    opaque_bounds: Option<Rect>,
     clip: Rect,
     enabled: bool,
     direction: xrack_runtime::LayoutDirection,
@@ -1456,14 +1787,108 @@ impl PaintInput {
     }
 }
 
-const BANDS: usize = 8;
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PaintCells {
+    first: [usize; 2],
+    last: [usize; 2],
+}
 
-/// Physical bounds indexed by coarse viewport cells. Bounds crossing cells
-/// appear in more than one bucket but are visited only once for each query.
+impl PaintCells {
+    fn count(self) -> usize {
+        (self.last[0] - self.first[0] + 1) * (self.last[1] - self.first[1] + 1)
+    }
+
+    fn indices(self, bands: usize) -> impl Iterator<Item = usize> {
+        (self.first[1]..=self.last[1])
+            .flat_map(move |y| (self.first[0]..=self.last[0]).map(move |x| y * bands + x))
+    }
+}
+
+struct PaintGrid {
+    bands: usize,
+    scale: [f32; 2],
+    buckets: Vec<Vec<usize>>,
+    wide: Vec<usize>,
+}
+
+impl PaintGrid {
+    fn new(viewport: Rect, entries: &[(Rect, u32)]) -> Self {
+        const MAX_BANDS: usize = 32;
+        const ENTRIES_PER_CELL: usize = 8;
+        let mut bands = 8;
+        while bands < MAX_BANDS && entries.len() > bands * bands * ENTRIES_PER_CELL {
+            bands *= 2;
+        }
+        let mut grid = Self {
+            bands,
+            scale: [
+                bands as f32 / viewport.width,
+                bands as f32 / viewport.height,
+            ],
+            buckets: vec![Vec::new(); bands * bands],
+            wide: Vec::new(),
+        };
+        for (index, &(extent, _)) in entries.iter().enumerate() {
+            grid.insert(index, grid.membership(extent));
+        }
+        grid
+    }
+
+    fn cell(&self, x: f32, y: f32) -> [usize; 2] {
+        [
+            ((x * self.scale[0]) as usize).min(self.bands - 1),
+            ((y * self.scale[1]) as usize).min(self.bands - 1),
+        ]
+    }
+
+    fn covered(&self, rect: Rect) -> PaintCells {
+        PaintCells {
+            first: self.cell(rect.x, rect.y),
+            // Include the boundary cell. Exact intersection below rejects
+            // touching edges and keeps fractional bounds conservative.
+            last: self.cell(rect.x + rect.width, rect.y + rect.height),
+        }
+    }
+
+    fn membership(&self, extent: Rect) -> Option<PaintCells> {
+        let cells = self.covered(extent);
+        (cells.count() <= self.bands * 2).then_some(cells)
+    }
+
+    fn insert(&mut self, index: usize, cells: Option<PaintCells>) {
+        if let Some(cells) = cells {
+            for cell in cells.indices(self.bands) {
+                self.buckets[cell].push(index);
+            }
+        } else {
+            // Large backgrounds and clipped panels would otherwise appear in
+            // most cells. Test them once per query, independently of the grid.
+            self.wide.push(index);
+        }
+    }
+
+    fn reposition(&mut self, index: usize, before: Rect, after: Rect) {
+        let before = self.membership(before);
+        let after = self.membership(after);
+        if before == after {
+            return;
+        }
+        if let Some(cells) = before {
+            for cell in cells.indices(self.bands) {
+                self.buckets[cell].retain(|&entry| entry != index);
+            }
+        } else {
+            self.wide.retain(|&entry| entry != index);
+        }
+        self.insert(index, after);
+    }
+}
+
+/// Physical bounds indexed by viewport cells once the geometry is reused.
 struct PaintIndex {
     viewport: Rect,
     entries: Vec<(Rect, u32)>,
-    cells: OnceCell<[Vec<usize>; BANDS * BANDS]>,
+    grid: OnceCell<PaintGrid>,
     work: u64,
 }
 
@@ -1472,16 +1897,9 @@ impl PaintIndex {
         Self {
             viewport,
             entries: Vec::new(),
-            cells: OnceCell::new(),
+            grid: OnceCell::new(),
             work: 0,
         }
-    }
-
-    fn cell(&self, x: f32, y: f32) -> (usize, usize) {
-        let band = |coordinate: f32, extent: f32| {
-            ((coordinate * BANDS as f32 / extent) as usize).min(BANDS - 1)
-        };
-        (band(x, self.viewport.width), band(y, self.viewport.height))
     }
 
     fn add(&mut self, extent: Rect, work: u32) {
@@ -1491,51 +1909,26 @@ impl PaintIndex {
         }
     }
 
-    fn cells_crossed(&self, extent: Rect) -> impl Iterator<Item = usize> + use<> {
-        let (x0, y0) = self.cell(extent.x, extent.y);
-        let (x1, y1) = self.cell(
-            extent.x + extent.width - 1.0,
-            extent.y + extent.height - 1.0,
-        );
-        (y0..=y1).flat_map(move |y| (x0..=x1).map(move |x| y * BANDS + x))
-    }
-
     fn reposition(&mut self, entry: usize, extent: Rect) {
         let previous = self.entries[entry].0;
-        if previous == extent {
-            return;
-        }
-        let remove = self.cells_crossed(previous);
-        let add = self.cells_crossed(extent);
-        if let Some(cells) = self.cells.get_mut() {
-            for cell in remove {
-                cells[cell].retain(|&index| index != entry);
+        if previous != extent {
+            if let Some(grid) = self.grid.get_mut() {
+                grid.reposition(entry, previous, extent);
             }
-            for cell in add {
-                cells[cell].push(entry);
-            }
+            self.entries[entry].0 = extent;
         }
-        self.entries[entry].0 = extent;
     }
 
     fn enable_grid(&self) {
         // Small or one-off layouts are cheaper to scan than to index.
-        if self.entries.len() < BANDS * BANDS {
-            return;
+        if self.entries.len() >= 64 {
+            self.grid
+                .get_or_init(|| PaintGrid::new(self.viewport, &self.entries));
         }
-        self.cells.get_or_init(|| {
-            let mut cells: [Vec<usize>; BANDS * BANDS] = std::array::from_fn(|_| Vec::new());
-            for (index, &(extent, _)) in self.entries.iter().enumerate() {
-                for cell in self.cells_crossed(extent) {
-                    cells[cell].push(index);
-                }
-            }
-            cells
-        });
     }
 
     fn visit(&self, region: Rect, mut visit: impl FnMut(usize, Rect, u32) -> bool) -> bool {
-        let Some(cells) = self.cells.get() else {
+        let Some(grid) = self.grid.get() else {
             return self
                 .entries
                 .iter()
@@ -1544,18 +1937,21 @@ impl PaintIndex {
                     !overlap(region, extent) || visit(index, extent, work)
                 });
         };
-        let (x0, y0) = self.cell(region.x, region.y);
-        let (x1, y1) = self.cell(
-            region.x + region.width - 1.0,
-            region.y + region.height - 1.0,
-        );
-        for y in y0..=y1 {
-            for x in x0..=x1 {
-                for &index in &cells[y * BANDS + x] {
+        for &index in &grid.wide {
+            let (extent, work) = self.entries[index];
+            if overlap(region, extent) && !visit(index, extent, work) {
+                return false;
+            }
+        }
+        let coverage = grid.covered(region);
+        for y in coverage.first[1]..=coverage.last[1] {
+            for x in coverage.first[0]..=coverage.last[0] {
+                for &index in &grid.buckets[y * grid.bands + x] {
                     let (extent, work) = self.entries[index];
                     let intersection = region.intersect(extent);
+                    // Visit a shared entry only in the first overlap cell.
                     if shadow::nonempty(intersection)
-                        && self.cell(intersection.x, intersection.y) == (x, y)
+                        && grid.cell(intersection.x, intersection.y) == [x, y]
                         && !visit(index, extent, work)
                     {
                         return false;
@@ -1566,16 +1962,36 @@ impl PaintIndex {
         true
     }
 
-    fn paint_work(&self, regions: Option<DamageRegions>) -> (u64, u64) {
+    fn paint_work(
+        &self,
+        regions: Option<&DamageRegions>,
+        seen: &mut Vec<u64>,
+        mut visit_painter: impl FnMut(usize, usize),
+    ) -> (u64, u64) {
         let mut dirty = 0;
         if let Some(regions) = regions {
             let regions = regions.rectangles();
+            // Small lists are cheaper to compare than to clear a bitset for.
+            let use_bits = regions.len() >= 48;
+            if use_bits {
+                seen.resize(self.entries.len().div_ceil(64), 0);
+                seen.fill(0);
+            }
             for (index, region) in regions.iter().enumerate() {
-                self.visit(region.as_rect(), |_, extent, work| {
-                    if !regions[..index]
-                        .iter()
-                        .any(|region| overlap(region.as_rect(), extent))
-                    {
+                self.visit(region.as_rect(), |painter, extent, work| {
+                    visit_painter(index, painter);
+                    let first_visit = if use_bits {
+                        let word = &mut seen[painter / 64];
+                        let bit = 1u64 << (painter % 64);
+                        let first = *word & bit == 0;
+                        *word |= bit;
+                        first
+                    } else {
+                        !regions[..index]
+                            .iter()
+                            .any(|region| overlap(region.as_rect(), extent))
+                    };
+                    if first_visit {
                         dirty += u64::from(work);
                     }
                     true
@@ -1583,6 +1999,165 @@ impl PaintIndex {
             }
         }
         (self.work, dirty)
+    }
+}
+
+#[cfg(test)]
+mod paint_index_tests {
+    use super::*;
+
+    #[test]
+    fn skipping_earlier_rows_keeps_tall_overlapping_damage() {
+        let mut regions = DamageRegions::default();
+        assert!(regions.insert(Rect::new(0.0, 0.0, 2.0, 100.0)));
+        for row in 0..64 {
+            assert!(regions.insert(Rect::new(4.0, row as f32 * 3.0, 2.0, 1.0)));
+        }
+        assert_eq!(regions.rectangles().len(), 65);
+        assert!(regions.insert(Rect::new(1.0, 95.0, 2.0, 2.0)));
+        assert_eq!(regions.rectangles().len(), 65);
+        assert_eq!(
+            regions.rectangles()[0].as_rect(),
+            Rect::new(0.0, 0.0, 3.0, 100.0)
+        );
+    }
+
+    #[test]
+    fn full_damage_list_merges_nearby_updates_but_not_sparse_sets() {
+        let mut regions = DamageRegions::default();
+        for index in 0..COMPACT_REGIONS {
+            assert!(regions.insert(Rect::new(index as f32 * 30.0, 0.0, 24.0, 10.0)));
+        }
+        assert!(regions.insert(Rect::new(COMPACT_REGIONS as f32 * 30.0, 0.0, 24.0, 10.0)));
+        assert_eq!(regions.rectangles().len(), COMPACT_REGIONS);
+        assert_eq!(regions.rectangles().last().unwrap().width, 54);
+        assert!(regions.merged_to_fit);
+
+        assert!(regions.insert(Rect::new(5000.0, 100.0, 24.0, 10.0)));
+        assert_eq!(regions.rectangles().len(), COMPACT_REGIONS);
+        assert_eq!(regions.rectangles().last().unwrap().x, 5000);
+
+        let mut sparse = DamageRegions::default();
+        for index in 0..MAX_REGIONS {
+            assert!(sparse.insert(Rect::new(index as f32 * 80.0, 0.0, 24.0, 10.0)));
+        }
+        assert!(!sparse.merged_to_fit);
+        let expected = sparse;
+        assert!(!sparse.insert(Rect::new(5100.0, 100.0, 24.0, 10.0)));
+        assert_eq!(sparse, expected);
+    }
+
+    #[test]
+    fn paint_work_reports_a_painter_in_each_region_it_overlaps() {
+        let mut index = PaintIndex::new(Rect::new(0.0, 0.0, 100.0, 100.0));
+        index.add(Rect::new(0.0, 0.0, 40.0, 12.0), 3);
+        index.add(Rect::new(20.0, 0.0, 12.0, 12.0), 5);
+        let mut regions = DamageRegions::default();
+        assert!(regions.insert(Rect::new(2.0, 2.0, 4.0, 4.0)));
+        assert!(regions.insert(Rect::new(20.0, 2.0, 4.0, 4.0)));
+        let mut hits = Vec::new();
+        let work = index.paint_work(Some(&regions), &mut Vec::new(), |region, painter| {
+            hits.push((region, painter))
+        });
+        assert_eq!(work, (8, 8));
+        assert_eq!(hits, [(0, 0), (1, 0), (1, 1)]);
+    }
+
+    #[test]
+    fn large_work_estimates_count_shared_painters_once_and_clear_scratch() {
+        let viewport = Rect::new(0.0, 0.0, 1600.0, 80.0);
+        let mut index = PaintIndex::new(viewport);
+        index.add(viewport, 7);
+        for column in 0..180 {
+            index.add(Rect::new(column as f32 * 8.0, 2.0, 4.0, 4.0), 2);
+        }
+        index.enable_grid();
+        let mut seen = Vec::new();
+        for offset in 0..2 {
+            let mut regions = DamageRegions::default();
+            for column in (offset..180).step_by(3) {
+                assert!(regions.insert(Rect::new(column as f32 * 8.0, 2.0, 4.0, 4.0)));
+            }
+            let count = regions.rectangles().len();
+            let mut hits = 0;
+            let work = index.paint_work(Some(&regions), &mut seen, |_, _| hits += 1);
+            assert_eq!(work, (367, 7 + count as u64 * 2));
+            assert_eq!(hits, count * 2);
+        }
+    }
+
+    #[test]
+    fn reposition_invalidates_cached_damage() {
+        let viewport = Rect::new(0.0, 0.0, 200.0, 100.0);
+        let mut geometry = Geometry::new(viewport, 1.0, wgpu::TextureFormat::Rgba8Unorm, false);
+        geometry.index.add(Rect::new(0.0, 0.0, 32.0, 20.0), 1);
+        let mut seed = DamageRegions::default();
+        assert!(seed.insert(Rect::new(1.0, 1.0, 2.0, 2.0)));
+        for offset in 0..32 {
+            assert!(seed.insert(Rect::new((offset * 4) as f32, 50.0, 2.0, 2.0)));
+        }
+        let expanded = geometry.resolve_stable_damage(seed).regions().unwrap();
+        assert_eq!(expanded.rectangles()[0].width, 32);
+        assert_eq!(geometry.damage_plans.borrow().len(), 1);
+
+        geometry.reposition(0, Rect::new(64.0, 0.0, 32.0, 20.0));
+        assert!(geometry.damage_plans.borrow().is_empty());
+        assert_eq!(geometry.resolve_stable_damage(seed).regions(), Some(seed));
+    }
+
+    #[test]
+    fn dense_grid_matches_linear_queries_after_entries_move() {
+        let viewport = Rect::new(0.0, 0.0, 1920.0, 1080.0);
+        let mut index = PaintIndex::new(viewport);
+        for row in 0..64 {
+            for column in 0..64 {
+                index.add(
+                    Rect::new(
+                        column as f32 * 30.0 + 2.0,
+                        row as f32 * 16.0 + 0.25,
+                        24.0,
+                        10.0,
+                    ),
+                    1,
+                );
+            }
+        }
+        let background = index.entries.len();
+        index.add(viewport, 1);
+        index.enable_grid();
+        let grid = index.grid.get().unwrap();
+        assert_eq!(grid.bands, 32);
+        assert_eq!(grid.wide, [background]);
+
+        let check = |index: &PaintIndex| {
+            for region in [
+                Rect::new(1.0, 0.0, 28.0, 12.0),
+                Rect::new(54.0, 29.0, 30.0, 10.0),
+                Rect::new(32.5, 16.1, 0.25, 0.25),
+                Rect::new(1700.0, 912.0, 68.0, 48.0),
+                viewport,
+            ] {
+                let mut found = Vec::new();
+                assert!(index.visit(region, |id, _, _| {
+                    found.push(id);
+                    true
+                }));
+                found.sort_unstable();
+                let expected: Vec<_> = index
+                    .entries
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(id, &(rect, _))| overlap(rect, region).then_some(id))
+                    .collect();
+                assert_eq!(found, expected, "query {region:?}");
+            }
+        };
+        check(&index);
+        index.reposition(0, Rect::new(1720.0, 930.0, 24.0, 10.0));
+        index.reposition(background, Rect::new(12.0, 2.0, 18.0, 9.0));
+        check(&index);
+        index.reposition(background, viewport);
+        check(&index);
     }
 }
 
@@ -1606,7 +2181,13 @@ fn paint_weight(node: &Node, button: bool, editor: bool) -> u32 {
     content + if shadow { 8 } else { 0 }
 }
 
-fn device_extent(node: &Node, layout: &LayoutNode, bounds: Rect, scale: f32) -> Rect {
+fn device_extent(
+    node: &Node,
+    layout: &LayoutNode,
+    bounds: Rect,
+    scale: f32,
+    square_fill: Option<bool>,
+) -> Rect {
     let paint = item_paint(node);
     let raster = crate::retained_layers::device_bounds(bounds, scale);
     let grouped = is_paint_viewport(paint)
@@ -1618,8 +2199,10 @@ fn device_extent(node: &Node, layout: &LayoutNode, bounds: Rect, scale: f32) -> 
         )
         || matches!(paint, ItemPaint::Rectangle)
             && (!node.children.is_empty()
-                || crate::rectangle::Solid::from_node(node, layout, scale)
-                    .is_some_and(|rectangle| !rectangle.uses_mask()));
+                || square_fill.unwrap_or_else(|| {
+                    crate::rectangle::Solid::from_node(node, layout, scale)
+                        .is_some_and(|rectangle| !rectangle.uses_mask())
+                }));
     if grouped
         && node.opacity() == 1.0
         && !node.boolean("cache-rendering-hint", false)
@@ -1736,7 +2319,7 @@ pub(crate) fn intersects_damage(
     shadow::nonempty(extent)
         && damage
             .regions
-            .intersects(device_extent(node, layout, extent, frame.scale))
+            .intersects(device_extent(node, layout, extent, frame.scale, None))
 }
 
 #[derive(PartialEq, Eq)]
@@ -1762,7 +2345,75 @@ struct WindowBacking {
     valid: bool,
     transfer_source: Option<wgpu::BindGroup>,
     upload: Vec<u8>,
+    staging: Option<wgpu::util::StagingBelt>,
+    solid_fill_target: Option<wgpu::BindGroup>,
     patches: std::collections::VecDeque<PatchEntry>,
+}
+
+struct WindowSolidFill {
+    format: wgpu::TextureFormat,
+    pipeline: wgpu::ComputePipeline,
+    updates: wgpu::Buffer,
+}
+
+impl WindowSolidFill {
+    const MAX_RECORDS: usize = MAX_REGIONS * MAX_FILL_PIECES;
+    // A WGSL vec4u and a color word, padded to the array element alignment.
+    const RECORD_BYTES: usize = 32;
+
+    fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+        let shader = include_str!("solid_damage.wgsl");
+        let source = if format == wgpu::TextureFormat::Bgra8Unorm {
+            shader.replace("rgba8unorm", "bgra8unorm").into()
+        } else {
+            shader.into()
+        };
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("XRack solid window damage"),
+            source: wgpu::ShaderSource::Wgsl(source),
+        });
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("XRack solid window damage"),
+            layout: None,
+            module: &shader,
+            entry_point: Some("fill_damage"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let updates = Self::new_updates(device, (MAX_REGIONS * Self::RECORD_BYTES) as u64);
+        Self {
+            format,
+            pipeline,
+            updates,
+        }
+    }
+
+    fn new_updates(device: &wgpu::Device, size: u64) -> wgpu::Buffer {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("XRack solid damage rectangles"),
+            size,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    }
+
+    fn bind_target(&self, device: &wgpu::Device, texture: &wgpu::Texture) -> wgpu::BindGroup {
+        let view = texture.create_view(&Default::default());
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("XRack solid damage target"),
+            layout: &self.pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: self.updates.as_entire_binding(),
+                },
+            ],
+        })
+    }
 }
 
 struct WindowBlitter {
@@ -1869,62 +2520,178 @@ impl WindowBlitter {
 impl WindowBacking {
     fn upload_solid_updates(&mut self, queue: &wgpu::Queue, updates: &[SolidUpdate]) {
         let bgra = self.texture.format() == wgpu::TextureFormat::Bgra8Unorm;
-        let texture_color = |mut color: [u8; 4]| {
-            if bgra {
-                color.swap(0, 2);
-            }
-            color
-        };
-        let fill_pixels = |bytes: &mut [u8], color: [u8; 4]| {
-            for pixel in bytes.chunks_exact_mut(4) {
-                pixel.copy_from_slice(&color);
-            }
-        };
         for update in updates {
             let rect = update.region;
             let stride = rect.width as usize * 4;
             let size = stride * rect.height as usize;
             self.upload.resize(size, 0);
-            match &update.pixels {
-                SolidPixels::Single(color) => fill_pixels(&mut self.upload, texture_color(*color)),
-                SolidPixels::Pieces(fills) => {
-                    for &(fill, color) in fills {
-                        let color = texture_color(color);
-                        let left = (fill.x - rect.x) as usize * 4;
-                        let width = fill.width as usize * 4;
-                        let first_row = (fill.y - rect.y) as usize;
-                        for row in first_row..first_row + fill.height as usize {
-                            let start = row * stride + left;
-                            fill_pixels(&mut self.upload[start..start + width], color);
-                        }
-                    }
-                }
-            }
+            update.write_pixels(&mut self.upload, stride, bgra);
             queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &self.texture,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d {
-                        x: rect.x,
-                        y: rect.y,
-                        z: 0,
-                    },
-                    aspect: wgpu::TextureAspect::All,
-                },
+                update.destination(&self.texture),
                 &self.upload,
                 wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(rect.width * 4),
                     rows_per_image: None,
                 },
-                wgpu::Extent3d {
-                    width: rect.width,
-                    height: rect.height,
-                    depth_or_array_layers: 1,
-                },
+                update.extent(),
             );
             xrack_runtime::update_profile::texture_upload(size);
         }
+    }
+
+    fn compute_solid_updates(
+        &mut self,
+        renderer: &Renderer,
+        encoder: &mut wgpu::CommandEncoder,
+        fill_pipeline: &mut Option<WindowSolidFill>,
+        updates: &[SolidUpdate],
+    ) -> bool {
+        if !self
+            .texture
+            .usage()
+            .contains(wgpu::TextureUsages::STORAGE_BINDING)
+        {
+            return false;
+        }
+        self.upload.clear();
+        let mut extent = [0, 0];
+        let mut append = |rect: DamageRect, color: [u8; 4]| {
+            let DamageRect {
+                x,
+                y,
+                width,
+                height,
+            } = rect;
+            // Keep wasted work bounded when a long strip is mixed with small tiles.
+            if width > 128
+                || height > 128
+                || self.upload.len() == WindowSolidFill::MAX_RECORDS * WindowSolidFill::RECORD_BYTES
+            {
+                return false;
+            }
+            extent[0] = extent[0].max(width);
+            extent[1] = extent[1].max(height);
+            for word in [x, y, width, height, u32::from_le_bytes(color)] {
+                self.upload.extend_from_slice(&word.to_le_bytes());
+            }
+            self.upload.extend_from_slice(&[0; 12]);
+            true
+        };
+        if !updates.iter().all(|update| match &update.pixels {
+            SolidPixels::Single(color) => append(update.region, *color),
+            SolidPixels::Pieces(pieces) => pieces.iter().all(|&(rect, color)| append(rect, color)),
+        }) {
+            return false;
+        }
+        let format = self.texture.format();
+        if fill_pipeline
+            .as_ref()
+            .is_some_and(|fill| fill.format != format)
+        {
+            *fill_pipeline = None;
+        }
+        let fill =
+            fill_pipeline.get_or_insert_with(|| WindowSolidFill::new(&renderer.device, format));
+        let bytes = self.upload.len() as u64;
+        if bytes > fill.updates.size() {
+            let limits = renderer.device.limits();
+            let limit = limits
+                .max_buffer_size
+                .min(limits.max_storage_buffer_binding_size)
+                .min(
+                    u64::from(limits.max_compute_workgroups_per_dimension)
+                        * WindowSolidFill::RECORD_BYTES as u64,
+                );
+            if bytes > limit {
+                return false;
+            }
+            fill.updates = WindowSolidFill::new_updates(
+                &renderer.device,
+                bytes.next_power_of_two().min(limit),
+            );
+            self.solid_fill_target = None;
+        }
+        let target = self
+            .solid_fill_target
+            .get_or_insert_with(|| fill.bind_target(&renderer.device, &self.texture));
+        let data = &self.upload;
+        renderer.queue.write_buffer(&fill.updates, 0, data);
+        xrack_runtime::update_profile::geometry_upload(data.len());
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("XRack solid window damage"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(&fill.pipeline);
+        pass.set_bind_group(0, &*target, &[]);
+        pass.dispatch_workgroups(
+            extent[0].div_ceil(8),
+            extent[1].div_ceil(8),
+            (data.len() / WindowSolidFill::RECORD_BYTES) as u32,
+        );
+        true
+    }
+
+    fn stage_solid_updates(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        updates: &[SolidUpdate],
+    ) -> bool {
+        let layout = |update: &SolidUpdate| {
+            let stride =
+                (update.region.width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+            let len = stride as usize * update.region.height as usize;
+            (stride, len)
+        };
+        let len = updates.iter().map(|update| layout(update).1).sum::<usize>();
+        let Some(size) = wgpu::BufferSize::new(len as u64) else {
+            return false;
+        };
+        if size.get() > device.limits().max_buffer_size {
+            return false;
+        }
+        self.upload.resize(len, 0);
+        let staging = self
+            .staging
+            .get_or_insert_with(|| wgpu::util::StagingBelt::new(device.clone(), 8192));
+        let bgra = self.texture.format() == wgpu::TextureFormat::Bgra8Unorm;
+        let encoded = {
+            let slice = staging.allocate(size, wgpu::BufferSize::MIN);
+            if let Ok(mut bytes) = slice.get_mapped_range_mut() {
+                let mut offset = 0;
+                for update in updates {
+                    let (stride, len) = layout(update);
+                    update.write_pixels(
+                        &mut self.upload[offset..offset + len],
+                        stride as usize,
+                        bgra,
+                    );
+                    encoder.copy_buffer_to_texture(
+                        wgpu::TexelCopyBufferInfo {
+                            buffer: slice.buffer(),
+                            layout: wgpu::TexelCopyBufferLayout {
+                                offset: slice.offset() + offset as u64,
+                                bytes_per_row: Some(stride),
+                                rows_per_image: None,
+                            },
+                        },
+                        update.destination(&self.texture),
+                        update.extent(),
+                    );
+                    xrack_runtime::update_profile::texture_upload(
+                        update.region.width as usize * update.region.height as usize * 4,
+                    );
+                    offset += len;
+                }
+                bytes.copy_from_slice(&self.upload);
+                true
+            } else {
+                false
+            }
+        };
+        staging.finish_and_recall_on_submit(encoder);
+        encoded
     }
 
     fn new(renderer: &Renderer, target: &wgpu::Texture, scale: f32) -> Option<Self> {
@@ -1943,6 +2710,21 @@ impl WindowBacking {
         ) && allowed.contains(wgpu::TextureUsages::COPY_DST)
         {
             usage |= wgpu::TextureUsages::COPY_DST;
+        }
+        if usage.contains(wgpu::TextureUsages::COPY_DST)
+            && allowed.contains(wgpu::TextureUsages::STORAGE_BINDING)
+            && (format == wgpu::TextureFormat::Rgba8Unorm
+                || renderer
+                    .device
+                    .features()
+                    .contains(wgpu::Features::BGRA8UNORM_STORAGE))
+            && renderer
+                .adapter
+                .get_downlevel_capabilities()
+                .flags
+                .contains(wgpu::DownlevelFlags::COMPUTE_SHADERS)
+        {
+            usage |= wgpu::TextureUsages::STORAGE_BINDING;
         }
         if !allowed.contains(usage)
             || !matches!(
@@ -1968,6 +2750,8 @@ impl WindowBacking {
             valid: false,
             transfer_source: None,
             upload: Vec::new(),
+            staging: None,
+            solid_fill_target: None,
             patches: Default::default(),
         })
     }
@@ -2023,14 +2807,26 @@ impl WindowBacking {
         renderer: &Renderer,
         target: &wgpu::Texture,
         transfer_pipeline: &mut Option<WindowBlitter>,
-        patch: Option<&PatchCopy>,
+        fill_pipeline: &mut Option<WindowSolidFill>,
+        patches: &[PatchCopy],
+        solid_updates: &[SolidUpdate],
     ) -> wgpu::CommandBuffer {
         let mut encoder = renderer
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("XRack transfer window image"),
             });
-        if let Some(patch) = patch {
+        let filled = solid_updates.len() >= 12
+            && self.compute_solid_updates(renderer, &mut encoder, fill_pipeline, solid_updates);
+        // Small batches take the existing texture copy paths.
+        if !filled
+            && !solid_updates.is_empty()
+            && (solid_updates.len() < 8
+                || !self.stage_solid_updates(&renderer.device, &mut encoder, solid_updates))
+        {
+            self.upload_solid_updates(&renderer.queue, solid_updates);
+        }
+        for patch in patches {
             let region = patch.region;
             let window = wgpu::TexelCopyTextureInfo {
                 origin: wgpu::Origin3d {
@@ -2074,9 +2870,11 @@ impl WindowBacking {
 }
 
 const SAMPLE_INTERVAL: u8 = 8;
+const WARMUP_SAMPLE_INTERVAL: u8 = 4;
 const RETRY_INTERVAL: u8 = 16;
 const MAX_RETRY_INTERVAL: u8 = 128;
 const PRIME_AFTER: u8 = 2;
+const COST_MISSES_BEFORE_RETRY: u8 = 3;
 const MIN_SKIPPED_WORK: u64 = 64;
 
 #[derive(Default)]
@@ -2086,12 +2884,16 @@ pub(crate) struct WindowDamageState {
     // The pipeline depends on the target format. A resize only needs a new
     // backing texture and source binding.
     transfer_pipeline: Option<WindowBlitter>,
+    fill_pipeline: Option<WindowSolidFill>,
+    solid_updates: Vec<SolidUpdate>,
+    canvas_fills: Vec<crate::rectangle::Solid>,
+    work_seen: Vec<u64>,
     previous: Option<Scene>,
     direct: DirectPaintCost,
     small_frames: u8,
     retry_in: u8,
     retry_interval: u8,
-    last_analysis_cost: Option<Duration>,
+    analysis: AnalysisCost,
 }
 
 #[derive(Default)]
@@ -2108,7 +2910,11 @@ impl DirectPaintCost {
             self.sample_in -= 1;
             return None;
         }
-        self.sample_in = SAMPLE_INTERVAL - 1;
+        self.sample_in = if self.recent[0].is_none() {
+            WARMUP_SAMPLE_INTERVAL - 1
+        } else {
+            SAMPLE_INTERVAL - 1
+        };
         Some(Instant::now())
     }
 
@@ -2124,19 +2930,97 @@ impl DirectPaintCost {
     }
 }
 
+#[derive(Default)]
+struct AnalysisCost {
+    previous: Option<Duration>,
+    misses: u8,
+}
+
+impl AnalysisCost {
+    fn worthwhile(
+        &mut self,
+        saved: Duration,
+        transfer: Duration,
+        analysis: Duration,
+        valid_backing: bool,
+    ) -> bool {
+        let typical = self
+            .previous
+            .replace(analysis)
+            .map_or(analysis, |last| last.min(analysis));
+        if saved >= transfer + typical {
+            self.misses = 0;
+            return true;
+        }
+        // Cost estimates can be inflated by preemption of the UI thread.
+        // With a valid backing, require repeated evidence before discarding it.
+        self.misses = self.misses.saturating_add(1);
+        valid_backing && self.misses < COST_MISSES_BEFORE_RETRY
+    }
+}
+
+#[cfg(test)]
+mod damage_cost_tests {
+    use super::{AnalysisCost, DirectPaintCost};
+    use std::time::Duration;
+
+    #[test]
+    fn brief_analysis_spikes_keep_a_valid_backing() {
+        let mut cost = AnalysisCost::default();
+        let saved = Duration::from_micros(500);
+        let transfer = Duration::from_micros(215);
+        let steady = Duration::from_micros(40);
+        let stalled = Duration::from_millis(8);
+
+        assert!(cost.worthwhile(saved, transfer, steady, false));
+        for _ in 0..3 {
+            assert!(cost.worthwhile(saved, transfer, stalled, true));
+        }
+        assert!(cost.worthwhile(saved, transfer, steady, true));
+        for _ in 0..3 {
+            assert!(cost.worthwhile(saved, transfer, stalled, true));
+        }
+        assert!(!cost.worthwhile(saved, transfer, stalled, true));
+        assert!(!AnalysisCost::default().worthwhile(saved, transfer, stalled, false));
+    }
+
+    #[test]
+    fn direct_cost_samples_are_closer_until_the_estimate_is_ready() {
+        let mut direct = DirectPaintCost::default();
+        let draw = Duration::from_micros(500);
+        let mut samples = Vec::new();
+        for frame in 0..17 {
+            if direct.start_sample().is_some() {
+                samples.push(frame);
+                direct.observe(draw);
+            }
+            assert_eq!(
+                direct.typical,
+                if frame < 8 { Duration::ZERO } else { draw }
+            );
+        }
+        assert_eq!(samples, [0, 4, 8, 16]);
+    }
+}
+
 impl WindowDamageState {
+    pub(crate) fn invalidate_scene_sources(&mut self) {
+        self.previous = None;
+        self.invalidate();
+    }
+
     fn invalidate(&mut self) {
         if let Some(backing) = &mut self.backing {
             backing.valid = false;
         }
         self.small_frames = 0;
+        self.analysis = AnalysisCost::default();
     }
 
     fn defer_analysis(&mut self) {
         self.invalidate();
         if !self.forced {
             self.previous = None;
-            self.last_analysis_cost = None;
             self.retry_in = self.retry_interval.max(RETRY_INTERVAL);
             self.retry_interval = self.retry_in.saturating_mul(2).min(MAX_RETRY_INTERVAL);
         }
@@ -2156,14 +3040,27 @@ impl WindowDamageState {
     fn profitable(
         &mut self,
         scene: &Scene,
-        damage: Option<DamageRegions>,
+        damage: Option<&DamageRegions>,
         transfer_budget: Duration,
         analysis_start: Instant,
+        valid_backing: bool,
+        top_painters: Option<&mut [Option<usize>; MAX_REGIONS]>,
     ) -> bool {
         if self.forced {
             return true;
         }
-        let (full, dirty) = scene.geometry.index.paint_work(damage);
+        let index = &scene.geometry.index;
+        let (full, dirty) =
+            if let Some((replay, tops)) = scene.geometry.replay_index.as_ref().zip(top_painters) {
+                index.paint_work(damage, &mut self.work_seen, |region, painter| {
+                    let top = &mut tops[region];
+                    if replay.children[painter].is_some() && top.is_none_or(|top| painter > top) {
+                        *top = Some(painter);
+                    }
+                })
+            } else {
+                index.paint_work(damage, &mut self.work_seen, |_, _| {})
+            };
         let skipped = full.saturating_sub(dirty);
         // Timing alone can overestimate the cost of a small window when the
         // UI thread is busy or the driver is still warming its pipelines.
@@ -2173,15 +3070,12 @@ impl WindowDamageState {
         let reference = *self.direct.work.get_or_insert(full.max(1));
         let ratio = (skipped as f64 / reference as f64).min(1.0);
         let saved = self.direct.typical.mul_f64(ratio);
-        let analysis = analysis_start.elapsed();
-        let typical_analysis = self
-            .last_analysis_cost
-            .replace(analysis)
-            .map_or(analysis, |last| last.min(analysis));
-        let budget = transfer_budget + typical_analysis;
-        // A new backing is still primed only after consecutive
-        // profitable plans; an existing backing uses the same estimate.
-        saved >= budget
+        self.analysis.worthwhile(
+            saved,
+            transfer_budget,
+            analysis_start.elapsed(),
+            valid_backing,
+        )
     }
 
     fn direct_paint(
@@ -2254,12 +3148,65 @@ impl WindowDamageState {
             self.previous = Some(current);
             return self.direct_paint(renderer, scene, layout, target, frame);
         }
-        let damage = planned.and_then(WindowDamage::regions);
-        if !self.profitable(&current, damage, transfer_budget, analysis_start) {
+        let refresh_captures = !current.geometry.capture_images.is_empty()
+            && (renderer.needs_redraw
+                || planned != Some(WindowDamage::Unchanged)
+                || self.previous.as_ref().is_none_or(|previous| {
+                    !current.root.shares_storage_with(&previous.root)
+                        || !Rc::ptr_eq(&current.geometry, &previous.geometry)
+                }));
+        if (renderer.scene3d.animated_capture_history()
+            || renderer.scene3d.extension_redraws.active())
+            && !refresh_captures
+        {
+            self.previous = None;
+            self.invalidate();
+            return self.direct_paint(renderer, scene, layout, target, frame);
+        }
+        let planned = planned.unwrap_or(WindowDamage::Unchanged);
+        // Use the previous frame only to estimate the work. The replay is
+        // resolved with the changes reported by the current offscreen passes.
+        let estimated = if refresh_captures && !self.forced {
+            current
+                .geometry
+                .with_capture_damage(planned, renderer.scene_item_textures.capture_changes())
+        } else {
+            planned
+        };
+        let damage = planned.regions();
+        let estimated_damage = estimated.regions();
+        let valid = self.backing.as_ref().is_some_and(|backing| backing.valid);
+        let can_update_pixels = !refresh_captures
+            && valid
+            && damage.is_some()
+            && self.backing.as_ref().is_some_and(|backing| {
+                backing
+                    .texture
+                    .usage()
+                    .contains(wgpu::TextureUsages::COPY_DST)
+            })
+            && !renderer.needs_redraw
+            && !renderer.geometry_cache.enabled
+            && !renderer.inspect_scene
+            && current.input.is_empty()
+            && current.geometry.islands.is_empty()
+            && current.geometry.replay_index.is_some()
+            && renderer.scene_item_textures.is_idle();
+        // The cost query already walks the same painters needed for each fill.
+        let mut top_painters = (can_update_pixels && !self.forced).then_some([None; MAX_REGIONS]);
+        if (!self.forced && estimated == WindowDamage::Full)
+            || !self.profitable(
+                &current,
+                estimated_damage.as_ref(),
+                transfer_budget,
+                analysis_start,
+                valid,
+                top_painters.as_mut(),
+            )
+        {
             self.defer_analysis();
             return self.direct_paint(renderer, scene, layout, target, frame);
         }
-        let valid = self.backing.as_ref().is_some_and(|backing| backing.valid);
         if !valid && !self.forced {
             self.small_frames += 1;
             if self.small_frames < PRIME_AFTER {
@@ -2284,62 +3231,129 @@ impl WindowDamageState {
         if !same_geometry {
             backing.patches.clear();
         }
-        let work = if valid {
-            planned.unwrap_or(WindowDamage::Full)
-        } else {
-            WindowDamage::Full
-        };
-        let can_update_pixels = valid
-            && backing
-                .texture
-                .usage()
-                .contains(wgpu::TextureUsages::COPY_DST)
-            && !renderer.needs_redraw
-            && !renderer.geometry_cache.enabled
-            && !renderer.inspect_scene
-            && current.input.is_empty()
-            && current.geometry.islands.is_empty()
-            && renderer.scene_item_textures.is_idle();
+        let mut work = if valid { planned } else { WindowDamage::Full };
         let texture_sources_idle = || {
             !scene.contains_scene_feature(xrack_runtime::SceneFeature::SceneTextureSource)
                 && !scene.contains_scene_feature(xrack_runtime::SceneFeature::SceneImageTexture)
         };
-        let solid_updates = if can_update_pixels
-            && let Some(regions) = damage
-            && let Some(updates) = current
-                .geometry
-                .solid_updates(scene, layout, regions, frame)
+        let solid_updates = &mut self.solid_updates;
+        let mut patches = Vec::new();
+        let mut remaining_damage = None;
+        if can_update_pixels
+            && let Some(regions) = damage.as_ref()
             && texture_sources_idle()
         {
-            Some(updates)
-        } else {
-            None
-        };
-        let patch = if can_update_pixels
-            && same_geometry
-            && solid_updates.is_none()
-            && renderer.display_batching
-            && let Some(regions) = damage
-            && let Some(key) = current.geometry.patch_key(scene, regions)
-            && texture_sources_idle()
+            let cache_patches = same_geometry && renderer.display_batching;
+            let mut remaining = DamageRegions::default();
+            // Keep the CPU pixel budget bounded as the rectangle count grows.
+            let mut upload_pixels = regions.len.max(16).next_power_of_two() as u64 * 256;
+            if regions.merged_to_fit
+                && backing
+                    .texture
+                    .usage()
+                    .contains(wgpu::TextureUsages::STORAGE_BINDING)
+            {
+                // A compute fill uploads small records even when a merged area covers many pixels.
+                upload_pixels *= 3;
+            }
+            for (index, &region) in regions.rectangles().iter().enumerate() {
+                let pixels = u64::from(region.width) * u64::from(region.height);
+                if pixels <= upload_pixels
+                    && let Some(update) = current.geometry.solid_update(
+                        scene,
+                        layout,
+                        region,
+                        frame,
+                        top_painters.as_ref().map_or_else(
+                            || current.geometry.top_painter(region),
+                            |tops| tops[index],
+                        ),
+                    )
+                {
+                    solid_updates.push(update);
+                    upload_pixels -= pixels;
+                    continue;
+                }
+                if cache_patches
+                    && let Some(key) = current.geometry.patch_key(scene, region)
+                    && let Some(patch) = backing.prepare_patch(&renderer.device, key)
+                {
+                    let restore = patch.restore;
+                    patches.push(patch);
+                    if restore {
+                        continue;
+                    }
+                }
+                // Resolved regions are already sorted and disjoint. Each indexed
+                // painter fits in one region or clips its writes to the replay.
+                remaining.insert_at(remaining.len, region);
+            }
+            remaining_damage = Some(remaining);
+        }
+        let repaint = remaining_damage.as_ref().or(damage.as_ref());
+        let solid_fills = &mut self.canvas_fills;
+        solid_fills.clear();
+        // Large mixed batches can avoid a separate dispatch or upload pass.
+        // Small batches cost less as direct writes.
+        if repaint.is_some_and(|regions| regions.len > 0)
+            && solid_updates.len() >= 128
+            && !renderer.rectangle_batches.disabled
         {
-            backing.prepare_patch(&renderer.device, key)
-        } else {
-            None
-        };
+            let clip = Rect::new(
+                0.0,
+                0.0,
+                target.width() as f32 / frame.scale,
+                target.height() as f32 / frame.scale,
+            );
+            let mut push = |rect: DamageRect, color: [u8; 4]| {
+                let rect = crate::retained_layers::logical_bounds(rect.as_rect(), frame.scale);
+                let color = xrack_runtime::Color(u32::from_be_bytes(color));
+                let Some(solid) =
+                    crate::rectangle::Solid::from_rect(rect, clip, color, frame.scale)
+                else {
+                    return false;
+                };
+                solid_fills.push(solid);
+                true
+            };
+            if !solid_updates.iter().all(|update| match &update.pixels {
+                SolidPixels::Single(color) => push(update.region, *color),
+                SolidPixels::Pieces(pieces) => {
+                    pieces.iter().all(|&(rect, color)| push(rect, color))
+                }
+            }) {
+                solid_fills.clear();
+            }
+        }
         let transfer = backing.encode_transfer(
             renderer,
             target,
             &mut self.transfer_pipeline,
-            patch.as_ref(),
+            &mut self.fill_pipeline,
+            &patches,
+            if solid_fills.is_empty() {
+                solid_updates
+            } else {
+                &[]
+            },
         );
-        if work == WindowDamage::Unchanged
-            || solid_updates.is_some()
-            || patch.as_ref().is_some_and(|patch| patch.restore)
+        solid_updates.clear();
+        if refresh_captures && valid {
+            let mut capture_damage = WindowCaptureDamage {
+                geometry: &current.geometry,
+                work,
+            };
+            renderer.paint_frame_with_transfer(
+                scene,
+                layout,
+                &backing.texture,
+                frame,
+                Some(transfer),
+                Some(&mut capture_damage),
+            )?;
+            work = capture_damage.work;
+        } else if work == WindowDamage::Unchanged || repaint.is_some_and(|regions| regions.len == 0)
         {
-            if let Some(updates) = solid_updates {
-                backing.upload_solid_updates(&renderer.queue, &updates);
-            }
             if renderer.geometry_cache.enabled || renderer.inspect_scene {
                 renderer.scene_changes = renderer
                     .render_scene
@@ -2349,7 +3363,7 @@ impl WindowDamageState {
             xrack_runtime::update_profile::transfer_window_image();
             renderer.queue.submit([transfer]);
         } else {
-            let damage = if valid { damage } else { None };
+            let damage = repaint.filter(|_| valid);
             let replay = damage.and_then(|regions| current.geometry.damaged_children(regions));
             renderer.paint_frame_with_transfer(
                 scene,
@@ -2359,10 +3373,12 @@ impl WindowDamageState {
                     damage: damage.map(|regions| crate::PaintDamage {
                         regions,
                         replay: replay.as_ref(),
+                        solid_fills,
                     }),
                     ..frame
                 },
                 Some(transfer),
+                None,
             )?;
         }
         backing.valid = true;

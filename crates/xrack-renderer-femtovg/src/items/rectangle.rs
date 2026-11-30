@@ -197,16 +197,47 @@ impl Solid {
                 _ => return None,
             }
         }
-        let tint = color(background?);
-        let bounds = layout.bounds.intersect(layout.clip);
-        let shape = layout.bounds;
         let radii = if has_radius {
-            xrack_layout::corner_radii(node, shape)
+            xrack_layout::corner_radii(node, layout.bounds)
         } else {
             [0.0; 4]
         };
-        if !layout.visible || tint.a * opacity == 0.0 || bounds.width <= 0.0 || bounds.height <= 0.0
-        {
+        Self::from_shape(
+            layout.bounds,
+            layout.clip,
+            color(background?),
+            opacity,
+            radii,
+            layout.visible,
+            scale,
+        )
+    }
+
+    pub(crate) fn capture_background(
+        bounds: Rect,
+        clip: Rect,
+        radii: [f32; 4],
+        tint: xrack_runtime::Color,
+        scale: f32,
+    ) -> Option<Self> {
+        Self::from_shape(bounds, clip, color(tint), 1.0, radii, true, scale)
+    }
+
+    pub(crate) fn draw_capture_background(self, canvas: &mut Canvas<WGPURenderer>) {
+        fill_surface(canvas, self.shape, self.radii, Paint::color(self.tint()));
+    }
+
+    fn from_shape(
+        shape: Rect,
+        clip: Rect,
+        tint: Color,
+        opacity: f32,
+        radii: [f32; 4],
+        visible: bool,
+        scale: f32,
+    ) -> Option<Self> {
+        let bounds = shape.intersect(clip);
+        if !visible || tint.a * opacity == 0.0 || bounds.width <= 0.0 || bounds.height <= 0.0 {
             return Some(Self {
                 bounds: Rect::default(),
                 shape,
@@ -227,10 +258,10 @@ impl Solid {
             // A rounded tile bakes the shape's clip. An additional
             // ancestor edge near the raster still needs the path painter.
             let fringe = 1.0 / scale;
-            if !(layout.clip.x <= shape.x - fringe
-                && layout.clip.y <= shape.y - fringe
-                && layout.clip.x + layout.clip.width >= shape.x + shape.width + fringe
-                && layout.clip.y + layout.clip.height >= shape.y + shape.height + fringe)
+            if !(clip.x <= shape.x - fringe
+                && clip.y <= shape.y - fringe
+                && clip.x + clip.width >= shape.x + shape.width + fringe
+                && clip.y + clip.height >= shape.y + shape.height + fringe)
             {
                 return None;
             }
@@ -1191,14 +1222,14 @@ impl RectangleBatches {
         canvas: &mut Canvas<WGPURenderer>,
         scale: f32,
         clip: Rect,
-        rectangles: &mut Vec<Solid>,
+        rectangles: &[Solid],
     ) {
         let fractional = rectangles.iter().any(|rect| rect.fractional);
         debug_assert!(!fractional || has_pixel_aligned_scale(canvas_transform(canvas), scale));
         if (!fractional && rectangles.len() < MIN_BATCH_SIZE)
             || self.colors.len() + rectangles.len() > ATLAS_WIDTH * ATLAS_HEIGHT
         {
-            for rectangle in rectangles.drain(..) {
+            for &rectangle in rectangles {
                 rectangle.draw(canvas);
             }
             return;
@@ -1214,14 +1245,14 @@ impl RectangleBatches {
                 .ok()
         });
         let Some(image) = image else {
-            for rectangle in rectangles.drain(..) {
+            for &rectangle in rectangles {
                 rectangle.draw(canvas);
             }
             return;
         };
         self.image = Some(image);
         let mut quads = Vec::with_capacity(rectangles.len());
-        for rectangle in rectangles.drain(..) {
+        for &rectangle in rectangles {
             let needed = if rectangle.fractional { 9 } else { 1 };
             if self.colors.len() + needed <= ATLAS_WIDTH * ATLAS_HEIGHT
                 && rectangle.square_batchable(clip, scale)
@@ -1300,6 +1331,23 @@ impl RectangleBatches {
     }
 
     pub(crate) fn upload(&mut self, canvas: &mut Canvas<WGPURenderer>) -> Result<(), String> {
+        self.upload_palette(canvas, false)
+    }
+
+    pub(crate) fn upload_capture_palette(
+        &mut self,
+        canvas: &mut Canvas<WGPURenderer>,
+    ) -> Result<(), String> {
+        // Previous capture commands still refer to the prefix of this
+        // palette. Keep the assigned slots until those commands flush.
+        self.upload_palette(canvas, true)
+    }
+
+    fn upload_palette(
+        &mut self,
+        canvas: &mut Canvas<WGPURenderer>,
+        keep_slots: bool,
+    ) -> Result<(), String> {
         if let Some(image) = self.image
             && !self.uploaded_colors.starts_with(&self.colors)
         {
@@ -1316,7 +1364,11 @@ impl RectangleBatches {
             );
             self.colors.truncate(color_count);
             result.map_err(|error| error.to_string())?;
-            std::mem::swap(&mut self.colors, &mut self.uploaded_colors);
+            if keep_slots {
+                self.uploaded_colors.clone_from(&self.colors);
+            } else {
+                std::mem::swap(&mut self.colors, &mut self.uploaded_colors);
+            }
             self.palette_uploads += 1;
         }
         Ok(())
@@ -1548,6 +1600,27 @@ impl Renderer {
         // overlap one another, including across different shape groups.
         let mut drawn = drawn.into_iter();
         rectangles.retain(|_| !drawn.next().unwrap_or(false));
+    }
+
+    pub(crate) fn draw_opacity_backgrounds(&mut self, rectangles: &mut Vec<Solid>, scale: f32) {
+        #[cfg(xrack_femtovg_glyph_samples)]
+        if rectangles.len() >= MIN_BATCH_SIZE
+            && self.direct_rounded_fills_enabled()
+            && let Some(uploaded) = self
+                .draw_instanced_rounded_fills(rectangles, scale)
+                .or_else(|| self.draw_rounded_fill_palette(rectangles, scale))
+        {
+            xrack_runtime::update_profile::geometry_upload(uploaded);
+            rectangles.clear();
+            return;
+        }
+        #[cfg(not(xrack_femtovg_glyph_samples))]
+        let _ = scale;
+        // These surfaces are already being captured at their final pixel
+        // phase. Draw the original path when no direct batch is available.
+        for rectangle in rectangles.drain(..) {
+            rectangle.draw_capture_background(&mut self.canvas);
+        }
     }
 
     pub(crate) fn draw_rounded_batch(

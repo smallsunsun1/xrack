@@ -11,7 +11,10 @@ use crate::transient_textures::{bytes, create_render_texture, render_bytes};
 
 use super::{
     COLOR_FORMAT, HDR_FORMAT, attachment_view,
+    bloom::BloomSettings,
     environment::SKYBOX_PROPERTIES,
+    extensions::ExtensionVersions,
+    item_textures::ItemTextureVersions,
     lens_flare::FlareSettings,
     progressive::ProgressiveSample,
     temporal::{TemporalHistory, TemporalSample, TemporalSettings},
@@ -23,6 +26,8 @@ const MAX_DISPLAY_INPUT_BYTES: u64 = 16 * 1024 * 1024;
 const IDLE_FRAMES: u64 = 120;
 
 const DISPLAY_PROPERTIES: &[&str] = &[
+    "bloom-blend-mode",
+    "bloom-bicubic-upscale",
     "scene-exposure",
     "scene-tone-map",
     "scene-white-point",
@@ -139,10 +144,11 @@ pub(crate) fn viewport_format(device: &wgpu::Device, node: &Node) -> wgpu::Textu
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(PartialEq)]
 pub(crate) struct ViewInputs {
     pub reflections: [u64; 8],
-    pub items: u64,
+    pub items: ItemTextureVersions,
+    pub extensions: ExtensionVersions,
     /// A change of automatic camera is a cut, even when the camera string stays empty.
     pub automatic_camera: Option<(u32, Option<usize>)>,
 }
@@ -205,7 +211,7 @@ impl Sampling {
         !self.is_active()
             && !self.feedback
             && node.boolean("cache-rendering", false)
-            && (node.properties.contains_key("lens-flare-strength")
+            && (node.boolean("lens-flare", false)
                 || DISPLAY_PROPERTIES
                     .iter()
                     .any(|name| node.properties.contains_key(*name)))
@@ -249,21 +255,35 @@ impl ViewOutput {
 pub(crate) struct DisplayFrame {
     pub color: wgpu::TextureView,
     pub glow: Option<wgpu::TextureView>,
-    pub flare: Option<wgpu::TextureView>,
+    pub(super) flare: Option<DisplayFlare>,
     pub hdr: bool,
     pub composite_alpha: bool,
 }
 
+pub(super) struct DisplayFlare {
+    pub settings: FlareSettings,
+    pub highlights: wgpu::TextureView,
+    pub color: wgpu::TextureView,
+}
+
 impl DisplayFrame {
     fn bytes(&self) -> u64 {
-        std::iter::once(&self.color)
-            .chain(self.glow.as_ref())
-            .chain(self.flare.as_ref())
+        self.views()
             .map(|view| {
                 let texture = view.texture();
                 render_bytes([texture.width(), texture.height()], texture.format())
             })
             .sum()
+    }
+
+    pub fn views(&self) -> impl Iterator<Item = &wgpu::TextureView> {
+        std::iter::once(&self.color)
+            .chain(self.glow.as_ref())
+            .chain(self.flare.iter().flat_map(|flare| {
+                [&flare.color].into_iter().chain(
+                    (self.glow.as_ref() != Some(&flare.highlights)).then_some(&flare.highlights),
+                )
+            }))
     }
 }
 
@@ -304,7 +324,7 @@ struct Entry {
     committed: bool,
     id: Option<&'static str>,
     scope: [Option<RowKey>; 2],
-    feedback_id: Option<String>,
+    viewport_id: Option<String>,
     sampling: Sampling,
     progress: Option<Progress>,
     temporal: TemporalHistory,
@@ -313,11 +333,12 @@ struct Entry {
 }
 
 impl Entry {
-    fn matches(&self, node: &Node, size: ViewSize, inputs: ViewInputs) -> bool {
+    fn matches(&self, node: &Node, size: ViewSize, inputs: &ViewInputs) -> bool {
         if self.size != size
-            || self.inputs != inputs
+            || self.inputs != *inputs
             || self.sampling.temporal.is_some() && self.id != node.id
-            || self.sampling.feedback && self.feedback_id.as_deref() != node.element_id()
+            || (self.sampling.feedback || !inputs.extensions.is_empty())
+                && self.viewport_id.as_deref() != node.element_id()
         {
             return false;
         }
@@ -340,9 +361,10 @@ impl Entry {
         }
     }
 
-    fn matches_display_inputs(&self, node: &Node, size: ViewSize, inputs: ViewInputs) -> bool {
+    fn matches_display_inputs(&self, node: &Node, size: ViewSize, inputs: &ViewInputs) -> bool {
         if self.size != size
-            || self.inputs != inputs
+            || self.inputs != *inputs
+            || !inputs.extensions.is_empty() && self.viewport_id.as_deref() != node.element_id()
             // An explicit tone curve also enables the HDR raster target.
             || self.settings.iter().any(|(name, _)| *name == "scene-tone-map")
                 != node.properties.contains_key("scene-tone-map")
@@ -353,9 +375,16 @@ impl Entry {
             .display_frame
             .as_ref()
             .is_some_and(|frame| frame.flare.is_some())
-            && FlareSettings::strength(node).is_some();
+            && FlareSettings::from_node(node).is_some();
+        let reuses_bloom = self
+            .display_frame
+            .as_ref()
+            .is_some_and(|frame| frame.glow.is_some())
+            && BloomSettings::from_node(node).is_some();
         let upstream = |name: &str| {
-            !DISPLAY_PROPERTIES.contains(&name) && !(reuses_flare && name == "lens-flare-strength")
+            !DISPLAY_PROPERTIES.contains(&name)
+                && !(reuses_flare && FlareSettings::REPROCESS_PROPERTIES.contains(&name))
+                && !(reuses_bloom && name == "bloom-strength")
         };
         let mut current = scene_settings(node).filter(|(name, _)| upstream(name));
         self.settings
@@ -434,7 +463,7 @@ impl Entry {
         &self,
         node: &Node,
         size: ViewSize,
-        inputs: ViewInputs,
+        inputs: &ViewInputs,
         sampling: Sampling,
     ) -> bool {
         sampling.temporal.is_some()
@@ -443,7 +472,7 @@ impl Entry {
             && self.sampling == sampling
             && self.size == size
             && self.id == node.id
-            && self.inputs == inputs
+            && self.inputs == *inputs
             && [
                 "camera",
                 "auto-camera",
@@ -458,12 +487,15 @@ impl Entry {
                 "environment-intensity",
                 "scene-hdr",
                 "scene-background",
+                "render-extensions",
+                "render-extension-revision",
                 "scene-grid",
                 "scene-color-capture",
                 "scene-depth-capture",
                 "particle-emitters",
                 "particle-time",
                 "particle-affectors",
+                "particle-budget",
             ]
             .iter()
             .chain(SKYBOX_PROPERTIES.iter())
@@ -488,6 +520,40 @@ pub(crate) struct ViewportTextures {
 }
 
 impl ViewportTextures {
+    #[expect(
+        clippy::mutable_key_type,
+        reason = "wgpu hashes texture handles by stable identity"
+    )]
+    pub(super) fn cached_texture_bytes(&self) -> u64 {
+        let mut textures = std::collections::HashSet::new();
+        for entry in &self.entries {
+            let mut visit = |texture: &wgpu::Texture| {
+                textures.insert(texture.clone());
+            };
+            visit(&entry.texture);
+            if let Some(display) = &entry.display {
+                visit(&display.texture);
+            }
+            if let Some(frame) = &entry.display_frame {
+                for view in frame.views() {
+                    visit(view.texture());
+                }
+            }
+            if let Some(history) = entry
+                .progress
+                .as_ref()
+                .and_then(|progress| progress.history.as_ref())
+            {
+                visit(history.texture());
+            }
+            entry.temporal.visit_cached_textures(visit);
+        }
+        textures
+            .iter()
+            .map(super::resource_statistics::texture_bytes)
+            .sum()
+    }
+
     pub(crate) fn begin_frame(&mut self) {
         self.frame = self.frame.wrapping_add(1);
         self.entries
@@ -545,9 +611,6 @@ impl ViewportTextures {
 
     pub(crate) fn keep_display_frame(&mut self, output: &ViewOutput, frame: Rc<DisplayFrame>) {
         let bytes = frame.bytes();
-        if bytes > MAX_DISPLAY_INPUT_BYTES {
-            return;
-        }
         let Some(index) = self
             .entries
             .iter()
@@ -555,6 +618,10 @@ impl ViewportTextures {
         else {
             return;
         };
+        if bytes > MAX_DISPLAY_INPUT_BYTES {
+            self.entries[index].display_frame = None;
+            return;
+        }
         let mut resident: u64 = self
             .entries
             .iter()
@@ -603,7 +670,7 @@ impl ViewportTextures {
         (path, generation, scope): (&[usize], u64, [Option<RowKey>; 2]),
         size: ViewSize,
         inputs: ViewInputs,
-        sampling: Sampling,
+        (sampling, extension_redraw): (Sampling, bool),
     ) -> Option<ViewTexture> {
         let required = viewport_bytes(size.pixels, size.format);
         if required > MAX_BYTES {
@@ -612,22 +679,39 @@ impl ViewportTextures {
         let same_owner = |entry: &Entry| {
             entry.path == path && entry.generation == generation && entry.scope == scope
         };
+        // Extensions can use the viewport identity and prepare per-view resources.
+        let shareable = inputs.extensions.is_empty();
         let index = self.entries.iter().position(|entry| {
             entry.sampling == sampling
-                && (sampling.temporal.is_none()
+                && (shareable
+                    && sampling.temporal.is_none()
                     && !sampling.feedback
                     && entry.committed
                     && !entry.needs_redraw
                     || same_owner(entry) && (entry.committed || entry.frame == self.frame))
-                && entry.matches(node, size, inputs)
+                && entry.matches(node, size, &inputs)
         });
         if let Some(mut entry) = index.and_then(|index| self.entries.remove(index)) {
+            let next_frame = entry.frame != self.frame;
+            let restart = extension_redraw && next_frame;
             let solve_next_sample =
-                (entry.needs_redraw || sampling.animate_feedback) && entry.frame != self.frame;
+                (entry.needs_redraw || sampling.animate_feedback || restart) && next_frame;
             entry.frame = self.frame;
             entry.node = node.snapshot_identity();
             let result = if solve_next_sample {
-                entry.render(device, true, (&mut self.allocations, &mut self.revision))
+                if restart {
+                    entry.temporal = TemporalHistory::default();
+                    entry.temporal_samples = 0;
+                    if sampling.progressive != 0 {
+                        let history = entry.progress.take().and_then(|progress| progress.history);
+                        entry.progress = Some(Progress { next: 0, history });
+                    }
+                }
+                entry.render(
+                    device,
+                    !restart,
+                    (&mut self.allocations, &mut self.revision),
+                )
             } else {
                 ViewTexture::Ready(entry.output())
             };
@@ -635,7 +719,8 @@ impl ViewportTextures {
             return Some(result);
         }
 
-        if sampling.retains_display(node)
+        if !extension_redraw
+            && sampling.retains_display(node)
             && let Some(index) = self.entries.iter().position(|entry| {
                 entry.committed
                     && !entry.needs_redraw
@@ -643,7 +728,7 @@ impl ViewportTextures {
                     && same_owner(entry)
                     && entry.sampling == sampling
                     && entry.display_frame.is_some()
-                    && entry.matches_display_inputs(node, size, inputs)
+                    && entry.matches_display_inputs(node, size, &inputs)
             })
             && let Some(mut entry) = self.entries.remove(index)
             && let Some(frame) = entry.display_frame.clone()
@@ -698,7 +783,8 @@ impl ViewportTextures {
             resident -= viewport_bytes(evicted.size.pixels, evicted.size.format);
         }
         let (texture, display, readers, history, temporal) = if let Some(entry) = recycled {
-            let keep_history = entry.preserves_temporal_history(node, size, inputs, sampling);
+            let keep_history = !extension_redraw
+                && entry.preserves_temporal_history(node, size, &inputs, sampling);
             (
                 entry.texture,
                 entry.display,
@@ -741,7 +827,7 @@ impl ViewportTextures {
             committed: false,
             id: node.id,
             scope,
-            feedback_id: if sampling.feedback {
+            viewport_id: if sampling.feedback || !shareable {
                 node.element_id().map(str::to_owned)
             } else {
                 None
@@ -768,10 +854,7 @@ fn viewport_texture(device: &wgpu::Device, size: ViewSize) -> wgpu::Texture {
 }
 
 fn scene_settings(node: &Node) -> impl Iterator<Item = (&'static str, &Value)> {
-    let has_emitters = matches!(
-        node.properties.get("particle-emitters"),
-        Some(Value::SceneParticleEmitters(emitters)) if !emitters.is_empty()
-    );
+    let has_emitters = super::particles::has_active_emitters(node);
     node.properties.iter().filter_map(move |(&name, value)| {
         // Layout extent is part of ViewSize. Other 2D properties apply during composition.
         (!matches!(
@@ -780,6 +863,7 @@ fn scene_settings(node: &Node) -> impl Iterator<Item = (&'static str, &Value)> {
                 | "render-stats-revision"
                 | "scissor-rect" // Normalized bounds are part of ViewSize.
                 | "preload-model"
+                | "preload-textures"
                 | "render-mode"
                 | "texture-input"
                 | "texture-source"
@@ -800,7 +884,9 @@ fn scene_settings(node: &Node) -> impl Iterator<Item = (&'static str, &Value)> {
                 | "scale-x"
                 | "scale-y"
                 | "rotation"
-        ) && (has_emitters || !matches!(name, "particle-time" | "particle-affectors")))
+        ) && (has_emitters
+            || (name != "particle-instance-models"
+                && !super::particles::PARTICLE_INPUTS.contains(&name))))
         .then_some((name, value))
     })
 }

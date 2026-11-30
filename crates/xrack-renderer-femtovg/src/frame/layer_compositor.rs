@@ -123,6 +123,54 @@ fn rgb_tint(tint: u32) -> vec3f {
     return vec4f(sample.rgb * sample.a, sample.a);
 }
 
+fn image_color(uv: vec2f) -> vec4f {
+    let sample = textureSampleLevel(layer_texture, layer_sampler, uv, 0.0);
+    return vec4f(sample.rgb * sample.a, sample.a);
+}
+
+fn faded_image(input: Vertex) -> vec4f {
+    let color = image_color(input.uv);
+    if input.paint_parameter == 1.0 {
+        return color;
+    }
+    return isolated_image_color(color) * input.paint_parameter;
+}
+
+@fragment fn faded_image_fragment(input: Vertex) -> @location(0) vec4f {
+    return faded_image(input);
+}
+
+@fragment fn fractional_image_fragment(input: Vertex) -> @location(0) vec4f {
+    let signed_scale = bitcast<f32>(input.clip_flags);
+    if signed_scale == 0.0 {
+        return faded_image(input);
+    }
+    let scale = abs(signed_scale);
+    let point = input.position.xy;
+    let source_distance = min(point - input.edge_clip.xy, input.edge_clip.zw - point);
+    let clip_distance = min(
+        point - bitcast<vec2f>(input.clip_origin),
+        bitcast<vec2f>(input.second_origin) - point,
+    );
+    let color = image_color(input.uv);
+    if input.paint_parameter == 1.0 {
+        let distance = min(source_distance, clip_distance);
+        let coverage = clamp(0.5 + min(distance.x, distance.y) * scale, 0.0, 1.0);
+        return color * coverage;
+    }
+    // The convex image fill uses the nearest edge, and a faded image's
+    // isolated pixels are rounded before the outer scissor is applied.
+    let coverage = clamp(0.5 + min(source_distance.x, source_distance.y) * scale, 0.0, 1.0);
+    let stored = isolated_image_color(color * coverage) * input.paint_parameter;
+    if signed_scale < 0.0 {
+        let inside = all(point >= bitcast<vec2f>(input.clip_origin))
+            && all(point < bitcast<vec2f>(input.second_origin));
+        return select(vec4f(0.0), stored, inside);
+    }
+    let clip = clamp(vec2f(0.5) + clip_distance * scale, vec2f(0.0), vec2f(1.0));
+    return stored * (clip.x * clip.y);
+}
+
 fn clip_coverage(input: Vertex) -> f32 {
     if (input.clip_flags & 1u) == 0u {
         return 1.0;
@@ -214,6 +262,8 @@ enum LayerShader {
     Masked,
     SplitMasked,
     Image,
+    FadedImage,
+    FractionalImage,
     ScrollImage,
     Alpha,
     MaskedAlpha,
@@ -473,6 +523,7 @@ pub(crate) struct LayerCompositor {
     instances: InstanceBuffer<LAYER_INSTANCE_STRIDE>,
     staging: wgpu::util::StagingBelt,
     image_instances: Option<ImageInstances>,
+    fractional_image_instances: Option<InstanceBuffer<LAYER_INSTANCE_STRIDE>>,
     scroll_instances: [Option<ImageInstances>; MAX_SCROLL_BATCHES],
     pipelines: HashMap<(wgpu::TextureFormat, LayerShader), wgpu::RenderPipeline>,
 }
@@ -548,9 +599,13 @@ impl LayerCompositor {
                 immediate_size: 0,
             });
         let source = if scroll_pipeline_layout.is_some() {
-            format!("{SHADER}{SCROLL_SHADER}").into()
+            format!(
+                "{SHADER}{SCROLL_SHADER}{}",
+                crate::image::ISOLATED_IMAGE_SHADER
+            )
+            .into()
         } else {
-            SHADER.into()
+            format!("{SHADER}{}", crate::image::ISOLATED_IMAGE_SHADER).into()
         };
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("XRack cached layer compositor"),
@@ -576,6 +631,7 @@ impl LayerCompositor {
             staging: wgpu::util::StagingBelt::new(device.clone(), 8192),
             pipelines: HashMap::new(),
             image_instances: None,
+            fractional_image_instances: None,
             scroll_instances: std::array::from_fn(|_| None),
         }
     }
@@ -583,6 +639,9 @@ impl LayerCompositor {
     pub(crate) fn discard_pending_instances(&mut self) {
         // An aborted frame can drop copies encoded since the last queue submit.
         self.instances.discard_upload();
+        if let Some(instances) = &mut self.fractional_image_instances {
+            instances.discard_upload();
+        }
         for images in self
             .image_instances
             .iter_mut()
@@ -619,7 +678,7 @@ impl LayerCompositor {
         self.pipelines.entry((format, flavor)).or_insert_with(|| {
             let attributes =
                 wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32, 3 => Uint32, 4 => Sint32x2, 5 => Float32x4, 6 => Sint32x2];
-            let (stride, attributes) = if matches!(flavor, LayerShader::Image | LayerShader::ScrollImage) {
+            let (stride, attributes) = if matches!(flavor, LayerShader::Image | LayerShader::FadedImage | LayerShader::ScrollImage) {
                 (IMAGE_INSTANCE_STRIDE, &attributes[..3])
             } else {
                 (LAYER_INSTANCE_STRIDE, attributes.as_slice())
@@ -638,7 +697,7 @@ impl LayerCompositor {
                     entry_point: Some(match flavor {
                         LayerShader::Solid | LayerShader::OpaqueSolid => "solid_vertex",
                         LayerShader::CoveredSolid => "covered_vertex",
-                        LayerShader::Image => "image_vertex",
+                        LayerShader::Image | LayerShader::FadedImage => "image_vertex",
                         LayerShader::ScrollImage => "scroll_image_vertex",
                         _ => "vertex",
                     }),
@@ -662,6 +721,8 @@ impl LayerCompositor {
                         LayerShader::Masked => "masked_fragment",
                         LayerShader::SplitMasked => "split_masked_fragment",
                         LayerShader::Image | LayerShader::ScrollImage => "image_fragment",
+                        LayerShader::FadedImage => "faded_image_fragment",
+                        LayerShader::FractionalImage => "fractional_image_fragment",
                         LayerShader::Alpha => "alpha_fragment",
                         LayerShader::MaskedAlpha => "masked_alpha_fragment",
                         LayerShader::SplitMaskedAlpha => "split_masked_alpha_fragment",
@@ -692,7 +753,7 @@ impl LayerCompositor {
         atlas: &Images,
         images: &WindowImageBatch,
     ) -> Result<Option<ImageDraw>, String> {
-        let (source, quads, image_count, motion) = images.parts();
+        let (source, quads, opacities, image_count, motion) = images.parts();
         if quads.is_empty() {
             return Ok(None);
         }
@@ -702,10 +763,92 @@ impl LayerCompositor {
         let binding = binding
             .get_or_init(|| self.bind_source(device, source))
             .clone();
+        let to_x = 2.0 / target.width() as f32;
+        let to_y = 2.0 / target.height() as f32;
+        let instance = |index, quad: &Quad| {
+            let [x0, y0, x1, y1] = if motion.is_some() {
+                [quad.x0, quad.y0, quad.x1, quad.y1]
+            } else {
+                [
+                    quad.x0 * to_x - 1.0,
+                    1.0 - quad.y0 * to_y,
+                    quad.x1 * to_x - 1.0,
+                    1.0 - quad.y1 * to_y,
+                ]
+            };
+            let opacity = opacities.get(index).copied().unwrap_or(1.0);
+            [x0, y0, x1, y1, quad.s0, quad.t0, quad.s1, quad.t1, opacity].map(f32::to_ne_bytes)
+        };
+        if let WindowImageBatch::Visible {
+            fractional_edges,
+            scale,
+            hard_clip,
+            ..
+        } = images
+            && !fractional_edges.is_empty()
+        {
+            let signed_scale = if *hard_clip { -*scale } else { *scale };
+            let data =
+                quads
+                    .iter()
+                    .zip(fractional_edges)
+                    .enumerate()
+                    .map(|(index, (quad, edge))| {
+                        let mut bytes = [0; LAYER_INSTANCE_STRIDE];
+                        let (geometry, clip) = bytes.split_at_mut(IMAGE_INSTANCE_STRIDE);
+                        geometry.copy_from_slice(instance(index, quad).as_flattened());
+                        if let Some(coverage) = edge {
+                            // The fractional shader reads paint and scissor
+                            // bounds in device pixels from the clip attributes.
+                            clip[..4].copy_from_slice(&signed_scale.to_ne_bytes());
+                            let outer = coverage.clip;
+                            let start = [outer.x, outer.y];
+                            let end = [outer.x + outer.width, outer.y + outer.height];
+                            clip[4..12].copy_from_slice(start.map(f32::to_ne_bytes).as_flattened());
+                            clip[28..].copy_from_slice(end.map(f32::to_ne_bytes).as_flattened());
+                            let paint = coverage.paint;
+                            let edges = [
+                                paint.x,
+                                paint.y,
+                                paint.x + paint.width,
+                                paint.y + paint.height,
+                            ];
+                            clip[12..28]
+                                .copy_from_slice(edges.map(f32::to_ne_bytes).as_flattened());
+                        }
+                        bytes
+                    });
+            let buffer = self.fractional_image_instances.get_or_insert_with(|| {
+                InstanceBuffer::new(
+                    device,
+                    MAX_IMAGE_INSTANCES,
+                    "XRack fractional image instances",
+                )
+            });
+            let Some((instances, written)) =
+                buffer.upload(device, &mut self.staging, encoder, data)?
+            else {
+                return Ok(None);
+            };
+            let pipeline = self
+                .pipeline(device, target.format(), LayerShader::FractionalImage)
+                .clone();
+            return Ok(Some(ImageDraw {
+                binding,
+                pipeline,
+                instances,
+                motion,
+                count: quads.len() as u32,
+                image_count: image_count as u64,
+                written,
+            }));
+        }
         let shader = if motion.is_some() {
             LayerShader::ScrollImage
-        } else {
+        } else if opacities.is_empty() {
             LayerShader::Image
+        } else {
+            LayerShader::FadedImage
         };
         let pipeline = self.pipeline(device, target.format(), shader).clone();
         let (slot, geometry) = match images {
@@ -722,23 +865,9 @@ impl LayerCompositor {
             ),
             geometry: None,
         });
-        let to_x = 2.0 / target.width() as f32;
-        let to_y = 2.0 / target.height() as f32;
-        let data = quads.iter().map(|quad| {
-            let position = if motion.is_some() {
-                [quad.x0, quad.y0, quad.x1, quad.y1]
-            } else {
-                [
-                    quad.x0 * to_x - 1.0,
-                    1.0 - quad.y0 * to_y,
-                    quad.x1 * to_x - 1.0,
-                    1.0 - quad.y1 * to_y,
-                ]
-            };
-            let [x0, y0, x1, y1] = position;
-            let instance = [x0, y0, x1, y1, quad.s0, quad.t0, quad.s1, quad.t1, 1.0];
+        let data = quads.iter().enumerate().map(|(index, quad)| {
             let mut bytes = [0; IMAGE_INSTANCE_STRIDE];
-            bytes.copy_from_slice(instance.map(f32::to_ne_bytes).as_flattened());
+            bytes.copy_from_slice(instance(index, quad).as_flattened());
             bytes
         });
         let resident = if geometry

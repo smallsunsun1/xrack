@@ -6,6 +6,7 @@ use std::{
 
 use xrack_runtime::{
     Node, PhysicsDebugVertex, Value,
+    scene_effect::CaptureRenderables,
     scene3d::{
         DirectionalShadowSpace, MAX_SCENE_LIGHTS, Mesh3D, PointShadowProjection, SceneCamera,
         SceneLight, SceneObject, SceneVisibility, ShadowLight, ShadowMapPrecision as Precision,
@@ -20,6 +21,7 @@ use super::{
     cascade::{CascadeRequest, CascadeSplits, MAX_CASCADES},
     deform::{DeformationLayouts, GeometryBindings, bind_instance_streams},
     depth::{DepthPass, DepthPipelines},
+    item_textures::{ItemTextureVersions, depth_item_versions},
     particles::ModelParticleBatch,
     shadow_compact::{CompactTile, DepthPacker, pack_compact},
     shadow_debug::{self, ClipVolume, Settings as DebugSettings},
@@ -126,7 +128,7 @@ struct CachedAtlas {
     particles: Option<ParticleShadowKey>,
     layer_filter: Option<Arc<SceneVisibility>>,
     fog_receiver: Option<[[f32; 3]; 8]>,
-    item_revision: u64,
+    items: ItemTextureVersions,
     gpu: Option<RenderedAtlas>,
     cascade_depths: [[f32; 4]; MAX_SHADOW_MAPS],
     cascade_ends: [[f32; MAX_CASCADES]; MAX_SHADOW_MAPS],
@@ -146,6 +148,7 @@ struct LayerContents {
     rows: ClipRows,
     instances: Vec<Range<u32>>,
     particle_batches: Vec<usize>,
+    items: ItemTextureVersions,
 }
 
 impl LayerContents {
@@ -153,6 +156,7 @@ impl LayerContents {
         self.rows == other.rows
             && self.instances == other.instances
             && self.particle_batches == other.particle_batches
+            && self.items == other.items
     }
 }
 
@@ -324,6 +328,7 @@ pub(super) struct ShadowRequest<'a> {
 
 #[derive(PartialEq)]
 struct ParticleShadowKey {
+    budget: u32,
     emitters: Option<Value>,
     affectors: Option<Value>,
     time: f64,
@@ -372,6 +377,7 @@ impl<'a> ShadowRequest<'a> {
             .iter()
             .any(|batch| batch.shadow_bounds.is_some())
             .then(|| ParticleShadowKey {
+                budget: super::particles::particle_budget(node),
                 emitters: node.properties.get("particle-emitters").cloned(),
                 affectors: node.properties.get("particle-affectors").cloned(),
                 time: node.number("particle-time").unwrap_or(0.0),
@@ -607,24 +613,24 @@ impl Shadows {
             };
         };
 
-        let mut item_revision = meshes.item_texture_revision;
-        if item_revision != 0
-            && !objects.is_some_and(|objects| {
-                objects.iter().enumerate().any(|(index, object)| {
-                    object.casts_shadow
-                        && layer_filter.is_none_or(|filter| filter.contains(index as u32))
-                        && super::mesh_samples_item_alpha(&object.mesh)
-                })
+        let casters = objects.into_iter().flat_map(|objects| {
+            objects.iter().enumerate().filter_map(|(index, object)| {
+                (object.casts_shadow
+                    && layer_filter.is_none_or(|filter| filter.contains(index as u32)))
+                .then_some(&object.mesh)
             })
-            && !model_batches.iter().any(|batch| {
-                batch.shadow_bounds.is_some()
-                    && batch.meshes.iter().any(super::mesh_samples_item_alpha)
-            })
-        {
-            item_revision = 0;
-        }
+        });
+        let particle_meshes = model_batches
+            .iter()
+            .filter(|batch| batch.shadow_bounds.is_some())
+            .flat_map(shadow_particle_meshes);
+        let items = depth_item_versions(
+            &meshes.materials.items,
+            casters.chain(particle_meshes),
+            CaptureRenderables::All,
+        );
         if let Some(index) = self.cache.iter().position(|cached| {
-            cached.item_revision == item_revision
+            cached.items == items
                 && cached.lights == lights
                 && cached.fog_receiver == fog_receiver
                 && cached.layer_filter.as_ref() == layer_filter
@@ -667,9 +673,7 @@ impl Shadows {
                 plan.sizes = sizes;
             }
             let retain = self.cache.iter().position(|cached| {
-                cached.path == path
-                    && cached.item_revision == item_revision
-                    && same_objects(cached.objects.as_ref(), objects, None)
+                cached.path == path && same_objects(cached.objects.as_ref(), objects, None)
             });
             let previous = if let Some(index) = retain {
                 self.cache.remove(index)
@@ -706,7 +710,7 @@ impl Shadows {
             particles,
             layer_filter: layer_filter.cloned(),
             fog_receiver,
-            item_revision,
+            items,
             gpu,
             cascade_depths,
             cascade_ends,
@@ -794,12 +798,20 @@ impl Shadows {
             let Some(address) = addresses[index] else {
                 continue;
             };
-            let contents = shadow.contents(address);
+            let sources = shadow.draws.iter().map(|(object, _)| &object.mesh).chain(
+                shadow
+                    .particle_batches
+                    .iter()
+                    .flat_map(|&batch| shadow_particle_meshes(&particles[batch])),
+            );
+            let items =
+                depth_item_versions(&meshes.materials.items, sources, CaptureRenderables::All);
+            let contents = shadow.contents(address, items);
             let previous = prior[index].as_ref();
-            let unchanged_geometry = (same_particles || shadow.particle_batches.is_empty())
+            let unchanged = (same_particles || shadow.particle_batches.is_empty())
                 && previous.is_some_and(|old| old.same_draw(&contents));
 
-            if unchanged_geometry && let Some(old) = previous {
+            if unchanged && let Some(old) = previous {
                 if old.address == address
                     && (prior_compact.is_none() || matches!(address, Address::Native(_)))
                 {
@@ -944,7 +956,7 @@ impl Shadows {
             for index in &shadow.particle_batches {
                 let batch = &particles[*index];
                 bind_instance_streams(&mut pass, &batch.instances, geometry.zero_data);
-                for mesh in batch.meshes.iter().filter(|mesh| mesh.has_opaque_parts()) {
+                for mesh in shadow_particle_meshes(batch) {
                     let mesh = meshes.get(ctx.device, queue, mesh);
                     self.particle_draws += pipelines.draw(
                         ctx.device,
@@ -975,6 +987,10 @@ impl Shadows {
     }
 }
 
+fn shadow_particle_meshes(batch: &ModelParticleBatch) -> impl Iterator<Item = &Mesh3D> {
+    batch.meshes.iter().filter(|mesh| mesh.has_opaque_parts())
+}
+
 type Draw<'a> = (&'a SceneObject, Range<u32>);
 
 struct ShadowView<'a> {
@@ -994,12 +1010,13 @@ impl ShadowView<'_> {
         self.slot * CUBE_FACES + self.face
     }
 
-    fn contents(&self, address: Address) -> LayerContents {
+    fn contents(&self, address: Address, items: ItemTextureVersions) -> LayerContents {
         LayerContents {
             address,
             rows: self.rows,
             instances: self.draws.iter().map(|(_, range)| range.clone()).collect(),
             particle_batches: self.particle_batches.clone(),
+            items,
         }
     }
 }

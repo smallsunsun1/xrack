@@ -46,11 +46,34 @@ xr_ui_library(
     src = "custom_render.xr",
 )
 
+xr_ui_library(
+    name = "published_capture_ui",
+    src = "published_capture.xr",
+    assets = [
+        "capture_effect_combine.wgsl",
+        "capture_effect_swizzle.wgsl",
+        "capture_feedback.wgsl",
+        "published_capture_depth.wgsl",
+        "shared_capture_depth_data.wgsl",
+    ],
+)
+
 rust_test(
     name = "custom_render_test",
-    srcs = ["custom_render_test.rs"],
+    srcs = [
+        "custom_render_test.rs",
+        "gpu_readback.rs",
+    ],
+    data = [
+        "capture_effect_combine.wgsl",
+        "capture_effect_swizzle.wgsl",
+        "capture_feedback.wgsl",
+        "published_capture_depth.wgsl",
+        "shared_capture_depth_data.wgsl",
+    ],
     compile_data = [
         "custom_render.xr",
+        "published_capture.xr",
         "//examples/layout:bundled_sources",
         "//examples/media:assets/sprite-atlas.png",
     ],
@@ -58,6 +81,7 @@ rust_test(
     tags = ["local", "manual", "no-sandbox", "requires-gpu"],
     deps = [
         ":custom_render_ui",
+        ":published_capture_ui",
         "//crates/xrack-compiler:xrack_compiler",
         "//crates/xrack-interpreter:xrack_interpreter",
         "//crates/xrack-layout:xrack_layout",
@@ -817,6 +841,12 @@ rust_test(
         "//examples/puzzle3d:material_fresnel.xr",
         "//examples/puzzle3d:material_anisotropy.xr",
         "//examples/puzzle3d:parametric_geometry.xr",
+        "//examples/puzzle3d:axis_grid.xr",
+        "//examples/puzzle3d:subtree_lod.xr",
+        "//examples/puzzle3d:subtree_lod_lights.xr",
+        "//examples/puzzle3d:subtree_lod_particles.xr",
+        "//examples/puzzle3d:subtree_lod_fog.xr",
+        "//examples/puzzle3d:material_probe.xr",
         "//examples/puzzle3d:authored_mesh.xr",
         "//examples/puzzle3d:authored_topology.xr",
         "//examples/puzzle3d:text_geometry.xr",
@@ -832,6 +862,7 @@ rust_test(
         "//examples/puzzle3d:procedural_texture.xr",
         "//examples/puzzle3d:effects/volume_effect.wgsl",
         "//examples/puzzle3d:effects/volume_material.wgsl",
+        "//examples/puzzle3d:effects/volume_sky.wgsl",
         "//examples/puzzle3d:volume_texture.xr",
         "//examples/puzzle3d:node_opacity.xr",
         "//examples/puzzle3d:fonts/xrack-outline-example.ttf",
@@ -940,6 +971,7 @@ rust_test(
         "//examples/puzzle3d:models/draco-card-required.glb",
         "//crates/xrack:ui/camera3d.xr",
         "//examples/puzzle3d:camera_controls.xr",
+        "//examples/puzzle3d:loader_subscene.xr",
         "//examples/puzzle3d:models/meshopt-reference.glb",
         "//examples/puzzle3d:models/meshopt-v0.glb",
         "//examples/puzzle3d:models/meshopt-v1.bin",
@@ -1171,6 +1203,12 @@ rust_test(
         "//examples/puzzle3d:material_fresnel_ui",
         "//examples/puzzle3d:material_anisotropy_ui",
         "//examples/puzzle3d:parametric_geometry_ui",
+        "//examples/puzzle3d:axis_grid_ui",
+        "//examples/puzzle3d:subtree_lod_ui",
+        "//examples/puzzle3d:subtree_lod_lights_ui",
+        "//examples/puzzle3d:subtree_lod_particles_ui",
+        "//examples/puzzle3d:subtree_lod_fog_ui",
+        "//examples/puzzle3d:material_probe_ui",
         "//examples/puzzle3d:authored_mesh_ui",
         "//examples/puzzle3d:authored_topology_ui",
         "//examples/puzzle3d:text_geometry_ui",
@@ -1231,6 +1269,7 @@ rust_test(
         "//examples/puzzle3d:basis_textures_ui",
         "//examples/puzzle3d:draco_assets_ui",
         "//examples/puzzle3d:camera_controls_ui",
+        "//examples/puzzle3d:loader_subscene_ui",
         "//examples/puzzle3d:content_layers_ui",
         "//examples/puzzle3d:off_axis_camera_ui",
         "//examples/puzzle3d:ground_grid_ui",
@@ -1315,5 +1354,51 @@ rust_test(
         "//examples/puzzle3d:wavefront_ui",
         "@crates//:pollster",
         "@crates//:wgpu",
+    ],
+)
+
+genrule(
+    name = "declarative_ui_aot_source",
+    srcs = [
+        "declarative_ui/counter.xr",
+        "declarative_ui/test-case.xr",
+        "declarative_ui/tst_counter.xr",
+    ],
+    outs = ["declarative_ui_aot.rs"],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit ui-test-rust $(location declarative_ui/tst_counter.xr) -o $@",
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+rust_test(
+    name = "declarative_ui_aot_test",
+    size = "small",
+    srcs = [":declarative_ui_aot_source"],
+    crate_root = "declarative_ui_aot.rs",
+    edition = "2024",
+    deps = [
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+    ],
+)
+
+rust_test(
+    name = "declarative_ui_cli_test",
+    size = "small",
+    srcs = ["declarative_ui_cli_test.rs"],
+    data = [
+        "declarative_ui/counter.xr",
+        "declarative_ui/counter.xrtest",
+        "declarative_ui/test-case.xr",
+        "declarative_ui/tst_counter.xr",
+        "//crates/xrack-compiler:xrackc",
+    ],
+    edition = "2024",
+    env = {
+        "XRACK_TEST_COMPILER": "$(rlocationpath //crates/xrack-compiler:xrackc)",
+        "XRACK_TEST_SCENARIO": "$(rlocationpath declarative_ui/counter.xrtest)",
+    },
+    deps = [
+        "@crates//:serde_json",
+        "@rules_rust//rust/runfiles",
     ],
 )

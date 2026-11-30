@@ -40,6 +40,7 @@ rust_library(
         "src/scene3d/line_raster.wgsl",
         "src/scene3d/probe_debug.wgsl",
         "src/frame/pixel_blit.wgsl",
+        "src/frame/solid_damage.wgsl",
         "src/scene3d/reflection_filter.wgsl",
         "src/scene3d/sky_cube.wgsl",
         "src/scene3d/sky_radiance.wgsl",

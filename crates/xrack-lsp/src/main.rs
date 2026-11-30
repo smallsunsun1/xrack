@@ -67,6 +67,7 @@ fn serve(
     let mut deadline: Option<Instant> = None;
     let mut progress = Progress::default();
     let mut index_started = false;
+    let mut completion_snippets = false;
     loop {
         if eof && pending.is_empty() && progress.active.is_empty() {
             break;
@@ -133,6 +134,20 @@ fn serve(
                 request.cancel();
                 respond(output, &params["id"], Err(CANCELLED))?;
             }
+            continue;
+        }
+        if initialized
+            && !shutdown
+            && method == "textDocument/completion"
+            && let Some(id) = message.get("id")
+            && let Some(result) = local_completion(
+                &documents,
+                params,
+                index.scanning_roots(),
+                completion_snippets,
+            )
+        {
+            respond(output, id, Ok(result))?;
             continue;
         }
         if method != "textDocument/didChange" && method != "exit" && method != "shutdown" {
@@ -211,7 +226,7 @@ fn serve(
                     id.clone(),
                     cancellation.clone(),
                     move |index, cancellation| {
-                        index_request(
+                        let reply = index_request(
                             index,
                             cancellation,
                             &method,
@@ -219,7 +234,13 @@ fn serve(
                             &buffers,
                             version,
                             &diagnostics,
-                        )
+                        );
+                        if method == "textDocument/completion" {
+                            reply
+                                .map(|items| completion_response(items, false, completion_snippets))
+                        } else {
+                            reply
+                        }
                     },
                 )?;
                 pending.insert(id.clone(), cancellation);
@@ -229,6 +250,9 @@ fn serve(
                 _ if shutdown => Err((-32600, "server has shut down")),
                 "initialize" if !initialized => {
                     initialized = true;
+                    completion_snippets = params["capabilities"]["textDocument"]["completion"]["completionItem"]
+                        ["snippetSupport"]
+                        == true;
                     roots = params["workspaceFolders"]
                         .as_array()
                         .into_iter()
@@ -270,7 +294,7 @@ fn serve(
                             "workspace": { "workspaceFolders": { "supported": true, "changeNotifications": true } },
                             "documentHighlightProvider": true,
                             "semanticTokensProvider": { "legend": completion::legend(), "full": true },
-                            "completionProvider": { "triggerCharacters": [".", "@", "<", ":", "="] },
+                            "completionProvider": { "triggerCharacters": [".", "@", "<", ":", "=", "{", "-"] },
                         },
                         "serverInfo": { "name": "xrack-lsp" },
                     }))
@@ -707,6 +731,100 @@ impl Progress {
     }
 }
 
+fn request_position(params: &Value) -> Option<(usize, usize)> {
+    params["position"]["line"]
+        .as_u64()
+        .zip(params["position"]["character"].as_u64())
+        .map(|(line, character)| (line as usize, character as usize))
+}
+
+fn local_completion(
+    documents: &BTreeMap<String, Document>,
+    params: &Value,
+    scanning: bool,
+    snippets: bool,
+) -> Option<Value> {
+    let uri = params["textDocument"]["uri"].as_str()?;
+    let text = &documents.get(uri)?.text;
+    let position = request_position(params)?;
+    let cursor = analysis::Source::new(text).offset_at(position.0, position.1)?;
+    if !scanning
+        && text[..cursor].ends_with(|c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+    {
+        return None;
+    }
+    let workspace = completion::Workspace::new(
+        uri,
+        documents
+            .iter()
+            .map(|(uri, doc)| (uri.as_str(), doc.text.as_ref())),
+    );
+    let mut needs_index = false;
+    let items = completion_items(text, params, position, workspace.as_ref(), |_, _| {
+        needs_index = true;
+        Vec::new()
+    });
+    // Local items can be shown while a cold workspace scan makes auto imports
+    // unavailable. An incomplete list asks the editor to query as typing continues.
+    (!needs_index || scanning && !items.is_empty())
+        .then(|| completion_response(json!(items), needs_index, snippets))
+}
+
+fn completion_response(mut items: Value, incomplete: bool, snippets: bool) -> Value {
+    if !snippets && let Some(items) = items.as_array_mut() {
+        for item in items {
+            if let Some(item) = item.as_object_mut()
+                && item.remove("insertTextFormat") == Some(json!(2))
+                && let Some(label) = item.get("label").cloned()
+                && let Some(edit) = item.get_mut("textEdit")
+            {
+                edit["newText"] = label;
+                item.remove("additionalTextEdits");
+            }
+        }
+    }
+    if incomplete {
+        json!({ "isIncomplete": true, "items": items })
+    } else {
+        items
+    }
+}
+
+fn completion_items(
+    text: &str,
+    params: &Value,
+    position: (usize, usize),
+    workspace: Option<&completion::Workspace<'_>>,
+    exports: impl FnOnce(&str, u32) -> Vec<(String, String)>,
+) -> Vec<Value> {
+    if params["context"]["triggerKind"] == 2 {
+        let trigger = params["context"]["triggerCharacter"].as_str();
+        let before = || {
+            analysis::Source::new(text)
+                .offset_at(position.0, position.1)
+                .map(|cursor| &text[..cursor])
+        };
+        match trigger {
+            Some("=") if !before().is_some_and(|s| s.ends_with(":=") || s.ends_with("：=")) => {
+                return Vec::new();
+            }
+            Some("-")
+                if !before().is_some_and(|s| {
+                    editor_tokens::scan(s).last().is_some_and(|token| {
+                        token.range.end == s.len()
+                            && editor_tokens::name(token.text)
+                            && token.text.ends_with('-')
+                    })
+                }) =>
+            {
+                return Vec::new();
+            }
+            _ => {}
+        }
+    }
+    completion::complete_with_imports(text, position.0, position.1, workspace, exports)
+}
+
 fn index_request(
     index: &mut completion::WorkspaceIndex,
     cancellation: &Cancellation,
@@ -754,30 +872,10 @@ fn index_request(
                 })
         ));
     }
-    let position = params["position"]["line"]
-        .as_u64()
-        .zip(params["position"]["character"].as_u64())
-        .map(|(line, character)| (line as usize, character as usize))
-        .ok_or((-32602, "missing document or position"))?;
+    let position = request_position(params).ok_or((-32602, "missing document or position"))?;
     if method == "textDocument/completion" {
         return Ok(json!(text.map_or_else(Vec::new, |text| {
-            if params["context"]["triggerKind"] == 2
-                && params["context"]["triggerCharacter"] == "="
-                && !analysis::Source::new(text)
-                    .offset_at(position.0, position.1)
-                    .is_some_and(|cursor| {
-                        text[..cursor].ends_with(":=") || text[..cursor].ends_with("：=")
-                    })
-            {
-                return Vec::new();
-            }
-            completion::complete_with_imports(
-                text,
-                position.0,
-                position.1,
-                workspace.as_ref(),
-                exports,
-            )
+            completion_items(text, params, position, workspace.as_ref(), exports)
         })));
     }
     let text = text.ok_or((-32602, "document is not open"))?;

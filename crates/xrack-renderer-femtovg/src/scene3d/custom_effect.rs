@@ -22,7 +22,7 @@ use super::{
     color_capture::{CaptureProjection, CaptureViews, SharedProjectionBuffers},
     depth_of_field::FocusDepth,
     effect_history::{History, Owner},
-    item_textures::ItemTextureView,
+    item_textures::{ItemTextureView, sampled_item},
     material::{SharedImages, address, filter},
     postprocess::DisplayLeases,
 };
@@ -64,12 +64,16 @@ pub(super) struct EffectList<'a> {
 }
 
 impl<'a> EffectList<'a> {
+    pub(super) fn from_chain(chain: &'a Chain) -> Self {
+        Self {
+            single: None,
+            chain: Some(chain),
+        }
+    }
+
     pub fn from_node(node: &'a Node) -> Self {
         if let Some(Value::SceneEffects(chain)) = node.properties.get("scene-effects") {
-            return Self {
-                single: None,
-                chain: Some(chain),
-            };
+            return Self::from_chain(chain);
         }
         Self {
             single: EffectSettings::from_node(node),
@@ -281,6 +285,13 @@ struct BufferTexture<'a> {
 }
 
 impl Effects {
+    pub fn cached_pipelines(&self) -> usize {
+        self.pipelines
+            .iter()
+            .filter(|entry| entry.program.is_some())
+            .count()
+    }
+
     pub fn prepare_surface(
         &mut self,
         device: &wgpu::Device,
@@ -323,7 +334,7 @@ impl Effects {
             &BTreeMap<String, ItemTextureView>,
             Option<&CaptureViews>,
         ),
-        leases: &DisplayLeases,
+        (leases, final_target): (&DisplayLeases, Option<&Attachment>),
     ) -> (Option<Attachment>, EffectStats) {
         let mut last = None::<Attachment>;
         let mut stats = EffectStats::default();
@@ -338,7 +349,8 @@ impl Effects {
         let pipeline_capacity = chain.chain.map_or(MAX_PIPELINES, |chain| {
             MAX_PIPELINES.max(chain.passes().len())
         });
-        for (index, settings) in chain.passes().enumerate() {
+        let mut passes = chain.passes().enumerate().peekable();
+        while let Some((index, settings)) = passes.next() {
             let previous = last.as_ref().map_or(original, |pass| &pass.view);
             let route = chain.chain.and_then(|chain| chain.route(index));
             let lookup = |producer| retained.get(&producer).map(|(_, target)| &target.view);
@@ -393,10 +405,12 @@ impl Effects {
                             view.map(Cow::Owned)
                         }
                         Some(BufferSource::Volume(texture)) => {
-                            let view = self
-                                .images
-                                .borrow_mut()
-                                .volume_view(ctx.device, queue, texture);
+                            let view = self.images.borrow_mut().volume_view(
+                                ctx.device,
+                                queue,
+                                texture,
+                                buffer.sampling,
+                            );
                             volume = view.is_some();
                             encoding = BufferEncoding::Straight;
                             view.map(Cow::Owned)
@@ -413,7 +427,22 @@ impl Effects {
                                     Cow::Borrowed(&capture.view)
                                 })
                         }
-                        Some(BufferSource::Item(name)) => items.get(name.as_ref()).map(|item| {
+                        Some(BufferSource::Item(name)) => sampled_item(items, name).map(|item| {
+                            if let Some((attachment, capture)) = &item.capture
+                                && *attachment != CaptureAttachment::Color
+                            {
+                                encoding = BufferEncoding::Straight;
+                                nearest = *attachment == CaptureAttachment::Depth
+                                    || !capture
+                                        .view
+                                        .texture()
+                                        .format()
+                                        .guaranteed_format_features(ctx.device.features())
+                                        .flags
+                                        .contains(wgpu::TextureFormatFeatureFlags::FILTERABLE);
+                                projection = capture.projection.as_deref();
+                                return Cow::Borrowed(&capture.view);
+                            }
                             if !item.linear_premultiplied {
                                 encoding = BufferEncoding::SrgbPremultiplied;
                             }
@@ -442,6 +471,17 @@ impl Effects {
                 Some(attachment)
             });
             let save_history = destination.is_some();
+            let destination = destination.or_else(|| {
+                let target = final_target.filter(|target| {
+                    passes.peek().is_none()
+                        && target.size == effect_size(ctx.size, settings.scale)
+                        && target.view.texture().format() == self.formats.sampled(settings.format)
+                })?;
+                Some(Attachment {
+                    size: target.size,
+                    view: target.view.clone(),
+                })
+            });
             let inputs = PassInputs {
                 original,
                 input,
@@ -570,6 +610,7 @@ impl Effects {
                     label: Some("XRack scene effect sampler"),
                     address_mode_u: address(sampling.wrap[0]),
                     address_mode_v: address(sampling.wrap[1]),
+                    address_mode_w: address(sampling.wrap_w),
                     mag_filter: filter(sampling.mag_filter),
                     min_filter: filter(sampling.min_filter),
                     mipmap_filter: if sampling.mip_filter == Some(TextureFilter::Linear) {

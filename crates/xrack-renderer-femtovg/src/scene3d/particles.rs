@@ -1,4 +1,5 @@
 //! Camera-facing sprites evaluated from emitter uniforms and GPU instance indices.
+use crate::viewport_gpu_timing::RecordedRenderPass;
 use std::sync::Arc;
 use std::{
     collections::{HashMap, VecDeque},
@@ -7,11 +8,12 @@ use std::{
 
 use xrack_runtime::scene_effect::{CapturePipelineState, CaptureRenderables};
 use xrack_runtime::{
-    Node, Value,
+    Node, Value, ViewportParticleEmitterStats,
     scene3d::{
-        CaptureMaterial, MAX_PARTICLE_EMITTERS, MAX_PARTICLES, MAX_SCENE_LIGHTS, Mesh3D,
-        ParticleAffector, ParticleBlend, ParticleEmitter, ParticleFadeEffect, ParticleFollowPlan,
-        ParticleMotion, ParticleSample, ParticleSortMode, SceneCamera, TrailTexcoordMode,
+        CaptureMaterial, MAX_PARTICLE_AFFECTORS, MAX_PARTICLE_EMITTERS, MAX_PARTICLES,
+        MAX_SCENE_LIGHTS, Mesh3D, ParticleAffector, ParticleBlend, ParticleEmitter,
+        ParticleFadeEffect, ParticleFollowPlan, ParticleMotion, ParticleSample, ParticleSortMode,
+        SceneCamera, SceneGeometry, TrailTexcoordMode,
     },
 };
 
@@ -141,7 +143,66 @@ fn vertex_entry(
     entries[geometry][2 * usize::from(affected) + usize::from(tinted)]
 }
 
+pub(super) const PARTICLE_INPUTS: [&str; 4] = [
+    "particle-emitters",
+    "particle-affectors",
+    "particle-time",
+    "particle-budget",
+];
+
+pub(super) fn particle_budget(node: &Node) -> u32 {
+    node.int("particle-budget")
+        .unwrap_or(i64::from(MAX_PARTICLES))
+        .clamp(0, i64::from(MAX_PARTICLES)) as u32
+}
+
+pub(super) fn has_active_emitters(node: &Node) -> bool {
+    matches!(
+        node.properties.get("particle-emitters"),
+        Some(Value::SceneParticleEmitters(emitters)) if emitters.iter().any(|emitter| emitter.max_particles != 0)
+    ) && particle_budget(node) != 0
+}
+
+pub(super) struct FollowSources<'a> {
+    emitters: &'a [ParticleEmitter],
+    ids: Option<HashMap<&'a str, Option<&'a ParticleEmitter>>>,
+}
+
+impl<'a> FollowSources<'a> {
+    pub(super) fn new(emitters: &'a [ParticleEmitter]) -> Self {
+        let ids = (emitters.len() > MAX_PARTICLE_EMITTERS
+            && emitters
+                .iter()
+                .any(|emitter| !emitter.follow_emitter.is_empty()))
+        .then(|| {
+            let mut ids = HashMap::new();
+            for emitter in emitters
+                .iter()
+                .filter(|emitter| !emitter.emitter_id.is_empty())
+            {
+                ids.entry(emitter.emitter_id.as_ref())
+                    .and_modify(|source| *source = None)
+                    .or_insert(Some(emitter));
+            }
+            ids
+        });
+        Self { emitters, ids }
+    }
+
+    pub(super) fn source(&self, emitter: &ParticleEmitter) -> Option<&'a ParticleEmitter> {
+        if let Some(ids) = &self.ids {
+            ids.get(emitter.follow_emitter.as_ref())
+                .copied()
+                .flatten()
+                .filter(|source| source.follow_emitter.is_empty())
+        } else {
+            emitter.follow_source(self.emitters)
+        }
+    }
+}
+
 pub(super) struct ParticleDraw<'a> {
+    pub candidates: u32,
     emitters: Vec<(DrawEmitter<'a>, ParticleSample, Option<usize>)>,
     followers: Vec<(&'a ParticleEmitter, ParticleFollowPlan, bool)>,
     affectors: &'a [ParticleAffector],
@@ -165,17 +226,40 @@ impl Deref for DrawEmitter<'_> {
 }
 
 impl<'a> ParticleDraw<'a> {
-    pub fn sample(node: &'a Node, camera: &SceneCamera) -> Option<Self> {
-        Self::sample_filtered(node, camera, CaptureRenderables::All, true)
+    pub fn sample(
+        node: &'a Node,
+        camera: &SceneCamera,
+        geometry: Option<&SceneGeometry>,
+    ) -> Option<Self> {
+        Self::sample_filtered(
+            node,
+            camera,
+            geometry,
+            CaptureRenderables::All,
+            true,
+            &mut [],
+        )
+    }
+
+    pub fn sample_viewport(
+        node: &'a Node,
+        camera: &SceneCamera,
+        geometry: Option<&SceneGeometry>,
+        work: &mut [ViewportParticleEmitterStats],
+    ) -> Option<Self> {
+        Self::sample_filtered(node, camera, geometry, CaptureRenderables::All, false, work)
     }
 
     fn sample_filtered(
         node: &'a Node,
         camera: &SceneCamera,
+        geometry: Option<&SceneGeometry>,
         renderables: CaptureRenderables,
         reflection: bool,
+        work: &mut [ViewportParticleEmitterStats],
     ) -> Option<Self> {
-        if renderables == CaptureRenderables::None {
+        let budget = particle_budget(node);
+        if budget == 0 || renderables == CaptureRenderables::None {
             return None;
         }
         let Some(Value::SceneParticleEmitters(emitters)) = node.properties.get("particle-emitters")
@@ -185,9 +269,12 @@ impl<'a> ParticleDraw<'a> {
         let time = node.number("particle-time").unwrap_or(0.0);
         let mut active = Vec::new();
         let mut followers = Vec::new();
-        let mut remaining = MAX_PARTICLES;
-        for emitter in emitters.iter().take(MAX_PARTICLE_EMITTERS) {
-            if emitter.instances_only && emitter.model.is_none()
+        let mut remaining = budget;
+        let mut admitted = 0;
+        let sources = FollowSources::new(emitters);
+        for (index, emitter) in emitters.iter().enumerate() {
+            if !emitter.has_output()
+                || !emitter.visible_in(geometry)
                 || emitter.layers & camera.layer_mask() == 0
                 || reflection && !emitter.casts_reflections
             {
@@ -196,7 +283,10 @@ impl<'a> ParticleDraw<'a> {
             let follow = if emitter.follow_emitter.is_empty() {
                 None
             } else {
-                let Some(source) = emitter.follow_source(emitters) else {
+                let Some(source) = sources
+                    .source(emitter)
+                    .filter(|source| source.visible_in(geometry))
+                else {
                     continue;
                 };
                 Some((
@@ -238,12 +328,16 @@ impl<'a> ParticleDraw<'a> {
                 remaining -= sample.count;
                 active.push((DrawEmitter::Source(emitter), sample, follows));
             }
-            if remaining < before
-                && let Some(follow) = follow
-            {
-                followers.push(follow);
+            if let Some(record) = work.get_mut(index) {
+                record.candidates = before - remaining;
             }
-            if remaining == 0 {
+            if remaining < before {
+                admitted += 1;
+                if let Some(follow) = follow {
+                    followers.push(follow);
+                }
+            }
+            if remaining == 0 || admitted == MAX_PARTICLE_EMITTERS {
                 break;
             }
         }
@@ -252,6 +346,7 @@ impl<'a> ParticleDraw<'a> {
             _ => &[],
         };
         (!active.is_empty()).then_some(Self {
+            candidates: budget - remaining,
             emitters: active,
             followers,
             affectors,
@@ -262,10 +357,11 @@ impl<'a> ParticleDraw<'a> {
     pub fn sample_with_capture_material(
         node: &'a Node,
         camera: &SceneCamera,
+        geometry: Option<&SceneGeometry>,
         filter: CaptureRenderables,
         material: Option<&Arc<CaptureMaterial>>,
     ) -> Option<Self> {
-        let mut draw = Self::sample_filtered(node, camera, filter, false)?;
+        let mut draw = Self::sample_filtered(node, camera, geometry, filter, false, &mut [])?;
         if let Some(material) = material {
             draw.emitters.retain_mut(|(emitter, sample, _)| {
                 let Some(model) = &emitter.model else {
@@ -1031,7 +1127,7 @@ impl ParticlePipelines {
         &mut self,
         draw: &ParticleDraw<'_>,
         (device, queue, encoder): (&wgpu::Device, &wgpu::Queue, &mut wgpu::CommandEncoder),
-        (layer_mask, view): (u64, Option<&wgpu::Buffer>),
+        (layer_mask, view, geometry): (u64, Option<&wgpu::Buffer>, Option<&SceneGeometry>),
         (weighted, shadows): (bool, bool),
     ) -> ParticleBatches {
         let mut direct: Vec<Batch> = Vec::new();
@@ -1043,28 +1139,36 @@ impl ParticlePipelines {
                 affector.matches_emitter(emitter, layer_mask)
                     && affector.position_age[3] <= emitter.maximum_effect_age(sample)
             };
+        let follow_layers = |source: &ParticleEmitter| {
+            if source.layers & layer_mask != 0 {
+                layer_mask
+            } else {
+                source.layers
+            }
+        };
         let selected: Vec<_> = draw
             .affectors
             .iter()
+            .filter(|affector| affector.visible_in(geometry))
             .filter(|affector| {
                 draw.emitters
                     .iter()
                     .any(|(emitter, sample, _)| matches(affector, emitter, sample))
+                    || draw.followers.iter().any(|(source, _, _)| {
+                        affector.matches_emitter(source, follow_layers(source))
+                    })
             })
+            .take(MAX_PARTICLE_AFFECTORS)
             .collect();
         let follows: Vec<_> = draw
             .followers
             .iter()
             .enumerate()
             .map(|(slot, (source, plan, surface_directions))| {
-                let layers = if source.layers & layer_mask != 0 {
-                    layer_mask
-                } else {
-                    source.layers
-                };
-                let fields: Vec<_> = draw
-                    .affectors
+                let layers = follow_layers(source);
+                let fields: Vec<_> = selected
                     .iter()
+                    .copied()
                     .filter(|affector| affector.matches_emitter(source, layers))
                     .collect();
                 let origins = self.prepare_follow(
@@ -1138,7 +1242,7 @@ impl ParticlePipelines {
                     .or_insert_with(|| {
                         self.sprite_lights.get(
                             device,
-                            LightSet::for_particles(draw.node, lights, layers),
+                            LightSet::for_particles(draw.node, lights, geometry, layers),
                             [0; MAX_SCENE_LIGHTS],
                         )
                     })
@@ -1387,7 +1491,7 @@ impl ParticlePipelines {
     pub fn draw(
         &mut self,
         device: &wgpu::Device,
-        pass: &mut wgpu::RenderPass<'_>,
+        pass: &mut RecordedRenderPass<'_>,
         batches: &[GpuParticleBatch],
         output: ColorOutput,
         (weighted, linked): (

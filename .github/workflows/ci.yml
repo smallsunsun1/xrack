@@ -162,6 +162,7 @@ jobs:
           //tests:mlir_filecheck_test //tests:mlir_lsp_test //tests:ui_log_test //tests:interpreter_parity_test
           //tests:ui_scenario_test //tests:ui_interaction_test //tests:ui_replay_test
           //tests:ui_motion_timeline_test
+          //tests:declarative_ui_cli_test //tests:declarative_ui_aot_test
           //crates/xrack-interpreter:interpreter_test
           //crates/xrack-preview:preview_test //crates/xrack-lsp:xrack_lsp_test
           //crates/xrack-parser:parser_test //crates/xrack-runtime:property_test
@@ -221,7 +222,9 @@ jobs:
           package-manager-cache: false
       - name: Test the VS Code preview
         if: env.PACKAGE_VSIX == 'true'
-        run: node --test crates/xrack-lsp/vscode/preview-queue.test.js crates/xrack-lsp/vscode/preview.test.js
+        run: >-
+          node --test crates/xrack-lsp/vscode/debugger.test.js
+          crates/xrack-lsp/vscode/preview-queue.test.js crates/xrack-lsp/vscode/preview.test.js
       - name: Package and smoke-test the native VSIX
         if: env.PACKAGE_VSIX == 'true'
         run: >-

@@ -939,6 +939,17 @@ class BindingTest(unittest.TestCase):
             assert isinstance(sample, xrack.RenderStats3D)
             self.assertFalse(sample.valid)
             self.assertFalse(sample.gpu_valid)
+            self.assertFalse(sample.commands_complete)
+            self.assertFalse(sample.allocator_available)
+            self.assertEqual(sample.cached_mesh_bytes, 0)
+            self.assertEqual(sample.graphics_backend, "")
+            self.assertEqual(sample.resource_frame, 0)
+            self.assertFalse(sample.frame_timing_valid)
+            self.assertFalse(sample.presentation_timing_valid)
+            self.assertEqual(sample.frames_per_second, 0)
+            self.assertEqual(sample.presentation_frame, 0)
+            self.assertEqual(sample.draw_vertex_references, 0)
+            self.assertEqual(sample.compute_dispatches, 0)
             self.assertEqual(sample.mesh_draws, 0)
 
     def test_native_value_round_trip(self) -> None:

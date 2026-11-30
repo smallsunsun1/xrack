@@ -333,7 +333,10 @@ impl GeometryOutput {
         matches!(self, Self::Combined(..))
     }
 
-    fn geometry_targets(self, writes: wgpu::ColorWrites) -> [Option<wgpu::ColorTargetState>; 4] {
+    pub(super) fn geometry_targets(
+        self,
+        writes: wgpu::ColorWrites,
+    ) -> [Option<wgpu::ColorTargetState>; 4] {
         NAMED_GEOMETRY_ATTACHMENTS.map(|attachment| {
             self.has_attachment(attachment)
                 .then(|| wgpu::ColorTargetState {
@@ -351,7 +354,10 @@ impl GeometryOutput {
         }
     }
 
-    fn data_targets(self, writes: wgpu::ColorWrites) -> [Option<wgpu::ColorTargetState>; 3] {
+    pub(super) fn data_targets(
+        self,
+        writes: wgpu::ColorWrites,
+    ) -> [Option<wgpu::ColorTargetState>; 3] {
         self.data_formats().map(|format| {
             format.map(|format| wgpu::ColorTargetState {
                 format,
@@ -1930,6 +1936,25 @@ impl Pipelines {
 
     pub(super) fn material_shader_builds(&self) -> u64 {
         self.custom.builds
+    }
+
+    pub(super) fn cached_draw_pipelines(&self) -> usize {
+        self.variants
+            .iter()
+            .flatten()
+            .chain(self.weighted.iter().flatten())
+            .chain(self.skybox.iter())
+            .flatten()
+            .chain(self.skybox_formats.values())
+            .chain(self.specialized.values())
+            .chain(
+                self.custom
+                    .programs
+                    .iter()
+                    .flat_map(|program| program.pipelines.values()),
+            )
+            .collect::<std::collections::HashSet<_>>()
+            .len()
     }
 
     pub(super) fn skybox(

@@ -1,15 +1,9 @@
-//! Mesh variants and their shared draw and spatial queries.
+//! Mesh variants, identity, and imported node catalogs.
 
-use super::{MeshData, MeshTangent};
-use crate::scene3d::{
-    mesh::{
-        indices::MeshDrawIndices,
-        material::{MeshPart, MeshTopology},
-        nodes::MeshNodeCatalog,
-    },
-    pick::{MIN_BVH_TRIANGLES, PickTree},
-};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
+
+use super::MeshData;
+use crate::scene3d::mesh::nodes::MeshNodeCatalog;
 
 #[derive(Clone, Debug)]
 pub enum Mesh3D {
@@ -43,117 +37,6 @@ impl PartialEq for Mesh3D {
 }
 
 impl Mesh3D {
-    pub fn parts(&self) -> &[MeshPart] {
-        match self {
-            Self::Imported(mesh) => &mesh.parts,
-            _ => &[],
-        }
-    }
-
-    pub(in crate::scene3d) fn raster_size(&self) -> f32 {
-        match self {
-            Self::Imported(mesh) => mesh.raster_size,
-            _ => 0.0,
-        }
-    }
-
-    pub(in crate::scene3d) fn raster_tree(
-        &self,
-    ) -> Option<&crate::scene3d::screen_pick::RasterTree> {
-        let Self::Imported(mesh) = self else {
-            return None;
-        };
-        if mesh.raster_size == 0.0 || mesh.vertices.len() < MIN_BVH_TRIANGLES {
-            return None;
-        }
-        Some(mesh.raster_tree.get_or_init(|| {
-            Arc::new(crate::scene3d::screen_pick::RasterTree::new(
-                &mesh.vertices,
-                &mesh.parts,
-            ))
-        }))
-    }
-
-    pub(in crate::scene3d) fn has_triangle_surface(&self) -> bool {
-        !matches!(self, Self::Imported(mesh)
-            if !mesh.parts.iter().any(|part| part.topology == MeshTopology::Triangles))
-    }
-
-    pub(in crate::scene3d) fn triangle_at(&self, vertex: usize) -> &[super::MeshVertex; 3] {
-        &self.vertices()[vertex..].as_chunks::<3>().0[0]
-    }
-
-    /// Prepare reusable draw indices without changing the triangle data used for picking.
-    #[doc(hidden)]
-    pub fn draw_indices(&self) -> Option<&MeshDrawIndices> {
-        if self.model_blend().is_some() {
-            return None;
-        }
-        static SPHERE: OnceLock<Option<MeshDrawIndices>> = OnceLock::new();
-        let slot = match self {
-            Self::Sphere => &SPHERE,
-            Self::Imported(mesh) => mesh.streams.draw_indices.as_deref()?,
-            Self::Box => return None,
-        };
-        slot.get_or_init(|| {
-            MeshDrawIndices::prepare(
-                self.vertices(),
-                self.tangents(),
-                self.binormals(),
-                self.lightmap_uvs(),
-                self.influences(),
-                self.morph_geometry(),
-            )
-        })
-        .as_ref()
-    }
-
-    pub fn tangents(&self) -> &[[i16; 4]] {
-        match self {
-            Self::Imported(mesh) => &mesh.tangents,
-            _ => &[],
-        }
-    }
-
-    /// Independent bitangents for baked geometry with an authored tangent frame.
-    #[doc(hidden)]
-    pub fn binormals(&self) -> &[MeshTangent] {
-        match self {
-            Self::Imported(mesh) => &mesh.binormals,
-            _ => &[],
-        }
-    }
-
-    pub(in crate::scene3d) fn pick_tree(&self) -> Option<&PickTree> {
-        if self.model_blend().is_some() {
-            return None;
-        }
-        match self {
-            Self::Imported(mesh)
-                if mesh.vertices.len() / 3 >= MIN_BVH_TRIANGLES && self.has_triangle_surface() =>
-            {
-                Some(mesh.pick_tree())
-            }
-            Self::Sphere => {
-                static TREE: OnceLock<PickTree> = OnceLock::new();
-                Some(TREE.get_or_init(|| {
-                    let vertices = self.vertices();
-                    PickTree::new(
-                        vertices,
-                        &[MeshPart {
-                            lighting: Default::default(),
-                            topology: MeshTopology::Triangles,
-                            vertices: 0..vertices.len(),
-                            material: 0,
-                            volume_inverse: None,
-                        }],
-                    )
-                }))
-            }
-            _ => None,
-        }
-    }
-
     #[doc(hidden)]
     pub fn with_node_catalog(mut self, catalog: Arc<MeshNodeCatalog>) -> Self {
         if let Self::Imported(data) = &mut self {
@@ -175,19 +58,6 @@ impl Mesh3D {
         match self {
             Self::Imported(data) => data.node_catalog.as_deref(),
             _ => None,
-        }
-    }
-
-    pub(crate) fn bounds(&self) -> ([f32; 3], [f32; 3]) {
-        match self {
-            Self::Box => ([-0.5; 3], [0.5; 3]),
-            Self::Sphere => ([-1.0; 3], [1.0; 3]),
-            Self::Imported(mesh) => {
-                let rest = (mesh.min, mesh.max);
-                mesh.model_blend
-                    .as_deref()
-                    .map_or(rest, |pose| pose.bounds(rest))
-            }
         }
     }
 }
