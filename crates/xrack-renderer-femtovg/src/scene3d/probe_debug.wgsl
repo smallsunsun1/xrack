@@ -27,6 +27,9 @@ fn vertex(
     @location(0) minimum: vec3<f32>,
     @location(1) maximum: vec3<f32>,
     @location(2) capture_origin: vec3<f32>,
+    @location(3) x: vec4<f32>,
+    @location(4) y: vec4<f32>,
+    @location(5) z: vec4<f32>,
 ) -> LineVertex {
     var position: vec3<f32>;
     let marker = index >= 24u;
@@ -35,11 +38,13 @@ fn vertex(
         let extent = maximum - minimum;
         let radius = min(extent.x, min(extent.y, extent.z)) / 16.0;
         let direction = vec3(f32(axis == 0u), f32(axis == 1u), f32(axis == 2u));
-        position = capture_origin + direction * select(-radius, radius, index % 2u == 1u);
+        let offset = vec4(direction * select(-radius, radius, index % 2u == 1u), 0.0);
+        position = capture_origin + vec3(dot(x, offset), dot(y, offset), dot(z, offset));
     } else {
         let corner = EDGES[index];
-        position = select(minimum, maximum, vec3(
-            (corner & 1u) != 0u, (corner & 2u) != 0u, (corner & 4u) != 0u));
+        let local = vec4(select(minimum, maximum, vec3(
+            (corner & 1u) != 0u, (corner & 2u) != 0u, (corner & 4u) != 0u)), 1.0);
+        position = vec3(dot(x, local), dot(y, local), dot(z, local));
     }
     let world = vec4(position, 1.0);
     return LineVertex(vec4(dot(camera.clip[0], world), dot(camera.clip[1], world),

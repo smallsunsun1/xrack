@@ -263,7 +263,7 @@ impl InstanceBuffers {
         set: &Arc<InstanceSet>,
         visibility: &Arc<SceneVisibility>,
         objects: &[SceneObject],
-        include_blended: bool,
+        (include_blended, allow_compaction): (bool, bool),
         (probes, lightmaps): (Option<Arc<[u8]>>, bool),
     ) -> Option<Arc<ColorPlan>> {
         let lightmaps = lightmaps && set.lightmap_parameters.is_some();
@@ -276,6 +276,7 @@ impl InstanceBuffers {
             plan.source.as_ptr() == Arc::as_ptr(set)
                 && plan.visibility == *visibility
                 && plan.include_blended == include_blended
+                && plan.allow_compaction == allow_compaction
                 && plan.probes == probes
                 && plan.lightmaps == lightmaps
         });
@@ -287,7 +288,7 @@ impl InstanceBuffers {
                     set,
                     visibility,
                     objects,
-                    include_blended,
+                    (include_blended, allow_compaction),
                     (probes, lightmaps),
                     |rows, data_rows| {
                         let previous = self
@@ -512,6 +513,7 @@ pub(super) struct ColorPlan {
     source: Weak<InstanceSet>,
     visibility: Arc<SceneVisibility>,
     include_blended: bool,
+    allow_compaction: bool,
     probes: Option<Arc<[u8]>>,
     lightmaps: bool,
     pub compact_lightmaps: Option<wgpu::Buffer>,
@@ -534,7 +536,7 @@ impl ColorPlan {
         set: &Arc<InstanceSet>,
         visibility: &Arc<SceneVisibility>,
         objects: &[SceneObject],
-        include_blended: bool,
+        (include_blended, allow_compaction): (bool, bool),
         (probes, lightmaps): (Option<Arc<[u8]>>, bool),
         upload: impl FnOnce(&[InstanceVertex], Vec<[f32; 4]>) -> (wgpu::Buffer, Option<InstanceData>),
     ) -> Self {
@@ -568,6 +570,16 @@ impl ColorPlan {
                 });
                 continue;
             };
+            if !allow_compaction {
+                draws.extend([first, second].into_iter().chain(ranges).map(|instances| {
+                    ColorDraw {
+                        source: instances.start,
+                        instances,
+                        compacted: false,
+                    }
+                }));
+                continue;
+            }
             // A fragmented run still needs one draw. Copy just its visible
             // instance rows into a separate buffer used by the color pass.
             let start = compact_rows.len() as u32;
@@ -600,6 +612,7 @@ impl ColorPlan {
             source: Arc::downgrade(set),
             visibility: visibility.clone(),
             include_blended,
+            allow_compaction,
             probes,
             lightmaps,
             compact_lightmaps: (!packed_lightmaps.is_empty()).then(|| {

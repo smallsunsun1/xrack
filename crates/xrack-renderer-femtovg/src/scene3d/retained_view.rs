@@ -146,7 +146,7 @@ pub(crate) fn viewport_format(device: &wgpu::Device, node: &Node) -> wgpu::Textu
 
 #[derive(PartialEq)]
 pub(crate) struct ViewInputs {
-    pub reflections: [u64; 8],
+    pub reflections: Vec<((usize, u64), u64)>,
     pub items: ItemTextureVersions,
     pub extensions: ExtensionVersions,
     /// A change of automatic camera is a cut, even when the camera string stays empty.
@@ -170,21 +170,22 @@ impl Sampling {
             Some(samples @ (2 | 4 | 8)) => samples as u8,
             _ => 0,
         };
-        let temporal =
-            if node.boolean("temporal-aa", false) && !node.boolean("multisampling", false) {
-                let strength = node
-                    .float("temporal-aa-strength")
-                    .unwrap_or(0.3)
-                    .clamp(0.0, 1.0);
-                (strength > 0.0).then(|| TemporalSettings {
-                    strength,
-                    motion_vectors: node
-                        .text("temporal-aa-mode")
-                        .is_some_and(|mode| mode == "motion-vectors"),
-                })
-            } else {
-                None
-            };
+        let temporal = if node.boolean("temporal-aa", false)
+            && !super::multisampling::SampleCount::requested(node).multisampled()
+        {
+            let strength = node
+                .float("temporal-aa-strength")
+                .unwrap_or(0.3)
+                .clamp(0.0, 1.0);
+            (strength > 0.0).then(|| TemporalSettings {
+                strength,
+                motion_vectors: node
+                    .text("temporal-aa-mode")
+                    .is_some_and(|mode| mode == "motion-vectors"),
+            })
+        } else {
+            None
+        };
         Self {
             progressive: if temporal.is_some_and(|settings| settings.motion_vectors) {
                 0
@@ -488,6 +489,7 @@ impl Entry {
                 "scene-hdr",
                 "scene-background",
                 "render-extensions",
+                "render-models",
                 "render-extension-revision",
                 "scene-grid",
                 "scene-color-capture",

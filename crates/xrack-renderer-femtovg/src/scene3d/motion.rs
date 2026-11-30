@@ -287,7 +287,7 @@ impl MotionPass {
                         encoder.set_bind_group(0, &globals, &[offset]);
                         active_parameters = offset;
                     }
-                    encoder.set_bind_group(1, &part.material.base, &[]);
+                    part.material.base.bind(&mut encoder);
                     for range in draws.visibility.runs(batch.clone()) {
                         mesh.draw_range(&mut encoder, part.vertices.clone(), range);
                         count += 1;

@@ -9,8 +9,8 @@ use crate::{
     Quaternion3D, RecordList, RotationTrack3D, Value, VecModel,
     scene3d::camera::{CameraMatrixCache, SceneCameraSettings},
     scene3d::hierarchy::{
-        FragmentPlacementRow, RepeatProjectionCache, SceneModel, SceneNode, prepare_model,
-        prepare_record_scene, rest_mesh_objects,
+        FragmentPlacementRow, RepeatProjectionCache, SceneModel, SceneNode, ScenePreparation,
+        prepare_model, prepare_record_scene, rest_mesh_objects,
     },
     scene3d::instance_table::{InstanceTable3D, InstanceTableRow},
     scene3d::mesh::animation::{AnimatedMesh, MeshAsset},
@@ -31,7 +31,7 @@ struct Projection {
     revision: u64,
     schema: Box<str>,
     renderables: bool,
-    retain_fragment: bool,
+    preparation: ScenePreparation,
     mesh_inputs: SceneMeshInputs,
     scene: Arc<SceneModel>,
 }
@@ -447,7 +447,7 @@ impl SceneProjectionCache {
         schema: &str,
         project: impl Fn(T, &SceneMeshInputs) -> Option<SceneNode>,
     ) -> Arc<SceneModel> {
-        self.project_nodes(model, schema, project, false)
+        self.project_nodes(model, schema, project, ScenePreparation::Geometry)
     }
 
     pub fn model_fragment<T: Clone>(
@@ -456,7 +456,16 @@ impl SceneProjectionCache {
         schema: &str,
         project: impl Fn(T, &SceneMeshInputs) -> Option<SceneNode>,
     ) -> Arc<SceneModel> {
-        self.project_nodes(model, schema, project, true)
+        self.project_nodes(model, schema, project, ScenePreparation::Fragment)
+    }
+
+    pub fn model_mountable<T: Clone>(
+        &self,
+        model: VecModel<T>,
+        schema: &str,
+        project: impl Fn(T, &SceneMeshInputs) -> Option<SceneNode>,
+    ) -> Arc<SceneModel> {
+        self.project_nodes(model, schema, project, ScenePreparation::Mountable)
     }
 
     fn project_nodes<T: Clone>(
@@ -464,18 +473,18 @@ impl SceneProjectionCache {
         model: VecModel<T>,
         schema: &str,
         project: impl Fn(T, &SceneMeshInputs) -> Option<SceneNode>,
-        retain_fragment: bool,
+        preparation: ScenePreparation,
     ) -> Arc<SceneModel> {
         self.get(
             &model,
             schema,
-            (true, retain_fragment),
+            (true, preparation),
             |inputs, observe_rows| {
                 prepare_model(
                     &model,
                     |row| project(row, inputs),
                     true,
-                    (observe_rows, retain_fragment),
+                    (observe_rows, preparation),
                 )
             },
         )
@@ -487,14 +496,19 @@ impl SceneProjectionCache {
         schema: &str,
         project: impl Fn(T, &SceneMeshInputs) -> Option<SceneNode>,
     ) -> Arc<SceneModel> {
-        self.get(&model, schema, (false, false), |inputs, observe_rows| {
-            prepare_model(
-                &model,
-                |row| project(row, inputs),
-                false,
-                (observe_rows, false),
-            )
-        })
+        self.get(
+            &model,
+            schema,
+            (false, ScenePreparation::Geometry),
+            |inputs, observe_rows| {
+                prepare_model(
+                    &model,
+                    |row| project(row, inputs),
+                    false,
+                    (observe_rows, ScenePreparation::Geometry),
+                )
+            },
+        )
     }
 
     /// The interpreter passes its evaluated argument; other handles to a
@@ -511,16 +525,36 @@ impl SceneProjectionCache {
         text_fonts: super::SceneTextFonts<'_>,
         retain_fragment: bool,
     ) -> Arc<SceneModel> {
+        let preparation = if retain_fragment {
+            ScenePreparation::Fragment
+        } else {
+            ScenePreparation::Geometry
+        };
+        self.record_objects_as(model, imported, assets, text_fonts, preparation)
+    }
+
+    pub fn record_objects_as(
+        &self,
+        model: &RecordList,
+        imported: impl Fn(&str) -> Option<MeshAsset>,
+        assets: (
+            impl Fn(&str) -> Option<TextureAsset3D>,
+            impl Fn(&str) -> Option<Arc<str>>,
+            impl Fn(&str) -> Option<Arc<super::EnvironmentProbe>>,
+        ),
+        text_fonts: super::SceneTextFonts<'_>,
+        preparation: ScenePreparation,
+    ) -> Arc<SceneModel> {
         self.get(
             model.model(),
             model.name(),
-            (true, retain_fragment),
+            (true, preparation),
             |inputs, observe_rows| {
                 prepare_record_scene(
                     model,
                     imported,
                     assets,
-                    (true, observe_rows, retain_fragment),
+                    (true, observe_rows, preparation),
                     inputs,
                     &self.camera_matrices,
                     text_fonts,
@@ -537,13 +571,13 @@ impl SceneProjectionCache {
         self.get(
             model.model(),
             model.name(),
-            (false, false),
+            (false, ScenePreparation::Geometry),
             |inputs, observe_rows| {
                 prepare_record_scene(
                     model,
                     imported,
                     (|_| None, |_| None, |_| None),
-                    (false, observe_rows, false),
+                    (false, observe_rows, ScenePreparation::Geometry),
                     inputs,
                     &self.camera_matrices,
                     Default::default(),
@@ -556,7 +590,7 @@ impl SceneProjectionCache {
         &self,
         model: &VecModel<T>,
         schema: &str,
-        (renderables, retain_fragment): (bool, bool),
+        (renderables, preparation): (bool, ScenePreparation),
         build: impl FnOnce(&SceneMeshInputs, bool) -> Arc<SceneModel>,
     ) -> Arc<SceneModel> {
         if !model.is_shared() {
@@ -580,7 +614,9 @@ impl SceneProjectionCache {
                     && projection.revision == revision
                     && projection.schema.as_ref() == schema
                     && (projection.renderables || !renderables)
-                    && projection.retain_fragment == retain_fragment
+                    && (projection.preparation == preparation
+                        || (preparation == ScenePreparation::Geometry
+                            && projection.preparation == ScenePreparation::Mountable))
                     && projection.mesh_inputs.current()
             });
             if let Some(projection) = existing.and_then(|index| projections.remove(index)) {
@@ -602,7 +638,9 @@ impl SceneProjectionCache {
             projections.retain(|projection| {
                 projection.source != source
                     || projection.schema.as_ref() != schema
-                    || projection.retain_fragment != retain_fragment
+                    || (projection.preparation != preparation
+                        && !(preparation == ScenePreparation::Mountable
+                            && projection.preparation == ScenePreparation::Geometry))
                     || (projection.revision == revision && projection.renderables && !renderables)
             });
             projections.truncate(CAPACITY - 1);
@@ -611,7 +649,7 @@ impl SceneProjectionCache {
                 revision,
                 schema: schema.into(),
                 renderables,
-                retain_fragment,
+                preparation,
                 mesh_inputs,
                 scene: scene.clone(),
             });

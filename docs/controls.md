@@ -305,7 +305,7 @@ panel := Loader {
 }
 ```
 
-外部来源始终异步读取，`status` 从 `"loading"` 转为 `"ready"` 或 `"error"`。切换来源和关闭 Loader 会丢弃过期结果。本地文件可使用相对导入，HTTP(S) 来源使用独立文件，下载需要 `curl`。Rust AOT 程序用 `xrack/interpreter` 启用外部来源支持。`xrack::run` 和 `xrack::run_desktop` 会安装解释器加载器，自定义宿主可调用 `xrack::interpreter::install_external_loader()`。
+外部来源在后台读取、解析与优化，本地依赖和静态资源也在后台准备。UI 线程接收已准备的 MLIR 与资源，再按帧预算创建组件。`status` 从 `"loading"` 转为 `"ready"` 或 `"error"`。切换来源或关闭 Loader 时丢弃过期结果，并释放尚未发布的组件。本地文件可使用相对导入，HTTP(S) 来源使用独立文件，下载需要 `curl`。Rust AOT 程序用 `xrack/interpreter` 启用外部来源支持。`xrack::run` 和 `xrack::run_desktop` 会安装解释器加载器，自定义宿主可调用 `xrack::interpreter::install_external_loader()`。
 
 ## 动态组件容器
 
@@ -1526,6 +1526,10 @@ struct Palette {
 
 `@texture-url("models/tile.png")` 生成 3D 贴图资源键。支持 PNG、JPEG 和静态 WebP，路径相对声明所在的 `.xr` 文件。Bazel 用 `xr_ui_library(assets = [...])` 声明资源。AOT 会嵌入预处理的像素和 mip 层，解释器也在加载场景资源时完成同样的处理。底色、发光和高光颜色作为 sRGB 采样，其余贴图作为线性数据采样。
 
+也可以用六张独立图片组成同一张立方体贴图。`@texture-url("sky_%p.png")` 将 `%p` 依次替换为 `posx`、`negx`、`posy`、`negy`、`posz`、`negz`。文件名不规则时，可以用 `@texture-url("right.png;left.png;top.png;bottom.png;front.png;back.png")` 按相同面序列出六个路径。六面必须是等尺寸正方形，图像行从上到下。支持 PNG、JPEG、静态 WebP 和 Radiance HDR。普通图像的 RGB 转为线性光，HDR 保留原始线性值。六张图片默认只提供基础层。可写 `@texture-url("sky_%p.png", generate-mipmaps)` 在线性光下生成完整 mip 链。过滤会合并相邻面边缘和角上的采样，透明区域按 alpha 加权。这个选项也可用于仅有基础层的 KTX／KTX2 立方体，文件已有 mip 时保留原样。生成的是常规缩小采样层，物理粗糙度预过滤仍可通过文件自带的 mip 提供。
+
+路径以其声明的 `.xr` 文件为基准。在 Bazel 的 `assets` 中分别声明六个文件。同组六面的两种写法共用一张纹理。VS Code 会补全完整的 `%p` 文件组，显式列表可逐面跳转，`%p` 跳到正 X 面。 [六面反射示例](../examples/puzzle3d/reflection_cubemap.xr)
+
 `@texture-url("models/tile.ktx2")` 也接受带原生 GPU 压缩块的二维贴图。支持 BC1、BC2、BC3、BC4、BC5、BC7 的非有符号 LDR 格式，以及 ETC2 RGB/RGB-A1/RGBA8 和 ASTC LDR。容器使用原始块或 ZLIB，二维坐标沿右、下方向，Alpha 保持直通。作者提供的 mip 层会原样保留，设置 `mip-filter: "nearest"` 或 `"linear"` 后可用于缩小采样。
 
 AOT 嵌入校验后的压缩块。设备支持对应格式和块对齐条件时直接上传压缩数据，其他设备按需解码成 RGBA。需要访问像素的功能（例如 CPU 射线拾取的透明度采样）也可按需读取解码结果。常规材质贴图与着色器输入共用上传缓存。 [压缩贴图示例](../examples/puzzle3d/block_textures.xr) · [KTX2 规范](https://registry.khronos.org/KTX/specs/2.0/ktxspec.v2.html)
@@ -1840,13 +1844,64 @@ property <scenemodel3d> placed-doors <- Scene3D.repeat-rows(root.door, root.door
 
 缺省使用摆放模型的行身份。对同一模型插入、编辑和重排行时，剩余子树的节点引用仍能解析。如果声明 `key: string`，则用键标识子树，整表替换时也能用同一个键恢复引用。跳过停用、变换无效、键为空或超长的行。多个有效行使用同一个键时，这些行都跳过。共享模型的快照和子树模板都相同时，直接复用准备好的场景。同一个模型修订后，运行时校验各行，复用键和变换相同的子树，并按当前模型顺序组合场景。
 
+#### Loader3D 子场景加载
+
+`Loader3D` 在宿主帧中构造和卸载组件，其子组件的 2D 根节点不占用布局。声明式候选需要公开的 `scenemodel3d` 属性 `scene`。加载器默认把子场景挂在原点，并按本次挂载隔离节点引用。`position`（`point3d`）、`orientation`（`quaternion3d`）、`scale`（`vector3d`）和 `pivot`（`point3d`）可移动、旋转或缩放子场景。变换可用于片段以及从场景记录准备的快照。修改变换会更新当前挂载，保留子组件实例。把只读的 `scene-model` 绑定到视口和空间查询即可共享同一个结果。
+
+```xr
+room := Loader3D {
+    active <- root.show-room;
+    asynchronous: true;
+    Room {}
+}
+SceneView3D { model <- room.scene-model; }
+```
+
+多个候选用 `source` 选择具名组件。没有声明候选时，可以用 `source-url` 通过解释器加载文件或 URL 中导出的组件。URL 读取、编译与静态资源准备在后台执行，UI 线程按帧预算创建组件。加载器通过 `status` 提供 `null`、`loading`、`ready` 和 `error`。只读的 `progress` 范围为 0 到 1，已知总长度的外部资源在读取中报告实际进度。总长度未知或加载声明式候选时，准备完毕前保持为 0，进入 `ready` 时为 1。等待或停用时输出空场景。切换来源会取消旧请求，`loaded()` 只在当前实例提交后触发一次。打开示例进行预览时可选择 `Loader3DDemo`。[完整示例](../examples/puzzle3d/loader3d.xr)
+
+`room.item()` 返回当前挂载候选的类型化句柄。声明了不同组件类型时，在 `item("Room")` 中写明候选的组件类型名。候选仍在构造、已停用或当前组件类型不符时，返回空句柄。可用 `is-mounted(handle)` 检查句柄，`get(handle, "property", fallback)` 读取公开属性，`set(handle, "property", value)` 写入公开输入，`call(handle, "callback", ...)` 调用回调。带返回值的回调在实参前传同类型默认值。`set` 和 `call` 只能在允许副作用的回调中执行。
+
+句柄属于一次具体挂载。切换来源会立即禁用对旧候选的访问，重新挂载同类型组件也会得到新句柄。移动当前场景或更新它的绑定时继续使用原句柄。外部 URL 组件的 Rust 或解释器宿主可沿用 `loader_item` 访问实例。
+
+#### Repeater3D 组件委托
+
+`Repeater3D` 接收一个带 `for` 的匿名组件委托。委托声明公开的 `scenemodel3d` 属性 `scene`，可以绑定到 `Scene3D.fragment(...)`。每个模型行拥有独立的组件实例，普通属性绑定可读行值和索引。重复器自身不占用 2D 布局，`scene-model` 是可绑定到视口和空间查询的只读场景。首次读取时才创建委托，最多物化 4096 行。
+
+`for entry[index] in root.table` 也可直接读取 `instancetable3d`。每个委托的 `scene` 在组合前自动应用该行的完整仿射变换，包括平移、旋转、缩放和镜像。委托可以用 `entry.color`、`entry.origin`、`entry.axis-x` 和 `entry.data-x` 等 `instance3d` 字段为自身绑定颜色、数据或交互行为。实例表不可通过行绑定写回。重新设置内容不同的表会卸载旧委托、建立新委托并更新句柄。场景导出与实例表保持稳定时会复用准备好的场景。 [实例表示例](../examples/puzzle3d/instance_repeater.xr)
+
+
+```xr
+exhibits-3d := Repeater3D {
+    for exhibit in root.exhibits: Exhibit {
+        place-x <- exhibit.x;
+        shape <- exhibit.shape;
+        tint <- exhibit.tint;
+    }
+}
+SceneView3D { model <- exhibits-3d.scene-model; }
+```
+
+组件跟随模型行身份。移动行时复用委托，场景按新顺序组合。移除行会释放对应委托和挂载结果。通过 `Scene3D.fragment` 导出的子树按委托隔离节点引用，重排后仍可用 `Scene3D.resolve-node` 查到新行号。 [完整示例](../examples/puzzle3d/repeater3d.xr)
+
+`count` 返回模型行数，委托会在首次读取场景时按需创建。`object-at(index)` 使用从零开始的索引，返回委托组件对应的 `组件名Handle`。越界或委托尚未创建时，返回无效句柄，可用 `is-mounted(handle)` 检查。保存的句柄跟随原模型行，重排后仍能访问原委托，即使同一索引已换成别的组件。删除行会使句柄失效。
+
+`get(handle, "property", fallback)` 读取公开属性，无效句柄返回默认值。`set(handle, "property", value)` 写入 `in` 或 `in-out` 属性并返回是否成功。`call(handle, "callback", args...)` 调用委托回调，有返回值的回调在参数前传同类型的默认值。这些操作共用类型检查，`set` 与 `call` 只能从允许副作用的回调中执行。
+
+`delegate-model-access` 可设为 `"read-write"`（默认）或 `"read-only"`，也可以绑定一个会变化的字符串。委托在 `in-out` 输入上用 `size-factor <-> exhibit.size-factor` 显式连接模型字段。模型可写时，读写模式允许宿主用 `set` 或委托回调修改这个输入，再按行身份写回模型。只读模式继续更新委托的读取值，并阻止写回。通过句柄写入关联模型的输入时，`set` 返回 `false`。运行时传入其他字符串也会阻止写回。`<-` 单向绑定和委托自身的独立属性沿用原有规则。
+
+`object-added(index, item)` 在新委托的场景提交后触发，传入当前索引和类型化句柄。`object-removed(index, item)` 使用委托上次提交时的索引；回调期间可以读取原委托的属性和最近一次同步的模型字段值。移除的委托停止写回模型，回调结束后句柄失效。仅重排行时，索引跟随模型更新，两个信号都不会触发。如果回调改变模型，宿主会先提交更新后的场景，再继续派发。已经移除且尚未收到新增通知的委托会跳过。
+
+#### 视口图层与采样
+
 模型、灯光和探针记录可声明 `layers: int`，默认 `1`。这是一个 64 位掩码，`1` 和 `2` 代表前两层，`3` 同时包含它们，`-1` 表示全部位。对象各自设置层，父子关系仍负责变换和整体显隐。具名相机使用所在记录的 `layers`，绕视相机默认用第一层。`SceneView3D.layer-mask: int` 可为当前视口覆盖相机掩码。
 
 视口会绘制与掩码有交集的对象，并从同一集合取阴影投射体及接收体。显式和导入的灯光也按视口掩码筛选。反射探针从模型和视口的共同层中匹配。拾取函数 `pick`、`hit`、`hit-all` 和具名相机版本都接受可选的尾部 `layer-mask` 参数。需要与视口覆盖值一致时传入同一绑定。`ray-hit` 和 `ray-hit-all` 也接受该参数，省略时使用第一层。
 
 两个视口可以对同一模型使用不同掩码。掩码筛选保留原有模型行和 GPU 实例索引，与视锥裁剪共同缩小绘制集合。变化量可通过 `Renderer::scene_draw_stats().layer_filtered_instances` 查看。 [多视口内容层示例](../examples/puzzle3d/content_layers.xr)
 
-`multisampling: true;` 为当前视口启用 4× MSAA，默认关闭。它平滑三角形轮廓，场景仍用同一组绘制调用。普通视口解析到 2D 合成用的纹理，HDR 视口先解析再做色调映射。阴影图和视口外的 2D 控件沿用各自的采样方式。重复渲染会复用同尺寸的采样附件，`Renderer::scene_draw_stats()` 的 `multisample_resolves` 记录累计解析次数。
+`multisample-count` 为 `SceneView3D` 请求 MSAA 采样数，类型为 `int`。可选 2、4 或 8，设置为 1 可显式关闭。省略或传入其他数值时，`multisampling: true;` 请求 4×，默认单采样。当前 GPU 的颜色、深度或效果附件不支持所请求的档位时，使用不超过请求值的最高可用档位。用预览的视口统计 `samples` 或 Rust 的 `Renderer::scene_draw_stats().last_sample_count` 查看实际样本数。
+
+MSAA 平滑三角形轮廓，场景沿用同一组绘制调用。HDR 视口先解析再做色调映射，开启屏幕空间反射、全局光照或透明合成时，各通道沿用选定的采样数。阴影图和视口外的 2D 控件沿用各自的采样方式。同尺寸同采样数的附件可以复用，`multisample_resolves` 记录累计解析次数。 [屏幕反射示例](../examples/puzzle3d/screen_reflections.xr)
 
 `texture-width` 和 `texture-height` 可分别指定 3D 画幅离屏纹理的物理像素数，类型为 `int`。默认 0，非正值都按自动处理。自动轴跟随画幅的逻辑尺寸、DPI 和画布缩放。`render-scale` 只作用于自动轴，默认 1，范围为 0.125 到 1。例如两轴都自动时设为 `0.5`，光栅面积约为原先的四分之一。设定的纹理尺寸会受设备最大纹理尺寸和额外像素预算限制。
 
@@ -1876,6 +1931,47 @@ SceneView3D {
 
 扩展在注册时用 `needs_depth()` 请求保留主场景深度。`begin_color_pass()` 使用预乘颜色附件并限制在视口裁剪范围内。单采样深度可作为只读附件，用与相机一致的深度方向进行测试。启用 MSAA 时，扩展仍写入解析后的颜色，并可通过 `texture_depth_multisampled_2d` 读取深度样本。绘制回调可按上报的格式和采样状态缓存 GPU 管线。准备失败的扩展会跳过当帧绘制，错误通过 `tracing` 记录。
 
+扩展可用 `capture_inputs()` 声明它要采样的上游附件。在本视口内填写捕获名，跨视口使用 `capture:视口纹理源/捕获名/附件名`。构建帧时只调度被使用的捕获，按依赖顺序完成后将 GPU 纹理交给扩展。可用附件包括颜色、深度、法线、基础色、发光和自定义材质数据。命名深度是单采样 `R32Float`，可用 WGSL `textureLoad` 读取。
+
+```rust
+use xrack::renderer::{
+    SceneExtensionAttachment, SceneExtensionCaptureInput, SceneRenderExtension,
+};
+
+const DEPTH: SceneExtensionCaptureInput = SceneExtensionCaptureInput {
+    name: "capture:terrain-view/prepass/depth",
+    attachment: SceneExtensionAttachment::Depth,
+};
+
+struct TerrainOverlay;
+
+impl SceneRenderExtension for TerrainOverlay {
+    fn capture_inputs(&self) -> &'static [SceneExtensionCaptureInput] {
+        &[DEPTH]
+    }
+}
+```
+
+在 `prepare`、`render_pre_color` 或 `render` 中通过 `ctx.frame.capture(DEPTH)` 取用当帧资源。结果包含纹理视图、分配编号、内容版本和可用的生产相机逆投影矩阵。捕获关闭、资源超出预算或反馈边被移除时返回 `None`，扩展可以跳过这次工作或改用自己的替代资源。纹理由渲染器管理，扩展按当帧返回的视图绑定。上游内容变化会使依赖它的捕获和视口更新，其他缓存可以继续复用。 [命名附件原生扩展回归](../tests/custom_render_test.rs)
+
+主视口的扩展可在 `prepare` 中调用 `ctx.take_models(names, recursive)`，为自己的绘制接管指定模型。名称列表接受模型 ID 和稳定节点引用，`ctx.frame.model` 提供当前源场景。准备成功后，主通道的颜色绘制、深度预处理和阴影使用更新后的可见性掩码。可以用 `ctx.replace_models_with_capture(names, recursive, color, depth)` 同时指定替换纹理，由渲染器在主几何前合成。颜色和可选深度来自 `capture_inputs()` 声明的附件，深度须匹配主视口的相机投影。捕获缺失、深度投影不匹配或准备失败时，主通道继续绘制其原有模型。
+
+运行 `bazel run //examples/puzzle3d:play_capture_model_outline -- --native-route`，可通过 Rust 宿主扩展切换模型接管和深度共享。 [原生模型分流示例](../examples/puzzle3d/play_capture_model_outline.rs)
+
+在 `prepare` 中调用 `ctx.draw_opaque_models(names, recursive, state)`，可以在主颜色通道内重绘所选模型的不透明和 Alpha 裁切子网格。重绘安排在原生前置颜色回调之后、默认模型绘制之前，沿用视口模型筛选、图层、相机裁剪与当前 LOD。它复用引擎准备好的顶点、索引、实例、材质、蒙皮及形变。传入的 `CapturePipelineState` 可控制深度比较与写入、剔除、混合及颜色写入掩码。光栅模式和深度附件来自视口。同一次 `prepare` 可配合 `take_models` 完成接管，成功后两个请求一起生效。
+
+运行 `bazel run //examples/puzzle3d:play_capture_model_outline -- --native-redraw`，可以切换一个模型的直接重绘，并观察颜色写入掩码和深度写入对重叠区域的影响。 [原生直接重绘示例](../examples/puzzle3d/play_capture_model_outline.rs)
+
+`draw_opaque_models_with_material` 可为这次重绘指定 `SceneExtensionMaterial::new(SceneMaterial { ... })`。替换材质作用于选中的不透明和裁切子网格，并复用其几何、实例和形变。它覆盖实例的 RGB 调色，保留实例透明度，并按替换材质的设置采样顶点色、贴图与片元钩子。
+
+Rust 宿主可以用 `MaterialHooks::prepare` 准备片元代码。着色器读取的命名捕获须通过 `capture_inputs()` 声明，实时 2D 纹理使用视口已准备好的资源。缺失的命名捕获会使准备返回错误。保持同一个材质句柄时，渲染器可复用已有绑定，捕获内容原地更新后仍由同一绑定采样。运行 `bazel run //examples/puzzle3d:play_capture_model_outline -- --native-material` 可以切换材质重绘。 [原生材质示例](../examples/puzzle3d/play_capture_model_outline.rs)
+
+原生扩展也可以在具名捕获中复用网格。Rust 实现在 `draws_capture_models()` 返回 `true`，再在捕获记录的 `render-extensions` 中填入注册名。这样 `prepare` 可以用同一套 `draw_opaque_models`、`draw_opaque_models_with_material` 和 `take_models`，按捕获自己的相机、图层、模型筛选和 LOD 绘制。接管只影响当前通道。捕获的 `renderables: "none"` 可用来只绘制扩展提交的模型。
+
+当消费者读取捕获的颜色、深度、法线或材质附件时，渲染器按需分配并记录对应通道。兼容的几何附件共享一次准备和绘制。扩展也可以在 `supports_capture_mrt()` 返回 `true`，让设置了 `combine-attachments: true` 的捕获合并颜色和几何附件。此模式下，具名捕获只调用该扩展的 `prepare`，绘制请求须写入深度。准备逻辑应对合并和分开两种调度产生相同的模型绘制请求。捕获同时使用自定义颜色回调、存在通道依赖冲突或设备附件预算不足时，渲染器照常分开处理。
+
+切换相机时沿用已有网格和实例缓冲，稳定帧可以复用结果。运行 `bazel run //examples/puzzle3d:play_capture_model_outline -- --native-capture`，左侧显示颜色捕获，右侧检查其深度、法线和基础色。点击 **合并／分开** 可以切换调度，实际合并次数可通过 `Renderer::scene_draw_stats().scene_capture_mrt_passes` 查看。VS Code 独立预览显示同一组件的声明式场景。 [具名捕获示例](../examples/puzzle3d/native_capture_replay.xr)
+
 启用视口缓存时，干净帧直接复用上一张颜色纹理。宿主修改扩展数据后，可以在 UI 线程调用注册句柄的 `invalidate()`。原生宿主会唤醒使用该扩展的窗口，视口按各自依赖的扩展版本更新。短时间内的多次请求可以合并为一次宿主唤醒。安装和释放注册也会更新相关视口。自行驱动渲染器的宿主在下次绘制时读取新版本。绑定 `render-extension-revision: int` 也可以从界面状态触发重绘。 [GPU 扩展示例与双后端回归](../tests/custom_render_test.rs)
 
 原生动画可在 `prepare`、`render_pre_color` 或 `render` 中调用 `ctx.frame.request_redraw()`。提交当前帧后，宿主继续绘制发出请求的视口，其他缓存视口按原有条件复用纹理。只输出纹理的视口也可以为可见消费者续帧。动画每帧按需请求，结束时保留最后一帧的颜色结果。原生续帧会重新开始该视口的抗锯齿累积。
@@ -1884,7 +1980,7 @@ SceneView3D {
 
 该属性默认关闭。每个渲染器最多保留八张视口纹理，合计至多 32 MiB。可以通过 `Renderer::scene_draw_stats()` 的 `viewport_renders`、`viewport_cache_hits` 和 `viewport_cache_allocations` 分别查看渲染次数、缓存命中次数和缓存纹理分配次数。 [视口缓存示例](../examples/puzzle3d/viewport_cache.xr)
 
-`supersampling: 1.5;` 将视口的内部渲染长宽放大 1.5 倍，再按像素覆盖面积在线性颜色空间缩回窗口尺寸。范围为 1 到 2，默认 1。放大生效时使用单样本的高分辨率附件。设备纹理尺寸限制和额外约 420 万光栅像素的预算会降低实际倍率。如果尺寸无法放大，`multisampling` 仍可按设置启用。
+`supersampling: 1.5;` 将视口的内部渲染长宽放大 1.5 倍，再按像素覆盖面积在线性颜色空间缩回窗口尺寸。范围为 1 到 2，默认 1。放大生效时使用单样本的高分辨率附件。设备纹理尺寸限制和额外约 420 万光栅像素的预算会降低实际倍率。如果尺寸无法放大，MSAA 仍可按设置启用。
 
 `fxaa: true;` 在视口分辨率上检测颜色和透明覆盖率的阶梯边缘，沿边缘搜索端点，再用亚像素采样平滑轮廓。低对比度像素会提前退出。FXAA 可以接在 MSAA、超采样以及时间抗锯齿之后。普通 LDR 视口直接从渲染颜色进行一次过滤，HDR、LUT 和其他颜色调整在过滤前完成，8 位抖动在过滤后执行。浮点输出沿用原有精度。
 
@@ -1906,7 +2002,7 @@ SceneView3D {
 
 开启 `temporal-aa: true;` 后，视口在运动时交替偏移亚像素采样位置，并把当前帧与上一帧的原始场景颜色在线性空间等权混合。用 `temporal-aa-strength` 控制每轴偏移的像素量，默认 0.3，最大 1，非正值关闭时域滤波。画幅尺寸、具名相机、内容层、背景或环境切换会清掉历史。快速移动的物体可能残留一帧影像。
 
-视口停稳后补一帧消掉运动历史，随后复用结果。若同时设置 `progressive-aa`，停稳后直接开始渐进累积。开启 `multisampling` 时暂停时域滤波。时域采样发生在景深和超采样解析之后、色调映射之前。AOT 和解释器共享调度，保留的两个原始颜色纹理受视口缓存预算约束。 [运动对照示例](../examples/puzzle3d/temporal_aa.xr)
+视口停稳后补一帧消掉运动历史，随后复用结果。若同时设置 `progressive-aa`，停稳后直接开始渐进累积。请求多采样时暂停时域滤波。时域采样发生在景深和超采样解析之后、色调映射之前。AOT 和解释器共享调度，保留的两个原始颜色纹理受视口缓存预算约束。 [运动对照示例](../examples/puzzle3d/temporal_aa.xr)
 
 使用 `temporal-aa-mode: "motion-vectors";` 可启用运动向量重投影，默认模式为 `"blend"`。运动通道用相机、实例的世界变换以及骨骼和 morph 的前后两帧姿态求出历史坐标。重投影检查物体身份和深度，并用当前邻域限制历史颜色，减少遮挡变化和快速运动时的拖影。天空、透明和透射覆盖区域使用当前帧颜色。
 
@@ -1920,9 +2016,13 @@ SceneView3D {
 
 HDR、景深及色调映射继续在反射和透明合成之后处理。可以通过 `Renderer::scene_draw_stats()` 的 `screen_reflection_resolves` 和 `screen_reflection_pixels` 检查实际工作量。 `opaque_depth_captures` 记录最近深度解析次数，屏幕反射和体积透射可以共用一次解析。 `cache-rendering` 可复用已经完成的静态视口。 [屏幕空间反射示例](../examples/puzzle3d/screen_reflections.xr)
 
+可用 `ssr-clip-depth: true` 尝试加速较长的 SSR 射线。普通投影先在裁剪空间排除明显未命中的采样，临界采样与交点细化仍使用视空间深度。`false` 是默认值。斜切、自定义投影和 SSGI 继续使用视空间追踪。收益随场景和设备而变化。 [屏幕反射示例](../examples/puzzle3d/screen_reflections.xr)
+
 开启 `screen-space-global-illumination: true;` 后，视口从可见不透明表面向半球追踪，估算一次漫反射反弹及环境遮蔽。着色器按接收材质的漫反射分量增加间接光，遮蔽仅扣减原有环境漫反射。镜面反射和直接照明分开合成。离屏和被遮挡的几何继续依靠场景原有的环境光。
 
 `ssgi-strength` 默认 1，范围 0 到 8。设为 0 时只计算环境遮蔽。 `ssgi-occlusion` 默认 0.5，范围 0 到 1，大于 0 时接管环境遮蔽。设为 0 时可继续使用原有 `ambient-occlusion`。两者都为 0 时跳过全局光照。 `ssgi-radius` 和 `ssgi-thickness` 的默认值分别为 3 和 0.22，单位为场景世界单位。
+
+用 `ssgi-indirect-light-enabled: false` 可以保留 SSGI 的环境遮蔽并关闭间接光，默认值为 `true`。开启 `ssgi-simulated-bounce-enabled: true` 会从当前帧已降噪的第一次反弹再追踪一次，按命中材质的漫反射响应计算额外间接光。`ssgi-simulated-bounce-factor` 默认 0.5，范围 0–1。只有间接光开启、增益大于零且因子大于零时才提交额外追踪。它沿用 `ssgi-scale` 的分辨率，并复用中间纹理和已有的不透明几何通道。通过 `screen_indirect_bounce_passes` 和 `screen_indirect_bounce_pixels` 可读取额外 GPU 工作量。在 [间接光示例](../examples/puzzle3d/screen_indirect.xr) 中点击 **二次反弹** 可直接比较。
 
 `ssgi-rays` 默认 8，可设 2 到 32。 `ssgi-steps` 默认 24，可设 4 到 64。 `ssgi-scale` 默认为 0.5，可设 0.25 到 1，控制追踪和降噪纹理的长宽。合成按深度和法线保护材质边缘。屏幕反射和全局光照共用一次不透明材质绘制，4× MSAA 时逐样本合成。静态缓存继续适用，`Renderer::scene_draw_stats()` 可查询 `screen_indirect_resolves` 和 `screen_indirect_pixels`。 [间接光示例](../examples/puzzle3d/screen_indirect.xr)
 
@@ -2047,6 +2147,8 @@ glTF 的 `KHR_materials_dispersion` 可在体积折射上增加色散。系统�
 `SceneView3D.fog-volume-density-samples` 控制噪声密度积分，默认 32，有效值 8 到 64。采样只分配给视线穿过的雾段，每段至少一次，重叠雾共用预算。步长较大时会减弱高频细节。开启受光时，光照继续使用独立的 `fog-volume-samples` 预算。关闭噪声时，消光沿用均匀密度或高度线性过渡的解析积分；调整偏移可复用网格、实例数据和同一份阴影图。 [流动体积雾示例](../examples/puzzle3d/fog_noise.xr)
 
 `ambient-occlusion: true;` 启用屏幕空间环境遮蔽，默认关闭。`ao-strength` 控制强度，范围 0 到 1，默认 0.8。`ao-distance` 是采样半径，默认 1 个世界单位。`ao-bias` 以世界单位抑制小尺度的自遮蔽，默认 0.025。遮蔽调暗接触区域的环境光和环境反射，直射光、自发光、天空和拾取保持原有规则。普通实体和 Alpha Mask 参与深度计算，`BLEND` 继续按自己的透明规则合成。屏幕空间估算使用可见深度，画面外和被遮住的几何只能通过场景原有的灯光与阴影体现。
+
+`ao-sample-rate: int` 的 2、3、4 档分别为每个半分辨率像素提交 16、24、32 个采样候选，默认 2。`ao-dither: bool` 默认关闭，开启后使用固定的像素哈希打散采样角度和半径。`ao-softness: float` 范围 0–50，默认 0。大于 0 时做一次按深度加权的半分辨率滤波，避免跨背景和深度边缘混合。采样档和抖动变化时复用深度。柔化变化时复用原始遮蔽结果。强度变化时只更新合成。Rust 的 `occlusion_sample_slots` 和 `occlusion_softening_passes` 可以读取调度量。 [AO 质量示例](../examples/puzzle3d/occlusion.xr)
 
 开启时，视口使用长宽减半的深度和遮蔽纹理，并按深度差插值，减少轮廓处的串色。灯光和强度变化复用遮蔽结果，半径或偏移变化复用相机深度。强度为 0、半径不大于偏移、没有环境光或没有可见接收面时跳过两个通道。支持透视、正交、HDR、MSAA 与加权透明。 [环境遮蔽示例](../examples/puzzle3d/occlusion.xr)
 
@@ -2260,6 +2362,10 @@ SceneView3D {
 
 设置 `render-overrides: "disable-internal-passes";` 后，可用命名捕获和 WGSL 效果生成完整的视口画面。默认值 `"none"` 使用普通视口管线。自定义模式根据 `scene-color-capture` 和效果输入调度捕获及其依赖，直接以选中的颜色纹理作为效果链的初始输入。有名称的捕获可以按各自的相机、图层、附件、管线状态和材质绘制。没有选中的颜色捕获时，效果读取透明输入。没有颜色输入和效果时视口透明。
 
+`SceneView3D.render-models` 可在普通视口管线中筛选绘制的模型。记录可声明 `include: [string]`、`exclude: [string]` 和 `recursive: bool`，沿用捕获的名称、稳定节点引用和子树选择语义。筛选会应用到主通道的模型绘制、深度预处理和阴影。命名捕获、独立反射探针、粒子和空间查询继续使用各自的场景输入。
+
+将一个模型从主通道排除后，可以在命名捕获中用自定义材质绘制它，再通过 `scene-color-capture` 和 `scene-depth-capture` 合成进原视口。在相机投影匹配时，原场景和自定义几何可以互相遮挡。主通道复用原有的实例顺序和缓冲区，筛选变化只更新可见性掩码。运行 `bazel run //examples/puzzle3d:play_capture_model_outline -- --route`，可以切换前方模型的绘制通道和深度共享。 [模型分流示例](../examples/puzzle3d/capture_model_outline.xr)
+
 自定义模式跳过内置主场景绘制、实时反射探针更新、视口抗锯齿和环境后处理。效果可以通过 `buffers` 读取显式的颜色、深度及其他附件，最终结果按 `render-format` 输出，继续支持命名纹理、按需显示和静态视口缓存。场景查询和拾取使用声明的模型与相机。 [自定义管线示例](../examples/puzzle3d/custom_pipeline.xr)
 
 **串联命名颜色捕获**
@@ -2285,6 +2391,14 @@ SceneView3D {
 ```
 
 引擎根据引用确定执行顺序，只生成可达的附件。循环内部的引用按缺失输入处理，投影不匹配的深度也会跳过。引用同一个深度源且设备预算允许时，`combine-attachments: true` 可以让颜色、几何和材质数据共用一次深度装载和几何绘制。上游内容更新时，下游通过内容版本重新绘制，可沿用已有纹理分配。 [离屏合成示例](../examples/puzzle3d/capture_composite.xr) · [共享深度用例](../tests/published_capture.xr)
+
+**在同一捕获上执行多个绘制阶段**
+
+捕获记录可声明 `subpasses: [record]`。先绘制父捕获，再按列表顺序执行最多 32 条子通道。设父级的 `renderables: "none"` 可让父级只初始化目标或导入上游数据。每个子通道可声明 `layers: int`、`renderables: string`、`pipeline-state: record`、`override-material: record` 和 `enabled: bool`，沿用同名父字段的类型约定。省略图层或覆盖材质时继承父级，子通道的管线状态按自身配置。
+
+各阶段共享父捕获的相机、视口、裁剪和颜色、深度、模板附件。附件只在首个阶段清除，后续阶段直接加载前面留下的像素和遮罩。后处理及 mip 生成读取所有阶段完成后的颜色。命名的深度和表面数据取自允许写入深度的不透明阶段，供后续通道继续读取。捕获输入稳定时复用整组输出，修改阶段状态时复用已有附件分配。Rust 的 `scene_capture_subpasses` 统计实际执行的附加阶段。 [共享深度与模板示例](../examples/puzzle3d/capture_subpasses.xr)
+
+与 `combine-attachments: true` 一起使用时，兼容的不透明阶段在一次绘制中写出颜色和几何附件。父级可以用 `renderables: "none"` 只初始化目标。明确设置 `depth-write: false` 且只读模板的子通道仍可使用同一个深度和模板缓冲来绘制颜色，几何附件保留前面阶段写出的值。如果纯颜色子通道可能修改模板、附件依赖互相冲突或设备预算不足，系统会分别执行颜色和几何捕获。示例的 **合并／分开** 按钮同时启用下游深度读取，可在 3D Stats 中观察捕获次数。 [逐附件混合示例](../examples/puzzle3d/capture_attachment_blends.xr)
 
 **用 WGSL 处理命名捕获**
 
@@ -2328,6 +2442,14 @@ SceneView3D {
 捕获记录可用 `renderables: string` 与 `layers` 一起选择要绘制的内容。默认 `"all"` 绘制全部类型。`"opaque"` 选择不透明和 Alpha 裁切材质。`"transparent"` 选择混合材质、广告牌粒子和淡入淡出的模型粒子。`"none"` 保留背景和上游输入，用作纯合成阶段。
 
 过滤发生在材质子网格级别，同一个 glTF 模型可以分到不同阶段。被排除的材质不会触发它引用的命名捕获。深度、法线等几何附件取不透明与裁切表面。使用默认清除值时，设置 `"transparent"` 或 `"none"` 的捕获提供颜色附件。自定义深度清除值还可生成常量深度。
+
+捕获和子通道也可以用 `models` 记录按模型 `id` 选择。可选的 `include: [string]` 列出要绘制的模型，空列表选择全部。可选的 `exclude: [string]` 再移除指定模型。选择同时受图层和 `renderables` 约束。指定非空的 `include` 时，只绘制模型，粒子仍可在其他通道绘制。匹配该 ID 的实例和已选 LOD 也随模型进入捕获。
+
+可选的 `models.recursive: bool` 默认关闭。开启后，`include` 和 `exclude` 按已解析的 `parent` 层级扩展到匹配节点的所有后代，排除优先。空的分组节点也可作为子树选择入口。用 `Scene3D.combine` 组合多个场景时，每个场景的匹配分支沿自身层级展开。
+
+`include` 和 `exclude` 也接受 `view.pick-node(point)` 或 `Scene3D.node-reference(scene, row)` 返回的稳定节点引用。同名的 `Repeater3D` 委托可以分别选中，重排后引用继续指向原来的节点。开启 `recursive` 会随该节点选中其后代。同一个源节点上的 GPU 实例共享节点引用。引用为空、目标已卸载或解析有歧义时，该项匹配不到模型。保留仅含旧引用的 `include` 会让捕获在目标移除后只留下背景。 [委托重排示例](../examples/puzzle3d/repeater3d.xr) · [加载器切换示例](../examples/puzzle3d/loader3d.xr)
+
+`models.scale: float` 为捕获中每个匹配网格的局部原点应用统一缩放。默认值为 1，有效范围为 0.0001 到 200。子通道省略 `models` 时继承父记录，声明该字段时使用子通道自己的选择和缩放。不同通道复用网格顶点流，缩放只改变本通道的实例变换。可以先用原尺寸写模板，再绘制扩大的同一模型，并用模板保留外侧轮廓。运行 `bazel run //examples/puzzle3d:play_capture_model_outline`，切换左右分组或开启、关闭递归选择。 [子树描边示例](../examples/puzzle3d/capture_model_outline.xr)
 
 **覆盖捕获阶段的材质**
 
@@ -2519,6 +2641,8 @@ scene-color-capture: "glow";
 
 自定义颜色混合按绘制顺序直接写入目标，适用于模型、精灵和粒子。运行 `bazel run //examples/puzzle3d:play_capture_composite`，打开 **Offscreen** 后点击 **Blend** 可以对比材质和自定义混合。
 
+用 `pipeline-state.target-blends` 可以给命名数据附件分别设置混合方程和写入掩码。每行的 `attachment: string` 可取 `"normal-roughness"`、`"base-color-metalness"`、`"emissive-occlusion"`、`"material-data"`、`"material-data-1"` 或 `"material-data-2"`。每行支持上表中除 `constant` 以外的字段。同一阶段的附件共用 `pipeline-state.blend-constant: color`，省略时回退到主颜色的 `target-blend.constant`，默认透明黑。同一附件采用最后一条启用的记录。父捕获与各个 `subpasses` 阶段可以分别设置，合并或拆分绘制时均按附件名称应用。 [命名附件混合示例](../examples/puzzle3d/capture_attachment_blends.xr)
+
 **跨帧效果纹理**
 
 在有名字的输出通道上设置 `history: true` 可保存提交成功的结果。额外输入记录设置 `previous-frame: true` 后，同名绑定会读取上一帧的输出，可以引用当前通道自己。第一帧会收到缺失输入，着色器可用 `scene_has_buffer(0u)` 判断是否已有历史。读取与写入交替使用两张 GPU 纹理。
@@ -2576,6 +2700,10 @@ glTF 资源也可以用 `@mesh-url("models/rock.glb", auto-lod)` 自动生成 LO
 模型记录可在父行上设置 `lod-switch: true`。直接子行各自代表一个级别，用 `lod-min-distance: float` 设置阈值，单位与场景一致。由 `parent` 关联到这些子行的所有下级网格会一起切换。最小阈值的级别用于近距离，达到较大的阈值时使用满足条件的最高阈值。缺省或无效阈值按 0 处理，重复阈值使用声明顺序中的第一行。可声明一个没有网格和子节点的级别，让物体超过指定距离后消失。
 
 距离从当前相机眼点量到父行的世界原点，父级变换和物理位姿可以移动这个原点。`lod-bias` 和 `camera-lod-bias` 沿用距离 LOD 的倍率语义。多个视口可同时选择同一个场景的不同级别。`SceneView3D.lod-fade-distance` 可平滑切换两棵子树。嵌套淡变时，外层使用淡变覆盖，内层选择占主导的级别。
+
+切换组可用 `lod-camera: string` 指定距离参考相机。相机可以位于同一份准备好的场景、同一挂载片段，或 `Scene3D.combine` 的其他输入中。同一部分的可用相机优先，导入相机沿用 `模型 ID/相机选择器`。主视口、拾取、阴影和捕获都使用参考相机的位置及其 `camera-lod-bias`。字段为空，或相机缺失、隐藏时，使用各自当前的相机。参考相机只控制该组的子树选级。缺省情况下，普通网格 LOD 仍跟随实际绘制的镜头。
+
+切换组的 `lod-fade-distance: float` 可覆盖视口宽度，单位为世界单位。设为 0 立即切换，省略或设为负数时沿用视口配置。多个镜头使用同一参考相机和组宽度时，可共用选级及准备好的几何。VS Code 支持相机名补全和定义跳转。 [参考相机示例](../examples/puzzle3d/subtree_lod_camera.xr)
 
 视口绘制、阴影和拾取共用选级规则。过渡中的拾取选择占主导的级别。不带相机的几何查询、碰撞、包围盒和离线光照使用近距离级别。相机和节点坐标按场景声明求值。
 
@@ -2753,7 +2881,9 @@ AOT 与解释器共用 HDR 预处理和 GPU 立方体缓存。多个材质可共
 
 程序化天空由 GPU 直接生成含粗糙度 mip 的浮点反射立方体。可见背景按像素用同一套天空函数求值，太阳边缘独立于反射纹理的分辨率。每个渲染器保留最近四种天空参数。相机、全局环境的旋转与强度，以及天空盒可见性使用已有立方体。Rust 可用 `procedural_sky_generations` 查看新生成的纹理数。 [程序化天空示例](../examples/puzzle3d/procedural_sky.xr)
 
-开启 `environment-skybox` 后，可用 `skybox-source: @environment-url("models/cube.hdr")` 指定独立 HDR 背景，或用 `skybox-sky` 绑定同类型的程序化天空记录。启用的程序化背景优先，其次是 HDR 背景，最后沿用受光环境。背景输入独立于全局环境光和光照烘焙。采集场景背景的实时局部探针会看到当前天空盒。
+开启 `environment-skybox` 后，可用 `skybox-texture: @texture-url("models/sky.ktx2")` 直接显示预制立方体贴图。输入也可以由六张独立面图组成。这个入口保留文件的面尺寸和 mip，绕过环境贴图的重采样与预过滤。背景、材质、后处理和预制反射探针可共用同一资源的一次 GPU 上传。单层文件始终采样基础层。示例中的 **KTX2** 开关可切换到预制天空盒，勾选 **模糊** 可以看到文件里单独存储的金色 mip。 [独立天空盒示例](../examples/puzzle3d/skybox.xr)
+
+背景依次选择有效的预制立方体、启用的 `skybox-sky` 程序天空、`skybox-source: @environment-url("models/cube.hdr")`，最后沿用受光环境。空资源键、缺失资源或二维图片会沿该顺序回退。背景输入独立于全局环境光和光照烘焙。命名颜色捕获和启用了 `capture-skybox` 的实时反射探针也会看到当前天空盒。
 
 #### WGSL 天空
 
@@ -2783,7 +2913,7 @@ WGSL 可以用 `sky_texture(index, uv)`、`sky_cubemap(index, direction)` 和 `s
 
 颜色以线性 RGB 与原始 alpha 传入，四元数按 XYZW 排列，二维变换按齐次矩阵列顺序传入。 [天空参数示例](/Users/sunjiahe/coding/xrack/examples/puzzle3d/program_sky.xr)
 
-`skybox-yaw`、`skybox-pitch`、`skybox-roll` 是角度制的三轴控制，按偏航、俯仰、滚转的顺序把世界方向变换到天空盒局部空间。`skybox-intensity` 为线性强度，范围 0–100。`skybox-blur` 在 0–1 间选择预过滤 mip，默认 0。独立来源的角度默认 0、强度默认 1，沿用受光环境时从该环境继承角度和强度。纯程序化背景在清晰模式下直接求值，开启模糊时会准备反射立方体。 [独立天空盒示例](../examples/puzzle3d/skybox.xr)
+`skybox-yaw`、`skybox-pitch`、`skybox-roll` 是角度制的三轴控制，按偏航、俯仰、滚转的顺序把世界方向变换到天空盒局部空间。`skybox-intensity` 为线性强度，范围 0–100。`skybox-blur` 在 0–1 间选择背景 mip，默认 0。预制立方体使用文件里的 mip 级别，并在线性光空间插值。独立来源的角度默认 0、强度默认 1，沿用受光环境时从该环境继承角度和强度。纯程序化背景在清晰模式下直接求值，开启模糊时会准备反射立方体。 [独立天空盒示例](../examples/puzzle3d/skybox.xr)
 
 `@environment-url` 接受 2:1 等距柱状全景、6:1 的六面横条和 4:3 的横向十字图，文件使用 Radiance RGBE `.hdr`。横条从左到右依次为 `+X -X +Y -Y +Z -Z`。十字图的布局如下。
 
@@ -2799,37 +2929,52 @@ KTX 与 HDR 走相同的环境资源入口，可绑定到 `environment`、`skybo
 
 立方体图集按各面的立体角累积漫反射，并跨面采样预过滤镜面 mip。用作背景或受光环境时，同一文件可以共享已加载的 GPU 纹理。
 
-`reflection-probes` 为同一视口中的模型提供局部 HDR 镜面反射。探针记录需要 `position: point3d` 和 `box-size: vector3d`。使用 `source: @environment-url("models/room.hdr")` 加载 HDR 全景。省略 `source` 或将其设为空字符串会从场景捕获。`position` 是世界空间采样中心。把 `box-size` 设为世界轴对齐盒体的三条边长，三个分量均须大于零。可用 `box-offset: vector3d` 将影响盒相对采样中心平移，默认零。
+`reflection-probes` 为同一视口中的模型提供局部 HDR 镜面反射。探针记录需要 `position: point3d` 和 `box-size: vector3d`。使用 `source: @environment-url("models/room.hdr")` 加载 HDR 全景。未指定文件来源时会从场景捕获。`position` 是世界空间采样中心。把 `box-size` 设为世界轴对齐盒体的三条边长，三个分量均须大于零。可用 `box-offset: vector3d` 将影响盒相对采样中心平移，默认零。
 
-视口读取前八个探针记录，从包含模型原点的盒中选采样中心最近的探针。距离相同时按记录顺序选取。模型行可用 `receives-reflections: false` 关闭局部反射，或通过移动模型进入另一个盒。盒外模型使用全局环境的镜面反射。全局环境还提供天空和漫反射。`parallax-correction: true` 根据反射射线在盒体上的出口方向查找局部纹理，默认关闭。探针记录的 `yaw`、`pitch`、`roll` 以度旋转采样方向，默认均为 0。视差修正先在世界空间计算方向，再应用探针旋转。只修改探针旋转可复用文件贴图或实时捕获的立方体。`intensity` 和 `visible` 的默认值分别为 1 和 `true`。
+探针也可以声明 `texture: string` 并绑定 `texture: @texture-url("models/room.ktx2")`。非空的 `texture` 优先于 `source`，需要是一张立方体贴图，支持 KTX、KTX2 或六张独立面图。渲染器直接采样文件里的线性辐射与粗糙度 mip，不再捕获场景或生成过滤层。单层文件在所有粗糙度下均采样基础层。资源与材质、后处理和纹理预加载共用一次 GPU 上传。资源键缺失或指向 2D 贴图时跳过该探针，模型沿用现有的反射回退。将 `texture` 设为空字符串可回到 `source` 或场景捕获。在 [预制反射探针示例](../examples/puzzle3d/reflection_cubemap.xr) 中切换 **Smooth** 和 **Rough**，可看到文件自带的金色粗糙层。点 **Turn probe** 或 **Capture** 可验证挂载旋转和命名捕获。
+
+视口先按可见性、图层和 LOD 筛选，再读取前八个探针。从包含模型原点的盒中选采样中心最近的探针。距离相同时按记录顺序选取。模型行可用 `receives-reflections: false` 关闭局部反射，或通过移动模型进入另一个盒。盒外模型使用全局环境的镜面反射。全局环境还提供天空和漫反射。`parallax-correction: true` 根据反射射线在盒体上的出口方向查找局部纹理，默认关闭。探针记录的 `yaw`、`pitch`、`roll` 以度旋转采样方向，默认均为 0。视差修正先计算盒体出口，再应用采样旋转。只修改采样旋转可复用文件贴图或实时捕获的立方体。`intensity` 和 `visible` 的默认值分别为 1 和 `true`。
+
+探针可用 `parent: string` 挂到场景节点，并用 `parent-node: string` 选择导入资产内的节点名或完整路径。挂载时，`position`、`box-size` 和 `box-offset` 都使用挂点坐标。影响盒、视差校正和调试线框共享同一仿射变换。文件全景和预制立方体跟随挂点旋转，实时立方体仍沿世界轴捕获并使用移动后的采样中心。挂点隐藏、无效或位于未选中的 LOD 分支时跳过该探针。命名颜色捕获使用自己的相机和图层，包括只使用命名捕获的视口。相同采样中心和捕获输入可共用立方体。VS Code 在探针记录中支持挂点补全、定义跳转和导入节点选择器补全。 [挂载探针示例](../examples/puzzle3d/subtree_lod_probes.xr)
 
 局部探针沿用 HDR 预滤波和 GPU 纹理缓存。移动镜头时可以复用网格与实例缓冲。同一批次内相邻且使用同一探针的模型仍可合批。探针绑定属于绘制更新。 [局部反射示例](../examples/puzzle3d/reflection_probes.xr)
 
 探针记录可以用 `debug-view: bool` 显示青色影响盒和橙色采样中心，默认关闭。辅助线按场景深度遮挡，在视口后处理完成后叠加。使用默认的按变化刷新模式时，仅切换辅助线会复用现有反射贴图和命名捕获。运行 `bazel run //examples/puzzle3d:play_live_reflections`，点击 **探针范围** 即可查看。 [实时场景反射示例](../examples/puzzle3d/live_reflections.xr)
 
-场景捕获为匹配接收模型的探针渲染六个 HDR 面，并在 GPU 上为不同粗糙度生成 mip。`capture-size: int` 指定每面像素尺寸，默认 128，范围为 32 到 256。模型记录可用 `casts-reflections: false` 退出捕获。捕获使用当前视口的场景灯光、全局环境和匹配的层。本地探针从全局环境获取反射输入，避免构成立方体捕获的递归依赖。
+场景捕获为匹配接收模型的探针渲染六个 HDR 面，并在 GPU 上为不同粗糙度生成 mip。`capture-size: int` 指定每面请求的像素尺寸，默认 128，范围为 32 到 2048。模型记录可用 `casts-reflections: false` 退出捕获。捕获使用当前视口的场景灯光、全局环境和匹配的层。本地探针从全局环境获取反射输入，避免构成立方体捕获的递归依赖。
+
+实际尺寸受设备限制与每个渲染器 576 MiB 的立方体纹理缓存预算约束。预算包含已发布、正在录制和备用的六面贴图及其 mip。空间不足时先释放备用纹理，再将新捕获的边长减半到可用尺寸。已有贴图会继续用于绘制，直到新一轮捕获与预滤波完成。预算在开始新捕获时检查，已就绪的缓存可继续使用。Rust 端可用 `reflection_last_face_size`、`reflection_cubemap_bytes` 和 `reflection_size_reductions` 查看实际尺寸、缓存逻辑字节数与降档次数。高分辨率仍可用下文的分帧预算控制每帧工作量。
+
+在 [探针背景示例](../examples/puzzle3d/probe_background.xr) 中开启 **Reflect card**，再把 `probe-size` 从 64 改为 512 或 2048，可观察左侧探针的尺寸变化。把 `face-budget` 设为 1 可以每帧捕获一个面，`texel-budget` 控制预滤波进度。
+
+探针记录可用 `clear-color: color` 自定义立方体的清屏色。颜色的 RGB 会转换为线性辐射值，立方体背景保持不透明。省略字段时沿用视口的 `scene-background`。`capture-skybox: bool` 默认开启，允许视口天空盒覆盖探针的清屏色。关掉它会把天空盒从探针捕获中移除，视口天空与环境光继续按各自的设置生效。文件全景直接使用自己的图像。有显式清屏色且没有天空、可反射几何或粒子时，渲染器只清理 6 个单像素面，按原有分帧规则发布结果，无需粗糙度预滤波。 [独立探针背景示例](../examples/puzzle3d/probe_background.xr)
 
 `refresh-mode: "on-change"` 在捕获输入变化时刷新，且为默认模式。`"first-frame"` 保留初次捕获的内容，适合静态布景。`"every-frame"` 在视口绘制时更新。`capture-revision: int` 可显式请求刷新。改变探针位置或面尺寸也会更新捕获。仅移动观察相机时，按变化刷新的探针可以复用现有立方体贴图。`cache-rendering` 也会跟踪立方体贴图版本。Rust 可查询 `reflection_cubemap_updates`、`reflection_capture_faces` 和 `reflection_prefilter_passes`。 [实时场景反射示例](../examples/puzzle3d/live_reflections.xr)
 
 `time-slicing: "none"` 默认在同一帧完成捕获和预滤波。`"individual-faces"` 分六帧捕获六面，再分六帧逐面生成 mip。`"all-faces-at-once"` 在第一帧捕获六面，之后每帧为六面生成一级粗糙度 mip。两种分帧模式都按每个探针调度。
 
-分帧捕获使用开始时的场景和探针位置。更新完成后才发布整张立方体贴图，并切换视口缓存使用的版本。期间继续合成上一张已完成的贴图。初次捕获期间使用全局环境。按变化刷新时，捕获期间的新输入会安排到下一轮。原生窗口和 VS Code 预览会按需请求帧，直到当前任务收尾。
+分帧捕获使用开始时的场景和探针位置。使用 `"all-faces-at-once"` 刷新同尺寸、同位置的探针时，六个基础面就绪后先更新光滑反射。较粗糙的反射继续使用上一张贴图的 mip。每级 mip 的六面完成后一起更新，临界粗糙度仍使用正常的 mip 插值。视口缓存跟踪每次发布。初次捕获期间使用全局环境。探针改变尺寸或位置、GPU 缓存无法为分帧 mip 预留空间，或采用其他分帧模式时，继续等待完整贴图。按变化刷新时，捕获期间的新输入会安排到下一轮。原生窗口和 VS Code 预览会按需请求帧，直到当前任务收尾。
+
+在 [探针背景示例](../examples/puzzle3d/probe_background.xr) 中把 `compare-roughness` 和 `caster` 设为 `true`，把 `slicing` 设为 `"all-faces-at-once"`。等两个球的初始反射稳定后，点击 **Swap color**。将 `texel-budget` 设为 600 可以放慢变化，便于比较两种粗糙度。
 
 逐面捕获每帧绘制一个基础面，六个基础面共享任务启动时读取的命名捕获与实时 2D 项目纹理。上游重绘被保留的图像时才分配新纹理。启用 2D mip 链时，探针保留它实际采样的 mip 链，原始 2D 捕获可以继续复用。最后一个基础面提交后释放保留的输入，接下来的过滤只读取立方体自身。按变化刷新会跟踪探针实际使用的 2D 源。
 
 运行 `bazel run //examples/puzzle3d:play_probe_capture_feed`，点 **逐面捕获**、**控件贴图** 后切换源画面，可以同时观察实时小窗和分帧更新的镜面。**开启 Mip** 可对照带 mip 的控件贴图。
 
-同一个 `SceneView3D` 的探针可共享三项帧预算：
+同一个 `SceneView3D` 的探针可共享四项帧预算。把同名属性设在 `Window` 或 `ApplicationWindow` 上，就能限制这个窗口内所有视口的合计工作量。
 
 | 属性 | 每帧上限 |
 | --- | --- |
 | `reflection-faces-per-frame: int` | 渲染到立方体的基础面数。 |
+| `reflection-capture-texels-per-frame: int` | 基础面像素预算，每个面按实际宽高相乘计费。若一个面的面积大于该范围的预算，该范围可在尚未录制基础面的帧处理这一面。 |
 | `reflection-filter-passes-per-frame: int` | 粗糙度预滤波提交次数。每次处理一个完整或部分 mip 面。 |
 | `reflection-filter-texels-per-frame: int` | 预滤波处理的 texel 数。预算小于一个 mip 面时按区域分帧。 |
 
-每项默认 0，工作量由 `time-slicing` 决定。正数可进一步限制任何模式。等待最久的探针优先推进，预算中途变化时接着处理原任务。部分面沿用已经写入的区域和同一组滤波采样。跨帧基础面共用任务启动时的输入，完整贴图就绪后才发布。Rust 可通过 `reflection_prefilter_texels` 读取提交过滤的 texel 数。上游命名捕获沿用自己的调度。
+每项默认 0，工作量由 `time-slicing` 决定。正数可进一步限制任何模式。等待最久的探针优先推进，预算中途变化时接着处理原任务。部分面沿用已经写入的区域和同一组滤波采样。跨帧基础面共用任务启动时的输入。采用逐级发布时，跨帧处理的 mip 会先暂存在同尺寸的临时纹理中，六面全部就绪后才进入采样。Rust 可通过 `reflection_prefilter_texels` 读取提交过滤的 texel 数。上游命名捕获沿用自己的调度。
 
-在同一示例点 **限制帧预算** 可启用两个探针，并将每帧工作量限制为 1 个基础面、2 次过滤和 128 个过滤 texel。
+视口预算和整窗预算同时生效时，实际捕获会扣减两者的剩余额度。基础面完整录制后才开始它的后续处理。一个超出额度的整面会用完对应范围当帧的基础面像素预算，预滤波仍使用独立额度。整窗的基础面与预滤波各自按等待顺序轮换视口。Rust 可用 `reflection_capture_texels` 读取实际录制的基础面像素数。在 [探针背景示例](../examples/puzzle3d/probe_background.xr) 中把 `window-face-budget` 设为 1 后，两个视口合计每帧最多捕获一个面。也可以把 `window-capture-budget` 设为 4096，按像素调度不同尺寸的探针。
+
+在 [命名捕获示例](../examples/puzzle3d/probe_capture_feed.xr) 点 **限制帧预算** 可启用两个探针，并将每帧工作量限制为 1 个基础面、2 次过滤和 128 个过滤 texel。
 
 结合 `TouchArea` 的本地指针坐标，可以调用 `Scene3D.pick` 取得最近可见物体的 ID。传入和视口一致的记录模型、相机属性和布局尺寸。空 ID 的物体仍会遮挡后方物体。Rust 宿主可以通过 `xrack_runtime::scene3d::raycast` 发出世界空间射线，获取命中的 ID、距离、位置和法线。查看 [3D 解谜示例](../examples/puzzle3d/README.md) 中的绕视、拾取和原生 Play。
 

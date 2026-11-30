@@ -2555,6 +2555,7 @@ macro_rules! bridge_values {
                 HostValue::ComboModel(_) => Err(PyTypeError::new_err("invalid public XRack combo projection")),
                 HostValue::SceneLights(_)
                 | HostValue::SceneEnvironment(_)
+                | HostValue::SceneCubemap(_)
                 | HostValue::SceneSky(_)
                 | HostValue::SceneReflections(_)
                 | HostValue::PhysicsDebugLines(_)
@@ -2562,6 +2563,7 @@ macro_rules! bridge_values {
                 | HostValue::SceneEffects(_)
                 | HostValue::ScenePreloadTextures(_)
                 | HostValue::SceneCaptures(_)
+                | HostValue::SceneRenderModels(_)
                 | HostValue::SceneParticleEmitters(_)
                 | HostValue::SceneParticleInstanceModels(_)
                 | HostValue::SceneParticleAffectors(_) => {

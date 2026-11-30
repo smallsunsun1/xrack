@@ -4,7 +4,7 @@ use super::SceneObject;
 use crate::scene3d::{Mesh3D, MeshTopology, MeshVertex};
 
 impl SceneObject {
-    pub(super) fn update_styled_blend_centers(&mut self, inherit: bool) {
+    pub(in crate::scene3d::object) fn update_styled_blend_centers(&mut self, inherit: bool) {
         let Mesh3D::Imported(mesh) = &self.mesh else {
             return;
         };
@@ -34,7 +34,7 @@ impl SceneObject {
             self.styled_blend_centers = None;
             return;
         }
-        let pose = self.pick_pose();
+        let pose = self.vertex_deformation();
         self.styled_blend_centers = Some(
             self.mesh
                 .blended_parts()

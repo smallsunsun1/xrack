@@ -567,3 +567,51 @@ export component NativeCaptureExtensionProbe inherits Window {
     }
     Image { x: 64px; width: 32px; height: 32px; texture-input: "capture:native-feed/stable/color"; }
 }
+
+struct NativeInputStage {
+    name: string, renderables: string, background: color, enabled: bool, render-extensions: [string],
+}
+
+export component NativeCaptureInputProbe inherits Window {
+    width: 96px; height: 32px; background: #112233;
+    in-out property <color> tint: #ff0000;
+    in-out property <bool> mask-enabled: true;
+    property <DepthChainActor> plane: DepthChainActor {
+        id: "plane", mesh: "primitive:rectangle",
+        material: PublishedCaptureMaterial { base-item: "", unlit: true },
+        x: 0, y: 0, z: 0, scale-x: 2, scale-y: 2, scale-z: 1,
+        yaw: 0, pitch: 0, roll: 0, color: #ffffff, layers: 1,
+        camera-kind: "", camera-height: 3, camera-near: 0.1, camera-far: 10,
+        camera-reverse-depth: false,
+    };
+    property <NativeInputStage> solid: NativeInputStage {
+        name: "tint", renderables: "none", background: #00000000, enabled: true,
+        render-extensions: [],
+    };
+
+    SceneView3D {
+        width: 32px; height: 32px; texture-source: "native-input-mask"; texture-only: true;
+        camera: "eye"; shadows: false; cache-rendering: true;
+        model <- [root.plane, DepthChainActor {
+            id: "eye", mesh: "", z: 4, camera-kind: "orthographic", ..root.plane
+        }];
+        scene-captures <- [NativeInputStage {
+            name: "geometry", renderables: "opaque", enabled: root.mask-enabled, ..root.solid
+        }];
+    }
+    consumer := SceneView3D {
+        width: 32px; height: 32px; shadows: false; cache-rendering: true;
+        scene-background: #112233;
+        render-extensions: ["custom-render-test/read-attachments"];
+        scene-captures <- [
+            NativeInputStage { background: root.tint, ..root.solid },
+            NativeInputStage {
+                name: "derived", render-extensions: ["custom-render-test/produce-attachment"], ..root.solid
+            },
+        ];
+    }
+    SceneView3D {
+        x: 64px; width: 32px; height: 32px; cache-rendering: true;
+        scene-background: #335577;
+    }
+}

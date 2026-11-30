@@ -1,6 +1,7 @@
 //! Mesh data, materials, import plumbing, and deformation.
 
 pub(crate) mod animation;
+pub(super) mod asset;
 pub(crate) mod authored;
 mod axis_grid;
 pub(super) mod basis;

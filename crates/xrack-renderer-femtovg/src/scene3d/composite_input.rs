@@ -7,6 +7,7 @@ use xrack_runtime::{
     scene3d::SceneCamera,
 };
 
+use super::multisampling::SampleCount;
 use super::{
     buffer,
     color_capture::{CaptureViews, CapturedTexture},
@@ -60,6 +61,16 @@ pub(super) struct CompositeInput<'a> {
 }
 
 impl<'a> CompositeInput<'a> {
+    pub(super) fn replacement(
+        color: &'a wgpu::TextureView,
+        depth: Option<&'a wgpu::TextureView>,
+    ) -> Self {
+        Self {
+            color: Some(color),
+            depth,
+        }
+    }
+
     pub fn has_depth(self) -> bool {
         self.depth.is_some()
     }
@@ -109,7 +120,7 @@ struct PipelineKey {
     depth: bool,
     stenciled: bool,
     format: wgpu::TextureFormat,
-    msaa: bool,
+    sample_count: SampleCount,
     surfaces: bool,
     indirect: bool,
     geometry: Option<GeometryOutput>,
@@ -144,7 +155,7 @@ impl CompositeInputs {
             depth: source.depth.is_some(),
             stenciled: output.stenciled,
             format: output.format(),
-            msaa: output.multisampling,
+            sample_count: output.sample_count,
             surfaces: output.screen_reflections || output.screen_indirect_light,
             indirect: output.screen_indirect_light,
             geometry: output.capture_geometry.filter(|_| output.named_geometry),
@@ -205,7 +216,10 @@ impl CompositeInputs {
                 bind_group_layouts: &[Some(layout)],
                 immediate_size: 0,
             });
-            let mut targets = super::screen_lighting::surface_targets(key.msaa, key.indirect);
+            let mut targets = super::screen_lighting::surface_targets(
+                key.sample_count.multisampled(),
+                key.indirect,
+            );
             let color = wgpu::ColorTargetState {
                 format: key.format,
                 blend: key

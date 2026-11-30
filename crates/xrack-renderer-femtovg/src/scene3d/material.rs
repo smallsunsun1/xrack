@@ -111,10 +111,25 @@ fn shader_texture_flags(sampling: BufferSampling, encoding: u32) -> u32 {
 }
 
 #[derive(Clone)]
+pub(super) struct MaterialGroup {
+    group: wgpu::BindGroup,
+    textures: Option<Arc<[wgpu::Texture]>>,
+}
+
+impl MaterialGroup {
+    pub fn bind(&self, pass: &mut crate::viewport_gpu_timing::RecordedRenderPass<'_>) {
+        if let Some(textures) = &self.textures {
+            pass.observe_material_textures(textures);
+        }
+        pass.set_bind_group(1, &self.group, &[]);
+    }
+}
+
+#[derive(Clone)]
 pub(super) struct MaterialBindings {
-    pub base: wgpu::BindGroup,
-    color: Option<wgpu::BindGroup>,
-    unprogrammed_coat: Option<wgpu::BindGroup>,
+    pub base: MaterialGroup,
+    color: Option<MaterialGroup>,
+    unprogrammed_coat: Option<MaterialGroup>,
     pub coated: bool,
     pub height_mapped: bool,
     pub tinted_dielectric: bool,
@@ -153,7 +168,7 @@ impl MaterialBindings {
         })
     }
 
-    pub fn color(&self, slots: usize) -> &wgpu::BindGroup {
+    pub fn color(&self, slots: usize) -> &MaterialGroup {
         if slots == 0 && self.shader.as_ref().is_some_and(|(_, slots)| *slots > 0) {
             return self.unprogrammed_coat.as_ref().unwrap_or(&self.base);
         }
@@ -1163,11 +1178,7 @@ impl Materials {
             },
         ));
         texture_entries(&mut entries, 0, &bindings);
-        let base = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("XRack 3D material"),
-            layout: &self.layouts[0],
-            entries: &entries,
-        });
+        let base = self.material_group(device, "XRack 3D material", &self.layouts[0], &entries);
         let mut unprogrammed_coat = None;
         let color = if let Some(coat) = coat {
             let normal = coat.normal_map.as_ref();
@@ -1257,7 +1268,7 @@ impl Materials {
         projections: Option<&'a wgpu::Buffer>,
         program_layout: Option<&wgpu::BindGroupLayout>,
         nonplanar: bool,
-    ) -> wgpu::BindGroup {
+    ) -> MaterialGroup {
         let layout =
             if let Some(layout) = program_layout {
                 entries.extend(views.iter().enumerate().map(|(index, view)| {
@@ -1291,11 +1302,33 @@ impl Materials {
             } else {
                 &self.layouts[usize::from(coated)]
             };
-        device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("XRack 3D color material"),
-            layout,
-            entries: &entries,
-        })
+        self.material_group(device, "XRack 3D color material", layout, &entries)
+    }
+
+    fn material_group(
+        &self,
+        device: &wgpu::Device,
+        label: &str,
+        layout: &wgpu::BindGroupLayout,
+        entries: &[wgpu::BindGroupEntry<'_>],
+    ) -> MaterialGroup {
+        let mut textures = Vec::new();
+        for entry in entries {
+            if let wgpu::BindingResource::TextureView(view) = entry.resource {
+                let texture = view.texture();
+                if texture != self.white.linear.texture() && !textures.contains(texture) {
+                    textures.push(texture.clone());
+                }
+            }
+        }
+        MaterialGroup {
+            group: device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(label),
+                layout,
+                entries,
+            }),
+            textures: (!textures.is_empty()).then(|| textures.into()),
+        }
     }
 
     pub(super) fn external_textures(

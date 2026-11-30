@@ -492,31 +492,58 @@ fn source_links(text: &str, workspace: &Workspace<'_>) -> Vec<(Range<usize>, Str
         let uri = workspace.uri(&path)?;
         Some((token.range.start + 1..token.range.end - 1, uri))
     });
-    let assets = tokens.windows(3).enumerate().filter_map(|(index, window)| {
-        let [_, open, token] = window else {
-            return None;
-        };
-        let (extensions, delimiter) = scene_asset_extensions(&tokens, index)?;
-        if !delimiter.contains(&open.text) || !token.quoted() {
-            return None;
-        }
-        let spelling: String = serde_json::from_str(token.text).ok()?;
-        let relative = Path::new(&spelling);
-        if relative.is_absolute()
-            || spelling.contains(':')
-            || !matches_asset_extension(relative, extensions)
-        {
-            return None;
-        }
-        let path = normalize(&workspace.entry.parent()?.join(relative));
-        if !path.is_file() {
-            return None;
-        }
-        Some((
-            token.range.start + 1..token.range.end - 1,
-            workspace.uri(&path)?,
-        ))
-    });
+    let assets = tokens
+        .windows(3)
+        .enumerate()
+        .filter_map(|(index, window)| {
+            let [resource, open, token] = window else {
+                return None;
+            };
+            let (extensions, delimiter) = scene_asset_extensions(&tokens, index)?;
+            (delimiter.contains(&open.text) && token.quoted()).then_some((
+                resource.text == "@texture-url",
+                token,
+                extensions,
+            ))
+        })
+        .flat_map(|(texture, token, extensions)| {
+            let spelling = &token.text[1..token.text.len() - 1];
+            let faces = texture && spelling.contains(';');
+            let mut start = token.range.start + 1;
+            let mut links = Vec::new();
+            let mut link = |part: &str| {
+                let range = start..start + part.len();
+                start = range.end + 1;
+                let spelling: String = serde_json::from_str(&format!("\"{part}\"")).ok()?;
+                let pattern = texture && !faces && spelling.contains("%p");
+                let spelling = if pattern {
+                    spelling.replace("%p", xrack_parser::texture_source::CUBE_FACE_NAMES[0])
+                } else {
+                    spelling
+                };
+                let extensions = if faces || pattern {
+                    xrack_parser::texture_source::CUBE_FACE_EXTENSIONS
+                } else {
+                    extensions
+                };
+                let relative = Path::new(&spelling);
+                if relative.is_absolute()
+                    || spelling.contains(':')
+                    || !matches_asset_extension(relative, extensions)
+                {
+                    return None;
+                }
+                let path = normalize(&workspace.entry.parent()?.join(relative));
+                path.is_file().then_some(())?;
+                Some((range, workspace.uri(&path)?))
+            };
+            if faces {
+                links.extend(spelling.split(';').filter_map(&mut link));
+            } else {
+                links.extend(link(spelling));
+            }
+            links
+        });
     imports.chain(assets).collect()
 }
 
@@ -542,6 +569,21 @@ fn scene_asset_extensions(
         "@instance-table-url" => Some((&["xml", "bin"], &["("])),
         "@particle-shape-url" => Some((&["cbor"], &["("])),
         "@shader-url" | "@material-shader-url" | "@sky-shader-url" => Some((&["wgsl"], &["("])),
+        "@texture-url"
+            if index >= 2
+                && matches!(tokens[index - 1].text, ":" | "<-")
+                && match tokens[index - 2].text {
+                    "skybox-texture" => enclosing_block(tokens, index)
+                        .and_then(|open| tokens.get(open.checked_sub(1)?))
+                        .is_some_and(|kind| kind.text == "SceneView3D"),
+                    "texture" => enclosing_block(tokens, index)
+                        .and_then(|row| inline_scene_list(tokens, row))
+                        .is_some_and(|(member, _)| member == "reflection-probes"),
+                    _ => false,
+                } =>
+        {
+            Some((&["ktx", "ktx2"], &["("]))
+        }
         "@texture-url" => Some((&["png", "jpg", "jpeg", "webp", "ktx", "ktx2"], &["("])),
         "@image-url"
             if index >= 2
@@ -1096,14 +1138,15 @@ fn scene_parent_reference<'a>(
             .then_some((index, field.text == "parent-node", literal))
         })?;
     let row = enclosing_block(tokens, field)?;
+    let attachment_field = |name| matches!(name, "fog-volumes" | "reflection-probes");
     let view = inline_particle_list(tokens, row)
-        .or_else(|| inline_scene_list(tokens, row).filter(|(name, _)| *name == "fog-volumes"));
+        .or_else(|| inline_scene_list(tokens, row).filter(|(name, _)| attachment_field(*name)));
     let targets: BTreeSet<_> = if let Some((_, view)) = view {
         scene_view_rows(tokens, view, "model")?
             .into_iter()
             .collect()
     } else {
-        // Property-bound fog lists may feed several views. Count the same
+        // Property-bound attachments may feed several views. Count the same
         // scene row once so two views of one model keep the ID unambiguous.
         tokens
             .windows(2)
@@ -1111,7 +1154,13 @@ fn scene_parent_reference<'a>(
             .filter(|(_, window)| window[0].text == "SceneView3D" && window[1].text == "{")
             .filter_map(|(index, _)| {
                 let view = index + 1;
-                if !scene_view_rows(tokens, view, "fog-volumes")?.contains(&row) {
+                if !["fog-volumes", "reflection-probes"]
+                    .into_iter()
+                    .any(|property| {
+                        scene_view_rows(tokens, view, property)
+                            .is_some_and(|rows| rows.contains(&row))
+                    })
+                {
                     return None;
                 }
                 scene_view_rows(tokens, view, "model")
@@ -1426,6 +1475,86 @@ fn scene_row_targets<'a>(
         }
     }
     targets
+}
+
+fn capture_model_reference<'a>(
+    tokens: &'a [Token<'a>],
+    cursor: usize,
+) -> Option<SceneRowReference<'a>> {
+    let index = tokens
+        .partition_point(|token| token.range.start < cursor)
+        .checked_sub(1)?;
+    let literal = tokens.get(index)?;
+    if !literal.text.starts_with('"') || !literal.blocks_completion(cursor) {
+        return None;
+    }
+    let array = enclosing_array(tokens, index)?;
+    let [field, colon] = tokens.get(array.checked_sub(2)?..array)? else {
+        return None;
+    };
+    if !matches!(field.text, "include" | "exclude") || !matches!(colon.text, ":" | "<-") {
+        return None;
+    }
+    let selection = enclosing_block(tokens, array)?;
+    let [field, colon, _record] = tokens.get(selection.checked_sub(3)?..selection)? else {
+        return None;
+    };
+    if !matches!(colon.text, ":" | "<-") {
+        return None;
+    }
+    if field.text == "render-models" {
+        let view = enclosing_block(tokens, selection)?;
+        if tokens.get(view.checked_sub(1)?)?.text != "SceneView3D" {
+            return None;
+        }
+        let rows = scene_view_rows(tokens, view, "model")?;
+        return Some(SceneRowReference {
+            literal,
+            targets: scene_row_targets(tokens, rows),
+        });
+    }
+    if field.text != "models" {
+        return None;
+    }
+    let mut capture = enclosing_block(tokens, selection)?;
+    if in_named_record_list(tokens, selection, "subpasses") {
+        // The enclosing row belongs to a subpass list inside the actual capture.
+        capture = enclosing_block(tokens, enclosing_array(tokens, capture)?)?;
+    }
+    let rows: BTreeSet<_> = tokens
+        .windows(2)
+        .enumerate()
+        .filter(|(_, pair)| pair[0].text == "SceneView3D" && pair[1].text == "{")
+        .filter_map(|(index, _)| {
+            let view = index + 1;
+            scene_view_rows(tokens, view, "scene-captures")?
+                .contains(&capture)
+                .then(|| scene_view_rows(tokens, view, "model"))
+                .flatten()
+        })
+        .flatten()
+        .collect();
+    (!rows.is_empty()).then(|| SceneRowReference {
+        literal,
+        targets: scene_row_targets(tokens, rows),
+    })
+}
+
+pub(super) fn capture_model_values(
+    source: &Source<'_>,
+    tokens: &[Token<'_>],
+    cursor: usize,
+) -> Option<Vec<Value>> {
+    Some(capture_model_reference(tokens, cursor)?.values(source, cursor, "Scene capture model"))
+}
+
+pub(super) fn capture_model_definition(
+    source: &Source<'_>,
+    tokens: &[Token<'_>],
+    cursor: usize,
+    uri: &str,
+) -> Option<Value> {
+    capture_model_reference(tokens, cursor)?.definition(source, uri)
 }
 
 fn particle_scene_shape_scope<'a>(
@@ -2279,12 +2408,119 @@ fn in_shader_texture_inputs(tokens: &[Token<'_>], field: usize) -> bool {
         })
 }
 
+fn lod_camera_reference<'a>(
+    tokens: &'a [Token<'a>],
+    cursor: usize,
+) -> Option<(&'a Token<'a>, Vec<usize>)> {
+    let (field, literal) = tokens.windows(3).enumerate().find_map(|(index, window)| {
+        let [field, colon, literal] = window else {
+            return None;
+        };
+        (field.text == "lod-camera"
+            && matches!(colon.text, ":" | "<-")
+            && literal.text.starts_with('"')
+            && literal.blocks_completion(cursor))
+        .then_some((index, literal))
+    })?;
+    let row = enclosing_block(tokens, field)?;
+    let list = enclosing_array(tokens, row)?;
+    let mut rows: BTreeSet<_> = scene_array_rows(tokens, list).into_iter().collect();
+    for (index, window) in tokens.windows(2).enumerate() {
+        if window[0].text == "SceneView3D"
+            && window[1].text == "{"
+            && let Some(model) = scene_view_rows(tokens, index + 1, "model")
+            && model.contains(&row)
+        {
+            rows.extend(model);
+        }
+    }
+    Some((literal, rows.into_iter().collect()))
+}
+
+fn authored_camera(tokens: &[Token<'_>], row: usize) -> bool {
+    scene_row_string(tokens, row, "camera-kind").is_some_and(|kind| {
+        xrack_parser::builtins::SCENE_CAMERA_KINDS
+            .iter()
+            .any(|(name, _)| *name == kind)
+    })
+}
+
+pub(super) fn lod_camera_definition(
+    source: &Source<'_>,
+    tokens: &[Token<'_>],
+    cursor: usize,
+    uri: &str,
+) -> Option<Value> {
+    let (literal, rows) = lod_camera_reference(tokens, cursor)?;
+    let target: String = serde_json::from_str(literal.text).ok()?;
+    let (name, imported) = target
+        .rsplit_once('/')
+        .map_or((target.as_str(), false), |(owner, _)| (owner, true));
+    let mut targets = rows.into_iter().filter(|&row| {
+        scene_row_string(tokens, row, "id").as_deref() == Some(name)
+            && if imported {
+                scene_row_asset_with_bindings(tokens, row).is_some()
+            } else {
+                authored_camera(tokens, row)
+            }
+    });
+    let row = targets.next()?;
+    if targets.next().is_some() {
+        return None;
+    }
+    let id = scene_row_field(tokens, row, "id")?;
+    Some(json!({"uri": uri, "range": source.range(id.range.start + 1, id.range.end - 1)}))
+}
+
+fn authored_camera_items(
+    source: &Source<'_>,
+    tokens: &[Token<'_>],
+    literal: &Token<'_>,
+    cursor: usize,
+    rows: Vec<usize>,
+) -> Vec<Value> {
+    let prefix = &literal.text[1..cursor - literal.range.start];
+    let range = source.range(
+        literal.range.start + 1,
+        literal.range.end - usize::from(literal.quoted()),
+    );
+    let names: BTreeSet<_> = rows
+        .into_iter()
+        .filter(|&row| authored_camera(tokens, row))
+        .filter_map(|row| scene_row_string(tokens, row, "id"))
+        .filter(|name| !name.is_empty() && name.starts_with(prefix))
+        .collect();
+    names
+        .into_iter()
+        .map(|name| {
+            let escaped = json!(name).to_string();
+            json!({"label": name, "kind": 12, "detail": "Scene camera",
+            "textEdit": {"range": range, "newText": &escaped[1..escaped.len() - 1]}})
+        })
+        .collect()
+}
+
 pub(super) fn scene_camera_values(
     source: &Source<'_>,
     tokens: &[Token<'_>],
     cursor: usize,
     workspace: Option<&Workspace<'_>>,
 ) -> Option<Vec<Value>> {
+    if let Some((literal, rows)) = lod_camera_reference(tokens, cursor) {
+        let prefix = &literal.text[1..cursor - literal.range.start];
+        if let Some((owner, _)) = prefix.rsplit_once('/') {
+            let assets: BTreeSet<_> = rows
+                .into_iter()
+                .filter(|&row| scene_row_string(tokens, row, "id").as_deref() == Some(owner))
+                .filter_map(|row| scene_row_asset_with_bindings(tokens, row))
+                .collect();
+            if assets.len() != 1 {
+                return None;
+            }
+            return imported_camera_items(source, literal, cursor, assets.first()?, workspace?);
+        }
+        return Some(authored_camera_items(source, tokens, literal, cursor, rows));
+    }
     let (field, literal) = tokens.windows(3).enumerate().find_map(|(index, window)| {
         let [field, colon, literal] = window else {
             return None;
@@ -2314,31 +2550,8 @@ pub(super) fn scene_camera_values(
     };
     let prefix = &literal.text[1..cursor - literal.range.start];
     if !prefix.contains('/') {
-        let range = source.range(
-            literal.range.start + 1,
-            literal.range.end - usize::from(literal.quoted()),
-        );
-        let cameras: BTreeSet<_> = scene_view_rows(tokens, view, "model")
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|&row| {
-                scene_row_string(tokens, row, "camera-kind").is_some_and(|kind| {
-                    matches!(kind.as_str(), "perspective" | "orthographic" | "frustum")
-                })
-            })
-            .filter_map(|row| scene_row_string(tokens, row, "id"))
-            .filter(|name| !name.is_empty() && name.starts_with(prefix))
-            .collect();
-        return Some(
-            cameras
-                .into_iter()
-                .map(|name| {
-                    let escaped = json!(name).to_string();
-                    json!({"label": name, "kind": 12, "detail": "Scene camera",
-                "textEdit": {"range": range, "newText": &escaped[1..escaped.len() - 1]}})
-                })
-                .collect(),
-        );
+        let rows = scene_view_rows(tokens, view, "model").unwrap_or_default();
+        return Some(authored_camera_items(source, tokens, literal, cursor, rows));
     }
     let workspace = workspace?;
     let (owner, _) = prefix.rsplit_once('/')?;
@@ -2389,7 +2602,19 @@ pub(super) fn scene_camera_values(
     if assets.len() != 1 {
         return None;
     }
-    let metadata = scene_metadata(assets.first()?, workspace)?;
+    imported_camera_items(source, literal, cursor, assets.first()?, workspace)
+}
+
+fn imported_camera_items(
+    source: &Source<'_>,
+    literal: &Token<'_>,
+    cursor: usize,
+    asset: &str,
+    workspace: &Workspace<'_>,
+) -> Option<Vec<Value>> {
+    let prefix = &literal.text[1..cursor - literal.range.start];
+    let (owner, _) = prefix.rsplit_once('/')?;
+    let metadata = scene_metadata(asset, workspace)?;
     let range = source.range(
         literal.range.start + 1,
         literal.range.end - usize::from(literal.quoted()),
@@ -2403,6 +2628,13 @@ pub(super) fn scene_camera_values(
                     "textEdit": {"range": range, "newText": &replacement[1..replacement.len() - 1]}})
             })
     }).collect())
+}
+
+fn in_named_record_list(tokens: &[Token<'_>], position: usize, name: &str) -> bool {
+    enclosing_block(tokens, position)
+        .and_then(|row| enclosing_array(tokens, row))
+        .and_then(|list| tokens.get(list.checked_sub(2)?..list))
+        .is_some_and(|prefix| prefix[0].text == name && matches!(prefix[1].text, ":" | "<-"))
 }
 
 fn in_named_record(tokens: &[Token<'_>], position: usize, name: &str) -> bool {
@@ -2511,12 +2743,14 @@ pub(super) fn scene_string_options(
             xrack_parser::builtins::SCENE_CAPTURE_STENCIL_OPS
         }
         "color-operation" | "alpha-operation"
-            if in_named_record(tokens, end - 3, "target-blend") =>
+            if in_named_record(tokens, end - 3, "target-blend")
+                || in_named_record_list(tokens, end - 3, "target-blends") =>
         {
             xrack_parser::builtins::SCENE_CAPTURE_BLEND_OPERATIONS
         }
         "source-color" | "destination-color" | "source-alpha" | "destination-alpha"
-            if in_named_record(tokens, end - 3, "target-blend") =>
+            if in_named_record(tokens, end - 3, "target-blend")
+                || in_named_record_list(tokens, end - 3, "target-blends") =>
         {
             xrack_parser::builtins::SCENE_CAPTURE_BLEND_FACTORS
         }
@@ -2529,6 +2763,9 @@ pub(super) fn scene_string_options(
         "filter" if in_shader_texture_inputs(tokens, end - 3) => {
             xrack_parser::builtins::SCENE_TEXTURE_FILTER
         }
+        "attachment" if in_named_record_list(tokens, end - 3, "target-blends") => {
+            xrack_parser::builtins::SCENE_CAPTURE_TARGET_BLEND_ATTACHMENTS
+        }
         "attachment" if in_shader_texture_inputs(tokens, end - 3) => {
             xrack_parser::builtins::SCENE_CAPTURE_ATTACHMENTS
         }
@@ -2540,7 +2777,8 @@ pub(super) fn scene_string_options(
                 .and_then(|row| enclosing_array(tokens, row))
                 .and_then(|list| tokens.get(list.checked_sub(2)?..list))
                 .is_some_and(|prefix| {
-                    prefix[0].text == "scene-captures" && matches!(prefix[1].text, ":" | "<-")
+                    matches!(prefix[0].text, "scene-captures" | "subpasses")
+                        && matches!(prefix[1].text, ":" | "<-")
                 }) =>
         {
             xrack_parser::builtins::SCENE_CAPTURE_RENDERABLES
@@ -2583,6 +2821,9 @@ pub(super) fn scene_string_options(
         "velocity-mode" => xrack_parser::builtins::PARTICLE_VELOCITY_MODES,
         "particle-align-mode" => xrack_parser::builtins::PARTICLE_ALIGNMENT_MODES,
         "fade-in-effect" | "fade-out-effect" => xrack_parser::builtins::PARTICLE_FADE_EFFECTS,
+        xrack_parser::builtins::SCENE_REPEATER_MODEL_ACCESS => {
+            xrack_parser::builtins::SCENE_REPEATER_ACCESS_MODES
+        }
         "temporal-aa-mode" => xrack_parser::builtins::TEMPORAL_AA_MODES,
         "render-mode" => xrack_parser::builtins::SCENE_RENDER_MODES,
         "render-format" => xrack_parser::builtins::SCENE_RENDER_FORMATS,
@@ -2614,7 +2855,15 @@ pub(super) fn scene_string_options(
     let code: Vec<_> = tokens.iter().filter(|token| token.code()).collect();
     let index = Index::new(&code, text_len);
     let role = index.scopes[index.scope_at(cursor)].role;
-    if !(if field.text == "distance-model" {
+    if !(if field.text == xrack_parser::builtins::SCENE_REPEATER_MODEL_ACCESS {
+        matches!(
+            role,
+            Role::Element {
+                kind: "Repeater3D",
+                ..
+            }
+        )
+    } else if field.text == "distance-model" {
         matches!(
             role,
             Role::Element {
@@ -3118,50 +3367,87 @@ pub(super) fn scene_asset_paths(
     cursor: usize,
     workspace: &Workspace<'_>,
 ) -> Option<Vec<Value>> {
-    let (extensions, path) = tokens.windows(3).enumerate().find_map(|(index, window)| {
-        let [_, open, path] = window else {
-            return None;
-        };
-        let (extensions, delimiter) = scene_asset_extensions(tokens, index)?;
-        (delimiter.contains(&open.text)
-            && path.text.starts_with('"')
-            && path.blocks_completion(cursor))
-        .then_some((extensions, path))
-    })?;
-    let prefix = &path.text[1..cursor - path.range.start];
+    let (mut extensions, path, texture) =
+        tokens.windows(3).enumerate().find_map(|(index, window)| {
+            let [resource, open, path] = window else {
+                return None;
+            };
+            let (extensions, delimiter) = scene_asset_extensions(tokens, index)?;
+            (delimiter.contains(&open.text)
+                && path.text.starts_with('"')
+                && path.blocks_completion(cursor))
+            .then_some((extensions, path, resource.text == "@texture-url"))
+        })?;
+    let spelling = &path.text[1..path.text.len() - usize::from(path.quoted())];
+    let offset = cursor - path.range.start - 1;
+    let multiple_faces = texture && spelling.contains(';');
+    let (prefix, end) = if multiple_faces {
+        extensions = xrack_parser::texture_source::CUBE_FACE_EXTENSIONS;
+        (
+            spelling[..offset].rsplit(';').next()?,
+            cursor
+                + spelling[offset..]
+                    .find(';')
+                    .unwrap_or(spelling.len() - offset),
+        )
+    } else {
+        (
+            &spelling[..offset],
+            path.range.end - usize::from(path.quoted()),
+        )
+    };
     let (directory, name) = prefix.rsplit_once('/').unwrap_or(("", prefix));
     if prefix.starts_with('/') || prefix.contains([':', '\\']) {
         return Some(Vec::new());
     }
-    let base = workspace.entry.parent()?;
-    let paths = fs::read_dir(base.join(directory)).ok()?;
-    let start = cursor - name.len();
-    let end = path.range.end - usize::from(path.quoted());
-    let range = source.range(start, end);
+    let directory = workspace.entry.parent()?.join(directory);
+    let paths = fs::read_dir(&directory).ok()?;
+    let range = source.range(cursor - name.len(), end);
     let mut candidates = BTreeMap::new();
-    for path in paths.filter_map(Result::ok) {
-        let Ok(mut label) = path.file_name().into_string() else {
-            continue;
-        };
-        if !label.starts_with(name) {
-            continue;
-        }
-        let is_folder = path.path().is_dir();
-        if is_folder {
-            label.push('/');
-        } else if !matches_asset_extension(&path.path(), extensions) {
-            continue;
-        }
+    let mut add = |label: String, kind| {
         let replacement = json!(label).to_string();
         candidates.insert(
             label.clone(),
             json!({
                 "label": label,
-                "kind": if is_folder { 19 } else { 17 },
+                "kind": kind,
                 "textEdit": {"range": range, "newText": &replacement[1..replacement.len() - 1]},
             }),
         );
-        if candidates.len() == 256 {
+        candidates.len() >= 256
+    };
+    for path in paths.filter_map(Result::ok) {
+        let Ok(mut label) = path.file_name().into_string() else {
+            continue;
+        };
+        let is_folder = path.path().is_dir();
+        if texture
+            && !multiple_faces
+            && !is_folder
+            && label.contains("posx")
+            && matches_asset_extension(
+                &path.path(),
+                xrack_parser::texture_source::CUBE_FACE_EXTENSIONS,
+            )
+        {
+            let pattern = label.replace("posx", "%p");
+            if pattern.starts_with(name)
+                && let Ok(Some(faces)) = xrack_parser::texture_source::cubemap_paths(&pattern)
+                && faces.iter().all(|face| directory.join(face).is_file())
+                && add(pattern, 17)
+            {
+                break;
+            }
+        }
+        if !label.starts_with(name) {
+            continue;
+        }
+        if is_folder {
+            label.push('/');
+        } else if !matches_asset_extension(&path.path(), extensions) {
+            continue;
+        }
+        if add(label, if is_folder { 19 } else { 17 }) {
             break;
         }
     }

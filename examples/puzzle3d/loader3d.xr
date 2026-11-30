@@ -1,0 +1,134 @@
+struct LoadedPiece {
+    id: string, mesh: string, color: color,
+    x: float, y: float, z: float, yaw: float, pitch: float, roll: float,
+    scale-x: float, scale-y: float, scale-z: float,
+}
+struct DepotSelection { include: [string] }
+struct DepotCapture { name: string, background: color, enabled: bool, models: DepotSelection }
+
+export component SceneDepot inherits Rectangle {
+    in property <float> offset: 0;
+    in-out property <float> shift: 0;
+    callback apply-shift(float) -> float;
+    apply-shift(value) => { root.shift = value; root.shift }
+    in property <bool> prepare: false;
+    background: #ff00ff;
+    width: 320px;
+    height: 186px;
+    in property <string> shape: "primitive:box";
+    in property <color> tint: #73d0ad;
+    private property <[LoadedPiece]> pieces <- [LoadedPiece {
+        id: "payload", mesh: root.shape, color: root.tint,
+        x: root.offset + root.shift, y: 0, z: 0, yaw: 15, pitch: 0, roll: 0,
+        scale-x: 1, scale-y: 1, scale-z: 1,
+    }];
+    out property <scenemodel3d> scene <- root.prepare
+        ? Scene3D.prepare(root.pieces) : Scene3D.fragment(root.pieces);
+}
+
+export component NoSceneDepot inherits Rectangle {
+    background: #ff00ff;
+}
+
+export component Loader3DDemo inherits Window {
+    title: "XRack · Lazy 3D subscene";
+    width: 320px;
+    height: 266px;
+    in-out property <bool> enabled-scene: true;
+    in-out property <bool> deferred: true;
+    in-out property <string> selected-chunk: "box";
+    in-out property <float> offset: 0;
+    in-out property <float> placement-x: 0;
+    in-out property <string> external-url: "";
+    in-out property <bool> capture-selection: false;
+    in-out property <string> selected-node: "";
+    out property <int> loads: 0;
+    private property <SceneDepotHandle> remembered;
+    out property <bool> item-ready <- chunk.is-mounted(chunk.item());
+    out property <bool> remembered-mounted <- chunk.is-mounted(root.remembered);
+    out property <float> remembered-shift <- chunk.get(root.remembered, "shift", -1.0);
+    out property <float> shift-result: -1.0;
+    out property <bool> wrote: false;
+    callback remember();
+    remember => { root.remembered = chunk.item("SceneDepot"); }
+    callback adjust(float);
+    adjust(value) => {
+        root.wrote = chunk.set(root.remembered, "shift", value);
+        root.shift-result = chunk.call(root.remembered, "apply-shift", -1.0, value);
+    }
+
+    out property <string> state <- root.external-url == "" ? chunk.status : external.status;
+    out property <float> progress <- root.external-url == "" ? chunk.progress : external.progress;
+    private property <hit3d> contact <- Scene3D.ray-hit(
+        root.world, Point3D.new(0, 0, 5), Vector3D.new(0, 0, -1), 10);
+    out property <bool> hit <- root.contact.valid;
+    private property <scenemodel3d> world <- root.external-url == "" ? chunk.scene-model : external.scene-model;
+    out property <string> current-node <- Scene3D.node-reference(root.world, 0);
+
+    view := SceneView3D {
+        width: 320px;
+        height: 186px;
+        model <- root.world;
+        camera-yaw: 18;
+        camera-pitch: 15;
+        camera-distance: 5;
+        scene-grid: true;
+        scene-grid-height: -0.55;
+        scene-background: #253446;
+        render-overrides <- root.capture-selection ? "disable-internal-passes" : "none";
+        scene-color-capture <- root.capture-selection ? "selection" : "";
+        scene-captures <- [DepotCapture {
+            name: "selection", background: #253446, enabled: root.capture-selection,
+            models: DepotSelection { include: [root.selected-node] },
+        }];
+    }
+    chunk := Loader3D {
+        active <- root.enabled-scene && root.external-url == "";
+        source <- root.selected-chunk;
+        asynchronous <- root.deferred;
+        position <- Point3D.new(root.placement-x, 0, 0);
+        loaded => { root.loads += 1; }
+        box := SceneDepot { offset <- root.offset; }
+        sphere := SceneDepot {
+            offset <- root.offset;
+            shape: "primitive:sphere";
+            prepare: true;
+            tint: #e6a253;
+        }
+    }
+    external := Loader3D {
+        active <- root.enabled-scene;
+        source-url <- root.external-url;
+        position <- Point3D.new(root.placement-x, 0, 0);
+        loaded => { root.loads += 1; }
+    }
+    toggle := Button {
+        x: 12px; y: 192px; width: 128px; height: 30px;
+        text <- root.enabled-scene ? "卸载子场景" : "加载子场景";
+        clicked => { root.enabled-scene = !root.enabled-scene; }
+    }
+    switch-chunk := Button {
+        x: 150px; y: 192px; width: 96px; height: 30px;
+        text: "切换模型";
+        clicked => { root.selected-chunk = root.selected-chunk == "box" ? "sphere" : "box"; }
+    }
+    load-status := Label { x: 253px; y: 197px; text <- root.state; }
+    adjust-chunk := Button {
+        x: 12px; y: 226px; width: 186px; height: 28px;
+        text: "移动已加载的对象";
+        enabled <- root.item-ready;
+        clicked => {
+            root.remember();
+            root.adjust(root.remembered-shift == 0 ? 1.0 : 0.0);
+        }
+    }
+    inspect-chunk := Button {
+        x: 210px; y: 226px; width: 98px; height: 28px;
+        text <- root.capture-selection ? "显示场景" : "查看选中";
+        enabled <- root.state == "ready";
+        clicked => {
+            if !root.capture-selection { root.selected-node = root.current-node; }
+            root.capture-selection = !root.capture-selection;
+        }
+    }
+}

@@ -2065,6 +2065,10 @@ fn independent_skybox_uses_hardware_cube_mips_without_changing_surface_lighting(
     #[derive(Clone, Copy)]
     struct View {
         cube: bool,
+        texture_mode: i64,
+        capture: bool,
+        local_probe: bool,
+        capture_sky: bool,
         painted: bool,
         lighting: bool,
         visible: bool,
@@ -2076,6 +2080,10 @@ fn independent_skybox_uses_hardware_cube_mips_without_changing_surface_lighting(
     }
     let base = View {
         cube: true,
+        texture_mode: 0,
+        capture: false,
+        local_probe: false,
+        capture_sky: false,
         painted: false,
         lighting: true,
         visible: true,
@@ -2088,6 +2096,10 @@ fn independent_skybox_uses_hardware_cube_mips_without_changing_surface_lighting(
     let mut draw = |state: View| -> TestResult<_> {
         let mut app = weak.upgrade().ok_or("missing skybox instance")?;
         app.set_cube(state.cube);
+        app.set_texture_mode(state.texture_mode);
+        app.set_capture(state.capture);
+        app.set_local_probe(state.local_probe);
+        app.set_capture_sky(state.capture_sky);
         app.set_painted(state.painted);
         app.set_lighting(state.lighting);
         app.set_show_sky(state.visible);
@@ -2098,6 +2110,10 @@ fn independent_skybox_uses_hardware_cube_mips_without_changing_surface_lighting(
         app.set_blur(state.blur);
         for (property, value) in [
             ("cube", Value::Bool(state.cube)),
+            ("texture-mode", Value::Int(state.texture_mode)),
+            ("capture", Value::Bool(state.capture)),
+            ("local-probe", Value::Bool(state.local_probe)),
+            ("capture-sky", Value::Bool(state.capture_sky)),
             ("painted", Value::Bool(state.painted)),
             ("lighting", Value::Bool(state.lighting)),
             ("show-sky", Value::Bool(state.visible)),
@@ -2124,6 +2140,7 @@ fn independent_skybox_uses_hardware_cube_mips_without_changing_surface_lighting(
         Ok((
             raster.rgba.as_chunks::<4>().0[..420 * 202].to_vec(),
             work(&gpu),
+            gpu.scene_draw_stats(),
         ))
     };
     let sky = |frame: &[[u8; 4]]| {
@@ -2141,16 +2158,16 @@ fn independent_skybox_uses_hardware_cube_mips_without_changing_surface_lighting(
             })
             .collect::<Vec<_>>()
     };
-    let (initial, counts) = draw(base)?;
+    let (initial, counts, _) = draw(base)?;
     let meshes = counts[2];
     assert_eq!(counts, [2, 0, meshes]);
     let center = 46 * 420 + 210;
     assert!(initial[center][2] > initial[center][1]);
-    let (turned, work) = draw(View { yaw: 90.0, ..base })?;
+    let (turned, work, _) = draw(View { yaw: 90.0, ..base })?;
     assert_eq!(work, counts);
     assert!(turned[center][1] > turned[center][2]);
     assert_eq!(surfaces(&turned), surfaces(&initial));
-    let (dimmed, work) = draw(View { gain: 0.4, ..base })?;
+    let (dimmed, work, _) = draw(View { gain: 0.4, ..base })?;
     assert_eq!(work, counts);
     assert!(dimmed[center][2] < initial[center][2]);
     for edited in [
@@ -2169,20 +2186,20 @@ fn independent_skybox_uses_hardware_cube_mips_without_changing_surface_lighting(
             ..base
         },
     ] {
-        let (image, work) = draw(edited)?;
+        let (image, work, _) = draw(edited)?;
         assert_eq!(work, counts);
         assert_ne!(sky(&image), sky(&initial));
         assert_eq!(surfaces(&image), surfaces(&initial));
     }
 
-    let (painted, work) = draw(View {
+    let (painted, work, _) = draw(View {
         painted: true,
         ..base
     })?;
     assert_eq!(work, counts, "a sharp analytic background needs no cubemap");
     assert_ne!(sky(&painted), sky(&initial));
     assert_eq!(surfaces(&painted), surfaces(&initial));
-    let (blurred, work) = draw(View {
+    let (blurred, work, _) = draw(View {
         painted: true,
         blur: 0.65,
         ..base
@@ -2190,19 +2207,86 @@ fn independent_skybox_uses_hardware_cube_mips_without_changing_surface_lighting(
     assert_eq!(work, [2, 1, meshes]);
     assert_ne!(sky(&blurred), sky(&painted));
     assert_eq!(surfaces(&blurred), surfaces(&initial));
-    let (_, work) = draw(View {
+    let (_, work, _) = draw(View {
         painted: true,
         blur: 0.3,
         ..base
     })?;
     assert_eq!(work, [2, 1, meshes]);
-    let (unlit, work) = draw(View {
+    let (unlit, work, _) = draw(View {
         lighting: false,
         ..base
     })?;
     assert_eq!(work, [2, 1, meshes]);
     assert_eq!(sky(&unlit), sky(&initial));
     assert_ne!(surfaces(&unlit), surfaces(&initial));
+
+    let authored = View {
+        texture_mode: 1,
+        painted: true,
+        ..base
+    };
+    let (direct, work, stats) = draw(authored)?;
+    let texture_work = |stats: xrack_renderer_femtovg::SceneDrawStats| {
+        [
+            stats.scene_image_uploads,
+            stats.material_mip_levels_uploaded,
+        ]
+    };
+    let sharp = |[r, g, b, _]: [u8; 4]| r.min(b) > g.saturating_add(75);
+    let gold = |[r, g, b, _]: [u8; 4]| r > g && g > b.saturating_add(44);
+    assert!(sharp(direct[center]), "{:?}", direct[center]);
+    assert_eq!(work, [2, 1, meshes]);
+    assert_eq!(texture_work(stats), [1, 1]);
+    assert_eq!(surfaces(&direct), surfaces(&initial));
+
+    let (blurred, work, stats) = draw(View {
+        blur: 1.0,
+        ..authored
+    })?;
+    assert!(gold(blurred[center]), "{:?}", blurred[center]);
+    assert_eq!(work, [2, 1, meshes]);
+    assert_eq!(texture_work(stats), [1, 1]);
+    assert_eq!(surfaces(&blurred), surfaces(&initial));
+
+    let (rotated, _, stats) = draw(View {
+        yaw: 90.0,
+        ..authored
+    })?;
+    assert_ne!(rotated[center], direct[center]);
+    assert_eq!(texture_work(stats), [1, 1]);
+    assert_eq!(surfaces(&rotated), surfaces(&initial));
+    let (invalid, _, stats) = draw(View {
+        texture_mode: 2,
+        ..authored
+    })?;
+    assert_eq!(invalid, painted, "2D keys fall back to the next sky source");
+    assert_eq!(texture_work(stats), [1, 1]);
+    let (named, _, stats) = draw(View {
+        capture: true,
+        ..authored
+    })?;
+    assert!(sharp(named[center]), "{:?}", named[center]);
+    assert_eq!(texture_work(stats), [1, 1]);
+
+    let live = View {
+        local_probe: true,
+        capture_sky: true,
+        ..authored
+    };
+    let (reflected, _, with_sky) = draw(live)?;
+    assert_eq!(with_sky.reflection_last_face_size, 32);
+    assert_eq!(with_sky.reflection_capture_faces, 6);
+    assert_eq!(texture_work(with_sky), [1, 1]);
+    let (plain, _, without_sky) = draw(View {
+        capture_sky: false,
+        ..live
+    })?;
+    assert_eq!(without_sky.reflection_last_face_size, 1);
+    assert_eq!(without_sky.reflection_capture_faces, 12);
+    assert_ne!(surfaces(&reflected), surfaces(&plain));
+    assert_eq!(reflected[center], plain[center]);
+    assert_eq!(texture_work(without_sky), [1, 1]);
     Ok(())
 }
 
@@ -4307,6 +4391,9 @@ fn screen_space_occlusion_matches_backends_and_reuses_unchanged_depth() -> TestR
         glass: bool,
         strength: f64,
         radius: f64,
+        rate: i64,
+        dither: bool,
+        softness: f64,
         ambient: f64,
         direct: f64,
         angle: f64,
@@ -4318,6 +4405,9 @@ fn screen_space_occlusion_matches_backends_and_reuses_unchanged_depth() -> TestR
         glass: false,
         strength: 0.95,
         radius: 1.35,
+        rate: 2,
+        dither: false,
+        softness: 0.0,
         ambient: 1.2,
         direct: 0.2,
         angle: 30.0,
@@ -4330,6 +4420,9 @@ fn screen_space_occlusion_matches_backends_and_reuses_unchanged_depth() -> TestR
         aot.set_glass(view.glass);
         aot.set_strength(view.strength);
         aot.set_radius(view.radius);
+        aot.set_sample_rate(view.rate);
+        aot.set_dither(view.dither);
+        aot.set_softness(view.softness);
         aot.set_ambient(view.ambient);
         aot.set_direct(view.direct);
         aot.set_angle(view.angle);
@@ -4340,6 +4433,9 @@ fn screen_space_occlusion_matches_backends_and_reuses_unchanged_depth() -> TestR
             ("glass", Value::Bool(view.glass)),
             ("strength", Value::Float(view.strength)),
             ("radius", Value::Float(view.radius)),
+            ("sample-rate", Value::Int(view.rate)),
+            ("dither", Value::Bool(view.dither)),
+            ("softness", Value::Float(view.softness)),
             ("ambient", Value::Float(view.ambient)),
             ("direct", Value::Float(view.direct)),
             ("angle", Value::Float(view.angle)),
@@ -4354,13 +4450,17 @@ fn screen_space_occlusion_matches_backends_and_reuses_unchanged_depth() -> TestR
             "SSAO color pixels differ between AOT and interpreter"
         );
         let image = xrack_assets::decode_png(&png)?;
-        assert_eq!(image.size, [480, 300]);
+        assert_eq!(image.size, [480, 344]);
         Ok((
             image,
             [
                 after.occlusion_depth_draws - before.occlusion_depth_draws,
                 after.occlusion_evaluations - before.occlusion_evaluations,
                 after.occlusion_pixels - before.occlusion_pixels,
+            ],
+            [
+                after.occlusion_sample_slots - before.occlusion_sample_slots,
+                after.occlusion_softening_passes - before.occlusion_softening_passes,
             ],
         ))
     };
@@ -4376,10 +4476,11 @@ fn screen_space_occlusion_matches_backends_and_reuses_unchanged_depth() -> TestR
         })
     };
 
-    let (plain, off) = render(base)?;
+    let (plain, off, _) = render(base)?;
     assert_eq!(off, [0, 0, 0]);
     let enabled = View { ao: true, ..base };
-    let (occluded, first) = render(enabled)?;
+    let (occluded, first, initial_quality) = render(enabled)?;
+    assert_eq!(initial_quality, [ANALYSIS_PIXELS * 16, 0]);
     assert_eq!(
         first,
         [1, 1, ANALYSIS_PIXELS],
@@ -4395,7 +4496,7 @@ fn screen_space_occlusion_matches_backends_and_reuses_unchanged_depth() -> TestR
         &occluded.rgba[..4],
         "background remains unchanged"
     );
-    let (lighter, strength_only) = render(View {
+    let (lighter, strength_only, _) = render(View {
         strength: 0.5,
         ..enabled
     })?;
@@ -4403,12 +4504,66 @@ fn screen_space_occlusion_matches_backends_and_reuses_unchanged_depth() -> TestR
     let (_, lighter_total) = darkening(&plain, &lighter);
     assert!(lighter_total > 0 && lighter_total < total);
 
-    let (_, light_only) = render(View {
+    let higher = View { rate: 4, ..enabled };
+    let (high, depth_reused, high_cost) = render(higher)?;
+    assert_eq!(depth_reused, [0, 1, ANALYSIS_PIXELS]);
+    assert_eq!(high_cost, [ANALYSIS_PIXELS * 32, 0]);
+    assert!(high.rgba[..VIEW_BYTES] != occluded.rgba[..VIEW_BYTES]);
+
+    let medium = View { rate: 3, ..higher };
+    let (regular, _, middle_cost) = render(medium)?;
+    assert_eq!(middle_cost, [ANALYSIS_PIXELS * 24, 0]);
+    let jittered = View {
+        dither: true,
+        ..medium
+    };
+    let (dithered, depth_reused, dither_cost) = render(jittered)?;
+    assert_eq!(depth_reused, [0, 1, ANALYSIS_PIXELS]);
+    assert_eq!(dither_cost, [ANALYSIS_PIXELS * 24, 0]);
+    assert!(dithered.rgba[..VIEW_BYTES] != regular.rgba[..VIEW_BYTES]);
+    let (held, held_depth, held_cost) = render(jittered)?;
+    assert_eq!(held_depth, [0; 3]);
+    assert_eq!(held_cost, [0; 2]);
+    assert!(held.rgba == dithered.rgba);
+
+    let soft = View {
+        softness: 50.0,
+        ..jittered
+    };
+    let (softened, depth_reused, soften_cost) = render(soft)?;
+    assert_eq!(
+        depth_reused, [0; 3],
+        "softness reuses depth and the raw AO map"
+    );
+    assert_eq!(soften_cost, [0, 1]);
+    assert!(softened.rgba[..VIEW_BYTES] != dithered.rgba[..VIEW_BYTES]);
+    assert_eq!(&softened.rgba[..4], &plain.rgba[..4]);
+    let (less_soft, depth_reused, soften_cost) = render(View {
+        softness: 15.0,
+        ..soft
+    })?;
+    assert_eq!(depth_reused, [0; 3]);
+    assert_eq!(soften_cost, [0, 1]);
+    assert!(less_soft.rgba[..VIEW_BYTES] != softened.rgba[..VIEW_BYTES]);
+    let (_, depth_reused, strength_cost) = render(View {
+        softness: 15.0,
+        strength: 0.5,
+        ..soft
+    })?;
+    assert_eq!(depth_reused, [0; 3]);
+    assert_eq!(strength_cost, [0; 2]);
+    let (unfiltered, depth_reused, disable_cost) = render(jittered)?;
+    assert_eq!(depth_reused, [0; 3]);
+    assert_eq!(disable_cost, [0; 2]);
+    assert!(unfiltered.rgba[..VIEW_BYTES] == dithered.rgba[..VIEW_BYTES]);
+
+    let _ = render(enabled)?;
+    let (_, light_only, _) = render(View {
         direct: 0.8,
         ..enabled
     })?;
     assert_eq!(light_only, [0, 0, 0]);
-    let (narrow, radius_only) = render(View {
+    let (narrow, radius_only, _) = render(View {
         radius: 0.65,
         ..enabled
     })?;
@@ -4418,7 +4573,7 @@ fn screen_space_occlusion_matches_backends_and_reuses_unchanged_depth() -> TestR
         "a new radius reuses camera depth"
     );
     assert!(darkening(&plain, &narrow).1 < total);
-    let (_, camera_change) = render(View {
+    let (_, camera_change, _) = render(View {
         angle: 46.0,
         ..enabled
     })?;
@@ -4429,14 +4584,14 @@ fn screen_space_occlusion_matches_backends_and_reuses_unchanged_depth() -> TestR
         direct: 1.6,
         ..base
     };
-    let (direct, _) = render(direct_only)?;
-    let (direct_ao, no_ambient) = render(View {
+    let (direct, _, _) = render(direct_only)?;
+    let (direct_ao, no_ambient, _) = render(View {
         ao: true,
         ..direct_only
     })?;
     assert_eq!(no_ambient, [0, 0, 0]);
     assert!(direct.rgba[..VIEW_BYTES] == direct_ao.rgba[..VIEW_BYTES]);
-    let (zero, bypassed) = render(View {
+    let (zero, bypassed, _) = render(View {
         strength: 0.0,
         ..enabled
     })?;
@@ -4449,8 +4604,8 @@ fn screen_space_occlusion_matches_backends_and_reuses_unchanged_depth() -> TestR
         glass: true,
         ..base
     };
-    let (unoccluded_hdr, _) = render(composite)?;
-    let (occluded_hdr, hdr_stats) = render(View {
+    let (unoccluded_hdr, _, _) = render(composite)?;
+    let (occluded_hdr, hdr_stats, _) = render(View {
         ao: true,
         ..composite
     })?;
@@ -5753,9 +5908,12 @@ fn sliced_probe_updates_publish_coherent_cubes_without_starving_animated_inputs(
         );
         assert_eq!(frame.wakes, step < 6);
         assert!(
-            frame.image == if step == 6 { &cold } else { &warm }.image,
-            "mip step {step}"
+            frame.image != warm.image,
+            "mip step {step} still used the old base"
         );
+        if step == 6 {
+            assert_eq!(frame.image, cold.image);
+        }
     }
     let idle = draw("all-faces-at-once", false)?;
     assert_eq!(idle.work, [0; 3]);
@@ -7278,6 +7436,776 @@ fn automatic_view_camera_follows_visible_authored_and_imported_cameras_in_both_b
 }
 
 #[test]
+fn reflection_clear_colors_are_independent_and_sliced_solid_cubes_need_no_filter_in_both_backends()
+-> TestResult {
+    use probe_background_ui::ProbeBackgroundDemo;
+    use xrack_runtime::Color;
+
+    const NAME: &str = "examples/puzzle3d/probe_background.xr";
+    let source = std::fs::read_to_string(NAME)?;
+    let preview = xrack_compiler::prepare_preview(&source, NAME, Default::default())?;
+    let (program, _) =
+        xrack_interpreter::Program::from_module_with_file_resources(&preview.module, NAME, None)?;
+    let dynamic = program.create("ProbeBackgroundDemo")?;
+    let app = ProbeBackgroundDemo::new();
+    let weak = app.as_weak();
+    let mut aot = PreviewScene::new(Box::new(app));
+    let mut interpreter = PreviewScene::new(Box::new(dynamic.clone()));
+    let renderer = || {
+        pollster::block_on(Renderer::new(
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+            None,
+        ))
+    };
+    let (mut gpu, mut other_gpu) = (renderer()?, renderer()?);
+
+    #[derive(Clone, Copy, Debug)]
+    struct State {
+        clear: Color,
+        view_background: Color,
+        show_sky: bool,
+        capture_sky: bool,
+        caster: bool,
+        orbit: f64,
+        refresh: &'static str,
+        slicing: &'static str,
+        revision: i64,
+    }
+    let green = Color(0x29df58ff);
+    let base = State {
+        clear: Color(0xef331cff),
+        view_background: Color(0x202b3eff),
+        show_sky: true,
+        capture_sky: false,
+        caster: false,
+        orbit: 0.0,
+        refresh: "on-change",
+        slicing: "none",
+        revision: 0,
+    };
+    let mut render = |state: State| -> TestResult<_> {
+        let mut app = weak.upgrade().ok_or("missing probe background example")?;
+        app.set_left_clear(state.clear);
+        app.set_scene_clear(state.view_background);
+        app.set_show_sky(state.show_sky);
+        app.set_capture_sky(state.capture_sky);
+        app.set_caster(state.caster);
+        app.set_orbit(state.orbit);
+        app.set_refresh(state.refresh.into());
+        app.set_slicing(state.slicing.into());
+        app.set_revision(state.revision);
+        for (name, value) in [
+            ("left-clear", Value::Color(state.clear)),
+            ("scene-clear", Value::Color(state.view_background)),
+            ("show-sky", Value::Bool(state.show_sky)),
+            ("capture-sky", Value::Bool(state.capture_sky)),
+            ("caster", Value::Bool(state.caster)),
+            ("orbit", Value::Float(state.orbit)),
+            ("refresh", Value::String(state.refresh.into())),
+            ("slicing", Value::String(state.slicing.into())),
+            ("revision", Value::Int(state.revision)),
+        ] {
+            dynamic.set(name, value)?;
+        }
+        let png = aot.render(&mut gpu)?.to_vec();
+        assert!(
+            png.as_slice() == interpreter.render(&mut other_gpu)?,
+            "{state:?}"
+        );
+        let image = xrack_assets::decode_png(&png)?;
+        assert_eq!(image.size, [400, 220]);
+        let pixel = |x: usize, y: usize| -> [u8; 3] {
+            let offset = (y * 400 + x) * 4;
+            std::array::from_fn(|channel| image.rgba[offset + channel])
+        };
+        let stats = gpu.scene_draw_stats();
+        let reference = other_gpu.scene_draw_stats();
+        assert_eq!(
+            stats.reflection_capture_faces, reference.reflection_capture_faces,
+            "{state:?}"
+        );
+        assert_eq!(
+            stats.reflection_prefilter_texels, reference.reflection_prefilter_texels,
+            "{state:?}"
+        );
+        Ok(([pixel(100, 80), pixel(300, 80), pixel(12, 10)], stats))
+    };
+    let red = |[r, g, b]: [u8; 3]| r > g.max(b).saturating_add(45);
+    let blue = |[r, g, b]: [u8; 3]| b > r.max(g).saturating_add(35);
+    let grassy = |[r, g, b]: [u8; 3]| g > r.max(b).saturating_add(38);
+    let (initial, cold) = render(base)?;
+    assert!(red(initial[0]) && blue(initial[1]), "{initial:?}");
+    assert_eq!(cold.reflection_capture_faces, 12);
+    assert_eq!(cold.reflection_prefilter_passes, 0);
+    let (shared, reused) = render(State {
+        clear: Color(0x2271e8ff),
+        ..base
+    })?;
+    assert!(blue(shared[0]));
+    assert_eq!(shared[1..], initial[1..]);
+    assert_eq!(
+        reused.reflection_capture_faces,
+        cold.reflection_capture_faces
+    );
+    let green_probe = State {
+        clear: green,
+        ..base
+    };
+    let (changed, changed_stats) = render(green_probe)?;
+    assert!(grassy(changed[0]), "{changed:?}");
+    assert_eq!(changed[1..], initial[1..]);
+    assert_eq!(
+        changed_stats.reflection_capture_faces,
+        cold.reflection_capture_faces + 6
+    );
+    assert_eq!(changed_stats.reflection_prefilter_texels, 0);
+    let translucent = State {
+        clear: Color(0x29df5844),
+        ..green_probe
+    };
+    let (same_color, alpha_stats) = render(translucent)?;
+    assert_eq!(same_color, changed);
+    assert_eq!(
+        alpha_stats.reflection_capture_faces,
+        changed_stats.reflection_capture_faces
+    );
+
+    let (sky, sky_stats) = render(State {
+        capture_sky: true,
+        ..green_probe
+    })?;
+    assert_ne!(sky[0], changed[0]);
+    assert_eq!(sky[1..], changed[1..]);
+    assert_eq!(
+        sky_stats.reflection_capture_faces,
+        changed_stats.reflection_capture_faces + 6
+    );
+    assert!(sky_stats.reflection_prefilter_texels > 0);
+    let flat = State {
+        capture_sky: true,
+        show_sky: false,
+        ..green_probe
+    };
+    let (flat_pixels, flat_stats) = render(flat)?;
+    assert_eq!(flat_pixels[..2], changed[..2]);
+    assert_ne!(flat_pixels[2], changed[2]);
+    assert_eq!(
+        flat_stats.reflection_prefilter_texels,
+        sky_stats.reflection_prefilter_texels
+    );
+    let (background, background_stats) = render(State {
+        view_background: Color(0x7c3060ff),
+        ..flat
+    })?;
+    assert_eq!(background[..2], flat_pixels[..2]);
+    assert_ne!(background[2], flat_pixels[2]);
+    assert_eq!(
+        background_stats.reflection_capture_faces,
+        flat_stats.reflection_capture_faces
+    );
+    let (_, orbit) = render(State {
+        orbit: 17.0,
+        ..flat
+    })?;
+    assert_eq!(
+        orbit.reflection_capture_faces,
+        flat_stats.reflection_capture_faces
+    );
+    assert_eq!(
+        orbit.mesh_vertex_bytes_uploaded,
+        cold.mesh_vertex_bytes_uploaded
+    );
+    let (geometry, geometry_stats) = render(State {
+        caster: true,
+        ..flat
+    })?;
+    assert_ne!(geometry[0], flat_pixels[0]);
+    assert_ne!(geometry[1], flat_pixels[1]);
+    assert!(geometry_stats.reflection_prefilter_texels > flat_stats.reflection_prefilter_texels);
+
+    let first = State {
+        refresh: "first-frame",
+        ..green_probe
+    };
+    let (frozen, first_stats) = render(first)?;
+    let (held, held_stats) = render(State {
+        clear: base.clear,
+        ..first
+    })?;
+    assert_eq!(held[0], frozen[0]);
+    assert_eq!(
+        held_stats.reflection_capture_faces,
+        first_stats.reflection_capture_faces
+    );
+    let (revised, revised_stats) = render(State {
+        clear: base.clear,
+        revision: 1,
+        ..first
+    })?;
+    assert!(red(revised[0]));
+    assert_eq!(
+        revised_stats.reflection_capture_faces,
+        held_stats.reflection_capture_faces + 6
+    );
+
+    let wave = State {
+        slicing: "individual-faces",
+        revision: 2,
+        ..green_probe
+    };
+    let (held, entered) = render(wave)?;
+    assert!(red(held[0]));
+    assert_eq!(
+        entered.reflection_capture_faces,
+        revised_stats.reflection_capture_faces + 1
+    );
+    let newest = State {
+        clear: Color(0x4e42f0ff),
+        ..wave
+    };
+    for step in 2..=12 {
+        let (pixels, stats) = render(newest)?;
+        assert_eq!(
+            stats.reflection_capture_faces,
+            revised_stats.reflection_capture_faces + step
+        );
+        assert_eq!(
+            stats.reflection_prefilter_texels,
+            revised_stats.reflection_prefilter_texels
+        );
+        assert!(
+            match step {
+                2..=5 => red(pixels[0]),
+                6..=11 => grassy(pixels[0]),
+                _ => blue(pixels[0]),
+            },
+            "slice {step}: {pixels:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn reflection_mips_publish_progressively_without_exposing_partial_faces_in_both_backends()
+-> TestResult {
+    use probe_background_ui::ProbeBackgroundDemo;
+    use xrack_runtime::Color;
+
+    const NAME: &str = "examples/puzzle3d/probe_background.xr";
+    const GREEN: Color = Color(0x29df58ff);
+    const FIRST_MIP_TEXELS: u64 = 6 * 32 * 32;
+    const FULL_FILTER_TEXELS: u64 = 6 * (32 * 32 + 16 * 16 + 8 * 8 + 4 * 4 + 2 * 2 + 1);
+    let preview =
+        xrack_compiler::prepare_preview(&std::fs::read_to_string(NAME)?, NAME, Default::default())?;
+    let (program, _) =
+        xrack_interpreter::Program::from_module_with_file_resources(&preview.module, NAME, None)?;
+    let dynamic = program.create("ProbeBackgroundDemo")?;
+    let configure = |app: &mut ProbeBackgroundDemo| {
+        app.set_compare_roughness(true);
+        app.set_caster(true);
+        app.set_show_sky(false);
+    };
+    let mut app = ProbeBackgroundDemo::new();
+    configure(&mut app);
+    for (name, value) in [
+        ("compare-roughness", true),
+        ("caster", true),
+        ("show-sky", false),
+    ] {
+        dynamic.set(name, Value::Bool(value))?;
+    }
+    let weak = app.as_weak();
+    let mut aot = PreviewScene::new(Box::new(app));
+    let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
+    let renderer = || {
+        pollster::block_on(Renderer::new(
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+            None,
+        ))
+    };
+    let (mut gpu, mut preview_gpu) = (renderer()?, renderer()?);
+    let work = |renderer: &Renderer| {
+        let stats = renderer.scene_draw_stats();
+        [
+            stats.reflection_capture_faces,
+            stats.reflection_prefilter_texels,
+            stats.reflection_cubemap_updates,
+            stats.reflection_cubemap_bytes,
+        ]
+    };
+    let mut draw = || -> TestResult<_> {
+        let png = aot.render_animated(&mut gpu)?;
+        assert!(png == interpreted.render_animated(&mut preview_gpu)?);
+        let raster = xrack_assets::decode_png(png)?;
+        let pixels = [64, 136].map(|x| {
+            let start = (80 * 400 + x) * 4;
+            std::array::from_fn::<_, 3, _>(|c| raster.rgba[start + c])
+        });
+        assert_eq!(work(&gpu), work(&preview_gpu));
+        Ok((pixels, work(&gpu), png.to_vec()))
+    };
+    let red = |[r, g, b]: [u8; 3]| r > g.max(b).saturating_add(22);
+    let green = |[r, g, b]: [u8; 3]| g > r.max(b).saturating_add(22);
+    let (old, first, _) = draw()?;
+    assert!(old.into_iter().all(red), "{old:?}");
+    assert_eq!(first[2], 2);
+
+    let mut app = weak
+        .upgrade()
+        .ok_or("missing progressive reflection fixture")?;
+    app.set_left_clear(GREEN);
+    app.set_slicing("all-faces-at-once".into());
+    app.set_face_budget(2);
+    app.set_texel_budget(600);
+    for (name, value) in [
+        ("left-clear", Value::Color(GREEN)),
+        ("slicing", Value::String("all-faces-at-once".into())),
+        ("face-budget", Value::Int(2)),
+        ("texel-budget", Value::Int(600)),
+    ] {
+        dynamic.set(name, value)?;
+    }
+    for faces in [2, 4] {
+        let (pixels, [captured, filtered, updates, _], _) = draw()?;
+        assert_eq!(pixels, old, "a partially captured base must stay hidden");
+        assert_eq!(
+            [captured, filtered, updates],
+            [first[0] + faces, first[1], first[2]]
+        );
+    }
+    let (base, captured, _) = draw()?;
+    assert!(green(base[0]), "{base:?}");
+    assert_eq!(base[1], old[1], "rough reflection keeps its old mip");
+    assert_eq!(&captured[..3], &[first[0] + 6, first[1], first[2]]);
+
+    for frame in 1..=10 {
+        let (pixels, stats, _) = draw()?;
+        assert_eq!(pixels, base, "a partial mip must stay hidden");
+        assert_eq!(stats[0], captured[0]);
+        assert_eq!(stats[1] - captured[1], frame * 600);
+        assert_eq!(stats[2], captured[2]);
+        assert_eq!(stats[3] - captured[3], 6 * 32 * 32 * 8);
+    }
+    let (mip_one, filtered, _) = draw()?;
+    assert!(
+        green(mip_one[0]) && mip_one[0] != base[0],
+        "{base:?} -> {mip_one:?}"
+    );
+    assert_eq!(mip_one[1], old[1]);
+    assert_eq!(
+        filtered,
+        [
+            captured[0],
+            captured[1] + FIRST_MIP_TEXELS,
+            captured[2],
+            captured[3]
+        ]
+    );
+
+    app.set_texel_budget(0);
+    dynamic.set("texel-budget", Value::Int(0))?;
+    for _ in 2..6 {
+        let (pixels, stats, _) = draw()?;
+        assert_eq!(pixels[1], old[1]);
+        assert_eq!(stats[2], first[2]);
+        assert_eq!(
+            stats[3], filtered[3],
+            "whole levels bypass temporary textures"
+        );
+    }
+    let (settled, stats, png) = draw()?;
+    assert!(settled.into_iter().all(green), "{settled:?}");
+    assert_eq!(
+        stats,
+        [
+            first[0] + 6,
+            first[1] + FULL_FILTER_TEXELS,
+            first[2] + 1,
+            captured[3]
+        ]
+    );
+    let mut reference = ProbeBackgroundDemo::new();
+    configure(&mut reference);
+    reference.set_left_clear(GREEN);
+    let mut reference = PreviewScene::new(Box::new(reference));
+    assert!(
+        png == reference.render_animated(&mut renderer()?)?,
+        "incremental publication preserves final radiance"
+    );
+    Ok(())
+}
+
+#[test]
+fn aborted_progressive_reflection_keeps_the_last_complete_capture() -> TestResult {
+    use probe_background_ui::ProbeBackgroundDemo;
+    use xrack_layout::Interaction;
+    use xrack_runtime::{Color, Length};
+
+    let _failure = xrack_renderer_femtovg::register_gpu("progressive-probe-abort", |_| {
+        Err("abort progressive reflection frame".into())
+    })?;
+    let mut app = ProbeBackgroundDemo::new();
+    app.set_compare_roughness(true);
+    app.set_caster(true);
+    app.set_show_sky(false);
+    let mut gpu = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let input = Interaction::default();
+    let draw =
+        |renderer: &mut Renderer, scene: &Node| renderer.snapshot(scene, 400, 220, 1.0, &input);
+    let initial = draw(&mut gpu, &app.render())?;
+    let completed = gpu.scene_draw_stats().reflection_cubemap_updates;
+
+    app.set_left_clear(Color(0x29df58ff));
+    app.set_slicing("all-faces-at-once".into());
+    app.set_texel_budget(600);
+    let mixed = draw(&mut gpu, &app.render())?;
+    assert!(mixed.rgba != initial.rgba);
+    let retained_bytes = gpu.scene_draw_stats().reflection_cubemap_bytes;
+
+    let mut fail = Node::new("CustomRender", Some("abort"));
+    for (name, value) in [
+        ("renderer", Value::String("progressive-probe-abort".into())),
+        ("width", Value::Length(Length(12.0))),
+        ("height", Value::Length(Length(12.0))),
+        ("z", Value::Float(200.0)),
+    ] {
+        fail.properties.insert(name, value);
+    }
+    let mut scene = app.render();
+    scene.children.push(fail);
+    let error = draw(&mut gpu, &scene)
+        .err()
+        .ok_or("expected reflection frame failure")?;
+    assert!(error.contains("abort progressive reflection frame"));
+    assert_eq!(
+        gpu.scene_draw_stats().reflection_cubemap_bytes,
+        retained_bytes
+    );
+
+    app.set_face_budget(1);
+    let recovered = draw(&mut gpu, &app.render())?;
+    assert!(
+        recovered.rgba == initial.rgba,
+        "use the last complete cube while retrying its replacement"
+    );
+    assert_eq!(gpu.scene_draw_stats().reflection_cubemap_updates, completed);
+    Ok(())
+}
+
+#[test]
+fn high_resolution_reflections_keep_complete_cubes_during_budgeted_updates_in_both_backends()
+-> TestResult {
+    use probe_background_ui::ProbeBackgroundDemo;
+
+    const NAME: &str = "examples/puzzle3d/probe_background.xr";
+    let source = std::fs::read_to_string(NAME)?;
+    let preview = xrack_compiler::prepare_preview(&source, NAME, Default::default())?;
+    let (program, _) =
+        xrack_interpreter::Program::from_module_with_file_resources(&preview.module, NAME, None)?;
+    let dynamic = program.create("ProbeBackgroundDemo")?;
+    let mut app = ProbeBackgroundDemo::new();
+    app.set_caster(true);
+    app.set_show_sky(false);
+    dynamic.set("caster", Value::Bool(true))?;
+    dynamic.set("show-sky", Value::Bool(false))?;
+    let weak = app.as_weak();
+    let mut aot = PreviewScene::new(Box::new(app));
+    let mut interpreter = PreviewScene::new(Box::new(dynamic.clone()));
+    let renderer = || {
+        pollster::block_on(Renderer::new(
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+            None,
+        ))
+    };
+    let (mut gpu, mut other_gpu) = (renderer()?, renderer()?);
+    let expected_large = 2048.min(gpu.device.limits().max_texture_dimension_2d);
+    let expected_medium = 512.min(gpu.device.limits().max_texture_dimension_2d);
+    let mut render = |size: i64, faces: i64, texels: i64| -> TestResult<_> {
+        let mut app = weak.upgrade().ok_or("missing reflection size fixture")?;
+        app.set_probe_size(size);
+        app.set_face_budget(faces);
+        app.set_texel_budget(texels);
+        dynamic.set("probe-size", Value::Int(size))?;
+        dynamic.set("face-budget", Value::Int(faces))?;
+        dynamic.set("texel-budget", Value::Int(texels))?;
+        let image = aot.render(&mut gpu)?.to_vec();
+        assert!(image.as_slice() == interpreter.render(&mut other_gpu)?);
+        let stats = gpu.scene_draw_stats();
+        let other = other_gpu.scene_draw_stats();
+        assert_eq!(
+            stats.reflection_last_face_size,
+            other.reflection_last_face_size
+        );
+        assert_eq!(
+            stats.reflection_cubemap_bytes,
+            other.reflection_cubemap_bytes
+        );
+        assert_eq!(
+            stats.reflection_size_reductions,
+            other.reflection_size_reductions
+        );
+        assert_eq!(
+            stats.reflection_capture_faces,
+            other.reflection_capture_faces
+        );
+        assert!(stats.reflection_cubemap_bytes <= 576 * 1024 * 1024);
+        Ok((image, stats))
+    };
+    let (small, initial) = render(64, 0, 0)?;
+    assert_eq!(initial.reflection_cubemap_updates, 2);
+    let mut last = initial;
+    let mut ready = None;
+    for _ in 0..15 {
+        let (image, stats) = render(512, 1, 100_000)?;
+        assert!(stats.reflection_capture_faces - last.reflection_capture_faces <= 1);
+        assert!(stats.reflection_prefilter_texels - last.reflection_prefilter_texels <= 100_000);
+        assert_eq!(stats.reflection_last_face_size, expected_medium);
+        if stats.reflection_cubemap_updates > initial.reflection_cubemap_updates {
+            ready = Some((image, stats));
+            break;
+        }
+        assert!(image == small);
+        last = stats;
+    }
+    let (medium, medium_stats) =
+        ready.ok_or("budgeted medium-resolution capture did not publish")?;
+    assert_eq!(
+        medium_stats.reflection_capture_faces - initial.reflection_capture_faces,
+        6
+    );
+    if expected_medium == 512 {
+        assert_eq!(
+            medium_stats.reflection_prefilter_texels - initial.reflection_prefilter_texels,
+            524_286
+        );
+        assert!(medium_stats.reflection_cubemap_bytes >= 16 * 1024 * 1024);
+    }
+    let (warm, cached) = render(512, 1, 100_000)?;
+    assert!(warm == medium);
+    assert_eq!(
+        cached.reflection_capture_faces,
+        medium_stats.reflection_capture_faces
+    );
+    assert_eq!(
+        cached.reflection_cubemap_bytes,
+        medium_stats.reflection_cubemap_bytes
+    );
+
+    let (held, recording) = render(2048, 1, 100_000)?;
+    assert!(held == medium);
+    assert_eq!(recording.reflection_last_face_size, expected_large);
+    assert_eq!(
+        recording.reflection_capture_faces,
+        cached.reflection_capture_faces + 1
+    );
+    assert_eq!(
+        recording.reflection_cubemap_updates,
+        cached.reflection_cubemap_updates
+    );
+    if expected_large == 2048 {
+        assert!(recording.reflection_cubemap_bytes >= 256 * 1024 * 1024);
+    }
+    assert_eq!(
+        recording.mesh_vertex_bytes_uploaded,
+        initial.mesh_vertex_bytes_uploaded
+    );
+    Ok(())
+}
+
+#[test]
+fn window_reflection_limits_share_work_without_starving_another_viewport_in_both_backends()
+-> TestResult {
+    use probe_background_ui::ProbeBackgroundDemo;
+
+    const NAME: &str = "examples/puzzle3d/probe_background.xr";
+    let source = std::fs::read_to_string(NAME)?;
+    let preview = xrack_compiler::prepare_preview(&source, NAME, Default::default())?;
+    let (program, _) =
+        xrack_interpreter::Program::from_module_with_file_resources(&preview.module, NAME, None)?;
+    let dynamic = program.create("ProbeBackgroundDemo")?;
+    let mut app = ProbeBackgroundDemo::new();
+    app.set_window_face_budget(1);
+    app.set_window_filter_budget(1);
+    app.set_window_texel_budget(1024);
+    app.set_face_budget(2);
+    app.set_show_sky(false);
+    app.set_refresh("every-frame".into());
+    for (name, value) in [
+        ("window-face-budget", Value::Int(1)),
+        ("window-filter-budget", Value::Int(1)),
+        ("window-texel-budget", Value::Int(1024)),
+        ("face-budget", Value::Int(2)),
+        ("show-sky", Value::Bool(false)),
+        ("refresh", Value::String("every-frame".into())),
+    ] {
+        dynamic.set(name, value)?;
+    }
+    let weak = app.as_weak();
+    let mut aot = PreviewScene::new(Box::new(app));
+    let mut interpreter = PreviewScene::new(Box::new(dynamic.clone()));
+    let renderer = || {
+        pollster::block_on(Renderer::new(
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+            None,
+        ))
+    };
+    let (mut gpu, mut other_gpu) = (renderer()?, renderer()?);
+    let mut previous = gpu.scene_draw_stats();
+    let mut render = |caster: bool| -> TestResult<_> {
+        let mut app = weak.upgrade().ok_or("missing window reflection fixture")?;
+        app.set_caster(caster);
+        dynamic.set("caster", Value::Bool(caster))?;
+        let png = aot.render(&mut gpu)?.to_vec();
+        assert!(png.as_slice() == interpreter.render(&mut other_gpu)?);
+        let stats = gpu.scene_draw_stats();
+        let other = other_gpu.scene_draw_stats();
+        assert_eq!(
+            stats.reflection_capture_faces,
+            other.reflection_capture_faces
+        );
+        assert_eq!(
+            stats.reflection_prefilter_passes,
+            other.reflection_prefilter_passes
+        );
+        assert_eq!(
+            stats.reflection_prefilter_texels,
+            other.reflection_prefilter_texels
+        );
+        assert!(stats.reflection_capture_faces - previous.reflection_capture_faces <= 1);
+        assert!(stats.reflection_prefilter_passes - previous.reflection_prefilter_passes <= 1);
+        assert!(stats.reflection_prefilter_texels - previous.reflection_prefilter_texels <= 1024);
+        previous = stats;
+        let image = xrack_assets::decode_png(&png)?;
+        let pixel = |x: usize| -> [u8; 3] {
+            let offset = (80 * image.size[0] as usize + x) * 4;
+            std::array::from_fn(|channel| image.rgba[offset + channel])
+        };
+        Ok(([pixel(100), pixel(300)], stats))
+    };
+    let red = |[r, g, b]: [u8; 3]| r > g.max(b).saturating_add(45);
+    let blue = |[r, g, b]: [u8; 3]| b > r.max(g).saturating_add(35);
+    let mut solid = None;
+    for _ in 0..16 {
+        let (pixels, stats) = render(false)?;
+        if red(pixels[0]) && blue(pixels[1]) {
+            solid = Some((pixels, stats));
+            break;
+        }
+    }
+    let (solid, initial) = solid.ok_or("window face budget starved a viewport")?;
+    assert!(initial.reflection_capture_faces >= 12);
+    assert_eq!(initial.reflection_prefilter_passes, 0);
+
+    let mut completed = None;
+    for _ in 0..96 {
+        let (pixels, stats) = render(true)?;
+        if pixels[0] != solid[0] && pixels[1] != solid[1] {
+            completed = Some(stats);
+            break;
+        }
+    }
+    let completed = completed.ok_or("window filter budget starved a viewport")?;
+    assert!(completed.reflection_capture_faces >= initial.reflection_capture_faces + 12);
+    assert!(completed.reflection_cubemap_updates >= initial.reflection_cubemap_updates + 2);
+    assert!(completed.reflection_prefilter_texels > 0);
+    Ok(())
+}
+
+#[test]
+fn reflection_capture_texel_budgets_charge_mixed_complete_faces_in_both_backends() -> TestResult {
+    use probe_background_ui::ProbeBackgroundDemo;
+
+    const NAME: &str = "examples/puzzle3d/probe_background.xr";
+    let source = std::fs::read_to_string(NAME)?;
+    let preview = xrack_compiler::prepare_preview(&source, NAME, Default::default())?;
+    let (program, _) =
+        xrack_interpreter::Program::from_module_with_file_resources(&preview.module, NAME, None)?;
+    let renderer = || {
+        pollster::block_on(Renderer::new(
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+            None,
+        ))
+    };
+    const LARGE: u64 = 128 * 128;
+    const SMALL: u64 = 64 * 64;
+    for cap in [LARGE + SMALL, SMALL] {
+        let dynamic = program.create("ProbeBackgroundDemo")?;
+        let mut app = ProbeBackgroundDemo::new();
+        app.set_caster(true);
+        app.set_show_sky(false);
+        app.set_probe_size(128);
+        app.set_window_capture_budget(cap as i64);
+        // The left view also has its own tighter limit.
+        app.set_capture_budget(LARGE as i64);
+        for (name, value) in [
+            ("caster", Value::Bool(true)),
+            ("show-sky", Value::Bool(false)),
+            ("probe-size", Value::Int(128)),
+            ("window-capture-budget", Value::Int(cap as i64)),
+            ("capture-budget", Value::Int(LARGE as i64)),
+        ] {
+            dynamic.set(name, value)?;
+        }
+        let mut aot = PreviewScene::new(Box::new(app));
+        let mut interpreter = PreviewScene::new(Box::new(dynamic));
+        let (mut gpu, mut other_gpu) = (renderer()?, renderer()?);
+        let mut previous = gpu.scene_draw_stats();
+        let mut saw_mixed = false;
+        let mut saw_oversize = false;
+        for _ in 0..24 {
+            let png = aot.render(&mut gpu)?.to_vec();
+            assert!(png.as_slice() == interpreter.render(&mut other_gpu)?);
+            let stats = gpu.scene_draw_stats();
+            let other = other_gpu.scene_draw_stats();
+            assert_eq!(
+                stats.reflection_capture_faces,
+                other.reflection_capture_faces
+            );
+            assert_eq!(
+                stats.reflection_capture_texels,
+                other.reflection_capture_texels
+            );
+            let faces = stats.reflection_capture_faces - previous.reflection_capture_faces;
+            let texels = stats.reflection_capture_texels - previous.reflection_capture_texels;
+            assert!(texels >= faces * SMALL);
+            let extra = texels - faces * SMALL;
+            assert_eq!(extra % (LARGE - SMALL), 0);
+            assert!(
+                extra / (LARGE - SMALL) <= 1,
+                "the left view has a separate texel cap"
+            );
+            if texels > cap {
+                assert_eq!(cap, SMALL);
+                assert_eq!(faces, 1);
+                assert_eq!(texels, LARGE);
+                saw_oversize = true;
+            } else if texels == LARGE + SMALL && faces == 2 {
+                saw_mixed = true;
+            }
+            previous = stats;
+            if stats.reflection_cubemap_updates == 2 {
+                break;
+            }
+        }
+        assert_eq!(
+            previous.reflection_cubemap_updates, 2,
+            "cap {cap} starved a probe"
+        );
+        assert_eq!(previous.reflection_capture_faces, 12);
+        assert_eq!(previous.reflection_capture_texels, 6 * (LARGE + SMALL));
+        if cap == SMALL {
+            assert!(saw_oversize);
+        } else {
+            assert!(saw_mixed);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn local_reflections_follow_probe_boxes_and_keep_geometry_resident() -> TestResult {
     use reflection_probes_ui::ReflectionProbesDemo;
 
@@ -8662,6 +9590,281 @@ fn ktx_cubemaps_preserve_faces_and_light_both_backends() -> TestResult {
 }
 
 #[test]
+fn authored_reflection_cubemap_preserves_mips_and_skips_capture_in_both_backends() -> TestResult {
+    use reflection_cubemap_ui::ReflectionCubemapDemo;
+
+    const NAME: &str = "examples/puzzle3d/reflection_cubemap.xr";
+    let preview =
+        xrack_compiler::prepare_preview(&std::fs::read_to_string(NAME)?, NAME, Default::default())?;
+    let (program, _) =
+        xrack_interpreter::Program::from_module_with_file_resources(&preview.module, NAME, None)?;
+    let dynamic = program.create("ReflectionCubemapDemo")?;
+    let app = ReflectionCubemapDemo::new();
+    let weak = app.as_weak();
+    let mut aot = PreviewScene::new(Box::new(app));
+    let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
+    let renderer = || {
+        pollster::block_on(Renderer::new(
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+            None,
+        ))
+    };
+    let (mut gpu, mut other) = (renderer()?, renderer()?);
+    let mut draw = || -> TestResult<_> {
+        let png = aot.render(&mut gpu)?;
+        assert!(png == interpreted.render(&mut other)?);
+        let raster = xrack_assets::decode_png(png)?;
+        let center = (92 * 400 + 200) * 4;
+        let pixel: [u8; 3] = raster.rgba[center..center + 3].try_into()?;
+        let work = |renderer: &Renderer| {
+            let stats = renderer.scene_draw_stats();
+            [
+                stats.scene_image_uploads,
+                stats.material_mip_levels_uploaded,
+                stats.reflection_capture_faces,
+                stats.reflection_prefilter_passes,
+                stats.reflection_cubemap_updates,
+            ]
+        };
+        assert_eq!(work(&gpu), work(&other));
+        Ok((pixel, raster.rgba[..400 * 184 * 4].to_vec(), work(&gpu)))
+    };
+
+    let mut app = weak.upgrade().ok_or("missing authored cubemap fixture")?;
+    let cyan = |[r, g, b]: [u8; 3]| g.min(b) > r.saturating_add(70);
+    let (original, uploaded) = {
+        let (pixel, image, work) = draw()?;
+        assert!(cyan(pixel), "{pixel:?}");
+        assert_eq!(work, [1, 1, 0, 0, 0]);
+        (image, pixel)
+    };
+    app.set_preload(true);
+    dynamic.set("preload", Value::Bool(true))?;
+    let (_, preloaded, work) = draw()?;
+    assert!(preloaded == original);
+    assert_eq!(work, [1, 1, 0, 0, 0]);
+
+    app.set_show_sky(true);
+    dynamic.set("show-sky", Value::Bool(true))?;
+    let (surface, image, work) = draw()?;
+    assert_eq!(surface, uploaded);
+    assert!(image != original);
+    assert_eq!(
+        work,
+        [1, 1, 0, 0, 0],
+        "the skybox, probe and preloader share one cube"
+    );
+    app.set_show_sky(false);
+    dynamic.set("show-sky", Value::Bool(false))?;
+
+    app.set_roughness(1.0);
+    dynamic.set("roughness", Value::Float(1.0))?;
+    let (rough, _, work) = draw()?;
+    assert!(
+        rough[0] > rough[1] && rough[1] > rough[2].saturating_add(45),
+        "expected the authored gold mip, got {rough:?}"
+    );
+    assert_eq!(work, [1, 1, 0, 0, 0]);
+    app.set_roughness(0.0);
+    app.set_mount_yaw(90.0);
+    dynamic.set("roughness", Value::Float(0.0))?;
+    dynamic.set("mount-yaw", Value::Float(90.0))?;
+    let (turned, _, work) = draw()?;
+    assert!(
+        !cyan(turned),
+        "mount rotation did not rotate the cubemap: {turned:?}"
+    );
+    assert_eq!(work, [1, 1, 0, 0, 0]);
+
+    app.set_mount_yaw(0.0);
+    app.set_probe_yaw(90.0);
+    dynamic.set("mount-yaw", Value::Float(0.0))?;
+    dynamic.set("probe-yaw", Value::Float(90.0))?;
+    let (local_rotation, _, work) = draw()?;
+    assert_eq!(local_rotation, turned);
+    assert_eq!(work, [1, 1, 0, 0, 0]);
+
+    app.set_probe_yaw(0.0);
+    app.set_parallax(true);
+    dynamic.set("probe-yaw", Value::Float(0.0))?;
+    dynamic.set("parallax", Value::Bool(true))?;
+    let (_, corrected, work) = draw()?;
+    assert!(corrected != original);
+    assert_eq!(work, [1, 1, 0, 0, 0]);
+
+    app.set_parallax(false);
+    app.set_capture(true);
+    dynamic.set("parallax", Value::Bool(false))?;
+    dynamic.set("capture", Value::Bool(true))?;
+    let (feed, _, work) = draw()?;
+    assert!(cyan(feed), "named capture lost its local cubemap: {feed:?}");
+    for (capture, direct) in feed.into_iter().zip(uploaded) {
+        assert!(capture.abs_diff(direct) <= 2, "{feed:?}");
+    }
+    assert_eq!(work, [1, 1, 0, 0, 0]);
+
+    app.set_capture(false);
+    app.set_show_sky(true);
+    app.set_faces_mode(1);
+    dynamic.set("capture", Value::Bool(false))?;
+    dynamic.set("show-sky", Value::Bool(true))?;
+    dynamic.set("faces-mode", Value::Int(1))?;
+    let (from_pattern, sky, work) = draw()?;
+    assert!(cyan(from_pattern), "{from_pattern:?}");
+    assert_eq!(work, [2, 1, 0, 0, 0]);
+
+    app.set_faces_mode(2);
+    dynamic.set("faces-mode", Value::Int(2))?;
+    let (from_list, same_sky, work) = draw()?;
+    assert_eq!(from_pattern, from_list);
+    assert!(same_sky == sky);
+    assert_eq!(work, [2, 1, 0, 0, 0], "both spellings share the upload");
+
+    app.set_faces_mode(4);
+    dynamic.set("faces-mode", Value::Int(4))?;
+    let (generated_base, base_sky, work) = draw()?;
+    assert_eq!(generated_base, from_pattern);
+    assert!(base_sky == sky, "the base level stays byte-identical");
+    assert_eq!(work, [3, 4, 0, 0, 0], "an 8×8 base gains three mips");
+
+    app.set_roughness(1.0);
+    dynamic.set("roughness", Value::Float(1.0))?;
+    let (generated_rough, mip_sky, work) = draw()?;
+    assert_ne!(generated_rough, generated_base);
+    assert!(mip_sky != base_sky);
+    assert_eq!(work, [3, 4, 0, 0, 0]);
+    app.set_show_sky(false);
+    dynamic.set("show-sky", Value::Bool(false))?;
+    app.set_faces_mode(5);
+    dynamic.set("faces-mode", Value::Int(5))?;
+    let (authored_rough, _, work) = draw()?;
+    assert_eq!(authored_rough, rough);
+    assert_eq!(
+        work,
+        [3, 4, 0, 0, 0],
+        "an authored mip chain keeps its original GPU image"
+    );
+
+    app.set_roughness(0.0);
+    dynamic.set("roughness", Value::Float(0.0))?;
+    app.set_faces_mode(3);
+    dynamic.set("faces-mode", Value::Int(3))?;
+    let (hdr_face, _, work) = draw()?;
+    assert!(hdr_face[0] > hdr_face[2].saturating_add(40), "{hdr_face:?}");
+    assert_eq!(work, [4, 4, 0, 0, 0]);
+
+    app.set_faces_mode(0);
+    app.set_show_sky(false);
+    dynamic.set("faces-mode", Value::Int(0))?;
+    dynamic.set("show-sky", Value::Bool(false))?;
+    app.set_mode(1);
+    dynamic.set("capture", Value::Bool(false))?;
+    dynamic.set("mode", Value::Int(1))?;
+    let (invalid, _, work) = draw()?;
+    assert!(invalid.into_iter().all(|value| value < 20), "{invalid:?}");
+    assert_eq!(work, [4, 4, 0, 0, 0], "2D input must not trigger capture");
+    app.set_mode(2);
+    dynamic.set("mode", Value::Int(2))?;
+    let (hdr, _, work) = draw()?;
+    assert_ne!(hdr, invalid);
+    assert_eq!(work, [4, 4, 0, 0, 0]);
+    app.set_mode(3);
+    dynamic.set("mode", Value::Int(3))?;
+    let (_, _, work) = draw()?;
+    assert_eq!(
+        &work[2..],
+        &[6, 30, 1],
+        "empty keys keep dynamic reflection"
+    );
+    Ok(())
+}
+
+#[test]
+fn separate_cubemap_faces_are_tracked_and_rebased_in_source_and_exported_mlir() -> TestResult {
+    use std::path::{Path, PathBuf};
+    use xrack_compiler::{compile_with_inputs, export_mlir_to, parse_document};
+
+    const NAME: &str = "examples/puzzle3d/reflection_cubemap.xr";
+    let source = std::fs::read_to_string(NAME)?;
+    let root = Path::new(NAME)
+        .parent()
+        .ok_or("missing cubemap fixture directory")?;
+    let mut assets: Vec<_> = [
+        "channel-swatch.png",
+        "shader-cube.ktx2",
+        "direction-cube.ktx",
+    ]
+    .into_iter()
+    .map(|file| root.join("models").join(file))
+    .collect();
+    assets.extend(
+        ["posx", "negx", "posy", "negy", "posz", "negz"].map(|face| {
+            root.join("models/cubemap_faces")
+                .join(format!("sky_{face}.png"))
+        }),
+    );
+    assets.push(root.join("models/cubemap_faces/sky_posz.hdr"));
+
+    let (_, inputs) = compile_with_inputs(&source, NAME, None, Some(&assets))?;
+    for asset in &assets {
+        assert!(inputs.contains(&asset.canonicalize()?), "{asset:?}");
+    }
+    let import = r#"import { ReflectionCubemapDemo } from "../examples/puzzle3d/reflection_cubemap.xr";
+        export component App inherits ReflectionCubemapDemo {}"#;
+    let (_, inputs) = compile_with_inputs(import, "tests/cubemap-import.xr", None, Some(&assets))?;
+    for asset in &assets {
+        assert!(inputs.contains(&asset.canonicalize()?), "{asset:?}");
+    }
+
+    let output = PathBuf::from("tests/virtual-cubemap.mlir");
+    let document = parse_document(&source, NAME, None)?;
+    let text = export_mlir_to(&document, NAME, Some(&assets), &output)?;
+    assert!(text.contains("xr.texture_mip_url"));
+    let module = xrack_compiler::mlir::process(&text)?;
+    let program = xrack_interpreter::Program::from_module_with_file_resources(
+        &module,
+        "tests/virtual-cubemap.mlir",
+        None,
+    )?
+    .0;
+    assert!(program.create("ReflectionCubemapDemo").is_ok());
+
+    let error = compile_with_inputs(&source, NAME, None, Some(&assets[..assets.len() - 1]))
+        .err()
+        .ok_or("expected undeclared cubemap face to fail")?
+        .to_string();
+    assert!(
+        error.contains("sky_posz.hdr") && error.contains("not declared"),
+        "{error}"
+    );
+    let invalid = source.replace("cubemap_faces/sky_negy.png", "exit.png");
+    assets.push(root.join("models/exit.png"));
+    let error = compile_with_inputs(&invalid, NAME, None, Some(&assets))
+        .err()
+        .ok_or("expected mismatched cubemap face to fail")?
+        .to_string();
+    assert!(
+        error.contains("cubemap face")
+            && error.contains("exit.png")
+            && error.contains("expected 8x8, got 2x2"),
+        "{error}"
+    );
+    let invalid = source.replace(
+        r#"@texture-url("models/channel-swatch.png")"#,
+        r#"@texture-url("models/channel-swatch.png", generate-mipmaps)"#,
+    );
+    let error = compile_with_inputs(&invalid, NAME, None, Some(&assets))
+        .err()
+        .ok_or("expected 2D texture to reject cubemap mip option")?
+        .to_string();
+    assert!(
+        error.contains("generate-mipmaps requires a cubemap"),
+        "{error}"
+    );
+    Ok(())
+}
+
+#[test]
 fn shader_cubemaps_keep_mips_alpha_and_share_uploads() -> TestResult {
     use shader_cubemap_ui::ShaderCubemapDemo;
 
@@ -9135,12 +10338,26 @@ fn procedural_texture_tracks_pixels_across_render_paths() -> TestResult {
     };
     let mut aot_gpu = renderer()?;
     let mut interpreter_gpu = renderer()?;
+    aot_gpu.set_viewport_statistics_enabled(true);
+    interpreter_gpu.set_viewport_statistics_enabled(true);
     let mut frame = || -> TestResult<_> {
         let png = generated.render(&mut aot_gpu)?;
         assert_eq!(png, interpreted.render(&mut interpreter_gpu)?);
         let stats = aot_gpu.scene_draw_stats();
         let other = interpreter_gpu.scene_draw_stats();
         assert_eq!(stats.scene_image_uploads, other.scene_image_uploads);
+        let assets = |renderer: &Renderer| -> TestResult<Vec<_>> {
+            let report = renderer
+                .viewport_statistics()
+                .ok_or("missing resource report")?;
+            Ok(report
+                .views
+                .iter()
+                .map(|view| view.assets.clone())
+                .collect())
+        };
+        let binding_reports = assets(&aot_gpu)?;
+        assert_eq!(binding_reports, assets(&interpreter_gpu)?);
         let image = xrack_assets::decode_png(png)?;
         let sample = |x: usize, y: usize| -> TestResult<[u8; 3]> {
             let offset = (y * image.size[0] as usize + x) * 4;
@@ -9157,6 +10374,7 @@ fn procedural_texture_tracks_pixels_across_render_paths() -> TestResult {
             sample(440, 140)?,
             stats.scene_image_uploads,
             stats.mesh_vertex_bytes_uploaded,
+            binding_reports,
         ))
     };
     let mut app = weak.upgrade().ok_or("missing procedural texture demo")?;
@@ -9172,6 +10390,19 @@ fn procedural_texture_tracks_pixels_across_render_paths() -> TestResult {
         "the mapped material shows the initial color"
     );
     assert_eq!(initial.4, 1, "all three views share one uploaded image");
+    for view in &initial.6[..2] {
+        assert_eq!(view.textures.len(), 1, "{view:?}");
+        assert_eq!(view.textures[0].extent, [2, 2, 1]);
+        assert_eq!(view.textures[0].bytes, 16);
+        assert_eq!(view.meshes.len(), 1);
+    }
+    assert!(initial.6[2].textures.is_empty());
+    assert!(
+        frame()?
+            .6
+            .iter()
+            .all(|view| view.textures.is_empty() && view.meshes.is_empty())
+    );
     assert_eq!(frame()?.4, 1, "identical frames reuse the image");
     let set = |app: &mut ProceduralTextureDemo, index: i64, value: i64| -> TestResult {
         app.invoke_set_byte(index, value);
@@ -9340,6 +10571,51 @@ fn imported_node_overrides_reach_skinning_picking_and_mounted_children() -> Test
     let missing = frame(0.0)?;
     assert_eq!(base.2, missing.2);
     assert_eq!(base.3, missing.3);
+
+    use xrack_renderer_femtovg::{
+        SceneExtensionPrepare, SceneRenderExtension, register_scene_extension,
+    };
+    struct RedrawPanel;
+    impl SceneRenderExtension for RedrawPanel {
+        fn prepare(&self, mut ctx: SceneExtensionPrepare<'_>) -> Result<(), String> {
+            let names = vec!["panel".into()];
+            ctx.draw_opaque_models(names.clone(), false, Default::default())?;
+            ctx.take_models(names, false)
+        }
+    }
+    let _registered = register_scene_extension("test/redraw-skinned-panel", RedrawPanel)?;
+    let app = weak.upgrade().ok_or("missing node pose demo")?;
+    let mut snapshot = |mut scene: xrack_runtime::Node, redraw: bool| -> TestResult<_> {
+        let view = scene
+            .children
+            .iter_mut()
+            .find(|node| node.kind == xrack_runtime::ItemKind::SceneView3D)
+            .ok_or("missing skinned viewport")?;
+        view.properties.insert("cache-rendering", Value::Bool(true));
+        if redraw {
+            view.properties.insert(
+                "render-extensions",
+                Value::StringList(vec!["test/redraw-skinned-panel".into()]),
+            );
+        }
+        let image = renderer.snapshot(&scene, 460, 310, 1.0, &Default::default())?;
+        Ok((image.rgba, renderer.scene_mesh_uploads()))
+    };
+    let mut previous = None;
+    for weight in [0.0, 1.0] {
+        change(edit("#2", 90.0, weight));
+        let authored = snapshot(app.render(), false)?;
+        let native = snapshot(app.render(), true)?;
+        let interpreted = snapshot(xrack_runtime::Component::render(&dynamic), true)?;
+        assert!(
+            authored == native && native == interpreted,
+            "native redraw changed the prepared skin"
+        );
+        if let Some(previous) = previous {
+            assert!(authored.0 != previous, "the replay follows the new pose");
+        }
+        previous = Some(authored.0);
+    }
     Ok(())
 }
 
@@ -11880,7 +13156,7 @@ fn inline_viewports_preserve_pixels_and_paint_order_in_both_backends() -> TestRe
 #[test]
 fn viewport_statistics_report_two_views_and_distinguish_retained_work() -> TestResult {
     use inline_view_ui::InlineViewDemo;
-    use xrack_runtime::ViewportRenderWork;
+    use xrack_runtime::{ViewportCommandStats, ViewportPassKind, ViewportRenderWork};
 
     const NAME: &str = "examples/puzzle3d/inline_view.xr";
     let preview =
@@ -11915,6 +13191,38 @@ fn viewport_statistics_report_two_views_and_distinguish_retained_work() -> TestR
             .views
             .iter()
             .map(|view| {
+                assert!(!view.command_passes_truncated);
+                let sum = |read: fn(&ViewportCommandStats) -> u64| {
+                    view.command_passes
+                        .iter()
+                        .map(|pass| read(&pass.commands))
+                        .sum::<u64>()
+                };
+                assert_eq!(sum(|c| c.draw_calls), view.commands.draw_calls);
+                assert_eq!(
+                    sum(|c| c.draw_vertex_references),
+                    view.commands.draw_vertex_references
+                );
+                assert_eq!(sum(|c| c.render_passes), view.commands.render_passes);
+                assert_eq!(sum(|c| c.compute_passes), view.commands.compute_passes);
+                assert_eq!(
+                    sum(|c| c.compute_dispatches),
+                    view.commands.compute_dispatches
+                );
+                if view.work == ViewportRenderWork::Retained {
+                    assert!(view.command_passes.is_empty());
+                    assert!(view.assets.meshes.is_empty());
+                    assert!(view.assets.textures.is_empty());
+                } else {
+                    assert!(view.command_passes.iter().any(|pass| {
+                        pass.name == "XRack 3D viewport" && pass.kind == ViewportPassKind::Render
+                    }));
+                }
+                assert!(!view.assets.truncated);
+                assert!(
+                    view.assets.textures.is_empty(),
+                    "placeholder textures are omitted"
+                );
                 (
                     view.id.clone(),
                     view.path.clone(),
@@ -11925,6 +13233,8 @@ fn viewport_statistics_report_two_views_and_distinguish_retained_work() -> TestR
                     view.mesh_draws,
                     view.mesh_vertices,
                     view.commands,
+                    view.command_passes.clone(),
+                    view.assets.clone(),
                 )
             })
             .collect::<Vec<_>>())
@@ -11947,6 +13257,20 @@ fn viewport_statistics_report_two_views_and_distinguish_retained_work() -> TestR
         assert_eq!(view.6, 2);
         assert!(view.7 > 0);
         assert!(view.8.complete);
+        assert_eq!(view.10.meshes.len(), 2);
+        assert_eq!(
+            view.10
+                .meshes
+                .iter()
+                .map(|mesh| mesh.label)
+                .collect::<Vec<_>>(),
+            ["Box", "Sphere"]
+        );
+        assert!(view.10.meshes.iter().all(|mesh| mesh.vertex_bytes > 0));
+        assert_eq!(
+            view.10.meshes.iter().map(|mesh| mesh.draws).sum::<u64>(),
+            view.8.draw_calls
+        );
         if id == "mini-view" {
             assert_eq!(view.8.render_passes, 1);
             assert_eq!(view.8.draw_calls, view.6);
@@ -25916,70 +27240,105 @@ fn screen_indirect_light_bounces_color_and_shares_the_opaque_pass() -> TestResul
     #[derive(Clone, Copy, Debug)]
     struct State {
         enabled: bool,
+        indirect: bool,
+        bounce: bool,
+        bounce_factor: f64,
         warm: bool,
         strength: f64,
         occlusion: f64,
         ambient: f64,
         scale: f64,
         msaa: bool,
+        sample_count: i64,
         ssr: bool,
         ssao: bool,
     }
     struct Frame {
         view: Vec<u8>,
         rays: [u64; 2],
+        bounce: [u64; 2],
         depth: u64,
         geometry: u64,
         ssao: u64,
+        samples: u32,
     }
     let base = State {
         enabled: false,
+        indirect: true,
+        bounce: false,
+        bounce_factor: 0.5,
         warm: true,
         strength: 3.0,
         occlusion: 0.0,
         ambient: 0.32,
         scale: 0.5,
         msaa: false,
+        sample_count: 0,
         ssr: false,
         ssao: false,
     };
     let mut draw = |state: State| -> TestResult<Frame> {
         let mut app = weak.upgrade().ok_or("missing screen indirect demo")?;
         app.set_global_light(state.enabled);
+        app.set_indirect_light(state.indirect);
+        app.set_second_bounce(state.bounce);
+        app.set_bounce_factor(state.bounce_factor);
         app.set_warm_panel(state.warm);
         app.set_strength(state.strength);
         app.set_occlusion(state.occlusion);
         app.set_ambient_level(state.ambient);
         app.set_buffer_scale(state.scale);
         app.set_msaa(state.msaa);
+        app.set_msaa_count(state.sample_count);
         app.set_reflect_screen(state.ssr);
         app.set_ambient_occlusion(state.ssao);
         for (name, value) in [
             ("global-light", Value::Bool(state.enabled)),
+            ("indirect-light", Value::Bool(state.indirect)),
+            ("second-bounce", Value::Bool(state.bounce)),
+            ("bounce-factor", Value::Float(state.bounce_factor)),
             ("warm-panel", Value::Bool(state.warm)),
             ("strength", Value::Float(state.strength)),
             ("occlusion", Value::Float(state.occlusion)),
             ("ambient-level", Value::Float(state.ambient)),
             ("buffer-scale", Value::Float(state.scale)),
             ("msaa", Value::Bool(state.msaa)),
+            ("msaa-count", Value::Int(state.sample_count)),
             ("reflect-screen", Value::Bool(state.ssr)),
             ("ambient-occlusion", Value::Bool(state.ssao)),
         ] {
             dynamic.set(name, value)?;
         }
         let before = gpu.scene_draw_stats();
+        let preview_before = preview_gpu.scene_draw_stats();
         let image = aot.render(&mut gpu)?.to_vec();
         assert!(
             image.as_slice() == interpreted.render(&mut preview_gpu)?,
             "{state:?}"
         );
         let after = gpu.scene_draw_stats();
+        let preview_after = preview_gpu.scene_draw_stats();
+        let bounce = [
+            after.screen_indirect_bounce_passes - before.screen_indirect_bounce_passes,
+            after.screen_indirect_bounce_pixels - before.screen_indirect_bounce_pixels,
+        ];
+        assert_eq!(
+            bounce,
+            [
+                preview_after.screen_indirect_bounce_passes
+                    - preview_before.screen_indirect_bounce_passes,
+                preview_after.screen_indirect_bounce_pixels
+                    - preview_before.screen_indirect_bounce_pixels,
+            ]
+        );
         Ok(Frame {
+            samples: after.last_sample_count,
             view: xrack_assets::decode_png(&image)?.rgba[..600 * 340 * 4].to_vec(),
             rays: [
                 after.screen_indirect_pixels - before.screen_indirect_pixels,
                 after.screen_reflection_pixels - before.screen_reflection_pixels,
             ],
+            bounce,
             depth: after.opaque_depth_captures - before.opaque_depth_captures,
             geometry: after.color_draws - before.color_draws,
             ssao: after.occlusion_evaluations - before.occlusion_evaluations,
@@ -26030,6 +27389,68 @@ fn screen_indirect_light_bounces_color_and_shares_the_opaque_pass() -> TestResul
     assert!(spill > 100, "only {spill} receiver pixels changed hue");
     eprintln!("Screen-space bounce changed hue at {spill} receiver pixels");
 
+    let second_bounce = State {
+        enabled: true,
+        bounce: true,
+        bounce_factor: 1.0,
+        ..base
+    };
+    let second = draw(second_bounce)?;
+    assert_eq!(second.bounce, [1, 300 * 170]);
+    assert_eq!(second.rays, warm_on.rays);
+    assert_eq!(second.geometry, warm_on.geometry);
+    let brighter = second
+        .view
+        .chunks_exact(4)
+        .zip(warm_on.view.chunks_exact(4))
+        .filter(|(new, old)| new[0] > old[0].saturating_add(2))
+        .count();
+    assert!(
+        brighter > 50,
+        "only {brighter} pixels visibly received the second bounce"
+    );
+    assert!(
+        second
+            .view
+            .iter()
+            .zip(&warm_on.view)
+            .all(|(new, old)| new.saturating_add(1) >= *old)
+    );
+    let held = draw(second_bounce)?;
+    assert_eq!(held.bounce, [0; 2]);
+    assert!(held.view == second.view);
+    let zero_factor = draw(State {
+        bounce_factor: 0.0,
+        ..second_bounce
+    })?;
+    assert_eq!(zero_factor.bounce, [0; 2]);
+    assert!(zero_factor.view == warm_on.view);
+    let second_msaa = draw(State {
+        msaa: true,
+        ssr: true,
+        ..second_bounce
+    })?;
+    assert_eq!(second_msaa.bounce, [1, 300 * 170]);
+    assert_eq!(second_msaa.rays, [300 * 170, 300 * 170]);
+    for requested in [8, 2, 1, 4] {
+        let frame = draw(State {
+            sample_count: requested,
+            msaa: true,
+            ssr: true,
+            ..second_bounce
+        })?;
+        let actual = i64::from(frame.samples);
+        assert!([1, 2, 4, 8].contains(&actual) && actual <= requested);
+        assert_eq!(frame.depth, u64::from(actual > 1));
+        assert_eq!(frame.bounce, second_msaa.bounce);
+        assert_eq!(frame.rays, second_msaa.rays);
+        assert_eq!(frame.geometry, second_msaa.geometry);
+        if actual == 4 {
+            assert!(frame.view == second_msaa.view, "requested {requested}");
+        }
+        eprintln!("joint SSR/SSGI requested {requested} samples, rendered {actual}");
+    }
+
     let ao_only = State {
         enabled: true,
         strength: 0.0,
@@ -26037,6 +27458,14 @@ fn screen_indirect_light_bounces_color_and_shares_the_opaque_pass() -> TestResul
         ..base
     };
     let ao = draw(ao_only)?;
+    let toggled_ao = draw(State {
+        indirect: false,
+        bounce: true,
+        strength: 8.0,
+        ..ao_only
+    })?;
+    assert!(toggled_ao.view == ao.view);
+    assert_eq!(toggled_ao.bounce, [0; 2]);
     let darkened = ao
         .view
         .iter()
@@ -26139,48 +27568,64 @@ fn screen_reflections_follow_visible_geometry_and_preserve_the_probe_fallback() 
     #[derive(Clone, Copy, Debug)]
     struct State {
         enabled: bool,
+        clip_depth: bool,
         visible: bool,
         studio: bool,
         offset: f64,
         cutoff: f64,
         scale: f64,
         msaa: bool,
+        sample_count: i64,
         aa_scale: f64,
         glass: i64,
         weighted: bool,
+        linked: bool,
+        prepass: bool,
     }
     let baseline = State {
         enabled: false,
+        clip_depth: false,
         visible: true,
         studio: false,
         offset: -1.5,
         cutoff: 0.65,
         scale: 0.5,
         msaa: false,
+        sample_count: 0,
         aa_scale: 1.0,
         glass: 0,
         weighted: false,
+        linked: false,
+        prepass: false,
     };
     let mut draw = |state: State, pixels: u64| -> TestResult<(xrack_assets::Raster, u64)> {
         let mut app = weak.upgrade().ok_or("missing screen reflection demo")?;
         app.set_reflect_screen(state.enabled);
+        app.set_clip_depth(state.clip_depth);
         app.set_show_source(state.visible);
         app.set_studio(state.studio);
         app.set_offset(state.offset);
         app.set_cutoff(state.cutoff);
         app.set_trace_scale(state.scale);
         app.set_msaa(state.msaa);
+        app.set_msaa_count(state.sample_count);
+        app.set_linked(state.linked);
+        app.set_prepass(state.prepass);
         app.set_aa_scale(state.aa_scale);
         app.set_glass_mode(state.glass);
         app.set_weighted(state.weighted);
         for (name, value) in [
             ("reflect-screen", Value::Bool(state.enabled)),
+            ("clip-depth", Value::Bool(state.clip_depth)),
             ("show-source", Value::Bool(state.visible)),
             ("studio", Value::Bool(state.studio)),
             ("offset", Value::Float(state.offset)),
             ("cutoff", Value::Float(state.cutoff)),
             ("trace-scale", Value::Float(state.scale)),
             ("msaa", Value::Bool(state.msaa)),
+            ("msaa-count", Value::Int(state.sample_count)),
+            ("linked", Value::Bool(state.linked)),
+            ("prepass", Value::Bool(state.prepass)),
             ("aa-scale", Value::Float(state.aa_scale)),
             ("glass-mode", Value::Int(state.glass)),
             ("weighted", Value::Bool(state.weighted)),
@@ -26202,7 +27647,18 @@ fn screen_reflections_follow_visible_geometry_and_preserve_the_probe_fallback() 
             after.screen_reflection_resolves - before.screen_reflection_resolves,
             u64::from(pixels > 0)
         );
-        let multisampling = state.msaa && state.aa_scale <= 1.0;
+        let multisampling = after.last_sample_count > 1;
+        if state.sample_count != 0 {
+            let actual = i64::from(after.last_sample_count);
+            assert!([1, 2, 4, 8].contains(&actual) && actual <= state.sample_count);
+            if state.prepass {
+                assert!(after.material_depth_prepass_draws > before.material_depth_prepass_draws);
+            }
+            eprintln!(
+                "transparent SSR requested {} samples, rendered {actual}, linked requested: {}",
+                state.sample_count, state.linked
+            );
+        }
         assert_eq!(
             after.opaque_depth_captures - before.opaque_depth_captures,
             u64::from(state.glass == 3 || multisampling && pixels > 0),
@@ -26247,6 +27703,15 @@ fn screen_reflections_follow_visible_geometry_and_preserve_the_probe_fallback() 
     let (cached, draws) = draw(enabled, 0)?;
     assert_eq!(draws, 0);
     assert!(cached.rgba == reflected.rgba);
+    let fast = State {
+        clip_depth: true,
+        ..enabled
+    };
+    let (accelerated, fast_draws) = draw(fast, 300 * 170)?;
+    assert_eq!(fast_draws, baseline_draws);
+    assert!(accelerated.rgba == reflected.rgba);
+    let (_, cached_fast_draws) = draw(fast, 0)?;
+    assert_eq!(cached_fast_draws, 0);
 
     let red_centroid = |image: &xrack_assets::Raster| {
         let [width, _] = image.size.map(|value| value as usize);
@@ -26315,6 +27780,14 @@ fn screen_reflections_follow_visible_geometry_and_preserve_the_probe_fallback() 
         ..enabled
     };
     let (msaa_enabled, msaa_draws) = draw(with_msaa, 300 * 170)?;
+    let (fast_msaa, _) = draw(
+        State {
+            clip_depth: true,
+            ..with_msaa
+        },
+        300 * 170,
+    )?;
+    assert!(fast_msaa.rgba == msaa_enabled.rgba);
     let (msaa_disabled, plain_msaa_draws) = draw(
         State {
             enabled: false,
@@ -26366,6 +27839,21 @@ fn screen_reflections_follow_visible_geometry_and_preserve_the_probe_fallback() 
             )?;
             assert!(with_glass.rgba[..area] != reflected.rgba[..area]);
             assert_eq!(geometry_draws, without_ssr_draws, "{scene:?}");
+        }
+    }
+
+    for requested in [8, 2, 4, 1] {
+        for linked in [false, true] {
+            let scene = State {
+                glass: 1,
+                weighted: true,
+                sample_count: requested,
+                prepass: true,
+                linked,
+                ..enabled
+            };
+            let (image, _) = draw(scene, 300 * 170)?;
+            assert!(image.rgba[..area] != reflected.rgba[..area], "{scene:?}");
         }
     }
 
@@ -34766,6 +36254,32 @@ fn subtree_lod_filters_particle_work_by_camera_and_preserves_timeline() -> TestR
         };
         Ok([read("moving-view")?, read("fixed-view")?])
     };
+    let compute_passes =
+        |renderer: &Renderer| -> TestResult<Vec<Vec<xrack_runtime::ViewportPassCommandStats>>> {
+            let stats = renderer
+                .viewport_statistics()
+                .ok_or("missing viewport command details")?;
+            Ok(stats
+                .views
+                .iter()
+                .map(|view| {
+                    let groups = view
+                        .command_passes
+                        .iter()
+                        .filter(|pass| pass.kind == xrack_runtime::ViewportPassKind::Compute)
+                        .cloned()
+                        .collect::<Vec<_>>();
+                    assert_eq!(
+                        groups
+                            .iter()
+                            .map(|pass| pass.commands.compute_dispatches)
+                            .sum::<u64>(),
+                        view.commands.compute_dispatches
+                    );
+                    groups
+                })
+                .collect())
+        };
     let mut render = |state: State| -> TestResult<_> {
         let mut app = weak.upgrade().ok_or("missing particle LOD demo")?;
         app.set_camera_z(state.z);
@@ -34788,6 +36302,16 @@ fn subtree_lod_filters_particle_work_by_camera_and_preserves_timeline() -> TestR
         );
         let measured = report(&gpu)?;
         assert_eq!(measured, report(&preview_gpu)?);
+        let commands = compute_passes(&gpu)?;
+        assert_eq!(commands, compute_passes(&preview_gpu)?);
+        if state.time == 1.0 && state.z == 4.0 {
+            assert!(
+                commands
+                    .iter()
+                    .flatten()
+                    .any(|pass| pass.commands.compute_dispatches > 0)
+            );
+        }
         let counters = [&gpu, &preview_gpu].map(|gpu| {
             let stats = gpu.scene_draw_stats();
             [
@@ -34881,6 +36405,230 @@ fn subtree_lod_filters_particle_work_by_camera_and_preserves_timeline() -> TestR
             "one source sample serves all cube faces"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn mounted_reflection_probes_follow_camera_lod_and_reuse_cubes_in_both_backends() -> TestResult {
+    use subtree_lod_probes_ui::SubtreeLodProbesDemo;
+
+    const NAME: &str = "examples/puzzle3d/subtree_lod_probes.xr";
+    let source = std::fs::read_to_string(NAME)?;
+    let preview = xrack_compiler::prepare_preview(&source, NAME, Default::default())?;
+    let (program, _) =
+        xrack_interpreter::Program::from_module_with_file_resources(&preview.module, NAME, None)?;
+    let dynamic = program.create("SubtreeLodProbesDemo")?;
+    let app = SubtreeLodProbesDemo::new();
+    let weak = app.as_weak();
+    let mut aot = PreviewScene::new(Box::new(app));
+    let mut interpreter = PreviewScene::new(Box::new(dynamic.clone()));
+    let renderer = || {
+        pollster::block_on(Renderer::new(
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+            None,
+        ))
+    };
+    let (mut gpu, mut other_gpu) = (renderer()?, renderer()?);
+
+    #[derive(Clone, Copy, Debug)]
+    struct State {
+        camera: f64,
+        roll: f64,
+        visible: bool,
+        imported: &'static str,
+        layers: i64,
+        extra_near: bool,
+        guides: bool,
+        parallax: bool,
+        panorama: bool,
+    }
+    let initial = State {
+        camera: 5.0,
+        roll: 0.0,
+        visible: true,
+        imported: "",
+        layers: 1,
+        extra_near: true,
+        guides: false,
+        parallax: true,
+        panorama: false,
+    };
+    let mut render = |state: State| -> TestResult<_> {
+        let mut app = weak.upgrade().ok_or("missing mounted probe scene")?;
+        app.set_camera_z(state.camera);
+        app.set_anchor_roll(state.roll);
+        app.set_anchor_visible(state.visible);
+        app.set_imported_node(state.imported.into());
+        app.set_feed_layers(state.layers);
+        app.set_extra_near(state.extra_near);
+        app.set_guides(state.guides);
+        app.set_parallax(state.parallax);
+        app.set_panorama(state.panorama);
+        for (name, value) in [
+            ("camera-z", Value::Float(state.camera)),
+            ("anchor-roll", Value::Float(state.roll)),
+            ("anchor-visible", Value::Bool(state.visible)),
+            ("imported-node", Value::String(state.imported.into())),
+            ("feed-layers", Value::Int(state.layers)),
+            ("extra-near", Value::Bool(state.extra_near)),
+            ("guides", Value::Bool(state.guides)),
+            ("parallax", Value::Bool(state.parallax)),
+            ("panorama", Value::Bool(state.panorama)),
+        ] {
+            dynamic.set(name, value)?;
+        }
+        let png = aot.render(&mut gpu)?.to_vec();
+        assert!(
+            png.as_slice() == interpreter.render(&mut other_gpu)?,
+            "{state:?}"
+        );
+        let a = gpu.scene_draw_stats();
+        let b = other_gpu.scene_draw_stats();
+        assert_eq!(
+            a.reflection_capture_faces, b.reflection_capture_faces,
+            "{state:?}"
+        );
+        assert_eq!(
+            a.mesh_vertex_bytes_uploaded, b.mesh_vertex_bytes_uploaded,
+            "{state:?}"
+        );
+        Ok((xrack_assets::decode_png(&png)?, a))
+    };
+    let pixel = |image: &xrack_assets::Raster, view: usize| -> [u8; 3] {
+        let offset = (77 * image.size[0] as usize + view * 210 + 105) * 4;
+        std::array::from_fn(|channel| image.rgba[offset + channel])
+    };
+    let warm = |[r, _, b]: [u8; 3]| r > b.saturating_add(32);
+    let blue = |[r, _, b]: [u8; 3]| b > r.saturating_add(32);
+    let green = |[r, g, b]: [u8; 3]| g > r.max(b).saturating_add(32);
+    let (near, cold) = render(initial)?;
+    assert!(warm(pixel(&near, 0)), "{:?}", pixel(&near, 0));
+    assert!(blue(pixel(&near, 1)), "{:?}", pixel(&near, 1));
+    assert_eq!(cold.reflection_capture_faces, 12);
+    let (far, switched) = render(State {
+        camera: 12.0,
+        ..initial
+    })?;
+    assert!(blue(pixel(&far, 0)), "{:?}", pixel(&far, 0));
+    assert_eq!(
+        cold.reflection_capture_faces,
+        switched.reflection_capture_faces
+    );
+    let (changed_layers, layers) = render(State {
+        layers: 2,
+        ..initial
+    })?;
+    assert!(warm(pixel(&changed_layers, 0)));
+    assert!(
+        green(pixel(&changed_layers, 1)),
+        "{:?}",
+        pixel(&changed_layers, 1)
+    );
+    assert_eq!(
+        layers.reflection_capture_faces,
+        cold.reflection_capture_faces + 6
+    );
+    let (returned, cached) = render(initial)?;
+    assert!(returned.rgba == near.rgba);
+    assert_eq!(
+        cached.reflection_capture_faces,
+        layers.reflection_capture_faces
+    );
+    assert_eq!(
+        cached.mesh_vertex_bytes_uploaded,
+        cold.mesh_vertex_bytes_uploaded
+    );
+
+    let (rotated, guides) = render(State {
+        roll: 20.0,
+        guides: true,
+        ..initial
+    })?;
+    assert!(guides.reflection_debug_draws > cached.reflection_debug_draws);
+    assert_eq!(
+        guides.reflection_capture_faces,
+        cached.reflection_capture_faces
+    );
+    assert!(warm(pixel(&rotated, 0)));
+    assert!(rotated.rgba != near.rgba);
+    let (projected, _) = render(State {
+        roll: 20.0,
+        ..initial
+    })?;
+    let (uncorrected, plain) = render(State {
+        roll: 20.0,
+        parallax: false,
+        ..initial
+    })?;
+    assert!(projected.rgba != uncorrected.rgba);
+    assert_eq!(
+        plain.reflection_capture_faces,
+        cached.reflection_capture_faces
+    );
+
+    for state in [
+        State {
+            roll: 90.0,
+            ..initial
+        },
+        State {
+            visible: false,
+            ..initial
+        },
+        State {
+            imported: "missing",
+            ..initial
+        },
+    ] {
+        let (inactive, stats) = render(state)?;
+        assert!(
+            !warm(pixel(&inactive, 0)),
+            "{state:?}, {:?}",
+            pixel(&inactive, 0)
+        );
+        assert!(blue(pixel(&inactive, 1)));
+        assert_eq!(
+            stats.reflection_capture_faces,
+            cached.reflection_capture_faces
+        );
+    }
+    let (imported, mounted) = render(State {
+        imported: "Moving light",
+        ..initial
+    })?;
+    assert!(warm(pixel(&imported, 0)), "{:?}", pixel(&imported, 0));
+    assert_eq!(
+        mounted.reflection_capture_faces,
+        cached.reflection_capture_faces + 6
+    );
+
+    let panorama = State {
+        panorama: true,
+        parallax: false,
+        ..initial
+    };
+    let (unrotated, first) = render(panorama)?;
+    let (rotated, next) = render(State {
+        roll: 20.0,
+        ..panorama
+    })?;
+    let mirror = |image: &xrack_assets::Raster| {
+        (35..120)
+            .flat_map(|y| (55..150).map(move |x| (y * 420 + x) * 4))
+            .map(|offset| {
+                [
+                    image.rgba[offset],
+                    image.rgba[offset + 1],
+                    image.rgba[offset + 2],
+                ]
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(mirror(&unrotated) != mirror(&rotated));
+    assert_eq!(
+        next.reflection_capture_faces,
+        first.reflection_capture_faces
+    );
     Ok(())
 }
 
@@ -35170,6 +36918,224 @@ fn subtree_lod_lights_follow_each_view_and_reuse_gpu_buffers() -> TestResult {
         })?;
         assert_eq!(all, [split[0]; 2]);
     }
+    Ok(())
+}
+
+#[test]
+fn subtree_lod_reference_cameras_share_capture_picking_and_scoped_cache_in_both_backends()
+-> TestResult {
+    use std::sync::Arc;
+    use subtree_lod_camera_ui::SubtreeLodCameraDemo;
+
+    const NAME: &str = "examples/puzzle3d/subtree_lod_camera.xr";
+    let source = std::fs::read_to_string(NAME)?;
+    let preview = xrack_compiler::prepare_preview(&source, NAME, Default::default())?;
+    let (program, _) =
+        xrack_interpreter::Program::from_module_with_file_resources(&preview.module, NAME, None)?;
+    let dynamic = program.create("SubtreeLodCameraDemo")?;
+    let generated = SubtreeLodCameraDemo::new();
+    let weak = generated.as_weak();
+    let mut aot = PreviewScene::new(Box::new(generated));
+    let mut interpreter = PreviewScene::new(Box::new(dynamic.clone()));
+    let renderer = || {
+        pollster::block_on(Renderer::new(
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+            None,
+        ))
+    };
+    let (mut gpu, mut preview_gpu) = (renderer()?, renderer()?);
+
+    #[derive(Clone, Copy, Debug)]
+    struct State {
+        z: f64,
+        display: f64,
+        bias: f64,
+        width: f64,
+        target: &'static str,
+        visible: bool,
+        local: bool,
+    }
+    let base = State {
+        z: 4.0,
+        display: 5.0,
+        bias: 1.0,
+        width: 0.0,
+        target: "selector",
+        visible: true,
+        local: false,
+    };
+    let mut render = |state: State| -> TestResult<_> {
+        let mut app = weak.upgrade().ok_or("missing LOD camera example")?;
+        app.set_selection_z(state.z);
+        app.set_display_z(state.display);
+        app.set_selection_bias(state.bias);
+        app.set_switch_fade(state.width);
+        app.set_reference_camera(state.target.into());
+        app.set_selector_visible(state.visible);
+        app.set_local_selector(state.local);
+        for (name, value) in [
+            ("selection-z", Value::Float(state.z)),
+            ("display-z", Value::Float(state.display)),
+            ("selection-bias", Value::Float(state.bias)),
+            ("switch-fade", Value::Float(state.width)),
+            ("reference-camera", Value::String(state.target.into())),
+            ("selector-visible", Value::Bool(state.visible)),
+            ("local-selector", Value::Bool(state.local)),
+        ] {
+            dynamic.set(name, value)?;
+        }
+        let png = aot.render(&mut gpu)?.to_vec();
+        assert!(
+            png.as_slice() == interpreter.render(&mut preview_gpu)?,
+            "{state:?}"
+        );
+        let picked = [
+            app.get_picked_main(),
+            app.get_picked_fixed(),
+            app.get_picked_world(),
+        ];
+        for (name, id) in ["picked-main", "picked-fixed", "picked-world"]
+            .into_iter()
+            .zip(&picked)
+        {
+            assert_eq!(dynamic.get(name)?, Value::String(id.clone()));
+        }
+        let (view, _) = inspect(&aot)?;
+        let Some(Value::SceneObjects(model)) = view.properties.get("model") else {
+            return Err("missing composed LOD camera model".into());
+        };
+        if state.target == "selector" && state.visible && state.width == 0.0 {
+            let display = model
+                .camera("display-eye", [180.0, 144.0])
+                .ok_or("missing display camera")?;
+            let named = model
+                .camera("capture-eye", [360.0, 288.0])
+                .ok_or("missing capture camera")?;
+            let cube = SceneCamera::reflection_face([0.0, 0.0, 4.0], 0, 1)
+                .ok_or("missing cubemap camera")?;
+            let geometry = model.render_geometry(
+                &display,
+                xrack_runtime::scene3d::SceneLodFade {
+                    pixels: 0.0,
+                    distance: 4.0,
+                },
+            );
+            let sample = xrack_runtime::update_profile::measure(|| {
+                assert!(Arc::ptr_eq(&geometry, &model.render_geometry(&named, 0.0)));
+                assert!(Arc::ptr_eq(&geometry, &model.render_geometry(&cube, 0.0)));
+                assert!(Arc::ptr_eq(&geometry, &model.geometry(&display)));
+            })
+            .ok_or("missing LOD selection profile")?;
+            assert_eq!(sample.scene_lod_groups_evaluated, 0);
+            assert_eq!(sample.scene_lod_view_cache_hits, 3);
+        }
+        Ok((
+            xrack_assets::decode_png(&png)?,
+            picked,
+            [gpu.scene_draw_stats(), preview_gpu.scene_draw_stats()],
+        ))
+    };
+    let colors = |image: &xrack_assets::Raster, view: usize| -> [usize; 2] {
+        let mut counts = [0, 0];
+        for y in 64..80 {
+            for x in 82..98 {
+                let offset = (y * image.size[0] as usize + view * 180 + x) * 4;
+                let [r, _, b, _] = image.rgba[offset..offset + 4] else {
+                    continue;
+                };
+                counts[0] += usize::from(r > 190 && b < 135);
+                counts[1] += usize::from(b > 190 && r < 135);
+            }
+        }
+        counts
+    };
+    let (initial, picked, cold) = render(base)?;
+    assert_eq!(picked, ["near", "far", "near"]);
+    assert_eq!(
+        [
+            colors(&initial, 0),
+            colors(&initial, 1),
+            colors(&initial, 2)
+        ],
+        [[256, 0], [0, 256], [256, 0]]
+    );
+    let (_, _, warm) = render(base)?;
+    for (cold, warm) in cold.iter().zip(warm) {
+        assert_eq!(cold.color_draws, warm.color_draws);
+        assert!(warm.viewport_cache_hits > cold.viewport_cache_hits);
+    }
+    let (moved, picked, moved_stats) = render(State {
+        display: 12.0,
+        ..base
+    })?;
+    assert_eq!(picked, ["near", "far", "near"]);
+    assert_eq!(colors(&moved, 0), [256, 0]);
+    assert_eq!(colors(&moved, 2), [256, 0]);
+    for (cold, moved) in cold.iter().zip(moved_stats) {
+        assert_eq!(
+            cold.mesh_vertex_bytes_uploaded,
+            moved.mesh_vertex_bytes_uploaded
+        );
+    }
+    let (far, picked, _) = render(State { z: 12.0, ..base })?;
+    assert_eq!(picked, ["far", "far", "near"]);
+    assert_eq!(colors(&far, 2), [0, 256]);
+    let (zero_bias, picked, _) = render(State {
+        z: 12.0,
+        bias: 0.0,
+        ..base
+    })?;
+    assert_eq!(picked, ["near", "far", "near"]);
+    assert_eq!(colors(&zero_bias, 2), [256, 0]);
+    let (_, picked, _) = render(State {
+        z: 12.0,
+        local: true,
+        ..base
+    })?;
+    assert_eq!(picked, ["near", "near", "near"]);
+
+    let (cut, picked, _) = render(State { z: 8.0, ..base })?;
+    assert_eq!(picked[0], "far");
+    assert_eq!(colors(&cut, 0), [0, 256]);
+    let (fade, picked, _) = render(State {
+        z: 8.0,
+        width: 4.0,
+        ..base
+    })?;
+    assert_eq!(picked[0], "far");
+    for view in [0, 2] {
+        assert!(colors(&fade, view).into_iter().all(|count| count > 80));
+    }
+    let (inherited, _, _) = render(State {
+        z: 8.0,
+        width: -1.0,
+        ..base
+    })?;
+    assert!(colors(&inherited, 0).into_iter().all(|count| count > 80));
+    assert_eq!(colors(&inherited, 2), [0, 256]);
+    let (missing, picked, _) = render(State {
+        target: "missing",
+        ..base
+    })?;
+    assert_eq!(picked, ["near", "near", "near"]);
+    assert_eq!(colors(&missing, 2), [0, 256]);
+    let (_, hidden, _) = render(State {
+        visible: false,
+        display: 12.0,
+        ..base
+    })?;
+    assert_eq!(hidden, ["far", "far", "near"]);
+    let embedded = State {
+        target: "embedded/Hero",
+        display: 12.0,
+        ..base
+    };
+    let (near, picked, _) = render(embedded)?;
+    assert_eq!(picked, ["near", "far", "near"]);
+    assert_eq!(colors(&near, 2), [256, 0]);
+    let (far, picked, _) = render(State { z: 9.0, ..embedded })?;
+    assert_eq!(picked, ["far", "far", "near"]);
+    assert_eq!(colors(&far, 2), [0, 256]);
     Ok(())
 }
 
@@ -43111,6 +45077,293 @@ fn loader_subscene_follows_component_lifetime_and_input_bindings() -> TestResult
 }
 
 #[test]
+fn loader3d_mounts_scene_sources_without_rendering_candidate_controls() -> TestResult {
+    use loader3d_ui::Loader3DDemo;
+    use std::time::{Duration, Instant};
+    use xrack_renderer_femtovg::RenderDevice;
+
+    const SOURCE: &str = "examples/puzzle3d/loader3d.xr";
+    let source = std::fs::read_to_string(SOURCE)?;
+    let prepared = xrack_compiler::prepare_preview(&source, SOURCE, Default::default())?;
+    let (program, _) = xrack_interpreter::Program::from_module_with_file_resources(
+        &prepared.module,
+        SOURCE,
+        None,
+    )?;
+    let dynamic = program.create("Loader3DDemo")?;
+    let app = Loader3DDemo::new();
+    let weak = app.as_weak();
+    let mut aot = PreviewScene::new(Box::new(app));
+    let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
+    let mut app = weak.upgrade().ok_or("missing Loader3D demo")?;
+    let authored = app.render();
+    assert!(
+        !authored
+            .children
+            .iter()
+            .any(|node| node.kind.name() == "Loader3D")
+    );
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut preview_gpu = Renderer::with_device(device)?;
+    let center = |png: &[u8]| -> TestResult<[u8; 4]> {
+        let image = xrack_assets::decode_png(png)?;
+        let offset = (93 * image.size[0] as usize + 160) * 4;
+        Ok(image.rgba[offset..offset + 4].try_into()?)
+    };
+    let empty = {
+        let left = aot.render_animated(&mut gpu)?;
+        let right = interpreted.render_animated(&mut preview_gpu)?;
+        assert!(left == right, "initial pending loader frames differ");
+        assert_eq!(app.get_state(), "loading");
+        assert_eq!(dynamic.get("state")?, Value::String("loading".into()));
+        assert!(!app.get_hit());
+        assert_eq!(dynamic.get("hit")?, Value::Bool(false));
+        assert!(!app.get_item_ready());
+        assert_eq!(dynamic.get("item-ready")?, Value::Bool(false));
+        assert_eq!(app.get_progress(), 0.0);
+        assert_eq!(dynamic.get("progress")?, Value::Float(0.0));
+        center(left)?
+    };
+    // Each loader has a per-frame time budget. Compare the completed scenes
+    // once both backends have mounted, even if one needs an extra frame.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mounted = loop {
+        let left = aot.render_animated(&mut gpu)?;
+        let right = interpreted.render_animated(&mut preview_gpu)?;
+        let aot_ready = app.get_state() == "ready";
+        let interpreter_ready = dynamic.get("state")? == Value::String("ready".into());
+        if aot_ready && interpreter_ready {
+            assert!(left == right, "completed loader frames differ");
+            let image = xrack_assets::decode_png(left)?;
+            assert!(
+                !image
+                    .rgba
+                    .chunks_exact(4)
+                    .any(|pixel| pixel == [255, 0, 255, 255])
+            );
+            break center(left)?;
+        }
+        if !aot_ready {
+            assert_eq!(center(left)?, empty);
+            assert!(!app.get_hit());
+        }
+        if !interpreter_ready {
+            assert_eq!(center(right)?, empty);
+            assert_eq!(dynamic.get("hit")?, Value::Bool(false));
+        }
+        assert!(
+            Instant::now() < deadline,
+            "local subscenes never finished loading"
+        );
+    };
+    assert_ne!(mounted, empty);
+    assert_eq!(app.get_progress(), 1.0);
+    assert_eq!(dynamic.get("progress")?, Value::Float(1.0));
+    assert!(app.get_hit());
+    assert_eq!(dynamic.get("hit")?, Value::Bool(true));
+    assert_eq!(app.get_loads(), 1);
+    assert_eq!(dynamic.get("loads")?, Value::Int(1));
+    {
+        let mut draw = |app: &Loader3DDemo| -> TestResult<_> {
+            let left = aot.render_animated(&mut gpu)?;
+            let right = interpreted.render_animated(&mut preview_gpu)?;
+            assert!(left == right, "AOT and interpreter loader frames differ");
+            assert_eq!(dynamic.get("state")?, Value::String(app.get_state().into()));
+            assert_eq!(dynamic.get("hit")?, Value::Bool(app.get_hit()));
+            assert_eq!(dynamic.get("loads")?, Value::Int(app.get_loads()));
+            center(left)
+        };
+
+        assert!(app.get_item_ready());
+        assert_eq!(dynamic.get("item-ready")?, Value::Bool(true));
+        app.invoke_remember();
+        dynamic.invoke("remember", &[])?;
+        assert!(app.get_remembered_mounted());
+        assert_eq!(dynamic.get("remembered-mounted")?, Value::Bool(true));
+        app.invoke_adjust(4.0);
+        dynamic.invoke("adjust", &[Value::Float(4.0)])?;
+        assert!(app.get_wrote());
+        assert_eq!(dynamic.get("wrote")?, Value::Bool(true));
+        assert_eq!(app.get_remembered_shift(), 4.0);
+        assert_eq!(dynamic.get("remembered-shift")?, Value::Float(4.0));
+        assert_eq!(app.get_shift_result(), 4.0);
+        assert_eq!(dynamic.get("shift-result")?, Value::Float(4.0));
+        assert_eq!(draw(&app)?, empty);
+        assert_eq!(app.get_loads(), 1);
+        app.invoke_adjust(0.0);
+        dynamic.invoke("adjust", &[Value::Float(0.0)])?;
+        assert_eq!(draw(&app)?, mounted);
+
+        app.set_capture_selection(true);
+        dynamic.set("capture-selection", Value::Bool(true))?;
+        let empty_selection = draw(&app)?;
+        let original_node = app.get_current_node();
+        let Value::String(original_dynamic_node) = dynamic.get("current-node")? else {
+            return Err("missing interpreted loader node reference".into());
+        };
+        assert!(!original_node.is_empty() && !original_dynamic_node.is_empty());
+        app.set_selected_node(original_node.clone());
+        dynamic.set(
+            "selected-node",
+            Value::String(original_dynamic_node.clone()),
+        )?;
+        assert_ne!(draw(&app)?, empty_selection);
+        app.set_capture_selection(false);
+        dynamic.set("capture-selection", Value::Bool(false))?;
+
+        app.set_offset(4.0);
+        dynamic.set("offset", Value::Float(4.0))?;
+        assert_eq!(draw(&app)?, empty);
+        assert!(!app.get_hit());
+        assert_eq!(app.get_loads(), 1);
+        app.set_offset(0.0);
+        dynamic.set("offset", Value::Float(0.0))?;
+        assert_eq!(draw(&app)?, mounted);
+
+        app.set_placement_x(4.0);
+        dynamic.set("placement-x", Value::Float(4.0))?;
+        assert_eq!(draw(&app)?, empty);
+        assert!(!app.get_hit());
+        assert_eq!(app.get_loads(), 1);
+        app.set_placement_x(0.0);
+        dynamic.set("placement-x", Value::Float(0.0))?;
+        assert_eq!(draw(&app)?, mounted);
+
+        app.set_selected_chunk("sphere".into());
+        dynamic.set("selected-chunk", Value::String("sphere".into()))?;
+        assert!(!app.get_remembered_mounted());
+        assert_eq!(dynamic.get("remembered-mounted")?, Value::Bool(false));
+        assert_eq!(app.get_remembered_shift(), -1.0);
+        assert_eq!(dynamic.get("remembered-shift")?, Value::Float(-1.0));
+        assert_eq!(draw(&app)?, empty);
+        assert!(
+            !app.get_hit(),
+            "a new pending source must not return the outgoing scene"
+        );
+        app.set_enabled_scene(false);
+        dynamic.set("enabled-scene", Value::Bool(false))?;
+        for _ in 0..3 {
+            assert_eq!(draw(&app)?, empty);
+        }
+        assert_eq!(app.get_state(), "null");
+        assert_eq!(app.get_loads(), 1);
+
+        app.set_deferred(false);
+        dynamic.set("deferred", Value::Bool(false))?;
+        app.set_selected_chunk("missing".into());
+        dynamic.set("selected-chunk", Value::String("missing".into()))?;
+        app.set_enabled_scene(true);
+        dynamic.set("enabled-scene", Value::Bool(true))?;
+        assert_eq!(draw(&app)?, empty);
+        assert_eq!(app.get_state(), "error");
+        assert_eq!(app.get_loads(), 1);
+
+        app.set_selected_chunk("sphere".into());
+        dynamic.set("selected-chunk", Value::String("sphere".into()))?;
+        assert_ne!(draw(&app)?, empty);
+        assert_eq!(app.get_state(), "ready");
+        assert_eq!(app.get_loads(), 2);
+        assert!(app.get_item_ready());
+        assert!(!app.get_remembered_mounted());
+        app.invoke_adjust(900.0);
+        dynamic.invoke("adjust", &[Value::Float(900.0)])?;
+        assert!(!app.get_wrote());
+        assert_eq!(dynamic.get("wrote")?, Value::Bool(false));
+        assert_eq!(app.get_shift_result(), -1.0);
+        assert_eq!(dynamic.get("shift-result")?, Value::Float(-1.0));
+        assert!(app.get_hit());
+
+        app.set_capture_selection(true);
+        dynamic.set("capture-selection", Value::Bool(true))?;
+        assert_eq!(
+            draw(&app)?,
+            empty_selection,
+            "a replaced Loader3D mount invalidates the old selection"
+        );
+        let replacement = app.get_current_node();
+        let Value::String(dynamic_replacement) = dynamic.get("current-node")? else {
+            return Err("missing interpreted replacement node reference".into());
+        };
+        assert_ne!(replacement, original_node);
+        assert_ne!(dynamic_replacement, original_dynamic_node);
+        app.set_selected_node(replacement);
+        dynamic.set("selected-node", Value::String(dynamic_replacement))?;
+        assert_ne!(draw(&app)?, empty_selection);
+        app.set_capture_selection(false);
+        dynamic.set("capture-selection", Value::Bool(false))?;
+
+        app.set_placement_x(4.0);
+        dynamic.set("placement-x", Value::Float(4.0))?;
+        assert_eq!(draw(&app)?, empty);
+        assert!(!app.get_hit());
+        assert_eq!(app.get_loads(), 2);
+        app.set_placement_x(0.0);
+        dynamic.set("placement-x", Value::Float(0.0))?;
+        assert_ne!(draw(&app)?, empty);
+    }
+    xrack_interpreter::install_external_loader();
+    let url = format!("{}#SceneDepot", std::fs::canonicalize(SOURCE)?.display());
+    app.set_external_url(url.clone().into());
+    dynamic.set("external-url", Value::String(url))?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        aot.render_animated(&mut gpu)?;
+        interpreted.render_animated(&mut preview_gpu)?;
+        if app.get_hit() && dynamic.get("hit")? == Value::Bool(true) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "external subscene never mounted");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let left = aot.render_animated(&mut gpu)?;
+    assert!(left == interpreted.render_animated(&mut preview_gpu)?);
+    assert_eq!(app.get_state(), "ready");
+    assert_eq!(app.get_loads(), 3);
+    assert_eq!(dynamic.get("loads")?, Value::Int(3));
+    assert_eq!(app.get_progress(), 1.0);
+    assert_eq!(dynamic.get("progress")?, Value::Float(1.0));
+    app.set_placement_x(4.0);
+    dynamic.set("placement-x", Value::Float(4.0))?;
+    let moved = aot.render_animated(&mut gpu)?;
+    assert!(moved == interpreted.render_animated(&mut preview_gpu)?);
+    assert_eq!(center(moved)?, empty);
+    assert!(!app.get_hit());
+    assert_eq!(dynamic.get("hit")?, Value::Bool(false));
+    assert_eq!(app.get_loads(), 3);
+    app.set_placement_x(0.0);
+    dynamic.set("placement-x", Value::Float(0.0))?;
+    let invalid = format!("{}#NoSceneDepot", std::fs::canonicalize(SOURCE)?.display());
+    app.set_external_url(invalid.clone());
+    dynamic.set("external-url", Value::String(invalid))?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        aot.render_animated(&mut gpu)?;
+        interpreted.render_animated(&mut preview_gpu)?;
+        if app.get_state() == "error" && dynamic.get("state")? == Value::String("error".into()) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "expected an error for a component without a scene"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!app.get_hit());
+    assert_eq!(dynamic.get("hit")?, Value::Bool(false));
+    assert_eq!(app.get_loads(), 3);
+    app.set_enabled_scene(false);
+    dynamic.set("enabled-scene", Value::Bool(false))?;
+    assert!(aot.render_animated(&mut gpu)? == interpreted.render_animated(&mut preview_gpu)?);
+    assert!(!app.get_hit());
+    assert_eq!(dynamic.get("hit")?, Value::Bool(false));
+    Ok(())
+}
+
+#[test]
 fn fragment_keys_survive_reorder_and_keep_repeated_subtrees_separate() -> TestResult {
     use scene3d_model_ui::FragmentScene;
     use xrack_layout::Size;
@@ -43492,5 +45745,866 @@ fn window_preload_reports_ready_with_no_viewport_in_both_backends() -> TestResul
     );
     assert_eq!(aot_gpu.scene_mesh_uploads(), uploads);
     assert_eq!(interpreted_gpu.scene_mesh_uploads(), uploads);
+    Ok(())
+}
+
+#[test]
+fn component_repeater_keeps_scene_identity_through_model_edits() -> TestResult {
+    const SOURCE: &str = "examples/puzzle3d/repeater3d.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let (program, _) =
+        xrack_interpreter::Program::from_module_with_file_resources(&preview.module, SOURCE, None)?;
+    let interpreted = program.create("RepeaterScene")?;
+    let native = repeater3d_ui::RepeaterScene::new();
+    assert_eq!(native.get_first_edits(), -1);
+    let weak = native.as_weak();
+    let mut native_view = PreviewScene::new(Box::new(native));
+    let mut interpreted_view = PreviewScene::new(Box::new(interpreted.clone()));
+    let mut gpu = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+
+    assert_eq!(interpreted.get("delegate-count")?, Value::Int(2));
+    assert_eq!(interpreted.get("first-edits")?, Value::Int(-1));
+    interpreted.invoke("track-first", &[])?;
+    assert_eq!(interpreted.get("tracked-mounted")?, Value::Bool(false));
+    let before = native_view.render(&mut gpu)?.to_vec();
+    assert_eq!(before.as_slice(), interpreted_view.render(&mut gpu)?);
+    let mut native = weak.upgrade().ok_or("missing AOT scene repeater")?;
+    assert_eq!(native.get_delegate_count(), 2);
+    assert_eq!(native.get_added_count(), 2);
+    assert_eq!(native.get_last_add_index(), 1);
+    assert_eq!(interpreted.get("added-count")?, Value::Int(2));
+    assert_eq!(interpreted.get("last-add-index")?, Value::Int(1));
+    assert_eq!(native.get_first_edits(), 0);
+    assert_eq!(interpreted.get("first-edits")?, Value::Int(0));
+    native.invoke_track_first();
+    interpreted.invoke("track-first", &[])?;
+    assert!(native.get_tracked_mounted());
+    assert_eq!(interpreted.get("tracked-mounted")?, Value::Bool(true));
+    assert_eq!(native.get_tracked_edits(), 0);
+    assert_eq!(interpreted.get("tracked-edits")?, Value::Int(0));
+    assert!(native.get_left_hit());
+    assert!(native.get_right_hit());
+    assert_eq!(interpreted.get("left-hit")?, Value::Bool(true));
+    assert_eq!(interpreted.get("right-hit")?, Value::Bool(true));
+    let native_reference = native.get_first_node();
+    let Value::String(interpreted_reference) = interpreted.get("first-node")? else {
+        return Err("missing interpreter node reference".into());
+    };
+    assert!(!native_reference.is_empty() && !interpreted_reference.is_empty());
+    native.set_tracked_node(native_reference);
+    interpreted.set("tracked-node", Value::String(interpreted_reference))?;
+    let draws_before = gpu.scene_draw_stats();
+    let selection_pixels = |png: &[u8]| -> TestResult<[usize; 2]> {
+        let image = xrack_assets::decode_png(png)?;
+        let width = image.size[0] as usize;
+        let background = &image.rgba[..4];
+        let mut pixels = [0, 0];
+        for row in image.rgba.chunks_exact(width * 4).take(220) {
+            for (x, pixel) in row.chunks_exact(4).enumerate() {
+                pixels[usize::from(x >= width / 2)] += usize::from(pixel != background);
+            }
+        }
+        Ok(pixels)
+    };
+    native.set_capture_selection(true);
+    interpreted.set("capture-selection", Value::Bool(true))?;
+    let selected = native_view.render(&mut gpu)?.to_vec();
+    assert_eq!(selected.as_slice(), interpreted_view.render(&mut gpu)?);
+    let selected_pixels = selection_pixels(&selected)?;
+    assert!(
+        selected_pixels[0] > 0 && selected_pixels[1] == 0,
+        "{selected_pixels:?}"
+    );
+
+    native.set_select_descendants(false);
+    interpreted.set("select-descendants", Value::Bool(false))?;
+    let exact = native_view.render(&mut gpu)?.to_vec();
+    assert_eq!(exact.as_slice(), interpreted_view.render(&mut gpu)?);
+    let exact = selection_pixels(&exact)?;
+    assert!(
+        exact[0] > 0 && exact[0] < selected_pixels[0] && exact[1] == 0,
+        "{exact:?}"
+    );
+    native.set_select_descendants(true);
+    interpreted.set("select-descendants", Value::Bool(true))?;
+
+    native.invoke_move_first();
+    interpreted.invoke("move-first", &[])?;
+    assert_eq!(native.get_tracked_row(), 2);
+    assert_eq!(interpreted.get("tracked-row")?, Value::Int(2));
+    assert_eq!(selected.as_slice(), native_view.render(&mut gpu)?);
+    assert_eq!(selected.as_slice(), interpreted_view.render(&mut gpu)?);
+    native.set_exclude_selection(true);
+    interpreted.set("exclude-selection", Value::Bool(true))?;
+    let remaining = native_view.render(&mut gpu)?.to_vec();
+    assert_eq!(remaining.as_slice(), interpreted_view.render(&mut gpu)?);
+    let remaining = selection_pixels(&remaining)?;
+    assert!(remaining[0] == 0 && remaining[1] > 0, "{remaining:?}");
+    native.set_exclude_selection(false);
+    interpreted.set("exclude-selection", Value::Bool(false))?;
+    native.set_capture_selection(false);
+    interpreted.set("capture-selection", Value::Bool(false))?;
+
+    let moved = native_view.render(&mut gpu)?.to_vec();
+    assert_eq!(moved.as_slice(), interpreted_view.render(&mut gpu)?);
+    assert_eq!(moved, before);
+    assert_eq!(
+        gpu.scene_draw_stats().mesh_vertex_bytes_uploaded,
+        draws_before.mesh_vertex_bytes_uploaded
+    );
+
+    assert_eq!(native.get_added_count(), 2);
+    assert_eq!(native.get_removed_count(), 0);
+    assert_eq!(interpreted.get("added-count")?, Value::Int(2));
+    assert_eq!(interpreted.get("removed-count")?, Value::Int(0));
+    native.set_model_writable(false);
+    interpreted.set("model-writable", Value::Bool(false))?;
+    native.invoke_edit_tracked();
+    interpreted.invoke("edit-tracked", &[])?;
+    native.invoke_edit_from_delegate();
+    interpreted.invoke("edit-from-delegate", &[])?;
+    assert!(!native.get_model_write_result());
+    assert_eq!(interpreted.get("model-write-result")?, Value::Bool(false));
+    assert_eq!(native.get_second_size(), 1.0);
+    assert_eq!(interpreted.get("second-size")?, Value::Float(1.0));
+
+    native.set_model_writable(true);
+    interpreted.set("model-writable", Value::Bool(true))?;
+    native.invoke_edit_tracked();
+    interpreted.invoke("edit-tracked", &[])?;
+    assert!(native.get_model_write_result());
+    assert_eq!(interpreted.get("model-write-result")?, Value::Bool(true));
+    assert_eq!(native.get_first_size(), 1.0);
+    assert_eq!(interpreted.get("first-size")?, Value::Float(1.0));
+    assert_eq!(native.get_second_size(), 0.8);
+    assert_eq!(interpreted.get("second-size")?, Value::Float(0.8));
+    assert_eq!(native.get_tracked_edits(), 6);
+    assert_eq!(interpreted.get("tracked-edits")?, Value::Int(6));
+    assert_eq!(native.get_action_result(), 6);
+    assert_eq!(interpreted.get("action-result")?, Value::Int(6));
+    let edited = native_view.render(&mut gpu)?.to_vec();
+    assert_eq!(edited.as_slice(), interpreted_view.render(&mut gpu)?);
+    assert_ne!(edited, moved);
+
+    native.invoke_remove_last();
+    interpreted.invoke("remove-last", &[])?;
+    assert_eq!(native.get_delegate_count(), 1);
+    assert_eq!(interpreted.get("delegate-count")?, Value::Int(1));
+    assert!(!native.get_tracked_mounted());
+    assert_eq!(interpreted.get("tracked-mounted")?, Value::Bool(false));
+    assert_eq!(native.get_tracked_edits(), -1);
+    assert_eq!(interpreted.get("tracked-edits")?, Value::Int(-1));
+    native.invoke_edit_tracked();
+    interpreted.invoke("edit-tracked", &[])?;
+    assert_eq!(native.get_action_result(), -1);
+    assert_eq!(interpreted.get("action-result")?, Value::Int(-1));
+    assert_eq!(native.get_first_edits(), 0);
+    assert_eq!(interpreted.get("first-edits")?, Value::Int(0));
+    assert_eq!(native.get_tracked_row(), -1);
+    assert_eq!(interpreted.get("tracked-row")?, Value::Int(-1));
+    assert!(!native.get_left_hit());
+    assert_eq!(interpreted.get("left-hit")?, Value::Bool(false));
+    let after = native_view.render(&mut gpu)?.to_vec();
+    assert_eq!(after.as_slice(), interpreted_view.render(&mut gpu)?);
+    assert_ne!(after, moved);
+    assert_eq!(native.get_removed_count(), 1);
+    assert_eq!(native.get_last_remove_index(), 1);
+    assert_eq!(native.get_edits_before_release(), 6);
+    assert_eq!(native.get_removed_edits(), -1);
+    assert_eq!(interpreted.get("removed-count")?, Value::Int(1));
+    assert_eq!(interpreted.get("last-remove-index")?, Value::Int(1));
+    assert_eq!(interpreted.get("edits-before-release")?, Value::Int(6));
+    assert_eq!(native.get_removed_size(), 0.8);
+    assert_eq!(interpreted.get("removed-size")?, Value::Float(0.8));
+    assert!(native.get_removed_write_rejected());
+    assert_eq!(
+        interpreted.get("removed-write-rejected")?,
+        Value::Bool(true)
+    );
+    native.set_capture_selection(true);
+    interpreted.set("capture-selection", Value::Bool(true))?;
+    let stale = native_view.render(&mut gpu)?.to_vec();
+    assert_eq!(stale.as_slice(), interpreted_view.render(&mut gpu)?);
+    assert_eq!(
+        selection_pixels(&stale)?,
+        [0, 0],
+        "removed reference must not bind the surviving copy"
+    );
+    native.set_capture_selection(false);
+    interpreted.set("capture-selection", Value::Bool(false))?;
+    assert_eq!(native.get_first_size(), 1.0);
+    assert_eq!(interpreted.get("first-size")?, Value::Float(1.0));
+    assert_eq!(interpreted.get("removed-edits")?, Value::Int(-1));
+
+    native.invoke_remove_last();
+    interpreted.invoke("remove-last", &[])?;
+    assert!(native.get_first_node().is_empty());
+    assert!(!native.get_right_hit());
+    assert_eq!(interpreted.get("first-node")?, Value::String(String::new()));
+    assert_eq!(interpreted.get("right-hit")?, Value::Bool(false));
+    let empty = native_view.render(&mut gpu)?.to_vec();
+    assert_eq!(empty.as_slice(), interpreted_view.render(&mut gpu)?);
+    assert_ne!(empty, after);
+    assert_eq!(native.get_removed_count(), 2);
+    assert_eq!(interpreted.get("removed-count")?, Value::Int(2));
+
+    let mut pruned = repeater3d_ui::RepeaterScene::new();
+    pruned.set_prune_on_add(true);
+    let pruned_native = pruned.as_weak();
+    let pruned_interpreted = program.create("RepeaterScene")?;
+    pruned_interpreted.set("prune-on-add", Value::Bool(true))?;
+    let mut pruned_native_view = PreviewScene::new(Box::new(pruned));
+    let mut pruned_interpreted_view = PreviewScene::new(Box::new(pruned_interpreted.clone()));
+    let pruned_frame = pruned_native_view.render(&mut gpu)?.to_vec();
+    assert_eq!(
+        pruned_frame.as_slice(),
+        pruned_interpreted_view.render(&mut gpu)?
+    );
+    let pruned = pruned_native
+        .upgrade()
+        .ok_or("missing AOT pruned repeater")?;
+    assert_eq!(pruned.get_delegate_count(), 1);
+    assert_eq!(pruned.get_added_count(), 1);
+    assert_eq!(pruned.get_removed_count(), 0);
+    assert_eq!(pruned_interpreted.get("delegate-count")?, Value::Int(1));
+    assert_eq!(pruned_interpreted.get("added-count")?, Value::Int(1));
+    assert_eq!(pruned_interpreted.get("removed-count")?, Value::Int(0));
+    Ok(())
+}
+
+#[test]
+fn instance_table_delegates_match_gpu_placements_and_keep_cached_scenes() -> TestResult {
+    use instance_repeater_ui::InstanceRepeaterDemo;
+    use std::sync::Arc;
+    use xrack_runtime::{Point3D, Vector3D, scene3d::ray_hit_model};
+
+    const SOURCE: &str = "examples/puzzle3d/instance_repeater.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let (program, _) =
+        xrack_interpreter::Program::from_module_with_file_resources(&preview.module, SOURCE, None)?;
+    let interpreted = program.create("InstanceRepeaterDemo")?;
+    let app = InstanceRepeaterDemo::new();
+    let weak = app.as_weak();
+    let mut native = PreviewScene::new(Box::new(app));
+    let mut dynamic = PreviewScene::new(Box::new(interpreted.clone()));
+    let device = pollster::block_on(xrack_renderer_femtovg::RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut preview_gpu = Renderer::with_device(device)?;
+    let mut app = weak.upgrade().ok_or("missing instance repeater")?;
+    assert_eq!(native.render(&mut gpu)?, dynamic.render(&mut preview_gpu)?);
+    let scene = app.get_stations();
+    let Value::SceneObjects(other) = interpreted.get("stations")? else {
+        return Err("missing interpreted instance scene".into());
+    };
+    let near = |actual: f64, expected: f64| {
+        assert!((actual - expected).abs() < 0.0001, "{actual} vs {expected}");
+    };
+    let hardware = app.get_hardware();
+    let Value::SceneObjects(interpreted_hardware) = interpreted.get("hardware")? else {
+        return Err("missing GPU instance scene".into());
+    };
+    for (model, hardware) in [(&scene, &hardware), (&other, &interpreted_hardware)] {
+        assert_eq!(model.objects().len(), 4);
+        for (row, x) in [-1.2, -1.95, 1.2, 0.45].into_iter().enumerate() {
+            let placed = model.instance([row as i64, -1, -1]);
+            assert!(placed.valid);
+            near(placed.origin.x, x);
+        }
+        for index in 0..2 {
+            let delegated = model.instance([2 * index, -1, -1]);
+            let instanced = hardware.instance([0, -1, index]);
+            assert!(instanced.valid);
+            assert_eq!(delegated.origin, instanced.origin);
+            for (cpu, gpu) in [
+                (delegated.axis_x, instanced.axis_x),
+                (delegated.axis_y, instanced.axis_y),
+                (delegated.axis_z, instanced.axis_z),
+            ] {
+                near(cpu.x, gpu.x);
+                near(cpu.y, gpu.y);
+                near(cpu.z, gpu.z);
+            }
+            assert_eq!(delegated.color, instanced.color);
+        }
+        near(model.instance([0, -1, -1]).axis_x.x, -0.9);
+        near(model.instance([2, -1, -1]).axis_x.x, -0.9);
+        near(
+            model
+                .map_position("marker", "", Point3D::default())
+                .ok_or("missing nested frame")?
+                .x,
+            -1.95,
+        );
+        let hit = ray_hit_model(
+            model,
+            Point3D::new(0.45, 0.0, 4.0),
+            Vector3D::new(0.0, 0.0, -1.0),
+            10.0,
+            None,
+        );
+        assert!(hit.valid);
+        assert_eq!((hit.object_id.as_str(), hit.row_index), ("marker", 3));
+    }
+    assert_eq!(app.get_station_count(), 2);
+    assert_eq!(interpreted.get("station-count")?, Value::Int(2));
+    assert_eq!(app.get_source_index(), 1);
+    assert_eq!(interpreted.get("source-index")?, Value::Int(1));
+    assert_eq!(app.get_source_channel(), 0.5);
+    assert_eq!(interpreted.get("source-channel")?, Value::Float(0.5));
+    assert_eq!(app.get_additions(), 2);
+    assert_eq!(interpreted.get("additions")?, Value::Int(2));
+    app.invoke_choose();
+    interpreted.invoke("choose", &[])?;
+    assert_eq!(app.get_presses(), 1);
+    assert_eq!(interpreted.get("presses")?, Value::Int(1));
+
+    let stats = gpu.scene_draw_stats();
+    assert_eq!(native.render(&mut gpu)?, dynamic.render(&mut preview_gpu)?);
+    assert!(Arc::ptr_eq(&scene, &app.get_stations()));
+    assert_eq!(
+        gpu.scene_draw_stats().viewport_renders,
+        stats.viewport_renders
+    );
+    let uploads = gpu.scene_mesh_uploads();
+    let before = scene.node_reference(0);
+    assert!(!before.is_empty());
+
+    app.set_shift(0.6);
+    interpreted.set("shift", Value::Float(0.6))?;
+    assert_eq!(native.render(&mut gpu)?, dynamic.render(&mut preview_gpu)?);
+    let moved = app.get_stations();
+    near(moved.instance([0, -1, -1]).origin.x, -0.6);
+    near(moved.instance([1, -1, -1]).origin.x, -1.35);
+    assert_eq!(moved.resolve_node(&before), -1);
+    assert_eq!(gpu.scene_mesh_uploads(), uploads);
+    assert_eq!(app.get_additions(), 4);
+    assert_eq!(interpreted.get("additions")?, Value::Int(4));
+    assert_eq!(app.get_removals(), 2);
+    assert_eq!(interpreted.get("removals")?, Value::Int(2));
+    assert!(!app.get_mounted());
+    assert_eq!(interpreted.get("mounted")?, Value::Bool(false));
+
+    app.set_enabled_table(false);
+    interpreted.set("enabled-table", Value::Bool(false))?;
+    assert_eq!(native.render(&mut gpu)?, dynamic.render(&mut preview_gpu)?);
+    assert!(app.get_stations().objects().is_empty());
+    assert_eq!(app.get_station_count(), 0);
+    assert_eq!(interpreted.get("station-count")?, Value::Int(0));
+    assert_eq!(app.get_removals(), 4);
+    assert_eq!(interpreted.get("removals")?, Value::Int(4));
+    Ok(())
+}
+
+#[test]
+fn capture_subpasses_share_color_depth_and_stencil_in_order() -> TestResult {
+    use capture_subpasses_ui::CaptureSubpassesDemo;
+    use xrack_renderer_femtovg::RenderDevice;
+
+    const SOURCE: &str = "examples/puzzle3d/capture_subpasses.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let dynamic =
+        xrack_interpreter::Program::from_module(&preview.module)?.create("CaptureSubpassesDemo")?;
+    let native = CaptureSubpassesDemo::new();
+    let weak = native.as_weak();
+    let mut native_scene = PreviewScene::new(Box::new(native));
+    let mut dynamic_scene = PreviewScene::new(Box::new(dynamic.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut other = Renderer::with_device(device)?;
+    let mut app = weak.upgrade().ok_or("missing subpass demo")?;
+
+    let mut frame = || -> TestResult<_> {
+        let image = native_scene.render(&mut gpu)?;
+        assert_eq!(image, dynamic_scene.render(&mut other)?);
+        let image = xrack_assets::decode_png(image)?;
+        let pixel = |x: usize| -> TestResult<[u8; 4]> {
+            let start = (60 * image.size[0] as usize + x) * 4;
+            Ok(image.rgba[start..start + 4].try_into()?)
+        };
+        let aot = gpu.scene_draw_stats();
+        let other = other.scene_draw_stats();
+        assert_eq!(aot.scene_capture_subpasses, other.scene_capture_subpasses);
+        assert_eq!(aot.scene_capture_passes, other.scene_capture_passes);
+        assert_eq!(aot.scene_capture_mrt_passes, other.scene_capture_mrt_passes);
+        assert_eq!(aot.scene_capture_stencil_copies, 0);
+        assert_eq!(other.scene_capture_stencil_copies, 0);
+        Ok((
+            [pixel(50)?, pixel(82)?, pixel(112)?],
+            aot,
+            image.rgba[..160 * 120 * 4].to_vec(),
+        ))
+    };
+    let (initial, stats, _) = frame()?;
+    assert_eq!(stats.scene_capture_passes, 1);
+    assert_eq!(stats.scene_capture_subpasses, 2);
+    assert!(initial[0][0] > initial[0][2]);
+    assert_eq!(
+        initial[1], initial[0],
+        "far stage must respect existing depth"
+    );
+    assert_ne!(initial[2], initial[1], "background outside the stencil");
+    let (stable, reused, _) = frame()?;
+    assert_eq!(stable, initial);
+    assert_eq!(
+        reused.scene_capture_subpasses,
+        stats.scene_capture_subpasses
+    );
+    assert_eq!(reused.scene_capture_passes, stats.scene_capture_passes);
+
+    app.set_ignore_depth(true);
+    dynamic.set("ignore-depth", Value::Bool(true))?;
+    let (ordered, changed, _) = frame()?;
+    assert_eq!(ordered[0], initial[0]);
+    assert!(
+        ordered[1][2] > ordered[1][0],
+        "far draw should paint the overlapping region: {ordered:?}"
+    );
+    assert_eq!(
+        ordered[2], initial[2],
+        "far draw must respect the earlier stencil"
+    );
+    assert_eq!(
+        changed.scene_capture_bytes_allocated,
+        stats.scene_capture_bytes_allocated
+    );
+    assert_eq!(
+        changed.mesh_vertex_bytes_uploaded,
+        stats.mesh_vertex_bytes_uploaded
+    );
+
+    app.set_reverse_order(true);
+    dynamic.set("reverse-order", Value::Bool(true))?;
+    let (reversed, reversed_stats, _) = frame()?;
+    assert_eq!(
+        reversed, initial,
+        "draw stages execute in list order against a fresh mask"
+    );
+    app.set_inspect_depth(true);
+    dynamic.set("inspect-depth", Value::Bool(true))?;
+    let (sampled_depth, captured_depth, _) = frame()?;
+    assert_eq!(sampled_depth[0], initial[0]);
+    assert_eq!(
+        sampled_depth[1], initial[1],
+        "the downstream view must load the shared depth"
+    );
+    assert!(sampled_depth[2][1] > sampled_depth[2][0] && sampled_depth[2][1] > sampled_depth[2][2]);
+    assert!(captured_depth.scene_capture_passes > reversed_stats.scene_capture_passes);
+    app.set_reverse_order(false);
+    dynamic.set("reverse-order", Value::Bool(false))?;
+    let (overlay, split, split_pixels) = frame()?;
+    assert_eq!(
+        split.scene_capture_passes - captured_depth.scene_capture_passes,
+        2
+    );
+    assert_eq!(
+        overlay[1], ordered[1],
+        "the color-only overlay remains visible"
+    );
+
+    app.set_combine(true);
+    dynamic.set("combine", Value::Bool(true))?;
+    let (_, merged, merged_pixels) = frame()?;
+    assert_eq!(merged_pixels, split_pixels);
+    assert_eq!(
+        merged.scene_capture_mrt_passes - split.scene_capture_mrt_passes,
+        1
+    );
+    assert_eq!(merged.scene_capture_passes - split.scene_capture_passes, 1);
+    assert_eq!(
+        merged.scene_capture_subpasses - split.scene_capture_subpasses,
+        2
+    );
+    assert_eq!(
+        merged.mesh_vertex_bytes_uploaded,
+        split.mesh_vertex_bytes_uploaded
+    );
+    assert_eq!(frame()?.1.scene_capture_passes, merged.scene_capture_passes);
+
+    app.set_write_overlay_stencil(true);
+    dynamic.set("write-overlay-stencil", Value::Bool(true))?;
+    let (_, separate, separate_pixels) = frame()?;
+    assert_eq!(separate_pixels, split_pixels);
+    assert_eq!(
+        separate.scene_capture_mrt_passes,
+        merged.scene_capture_mrt_passes
+    );
+    assert_eq!(
+        separate.scene_capture_passes - merged.scene_capture_passes,
+        2
+    );
+
+    app.set_write_overlay_stencil(false);
+    dynamic.set("write-overlay-stencil", Value::Bool(false))?;
+    app.set_transparent_overlay(true);
+    dynamic.set("transparent-overlay", Value::Bool(true))?;
+    app.set_combine(false);
+    dynamic.set("combine", Value::Bool(false))?;
+    let (transparent, split, split_pixels) = frame()?;
+    assert_ne!(transparent[1], overlay[1]);
+    assert_ne!(transparent[1], initial[1]);
+    app.set_combine(true);
+    dynamic.set("combine", Value::Bool(true))?;
+    let (_, merged, merged_pixels) = frame()?;
+    assert_eq!(merged_pixels, split_pixels);
+    assert_eq!(
+        merged.scene_capture_mrt_passes - split.scene_capture_mrt_passes,
+        1
+    );
+
+    Ok(())
+}
+
+#[test]
+fn capture_attachment_blends_are_independent_in_mrt_and_subpasses() -> TestResult {
+    use capture_attachment_blends_ui::CaptureAttachmentBlendDemo;
+    use xrack_renderer_femtovg::RenderDevice;
+
+    const SOURCE: &str = "examples/puzzle3d/capture_attachment_blends.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let (program, _) =
+        xrack_interpreter::Program::from_module_with_file_resources(&preview.module, SOURCE, None)?;
+    let dynamic = program.create("CaptureAttachmentBlendDemo")?;
+    let mut app = CaptureAttachmentBlendDemo::new();
+    app.set_combine(false);
+    dynamic.set("combine", Value::Bool(false))?;
+    let weak = app.as_weak();
+    let mut aot = PreviewScene::new(Box::new(app));
+    let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut renderer = Renderer::with_device(device.clone())?;
+    let mut interpreter_renderer = Renderer::with_device(device)?;
+    let mut app = weak.upgrade().ok_or("missing attachment blend fixture")?;
+
+    let mut frame = || -> TestResult<_> {
+        let png = aot.render(&mut renderer)?;
+        assert_eq!(png, interpreted.render(&mut interpreter_renderer)?);
+        let image = xrack_assets::decode_png(png)?;
+        let center = (60 * image.size[0] as usize + 80) * 4;
+        let pixel: [u8; 4] = image.rgba[center..center + 4].try_into()?;
+        let counts = |renderer: &Renderer| {
+            let stats = renderer.scene_draw_stats();
+            [
+                stats.scene_capture_passes,
+                stats.scene_capture_mrt_passes,
+                stats.scene_capture_subpasses,
+            ]
+        };
+        let work = counts(&renderer);
+        assert_eq!(work, counts(&interpreter_renderer));
+        Ok((pixel, work, image.rgba[..160 * 120 * 4].to_vec()))
+    };
+
+    let (original, _, _) = frame()?;
+    app.set_mix_data(true);
+    dynamic.set("mix-data", Value::Bool(true))?;
+    let (mixed, split, _) = frame()?;
+    assert!(mixed[0] > original[0], "{original:?} -> {mixed:?}");
+    assert_eq!(mixed[1], original[1], "main color remains unchanged");
+    assert!(mixed[2] < original[2], "{original:?} -> {mixed:?}");
+    assert_eq!(split[1], 0);
+
+    app.set_combine(true);
+    dynamic.set("combine", Value::Bool(true))?;
+    let (combined, mrt, _) = frame()?;
+    assert_eq!(combined, mixed);
+    assert!(mrt[1] > split[1], "MRT path was not used");
+    assert_eq!(frame()?.1, mrt, "retain all unwritten capture attachments");
+
+    app.set_combine(false);
+    dynamic.set("combine", Value::Bool(false))?;
+    app.set_staged(true);
+    dynamic.set("staged", Value::Bool(true))?;
+    let (staged, subpasses, split_pixels) = frame()?;
+    assert_eq!(
+        staged[0], mixed[0],
+        "add to the previous stage's base color"
+    );
+    assert_eq!(staged[2], original[2], "keep the previous stage's normals");
+    assert!(subpasses[2] > mrt[2], "draw the staged geometry");
+    assert_eq!(subpasses[0] - mrt[0], 2);
+    app.set_combine(true);
+    dynamic.set("combine", Value::Bool(true))?;
+    let (_, merged, merged_pixels) = frame()?;
+    assert_eq!(merged_pixels, split_pixels);
+    assert_eq!(merged[0] - subpasses[0], 1);
+    assert_eq!(merged[1] - subpasses[1], 1);
+    assert_eq!(merged[2] - subpasses[2], 2);
+
+    Ok(())
+}
+
+#[test]
+fn capture_model_selection_reuses_geometry_for_stencil_outlines() -> TestResult {
+    use capture_model_outline_ui::CaptureModelOutlineDemo;
+    use xrack_renderer_femtovg::RenderDevice;
+
+    const SOURCE: &str = "examples/puzzle3d/capture_model_outline.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let dynamic = xrack_interpreter::Program::from_module(&preview.module)?
+        .create("CaptureModelOutlineDemo")?;
+    let app = CaptureModelOutlineDemo::new();
+    let weak = app.as_weak();
+    let mut aot = PreviewScene::new(Box::new(app));
+    let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut other = Renderer::with_device(device)?;
+    let mut app = weak.upgrade().ok_or("missing stencil outline demo")?;
+    let mut frame = || -> TestResult<_> {
+        let png = aot.render(&mut gpu)?;
+        assert_eq!(png, interpreted.render(&mut other)?);
+        let image = xrack_assets::decode_png(png)?;
+        let mut outlined = [0, 0];
+        let mut details = [0, 0];
+        for (y, row) in image.rgba.chunks_exact(180 * 4).take(100).enumerate() {
+            for (x, pixel) in row.chunks_exact(4).enumerate() {
+                if pixel[1] > 180 && pixel[0] < 95 && pixel[2] > 80 && pixel[2] < 180 {
+                    let side = usize::from(x >= 90);
+                    outlined[side] += 1;
+                    details[side] += usize::from(y < 24);
+                }
+            }
+        }
+        let sample = |x: usize, y: usize| {
+            let start = (y * 180 + x) * 4;
+            <[u8; 4]>::try_from(&image.rgba[start..start + 4])
+        };
+        let stats = gpu.scene_draw_stats();
+        assert_eq!(
+            stats.scene_capture_subpasses,
+            other.scene_draw_stats().scene_capture_subpasses
+        );
+        Ok((
+            outlined,
+            [
+                sample(10, 50)?,
+                sample(56, 50)?,
+                sample(124, 50)?,
+                sample(80, 21)?,
+                sample(100, 21)?,
+            ],
+            stats,
+            details,
+        ))
+    };
+    let (left, colors, first, details) = frame()?;
+    assert!(left[0] > 80 && left[1] == 0, "{left:?}");
+    assert!(details[0] > 0 && details[1] == 0, "{details:?}");
+    assert_ne!(colors[0], colors[1]);
+    assert_ne!(colors[1], colors[2]);
+    assert_eq!(first.scene_capture_passes, 1);
+    assert_eq!(first.scene_capture_subpasses, 2);
+    assert_eq!(frame()?.2.scene_capture_passes, first.scene_capture_passes);
+
+    app.set_selected("right-group".into());
+    dynamic.set("selected", Value::String("right-group".into()))?;
+    let (right, updated, switched, details) = frame()?;
+    assert!(right[1] > 80 && right[0] == 0, "{right:?}");
+    assert!(details[1] > 0 && details[0] == 0, "{details:?}");
+    assert_eq!(updated, colors, "the stencil keeps original model colors");
+    assert_eq!(
+        switched.mesh_vertex_bytes_uploaded,
+        first.mesh_vertex_bytes_uploaded
+    );
+    assert_eq!(
+        switched.scene_capture_bytes_allocated,
+        first.scene_capture_bytes_allocated
+    );
+
+    app.set_hide_detail(true);
+    dynamic.set("hide-detail", Value::Bool(true))?;
+    let (outlined, unchanged, _, details) = frame()?;
+    assert!(outlined[1] > 80);
+    assert_eq!(
+        details,
+        [0, 0],
+        "exclude removes a nested branch from the outline"
+    );
+    assert_eq!(unchanged, colors);
+
+    app.set_recursive_selection(false);
+    dynamic.set("recursive-selection", Value::Bool(false))?;
+    assert_eq!(frame()?.0, [0, 0], "the group itself has no mesh");
+    app.set_selected("right".into());
+    dynamic.set("selected", Value::String("right".into()))?;
+    assert_eq!(
+        frame()?.0,
+        outlined,
+        "a direct match selects only that model"
+    );
+    app.set_selected("right-group".into());
+    dynamic.set("selected", Value::String("right-group".into()))?;
+    app.set_recursive_selection(true);
+    dynamic.set("recursive-selection", Value::Bool(true))?;
+
+    app.set_outline_scale(1.0);
+    dynamic.set("outline-scale", Value::Float(1.0))?;
+    assert_eq!(frame()?.0, [0, 0], "equal-size shell is entirely masked");
+    app.set_selected("missing".into());
+    dynamic.set("selected", Value::String("missing".into()))?;
+    app.set_outline_scale(1.35);
+    dynamic.set("outline-scale", Value::Float(1.35))?;
+    assert_eq!(frame()?.0, [0, 0], "missing names select no shell");
+
+    app.set_hide_right(true);
+    dynamic.set("hide-right", Value::Bool(true))?;
+    let (_, filtered, _, _) = frame()?;
+    assert_ne!(colors[0], colors[4]);
+    assert_eq!(
+        filtered,
+        [colors[0], colors[1], colors[0], colors[3], colors[0]]
+    );
+    Ok(())
+}
+
+#[test]
+fn viewport_model_selection_routes_one_branch_without_reuploading_main_instances() -> TestResult {
+    use capture_model_outline_ui::ViewportModelRoutingDemo;
+    use xrack_renderer_femtovg::RenderDevice;
+
+    const SOURCE: &str = "examples/puzzle3d/capture_model_outline.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let dynamic = xrack_interpreter::Program::from_module(&preview.module)?
+        .create("ViewportModelRoutingDemo")?;
+    let native = ViewportModelRoutingDemo::new();
+    let weak = native.as_weak();
+    let mut aot = PreviewScene::new(Box::new(native));
+    let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut other = Renderer::with_device(device)?;
+    let mut app = weak.upgrade().ok_or("missing viewport routing demo")?;
+
+    let mut frame = || -> TestResult<_> {
+        let png = aot.render(&mut gpu)?;
+        assert_eq!(png, interpreted.render(&mut other)?);
+        assert_eq!(dynamic.get("overlap-pick")?, Value::String("front".into()));
+        let image = xrack_assets::decode_png(png)?;
+        let sample = |x: usize| {
+            let start = (50 * image.size[0] as usize + x) * 4;
+            <[u8; 4]>::try_from(&image.rgba[start..start + 4])
+        };
+        let stats = gpu.scene_draw_stats();
+        assert_eq!(
+            stats.scene_capture_passes,
+            other.scene_draw_stats().scene_capture_passes
+        );
+        Ok((
+            [
+                sample(15)?,
+                sample(57)?,
+                sample(70)?,
+                sample(88)?,
+                sample(114)?,
+            ],
+            [gpu.scene_mesh_uploads(), gpu.scene_instance_uploads()],
+            stats,
+        ))
+    };
+
+    let (original, uploads, first) = frame()?;
+    assert_eq!(app.get_overlap_pick(), "front");
+    assert_ne!(original[0], original[1]);
+    assert_eq!(original[1], original[3]);
+    assert_ne!(original[3], original[4]);
+    assert_eq!(
+        first.scene_capture_passes, 0,
+        "unused capture stays dormant"
+    );
+
+    app.set_route(true);
+    dynamic.set("route", Value::Bool(true))?;
+    let (filtered, reused, second) = frame()?;
+    assert_eq!(
+        filtered,
+        [
+            original[0],
+            original[0],
+            original[0],
+            original[4],
+            original[4]
+        ]
+    );
+    assert_eq!(
+        reused, uploads,
+        "changing the mask keeps the original GPU instance order"
+    );
+    assert_eq!(second.scene_capture_passes, 0);
+    assert_eq!(frame()?.2.viewport_renders, second.viewport_renders);
+
+    app.set_show_replacement(true);
+    dynamic.set("show-replacement", Value::Bool(true))?;
+    let (replaced, _, captured) = frame()?;
+    assert_eq!(
+        replaced[1], original[0],
+        "the original large surface was excluded"
+    );
+    assert!(replaced[2][2] > replaced[2][1] && replaced[2][2] > replaced[2][0]);
+    assert_eq!(
+        replaced[3], replaced[2],
+        "captured depth occludes the ordinary mesh"
+    );
+    assert_eq!(replaced[4], original[4]);
+    assert!(captured.scene_capture_passes > second.scene_capture_passes);
+
+    app.set_share_depth(false);
+    dynamic.set("share-depth", Value::Bool(false))?;
+    let (color_only, _, unlinked) = frame()?;
+    assert_eq!(color_only[2], replaced[2]);
+    assert_eq!(
+        color_only[3], original[4],
+        "without depth the ordinary mesh draws over the capture"
+    );
+
+    app.set_route(false);
+    dynamic.set("route", Value::Bool(false))?;
+    let (restored, _, last) = frame()?;
+    assert_eq!(restored[1], original[1]);
+    assert_eq!(
+        last.scene_capture_passes, unlinked.scene_capture_passes,
+        "the viewport filter does not invalidate the capture texture"
+    );
     Ok(())
 }

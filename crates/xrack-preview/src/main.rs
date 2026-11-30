@@ -294,6 +294,25 @@ fn viewport_statistics_json(report: &xrack_runtime::ViewportStatistics) -> serde
                 "outputSize": view.output_size, "rasterSize": view.raster_size,
                 "samples": view.samples, "cpuRecordMicros": view.cpu_record_micros,
                 "commandsComplete": view.commands.complete,
+                "commandPassesTruncated": view.command_passes_truncated,
+                "commandPasses": view.command_passes.iter().map(|pass| json!({
+                    "name": pass.name, "kind": pass.kind.name(), "count": pass.count(),
+                    "complete": pass.commands.complete,
+                    "drawCalls": pass.commands.draw_calls,
+                    "drawVertexReferences": pass.commands.draw_vertex_references,
+                    "computeDispatches": pass.commands.compute_dispatches,
+                })).collect::<Vec<_>>(),
+                "assets": {
+                    "truncated": view.assets.truncated,
+                    "meshes": view.assets.meshes.iter().map(|mesh| json!({
+                        "label": mesh.label, "vertexBytes": mesh.vertex_bytes,
+                        "indexBytes": mesh.index_bytes, "draws": mesh.draws,
+                    })).collect::<Vec<_>>(),
+                    "textures": view.assets.textures.iter().map(|texture| json!({
+                        "format": texture.format, "extent": texture.extent, "mipLevels": texture.mip_levels,
+                        "bytes": texture.bytes, "bindings": texture.bindings,
+                    })).collect::<Vec<_>>(),
+                },
                 "linkedWorkingBytes": view.linked_working_bytes,
                 "particles": view.particles.as_ref().map(|work| json!({
                     "budget": work.budget, "candidates": work.candidates, "submitted": work.submitted,
@@ -577,21 +596,22 @@ impl Host {
             instance.restore_preview_state(&active.instance)?;
         }
         let mut windows = Windows::new(Box::new(instance.clone()));
-        instance.try_render().map_err(PreviewError::from)?;
+        let initial_scene = instance.try_render().map_err(PreviewError::from)?;
         let png = if self.check {
             Vec::new()
         } else {
             if self.renderer.is_none() {
-                self.renderer = Some(
-                    pollster::block_on(Renderer::new(
-                        wgpu::Instance::new(
-                            wgpu::InstanceDescriptor::new_without_display_handle_from_env(),
-                        ),
-                        None,
-                    ))
-                    .map_err(failure)?,
-                );
+                let (renderer, _) = pollster::block_on(Renderer::new_with_render_device(
+                    wgpu::Instance::new(
+                        wgpu::InstanceDescriptor::new_without_display_handle_from_env(),
+                    ),
+                    None,
+                    Some(&initial_scene),
+                ))
+                .map_err(failure)?;
+                self.renderer = Some(renderer);
             }
+            drop(initial_scene);
             let renderer = self
                 .renderer
                 .as_mut()

@@ -5,7 +5,8 @@ use std::{ops::Range, sync::Arc};
 use nalgebra::Rotation3;
 
 use crate::{
-    Color, Instance3D, Point3D, Quaternion3D, RecordValue, Value, VecModel, Vector3D,
+    Color, Instance3D, ListModel, Point3D, Quaternion3D, RecordValue, RowKey, RowLifetime, Value,
+    VecModel, Vector3D,
     scene3d::hierarchy::SceneTransform,
     scene3d::lighting::linear_color,
     scene3d::random_instances::{
@@ -105,7 +106,12 @@ impl InstanceTableRow {
 
 /// An immutable table of decoded or procedurally generated placements.
 #[derive(Clone, Debug, Default)]
-pub struct InstanceTable3D(Option<InstanceSource>);
+pub struct InstanceTable3D(Option<InstanceSource>, u64);
+
+/// Affine placement for a delegate spawned from an instance table.
+#[derive(Clone, Copy, PartialEq)]
+#[doc(hidden)]
+pub struct SceneInstancePlacement(pub(super) SceneTransform);
 
 #[derive(Clone, Debug)]
 enum InstanceSource {
@@ -129,6 +135,10 @@ impl PartialEq for InstanceTable3D {
 }
 
 impl InstanceTable3D {
+    fn new(source: InstanceSource) -> Self {
+        Self(Some(source), crate::model::next_model_id())
+    }
+
     /// Prepare a seeded table. Placements are generated only when requested.
     /// A disabled generator returns an unloaded table.
     #[doc(hidden)]
@@ -136,9 +146,9 @@ impl InstanceTable3D {
         if settings.enabled == Some(false) {
             return Self::default();
         }
-        Self(Some(InstanceSource::Random(Arc::new(
+        Self::new(InstanceSource::Random(Arc::new(
             settings.prepare(crate::scene3d::MAX_MESH_INSTANCES),
-        ))))
+        )))
     }
 
     /// Read a source row in table coordinates using its zero-based index.
@@ -171,7 +181,7 @@ impl InstanceTable3D {
             }
         });
         if placements.len() == count {
-            Self(Some(InstanceSource::Rows(placements.into())))
+            Self::new(InstanceSource::Rows(placements.into()))
         } else {
             Self::default()
         }
@@ -213,7 +223,7 @@ impl InstanceTable3D {
                 })
             })
             .collect::<Option<Vec<_>>>()?;
-        Some(Self(Some(InstanceSource::Rows(placements.into()))))
+        Some(Self::new(InstanceSource::Rows(placements.into())))
     }
 
     #[doc(hidden)]
@@ -265,6 +275,45 @@ impl InstanceTable3D {
             InstanceSource::Random(random) if index < random.len() => random.transform(index),
             _ => None,
         }
+    }
+}
+
+impl ListModel for InstanceTable3D {
+    type Item = Instance3D;
+
+    fn row_count(&self) -> usize {
+        self.len()
+    }
+
+    fn item(&self, row: usize) -> Self::Item {
+        self.instance(row as i64)
+    }
+
+    fn track_item(&self, _: usize) {}
+
+    fn row_key(&self, row: usize) -> RowKey {
+        RowKey {
+            model: self.1,
+            row: row as u64,
+            scope: 0,
+        }
+    }
+
+    fn index_of_key(&self, key: RowKey) -> Option<usize> {
+        let index = usize::try_from(key.row).ok()?;
+        (key.model == self.1 && index < self.len()).then_some(index)
+    }
+
+    fn row_lifetime(&self, _: RowKey) -> RowLifetime {
+        RowLifetime(None)
+    }
+
+    fn structure_stamp(&self) -> (u64, u64) {
+        (self.1, 0)
+    }
+
+    fn scene_instance_placement(&self, row: usize) -> Option<SceneInstancePlacement> {
+        self.transform(row).map(SceneInstancePlacement)
     }
 }
 

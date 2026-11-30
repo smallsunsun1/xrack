@@ -1065,9 +1065,13 @@ fn wrap(wrap: WrappingMode) -> TextureWrap {
     }
 }
 
+#[doc(hidden)]
+pub fn decode_scene_texture(bytes: &[u8]) -> Result<MeshImage, String> {
+    decode(bytes, None).map_err(|error| error.replace("glTF material textures", "3D textures"))
+}
+
 pub fn prepare_scene_texture(bytes: &[u8]) -> Result<MeshImage, String> {
-    let image = decode(bytes, None)
-        .map_err(|error| error.replace("glTF material textures", "3D textures"))?;
+    let image = decode_scene_texture(bytes)?;
     for color in TextureColorSpace::ALL {
         image.prepare_mips(color);
     }

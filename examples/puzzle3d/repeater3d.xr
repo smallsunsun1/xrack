@@ -1,0 +1,164 @@
+struct ExhibitSpec { x: float, shape: string, tint: color, size-factor: float }
+struct ExhibitSelection { include: [string], exclude: [string], recursive: bool }
+struct ExhibitCapture { name: string, enabled: bool, models: ExhibitSelection, background: color }
+
+struct ExhibitPart {
+    id: string, parent: string, mesh: string, color: color,
+    x: float, y: float, z: float, yaw: float, pitch: float, roll: float,
+    scale-x: float, scale-y: float, scale-z: float,
+}
+
+component Exhibit inherits Rectangle {
+    in property <float> place-x: 0;
+    in property <string> shape: "primitive:box";
+    in property <color> tint: #ffffff;
+    in-out property <float> size-factor: 1;
+    out property <int> edits: 0;
+    callback stretch();
+    stretch => { root.size-factor = 0.55; }
+    callback bump(int) -> int;
+    bump(delta) => { root.edits += delta; root.edits }
+    private property <[ExhibitPart]> pieces <- [
+        ExhibitPart {
+            id: "base", parent: "", mesh: root.shape, color: root.tint,
+            x: root.place-x, y: -0.1, z: 0, yaw: 20, pitch: 0, roll: 0,
+            scale-x: root.size-factor, scale-y: root.size-factor, scale-z: root.size-factor,
+        },
+        ExhibitPart {
+            id: "cap", parent: "base", mesh: "primitive:sphere", color: root.tint,
+            x: 0, y: 0.75, z: 0, yaw: 0, pitch: 0, roll: 0,
+            scale-x: 0.42, scale-y: 0.42, scale-z: 0.42,
+        },
+    ];
+    out property <scenemodel3d> scene <- Scene3D.fragment(root.pieces);
+}
+
+export component RepeaterScene inherits Window {
+    title: "XRack · Component delegates in 3D";
+    width: 360px;
+    height: 285px;
+    background: #202833;
+    private property <[ExhibitSpec]> exhibits: [
+        ExhibitSpec { x: -1.1, shape: "primitive:box", tint: #7ed6bb, size-factor: 1 },
+        ExhibitSpec { x: 1.1, shape: "primitive:sphere", tint: #eba259, size-factor: 1 },
+    ];
+    private property <ExhibitSpec> empty-spec: ExhibitSpec { x: 0, shape: "", tint: #ffffff, size-factor: -1 };
+    private property <ExhibitSpec> first-spec <- Model.at(root.exhibits, 0, root.empty-spec);
+    private property <ExhibitSpec> second-spec <- Model.at(root.exhibits, 1, root.empty-spec);
+    out property <float> first-size <- root.first-spec.size-factor;
+    out property <float> second-size <- root.second-spec.size-factor;
+    in-out property <bool> model-writable: true;
+    out property <bool> model-write-result: false;
+    out property <float> removed-size: -1;
+    out property <bool> removed-write-rejected: false;
+    in property <bool> prune-on-add: false;
+    out property <int> added-count: 0;
+    out property <int> removed-count: 0;
+    out property <int> last-add-index: -1;
+    out property <int> last-remove-index: -1;
+    out property <int> edits-before-release: -1;
+    private property <ExhibitHandle> removed-object;
+    out property <int> removed-edits <- exhibits-3d.get(root.removed-object, "edits", -1);
+    private property <ExhibitHandle> tracked-object;
+    out property <int> delegate-count <- exhibits-3d.count;
+    out property <int> first-edits <- exhibits-3d.get(exhibits-3d.object-at(0), "edits", -1);
+    out property <int> tracked-edits <- exhibits-3d.get(root.tracked-object, "edits", -1);
+    out property <bool> tracked-mounted <- exhibits-3d.is-mounted(root.tracked-object);
+    out property <int> action-result: 0;
+    in-out property <string> tracked-node: "";
+    in-out property <bool> capture-selection: false;
+    in-out property <bool> exclude-selection: false;
+    in-out property <bool> select-descendants: true;
+    private property <[string]> all-nodes: [];
+    out property <string> first-node <- Scene3D.node-reference(exhibits-3d.scene-model, 0);
+    out property <int> tracked-row <- Scene3D.resolve-node(exhibits-3d.scene-model, root.tracked-node);
+    private property <hit3d> left-contact <- Scene3D.ray-hit(
+        exhibits-3d.scene-model, Point3D.new(-1.1, -0.1, 4), Vector3D.new(0, 0, -1), 10);
+    private property <hit3d> right-contact <- Scene3D.ray-hit(
+        exhibits-3d.scene-model, Point3D.new(1.1, -0.1, 4), Vector3D.new(0, 0, -1), 10);
+
+    out property <bool> left-hit <- root.left-contact.valid;
+    out property <bool> right-hit <- root.right-contact.valid;
+
+    callback track-first();
+    callback edit-tracked();
+    callback edit-from-delegate();
+    track-first => { root.tracked-object = exhibits-3d.object-at(0); }
+    edit-tracked => {
+        root.model-write-result = exhibits-3d.set(root.tracked-object, "size-factor", 0.8);
+        root.action-result = exhibits-3d.call(root.tracked-object, "bump", -1, 3);
+    }
+    edit-from-delegate => { exhibits-3d.call(root.tracked-object, "stretch"); }
+    callback move-first();
+    callback remove-last();
+    move-first => { Model.move(root.exhibits, 0, 1); }
+    remove-last => { Model.remove(root.exhibits, Model.count(root.exhibits) - 1); }
+
+    exhibits-3d := Repeater3D {
+        delegate-model-access <- root.model-writable ? "read-write" : "read-only";
+        object-added(index, item) => {
+            root.added-count += 1;
+            root.last-add-index = index;
+            if root.prune-on-add && index == 0 && exhibits-3d.is-mounted(item) {
+                Model.remove(root.exhibits, 1);
+            }
+        }
+        object-removed(index, item) => {
+            root.removed-count += 1;
+            root.last-remove-index = index;
+            root.removed-object = item;
+            root.edits-before-release = root.removed-edits;
+            root.removed-size = exhibits-3d.get(item, "size-factor", -1);
+            root.removed-write-rejected = !exhibits-3d.set(item, "size-factor", 2);
+        }
+        for exhibit in root.exhibits: Exhibit {
+            place-x <- exhibit.x;
+            shape <- exhibit.shape;
+            tint <- exhibit.tint;
+            size-factor <-> exhibit.size-factor;
+        }
+    }
+    view := SceneView3D {
+        width: 360px;
+        height: 220px;
+        scene-background: #202833;
+        camera-yaw: 12;
+        camera-pitch: 16;
+        camera-distance: 5.5;
+        model <- exhibits-3d.scene-model;
+        render-overrides <- root.capture-selection ? "disable-internal-passes" : "none";
+        scene-color-capture <- root.capture-selection ? "selection" : "";
+        scene-captures <- [ExhibitCapture {
+            name: "selection", enabled: root.capture-selection, background: #202833,
+            models: ExhibitSelection {
+                include: root.exclude-selection ? root.all-nodes : [root.tracked-node],
+                exclude: root.exclude-selection ? [root.tracked-node] : root.all-nodes,
+                recursive: root.select-descendants,
+            },
+        }];
+    }
+    reorder := Button { x: 12px; y: 226px; width: 118px; text: "重排"; clicked => { root.move-first(); } }
+    edit-row := Button {
+        x: 253px; y: 226px; width: 96px; height: 30px;
+        text: "缩放首项";
+        clicked => { root.track-first(); root.edit-tracked(); }
+    }
+    remove-row := Button { x: 142px; y: 226px; width: 118px; text: "删除末行"; clicked => { root.remove-last(); } }
+    mode-switch := Button {
+        x: 166px; y: 259px; width: 90px; height: 25px;
+        text <- root.model-writable ? "模型可写" : "模型只读";
+        clicked => { root.model-writable = !root.model-writable; }
+    }
+    selection-switch := Button {
+        x: 264px; y: 259px; width: 86px; height: 25px;
+        text <- root.capture-selection ? "显示全部" : "查看选中";
+        clicked => {
+            if !root.capture-selection { root.tracked-node = root.first-node; }
+            root.capture-selection = !root.capture-selection;
+        }
+    }
+    event-status := Label {
+        x: 12px; y: 263px;
+        text <- "新增 " + root.added-count + "  移除 " + root.removed-count;
+    }
+}

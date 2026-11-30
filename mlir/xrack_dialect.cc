@@ -50,9 +50,9 @@ void XrackDialect::initialize() {
 }
 
 bool isExpression(Operation &op) {
-  return isa<LiteralOp, ReadOp, DynamicActionOp, DynamicReadOp, LoaderMountedOp, LoaderExternalStatusOp, LoaderSceneOp, LoaderExternalSceneOp, ControlReadOp, GeometryReadOp, SceneViewQueryOp, StackReadOp, TreeQueryOp, TreeSelectionKeysOp, ListSelectionKeysOp, ViewIndexOp, ViewCountOp, ListSelectionReadOp, TableSortReadOp, TableSelectionReadOp, TableHistoryReadOp, SplitStateReadOp, SplitResizingOp, ImagePlaybackReadOp, MediaReadOp, TextAcceptsOp, TextValidityOp, WindowReadOp, CheckGroupReadOp, ActionGroupReadOp, NativeDialogReadOp, MeshLoaderReadOp, FocusReadOp, TextSelectionReadOp, TextCommandAvailableOp, ViewportReadOp, FlickMotionReadOp, ScrollControlReadOp, ScaleRotateReadOp, SwipeReadOp, HoverReadOp, TouchAreaReadOp, ButtonPressedOp, ButtonCheckedOp, RadioCheckedOp, NavigationActiveOp, NavigationIndexOp, NavigationCountOp, ToggleStateReadOp, NumericValueReadOp, ComboStateReadOp, ComboPopupReadOp, RangePositionReadOp, ParamOp, UnaryOp, CastOp,
+  return isa<LiteralOp, ReadOp, DynamicActionOp, DynamicReadOp, LoaderMountedOp, LoaderExternalStatusOp, LoaderSceneOp, LoaderExternalSceneOp, Loader3DSceneOp, Loader3DExternalSceneOp, Loader3DProgressOp, Repeater3DSceneOp, ControlReadOp, GeometryReadOp, SceneViewQueryOp, StackReadOp, TreeQueryOp, TreeSelectionKeysOp, ListSelectionKeysOp, ViewIndexOp, ViewCountOp, ListSelectionReadOp, TableSortReadOp, TableSelectionReadOp, TableHistoryReadOp, SplitStateReadOp, SplitResizingOp, ImagePlaybackReadOp, MediaReadOp, TextAcceptsOp, TextValidityOp, WindowReadOp, CheckGroupReadOp, ActionGroupReadOp, NativeDialogReadOp, MeshLoaderReadOp, FocusReadOp, TextSelectionReadOp, TextCommandAvailableOp, ViewportReadOp, FlickMotionReadOp, ScrollControlReadOp, ScaleRotateReadOp, SwipeReadOp, HoverReadOp, TouchAreaReadOp, ButtonPressedOp, ButtonCheckedOp, RadioCheckedOp, NavigationActiveOp, NavigationIndexOp, NavigationCountOp, ToggleStateReadOp, NumericValueReadOp, ComboStateReadOp, ComboPopupReadOp, RangePositionReadOp, ParamOp, UnaryOp, CastOp,
              ListRowSelectedOp, StringifyOp, BinaryOp, ConcatOp, SelectOp, SolidBrushOp, GradientStopOp,
-             LinearGradientOp, RadialGradientOp, ImageUrlOp, MeshUrlOp, MeshLodUrlOp, MeshLightmapUrlOp, MeshLodLightmapUrlOp, TextureUrlOp, ShaderUrlOp, MaterialShaderUrlOp, SkyShaderUrlOp, InstanceTableUrlOp, ParticleShapeUrlOp, EnvironmentUrlOp, ImageDimensionOp, NineSliceOp, MarkdownOp, TranslateOp, LocaleOp, FormatNumberOp, ParseNumberOp, ArrayOp, IntArrayOp, DateArrayOp, Hit3DArrayOp, PointerButtonsOp, CallOp,
+             LinearGradientOp, RadialGradientOp, ImageUrlOp, MeshUrlOp, MeshLodUrlOp, MeshLightmapUrlOp, MeshLodLightmapUrlOp, TextureUrlOp, TextureMipUrlOp, ShaderUrlOp, MaterialShaderUrlOp, SkyShaderUrlOp, InstanceTableUrlOp, ParticleShapeUrlOp, EnvironmentUrlOp, ImageDimensionOp, NineSliceOp, MarkdownOp, TranslateOp, LocaleOp, FormatNumberOp, ParseNumberOp, ArrayOp, IntArrayOp, DateArrayOp, Hit3DArrayOp, PointerButtonsOp, CallOp,
              RoundOp, MathFunctionOp, GeometryFunctionOp, PhysicsFunctionOp, Point2DFieldOp, Point3DFieldOp,
              ProjectedPoint3DFieldOp, RenderStats3DFieldOp, Bounds3DFieldOp, MeshAsset3DFieldOp, MeshNode3DFieldOp, WalkResult3DOp, WalkResult3DFieldOp, Hit3DFieldOp, Instance3DFieldOp, InstanceTable3DFieldOp, TextureData2DFieldOp, TextureData3DFieldOp,
              PhysicsContact3DFieldOp, PhysicsContact3DArrayOp, PhysicsHit3DFieldOp, PhysicsHit3DArrayOp,
@@ -87,10 +87,27 @@ LogicalResult MeshLodLightmapUrlOp::verify() {
   return success();
 }
 
-LogicalResult TextureUrlOp::verify() {
-  if (getValue().empty())
-    return emitOpError("requires a nonempty texture path");
+static LogicalResult verifyTextureUrl(Operation *op, llvm::StringRef value) {
+  if (value.empty())
+    return op->emitOpError("requires a nonempty texture path");
+  if (value.contains(';')) {
+    llvm::SmallVector<llvm::StringRef, 6> faces;
+    value.split(faces, ';');
+    if (faces.size() != 6)
+      return op->emitOpError("a cubemap requires exactly six image paths");
+    for (llvm::StringRef face : faces)
+      if (face.empty() || face.contains("%p"))
+        return op->emitOpError("cubemap face paths must be nonempty and cannot contain %p");
+  }
   return success();
+}
+
+LogicalResult TextureUrlOp::verify() {
+  return verifyTextureUrl(getOperation(), getValue());
+}
+
+LogicalResult TextureMipUrlOp::verify() {
+  return verifyTextureUrl(getOperation(), getValue());
 }
 
 LogicalResult ShaderUrlOp::verify() {
@@ -1280,6 +1297,44 @@ LogicalResult ElementOp::verify() {
     }
     return success();
   }
+  if (kind == ItemKind::Loader3D && getId().empty())
+    return emitOpError("Loader3D requires a named declaration");
+  if (kind == ItemKind::Repeater3D) {
+    auto instances = body.getOps<InstanceOp>();
+    if (!llvm::hasSingleElement(instances) || getId().empty())
+      return emitOpError("Repeater3D requires a named element with one delegate");
+    auto delegate = *instances.begin();
+    if (delegate.getBody().front().getOps<RepeatOp>().empty())
+      return delegate.emitOpError("Repeater3D requires a for clause");
+    auto handle = (llvm::Twine(delegate.getComponent()) + "Handle").str();
+    bool modelAccess = false;
+    for (auto property : body.getOps<PropertyOp>()) {
+      if (property.getName() == "delegate-model-access" &&
+          (std::exchange(modelAccess, true) ||
+           !isa<StringType>(property.getInitial().getType()) ||
+           property.getVisibility() != "out"))
+        return property.emitOpError("delegate-model-access requires one string binding");
+    }
+    llvm::StringSet<> events;
+    for (auto handler : body.getOps<HandlerOp>()) {
+      auto name = handler.getName();
+      if (name != "object-added" && name != "object-removed")
+        return handler.emitOpError("unknown Repeater3D event");
+      if (!events.insert(name).second)
+        return handler.emitOpError("duplicate Repeater3D event handler");
+      auto parsed = llvm::json::parse(handler.getParameters());
+      if (!parsed) {
+        llvm::consumeError(parsed.takeError());
+        return handler.emitOpError("invalid Repeater3D event signature");
+      }
+      auto *args = parsed->getAsArray();
+      auto *index = args && args->size() == 2 ? (*args)[0].getAsObject() : nullptr;
+      auto *item = args && args->size() == 2 ? (*args)[1].getAsObject() : nullptr;
+      if (!index || index->getString("ty") != "int" ||
+          !item || item->getString("ty") != handle)
+        return handler.emitOpError("expected the index and typed delegate handle");
+    }
+  }
   if (kind == ItemKind::MeshLoader3D) {
     if (!parent || !isa<ComponentOp>(parent->getParentOp()) || getId().empty())
       return emitOpError("MeshLoader3D requires a named static declaration at the component root");
@@ -1848,13 +1903,20 @@ LogicalResult ElementOp::verify() {
       if ((isWindow(kind) || kind == ItemKind::SceneView3D) &&
           name == "preload-textures" && !isa<RecordListType>(type))
         return child.emitOpError("preload-textures requires a record list");
+      if ((isWindow(kind) || kind == ItemKind::SceneView3D) &&
+          (name == "reflection-faces-per-frame" ||
+           name == "reflection-capture-texels-per-frame" ||
+           name == "reflection-filter-passes-per-frame" ||
+           name == "reflection-filter-texels-per-frame") &&
+          !isa<IntType>(type))
+        return child.emitOpError("reflection work budgets require integers");
       if (kind == ItemKind::SceneView3D &&
           ((name == "model" && !isa<RecordListType, SceneModel3DType>(type)) ||
            (name == "render-extensions" && !isa<StringListType>(type)) ||
            (name == "preload-model" && !isa<SceneModel3DType>(type)) ||
            (name == "camera-fit" && !isa<Bounds3DType>(type)) ||
            ((name == "environment-sky" || name == "skybox-sky" ||
-             name == "scissor-rect") &&
+             name == "scissor-rect" || name == "render-models") &&
             !isa<RecordType>(type)) ||
            ((name == "lights" || name == "reflection-probes" ||
              name == "fog-volumes" || name == "particle-emitters" ||
@@ -1863,7 +1925,7 @@ LogicalResult ElementOp::verify() {
              name == "scene-captures") &&
             !isa<RecordListType>(type)) ||
            ((name == "selected-object" || name == "environment" ||
-             name == "skybox-source" || name == "camera" ||
+             name == "skybox-source" || name == "skybox-texture" || name == "camera" ||
              name == "temporal-aa-mode" || name == "scene-effect" ||
              name == "scene-color-capture" || name == "scene-depth-capture" ||
              name == "render-mode" || name == "render-format" ||
@@ -1887,7 +1949,10 @@ LogicalResult ElementOp::verify() {
              name == "ambient-occlusion" || name == "scene-hdr" ||
              name == "bloom" || name == "bloom-high-quality" ||
              name == "bloom-bicubic-upscale" || name == "screen-space-reflections" ||
+             name == "ssr-clip-depth" ||
              name == "screen-space-global-illumination" ||
+             name == "ao-dither" ||
+             name == "ssgi-indirect-light-enabled" || name == "ssgi-simulated-bounce-enabled" ||
              name == "scene-dithering" || name == "fxaa" ||
              name == "lens-flare" || name == "lens-flare-aspect-corrected" ||
              name == "lens-flare-apply-dirt-texture" || name == "lens-flare-apply-starburst-texture" ||
@@ -1902,15 +1967,14 @@ LogicalResult ElementOp::verify() {
              name == "lens-flare-ghost-count" ||
              name == "lens-flare-blur-levels" || name == "fxaa-search-steps" ||
              name == "scene-lut-size" || name == "texture-width" ||
-             name == "texture-height" || name == "progressive-aa" ||
+             name == "texture-height" || name == "multisample-count" ||
+             name == "progressive-aa" ||
              name == "ssr-steps" || name == "ssgi-rays" ||
              name == "ssgi-steps" || name == "fog-volume-samples" ||
+             name == "ao-sample-rate" ||
              name == "fog-volume-density-samples" || name == "layer-mask" ||
              name == "scene-effect-history-revision" || name == "render-extension-revision" ||
              name == "render-stats-revision" || name == "particle-budget" ||
-             name == "reflection-faces-per-frame" ||
-             name == "reflection-filter-passes-per-frame" ||
-             name == "reflection-filter-texels-per-frame" ||
              name == "bake-denoise-passes") &&
             !isa<IntType>(type)) ||
            (name == "physics-world" && !isa<PhysicsWorld3DType>(type)) ||
@@ -1947,6 +2011,7 @@ LogicalResult ElementOp::verify() {
              name == "ssr-distance" || name == "ssr-thickness" ||
              name == "ssr-roughness-cutoff" || name == "ssr-scale" ||
              name == "ssgi-strength" || name == "ssgi-occlusion" ||
+             name == "ssgi-simulated-bounce-factor" ||
              name == "ssgi-radius" || name == "ssgi-thickness" ||
              name == "ssgi-scale" || name == "scene-white-point" ||
              name == "scene-brightness" || name == "scene-contrast" ||
@@ -1961,6 +2026,7 @@ LogicalResult ElementOp::verify() {
              name == "fog-volume-anisotropy" || name == "particle-time" ||
              name == "ao-strength" || name == "ao-distance" ||
              name == "ao-bias" || name == "bloom-strength" ||
+             name == "ao-softness" ||
              name == "bloom-threshold" || name == "bloom-soft-knee" ||
              name == "bloom-bleed" ||
              name == "bloom-hdr-scale" || name == "bloom-hdr-max" ||
@@ -2932,7 +2998,7 @@ LogicalResult ElementOp::verify() {
         return child.emitOpError() << kind << " requires a repeated element";
       ++listChildren;
     }
-    if (kind == ItemKind::Loader && isa<ElementOp, InstanceOp>(child)) {
+    if ((kind == ItemKind::Loader || kind == ItemKind::Loader3D) && isa<ElementOp, InstanceOp>(child)) {
       auto instance = dyn_cast<InstanceOp>(child);
       if (!instance || instance.getBody().empty() ||
           instance.getBody().front().getOps<RepeatOp>().empty())
@@ -3124,15 +3190,17 @@ LogicalResult InstanceOp::verify() {
         return child.emitOpError("duplicate instance callback handler ") << callback.getName();
     } else if (auto repeat = dyn_cast<RepeatOp>(child)) {
       auto parent = cast<ElementOp>((*this)->getParentOp());
-      if (parent.getItemKind() == ItemKind::Loader) {
+      if (parent.getItemKind() == ItemKind::Loader || parent.getItemKind() == ItemKind::Loader3D) {
         if (repeated || !getId().empty() || repeat.getItem() != "_" ||
             !repeat.getIndex().empty() || !isa<IntType>(repeat.getInput().getType()))
           return child.emitOpError(
               "Loader requires an anonymous component and an integer repeat with no named parameters");
-      } else if (repeated || !usesListTemplate(parent.getItemKind()) ||
+      } else if (repeated ||
+                 (!usesListTemplate(parent.getItemKind()) &&
+                  parent.getItemKind() != ItemKind::Repeater3D) ||
                  !getId().empty()) {
         return child.emitOpError(
-            "repeated instances require an anonymous ListView template or an anonymous GridView template");
+            "repeated instances require an anonymous ListView, GridView, Loader or Repeater3D template");
       }
       repeated = true;
     } else if (!isa<EndOp, ShowIfOp, StateSelectOp, StateSetOp, StateTimingOp, InstanceStateOp>(child) && !isExpression(child)) {
@@ -4400,7 +4468,7 @@ static LogicalResult verifyCallback(Operation *op, Region &body,
     if (kind == ItemKind::DynamicContainer &&
         (handler.getName() != "mounted" || !args->empty()))
       return handler.emitOpError("DynamicContainer requires mounted()");
-    if (kind == ItemKind::Loader &&
+    if ((kind == ItemKind::Loader || kind == ItemKind::Loader3D) &&
         (handler.getName() != "loaded" || !args->empty()))
       return handler.emitOpError("Loader requires loaded()");
     if (kind == ItemKind::StackPage && handler.getName() != "leave-requested" &&
@@ -6063,6 +6131,16 @@ static bool matchesDeclaredType(Type type, llvm::StringRef declared) {
   return spelling.consume_front("!xr.") && spelling == declared.lower();
 }
 
+LogicalResult RepeatOp::verify() {
+  if (!isa<InstanceTable3DType>(getInput().getType()))
+    return success();
+  auto instance = dyn_cast<InstanceOp>((*this)->getParentOp());
+  auto repeater = instance ? dyn_cast<ElementOp>(instance->getParentOp()) : ElementOp();
+  if (!repeater || repeater.getItemKind() != ItemKind::Repeater3D)
+    return emitOpError("instance tables may only be repeated by Repeater3D");
+  return success();
+}
+
 static Type repeatedItemType(Type model) {
   auto *context = model.getContext();
   if (auto list = dyn_cast<RecordListType>(model))
@@ -6081,6 +6159,8 @@ static Type repeatedItemType(Type model) {
     return PhysicsHit3DType::get(context);
   if (isa<TouchPointsType>(model))
     return TouchPointType::get(context);
+  if (isa<InstanceTable3DType>(model))
+    return Instance3DType::get(context);
   return model;
 }
 
@@ -6573,19 +6653,86 @@ static LogicalResult verifyReferences(ComponentOp component,
           read.getValue(), read.getResult().getType(), false);
     } else if (isa<DynamicActionOp, DynamicReadOp>(op)) {
       auto target = elementOwner(op->getAttrOfType<StringAttr>("owner").getValue());
-      if (!target || target.getItemKind() != ItemKind::DynamicContainer ||
-          !staticPropertyOwner(target))
-        result = op->emitOpError("requires a statically addressed DynamicContainer owner");
+      if (!target || !staticPropertyOwner(target) ||
+          (target.getItemKind() != ItemKind::DynamicContainer &&
+           target.getItemKind() != ItemKind::Repeater3D &&
+           target.getItemKind() != ItemKind::Loader3D)) {
+        result = op->emitOpError("requires a statically addressed DynamicContainer, Repeater3D, or Loader3D owner");
+      } else if (target.getItemKind() == ItemKind::Loader3D) {
+        auto [verb, rest] = op->getAttrOfType<StringAttr>("value").getValue().split(':');
+        auto [component, member] = rest.split(':');
+        auto candidates = target.getBody().front().getOps<InstanceOp>();
+        const auto handle = (llvm::Twine(component) + "Handle").str();
+        const auto isHandle = [&](Type type) {
+          auto record = dyn_cast<RecordType>(type);
+          return record && record.getName() == handle;
+        };
+        const auto count = op->getNumOperands();
+        const bool declared = !component.empty() &&
+            llvm::any_of(candidates, [&](InstanceOp candidate) {
+              return candidate.getComponent() == component;
+            });
+        if (!declared || count == 0 || !isa<IntType>(op->getOperand(count - 1).getType())) {
+          result = op->emitOpError("Loader3D access requires a declared candidate type and selected index");
+        } else if (verb == "item") {
+          if (!isa<DynamicReadOp>(op) || count != 1 || !member.empty() ||
+              !isHandle(op->getResult(0).getType()))
+            result = op->emitOpError("Loader3D item requires a matching component handle result");
+        } else if (count < 2 || !isHandle(op->getOperand(0).getType())) {
+          result = op->emitOpError("Loader3D access requires a matching component handle");
+        } else if (isa<DynamicReadOp>(op)) {
+          if (verb == "is-mounted") {
+            if (count != 2 || !member.empty() || !isa<BoolType>(op->getResult(0).getType()))
+              result = op->emitOpError("invalid Loader3D is-mounted query");
+          } else if (verb != "get" || count != 3 || member.empty() ||
+                     op->getResult(0).getType() != op->getOperand(1).getType()) {
+            result = op->emitOpError("unsupported Loader3D read");
+          }
+        } else if (member.empty() ||
+                   (verb == "set" && count != 3) ||
+                   (verb == "call-value" &&
+                    (count < 3 || op->getResult(0).getType() != op->getOperand(1).getType())) ||
+                   (verb != "set" && verb != "call" && verb != "call-value")) {
+          result = op->emitOpError("unsupported Loader3D command");
+        } else if (verb != "call-value" && !isa<BoolType>(op->getResult(0).getType())) {
+          result = op->emitOpError("Loader3D command requires a boolean result");
+        }
+      } else if (target.getItemKind() == ItemKind::Repeater3D) {
+        auto verb = op->getAttrOfType<StringAttr>("value").getValue().split(':').first;
+        if (isa<DynamicReadOp>(op)) {
+          if (verb == "count") {
+            if (op->getNumOperands() != 0 || !isa<IntType>(op->getResult(0).getType()))
+              result = op->emitOpError("Repeater3D count requires an integer result");
+          } else if (verb == "object-at") {
+            if (op->getNumOperands() != 1 || !isa<IntType>(op->getOperand(0).getType()) ||
+                !isa<RecordType>(op->getResult(0).getType()))
+              result = op->emitOpError("Repeater3D object-at requires an index and a component handle result");
+          } else if (verb != "is-mounted" && verb != "get") {
+            result = op->emitOpError("unsupported Repeater3D read");
+          }
+        } else if (verb != "set" && verb != "call" && verb != "call-value") {
+          result = op->emitOpError("unsupported Repeater3D command");
+        }
+      }
       if (isa<DynamicActionOp>(op)) {
         auto callback = op->getParentOfType<CallbackOp>();
         if (!op->getParentOfType<HandlerOp>() && (!callback || callback.getPure()))
           result = op->emitOpError("dynamic component mutations require an effectful callback");
       }
+    } else if (isa<Loader3DSceneOp, Loader3DExternalSceneOp, Loader3DProgressOp>(op)) {
+      auto loader = elementOwner(op->getAttrOfType<StringAttr>("owner").getValue());
+      if (!loader || loader.getItemKind() != ItemKind::Loader3D || !staticPropertyOwner(loader))
+        result = op->emitOpError("requires a statically addressed Loader3D owner");
     } else if (isa<LoaderExternalStatusOp, LoaderMountedOp, LoaderSceneOp, LoaderExternalSceneOp>(op)) {
       auto loader = elementOwner(op->getAttrOfType<StringAttr>("owner").getValue());
-      if (!loader || loader.getItemKind() != ItemKind::Loader ||
+      if (!loader || (loader.getItemKind() != ItemKind::Loader && loader.getItemKind() != ItemKind::Loader3D) ||
           !staticPropertyOwner(loader))
         result = op->emitOpError("requires a statically addressed Loader owner");
+    } else if (auto read = dyn_cast<Repeater3DSceneOp>(op)) {
+      auto repeater = elementOwner(read.getOwner());
+      if (!repeater || repeater.getItemKind() != ItemKind::Repeater3D ||
+          !staticPropertyOwner(repeater))
+        result = op->emitOpError("requires a statically addressed Repeater3D owner");
     } else if (auto read = dyn_cast<StackReadOp>(op)) {
       auto view = stackOwner(read.getOwner());
       if (!view)
@@ -8189,7 +8336,8 @@ static LogicalResult verifySceneModel(Operation *op, Type type, const Records &r
        {"model-blend-axis", "vector3d"}, {"model-blend-seed", "int"},
        {"instancing-lod-min", "float"}, {"instancing-lod-max", "float"},
        {"instancing-lod-factor", "float"},
-       {"lod-switch", "bool"}, {"lod-of", "string"}, {"lod-max-size", "length"},
+       {"lod-switch", "bool"}, {"lod-camera", "string"}, {"lod-fade-distance", "float"},
+       {"lod-of", "string"}, {"lod-max-size", "length"},
        {"lod-min-distance", "float"}, {"lod-bias", "float"},
        {"camera-lod-bias", "float"}, {"pickable", "bool"}, {"collidable", "bool"}, {"trigger", "bool"}, {"pivot-x", "float"}, {"pivot-y", "float"}, {"pivot-z", "float"},
        {"camera-kind", "string"}, {"camera-fov", "float"}, {"camera-height", "float"}, {"camera-width", "float"},
@@ -8621,7 +8769,9 @@ static LogicalResult verifySceneReflections(BindOp probes, const Records &record
   return verifySceneRecords(
       probes, probes.getInput().getType(), records, enums, "3D reflection probes",
       {{"position", "point3d"}, {"box-size", "vector3d"}},
-      {{"source", "string"}, {"capture-size", "int"}, {"capture-revision", "int"}, {"refresh-mode", "string"},
+      {{"clear-color", "color"}, {"capture-skybox", "bool"},
+       {"parent", "string"}, {"parent-node", "string"}, {"source", "string"}, {"texture", "string"},
+       {"capture-size", "int"}, {"capture-revision", "int"}, {"refresh-mode", "string"},
        {"time-slicing", "string"},
        {"box-offset", "vector3d"}, {"visible", "bool"}, {"yaw", "float"},
        {"pitch", "float"}, {"roll", "float"},
@@ -8631,6 +8781,107 @@ static LogicalResult verifySceneReflections(BindOp probes, const Records &record
 
 static LogicalResult verifySceneEffectRows(Operation *op, llvm::StringRef record,
                                            const Records &records, const EnumLayouts &enums);
+
+static LogicalResult verifyCaptureTargetBlend(Operation *op, llvm::StringRef blend,
+    const Records &records, const EnumLayouts &enums) {
+    for (const auto &[field, expected] :
+         std::initializer_list<std::pair<llvm::StringRef, llvm::StringRef>>{
+             {"enabled", "bool"}, {"blend-enabled", "bool"}, {"write-mask", "int"},
+             {"constant", "color"}, {"source-color", "string"}, {"destination-color", "string"},
+             {"source-alpha", "string"}, {"destination-alpha", "string"},
+             {"color-operation", "string"}, {"alpha-operation", "string"}})
+      if (auto actual = recordFieldType(records, enums, blend, field);
+          actual && *actual != expected)
+        return op->emitOpError() << "3D capture target-blend state requires a "
+                                      << expected << " field named " << field;
+  return success();
+}
+
+static LogicalResult verifyCapturePipelineState(Operation *op,
+    std::optional<llvm::StringRef> state, const Records &records,
+    const EnumLayouts &enums, bool sharedProjection) {
+  if (!state)
+    return success();
+  if (records.find(*state) == records.end() || enums.contains(*state))
+    return op->emitOpError("3D scene captures requires a record field named pipeline-state");
+  for (const auto &[field, expected] :
+       std::initializer_list<std::pair<llvm::StringRef, llvm::StringRef>>{
+           {"enabled", "bool"}, {"depth-test", "bool"}, {"depth-write", "bool"},
+           {"depth-compare", "string"}, {"cull-mode", "string"}, {"blend-mode", "string"},
+           {"color-write", "bool"}, {"polygon-mode", "string"}, {"blend-constant", "color"}})
+    if (auto actual = recordFieldType(records, enums, *state, field);
+        actual && *actual != expected)
+      return op->emitOpError() << "3D capture pipeline state requires a " << expected
+                                    << " field named " << field;
+  if (auto stencil = recordFieldType(records, enums, *state, "stencil")) {
+    if (records.find(*stencil) == records.end() || enums.contains(*stencil))
+      return op->emitOpError("3D capture pipeline state requires a record field named stencil");
+    for (const auto &[field, expected] :
+         std::initializer_list<std::pair<llvm::StringRef, llvm::StringRef>>{
+             {"enabled", "bool"}, {"reference", "int"}, {"read-mask", "int"},
+             {"write-mask", "int"}, {"compare", "string"}, {"fail", "string"},
+             {"depth-fail", "string"}, {"pass", "string"}})
+      if (auto actual = recordFieldType(records, enums, *stencil, field);
+          actual && *actual != expected)
+        return op->emitOpError() << "3D capture stencil state requires a " << expected
+                                      << " field named " << field;
+  }
+  if (auto blend = recordFieldType(records, enums, *state, "target-blend")) {
+    if (!records.contains(*blend) || enums.contains(*blend))
+      return op->emitOpError("3D capture pipeline state requires a record field named target-blend");
+    if (failed(verifyCaptureTargetBlend(op, *blend, records, enums)))
+      return failure();
+  }
+  if (auto targets = recordFieldType(records, enums, *state, "target-blends")) {
+    if (!targets->consume_front("[") || !targets->consume_back("]") ||
+        !records.contains(*targets) || enums.contains(*targets))
+      return op->emitOpError("3D capture target-blends requires a record list");
+    if (recordFieldType(records, enums, *targets, "attachment") != "string")
+      return op->emitOpError("3D capture target-blends requires a string field named attachment");
+    if (recordFieldType(records, enums, *targets, "constant"))
+      return op->emitOpError("3D capture target-blends uses a shared pipeline blend-constant");
+    if (failed(verifyCaptureTargetBlend(op, *targets, records, enums)))
+      return failure();
+  }
+  if (sharedProjection &&
+      (recordFieldType(records, enums, *state, "viewport") ||
+       recordFieldType(records, enums, *state, "scissor")))
+    return op->emitOpError("3D capture subpasses use the parent viewport and scissor");
+  for (llvm::StringRef region : {"viewport", "scissor"})
+    if (auto rect = recordFieldType(records, enums, *state, region)) {
+      if (records.find(*rect) == records.end() || enums.contains(*rect))
+        return op->emitOpError() << "3D capture pipeline state requires a record field named " << region;
+      for (llvm::StringRef field : {"x", "y", "width", "height"})
+        if (recordFieldType(records, enums, *rect, field) != "float")
+          return op->emitOpError() << "3D capture " << region << " requires a float field named " << field;
+      if (auto value = recordFieldType(records, enums, *rect, "enabled"); value && *value != "bool")
+        return op->emitOpError() << "3D capture " << region << " requires a bool field named enabled";
+    }
+  return success();
+}
+
+static LogicalResult verifyCaptureModels(Operation *op, llvm::StringRef record,
+                                         const Records &records, const EnumLayouts &enums) {
+  auto models = recordFieldType(records, enums, record, "models");
+  if (!models)
+    return success();
+  if (!records.contains(*models) || enums.contains(*models))
+    return op->emitOpError("3D capture requires a record field named models");
+  return verifySceneRecordFields(op, *models, records, enums, "3D capture models", {},
+                                 {{"include", "[string]"}, {"exclude", "[string]"},
+                                  {"recursive", "bool"}, {"scale", "float"}});
+}
+
+static LogicalResult verifyViewportModels(BindOp binding, const Records &records,
+                                          const EnumLayouts &enums) {
+  auto models = dyn_cast<RecordType>(binding.getInput().getType());
+  if (!models || !records.contains(models.getName()) || enums.contains(models.getName()))
+    return binding.emitOpError("3D viewport render-models requires a record");
+  return verifySceneRecordFields(binding, models.getName(), records, enums,
+                                 "3D viewport render-models", {},
+                                 {{"include", "[string]"}, {"exclude", "[string]"},
+                                  {"recursive", "bool"}});
+}
 
 static LogicalResult verifySceneCaptures(BindOp captures, const Records &records,
                                           const EnumLayouts &enums) {
@@ -8659,55 +8910,28 @@ static LogicalResult verifySceneCaptures(BindOp captures, const Records &records
       if (failed(verifySceneMaterial(captures, *material, records, enums)))
         return failure();
     }
-    if (auto state = recordFieldType(records, enums, list.getName(), "pipeline-state")) {
-      if (records.find(*state) == records.end() || enums.contains(*state))
-        return captures.emitOpError("3D scene captures requires a record field named pipeline-state");
-      for (const auto &[field, expected] :
-           std::initializer_list<std::pair<llvm::StringRef, llvm::StringRef>>{
-               {"enabled", "bool"}, {"depth-test", "bool"}, {"depth-write", "bool"},
-               {"depth-compare", "string"}, {"cull-mode", "string"}, {"blend-mode", "string"},
-               {"color-write", "bool"}, {"polygon-mode", "string"}})
-        if (auto actual = recordFieldType(records, enums, *state, field);
-            actual && *actual != expected)
-          return captures.emitOpError() << "3D capture pipeline state requires a " << expected
-                                        << " field named " << field;
-      if (auto stencil = recordFieldType(records, enums, *state, "stencil")) {
-        if (records.find(*stencil) == records.end() || enums.contains(*stencil))
-          return captures.emitOpError("3D capture pipeline state requires a record field named stencil");
-        for (const auto &[field, expected] :
-             std::initializer_list<std::pair<llvm::StringRef, llvm::StringRef>>{
-                 {"enabled", "bool"}, {"reference", "int"}, {"read-mask", "int"},
-                 {"write-mask", "int"}, {"compare", "string"}, {"fail", "string"},
-                 {"depth-fail", "string"}, {"pass", "string"}})
-          if (auto actual = recordFieldType(records, enums, *stencil, field);
-              actual && *actual != expected)
-            return captures.emitOpError() << "3D capture stencil state requires a " << expected
-                                          << " field named " << field;
+    if (failed(verifyCaptureModels(captures, list.getName(), records, enums)) ||
+        failed(verifyCapturePipelineState(captures,
+            recordFieldType(records, enums, list.getName(), "pipeline-state"),
+            records, enums, false)))
+      return failure();
+    if (auto passes = recordFieldType(records, enums, list.getName(), "subpasses")) {
+      if (!passes->consume_front("[") || !passes->consume_back("]") ||
+          !records.contains(*passes) || enums.contains(*passes))
+        return captures.emitOpError("3D capture subpasses requires a record list");
+      if (failed(verifySceneRecordFields(captures, *passes, records, enums,
+              "3D capture subpasses", {},
+              {{"layers", "int"}, {"renderables", "string"}, {"enabled", "bool"}})) ||
+          failed(verifyCaptureModels(captures, *passes, records, enums)) ||
+          failed(verifyCapturePipelineState(captures,
+              recordFieldType(records, enums, *passes, "pipeline-state"), records, enums, true)))
+        return failure();
+      if (auto material = recordFieldType(records, enums, *passes, "override-material")) {
+        if (!records.contains(*material) || enums.contains(*material))
+          return captures.emitOpError("3D capture subpass override-material requires a record");
+        if (failed(verifySceneMaterial(captures, *material, records, enums)))
+          return failure();
       }
-      if (auto blend = recordFieldType(records, enums, *state, "target-blend")) {
-        if (records.find(*blend) == records.end() || enums.contains(*blend))
-          return captures.emitOpError("3D capture pipeline state requires a record field named target-blend");
-        for (const auto &[field, expected] :
-             std::initializer_list<std::pair<llvm::StringRef, llvm::StringRef>>{
-                 {"enabled", "bool"}, {"blend-enabled", "bool"}, {"write-mask", "int"},
-                 {"constant", "color"}, {"source-color", "string"}, {"destination-color", "string"},
-                 {"source-alpha", "string"}, {"destination-alpha", "string"},
-                 {"color-operation", "string"}, {"alpha-operation", "string"}})
-          if (auto actual = recordFieldType(records, enums, *blend, field);
-              actual && *actual != expected)
-            return captures.emitOpError() << "3D capture target-blend state requires a "
-                                          << expected << " field named " << field;
-      }
-      for (llvm::StringRef region : {"viewport", "scissor"})
-        if (auto rect = recordFieldType(records, enums, *state, region)) {
-          if (records.find(*rect) == records.end() || enums.contains(*rect))
-            return captures.emitOpError() << "3D capture pipeline state requires a record field named " << region;
-          for (llvm::StringRef field : {"x", "y", "width", "height"})
-            if (recordFieldType(records, enums, *rect, field) != "float")
-              return captures.emitOpError() << "3D capture " << region << " requires a float field named " << field;
-          if (auto value = recordFieldType(records, enums, *rect, "enabled"); value && *value != "bool")
-            return captures.emitOpError() << "3D capture " << region << " requires a bool field named enabled";
-        }
     }
   }
   return success();
@@ -8864,6 +9088,7 @@ static LogicalResult verifyRecords(ModuleOp module, const Records &records,
              failed(verifySceneModel(binding, binding.getInput().getType(), records, enums))) ||
             (binding.getName() == "lights" && failed(verifySceneLights(binding, records, enums))) ||
             (binding.getName() == "scissor-rect" && failed(verifySceneScissor(binding, records, enums))) ||
+            (binding.getName() == "render-models" && failed(verifyViewportModels(binding, records, enums))) ||
             ((binding.getName() == "environment-sky" || binding.getName() == "skybox-sky") &&
              failed(verifySceneSky(binding, records, enums))) ||
             (binding.getName() == "particle-instance-models" &&

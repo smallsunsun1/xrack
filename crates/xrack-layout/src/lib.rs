@@ -769,6 +769,21 @@ impl LayoutNode {
         compare(self, other, external_clip, &mut geometry_matches)
     }
 
+    /// Proves that two fully visible placements came from one unchanged
+    /// local layout, with exactly representable translated geometry.
+    #[doc(hidden)]
+    pub fn matches_local_translation(&self, other: &Self) -> bool {
+        self.child_storage.matches_local_translation(
+            &other.child_storage,
+            self.bounds,
+            other.bounds,
+        ) && self.ancestor_shapes.is_none()
+            && other.ancestor_shapes.is_none()
+            && self.clip.intersect(self.bounds) == self.bounds
+            && other.clip.intersect(other.bounds) == other.bounds
+            && self.same_placement_state(other, None)
+    }
+
     fn leaf(
         node: &Node,
         bounds: Rect,
@@ -2656,6 +2671,9 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
             visible,
             enabled,
         );
+        if node.boolean("cache-rendering-hint", false) {
+            row_layout::prepare_local_translation(&mut local);
+        }
         if let Some(cache) = self.row_layouts.as_deref_mut() {
             cache.store_local_layout(&self.path, node, inputs, &local, nodes);
         }

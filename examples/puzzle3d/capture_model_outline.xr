@@ -1,0 +1,177 @@
+struct OutlineMaterial { enabled: bool, unlit: bool, base-color: color }
+struct OutlineModel {
+    id: string, parent: string, mesh: string, x: float, y: float, z: float,
+    scale-x: float, scale-y: float, scale-z: float,
+    yaw: float, pitch: float, roll: float,
+    camera-kind: string, camera-height: float, color: color, material: OutlineMaterial,
+}
+struct OutlineModels { include: [string], exclude: [string], recursive: bool, scale: float }
+struct OutlineStencil { reference: int, compare: string, pass: string, write-mask: int }
+struct OutlineState {
+    stencil: OutlineStencil, color-write: bool, depth-write: bool, depth-compare: string,
+}
+struct OutlineStage {
+    models: OutlineModels, renderables: string, pipeline-state: OutlineState,
+    override-material: OutlineMaterial,
+}
+struct OutlineCapture {
+    name: string, camera: string, enabled: bool, background: color, renderables: string, models: OutlineModels,
+    override-material: OutlineMaterial, subpasses: [OutlineStage],
+}
+
+export component CaptureModelOutlineDemo inherits Window {
+    title: "XRack · Scene subtree outline";
+    width: 180px; height: 140px; background: #222b39;
+    in-out property <string> selected: "left-group";
+    in-out property <float> outline-scale: 1.35;
+    in-out property <bool> recursive-selection: true;
+    in-out property <bool> hide-detail: false;
+    in-out property <bool> hide-right: false;
+    private property <[string]> empty-model-ids: [];
+    private property <OutlineModel> unit: OutlineModel {
+        id: "", parent: "", mesh: "primitive:rectangle", x: 0, y: 0, z: 0,
+        scale-x: 0.9, scale-y: 0.9, scale-z: 1,
+        yaw: 0, pitch: 0, roll: 0, camera-kind: "", camera-height: 2.5, color: #fff,
+        material: OutlineMaterial { enabled: true, unlit: true, base-color: #fff },
+    };
+    private property <OutlineModel> anchor: OutlineModel {
+        mesh: "", scale-x: 1, scale-y: 1, ..root.unit
+    };
+    private property <OutlineModels> target <- OutlineModels {
+        include: [root.selected], recursive: root.recursive-selection, scale: 1,
+        exclude: root.hide-detail ? [root.selected + "-detail"] : root.empty-model-ids,
+    };
+    private property <scenemodel3d> left-scene <- Scene3D.prepare([
+        OutlineModel { id: "eye", camera-kind: "orthographic", z: 8, ..root.anchor },
+        OutlineModel { id: "left-group", x: -0.85, ..root.anchor },
+        OutlineModel { id: "left", parent: "left-group", color: #fb4d43, ..root.unit },
+        OutlineModel {
+            id: "left-group-detail", parent: "left-group", x: 0.6, y: 0.72, ..root.anchor
+        },
+        OutlineModel {
+            id: "left-tip", parent: "left-group-detail", scale-x: 0.26, scale-y: 0.26,
+            color: #ffab57, ..root.unit
+        },
+    ]);
+    private property <scenemodel3d> right-scene <- Scene3D.prepare([
+        OutlineModel { id: "right-group", x: 0.85, ..root.anchor },
+        OutlineModel { id: "right", parent: "right-group", color: #4679ed, ..root.unit },
+        OutlineModel {
+            id: "right-group-detail", parent: "right-group", x: -0.6, y: 0.72, ..root.anchor
+        },
+        OutlineModel {
+            id: "right-tip", parent: "right-group-detail", scale-x: 0.26, scale-y: 0.26,
+            color: #9e8dff, ..root.unit
+        },
+    ]);
+
+    SceneView3D {
+        width: 180px; height: 100px; camera: "eye";
+        render-overrides: "disable-internal-passes";
+        scene-tone-map: none; cache-rendering: true;
+        model <- Scene3D.combine(root.left-scene, root.right-scene);
+        scene-captures <- [OutlineCapture {
+            name: "outline", camera: "", enabled: true, background: #263347, renderables: "opaque",
+            models: OutlineModels {
+                include: [], exclude: root.hide-right ? ["right-group"] : root.empty-model-ids,
+                recursive: true, scale: 1,
+            },
+            override-material: OutlineMaterial { enabled: false, unlit: true, base-color: #fff },
+            subpasses: [
+                OutlineStage {
+                    renderables: "opaque", models: root.target,
+                    override-material: OutlineMaterial { enabled: true, unlit: true, base-color: #fff },
+                    pipeline-state: OutlineState {
+                        color-write: false, depth-write: false, depth-compare: "less-equal",
+                        stencil: OutlineStencil { reference: 1, compare: "always", pass: "replace", write-mask: 255 },
+                    },
+                },
+                OutlineStage {
+                    renderables: "opaque",
+                    models: OutlineModels { scale: root.outline-scale, ..root.target },
+                    override-material: OutlineMaterial { enabled: true, unlit: true, base-color: #39ef92 },
+                    pipeline-state: OutlineState {
+                        color-write: true, depth-write: false, depth-compare: "less-equal",
+                        stencil: OutlineStencil { reference: 1, compare: "not-equal", pass: "keep", write-mask: 0 },
+                    },
+                },
+            ],
+        }];
+        scene-color-capture: "outline";
+    }
+    select-left := Button {
+        x: 6px; y: 106px; width: 51px; height: 28px;
+        text: "选左";
+        clicked => { root.selected = "left-group"; }
+    }
+    toggle-recursive := Button {
+        x: 62px; y: 106px; width: 56px; height: 28px;
+        text <- root.recursive-selection ? "子树" : "单点";
+        clicked => { root.recursive-selection = !root.recursive-selection; }
+    }
+    select-right := Button {
+        x: 123px; y: 106px; width: 51px; height: 28px;
+        text: "选右";
+        clicked => { root.selected = "right-group"; }
+    }
+}
+
+export component ViewportModelRoutingDemo inherits Window {
+    title: "XRack · Viewport model routing";
+    width: 180px; height: 140px; background: #222b39;
+    in-out property <bool> route: false;
+    in-out property <bool> native-routing: false;
+    in-out property <bool> foreign-capture-camera: false;
+    in-out property <bool> show-replacement: false;
+    in-out property <color> replacement-tint: #5a8df4;
+    in-out property <bool> share-depth: true;
+    private property <[string]> empty-ids: [];
+    private property <OutlineModel> tile: OutlineModel {
+        id: "", parent: "", mesh: "primitive:rectangle", x: 0, y: 0, z: 0,
+        scale-x: 1.8, scale-y: 1.8, scale-z: 1,
+        yaw: 0, pitch: 0, roll: 0, camera-kind: "", camera-height: 4, color: #fff,
+        material: OutlineMaterial { enabled: true, unlit: true, base-color: #fff },
+    };
+    private property <[OutlineModel]> tiles: [
+        OutlineModel { id: "eye", camera-kind: "orthographic", mesh: "", z: 8, ..root.tile },
+        OutlineModel { id: "front", x: -0.5, z: 0.6, color: #ec564a, ..root.tile },
+        OutlineModel { id: "back", x: 0.55, color: #3ec287, ..root.tile },
+        OutlineModel { id: "shifted-eye", camera-kind: "orthographic", mesh: "", z: 7, ..root.tile },
+    ];
+    private property <scenemodel3d> scene <- Scene3D.prepare(root.tiles);
+    private property <string> selected <- Scene3D.node-reference(root.scene, 1);
+    out property <string> overlap-pick <- viewport.pick(Point2D.new(88px, 50px));
+
+    viewport := SceneView3D {
+        width: 180px; height: 100px;
+        camera: "eye"; model <- root.scene;
+        scene-background: #263347; scene-tone-map: none;
+        cache-rendering: true; shadows: false;
+        render-extensions <- root.native-routing ? ["xrack/demo-model-router"] : root.empty-ids;
+        render-extension-revision <- (root.show-replacement ? 2 : 0) + (root.share-depth ? 1 : 0);
+        render-models <- OutlineModels {
+            include: [], exclude: root.route && !root.native-routing ? [root.selected] : root.empty-ids,
+            recursive: true, scale: 1,
+        };
+        scene-captures <- [OutlineCapture {
+            name: "replacement", background: #00000000, renderables: "opaque",
+            enabled: root.show-replacement,
+            camera: root.foreign-capture-camera ? "shifted-eye" : "",
+            models: OutlineModels { include: [root.selected], exclude: [], recursive: true, scale: 0.75 },
+            override-material: OutlineMaterial { enabled: true, unlit: true, base-color: root.replacement-tint },
+            subpasses: [],
+        }];
+        scene-color-capture <- !root.native-routing && root.show-replacement ? "replacement" : "";
+        scene-depth-capture <- !root.native-routing && root.show-replacement && root.share-depth ? "replacement" : "";
+    }
+    toggle-routing := Button {
+        x: 6px; y: 106px; width: 80px; height: 28px;
+        text <- root.show-replacement ? "恢复主通道" : "接管模型";
+        clicked => { root.route = !root.route; root.show-replacement = root.route; }
+    }
+    toggle-depth := Button {
+        x: 93px; y: 106px; width: 80px; height: 28px;
+        text <- root.share-depth ? "共享深度" : "仅合成颜色";
+        clicked => { root.share-depth = !root.share-depth; }
+    }
+}

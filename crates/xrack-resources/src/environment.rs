@@ -1,4 +1,5 @@
 //! Decode Radiance environment images and prefilter them in linear light.
+mod cube_mipmaps;
 mod ktx;
 pub(crate) use ktx::decode_ktx2_image;
 
@@ -17,11 +18,18 @@ use xrack_runtime::scene3d::{
     CubeTexture3D, EnvironmentProbe, EnvironmentSource, SkySettings, ViewportEnvironment,
 };
 
+use xrack_syntax::texture_source::TextureMipmaps;
+
 const MAX_PIXELS: usize = 8192 * 1024;
 const FILTER_SAMPLES: u32 = 64;
 const MAX_CACHED_PROBES: usize = 4;
 type ProbeCache = VecDeque<(PathBuf, u64, Arc<EnvironmentProbe>)>;
-type CubemapCache = VecDeque<(PathBuf, u64, Weak<CubeTexture3D>)>;
+#[derive(PartialEq, Eq)]
+enum CubemapFiles {
+    Packed(PathBuf),
+    Faces(Box<[PathBuf; 6]>),
+}
+type CubemapCache = VecDeque<(CubemapFiles, u64, [Weak<CubeTexture3D>; 2])>;
 
 static CACHE: Mutex<ProbeCache> = Mutex::new(VecDeque::new());
 static CUBEMAPS: Mutex<CubemapCache> = Mutex::new(VecDeque::new());
@@ -78,38 +86,167 @@ pub fn pack_environment(probe: &EnvironmentProbe) -> Result<Vec<u8>, String> {
 }
 
 /// Reuse unchanged pixels across scene reloads while a scene still owns them.
-pub(crate) fn decode_cubemap(path: &Path, bytes: &[u8]) -> Result<Arc<CubeTexture3D>, String> {
-    let fingerprint = fingerprint(bytes);
+pub(crate) fn decode_cubemap(
+    path: &Path,
+    bytes: &[u8],
+    mipmaps: TextureMipmaps,
+) -> Result<Arc<CubeTexture3D>, String> {
+    cached_cubemap(
+        CubemapFiles::Packed(path.to_owned()),
+        fingerprint(bytes),
+        mipmaps,
+        || {
+            let (side, levels, texels) = ktx::decode_texture(bytes)?;
+            CubeTexture3D::new(side as u32, levels as u32, texels)
+                .ok_or_else(|| "invalid prepared cubemap".into())
+        },
+    )
+}
+
+pub(crate) fn load_cubemap_faces(
+    paths: &[PathBuf; 6],
+    mipmaps: TextureMipmaps,
+) -> Result<Arc<CubeTexture3D>, String> {
+    let faces = paths
+        .iter()
+        .map(|path| {
+            read_asset(path, "cubemap face").map_err(|error| format!("{}: {error}", path.display()))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    cached_cubemap(
+        CubemapFiles::Faces(Box::new(paths.clone())),
+        fingerprint(&faces),
+        mipmaps,
+        || {
+            let mut side = None;
+            let mut texels = Vec::new();
+            for (path, bytes) in paths.iter().zip(&faces) {
+                let mut append = |color: [f32; 4]| {
+                    for channel in color {
+                        texels.extend_from_slice(&ktx::encode_half(channel).to_le_bytes());
+                    }
+                };
+                let report = |error| format!("cubemap face {}: {error}", path.display());
+                let next_side = if path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("hdr"))
+                {
+                    let (next_side, texels) =
+                        read_radiance(bytes, CubeTexture3D::MAX_FACE_PIXELS as usize, |size| {
+                            validate_cube_face(size.map(|value| value as u32), side)
+                        })
+                        .map_err(report)?;
+                    for [r, g, b] in texels {
+                        append([r, g, b, 1.0]);
+                    }
+                    next_side
+                } else {
+                    let image = xrack_scene_import::decode_scene_texture(bytes).map_err(report)?;
+                    let next_side = validate_cube_face(image.size(), side).map_err(report)?;
+                    let linear = ktx::srgb_lut();
+                    for [r, g, b, a] in image.rgba().as_chunks::<4>().0 {
+                        append([
+                            linear[*r as usize],
+                            linear[*g as usize],
+                            linear[*b as usize],
+                            f32::from(*a) / 255.0,
+                        ]);
+                    }
+                    next_side
+                };
+                side = Some(next_side);
+            }
+            CubeTexture3D::new(side.ok_or("missing cubemap faces")?, 1, texels)
+                .ok_or_else(|| "invalid prepared cubemap".into())
+        },
+    )
+}
+
+fn validate_cube_face([width, height]: [u32; 2], expected: Option<u32>) -> Result<u32, String> {
+    if width != height
+        || !width
+            .checked_mul(height)
+            .is_some_and(|size| (1..=CubeTexture3D::MAX_FACE_PIXELS).contains(&size))
+    {
+        return Err(format!(
+            "expected a supported square image, got {width}x{height}"
+        ));
+    }
+    if let Some(side) = expected
+        && width != side
+    {
+        return Err(format!("expected {side}x{side}, got {width}x{height}"));
+    }
+    Ok(width)
+}
+
+fn cached_cubemap(
+    files: CubemapFiles,
+    fingerprint: u64,
+    mipmaps: TextureMipmaps,
+    decode: impl FnOnce() -> Result<CubeTexture3D, String>,
+) -> Result<Arc<CubeTexture3D>, String> {
+    let slot = usize::from(mipmaps == TextureMipmaps::Generate);
     let lookup = |cache: &CubemapCache| {
         cache
             .iter()
-            .find(|(key, hash, _)| key == path && *hash == fingerprint)
-            .and_then(|(_, _, texture)| texture.upgrade())
+            .position(|(key, hash, _)| *key == files && *hash == fingerprint)
     };
-    if let Some(texture) = lookup(
-        &CUBEMAPS
+    let cached = {
+        let cache = CUBEMAPS
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner),
-    ) {
-        return Ok(texture);
-    }
-    let (side, levels, texels) = ktx::decode_texture(bytes)?;
-    let texture = Arc::new(
-        CubeTexture3D::new(side as u32, levels as u32, texels).ok_or("invalid prepared cubemap")?,
-    );
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(index) = lookup(&cache) {
+            let variants = &cache[index].2;
+            if let Some(texture) = variants[slot].upgrade() {
+                return Ok(texture);
+            }
+            variants[0].upgrade()
+        } else {
+            None
+        }
+    };
+    let base = match cached {
+        Some(base) => base,
+        None => Arc::new(decode()?),
+    };
+    let has_mips = base.levels() > 1 || base.side() == 1;
+    let texture = if slot == 1 && !has_mips {
+        Arc::new(cube_mipmaps::generate(&base)?)
+    } else {
+        base.clone()
+    };
     let mut cache = CUBEMAPS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(existing) = lookup(&cache) {
-        return Ok(existing);
+    let mut variants = if let Some(index) = lookup(&cache) {
+        if let Some(existing) = cache[index].2[slot].upgrade() {
+            return Ok(existing);
+        }
+        cache
+            .remove(index)
+            .map(|(_, _, variants)| variants)
+            .unwrap_or_default()
+    } else {
+        Default::default()
+    };
+    if variants[0].strong_count() == 0 {
+        variants[0] = Arc::downgrade(&base);
     }
-    cache.retain(|(key, _, texture)| key != path && texture.strong_count() != 0);
+    if has_mips {
+        variants[1] = variants[0].clone();
+    } else {
+        variants[slot] = Arc::downgrade(&texture);
+    }
+    cache.retain(|(key, _, variants)| {
+        *key != files && variants.iter().any(|texture| texture.strong_count() != 0)
+    });
     cache.truncate(15);
-    cache.push_front((path.to_owned(), fingerprint, Arc::downgrade(&texture)));
+    cache.push_front((files, fingerprint, variants));
     Ok(texture)
 }
 
-fn fingerprint(bytes: &[u8]) -> u64 {
+fn fingerprint(bytes: &(impl Hash + ?Sized)) -> u64 {
     let mut fingerprint = DefaultHasher::new();
     bytes.hash(&mut fingerprint);
     fingerprint.finish()
@@ -196,93 +333,108 @@ impl Axis {
     }
 }
 
+fn read_radiance<T>(
+    bytes: &[u8],
+    max_pixels: usize,
+    prepare: impl FnOnce([usize; 2]) -> Result<T, String>,
+) -> Result<(T, Vec<[f32; 3]>), String> {
+    let mut source = Cursor::new(bytes);
+    let mut line = String::new();
+    source
+        .read_line(&mut line)
+        .map_err(|error| error.to_string())?;
+    if !matches!(line.trim_end(), "#?RADIANCE" | "#?RGBE") {
+        return Err("missing Radiance header".into());
+    }
+    let mut format = false;
+    loop {
+        line.clear();
+        if source
+            .read_line(&mut line)
+            .map_err(|error| error.to_string())?
+            == 0
+        {
+            return Err("truncated Radiance header".into());
+        }
+        let header = line.trim_end();
+        if header.is_empty() {
+            break;
+        }
+        if let Some(name) = header.strip_prefix("FORMAT=") {
+            if name != "32-bit_rle_rgbe" {
+                return Err("expected RGBE Radiance pixels".into());
+            }
+            format = true;
+        }
+    }
+    if !format {
+        return Err("missing Radiance pixel format".into());
+    }
+    line.clear();
+    source
+        .read_line(&mut line)
+        .map_err(|error| error.to_string())?;
+    let tokens: Vec<_> = line.split_ascii_whitespace().collect();
+    let [outer_axis, outer_len, inner_axis, inner_len] = tokens.as_slice() else {
+        return Err("expected Radiance orientation and dimensions".into());
+    };
+    let outer = Axis::parse(outer_axis, outer_len)?;
+    let inner = Axis::parse(inner_axis, inner_len)?;
+    let count = outer
+        .len
+        .checked_mul(inner.len)
+        .ok_or("environment is too large")?;
+    if count == 0 || count > max_pixels || outer.horizontal == inner.horizontal {
+        return Err(format!(
+            "invalid Radiance dimensions or orientation (limit {max_pixels} pixels)"
+        ));
+    }
+    let size = if outer.horizontal {
+        [outer.len, inner.len]
+    } else {
+        [inner.len, outer.len]
+    };
+    let [width, _] = size;
+    let prepared = prepare(size)?;
+    let mut rgb = vec![[0.0; 3]; count];
+    let mut scanline = vec![[0; 4]; inner.len];
+    for i in 0..outer.len {
+        scan(&mut source, &mut scanline)?;
+        let major = outer.position(i);
+        for (j, &[r, g, b, e]) in scanline.iter().enumerate() {
+            let minor = inner.position(j);
+            let [x, y] = if outer.horizontal {
+                [major, minor]
+            } else {
+                [minor, major]
+            };
+            let scale = if e == 0 {
+                0.0
+            } else {
+                2.0_f32.powi(i32::from(e) - 136)
+            };
+            rgb[y * width + x] =
+                [r, g, b].map(|channel| (f32::from(channel) * scale).min(65_408.0));
+        }
+    }
+    Ok((prepared, rgb))
+}
+
 impl RadianceImage {
     fn decode(bytes: &[u8]) -> Result<Self, String> {
-        let mut source = Cursor::new(bytes);
-        let mut line = String::new();
-        source
-            .read_line(&mut line)
-            .map_err(|error| error.to_string())?;
-        if !matches!(line.trim_end(), "#?RADIANCE" | "#?RGBE") {
-            return Err("missing Radiance header".into());
-        }
-        let mut format = false;
-        loop {
-            line.clear();
-            if source
-                .read_line(&mut line)
-                .map_err(|error| error.to_string())?
-                == 0
-            {
-                return Err("truncated Radiance header".into());
-            }
-            let header = line.trim_end();
-            if header.is_empty() {
-                break;
-            }
-            if let Some(name) = header.strip_prefix("FORMAT=") {
-                if name != "32-bit_rle_rgbe" {
-                    return Err("expected RGBE Radiance pixels".into());
-                }
-                format = true;
-            }
-        }
-        if !format {
-            return Err("missing Radiance pixel format".into());
-        }
-        line.clear();
-        source
-            .read_line(&mut line)
-            .map_err(|error| error.to_string())?;
-        let tokens: Vec<_> = line.split_ascii_whitespace().collect();
-        let [outer_axis, outer_len, inner_axis, inner_len] = tokens.as_slice() else {
-            return Err("expected Radiance orientation and dimensions".into());
-        };
-        let outer = Axis::parse(outer_axis, outer_len)?;
-        let inner = Axis::parse(inner_axis, inner_len)?;
-        let count = outer
-            .len
-            .checked_mul(inner.len)
-            .ok_or("environment is too large")?;
-        if count == 0 || count > MAX_PIXELS || outer.horizontal == inner.horizontal {
-            return Err("invalid environment dimensions or orientation (limit 8 Mi pixels)".into());
-        }
-        let size = if outer.horizontal {
-            [outer.len, inner.len]
-        } else {
-            [inner.len, outer.len]
-        };
-        let [width, height] = size;
-        let layout = if 2 * height == width {
-            RadianceLayout::Equirectangular
-        } else if 6 * height == width {
-            RadianceLayout::Strip(height)
-        } else if width.is_multiple_of(4) && height == width / 4 * 3 {
-            RadianceLayout::Cross(width / 4)
-        } else {
-            return Err("expected 2:1 HDR panorama, 6:1 cube strip, or 4:3 cube cross".into());
-        };
-        let mut rgb = vec![[0.0; 3]; count];
-        let mut scanline = vec![[0; 4]; inner.len];
-        for i in 0..outer.len {
-            scan(&mut source, &mut scanline)?;
-            let major = outer.position(i);
-            for (j, &[r, g, b, e]) in scanline.iter().enumerate() {
-                let minor = inner.position(j);
-                let [x, y] = if outer.horizontal {
-                    [major, minor]
-                } else {
-                    [minor, major]
-                };
-                let scale = if e == 0 {
-                    0.0
-                } else {
-                    2.0_f32.powi(i32::from(e) - 136)
-                };
-                rgb[y * width + x] =
-                    [r, g, b].map(|channel| (f32::from(channel) * scale).min(65_408.0));
-            }
-        }
+        let ((size, layout), rgb) = read_radiance(bytes, MAX_PIXELS, |size| {
+            let [width, height] = size;
+            let layout = if 2 * height == width {
+                RadianceLayout::Equirectangular
+            } else if 6 * height == width {
+                RadianceLayout::Strip(height)
+            } else if width.is_multiple_of(4) && height == width / 4 * 3 {
+                RadianceLayout::Cross(width / 4)
+            } else {
+                return Err("expected 2:1 HDR panorama, 6:1 cube strip, or 4:3 cube cross".into());
+            };
+            Ok((size, layout))
+        })?;
         Ok(Self { size, layout, rgb })
     }
 

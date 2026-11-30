@@ -29,6 +29,9 @@ png.workspace = true
 imgref.workspace = true
 rgb.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+unicode-properties = { version = "=0.1.5", default-features = false, features = ["emoji"] }
+
 [target.'cfg(target_os = "ios")'.dependencies]
 objc2-core-foundation = { version = "=0.3.2", default-features = false, features = ["CFString", "std"] }
 objc2-core-graphics = { version = "=0.3.2", default-features = false, features = ["CGBitmapContext", "CGColorSpace", "CGContext", "CGImage", "CGPath", "std"] }

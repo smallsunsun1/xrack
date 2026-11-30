@@ -2,7 +2,7 @@
 
 use nalgebra::Vector3;
 
-use super::SceneObject;
+use super::super::SceneObject;
 use crate::scene3d::{
     MeshVertex,
     cast::{MeshContact, ShapeSweep, TriangleContact, cast_shape_triangle},
@@ -100,7 +100,7 @@ impl SceneObject {
             }
             _ => false,
         });
-        let pose = self.pick_pose();
+        let pose = self.vertex_deformation();
         let mut best: Option<(usize, TriangleContact, [MeshVertex; 3], bool)> = None;
         let mut inspect = |vertex: usize, closest: f64| {
             let triangle = pose.deform::<false>(vertex, *self.mesh.triangle_at(vertex));

@@ -1,0 +1,99 @@
+struct BufferRef { capture: string, attachment: string }
+struct DisplayPass { shader: string, buffers: [BufferRef] }
+struct AttachmentBlend {
+    attachment: string, enabled: bool, blend-enabled: bool, write-mask: int,
+    source-color: string, destination-color: string,
+}
+struct AttachmentState {
+    depth-compare: string, depth-write: bool, target-blends: [AttachmentBlend],
+}
+struct AttachmentStage { layers: int, renderables: string, pipeline-state: AttachmentState }
+struct AttachmentCapture {
+    name: string, renderables: string, layers: int, combine-attachments: bool,
+    pipeline-state: AttachmentState, subpasses: [AttachmentStage],
+}
+struct AttachmentMaterial { unlit: bool }
+struct AttachmentActor {
+    id: string, mesh: string, x: float, y: float, z: float,
+    scale-x: float, scale-y: float, scale-z: float,
+    yaw: float, pitch: float, roll: float, color: color, layers: int,
+    material: AttachmentMaterial, camera-kind: string, camera-height: float,
+}
+
+export component CaptureAttachmentBlendDemo inherits Window {
+    title: "XRack · Per-attachment blending";
+    width: 160px;
+    height: 158px;
+    background: #202936;
+    in-out property <bool> mix-data: false;
+    in-out property <bool> staged: false;
+    in-out property <bool> combine: true;
+    private property <[AttachmentStage]> no-stages: [];
+    private property <AttachmentActor> unit: AttachmentActor {
+        id: "", mesh: "primitive:rectangle", x: 0, y: 0, z: 0,
+        scale-x: 2, scale-y: 2, scale-z: 1, yaw: 0, pitch: 0, roll: 0,
+        color: #ffffff, layers: 1, camera-kind: "", camera-height: 4,
+        material: AttachmentMaterial { unlit: true },
+    };
+    private property <AttachmentState> base-state: AttachmentState {
+        depth-compare: "always", depth-write: true, target-blends: [],
+    };
+    private property <AttachmentState> alternate-state <- AttachmentState {
+        depth-compare: "always", depth-write: true,
+        target-blends: [
+            AttachmentBlend {
+                attachment: "base-color-metalness", enabled: root.mix-data, blend-enabled: true,
+                write-mask: 7, source-color: "one", destination-color: "one",
+            },
+            AttachmentBlend {
+                attachment: "normal-roughness", enabled: root.mix-data, blend-enabled: false,
+                write-mask: 0, source-color: "one", destination-color: "zero",
+            },
+        ],
+    };
+    SceneView3D {
+        width: 160px; height: 120px; camera: "eye";
+        layer-mask: 0;
+        scene-tone-map: none;
+        render-overrides: "disable-internal-passes";
+        model <- [
+            AttachmentActor { id: "eye", mesh: "", z: 8, camera-kind: "orthographic", ..root.unit },
+            AttachmentActor { id: "warm", z: -0.3, color: #804010, ..root.unit },
+            AttachmentActor { id: "cool", z: 0.3, layers: 2, color: #2040c0, ..root.unit },
+        ];
+        scene-captures <- [AttachmentCapture {
+            name: "mix",
+            renderables: root.staged ? "none" : "opaque",
+            layers: 3,
+            combine-attachments: root.combine,
+            pipeline-state: root.alternate-state,
+            subpasses: root.staged ? [
+                AttachmentStage { layers: 1, renderables: "opaque", pipeline-state: root.base-state },
+                AttachmentStage { layers: 2, renderables: "opaque", pipeline-state: root.alternate-state },
+            ] : root.no-stages,
+        }];
+        scene-effects <- [DisplayPass {
+            shader: @shader-url("effects/capture_attachment_blends.wgsl"),
+            buffers: [
+                BufferRef { capture: "mix", attachment: "base-color-metalness" },
+                BufferRef { capture: "mix", attachment: "color" },
+                BufferRef { capture: "mix", attachment: "normal-roughness" },
+            ],
+        }];
+    }
+    mix-toggle := Button {
+        x: 5px; y: 125px; width: 48px; height: 27px;
+        text: "混合";
+        clicked => { root.mix-data = !root.mix-data; }
+    }
+    stage-toggle := Button {
+        x: 56px; y: 125px; width: 48px; height: 27px;
+        text: "子通道";
+        clicked => { root.staged = !root.staged; }
+    }
+    merge-toggle := Button {
+        x: 107px; y: 125px; width: 48px; height: 27px;
+        text <- root.combine ? "合并" : "分开";
+        clicked => { root.combine = !root.combine; }
+    }
+}

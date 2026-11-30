@@ -8,19 +8,29 @@ use std::{
 use xrack_runtime::{
     Node, RowKey, Value,
     scene_effect::CaptureRead,
-    scene3d::{ReflectionCapture, ReflectionProbe, ReflectionRefresh, ReflectionSlicing},
+    scene3d::{
+        ReflectionCapture, ReflectionProbe, ReflectionRefresh, ReflectionSlicing, SceneCamera,
+        SceneLodFade,
+    },
 };
 
 use super::{
     HDR_FORMAT, buffer,
     color_capture::{CaptureViews, FrozenCaptureViews},
     effect_history::Owner,
-    environment::SKYBOX_PROPERTIES,
+    environment::{EnvironmentInput, SKYBOX_PROPERTIES, SkyboxInput},
     item_textures::{FrozenItemTextures, ItemTextureVersions, ItemTextureViews},
+    lighting::LightSet,
 };
 
 const MAX_PROBES: usize = 8;
 pub(super) const FACES: u32 = 6;
+const MIN_FACE_SIZE: u32 = 32;
+// Two complete 2048 RGBA16F cubemaps fit, with space for other probes.
+const MAX_CUBEMAP_BYTES: u64 = 576 * 1024 * 1024;
+// Larger requests leave room for one published and one in-progress
+// minimum-sized cubemap for every slot.
+const MIN_SIZE_RESERVE: u64 = 2 * MAX_PROBES as u64 * cubemap_bytes(MIN_FACE_SIZE);
 
 #[derive(Clone)]
 pub(crate) struct CapturedCube {
@@ -31,11 +41,24 @@ pub(crate) struct CapturedCube {
     pub position: [f32; 3],
 }
 
+pub(crate) struct ProbeCube {
+    pub key: (usize, u64),
+    pub cube: CapturedCube,
+}
+
+pub(crate) fn cube_revisions(cubes: &[ProbeCube]) -> Vec<((usize, u64), u64)> {
+    cubes
+        .iter()
+        .map(|probe| (probe.key, probe.cube.revision))
+        .collect()
+}
+
 struct CubeImages {
     texture: wgpu::Texture,
     base: wgpu::TextureView,
     faces: [wgpu::TextureView; FACES as usize],
     filtered: Box<[OnceLock<MipFace>]>,
+    bytes: u64,
 }
 
 struct MipFace {
@@ -57,7 +80,10 @@ impl CapturedCube {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: HDR_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor {
@@ -78,6 +104,7 @@ impl CapturedCube {
                 filtered: std::iter::repeat_with(OnceLock::new)
                     .take((last_mip * FACES) as usize)
                     .collect(),
+                bytes: cubemap_bytes(size),
             }),
             view,
             last_mip,
@@ -90,8 +117,219 @@ impl CapturedCube {
         self.gpu.texture.width()
     }
 
+    fn bytes(&self) -> u64 {
+        self.gpu.bytes
+    }
+
     pub fn face(&self, face: u32) -> &wgpu::TextureView {
         &self.gpu.faces[face as usize]
+    }
+}
+
+struct FilterScratch {
+    texture: wgpu::Texture,
+    faces: [wgpu::TextureView; FACES as usize],
+}
+
+impl FilterScratch {
+    fn new(device: &wgpu::Device, size: u32) -> Self {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("XRack incomplete reflection mip"),
+            size: mip_extent(size),
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: HDR_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let faces = std::array::from_fn(|face| face_view(&texture, face as u32, 0));
+        Self { texture, faces }
+    }
+
+    fn bytes(&self) -> u64 {
+        mip_bytes(self.texture.width())
+    }
+}
+
+fn mip_extent(size: u32) -> wgpu::Extent3d {
+    wgpu::Extent3d {
+        width: size,
+        height: size,
+        depth_or_array_layers: FACES,
+    }
+}
+
+const fn mip_bytes(side: u32) -> u64 {
+    // RGBA16F stores eight bytes per texel.
+    side as u64 * side as u64 * FACES as u64 * 8
+}
+
+fn copy_mip(
+    encoder: &mut wgpu::CommandEncoder,
+    source: &wgpu::Texture,
+    source_mip: u32,
+    target: &wgpu::Texture,
+    target_mip: u32,
+) {
+    encoder.copy_texture_to_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: source,
+            mip_level: source_mip,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        wgpu::TexelCopyTextureInfo {
+            texture: target,
+            mip_level: target_mip,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        mip_extent((target.width() >> target_mip).max(1)),
+    );
+}
+
+const fn cubemap_bytes(mut side: u32) -> u64 {
+    let mut texels = 0;
+    while side != 0 {
+        texels += mip_bytes(side);
+        side >>= 1;
+    }
+    texels
+}
+
+fn fit_face_size(mut requested: u32, occupied: u64, byte_limit: u64) -> Option<u32> {
+    if requested == 0 {
+        return None;
+    }
+    let floor = requested.min(MIN_FACE_SIZE);
+    while requested > floor
+        && cubemap_bytes(requested) > byte_limit.saturating_sub(MIN_SIZE_RESERVE + occupied)
+    {
+        requested = (requested / 2).max(floor);
+    }
+    (cubemap_bytes(requested) <= byte_limit.saturating_sub(occupied)).then_some(requested)
+}
+
+#[cfg(test)]
+mod residency_tests {
+    use super::*;
+
+    #[test]
+    fn two_large_versions_fit_and_other_probes_can_reduce_their_size() {
+        let one_large = cubemap_bytes(2048);
+        assert_eq!(one_large, 256 * 1024 * 1024 - 16);
+        assert_eq!(cubemap_bytes(65), 268_320);
+        assert_eq!(
+            fit_face_size(2048, one_large, MAX_CUBEMAP_BYTES),
+            Some(2048)
+        );
+        assert_eq!(
+            fit_face_size(2048, 2 * one_large, MAX_CUBEMAP_BYTES),
+            Some(512)
+        );
+        assert_eq!(
+            fit_face_size(768, 2 * one_large, MAX_CUBEMAP_BYTES),
+            Some(768)
+        );
+    }
+
+    #[test]
+    fn minimum_cubes_use_the_reserved_space() {
+        let occupied = MAX_CUBEMAP_BYTES - cubemap_bytes(32);
+        assert_eq!(fit_face_size(2048, occupied, MAX_CUBEMAP_BYTES), Some(32));
+        assert_eq!(fit_face_size(1, occupied, MAX_CUBEMAP_BYTES), Some(1));
+        assert_eq!(
+            fit_face_size(32, MAX_CUBEMAP_BYTES, MAX_CUBEMAP_BYTES),
+            None
+        );
+        assert_eq!(fit_face_size(0, 0, MAX_CUBEMAP_BYTES), None);
+    }
+
+    #[test]
+    fn texture_pressure_reclaims_spares_and_reuses_reduced_cubes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let gpu = pollster::block_on(crate::RenderDevice::request(
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+            None,
+        ))?;
+        let device = &gpu.device;
+        let make_entry = |slot, published: Option<CapturedCube>, spare| Entry {
+            viewport: ViewportKey {
+                path: Vec::new(),
+                generation: 1,
+                scope: [None; 2],
+                id: None,
+            },
+            slot,
+            layers: 1,
+            published: published.map(|cube| CaptureImage {
+                capture: ReflectionCapture {
+                    size: cube.size(),
+                    refresh: ReflectionRefresh::OnChange,
+                    revision: 0,
+                    slicing: ReflectionSlicing::None,
+                },
+                scene: ProbeScene {
+                    node: Node::new("SceneView3D", None),
+                    solid: false,
+                },
+                feeds: Vec::new(),
+                items: ItemTextureVersions::default(),
+                cube,
+            }),
+            pending: None,
+            spare,
+            frame: 1,
+            last_work_frame: None,
+        };
+        let mut cache = Reflections::default();
+        let published = CapturedCube::new(device, 128);
+        let old_view = published.view.clone();
+        let spare = CapturedCube::new(device, 128);
+        let spare_view = spare.view.clone();
+        cache
+            .entries
+            .push_back(make_entry(0, Some(published), Some(spare)));
+        let mut discarded = Vec::new();
+        let mut discard = |view: &wgpu::TextureView| discarded.push(view.clone());
+
+        let mut entry = make_entry(1, None, None);
+        let budget = 2 * cubemap_bytes(128) + MIN_SIZE_RESERVE;
+        let second = cache
+            .acquire_cube(device, &mut entry, (128, budget), &mut discard)
+            .ok_or("missing replacement cube")?;
+        assert_eq!(second.size(), 128);
+        assert!(cache.contains_view(&old_view));
+        assert!(!cache.contains_view(&spare_view));
+        assert_eq!(
+            cache.resident_bytes() + second.bytes(),
+            2 * cubemap_bytes(128)
+        );
+
+        let second_view = second.view.clone();
+        let mut entry = make_entry(1, Some(second), None);
+        let constrained_budget = budget + cubemap_bytes(64);
+        let reduced = cache
+            .acquire_cube(device, &mut entry, (128, constrained_budget), &mut discard)
+            .ok_or("missing reduced cube")?;
+        assert_eq!(reduced.size(), 64);
+        assert!(
+            cache.resident_bytes() + entry.retained_bytes() + reduced.bytes() <= constrained_budget
+        );
+        let reduced_view = reduced.view.clone();
+        entry.spare = Some(reduced);
+        let reused = cache
+            .acquire_cube(device, &mut entry, (128, constrained_budget), &mut discard)
+            .ok_or("missing recycled reduced cube")?;
+        assert_eq!(reused.view, reduced_view);
+        assert_eq!(
+            entry.published.as_ref().map(|image| &image.cube.view),
+            Some(&second_view)
+        );
+        assert_eq!(cache.size_reductions, 2);
+        assert_eq!(discarded, [spare_view]);
+        Ok(())
     }
 }
 
@@ -134,8 +372,20 @@ impl ViewportKey {
 #[derive(Clone, Copy)]
 pub(super) struct ProbeBudget {
     faces: u32,
+    capture_texels: u32,
     filters: u32,
     filter_texels: u32,
+}
+
+impl Default for ProbeBudget {
+    fn default() -> Self {
+        Self {
+            faces: u32::MAX,
+            capture_texels: u32::MAX,
+            filters: u32::MAX,
+            filter_texels: u32::MAX,
+        }
+    }
 }
 
 impl ProbeBudget {
@@ -147,19 +397,438 @@ impl ProbeBudget {
         };
         Self {
             faces: limit("reflection-faces-per-frame"),
+            capture_texels: limit("reflection-capture-texels-per-frame"),
             filters: limit("reflection-filter-passes-per-frame"),
             filter_texels: limit("reflection-filter-texels-per-frame"),
         }
     }
 
     fn limited(self) -> bool {
-        self.faces != u32::MAX || self.filters != u32::MAX || self.filter_texels != u32::MAX
+        self.faces_limited() || self.filters != u32::MAX || self.filter_texels != u32::MAX
+    }
+
+    fn faces_limited(self) -> bool {
+        self.faces != u32::MAX || self.capture_texels != u32::MAX
+    }
+
+    fn intersection(self, other: Self) -> Self {
+        Self {
+            faces: self.faces.min(other.faces),
+            capture_texels: self.capture_texels.min(other.capture_texels),
+            filters: self.filters.min(other.filters),
+            filter_texels: self.filter_texels.min(other.filter_texels),
+        }
+    }
+
+    fn subtract(self, used: Self) -> Self {
+        Self {
+            faces: self.faces - used.faces,
+            capture_texels: self.capture_after(used.capture_texels),
+            filters: self.filters - used.filters,
+            filter_texels: self.filter_texels - used.filter_texels,
+        }
+    }
+
+    fn can_filter(self) -> bool {
+        self.filters != 0 && self.filter_texels != 0
+    }
+
+    fn capture_after(self, texels: u32) -> u32 {
+        if self.capture_texels == u32::MAX {
+            u32::MAX
+        } else {
+            self.capture_texels.saturating_sub(texels)
+        }
+    }
+
+    fn largest_face(self, limit: u32) -> u32 {
+        // A fresh allowance can admit one whole face even if it exceeds the cap.
+        if self.capture_texels == limit {
+            u32::MAX
+        } else {
+            self.capture_texels
+        }
     }
 }
 
 struct FrameBudget {
     viewport: ViewportKey,
     remaining: ProbeBudget,
+}
+
+pub(super) struct ViewBudget {
+    slot: Option<usize>,
+    local: ProbeBudget,
+    granted: ProbeBudget,
+    remaining: ProbeBudget,
+    largest_face: u32,
+    local_capture_limit: u32,
+    captured_texels: u32,
+    window_limited: bool,
+    window_blocks_faces: bool,
+}
+
+impl ViewBudget {
+    pub fn limited(&self) -> bool {
+        self.granted.limited()
+    }
+
+    pub fn tracks_window_work(&self) -> bool {
+        self.window_limited
+    }
+
+    fn faces_for(&self, texels_per_face: u32) -> u32 {
+        if self.remaining.capture_texels == u32::MAX {
+            return self.remaining.faces;
+        }
+        let regular = self.remaining.capture_texels / texels_per_face;
+        self.remaining
+            .faces
+            .min(regular.max(u32::from(texels_per_face <= self.largest_face)))
+    }
+
+    fn window_blocks_face(&self, local: ProbeBudget, texels: u32) -> bool {
+        local.faces != 0
+            && texels <= local.largest_face(self.local_capture_limit)
+            && self.faces_for(texels) == 0
+    }
+
+    pub fn note_pending_work(&mut self, work: &PendingWork) {
+        // A following small job can spend the local remainder. Keep the
+        // blocked job's claim on a fresh window budget for the next frame.
+        if let Some(texels) = work.face_texels
+            && !self.window_blocks_faces
+        {
+            self.window_blocks_faces =
+                self.window_blocks_face(self.local.subtract(self.used()), texels);
+        }
+    }
+
+    fn used(&self) -> ProbeBudget {
+        ProbeBudget {
+            capture_texels: self.captured_texels,
+            ..self.granted.subtract(self.remaining)
+        }
+    }
+
+    fn record_faces(&mut self, faces: u32, texels_per_face: u32) {
+        if faces != 0 {
+            let used = faces * texels_per_face;
+            self.remaining.faces -= faces;
+            self.remaining.capture_texels = self.remaining.capture_after(used);
+            self.captured_texels += used;
+            self.largest_face = self.remaining.capture_texels;
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct PendingWork {
+    face_texels: Option<u32>,
+    filter: bool,
+}
+
+impl PendingWork {
+    pub fn is_empty(&self) -> bool {
+        self.face_texels.is_none() && !self.filter
+    }
+
+    fn faces(texels: u32) -> Self {
+        Self {
+            face_texels: Some(texels),
+            filter: false,
+        }
+    }
+}
+
+struct WaitingView {
+    viewport: ViewportKey,
+    seen: u64,
+}
+
+#[derive(Default)]
+struct WorkQueue(VecDeque<WaitingView>);
+
+impl WorkQueue {
+    fn grants(&self, owner: Owner<'_>) -> bool {
+        self.0
+            .front()
+            .is_none_or(|view| view.viewport.matches(owner))
+    }
+
+    fn visit(&mut self, owner: Owner<'_>, frame: u64, waiting: bool, served: bool) {
+        let index = self
+            .0
+            .iter()
+            .position(|entry| entry.viewport.matches(owner));
+        match (waiting, served, index) {
+            (false, _, Some(index)) => {
+                self.0.remove(index);
+            }
+            (true, false, Some(index)) => {
+                self.0[index].seen = frame;
+            }
+            (true, _, index) => {
+                if let Some(index) = index {
+                    self.0.remove(index);
+                }
+                self.0.push_back(WaitingView {
+                    viewport: ViewportKey::new(owner),
+                    seen: frame,
+                });
+            }
+            (false, _, None) => {}
+        }
+    }
+}
+
+#[derive(Default)]
+struct WindowWork {
+    limits: ProbeBudget,
+    remaining: ProbeBudget,
+    faces: WorkQueue,
+    filter: WorkQueue,
+}
+
+impl WindowWork {
+    fn begin_frame(&mut self, limits: ProbeBudget) {
+        self.limits = limits;
+        self.remaining = limits;
+        if !limits.faces_limited() {
+            self.faces.0.clear();
+        }
+        if limits.filters == u32::MAX && limits.filter_texels == u32::MAX {
+            self.filter.0.clear();
+        }
+    }
+
+    fn available(&self, owner: Owner<'_>) -> (ProbeBudget, u32) {
+        if !self.limits.limited() {
+            return (ProbeBudget::default(), u32::MAX);
+        }
+        let mut available = self.remaining;
+        let largest_face = if self.faces.grants(owner) {
+            available.largest_face(self.limits.capture_texels)
+        } else {
+            available.faces = 0;
+            available.capture_texels = 0;
+            0
+        };
+        if !self.filter.grants(owner) {
+            available.filters = 0;
+            available.filter_texels = 0;
+        }
+        (available, largest_face)
+    }
+
+    fn record(
+        &mut self,
+        owner: Owner<'_>,
+        frame: u64,
+        view: &ViewBudget,
+        local: ProbeBudget,
+        used: ProbeBudget,
+        pending: &[PendingWork],
+    ) {
+        if !self.limits.limited() {
+            return;
+        }
+        self.remaining = self.remaining.subtract(used);
+        if self.limits.faces_limited() {
+            self.faces.visit(
+                owner,
+                frame,
+                view.window_blocks_faces
+                    || pending
+                        .iter()
+                        .filter_map(|work| work.face_texels)
+                        .any(|cost| view.window_blocks_face(local, cost)),
+                used.faces != 0,
+            );
+        }
+        if self.limits.filters != u32::MAX || self.limits.filter_texels != u32::MAX {
+            self.filter.visit(
+                owner,
+                frame,
+                pending.iter().any(|work| work.filter)
+                    && local.can_filter()
+                    && !view.remaining.can_filter(),
+                used.filters != 0,
+            );
+        }
+    }
+
+    fn finish_frame(&mut self, frame: u64) {
+        // A disappeared or no-longer-demanded viewport relinquishes its turn.
+        self.faces.0.retain(|entry| entry.seen == frame);
+        self.filter.0.retain(|entry| entry.seen == frame);
+    }
+}
+
+#[cfg(test)]
+mod window_budget_tests {
+    use super::*;
+
+    fn owner(path: &[usize]) -> Owner<'_> {
+        Owner {
+            path,
+            generation: 1,
+            scope: [None; 2],
+            id: None,
+            capture: None,
+            logical_size: [16.0; 2],
+            revision: 0,
+        }
+    }
+
+    #[test]
+    fn window_turns_are_independent_by_stage_and_expire_when_not_visited() {
+        let left = owner(&[0]);
+        let right = owner(&[1]);
+        let limits = ProbeBudget {
+            faces: 1,
+            filters: 2,
+            filter_texels: 8,
+            ..ProbeBudget::default()
+        };
+        let mut cache = Reflections::default();
+        let filter_pending = [PendingWork {
+            face_texels: None,
+            filter: true,
+        }];
+        cache.begin_frame(limits);
+        let mut left_work = cache.frame_budget(left, ProbeBudget::default());
+        left_work.record_faces(1, 1);
+        left_work.remaining.filters = 0;
+        left_work.remaining.filter_texels = 0;
+        cache.store_budget(left, left_work, &[]);
+        let right_work = cache.frame_budget(right, ProbeBudget::default());
+        assert!(!right_work.remaining.can_filter());
+        cache.store_budget(right, right_work, &filter_pending);
+        cache.finish_frame(true);
+
+        cache.begin_frame(limits);
+        let mut left_work = cache.frame_budget(left, ProbeBudget::default());
+        assert_eq!(left_work.remaining.faces, 1);
+        assert!(!left_work.remaining.can_filter());
+        left_work.record_faces(1, 1);
+        cache.store_budget(left, left_work, &filter_pending);
+        let mut right_work = cache.frame_budget(right, ProbeBudget::default());
+        assert_eq!(right_work.remaining.faces, 0);
+        assert!(right_work.remaining.can_filter());
+        right_work.remaining.filters = 0;
+        right_work.remaining.filter_texels = 0;
+        cache.store_budget(right, right_work, &filter_pending);
+        cache.finish_frame(true);
+
+        cache.begin_frame(limits);
+        let right_work = cache.frame_budget(right, ProbeBudget::default());
+        assert!(!right_work.remaining.can_filter());
+        cache.store_budget(right, right_work, &filter_pending);
+        // The left viewport disappears before taking the reserved turn.
+        cache.finish_frame(true);
+        cache.begin_frame(limits);
+        let right_work = cache.frame_budget(right, ProbeBudget::default());
+        assert!(right_work.remaining.can_filter());
+    }
+
+    #[test]
+    fn whole_faces_charge_their_actual_area_in_both_scopes() {
+        let left = owner(&[0]);
+        let right = owner(&[1]);
+        let limits = ProbeBudget {
+            capture_texels: 40,
+            ..ProbeBudget::default()
+        };
+        let local = ProbeBudget {
+            capture_texels: 4,
+            ..ProbeBudget::default()
+        };
+        let mut cache = Reflections::default();
+        cache.begin_frame(limits);
+        let mut first = cache.frame_budget(left, local);
+        assert_eq!(
+            first.faces_for(12),
+            1,
+            "a face can exceed the fresh local cap"
+        );
+        first.record_faces(1, 12);
+        assert_eq!(first.faces_for(12), 0);
+        cache.store_budget(left, first, &[]);
+        let second = cache.frame_budget(right, ProbeBudget::default());
+        assert_eq!(second.remaining.capture_texels, 28);
+        assert_eq!(second.faces_for(32), 0, "wait for a fresh window budget");
+        cache.store_budget(right, second, &[PendingWork::faces(32)]);
+        cache.finish_frame(true);
+
+        cache.begin_frame(limits);
+        let first = cache.frame_budget(left, local);
+        assert_eq!(
+            first.faces_for(12),
+            0,
+            "the waiting viewport has the first turn"
+        );
+        cache.store_budget(left, first, &[PendingWork::faces(12)]);
+        let mut second = cache.frame_budget(right, ProbeBudget::default());
+        assert_eq!(second.faces_for(32), 1);
+        second.record_faces(1, 32);
+        cache.store_budget(right, second, &[]);
+        cache.finish_frame(true);
+
+        cache.begin_frame(ProbeBudget {
+            capture_texels: 8,
+            ..ProbeBudget::default()
+        });
+        let mut first = cache.frame_budget(left, local);
+        assert_eq!(
+            first.faces_for(64),
+            1,
+            "one oversized face must be able to make progress"
+        );
+        first.record_faces(1, 64);
+        cache.store_budget(left, first, &[]);
+        let second = cache.frame_budget(right, ProbeBudget::default());
+        assert_eq!(
+            second.faces_for(1),
+            0,
+            "the oversize used the window budget"
+        );
+    }
+
+    #[test]
+    fn a_smaller_job_does_not_erase_a_deferred_large_face() {
+        let left = owner(&[0]);
+        let right = owner(&[1]);
+        let limits = ProbeBudget {
+            capture_texels: 40,
+            ..ProbeBudget::default()
+        };
+        let local = ProbeBudget {
+            capture_texels: 4,
+            ..ProbeBudget::default()
+        };
+        let mut cache = Reflections::default();
+        cache.begin_frame(limits);
+        let mut first = cache.frame_budget(left, ProbeBudget::default());
+        first.record_faces(1, 1);
+        cache.store_budget(left, first, &[]);
+        let mut second = cache.frame_budget(right, local);
+        let large = PendingWork::faces(64);
+        assert_eq!(second.faces_for(64), 0);
+        second.note_pending_work(&large);
+        assert_eq!(second.faces_for(4), 1);
+        second.record_faces(1, 4);
+        cache.store_budget(right, second, &[large]);
+        cache.finish_frame(true);
+        cache.begin_frame(limits);
+        assert_eq!(
+            cache
+                .frame_budget(left, ProbeBudget::default())
+                .faces_for(1),
+            0
+        );
+        assert_eq!(cache.frame_budget(right, local).faces_for(64), 1);
+    }
 }
 
 struct Entry {
@@ -178,18 +847,59 @@ impl Entry {
         let (owner, slot, layers) = key;
         self.slot == slot && self.layers == layers && self.viewport.matches(owner)
     }
+
+    fn cube_bytes(&self) -> u64 {
+        self.published
+            .as_ref()
+            .map_or(0, |image| image.cube.bytes())
+            + self
+                .pending
+                .as_ref()
+                .map_or(0, |job| job.image.cube.bytes())
+            + self.spare.as_ref().map_or(0, CapturedCube::bytes)
+    }
+
+    fn retained_bytes(&self) -> u64 {
+        self.cube_bytes()
+            + self
+                .pending
+                .as_ref()
+                .and_then(|job| job.scratch.as_deref())
+                .map_or(0, FilterScratch::bytes)
+    }
+
+    fn budgeted_bytes(&self) -> u64 {
+        self.cube_bytes()
+            + self
+                .pending
+                .as_ref()
+                .filter(|job| job.progressive)
+                .map_or(0, |job| mip_bytes(job.image.cube.size() / 2))
+    }
+
+    fn discard_bindings(&self, mut discard: impl FnMut(&wgpu::TextureView)) {
+        for cube in self
+            .published
+            .iter()
+            .map(|image| &image.cube)
+            .chain(self.pending.iter().map(|job| &job.image.cube))
+            .chain(self.spare.iter())
+        {
+            discard(&cube.view);
+        }
+    }
 }
 
 struct CaptureImage {
     capture: ReflectionCapture,
-    scene: Node,
+    scene: ProbeScene,
     feeds: Vec<(CaptureRead, u64)>,
     items: ItemTextureVersions,
     cube: CapturedCube,
 }
 
 pub(super) struct ProbeInputs<'a> {
-    pub scene: &'a Node,
+    pub scene: &'a ProbeScene,
     pub feeds: &'a CaptureViews,
     pub items: &'a ItemTextureViews,
 }
@@ -200,6 +910,7 @@ impl CaptureImage {
         sources: &ProbeInputs<'_>,
         settings: ReflectionCapture,
         position: [f32; 3],
+        layers: u64,
     ) -> bool {
         self.capture == settings
             && self.cube.position == position
@@ -213,7 +924,8 @@ impl CaptureImage {
                         .iter()
                         .map(|(name, image)| (name, image.revision)))
                     && self.items == ItemTextureVersions::select(sources.items, |_| true)
-                    && same_inputs(&self.scene, sources.scene)))
+                    && self.scene.solid == sources.scene.solid
+                    && same_probe_scene(&self.scene.node, &sources.scene.node, position, layers)))
     }
 }
 
@@ -225,6 +937,8 @@ struct CaptureJob {
     filter_offset: u32,
     recorded_frame: Option<u64>,
     complete: bool,
+    progressive: bool,
+    scratch: Option<Arc<FilterScratch>>,
     frozen_inputs: Option<Arc<FrozenProbeInputs>>,
 }
 
@@ -237,10 +951,13 @@ pub(super) struct CaptureStep {
     pub cube: CapturedCube,
     pub scene: Node,
     pub faces: Range<u32>,
+    pub capture_texels: u64,
     filters: Range<u32>,
     filter_by_face: bool,
     first_filter_texel: u32,
     last_filter_end: Option<u32>,
+    old_tail: Option<CapturedCube>,
+    scratch: Option<Arc<FilterScratch>>,
     pub filter_texels: u64,
     pub complete: bool,
     pub use_feeds: bool,
@@ -252,10 +969,23 @@ pub(super) struct ProbeFrame {
     pub output: Option<CapturedCube>,
     pub step: Option<CaptureStep>,
     pub needs_redraw: bool,
+    pub pending: PendingWork,
 }
 
 impl CaptureJob {
-    fn next(&mut self, frame: u64, budget: &mut ProbeBudget) -> Option<CaptureStep> {
+    fn ready_mips(&self) -> u32 {
+        if self.captured_faces == FACES {
+            1 + self.filtered / FACES
+        } else {
+            0
+        }
+    }
+
+    fn at_mip_boundary(&self) -> bool {
+        self.filtered.is_multiple_of(FACES) && self.filter_offset == 0
+    }
+
+    fn next(&mut self, frame: u64, budget: &mut ViewBudget) -> Option<CaptureStep> {
         if self.recorded_frame == Some(frame) || self.complete {
             return None;
         }
@@ -265,11 +995,11 @@ impl CaptureJob {
         } else {
             FACES
         };
-        let faces = self.captured_faces
-            ..self.captured_faces
-                + (FACES - self.captured_faces)
-                    .min(face_limit)
-                    .min(budget.faces);
+        let texels_per_face = self.image.cube.size().pow(2);
+        let face_count = (FACES - self.captured_faces)
+            .min(face_limit)
+            .min(budget.faces_for(texels_per_face));
+        let faces = self.captured_faces..self.captured_faces + face_count;
         let total_filters = last_mip * FACES;
         let filter_limit = if faces.end == FACES
             && self.filtered < total_filters
@@ -286,17 +1016,17 @@ impl CaptureJob {
         let filter_by_face = self.slicing == ReflectionSlicing::IndividualFaces;
         let first_filter = self.filtered;
         let first_filter_texel = self.filter_offset;
-        let before = budget.filter_texels;
+        let before = budget.remaining.filter_texels;
         let mut passes = 0;
-        for _ in 0..filter_limit.min(budget.filters) {
-            if budget.filter_texels == 0 {
+        for _ in 0..filter_limit.min(budget.remaining.filters) {
+            if budget.remaining.filter_texels == 0 {
                 break;
             }
             let (level, _) = filter_face(self.filtered, last_mip, filter_by_face);
             let size = (self.image.cube.size() >> level).max(1);
             let face_texels = size * size;
-            let texels = (face_texels - self.filter_offset).min(budget.filter_texels);
-            budget.filter_texels -= texels;
+            let texels = (face_texels - self.filter_offset).min(budget.remaining.filter_texels);
+            budget.remaining.filter_texels -= texels;
             passes += 1;
             self.filter_offset += texels;
             if self.filter_offset == face_texels {
@@ -308,20 +1038,23 @@ impl CaptureJob {
         if faces.is_empty() && filters.is_empty() {
             return None;
         }
-        budget.faces -= faces.end - faces.start;
-        budget.filters -= passes;
+        budget.record_faces(face_count, texels_per_face);
+        budget.remaining.filters -= passes;
         self.recorded_frame = Some(frame);
         self.captured_faces = faces.end;
         self.complete = self.captured_faces == FACES && self.filtered == total_filters;
         Some(CaptureStep {
             cube: self.image.cube.clone(),
-            scene: self.image.scene.clone(),
+            scene: self.image.scene.node.clone(),
             faces,
+            capture_texels: u64::from(face_count * texels_per_face),
             filters,
             filter_by_face,
             first_filter_texel,
             last_filter_end: (self.filter_offset != 0).then_some(self.filter_offset),
-            filter_texels: u64::from(before - budget.filter_texels),
+            old_tail: None,
+            scratch: None,
+            filter_texels: u64::from(before - budget.remaining.filter_texels),
             complete: self.complete,
             use_feeds: !self.image.feeds.is_empty(),
             frozen_inputs: self.frozen_inputs.clone(),
@@ -344,38 +1077,123 @@ pub(super) struct Reflections {
     frame: u64,
     revision: u64,
     budgets: Vec<FrameBudget>,
+    window_work: WindowWork,
+    pub size_reductions: u64,
 }
 
 impl Reflections {
-    pub fn frame_budget(
+    pub fn resident_bytes(&self) -> u64 {
+        self.entries.iter().map(Entry::retained_bytes).sum()
+    }
+
+    fn budgeted_bytes(&self) -> u64 {
+        self.entries.iter().map(Entry::budgeted_bytes).sum()
+    }
+
+    fn acquire_cube(
         &mut self,
-        owner: Owner<'_>,
-        limits: ProbeBudget,
-    ) -> (Option<usize>, ProbeBudget) {
-        if let Some(index) = self
+        device: &wgpu::Device,
+        entry: &mut Entry,
+        (requested, byte_limit): (u32, u64),
+        discard_binding: &mut impl FnMut(&wgpu::TextureView),
+    ) -> Option<CapturedCube> {
+        let device_limit = device.limits().max_texture_dimension_2d;
+        let desired = requested.min(device_limit);
+        let spare = entry.spare.take();
+        if spare.as_ref().is_some_and(|cube| cube.size() == desired) {
+            self.size_reductions += u64::from(desired < requested);
+            return spare;
+        }
+
+        let occupied = self.budgeted_bytes() + entry.budgeted_bytes();
+        let reclaimable: u64 = self
+            .entries
+            .iter()
+            .filter_map(|entry| entry.spare.as_ref().map(CapturedCube::bytes))
+            .sum();
+        let Some(size) = fit_face_size(desired, occupied - reclaimable, byte_limit) else {
+            entry.spare = spare;
+            return None;
+        };
+        self.size_reductions += u64::from(size < requested);
+        if spare.as_ref().is_some_and(|cube| cube.size() == size) {
+            return spare;
+        }
+        if let Some(spare) = spare {
+            discard_binding(&spare.view);
+        }
+        let limit = if size <= MIN_FACE_SIZE {
+            byte_limit
+        } else {
+            byte_limit.saturating_sub(MIN_SIZE_RESERVE)
+        };
+        let bytes = cubemap_bytes(size);
+        let mut occupied = occupied;
+        // Reclaim only spare allocations, starting with the oldest.
+        // A probe keeps sampling its last complete image during a resize.
+        for other in self.entries.iter_mut().rev() {
+            if occupied + bytes <= limit {
+                break;
+            }
+            if let Some(spare) = other.spare.take() {
+                occupied -= spare.bytes();
+                discard_binding(&spare.view);
+            }
+        }
+        Some(CapturedCube::new(device, size))
+    }
+
+    pub fn frame_budget(&mut self, owner: Owner<'_>, limits: ProbeBudget) -> ViewBudget {
+        let existing = self
             .budgets
             .iter()
-            .position(|entry| entry.viewport.matches(owner))
-        {
-            return (Some(index), self.budgets[index].remaining);
-        }
-        if !limits.limited() {
-            return (None, limits);
-        }
-        let index = self.budgets.len();
-        self.budgets.push(FrameBudget {
-            viewport: ViewportKey::new(owner),
-            remaining: limits,
+            .position(|entry| entry.viewport.matches(owner));
+        let local = existing.map_or(limits, |index| self.budgets[index].remaining);
+        let slot = existing.or_else(|| {
+            limits.limited().then(|| {
+                let index = self.budgets.len();
+                self.budgets.push(FrameBudget {
+                    viewport: ViewportKey::new(owner),
+                    remaining: limits,
+                });
+                index
+            })
         });
-        (Some(index), limits)
-    }
-
-    pub fn store_budget(&mut self, slot: Option<usize>, remaining: ProbeBudget) {
-        if let Some(entry) = slot.and_then(|index| self.budgets.get_mut(index)) {
-            entry.remaining = remaining;
+        let (window_work, window_largest_face) = self.window_work.available(owner);
+        let granted = local.intersection(window_work);
+        ViewBudget {
+            slot,
+            local,
+            granted,
+            remaining: granted,
+            largest_face: local
+                .largest_face(limits.capture_texels)
+                .min(window_largest_face),
+            local_capture_limit: limits.capture_texels,
+            captured_texels: 0,
+            window_limited: self.window_work.limits.limited(),
+            window_blocks_faces: false,
         }
     }
 
+    pub fn store_budget(&mut self, owner: Owner<'_>, ticket: ViewBudget, pending: &[PendingWork]) {
+        let used = ticket.used();
+        let local = ticket.local.subtract(used);
+        if let Some(slot) = ticket.slot {
+            self.budgets[slot].remaining = local;
+        }
+        self.window_work
+            .record(owner, self.frame, &ticket, local, used, pending);
+    }
+
+    pub fn idle_view(&mut self, owner: Owner<'_>) {
+        self.window_work
+            .faces
+            .visit(owner, self.frame, false, false);
+        self.window_work
+            .filter
+            .visit(owner, self.frame, false, false);
+    }
     pub fn last_work(&self, key: (Owner<'_>, usize, u64)) -> Option<u64> {
         self.entries
             .iter()
@@ -389,18 +1207,23 @@ impl Reflections {
                 .published
                 .as_ref()
                 .is_some_and(|image| image.cube.view == *view)
+                || entry.pending.as_ref().is_some_and(|job| {
+                    job.progressive && job.ready_mips() > 0 && job.image.cube.view == *view
+                })
                 || entry.spare.as_ref().is_some_and(|cube| cube.view == *view)
         })
     }
 
-    pub fn begin_frame(&mut self) {
+    pub fn begin_frame(&mut self, window_budget: ProbeBudget) {
         self.frame = self.frame.wrapping_add(1);
         self.budgets.clear();
+        self.window_work.begin_frame(window_budget);
         self.entries
             .retain(|entry| self.frame.wrapping_sub(entry.frame) <= 120);
     }
 
     pub fn finish_frame(&mut self, submitted: bool) {
+        self.window_work.finish_frame(self.frame);
         for entry in &mut self.entries {
             let Some(job) = entry.pending.as_mut() else {
                 continue;
@@ -419,6 +1242,9 @@ impl Reflections {
                 }
             } else if job.captured_faces == FACES {
                 job.frozen_inputs = None;
+                if job.at_mip_boundary() {
+                    job.scratch = None;
+                }
             }
         }
     }
@@ -441,12 +1267,12 @@ impl Reflections {
 
     pub fn prepare(
         &mut self,
-        device: &wgpu::Device,
+        (device, mut discard_binding): (&wgpu::Device, impl FnMut(&wgpu::TextureView)),
         sources: ProbeInputs<'_>,
         key: (Owner<'_>, usize, u64),
         probe: &ReflectionProbe,
         capture: ReflectionCapture,
-        budget: &mut ProbeBudget,
+        budget: &mut ViewBudget,
     ) -> ProbeFrame {
         let (viewport, slot, layers) = key;
         let same_scope = |entry: &Entry| {
@@ -459,13 +1285,18 @@ impl Reflections {
             let index = self.entries.iter().position(|entry| {
                 same_scope(entry)
                     && (capture.refresh != ReflectionRefresh::FirstFrame || same_slot(entry))
-                    && entry
-                        .published
-                        .as_ref()
-                        .is_some_and(|image| image.inputs_match(&sources, capture, probe.position))
+                    && entry.published.as_ref().is_some_and(|image| {
+                        image.inputs_match(&sources, capture, probe.position, layers)
+                    })
             });
             if let Some(mut entry) = index.and_then(|index| self.entries.remove(index)) {
                 entry.frame = self.frame;
+                if capture.refresh == ReflectionRefresh::OnChange
+                    && let Some(image) = &mut entry.published
+                    && !same_inputs(&image.scene.node, &sources.scene.node)
+                {
+                    image.scene = sources.scene.clone();
+                }
                 let output = entry.published.as_ref().map(|image| image.cube.clone());
                 self.entries.push_front(entry);
                 return ProbeFrame {
@@ -474,7 +1305,8 @@ impl Reflections {
                 };
             }
         }
-        if !working && budget.faces == 0 {
+        let requested = if sources.scene.solid { 1 } else { capture.size };
+        if !working && budget.remaining.faces == 0 {
             let output = owner.and_then(|index| {
                 let entry = self.entries.get_mut(index)?;
                 entry.frame = self.frame;
@@ -483,6 +1315,11 @@ impl Reflections {
             return ProbeFrame {
                 output,
                 needs_redraw: true,
+                pending: PendingWork::faces(
+                    requested
+                        .min(device.limits().max_texture_dimension_2d)
+                        .pow(2),
+                ),
                 ..ProbeFrame::default()
             };
         }
@@ -497,7 +1334,9 @@ impl Reflections {
                 else {
                     return ProbeFrame::default();
                 };
-                self.entries.remove(index);
+                if let Some(removed) = self.entries.remove(index) {
+                    removed.discard_bindings(&mut discard_binding);
+                }
             }
             Entry {
                 viewport: ViewportKey::new(viewport),
@@ -511,17 +1350,44 @@ impl Reflections {
             }
         };
         entry.frame = self.frame;
-        let job = entry.pending.get_or_insert_with(|| {
-            let mut cube = entry
-                .spare
-                .take()
-                .filter(|cube| cube.size() == capture.size)
-                .unwrap_or_else(|| CapturedCube::new(device, capture.size));
-            self.revision = self.revision.wrapping_add(1);
-            cube.revision = self.revision;
+        if entry.pending.is_none() {
+            let Some(mut cube) = self.acquire_cube(
+                device,
+                &mut entry,
+                (requested, MAX_CUBEMAP_BYTES),
+                &mut discard_binding,
+            ) else {
+                let output = entry.published.as_ref().map(|image| image.cube.clone());
+                self.entries.push_front(entry);
+                return ProbeFrame {
+                    output,
+                    needs_redraw: true,
+                    pending: PendingWork::faces(
+                        requested
+                            .min(device.limits().max_texture_dimension_2d)
+                            .pow(2),
+                    ),
+                    ..ProbeFrame::default()
+                };
+            };
             cube.position = probe.position;
             let slicing = capture.slicing;
-            CaptureJob {
+            // A split mip can require temporary storage even if the budgets
+            // were unlimited when the job started. Reserve its maximum size.
+            let progressive = slicing == ReflectionSlicing::AllFacesAtOnce
+                && cube.last_mip > 0
+                && entry.published.as_ref().is_some_and(|image| {
+                    image.cube.size() == cube.size() && image.cube.position == cube.position
+                })
+                && self.budgeted_bytes()
+                    + entry.budgeted_bytes()
+                    + cube.bytes()
+                    + mip_bytes(cube.size() / 2)
+                    <= MAX_CUBEMAP_BYTES;
+            let freeze_inputs = !sources.scene.solid
+                && (slicing == ReflectionSlicing::IndividualFaces
+                    || budget.faces_for(cube.size().pow(2)) < FACES);
+            entry.pending = Some(CaptureJob {
                 image: CaptureImage {
                     capture,
                     scene: sources.scene.clone(),
@@ -539,31 +1405,60 @@ impl Reflections {
                 filter_offset: 0,
                 recorded_frame: None,
                 complete: false,
-                frozen_inputs: (slicing == ReflectionSlicing::IndividualFaces
-                    || budget.faces < FACES)
-                    .then(|| {
-                        Arc::new(FrozenProbeInputs {
-                            feeds: FrozenCaptureViews::new(sources.feeds),
-                            items: FrozenItemTextures::new(sources.items),
-                        })
-                    }),
-            }
-        });
-        let mut output = entry.published.as_ref().map(|image| image.cube.clone());
-        let step = job.next(self.frame, budget);
-        if step.is_some() {
-            entry.last_work_frame = Some(self.frame);
+                progressive,
+                scratch: None,
+                frozen_inputs: freeze_inputs.then(|| {
+                    Arc::new(FrozenProbeInputs {
+                        feeds: FrozenCaptureViews::new(sources.feeds),
+                        items: FrozenItemTextures::new(sources.items),
+                    })
+                }),
+            });
         }
-        if job.complete {
+        let Some(job) = &mut entry.pending else {
+            return ProbeFrame::default();
+        };
+        let mut output = entry.published.as_ref().map(|image| image.cube.clone());
+        let previous_mips = job.ready_mips();
+        let mut step = job.next(self.frame, budget);
+        if let Some(step) = &mut step {
+            entry.last_work_frame = Some(self.frame);
+            if job.progressive {
+                if previous_mips == 0 && job.ready_mips() > 0 {
+                    step.old_tail = output.clone();
+                }
+                if !step.filters.is_empty() && (job.scratch.is_some() || !job.at_mip_boundary()) {
+                    let (level, _) = filter_face(step.filters.start, step.cube.last_mip, false);
+                    let size = step.cube.size() >> level;
+                    step.scratch = Some(
+                        job.scratch
+                            .get_or_insert_with(|| Arc::new(FilterScratch::new(device, size)))
+                            .clone(),
+                    );
+                }
+            }
+            if job.complete || (job.progressive && job.ready_mips() != previous_mips) {
+                self.revision = self.revision.wrapping_add(1);
+                job.image.cube.revision = self.revision;
+            }
+        }
+        if job.complete || (job.progressive && job.ready_mips() > 0) {
             output = Some(job.image.cube.clone());
         }
-        let needs_redraw =
-            !job.complete || !job.image.inputs_match(&sources, capture, probe.position);
+        let needs_redraw = !job.complete
+            || !job
+                .image
+                .inputs_match(&sources, capture, probe.position, layers);
+        let pending = PendingWork {
+            face_texels: (job.captured_faces < FACES).then(|| job.image.cube.size().pow(2)),
+            filter: job.captured_faces == FACES && !job.complete,
+        };
         self.entries.push_front(entry);
         ProbeFrame {
             output,
             step,
             needs_redraw,
+            pending,
         }
     }
 
@@ -573,6 +1468,19 @@ impl Reflections {
         encoder: &mut wgpu::CommandEncoder,
         step: &CaptureStep,
     ) -> u64 {
+        // All base faces are ready. Seed the rougher mips from the last
+        // complete capture and leave that texture available for frame rollback.
+        if let Some(old) = &step.old_tail {
+            for level in 1..=step.cube.last_mip {
+                copy_mip(
+                    encoder,
+                    &old.gpu.texture,
+                    level,
+                    &step.cube.gpu.texture,
+                    level,
+                );
+            }
+        }
         if step.filters.is_empty() {
             return 0;
         }
@@ -599,7 +1507,10 @@ impl Reflections {
                 &wgpu::RenderPassDescriptor {
                     label: Some("XRack reflection prefilter roughness mip"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &mip.target,
+                        view: step
+                            .scratch
+                            .as_ref()
+                            .map_or(&mip.target, |scratch| &scratch.faces[face as usize]),
                         resolve_target: None,
                         depth_slice: None,
                         ops: wgpu::Operations {
@@ -635,6 +1546,15 @@ impl Reflections {
                     pixel += width * height;
                 }
             }
+        }
+        // In this mode a step covers at most one level. Expose it once each
+        // face has been fully written, including the last partial face.
+        if let Some(scratch) = &step.scratch
+            && step.filters.end.is_multiple_of(FACES)
+            && step.last_filter_end.is_none()
+        {
+            let (level, _) = filter_face(step.filters.start, step.cube.last_mip, false);
+            copy_mip(encoder, &scratch.texture, 0, &step.cube.gpu.texture, level);
         }
         step.filters.len() as u64
     }
@@ -697,8 +1617,48 @@ pub(super) fn same_inputs(a: &Node, b: &Node) -> bool {
             })
 }
 
+fn same_probe_scene(a: &Node, b: &Node, position: [f32; 3], layers: u64) -> bool {
+    if same_inputs(a, b) {
+        return true;
+    }
+    if a.properties.len() != b.properties.len()
+        || a.properties.contains_key("particle-emitters")
+        || !a
+            .properties
+            .iter()
+            .zip(&b.properties)
+            .all(|((an, av), (bn, bv))| an == bn && (*an == "model" || av == bv))
+    {
+        return false;
+    }
+    let (Some(Value::SceneObjects(old)), Some(Value::SceneObjects(new)), Some(camera)) = (
+        a.properties.get("model"),
+        b.properties.get("model"),
+        SceneCamera::reflection_face(position, 0, layers),
+    ) else {
+        return false;
+    };
+    let fade = SceneLodFade::from_node(a);
+    let old_geometry = old.render_geometry(&camera, fade);
+    let new_geometry = new.render_geometry(&camera, fade);
+    if old_geometry.lod_fade != new_geometry.lod_fade
+        || old_geometry.objects() != new_geometry.objects()
+    {
+        return false;
+    }
+    let old_lights = LightSet::from_node(a, Some(old), Some(&old_geometry), layers);
+    let new_lights = LightSet::from_node(b, Some(new), Some(&new_geometry), layers);
+    old_lights == new_lights && old_lights.lights() == new_lights.lights()
+}
+
 /// Capture inputs have no dependencies on the observing camera or screen effects.
-pub(super) fn capture_node(view: &Node, layers: u64) -> Node {
+#[derive(Clone)]
+pub(super) struct ProbeScene {
+    pub node: Node,
+    pub solid: bool,
+}
+
+pub(super) fn capture_node(view: &Node, layers: u64, probe: &ReflectionProbe) -> ProbeScene {
     let mut scene = Node::new("SceneView3D", None);
     for name in [
         "model",
@@ -713,7 +1673,6 @@ pub(super) fn capture_node(view: &Node, layers: u64) -> Node {
         "environment-roll",
         "environment-horizon",
         "environment-intensity",
-        "environment-skybox",
         "ambient-color",
         "ambient-intensity",
         "light-yaw",
@@ -726,8 +1685,17 @@ pub(super) fn capture_node(view: &Node, layers: u64) -> Node {
         "order-independent-transparency",
     ]
     .into_iter()
-    .chain(SKYBOX_PROPERTIES)
-    {
+    .chain(
+        probe
+            .capture_skybox
+            .then_some("environment-skybox")
+            .into_iter()
+            .chain(
+                SKYBOX_PROPERTIES
+                    .into_iter()
+                    .filter(|_| probe.capture_skybox),
+            ),
+    ) {
         if let Some(value) = view.properties.get(name) {
             scene.properties.insert(name, value.clone());
         }
@@ -812,7 +1780,32 @@ pub(super) fn capture_node(view: &Node, layers: u64) -> Node {
                 .insert("particle-emitters", Value::SceneParticleEmitters(reflected));
         }
     }
-    scene
+    if let Some(color) = probe.clear_color {
+        scene
+            .properties
+            .insert("scene-background", Value::Color(color));
+    }
+    // Keep one texel per face when the explicit background supplies all
+    // radiance. Roughness cannot change a constant, so no mip filter is needed.
+    let solid = probe.clear_color.is_some()
+        && !scene.properties.contains_key("particle-emitters")
+        && SkyboxInput::from_node(&scene, EnvironmentInput::from_node(&scene).as_ref()).is_none()
+        && match (
+            scene.properties.get("model"),
+            SceneCamera::reflection_face(probe.position, 0, layers),
+        ) {
+            (Some(Value::SceneObjects(model)), Some(face)) => model
+                .render_geometry(&face, SceneLodFade::from_node(&scene))
+                .iter()
+                .all(|object| !object.casts_reflections || object.layers & layers == 0),
+            _ => false,
+        };
+    if solid {
+        scene
+            .properties
+            .retain(|name, _| *name == "scene-background");
+    }
+    ProbeScene { node: scene, solid }
 }
 
 struct Filter {

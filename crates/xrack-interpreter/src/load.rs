@@ -931,11 +931,13 @@ impl<'m> Loader<'m> {
                         | ValueType::PhysicsHit3DList
                         | ValueType::RecordList(_)
                         | ValueType::TouchPoints
+                        | ValueType::InstanceTable3D
                 ) {
                     return Err(unsupported(child, "repeat model"));
                 }
                 Ok(Repeat {
                     loader: None,
+                    scene_repeater: None,
                     model: self.expression(repeat.model, &[])?,
                     item: repeat.item.to_owned(),
                     index: repeat.index.map(str::to_owned),
@@ -1215,6 +1217,8 @@ impl<'m> Loader<'m> {
         let mut commands = Vec::new();
         let mut native_dialogs = Vec::new();
         let mut mesh_loaders = Vec::new();
+        let mut scene_repeaters = Vec::new();
+        let mut scene_loaders = Vec::new();
         let mut secondary_windows = Vec::new();
         let mut split_handle = None;
         let mut section_header = None;
@@ -1301,6 +1305,12 @@ impl<'m> Loader<'m> {
                 {
                     native_dialogs.push(self.element(child)?);
                 }
+                "xr.element" if child.item_kind() == Some(ItemKind::Loader3D) => {
+                    scene_loaders.push(self.element(child)?);
+                }
+                "xr.element" if child.item_kind() == Some(ItemKind::Repeater3D) => {
+                    scene_repeaters.push(self.element(child)?);
+                }
                 "xr.element" if child.item_kind() == Some(ItemKind::MeshLoader3D) => {
                     mesh_loaders.push(self.element(child)?);
                 }
@@ -1310,10 +1320,15 @@ impl<'m> Loader<'m> {
                 "xr.element" | "xr.instance" => {
                     let mut element =
                         self.load_element(child, op.item_kind() == Some(ItemKind::TableRow))?;
-                    if op.item_kind() == Some(ItemKind::Loader)
+                    if op.item_kind().is_some_and(ItemKind::is_component_loader)
                         && let Some(repeat) = &mut element.repeat
                     {
                         repeat.loader = Some((key.into(), children.len()));
+                    }
+                    if op.item_kind() == Some(ItemKind::Repeater3D)
+                        && let Some(repeat) = &mut element.repeat
+                    {
+                        repeat.scene_repeater = Some(key.into());
                     }
                     children.push(element);
                 }
@@ -1544,6 +1559,12 @@ impl<'m> Loader<'m> {
         let controls = controlled_properties(op)
             .map(|(name, ty)| load_control(op, name, ty))
             .collect::<Result<_>>()?;
+        let has_scene_loaders = !scene_loaders.is_empty()
+            || children.iter().any(|child| {
+                child.repeat.is_none()
+                    && matches!(child.visual, Visual::Builtin(_))
+                    && child.has_scene_loaders
+            });
         Ok(Element {
             key: key.into(),
             #[cfg(all(feature = "live-reload", unix))]
@@ -1618,6 +1639,9 @@ impl<'m> Loader<'m> {
             commands,
             native_dialogs,
             mesh_loaders,
+            scene_repeaters,
+            scene_loaders,
+            has_scene_loaders,
             secondary_windows,
         })
     }
@@ -1962,12 +1986,36 @@ impl<'m> Loader<'m> {
             "xr.loader_mounted" => {
                 Expression::LoaderMounted(attribute(op, "owner")?.into(), argument(self, 0)?)
             }
-            "xr.loader_external_scene" => {
-                Expression::LoaderExternalScene(attribute(op, "owner")?.into(), argument(self, 0)?)
+            "xr.loader_external_scene"
+            | "xr.loader_scene"
+            | "xr.loader_3d_external_scene"
+            | "xr.loader_3d_scene" => {
+                let owner = attribute(op, "owner")?.into();
+                let source = argument(self, 0)?;
+                let placement = if matches!(
+                    op.name(),
+                    "xr.loader_3d_external_scene" | "xr.loader_3d_scene"
+                ) {
+                    Some([
+                        argument(self, 1)?,
+                        argument(self, 2)?,
+                        argument(self, 3)?,
+                        argument(self, 4)?,
+                    ])
+                } else {
+                    None
+                };
+                match op.name() {
+                    "xr.loader_external_scene" | "xr.loader_3d_external_scene" => {
+                        Expression::LoaderExternalScene(owner, source, placement)
+                    }
+                    _ => Expression::LoaderScene(owner, source, placement),
+                }
             }
-            "xr.loader_scene" => {
-                Expression::LoaderScene(attribute(op, "owner")?.into(), argument(self, 0)?)
+            "xr.loader_3d_progress" => {
+                Expression::Loader3DProgress(attribute(op, "owner")?.into(), argument(self, 0)?)
             }
+            "xr.repeater_3d_scene" => Expression::Repeater3DScene(attribute(op, "owner")?.into()),
             "xr.stack_read" => Expression::StackRead(
                 attribute(op, "owner")?.into(),
                 StackRead::from_operation(op).map_err(|error| invalid(op, error))?,
@@ -2042,9 +2090,15 @@ impl<'m> Loader<'m> {
                     .ok_or_else(|| invalid(op, "unresolved scene effect shader"))?
                     .to_string(),
             )),
-            "xr.texture_url" => Expression::Literal(Value::String(
-                runtime::scene3d::texture_resource_key(spelling()?),
-            )),
+            "xr.texture_url" | "xr.texture_mip_url" => {
+                let mipmaps =
+                    xrack_syntax::texture_source::TextureMipmaps::from_operation(op.name())
+                        .ok_or_else(|| invalid(op, "invalid texture URL operation"))?;
+                Expression::Literal(Value::String(runtime::scene3d::texture_resource_key(
+                    spelling()?,
+                    mipmaps,
+                )))
+            }
             "xr.environment_url" => Expression::Literal(Value::String(
                 runtime::scene3d::environment_resource_key(spelling()?),
             )),
@@ -3001,6 +3055,7 @@ const PROPERTIES: &[&str] = &[
     "physics-debug",
     "physics-debug-body",
     "reflection-faces-per-frame",
+    "reflection-capture-texels-per-frame",
     "reflection-filter-passes-per-frame",
     "reflection-filter-texels-per-frame",
     "bake-denoise-passes",
@@ -3040,6 +3095,7 @@ const PROPERTIES: &[&str] = &[
     "environment",
     "environment-sky",
     "skybox-source",
+    "skybox-texture",
     "skybox-sky",
     "skybox-yaw",
     "skybox-pitch",
@@ -3060,12 +3116,14 @@ const PROPERTIES: &[&str] = &[
     "scene-grid-spacing",
     "frustum-culling",
     "multisampling",
+    "multisample-count",
     "supersampling",
     "progressive-aa",
     "temporal-aa",
     "temporal-aa-mode",
     "temporal-aa-strength",
     "screen-space-reflections",
+    "ssr-clip-depth",
     "ssr-strength",
     "ssr-distance",
     "ssr-thickness",
@@ -3073,6 +3131,9 @@ const PROPERTIES: &[&str] = &[
     "ssr-roughness-cutoff",
     "ssr-scale",
     "screen-space-global-illumination",
+    "ssgi-indirect-light-enabled",
+    "ssgi-simulated-bounce-enabled",
+    "ssgi-simulated-bounce-factor",
     "ssgi-strength",
     "ssgi-occlusion",
     "ssgi-radius",
@@ -3092,6 +3153,7 @@ const PROPERTIES: &[&str] = &[
     "render-mode",
     "render-format",
     "render-overrides",
+    "render-models",
     "specular-aa",
     "order-independent-transparency",
     "ambient-occlusion",
@@ -3115,6 +3177,9 @@ const PROPERTIES: &[&str] = &[
     "ao-strength",
     "ao-distance",
     "ao-bias",
+    "ao-dither",
+    "ao-sample-rate",
+    "ao-softness",
     "fog-color",
     "fog-near",
     "fog-far",

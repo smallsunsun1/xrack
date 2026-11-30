@@ -192,7 +192,8 @@ fn project_scene_material(
             _ => None,
         })
         .map(|fields| {
-            let inputs = project_buffer_inputs(&quote!(&__style.shader_textures), fields, false);
+            let inputs =
+                project_buffer_inputs(&quote!(__style.shader_textures.clone()), fields, false);
             quote!(shader_textures: ::core::option::Option::Some((#inputs).into()),)
         });
     let maps = project_scene_maps(fields, records);
@@ -495,6 +496,7 @@ fn project_scene_objects(
     records: &BTreeMap<&str, Vec<Parameter>>,
     cameras_only: bool,
     retain_fragment: bool,
+    mountable: bool,
 ) -> TokenStream {
     let field = |name, default| scene_field(fields, name, "object", default);
     let parent = field("parent", quote!(::std::string::String::new()));
@@ -891,6 +893,12 @@ fn project_scene_objects(
     let collidable = field("collidable", quote!(true));
     let trigger = field("trigger", quote!(false));
     let lod_switch = field("lod-switch", quote!(false));
+    let lod_camera = field("lod-camera", quote!(::std::string::String::new()));
+    let lod_fade_distance = fields
+        .iter()
+        .any(|field| field.name == "lod-fade-distance")
+        .then(|| quote!(::core::option::Option::Some(object.lod_fade_distance)))
+        .unwrap_or_else(|| quote!(::core::option::Option::None));
     let lod_of = field("lod-of", quote!(::std::string::String::new()));
     let lod_size = field("lod-max-size", quote!(::xrack_runtime::Length(0.0)));
     let lod_distance = field("lod-min-distance", quote!(0.0));
@@ -922,6 +930,8 @@ fn project_scene_objects(
         quote!(model_cameras)
     } else if retain_fragment {
         quote!(model_fragment)
+    } else if mountable {
+        quote!(model_mountable)
     } else {
         quote!(model_nodes)
     };
@@ -1001,6 +1011,8 @@ fn project_scene_objects(
                 collidable: #collidable,
                 trigger: #trigger,
                 lod_switch: #lod_switch,
+                lod_camera: #lod_camera,
+                lod_fade_distance: #lod_fade_distance,
                 lod_of: #lod_of,
                 lod_max_size: (#lod_size).0,
                 lod_min_distance: #lod_distance,
@@ -1376,7 +1388,7 @@ fn project_scene_captures(
         })
         .map_or_else(
             || quote!(::std::vec::Vec::new()),
-            |fields| project_buffer_inputs(&quote!(&capture.augment_textures), fields, false),
+            |fields| project_buffer_inputs(&quote!(capture.augment_textures), fields, false),
         );
     let effects = fields
         .iter()
@@ -1405,7 +1417,104 @@ fn project_scene_captures(
             || quote!(::core::option::Option::None),
             |schema| project_scene_material(quote!(&capture.override_material), schema, records),
         );
-    let pipeline_state = fields
+    let pipeline_state = project_capture_pipeline(fields, records, quote!(capture));
+    let models = project_capture_models(fields, records, quote!(capture));
+    let subpasses = project_capture_subpasses(fields, records);
+    let scale = field("scale", quote!(1.0));
+    let background = field("background", quote!(::xrack_runtime::Color(0)));
+    let color_format = field("color-format", quote!("rgba16f"));
+    let mipmaps = field("mipmaps", quote!(false));
+    let data_formats = xrack_runtime::scene_effect::MATERIAL_DATA_FORMAT_FIELDS
+        .map(|name| field(name, quote!("rgba16f")));
+    let combine_attachments = field("combine-attachments", quote!(false));
+    let render_extensions = field(
+        "render-extensions",
+        quote!(::xrack_runtime::VecModel::default()),
+    );
+    let render_extension_revision = field("render-extension-revision", quote!(0));
+    let depth_clear = field("depth-clear", quote!(1.0));
+    let enabled = field("enabled", quote!(true));
+    let layers = if fields.iter().any(|param| param.name == "layers") {
+        quote!(::core::option::Option::Some(capture.layers))
+    } else {
+        quote!(::core::option::Option::None)
+    };
+    quote! {
+        ::xrack_runtime::scene_effect::model_captures(#model, |capture| {
+            let (pipeline_state, raster, attachment_blends) = #pipeline_state;
+            ::xrack_runtime::scene_effect::CaptureDefinition {
+                name: &capture.name, camera: &(#camera), layers: #layers,
+                scale: #scale, background: #background, enabled: #enabled, depth_clear: #depth_clear,
+                color_format: ::xrack_runtime::scene_effect::OutputFormat::parse(&(#color_format)),
+                mipmaps: #mipmaps,
+                material_data_formats: [#(::xrack_runtime::scene_effect::OutputFormat::parse(&(#data_formats))),*],
+                combine_attachments: #combine_attachments,
+                color_source: &(#color_source), depth_source: &(#depth_source),
+                stencil_source: &(#stencil_source), stencil_clear: #stencil_clear,
+                renderables: &(#renderables), models: (#models).unwrap_or_default(), subpasses: #subpasses,
+                override_material: #override_material,
+                augment_shader: #augment_shader,
+                augment_parameters: #augment_parameters,
+                augment_textures: #augment_textures,
+                effects: #effects,
+                render_extensions: (#render_extensions).into_snapshot().into(),
+                render_extension_revision: #render_extension_revision,
+                pipeline_state, raster, attachment_blends,
+            }.prepare()
+        })
+    }
+}
+
+fn project_capture_models(
+    fields: &[Parameter],
+    records: &BTreeMap<&str, Vec<Parameter>>,
+    owner: TokenStream,
+) -> TokenStream {
+    let Some(schema) = fields
+        .iter()
+        .find(|field| field.name == "models")
+        .and_then(|field| match &field.ty {
+            Type::Record(record) => records.get(record.as_ref()),
+            _ => None,
+        })
+    else {
+        return quote!(
+            ::core::option::Option::<::xrack_runtime::scene_effect::CaptureModels>::None
+        );
+    };
+    let scale = scene_field(schema, "scale", "__models", quote!(1.0));
+    let selection = project_model_selection(schema, &quote!(#owner.models), scale);
+    quote!(::core::option::Option::Some(#selection))
+}
+
+fn project_model_selection(
+    schema: &[Parameter],
+    value: &TokenStream,
+    scale: TokenStream,
+) -> TokenStream {
+    let names = |field| {
+        scene_field(
+            schema,
+            field,
+            "__models",
+            quote!(::xrack_runtime::VecModel::default()),
+        )
+    };
+    let include = names("include");
+    let exclude = names("exclude");
+    let recursive = scene_field(schema, "recursive", "__models", quote!(false));
+    quote!({
+        let __models = #value;
+        ::xrack_runtime::scene_effect::CaptureModels::new((#include).into_snapshot(), (#exclude).into_snapshot(), #recursive, #scale)
+    })
+}
+
+fn project_capture_pipeline(
+    fields: &[Parameter],
+    records: &BTreeMap<&str, Vec<Parameter>>,
+    owner: TokenStream,
+) -> TokenStream {
+    fields
         .iter()
         .find(|field| field.name == "pipeline-state")
         .and_then(|field| match &field.ty {
@@ -1434,70 +1543,77 @@ fn project_scene_captures(
                 let scissor = project_capture_rect(schema, records, "scissor");
                 let stencil = project_capture_stencil(schema, records);
                 let target_blend = project_capture_target_blend(schema, records);
+                let attachment_blends = project_attachment_blends(schema, records);
+                let constant = if schema.iter().any(|field| field.name == "blend-constant") {
+                    quote!(::core::option::Option::Some(__state.blend_constant))
+                } else {
+                    quote!(::core::option::Option::None)
+                };
                 let color_write = state("color-write", quote!(true));
                 let polygon_mode = state("polygon-mode", quote!("fill"));
                 quote!({
-                    let __state = &capture.pipeline_state;
+                    let __state = #owner.pipeline_state;
                     if #enabled {
                         (
                             ::xrack_runtime::scene_effect::CapturePipelineState::new(
                                 #depth_test, #depth_write, &(#depth_compare), &(#cull), &(#blend),
                             ).with_stencil(#stencil, #color_write)
-                                .with_target_blend(#target_blend).with_polygon_mode(&(#polygon_mode)),
+                                .with_target_blend(#target_blend).with_blend_constant(#constant).with_polygon_mode(&(#polygon_mode)),
                             ::xrack_runtime::scene_effect::CaptureRasterSettings {
                                 viewport: #viewport,
                                 scissor: #scissor,
                             },
+                            #attachment_blends,
                         )
                     } else {
                         ::core::default::Default::default()
                     }
                 })
             },
-        );
-    let scale = field("scale", quote!(1.0));
-    let background = field("background", quote!(::xrack_runtime::Color(0)));
-    let color_format = field("color-format", quote!("rgba16f"));
-    let mipmaps = field("mipmaps", quote!(false));
-    let data_formats = xrack_runtime::scene_effect::MATERIAL_DATA_FORMAT_FIELDS
-        .map(|name| field(name, quote!("rgba16f")));
-    let combine_attachments = field("combine-attachments", quote!(false));
-    let render_extensions = field(
-        "render-extensions",
-        quote!(::xrack_runtime::VecModel::default()),
-    );
-    let render_extension_revision = field("render-extension-revision", quote!(0));
-    let depth_clear = field("depth-clear", quote!(1.0));
-    let enabled = field("enabled", quote!(true));
-    let layers = if fields.iter().any(|param| param.name == "layers") {
-        quote!(::core::option::Option::Some(capture.layers))
+        )
+}
+
+fn project_capture_subpasses(
+    fields: &[Parameter],
+    records: &BTreeMap<&str, Vec<Parameter>>,
+) -> TokenStream {
+    let Some(schema) = fields
+        .iter()
+        .find(|field| field.name == "subpasses")
+        .and_then(|field| match &field.ty {
+            Type::RecordList(record) => records.get(record.as_ref()),
+            _ => None,
+        })
+    else {
+        return quote!(::std::sync::Arc::default());
+    };
+    let field = |name, default| scene_field(schema, name, "subpass", default);
+    let layers = if schema.iter().any(|field| field.name == "layers") {
+        quote!(::core::option::Option::Some(subpass.layers))
     } else {
         quote!(::core::option::Option::None)
     };
-    quote! {
-        ::xrack_runtime::scene_effect::model_captures(&(#model), |capture| {
-            let (pipeline_state, raster) = #pipeline_state;
-            ::xrack_runtime::scene_effect::CaptureDefinition {
-                name: &capture.name, camera: &(#camera), layers: #layers,
-                scale: #scale, background: #background, enabled: #enabled, depth_clear: #depth_clear,
-                color_format: ::xrack_runtime::scene_effect::OutputFormat::parse(&(#color_format)),
-                mipmaps: #mipmaps,
-                material_data_formats: [#(::xrack_runtime::scene_effect::OutputFormat::parse(&(#data_formats))),*],
-                combine_attachments: #combine_attachments,
-                color_source: &(#color_source), depth_source: &(#depth_source),
-                stencil_source: &(#stencil_source), stencil_clear: #stencil_clear,
-                renderables: &(#renderables),
-                override_material: #override_material,
-                augment_shader: #augment_shader,
-                augment_parameters: #augment_parameters,
-                augment_textures: #augment_textures,
-                effects: #effects,
-                render_extensions: (#render_extensions).into_snapshot().into(),
-                render_extension_revision: #render_extension_revision,
-                pipeline_state, raster,
-            }.prepare()
+    let state = project_capture_pipeline(schema, records, quote!(subpass));
+    let models = project_capture_models(schema, records, quote!(subpass));
+    let renderables = field("renderables", quote!("all"));
+    let enabled = field("enabled", quote!(true));
+    let material = schema
+        .iter()
+        .find(|field| field.name == "override-material")
+        .and_then(|field| match &field.ty {
+            Type::Record(record) => records.get(record.as_ref()),
+            _ => None,
         })
-    }
+        .map_or_else(
+            || quote!(::core::option::Option::None),
+            |fields| project_scene_material(quote!(&subpass.override_material), fields, records),
+        );
+    quote!(::xrack_runtime::scene_effect::model_capture_subpasses(capture.subpasses, |subpass| {
+        (#enabled).then(|| {
+            let (state, _, blends) = #state;
+            ::xrack_runtime::scene_effect::CaptureSubpass::new(#layers, &(#renderables), state, blends, #models, #material)
+        })
+    }))
 }
 
 fn project_capture_stencil(
@@ -1571,6 +1687,31 @@ fn project_capture_target_blend(
     else {
         return quote!(::core::option::Option::None);
     };
+    let blend = project_target_blend_value(fields);
+    quote!({ let __blend = &__state.target_blend; #blend })
+}
+
+fn project_attachment_blends(
+    schema: &[Parameter],
+    records: &BTreeMap<&str, Vec<Parameter>>,
+) -> TokenStream {
+    let Some(fields) = schema
+        .iter()
+        .find(|field| field.name == "target-blends")
+        .and_then(|field| match &field.ty {
+            Type::RecordList(record) => records.get(record.as_ref()),
+            _ => None,
+        })
+    else {
+        return quote!(::std::sync::Arc::default());
+    };
+    let blend = project_target_blend_value(fields);
+    quote!(::xrack_runtime::scene_effect::model_attachment_blends(__state.target_blends, |__blend| {
+        ::xrack_runtime::scene_effect::CaptureAttachmentBlend::new(&__blend.attachment, (#blend)?)
+    }))
+}
+
+fn project_target_blend_value(fields: &[Parameter]) -> TokenStream {
     let prop = |name, default| scene_field(fields, name, "__blend", default);
     let enabled = prop("enabled", quote!(true));
     let blend_enabled = prop("blend-enabled", quote!(true));
@@ -1581,7 +1722,6 @@ fn project_capture_target_blend(
     let alpha =
         ["source-alpha", "destination-alpha", "alpha-operation"].map(|name| prop(name, quote!("")));
     quote!({
-        let __blend = &__state.target_blend;
         (#enabled).then(|| ::xrack_runtime::scene_effect::CaptureTargetBlend::new(
             #blend_enabled, #write_mask, [#(&(#color)),*], [#(&(#alpha)),*], #constant,
         ))
@@ -1612,7 +1752,7 @@ fn project_scene_effects(
             .map(|item| &item.ty)
         {
             let fields = records.get(record.as_ref()).map_or(&[][..], Vec::as_slice);
-            project_buffer_inputs(&quote!(&pass.buffers), fields, true)
+            project_buffer_inputs(&quote!(pass.buffers), fields, true)
         } else {
             quote!(::std::vec::Vec::new())
         };
@@ -1621,7 +1761,7 @@ fn project_scene_effects(
         TokenStream::new()
     };
     quote! {
-        ::xrack_runtime::scene_effect::model_passes(&(#model), |pass| {
+        ::xrack_runtime::scene_effect::model_passes(#model, |pass| {
             ::xrack_runtime::scene_effect::Pass::new(pass.shader, #strength, #depth, #scale, #parameters)
                 #add_buffers
                 .map(|effect| effect.with_history(#history).with_output_format(&(#format)))
@@ -1667,7 +1807,15 @@ fn project_fog_volumes(model: &TokenStream, fields: &[Parameter]) -> TokenStream
 
 fn project_reflections(model: &TokenStream, fields: &[Parameter]) -> TokenStream {
     let field = |name, default| scene_field(fields, name, "probe", default);
+    let clear = fields
+        .iter()
+        .any(|field| field.name == "clear-color")
+        .then(|| quote!(::core::option::Option::Some(probe.clear_color)))
+        .unwrap_or_else(|| quote!(::core::option::Option::None));
+    let capture_skybox = field("capture-skybox", quote!(true));
     let visible = field("visible", quote!(true));
+    let parent = field("parent", quote!(::std::string::String::new()));
+    let parent_node = field("parent-node", quote!(::std::string::String::new()));
     let offset = field("box-offset", quote!(::xrack_runtime::Vector3D::default()));
     let yaw = field("yaw", quote!(0.0));
     let pitch = field("pitch", quote!(0.0));
@@ -1680,6 +1828,7 @@ fn project_reflections(model: &TokenStream, fields: &[Parameter]) -> TokenStream
         quote!(::xrack_runtime::scene3d::MAIN_LAYER as i64),
     );
     let source = field("source", quote!(::std::string::String::new()));
+    let texture = field("texture", quote!(::std::string::String::new()));
     let size = field("capture-size", quote!(128));
     let refresh = field("refresh-mode", quote!(::std::string::String::new()));
     let revision = field("capture-revision", quote!(0));
@@ -1687,10 +1836,15 @@ fn project_reflections(model: &TokenStream, fields: &[Parameter]) -> TokenStream
     quote! {
         ::xrack_runtime::scene3d::model_reflections(&(#model), |probe| {
             if !#visible { return ::core::option::Option::None; }
-            let source = ::xrack_runtime::scene3d::ReflectionSource::resolve(&(#source), #size, &(#refresh), #revision, &(#slicing), __xr_environment)?;
+            let source = ::xrack_runtime::scene3d::ReflectionSource::resolve(
+                (&(#texture), &(#source)), (#size, &(#refresh), #revision, &(#slicing)),
+                __xr_environment, __xr_texture,
+            )?;
             ::xrack_runtime::scene3d::ReflectionProbe::prepare(source,
                 probe.position, probe.box_size, #offset, [#yaw, #pitch, #roll], #intensity, #parallax)
-                .map(|reflection| reflection.with_layers((#layers) as u64).with_debug_view(#debug_view))
+                .map(|reflection| reflection.with_layers((#layers) as u64)
+                    .with_debug_view(#debug_view).with_parent(#parent, #parent_node)
+                    .with_capture_background(#clear, #capture_skybox))
         })
     }
 }
@@ -3604,7 +3758,7 @@ impl<'a> Generator<'a> {
         }
         if let Some(repeat) = children(element, "xr.repeat").next() {
             let model = value_type(self.operand(repeat, 0)?)?;
-            if model != Type::Int && model.list_item().is_none() {
+            if model.repeat_item(true).is_none() {
                 return Err("repeat requires a supported model".into());
             }
             let key = element_key(element)?;
@@ -3651,7 +3805,9 @@ impl<'a> Generator<'a> {
         for binding in indexed_visual_bindings(element) {
             self.index_visual_binding(binding, scope)?;
         }
-        let loader = (element.item_kind() == Some(ItemKind::Loader))
+        let loader = element
+            .item_kind()
+            .is_some_and(ItemKind::is_component_loader)
             .then(|| element_key(element))
             .transpose()?;
         if let Some(owner) = loader {
@@ -3660,6 +3816,14 @@ impl<'a> Generator<'a> {
             {
                 scope.external_loaders.insert(owner);
             }
+        }
+        for child in children(element, "xr.element").filter(|child| {
+            matches!(
+                child.item_kind(),
+                Some(ItemKind::Repeater3D | ItemKind::Loader3D)
+            )
+        }) {
+            self.index_visual_element(child, scope, next)?;
         }
         for (index, child) in scene_children(element).enumerate() {
             self.index_visual_bindings(child, scope, next, loader.map(|owner| (owner, index)))?;
@@ -3761,6 +3925,190 @@ impl<'a> Generator<'a> {
         )
     }
 
+    fn scene_loader_registrations(
+        &self,
+        methods: &mut TokenStream,
+    ) -> Result<(TokenStream, TokenStream), String> {
+        let mut prepare = TokenStream::new();
+        let mut attach = TokenStream::new();
+        for (index, (&owner, &element)) in self.elements.iter().enumerate() {
+            if element.item_kind() != Some(ItemKind::Loader3D) {
+                continue;
+            }
+            let registration = format_ident!("__xr_loader3d_registration_{index}");
+            if let Some(source) = children(element, "xr.bind")
+                .find(|bind| bind.attribute("name") == Some("source-url"))
+            {
+                let source = self.visual_value(source, &self.visuals)?;
+                let slot = external_loader_slot(owner);
+                prepare.extend(quote! {
+                    let #registration = self.__state.__visuals.#slot.prepare_scene(&(#source));
+                });
+            } else {
+                let slot = loader_slot(owner);
+                prepare.extend(quote! {
+                    let mut #registration = ::xrack_runtime::SceneLoaderRegistration::default();
+                });
+                for (candidate, template) in children(element, "xr.instance").enumerate() {
+                    if self.empty_repeat(template) {
+                        continue;
+                    }
+                    let model = children(template, "xr.repeat")
+                        .next()
+                        .ok_or("missing Loader3D candidate selection")?;
+                    let repeat = self
+                        .visuals
+                        .repeats
+                        .get(element_key(template)?)
+                        .ok_or("missing Loader3D candidate storage")?;
+                    let mode = self.expr(self.operand(model, 0)?)?;
+                    let factory = self.repeat_delegate_factory(repeat, model, None)?;
+                    let storage = repeat.storage_type(&rust_name(self.component_name));
+                    prepare.extend(quote! {
+                        {
+                            let __xr_mode = #mode;
+                            let __xr_slot = &self.__state.__visuals.#slot;
+                            if __xr_mode > 0 {
+                                #registration = __xr_slot.prepare_scene::<#storage>(
+                                    #candidate,
+                                    __xr_mode == 2,
+                                    |repeater| repeater.prepare_first(&1i64, #factory),
+                                    |repeater| repeater.with_event_row(
+                                        || 1i64,
+                                        0,
+                                        ::xrack_runtime::ListModel::row_key(&1i64, 0),
+                                        false,
+                                        |delegates| delegates.0.__state.__binding_lifetime.loader_mount().clone(),
+                                    ),
+                                );
+                            } else {
+                                __xr_slot.clear(#candidate);
+                            }
+                        }
+                    });
+                }
+            }
+            let loaded = if let Some(handler) = children(element, "xr.handler")
+                .find(|handler| handler.attribute("name") == Some("loaded"))
+            {
+                let method = format_ident!("__xr_loader3d_loaded_{index}");
+                let body = self.statements(handler)?;
+                methods.extend(quote!(fn #method(&self) { #body }));
+                quote!({
+                    let __xr_weak = self.as_weak();
+                    Some(move || {
+                        if let Some(__xr_owner) = __xr_weak.upgrade() {
+                            __xr_owner.#method();
+                        }
+                    })
+                })
+            } else {
+                quote!(::core::option::Option::<fn()>::None)
+            };
+            attach.extend(quote!(#registration.attach(&mut __xr_root, #loaded);));
+        }
+        Ok((prepare, attach))
+    }
+
+    fn append_scene_delegate_commits(
+        &self,
+        node: &Ident,
+        out: &mut TokenStream,
+        methods: &mut TokenStream,
+    ) -> Result<(), String> {
+        for (&owner, &element) in &self.elements {
+            if element.item_kind() != Some(ItemKind::Repeater3D) {
+                continue;
+            }
+            let mut listener = TokenStream::new();
+            for handler in children(element, "xr.handler") {
+                let name = handler.attr("name")?;
+                if !xrack_syntax::builtins::SCENE_REPEATER_EVENTS.contains(&name) {
+                    continue;
+                }
+                let parameters = handler.parameters()?;
+                let [index, item] = parameters.as_slice() else {
+                    return Err("expected a scene delegate event signature".into());
+                };
+                let Type::Record(handle) = &item.ty else {
+                    return Err("expected a typed scene delegate handle".into());
+                };
+                let handle = ident(handle);
+                let index = parameter_ident(&index.name);
+                let item = parameter_ident(&item.name);
+                let body = self.statements(handler)?;
+                let added = name == "object-added";
+                listener.extend(quote! {
+                    if __xr_event.added == #added {
+                        let #index = __xr_event.index;
+                        let #item = #handle { id: __xr_event.handle };
+                        #body
+                    }
+                });
+            }
+            if listener.is_empty() {
+                continue;
+            }
+            let Some((repeater, _)) = self.scene_repeater(owner)? else {
+                continue;
+            };
+            let field = repeat_field(repeater.index());
+            let method = format_ident!("__xr_scene_delegate_{}", repeater.index());
+            methods.extend(quote! {
+                fn #method(&self, __xr_event: ::xrack_runtime::SceneDelegateEvent) {
+                    #listener
+                }
+            });
+            out.extend(quote! {
+                let mut #node = #node;
+                let __xr_weak = self.as_weak();
+                if let Some(__xr_commit) = self.__state.__visuals.#field.scene_delegate_commit(move |__xr_event| {
+                    if let Some(__xr_scene_owner) = __xr_weak.upgrade() {
+                        __xr_scene_owner.#method(__xr_event);
+                    }
+                }) {
+                    #node.push_scene_delegate_commit(__xr_commit);
+                }
+            });
+        }
+        Ok(())
+    }
+
+    fn scene_repeater(
+        &self,
+        owner: &str,
+    ) -> Result<Option<(&RepeatScope<'a>, OperationRef<'a>)>, String> {
+        let repeater = *self.elements.get(owner).ok_or("missing Repeater3D")?;
+        let template = children(repeater, "xr.instance")
+            .next()
+            .ok_or("missing Repeater3D delegate")?;
+        if self.empty_repeat(template) {
+            return Ok(None);
+        }
+        let model = children(template, "xr.repeat")
+            .next()
+            .ok_or("missing Repeater3D model")?;
+        let repeat = self
+            .visuals
+            .repeats
+            .get(element_key(template)?)
+            .ok_or("missing Repeater3D storage")?;
+        Ok(Some((repeat, model)))
+    }
+
+    fn scene_model_write_allowed(&self, owner: &str, receiver: &TokenStream) -> TokenStream {
+        use xrack_syntax::builtins::{SCENE_REPEATER_MODEL_ACCESS, SCENE_REPEATER_READ_WRITE};
+        if self.elements.get(owner).is_some_and(|element| {
+            children(*element, "xr.property")
+                .any(|property| property.attribute("name") == Some(SCENE_REPEATER_MODEL_ACCESS))
+        }) {
+            let access = getter(owner, SCENE_REPEATER_MODEL_ACCESS, &Type::String);
+            quote!(#receiver.#access() == #SCENE_REPEATER_READ_WRITE)
+        } else {
+            quote!(true)
+        }
+    }
+
     fn dynamic_expression(
         &self,
         op: OperationRef<'a>,
@@ -3773,15 +4121,85 @@ impl<'a> Generator<'a> {
         let component_type = ident(component);
         let receiver = context.receiver;
         let slot = dynamic_children(owner(op));
-        let children = quote!(#receiver.__state.#slot);
+        let dynamic_children = quote!(#receiver.__state.#slot);
         let arg = |index| self.expr_in(self.operand(op, index)?, context);
+        let scene_repeater = self
+            .elements
+            .get(owner(op))
+            .is_some_and(|element| element.item_kind() == Some(ItemKind::Repeater3D));
+        let scene_loader = self
+            .elements
+            .get(owner(op))
+            .is_some_and(|element| element.item_kind() == Some(ItemKind::Loader3D));
+        let argument_count = op
+            .operand_count()
+            .checked_sub(usize::from(scene_loader))
+            .ok_or("missing Loader3D selection")?;
+        let loader = scene_loader
+            .then(|| -> Result<_, String> {
+                let selected = arg(argument_count)?;
+                let field = loader_slot(owner(op));
+                let slot = quote!(#receiver.__state.__visuals.#field);
+                let repeats = self.visuals.repeats.values().filter_map(move |repeat| {
+                    let (loader, index) = repeat.loader?;
+                    (loader == owner(op)
+                        && repeat.delegates.first().is_some_and(|(_, delegate)| {
+                            delegate.attribute("component") == Some(*component)
+                        }))
+                    .then_some((index, repeat))
+                });
+                Ok((slot, selected, repeats))
+            })
+            .transpose()?;
+        if *verb == "item"
+            && let Some((slot, selected, repeats)) = loader
+        {
+            let Type::Record(handle) = value_type(op)? else {
+                return Err("Loader3D item requires a typed handle result".into());
+            };
+            let handle = ident(&handle);
+            let cases = repeats.map(|(index, _)| {
+                let index = Literal::i64_unsuffixed(index as i64);
+                quote!(#index => #slot.mounted_handle(#index),)
+            });
+            return Ok(quote!(#handle { id: match #selected { #(#cases)* _ => 0i64 } }));
+        }
+        let scene = if scene_repeater {
+            self.scene_repeater(owner(op))?
+                .map(|(repeat, op)| -> Result<_, String> {
+                    let field = repeat_field(repeat.index());
+                    let model = self.expr_in(self.operand(op, 0)?, context)?;
+                    Ok((quote!(#receiver.__state.__visuals.#field), model))
+                })
+                .transpose()?
+        } else {
+            None
+        };
+        if *verb == "count" && scene_repeater {
+            return Ok(scene.map_or_else(
+                || quote!(0i64),
+                |(repeater, model)| quote!(#repeater.row_count(|| #model) as i64),
+            ));
+        }
+        if *verb == "object-at" && scene_repeater {
+            let Type::Record(handle) = value_type(op)? else {
+                return Err("object-at requires a typed handle result".into());
+            };
+            let handle = ident(&handle);
+            let index = arg(0)?;
+            let id = scene.map_or_else(
+                || quote!({ let _ = #index; 0i64 }),
+                |(repeater, model)| quote!(#repeater.scene_handle_at(|| #model, #index)),
+            );
+            return Ok(quote!(#handle { id: #id }));
+        }
         if *verb == "mount-url" {
             let source = arg(0)?;
             let Type::Record(handle) = value_type(op)? else {
                 return Err("mount requires a component handle result".into());
             };
             let handle = ident(&handle);
-            return Ok(quote!(#handle { id: #children.mount_url(#source) }));
+            return Ok(quote!(#handle { id: #dynamic_children.mount_url(#source) }));
         }
         if matches!(*verb, "mount" | "mount-async") {
             let fields = members.iter().map(|name| property_field("root", name));
@@ -3813,12 +4231,12 @@ impl<'a> Generator<'a> {
                 let weak = __xr_item.as_weak();
             };
             let mount = if *verb == "mount-async" {
-                quote!(#children.prepare(move || {
+                quote!(#dynamic_children.prepare(move || {
                     #create
                     ::core::result::Result::Ok(::xrack_runtime::LoadedExternal::new(__xr_item, weak))
                 }))
             } else {
-                quote!({ #create #children.mount(__xr_item, weak) })
+                quote!({ #create #dynamic_children.mount(__xr_item, weak) })
             };
             return Ok(quote!({
                 #(let #captures = #values;)*
@@ -3829,23 +4247,82 @@ impl<'a> Generator<'a> {
         }
         let handle = arg(0)?;
         let id = quote!((#handle).id);
+        let item = if let Some((slot, selected, repeats)) = loader {
+            let cases = repeats.map(|(index, repeat)| {
+                let selection = Literal::i64_unsuffixed(index as i64);
+                let storage = repeat.storage_type(&rust_name(self.component_name));
+                quote! {
+                    #selection if #slot.matches_handle(#selection, __xr_id) => #slot
+                        .read_mounted::<#storage>(#index)
+                        .and_then(|repeater| repeater.with_event_row(
+                            || 1, 0, ::xrack_runtime::ListModel::row_key(&1i64, 0), false,
+                            |delegates| delegates.0.as_weak().upgrade(),
+                        ).flatten()),
+                }
+            });
+            quote!({
+                let __xr_id = #id;
+                match #selected {
+                    #(#cases)*
+                    _ => ::core::option::Option::<#component_type>::None,
+                }
+            })
+        } else if scene_repeater {
+            let writes_row = if let ("set", [member]) = (*verb, members) {
+                self.elements.get(owner(op)).is_some_and(|element| {
+                    children(*element, "xr.instance").any(|instance| {
+                        children(instance, "xr.instance_link").any(|link| {
+                            link.attribute("name") == Some(*member)
+                                && self
+                                    .operand(link, 0)
+                                    .is_ok_and(|target| target.name() != "xr.read")
+                        })
+                    })
+                })
+            } else {
+                false
+            };
+            scene.map_or_else(
+                || quote!({ let _ = #id; ::core::option::Option::<#component_type>::None }),
+                |(repeater, model)| {
+                    if writes_row {
+                        let allowed = self.scene_model_write_allowed(owner(op), receiver);
+                        quote!({
+                            let id = #id;
+                            if #allowed {
+                                #repeater.with_live_scene_handle(|| #model, id, |delegates| delegates.0.as_weak().upgrade()).flatten()
+                            } else {
+                                ::core::option::Option::None
+                            }
+                        })
+                    } else {
+                        quote!(#repeater
+                            .with_scene_handle(|| #model, #id, |delegates| delegates.0.as_weak().upgrade())
+                            .flatten())
+                    }
+                },
+            )
+        } else {
+            quote!(#dynamic_children.get::<#component_type>(#id))
+        };
         Ok(match (*verb, members) {
-            ("remove", []) => quote!(#children.remove(#id)),
+            ("remove", []) => quote!(#dynamic_children.remove(#id)),
             ("move", []) => {
                 let index = arg(1)?;
-                quote!(#children.move_to(#id, #index))
+                quote!(#dynamic_children.move_to(#id, #index))
             }
-            ("is-mounted", []) => quote!(#children.contains(#id)),
-            ("status", []) => quote!(#children.status(#id).to_owned()),
+            ("is-mounted", []) if scene_repeater || scene_loader => quote!((#item).is_some()),
+            ("is-mounted", []) => quote!(#dynamic_children.contains(#id)),
+            ("status", []) => quote!(#dynamic_children.status(#id).to_owned()),
             ("get", [member]) => {
                 let getter = getter("root", member, &value_type(op)?);
                 let fallback = arg(1)?;
-                quote!(#children.get::<#component_type>(#id).map_or_else(|| #fallback, |ui| ui.#getter()))
+                quote!((#item).map_or_else(|| #fallback, |ui| ui.#getter()))
             }
             ("set", [member]) => {
                 let setter = property_method("write", "root", member);
                 let value = arg(1)?;
-                quote!(#children.get::<#component_type>(#id).is_some_and(|ui| {
+                quote!((#item).is_some_and(|ui| {
                     ui.#setter(#value);
                     true
                 }))
@@ -3854,14 +4331,14 @@ impl<'a> Generator<'a> {
                 let callback = callback_method("invoke_cb", "root", member);
                 let has_value = *verb == "call-value";
                 let first = if has_value { 2 } else { 1 };
-                let args = (first..op.operand_count())
+                let args = (first..argument_count)
                     .map(arg)
                     .collect::<Result<Vec<_>, _>>()?;
                 if has_value {
                     let fallback = arg(1)?;
-                    quote!(#children.get::<#component_type>(#id).map_or_else(|| #fallback, |ui| ui.#callback(#(#args),*)))
+                    quote!((#item).map_or_else(|| #fallback, |ui| ui.#callback(#(#args),*)))
                 } else {
-                    quote!(#children.get::<#component_type>(#id).is_some_and(|ui| {
+                    quote!((#item).is_some_and(|ui| {
                         ui.#callback(#(#args),*);
                         true
                     }))
@@ -3929,6 +4406,18 @@ impl<'a> Generator<'a> {
         }
         let value = op.attr("value")?;
         let arg = |i| self.expr_in(self.operand(op, i)?, context);
+        let loader3d_placement = || -> Result<_, String> {
+            let position = arg(1)?;
+            let orientation = arg(2)?;
+            let scale = arg(3)?;
+            let pivot = arg(4)?;
+            Ok(quote!(::xrack_runtime::scene3d::SceneLoaderTransform {
+                position: #position,
+                orientation: #orientation,
+                scale: #scale,
+                pivot: #pivot,
+            }))
+        };
         Ok(match op.name() {
             "xr.literal" => literal(value, value_type(op)?)?,
             "xr.locale" | "xr.format_number" | "xr.parse_number" => {
@@ -4232,8 +4721,11 @@ impl<'a> Generator<'a> {
             "xr.shader_url" => quote!(::std::string::String::from(__xr_scene_effect(#value))),
             "xr.sky_shader_url" => quote!(::std::string::String::from(#value)),
             "xr.particle_shape_url" => quote!(::std::string::String::from(#value)),
-            "xr.texture_url" => {
-                let key = xrack_runtime::scene3d::texture_resource_key(value);
+            "xr.texture_url" | "xr.texture_mip_url" => {
+                let mipmaps =
+                    xrack_syntax::texture_source::TextureMipmaps::from_operation(op.name())
+                        .ok_or("invalid texture URL operation")?;
+                let key = xrack_runtime::scene3d::texture_resource_key(value, mipmaps);
                 quote!(::std::string::String::from(#key))
             }
             "xr.environment_url" => {
@@ -4572,6 +5064,11 @@ impl<'a> Generator<'a> {
                 let source = arg(0)?;
                 quote!(#receiver.__state.__visuals.#slot.status(&#source))
             }
+            "xr.loader_3d_progress" => {
+                let slot = external_loader_slot(owner(op));
+                let source = arg(0)?;
+                quote!(#receiver.__state.__visuals.#slot.progress(&#source))
+            }
             "xr.loader_mounted" => {
                 let slot = loader_slot(owner(op));
                 let selection = arg(0)?;
@@ -4591,12 +5088,68 @@ impl<'a> Generator<'a> {
             "xr.loader_external_scene" => {
                 let slot = external_loader_slot(owner(op));
                 let source = arg(0)?;
-                quote!(#receiver.__state.__visuals.#slot.scene_model(&#source).unwrap_or_default())
+                let method = if self
+                    .elements
+                    .get(owner(op))
+                    .is_some_and(|element| element.item_kind() == Some(ItemKind::Loader3D))
+                {
+                    format_ident!("mounted_scene_model")
+                } else {
+                    format_ident!("scene_model")
+                };
+                quote!(#receiver.__state.__visuals.#slot.#method(&#source).unwrap_or_default())
             }
-            "xr.loader_scene" => {
+            "xr.loader_3d_external_scene" => {
+                let slot = external_loader_slot(owner(op));
+                let source = arg(0)?;
+                let placement = loader3d_placement()?;
+                quote!(#receiver.__state.__visuals.#slot.mounted_scene(&#source)
+                    .map(|(scene, mount)| mount.place_scene(scene, #placement))
+                    .unwrap_or_default())
+            }
+            "xr.repeater_3d_scene" => {
+                let Some((repeat, row)) = self.scene_repeater(owner(op))? else {
+                    return Ok(quote!(::core::default::Default::default()));
+                };
+                let field = repeat_field(repeat.index());
+                let model = self.expr_in(self.operand(row, 0)?, context)?;
+                let factory = self.repeat_delegate_factory_in(repeat, row, None, receiver)?;
+                quote!(#receiver.__state.__visuals.#field.scene_model(
+                    || #model,
+                    #factory,
+                    |delegates| ::xrack_runtime::Component::exported_scene3d(&delegates.0),
+                ))
+            }
+            "xr.loader_scene" | "xr.loader_3d_scene" => {
                 let owner = owner(op);
                 let slot = loader_slot(owner);
                 let selection = arg(0)?;
+                let explicit_placement = op.name() == "xr.loader_3d_scene";
+                let export = if explicit_placement
+                    || self
+                        .elements
+                        .get(owner)
+                        .is_some_and(|element| element.item_kind() == Some(ItemKind::Loader3D))
+                {
+                    let placement = if explicit_placement {
+                        loader3d_placement()?
+                    } else {
+                        quote!(::core::default::Default::default())
+                    };
+                    quote!(|delegates| {
+                        let scene = ::xrack_runtime::Component::exported_scene3d(&delegates.0)?;
+                        Some(
+                            delegates
+                                .0
+                                .__state
+                                .__binding_lifetime
+                                .loader_mount()
+                                .place_scene(scene, #placement),
+                        )
+                    })
+                } else {
+                    quote!(|delegates| ::xrack_runtime::Component::exported_scene3d(&delegates.0))
+                };
                 let cases = self.visuals.repeats.values().filter_map(|repeat| {
                     let (loader, index) = repeat.loader?;
                     if loader != owner {
@@ -4608,7 +5161,7 @@ impl<'a> Generator<'a> {
                         #selection => #receiver.__state.__visuals.#slot.read_mounted::<#storage>(#index)
                             .and_then(|repeater| repeater.with_event_row(
                                 || 1, 0, ::xrack_runtime::ListModel::row_key(&1i64, 0), false,
-                                |delegates| ::xrack_runtime::Component::exported_scene3d(&delegates.0),
+                                #export,
                             ).flatten()),
                     })
                 });
@@ -4912,6 +5465,7 @@ impl<'a> Generator<'a> {
                         self.records,
                         cameras_only,
                         kind == Fragment3D,
+                        kind == Prepare3D,
                     ))
                 };
                 match (kind, args.as_slice()) {
@@ -6614,6 +7168,16 @@ impl<'a> Generator<'a> {
         model: OperationRef<'a>,
         table: Option<OperationRef<'a>>,
     ) -> Result<TokenStream, String> {
+        self.repeat_delegate_factory_in(repeat, model, table, &quote!(self))
+    }
+
+    fn repeat_delegate_factory_in(
+        &self,
+        repeat: &RepeatScope<'_>,
+        model: OperationRef<'a>,
+        table: Option<OperationRef<'a>>,
+        receiver: &TokenStream,
+    ) -> Result<TokenStream, String> {
         if repeat.delegates.is_empty() {
             return Ok(quote!(|_| ()));
         }
@@ -6623,12 +7187,12 @@ impl<'a> Generator<'a> {
             .then(|| quote!(__locale: __locale.clone(),));
         let globals = (!self.globals.is_empty()).then(|| quote!(__globals: __globals.clone(),));
         let init_globals = (!self.globals.is_empty())
-            .then(|| quote!(let __globals = self.__state.__globals.clone();));
+            .then(|| quote!(let __globals = #receiver.__state.__globals.clone();));
         let capture_globals =
             (!self.globals.is_empty()).then(|| quote!(let __globals = __globals.clone();));
         let init_locale = self
             .with_locale
-            .then(|| quote!(let __locale = self.__state.__locale.clone();));
+            .then(|| quote!(let __locale = #receiver.__state.__locale.clone();));
         let capture_locale = self
             .with_locale
             .then(|| quote!(let __locale = __locale.clone();));
@@ -6655,7 +7219,7 @@ impl<'a> Generator<'a> {
         Ok(quote!(|__context| {
             #init_locale
             #init_globals
-            let __parent = ::std::rc::Rc::downgrade(&self.__state);
+            let __parent = ::std::rc::Rc::downgrade(&#receiver.__state);
             (#instances)
         }))
     }
@@ -11084,6 +11648,7 @@ impl<'a> Generator<'a> {
                             self.records,
                             false,
                             false,
+                            false,
                         );
                         quote!(::xrack_runtime::Value::SceneObjects(#objects))
                     }
@@ -11100,7 +11665,7 @@ impl<'a> Generator<'a> {
                 ) => {
                     let ty = operand_type(binding).ok_or("missing texture preload record type")?;
                     let inputs = project_texture_inputs(
-                        &quote!(&(#value)),
+                        &value,
                         self.scene_record_fields(&ty),
                         false,
                         quote!(::core::primitive::usize::MAX),
@@ -11112,6 +11677,11 @@ impl<'a> Generator<'a> {
                 }
                 (Ok(ItemKind::SceneView3D), "environment" | "skybox-source") => {
                     quote!(::xrack_runtime::Value::SceneEnvironment(__xr_environment(&(#value))))
+                }
+                (Ok(ItemKind::SceneView3D), "skybox-texture") => {
+                    quote!(::xrack_runtime::Value::SceneCubemap(
+                        __xr_texture(&(#value)).and_then(::xrack_runtime::scene3d::TextureAsset3D::into_cubemap)
+                    ))
                 }
                 (Ok(ItemKind::SceneView3D), "environment-sky" | "skybox-sky" | "scissor-rect") => {
                     let Some(Type::Record(record)) = operand_type(binding) else {
@@ -11169,7 +11739,7 @@ impl<'a> Generator<'a> {
                                 || quote!(::std::vec::Vec::new()),
                                 |fields| {
                                     project_buffer_inputs(
-                                        &quote!(&__settings.shader_textures),
+                                        &quote!(__settings.shader_textures.clone()),
                                         fields,
                                         false,
                                     )
@@ -11222,6 +11792,17 @@ impl<'a> Generator<'a> {
                     let captures =
                         project_scene_captures(&value, self.scene_record_fields(&ty), self.records);
                     quote!(::xrack_runtime::Value::SceneCaptures(#captures))
+                }
+                (Ok(ItemKind::SceneView3D), "render-models") => {
+                    let Some(Type::Record(record)) = operand_type(binding) else {
+                        return Err("missing viewport model selection record type".to_owned());
+                    };
+                    let fields = self
+                        .records
+                        .get(record.as_ref())
+                        .ok_or("missing viewport model selection record")?;
+                    let selection = project_model_selection(fields, &value, quote!(1.0));
+                    quote!(::xrack_runtime::Value::SceneRenderModels(#selection))
                 }
                 (Ok(ItemKind::SceneView3D), "scene-effects") => {
                     let ty = operand_type(binding).ok_or("missing 3D effect pass list type")?;
@@ -14644,7 +15225,16 @@ impl<'a> Generator<'a> {
         } else {
             (TokenStream::new(), TokenStream::new())
         };
-        let instance_bindings = self.analysis.instances.get(element_key(instance)?);
+        let key = element_key(instance)?;
+        let instance_bindings = self.analysis.instances.get(key);
+        let scene_owner = repeat.and_then(|_| {
+            self.elements.iter().find_map(|(&owner, &element)| {
+                (element.item_kind() == Some(ItemKind::Repeater3D)
+                    && children(element, "xr.instance")
+                        .any(|child| element_key(child).ok() == Some(key)))
+                .then_some(owner)
+            })
+        });
         for input in instance_bindings
             .into_iter()
             .flat_map(|bindings| &bindings.inputs)
@@ -14671,7 +15261,12 @@ impl<'a> Generator<'a> {
                     })
                 }
             } else {
-                let link = self.instance_link_input(self.operand(binding, 0)?, repeat, table)?;
+                let link = self.instance_link_input(
+                    self.operand(binding, 0)?,
+                    repeat,
+                    table,
+                    scene_owner,
+                )?;
                 quote!(::core::option::Option::Some(#link))
             };
             inputs.insert(input.endpoint.clone(), (name, value));
@@ -14842,7 +15437,9 @@ impl<'a> Generator<'a> {
         let mut context = TokenStream::new();
         if let Some(repeat) = repeat {
             let model = value_type(self.operand(repeat, 0)?)?;
-            let item_ty = ty(&model.list_item().unwrap_or(Type::Int));
+            let item_ty = ty(&model
+                .repeat_item(true)
+                .ok_or("invalid repeated callback model")?);
             context.extend(quote!(, __context: &::xrack_runtime::RowContext<#item_ty>));
             for (name, access) in [("item", quote!(item)), ("index", quote!(index))] {
                 let binding = repeat.attr(name)?;
@@ -14931,6 +15528,7 @@ impl<'a> Generator<'a> {
         target: OperationRef<'a>,
         repeat: Option<OperationRef<'a>>,
         table: Option<OperationRef<'a>>,
+        scene_owner: Option<&str>,
     ) -> Result<TokenStream, String> {
         let receiver = quote!(__ui);
         let context = ExpressionContext::new(&receiver);
@@ -15004,11 +15602,20 @@ impl<'a> Generator<'a> {
             } else {
                 quote!(__write_row.update_in(&#model, #update);)
             };
-            (
-                capture,
-                quote!(__read_row.read_from(&#model, #project)),
-                write,
-            )
+            if let Some(owner) = scene_owner {
+                let allowed = self.scene_model_write_allowed(owner, &receiver);
+                (
+                    capture,
+                    quote!(__read_row.read_scene_row(|| #model, #project)),
+                    quote!(if #allowed { #write }),
+                )
+            } else {
+                (
+                    capture,
+                    quote!(__read_row.read_from(&#model, #project)),
+                    write,
+                )
+            }
         };
         Ok(quote!({
             let __read_parent = __parent.clone();
@@ -17027,8 +17634,18 @@ impl<'a> Generator<'a> {
                 );
             });
         }
+        let (prepare_loaders, attach_loaders) = self.scene_loader_registrations(&mut methods)?;
+        render.extend(prepare_loaders);
         let node = self.render(root, &self.visuals, &mut render, &mut 0)?;
+        if !attach_loaders.is_empty() {
+            render.extend(quote! {
+                let mut __xr_root = #node;
+                #attach_loaders
+                let mut #node = __xr_root;
+            });
+        }
         self.bind_button_groups(&groups, &node, &mut render)?;
+        self.append_scene_delegate_commits(&node, &mut render, &mut methods)?;
         if self.with_fonts {
             render.extend(quote! {
                 let mut #node = #node;

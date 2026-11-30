@@ -1,10 +1,13 @@
 //! Distance LOD selection for authored scene subtrees.
 
-use std::sync::{Arc, OnceLock};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, OnceLock},
+};
 
 use super::{
-    LodChoice, LodSceneNodes, LodView, Parent, Pose, SceneGeometry, SceneNode, SceneVisibility,
-    select_lod,
+    CameraEntry, LodChoice, LodSceneNodes, LodView, Parent, Pose, SceneGeometry, SceneNode,
+    SceneVisibility, select_lod,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -17,8 +20,33 @@ struct Scope {
 struct Group {
     origin: [f32; 3],
     bias: f64,
+    camera: Box<str>,
+    local_eye: Option<LodEye>,
+    fade: Option<f64>,
     // Sorted from the coarsest branch to the finest alternate.
     thresholds: Vec<f64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct LodEye {
+    position: [f32; 3],
+    bias: f64,
+}
+
+impl From<&CameraEntry> for LodEye {
+    fn from(entry: &CameraEntry) -> Self {
+        Self {
+            position: entry.pose.eye.into(),
+            bias: entry.pose.lod_bias,
+        }
+    }
+}
+
+/// A composed scene's reference cameras for one independently prepared part.
+#[derive(Debug)]
+pub(super) struct ExternalLodCameras {
+    eyes: Box<[Option<LodEye>]>,
+    uses_view_eye: bool,
 }
 
 #[derive(Debug)]
@@ -27,6 +55,10 @@ pub(super) struct SubtreeLods {
     scopes: Vec<Scope>,
     primary: Box<[Option<u8>]>,
     geometry: OnceLock<Arc<SceneGeometry>>,
+    uses_view_eye: bool,
+    uses_view_fade: bool,
+    has_group_fade: bool,
+    has_external_names: bool,
 }
 
 impl PartialEq for SubtreeLods {
@@ -94,6 +126,9 @@ impl SubtreeLods {
             groups.push(Group {
                 origin: pose.transform.origin.into(),
                 bias: nodes[index].lod_bias,
+                camera: nodes[index].lod_camera.as_str().into(),
+                local_eye: None,
+                fade: nodes[index].lod_fade_distance,
                 thresholds,
             });
         }
@@ -105,6 +140,10 @@ impl SubtreeLods {
             scopes,
             primary: Box::default(),
             geometry: OnceLock::new(),
+            uses_view_eye: true,
+            uses_view_fade: false,
+            has_group_fade: false,
+            has_external_names: false,
         });
         result.primary = result.coverage(&[]).into_boxed_slice();
         Some(result)
@@ -112,6 +151,65 @@ impl SubtreeLods {
 
     pub(super) fn len(&self) -> usize {
         self.groups.len()
+    }
+
+    pub(super) fn resolve_local_cameras(&mut self, cameras: &BTreeMap<Arc<str>, CameraEntry>) {
+        for group in &mut self.groups {
+            group.local_eye = cameras.get(group.camera.as_ref()).map(LodEye::from);
+        }
+        self.uses_view_eye = self.groups.iter().any(|group| group.local_eye.is_none());
+        self.uses_view_fade = self.groups.iter().any(|group| group.fade.is_none());
+        self.has_group_fade = self
+            .groups
+            .iter()
+            .any(|group| group.fade.is_some_and(|width| width > 0.0));
+        self.has_external_names = self
+            .groups
+            .iter()
+            .any(|group| group.local_eye.is_none() && !group.camera.is_empty());
+    }
+
+    pub(super) fn external_cameras<'a>(
+        &self,
+        mut resolve: impl FnMut(&str) -> Option<&'a CameraEntry>,
+    ) -> Option<Arc<ExternalLodCameras>> {
+        if !self.has_external_names {
+            return None;
+        }
+        let mut uses_view_eye = false;
+        let eyes: Box<[_]> = self
+            .groups
+            .iter()
+            .map(|group| {
+                if group.local_eye.is_some() {
+                    return None;
+                }
+                let eye = (!group.camera.is_empty())
+                    .then(|| resolve(&group.camera))
+                    .flatten()
+                    .map(LodEye::from);
+                uses_view_eye |= eye.is_none();
+                eye
+            })
+            .collect();
+        eyes.iter().any(Option::is_some).then(|| {
+            Arc::new(ExternalLodCameras {
+                eyes,
+                uses_view_eye,
+            })
+        })
+    }
+
+    pub(super) fn uses_view_eye(&self, external: Option<&ExternalLodCameras>) -> bool {
+        external.map_or(self.uses_view_eye, |external| external.uses_view_eye)
+    }
+
+    pub(super) fn uses_view_fade(&self) -> bool {
+        self.uses_view_fade
+    }
+
+    pub(super) fn can_fade(&self, view_width: f64) -> bool {
+        self.has_group_fade || self.uses_view_fade && view_width > 0.0
     }
 
     pub(super) fn primary_contains(&self, rank: u16) -> bool {
@@ -136,17 +234,35 @@ impl SubtreeLods {
         })
     }
 
-    pub(super) fn choices<'a>(&'a self, view: &'a LodView) -> impl Iterator<Item = LodChoice> + 'a {
-        self.groups.iter().map(|group| {
-            let Some((eye, fade)) = view.distance else {
+    pub(super) fn choices<'a>(
+        &'a self,
+        view: &'a LodView,
+        external: Option<&'a ExternalLodCameras>,
+    ) -> impl Iterator<Item = LodChoice> + 'a {
+        self.groups.iter().enumerate().map(move |(index, group)| {
+            let reference = group
+                .local_eye
+                .or_else(|| external.and_then(|external| external.eyes[index]));
+            let Some(eye) = reference.or_else(|| {
+                view.eye.map(|position| LodEye {
+                    position,
+                    bias: view.subtree_bias,
+                })
+            }) else {
                 return LodChoice::Single(0);
             };
-            let bias = group.bias * view.subtree_bias;
+            let bias = group.bias * eye.bias;
             if bias <= 0.0 {
                 return LodChoice::Single(0);
             }
-            let [x, y, z] =
-                std::array::from_fn(|axis| f64::from(group.origin[axis]) - f64::from(eye[axis]));
+            let [x, y, z] = std::array::from_fn(|axis| {
+                f64::from(group.origin[axis]) - f64::from(eye.position[axis])
+            });
+            let fade = if view.allow_subtree_fade {
+                group.fade.unwrap_or(view.distance_fade)
+            } else {
+                0.0
+            };
             select_lod(
                 -x.hypot(y).hypot(z) * bias,
                 fade * bias,
@@ -241,6 +357,10 @@ mod tests {
             scopes,
             primary: Box::default(),
             geometry: OnceLock::new(),
+            uses_view_eye: true,
+            uses_view_fade: false,
+            has_group_fade: false,
+            has_external_names: false,
         };
         assert_eq!(
             lods.coverage(&[]),

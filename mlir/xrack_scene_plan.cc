@@ -40,6 +40,10 @@ void clearMarker(Operation *op, StringAttr name) {
     op->removeDiscardableAttr(name);
 }
 
+bool nonvisualSceneComponent(ItemKind kind) {
+  return kind == ItemKind::Loader3D || kind == ItemKind::Repeater3D;
+}
+
 bool passiveElement(ItemKind kind) {
   return llvm::is_contained(
       std::initializer_list{
@@ -114,6 +118,7 @@ struct SceneAnalysis {
                                        "render-extensions",
                                        "render-extension-revision",
                                        "render-overrides",
+                                       "render-models",
                                        "lights",
                                        "ambient-color",
                                        "ambient-intensity",
@@ -166,8 +171,10 @@ struct SceneAnalysis {
                                        "frustum-culling",
                                        "scene-exposure",
                                        "multisampling",
+                                       "multisample-count",
                                        "supersampling",
                                        "skybox-source",
+                                       "skybox-texture",
                                        "skybox-sky",
                                        "skybox-yaw",
                                        "skybox-pitch",
@@ -185,11 +192,13 @@ struct SceneAnalysis {
                                        "fxaa-strength",
                                        "fxaa-search-steps",
                                        "reflection-faces-per-frame",
+                                       "reflection-capture-texels-per-frame",
                                        "reflection-filter-passes-per-frame",
                                        "reflection-filter-texels-per-frame",
                                        "bake-denoise-passes",
                                        "bake-indirect-factor",
                                        "screen-space-reflections",
+                                       "ssr-clip-depth",
                                        "ssr-strength",
                                        "ssr-distance",
                                        "ssr-thickness",
@@ -197,6 +206,9 @@ struct SceneAnalysis {
                                        "ssr-roughness-cutoff",
                                        "ssr-scale",
                                        "screen-space-global-illumination",
+                                       "ssgi-indirect-light-enabled",
+                                       "ssgi-simulated-bounce-enabled",
+                                       "ssgi-simulated-bounce-factor",
                                        "ssgi-strength",
                                        "ssgi-occlusion",
                                        "ssgi-radius",
@@ -237,6 +249,9 @@ struct SceneAnalysis {
                                        "ao-strength",
                                        "ao-distance",
                                        "ao-bias",
+                                       "ao-dither",
+                                       "ao-sample-rate",
+                                       "ao-softness",
                                        "scene-hdr",
                                        "bloom",
                                        "bloom-strength",
@@ -361,7 +376,7 @@ private:
       if (isa<InstanceOp>(op))
         return {};
       auto child = dyn_cast<ElementOp>(op);
-      if (!child)
+      if (!child || nonvisualSceneComponent(child.getItemKind()))
         continue;
       bool layeredViewport =
           window && child.getItemKind() == ItemKind::SceneView3D;
@@ -711,7 +726,8 @@ bool fixedGridChild(ElementOp element, bool allowRow) {
       return false;
     if (kind == ItemKind::Row && isa<ElementOp, InstanceOp>(op)) {
       auto child = dyn_cast<ElementOp>(op);
-      if (!child || !fixedGridChild(child, false))
+      if (!child ||
+          (!nonvisualSceneComponent(child.getItemKind()) && !fixedGridChild(child, false)))
         return false;
     }
   }
@@ -727,8 +743,10 @@ struct PlanStaticGrid : impl::XrPlanStaticGridBase<PlanStaticGrid> {
       if (element.getItemKind() != ItemKind::GridLayout)
         return;
       auto &body = element.getBody().front();
-      auto children = body.getOps<ElementOp>();
-      if (!children.empty() && body.getOps<InstanceOp>().empty() &&
+      auto children = llvm::make_filter_range(body.getOps<ElementOp>(), [](ElementOp child) {
+        return !nonvisualSceneComponent(child.getItemKind());
+      });
+      if (children.begin() != children.end() && body.getOps<InstanceOp>().empty() &&
           llvm::all_of(children, [](ElementOp child) {
             return fixedGridChild(child, true);
           }))
@@ -742,7 +760,7 @@ bool staticValue(Value value, llvm::DenseMap<Value, bool> &known) {
     return found->second;
   auto *definition = value.getDefiningOp();
   bool result =
-      isa_and_nonnull<LiteralOp, ImageUrlOp, MeshUrlOp, MeshLodUrlOp, MeshLightmapUrlOp, MeshLodLightmapUrlOp, TextureUrlOp, ShaderUrlOp, MaterialShaderUrlOp, SkyShaderUrlOp, EnvironmentUrlOp, ImageDimensionOp, NineSliceOp,
+      isa_and_nonnull<LiteralOp, ImageUrlOp, MeshUrlOp, MeshLodUrlOp, MeshLightmapUrlOp, MeshLodLightmapUrlOp, TextureUrlOp, TextureMipUrlOp, ShaderUrlOp, MaterialShaderUrlOp, SkyShaderUrlOp, EnvironmentUrlOp, ImageDimensionOp, NineSliceOp,
                       MarkdownOp, SolidBrushOp, GradientStopOp, LinearGradientOp,
                       RadialGradientOp, MakeFontOp, MakeDateOp, MakeTimeOp,
                       MakeRecordOp>(definition) &&

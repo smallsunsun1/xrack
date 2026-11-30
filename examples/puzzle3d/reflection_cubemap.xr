@@ -1,0 +1,87 @@
+struct MirrorFinish {
+    metalness: float, roughness: float,
+}
+struct ProbeActor {
+    id: string, mesh: string, x: float, y: float, z: float,
+    scale-x: float, scale-y: float, scale-z: float, yaw: float, pitch: float, roll: float,
+    color: color, material: MirrorFinish,
+}
+struct LocalCubemap {
+    position: point3d, box-size: vector3d, texture: string, source: string,
+    parent: string, yaw: float, parallax-correction: bool, capture-size: int,
+    refresh-mode: string,
+}
+struct Capture { name: string }
+struct PreloadedCube { texture: string, enabled: bool }
+
+export component ReflectionCubemapDemo inherits Window {
+    title: "XRack · Authored reflection cubemap";
+    width: 400px; height: 236px; background: #192736;
+    in-out property <float> roughness: 0;
+    in-out property <float> mount-yaw: 0;
+    in-out property <float> probe-yaw: 0;
+    in-out property <bool> parallax: false;
+    in-out property <bool> capture: false;
+    in-out property <bool> preload: false;
+    in-out property <bool> show-sky: false;
+    in-out property <int> mode: 0;
+    in-out property <int> faces-mode: 0;
+    property <string> cube <- root.faces-mode == 1 ? @texture-url("models/cubemap_faces/sky_%p.png")
+        : root.faces-mode == 2 ? @texture-url("models/cubemap_faces/sky_posx.png;models/cubemap_faces/sky_negx.png;models/cubemap_faces/sky_posy.png;models/cubemap_faces/sky_negy.png;models/cubemap_faces/sky_posz.png;models/cubemap_faces/sky_negz.png")
+        : root.faces-mode == 3 ? @texture-url("models/cubemap_faces/sky_posx.png;models/cubemap_faces/sky_negx.png;models/cubemap_faces/sky_posy.png;models/cubemap_faces/sky_negy.png;models/cubemap_faces/sky_posz.hdr;models/cubemap_faces/sky_negz.png")
+        : root.faces-mode == 4 ? @texture-url("models/cubemap_faces/sky_%p.png", generate-mipmaps)
+        : root.faces-mode == 5 ? @texture-url("models/shader-cube.ktx2", generate-mipmaps)
+        : @texture-url("models/shader-cube.ktx2");
+    property <string> hdr: @environment-url("models/direction-cube.ktx");
+    property <ProbeActor> base <- ProbeActor {
+        id: "anchor", mesh: "", x: 0, y: 0, z: 0,
+        scale-x: 1, scale-y: 1, scale-z: 1, yaw: 0, pitch: 0, roll: 0, color: #fff,
+        material: MirrorFinish { metalness: 1, roughness: root.roughness },
+    };
+
+    preload-textures <- [PreloadedCube { texture: root.cube, enabled: root.preload }];
+    SceneView3D {
+        width: 400px; height: 184px; cache-rendering: true;
+        camera-yaw: 0; camera-pitch: 0; camera-distance: 4;
+        ambient-intensity: 0; scene-tone-map: none; scene-background: #263145;
+        environment-skybox <- root.show-sky; skybox-texture <- root.cube;
+        skybox-blur <- root.roughness;
+        model <- [
+            ProbeActor { yaw: root.mount-yaw, ..root.base },
+            ProbeActor { id: "mirror", mesh: "primitive:sphere", ..root.base },
+        ];
+        reflection-probes <- [
+            LocalCubemap {
+                position: Point3D.new(-0.8, 0, 0), box-size: Vector3D.new(6, 6, 3),
+                texture: root.mode == 0 ? root.cube
+                    : root.mode == 1 ? @texture-url("models/channel-swatch.png") : "",
+                source: root.mode == 3 ? "" : root.hdr,
+                parent: "anchor", yaw: root.probe-yaw, parallax-correction: root.parallax,
+                capture-size: 32, refresh-mode: "every-frame",
+            },
+        ];
+        render-overrides <- root.capture ? "disable-internal-passes" : "none";
+        scene-captures: [Capture { name: "mirror-feed" }];
+        scene-color-capture <- root.capture ? "mirror-feed" : "";
+    }
+    turn-button := Button {
+        x: 8px; y: 198px; width: 98px; height: 28px; text: "Turn probe";
+        clicked => { root.mount-yaw = root.mount-yaw >= 270 ? 0 : root.mount-yaw + 90; }
+    }
+    roughness-button := Button {
+        x: 112px; y: 198px; width: 82px; height: 28px;
+        text <- root.roughness == 0 ? "Smooth" : "Rough";
+        clicked => { root.roughness = root.roughness == 0 ? 1 : 0; }
+    }
+    CheckBox { x: 198px; y: 199px; width: 79px; text: "Parallax"; checked <-> root.parallax; }
+    CheckBox { x: 279px; y: 199px; width: 61px; text: "Capture"; checked <-> root.capture; }
+    face-source := Button {
+        x: 344px; y: 198px; width: 50px; height: 28px;
+        text <- root.faces-mode == 0 ? "KTX2" : root.faces-mode == 3 ? "HDR"
+            : root.faces-mode == 4 ? "Mips" : "Faces";
+        clicked => {
+            root.faces-mode = root.faces-mode == 0 ? 1 : root.faces-mode == 1 ? 4
+                : root.faces-mode == 4 ? 3 : 0;
+        }
+    }
+}

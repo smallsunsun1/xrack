@@ -45,6 +45,26 @@ pub struct Module {
     context: Context,
     verified: Cell<bool>,
     visual_cache_plan: bool,
+    _retained_bytecode: Option<Vec<u8>>,
+}
+
+/// An in-process transfer of verified IR to a context on another thread.
+#[doc(hidden)]
+pub struct PreparedModule {
+    bytecode: Vec<u8>,
+    visual_cache_plan: bool,
+}
+
+impl PreparedModule {
+    pub fn open(self) -> Result<Module, String> {
+        let mut module = Module::parse_bytes(&self.bytecode)?;
+        // Only Module::prepare_transfer can produce this value. Its bytecode
+        // represents the already verified IR, including any trusted plans.
+        module.verified.set(true);
+        module.visual_cache_plan = self.visual_cache_plan;
+        module._retained_bytecode = Some(self.bytecode);
+        Ok(module)
+    }
 }
 
 impl fmt::Debug for Module {
@@ -69,6 +89,7 @@ impl Module {
             context,
             verified: Cell::new(false),
             visual_cache_plan: false,
+            _retained_bytecode: None,
         }
     }
 
@@ -77,23 +98,33 @@ impl Module {
         (self.context.0, unsafe { ffi::mlirModuleGetBody(self.raw) })
     }
 
-    /// Parse and verify XR IR without running its optimization pipeline.
-    pub fn parse(source: &str) -> Result<Self, String> {
+    fn parse_bytes(source: &[u8]) -> Result<Self, String> {
         let context = Context::new();
         let raw = capture_diagnostics(&context, || {
-            // The parser borrows source only for the duration of the call.
-            let raw = unsafe { ffi::mlirModuleCreateParse(context.0, string_ref(source)) };
+            // Source may be MLIR bytecode. Its bytes are borrowed by the parser
+            // for the duration of the call.
+            let source = ffi::MlirStringRef {
+                data: source.as_ptr().cast(),
+                length: source.len(),
+            };
+            let raw = unsafe { ffi::mlirModuleCreateParse(context.0, source) };
             if raw.ptr.is_null() {
                 return Err("failed to parse MLIR module");
             }
             Ok(raw)
         })?;
-        let mut module = Self {
+        Ok(Self {
             raw,
             context,
             verified: Cell::new(false),
             visual_cache_plan: false,
-        };
+            _retained_bytecode: None,
+        })
+    }
+
+    /// Parse and verify XR IR without running its optimization pipeline.
+    pub fn parse(source: &str) -> Result<Self, String> {
+        let mut module = Self::parse_bytes(source.as_bytes())?;
         // Convert the legacy textual kind at the module boundary.
         unsafe { ffi::xrackMlirNormalizeElementKinds(module.raw) };
         module.verify()?;
@@ -266,6 +297,7 @@ impl Module {
                 | "xr.mesh_lightmap_url"
                 | "xr.mesh_lod_lightmap_url"
                 | "xr.texture_url"
+                | "xr.texture_mip_url"
                 | "xr.shader_url"
                 | "xr.material_shader_url"
                 | "xr.sky_shader_url"
@@ -276,7 +308,11 @@ impl Module {
             if let Some(attribute) = attribute {
                 let path = op.attr(attribute)?;
                 if !path.is_empty() {
-                    let mapped = map(path)?;
+                    let mapped = if matches!(op.name(), "xr.texture_url" | "xr.texture_mip_url") {
+                        xrack_syntax::texture_source::map_paths(path, &mut map)?
+                    } else {
+                        map(path)?
+                    };
                     if mapped != path {
                         // The consumed module owns the operation and its context.
                         unsafe {
@@ -321,6 +357,26 @@ impl Module {
             Ok(())
         })?;
         Ok(self)
+    }
+
+    /// Serialize verified IR for an in-process handoff. The native context
+    /// and all borrowed operation handles remain on their originating thread.
+    #[doc(hidden)]
+    pub fn prepare_transfer(&self) -> Result<PreparedModule, String> {
+        self.verify()?;
+        let mut bytecode = Vec::new();
+        // The bytecode writer calls the append callback synchronously.
+        unsafe {
+            ffi::mlirOperationWriteBytecode(
+                ffi::mlirModuleGetOperation(self.raw),
+                Some(append_bytes),
+                data(&mut bytecode),
+            );
+        }
+        Ok(PreparedModule {
+            bytecode,
+            visual_cache_plan: self.visual_cache_plan,
+        })
     }
 
     pub fn to_mlir(&self) -> String {

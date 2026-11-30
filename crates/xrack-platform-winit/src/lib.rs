@@ -339,6 +339,7 @@ impl WindowState {
         window: Arc<Window>,
         accessibility: WindowAccessibility,
         graphics: &mut DesktopGraphics,
+        initial_scene: &Node,
         owner: Option<&Window>,
         #[cfg(target_os = "android")] android_app: AndroidApp,
     ) -> Result<Self, String> {
@@ -346,7 +347,7 @@ impl WindowState {
             .instance
             .create_surface(window.clone())
             .map_err(|e| e.to_string())?;
-        let renderer = graphics.renderer(&surface)?;
+        let renderer = graphics.renderer(&surface, initial_scene)?;
         #[cfg(target_os = "ios")]
         let appearance = ios::system_appearance(&window);
         #[cfg(target_os = "android")]
@@ -8371,6 +8372,7 @@ impl<C: Component> HostedWindow for Application<C> {
             window,
             adapter,
             graphics,
+            &self.base_scene,
             owner,
             #[cfg(target_os = "android")]
             event_loop.android_app().clone(),

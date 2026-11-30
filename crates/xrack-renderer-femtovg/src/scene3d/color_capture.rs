@@ -10,8 +10,9 @@ use xrack_runtime::{
     Color, Node, RowKey, Value,
     material_shader::MaterialHooks,
     scene_effect::{
-        CaptureAttachment, CaptureAugment, CaptureInputs, CapturePipelineState, CaptureRead,
-        CaptureRenderables, Captures, Chain, MATERIAL_DATA_ATTACHMENTS, MAX_BUFFERS,
+        CaptureAttachment, CaptureAttachmentBlend, CaptureAugment, CaptureInputs, CaptureModels,
+        CapturePipelineState, CaptureRead, CaptureRenderables, CaptureStencilOp, CaptureSubpass,
+        Captures, Chain, MATERIAL_DATA_ATTACHMENTS, MAX_BUFFERS, viewport_models,
     },
     scene3d::{CaptureMaterial, Mesh3D, MeshDepthDraw, ReflectionSource, SceneCamera, SceneModel},
 };
@@ -23,7 +24,7 @@ use super::{
     custom_effect::{OutputFormats, effect_size, texture_bytes},
     effect_history::{History, Owner},
     environment::SKYBOX_PROPERTIES,
-    extensions::ExtensionVersions,
+    extensions::{self, ExtensionVersions},
     item_textures::{
         ItemTextureVersions, ItemTextureViews, is_published_attachment, material_item_sources,
         published_capture,
@@ -34,7 +35,7 @@ use super::{
     },
     particles::ParticleDraw,
     pipeline::{NAMED_GEOMETRY_ATTACHMENTS, uses_material_prepass},
-    reflection_capture::{CapturedCube, same_inputs},
+    reflection_capture::same_inputs,
     retained_view::Sampling,
     supersampling::{mip_count, mip_extent, mip_views},
 };
@@ -201,9 +202,12 @@ pub(super) struct CaptureInput {
     pub color_format: wgpu::TextureFormat,
     pub mipmaps: bool,
     pub material_data_formats: DataFormats,
-    pub cubes: Vec<Option<u64>>,
+    pub cubes: Vec<((usize, u64), u64)>,
     pub dependencies: Vec<(CaptureRead, u64)>,
     pub composition: CaptureInputs,
+    pub subpasses: Arc<[CaptureSubpass]>,
+    pub models: CaptureModels,
+    pub attachment_blends: Arc<[CaptureAttachmentBlend]>,
     pub override_material: Option<Arc<CaptureMaterial>>,
     pub items: ItemTextureVersions,
     pub augment: Option<CaptureAugment>,
@@ -345,6 +349,9 @@ impl ColorCaptures {
                     cubes: Vec::new(),
                     dependencies: Vec::new(),
                     composition: CaptureInputs::default(),
+                    models: CaptureModels::default(),
+                    subpasses: Arc::default(),
+                    attachment_blends: Arc::default(),
                     override_material: None,
                     augment: None,
                     items: ItemTextureVersions::default(),
@@ -366,6 +373,9 @@ impl ColorCaptures {
             || entry.input.cubes != input.cubes
             || entry.input.dependencies != input.dependencies
             || entry.input.composition != input.composition
+            || entry.input.subpasses != input.subpasses
+            || entry.input.models != input.models
+            || entry.input.attachment_blends != input.attachment_blends
             || entry.input.override_material != input.override_material
             || entry.input.items != input.items
             || input_mask & MATERIAL_DATA_MASK != 0 && entry.input.augment != input.augment
@@ -540,17 +550,75 @@ pub(super) struct CaptureStage {
     pub target: CaptureTarget,
     pub outputs: Vec<CaptureRead>,
     pub composition: CaptureInputs,
+    pub subpasses: Arc<[CaptureSubpass]>,
+    pub models: CaptureModels,
+    pub attachment_blends: Arc<[CaptureAttachmentBlend]>,
     pub override_material: Option<Arc<CaptureMaterial>>,
     pub augment: Option<CaptureAugment>,
     pub effects: Option<Arc<Chain>>,
     pub extensions: Arc<[String]>,
+    pub native_models: bool,
+    native_mrt: bool,
     pub extension_revision: i64,
     pub feeds_viewport: bool,
     reads: Vec<(CaptureRead, usize)>,
     removed_feedback: bool,
 }
 
+pub(super) struct CaptureDrawStage<'a> {
+    pub camera: SceneCamera,
+    pub renderables: CaptureRenderables,
+    pub material: Option<&'a Arc<CaptureMaterial>>,
+    pub pipeline_state: CapturePipelineState,
+    pub attachment_blends: &'a Arc<[CaptureAttachmentBlend]>,
+    pub models: &'a CaptureModels,
+}
+
 impl CaptureStage {
+    pub fn renderable_stages(&self) -> impl Iterator<Item = CaptureDrawStage<'_>> {
+        let target = self.target;
+        std::iter::once(CaptureDrawStage {
+            camera: target.camera,
+            renderables: target.renderables,
+            material: self.override_material.as_ref(),
+            pipeline_state: target.pipeline_state,
+            attachment_blends: &self.attachment_blends,
+            models: &self.models,
+        })
+        .chain(self.subpasses.iter().map(move |stage| {
+            let renderables = if target.geometry {
+                if stage.renderables.includes(false)
+                    && stage.pipeline_state.depth_write != Some(false)
+                {
+                    CaptureRenderables::Opaque
+                } else {
+                    CaptureRenderables::None
+                }
+            } else {
+                stage.renderables
+            };
+            CaptureDrawStage {
+                camera: target.camera.with_layer_mask(stage.layers),
+                renderables,
+                material: stage
+                    .override_material
+                    .as_ref()
+                    .or(self.override_material.as_ref()),
+                pipeline_state: stage.pipeline_state,
+                attachment_blends: &stage.attachment_blends,
+                models: stage.models.as_ref().unwrap_or(&self.models),
+            }
+        }))
+    }
+
+    pub fn draws_materials(&self) -> bool {
+        !self.target.region.is_empty()
+            && (self.native_models
+                || self
+                    .renderable_stages()
+                    .any(|stage| stage.renderables != CaptureRenderables::None))
+    }
+
     pub fn attachments(&self) -> CaptureMask {
         self.outputs
             .iter()
@@ -573,14 +641,19 @@ impl CaptureStage {
         model_sources: &BTreeSet<&str>,
         has_particle_instances: bool,
     ) -> ItemTextureVersions {
-        let draws_materials =
-            self.target.renderables != CaptureRenderables::None && !self.target.region.is_empty();
         ItemTextureVersions::select(items, |name| {
-            draws_materials
-                && self.override_material.as_ref().map_or_else(
-                    || has_particle_instances || model_sources.contains(name),
-                    |style| material_item_sources(style.material()).any(|input| input == name),
-                )
+            !self.target.region.is_empty()
+                && (self.native_models && model_sources.contains(name)
+                    || self.renderable_stages().any(|stage| {
+                        stage.renderables != CaptureRenderables::None
+                            && stage.material.map_or_else(
+                                || has_particle_instances || model_sources.contains(name),
+                                |style| {
+                                    material_item_sources(style.material())
+                                        .any(|input| input == name)
+                                },
+                            )
+                    }))
                 || self
                     .effects
                     .as_ref()
@@ -594,21 +667,30 @@ impl CaptureStage {
     }
 
     fn samples_materials(&self) -> bool {
-        !self.composition.is_empty()
+        self.native_models
+            || !self.composition.is_empty()
             || self
                 .outputs
                 .iter()
                 .any(|output| output.attachment != CaptureAttachment::Depth)
     }
 
-    pub fn inputs(&self, ready: &CaptureViews, items: &ItemTextureViews) -> CaptureViews {
+    pub fn inputs<'a>(
+        &'a self,
+        ready: &CaptureViews,
+        items: &ItemTextureViews,
+        extension_reads: impl Iterator<Item = &'a CaptureRead>,
+    ) -> CaptureViews {
         self.reads
             .iter()
             .filter_map(|(name, _)| Some((name.clone(), ready.get(name)?.clone())))
             .chain(
-                self.composition.iter().filter_map(|read| {
-                    Some((read.clone(), published_capture(items, read)?.clone()))
-                }),
+                self.composition
+                    .iter()
+                    .chain(extension_reads)
+                    .filter_map(|read| {
+                        Some((read.clone(), published_capture(items, read)?.clone()))
+                    }),
             )
             .collect()
     }
@@ -642,6 +724,16 @@ impl CapturePlan {
         let default_augment_slots = augment_texture_slots(device, FULL_MATERIAL_TEXTURES);
         let mut capture_augment_limits = BTreeMap::new();
         let viewport_camera = node.text("camera").unwrap_or_default();
+        let capture_extensions: BTreeMap<_, _> = captures
+            .iter()
+            .filter(|(_, capture)| !capture.render_extensions.is_empty())
+            .filter_map(|(name, capture)| {
+                Some((
+                    name.as_str(),
+                    extensions::capture_extensions(&capture.render_extensions)?,
+                ))
+            })
+            .collect();
         let target_for = |read: &CaptureRead| {
             if is_published_attachment(&read.name, read.attachment) {
                 return None;
@@ -652,8 +744,16 @@ impl CapturePlan {
                 CaptureAttachment::Color | CaptureAttachment::Stencil
             );
             let material_data = read.attachment.material_data_slot().is_some();
+            let native_models = capture_extensions
+                .get(read.name.as_ref())
+                .is_some_and(|extensions| !extensions.geometry.is_empty());
             if read.attachment == CaptureAttachment::Depth
+                && !native_models
                 && feed.pipeline_state.depth_write == Some(false)
+                && feed
+                    .subpasses
+                    .iter()
+                    .all(|pass| pass.pipeline_state.depth_write == Some(false))
             {
                 return None;
             }
@@ -665,8 +765,13 @@ impl CapturePlan {
                         && (material.depth_coverage().is_some()
                             || feed.pipeline_state.depth_write == Some(true))
                 });
+            let subpass_geometry = feed.subpasses.iter().any(|pass| {
+                pass.renderables.includes(false) && pass.pipeline_state.depth_write != Some(false)
+            });
             if geometry
+                && !native_models
                 && !draws_geometry
+                && !subpass_geometry
                 && !(read.attachment == CaptureAttachment::Depth
                     && (feed.depth_clear != 1.0 || feed.inputs.depth.is_some()))
             {
@@ -674,7 +779,9 @@ impl CapturePlan {
             }
             let renderables = if !geometry {
                 feed.renderables
-            } else if draws_geometry {
+            } else if draws_geometry
+                && (feed.subpasses.is_empty() || feed.pipeline_state.depth_write != Some(false))
+            {
                 CaptureRenderables::Opaque
             } else {
                 CaptureRenderables::None
@@ -684,7 +791,9 @@ impl CapturePlan {
                 pipeline_state = CapturePipelineState::default();
             } else if geometry {
                 pipeline_state.blend = None;
-                pipeline_state.blend_constant = None;
+                if feed.attachment_blends.is_empty() {
+                    pipeline_state.blend_constant = None;
+                }
                 pipeline_state.color_write_mask = 15;
             }
             let mut size = effect_size(size, feed.scale);
@@ -707,7 +816,10 @@ impl CapturePlan {
                 material_data,
                 combine_attachments: feed.combine_attachments,
                 pipeline_state,
-                region: if renderables == CaptureRenderables::None {
+                region: if !native_models
+                    && renderables == CaptureRenderables::None
+                    && feed.subpasses.is_empty()
+                {
                     CaptureRegion::Full
                 } else {
                     CaptureRegion::new(feed.raster, size)
@@ -719,7 +831,11 @@ impl CapturePlan {
                 color_format: if geometry {
                     HDR_FORMAT
                 } else {
-                    if renderables == CaptureRenderables::None && feed.inputs.color.is_none() {
+                    if renderables == CaptureRenderables::None
+                        && !native_models
+                        && feed.inputs.color.is_none()
+                        && feed.subpasses.is_empty()
+                    {
                         formats.sampled(feed.color_format)
                     } else {
                         formats.blended(feed.color_format)
@@ -727,8 +843,24 @@ impl CapturePlan {
                 },
                 mipmaps: read.attachment == CaptureAttachment::Color && feed.mipmaps,
                 material_data_formats: if material_data {
-                    feed.material_data_formats
-                        .map(|format| formats.sampled(format))
+                    std::array::from_fn(|index| {
+                        let attachment = MATERIAL_DATA_ATTACHMENTS[index];
+                        let blended = feed
+                            .attachment_blends
+                            .iter()
+                            .chain(
+                                feed.subpasses
+                                    .iter()
+                                    .flat_map(|stage| stage.attachment_blends.iter()),
+                            )
+                            .any(|blend| blend.attachment == attachment && blend.blending());
+                        let requested = feed.material_data_formats[index];
+                        if blended {
+                            formats.blended(requested)
+                        } else {
+                            formats.sampled(requested)
+                        }
+                    })
                 } else {
                     [HDR_FORMAT; MATERIAL_DATA_ATTACHMENTS.len()]
                 },
@@ -753,8 +885,8 @@ impl CapturePlan {
                     model,
                     device,
                     camera,
-                    (false, CaptureRenderables::All, false),
-                    None,
+                    (CaptureRenderables::All, false),
+                    MaterialSourceModels::Viewport,
                     None,
                 )
             });
@@ -767,6 +899,9 @@ impl CapturePlan {
         }
         if let Some(camera) = camera.filter(|_| internal_passes) {
             roots.extend(inputs.depth.filter(|read| depth_matches(read, camera)));
+            extensions::visit_capture_inputs(node.strings("render-extensions"), |_, read| {
+                roots.insert(read.clone());
+            });
         }
         let mut viewport_reads = (!additional.is_empty()
             && captures
@@ -785,14 +920,24 @@ impl CapturePlan {
                 let inputs = &definition.inputs;
                 let color = read.attachment == CaptureAttachment::Color;
                 let effects = color.then(|| definition.effects.clone()).flatten();
-                let extensions = if color {
-                    definition.render_extensions.clone()
-                } else {
-                    Arc::default()
-                };
-                let override_material = (target.renderables != CaptureRenderables::None)
-                    .then(|| definition.override_material.clone())
-                    .flatten();
+                let registered = capture_extensions.get(read.name.as_ref());
+                let extensions = registered
+                    .map(|extensions| {
+                        if color {
+                            &extensions.color
+                        } else {
+                            &extensions.geometry
+                        }
+                    })
+                    .cloned()
+                    .unwrap_or_default();
+                let native_models =
+                    registered.is_some_and(|extensions| !extensions.geometry.is_empty());
+                let subpasses = definition.subpasses.clone();
+                let override_material = (target.renderables != CaptureRenderables::None
+                    || !subpasses.is_empty())
+                .then(|| definition.override_material.clone())
+                .flatten();
                 let augment = target
                     .material_data
                     .then(|| {
@@ -805,12 +950,20 @@ impl CapturePlan {
                             let slots = *capture_augment_limits
                                 .entry(read.name.clone())
                                 .or_insert_with(|| {
+                                    // Shared augment bindings must leave room for subpasses
+                                    // that select different models.
+                                    let all_models = CaptureModels::default();
+                                    let models = if subpasses.is_empty() {
+                                        &definition.models
+                                    } else {
+                                        &all_models
+                                    };
                                     capture_augment_texture_slots(
                                         node,
                                         model,
                                         device,
                                         target,
-                                        override_material.as_ref(),
+                                        (override_material.as_ref(), models),
                                     )
                                 });
                             augment.textures.truncate(slots);
@@ -846,7 +999,24 @@ impl CapturePlan {
                 // cycles. Merging a self-referencing stage with a consumer
                 // could incorrectly turn the consumer's valid read into a loop.
                 // Each named history starts when its own output is first requested.
-                let matching = if composition.is_empty()
+                let matching = if target.geometry && native_models {
+                    // A registered model extension can prepare once for all
+                    // compatible geometry outputs of this same capture.
+                    stages.iter().position(|stage| {
+                        stage.target == target
+                            && stage
+                                .outputs
+                                .first()
+                                .is_some_and(|output| output.name == read.name)
+                            && (!target.material_data
+                                || attachment_limits_match(
+                                    &limits,
+                                    None,
+                                    target.material_data_formats,
+                                    stage.attachments() | (1 << read.attachment.index()),
+                                ))
+                    })
+                } else if composition.is_empty()
                     && override_material.is_none()
                     && extensions.is_empty()
                     && effects
@@ -855,6 +1025,9 @@ impl CapturePlan {
                 {
                     stages.iter().position(|stage| {
                         stage.target == target
+                            && stage.subpasses == subpasses
+                            && stage.models == definition.models
+                            && stage.attachment_blends == definition.attachment_blends
                             && stage.composition.is_empty()
                             && stage.override_material == override_material
                             && stage.augment == augment
@@ -885,11 +1058,16 @@ impl CapturePlan {
                         target,
                         outputs: vec![read],
                         composition,
+                        subpasses,
+                        models: definition.models.clone(),
+                        attachment_blends: definition.attachment_blends.clone(),
                         override_material,
                         augment,
                         effects,
                         extensions,
-                        extension_revision: if color {
+                        native_models,
+                        native_mrt: registered.is_some_and(|extensions| extensions.model_mrt),
+                        extension_revision: if color || native_models {
                             definition.render_extension_revision
                         } else {
                             0
@@ -915,24 +1093,40 @@ impl CapturePlan {
             .collect();
         while let Some(index) = pending.pop_front() {
             let target = stages[index].target;
-            let mut dependencies = if target.region.is_empty() {
-                BTreeSet::new()
-            } else {
-                material_sources(
-                    node,
-                    model,
-                    device,
-                    target.camera,
-                    (
-                        false,
-                        target.renderables,
-                        stages[index].attachments() & MATERIAL_DATA_MASK != 0
-                            && stages[index].augment.is_none(),
-                    ),
-                    stages[index].override_material.as_ref(),
-                    None,
-                )
-            };
+            let mut dependencies = BTreeSet::new();
+            if !target.region.is_empty() {
+                let stage = &stages[index];
+                for draw in stage.renderable_stages() {
+                    dependencies.extend(material_sources(
+                        node,
+                        model,
+                        device,
+                        draw.camera,
+                        (
+                            draw.renderables,
+                            stage.attachments() & MATERIAL_DATA_MASK != 0
+                                && stage.augment.is_none(),
+                        ),
+                        MaterialSourceModels::Capture(draw.material, draw.models),
+                        None,
+                    ));
+                }
+                if stage.native_models && !target.renderables.includes(false) {
+                    dependencies.extend(material_sources(
+                        node,
+                        model,
+                        device,
+                        target.camera,
+                        (
+                            CaptureRenderables::Opaque,
+                            stage.attachments() & MATERIAL_DATA_MASK != 0
+                                && stage.augment.is_none(),
+                        ),
+                        MaterialSourceModels::Capture(None, &stage.models),
+                        None,
+                    ));
+                }
+            }
             if !target.region.is_empty()
                 && let Some(augment) = &stages[index].augment
             {
@@ -941,6 +1135,11 @@ impl CapturePlan {
             dependencies.extend(stages[index].composition.iter().cloned());
             if let Some(effects) = &stages[index].effects {
                 dependencies.extend(effects.capture_sources().cloned());
+            }
+            if !target.region.is_empty() {
+                extensions::visit_capture_inputs(&stages[index].extensions, |_, read| {
+                    dependencies.insert(read.clone());
+                });
             }
             let reads = dependencies
                 .into_iter()
@@ -977,6 +1176,9 @@ impl CapturePlan {
                 && stage.extensions.is_empty()
                 && let Some(previous) = ordered.iter_mut().find(|previous| {
                     previous.target == stage.target
+                        && previous.subpasses == stage.subpasses
+                        && previous.models == stage.models
+                        && previous.attachment_blends == stage.attachment_blends
                         && previous.composition == stage.composition
                         && previous.override_material == stage.override_material
                         && previous.augment == stage.augment
@@ -1038,10 +1240,11 @@ fn combine_capture_stages(
     }
     let eligible = |stage: &CaptureStage| {
         stage.target.combine_attachments
-            && stage.target.renderables == CaptureRenderables::Opaque
+            && (stage.target.renderables == CaptureRenderables::Opaque
+                || stage.target.renderables == CaptureRenderables::None
+                    && (stage.native_mrt || !stage.subpasses.is_empty()))
             && stage.target.pipeline_state.depth_write != Some(false)
-            && stage.override_material.is_none()
-            && stage.extensions.is_empty()
+            && (stage.extensions.is_empty() || stage.native_mrt)
             && !stage.target.region.is_empty()
             && !stage.removed_feedback
     };
@@ -1098,6 +1301,7 @@ fn combine_capture_stages(
         if stage.attachments() & MATERIAL_DATA_MASK != 0 {
             previous_stage.augment = stage.augment;
         }
+        previous_stage.feeds_viewport |= stage.feeds_viewport;
         previous_stage.outputs.append(&mut stage.outputs);
         previous_stage.reads.append(&mut stage.reads);
         previous_stage.reads.sort_unstable_by(|a, b| a.0.cmp(&b.0));
@@ -1159,7 +1363,9 @@ fn can_combine(limits: &wgpu::Limits, color: &CaptureStage, geometry: &CaptureSt
     let color_target = color.target;
     let mut pipeline_state = color_target.pipeline_state;
     pipeline_state.blend = None;
-    pipeline_state.blend_constant = None;
+    if color.attachment_blends.is_empty() {
+        pipeline_state.blend_constant = None;
+    }
     pipeline_state.color_write_mask = 15;
     let geometry_target = CaptureTarget {
         geometry: true,
@@ -1172,6 +1378,11 @@ fn can_combine(limits: &wgpu::Limits, color: &CaptureStage, geometry: &CaptureSt
         ..color_target
     };
     geometry_target == geometry.target
+        && color.native_mrt == geometry.native_mrt
+        && color.subpasses == geometry.subpasses
+        && color.override_material == geometry.override_material
+        && color.models == geometry.models
+        && color.attachment_blends == geometry.attachment_blends
         && (color.attachments() & MATERIAL_DATA_MASK == 0
             || geometry.attachments() & MATERIAL_DATA_MASK == 0
             || color.augment == geometry.augment)
@@ -1243,7 +1454,7 @@ fn capture_augment_texture_slots(
     model: Option<&SceneModel>,
     device: &wgpu::Device,
     target: CaptureTarget,
-    override_material: Option<&Arc<CaptureMaterial>>,
+    (override_material, models): (Option<&Arc<CaptureMaterial>>, &CaptureModels),
 ) -> usize {
     if target.renderables == CaptureRenderables::None || target.region.is_empty() {
         return 0;
@@ -1271,22 +1482,25 @@ fn capture_augment_texture_slots(
             xrack_runtime::scene3d::SceneLodFade::from_node(node),
         )
     });
-    if let Some(geometry) = &geometry {
+    if let Some((model, geometry)) = model.zip(geometry.as_ref()) {
+        let includes = model.capture_model_filter(models);
         for object in geometry
             .objects()
             .iter()
-            .filter(|object| object.layers & target.camera.layer_mask() != 0)
+            .filter(|object| object.layers & target.camera.layer_mask() != 0 && includes(object))
         {
             include_mesh(&object.mesh);
         }
     }
-    if let Some(particles) = ParticleDraw::sample_with_capture_material(
-        node,
-        &target.camera,
-        geometry.as_deref(),
-        target.renderables,
-        None,
-    ) {
+    if models.includes_particles()
+        && let Some(particles) = ParticleDraw::sample_with_capture_material(
+            node,
+            &target.camera,
+            geometry.as_deref(),
+            target.renderables,
+            None,
+        )
+    {
         for mesh in particles.model_meshes() {
             include_mesh(mesh);
         }
@@ -1299,19 +1513,43 @@ fn supports_combined_geometry(
     model: Option<&SceneModel>,
     stage: &CaptureStage,
 ) -> bool {
-    let camera = &stage.target.camera;
-    let state = stage.target.pipeline_state;
+    stage.renderable_stages().enumerate().all(|(index, draw)| {
+        if index != 0 && draw.pipeline_state.depth_write == Some(false) {
+            // The separate geometry run skips this pass entirely. Sharing
+            // depth is equivalent only if the pass leaves stencil unchanged.
+            return draw.renderables == CaptureRenderables::None
+                || draw.pipeline_state.stencil.is_none_or(|stencil| {
+                    stencil.write_mask == 0
+                        || [stencil.fail, stencil.depth_fail, stencil.pass]
+                            == [CaptureStencilOp::Keep; 3]
+                });
+        }
+        if draw.renderables == CaptureRenderables::None && (index != 0 || !stage.native_models) {
+            return true;
+        }
+        (draw.renderables == CaptureRenderables::Opaque || index == 0 && stage.native_mrt)
+            && can_share_depth(node, model, draw)
+    })
+}
+
+fn can_share_depth(node: &Node, model: Option<&SceneModel>, draw: CaptureDrawStage<'_>) -> bool {
+    let camera = &draw.camera;
+    let state = draw.pipeline_state;
     let material_prepass = uses_material_prepass(state);
+    let writes_depth = |material: &xrack_runtime::scene3d::MeshMaterial| {
+        material.transmission_blur().is_none()
+            && (material.depth_coverage().is_some() || state.depth_write == Some(true))
+            && !(material_prepass && material.depth_draw_mode == MeshDepthDraw::OpaquePrepass)
+    };
+    if let Some(style) = draw.material {
+        let material = style.material();
+        return !material.is_blended() && writes_depth(material);
+    }
     let compatible = |mesh: &Mesh3D| {
         mesh.sections()
             .filter_map(|(_, material)| material)
             .filter(|material| !material.is_blended())
-            .all(|material| {
-                material.transmission_blur().is_none()
-                    && (material.depth_coverage().is_some() || state.depth_write == Some(true))
-                    && !(material_prepass
-                        && material.depth_draw_mode == MeshDepthDraw::OpaquePrepass)
-            })
+            .all(writes_depth)
     };
     let geometry = model.map(|model| {
         model.render_geometry(
@@ -1319,24 +1557,36 @@ fn supports_combined_geometry(
             xrack_runtime::scene3d::SceneLodFade::from_node(node),
         )
     });
-    geometry.as_ref().is_none_or(|geometry| {
-        let eye = camera.eye_position();
-        geometry.objects().iter().all(|object| {
-            object.layers & camera.layer_mask() == 0
-                || !object.visible_at_distance(eye)
-                || compatible(&object.mesh)
+    model
+        .zip(geometry.as_ref())
+        .is_none_or(|(model, geometry)| {
+            let includes = model.capture_model_filter(draw.models);
+            let eye = camera.eye_position();
+            geometry.objects().iter().all(|object| {
+                object.layers & camera.layer_mask() == 0
+                    || !includes(object)
+                    || !object.visible_at_distance(eye)
+                    || compatible(&object.mesh)
+            })
         })
-    }) && ParticleDraw::sample_with_capture_material(
-        node,
-        camera,
-        geometry.as_deref(),
-        CaptureRenderables::Opaque,
-        None,
-    )
-    .is_none_or(|draw| {
-        draw.model_meshes_with_fading()
-            .all(|(mesh, fading)| fading || compatible(mesh))
-    })
+        && (!draw.models.includes_particles()
+            || ParticleDraw::sample_with_capture_material(
+                node,
+                camera,
+                geometry.as_deref(),
+                CaptureRenderables::Opaque,
+                None,
+            )
+            .is_none_or(|draw| {
+                draw.model_meshes_with_fading()
+                    .all(|(mesh, fading)| fading || compatible(mesh))
+            }))
+}
+
+pub(super) enum MaterialSourceModels<'a> {
+    Viewport,
+    Capture(Option<&'a Arc<CaptureMaterial>>, &'a CaptureModels),
+    Reflection,
 }
 
 pub(super) fn material_sources(
@@ -1344,14 +1594,20 @@ pub(super) fn material_sources(
     model: Option<&SceneModel>,
     device: &wgpu::Device,
     camera: SceneCamera,
-    (reflecting, renderables, material_data): (bool, CaptureRenderables, bool),
-    override_material: Option<&Arc<CaptureMaterial>>,
+    (renderables, material_data): (CaptureRenderables, bool),
+    source_models: MaterialSourceModels<'_>,
     mut item_names: Option<&mut BTreeSet<String>>,
 ) -> BTreeSet<CaptureRead> {
     let mut sources = BTreeSet::new();
     if renderables == CaptureRenderables::None {
         return sources;
     }
+    let all_models = CaptureModels::default();
+    let (override_material, models) = match source_models {
+        MaterialSourceModels::Capture(material, models) => (material, models),
+        _ => (None, &all_models),
+    };
+    let reflecting = matches!(source_models, MaterialSourceModels::Reflection);
     let effective_filter = if override_material.is_some() {
         CaptureRenderables::All
     } else {
@@ -1404,18 +1660,29 @@ pub(super) fn material_sources(
             &camera,
             xrack_runtime::scene3d::SceneLodFade::from_node(node),
         );
-        match override_material {
-            Some(material) => {
-                geometry.with_capture_material(camera.layer_mask(), renderables, material)
-            }
-            None => geometry,
-        }
+        geometry.for_capture(
+            model,
+            camera.layer_mask(),
+            renderables,
+            override_material,
+            models,
+        )
     });
     if let Some(geometry) = &geometry {
         let objects = geometry.objects();
         let eye = camera.eye_position();
-        let candidates = objects.iter().enumerate().filter(|(_, object)| {
+        let selection = if matches!(source_models, MaterialSourceModels::Viewport) {
+            model
+                .zip(viewport_models(node))
+                .and_then(|(model, models)| geometry.model_visibility(model, models))
+        } else {
+            None
+        };
+        let candidates = objects.iter().enumerate().filter(|(index, object)| {
             object.layers & camera.layer_mask() != 0
+                && selection
+                    .as_ref()
+                    .is_none_or(|mask| mask.contains(*index as u32))
                 && object.visible_at_distance(eye)
                 && (!reflecting || object.casts_reflections)
                 && matches!(&object.mesh, Mesh3D::Imported(data) if uses_textures(data))
@@ -1436,13 +1703,15 @@ pub(super) fn material_sources(
             }
         }
     }
-    if let Some(particles) = ParticleDraw::sample_with_capture_material(
-        node,
-        &camera,
-        geometry.as_deref(),
-        renderables,
-        override_material,
-    ) {
+    if models.includes_particles()
+        && let Some(particles) = ParticleDraw::sample_with_capture_material(
+            node,
+            &camera,
+            geometry.as_deref(),
+            renderables,
+            override_material,
+        )
+    {
         for (mesh, fading) in particles.model_meshes_with_fading() {
             collect(mesh, fading);
         }
@@ -1600,6 +1869,9 @@ pub(super) fn capture_scene(view: &Node, background: Color, static_probes: bool)
         "ao-strength",
         "ao-distance",
         "ao-bias",
+        "ao-dither",
+        "ao-sample-rate",
+        "ao-softness",
         "fog-color",
         "fog-near",
         "fog-far",
@@ -1631,7 +1903,7 @@ pub(super) fn capture_scene(view: &Node, background: Color, static_probes: bool)
             probes
                 .iter()
                 .filter(|probe| {
-                    !static_probes || matches!(probe.source, ReflectionSource::Panorama(_))
+                    !static_probes || !matches!(probe.source, ReflectionSource::Scene(_))
                 })
                 .cloned()
                 .map(|probe| probe.with_debug_view(false))
@@ -1649,11 +1921,4 @@ pub(super) fn capture_scene(view: &Node, background: Color, static_probes: bool)
         .properties
         .insert("scene-background", Value::Color(background));
     scene
-}
-
-pub(super) fn cube_revisions(cubes: &[Option<CapturedCube>]) -> Vec<Option<u64>> {
-    cubes
-        .iter()
-        .map(|cube| cube.as_ref().map(|cube| cube.revision))
-        .collect()
 }

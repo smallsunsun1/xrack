@@ -141,18 +141,22 @@ impl Program {
         model: &xrack_runtime::RecordList,
         renderables: bool,
     ) -> std::sync::Arc<xrack_runtime::scene3d::SceneModel> {
-        self.prepare_scene_variant(model, renderables, false)
+        self.prepare_scene_variant(
+            model,
+            renderables,
+            xrack_runtime::scene3d::ScenePreparation::Geometry,
+        )
     }
 
     fn prepare_scene_variant(
         &self,
         model: &xrack_runtime::RecordList,
         renderables: bool,
-        retain_fragment: bool,
+        preparation: xrack_runtime::scene3d::ScenePreparation,
     ) -> std::sync::Arc<xrack_runtime::scene3d::SceneModel> {
         let imported = |key: &str| self.scene_assets.meshes.get(key).cloned();
         if renderables {
-            self.scene_projections.record_objects(
+            self.scene_projections.record_objects_as(
                 model,
                 imported,
                 (
@@ -164,7 +168,7 @@ impl Program {
                     xrack_runtime::scene3d::SceneTextFonts::System,
                     xrack_runtime::scene3d::SceneTextFonts::Loaded,
                 ),
-                retain_fragment,
+                preparation,
             )
         } else {
             self.scene_projections.record_cameras(model, imported)
@@ -269,6 +273,17 @@ impl Program {
         assets: Option<&[PathBuf]>,
         debugger: Option<Rc<debugger::Debugger>>,
     ) -> Result<(Self, BTreeSet<PathBuf>)> {
+        let resources =
+            Self::resolve_file_resources(module, filename, translations.as_ref(), assets)?;
+        Self::load_resolved_resources(module, filename, translations, resources, debugger)
+    }
+
+    fn resolve_file_resources(
+        module: &xrack_mlir::Module,
+        filename: &Path,
+        translations: Option<&EmbeddedTranslations>,
+        assets: Option<&[PathBuf]>,
+    ) -> Result<xrack_resources::ResolvedAssets> {
         module.verify().map_err(Error::Invalid)?;
         let assets =
             xrack_resources::resolve_assets(module, filename, assets).map_err(Error::Invalid)?;
@@ -276,10 +291,20 @@ impl Program {
             module,
             xrack_resources::ResourceImages::Embedded(&assets.images),
             assets.fonts.iter().map(Vec::as_slice),
-            translations.as_ref().map(EmbeddedTranslations::sources),
+            translations.map(EmbeddedTranslations::sources),
             false,
         )
         .map_err(Error::Invalid)?;
+        Ok(assets)
+    }
+
+    fn load_resolved_resources(
+        module: &xrack_mlir::Module,
+        filename: &Path,
+        translations: Option<EmbeddedTranslations>,
+        assets: xrack_resources::ResolvedAssets,
+        debugger: Option<Rc<debugger::Debugger>>,
+    ) -> Result<(Self, BTreeSet<PathBuf>)> {
         let translations = translations
             .map(|catalog| TranslationCatalog::from_owned(&catalog.default, catalog.locales))
             .transpose()
@@ -542,8 +567,10 @@ enum Expression {
     LoaderMounted(String, Expr),
     Dynamic(String, Vec<String>, Vec<Expr>),
     LoaderExternalStatus(String, Expr),
-    LoaderExternalScene(String, Expr),
-    LoaderScene(String, Expr),
+    LoaderExternalScene(String, Expr, Option<[Expr; 4]>),
+    LoaderScene(String, Expr, Option<[Expr; 4]>),
+    Loader3DProgress(String, Expr),
+    Repeater3DScene(String),
     StackRead(String, xrack_mlir::StackRead),
     SplitResizing(String),
     TableRead(String, xrack_mlir::TableRead),
@@ -826,6 +853,9 @@ struct Element {
     commands: Vec<Element>,
     native_dialogs: Vec<Element>,
     mesh_loaders: Vec<Element>,
+    scene_repeaters: Vec<Element>,
+    scene_loaders: Vec<Element>,
+    has_scene_loaders: bool,
     secondary_windows: Vec<Element>,
 }
 
@@ -849,6 +879,7 @@ struct RecordCombo {
 
 struct Repeat {
     loader: Option<(String, usize)>,
+    scene_repeater: Option<String>,
     model: Expr,
     item: String,
     index: Option<String>,

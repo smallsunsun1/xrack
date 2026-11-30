@@ -473,6 +473,28 @@ rust_binary(
 
 exports_files(["content_layers.xr"], visibility = ["//tests:__pkg__"])
 
+exports_files(["probe_background.xr"], visibility = ["//tests:__pkg__"])
+
+xr_ui_library(
+    name = "probe_background_ui",
+    src = "probe_background.xr",
+    assets = [
+        "models/probe-sphere.gltf",
+        "models/studio.hdr",
+    ],
+    visibility = ["//tests:__pkg__"],
+)
+
+rust_binary(
+    name = "play_probe_background",
+    srcs = ["play_probe_background.rs"],
+    edition = "2024",
+    deps = [
+        ":probe_background_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
 xr_ui_library(
     name = "content_layers_ui",
     src = "content_layers.xr",
@@ -2088,7 +2110,12 @@ exports_files(["skybox.xr", "models/skybox-cross.hdr"], visibility = ["//tests:_
 xr_ui_library(
     name = "skybox_ui",
     src = "skybox.xr",
-    assets = ["models/studio.hdr", "models/skybox-cross.hdr"],
+    assets = [
+        "models/channel-swatch.png",
+        "models/shader-cube.ktx2",
+        "models/skybox-cross.hdr",
+        "models/studio.hdr",
+    ],
     visibility = ["//tests:__pkg__"],
 )
 
@@ -2695,6 +2722,48 @@ exports_files(["subtree_lod_particles.xr"], visibility = ["//tests:__pkg__"])
 
 exports_files(["subtree_lod_fog.xr"], visibility = ["//tests:__pkg__"])
 
+exports_files(["subtree_lod_probes.xr"], visibility = ["//tests:__pkg__"])
+
+exports_files(["subtree_lod_camera.xr"], visibility = ["//tests:__pkg__"])
+
+xr_ui_library(
+    name = "subtree_lod_camera_ui",
+    src = "subtree_lod_camera.xr",
+    assets = ["models/camera-rig.gltf"],
+    visibility = ["//tests:__pkg__"],
+)
+
+rust_binary(
+    name = "play_subtree_lod_camera",
+    srcs = ["play_subtree_lod_camera.rs"],
+    edition = "2024",
+    deps = [
+        ":subtree_lod_camera_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+xr_ui_library(
+    name = "subtree_lod_probes_ui",
+    src = "subtree_lod_probes.xr",
+    assets = [
+        "models/probe-sphere.gltf",
+        "models/punctual-rig.gltf",
+        "models/studio.hdr",
+    ],
+    visibility = ["//tests:__pkg__"],
+)
+
+rust_binary(
+    name = "play_subtree_lod_probes",
+    srcs = ["play_subtree_lod_probes.rs"],
+    edition = "2024",
+    deps = [
+        ":subtree_lod_probes_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
 xr_ui_library(
     name = "subtree_lod_fog_ui",
     src = "subtree_lod_fog.xr",
@@ -2801,6 +2870,42 @@ rust_binary(
     edition = "2024",
     deps = [
         ":cube_environment_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+CUBEMAP_FACE_ASSETS = [
+    "models/cubemap_faces/sky_negx.png",
+    "models/cubemap_faces/sky_negy.png",
+    "models/cubemap_faces/sky_negz.png",
+    "models/cubemap_faces/sky_posx.png",
+    "models/cubemap_faces/sky_posy.png",
+    "models/cubemap_faces/sky_posz.hdr",
+    "models/cubemap_faces/sky_posz.png",
+]
+
+exports_files(
+    ["reflection_cubemap.xr"] + CUBEMAP_FACE_ASSETS,
+    visibility = ["//tests:__pkg__"],
+)
+
+xr_ui_library(
+    name = "reflection_cubemap_ui",
+    src = "reflection_cubemap.xr",
+    assets = [
+        "models/channel-swatch.png",
+        "models/direction-cube.ktx",
+        "models/shader-cube.ktx2",
+    ] + CUBEMAP_FACE_ASSETS,
+    visibility = ["//tests:__pkg__"],
+)
+
+rust_binary(
+    name = "play_reflection_cubemap",
+    srcs = ["play_reflection_cubemap.rs"],
+    edition = "2024",
+    deps = [
+        ":reflection_cubemap_ui",
         "//crates/xrack-platform-winit:xrack_platform_winit",
     ],
 )
@@ -3840,4 +3945,137 @@ xr_ui_library(
     name = "loader_subscene_ui",
     src = "loader_subscene.xr",
     visibility = ["//tests:__pkg__"],
+)
+
+exports_files(["repeater3d.xr"], visibility = ["//tests:__pkg__"])
+
+xr_ui_library(
+    name = "repeater3d_ui",
+    src = "repeater3d.xr",
+    visibility = ["//tests:__pkg__"],
+)
+
+rust_binary(
+    name = "play_repeater3d",
+    srcs = ["play_repeater3d.rs"],
+    edition = "2024",
+    deps = [
+        ":repeater3d_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+exports_files(["loader3d.xr"], visibility = ["//tests:__pkg__"])
+
+xr_ui_library(
+    name = "loader3d_ui",
+    src = "loader3d.xr",
+    visibility = ["//tests:__pkg__"],
+)
+
+rust_binary(
+    name = "play_loader3d",
+    srcs = ["play_loader3d.rs"],
+    edition = "2024",
+    deps = [
+        ":loader3d_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+exports_files(["instance_repeater.xr"], visibility = ["//tests:__pkg__"])
+
+xr_ui_library(
+    name = "instance_repeater_ui",
+    src = "instance_repeater.xr",
+    visibility = ["//tests:__pkg__"],
+)
+
+rust_binary(
+    name = "play_instance_repeater",
+    srcs = ["play_instance_repeater.rs"],
+    edition = "2024",
+    deps = [
+        ":instance_repeater_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+exports_files(["capture_subpasses.xr"], visibility = ["//tests:__pkg__"])
+
+xr_ui_library(
+    name = "capture_subpasses_ui",
+    src = "capture_subpasses.xr",
+    visibility = ["//tests:__pkg__"],
+)
+
+rust_binary(
+    name = "play_capture_subpasses",
+    srcs = ["play_capture_subpasses.rs"],
+    edition = "2024",
+    deps = [
+        ":capture_subpasses_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+exports_files(
+    ["capture_attachment_blends.xr", "effects/capture_attachment_blends.wgsl"],
+    visibility = ["//tests:__pkg__"],
+)
+
+xr_ui_library(
+    name = "capture_attachment_blends_ui",
+    src = "capture_attachment_blends.xr",
+    assets = ["effects/capture_attachment_blends.wgsl"],
+    visibility = ["//tests:__pkg__"],
+)
+
+rust_binary(
+    name = "play_capture_attachment_blends",
+    srcs = ["play_capture_attachment_blends.rs"],
+    edition = "2024",
+    deps = [
+        ":capture_attachment_blends_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+exports_files(
+    ["capture_model_outline.xr"],
+    visibility = ["//tests:__pkg__"],
+)
+
+exports_files(
+    [
+        "effects/native_capture_replay.wgsl",
+        "native_capture_replay.xr",
+    ],
+    visibility = ["//tests:__pkg__"],
+)
+
+xr_ui_library(
+    name = "capture_model_outline_ui",
+    src = "capture_model_outline.xr",
+    visibility = ["//tests:__pkg__"],
+)
+
+xr_ui_library(
+    name = "native_capture_replay_ui",
+    src = "native_capture_replay.xr",
+    assets = ["effects/native_capture_replay.wgsl"],
+    visibility = ["//tests:__pkg__"],
+)
+
+rust_binary(
+    name = "play_capture_model_outline",
+    srcs = ["play_capture_model_outline.rs"],
+    edition = "2024",
+    deps = [
+        ":capture_model_outline_ui",
+        ":native_capture_replay_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+        "//crates/xrack-renderer-femtovg:xrack_renderer_femtovg",
+        "//crates/xrack-runtime:xrack_runtime",
+    ],
 )

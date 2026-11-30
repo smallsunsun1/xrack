@@ -124,6 +124,7 @@ impl ModelBlendBuffers {
                 pose,
                 frame,
                 mesh: Arc::new(MeshBuffers {
+                    label: "Posed particle mesh",
                     vertices: create("XRack model particles posed vertices", bytes),
                     tangents: rest.tangents.as_ref().map(|buffer| {
                         create("XRack model particles posed tangents", buffer.size())

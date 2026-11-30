@@ -24,7 +24,7 @@ pub(crate) fn verify_element_interfaces(module: &Module) -> Result<(), String> {
                 let name = if matches!(name, LOADER_SELECTED | LOADER_SOURCE | LOADER_ASYNC)
                     && child.name() == "xr.property"
                     && child.attribute("visibility") == Some("private")
-                    && (op.item_kind() == Some(ItemKind::Loader)
+                    && (op.item_kind().is_some_and(ItemKind::is_component_loader)
                         || op.name() == "xr.component"
                             && op
                                 .children()
@@ -56,7 +56,7 @@ pub(crate) fn verify_element_interfaces(module: &Module) -> Result<(), String> {
             let mut bindings = BTreeSet::new();
             for child in op.children() {
                 match child.name() {
-                    "xr.handler" => verify_handler(kind, child)?,
+                    "xr.handler" => verify_handler(op, kind, child)?,
                     "xr.bind" | "xr.control_link" | "xr.row_link" => {
                         bindings.insert(child.attr("name")?);
                         if let Some(message) =
@@ -85,7 +85,8 @@ pub(crate) fn verify_element_interfaces(module: &Module) -> Result<(), String> {
                 "xr.element" | "xr.instance" => verify(
                     child,
                     op.name() == "xr.component",
-                    child.name() == "xr.instance" && op.item_kind() == Some(ItemKind::Loader),
+                    child.name() == "xr.instance"
+                        && op.item_kind().is_some_and(ItemKind::is_component_loader),
                 )?,
                 "xr.callback" => {
                     verify_parameters(child)?;
@@ -181,7 +182,10 @@ pub(crate) fn verify_element_interfaces(module: &Module) -> Result<(), String> {
                 ) && name == "preload-textures"
                     && matches!(actual, Type::RecordList(_))
                 || kind == ItemKind::SceneView3D
-                    && matches!(name, "environment-sky" | "skybox-sky" | "scissor-rect")
+                    && matches!(
+                        name,
+                        "environment-sky" | "skybox-sky" | "scissor-rect" | "render-models"
+                    )
                     && matches!(actual, Type::Record(_))
                 || kind == ItemKind::SceneView3D
                     && matches!(
@@ -228,7 +232,11 @@ pub(crate) fn verify_element_interfaces(module: &Module) -> Result<(), String> {
         Ok(params)
     }
 
-    fn verify_handler(kind: ItemKind, handler: OperationRef<'_>) -> Result<(), String> {
+    fn verify_handler(
+        element: OperationRef<'_>,
+        kind: ItemKind,
+        handler: OperationRef<'_>,
+    ) -> Result<(), String> {
         let name = handler.attr("name")?;
         if !item_builtin_event(kind, name) {
             return Err(at(handler, &format!("unknown event `{kind}.{name}`")));
@@ -241,8 +249,19 @@ pub(crate) fn verify_element_interfaces(module: &Module) -> Result<(), String> {
                 "value-selected"
             )
         ) {
-            let expected = item_event_parameters(kind, name, None, handler.span())
-                .map_err(|error| at(handler, &error.message))?;
+            let delegate_types;
+            let expected = if kind == ItemKind::Repeater3D {
+                let delegate = element
+                    .children()
+                    .find(|child| child.name() == "xr.instance")
+                    .ok_or_else(|| at(handler, "missing Repeater3D delegate"))?;
+                delegate_types =
+                    xrack_syntax::builtins::scene_repeater_event_types(delegate.attr("component")?);
+                delegate_types.as_slice()
+            } else {
+                item_event_parameters(kind, name, None, handler.span())
+                    .map_err(|error| at(handler, &error.message))?
+            };
             if !params.iter().map(|param| &param.ty).eq(expected) {
                 let types: Vec<_> = expected.iter().map(Type::name).collect();
                 return Err(at(
@@ -1102,6 +1121,8 @@ pub fn scene_children(op: OperationRef<'_>) -> impl Iterator<Item = OperationRef
                         | ItemKind::FrameAnimation
                         | ItemKind::SoundEffect
                         | ItemKind::MeshLoader3D
+                        | ItemKind::Repeater3D
+                        | ItemKind::Loader3D
                         | ItemKind::SecondaryWindow
                         | ItemKind::DayCell
                         | ItemKind::SplitHandle
@@ -1408,6 +1429,7 @@ pub fn visual_cache_operand(
                 | "xr.mesh_lightmap_url"
                 | "xr.mesh_lod_lightmap_url"
                 | "xr.texture_url"
+                | "xr.texture_mip_url"
                 | "xr.shader_url"
                 | "xr.material_shader_url"
                 | "xr.sky_shader_url"

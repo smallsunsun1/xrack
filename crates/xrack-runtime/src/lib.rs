@@ -12,7 +12,6 @@ mod controls;
 mod diagnostics;
 mod host;
 mod input;
-mod physics3d;
 mod scene;
 #[doc(hidden)]
 pub mod scene3d;
@@ -27,7 +26,7 @@ use controls::{
     button_group, calendar, color_picker, combo, double_spin, font_picker, picker, range, split,
     stack, time_picker, tumbler,
 };
-use diagnostics::{inspection, render_stats, ui_log};
+use diagnostics::{inspection, ui_log};
 use host::{
     child_window, event_loop, external_loader, image_animation, image_asset, loader, media,
     native_dialog, timer, window_status,
@@ -145,7 +144,8 @@ pub use event_loop::{EventLoopError, WeakComponent, invoke_from_event_loop};
 pub use event_loop::{EventLoopRegistration, event_loop_is_current_thread};
 #[doc(hidden)]
 pub use external_loader::{
-    ExternalComponent, ExternalLoader, ExternalSource, LoadedExternal, register_external_loader,
+    ExternalComponent, ExternalFactory, ExternalLoader, ExternalSource, LoadedExternal,
+    register_external_loader,
 };
 #[doc(hidden)]
 pub use focus::{ButtonAnimationDelivery, ButtonAnimations};
@@ -177,9 +177,10 @@ pub use input_pattern::input_pattern_accepts;
 #[doc(hidden)]
 pub use inspection::{
     DeviceAllocatorStats, InspectionInput, PresentationFeedback, PresentedFrame, RecordedAction,
-    SceneResourceStats, ViewportCommandStats, ViewportGpuFrame, ViewportGpuPass, ViewportGpuStats,
-    ViewportParticleEmitterStats, ViewportParticleStats, ViewportRenderStats, ViewportRenderWork,
-    ViewportStatistics, WindowInspector,
+    SceneResourceStats, ViewportAssetUse, ViewportCommandStats, ViewportGpuFrame, ViewportGpuPass,
+    ViewportGpuStats, ViewportMeshUse, ViewportParticleEmitterStats, ViewportParticleStats,
+    ViewportPassCommandStats, ViewportPassKind, ViewportRenderStats, ViewportRenderWork,
+    ViewportStatistics, ViewportTextureUse, WindowInspector,
 };
 pub use keyboard::{EventResult, KeyEvent, KeyModifiers, KeyPhase, WheelEvent};
 pub use list::{ListMetrics, RowKey};
@@ -202,8 +203,8 @@ pub use list_sections::{
 pub use loader::LoaderItem;
 #[doc(hidden)]
 pub use loader::{
-    LoaderBuild, LoaderChild, LoaderFrame, LoaderMount, LoaderSlot, dispatch_loader_events,
-    finish_loader_frame, loader_candidate_scene,
+    LoaderBuild, LoaderChild, LoaderFrame, LoaderMount, LoaderSlot, SceneLoaderRegistration,
+    dispatch_loader_events, finish_loader_frame, loader_candidate_scene,
 };
 pub use localization::LocaleContext;
 #[doc(hidden)]
@@ -226,12 +227,6 @@ pub use native_dialog::{
     NativeDialogRegistration, NativeDialogResult, NativeDialogSlot,
 };
 #[doc(hidden)]
-pub use physics3d::{
-    PhysicsBodySpec, PhysicsCollider3D, PhysicsContact3D, PhysicsDebugLines, PhysicsDebugVertex,
-    PhysicsHit3D, PhysicsJointSpec, PhysicsQueryFilter3D, PhysicsShape3D, PhysicsShapeSpec,
-    PhysicsWorld3D,
-};
-#[doc(hidden)]
 pub use pointer::FIRST_SCENE_TOUCH_FINGER_ID;
 pub use pointer::{
     PointerButton, PointerButtons, PointerEvent, PointerEventKind, PointerHandle, TouchPoint,
@@ -250,9 +245,6 @@ pub use range::{
     try_prepare_range_view,
 };
 pub use record::{RecordList, RecordRowValidator, RecordValue};
-pub use render_stats::RenderStats3D;
-#[doc(hidden)]
-pub use render_stats::RenderStats3DData;
 pub use repeat::{Repeater, repeat_scene, static_repeat_scene};
 #[doc(hidden)]
 pub use row_heights::{RowHeightOverrides, RowHeightProjection, RowHeights};
@@ -269,10 +261,21 @@ pub use scene_plan::{
 };
 pub use scene_tracking::{SceneChanges, SceneIndex, SceneNodeId};
 pub use scene3d::bounds::SceneBounds3D as Bounds3D;
+#[doc(hidden)]
+pub use scene3d::hierarchy::delegate_events::{SceneDelegateCommit, SceneDelegateEvent};
 pub use scene3d::mesh::loader::{
     MeshLoader3D, mesh_loader_deadline, poll_mesh_loaders, register_mesh_importer,
 };
 pub use scene3d::mesh::nodes::MeshNode3D;
+#[doc(hidden)]
+pub use scene3d::physics::{
+    PhysicsBodySpec, PhysicsCollider3D, PhysicsContact3D, PhysicsDebugLines, PhysicsDebugVertex,
+    PhysicsHit3D, PhysicsJointSpec, PhysicsQueryFilter3D, PhysicsShape3D, PhysicsShapeSpec,
+    PhysicsWorld3D,
+};
+pub use scene3d::render_stats::RenderStats3D;
+#[doc(hidden)]
+pub use scene3d::render_stats::RenderStats3DData;
 pub use scene3d::rotation::{Quaternion3D, RotationTrack3D};
 pub use scene3d::{
     Hit3D, Instance3D, InstanceTable3D, MeshAsset3D, Point3D, ProjectedPoint3D, TextureData2D,
@@ -1735,6 +1738,8 @@ pub enum Value {
     SceneLights(Arc<scene3d::SceneLightModel>),
     SceneEnvironment(Option<Arc<scene3d::EnvironmentProbe>>),
     #[doc(hidden)]
+    SceneCubemap(Option<Arc<scene3d::CubeTexture3D>>),
+    #[doc(hidden)]
     SceneSky(Arc<scene3d::SkyProgram>),
     SceneReflections(Arc<[scene3d::ReflectionProbe]>),
     #[doc(hidden)]
@@ -1744,6 +1749,8 @@ pub enum Value {
     SceneEffects(Arc<scene3d::effect::Chain>),
     ScenePreloadTextures(Arc<scene3d::effect::PreloadTextures>),
     SceneCaptures(Arc<scene3d::effect::Captures>),
+    #[doc(hidden)]
+    SceneRenderModels(scene3d::effect::CaptureModels),
     #[doc(hidden)]
     SceneParticleEmitters(Arc<[scene3d::ParticleEmitter]>),
     #[doc(hidden)]
@@ -2147,6 +2154,8 @@ pub struct NodeMetadata {
     swipe_preview_handle: Option<ItemBinding<SwipePreviewHandle>>,
     loader_mount: Option<loader::LoaderMountTarget>,
     loader_frame: Option<LoaderFrame>,
+    scene_delegate_commits: Option<Rc<Vec<SceneDelegateCommit>>>,
+    scene_loader_frames: Option<Rc<Vec<LoaderFrame>>>,
     external_component: Option<ExternalComponent>,
     #[doc(hidden)]
     pub swipe_preview: Option<Box<SwipePreview>>,
@@ -2880,6 +2889,7 @@ impl Node {
                 | "render-mode"
                 | "render-format"
                 | "render-overrides"
+                | "render-models"
                 | "texture-source"
                 | "texture-mipmaps"
                 | "lights"
@@ -2924,6 +2934,7 @@ impl Node {
                 | "environment"
                 | "environment-sky"
                 | "skybox-source"
+                | "skybox-texture"
                 | "skybox-sky"
                 | "skybox-yaw"
                 | "skybox-pitch"
@@ -2938,9 +2949,11 @@ impl Node {
                 | "environment-skybox"
                 | "frustum-culling"
                 | "multisampling"
+                | "multisample-count"
                 | "supersampling"
                 | "progressive-aa"
                 | "reflection-faces-per-frame"
+                | "reflection-capture-texels-per-frame"
                 | "reflection-filter-passes-per-frame"
                 | "reflection-filter-texels-per-frame"
                 | "bake-denoise-passes"
@@ -2949,6 +2962,7 @@ impl Node {
                 | "temporal-aa-mode"
                 | "temporal-aa-strength"
                 | "screen-space-reflections"
+                | "ssr-clip-depth"
                 | "ssr-strength"
                 | "ssr-distance"
                 | "ssr-thickness"
@@ -2956,6 +2970,9 @@ impl Node {
                 | "ssr-roughness-cutoff"
                 | "ssr-scale"
                 | "screen-space-global-illumination"
+                | "ssgi-indirect-light-enabled"
+                | "ssgi-simulated-bounce-enabled"
+                | "ssgi-simulated-bounce-factor"
                 | "ssgi-strength"
                 | "ssgi-occlusion"
                 | "ssgi-radius"
@@ -2986,6 +3003,9 @@ impl Node {
                 | "ao-strength"
                 | "ao-distance"
                 | "ao-bias"
+                | "ao-dither"
+                | "ao-sample-rate"
+                | "ao-softness"
                 | "particle-emitters"
                 | "particle-affectors"
                 | "particle-time"
@@ -3387,6 +3407,37 @@ impl Node {
         let data = self.data_mut();
         data.id = None;
         data.owned_id = id;
+    }
+
+    #[doc(hidden)]
+    pub fn push_scene_delegate_commit(&mut self, commit: SceneDelegateCommit) {
+        Rc::make_mut(
+            self.data_mut()
+                .scene_delegate_commits
+                .get_or_insert_with(Rc::default),
+        )
+        .push(commit);
+    }
+
+    pub(crate) fn scene_delegate_commits(&self) -> &[SceneDelegateCommit] {
+        self.scene_delegate_commits
+            .as_deref()
+            .map_or(&[], Vec::as_slice)
+    }
+
+    pub(crate) fn push_scene_loader_frame(&mut self, frame: LoaderFrame) {
+        Rc::make_mut(
+            self.data_mut()
+                .scene_loader_frames
+                .get_or_insert_with(Rc::default),
+        )
+        .push(frame);
+    }
+
+    pub(crate) fn scene_loader_frames(&self) -> &[LoaderFrame] {
+        self.scene_loader_frames
+            .as_deref()
+            .map_or(&[], Vec::as_slice)
     }
 
     #[doc(hidden)]

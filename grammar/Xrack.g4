@@ -73,7 +73,7 @@ recordValue: identifier ':' expression;
 imageUrl: '@image-url' '(' STRING (',' imageSlice)? ')';
 meshUrl: '@mesh-url' '(' STRING (',' identifier)* ')';
 environmentUrl: '@environment-url' '(' STRING ')';
-textureUrl: '@texture-url' '(' STRING ')';
+textureUrl: '@texture-url' '(' STRING (',' identifier)* ')';
 shaderUrl: '@shader-url' '(' STRING ')';
 materialShaderUrl: '@material-shader-url' '(' STRING ')';
 skyShaderUrl: '@sky-shader-url' '(' STRING ')';

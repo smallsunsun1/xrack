@@ -428,6 +428,28 @@ impl SceneVisibility {
             }
         }
     }
+
+    #[doc(hidden)]
+    pub fn union(a: &std::sync::Arc<Self>, b: &std::sync::Arc<Self>) -> std::sync::Arc<Self> {
+        match (&a.mask, &b.mask) {
+            (Mask::All, _) | (_, Mask::None) => a.clone(),
+            (_, Mask::All) | (Mask::None, _) => b.clone(),
+            (Mask::Mixed(a_words), Mask::Mixed(b_words)) => {
+                let words: Box<[_]> = a_words.iter().zip(b_words).map(|(&a, &b)| a | b).collect();
+                let visible = words.iter().map(|word| word.count_ones() as usize).sum();
+                if visible == a.visible {
+                    a.clone()
+                } else if visible == b.visible {
+                    b.clone()
+                } else {
+                    std::sync::Arc::new(Self {
+                        visible,
+                        mask: Mask::Mixed(words),
+                    })
+                }
+            }
+        }
+    }
     pub fn all(count: usize) -> Self {
         Self {
             visible: count,

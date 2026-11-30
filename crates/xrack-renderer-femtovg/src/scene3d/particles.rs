@@ -17,6 +17,7 @@ use xrack_runtime::{
     },
 };
 
+use super::multisampling::SampleCount;
 use super::{
     append_floats, buffer,
     lighting::{LightBuffers, LightSet},
@@ -962,7 +963,8 @@ pub(super) struct ParticlePipelines {
     shaders: [[[[Option<wgpu::ShaderModule>; 6]; 32]; 3]; 4],
     variants: HashMap<
         (
-            [bool; 20],
+            [bool; 19],
+            SampleCount,
             Composite,
             CapturePipelineState,
             super::wireframe::RasterMode,
@@ -1512,7 +1514,7 @@ impl ParticlePipelines {
         }
         let wireframe = output.raster == super::wireframe::RasterMode::ShaderLine;
         let linked_samples = linked.map(|_| {
-            super::linked_transparency::LinkedSamples::from_multisampling(output.multisampling)
+            super::linked_transparency::LinkedSamples::from_multisampling(output.multisampling())
         });
         let shader_slot =
             usize::from(wireframe) + linked_samples.map_or(0, |samples| 2 + 2 * samples.slot());
@@ -1620,7 +1622,6 @@ fn particle_irradiance(world: vec3<f32>) -> vec3<f32> {
                     mesh,
                     affectors.is_some(),
                     trail,
-                    output.multisampling,
                     output.hdr && !weighted,
                     output.stenciled,
                     output.reverse_depth,
@@ -1635,6 +1636,7 @@ fn particle_irradiance(world: vec3<f32>) -> vec3<f32> {
                     follow.is_some(),
                     mesh_targets,
                 ],
+                output.sample_count,
                 composite,
                 super::pipeline::fixed_state(output.pipeline_state),
                 output.raster,

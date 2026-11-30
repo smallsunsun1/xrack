@@ -1128,6 +1128,25 @@ fn viewport_statistics_json(report: &xrack_runtime::ViewportStatistics) -> serde
                 "outputSize": view.output_size, "rasterSize": view.raster_size,
                 "samples": view.samples, "cpuRecordMicros": view.cpu_record_micros,
                 "commandsComplete": view.commands.complete,
+                "commandPassesTruncated": view.command_passes_truncated,
+                "commandPasses": view.command_passes.iter().map(|pass| json!({
+                    "name": pass.name, "kind": pass.kind.name(), "count": pass.count(),
+                    "complete": pass.commands.complete,
+                    "drawCalls": pass.commands.draw_calls,
+                    "drawVertexReferences": pass.commands.draw_vertex_references,
+                    "computeDispatches": pass.commands.compute_dispatches,
+                })).collect::<Vec<_>>(),
+                "assets": {
+                    "truncated": view.assets.truncated,
+                    "meshes": view.assets.meshes.iter().map(|mesh| json!({
+                        "label": mesh.label, "vertexBytes": mesh.vertex_bytes,
+                        "indexBytes": mesh.index_bytes, "draws": mesh.draws,
+                    })).collect::<Vec<_>>(),
+                    "textures": view.assets.textures.iter().map(|texture| json!({
+                        "format": texture.format, "extent": texture.extent, "mipLevels": texture.mip_levels,
+                        "bytes": texture.bytes, "bindings": texture.bindings,
+                    })).collect::<Vec<_>>(),
+                },
                 "linkedWorkingBytes": view.linked_working_bytes,
                 "particles": view.particles.as_ref().map(|work| json!({
                     "budget": work.budget, "candidates": work.candidates, "submitted": work.submitted,

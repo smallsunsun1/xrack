@@ -476,6 +476,20 @@
           }
         },
         {
+          "match": "(@texture-url)(\\s*\\(\\s*)(\"(?:[^\"\\\\]|\\\\.)*\")(\\s*,\\s*)(generate-mipmaps)(?=\\s*\\))",
+          "captures": {
+            "1": {
+              "name": "support.function.builtin.xrack"
+            },
+            "3": {
+              "name": "string.quoted.double.xrack"
+            },
+            "5": {
+              "name": "keyword.other.xrack"
+            }
+          }
+        },
+        {
           "name": "support.function.xrack",
           "match": "@(?:image-url|mesh-url|texture-url|environment-url|shader-url|material-shader-url|sky-shader-url|instance-table-url|particle-shape-url|markdown|tr|linear-gradient|radial-gradient|children|slot)(?![A-Za-z_0-9-])"
         },
@@ -555,7 +569,7 @@
         },
         {
           "name": "support.type.xrack",
-          "match": "(?<![A-Za-z_0-9.-])(?:TumblerOption|PathView|PathViewOption|SelectionStartHandle|SelectionEndHandle|StackLayout|StackItem|CustomRender|SceneView3D|MeshLoader3D|FrameAnimation)(?=\\s*\\{)"
+          "match": "(?<![A-Za-z_0-9.-])(?:TumblerOption|PathView|PathViewOption|SelectionStartHandle|SelectionEndHandle|StackLayout|StackItem|CustomRender|SceneView3D|MeshLoader3D|Loader3D|Repeater3D|FrameAnimation)(?=\\s*\\{)"
         },
         {
           "name": "entity.name.type.xrack",

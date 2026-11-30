@@ -1,10 +1,16 @@
 //! Preconditioned equirectangular scene lighting shared by AOT and the interpreter.
 use std::{io::Read, sync::Arc};
 
+use nalgebra::{Matrix3, Vector3};
+
 use crate::{
-    Node, RecordList, Value, VecModel,
+    Color, Node, RecordList, Value, VecModel,
+    scene3d::hierarchy::{
+        MAX_NODES, SceneGeometry, SceneModel, SceneNodeAttachment, SceneTransform,
+    },
+    scene3d::mesh::animation::matrix_orientation,
     scene3d::sky::{SkyProgram, SkySettings},
-    scene3d::{Point3D, Vector3D},
+    scene3d::{CubeTexture3D, Point3D, TextureAsset3D, Vector3D},
 };
 
 pub fn environment_resource_key(url: &str) -> String {
@@ -234,21 +240,23 @@ pub struct ReflectionCapture {
 #[derive(Clone, Debug, PartialEq)]
 pub enum ReflectionSource {
     Panorama(Arc<EnvironmentProbe>),
+    Cubemap(Arc<CubeTexture3D>),
     Scene(ReflectionCapture),
 }
 
 impl ReflectionSource {
     #[doc(hidden)]
     pub fn resolve(
-        key: &str,
-        size: i64,
-        refresh: &str,
-        revision: i64,
-        slicing: &str,
-        load: impl FnOnce(&str) -> Option<Arc<EnvironmentProbe>>,
+        (texture, panorama): (&str, &str),
+        (size, refresh, revision, slicing): (i64, &str, i64, &str),
+        load_environment: impl FnOnce(&str) -> Option<Arc<EnvironmentProbe>>,
+        load_texture: impl FnOnce(&str) -> Option<TextureAsset3D>,
     ) -> Option<Self> {
-        if !key.is_empty() {
-            return load(key).map(Self::Panorama);
+        if !texture.is_empty() {
+            return load_texture(texture)?.into_cubemap().map(Self::Cubemap);
+        }
+        if !panorama.is_empty() {
+            return load_environment(panorama).map(Self::Panorama);
         }
         let refresh = match refresh {
             "first-frame" => ReflectionRefresh::FirstFrame,
@@ -263,7 +271,7 @@ impl ReflectionSource {
             _ => return None,
         };
         Some(Self::Scene(ReflectionCapture {
-            size: size.clamp(32, 256) as u32,
+            size: size.clamp(32, 2048) as u32,
             refresh,
             revision,
             slicing,
@@ -271,7 +279,7 @@ impl ReflectionSource {
     }
 }
 
-/// An authored HDR reflection source with a world-space influence box.
+/// An authored HDR reflection source and its influence box.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReflectionProbe {
     pub source: ReflectionSource,
@@ -283,6 +291,11 @@ pub struct ReflectionProbe {
     pub parallax: bool,
     pub debug_view: bool,
     pub layers: u64,
+    pub clear_color: Option<Color>,
+    pub capture_skybox: bool,
+    parent: Option<Arc<SceneNodeAttachment>>,
+    placement: Option<SceneTransform>,
+    index: usize,
 }
 
 impl ReflectionProbe {
@@ -322,7 +335,98 @@ impl ReflectionProbe {
             parallax,
             debug_view: false,
             layers: crate::scene3d::MAIN_LAYER,
+            clear_color: None,
+            capture_skybox: true,
+            parent: None,
+            placement: None,
+            index: 0,
         })
+    }
+
+    #[doc(hidden)]
+    pub fn with_parent(mut self, parent: String, node: String) -> Self {
+        self.parent = SceneNodeAttachment::new(parent, node);
+        self
+    }
+
+    #[doc(hidden)]
+    pub fn has_parent(&self) -> bool {
+        self.parent.is_some()
+    }
+
+    #[doc(hidden)]
+    pub fn index(&self) -> usize {
+        self.index
+    }
+
+    fn placed(
+        &self,
+        model: Option<&SceneModel>,
+        selection: Option<&SceneGeometry>,
+    ) -> Option<Self> {
+        let Some(parent) = &self.parent else {
+            return Some(self.clone());
+        };
+        let placement = parent.transform_for_view(model, selection)?;
+        let position = placement.origin + placement.linear * Vector3::from(self.position);
+        if !position.iter().all(|value| value.is_finite()) {
+            return None;
+        }
+        Some(Self {
+            position: position.into(),
+            placement: Some(placement),
+            parent: None,
+            ..self.clone()
+        })
+    }
+
+    #[doc(hidden)]
+    pub fn box_from_world(&self) -> Option<[[f32; 4]; 3]> {
+        let placement = self.placement?;
+        Some(std::array::from_fn(|axis| {
+            [
+                placement.inverse[(axis, 0)],
+                placement.inverse[(axis, 1)],
+                placement.inverse[(axis, 2)],
+                placement.origin[axis],
+            ]
+        }))
+    }
+
+    #[doc(hidden)]
+    pub fn world_from_box(&self) -> [[f32; 4]; 3] {
+        self.placement.map_or(
+            [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+            ],
+            SceneTransform::rows,
+        )
+    }
+
+    #[doc(hidden)]
+    pub fn sampling_rows(&self) -> [[f32; 3]; 3] {
+        let rows = self.orientation.rows();
+        if !matches!(self.source, ReflectionSource::Scene(_))
+            && let Some(placement) = self.placement
+            && let Some(rotation) = matrix_orientation(placement.matrix())
+        {
+            let basis = Matrix3::from_fn(|row, column| rows[row][column])
+                * rotation.to_rotation_matrix().inverse().matrix();
+            return std::array::from_fn(|row| std::array::from_fn(|column| basis[(row, column)]));
+        }
+        rows
+    }
+
+    #[doc(hidden)]
+    pub fn same_influence(&self, other: &Self) -> bool {
+        self.index == other.index
+            && self.position == other.position
+            && self.min == other.min
+            && self.max == other.max
+            && self.layers == other.layers
+            && self.placement == other.placement
     }
 
     #[doc(hidden)]
@@ -334,6 +438,20 @@ impl ReflectionProbe {
     #[doc(hidden)]
     pub fn with_debug_view(mut self, debug_view: bool) -> Self {
         self.debug_view = debug_view;
+        self
+    }
+
+    #[doc(hidden)]
+    pub fn with_capture_background(
+        mut self,
+        clear_color: Option<Color>,
+        capture_skybox: bool,
+    ) -> Self {
+        if matches!(self.source, ReflectionSource::Scene(_)) {
+            // Cube samples are radiance. The target always has an opaque background.
+            self.clear_color = clear_color.map(|color| Color(color.0 | 0xff));
+            self.capture_skybox = capture_skybox;
+        }
         self
     }
 
@@ -354,9 +472,13 @@ impl ReflectionProbe {
             .iter()
             .enumerate()
             .filter_map(|(index, probe)| {
-                if probe.layers & layers == 0
-                    || !(0..3).all(|i| (probe.min[i]..=probe.max[i]).contains(&point[i]))
-                {
+                if probe.layers & layers == 0 {
+                    return None;
+                }
+                let local = probe.placement.map_or(point, |placement| {
+                    (placement.inverse * (Vector3::from(point) - placement.origin)).into()
+                });
+                if !(0..3).all(|i| (probe.min[i]..=probe.max[i]).contains(&local[i])) {
                     return None;
                 }
                 let distance = probe
@@ -372,13 +494,40 @@ impl ReflectionProbe {
     }
 }
 
+/// Resolve only the active probes, preserving their authored indexes for cubemap reuse.
+#[doc(hidden)]
+pub fn reflections_for_view(
+    probes: &Arc<[ReflectionProbe]>,
+    model: Option<&SceneModel>,
+    selection: Option<&SceneGeometry>,
+    layers: u64,
+) -> Arc<[ReflectionProbe]> {
+    if probes.len() <= MAX_REFLECTION_PROBES
+        && probes
+            .iter()
+            .all(|probe| !probe.has_parent() && probe.layers & layers != 0)
+    {
+        return probes.clone();
+    }
+    probes
+        .iter()
+        .filter(|probe| probe.layers & layers != 0)
+        .filter_map(|probe| probe.placed(model, selection))
+        .take(MAX_REFLECTION_PROBES)
+        .collect()
+}
+
 #[doc(hidden)]
 pub fn model_reflections<T: Clone + 'static>(
     model: &VecModel<T>,
     project: impl Fn(T) -> Option<ReflectionProbe>,
 ) -> Arc<[ReflectionProbe]> {
-    (0..model.len().min(MAX_REFLECTION_PROBES))
-        .filter_map(|index| project(model.row(index)?))
+    (0..model.len().min(MAX_NODES))
+        .filter_map(|index| {
+            let mut probe = project(model.row(index)?)?;
+            probe.index = index;
+            Some(probe)
+        })
         .collect()
 }
 
@@ -386,6 +535,7 @@ pub fn model_reflections<T: Clone + 'static>(
 pub fn record_reflections(
     list: &RecordList,
     environment: impl Fn(&str) -> Option<Arc<EnvironmentProbe>>,
+    texture: impl Fn(&str) -> Option<TextureAsset3D>,
 ) -> Arc<[ReflectionProbe]> {
     model_reflections(list.model(), |row| {
         if row.field("visible") == Some(&Value::Bool(false)) {
@@ -415,12 +565,15 @@ pub fn record_reflections(
         };
         ReflectionProbe::prepare(
             ReflectionSource::resolve(
-                text("source"),
-                integer("capture-size", 128),
-                text("refresh-mode"),
-                integer("capture-revision", 0),
-                text("time-slicing"),
+                (text("texture"), text("source")),
+                (
+                    integer("capture-size", 128),
+                    text("refresh-mode"),
+                    integer("capture-revision", 0),
+                    text("time-slicing"),
+                ),
                 &environment,
+                &texture,
             )?,
             *position,
             *size,
@@ -430,6 +583,17 @@ pub fn record_reflections(
             row.field("parallax-correction") == Some(&Value::Bool(true)),
         )
         .map(|probe| probe.with_debug_view(row.field("debug-view") == Some(&Value::Bool(true))))
+        .map(|probe| probe.with_parent(text("parent").into(), text("parent-node").into()))
+        .map(|probe| {
+            let clear = match row.field("clear-color") {
+                Some(Value::Color(color)) => Some(*color),
+                _ => None,
+            };
+            probe.with_capture_background(
+                clear,
+                row.field("capture-skybox") != Some(&Value::Bool(false)),
+            )
+        })
         .map(|probe| match row.field("layers") {
             Some(Value::Int(layers)) => probe.with_layers(*layers as u64),
             _ => probe,

@@ -11,6 +11,13 @@ pub enum TextureAsset3D {
 }
 
 impl TextureAsset3D {
+    pub fn into_cubemap(self) -> Option<Arc<CubeTexture3D>> {
+        match self {
+            Self::Cubemap(cube) => Some(cube),
+            Self::Image(_) => None,
+        }
+    }
+
     pub fn into_image(self) -> Option<Arc<MeshImage>> {
         match self {
             Self::Image(image) => Some(image),
@@ -28,7 +35,8 @@ pub struct CubeTexture3D {
 }
 
 impl CubeTexture3D {
-    const MAX_FACE_PIXELS: u32 = (8 * 1024 * 1024) / 6;
+    #[doc(hidden)]
+    pub const MAX_FACE_PIXELS: u32 = (8 * 1024 * 1024) / 6;
 
     fn byte_len(side: u32, levels: u32) -> Option<usize> {
         if side.checked_mul(side)? > Self::MAX_FACE_PIXELS

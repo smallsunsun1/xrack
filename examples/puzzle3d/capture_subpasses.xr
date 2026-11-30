@@ -1,0 +1,101 @@
+struct PassMaterial { enabled: bool, unlit: bool, base-color: color, alpha-mode: string }
+struct PassModel {
+    id: string, mesh: string, x: float, y: float, z: float,
+    scale-x: float, scale-y: float, scale-z: float, yaw: float, pitch: float, roll: float,
+    layers: int, color: color, camera-kind: string, camera-height: float, material: PassMaterial,
+}
+struct PassStencil {
+    enabled: bool, reference: int, write-mask: int, compare: string, pass: string,
+}
+struct PassPipeline { depth-compare: string, depth-write: bool, stencil: PassStencil }
+struct Segment {
+    layers: int, renderables: string, pipeline-state: PassPipeline,
+    override-material: PassMaterial,
+}
+struct PassCapture {
+    name: string, renderables: string, background: color,
+    combine-attachments: bool, subpasses: [Segment],
+}
+
+export component CaptureSubpassesDemo inherits Window {
+    title: "XRack · Shared capture attachments";
+    width: 160px;
+    height: 158px;
+    background: #202936;
+    in-out property <bool> ignore-depth: false;
+    in-out property <bool> reverse-order: false;
+    in-out property <bool> inspect-depth: false;
+    in-out property <bool> combine: false;
+    in-out property <bool> write-overlay-stencil: false;
+    in-out property <bool> transparent-overlay: false;
+    private property <PassModel> default-model: PassModel {
+        id: "", mesh: "primitive:rectangle", x: 0, y: 0, z: 0,
+        scale-x: 2, scale-y: 2, scale-z: 1, yaw: 0, pitch: 0, roll: 0,
+        layers: 1, color: #ffe7e4, camera-kind: "", camera-height: 4,
+        material: PassMaterial { enabled: true, unlit: true, base-color: #fff, alpha-mode: "opaque" },
+    };
+    private property <Segment> near-pass: Segment {
+        layers: 1, renderables: "opaque",
+        override-material: PassMaterial { enabled: true, unlit: true, base-color: #f04a43, alpha-mode: "opaque" },
+        pipeline-state: PassPipeline {
+            depth-compare: "less", depth-write: true,
+            stencil: PassStencil { enabled: true, reference: 3, write-mask: 255, compare: "always", pass: "replace" },
+        },
+    };
+    private property <Segment> far-pass <- Segment {
+        layers: 2, renderables: root.transparent-overlay ? "transparent" : "opaque",
+        override-material: PassMaterial { enabled: false, unlit: true, base-color: #fff, alpha-mode: "opaque" },
+        pipeline-state: PassPipeline {
+            depth-compare: root.ignore-depth ? "always" : "less", depth-write: false,
+            stencil: PassStencil {
+                enabled: true, reference: 3, compare: "equal",
+                write-mask: root.write-overlay-stencil ? 255 : 0,
+                pass: root.write-overlay-stencil ? "zero" : "keep",
+            },
+        },
+    };
+    view := SceneView3D {
+        width: 160px;
+        height: 120px;
+        camera: "eye";
+        layer-mask <- root.inspect-depth ? 4 : 0;
+        scene-tone-map: none;
+        scene-background: #202936;
+        model <- [
+            PassModel { id: "eye", mesh: "", z: 8, camera-kind: "orthographic", ..root.default-model },
+            PassModel { id: "near", x: -0.5, z: 0.6, color: #f04a43, ..root.default-model },
+            PassModel {
+                id: "far", x: 0.65, z: -0.6, layers: 2,
+                color: root.transparent-overlay ? #378afd80 : #378afd,
+                material: PassMaterial {
+                    alpha-mode: root.transparent-overlay ? "blend" : "opaque",
+                    ..root.default-model.material
+                },
+                ..root.default-model
+            },
+            PassModel { id: "depth-consumer", x: 0.75, layers: 4, color: #37d374, ..root.default-model },
+        ];
+        scene-captures <- [PassCapture {
+            name: "stack", renderables: "none", background: #243548,
+            combine-attachments: root.combine,
+            subpasses: root.reverse-order ? [root.far-pass, root.near-pass] : [root.near-pass, root.far-pass],
+        }];
+        scene-color-capture: "stack";
+        scene-depth-capture <- root.inspect-depth ? "stack" : "";
+    }
+    depth-toggle := Button {
+        x: 5px; y: 125px; width: 48px; height: 27px;
+        text: "深度";
+        clicked => { root.ignore-depth = !root.ignore-depth; }
+    }
+    order-toggle := Button {
+        x: 56px; y: 125px; width: 48px; height: 27px;
+        text: "顺序";
+        clicked => { root.reverse-order = !root.reverse-order; }
+    }
+    merge-toggle := Button {
+        x: 107px; y: 125px; width: 48px; height: 27px;
+        text <- root.combine ? "合并" : "分开";
+        clicked => { root.inspect-depth = true; root.combine = !root.combine; }
+    }
+}

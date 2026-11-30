@@ -451,8 +451,16 @@ impl PartialEq for MeshTexture {
     }
 }
 
-pub fn texture_resource_key(path: &str) -> String {
-    format!("texture:{path}")
+pub fn texture_resource_key(
+    path: &str,
+    mipmaps: xrack_syntax::texture_source::TextureMipmaps,
+) -> String {
+    use xrack_syntax::texture_source::TextureMipmaps;
+    let prefix = match mipmaps {
+        TextureMipmaps::Authored => "texture:",
+        TextureMipmaps::Generate => "texture-mipmapped:",
+    };
+    format!("{prefix}{path}")
 }
 
 /// Material sampler and UV parameters in authored coordinates.

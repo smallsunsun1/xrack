@@ -11,6 +11,16 @@ use std::{
 
 static NEXT_MODEL: AtomicU64 = AtomicU64::new(1);
 
+#[expect(
+    clippy::expect_used,
+    reason = "model IDs must stay unique even if the counter reaches its limit"
+)]
+pub(crate) fn next_model_id() -> u64 {
+    NEXT_MODEL
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+        .expect("model identity exhausted")
+}
+
 enum RowValue<T> {
     Owned(T),
     Snapshot(Rc<T>),
@@ -72,17 +82,31 @@ impl<T: Clone> Entry<T> {
 
 #[derive(Default)]
 struct RowSignals {
-    signals: BTreeMap<usize, ChangeSignal>,
+    positions: TrackedRows<usize>,
+    keys: Option<Box<TrackedRows<u64>>>,
+}
+
+struct TrackedRows<Key> {
+    signals: BTreeMap<Key, ChangeSignal>,
     next_prune: usize,
 }
 
-impl RowSignals {
-    fn track(&mut self, index: usize) {
-        if self.signals.len() >= self.next_prune && !self.signals.contains_key(&index) {
+impl<Key> Default for TrackedRows<Key> {
+    fn default() -> Self {
+        Self {
+            signals: BTreeMap::new(),
+            next_prune: 0,
+        }
+    }
+}
+
+impl<Key: Ord> TrackedRows<Key> {
+    fn track(&mut self, key: Key) {
+        if self.signals.len() >= self.next_prune && !self.signals.contains_key(&key) {
             self.signals.retain(|_, signal| signal.has_observers());
             self.next_prune = (self.signals.len() * 2).max(64);
         }
-        self.signals.entry(index).or_default().track();
+        self.signals.entry(key).or_default().track();
     }
 }
 
@@ -218,14 +242,8 @@ impl<T> Clone for VecModel<T> {
 }
 
 impl<T> From<Vec<T>> for VecModel<T> {
-    #[expect(
-        clippy::expect_used,
-        reason = "model IDs must stay unique even if the counter reaches its limit"
-    )]
     fn from(rows: Vec<T>) -> Self {
-        let id = NEXT_MODEL
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
-            .expect("model identity exhausted");
+        let id = next_model_id();
         let next_row = rows.len() as u64;
         Self(Rc::new(ModelData {
             id,
@@ -435,6 +453,15 @@ impl<T> VecModel<T> {
     }
 
     fn row_changed(&self, id: u64, value: Option<&T>) {
+        if let Some(keys) = &mut self.0.row_signals.borrow_mut().keys {
+            if value.is_none() {
+                if let Some(signal) = keys.signals.remove(&id) {
+                    signal.notify();
+                }
+            } else if let Some(signal) = keys.signals.get(&id) {
+                signal.notify();
+            }
+        }
         let key = RowKey {
             model: self.0.id,
             row: id,
@@ -715,7 +742,13 @@ impl<T> VecModel<T> {
         }
         self.0.revision.set(self.0.revision.get().wrapping_add(1));
         // Notify readers before discarding signals for indices whose rows have shifted.
-        let shifted = self.0.row_signals.borrow_mut().signals.split_off(&index);
+        let shifted = self
+            .0
+            .row_signals
+            .borrow_mut()
+            .positions
+            .signals
+            .split_off(&index);
         for signal in shifted.into_values() {
             signal.notify();
         }
@@ -735,11 +768,37 @@ impl<T> VecModel<T> {
 }
 
 impl<T> VecModel<T> {
+    /// Track the record's content and removal independently from its position.
+    pub(crate) fn project_row_by_key<R>(
+        &self,
+        key: RowKey,
+        hint: usize,
+        project: impl FnOnce(&T) -> R,
+    ) -> Option<R> {
+        if key.model != self.0.id {
+            return None;
+        }
+        let rows = self.0.rows.borrow();
+        let row = rows
+            .get(hint)
+            .filter(|row| row.id == key.row)
+            .or_else(|| rows.iter().find(|row| row.id == key.row))?;
+        if ChangeSignal::is_tracking() {
+            self.0
+                .row_signals
+                .borrow_mut()
+                .keys
+                .get_or_insert_with(Box::default)
+                .track(key.row);
+        }
+        Some(project(&row.value))
+    }
+
     pub(crate) fn project_row<R>(&self, index: usize, project: impl FnOnce(&T) -> R) -> Option<R> {
         let rows = self.0.rows.borrow();
         if let Some(entry) = rows.get(index) {
             if ChangeSignal::is_tracking() {
-                self.0.row_signals.borrow_mut().track(index);
+                self.0.row_signals.borrow_mut().positions.track(index);
             }
             Some(project(&entry.value))
         } else {
@@ -945,6 +1004,22 @@ impl<T: Clone> VecModel<T> {
             Err(data) => Self(data).snapshot(),
         }
     }
+
+    /// Consume temporary rows without observing their lifetime as a dependency.
+    /// Shared models keep the same tracked reads as ordinary row iteration.
+    pub(crate) fn into_rows(self, limit: usize) -> impl Iterator<Item = Option<T>> {
+        let (owned, shared) = match Rc::try_unwrap(self.0) {
+            Ok(data) => (Some(data.rows.into_inner()), None),
+            Err(data) => (None, Some(Self(data))),
+        };
+        let len = shared.as_ref().map_or(0, |model| model.len().min(limit));
+        owned
+            .into_iter()
+            .flatten()
+            .take(limit)
+            .map(|row| Some(row.into_value()))
+            .chain((0..len).map(move |index| shared.as_ref()?.row(index)))
+    }
 }
 
 /// A typed mutation of an existing model.
@@ -1106,7 +1181,7 @@ impl<T: PartialEq> VecModel<T> {
             column.update(index, &entry.value);
         }
         self.row_changed(entry.id, Some(&entry.value));
-        if let Some(signal) = self.0.row_signals.borrow().signals.get(&index) {
+        if let Some(signal) = self.0.row_signals.borrow().positions.signals.get(&index) {
             signal.notify();
         }
         true
@@ -1148,6 +1223,27 @@ mod tests {
     use super::*;
     use crate::Property;
     use std::cell::Cell;
+
+    #[test]
+    fn row_key_subscribers_survive_reorder_and_see_edits_and_removal() {
+        let values = VecModel::from(vec![10, 20]);
+        let key = values.row_key(0).unwrap();
+        let binding = crate::Property::default();
+        let read = || binding.get(|| values.project_row_by_key(key, 0, |value| *value));
+
+        assert_eq!(read(), Some(10));
+        assert!(values.move_row(0, 1));
+        assert!(!binding.is_dirty());
+        assert_eq!(read(), Some(10));
+
+        assert!(values.update_row_if_key(1, key, |value| Some(*value + 1)));
+        assert!(binding.is_dirty());
+        assert_eq!(read(), Some(11));
+
+        assert_eq!(values.remove(1), Some(11));
+        assert!(binding.is_dirty());
+        assert_eq!(read(), None);
+    }
 
     #[test]
     fn clear_notifies_count_and_expires_rows_without_replacing_the_model() {
@@ -1272,6 +1368,26 @@ mod tests {
         assert!(shared.set_row(0, 3));
         assert!(snapshot.is_dirty());
         assert_eq!(read(), [3]);
+    }
+
+    #[test]
+    fn consuming_bounded_rows_keeps_capture_dependencies_live() {
+        let temporary = Property::default();
+        assert_eq!(
+            temporary.get(|| VecModel::from(vec![1, 2]).into_rows(1).collect::<Vec<_>>()),
+            [Some(1)]
+        );
+        assert!(!temporary.is_dirty());
+
+        let shared = VecModel::from(vec![3, 4]);
+        let selection = Property::default();
+        let read = || selection.get(|| shared.clone().into_rows(1).collect::<Vec<_>>());
+        assert_eq!(read(), [Some(3)]);
+        assert!(shared.set_row(1, 5));
+        assert!(!selection.is_dirty());
+        assert!(shared.set_row(0, 6));
+        assert!(selection.is_dirty());
+        assert_eq!(read(), [Some(6)]);
     }
 
     #[test]

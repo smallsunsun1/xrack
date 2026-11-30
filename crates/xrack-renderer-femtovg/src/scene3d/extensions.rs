@@ -7,29 +7,89 @@ use std::{
     sync::{Arc, Weak as WeakWake},
 };
 
-use xrack_runtime::{ItemKind, Node, RowKey, SceneFeature, scene3d::SceneCamera};
+use xrack_runtime::{
+    CAPTURE_TEXTURE_PREFIX, ItemKind, Node, RowKey, SceneFeature,
+    scene_effect::{CaptureDepthCompare, CaptureModels, CapturePipelineState, CaptureRead},
+    scene3d::{SceneCamera, SceneGeometry, SceneModel, SceneVisibility},
+};
 
-use super::{capture_region::CaptureRegion, effect_history::Owner};
+pub use xrack_runtime::scene_effect::CaptureAttachment as SceneExtensionAttachment;
+pub use xrack_runtime::scene3d::CaptureMaterial as SceneExtensionMaterial;
+
+use super::{
+    capture_region::CaptureRegion,
+    color_capture::{CaptureViews, CapturedTexture},
+    composite_input::CompositeInput,
+    effect_history::Owner,
+    item_textures::is_published_attachment,
+};
 use crate::GpuPaintContext;
+
+/// One read-only attachment required by a native extension.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SceneExtensionCaptureInput {
+    /// A local capture name or a window-local `capture:viewport/name/attachment` reference.
+    pub name: &'static str,
+    pub attachment: SceneExtensionAttachment,
+}
+
+/// A named GPU result produced before the current extension runs.
+#[derive(Clone, Copy)]
+pub struct SceneExtensionCapture<'a> {
+    pub view: &'a wgpu::TextureView,
+    /// Changes when the capture gets a different backing texture.
+    pub allocation: u64,
+    /// Changes when the producer updates the attachment's contents.
+    pub revision: u64,
+    /// Rows of the producing camera's inverse view-projection matrix.
+    pub inverse_view_projection: Option<[[f32; 4]; 4]>,
+}
 
 /// The current viewport in physical raster pixels, including any AA jitter.
 #[derive(Clone, Copy)]
 pub struct SceneExtensionFrame<'a> {
     pub viewport_id: Option<&'a str>,
-    /// The named color capture, when drawing outside the main viewport.
+    /// The named capture, when drawing outside the main viewport.
     pub capture_name: Option<&'a str>,
     pub camera: SceneCamera,
     pub size: [u32; 2],
     /// Scissor X, Y, width, and height in raster pixels.
     pub scissor: [u32; 4],
     pub revision: i64,
+    /// The source scene shared by spatial queries and this viewport.
+    pub model: Option<&'a SceneModel>,
     redraw: &'a Cell<bool>,
+    inputs: &'a [RegisteredCaptureInput],
+    captures: Option<&'a CaptureViews>,
 }
 
 impl SceneExtensionFrame<'_> {
     /// Request another frame for this viewport after the current frame is submitted.
     pub fn request_redraw(&self) {
         self.redraw.set(true);
+    }
+
+    /// Read a declared attachment for this recording. Missing captures and
+    /// feedback edges are unavailable. The texture belongs to the renderer.
+    pub fn capture(&self, input: SceneExtensionCaptureInput) -> Option<SceneExtensionCapture<'_>> {
+        let capture = self.capture_texture(input)?;
+        Some(SceneExtensionCapture {
+            view: &capture.view,
+            allocation: capture.allocation,
+            revision: capture.revision,
+            inverse_view_projection: capture
+                .projection
+                .as_ref()
+                .map(|projection| projection.rows),
+        })
+    }
+
+    fn capture_texture(&self, input: SceneExtensionCaptureInput) -> Option<&CapturedTexture> {
+        let (_, read) = self
+            .inputs
+            .iter()
+            .find(|(declared, _)| *declared == input)?;
+        self.captures?.get(read)
     }
 }
 
@@ -107,6 +167,186 @@ pub struct SceneExtensionPrepare<'a> {
     pub device: &'a wgpu::Device,
     pub queue: &'a wgpu::Queue,
     pub encoder: &'a mut wgpu::CommandEncoder,
+    stable_camera: SceneCamera,
+    capture_models: bool,
+    capture_mrt: bool,
+    takeovers: &'a mut Vec<ModelTakeover>,
+    mesh_draws: &'a mut Vec<RequestedMeshDraw>,
+}
+
+struct CaptureReplacement {
+    color: wgpu::TextureView,
+    depth: Option<wgpu::TextureView>,
+}
+
+struct ModelTakeover {
+    models: CaptureModels,
+    replacement: Option<CaptureReplacement>,
+}
+
+struct RequestedMeshDraw {
+    models: CaptureModels,
+    state: CapturePipelineState,
+    material: Option<Arc<SceneExtensionMaterial>>,
+}
+
+pub(super) struct ExtensionMeshDraw {
+    pub visibility: Arc<SceneVisibility>,
+    pub state: CapturePipelineState,
+    pub material: Option<Arc<SceneExtensionMaterial>>,
+}
+
+impl SceneExtensionPrepare<'_> {
+    /// Reserve the given model IDs or stable node references for your own drawing.
+    /// Successful preparation removes them from the built-in viewport passes.
+    /// With `recursive`, the models' descendants are included.
+    pub fn take_models(&mut self, names: Vec<String>, recursive: bool) -> Result<(), String> {
+        self.request_takeover(names, recursive, None)
+    }
+
+    /// Draw the selected opaque and alpha-masked meshes in the current pass
+    /// using the existing geometry, material, instance and pose data.
+    /// The pass uses its own camera, raster mode and depth attachment.
+    /// Pair this with `take_models` when the extension owns the replacement.
+    pub fn draw_opaque_models(
+        &mut self,
+        names: Vec<String>,
+        recursive: bool,
+        state: CapturePipelineState,
+    ) -> Result<(), String> {
+        self.request_mesh_draw(names, recursive, state, None)
+    }
+
+    /// Draw opaque and cutout parts with a replacement material and their
+    /// prepared mesh streams. Shader capture textures use declared inputs.
+    pub fn draw_opaque_models_with_material(
+        &mut self,
+        names: Vec<String>,
+        recursive: bool,
+        state: CapturePipelineState,
+        material: Arc<SceneExtensionMaterial>,
+    ) -> Result<(), String> {
+        let style = material.material();
+        if style.is_blended() || style.transmission_blur().is_some() {
+            return Err(
+                "scene extension mesh drawing requires an opaque or cutout material".into(),
+            );
+        }
+        if let Some(shader) = &style.shader {
+            if shader.vertex_program().is_some() {
+                return Err("scene extension replacement uses the prepared vertex path".into());
+            }
+            for read in shader.capture_sources(xrack_runtime::material_shader::MAX_TEXTURES) {
+                let declared = self.frame.inputs.iter().any(|(_, input)| input == read);
+                if !declared
+                    || !self
+                        .frame
+                        .captures
+                        .is_some_and(|captures| captures.contains_key(read))
+                {
+                    return Err(format!(
+                        "scene extension replacement capture {:?} is unavailable",
+                        read.name
+                    ));
+                }
+            }
+        }
+        self.request_mesh_draw(names, recursive, state, Some(material))
+    }
+
+    fn request_mesh_draw(
+        &mut self,
+        names: Vec<String>,
+        recursive: bool,
+        mut state: CapturePipelineState,
+        material: Option<Arc<SceneExtensionMaterial>>,
+    ) -> Result<(), String> {
+        if self.frame.capture_name.is_some() && !self.capture_models {
+            return Err("scene extension must enable draws_capture_models for a capture".into());
+        }
+        if state.stencil.is_some() || state.wireframe {
+            return Err("scene extension mesh drawing uses the pass depth and raster mode".into());
+        }
+        if self.frame.capture_name.is_some()
+            && self.capture_mrt
+            && (state.depth_write == Some(false)
+                || state.depth_write.is_none()
+                    && material
+                        .as_ref()
+                        .is_some_and(|style| style.material().depth_coverage().is_none()))
+        {
+            return Err("scene extension MRT draws must write depth".into());
+        }
+        // The requested mesh may have been removed from the engine prepass.
+        // Keep each material's depth-write policy and run a regular depth test.
+        state.depth_compare.get_or_insert(CaptureDepthCompare::Less);
+        if !names.is_empty() {
+            self.mesh_draws.push(RequestedMeshDraw {
+                models: CaptureModels::new(names, Vec::new(), recursive, 1.0),
+                state,
+                material,
+            });
+        }
+        Ok(())
+    }
+
+    /// Replace the selected models with an already declared color capture.
+    /// An optional depth attachment must use the viewport projection.
+    /// The renderer composites the captures before the main geometry pass.
+    pub fn replace_models_with_capture(
+        &mut self,
+        names: Vec<String>,
+        recursive: bool,
+        color: SceneExtensionCaptureInput,
+        depth: Option<SceneExtensionCaptureInput>,
+    ) -> Result<(), String> {
+        if self.frame.capture_name.is_some() {
+            return Err("scene extension texture replacement requires the main viewport".into());
+        }
+        let color = self
+            .frame
+            .capture_texture(color)
+            .filter(|_| color.attachment == SceneExtensionAttachment::Color)
+            .ok_or("scene extension replacement needs an available color capture")?;
+        let depth = depth
+            .map(|input| {
+                let depth = self
+                    .frame
+                    .capture_texture(input)
+                    .filter(|_| input.attachment == SceneExtensionAttachment::Depth)
+                    .ok_or("scene extension replacement needs an available depth capture")?;
+                if !depth.has_projection(self.stable_camera) {
+                    return Err(
+                        "scene extension replacement depth uses a different camera projection",
+                    );
+                }
+                Ok(depth.view.clone())
+            })
+            .transpose()?;
+        let replacement = CaptureReplacement {
+            color: color.view.clone(),
+            depth,
+        };
+        self.request_takeover(names, recursive, Some(replacement))
+    }
+
+    fn request_takeover(
+        &mut self,
+        names: Vec<String>,
+        recursive: bool,
+        replacement: Option<CaptureReplacement>,
+    ) -> Result<(), String> {
+        if self.frame.capture_name.is_some() && !self.capture_models {
+            return Err("scene extension must enable draws_capture_models for a capture".into());
+        }
+        if !names.is_empty() {
+            self.takeovers.push(ModelTakeover {
+                models: CaptureModels::new(Vec::new(), names, recursive, 1.0),
+                replacement,
+            });
+        }
+        Ok(())
+    }
 }
 
 /// Placement of native rendering within the viewport's frame.
@@ -197,6 +437,26 @@ pub trait SceneRenderExtension: 'static {
         false
     }
 
+    /// Plan named color and geometry attachments for renderer-managed model
+    /// draws requested in `prepare`. Read once at registration.
+    fn draws_capture_models(&self) -> bool {
+        false
+    }
+
+    /// Allow one preparation for the color and geometry outputs of a named
+    /// model capture. Named captures use only `prepare` for this extension;
+    /// model draws must write depth and must not depend on the active outputs.
+    /// When attachments are split, preparation may still run for each pass.
+    fn supports_capture_mrt(&self) -> bool {
+        false
+    }
+
+    /// Declare the named results required during preparation or rendering.
+    /// Read once when the extension is registered.
+    fn capture_inputs(&self) -> &'static [SceneExtensionCaptureInput] {
+        &[]
+    }
+
     fn prepare(&self, _context: SceneExtensionPrepare<'_>) -> Result<(), String> {
         Ok(())
     }
@@ -214,14 +474,89 @@ struct Entry {
     name: String,
     stage: SceneExtensionStage,
     needs_depth: bool,
+    capture_models: bool,
+    capture_mrt: bool,
+    capture_inputs: Box<[RegisteredCaptureInput]>,
     revision: Cell<u64>,
     extension: Box<dyn SceneRenderExtension>,
 }
 
+type RegisteredCaptureInput = (SceneExtensionCaptureInput, CaptureRead);
+
 thread_local! {
     static EXTENSIONS: RefCell<BTreeMap<String, Weak<Entry>>> = const { RefCell::new(BTreeMap::new()) };
     static REVISION: Cell<u64> = const { Cell::new(0) };
+    static CAPTURE_INPUT_REVISION: Cell<u64> = const { Cell::new(0) };
+    static CAPTURE_INPUT_USERS: Cell<usize> = const { Cell::new(0) };
     static QUEUED_WAKE: RefCell<WeakWake<()>> = const { RefCell::new(WeakWake::new()) };
+}
+
+pub(super) fn capture_input_revision() -> u64 {
+    CAPTURE_INPUT_REVISION.with(Cell::get)
+}
+
+pub(crate) fn has_capture_inputs() -> bool {
+    CAPTURE_INPUT_USERS.with(|users| users.get() > 0)
+}
+
+fn change_capture_inputs(registered: bool) {
+    let _ =
+        CAPTURE_INPUT_REVISION.try_with(|revision| revision.set(revision.get().wrapping_add(1)));
+    let _ = CAPTURE_INPUT_USERS.try_with(|users| {
+        users.set(if registered {
+            users.get() + 1
+        } else {
+            users.get() - 1
+        });
+    });
+}
+
+pub(super) fn visit_capture_inputs(
+    names: &[String],
+    mut visit: impl FnMut(SceneExtensionCaptureInput, &CaptureRead),
+) {
+    if names.is_empty() {
+        return;
+    }
+    EXTENSIONS.with(|extensions| {
+        let extensions = extensions.borrow();
+        for name in names {
+            if let Some(entry) = extensions.get(name).and_then(Weak::upgrade) {
+                for (input, read) in &entry.capture_inputs {
+                    visit(*input, read);
+                }
+            }
+        }
+    });
+}
+
+pub(super) struct CaptureExtensions {
+    pub color: Arc<[String]>,
+    pub geometry: Arc<[String]>,
+    pub model_mrt: bool,
+}
+
+pub(super) fn capture_extensions(names: &[String]) -> Option<CaptureExtensions> {
+    EXTENSIONS.with(|extensions| {
+        let extensions = extensions.borrow();
+        let mut color = Vec::new();
+        let mut geometry = Vec::new();
+        let mut model_mrt = true;
+        for name in names {
+            if let Some(entry) = extensions.get(name).and_then(Weak::upgrade) {
+                color.push(name.clone());
+                if entry.capture_models {
+                    geometry.push(name.clone());
+                }
+                model_mrt &= entry.capture_mrt;
+            }
+        }
+        (!color.is_empty()).then(|| CaptureExtensions {
+            color: color.into(),
+            geometry: geometry.into(),
+            model_mrt,
+        })
+    })
 }
 
 fn next_revision() -> u64 {
@@ -282,6 +617,9 @@ impl Drop for SceneExtensionRegistration {
             }
         });
         if matches!(removed, Ok(true)) {
+            if self.0.capture_models || !self.0.capture_inputs.is_empty() {
+                change_capture_inputs(false);
+            }
             wake_host();
         }
     }
@@ -298,6 +636,31 @@ pub fn register_scene_extension(
     }
     let stage = extension.stage();
     let needs_depth = stage == SceneExtensionStage::PostColor && extension.needs_depth();
+    let capture_models = extension.draws_capture_models();
+    let capture_mrt = capture_models && extension.supports_capture_mrt();
+    let capture_inputs = extension
+        .capture_inputs()
+        .iter()
+        .map(|&input| {
+            if input.name.trim().is_empty()
+                || input.attachment == SceneExtensionAttachment::Stencil
+                || (input.name.starts_with(CAPTURE_TEXTURE_PREFIX)
+                    && !is_published_attachment(input.name, input.attachment))
+            {
+                return Err(format!(
+                    "invalid scene render extension input {:?} ({:?})",
+                    input.name, input.attachment,
+                ));
+            }
+            Ok((
+                input,
+                CaptureRead {
+                    name: Arc::from(input.name),
+                    attachment: input.attachment,
+                },
+            ))
+        })
+        .collect::<Result<Box<[_]>, _>>()?;
     let registration = EXTENSIONS.with(|extensions| {
         let mut entries = extensions.borrow_mut();
         if entries.get(&name).and_then(Weak::upgrade).is_some() {
@@ -309,12 +672,18 @@ pub fn register_scene_extension(
             name: name.clone(),
             stage,
             needs_depth,
+            capture_models,
+            capture_mrt,
+            capture_inputs,
             revision: Cell::new(next_revision()),
             extension: Box::new(extension),
         });
         entries.insert(name, Rc::downgrade(&entry));
         Ok(SceneExtensionRegistration(entry))
     })?;
+    if registration.0.capture_models || !registration.0.capture_inputs.is_empty() {
+        change_capture_inputs(true);
+    }
     wake_host();
     Ok(registration)
 }
@@ -421,17 +790,29 @@ impl ViewExtensions {
         ExtensionVersions::new(self.0.iter().map(|entry| entry.revision.get()))
     }
 
-    pub(super) fn needs_depth(&self) -> bool {
-        self.0.iter().any(|entry| entry.needs_depth)
+    pub(super) fn needs_depth(&self, named: bool) -> bool {
+        self.0
+            .iter()
+            .any(|entry| entry.needs_depth && (!named || !entry.capture_mrt))
+    }
+
+    pub(super) fn capture_reads(&self) -> impl Iterator<Item = &CaptureRead> {
+        self.0
+            .iter()
+            .flat_map(|entry| entry.capture_inputs.iter().map(|(_, read)| read))
     }
 
     pub(super) fn begin<'a>(
         &self,
         (viewport_id, capture_name, revision): (Option<&'a str>, Option<&'a str>, i64),
-        (camera, size, region): (SceneCamera, [u32; 2], CaptureRegion),
+        (camera, stable_camera, size, region): (SceneCamera, SceneCamera, [u32; 2], CaptureRegion),
         ctx: &mut GpuPaintContext<'_>,
         queue: &wgpu::Queue,
-        redraw: &'a Cell<bool>,
+        (redraw, captures, model): (
+            &'a Cell<bool>,
+            Option<&'a CaptureViews>,
+            Option<&'a SceneModel>,
+        ),
     ) -> Option<PreparedExtensions<'a>> {
         if self.is_empty() {
             return None;
@@ -443,16 +824,30 @@ impl ViewExtensions {
             size,
             scissor: region.pixels(size)?,
             revision,
+            model,
             redraw,
+            inputs: &[],
+            captures,
         };
         crate::viewport_gpu_timing::mark_untracked_commands();
+        let mut takeovers = Vec::new();
+        let mut mesh_draws = Vec::new();
         let ready = self.0.iter().filter_map(|entry| {
             let already_requested = redraw.get();
+            let mut requests = Vec::new();
+            let mut draws = Vec::new();
             let result = entry.extension.prepare(SceneExtensionPrepare {
-                frame, device: ctx.device, queue, encoder: &mut *ctx.encoder,
+                frame: SceneExtensionFrame { inputs: &entry.capture_inputs, ..frame },
+                device: ctx.device, queue, encoder: &mut *ctx.encoder,
+                stable_camera, capture_models: entry.capture_models, capture_mrt: entry.capture_mrt,
+                takeovers: &mut requests, mesh_draws: &mut draws,
             });
             match result {
-                Ok(()) => Some(entry.clone()),
+                Ok(()) => {
+                    takeovers.extend(requests);
+                    mesh_draws.extend(draws);
+                    Some(entry.clone())
+                }
                 Err(error) => {
                     redraw.set(already_requested);
                     tracing::warn!(extension = %entry.name, %error, "XRack scene render extension prepare failed");
@@ -460,20 +855,96 @@ impl ViewExtensions {
                 }
             }
         }).collect();
-        Some(PreparedExtensions { frame, ready })
+        Some(PreparedExtensions {
+            frame,
+            ready,
+            takeovers,
+            mesh_draws,
+        })
     }
 }
 
 pub(super) struct PreparedExtensions<'a> {
     frame: SceneExtensionFrame<'a>,
     ready: Vec<Rc<Entry>>,
+    takeovers: Vec<ModelTakeover>,
+    mesh_draws: Vec<RequestedMeshDraw>,
 }
 
 impl PreparedExtensions<'_> {
+    pub(super) fn has_mesh_draws(&self) -> bool {
+        !self.mesh_draws.is_empty()
+    }
+
+    pub(super) fn mesh_draws(
+        &self,
+        scene: Option<(&SceneModel, &SceneGeometry)>,
+        visible: Option<&Arc<SceneVisibility>>,
+    ) -> Vec<ExtensionMeshDraw> {
+        let Some((model, geometry)) = scene else {
+            return Vec::new();
+        };
+        self.mesh_draws
+            .iter()
+            .filter_map(|draw| {
+                let selected = geometry.model_visibility(model, &draw.models);
+                let visibility = match (selected, visible) {
+                    (Some(selected), Some(visible)) => {
+                        SceneVisibility::intersect(&selected, visible)
+                    }
+                    (Some(selected), None) => selected,
+                    (None, Some(visible)) => visible.clone(),
+                    (None, None) => Arc::new(SceneVisibility::all(geometry.len())),
+                };
+                (visibility.visible_count() != 0).then_some(ExtensionMeshDraw {
+                    visibility,
+                    state: draw.state,
+                    material: draw.material.clone(),
+                })
+            })
+            .collect()
+    }
+
+    pub(super) fn apply_takeovers(
+        &mut self,
+        scene: Option<(&SceneModel, &SceneGeometry)>,
+        mut visible: Option<Arc<SceneVisibility>>,
+    ) -> Option<Arc<SceneVisibility>> {
+        let Some((model, geometry)) = scene else {
+            self.takeovers.clear();
+            return visible;
+        };
+        self.takeovers.retain(|takeover| {
+            let Some(mask) = geometry.model_visibility(model, &takeover.models) else {
+                return false;
+            };
+            visible = Some(visible.as_ref().map_or_else(
+                || mask.clone(),
+                |previous| SceneVisibility::intersect(previous, &mask),
+            ));
+            true
+        });
+        visible
+    }
+
+    pub(super) fn replacements(&self) -> impl Iterator<Item = CompositeInput<'_>> {
+        self.takeovers.iter().filter_map(|takeover| {
+            let capture = takeover.replacement.as_ref()?;
+            Some(CompositeInput::replacement(
+                &capture.color,
+                capture.depth.as_ref(),
+            ))
+        })
+    }
+
     pub(super) fn has_pre_color(&self) -> bool {
         self.ready
             .iter()
-            .any(|entry| entry.stage == SceneExtensionStage::PreColor)
+            .any(|entry| self.draws_color(entry, SceneExtensionStage::PreColor))
+    }
+
+    fn draws_color(&self, entry: &Entry, stage: SceneExtensionStage) -> bool {
+        entry.stage == stage && (self.frame.capture_name.is_none() || !entry.capture_mrt)
     }
 
     pub(super) fn render_pre_color(
@@ -493,12 +964,15 @@ impl PreparedExtensions<'_> {
         for entry in self
             .ready
             .iter()
-            .filter(|entry| entry.stage == SceneExtensionStage::PreColor)
+            .filter(|entry| self.draws_color(entry, SceneExtensionStage::PreColor))
         {
             reset_raster(pass);
             let already_requested = self.frame.redraw.get();
             let result = entry.extension.render_pre_color(SceneExtensionPreColor {
-                frame: self.frame,
+                frame: SceneExtensionFrame {
+                    inputs: &entry.capture_inputs,
+                    ..self.frame
+                },
                 device,
                 queue,
                 pass: pass.untracked_mut(),
@@ -521,14 +995,16 @@ impl PreparedExtensions<'_> {
         (color, color_format): (&wgpu::TextureView, wgpu::TextureFormat),
         depth: &wgpu::TextureView,
     ) {
-        for entry in self
-            .ready
-            .into_iter()
-            .filter(|entry| entry.stage == SceneExtensionStage::PostColor)
-        {
+        let named = self.frame.capture_name.is_some();
+        for entry in self.ready.into_iter().filter(|entry| {
+            entry.stage == SceneExtensionStage::PostColor && (!named || !entry.capture_mrt)
+        }) {
             let already_requested = self.frame.redraw.get();
             let result = entry.extension.render(SceneExtensionRender {
-                frame: self.frame,
+                frame: SceneExtensionFrame {
+                    inputs: &entry.capture_inputs,
+                    ..self.frame
+                },
                 device: ctx.device,
                 queue,
                 encoder: &mut *ctx.encoder,

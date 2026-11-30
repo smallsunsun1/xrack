@@ -12,6 +12,151 @@ fn analyze(source: &str) -> Result<ir::Module, String> {
 }
 
 #[test]
+fn named_capture_subpasses_require_typed_fields_and_inherit_the_projection() {
+    let source = r#"
+        struct Region { x: float, y: float, width: float, height: float }
+        struct State { depth-write: bool }
+        struct Segment { renderables: string, pipeline-state: State }
+        struct Feed { name: string, subpasses: [Segment] }
+        export component Demo inherits Window {
+            in property <[Feed]> feeds;
+            SceneView3D { scene-captures <- root.feeds; }
+        }
+    "#;
+    compile(source, "capture-stages.xr").expect("valid subpass schema");
+    let invalid = source.replace("subpasses: [Segment]", "subpasses: int");
+    assert!(
+        compile(&invalid, "capture-stages.xr")
+            .err()
+            .expect("invalid capture stage")
+            .contains("record")
+    );
+    let invalid = source.replace("depth-write: bool", "viewport: Region");
+    assert!(
+        compile(&invalid, "capture-stages.xr")
+            .err()
+            .expect("invalid capture stage")
+            .contains("use the parent viewport and scissor")
+    );
+}
+
+#[test]
+fn named_capture_attachment_blends_require_typed_rows_and_one_constant() {
+    let source = r#"
+        struct Blend { attachment: string, write-mask: int }
+        struct State { target-blends: [Blend], blend-constant: color }
+        struct Feed { name: string, pipeline-state: State }
+        export component Demo inherits Window {
+            in property <[Feed]> feeds;
+            SceneView3D { scene-captures <- root.feeds; }
+        }
+    "#;
+    compile(source, "capture-attachment-blends.xr").expect("valid attachment blend schema");
+    for (field, replacement, expected) in [
+        (
+            "target-blends: [Blend]",
+            "target-blends: int",
+            "requires a record list",
+        ),
+        ("attachment: string", "attachment: int", "attachment"),
+        ("write-mask: int", "write-mask: float", "write-mask"),
+        (
+            "blend-constant: color",
+            "blend-constant: float",
+            "blend-constant",
+        ),
+        (
+            "write-mask: int",
+            "write-mask: int, constant: color",
+            "uses a shared pipeline blend-constant",
+        ),
+    ] {
+        let invalid = source.replace(field, replacement);
+        let error = compile(&invalid, "capture-attachment-blends.xr")
+            .err()
+            .expect("invalid attachment blend schema");
+        assert!(error.contains(expected), "{error}");
+    }
+}
+
+#[test]
+fn capture_models_require_a_typed_filter_on_the_capture_and_subpass() {
+    let source = r#"
+        struct ModelFilter { include: [string], exclude: [string], scale: float, recursive: bool }
+        struct Stage { models: ModelFilter }
+        struct Feed { name: string, subpasses: [Stage], models: ModelFilter }
+        export component Demo inherits Window {
+            in property <[Feed]> feeds;
+            SceneView3D { scene-captures <- root.feeds; }
+        }
+    "#;
+    compile(source, "capture-model-selection.xr").expect("valid capture model filter");
+    for (before, after, field) in [
+        ("models: ModelFilter }", "models: float }", "models"),
+        ("exclude: [string]", "exclude: [int]", "exclude"),
+        ("recursive: bool", "recursive: int", "recursive"),
+        ("scale: float", "scale: bool", "scale"),
+    ] {
+        let error = compile(&source.replace(before, after), "capture-model-selection.xr")
+            .err()
+            .expect("invalid capture model filter");
+        assert!(error.contains(field), "{error}");
+    }
+    let raw = lower(source, "capture-model-selection.xr");
+    let invalid = raw.replacen(
+        r"\22name\22:\22recursive\22,\22ty\22:\22bool\22",
+        r"\22name\22:\22recursive\22,\22ty\22:\22int\22",
+        1,
+    );
+    assert_ne!(invalid, raw);
+    assert!(
+        mlir::Module::parse(&invalid)
+            .unwrap_err()
+            .contains("capture models")
+    );
+}
+
+#[test]
+fn viewport_model_selection_requires_a_record_and_typed_selectors() {
+    let source = r#"
+        struct Filter { include: [string], exclude: [string], recursive: bool }
+        export component App inherits Window {
+            in property <Filter> filter;
+            SceneView3D { render-models <- root.filter; }
+        }
+    "#;
+    compile(source, "viewport-model-selection.xr").expect("valid viewport model selection");
+    for (invalid, expected) in [
+        (source.replace("root.filter;", "10;"), "requires a record"),
+        (
+            source.replace("exclude: [string]", "exclude: int"),
+            "exclude",
+        ),
+        (
+            source.replace("recursive: bool", "recursive: string"),
+            "recursive",
+        ),
+    ] {
+        let error = compile(&invalid, "viewport-model-selection.xr")
+            .err()
+            .expect("invalid viewport model selection");
+        assert!(error.contains(expected), "{error}");
+    }
+    let raw = lower(source, "viewport-model-selection.xr");
+    let invalid = raw.replacen(
+        r"\22name\22:\22recursive\22,\22ty\22:\22bool\22",
+        r"\22name\22:\22recursive\22,\22ty\22:\22int\22",
+        1,
+    );
+    assert_ne!(invalid, raw);
+    assert!(
+        mlir::Module::parse(&invalid)
+            .unwrap_err()
+            .contains("render-models")
+    );
+}
+
+#[test]
 fn capture_effects_require_a_typed_effect_list() {
     let scalar = r#"
         struct Feed { name: string, effects: int }
@@ -9928,11 +10073,11 @@ fn repeated_components_require_a_direct_list_view_slot() {
     for (source, expected) in [
         (
             "component RowEditor inherits Rectangle {} component App inherits Window { for row in 3 : RowEditor {} }",
-            "require an anonymous ListView template",
+            "require an anonymous ListView, GridView, Loader or Repeater3D template",
         ),
         (
             "component RowEditor inherits Rectangle {} component App inherits ListView { for row in 3 : named := RowEditor {} }",
-            "require an anonymous ListView template",
+            "require an anonymous ListView, GridView, Loader or Repeater3D template",
         ),
         (
             "component RowEditor inherits Window {} component App inherits TableView { TableColumn {} for row in 3 : TableRow { RowEditor {} } }",
@@ -13738,6 +13883,163 @@ fn reflection_work_budgets_require_integers_in_source_and_mlir() {
 }
 
 #[test]
+fn multisample_count_requires_an_int_in_source_and_mlir() {
+    let source = "export component App inherits Window { SceneView3D { ssr-strength: 0.5; } }";
+    let invalid = source.replace("ssr-strength", "multisample-count");
+    let error = compile(&invalid, "multisample-count.xr")
+        .err()
+        .expect("wrong multisample count type");
+    assert!(error.contains("expected int"), "{error}");
+    let raw = lower(source, "multisample-count.xr").replace("ssr-strength", "multisample-count");
+    assert!(mlir::process(&raw).is_err());
+}
+
+#[test]
+fn ssr_clip_depth_requires_a_bool_in_source_and_mlir() {
+    let source = "export component App inherits Window { SceneView3D { ssr-strength: 0.5; } }";
+    let error = compile(
+        &source.replace("ssr-strength", "ssr-clip-depth"),
+        "ssr-clip-depth.xr",
+    )
+    .err()
+    .expect("wrong SSR property type");
+    assert!(error.contains("expected bool"), "{error}");
+    let raw = lower(source, "ssr-clip-depth.xr").replace("ssr-strength", "ssr-clip-depth");
+    assert!(mlir::process(&raw).is_err());
+}
+
+#[test]
+fn ao_quality_properties_are_verified_in_source_and_mlir() {
+    for (property, placeholder, value) in [
+        ("ao-dither", "ssgi-strength", "0.5"),
+        ("ao-sample-rate", "ssgi-strength", "0.5"),
+        ("ao-softness", "ambient-occlusion", "true"),
+    ] {
+        let source = format!(
+            "export component App inherits Window {{ SceneView3D {{ {placeholder}: {value}; }} }}"
+        );
+        let error = compile(&source.replace(placeholder, property), "ao-quality.xr")
+            .err()
+            .expect("wrong property type");
+        assert!(error.contains("expected"), "{error}");
+        let raw = lower(&source, "ao-quality.xr").replace(placeholder, property);
+        assert!(mlir::process(&raw).is_err());
+    }
+}
+
+#[test]
+fn screen_indirect_bounce_options_are_typed_in_source_and_mlir() {
+    for (property, placeholder, value) in [
+        ("ssgi-indirect-light-enabled", "ssgi-strength", "0.5"),
+        ("ssgi-simulated-bounce-enabled", "ssgi-strength", "0.5"),
+        ("ssgi-simulated-bounce-factor", "ambient-occlusion", "true"),
+    ] {
+        let source = format!(
+            "export component App inherits Window {{ SceneView3D {{ {placeholder}: {value}; }} }}"
+        );
+        let wrong = source.replace(placeholder, property);
+        let error = compile(&wrong, "ssgi-bounce.xr")
+            .err()
+            .expect("wrong property type");
+        assert!(error.contains("expected"), "{error}");
+        let raw = lower(&source, "ssgi-bounce.xr").replace(placeholder, property);
+        assert!(mlir::process(&raw).is_err());
+    }
+}
+
+#[test]
+fn cubemap_mip_option_survives_optimization_and_rejects_invalid_options() {
+    let source = r#"
+        export component App inherits Window {
+            SceneView3D { skybox-texture: @texture-url("sky_%p.png", generate-mipmaps); }
+        }
+    "#;
+    let raw = lower(source, "cubemap-mips.xr");
+    assert!(raw.contains("xr.texture_mip_url"));
+    let optimized = mlir::process(&raw).expect("verify and optimize cubemap mip option");
+    assert!(optimized.to_mlir().contains("xr.texture_mip_url"));
+    for (option, message) in [
+        ("generate-mips", "unknown texture URL option"),
+        (
+            "generate-mipmaps, generate-mipmaps",
+            "duplicate generate-mipmaps",
+        ),
+    ] {
+        let error = compile(
+            &source.replace("generate-mipmaps", option),
+            "cubemap-mips.xr",
+        )
+        .err()
+        .expect("expected invalid texture option");
+        assert!(error.contains(message), "{error}");
+    }
+}
+
+#[test]
+fn cubemap_texture_url_rejects_incomplete_face_lists_in_source_and_mlir() {
+    let valid = r#"
+        export component App inherits Window {
+            SceneView3D { skybox-texture: @texture-url("r.png;l.png;t.png;b.png;f.png;k.png"); }
+        }
+    "#;
+    let raw = lower(valid, "cubemap-faces.xr");
+    assert!(mlir::process(&raw).is_ok());
+    let invalid = valid.replace(";k.png", "");
+    let error = compile(&invalid, "cubemap-faces.xr")
+        .err()
+        .expect("expected incomplete cubemap reference");
+    assert!(error.contains("exactly six image paths"), "{error}");
+    let error = mlir::process(&raw.replace(";k.png", ""))
+        .expect_err("expected incomplete cubemap reference in MLIR");
+    assert!(error.contains("exactly six image paths"), "{error}");
+}
+
+#[test]
+fn skybox_texture_requires_a_string_in_source_and_mlir() {
+    let source = r#"
+        export component App inherits Window {
+            SceneView3D { scene-exposure: 1.0; }
+        }
+    "#;
+    let error = compile(
+        &source.replace("scene-exposure", "skybox-texture"),
+        "skybox-texture.xr",
+    )
+    .err()
+    .expect("expected invalid skybox texture");
+    assert!(error.contains("expected string, found float"), "{error}");
+    let raw = lower(source, "skybox-texture.xr").replace("scene-exposure", "skybox-texture");
+    assert!(mlir::process(&raw).is_err());
+}
+
+#[test]
+fn reflection_probe_texture_requires_a_string_in_source_and_mlir() {
+    let source = r#"
+        struct Probe { position: point3d, box-size: vector3d, marker: bool }
+        export component App inherits Window {
+            SceneView3D {
+                reflection-probes <- [Probe {
+                    position: Point3D.new(0, 0, 0), box-size: Vector3D.new(4, 4, 4), marker: true,
+                }];
+            }
+        }
+    "#;
+    let error = compile(&source.replace("marker", "texture"), "probe-texture.xr")
+        .err()
+        .expect("invalid reflection probe texture record");
+    assert!(
+        error.contains("texture") && error.contains("string"),
+        "{error}"
+    );
+    let raw = lower(source, "probe-texture.xr").replace("marker", "texture");
+    let error = mlir::process(&raw).expect_err("invalid reflection probe texture in MLIR");
+    assert!(
+        error.contains("texture") && error.contains("string"),
+        "{error}"
+    );
+}
+
+#[test]
 fn reflection_probe_debug_view_requires_a_boolean_in_source_and_mlir() {
     let source = r#"
         struct Probe { position: point3d, box-size: vector3d, marker: string }
@@ -14311,4 +14613,241 @@ fn block_syntax_reports_invalid_types_and_writes() {
         let error = compile(&source, "blocks.xr").err().unwrap().to_string();
         assert!(error.contains(diagnostic), "{members}: {error}");
     }
+}
+
+#[test]
+fn repeater_3d_requires_a_public_typed_component_scene() {
+    let missing = r#"
+        component Part inherits Rectangle { }
+        export component App inherits Window { group := Repeater3D { for i in 2: Part {} } }
+    "#;
+    let diagnostic = compile(missing, "repeater3d.xr")
+        .err()
+        .expect("missing scene export");
+    assert!(
+        diagnostic.contains("public scenemodel3d property named scene"),
+        "{diagnostic}"
+    );
+    let unrepeated = missing.replace("for i in 2: Part {}", "Part {}");
+    let diagnostic = compile(&unrepeated, "repeater3d.xr")
+        .err()
+        .expect("missing repeat clause");
+    assert!(
+        diagnostic.contains("anonymous component delegate with a for clause"),
+        "{diagnostic}"
+    );
+}
+
+#[test]
+fn only_scene_repeaters_accept_instance_tables() {
+    let invalid = r#"
+        export component App inherits Window {
+            property <instancetable3d> table;
+            for entry in root.table: Rectangle {}
+        }
+    "#;
+    let diagnostic = compile(invalid, "instance_repeater.xr")
+        .err()
+        .expect("instance tables are spatial models");
+    assert!(
+        diagnostic.contains("instance tables may only be repeated by Repeater3D"),
+        "{diagnostic}"
+    );
+}
+
+#[test]
+fn repeater_3d_handles_check_delegate_types_and_effects() {
+    let source = r#"
+        component Exhibit inherits Rectangle {
+            out property <scenemodel3d> scene;
+            in-out property <int> scale: 1;
+        }
+        component Other inherits Rectangle {}
+        export component App inherits Window {
+            instances := Repeater3D { for row in 2: Exhibit {} }
+            private property <OtherHandle> unrelated;
+            private property <ExhibitHandle> selected;
+            callback inspect();
+            inspect => { selected = instances.object-at(0); }
+            callback manipulate();
+            manipulate => { instances.set(selected, "scale", 2); }
+        }
+    "#;
+    assert!(compile(source, "handle-repeater.xr").is_ok());
+    for (from, to, expected) in [
+        ("object-at(0)", "object-at(0.5)", "expected int"),
+        ("set(selected", "set(unrelated", "expected a ExhibitHandle"),
+        (
+            "\"scale\", 2",
+            "\"scene\", 2",
+            "unavailable component property",
+        ),
+        (
+            "callback manipulate();",
+            "pure callback manipulate();",
+            "effectful callback",
+        ),
+    ] {
+        let invalid = source.replace(from, to);
+        let diagnostic = compile(&invalid, "handle-repeater.xr")
+            .err()
+            .expect("invalid Repeater3D handle call");
+        assert!(diagnostic.contains(expected), "{diagnostic}");
+    }
+}
+
+#[test]
+fn repeater_3d_lifecycle_handlers_require_a_typed_index_and_handle() {
+    let source = r#"
+        component Exhibit inherits Rectangle { out property <scenemodel3d> scene; }
+        export component App inherits Window {
+            private property <bool> seen: false;
+            instances := Repeater3D {
+                for row in 2: Exhibit {}
+                object-removed(index, item) => { root.seen = instances.is-mounted(item); }
+            }
+        }
+    "#;
+    let output = compile(source, "lifecycle-repeater.xr").expect("valid lifecycle handler");
+    assert!(output.mlir.contains("object-removed"));
+    assert!(output.mlir.contains("ExhibitHandle"));
+    let invalid = source.replace("object-removed(index, item)", "object-removed(item)");
+    let diagnostic = compile(&invalid, "lifecycle-repeater.xr")
+        .err()
+        .expect("incorrect lifecycle event signature");
+    assert!(
+        diagnostic.contains("expects an int index") && diagnostic.contains("ExhibitHandle"),
+        "{diagnostic}"
+    );
+}
+
+#[test]
+fn repeater_3d_model_access_validates_modes_and_binding_type() {
+    let source = r#"
+        component Exhibit inherits Rectangle { out property <scenemodel3d> scene; }
+        export component App inherits Window {
+            exhibits := Repeater3D {
+                delegate-model-access: "read-only";
+                for row in 2: Exhibit {}
+            }
+        }
+    "#;
+    let compiled = compile(source, "repeater-model-access.xr").expect("valid model access");
+    assert!(compiled.mlir.contains("delegate-model-access"));
+    for (replacement, expected) in [
+        (
+            "delegate-model-access: \"readonly\";",
+            "requires read-only or read-write",
+        ),
+        ("delegate-model-access: true;", "expected string"),
+        (
+            "delegate-model-access <-> root.mode;",
+            "accepts one one-way binding",
+        ),
+    ] {
+        let invalid = source.replace("delegate-model-access: \"read-only\";", replacement);
+        let error = compile(&invalid, "repeater-model-access.xr")
+            .err()
+            .expect("invalid access policy");
+        assert!(error.contains(expected), "{error}");
+    }
+}
+
+#[test]
+fn loader3d_checks_declared_candidates_and_nonvisual_interface() {
+    let source = r#"
+        component Prefab inherits Rectangle { out property <scenemodel3d> scene; }
+        export component App inherits Window {
+            room := Loader3D { Prefab {} loaded => {} }
+            SceneView3D { model <- room.scene-model; }
+        }
+    "#;
+    let output = compile(source, "loader3d.xr").expect("valid Loader3D source");
+    assert!(output.mlir.contains("#xr.item_kind<Loader3D>"));
+    assert!(output.mlir.contains("xr.loader_3d_scene"));
+    for (invalid, expected) in [
+        (
+            source.replace(
+                "out property <scenemodel3d>",
+                "private property <scenemodel3d>",
+            ),
+            "candidates must expose a public scenemodel3d",
+        ),
+        (
+            source.replace("Prefab {} loaded", "width: 10px; Prefab {} loaded"),
+            "accepts loading properties",
+        ),
+        (
+            source
+                .replace("room := Loader3D", "Loader3D")
+                .replace("model <- room.scene-model;", ""),
+            "requires a named, statically declared instance",
+        ),
+    ] {
+        let error = compile(&invalid, "loader3d.xr")
+            .err()
+            .expect("invalid Loader3D source");
+        assert!(error.contains(expected), "{error}");
+    }
+}
+
+#[test]
+fn loader3d_item_checks_the_declared_candidate_contract() {
+    let source = r#"
+        component Room inherits Rectangle { out property <scenemodel3d> scene; }
+        component Floor inherits Rectangle { out property <scenemodel3d> scene; }
+        export component Demo inherits Window {
+            active-room := Loader3D { room := Room {} floor := Floor {} }
+            out property <RoomHandle> current <- active-room.item("Room");
+        }
+    "#;
+    let output = compile(source, "loader-item.xr").expect("typed Loader3D candidate");
+    assert!(output.mlir.contains("item:Room"));
+    for (before, after, expected) in [
+        (
+            r#"item("Room")"#,
+            "item()",
+            "requires a component type when candidate types differ",
+        ),
+        (
+            r#"item("Room")"#,
+            r#"item("Demo")"#,
+            "does not declare a `Demo` candidate",
+        ),
+        (
+            r#"room := Room {} floor := Floor {}"#,
+            r#"source-url: "room.xr";"#,
+            "does not declare a `Room` candidate",
+        ),
+    ] {
+        let diagnostic = compile(&source.replace(before, after), "loader-item.xr")
+            .err()
+            .expect("invalid Loader3D access");
+        assert!(diagnostic.contains(expected), "{diagnostic}");
+    }
+}
+
+#[test]
+fn loader3d_keeps_static_grid_and_paint_order_plans() {
+    let output = compile(
+        r#"
+            component Prefab inherits Rectangle { out property <scenemodel3d> scene; }
+            export component Ordered inherits Window {
+                Rectangle { z: 2; }
+                content := Loader3D { Prefab {} }
+                Rectangle { z: 1; }
+            }
+            export component Cells inherits Window {
+                GridLayout {
+                    Rectangle {}
+                    content := Loader3D { Prefab {} }
+                    Rectangle {}
+                }
+            }
+        "#,
+        "loader3d-layout-plans.xr",
+    )
+    .expect("Loader3D preserves static layout plans");
+    assert!(output.mlir.contains("xr.static_grid = \"true\""));
+    assert!(output.mlir.contains("xr.static_z_order = array<i64: 1, 0>"));
 }

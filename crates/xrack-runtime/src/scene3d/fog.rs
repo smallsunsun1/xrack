@@ -8,9 +8,7 @@ use crate::{
     scene3d::MAIN_LAYER,
     scene3d::bounds::Bounds3D,
     scene3d::camera::{Point3D, SceneCamera},
-    scene3d::hierarchy::{
-        SceneGeometry, SceneModel, SceneNodeAttachment, SceneTransform, euler_rotation,
-    },
+    scene3d::hierarchy::{SceneGeometry, SceneModel, SceneNodeAttachment, euler_rotation},
     scene3d::lighting::linear_color,
     scene3d::visibility::Frustum,
 };
@@ -194,11 +192,7 @@ impl FogVolume3D {
         let Some(parent) = &self.parent else {
             return Some(Cow::Borrowed(self));
         };
-        let (rows, rank) = parent.attachment(model?)?;
-        if selection.is_some_and(|geometry| !geometry.node_visible(rank)) {
-            return None;
-        }
-        let parent = SceneTransform::from_instance_rows(rows)?;
+        let parent = parent.transform_for_view(model, selection)?;
         let inverse = Matrix3::from_fn(|row, col| self.local_from_world[row][col]);
         let center = (parent.origin + parent.linear * Vector3::from(self.center)).into();
         let linear = parent.linear * inverse.transpose();

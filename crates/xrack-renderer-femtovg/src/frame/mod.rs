@@ -4,5 +4,6 @@ pub(crate) mod retained_geometry;
 pub(crate) mod retained_layers;
 pub(crate) mod transform;
 pub(crate) mod transient_textures;
+pub(crate) mod viewport_commands;
 pub(crate) mod viewport_gpu_timing;
 pub(crate) mod window_damage;

@@ -1,0 +1,110 @@
+struct Placement {
+    position: point3d, orientation: quaternion3d, scale: vector3d, color: color, data-x: float,
+}
+
+struct StationPart {
+    id: string, parent: string, mesh: string, x: float, y: float, z: float,
+    yaw: float, pitch: float, roll: float, instance-table: instancetable3d, instance-root: string, color: color, scale-x: float, scale-y: float, scale-z: float,
+}
+
+component Station inherits Rectangle {
+    in property <color> tint: #ffffff;
+    in property <float> channel: 0;
+    in property <int> source-index: -1;
+    out property <int> presses: 0;
+    callback press();
+    press => { root.presses += 1; }
+    private property <instancetable3d> no-instancing;
+    private property <[StationPart]> parts <- [
+        StationPart {
+            id: "base", parent: "", mesh: "primitive:box", x: 0, y: 0, z: 0,
+            yaw: 0, pitch: 0, roll: 0, instance-table: root.no-instancing, instance-root: "", color: root.tint, scale-x: 0.6, scale-y: 0.6, scale-z: 0.6,
+        },
+    ];
+    private property <[StationPart]> markers <- [
+        StationPart {
+            id: "marker", parent: "", mesh: "primitive:sphere", x: 0.5, y: 0, z: 0,
+            yaw: 0, pitch: 0, roll: 0, instance-table: root.no-instancing, instance-root: "", color: root.tint, scale-x: root.channel, scale-y: 0.35, scale-z: 0.35,
+        },
+    ];
+    out property <scenemodel3d> scene <- Scene3D.combine(
+        Scene3D.prepare(root.parts), Scene3D.prepare(root.markers));
+}
+
+export component InstanceRepeaterDemo inherits Window {
+    title: "XRack · Instance table delegates";
+    width: 340px;
+    height: 244px;
+    background: #202a36;
+    in-out property <float> shift: 0;
+    in-out property <bool> enabled-table: true;
+    in-out property <bool> show-gpu: false;
+    in-out property <int> additions: 0;
+    in-out property <int> removals: 0;
+    private property <[Placement]> placements <- [
+        Placement {
+            position: Point3D.new(-1.2 + root.shift, 0, 0),
+            orientation: Quaternion3D.identity(),
+            scale: Vector3D.new(-1.5, 1, 1), color: #62cfb9, data-x: 0.3,
+        },
+        Placement {
+            position: Point3D.new(1.2, 0, 0),
+            orientation: Quaternion3D.from-euler(Vector3D.new(0, 180, 0)),
+            scale: Vector3D.new(1.5, 1, 1), color: #f2ab5d, data-x: 0.5,
+        },
+    ];
+    private property <instancetable3d> empty-table;
+    private property <instancetable3d> table <- root.enabled-table
+        ? Scene3D.instance-table(root.placements) : root.empty-table;
+    out property <scenemodel3d> hardware <- Scene3D.prepare([
+        StationPart {
+            id: "hardware", parent: "", mesh: "primitive:box", x: 0, y: 0, z: 0,
+            yaw: 0, pitch: 0, roll: 0, instance-table: root.table, instance-root: "origin", color: #ffffff,
+            scale-x: 0.6, scale-y: 0.6, scale-z: 0.6,
+        },
+        StationPart {
+            id: "origin", parent: "", mesh: "", x: 0, y: 0, z: 0,
+            yaw: 0, pitch: 0, roll: 0, instance-table: root.empty-table, instance-root: "", color: #ffffff,
+            scale-x: 1, scale-y: 1, scale-z: 1,
+        },
+    ]);
+    out property <scenemodel3d> stations <- copies.scene-model;
+    out property <int> station-count <- copies.count;
+    private property <StationHandle> tracked;
+    out property <bool> mounted <- copies.is-mounted(root.tracked);
+    out property <int> presses <- copies.get(root.tracked, "presses", -1);
+    out property <int> source-index <- copies.get(copies.object-at(1), "source-index", -1);
+    out property <float> source-channel <- copies.get(copies.object-at(1), "channel", -1.0);
+    callback choose();
+    choose => { root.tracked = copies.object-at(0); copies.call(root.tracked, "press"); }
+
+    copies := Repeater3D {
+        object-added(i, item) => { root.additions += 1; }
+        object-removed(i, item) => { root.removals += 1; }
+        for entry[index] in root.table: Station {
+            tint <- entry.color;
+            channel <- entry.data-x;
+            source-index <- index;
+        }
+    }
+    view := SceneView3D {
+        width: 340px; height: 196px;
+        scene-background: #202a36;
+        camera-yaw: 12; camera-pitch: 16; camera-distance: 5;
+        cache-rendering: true;
+        model <- root.show-gpu ? root.hardware : root.stations;
+    }
+    move-base := Button {
+        x: 12px; y: 204px; width: 94px; text: "移动第一行";
+        clicked => { root.shift = root.shift == 0 ? 0.6 : 0; }
+    }
+    table-switch := Button {
+        x: 116px; y: 204px; width: 94px; text: "切换实例表";
+        clicked => { root.enabled-table = !root.enabled-table; }
+    }
+    show-hardware := Button {
+        x: 220px; y: 204px; width: 108px;
+        text <- root.show-gpu ? "显示委托" : "显示 GPU 实例";
+        clicked => { root.show-gpu = !root.show-gpu; }
+    }
+}

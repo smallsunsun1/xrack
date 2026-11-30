@@ -607,17 +607,20 @@ fn rewrite_animation(
 }
 
 fn rebase_asset(spelling: &mut String, prefix: &Path) {
-    if let Ok(url) = serde_json::from_str::<String>(spelling)
-        && !url.is_empty()
-        && Path::new(&url).is_relative()
-        && !url.contains(':')
-    {
-        let path = prefix.join(url);
-        let path = path.to_string_lossy();
-        #[cfg(windows)]
-        let path = path.replace('\\', "/");
-        *spelling = serde_json::Value::String(path.into()).to_string();
+    if let Ok(url) = serde_json::from_str::<String>(spelling) {
+        *spelling = serde_json::Value::String(rebased_asset(&url, prefix)).to_string();
     }
+}
+
+fn rebased_asset(url: &str, prefix: &Path) -> String {
+    if url.is_empty() || Path::new(url).is_absolute() || url.contains(':') {
+        return url.to_owned();
+    }
+    let path = prefix.join(url);
+    let path = path.to_string_lossy();
+    #[cfg(windows)]
+    let path = path.replace('\\', "/");
+    path.into()
 }
 
 fn rewrite_statements(
@@ -695,13 +698,22 @@ fn rewrite_expr(
         | MeshUrl(spelling)
         | MeshUrlWithOptions { path: spelling, .. }
         | EnvironmentUrl(spelling)
-        | TextureUrl(spelling)
         | ShaderUrl(spelling)
         | MaterialShaderUrl(spelling)
         | SkyShaderUrl(spelling)
         | ParticleShapeUrl(spelling)
         | InstanceTableUrl(spelling)
         | SlicedImageUrl { path: spelling, .. } => rebase_asset(spelling, prefix),
+        TextureUrl { path: spelling, .. } => {
+            if let Ok(url) = serde_json::from_str::<String>(spelling) {
+                let rebased: Result<_, std::convert::Infallible> =
+                    xrack_syntax::texture_source::map_paths(&url, |path| {
+                        Ok(rebased_asset(path, prefix))
+                    });
+                let Ok(rebased) = rebased;
+                *spelling = serde_json::Value::String(rebased).to_string();
+            }
+        }
         Unary { value, .. } => rewrite_expr(value, prefix, names, source),
         Binary { left, right, .. } => {
             rewrite_expr(left, prefix, names, source);

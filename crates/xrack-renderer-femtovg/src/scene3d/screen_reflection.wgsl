@@ -1,6 +1,8 @@
+override SSR_CLIP_DEPTH: bool = false;
+
 struct Settings {
     depth_mapping: ClipDepthMapping,
-    // Reflection strength (remaining lanes reserved for alignment).
+    // Reflection strength, additional diffuse bounce factor, and reserved lanes.
     reflection: vec4<f32>,
     // Travel, depth thickness, roughness cutoff, maximum steps.
     trace: vec4<f32>,
@@ -75,6 +77,14 @@ fn error_at(a: vec3<f32>, b: vec3<f32>, uv: vec2<f32>, t: f32, weights: vec2<f32
     return segment_depth(a.z, b.z, t, weights) - view_depth(pixel, depth);
 }
 
+fn forward_clip_depth(z: f32) -> f32 {
+    let camera = settings.depth_mapping.distances;
+    if orthographic() {
+        return (z - camera.x) / max(camera.y - camera.x, 1e-12);
+    }
+    return (1.0 - camera.x / z) / max(1.0 - camera.w, 1e-12);
+}
+
 struct ScreenHit {
     uv: vec2<f32>,
     distance: f32,
@@ -140,17 +150,36 @@ fn trace_ray(origin: vec3<f32>, n: vec3<f32>, ray: vec3<f32>, limits: vec3<f32>,
     let steps = select(ideal_steps, min(ideal_steps, step_limit), distribute);
     let origin_pixel = project(origin) * settings.extents.xy;
     let count = u32(min(steps, step_limit));
+    let compare_clip = SSR_CLIP_DEPTH && !distribute && !OBLIQUE_CLIP_DEPTH && !MATRIX_CLIP_PROJECTION
+        && count >= 16u && min(start.z, end.z) > 0.0;
+    var clip = vec2<f32>(0.0);
+    if compare_clip {
+        clip = vec2<f32>(forward_clip_depth(start.z), forward_clip_depth(end.z));
+    }
     for (var index = 1u; index <= count; index += 1u) {
         let fraction = f32(index) / steps;
         let candidate = mix(uv0, uv1, fraction);
         if !within(candidate) {
             break;
         }
-        if distance(candidate * settings.extents.xy, origin_pixel) < 2.0 {
+        let from_origin = candidate * settings.extents.xy - origin_pixel;
+        if dot(from_origin, from_origin) < 4.0 {
             continue;
         }
-        let error = error_at(start, end, candidate, fraction, weights);
-        if error < 0.0 {
+        let pixel = address(candidate);
+        let raw = scene_depth(pixel);
+        if is_clear_clip_depth(raw) {
+            continue;
+        }
+        if compare_clip {
+            // Clip depth is affine along the projected ray of an ordinary
+            // camera. Keep the exact view-depth test around possible hits.
+            let surface = select(raw, 1.0 - raw, REVERSE_DEVICE_DEPTH);
+            if mix(clip.x, clip.y, fraction) + 0.00005 < surface {
+                continue;
+            }
+        }
+        if segment_depth(start.z, end.z, fraction, weights) < view_depth(pixel, raw) {
             continue;
         }
         var lo = f32(index - 1u) / steps;

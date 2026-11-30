@@ -839,10 +839,7 @@ impl Renderer {
         };
         let node = prepared_sky.as_ref().unwrap_or(node);
         let no_reads = BTreeSet::new();
-        let mut reflections = if internal_passes
-            && crate::scene3d::has_scene_reflections(node)
-            && let Some(camera) = camera
-        {
+        let mut reflections = if crate::scene3d::has_scene_reflections(node) {
             let encoder = native_encoder(&mut self.custom_encoder, &self.device);
             self.scene3d.capture_reflections(
                 node,
@@ -953,12 +950,7 @@ impl Renderer {
                 owner,
                 size,
                 ViewInputs {
-                    reflections: std::array::from_fn(|index| {
-                        cubes
-                            .get(index)
-                            .and_then(Option::as_ref)
-                            .map_or(0, |cube| cube.revision)
-                    }),
+                    reflections: crate::scene3d::reflection_capture::cube_revisions(&cubes),
                     items: self.scene3d.viewport_item_versions(node, &self.device),
                     extensions,
                     automatic_camera,

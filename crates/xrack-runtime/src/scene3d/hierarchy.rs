@@ -1,6 +1,8 @@
 //! Local-to-world scene transforms shared by both UI backends and ray queries.
 mod aim;
 mod composition;
+pub(crate) mod delegate_events;
+pub(crate) mod delegates;
 mod repeat;
 mod subtree_lod;
 
@@ -12,7 +14,7 @@ use std::{
     ops::{Deref, Range},
     sync::{Arc, Mutex, OnceLock, Weak},
 };
-use subtree_lod::SubtreeLods;
+use subtree_lod::{ExternalLodCameras, SubtreeLods};
 
 use nalgebra::{Matrix3, Matrix4, Quaternion, Rotation3, UnitQuaternion, Vector3};
 use rapier3d::prelude::Pose as RigidPose;
@@ -24,7 +26,7 @@ use crate::{
     scene3d::camera::{
         CameraMatrixCache, CameraNode, LodProjection, SceneCamera, SceneCameraSettings,
     },
-    scene3d::effect::CaptureRenderables,
+    scene3d::effect::{CaptureModels, CaptureRenderables},
     scene3d::instance_table::{InstancePlacements, InstanceRange, InstanceTable3D},
     scene3d::lighting::{ImportedLightOverride, MAX_SCENE_LIGHTS, SceneLight, SceneLightScope},
     scene3d::lightmap::{BakeRole, BakedLightmap, LightmapResolution},
@@ -51,6 +53,7 @@ use crate::{
 };
 
 pub(super) const MAX_NODES: usize = 4096;
+const NODE_REFERENCE_PREFIX: &str = "@xrack-node/";
 pub(crate) const NO_MESH_NODE: u32 = u32::MAX;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -152,14 +155,14 @@ impl SceneTransform {
         .checked()
     }
 
-    fn matrix(self) -> Matrix4<f32> {
+    pub(crate) fn matrix(self) -> Matrix4<f32> {
         let mut matrix = Matrix4::identity();
         matrix.fixed_view_mut::<3, 3>(0, 0).copy_from(&self.linear);
         matrix.fixed_view_mut::<3, 1>(0, 3).copy_from(&self.origin);
         matrix
     }
 
-    fn checked(self) -> Option<Self> {
+    pub(crate) fn checked(self) -> Option<Self> {
         // A strongly ill-conditioned transform has no reliable f32 inverse
         // for either rasterization or picking.
         self.linear
@@ -395,6 +398,8 @@ pub struct SceneNodeDefinition<'a> {
     pub collidable: bool,
     pub trigger: bool,
     pub lod_switch: bool,
+    pub lod_camera: String,
+    pub lod_fade_distance: Option<f64>,
     pub lod_of: String,
     pub lod_max_size: f64,
     pub lod_min_distance: f64,
@@ -461,6 +466,8 @@ pub struct SceneNode {
     row: u32,
     lighting_index: u16,
     lod_switch: bool,
+    lod_camera: String,
+    lod_fade_distance: Option<f64>,
     lod_of: String,
     lod_max_size: f64,
     lod_min_distance: f64,
@@ -693,6 +700,10 @@ impl SceneNodeDefinition<'_> {
             row: 0,
             lighting_index: 0,
             lod_switch: self.lod_switch,
+            lod_camera: self.lod_camera,
+            lod_fade_distance: self
+                .lod_fade_distance
+                .filter(|width| width.is_finite() && *width >= 0.0),
             lod_of: self.lod_of,
             lod_max_size: self.lod_max_size,
             lod_min_distance: self.lod_min_distance,
@@ -1338,9 +1349,9 @@ pub struct SceneGeometry {
     trigger_layers: OnceLock<u64>,
     distance_lods: Vec<usize>,
     distance_selections: Mutex<DistanceSelections>,
-    layer_selections: Mutex<VecDeque<(u64, Arc<SceneVisibility>)>>,
+    visibility_selections: Mutex<VecDeque<(VisibilityFilter, Arc<SceneVisibility>)>>,
     reflection_casters: OnceLock<Option<Arc<SceneVisibility>>>,
-    capture_materials: Mutex<VecDeque<CaptureGeometry>>,
+    capture_geometry: Mutex<VecDeque<CaptureGeometry>>,
     lod_nodes: Option<Arc<LodSceneNodes>>,
     pub lod_objects: usize,
     pub lod_fade: bool,
@@ -1386,8 +1397,37 @@ impl LodSceneNodes {
 struct CaptureGeometry {
     layers: u64,
     filter: CaptureRenderables,
-    material: Arc<CaptureMaterial>,
+    material: Option<Arc<CaptureMaterial>>,
+    models: CaptureModels,
     geometry: Arc<SceneGeometry>,
+}
+
+#[derive(Debug, PartialEq)]
+enum VisibilityFilter {
+    Layers(u64),
+    Models(CaptureModels),
+}
+
+#[derive(Default)]
+struct CaptureRoots {
+    rows: Vec<u32>,
+    subtrees: Vec<[u16; 2]>,
+}
+
+impl CaptureRoots {
+    fn contains(&self, object: &SceneObject) -> bool {
+        if object
+            .scene_row()
+            .is_some_and(|row| self.rows.binary_search(&row).is_ok())
+        {
+            return true;
+        }
+        let rank = object.lighting_index;
+        let end = self.subtrees.partition_point(|range| range[0] <= rank);
+        self.subtrees[..end]
+            .last()
+            .is_some_and(|range| rank <= range[1])
+    }
 }
 
 type DistanceSelections = VecDeque<([f32; 3], Arc<SceneVisibility>)>;
@@ -1434,9 +1474,9 @@ impl SceneGeometry {
             trigger_layers: OnceLock::new(),
             distance_lods,
             distance_selections: Mutex::default(),
-            layer_selections: Mutex::default(),
+            visibility_selections: Mutex::default(),
             reflection_casters: OnceLock::new(),
-            capture_materials: Mutex::default(),
+            capture_geometry: Mutex::default(),
             lod_nodes,
             lod_objects,
             lod_fade,
@@ -1465,31 +1505,43 @@ impl SceneGeometry {
     }
 
     #[doc(hidden)]
-    pub fn with_capture_material(
-        &self,
+    pub fn for_capture(
+        self: Arc<Self>,
+        model: &SceneModel,
         layers: u64,
         filter: CaptureRenderables,
-        material: &Arc<CaptureMaterial>,
+        material: Option<&Arc<CaptureMaterial>>,
+        models: &CaptureModels,
     ) -> Arc<Self> {
+        if material.is_none() && models.is_default() {
+            return self;
+        }
         let mut captures = self
-            .capture_materials
+            .capture_geometry
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(index) = captures.iter().position(|entry| {
-            entry.layers == layers && entry.filter == filter && entry.material == *material
+            entry.layers == layers
+                && entry.filter == filter
+                && entry.material.as_ref() == material
+                && entry.models == *models
         }) && let Some(entry) = captures.remove(index)
         {
             let geometry = entry.geometry.clone();
             captures.push_front(entry);
             return geometry;
         }
+        let selected = model.capture_model_filter(models);
         let objects = self
             .objects
             .iter()
-            .filter(|object| object.layers & layers != 0)
+            .filter(|object| object.layers & layers != 0 && selected(object))
             .filter_map(|object| {
-                let mesh = material.project(&object.mesh, filter)?;
-                Some(object.clone().with_capture_mesh(mesh))
+                let mut selected = object.clone().with_capture_scale(models.scale())?;
+                if let Some(material) = material {
+                    selected = selected.with_capture_mesh(material.project(&object.mesh, filter)?);
+                }
+                Some(selected)
             })
             .collect::<Arc<[_]>>();
         let geometry = Self::with_lod_nodes(objects, self.lod_objects, self.lod_nodes.clone());
@@ -1497,7 +1549,8 @@ impl SceneGeometry {
         captures.push_front(CaptureGeometry {
             layers,
             filter,
-            material: material.clone(),
+            material: material.cloned(),
+            models: models.clone(),
             geometry: geometry.clone(),
         });
         geometry
@@ -1628,19 +1681,39 @@ impl SceneGeometry {
         if self.is_empty() || self.shared_layers & layers != 0 {
             return None;
         }
+        self.cached_visibility(VisibilityFilter::Layers(layers), || {
+            SceneVisibility::from_layers(&self.objects, layers)
+        })
+    }
+
+    /// Keep selected models in the original GPU instance order.
+    #[doc(hidden)]
+    pub fn model_visibility(
+        &self,
+        model: &SceneModel,
+        models: &CaptureModels,
+    ) -> Option<Arc<SceneVisibility>> {
+        if self.is_empty() || models.is_default() {
+            return None;
+        }
+        self.cached_visibility(VisibilityFilter::Models(models.clone()), || {
+            SceneVisibility::matching(&self.objects, model.capture_model_filter(models))
+        })
+    }
+
+    fn cached_visibility(
+        &self,
+        filter: VisibilityFilter,
+        prepare: impl FnOnce() -> SceneVisibility,
+    ) -> Option<Arc<SceneVisibility>> {
         let mut entries = self
-            .layer_selections
+            .visibility_selections
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let index = entries.iter().position(|(mask, _)| *mask == layers);
+        let index = entries.iter().position(|(key, _)| *key == filter);
         let entry = index
             .and_then(|index| entries.remove(index))
-            .unwrap_or_else(|| {
-                (
-                    layers,
-                    Arc::new(SceneVisibility::from_layers(&self.objects, layers)),
-                )
-            });
+            .unwrap_or_else(|| (filter, Arc::new(prepare())));
         let visible = (entry.1.visible_count() != self.len()).then(|| entry.1.clone());
         entries.truncate(3);
         entries.push_front(entry);
@@ -1726,7 +1799,7 @@ impl LodGroup {
         }
         // Both metrics use a decreasing value as the demand for detail falls.
         let (value, fade, min, max) = if self.uses_distance() {
-            let Some((eye, fade)) = view.distance else {
+            let Some(eye) = view.eye else {
                 return Single(0);
             };
             let squared_distance = eye
@@ -1740,7 +1813,7 @@ impl LodGroup {
                 .sum::<f64>();
             (
                 -squared_distance.sqrt() * bias,
-                fade * bias,
+                view.distance_fade * bias,
                 f64::NEG_INFINITY,
                 0.0,
             )
@@ -1926,7 +1999,9 @@ impl LodChoice {
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct LodView {
     projected: Option<(LodProjection, f64)>,
-    distance: Option<([f32; 3], f64)>,
+    eye: Option<[f32; 3]>,
+    distance_fade: f64,
+    allow_subtree_fade: bool,
     bias: f64,
     subtree_bias: f64,
 }
@@ -1959,15 +2034,30 @@ impl From<f64> for SceneLodFade {
 
 #[derive(Debug, Default)]
 struct ViewSelections {
-    views: VecDeque<(LodView, Weak<SceneGeometry>)>,
+    views: VecDeque<CachedLodView>,
     variants: VecDeque<(Vec<LodChoice>, Arc<SceneGeometry>)>,
 }
 
+#[derive(Debug)]
+struct CachedLodView {
+    view: LodView,
+    // The same prepared part may be shared by different composed camera rigs.
+    references: Option<Weak<ExternalLodCameras>>,
+    geometry: Weak<SceneGeometry>,
+}
+
 impl ViewSelections {
-    fn view(&mut self, view: &LodView) -> Option<Arc<SceneGeometry>> {
-        let index = self.views.iter().position(|(cached, _)| cached == view)?;
+    fn view(
+        &mut self,
+        view: &LodView,
+        references: Option<&Arc<ExternalLodCameras>>,
+    ) -> Option<Arc<SceneGeometry>> {
+        let index = self.views.iter().position(|cached| {
+            cached.view == *view
+                && cached.references.as_ref().map(Weak::as_ptr) == references.map(Arc::as_ptr)
+        })?;
         let entry = self.views.remove(index)?;
-        let geometry = entry.1.upgrade()?;
+        let geometry = entry.geometry.upgrade()?;
         self.views.push_front(entry);
         if let Some(index) = self
             .variants
@@ -1980,11 +2070,20 @@ impl ViewSelections {
         Some(geometry)
     }
 
-    fn remember_view(&mut self, view: LodView, geometry: &Arc<SceneGeometry>) {
+    fn remember_view(
+        &mut self,
+        view: LodView,
+        references: Option<&Arc<ExternalLodCameras>>,
+        geometry: &Arc<SceneGeometry>,
+    ) {
         // Views also reference the primary mesh. Their weak pointers do not
         // extend the existing budget of four retained alternate geometries.
         self.views.truncate(7);
-        self.views.push_front((view, Arc::downgrade(geometry)));
+        self.views.push_front(CachedLodView {
+            view,
+            references: references.map(Arc::downgrade),
+            geometry: Arc::downgrade(geometry),
+        });
     }
 }
 
@@ -1995,26 +2094,26 @@ enum SceneLodSelection {
     Adaptive {
         cache: Mutex<ViewSelections>,
         uses_projected: bool,
-        uses_distance: bool,
+        mesh_uses_distance: bool,
     },
 }
 
 impl SceneLodSelection {
     fn for_groups(groups: &[LodGroup], has_subtree_lods: bool) -> Self {
         let mut uses_projected = false;
-        let mut uses_distance = has_subtree_lods;
+        let mut mesh_uses_distance = false;
         for group in groups.iter().filter(|group| group.fixed_level.is_none()) {
             if group.uses_distance() {
-                uses_distance = true;
+                mesh_uses_distance = true;
             } else {
                 uses_projected = true;
             }
         }
-        if uses_projected || uses_distance {
+        if uses_projected || mesh_uses_distance || has_subtree_lods {
             Self::Adaptive {
                 cache: Mutex::default(),
                 uses_projected,
-                uses_distance,
+                mesh_uses_distance,
             }
         } else if groups.iter().any(|group| group.fixed_level != Some(0)) {
             Self::Fixed(OnceLock::new())
@@ -2138,6 +2237,100 @@ impl CollisionRow {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[doc(hidden)]
+pub enum ScenePreparation {
+    Geometry,
+    Fragment,
+    Mountable,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct PlacementSource {
+    nodes: Arc<[SceneNode]>,
+    transform: SceneTransform,
+    rotation: Rotation3<f32>,
+}
+
+impl PlacementSource {
+    fn authored(nodes: Arc<[SceneNode]>) -> Self {
+        Self {
+            nodes,
+            transform: SceneTransform::identity(),
+            rotation: Rotation3::identity(),
+        }
+    }
+}
+
+/// Placement applied to the root nodes owned by a Loader3D.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SceneLoaderTransform {
+    pub position: Point3D,
+    pub orientation: Quaternion3D,
+    pub scale: Vector3D,
+    pub pivot: Point3D,
+}
+
+impl Default for SceneLoaderTransform {
+    fn default() -> Self {
+        Self {
+            position: Point3D::default(),
+            orientation: Quaternion3D::IDENTITY,
+            scale: Vector3D::new(1.0, 1.0, 1.0),
+            pivot: Point3D::default(),
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct SceneLoaderCache {
+    source: Weak<SceneModel>,
+    placement: Option<(SceneLoaderTransform, Arc<SceneModel>)>,
+    meshes: SceneMeshCache,
+}
+
+impl SceneLoaderCache {
+    pub fn project(
+        &mut self,
+        scene: &Arc<SceneModel>,
+        mount: u64,
+        placement: SceneLoaderTransform,
+    ) -> Arc<SceneModel> {
+        if self.source.as_ptr() == Arc::as_ptr(scene) {
+            if let Some((old, projected)) = &self.placement
+                && *old == placement
+            {
+                return projected.clone();
+            }
+        } else {
+            self.source = Arc::downgrade(scene);
+            self.meshes = SceneMeshCache::default();
+        }
+        let projected = (|| {
+            let (transform, rotation) = SceneTransform::local_with_rotation(
+                placement.position.narrow()?,
+                [
+                    placement.scale.x as f32,
+                    placement.scale.y as f32,
+                    placement.scale.z as f32,
+                ],
+                placement.pivot.narrow()?,
+                placement.orientation.rotation_f32(),
+            )?;
+            scene.place_loaded_scene(
+                &format!("loader-{mount:x}"),
+                transform,
+                rotation,
+                &mut self.meshes,
+            )
+        })()
+        .unwrap_or_default();
+        self.placement = Some((placement, projected.clone()));
+        projected
+    }
+}
+
 /// Renderables and named camera poses resolved from the same authored rows.
 #[derive(Debug)]
 pub struct SceneModel {
@@ -2157,6 +2350,7 @@ pub struct SceneModel {
     row_keys: Arc<[Option<crate::RowKey>]>,
     node_namespace: Arc<str>,
     fragment: Option<Arc<[SceneNode]>>,
+    placement_source: Option<Box<PlacementSource>>,
     scope_span: u16,
     composition: Option<Box<SceneComposition>>,
 }
@@ -2191,6 +2385,7 @@ impl PartialEq for SceneModel {
         self.source_rows == other.source_rows
             && self.node_namespace == other.node_namespace
             && self.fragment == other.fragment
+            && self.placement_source == other.placement_source
             && self.scope_span == other.scope_span
             && self.geometry.objects() == other.geometry.objects()
             && self.subtree_lods == other.subtree_lods
@@ -2304,6 +2499,18 @@ impl SceneNodeAttachment {
     pub(super) fn attachment(&self, scene: &SceneModel) -> Option<([[f32; 4]; 3], u16)> {
         scene.node_attachment(&self.object, &self.node)
     }
+
+    pub(super) fn transform_for_view(
+        &self,
+        model: Option<&SceneModel>,
+        selection: Option<&SceneGeometry>,
+    ) -> Option<SceneTransform> {
+        let (rows, rank) = self.attachment(model?)?;
+        if selection.is_some_and(|geometry| !geometry.node_visible(rank)) {
+            return None;
+        }
+        SceneTransform::from_instance_rows(rows)
+    }
 }
 
 type LocatedFrame<'a> = (&'a SceneModel, &'a NodeFrame, u16);
@@ -2326,6 +2533,70 @@ impl Default for SceneModel {
 }
 
 impl SceneModel {
+    /// Resolve node references and recursive selection once for a capture's draw list.
+    #[doc(hidden)]
+    pub fn capture_model_filter<'a>(
+        &self,
+        models: &'a CaptureModels,
+    ) -> impl Fn(&SceneObject) -> bool + use<'a> {
+        let (includes, excludes, recursive) = models.roots();
+        let includes = self.capture_roots(includes, recursive);
+        let excludes = self.capture_roots(excludes, recursive);
+        move |object| {
+            let id = object.id.as_str();
+            let name = (!id.is_empty() && !id.starts_with(NODE_REFERENCE_PREFIX)).then_some(id);
+            models.includes(name, includes.contains(object), excludes.contains(object))
+        }
+    }
+
+    fn capture_roots(&self, names: &[String], recursive: bool) -> CaptureRoots {
+        let mut roots = CaptureRoots::default();
+        // For exact selection, only references need to be resolved here.
+        let first = if recursive {
+            0
+        } else {
+            names.partition_point(|name| name.as_str() < NODE_REFERENCE_PREFIX)
+        };
+        for name in &names[first..] {
+            if name.starts_with(NODE_REFERENCE_PREFIX) {
+                let Ok(row) = u32::try_from(self.resolve_node(name)) else {
+                    continue;
+                };
+                roots.rows.push(row);
+                if recursive
+                    && let Some((_, frame, offset)) = self.frame_at_row(row)
+                    && frame.subtree[0] != 0
+                {
+                    roots.subtrees.push(frame.subtree.map(|rank| rank + offset));
+                }
+            } else if recursive {
+                self.capture_subtrees(name, 0, &mut roots.subtrees);
+            } else {
+                break;
+            }
+        }
+        roots.rows.sort_unstable();
+        roots.subtrees.sort_unstable();
+        // The last interval starting before a rank also covers the end
+        // of any enclosing intervals. This keeps nested selections cheap.
+        let mut end = 0;
+        for [_, last] in &mut roots.subtrees {
+            end = end.max(*last);
+            *last = end;
+        }
+        roots
+    }
+
+    fn capture_subtrees(&self, name: &str, offset: u16, ranges: &mut Vec<[u16; 2]>) {
+        if let Some(parts) = &self.composition {
+            parts.capture_subtrees(name, offset, ranges);
+        } else if let Some(frame) = self.frames.get(name)
+            && frame.subtree[0] != 0
+        {
+            ranges.push(frame.subtree.map(|rank| rank + offset));
+        }
+    }
+
     /// Resolve current poses into a scene snapshot without changing the authored source.
     pub fn resolve_physics(self: &Arc<Self>, world: &PhysicsWorld3D) -> Arc<Self> {
         self.with_physics(world).unwrap_or_else(|| self.clone())
@@ -2378,7 +2649,12 @@ impl SceneModel {
                 node.world_locked = true;
             }
         }
+        let placement_source = self
+            .placement_source
+            .is_some()
+            .then(|| Box::new(PlacementSource::authored(nodes.clone().into())));
         let mut model = prepare_nodes(nodes, self.source_rows, true, &mut cache.meshes);
+        model.placement_source = placement_source;
         model.row_keys = self.row_keys.clone();
         model.node_namespace = self.node_namespace.clone();
         model.fragment.clone_from(&self.fragment);
@@ -2597,7 +2873,8 @@ impl SceneModel {
 
     #[doc(hidden)]
     pub fn geometry(&self, camera: &SceneCamera) -> Arc<SceneGeometry> {
-        self.render_geometry(camera, 0.0)
+        // Spatial queries use a single level even when the render group has a fade.
+        self.render_geometry_with_references(camera, SceneLodFade::default(), None, false)
     }
 
     /// Choose the camera's draw geometry and the optional LOD coverage.
@@ -2607,12 +2884,21 @@ impl SceneModel {
         camera: &SceneCamera,
         fade: impl Into<SceneLodFade>,
     ) -> Arc<SceneGeometry> {
-        let fade = fade.into();
-        if camera.lod_bias == 0.0 && (camera.subtree_lod_bias == 0.0 || !self.has_subtree_lods()) {
+        self.render_geometry_with_references(camera, fade.into(), None, true)
+    }
+
+    fn render_geometry_with_references(
+        &self,
+        camera: &SceneCamera,
+        fade: SceneLodFade,
+        references: Option<&Arc<ExternalLodCameras>>,
+        allow_subtree_fade: bool,
+    ) -> Arc<SceneGeometry> {
+        if camera.lod_bias == 0.0 && !self.has_subtree_lods() {
             return self.primary_geometry().clone();
         }
         if let Some(composition) = &self.composition {
-            return composition.render_geometry(&self.geometry, camera, fade);
+            return composition.render_geometry(&self.geometry, camera, fade, allow_subtree_fade);
         }
         match &self.lod_selection {
             SceneLodSelection::Primary => self.primary_geometry().clone(),
@@ -2629,7 +2915,7 @@ impl SceneModel {
             SceneLodSelection::Adaptive {
                 cache,
                 uses_projected,
-                uses_distance,
+                mesh_uses_distance,
             } => {
                 let width = |value: f64, limit| {
                     if value.is_finite() {
@@ -2638,16 +2924,41 @@ impl SceneModel {
                         0.0
                     }
                 };
+                let mesh_bias = if self.lod_groups.is_empty() {
+                    0.0
+                } else {
+                    camera.lod_bias
+                };
+                let mesh_distance = *mesh_uses_distance && mesh_bias != 0.0;
+                let branches = self.subtree_lods.as_deref();
+                let view_subtree = branches
+                    .is_some_and(|lod| lod.uses_view_eye(references.map(Arc::as_ref)))
+                    && camera.subtree_lod_bias != 0.0;
+                let distance_fade = width(fade.distance, f64::MAX);
+                let allow_subtree_fade =
+                    allow_subtree_fade && branches.is_some_and(|lod| lod.can_fade(distance_fade));
+                let uses_distance_fade = mesh_distance
+                    || allow_subtree_fade && branches.is_some_and(SubtreeLods::uses_view_fade);
                 self.adaptive_geometry(
                     LodView {
                         projected: (*uses_projected && camera.lod_bias != 0.0)
                             .then(|| (camera.lod_projection(), width(fade.pixels, 4096.0))),
-                        distance: uses_distance
-                            .then(|| (camera.eye_position(), width(fade.distance, f64::MAX))),
-                        bias: camera.lod_bias,
-                        subtree_bias: camera.subtree_lod_bias,
+                        eye: (mesh_distance || view_subtree).then(|| camera.eye_position()),
+                        distance_fade: if uses_distance_fade {
+                            distance_fade
+                        } else {
+                            0.0
+                        },
+                        allow_subtree_fade,
+                        bias: mesh_bias,
+                        subtree_bias: if view_subtree {
+                            camera.subtree_lod_bias
+                        } else {
+                            0.0
+                        },
                     },
                     cache,
+                    references,
                 )
             }
         }
@@ -2657,11 +2968,12 @@ impl SceneModel {
         &self,
         view: LodView,
         selections: &Mutex<ViewSelections>,
+        references: Option<&Arc<ExternalLodCameras>>,
     ) -> Arc<SceneGeometry> {
         let mut selections = selections
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(result) = selections.view(&view) {
+        if let Some(result) = selections.view(&view, references) {
             crate::update_profile::scene_lod_view_reused();
             return result;
         }
@@ -2680,7 +2992,11 @@ impl SceneModel {
                     group.select(&view)
                 }
             })
-            .chain(branches.into_iter().flat_map(|lod| lod.choices(&view)))
+            .chain(
+                branches
+                    .into_iter()
+                    .flat_map(|lod| lod.choices(&view, references.map(Arc::as_ref))),
+            )
             .collect();
         let result = if key.iter().all(|&level| level == LodChoice::Single(0)) {
             self.primary_geometry().clone()
@@ -2698,7 +3014,7 @@ impl SceneModel {
             variants.push_front(entry);
             result
         };
-        selections.remember_view(view, &result);
+        selections.remember_view(view, references, &result);
         result
     }
 
@@ -2840,6 +3156,28 @@ impl SceneModel {
         result.unwrap_or_default()
     }
 
+    fn place_loaded_scene(
+        self: &Arc<Self>,
+        key: &str,
+        transform: SceneTransform,
+        rotation: Rotation3<f32>,
+        cache: &mut SceneMeshCache,
+    ) -> Option<Arc<Self>> {
+        if let Some(composition) = &self.composition {
+            return composition.place_loaded_parts(key, transform, rotation, cache);
+        }
+        let source = self
+            .fragment
+            .as_ref()
+            .map(|nodes| PlacementSource::authored(nodes.clone()))
+            .or_else(|| self.placement_source.as_deref().cloned());
+        if let Some(source) = source {
+            self.place_authored(source, key, transform, rotation, cache)
+        } else {
+            (transform == SceneTransform::identity()).then(|| self.clone())
+        }
+    }
+
     /// Mount a fragment in the local frame of a named node in this scene.
     pub fn attach_fragment(
         self: &Arc<Self>,
@@ -2909,13 +3247,29 @@ impl SceneModel {
         rotation: Rotation3<f32>,
         cache: &mut SceneMeshCache,
     ) -> Option<Arc<Self>> {
+        let source = PlacementSource::authored(self.fragment.as_ref()?.clone());
+        self.place_authored(source, key, transform, rotation, cache)
+    }
+
+    fn place_authored(
+        &self,
+        mut source: PlacementSource,
+        key: &str,
+        transform: SceneTransform,
+        rotation: Rotation3<f32>,
+        cache: &mut SceneMeshCache,
+    ) -> Option<Arc<Self>> {
         if key.is_empty() || key.len() > 256 {
             return None;
         }
-        let mut nodes = self.fragment.as_ref()?.to_vec();
+        let transform = transform.child(source.transform)?;
+        let rotation = rotation * source.rotation;
+        source.transform = transform;
+        source.rotation = rotation;
+        let mut nodes = source.nodes.to_vec();
         for node in nodes
             .iter_mut()
-            .filter(|node| node.transform_parent().is_empty())
+            .filter(|node| node.world_locked || node.transform_parent().is_empty())
         {
             let Some(local) = transform.child(node.local) else {
                 node.visible = false;
@@ -2925,11 +3279,14 @@ impl SceneModel {
             node.rotation = rotation * node.rotation;
             node.local = local;
         }
+        cache.poses.clear();
+        cache.socket_poses.clear();
         let mut result = if nodes.iter().any(|node| node.physics.is_some()) {
             prepare_scene_with_physics(nodes, self.source_rows, true, cache)
         } else {
             prepare_nodes(nodes, self.source_rows, true, cache)
         };
+        result.placement_source = Some(Box::new(source));
         result.row_keys = self.row_keys.clone();
         result.node_namespace = key.into();
         result
@@ -2945,7 +3302,7 @@ impl SceneModel {
         self.node_key(row)
             .map_or_else(String::new, |(key, namespace)| {
                 format!(
-                    "@xrack-node/{:016x}/{:016x}/{namespace}",
+                    "{NODE_REFERENCE_PREFIX}{:016x}/{:016x}/{namespace}",
                     key.model, key.row
                 )
             })
@@ -2961,7 +3318,7 @@ impl SceneModel {
     /// Resolves an opaque node reference to its current source row. Removed or
     /// ambiguous targets have no row in this snapshot.
     pub fn resolve_node(&self, reference: &str) -> i64 {
-        let Some(reference) = reference.strip_prefix("@xrack-node/") else {
+        let Some(reference) = reference.strip_prefix(NODE_REFERENCE_PREFIX) else {
             return -1;
         };
         let Some((model, rest)) = reference.split_once('/') else {
@@ -3121,7 +3478,7 @@ impl SceneModel {
     }
 
     fn find_frame(&self, id: &str) -> Option<LocatedFrame<'_>> {
-        if id.starts_with("@xrack-node/") {
+        if id.starts_with(NODE_REFERENCE_PREFIX) {
             return self.frame_at_row(u32::try_from(self.resolve_node(id)).ok()?);
         }
         match &self.composition {
@@ -3631,7 +3988,7 @@ pub fn model_nodes<T: Clone>(
     model: &VecModel<T>,
     project: impl Fn(T) -> Option<SceneNode>,
 ) -> Arc<SceneModel> {
-    prepare_model(model, project, true, (true, false))
+    prepare_model(model, project, true, (true, ScenePreparation::Mountable))
 }
 
 #[doc(hidden)]
@@ -3639,14 +3996,14 @@ pub fn model_cameras<T: Clone>(
     model: &VecModel<T>,
     project: impl Fn(T) -> Option<SceneNode>,
 ) -> Arc<SceneModel> {
-    prepare_model(model, project, false, (true, false))
+    prepare_model(model, project, false, (true, ScenePreparation::Geometry))
 }
 
 pub(crate) fn prepare_model<T: Clone>(
     model: &VecModel<T>,
     project: impl Fn(T) -> Option<SceneNode>,
     renderables: bool,
-    (observe_rows, retain_fragment): (bool, bool),
+    (observe_rows, preparation): (bool, ScenePreparation),
 ) -> Arc<SceneModel> {
     let project_row = |index, row| {
         let mut node = project(row)?;
@@ -3670,7 +4027,7 @@ pub(crate) fn prepare_model<T: Clone>(
             .collect();
         (count, nodes)
     };
-    let mut scene = if retain_fragment {
+    let mut scene = if preparation == ScenePreparation::Fragment {
         SceneModel {
             source_rows: source_rows as u32,
             fragment: Some(nodes.into()),
@@ -3678,9 +4035,16 @@ pub(crate) fn prepare_model<T: Clone>(
         }
     } else {
         let mut meshes = SceneMeshCache::default();
-        prepare_scene_with_physics(nodes, source_rows as u32, renderables, &mut meshes)
+        let placement_source = (preparation == ScenePreparation::Mountable)
+            .then(|| Box::new(PlacementSource::authored(nodes.clone().into())));
+        let mut scene =
+            prepare_scene_with_physics(nodes, source_rows as u32, renderables, &mut meshes);
+        scene.placement_source = placement_source;
+        scene
     };
-    if (observe_rows || retain_fragment) && renderables {
+    // Inline prepared scenes can be reconstructed on each read. Their temporary
+    // model row keys would invalidate otherwise identical composed scenes.
+    if renderables && (observe_rows || preparation == ScenePreparation::Fragment) {
         scene.row_keys = (0..source_rows)
             .map(|row| model.row_key_untracked(row))
             .collect();
@@ -3819,6 +4183,7 @@ fn prepare_nodes(
             row_keys: Default::default(),
             node_namespace: Default::default(),
             fragment: None,
+            placement_source: None,
             scope_span,
             composition: None,
         };
@@ -3850,7 +4215,7 @@ fn prepare_nodes(
     if nodes.iter().any(|node| node.aim.is_some()) {
         aim::resolve(&nodes, &parents, &sockets, &ids, &mut poses);
     }
-    let subtree_lods = if has_subtree_lods {
+    let mut subtree_lods = if has_subtree_lods {
         SubtreeLods::prepare(&nodes, &parents, &poses, &subtrees)
     } else {
         None
@@ -4166,6 +4531,9 @@ fn prepare_nodes(
             cameras.entry(id).or_insert(camera);
         }
     }
+    if let Some(lods) = &mut subtree_lods {
+        lods.resolve_local_cameras(&cameras);
+    }
     if let Some(camera) = &mut first_camera
         && let Some(name) = &camera.name
         && cameras.get(name) != Some(&camera.entry)
@@ -4189,6 +4557,7 @@ fn prepare_nodes(
         row_keys: Default::default(),
         node_namespace: Default::default(),
         fragment: None,
+        placement_source: None,
         scope_span,
         composition: None,
     }
@@ -4223,7 +4592,7 @@ pub fn record_objects(
         list,
         imported,
         (textures, |_| None, |_| None),
-        (true, true, false),
+        (true, true, ScenePreparation::Mountable),
         &SceneMeshInputs::default(),
         &CameraMatrixCache::new(),
         Default::default(),
@@ -4239,7 +4608,7 @@ pub fn record_cameras(
         list,
         imported,
         (|_| None, |_| None, |_| None),
-        (false, true, false),
+        (false, true, ScenePreparation::Geometry),
         &SceneMeshInputs::default(),
         &CameraMatrixCache::new(),
         Default::default(),
@@ -4254,7 +4623,7 @@ pub(crate) fn prepare_record_scene(
         impl Fn(&str) -> Option<Arc<str>>,
         impl Fn(&str) -> Option<Arc<crate::scene3d::EnvironmentProbe>>,
     ),
-    (renderables, observe_rows, retain_fragment): (bool, bool, bool),
+    (renderables, observe_rows, preparation): (bool, bool, ScenePreparation),
     mesh_inputs: &SceneMeshInputs,
     camera_matrices: &CameraMatrixCache,
     text_fonts: crate::scene3d::SceneTextFonts<'_>,
@@ -4623,6 +4992,8 @@ pub(crate) fn prepare_record_scene(
                 collidable: enabled("collidable"),
                 trigger: row.field("trigger") == Some(&Value::Bool(true)),
                 lod_switch: row.field("lod-switch") == Some(&Value::Bool(true)),
+                lod_camera: string("lod-camera").unwrap_or_default().to_owned(),
+                lod_fade_distance: number("lod-fade-distance"),
                 lod_of: string("lod-of").unwrap_or_default().to_owned(),
                 lod_max_size: match row.field("lod-max-size") {
                     Some(Value::Length(length)) => length.0,
@@ -4635,7 +5006,7 @@ pub(crate) fn prepare_record_scene(
             .prepare(&imported, renderables)
         },
         renderables,
-        (observe_rows, retain_fragment),
+        (observe_rows, preparation),
     )
 }
 

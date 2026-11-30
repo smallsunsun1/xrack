@@ -36,6 +36,29 @@ fn visual_slots(module: &Module) -> usize {
 }
 
 #[test]
+fn verified_bytecode_handoff_preserves_optimized_visual_plan_and_locations() {
+    let source = r#"
+        export component Demo inherits Window {
+            width: 120px; height: 100px;
+            Rectangle { width: 50px; height: 50px; background: #224488; }
+        }
+    "#;
+    let (transfer, expected) = std::thread::spawn(move || {
+        let module = raw(source, "handoff.xr").optimize().unwrap();
+        assert!(module.has_visual_cache_plan());
+        (module.prepare_transfer().unwrap(), module.to_mlir())
+    })
+    .join()
+    .unwrap();
+    let restored = transfer.open().unwrap();
+    assert!(restored.has_visual_cache_plan());
+    assert!(restored.to_mlir().contains("handoff.xr"));
+    assert_eq!(restored.to_mlir(), expected);
+    let raw_transfer = raw(source, "handoff.xr").prepare_transfer().unwrap();
+    assert!(!raw_transfer.open().unwrap().has_visual_cache_plan());
+}
+
+#[test]
 fn compiled_rotation_tracks_fold_metadata_and_reject_malformed_keys() {
     let source = r#"
         module {

@@ -227,6 +227,8 @@ item_kinds! {
         WheelHandler = 152,
         Window = 153,
         WindowMoveArea = 154,
+        Repeater3D = 155,
+        Loader3D = 156,
     ],
     internal [
         CalendarCells,
@@ -248,6 +250,10 @@ item_kinds! {
 }
 
 impl ItemKind {
+    pub const fn is_component_loader(self) -> bool {
+        matches!(self, Self::Loader | Self::Loader3D)
+    }
+
     pub const fn is_push_button(self) -> bool {
         matches!(self, Self::Button | Self::ToolButton | Self::RoundButton)
     }
@@ -427,7 +433,7 @@ pub const SCENE_VIEW_METHODS: &[SceneViewMethod] = &[
         &[Type::Point2D],
         "string",
         Type::String,
-        "Picks a node and returns its opaque reference from the view's current scene snapshot.",
+        "Picks a node and returns its opaque reference from the view's current scene snapshot. Use this reference in a capture's models.include or models.exclude.",
     ),
     scene_view_method(
         "hit",
@@ -622,6 +628,34 @@ pub fn scene_view_methods(kind: &str) -> impl Iterator<Item = &'static BuiltinSi
         .chain((kind == "SceneView3D").then_some(&SCENE_TOUCH_METHOD))
 }
 
+const COMPONENT_IS_MOUNTED: BuiltinSignature = BuiltinSignature {
+    name: "is-mounted",
+    parameters: &["handle"],
+    result: Some("bool"),
+    documentation: "Checks whether the original component is ready in this container.",
+};
+
+const COMPONENT_GET: BuiltinSignature = BuiltinSignature {
+    name: "get",
+    parameters: &["handle", "property: string", "fallback"],
+    result: Some("property type"),
+    documentation: "Reads a public property while the handle is mounted.",
+};
+
+const COMPONENT_SET: BuiltinSignature = BuiltinSignature {
+    name: "set",
+    parameters: &["handle", "property: string", "value"],
+    result: Some("bool"),
+    documentation: "Writes a public input on the mounted component.",
+};
+
+const COMPONENT_CALL: BuiltinSignature = BuiltinSignature {
+    name: "call",
+    parameters: &["handle", "callback: string", "arguments..."],
+    result: Some("callback result"),
+    documentation: "Invokes the mounted component; a returning callback also takes a fallback before its arguments.",
+};
+
 pub const DYNAMIC_CONTAINER_METHODS: &[BuiltinSignature] = &[
     BuiltinSignature {
         name: "mount",
@@ -647,30 +681,10 @@ pub const DYNAMIC_CONTAINER_METHODS: &[BuiltinSignature] = &[
         result: Some("string"),
         documentation: "Returns null, loading, ready, or error for this handle.",
     },
-    BuiltinSignature {
-        name: "is-mounted",
-        parameters: &["handle"],
-        result: Some("bool"),
-        documentation: "Checks whether the original component is ready in this container.",
-    },
-    BuiltinSignature {
-        name: "get",
-        parameters: &["handle", "property: string", "fallback"],
-        result: Some("property type"),
-        documentation: "Reads a public property while the handle is mounted.",
-    },
-    BuiltinSignature {
-        name: "set",
-        parameters: &["handle", "property: string", "value"],
-        result: Some("bool"),
-        documentation: "Writes a public input on the mounted component.",
-    },
-    BuiltinSignature {
-        name: "call",
-        parameters: &["handle", "callback: string", "arguments..."],
-        result: Some("callback result"),
-        documentation: "Invokes the mounted component; a returning callback also takes a fallback before its arguments.",
-    },
+    COMPONENT_IS_MOUNTED,
+    COMPONENT_GET,
+    COMPONENT_SET,
+    COMPONENT_CALL,
     BuiltinSignature {
         name: "remove",
         parameters: &["handle"],
@@ -684,6 +698,57 @@ pub const DYNAMIC_CONTAINER_METHODS: &[BuiltinSignature] = &[
         documentation: "Moves the child to a zero-based index and retains its state.",
     },
 ];
+
+pub const SCENE_REPEATER_MODEL_ACCESS: &str = "delegate-model-access";
+pub const SCENE_REPEATER_READ_WRITE: &str = "read-write";
+pub const SCENE_REPEATER_ACCESS_MODES: &[(&str, &str)] = &[
+    ("read-only", "Delegates can read linked model fields"),
+    (
+        SCENE_REPEATER_READ_WRITE,
+        "Delegates can write through explicit two-way model links",
+    ),
+];
+
+pub const SCENE_REPEATER_EVENTS: &[&str] = &["object-added", "object-removed"];
+
+pub fn scene_repeater_event_types(delegate: &str) -> [Type; 2] {
+    [Type::Int, Type::Record(format!("{delegate}Handle").into())]
+}
+
+pub const SCENE_REPEATER_METHODS: &[BuiltinSignature] = &[
+    BuiltinSignature {
+        name: "object-at",
+        parameters: &["index: int"],
+        result: Some("delegate handle"),
+        documentation: "Returns a handle to the published delegate at this zero-based index. The handle follows its row until removal.",
+    },
+    COMPONENT_IS_MOUNTED,
+    COMPONENT_GET,
+    COMPONENT_SET,
+    COMPONENT_CALL,
+];
+
+pub const SCENE_LOADER_METHODS: &[BuiltinSignature] = &[
+    BuiltinSignature {
+        name: "item",
+        parameters: &["component?: string"],
+        result: Some("component handle"),
+        documentation: "Returns a handle to the currently mounted declared component of the requested type. A type is required if the declared candidates differ.",
+    },
+    COMPONENT_IS_MOUNTED,
+    COMPONENT_GET,
+    COMPONENT_SET,
+    COMPONENT_CALL,
+];
+
+pub fn dynamic_component_methods(kind: &str) -> &'static [BuiltinSignature] {
+    match kind {
+        "DynamicContainer" => DYNAMIC_CONTAINER_METHODS,
+        "Repeater3D" => SCENE_REPEATER_METHODS,
+        "Loader3D" => SCENE_LOADER_METHODS,
+        _ => &[],
+    }
+}
 
 /// Public commands accepted by each media object.
 pub fn scroll_bar_methods(kind: &str) -> &'static [BuiltinSignature] {
@@ -2404,6 +2469,8 @@ pub const SCENE_OBJECT_OPTIONAL_FIELDS: &[(&str, Type)] = &[
     ("visible", Type::Bool),
     ("opacity", Type::Float),
     ("lod-switch", Type::Bool),
+    ("lod-camera", Type::String),
+    ("lod-fade-distance", Type::Float),
     ("lod-of", Type::String),
     ("lod-max-size", Type::Length),
     ("lod-min-distance", Type::Float),
@@ -2515,6 +2582,18 @@ pub const SCENE_SCISSOR_FIELDS: &[(&str, Type)] = &[
     ("enabled", Type::Bool),
 ];
 
+pub const SCENE_CAPTURE_SUBPASS_FIELDS: &[(&str, Type)] = &[
+    ("layers", Type::Int),
+    ("renderables", Type::String),
+    ("enabled", Type::Bool),
+];
+
+pub const SCENE_MODEL_SELECTION_FIELDS: &[(&str, Type)] = &[
+    ("include", Type::StringList),
+    ("exclude", Type::StringList),
+    ("recursive", Type::Bool),
+];
+
 pub const SCENE_CAPTURE_RECT_FIELDS: &[&str] = &["x", "y", "width", "height"];
 
 pub const SCENE_CAPTURE_PIPELINE_FIELDS: &[(&str, Type)] = &[
@@ -2526,6 +2605,7 @@ pub const SCENE_CAPTURE_PIPELINE_FIELDS: &[(&str, Type)] = &[
     ("polygon-mode", Type::String),
     ("cull-mode", Type::String),
     ("blend-mode", Type::String),
+    ("blend-constant", Type::Color),
 ];
 
 pub const SCENE_CAPTURE_POLYGON_MODES: &[(&str, &str)] = &[
@@ -2577,6 +2657,15 @@ pub const SCENE_CAPTURE_BLENDS: &[(&str, &str)] = &[
     ("additive", "Add incoming color to the existing color"),
     ("multiply", "Multiply existing color"),
     ("screen", "Screen blend with existing color"),
+];
+
+pub const SCENE_CAPTURE_TARGET_BLEND_ATTACHMENTS: &[(&str, &str)] = &[
+    ("normal-roughness", "World normal and surface roughness"),
+    ("base-color-metalness", "Linear base color and metalness"),
+    ("emissive-occlusion", "Linear emissive color and occlusion"),
+    ("material-data", "First custom material output"),
+    ("material-data-1", "Second custom material output"),
+    ("material-data-2", "Third custom material output"),
 ];
 
 pub const SCENE_CAPTURE_TARGET_BLEND_FIELDS: &[(&str, Type)] = &[
@@ -3136,7 +3225,12 @@ pub const SCENE_REFLECTION_FIELDS: &[(&str, Type)] =
     &[("position", Type::Point3D), ("box-size", Type::Vector3D)];
 
 pub const SCENE_REFLECTION_OPTIONAL_FIELDS: &[(&str, Type)] = &[
+    ("clear-color", Type::Color),
+    ("capture-skybox", Type::Bool),
+    ("parent", Type::String),
+    ("parent-node", Type::String),
     ("source", Type::String),
+    ("texture", Type::String),
     ("capture-size", Type::Int),
     ("capture-revision", Type::Int),
     ("refresh-mode", Type::String),
@@ -3182,9 +3276,39 @@ pub const LOADER_OUTPUTS: &[(&str, Type)] = &[
     ("scene-model", Type::SceneModel3D),
 ];
 
+const REPEATER_3D_OUTPUTS: &[(&str, Type)] =
+    &[("scene-model", Type::SceneModel3D), ("count", Type::Int)];
+
+pub const LOADER3D_TRANSFORM_PROPERTIES: &[(&str, Type)] = &[
+    ("position", Type::Point3D),
+    ("orientation", Type::Quaternion3D),
+    ("scale", Type::Vector3D),
+    ("pivot", Type::Point3D),
+];
+
+pub fn loader3d_transform_property(name: &str) -> Option<Type> {
+    LOADER3D_TRANSFORM_PROPERTIES
+        .iter()
+        .find_map(|(field, ty)| (*field == name).then(|| ty.clone()))
+}
+
+const LOADER3D_OUTPUTS: &[(&str, Type)] = &[
+    ("status", Type::String),
+    ("scene-model", Type::SceneModel3D),
+    ("progress", Type::Float),
+];
+
+pub fn loader_outputs(kind: &str) -> &'static [(&'static str, Type)] {
+    match kind {
+        "Loader" => LOADER_OUTPUTS,
+        "Loader3D" => LOADER3D_OUTPUTS,
+        "Repeater3D" => REPEATER_3D_OUTPUTS,
+        _ => &[],
+    }
+}
+
 pub fn loader_output_type(kind: &str, property: &str) -> Option<Type> {
-    (kind == "Loader").then_some(())?;
-    LOADER_OUTPUTS
+    loader_outputs(kind)
         .iter()
         .find(|(name, _)| *name == property)
         .map(|(_, ty)| ty.clone())
@@ -3202,6 +3326,11 @@ pub fn mesh_loader_output_type(kind: &str, property: &str) -> Option<Type> {
 
 pub const OBJ_EXTENSION: &str = "obj";
 pub const MESH_SOURCE_EXTENSIONS: &[&str] = &["glb", "gltf", OBJ_EXTENSION, HEIGHTFIELD_EXTENSION];
+
+pub const TEXTURE_URL_OPTIONS: &[(&str, &str)] = &[(
+    "generate-mipmaps",
+    "Build filtered mip levels for a cubemap with only a base level",
+)];
 
 pub const MESH_URL_OPTIONS: &[(&str, &str)] = &[
     ("auto-lod", "Generate mesh levels of detail"),
@@ -3355,7 +3484,7 @@ pub const REFLECTION_TIME_SLICING: &[(&str, &str)] = &[
     ),
     (
         "all-faces-at-once",
-        "Capture all faces, then prefilter one roughness mip per frame",
+        "Capture all faces, then progressively publish each complete roughness mip",
     ),
 ];
 
@@ -5057,7 +5186,7 @@ pub const FUNCTIONS: &[Function] = &[
             Parameter::with_type("scene: scenemodel3d", &Type::SceneModel3D),
             Parameter::with_type("row: int", &Type::Int),
         ],
-        "Returns the stable reference for an authored row of a prepared scene. Returns an empty string if there is no stable source row.",
+        "Returns the stable reference for an authored row of a prepared scene. Use it in capture model selection to distinguish instances with the same ID. Returns an empty string if there is no stable source row.",
     ),
     geometry(
         GeometryFunction::ResolveNode3D,

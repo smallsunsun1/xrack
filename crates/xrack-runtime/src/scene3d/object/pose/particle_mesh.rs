@@ -3,12 +3,12 @@
 use nalgebra::{Matrix3, Vector3};
 use std::sync::Arc;
 
-use super::{PickPose, SceneObject};
+use super::{SceneObject, VertexDeformation};
 use crate::scene3d::{Mesh3D, MeshPbr, MeshTangent, MeshTopology, MeshVertex};
 
 impl SceneObject {
     pub(crate) fn particle_prototype(&self) -> Option<Mesh3D> {
-        let pose = self.pick_pose();
+        let pose = self.vertex_deformation();
         if self.transform.linear == Matrix3::identity()
             && self.transform.origin == Vector3::zeros()
             && !pose.is_deformed()
@@ -119,7 +119,7 @@ impl SceneObject {
 
     fn bake_particle_tangent_frame(
         &self,
-        pose: &PickPose<'_>,
+        pose: &VertexDeformation<'_>,
         triangle_bases: &[Option<(Matrix3<f32>, bool)>],
     ) -> (Vec<MeshTangent>, Vec<MeshTangent>) {
         let tangents = self.mesh.tangents();

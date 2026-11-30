@@ -12,6 +12,9 @@
       "label": "Bazel: Generate rust-project.json",
       "type": "process",
       "command": "bazel",
+      "options": {
+        "env": { "CARGO_BAZEL_ISOLATED": "false" }
+      },
       "args": ["run", "//:rust_project", "--", "//...", "//tests:gpu_test", "//tests:scene3d_test"],
       "problemMatcher": []
     },

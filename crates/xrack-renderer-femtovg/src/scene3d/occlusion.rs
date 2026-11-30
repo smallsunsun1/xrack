@@ -28,9 +28,21 @@ pub(super) struct OcclusionSettings {
     pub strength: f32,
     pub radius: f32,
     bias: f32,
+    pub samples: u32,
+    dither: bool,
+    softness: f32,
 }
 
 impl OcclusionSettings {
+    fn parameters(self) -> [f32; 4] {
+        [
+            self.radius,
+            self.bias,
+            self.samples as f32,
+            f32::from(u8::from(self.dither)),
+        ]
+    }
+
     pub fn from_node(node: &Node) -> Option<Self> {
         if !node.boolean("ambient-occlusion", false) {
             return None;
@@ -38,10 +50,20 @@ impl OcclusionSettings {
         let radius = node.float("ao-distance").unwrap_or(1.0);
         let strength = node.float("ao-strength").unwrap_or(0.8).clamp(0.0, 1.0);
         let bias = node.float("ao-bias").unwrap_or(0.025).max(0.0);
-        (strength > 0.0 && radius > bias).then_some(Self {
+        let samples = node.int("ao-sample-rate").unwrap_or(2).clamp(2, 4) as u32 * 8;
+        let softness = node
+            .float("ao-softness")
+            .filter(|value| value.is_finite())
+            .unwrap_or(0.0)
+            .clamp(0.0, 50.0)
+            / 50.0;
+        (strength > 0.0 && radius.is_finite() && radius > bias).then_some(Self {
             strength,
             radius,
             bias,
+            samples,
+            dither: node.boolean("ao-dither", false),
+            softness,
         })
     }
 }
@@ -49,6 +71,7 @@ impl OcclusionSettings {
 pub(super) struct AmbientOcclusion {
     entries: VecDeque<Entry>,
     evaluators: [Option<Evaluator>; screen_depth::MODES],
+    softener: Option<Evaluator>,
     pub depth_pipeline: Option<DepthPipelines>,
     pub fallback: wgpu::Buffer,
 }
@@ -56,9 +79,11 @@ pub(super) struct AmbientOcclusion {
 pub(super) struct OcclusionFrame {
     pub depth_dirty: bool,
     pub occlusion_dirty: bool,
+    pub softening_dirty: bool,
     pub size: [u32; 2],
     pub depth: wgpu::TextureView,
     pub map: wgpu::Buffer,
+    raw: wgpu::Buffer,
 }
 
 pub(super) struct OcclusionSource<'a> {
@@ -122,10 +147,11 @@ struct Entry {
     items: ItemTextureVersions,
     renderables: CaptureRenderables,
     camera: SceneCamera,
-    parameters: [f32; 2],
+    parameters: [f32; 4],
     size: [u32; 2],
     depth: wgpu::TextureView,
     map: wgpu::Buffer,
+    softened: Option<(f32, wgpu::Buffer)>,
 }
 
 impl AmbientOcclusion {
@@ -137,6 +163,7 @@ impl AmbientOcclusion {
         Self {
             entries: VecDeque::new(),
             evaluators: [const { None }; screen_depth::MODES],
+            softener: None,
             depth_pipeline: None,
             fallback: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("XRack disabled ambient occlusion"),
@@ -166,7 +193,7 @@ impl AmbientOcclusion {
             size = size.map(|side| side.div_ceil(2));
         }
         let map_bytes = bytes(size);
-        let parameters = [settings.radius, settings.bias];
+        let parameters = settings.parameters();
         let meshes = source
             .objects
             .iter()
@@ -213,12 +240,11 @@ impl AmbientOcclusion {
                             | wgpu::TextureUsages::TEXTURE_BINDING,
                         "XRack half-resolution ambient occlusion depth",
                     );
-                    let map = device.create_buffer(&wgpu::BufferDescriptor {
-                        label: Some("XRack half-resolution ambient occlusion samples"),
-                        size: map_bytes,
-                        usage: wgpu::BufferUsages::STORAGE,
-                        mapped_at_creation: false,
-                    });
+                    let map = occlusion_buffer(
+                        device,
+                        map_bytes,
+                        "XRack half-resolution ambient occlusion samples",
+                    );
                     (depth, map)
                 },
                 |entry| (entry.depth, entry.map),
@@ -238,18 +264,42 @@ impl AmbientOcclusion {
                 size,
                 depth,
                 map,
+                softened: None,
             }
         });
         let occlusion_dirty = depth_dirty || entry.parameters != parameters;
         entry.parameters = parameters;
         entry.source = Arc::downgrade(source.instances);
         entry.objects = source.objects.clone();
+        let (map, softening_dirty) = if settings.softness > 0.0 {
+            let invalid = entry
+                .softened
+                .as_ref()
+                .is_none_or(|(amount, _)| *amount != settings.softness);
+            let (amount, filtered) = entry.softened.get_or_insert_with(|| {
+                (
+                    settings.softness,
+                    occlusion_buffer(
+                        device,
+                        map_bytes,
+                        "XRack softened ambient occlusion samples",
+                    ),
+                )
+            });
+            *amount = settings.softness;
+            (filtered.clone(), invalid || occlusion_dirty)
+        } else {
+            entry.softened = None;
+            (entry.map.clone(), false)
+        };
         let frame = OcclusionFrame {
             depth_dirty,
             occlusion_dirty,
+            softening_dirty,
             size,
             depth: entry.depth.clone(),
-            map: entry.map.clone(),
+            raw: entry.map.clone(),
+            map,
         };
         self.entries.push_front(entry);
         frame
@@ -263,47 +313,74 @@ impl AmbientOcclusion {
         camera: SceneCamera,
         settings: OcclusionSettings,
     ) {
-        let mode = screen_depth::mode(camera);
-        let evaluator =
-            self.evaluators[mode as usize].get_or_insert_with(|| Evaluator::new(device, mode));
-        let mut bytes = Vec::with_capacity(screen_depth::UNIFORM_BYTES + 16);
+        let mut bytes = Vec::with_capacity(screen_depth::UNIFORM_BYTES + 32);
         screen_depth::write(&mut bytes, camera);
-        append_floats(&mut bytes, [settings.radius, settings.bias, 0.0, 0.0]);
+        append_floats(&mut bytes, settings.parameters());
+        append_floats(&mut bytes, [settings.softness, 0.0, 0.0, 0.0]);
         let uniform = buffer(
             device,
             "XRack ambient occlusion settings",
             &bytes,
             wgpu::BufferUsages::UNIFORM,
         );
-        let inputs = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("XRack ambient occlusion inputs"),
-            layout: &evaluator.layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&frame.depth),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: uniform.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: frame.map.as_entire_binding(),
-                },
-            ],
-        });
-        let mut pass = crate::viewport_gpu_timing::compute_pass(
-            encoder,
-            &wgpu::ComputePassDescriptor {
-                label: Some("XRack screen-space ambient occlusion"),
-                timestamp_writes: None,
-            },
-        );
-        pass.set_pipeline(&evaluator.pipeline);
-        pass.set_bind_group(0, &inputs, &[]);
-        pass.dispatch_workgroups(frame.size[0].div_ceil(8), frame.size[1].div_ceil(8), 1);
+        let inputs = wgpu::BindGroupEntry {
+            binding: 1,
+            resource: uniform.as_entire_binding(),
+        };
+        if frame.occlusion_dirty {
+            let mode = screen_depth::mode(camera);
+            let evaluator = self.evaluators[mode as usize]
+                .get_or_insert_with(|| Evaluator::new(device, mode, "compute"));
+            evaluator.dispatch(
+                device,
+                encoder,
+                &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&frame.depth),
+                    },
+                    inputs.clone(),
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: frame.raw.as_entire_binding(),
+                    },
+                ],
+                frame.size,
+                "XRack screen-space ambient occlusion",
+            );
+        }
+        if frame.softening_dirty {
+            let softener = self
+                .softener
+                .get_or_insert_with(|| Evaluator::new(device, screen_depth::Mode::Flat, "soften"));
+            softener.dispatch(
+                device,
+                encoder,
+                &[
+                    inputs,
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: frame.map.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: frame.raw.as_entire_binding(),
+                    },
+                ],
+                frame.size,
+                "XRack ambient occlusion softening",
+            );
+        }
     }
+}
+
+fn occlusion_buffer(device: &wgpu::Device, bytes: u64, label: &str) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size: bytes,
+        usage: wgpu::BufferUsages::STORAGE,
+        mapped_at_creation: false,
+    })
 }
 
 struct Evaluator {
@@ -312,7 +389,7 @@ struct Evaluator {
 }
 
 impl Evaluator {
-    fn new(device: &wgpu::Device, mode: screen_depth::Mode) -> Self {
+    fn new(device: &wgpu::Device, mode: screen_depth::Mode, entry: &'static str) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("XRack screen-space ambient occlusion"),
             source: wgpu::ShaderSource::Wgsl(
@@ -325,11 +402,36 @@ impl Evaluator {
             label: Some("XRack screen-space ambient occlusion"),
             layout: None,
             module: &shader,
-            entry_point: Some("compute"),
+            entry_point: Some(entry),
             compilation_options: screen_depth::compilation(mode),
             cache: None,
         });
         let layout = pipeline.get_bind_group_layout(0);
         Self { pipeline, layout }
+    }
+
+    fn dispatch(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        entries: &[wgpu::BindGroupEntry<'_>],
+        size: [u32; 2],
+        label: &str,
+    ) {
+        let inputs = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(label),
+            layout: &self.layout,
+            entries,
+        });
+        let mut pass = crate::viewport_gpu_timing::compute_pass(
+            encoder,
+            &wgpu::ComputePassDescriptor {
+                label: Some(label),
+                timestamp_writes: None,
+            },
+        );
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &inputs, &[]);
+        pass.dispatch_workgroups(size[0].div_ceil(8), size[1].div_ceil(8), 1);
     }
 }

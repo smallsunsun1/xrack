@@ -44,6 +44,7 @@ struct Layer {
 struct OpacityLayer {
     node: Box<Node>,
     captured_layout: Box<LayoutNode>,
+    exact_placement: Option<ExactLayerPlacement>,
     capture_clip: Rect,
     full_coverage: bool,
     image: Rc<OpacityImage>,
@@ -57,6 +58,59 @@ struct OpacityLayer {
     used: bool,
     last_frame: u64,
     recaptured_at_new_phase: bool,
+}
+
+/// An exact layout comparison already made against an immutable frame.
+struct ExactLayerPlacement {
+    frame: Weak<LayoutNode>,
+    item: *const LayoutNode,
+}
+
+impl ExactLayerPlacement {
+    fn new(frame: &Rc<LayoutNode>, path: &[usize], item: &LayoutNode) -> Option<Self> {
+        // A temporary layout built by a painter is not pinned by the frame.
+        std::ptr::eq(frame.at_path(path)?, item).then(|| Self {
+            frame: Rc::downgrade(frame),
+            item,
+        })
+    }
+
+    fn matches(&self, frame: &Rc<LayoutNode>, item: &LayoutNode) -> bool {
+        // Both pointers are used only for identity. The weak owner prevents
+        // an old frame's address from being reused for different geometry.
+        std::ptr::eq(self.frame.as_ptr(), Rc::as_ptr(frame)) && std::ptr::eq(self.item, item)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn exact_layer_placement_is_pinned_to_one_item_in_the_prepared_frame() {
+    use xrack_layout::Size;
+
+    struct Measurer;
+    impl xrack_layout::TextMeasurer for Measurer {
+        fn measure(&mut self, _: &str, _: f32, _: f32) -> Size {
+            Size::default()
+        }
+    }
+
+    let mut scene = Node::new("Window", None);
+    scene.children.push(Node::new("Rectangle", None));
+    scene.children.push(Node::new("Rectangle", None));
+    let mut frame = Rc::new(xrack_layout::layout(
+        &scene,
+        Size::new(80.0, 40.0),
+        &mut Measurer,
+    ));
+    let child = &frame.children[0];
+    let placement = ExactLayerPlacement::new(&frame, &[0], child).unwrap();
+    assert!(placement.matches(&frame, child));
+    assert!(!placement.matches(&frame, &frame.children[1]));
+    assert!(ExactLayerPlacement::new(&frame, &[0], &child.clone()).is_none());
+
+    // Detaching a weak observer gives the edited frame a new identity.
+    Rc::make_mut(&mut frame).children[0].bounds.x += 2.0;
+    assert!(!placement.matches(&frame, &frame.children[0]));
 }
 
 struct OpacityImage {
@@ -461,18 +515,38 @@ impl OpacityLayer {
         clip: Rect,
         full_coverage: bool,
         exact_outer_clip: bool,
+        prepared: Option<(&Rc<LayoutNode>, &[usize])>,
     ) -> bool {
         let previous = self.captured_layout.bounds;
         let next = layout.bounds;
         // Exact capture reuse also covers clipped surfaces which cannot move.
-        if previous == next && self.capture_clip == clip && *self.captured_layout == *layout {
-            let bounds = if self.resample_origin.is_some() {
-                clip.inset(-1.0 / self.scale)
-            } else {
-                clip
-            };
-            self.raster_bounds = logical_bounds(device_bounds(bounds, self.scale), self.scale);
-            return true;
+        if previous == next && self.capture_clip == clip {
+            let matched = self
+                .exact_placement
+                .as_ref()
+                .zip(prepared)
+                .is_some_and(|(placement, (frame, _))| placement.matches(frame, layout));
+            let shared_template =
+                !matched && clip == next && self.captured_layout.matches_local_translation(layout);
+            if matched || shared_template || self.captured_layout.as_ref() == layout {
+                if !matched {
+                    self.exact_placement = prepared
+                        .and_then(|(frame, path)| ExactLayerPlacement::new(frame, path, layout));
+                    // A capture made before the local cache was populated
+                    // can share the template after an exact layout match.
+                    if !shared_template && clip == next && layout.matches_local_translation(layout)
+                    {
+                        *self.captured_layout = layout.clone();
+                    }
+                }
+                let bounds = if self.resample_origin.is_some() {
+                    clip.inset(-1.0 / self.scale)
+                } else {
+                    clip
+                };
+                self.raster_bounds = logical_bounds(device_bounds(bounds, self.scale), self.scale);
+                return true;
+            }
         }
         // A cropped raster cannot reveal content that was outside its old clip.
         // A fully covered subtree raster leaves the ancestor shape on the
@@ -513,19 +587,24 @@ impl OpacityLayer {
             }
             (logical_bounds(after, self.scale), 0.0)
         };
-        let mut motion = LayoutMove::new(previous, next, offset, tolerance);
-        if (!full_coverage || self.capture_clip != previous)
-            && let Some(clips) = &self.sampled_clips
-        {
-            motion.sampled_clips = Some(clips.iter());
-            motion.viewport = layout.clip;
-        }
-        if !self.captured_layout.matches_translated(
-            layout,
-            self.resample_origin.is_some() || exact_outer_clip,
-            |before, after| translated_geometry_matches(before, after, &mut motion),
-        ) {
-            return false;
+        let shared_template = self.capture_clip == previous
+            && clip == next
+            && self.captured_layout.matches_local_translation(layout);
+        if !shared_template {
+            let mut motion = LayoutMove::new(previous, next, offset, tolerance);
+            if (!full_coverage || self.capture_clip != previous)
+                && let Some(clips) = &self.sampled_clips
+            {
+                motion.sampled_clips = Some(clips.iter());
+                motion.viewport = layout.clip;
+            }
+            if !self.captured_layout.matches_translated(
+                layout,
+                self.resample_origin.is_some() || exact_outer_clip,
+                |before, after| translated_geometry_matches(before, after, &mut motion),
+            ) {
+                return false;
+            }
         }
         self.raster_bounds = raster_bounds;
         true
@@ -1822,7 +1901,7 @@ impl Renderer {
             };
             if layer.resample_origin.is_some()
                 || !layer.matches_paint(node, style)
-                || !layer.reuse_at(layout, clip, true, true)
+                || !layer.reuse_at(layout, clip, true, true, None)
             {
                 continue;
             }
@@ -1957,7 +2036,8 @@ impl Renderer {
             } else {
                 bounds.intersect(layout.clip)
             };
-            if !layer.reuse_at(layout, clip, full_coverage, false) {
+            let prepared = frame.prepared_layout.map(|frame| (frame, path));
+            if !layer.reuse_at(layout, clip, full_coverage, false, prepared) {
                 if let Some(layer) = self.retained_layers.opacity.remove(&owner) {
                     layer.release_image(&mut self.canvas);
                 }
@@ -2150,6 +2230,7 @@ impl Renderer {
             OpacityLayer {
                 node: Box::new(node.clone()),
                 captured_layout: Box::new(layout.clone()),
+                exact_placement: None,
                 capture_clip: bounds,
                 full_coverage: true,
                 image: Rc::new(OpacityImage {
@@ -2509,7 +2590,7 @@ impl Renderer {
                     return None;
                 }
                 let previous = layer.captured_layout.bounds;
-                if layer.reuse_at(layout, clip, full_coverage, exact_outer_clip) {
+                if layer.reuse_at(layout, clip, full_coverage, exact_outer_clip, None) {
                     layer.used = true;
                     layer.last_frame = self.retained_layers.frame_number;
                     layer.recaptured_at_new_phase = false;
@@ -2538,7 +2619,7 @@ impl Renderer {
             let primary = self.retained_layers.opacity.get_mut(&owner)?;
             let layer = self.retained_layers.alternate_opacity.get_mut(&owner)?;
             if !layer.matches_paint(node, style)
-                || !layer.reuse_at(layout, clip, full_coverage, true)
+                || !layer.reuse_at(layout, clip, full_coverage, true, None)
             {
                 return None;
             }
@@ -2782,6 +2863,7 @@ impl Renderer {
                 OpacityLayer {
                     node: Box::new(node.clone()),
                     captured_layout: Box::new(layout.clone()),
+                    exact_placement: None,
                     capture_clip: clip,
                     full_coverage,
                     image,

@@ -1,0 +1,95 @@
+struct LodCameraMaterial { unlit: bool }
+struct LodCameraNode {
+    id: string, parent: string, mesh: string, x: float, y: float, z: float,
+    scale-x: float, scale-y: float, scale-z: float, yaw: float, pitch: float, roll: float,
+    color: color, material: LodCameraMaterial, visible: bool,
+    lod-switch: bool, lod-camera: string, lod-min-distance: float, lod-fade-distance: float,
+    camera-kind: string, camera-height: float, camera-lod-bias: float,
+}
+struct LodCameraCapture { name: string, camera: string, background: color }
+
+export component SubtreeLodCameraDemo inherits Window {
+    title: "XRack · Reference camera for subtree LOD";
+    width: 540px; height: 205px; background: #172235;
+    in-out property <float> selection-z: 4;
+    in-out property <float> selection-bias: 1;
+    in-out property <float> display-z: 5;
+    in-out property <float> switch-fade: 0;
+    in-out property <string> reference-camera: "selector";
+    in-out property <bool> selector-visible: true;
+    in-out property <bool> local-selector: false;
+
+    property <LodCameraNode> base: LodCameraNode {
+        id: "", parent: "", mesh: "", x: 0, y: 0, z: 0,
+        scale-x: 1, scale-y: 1, scale-z: 1, yaw: 0, pitch: 0, roll: 0,
+        color: #fff, material: LodCameraMaterial { unlit: true }, visible: true,
+        lod-switch: false, lod-camera: "", lod-min-distance: 0, lod-fade-distance: -1,
+        camera-kind: "", camera-height: 4, camera-lod-bias: 1,
+    };
+    property <LodCameraNode> display <- LodCameraNode {
+        id: "display-eye", camera-kind: "orthographic", z: root.display-z, ..root.base
+    };
+    property <LodCameraNode> selector <- LodCameraNode {
+        id: "selector", camera-kind: "orthographic", z: root.selection-z,
+        camera-lod-bias: root.selection-bias, visible: root.selector-visible, ..root.base
+    };
+    property <scenemodel3d> stage <- Scene3D.prepare([
+        LodCameraNode {
+            id: "detail", lod-switch: true, lod-camera: root.reference-camera,
+            lod-fade-distance: root.switch-fade, ..root.base
+        },
+        LodCameraNode {
+            id: "near", parent: "detail", mesh: "primitive:box", color: #f16c4f, ..root.base
+        },
+        LodCameraNode {
+            id: "far", parent: "detail", lod-min-distance: 8, mesh: "primitive:box",
+            color: #4c9df1, ..root.base
+        },
+        LodCameraNode {
+            id: "selector", camera-kind: "orthographic", z: 4, visible: root.local-selector, ..root.base
+        },
+    ]);
+    property <scenemodel3d> rig <- Scene3D.prepare([
+        root.display, root.selector,
+        LodCameraNode { id: "capture-eye", camera-kind: "orthographic", z: 12, ..root.base },
+        LodCameraNode {
+            id: "embedded", mesh: @mesh-url("models/camera-rig.gltf"), z: root.selection-z, ..root.base
+        },
+    ]);
+    property <scenemodel3d> fixed-rig <- Scene3D.prepare([
+        root.display, LodCameraNode { z: 12, camera-lod-bias: 1, visible: true, ..root.selector },
+    ]);
+    property <scenemodel3d> scene <- Scene3D.combine(root.rig, root.stage);
+    property <scenemodel3d> fixed-scene <- Scene3D.combine(root.fixed-rig, root.stage);
+
+    out property <string> picked-main <- main.pick(Point2D.new(90px, 72px));
+    out property <string> picked-fixed <- fixed.pick(Point2D.new(90px, 72px));
+    property <hit3d> world-hit <- Scene3D.ray-hit(
+        root.scene, Point3D.new(0, 0, 20), Vector3D.new(0, 0, -1), 32);
+    out property <string> picked-world <- root.world-hit.object-id;
+
+    main := SceneView3D {
+        width: 180px; height: 144px; camera: "display-eye"; model <- root.scene;
+        scene-background: #1a2234; lod-fade-distance: 4; cache-rendering: true;
+    }
+    fixed := SceneView3D {
+        x: 180px; width: 180px; height: 144px; camera: "display-eye"; model <- root.fixed-scene;
+        scene-background: #1a2234; cache-rendering: true;
+    }
+    SceneView3D {
+        x: 360px; width: 180px; height: 144px; model <- root.scene;
+        render-overrides: "disable-internal-passes";
+        scene-color-capture: "fixed-feed";
+        scene-captures: [LodCameraCapture { name: "fixed-feed", camera: "capture-eye", background: #1a2234 }];
+        cache-rendering: true;
+    }
+    Label { x: 12px; y: 145px; text: "Reference camera"; }
+    Label { x: 192px; y: 145px; text: "Separate scene rig"; }
+    Label { x: 372px; y: 145px; text: "Named capture"; }
+    Slider { x: 12px; y: 170px; width: 158px; minimum: 3; maximum: 15; value <-> root.selection-z; }
+    Slider { x: 192px; y: 170px; width: 158px; minimum: 3; maximum: 15; value <-> root.display-z; }
+    fade-control := CheckBox {
+        x: 372px; y: 170px; text: "Cross-fade"; checked <- root.switch-fade > 0;
+        toggled => { root.switch-fade = root.switch-fade > 0 ? 0 : 4; }
+    }
+}

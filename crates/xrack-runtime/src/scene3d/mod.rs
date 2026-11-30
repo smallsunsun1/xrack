@@ -1,4 +1,8 @@
 //! Scene geometry, camera projection, and ray queries shared by 3D hosts.
+//!
+//! [`Mesh3D`] provides reusable geometry and materials. [`SceneObject`] adds
+//! placement, pose, and per-object queries. Physics and render statistics live
+//! alongside scene preparation in this module.
 
 pub(crate) mod bounds;
 pub(crate) mod camera;
@@ -16,9 +20,11 @@ pub mod material_shader;
 pub(crate) mod mesh;
 mod object;
 pub(crate) mod particles;
+pub(super) mod physics;
 pub(crate) mod pick;
 pub(crate) mod projection;
 pub(crate) mod random_instances;
+pub(super) mod render_stats;
 pub(crate) mod rotation;
 mod screen_pick;
 pub(crate) mod sky;
@@ -42,7 +48,7 @@ pub use crate::scene3d::cast::{
 pub use crate::scene3d::environment::{
     EnvironmentOrientation, EnvironmentProbe, EnvironmentSource, ReflectionCapture,
     ReflectionProbe, ReflectionRefresh, ReflectionSlicing, ReflectionSource, ViewportEnvironment,
-    environment_resource_key, model_reflections, record_reflections,
+    environment_resource_key, model_reflections, record_reflections, reflections_for_view,
 };
 pub use crate::scene3d::fog::{
     FogNoise, FogVolume3D, FogVolumeDefinition, MAX_FOG_VOLUMES, model_fog_volumes,
@@ -54,7 +60,9 @@ pub use crate::scene3d::hierarchy::{
     model_nodes, prepare_collision_shapes, record_cameras, record_objects,
 };
 use crate::scene3d::hierarchy::{NO_MESH_NODE, SceneTransform};
-pub use crate::scene3d::instance_table::{InstanceTable3D, InstanceTableRow};
+pub use crate::scene3d::instance_table::{
+    InstanceTable3D, InstanceTableRow, SceneInstancePlacement,
+};
 pub use crate::scene3d::lighting::{
     DirectionalShadowSpace, ImportedLightOverride, LightBakeMode, MAX_SCENE_LIGHTS,
     PointShadowProjection, SceneLight, SceneLightDefinition, SceneLightModel, SceneLightScope,
@@ -70,6 +78,7 @@ pub use crate::scene3d::mesh::animation::{
     MeshLods, MeshNodeTransform, MeshPlayback, MorphAnimationTrack, prepare_animation_layers,
     prepare_animation_node_overrides,
 };
+pub use crate::scene3d::mesh::asset::{MeshAsset3D, MeshImportOptions, mesh_resource_key};
 pub use crate::scene3d::mesh::basis::MeshBasisTexture;
 pub use crate::scene3d::mesh::blocks::{MeshBlockFormat, MeshTextureBlocks};
 pub use crate::scene3d::mesh::cubemap::{CubeTexture3D, TextureAsset3D};
@@ -126,6 +135,8 @@ pub use crate::scene3d::sky_uniforms::{
 };
 pub use crate::scene3d::surface::{SurfaceSample, corresponding_vertices};
 pub use crate::scene3d::visibility::{SceneVisibility, VisibilityIndex};
+#[doc(hidden)]
+pub use hierarchy::{SceneLoaderTransform, ScenePreparation};
 
 /// The default content layer for an authored model, light or camera.
 pub use crate::scene3d::lighting::{viewport_lighting, viewport_lighting_for_geometry};
@@ -140,9 +151,8 @@ pub use crate::scene3d::mesh::authored::{
 pub use crate::scene3d::mesh::parametric::SceneParametricGeometry;
 
 pub use mesh::data::{
-    CaptureMaterial, MAX_IMPORTED_VERTICES, Mesh3D, MeshAsset3D, MeshData, MeshGeometry,
-    MeshHeightField, MeshImportOptions, MeshTangent, MeshVertex, MeshVertexStreams,
-    mesh_resource_key,
+    CaptureMaterial, MAX_IMPORTED_VERTICES, Mesh3D, MeshData, MeshGeometry, MeshHeightField,
+    MeshTangent, MeshVertex, MeshVertexStreams,
 };
 pub use mesh::text::{PreparedText, SceneTextFonts};
 pub use mesh::texture_data::{TextureData2D, TextureData3D, VolumeImage3D};

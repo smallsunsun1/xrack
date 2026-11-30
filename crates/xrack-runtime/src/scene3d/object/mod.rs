@@ -2,13 +2,10 @@
 
 mod appearance;
 mod bake;
-mod collision;
 mod construction;
 mod instances;
-mod picking;
 mod pose;
-mod raster;
-mod selection;
+mod queries;
 mod spatial;
 
 use crate::Color;

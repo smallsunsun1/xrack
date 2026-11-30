@@ -66,6 +66,7 @@ exports_files([
     "femtovg_xrack_zzzzzzzzzzzzzzz_rounded_glyph_runs.patch",
     "femtovg_xrack_zzzzzzzzzzzzzzzz_rounded_image_tiles.patch",
     "femtovg_xrack_zzzzzzzzzzzzzzzzz_selection_advances.patch",
+    "femtovg_xrack_zzzzzzzzzzzzzzzzzz_deferred_fonts.patch",
     "ffmpeg_windows_probes.patch",
     "openssl_windows_ssize_max.patch",
     "openssl_windows_winstore.patch",

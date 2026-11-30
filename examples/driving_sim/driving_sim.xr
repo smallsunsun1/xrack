@@ -1,0 +1,430 @@
+struct RouteShape { left: float, right: float }
+struct DrivingObject {
+    id: string, mesh: string, color: color, pickable: bool,
+    x: float, y: float, z: float, yaw: float, pitch: float, roll: float,
+    scale-x: float, scale-y: float, scale-z: float,
+    camera-kind: string, camera-look-at: string, camera-height: float, camera-fov: float,
+    morph-weights: RouteShape,
+}
+struct DrivingLight {
+    kind: string, yaw: float, elevation: float, color: color, intensity: float,
+    x: float, y: float, z: float, range: float, inner-angle: float, outer-angle: float,
+}
+
+component CockpitButton inherits Button {
+    in property <bool> active: false;
+    in property <bool> featured: false;
+    in property <bool> available: true;
+    in property <string> label;
+    callback action;
+    height: 44px;
+    border-radius: 12px;
+    enabled <- root.available;
+    background <- root.featured ? #163f3a : root.active ? #d9eee7 : self.pressed ? #deebe7 : #f9fbfa;
+    border-width: 1px;
+    border-color <- root.featured ? #163f3a : root.active ? #accdc1 : #d9e4e0;
+    text <- root.label;
+    clicked => { root.action(); }
+    ButtonContent {
+        Text {
+            text <- root.label;
+            color <- root.featured ? #f4fffb : root.available ? #21443d : #79918a;
+            font-size: 14px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component DrivingSimulator inherits Window {
+    title: "Pilot · 驾驶模拟";
+    width: 1240px;
+    height: 736px;
+    resizable: false;
+    color-scheme: light;
+    background: #f2f5f1;
+
+    in-out property <bool> running: false;
+    in-out property <int> view-mode: 0;
+    in-out property <float> orbit-azimuth: -0.36;
+    in-out property <float> orbit-elevation: 0.62;
+    in-out property <float> orbit-distance: 28;
+    in-out property <int> mode: 2;
+    in-out property <int> ticks: 0;
+    in-out property <int> target-lane: 0;
+    in-out property <float> ego-x: 0;
+    in-out property <string> selected: "lead";
+
+    out property <string> camera-name <- root.view-mode == 2 ? "free" : root.view-mode == 1 ? "top" : "chase";
+    out property <string> mode-name <- root.mode == 2 ? "领航辅助" : root.mode == 1 ? "车道保持" : "手动视图";
+    out property <bool> changing-lane <- Math.abs(root.ego-x - root.target-lane * 3.56) > 0.10;
+    out property <int> speed <- root.changing-lane ? 68 : 72;
+    out property <int> remaining <- 1240 - root.ticks;
+    private property <float> lead-z <- -13 + Math.sin(root.ticks * 0.023) * 2.8;
+    private property <float> left-z <- -22 + Math.sin(root.ticks * 0.019) * 4.6;
+    private property <float> right-z <- -7 + Math.sin(root.ticks * 0.031) * 3.1;
+    private property <float> lane-delta <- root.target-lane * 3.56 - root.ego-x;
+    private property <length> pointer-x: 0px;
+    private property <length> pointer-y: 0px;
+    private property <bool> dragging: false;
+    private property <bool> view-pressed: false;
+    private property <float> target-x <- root.selected == "left" ? -3.56 : root.selected == "right" ? 3.56 : root.selected == "ego" ? root.ego-x : 0.0;
+    private property <float> target-z <- root.selected == "left" ? root.left-z : root.selected == "right" ? root.right-z : root.selected == "ego" ? 4.0 : root.lead-z;
+    private property <projectedpoint3d> target-point <- Scene3D.project-camera(
+        root.cameras, root.camera-name, Point2D.new(1174px, 550px),
+        Point3D.new(root.target-x, 1.9, root.target-z)
+    );
+    private property <string> selected-name <- root.selected == "ego" ? "本车"
+        : root.selected == "lead" ? "前方车辆"
+        : root.selected == "left" ? "左侧车辆"
+        : root.selected == "right" ? "右侧车辆" : "未选择";
+    private property <string> scene-action <- root.changing-lane ? "模拟变道中"
+        : root.mode == 0 ? "手动视图" : "保持当前车道";
+
+    callback advance;
+    advance => {
+        if root.running {
+            root.ticks += 1;
+            let delta = root.target-lane * 3.56 - root.ego-x;
+            root.ego-x = Math.abs(delta) < 0.025 ? root.target-lane * 3.56 : root.ego-x + delta * 0.068;
+            if root.ticks >= 1240 { root.running = false; }
+        }
+    }
+    callback reset-camera;
+    reset-camera => {
+        root.orbit-azimuth = -0.36;
+        root.orbit-elevation = 0.62;
+        root.orbit-distance = 28;
+    }
+    callback reset;
+    reset => {
+        root.running = false;
+        root.view-mode = 0;
+        root.reset-camera();
+        root.mode = 2;
+        root.ticks = 0;
+        root.target-lane = 0;
+        root.ego-x = 0;
+        root.selected = "lead";
+    }
+    clock := Timer {
+        interval: 50;
+        repeat: true;
+        running <- root.running;
+        triggered => { root.advance(); }
+    }
+
+    private property <DrivingObject> unit: DrivingObject {
+        id: "", mesh: "", color: #fff, pickable: false,
+        x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0,
+        scale-x: 1, scale-y: 1, scale-z: 1,
+        camera-kind: "", camera-look-at: "", camera-height: 42, camera-fov: 48,
+        morph-weights: RouteShape { left: 0, right: 0 },
+    };
+    private property <DrivingObject> car <- DrivingObject {
+        mesh: @mesh-url("assets/vehicle.glb"), pickable: true, ..root.unit
+    };
+    private property <scenemodel3d> environment <- Scene3D.prepare([
+        DrivingObject { id: "road", mesh: @mesh-url("assets/road.glb"), ..root.unit },
+    ]);
+    private property <scenemodel3d> cameras <- Scene3D.prepare([
+        DrivingObject { id: "aim", x: -1.05, y: 0.22, z: -5.4, ..root.unit },
+        DrivingObject {
+            id: "chase", x: -7.1, y: 9.7, z: 15.6,
+            camera-kind: "perspective", camera-look-at: "aim", camera-fov: 44, ..root.unit
+        },
+        DrivingObject { id: "top", y: 35, z: -11.7, pitch: -90, camera-kind: "orthographic", ..root.unit },
+        DrivingObject { id: "orbit-aim", z: -6.5, ..root.unit },
+        DrivingObject {
+            id: "free", camera-kind: "perspective", camera-look-at: "orbit-aim",
+            x: root.orbit-distance * Math.cos(root.orbit-elevation) * Math.sin(root.orbit-azimuth),
+            y: root.orbit-distance * Math.sin(root.orbit-elevation),
+            z: -6.5 + root.orbit-distance * Math.cos(root.orbit-elevation) * Math.cos(root.orbit-azimuth),
+            ..root.unit
+        },
+    ]);
+    private property <scenemodel3d> traffic <- Scene3D.prepare([
+        DrivingObject { id: "ego", x: root.ego-x, z: 4.0, color: #effff8, ..root.car },
+        DrivingObject { id: "lead", z: root.lead-z, color: #9aaeb4, ..root.car },
+        DrivingObject { id: "left", x: -3.56, z: root.left-z, color: #b1a6a0, ..root.car },
+        DrivingObject { id: "right", x: 3.56, z: root.right-z, color: #9ba6b4, ..root.car },
+    ]);
+    private property <scenemodel3d> guidance <- Scene3D.prepare([
+        DrivingObject {
+            id: "corridor",
+            mesh: root.mode == 0 ? "" : @mesh-url("assets/trajectory.glb"),
+            x: root.ego-x, z: 0,
+            morph-weights: RouteShape {
+                left: Math.clamp(-root.lane-delta / 3.56, 0.0, 1.0),
+                right: Math.clamp(root.lane-delta / 3.56, 0.0, 1.0),
+            },
+            ..root.unit
+        },
+        DrivingObject {
+            id: "target-shadow", mesh: root.selected == "" ? "" : "primitive:cylinder",
+            x: root.target-x,
+            y: 0.005,
+            z: root.target-z,
+            scale-x: 2.8, scale-y: 0.025, scale-z: 5.2, color: #0aab8751,
+            ..root.unit
+        },
+    ]);
+    private property <[DrivingLight]> lighting: [
+        DrivingLight {
+            kind: "directional", yaw: 29, elevation: 49, color: #f6fff9, intensity: 2.2,
+            x: 0, y: 0, z: 0, range: 0, inner-angle: 0, outer-angle: 45,
+        },
+        DrivingLight {
+            kind: "directional", yaw: -130, elevation: 24, color: #adddcc, intensity: 0.52,
+            x: 0, y: 0, z: 0, range: 0, inner-angle: 0, outer-angle: 45,
+        },
+    ];
+
+    // Cockpit header
+    Rectangle {
+        x: 32px; y: 24px; width: 42px; height: 42px; border-radius: 14px;
+        background: #163f3a;
+        Rectangle { x: 12px; y: 10px; width: 4px; height: 22px; border-radius: 2px; background: #e4fcf5; }
+        Rectangle { x: 19px; y: 10px; width: 11px; height: 4px; border-radius: 2px; background: #a8e0cc; }
+        Rectangle { x: 19px; y: 18px; width: 11px; height: 4px; border-radius: 2px; background: #a8e0cc; }
+    }
+    Text { x: 86px; y: 19px; text: "Pilot"; font-size: 30px; font-weight: 750; color: #172c27; }
+    Text { x: 88px; y: 55px; text: "驾驶模拟"; font-size: 12px; font-weight: 590; color: #5a736a; }
+    Text {
+        x: 489px; y: 27px; width: 264px; height: 36px; text: "滨江大道";
+        font-size: 15px; font-weight: 650; color: #415d53;
+        horizontal-alignment: center; vertical-alignment: center;
+    }
+    Rectangle {
+        x: 1052px; y: 28px; width: 156px; height: 34px; border-radius: 17px;
+        background: #e5eee8; border-width: 1px; border-color: #d4e3da;
+        Rectangle {
+            x: 12px; y: 13px; width: 8px; height: 8px; border-radius: 4px;
+            background <- root.running ? #328a68 : #a77c48;
+        }
+        Text {
+            x: 28px; width: 119px; height: 34px; vertical-alignment: center;
+            text <- root.running ? "模拟运行中" : "模拟已暂停";
+            color: #456c5c; font-size: 13px; font-weight: 620;
+        }
+    }
+
+    // The road visualization spans the cockpit. Information is layered over it.
+    Rectangle {
+        x: 32px; y: 86px; width: 1176px; height: 552px;
+        border-radius: 28px; clip: true; background: #d8e5df; border-width: 1px; border-color: #cfddd5;
+        viewport := SceneView3D {
+            x: 1px; y: 1px; width: 1174px; height: 550px;
+            model <- Scene3D.combine(Scene3D.combine(root.environment, root.cameras), Scene3D.combine(root.traffic, root.guidance));
+            camera <- root.camera-name;
+            lights <- root.lighting;
+            ambient-color: #edf8ee;
+            ambient-intensity: 0.48;
+            environment: @environment-url("assets/studio.hdr");
+            environment-intensity: 0.54;
+            environment-yaw: 28;
+            shadows: true;
+            shadow-distance: 48;
+            shadow-cascades: 2;
+            scene-background: #d3e3dd;
+            fog-density: 0.81;
+            fog-near: 44;
+            fog-far: 151;
+            multisample-count: 4;
+            cache-rendering: true;
+        }
+        Rectangle {
+            x: 1px; y: 1px; width: 1174px; height: 112px;
+            background: @linear-gradient(180deg, #e7f0e9cc 0%, #e7f0e900 100%);
+        }
+        Rectangle {
+            x: 1px; y: 473px; width: 1174px; height: 78px;
+            background: @linear-gradient(0deg, #d7e5dbd9 0%, #d7e5db00 100%);
+        }
+        Rectangle {
+            x: 1px; y: 1px; width: 274px; height: 550px;
+            background: @linear-gradient(90deg, #e0ebe4d9 0%, #e0ebe400 100%);
+        }
+        scene-input := TouchArea {
+            x: 1px; y: 1px; width: 1174px; height: 550px;
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down {
+                    root.pointer-x = event.x;
+                    root.pointer-y = event.y;
+                    root.view-pressed = true;
+                    root.dragging = false;
+                }
+                if event.kind == PointerEventKind.move && root.view-pressed && root.view-mode == 2 {
+                    let dx = (event.x - root.pointer-x) / 1px;
+                    let dy = (event.y - root.pointer-y) / 1px;
+                    if root.dragging || Math.abs(dx) + Math.abs(dy) > 4 {
+                        root.orbit-azimuth -= dx * 0.011;
+                        root.orbit-elevation = Math.clamp(root.orbit-elevation + dy * 0.008, 0.20, 1.30);
+                        root.pointer-x = event.x;
+                        root.pointer-y = event.y;
+                        root.dragging = true;
+                    }
+                }
+                if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
+                    if event.kind == PointerEventKind.up && root.view-pressed && event.inside && !root.dragging {
+                        root.selected = viewport.pick(Point2D.new(event.x, event.y));
+                    }
+                    root.view-pressed = false;
+                }
+            }
+            scroll-event(event) => {
+                if root.view-mode == 2 {
+                    root.orbit-distance = Math.clamp(root.orbit-distance + event.y / 100px, 9, 52);
+                }
+                root.view-mode == 2 ? accept : reject
+            }
+        }
+
+        Text { x: 28px; y: 31px; text: "当前车速"; font-size: 14px; font-weight: 660; color: #426459; }
+        Text { x: 24px; y: 49px; text <- "" + root.speed; font-size: 86px; font-weight: 720; color: #142e26; }
+        Text { x: 135px; y: 116px; text: "km/h"; font-size: 15px; font-weight: 600; color: #426459; }
+        Rectangle {
+            x: 29px; y: 155px; width: 42px; height: 42px; border-radius: 21px;
+            background: #f9fbf6; border-width: 2px; border-color: #c4675a;
+            Text {
+                width: 42px; height: 42px; text: "80"; font-size: 17px; font-weight: 720;
+                color: #273b32; horizontal-alignment: center; vertical-alignment: center;
+            }
+        }
+        Text {
+            x: 84px; y: 155px; height: 42px; text: "限速";
+            font-size: 13px; color: #426459; vertical-alignment: center;
+        }
+        Rectangle {
+            x: 28px; y: 219px; width: 110px; height: 31px; border-radius: 15px;
+            background: #e8f4eaed; border-width: 1px; border-color: #bad4c6;
+            Text {
+                width: 110px; height: 31px; text <- root.mode-name;
+                font-size: 12px; font-weight: 650; color: #2d5b4a;
+                horizontal-alignment: center; vertical-alignment: center;
+            }
+        }
+
+        Rectangle {
+            x: 895px; y: 22px; width: 253px; height: 52px; border-radius: 16px;
+            background: #f6faf6f5; border-width: 1px; border-color: #c8dbd1;
+        }
+        chase-tab := CockpitButton {
+            x: 900px; y: 27px; width: 77px; height: 42px; active <- root.view-mode == 0;
+            label: "跟车";
+            action => { root.view-mode = 0; }
+        }
+        top-tab := CockpitButton {
+            x: 983px; y: 27px; width: 77px; height: 42px; active <- root.view-mode == 1;
+            label: "俯视";
+            action => { root.view-mode = 1; }
+        }
+        free-tab := CockpitButton {
+            x: 1066px; y: 27px; width: 77px; height: 42px; active <- root.view-mode == 2;
+            label: "自由";
+            action => { root.view-mode = 2; }
+        }
+
+        if root.selected != "" && root.target-point.inside
+            && root.target-point.point.y > 96px && root.target-point.point.y < 460px
+            && root.target-point.point.x > 218px && root.target-point.point.x < 849px: Rectangle {
+            x <- root.target-point.point.x - 48px;
+            y <- root.target-point.point.y - 32px;
+            width: 98px; height: 25px; border-radius: 9px;
+            border-width: 1px; border-color: #8cbfb0; background: #effaf4f6;
+            Text {
+                width: 98px; height: 25px; text <- root.selected-name; font-size: 11px;
+                font-weight: 650; color: #275b4e; horizontal-alignment: center; vertical-alignment: center;
+            }
+            Rectangle { x: 48px; y: 25px; width: 1px; height: 10px; background: #75b8a1; }
+        }
+
+        // A single route and tracking panel.
+        Rectangle {
+            x: 895px; y: 96px; width: 253px; height: 323px; border-radius: 22px;
+            background: #f4faf6f7; border-width: 1px; border-color: #c6dbcf;
+            Rectangle {
+                x: 17px; y: 17px; width: 43px; height: 43px; border-radius: 14px; background: #d8ece3;
+                Text {
+                    width: 43px; height: 43px;
+                    text <- root.remaining == 0 ? "•" : root.changing-lane ? (root.target-lane == -1 ? "↖" : "↗") : "↑";
+                    horizontal-alignment: center; vertical-alignment: center; font-size: 27px; font-weight: 670; color: #216854;
+                }
+            }
+            Text { x: 70px; y: 16px; text: "前方路口"; font-size: 12px; color: #556f64; }
+            Text {
+                x: 69px; y: 34px; text <- "" + root.remaining + " m";
+                font-size: 23px; font-weight: 725; color: #213b31;
+            }
+            Text { x: 18px; y: 78px; text <- root.remaining == 0 ? "到达模拟路口" : "临江路"; font-size: 20px; font-weight: 710; color: #213b31; }
+            Text { x: 19px; y: 105px; text <- root.scene-action; font-size: 13px; color: #526f62; }
+            Rectangle { x: 17px; y: 135px; width: 219px; height: 1px; background: #d1e3d8; }
+            Text { x: 18px; y: 154px; text: "车辆跟踪"; font-size: 13px; font-weight: 640; color: #456a5b; }
+            Text {
+                x: 151px; y: 155px; width: 85px; text: "监测到 3 辆";
+                font-size: 11px; color: #4e7765; horizontal-alignment: right;
+            }
+            Text { x: 18px; y: 180px; text <- root.selected-name; font-size: 21px; font-weight: 720; color: #203d32; }
+            Text {
+                x: 19px; y: 210px; font-size: 13px; color: #566f63;
+                text <- root.selected == "left" ? "左侧车道"
+                    : root.selected == "right" ? "右侧车道"
+                    : root.selected == "lead" ? "同向跟踪目标"
+                    : root.selected == "ego" ? "模拟车辆" : "点选场景中的车辆";
+            }
+            lane-button := CockpitButton {
+                x: 17px; y: 263px; width: 219px; height: 42px;
+                label <- root.changing-lane ? "变道中" : root.target-lane == 0 ? "模拟向左变道" : "模拟返回中间车道";
+                available <- root.mode == 2 && !root.changing-lane && root.remaining > 0;
+                action => {
+                    root.target-lane = root.target-lane == 0 ? -1 : 0;
+                    root.running = true;
+                }
+            }
+        }
+
+        Rectangle { x: 30px; y: 513px; width: 15px; height: 3px; border-radius: 2px; background: #21866b; }
+        Text { x: 51px; y: 504px; text: "规划轨迹"; font-size: 13px; font-weight: 590; color: #395c4d; }
+        if root.view-mode == 2: camera-reset := CockpitButton {
+            x: 1035px; y: 486px; width: 108px; height: 42px;
+            label: "复位视角";
+            action => { root.reset-camera(); }
+        }
+        Text {
+            x: 767px; y: 501px; width <- root.view-mode == 2 ? 248px : 375px;
+            text <- root.view-mode == 2 ? "拖动旋转 · 滚轮缩放" : "点选车辆查看目标";
+            font-size: 13px; color: #385e4d; horizontal-alignment: right;
+        }
+    }
+
+    // Mode and playback controls sit outside the 3D scene.
+    Rectangle {
+        x: 32px; y: 656px; width: 1176px; height: 55px; border-radius: 16px; background: #e6eee8;
+        Text { x: 16px; height: 55px; text: "驾驶模式"; font-size: 13px; color: #526d60; vertical-alignment: center; }
+        pilot-mode := CockpitButton {
+            x: 96px; y: 6px; width: 104px; active <- root.mode == 2; label: "领航辅助";
+            action => { root.mode = 2; }
+        }
+        lane-mode := CockpitButton {
+            x: 208px; y: 6px; width: 104px; active <- root.mode == 1; label: "车道保持";
+            action => { root.mode = 1; }
+        }
+        manual-mode := CockpitButton {
+            x: 320px; y: 6px; width: 104px; active <- root.mode == 0; label: "手动视图";
+            action => { root.mode = 0; }
+        }
+        reset-button := CockpitButton {
+            x: 916px; y: 6px; width: 94px; label: "重置";
+            action => { root.reset(); }
+        }
+        play-button := CockpitButton {
+            x: 1018px; y: 6px; width: 151px; featured: true;
+            label <- root.running ? "暂停演示" : root.remaining == 0 ? "重新演示" : "开始演示";
+            action => {
+                if root.remaining == 0 { root.reset(); }
+                root.running = !root.running;
+            }
+        }
+    }
+}

@@ -23,9 +23,10 @@ mod preview_pointer;
 mod scene3d;
 pub use scene3d::SceneDrawStats;
 pub use scene3d::extensions::{
-    SceneExtensionDepth, SceneExtensionFrame, SceneExtensionPreColor, SceneExtensionPrepare,
-    SceneExtensionRegistration, SceneExtensionRender, SceneExtensionStage, SceneRenderExtension,
-    register_scene_extension,
+    SceneExtensionAttachment, SceneExtensionCapture, SceneExtensionCaptureInput,
+    SceneExtensionDepth, SceneExtensionFrame, SceneExtensionMaterial, SceneExtensionPreColor,
+    SceneExtensionPrepare, SceneExtensionRegistration, SceneExtensionRender, SceneExtensionStage,
+    SceneRenderExtension, register_scene_extension,
 };
 pub use scene3d::item_textures::{
     SceneTextureContext, SceneTextureDescriptor, SceneTextureFormat, SceneTextureProvider,
@@ -515,7 +516,40 @@ impl Renderer {
         instance: wgpu::Instance,
         surface: Option<&wgpu::Surface<'_>>,
     ) -> Result<Self, String> {
-        Self::with_text(instance, surface, TextSystem::system()?).await
+        #[cfg(target_os = "macos")]
+        {
+            Self::new_with_render_device(instance, surface, None)
+                .await
+                .map(|(renderer, _)| renderer)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Self::with_text(instance, surface, TextSystem::system()?).await
+        }
+    }
+
+    /// Creates the first renderer and returns the device for later windows.
+    #[doc(hidden)]
+    pub async fn new_with_render_device(
+        instance: wgpu::Instance,
+        surface: Option<&wgpu::Surface<'_>>,
+        initial_scene: Option<&Node>,
+    ) -> Result<(Self, RenderDevice), String> {
+        #[cfg(all(target_os = "macos", xrack_femtovg_glyph_samples))]
+        let prepare_emoji = initial_scene.is_some_and(text::startup_scene_prefers_emoji);
+        #[cfg(not(all(target_os = "macos", xrack_femtovg_glyph_samples)))]
+        let _ = initial_scene;
+        #[cfg(all(target_os = "macos", not(xrack_femtovg_glyph_samples)))]
+        let prepare_emoji = false;
+        #[cfg(target_os = "macos")]
+        let fonts = text::PreparedSystemFonts::spawn(prepare_emoji);
+        let gpu = RenderDevice::request(instance, surface).await?;
+        #[cfg(target_os = "macos")]
+        if let Ok(prepared) = fonts.recv() {
+            let text = prepared.register(&gpu.system_fonts)?;
+            return Ok((Self::with_device_and_text(gpu.clone(), text)?, gpu));
+        }
+        Ok((Self::with_device(gpu.clone())?, gpu))
     }
 
     pub async fn with_text(
@@ -1267,7 +1301,7 @@ impl Renderer {
             .device
             .features()
             .contains(wgpu::Features::TIMESTAMP_QUERY);
-        self.scene3d.begin_frame(gpu_supported);
+        self.scene3d.begin_frame(scene, gpu_supported);
         self.needs_redraw = false;
         self.poll_viewport_gpu_timing();
         self.viewport_gpu_timing

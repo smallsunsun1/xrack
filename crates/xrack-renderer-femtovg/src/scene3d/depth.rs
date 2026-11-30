@@ -6,6 +6,7 @@ use xrack_runtime::{
     scene3d::{MeshCullMode, MeshDepthCoverage, MeshDepthDraw, MeshTopology},
 };
 
+use super::multisampling::SampleCount;
 use super::{
     DEPTH_FORMAT, MeshBuffer, append_floats, buffer,
     deform::{Deformation, DeformationBinding, DeformationLayouts, SKIN_LAYOUT},
@@ -28,7 +29,7 @@ pub(super) enum DepthPass {
         explicit: bool,
         cull_override: Option<MeshCullMode>,
         renderables: CaptureRenderables,
-        multisampling: bool,
+        sample_count: SampleCount,
         reverse_winding: bool,
         reverse_depth: bool,
         lod_fade: bool,
@@ -44,7 +45,7 @@ struct DepthVariant {
     cull: MeshCullMode,
     mode: Deformation,
     particle: bool,
-    multisampling: bool,
+    sample_count: SampleCount,
     reverse_winding: bool,
     reverse_depth: bool,
     lod_fade: bool,
@@ -189,14 +190,14 @@ impl DepthPipelines {
             let Some(coverage) = part.depth_coverage else {
                 continue;
             };
-            let (multisampling, reverse_winding, reverse_depth, cull, lod_fade, conservative) =
+            let (sample_count, reverse_winding, reverse_depth, cull, lod_fade, conservative) =
                 match stage {
                     DepthPass::Material {
                         transmission,
                         scene_opaque,
                         explicit,
                         cull_override,
-                        multisampling,
+                        sample_count,
                         reverse_winding,
                         reverse_depth,
                         lod_fade,
@@ -216,7 +217,7 @@ impl DepthPipelines {
                             continue;
                         }
                         (
-                            multisampling,
+                            sample_count,
                             reverse_winding,
                             reverse_depth,
                             cull_override.unwrap_or(part.surface.cull),
@@ -230,14 +231,21 @@ impl DepthPipelines {
                         lod_fade,
                         ..
                     } => (
-                        false,
+                        SampleCount::Single,
                         reverse_winding,
                         reverse_depth,
                         part.surface.cull,
                         lod_fade,
                         false,
                     ),
-                    DepthPass::Particles => (false, false, false, part.surface.cull, false, false),
+                    DepthPass::Particles => (
+                        SampleCount::Single,
+                        false,
+                        false,
+                        part.surface.cull,
+                        false,
+                        false,
+                    ),
                 };
             let variant = DepthVariant {
                 wide_points: part.surface.wide_points,
@@ -247,7 +255,7 @@ impl DepthPipelines {
                 cull,
                 mode,
                 particle: matches!(stage, DepthPass::Particles),
-                multisampling,
+                sample_count,
                 reverse_winding: reverse_winding ^ reflected,
                 reverse_depth,
                 lod_fade,
@@ -263,7 +271,7 @@ impl DepthPipelines {
                 *active = Some(key);
             }
             mesh.bind_deformation(pass, deformation, part.surface.wide_lines);
-            pass.set_bind_group(1, &part.material.base, &[]);
+            part.material.base.bind(pass);
             mesh.draw_range(pass, part.vertices.clone(), range.clone());
             draws += 1;
         }
@@ -284,7 +292,7 @@ impl DepthPipelines {
             cull,
             mode,
             particle,
-            multisampling,
+            sample_count,
             reverse_winding,
             reverse_depth,
             lod_fade,
@@ -382,7 +390,7 @@ impl DepthPipelines {
                     },
                 }),
                 multisample: wgpu::MultisampleState {
-                    count: if multisampling { 4 } else { 1 },
+                    count: sample_count.get(),
                     ..Default::default()
                 },
                 multiview_mask: None,

@@ -12,6 +12,7 @@ override CAPTURE_FULL_PRECISION_DATA: u32 = 0u;
 override CAPTURE_AUGMENT: bool = false;
 override CAPTURE_MATERIAL_OCCLUSION: bool = false;
 override USE_VERTEX_COLORS: bool = true;
+override REPLACE_INSTANCE_RGB: bool = false;
 override APPLY_VERTEX_MASKS: bool = false;
 override REMAP_MATERIAL_CHANNELS: bool = false;
 override SEPARATE_SURFACE_MAPS: bool = false;
@@ -85,6 +86,7 @@ struct Material {
     shader_parameters: vec4<f32>,
     opacity_uv: TextureTransform,
     opacity_sampling: vec4<u32>,
+    // Point diameter and line width.
     primitive_sizes: vec4<f32>,
     // Metallic, roughness, occlusion strength, shading workflow (0 unlit, 1 MR, 2 SG).
     pbr: vec4<f32>,
@@ -175,6 +177,7 @@ struct Environment {
     skybox: array<vec4<f32>, 3>,
     diffuse_basis: array<vec4<f32>, 3>,
     specular_basis: array<vec4<f32>, 3>,
+    box_inverse: array<vec4<f32>, 3>,
 }
 
 @group(2) @binding(0) var<uniform> environment: Environment;
@@ -423,8 +426,9 @@ fn transform_vertex(vertex: VertexInput, tangent: vec4<f32>) -> VertexOut {
         + vertex.normal.y * cross(z, x)
         + vertex.normal.z * cross(x, y));
     let world_tangent = x * tangent.x + y * tangent.y + z * tangent.z;
+    let tint = select(vertex.tint, vec4(vec3(1.0), vertex.tint.a), REPLACE_INSTANCE_RGB);
     return VertexOut(
-        clip, normal, vertex.tint,
+        clip, normal, tint,
         vec3(vertex.metadata.x, bitcast<u32>(tangent.w * orientation), vertex.metadata.y),
         vec4(vertex.uv, vertex.uv1), vertex.color, vec4(world.xyz, -1.0), vec4(world_tangent, -1.0),
         vec4(select(vec3<f32>(0.0), x, VOLUME_MATERIAL || ANISOTROPIC_MATERIAL), 0.0),
@@ -989,13 +993,27 @@ fn environment_diffuse(normal: vec3<f32>) -> vec3<f32> {
 }
 
 fn box_reflection(world: vec3<f32>, direction: vec3<f32>) -> vec3<f32> {
-    if environment.capture.w < 0.5 || any(world < environment.box_min.xyz) || any(world > environment.box_max.xyz) {
+    if environment.capture.w < 0.5 {
         return direction;
     }
-    let face = select(environment.box_min.xyz, environment.box_max.xyz, direction >= vec3<f32>(0.0));
-    let nonparallel = abs(direction) > vec3<f32>(1e-6);
-    let axes = select(vec3<f32>(1.0), direction, nonparallel);
-    let distance = select(vec3<f32>(1e30), (face - world) / axes, nonparallel);
+    var local = world;
+    var ray = direction;
+    if environment.box_min.w > 0.5 {
+        let x = environment.box_inverse[0];
+        let y = environment.box_inverse[1];
+        let z = environment.box_inverse[2];
+        let relative = world - vec3(x.w, y.w, z.w);
+        local = vec3(dot(x.xyz, relative), dot(y.xyz, relative), dot(z.xyz, relative));
+        ray = vec3(dot(x.xyz, direction), dot(y.xyz, direction), dot(z.xyz, direction));
+    }
+    if any(local < environment.box_min.xyz) || any(local > environment.box_max.xyz) {
+        return direction;
+    }
+    let face = select(environment.box_min.xyz, environment.box_max.xyz, ray >= vec3<f32>(0.0));
+    let scale = select(1.0, max(abs(ray.x), max(abs(ray.y), abs(ray.z))), environment.box_min.w > 0.5);
+    let nonparallel = abs(ray) > vec3<f32>(1e-6 * scale);
+    let axes = select(vec3<f32>(1.0), ray, nonparallel);
+    let distance = select(vec3<f32>(1e30), (face - local) / axes, nonparallel);
     let endpoint = world + direction * min(distance.x, min(distance.y, distance.z));
     let adjusted = endpoint - environment.capture.xyz;
     return select(direction, adjusted, dot(adjusted, adjusted) > 1e-12);

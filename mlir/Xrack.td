@@ -254,8 +254,9 @@ def XR_StateTimingOp : XR_Op<"state_timing", [ParentOneOf<["ElementOp", "Instanc
   let hasVerifier = 1;
 }
 def XR_RepeatOp : XR_Op<"repeat", [ParentOneOf<["ElementOp", "InstanceOp"]>]> {
-  let arguments = (ins AnyTypeOf<[XR_Int, XR_IntList, XR_DateList, XR_StringList, XR_RecordList, XR_Hit3DList, XR_PhysicsContact3DList, XR_PhysicsHit3DList, XR_TouchPoints]>:$input, StrAttr:$name,
+  let arguments = (ins AnyTypeOf<[XR_Int, XR_IntList, XR_DateList, XR_StringList, XR_RecordList, XR_Hit3DList, XR_PhysicsContact3DList, XR_PhysicsHit3DList, XR_TouchPoints, XR_InstanceTable3D]>:$input, StrAttr:$name,
                        StrAttr:$item, StrAttr:$index);
+  let hasVerifier = 1;
 }
 def XR_ControlLinkOp : XR_Op<"control_link", [HasParent<"ElementOp">]> {
   let arguments = (ins AnyTypeOf<[XR_String, XR_Bool, XR_Float, XR_Int, XR_Date, XR_Time,
@@ -445,6 +446,9 @@ def XR_MeshLodLightmapUrlOp : XR_ExpressionOp<"mesh_lod_lightmap_url", (ins), XR
 def XR_TextureUrlOp : XR_ExpressionOp<"texture_url", (ins), XR_String, [Pure]> {
   let hasVerifier = 1;
 }
+def XR_TextureMipUrlOp : XR_ExpressionOp<"texture_mip_url", (ins), XR_String, [Pure]> {
+  let hasVerifier = 1;
+}
 def XR_ShaderUrlOp : XR_ExpressionOp<"shader_url", (ins), XR_String, [Pure]> {
   let hasVerifier = 1;
 }
@@ -544,6 +548,10 @@ def XR_LoaderExternalStatusOp : XR_ExpressionOp<"loader_external_status", (ins X
 def XR_DynamicActionOp : XR_ExpressionOp<"dynamic_action", (ins Variadic<XR_Value>:$inputs, StrAttr:$owner), XR_Value, [MemoryEffects<[MemWrite]>]>;
 def XR_DynamicReadOp : XR_ExpressionOp<"dynamic_read", (ins Variadic<XR_Value>:$inputs, StrAttr:$owner), XR_Value, [MemoryEffects<[MemRead]>]>;
 def XR_LoaderMountedOp : XR_ExpressionOp<"loader_mounted", (ins XR_Int:$selection, StrAttr:$owner), XR_Bool, [MemoryEffects<[MemRead]>]>;
+def XR_Repeater3DSceneOp : XR_ExpressionOp<"repeater_3d_scene", (ins StrAttr:$owner), XR_SceneModel3D, [MemoryEffects<[MemRead]>]>;
+def XR_Loader3DSceneOp : XR_ExpressionOp<"loader_3d_scene", (ins XR_Int:$selection, XR_Point3D:$position, XR_Quaternion3D:$orientation, XR_Vector3D:$scale, XR_Point3D:$pivot, StrAttr:$owner), XR_SceneModel3D, [MemoryEffects<[MemRead]>]>;
+def XR_Loader3DExternalSceneOp : XR_ExpressionOp<"loader_3d_external_scene", (ins XR_String:$source, XR_Point3D:$position, XR_Quaternion3D:$orientation, XR_Vector3D:$scale, XR_Point3D:$pivot, StrAttr:$owner), XR_SceneModel3D, [MemoryEffects<[MemRead]>]>;
+def XR_Loader3DProgressOp : XR_ExpressionOp<"loader_3d_progress", (ins XR_String:$source, StrAttr:$owner), XR_Float, [MemoryEffects<[MemRead]>]>;
 def XR_LoaderSceneOp : XR_ExpressionOp<"loader_scene", (ins XR_Int:$selection, StrAttr:$owner), XR_SceneModel3D, [MemoryEffects<[MemRead]>]>;
 def XR_LoaderExternalSceneOp : XR_ExpressionOp<"loader_external_scene", (ins XR_String:$source, StrAttr:$owner), XR_SceneModel3D, [MemoryEffects<[MemRead]>]>;
 def XR_TableSelectionReadOp : XR_ExpressionOp<"table_selection_read", (ins StrAttr:$owner), AnyTypeOf<[XR_Int, XR_Bool]>> {

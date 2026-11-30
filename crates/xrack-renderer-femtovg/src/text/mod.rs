@@ -1449,9 +1449,20 @@ impl AsRef<[u8]> for FontBytes {
 struct FontSource {
     bytes: FontBytes,
     index: u32,
+    #[cfg(all(target_os = "macos", xrack_femtovg_glyph_samples))]
+    deferred: bool,
 }
 
 impl FontSource {
+    fn new(bytes: FontBytes, index: u32) -> Self {
+        Self {
+            bytes,
+            index,
+            #[cfg(all(target_os = "macos", xrack_femtovg_glyph_samples))]
+            deferred: false,
+        }
+    }
+
     fn from_database(db: &Database, id: fontdb::ID) -> Option<Self> {
         let face = db.face(id)?;
         let bytes = if let fontdb::Source::Binary(data) = &face.source {
@@ -1459,23 +1470,47 @@ impl FontSource {
         } else {
             db.with_face_data(id, |data, _| FontBytes(Arc::new(Arc::<[u8]>::from(data))))?
         };
-        Some(Self {
-            bytes,
-            index: face.index,
-        })
+        Some(Self::new(bytes, face.index))
     }
 
     fn load(&self, context: &TextContext) -> Result<FontId, String> {
+        #[cfg(all(target_os = "macos", xrack_femtovg_glyph_samples))]
+        if self.deferred {
+            let bytes = self.bytes.clone();
+            return Ok(context.add_deferred_font_with_index(move || bytes, self.index));
+        }
         context
             .add_shared_font_with_index(self.bytes.clone(), self.index)
             .map_err(|error| error.to_string())
     }
 }
 
+// The system collection is validated by fontdb. Keep its snapshot and only
+// copy the font bytes when a context needs the face.
+#[cfg(all(target_os = "macos", xrack_femtovg_glyph_samples))]
+struct DeferredSystemFont {
+    database: Arc<Database>,
+    id: fontdb::ID,
+    bytes: std::sync::OnceLock<Option<Arc<[u8]>>>,
+}
+
+#[cfg(all(target_os = "macos", xrack_femtovg_glyph_samples))]
+impl AsRef<[u8]> for DeferredSystemFont {
+    fn as_ref(&self) -> &[u8] {
+        self.bytes
+            .get_or_init(|| {
+                self.database
+                    .with_face_data(self.id, |data, _| Arc::from(data))
+            })
+            .as_deref()
+            .unwrap_or_default()
+    }
+}
+
 /// System font metadata and a cache of file data used by live renderers.
 /// Font IDs and mutable shaping state belong to each renderer's own context.
 pub(super) struct SystemFonts {
-    database: Database,
+    database: Arc<Database>,
     fallback_files: Mutex<HashMap<PathBuf, std::sync::Weak<FontData>>>,
 }
 
@@ -1492,7 +1527,7 @@ impl SystemFonts {
             database.set_sans_serif_family("Roboto");
         }
         Self {
-            database,
+            database: Arc::new(database),
             fallback_files: Mutex::default(),
         }
     }
@@ -1501,6 +1536,7 @@ impl SystemFonts {
         &self,
         id: fontdb::ID,
         context: &TextContext,
+        allow_deferred: bool,
     ) -> Option<(FontSource, Option<FontId>)> {
         let face = self.database.face(id)?;
         let fontdb::Source::File(path) = &face.source else {
@@ -1514,12 +1550,36 @@ impl SystemFonts {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let cached = files.get(path).and_then(std::sync::Weak::upgrade);
         let was_cached = cached.is_some();
-        let source = match cached {
-            Some(bytes) => FontSource {
-                bytes: FontBytes(bytes),
-                index: face.index,
-            },
-            None => FontSource::from_database(&self.database, id)?,
+        #[cfg(all(target_os = "macos", xrack_femtovg_glyph_samples))]
+        let defer = allow_deferred
+            && path == std::path::Path::new("/System/Library/Fonts/Apple Color Emoji.ttc");
+        #[cfg(not(all(target_os = "macos", xrack_femtovg_glyph_samples)))]
+        let _ = allow_deferred;
+        let source = 'source: {
+            #[cfg(all(target_os = "macos", xrack_femtovg_glyph_samples))]
+            if defer {
+                let bytes = match cached {
+                    Some(bytes) => bytes,
+                    None => {
+                        // Check access now, as for the other fallback files.
+                        std::fs::File::open(path).ok()?;
+                        Arc::new(DeferredSystemFont {
+                            database: self.database.clone(),
+                            id,
+                            bytes: Default::default(),
+                        })
+                    }
+                };
+                break 'source FontSource {
+                    bytes: FontBytes(bytes),
+                    index: face.index,
+                    deferred: true,
+                };
+            }
+            break 'source match cached {
+                Some(bytes) => FontSource::new(FontBytes(bytes), face.index),
+                None => FontSource::from_database(&self.database, id)?,
+            };
         };
         let font = source.load(context).ok();
         if !was_cached && font.is_some() {
@@ -1531,12 +1591,165 @@ impl SystemFonts {
     }
 }
 
+/// Check the visible text in the initial snapshot before GPU initialization.
+#[cfg(all(target_os = "macos", xrack_femtovg_glyph_samples))]
+pub(super) fn startup_scene_prefers_emoji(node: &Node) -> bool {
+    if !node.is_visible() {
+        return false;
+    }
+    let text = node
+        .text("text")
+        .filter(|text| !text.is_empty())
+        .or_else(|| node.text("placeholder-text"));
+    text.is_some_and(startup_text_prefers_emoji)
+        || node.children.iter().any(startup_scene_prefers_emoji)
+}
+
+#[cfg(all(target_os = "macos", xrack_femtovg_glyph_samples))]
+fn startup_text_prefers_emoji(text: &str) -> bool {
+    use unicode_properties::emoji::{
+        EmojiStatus, UnicodeEmoji, is_emoji_presentation_selector, is_text_presentation_selector,
+    };
+
+    if text.is_ascii() {
+        return false;
+    }
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        let selector = chars.peek().copied();
+        if selector.is_some_and(is_text_presentation_selector) {
+            chars.next();
+            continue;
+        }
+        if ch == '\u{20e3}'
+            || selector.is_some_and(is_emoji_presentation_selector) && ch.is_emoji_char()
+            || matches!(
+                ch.emoji_status(),
+                EmojiStatus::EmojiPresentation
+                    | EmojiStatus::EmojiPresentationAndModifierBase
+                    | EmojiStatus::EmojiPresentationAndEmojiComponent
+                    | EmojiStatus::EmojiPresentationAndModifierAndEmojiComponent
+            )
+        {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(all(test, target_os = "macos", xrack_femtovg_glyph_samples))]
+#[test]
+fn startup_emoji_preparation_uses_visible_text_and_presentation_selectors() {
+    let mut window = Node::new("Window", None);
+    let mut label = Node::new("Label", None);
+    label.properties.insert("visible", false.into());
+    label.properties.insert("text", "🦝".to_owned().into());
+    window.children.push(label);
+    assert!(!startup_scene_prefers_emoji(&window));
+
+    window.children[0].properties.insert("visible", true.into());
+    for (text, expected) in [
+        ("12345", false),
+        ("你好", false),
+        ("©", false),
+        ("©\u{fe0f}", true),
+        ("1\u{20e3}", true),
+        ("🇯🇵", true),
+        ("🦝", true),
+        ("🔔\u{fe0e}", false),
+    ] {
+        window.children[0].properties.insert(
+            "text",
+            xrack_runtime::StyledText::from_plain_text(text).into(),
+        );
+        assert_eq!(startup_scene_prefers_emoji(&window), expected, "{text:?}");
+    }
+}
+
+/// Keep the system font files alive between worker discovery and registration
+/// on the renderer's own text context.
+#[cfg(target_os = "macos")]
+pub(super) struct PreparedSystemFonts {
+    system: SystemFonts,
+    fallback_sources: Vec<FallbackFace>,
+}
+
+#[cfg(target_os = "macos")]
+impl PreparedSystemFonts {
+    fn discover() -> Result<Self, String> {
+        let system = SystemFonts::discover();
+        let fallback_sources = TextSystem::from_system_fonts(&system)?.fallback_sources;
+        Ok(Self {
+            system,
+            fallback_sources,
+        })
+    }
+
+    pub(super) fn spawn(prepare_emoji: bool) -> std::sync::mpsc::Receiver<Self> {
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        let _ = std::thread::Builder::new()
+            .name("xrack-system-fonts".into())
+            .spawn(move || {
+                let Ok(prepared) = Self::discover() else {
+                    return;
+                };
+                #[cfg(xrack_femtovg_glyph_samples)]
+                let emoji = prepare_emoji
+                    .then(|| {
+                        prepared
+                            .fallback_sources
+                            .iter()
+                            .find(|face| face.source.deferred)
+                    })
+                    .flatten()
+                    .map(|face| face.source.bytes.clone());
+                #[cfg(not(xrack_femtovg_glyph_samples))]
+                let _ = prepare_emoji;
+                if send.send(prepared).is_err() {
+                    return;
+                }
+                #[cfg(xrack_femtovg_glyph_samples)]
+                if let Some(emoji) = emoji {
+                    // The renderer can initialize while the file is being read.
+                    // Shaping waits on the same OnceLock only if necessary.
+                    let _ = emoji.as_ref();
+                }
+            });
+        receive
+    }
+
+    pub(super) fn register(
+        self,
+        storage: &std::sync::OnceLock<SystemFonts>,
+    ) -> Result<TextSystem, String> {
+        let Self {
+            system,
+            fallback_sources,
+        } = self;
+        // The retained bytes are still live when this context registers them
+        // through the system cache. Font IDs never leave the worker context.
+        let text = TextSystem::from_system_fonts(storage.get_or_init(|| system));
+        drop(fallback_sources);
+        text
+    }
+}
+
 #[cfg(all(test, target_os = "macos"))]
 #[test]
 fn system_fallback_files_are_shared_across_independent_font_contexts() {
-    let fonts = SystemFonts::discover();
-    let first = TextSystem::from_system_fonts(&fonts).unwrap();
-    let second = TextSystem::from_system_fonts(&fonts).unwrap();
+    let prepared = PreparedSystemFonts::spawn(false).recv().unwrap();
+    let prepared_files = prepared.system.fallback_files.lock().unwrap().clone();
+    let storage = std::sync::OnceLock::new();
+    let first = prepared.register(&storage).unwrap();
+    let fonts = storage.get().unwrap();
+    let second = TextSystem::from_system_fonts(fonts).unwrap();
+    let files = fonts.fallback_files.lock().unwrap();
+    assert!(prepared_files.iter().all(|(path, bytes)| {
+        files
+            .get(path)
+            .is_some_and(|registered| bytes.ptr_eq(registered))
+    }));
+    drop(files);
     assert!(!Rc::ptr_eq(first.context_key(), second.context_key()));
     assert_eq!(first.fallback_sources.len(), second.fallback_sources.len());
     let mut shared_files = 0;
@@ -1568,6 +1781,67 @@ fn system_fallback_files_are_shared_across_independent_font_contexts() {
 struct FallbackFace {
     id: Option<fontdb::ID>,
     source: FontSource,
+}
+
+#[cfg(all(test, target_os = "macos", xrack_femtovg_glyph_samples))]
+#[test]
+fn system_emoji_bytes_remain_unread_until_a_face_is_used() {
+    let fonts = SystemFonts::discover();
+    let id = fonts
+        .database
+        .query(&Query {
+            families: &[Family::Name("Apple Color Emoji")],
+            ..Default::default()
+        })
+        .unwrap();
+    let face = fonts.database.face(id).unwrap();
+    let fontdb::Source::File(path) = &face.source else {
+        panic!("expected system emoji file")
+    };
+    let deferred = Arc::new(DeferredSystemFont {
+        database: fonts.database.clone(),
+        id,
+        bytes: Default::default(),
+    });
+    let shared: Arc<FontData> = deferred.clone();
+    fonts
+        .fallback_files
+        .lock()
+        .unwrap()
+        .insert(path.clone(), Arc::downgrade(&shared));
+    let text = TextSystem::from_system_fonts(&fonts).unwrap();
+    assert!(
+        text.fallback_sources
+            .iter()
+            .any(|fallback| fallback.id == Some(id) && fallback.source.deferred)
+    );
+    let counter = text.shape("12345", 18.0).unwrap();
+    assert!(!counter.glyphs.is_empty());
+    assert!(deferred.bytes.get().is_none());
+
+    let emoji = text
+        .base
+        .catalog
+        .borrow()
+        .loaded
+        .get(&id)
+        .copied()
+        .flatten()
+        .unwrap();
+    let mut paint = Paint::color(Color::white());
+    paint.set_font_size(18.0);
+    paint.set_font(&[emoji]);
+    let lazy = text.context().measure_text(0.0, 0.0, "🦝", &paint).unwrap();
+    assert!(deferred.bytes.get().is_some_and(Option::is_some));
+    let eager = FontSource::new(FontBytes(shared), face.index)
+        .load(text.context())
+        .unwrap();
+    paint.set_font(&[eager]);
+    let direct = text.context().measure_text(0.0, 0.0, "🦝", &paint).unwrap();
+    assert_eq!(lazy.width(), direct.width());
+    assert_eq!(lazy.glyphs.len(), 1);
+    assert_ne!(lazy.glyphs[0].glyph_id, 0);
+    assert_eq!(lazy.glyphs[0].glyph_id, direct.glyphs[0].glyph_id);
 }
 
 #[derive(Clone, PartialEq)]
@@ -1921,7 +2195,8 @@ impl TextSystem {
             {
                 continue;
             }
-            if let Some((source, font)) = system.register_fallback(id, &context) {
+            if let Some((source, font)) = system.register_fallback(id, &context, !fonts.is_empty())
+            {
                 loaded.insert(id, font);
                 if let Some(font) = font {
                     sources.push(FallbackFace {
@@ -1935,7 +2210,7 @@ impl TextSystem {
                 break;
             }
         }
-        let system = Self::new(db.clone(), context, fonts, loaded, sources);
+        let system = Self::new(db.as_ref().clone(), context, fonts, loaded, sources);
         #[cfg(target_os = "ios")]
         let system = if let Some(regular) = NativeFont::with_post_script_name("PingFangSC-Regular")
         {
@@ -1964,10 +2239,7 @@ impl TextSystem {
         let mut fallback = Vec::new();
         let mut sources = Vec::new();
         for (data, index) in fonts.into_iter().take(8) {
-            let source = FontSource {
-                bytes: FontBytes(Arc::new(data)),
-                index,
-            };
+            let source = FontSource::new(FontBytes(Arc::new(data)), index);
             let font = source.load(&context)?;
             let ids = db.load_font_source(fontdb::Source::Binary(source.bytes.0.clone()));
             let id = ids

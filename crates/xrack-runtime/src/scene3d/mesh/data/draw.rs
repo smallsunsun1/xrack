@@ -1,11 +1,11 @@
-//! Vertex attributes, cached GPU draw indices, and render pass coverage.
+//! Cached GPU draw indices and render pass coverage.
 
 use std::{
     ops::Range,
     sync::{Arc, OnceLock},
 };
 
-use super::{Mesh3D, MeshData, MeshTangent};
+use super::{Mesh3D, MeshData};
 use crate::scene3d::mesh::{indices::MeshDrawIndices, material::MeshTopology};
 
 impl Mesh3D {
@@ -32,47 +32,6 @@ impl Mesh3D {
             )
         })
         .as_ref()
-    }
-
-    pub fn tangents(&self) -> &[[i16; 4]] {
-        match self {
-            Self::Imported(mesh) => &mesh.tangents,
-            _ => &[],
-        }
-    }
-
-    /// Independent bitangents for baked geometry with an authored tangent frame.
-    #[doc(hidden)]
-    pub fn binormals(&self) -> &[MeshTangent] {
-        match self {
-            Self::Imported(mesh) => &mesh.binormals,
-            _ => &[],
-        }
-    }
-
-    pub(in crate::scene3d) fn with_particle_basis(
-        mut self,
-        binormals: Vec<super::MeshTangent>,
-        source: &MeshData,
-    ) -> Option<Self> {
-        let Self::Imported(data) = &mut self else {
-            return None;
-        };
-        let data = Arc::get_mut(data)?;
-        data.derivative_normals
-            .clone_from(&source.derivative_normals);
-        if !binormals.is_empty() {
-            let geometry = Arc::get_mut(&mut data.geometry)?;
-            let streams = Arc::get_mut(&mut geometry.streams)?;
-            if streams.tangents.len() != streams.vertices.len()
-                || binormals.len() != streams.vertices.len()
-            {
-                return None;
-            }
-            streams.binormals = binormals;
-            streams.invalidate_indices();
-        }
-        Some(self)
     }
 
     pub fn transmission_blur(&self) -> Option<f32> {

@@ -1,19 +1,21 @@
 //! Mesh geometry and shared vertex storage.
 
 mod appearance;
+mod attributes;
 mod capture;
 mod deformation;
 mod draw;
 mod generated;
 mod import;
 mod materials;
+mod packed;
 mod shape;
 mod spatial;
 mod topology;
 
+pub use attributes::MeshHeightField;
 pub use capture::CaptureMaterial;
 pub(in crate::scene3d) use generated::Primitive;
-pub use import::{MAX_IMPORTED_VERTICES, MeshAsset3D, MeshImportOptions, mesh_resource_key};
 pub use shape::Mesh3D;
 
 use crate::scene3d::{ModelBlendPose, pick::PickTree, screen_pick::RasterTree};
@@ -26,6 +28,8 @@ use super::{
     nodes::MeshNodeCatalog,
     skin::SkinGeometry,
 };
+
+pub const MAX_IMPORTED_VERTICES: usize = 900_000;
 
 /// Signed normalized tangent XYZ and orientation W. Zero W disables normal mapping.
 pub type MeshTangent = [i16; 4];
@@ -79,24 +83,6 @@ pub struct MeshGeometry {
     primitive: Option<Primitive>,
     // Authored tangents use the untransformed primary UV set.
     authored_tangents: bool,
-}
-
-/// The normalized terrain samples in the original PNG's row order.
-#[doc(hidden)]
-#[derive(Debug)]
-pub struct MeshHeightField {
-    dimensions: [usize; 2],
-    samples: Box<[f32]>,
-}
-
-impl MeshHeightField {
-    pub fn dimensions(&self) -> [usize; 2] {
-        self.dimensions
-    }
-
-    pub fn samples(&self) -> &[f32] {
-        &self.samples
-    }
 }
 
 impl std::ops::Deref for MeshGeometry {

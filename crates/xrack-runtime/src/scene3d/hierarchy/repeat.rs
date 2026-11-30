@@ -191,7 +191,12 @@ mod tests {
             }
         }
         let source = VecModel::from(vec![()]);
-        let fragment = super::super::prepare_model(&source, |_| None, true, (false, true));
+        let fragment = super::super::prepare_model(
+            &source,
+            |_| None,
+            true,
+            (false, super::super::ScenePreparation::Fragment),
+        );
         let placements = VecModel::from(vec![0.0, 3.0]);
         let bound = placements.clone();
         let cache = RepeatProjectionCache::new();
@@ -232,7 +237,12 @@ mod tests {
     #[test]
     fn only_valid_active_rows_participate_in_explicit_key_matching() {
         let source = VecModel::from(vec![()]);
-        let fragment = super::super::prepare_model(&source, |_| None, true, (false, true));
+        let fragment = super::super::prepare_model(
+            &source,
+            |_| None,
+            true,
+            (false, super::super::ScenePreparation::Fragment),
+        );
         let too_long = "a".repeat(257);
         let rows = VecModel::from(vec![
             ("active", true, 0.0),

@@ -11,12 +11,12 @@ use crate::{
     },
 };
 
-use super::{SceneObject, pose::PickPose};
+use super::super::{SceneObject, pose::VertexDeformation};
 
 impl SceneObject {
     fn raster_vertices<const NORMALS: bool>(
         &self,
-        pose: &PickPose<'_>,
+        pose: &VertexDeformation<'_>,
         topology: MeshTopology,
         vertex: usize,
     ) -> [MeshVertex; 2] {
@@ -36,7 +36,7 @@ impl SceneObject {
         &self,
         view: RasterView<'_>,
         region: &Frustum,
-        pose: &PickPose<'_>,
+        pose: &VertexDeformation<'_>,
         mut visit: impl FnMut(usize, MeshTopology, &MeshMaterial, RasterShape, [[f32; 3]; 2]) -> bool,
     ) -> bool {
         if self.mesh.raster_size() == 0.0 {
@@ -97,7 +97,7 @@ impl SceneObject {
         interval: [f32; 2],
     ) -> Option<SurfaceHit> {
         let mut best = None;
-        let pose = self.pick_pose();
+        let pose = self.vertex_deformation();
         let tint_alpha = self.tint_alpha();
         self.visit_raster(
             view,
@@ -152,14 +152,17 @@ impl SceneObject {
         rectangle: ScreenRect,
     ) -> bool {
         self.pickable
-            && self.visit_raster(view, region, &self.pick_pose(), |_, _, _, shape, _| {
-                shape.intersects(rectangle)
-            })
+            && self.visit_raster(
+                view,
+                region,
+                &self.vertex_deformation(),
+                |_, _, _, shape, _| shape.intersects(rectangle),
+            )
     }
 
     fn raster_material_vertices(
         &self,
-        pose: &PickPose<'_>,
+        pose: &VertexDeformation<'_>,
         topology: MeshTopology,
         vertex: usize,
     ) -> [MeshVertex; 2] {
@@ -171,12 +174,14 @@ impl SceneObject {
     }
 
     pub(in crate::scene3d) fn raster_uv(&self, hit: SurfaceHit) -> [f32; 2] {
-        let [a, b] = self.raster_material_vertices(&self.pick_pose(), hit.topology, hit.vertex);
+        let [a, b] =
+            self.raster_material_vertices(&self.vertex_deformation(), hit.topology, hit.vertex);
         std::array::from_fn(|i| a.uv[i] * hit.weights[0] + b.uv[i] * hit.weights[1])
     }
 
     pub(super) fn describe_raster(&self, hit: SurfaceHit) -> RayHit<'_> {
-        let [a, b] = self.raster_vertices::<true>(&self.pick_pose(), hit.topology, hit.vertex);
+        let [a, b] =
+            self.raster_vertices::<true>(&self.vertex_deformation(), hit.topology, hit.vertex);
         let interpolate = |a: [f32; 3], b: [f32; 3]| {
             Vector3::from(a) * hit.weights[0] + Vector3::from(b) * hit.weights[1]
         };

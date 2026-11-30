@@ -1,9 +1,19 @@
+use crate::scene3d::{
+    SceneModel,
+    hierarchy::{
+        delegate_events::{
+            DelegateLifecycle, SceneDelegateCommit, SceneDelegateEvent, SceneDelegateRow,
+        },
+        delegates::DelegateScenes,
+    },
+};
 use crate::{
     ListModel, Node, Property, RowKey, RowLifetime, TableCellEditTarget, TableEditHistory,
     TableRowPatch, TableRows, VecModel,
     list::try_render_rows_from_source,
     table_rows::{prepare_matching_table_edit, try_prepare_table_write},
 };
+use std::sync::Arc;
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
@@ -15,7 +25,10 @@ struct Input<Item> {
     key: Cell<RowKey>,
     item: Property<Item>,
     index: Property<i64>,
+    detached: Cell<bool>,
 }
+
+const SCENE_DELEGATE_LIMIT: usize = 4096;
 
 /// Model inputs shared by a delegate's generated bindings.
 pub struct RowContext<Item>(Rc<Input<Item>>);
@@ -32,6 +45,7 @@ impl<Item: Clone> RowContext<Item> {
             key: Cell::new(key),
             item: Property::default(),
             index: Property::default(),
+            detached: Cell::default(),
         }));
         context.0.index.set(index as i64);
         context
@@ -57,6 +71,22 @@ impl<Item: Clone> RowContext<Item> {
     #[doc(hidden)]
     pub fn key(&self) -> RowKey {
         self.0.key.get()
+    }
+
+    fn with_detached<R>(&self, read: impl FnOnce() -> R) -> R {
+        struct Restore<'a>(&'a Cell<bool>, bool);
+        impl Drop for Restore<'_> {
+            fn drop(&mut self) {
+                self.0.set(self.1);
+            }
+        }
+        let _restore = Restore(&self.0.detached, self.0.detached.replace(true));
+        read()
+    }
+
+    #[doc(hidden)]
+    pub fn detached_item(&self) -> Option<Item> {
+        self.0.detached.get().then(|| self.item())
     }
 
     pub fn index(&self) -> i64 {
@@ -138,6 +168,9 @@ impl<Item: Clone> RowContext<Item> {
 
 impl<Item: Clone + PartialEq> RowContext<Item> {
     fn current_index<T>(&self, model: &VecModel<T>) -> Option<usize> {
+        if self.0.detached.get() {
+            return None;
+        }
         let hint = self.index() as usize;
         if model.row_key(hint) == Some(self.key()) {
             Some(hint)
@@ -155,6 +188,29 @@ impl<Item: Clone + PartialEq> RowContext<Item> {
     #[doc(hidden)]
     pub fn update_in(&self, model: &VecModel<Item>, update: impl FnOnce(&Item) -> Item) {
         self.update_projected_in(model, |row| Some(update(row)), Clone::clone);
+    }
+
+    #[doc(hidden)]
+    pub fn read_scene_row<R>(
+        &self,
+        model: impl FnOnce() -> VecModel<Item>,
+        project: impl FnOnce(&Item) -> R,
+    ) -> Option<R> {
+        if let Some(item) = self.detached_item() {
+            Some(project(&item))
+        } else {
+            self.read_live_scene_row(&model(), project)
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn read_live_scene_row<T, R>(
+        &self,
+        model: &VecModel<T>,
+        project: impl FnOnce(&T) -> R,
+    ) -> Option<R> {
+        let hint = self.0.index.cached_value().unwrap_or_default() as usize;
+        model.project_row_by_key(self.key(), hint, project)
     }
 
     /// Update a typed row and synchronize the delegate's projected input.
@@ -258,6 +314,8 @@ impl<Item: Clone + PartialEq, State, Ui> Delegate<Item, State, Ui> {
     }
 }
 
+type SceneLifecycle<Item, State, Ui> = DelegateLifecycle<Rc<Delegate<Item, State, Ui>>>;
+
 type DelegateRows<Item, State, Ui> = BTreeMap<RowKey, Rc<Delegate<Item, State, Ui>>>;
 
 #[derive(Clone, Copy)]
@@ -309,6 +367,8 @@ pub struct ComponentRepeater<Model: ListModel, State, Ui> {
     rows: RefCell<DelegateRows<Model::Item, State, Ui>>,
     scenes: RefCell<BTreeMap<RowKey, Rc<RetainedScene>>>,
     previous: RefCell<BTreeMap<RowKey, Node>>,
+    scene_exports: RefCell<Option<Box<DelegateScenes>>>,
+    scene_lifecycle: RefCell<Option<Box<SceneLifecycle<Model::Item, State, Ui>>>>,
 }
 
 impl<Model: ListModel, State, Ui> Default for ComponentRepeater<Model, State, Ui> {
@@ -319,6 +379,8 @@ impl<Model: ListModel, State, Ui> Default for ComponentRepeater<Model, State, Ui
             rows: RefCell::default(),
             scenes: RefCell::default(),
             previous: RefCell::default(),
+            scene_exports: RefCell::default(),
+            scene_lifecycle: RefCell::default(),
         }
     }
 }
@@ -559,36 +621,8 @@ impl<Model: ListModel, State: Default, Ui> ComponentRepeater<Model, State, Ui> {
             &State,
         ) -> Result<Node, E>,
     ) -> Result<Vec<Node>, E> {
-        let count = model.row_count();
-        let stamp = model.structure_stamp();
-        if self.stamp.replace(Some(stamp)) != Some(stamp) {
-            let mut rows = self.rows.borrow_mut();
-            rows.retain(|key, row| row.lifetime.is_live(*key, stamp.0, count));
-            self.scenes
-                .borrow_mut()
-                .retain(|key, _| rows.contains_key(key));
-        }
         let mut visible = Vec::new();
-        let nodes = crate::list::try_render_stable_rows(model, stamp, indices(count), |index| {
-            let key = model.row_key_untracked(index);
-            let row = match self.rows.borrow_mut().entry(key) {
-                std::collections::btree_map::Entry::Occupied(row) => row.get().clone(),
-                std::collections::btree_map::Entry::Vacant(row) => {
-                    let input = RowContext::new(key, index);
-                    let synchronize = Property::default();
-                    // Component initializers can read the row during creation.
-                    input.sync_item(&synchronize, || model.item(index));
-                    row.insert(Rc::new(Delegate {
-                        synchronize,
-                        lifetime: model.row_lifetime(key),
-                        state: State::default(),
-                        ui: create(input.clone())?,
-                        input,
-                    }))
-                    .clone()
-                }
-            };
-            row.sync(index, || model.item(index));
+        let nodes = self.try_visit_rows(model, indices, create, |index, key, row| {
             let draw = || {
                 let mut node = render(
                     &row.ui,
@@ -631,6 +665,238 @@ impl<Model: ListModel, State: Default, Ui> ComponentRepeater<Model, State, Ui> {
         retain_visible_rows(&mut self.scenes.borrow_mut(), &visible);
         retain_visible_rows(&mut self.previous.borrow_mut(), &visible);
         nodes
+    }
+
+    #[doc(hidden)]
+    pub fn scene_model(
+        &self,
+        model: impl FnOnce() -> Model,
+        create: impl Fn(RowContext<Model::Item>) -> Ui,
+        project: impl Fn(&Ui) -> Option<Arc<SceneModel>>,
+    ) -> Arc<SceneModel> {
+        self.try_scene_model(
+            || Ok::<_, std::convert::Infallible>(self.resolve_model(model)),
+            |input| Ok(create(input)),
+            project,
+        )
+        .unwrap_or_else(|error| match error {})
+    }
+
+    #[doc(hidden)]
+    pub fn prepare_first(&self, model: &Model, create: impl Fn(RowContext<Model::Item>) -> Ui) {
+        self.try_prepare_first(model, |input| {
+            Ok::<_, std::convert::Infallible>(create(input))
+        })
+        .unwrap_or_else(|error| match error {})
+    }
+
+    #[doc(hidden)]
+    pub fn try_prepare_first<E>(
+        &self,
+        model: &Model,
+        create: impl Fn(RowContext<Model::Item>) -> Result<Ui, E>,
+    ) -> Result<(), E> {
+        self.try_visit_rows(model, |count| 0..count.min(1), create, |_, _, _| Ok(()))?;
+        Ok(())
+    }
+
+    /// Read scene exports from retained delegates without creating layout nodes.
+    #[doc(hidden)]
+    pub fn try_scene_model<E>(
+        &self,
+        model: impl FnOnce() -> Result<Rc<Model>, E>,
+        create: impl Fn(RowContext<Model::Item>) -> Result<Ui, E>,
+        project: impl Fn(&Ui) -> Option<Arc<SceneModel>>,
+    ) -> Result<Arc<SceneModel>, E> {
+        let exports = try_render_rows_from_source(model, |model| {
+            self.try_visit_rows(
+                model.as_ref(),
+                |count| 0..count.min(SCENE_DELEGATE_LIMIT),
+                create,
+                |index, key, row| {
+                    Ok(project(&row.ui)
+                        .map(|scene| (key, scene, model.scene_instance_placement(index))))
+                },
+            )
+        })?;
+        Ok(self
+            .scene_exports
+            .borrow_mut()
+            .get_or_insert_with(Box::default)
+            .project(exports.into_iter().flatten()))
+    }
+
+    fn try_visit_rows<T, I: Iterator<Item = usize>, E>(
+        &self,
+        model: &Model,
+        indices: impl FnOnce(usize) -> I,
+        create: impl Fn(RowContext<Model::Item>) -> Result<Ui, E>,
+        mut visit: impl FnMut(usize, RowKey, &Delegate<Model::Item, State, Ui>) -> Result<T, E>,
+    ) -> Result<Vec<T>, E> {
+        let (count, stamp) = self.synchronize_rows(model);
+        crate::list::try_render_stable_rows(model, stamp, indices(count), |index| {
+            let key = model.row_key_untracked(index);
+            let row = match self.rows.borrow_mut().entry(key) {
+                std::collections::btree_map::Entry::Occupied(row) => row.get().clone(),
+                std::collections::btree_map::Entry::Vacant(row) => {
+                    let input = RowContext::new(key, index);
+                    let synchronize = Property::default();
+                    // Component initializers can read the row during creation.
+                    input.sync_item(&synchronize, || model.item(index));
+                    row.insert(Rc::new(Delegate {
+                        synchronize,
+                        lifetime: model.row_lifetime(key),
+                        state: State::default(),
+                        ui: create(input.clone())?,
+                        input,
+                    }))
+                    .clone()
+                }
+            };
+            row.sync(index, || model.item(index));
+            visit(index, key, &row)
+        })
+    }
+
+    /// Capture notification delivery for this component's prepared scene.
+    #[doc(hidden)]
+    pub fn scene_delegate_commit(
+        &self,
+        listener: impl Fn(SceneDelegateEvent) + 'static,
+    ) -> Option<SceneDelegateCommit>
+    where
+        Model::Item: 'static,
+        State: 'static,
+        Ui: 'static,
+    {
+        let mut exports = self.scene_exports.borrow_mut();
+        let exports = exports.get_or_insert_with(Box::default);
+        let revision = exports.observed_revision();
+        if revision == 0 {
+            return None;
+        }
+        let mut lifecycle = self.scene_lifecycle.borrow_mut();
+        let lifecycle = lifecycle.get_or_insert_with(Box::default);
+        Some(lifecycle.commit(
+            revision,
+            || {
+                let live = self.rows.borrow();
+                exports
+                    .event_rows()
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(|(index, (key, handle))| {
+                        Some(SceneDelegateRow {
+                            index: index as i64,
+                            handle,
+                            delegate: live.get(&key)?.clone(),
+                        })
+                    })
+                    .collect()
+            },
+            move |event, detached| {
+                if let Some(row) = detached {
+                    row.input.with_detached(|| listener(event));
+                } else {
+                    listener(event);
+                }
+            },
+        ))
+    }
+
+    /// Return a handle to a published delegate at the current source index.
+    #[doc(hidden)]
+    pub fn scene_handle_at(&self, model: impl FnOnce() -> Model, index: i64) -> i64 {
+        self.resolved_scene_handle_at(&self.resolve_model(model), index)
+    }
+
+    #[doc(hidden)]
+    pub fn resolved_scene_handle_at(&self, model: &Model, index: i64) -> i64 {
+        let (count, _) = self.synchronize_rows(model);
+        let Some(index) = usize::try_from(index)
+            .ok()
+            .filter(|&index| index < count.min(SCENE_DELEGATE_LIMIT))
+        else {
+            return 0;
+        };
+        let key = model.row_key_untracked(index);
+        let mounted = self.rows.borrow().contains_key(&key);
+        self.scene_exports
+            .borrow_mut()
+            .get_or_insert_with(Box::default)
+            .handle_at(key, index, mounted)
+    }
+
+    /// Resolve a delegate by identity without constructing or laying it out.
+    #[doc(hidden)]
+    pub fn with_scene_handle<T>(
+        &self,
+        model: impl FnOnce() -> Model,
+        id: i64,
+        read: impl FnOnce(&Ui) -> T,
+    ) -> Option<T> {
+        self.with_resolved_scene_handle(&self.resolve_model(model), id, read)
+    }
+
+    #[doc(hidden)]
+    pub fn with_resolved_scene_handle<T>(
+        &self,
+        model: &Model,
+        id: i64,
+        read: impl FnOnce(&Ui) -> T,
+    ) -> Option<T> {
+        let removing = self
+            .scene_lifecycle
+            .borrow()
+            .as_ref()
+            .and_then(|state| state.removing(id));
+        if let Some(row) = removing {
+            return Some(read(&row.ui));
+        }
+        self.with_resolved_live_scene_handle(model, id, read)
+    }
+
+    #[doc(hidden)]
+    pub fn with_live_scene_handle<T>(
+        &self,
+        model: impl FnOnce() -> Model,
+        id: i64,
+        read: impl FnOnce(&Ui) -> T,
+    ) -> Option<T> {
+        self.with_resolved_live_scene_handle(&self.resolve_model(model), id, read)
+    }
+
+    #[doc(hidden)]
+    pub fn with_resolved_live_scene_handle<T>(
+        &self,
+        model: &Model,
+        id: i64,
+        read: impl FnOnce(&Ui) -> T,
+    ) -> Option<T> {
+        self.synchronize_rows(model);
+        let (key, hint) = self.scene_exports.borrow().as_ref()?.handle_row(id)?;
+        let index = model.index_of_source_key(key, hint)?;
+        if index >= SCENE_DELEGATE_LIMIT {
+            return None;
+        }
+        let row = self.event_row(model, index, key, false)?;
+        Some(read(&row.ui))
+    }
+
+    fn synchronize_rows(&self, model: &Model) -> (usize, (u64, u64)) {
+        let count = model.row_count();
+        let stamp = model.structure_stamp();
+        if self.stamp.replace(Some(stamp)) != Some(stamp) {
+            let mut rows = self.rows.borrow_mut();
+            rows.retain(|key, row| row.lifetime.is_live(*key, stamp.0, count));
+            self.scenes
+                .borrow_mut()
+                .retain(|key, _| rows.contains_key(key));
+            if let Some(exports) = &mut *self.scene_exports.borrow_mut() {
+                exports.retain_handles(|key| rows.contains_key(&key));
+            }
+        }
+        (count, stamp)
     }
 
     /// Resolve a hit against the current model, so an old viewport cannot edit
@@ -744,6 +1010,34 @@ impl<Model: ListModel, State: Default, Ui> ComponentRepeater<Model, State, Ui> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scene_handles_follow_published_rows_and_are_local_to_their_owner() {
+        let rows = VecModel::from(vec![10, 20]);
+        let scene = || rows.clone();
+        let repeater = ComponentRepeater::<VecModel<i64>, (), i64>::default();
+        let other = ComponentRepeater::<VecModel<i64>, (), i64>::default();
+        assert_eq!(repeater.scene_handle_at(scene, 0), 0);
+        for owner in [&repeater, &other] {
+            owner.scene_model(scene, |row| row.item(), |_| Some(Arc::default()));
+        }
+        let handle = repeater.scene_handle_at(scene, 0);
+        assert_ne!(handle, 0);
+        assert_eq!(other.with_scene_handle(scene, handle, |item| *item), None);
+        assert!(rows.move_row(0, 1));
+        assert_eq!(repeater.scene_handle_at(scene, 1), handle);
+        assert_eq!(
+            repeater.with_scene_handle(scene, handle, |item| *item),
+            Some(10)
+        );
+        rows.remove(1);
+        assert_eq!(
+            repeater.with_scene_handle(scene, handle, |item| *item),
+            None
+        );
+        assert_eq!(repeater.scene_handle_at(scene, -1), 0);
+        assert_eq!(repeater.scene_handle_at(scene, 2), 0);
+    }
 
     #[test]
     fn failed_delegate_creation_retries_without_replacing_other_rows() {

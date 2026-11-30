@@ -11,7 +11,7 @@ use xrack_assets::{
     ImageFormat, MAX_ASSET_BYTES, color_lut_size, image_size, parse_path, validate_image_size,
     vector_bounds, vector_segments,
 };
-use xrack_syntax::builtins::ItemKind;
+use xrack_syntax::{builtins::ItemKind, texture_source::TextureMipmaps};
 
 pub(crate) use xrack_assets::files::{asset_path, local_path, read_asset};
 use xrack_scene_import::{MeshSource, generate_mesh_lod, prepare_scene_texture};
@@ -75,7 +75,8 @@ pub fn resolve_assets(
     let mut lut_images = Vec::new();
     let mut table_files = BTreeMap::<PathBuf, InstanceTable3D>::new();
     let mut point_files = BTreeMap::<PathBuf, ParticlePointCloud>::new();
-    let mut texture_files = BTreeMap::<PathBuf, TextureAsset3D>::new();
+    let mut texture_files = BTreeMap::<(PathBuf, TextureMipmaps), TextureAsset3D>::new();
+    let mut cube_files = BTreeMap::<([PathBuf; 6], TextureMipmaps), TextureAsset3D>::new();
     let mut visit = |op: OperationRef<'_>| {
         if op.name() == "xr.image_url" {
             let url = op.attr("value")?;
@@ -212,9 +213,9 @@ pub fn resolve_assets(
                 assets.inputs.insert(path);
                 entry.insert(shape);
             }
-        } else if op.name() == "xr.texture_url" {
+        } else if let Some(mipmaps) = TextureMipmaps::from_operation(op.name()) {
             let url = op.attr("value")?;
-            let key = texture_resource_key(url);
+            let key = texture_resource_key(url, mipmaps);
             if let std::collections::btree_map::Entry::Vacant(entry) =
                 assets.scene.textures.entry(key)
             {
@@ -226,10 +227,42 @@ pub fn resolve_assets(
                         span.line, span.column
                     )
                 };
+                if let Some(faces) = xrack_syntax::texture_source::cubemap_paths(url)
+                    .map_err(|error| error_at_texture(error.into()))?
+                {
+                    let paths = faces
+                        .into_iter()
+                        .map(|face| {
+                            let path = local_path(&face).and_then(|path| {
+                                asset_path(base, path, declared.as_ref(), "cubemap face")
+                            });
+                            path.map_err(|error| {
+                                error_at_texture(format!("face {face:?}: {error}"))
+                            })
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let paths: [PathBuf; 6] = paths
+                        .try_into()
+                        .map_err(|_| error_at_texture("expected six cubemap faces".into()))?;
+                    let texture = match cube_files.entry((paths.clone(), mipmaps)) {
+                        std::collections::btree_map::Entry::Occupied(texture) => {
+                            texture.get().clone()
+                        }
+                        std::collections::btree_map::Entry::Vacant(texture) => texture
+                            .insert(TextureAsset3D::Cubemap(
+                                crate::environment::load_cubemap_faces(&paths, mipmaps)
+                                    .map_err(error_at_texture)?,
+                            ))
+                            .clone(),
+                    };
+                    assets.inputs.extend(paths);
+                    entry.insert(texture);
+                    return Ok(());
+                }
                 let path = local_path(url)
                     .and_then(|path| asset_path(base, path, declared.as_ref(), "3D texture"))
                     .map_err(error_at_texture)?;
-                let texture = match texture_files.entry(path.clone()) {
+                let texture = match texture_files.entry((path.clone(), mipmaps)) {
                     std::collections::btree_map::Entry::Occupied(texture) => texture.get().clone(),
                     std::collections::btree_map::Entry::Vacant(texture) => {
                         let bytes = read_asset(&path, "3D texture").map_err(error_at_texture)?;
@@ -240,14 +273,27 @@ pub fn resolve_assets(
                             match crate::environment::decode_ktx2_image(&bytes)
                                 .map_err(error_at_texture)?
                             {
-                                Some(image) => TextureAsset3D::Image(Arc::new(image)),
+                                Some(image) if mipmaps == TextureMipmaps::Authored => {
+                                    TextureAsset3D::Image(Arc::new(image))
+                                }
+                                Some(_) => {
+                                    return Err(error_at_texture(
+                                        "generate-mipmaps requires a cubemap".into(),
+                                    ));
+                                }
                                 None => {
-                                    let cube = crate::environment::decode_cubemap(&path, &bytes)
-                                        .map_err(error_at_texture)?;
+                                    let cube =
+                                        crate::environment::decode_cubemap(&path, &bytes, mipmaps)
+                                            .map_err(error_at_texture)?;
                                     TextureAsset3D::Cubemap(cube)
                                 }
                             }
                         } else {
+                            if mipmaps == TextureMipmaps::Generate {
+                                return Err(error_at_texture(
+                                    "generate-mipmaps requires a cubemap".into(),
+                                ));
+                            }
                             let image = prepare_scene_texture(&bytes).map_err(error_at_texture)?;
                             TextureAsset3D::Image(Arc::new(image))
                         };
@@ -561,9 +607,12 @@ pub fn require_scene_assets(module: &Module, scene: &SceneAssets) -> Result<(), 
                 if !scene.point_clouds.contains_key(url) {
                     return Err(format!("unresolved particle shape {url:?}"));
                 }
-            } else if op.name() == "xr.texture_url" {
+            } else if let Some(mipmaps) = TextureMipmaps::from_operation(op.name()) {
                 let url = op.attr("value")?;
-                if !scene.textures.contains_key(&texture_resource_key(url)) {
+                if !scene
+                    .textures
+                    .contains_key(&texture_resource_key(url, mipmaps))
+                {
                     return Err(format!("unresolved texture {url:?}"));
                 }
             } else if op.name() == "xr.instance_table_url" {

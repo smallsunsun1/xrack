@@ -1,0 +1,39 @@
+load("//bazel:xrack.bzl", "xr_ui_library")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
+
+ASSETS = glob(["assets/*.glb", "assets/*.hdr"])
+
+xr_ui_library(
+    name = "driving_sim_ui",
+    src = "driving_sim.xr",
+    assets = ASSETS,
+)
+
+rust_binary(
+    name = "driving_sim",
+    srcs = ["main.rs"],
+    edition = "2024",
+    deps = [
+        ":driving_sim_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+rust_test(
+    name = "driving_sim_test",
+    srcs = ["driving_sim_test.rs"],
+    compile_data = ["driving_sim.xr"],
+    data = ASSETS,
+    edition = "2024",
+    tags = ["local", "manual", "no-sandbox", "requires-gpu"],
+    deps = [
+        ":driving_sim_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-layout:xrack_layout",
+        "//crates/xrack-renderer-femtovg:xrack_renderer_femtovg",
+        "//crates/xrack-runtime:xrack_runtime",
+        "@crates//:pollster",
+        "@crates//:wgpu",
+    ],
+)

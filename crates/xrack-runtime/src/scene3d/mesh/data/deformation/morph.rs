@@ -1,133 +1,15 @@
-//! Skin weights, morph targets, and particle model blend poses.
+//! Morph targets and their packed representation.
 
 use std::sync::Arc;
 
-use super::{Mesh3D, materials::model_blend_primitive_materials};
-use crate::scene3d::{
-    ModelBlend, ModelBlendPose,
-    hierarchy::SceneTransform,
-    mesh::{
-        morph::{
-            MAX_MORPH_DELTAS, MORPH_ATTRIBUTE_WORDS, MORPH_WORDS, MorphAttributes, MorphDelta,
-            MorphGeometry, MorphTable,
-        },
-        skin::{MeshInfluence, SkinGeometry},
-    },
+use crate::scene3d::mesh::morph::{
+    MAX_MORPH_DELTAS, MORPH_ATTRIBUTE_WORDS, MORPH_WORDS, MorphAttributes, MorphDelta,
+    MorphGeometry, MorphTable,
 };
 
+use super::super::Mesh3D;
+
 impl Mesh3D {
-    pub(crate) fn with_model_blend(
-        self,
-        blend: Option<&ModelBlend>,
-        transform: SceneTransform,
-        row: SceneTransform,
-    ) -> (Self, SceneTransform) {
-        let Some(blend) = blend.filter(|_| {
-            self.skin_geometry().is_none()
-                && self.morph_geometry().is_none()
-                && self
-                    .parts()
-                    .iter()
-                    .all(|part| part.topology == crate::scene3d::MeshTopology::Triangles)
-        }) else {
-            return (self, transform);
-        };
-        let Some(pose) = blend.pose(
-            self.bounds(),
-            (self.vertices().len() / 3) as u32,
-            transform,
-            row,
-        ) else {
-            return (self, transform);
-        };
-        if let Some(landed) = pose
-            .settled_transform()
-            .and_then(|end| transform.child(end))
-        {
-            return (self, landed);
-        }
-        let Some(source) = self.material_source() else {
-            return (self, transform);
-        };
-        let mut data = source.as_ref().clone();
-        if matches!(self, Self::Box | Self::Sphere) {
-            data.materials = model_blend_primitive_materials().clone();
-            data.has_face_culling = false;
-        }
-        data.model_blend = Some(Arc::new(pose));
-        (Self::Imported(Arc::new(data)), transform)
-    }
-
-    #[doc(hidden)]
-    pub fn model_blend(&self) -> Option<ModelBlendPose> {
-        let Self::Imported(mesh) = self else {
-            return None;
-        };
-        mesh.model_blend.as_deref().copied()
-    }
-
-    pub(crate) fn compatible_lod(&self, level: &Self) -> bool {
-        let same_skin = match (self.skin_geometry(), level.skin_geometry()) {
-            (None, None) => true,
-            (Some(a), Some(b)) => b.joint_count <= a.joint_count,
-            _ => false,
-        };
-        let same_morph = match (self.morph_geometry(), level.morph_geometry()) {
-            (None, None) => true,
-            (Some(a), Some(b)) => {
-                a.target_count() == b.target_count() && a.target_names() == b.target_names()
-            }
-            _ => false,
-        };
-        same_skin && same_morph
-    }
-
-    #[doc(hidden)]
-    pub fn with_skin_weights(mut self, weights: Vec<MeshInfluence>) -> Option<Self> {
-        let Self::Imported(mesh) = &mut self else {
-            return None;
-        };
-        let mesh = Arc::get_mut(mesh)?;
-        let skin = SkinGeometry::new(
-            weights,
-            &mesh.vertices,
-            mesh.blended_parts
-                .iter()
-                .map(|(part, _)| (*part, mesh.parts[*part].vertices.clone())),
-        )?;
-        let geometry = Arc::get_mut(&mut mesh.geometry)?;
-        Arc::get_mut(&mut geometry.streams)?.invalidate_indices();
-        geometry.skin = Some(Arc::new(skin));
-        Some(self)
-    }
-
-    #[doc(hidden)]
-    pub fn with_packed_skin(self, bytes: &[u8]) -> Option<Self> {
-        if !bytes.len().is_multiple_of(MeshInfluence::STRIDE) {
-            return None;
-        }
-        let weights = bytes
-            .as_chunks::<{ MeshInfluence::STRIDE }>()
-            .0
-            .iter()
-            .copied()
-            .map(MeshInfluence::from_packed)
-            .collect();
-        self.with_skin_weights(weights)
-    }
-
-    pub fn influences(&self) -> Option<&[MeshInfluence]> {
-        self.skin_geometry()
-            .map(|geometry| geometry.weights.as_slice())
-    }
-
-    pub(crate) fn skin_geometry(&self) -> Option<&SkinGeometry> {
-        match self {
-            Self::Imported(mesh) => mesh.skin.as_deref(),
-            _ => None,
-        }
-    }
-
     #[doc(hidden)]
     pub fn with_morph(
         self,

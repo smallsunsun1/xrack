@@ -1,13 +1,9 @@
 //! Commands and GPU timestamps attributed to their recording viewport.
-use std::{
-    cell::{Cell, RefCell},
-    collections::BTreeMap,
-    ops::Range,
-    rc::Rc,
-    sync::mpsc,
-};
+use std::{cell::RefCell, collections::BTreeMap, ops::Range, rc::Rc, sync::mpsc};
 
-use xrack_runtime::{ViewportCommandStats, ViewportGpuFrame, ViewportGpuPass, ViewportGpuStats};
+use xrack_runtime::{ViewportGpuFrame, ViewportGpuPass, ViewportGpuStats, ViewportPassKind};
+
+use super::viewport_commands::{PassCommands, ViewportCommands};
 
 use crate::scene3d::RenderSampleTarget;
 
@@ -56,7 +52,7 @@ struct Viewport {
 }
 
 struct ActiveViewport {
-    counts: Rc<Cell<ViewportCommandStats>>,
+    commands: ViewportCommands,
     timing: Option<ActiveTiming>,
 }
 
@@ -124,12 +120,12 @@ impl ViewportGpuTimer {
         path: &[usize],
         id: Option<&str>,
         samples: &[RenderSampleTarget],
-        counts: &Rc<Cell<ViewportCommandStats>>,
+        commands: &ViewportCommands,
     ) -> ViewportScope {
         let timing = self.timed_view(device, path, id, samples);
         ViewportScope(ACTIVE.with(|active| {
             active.replace(Some(ActiveViewport {
-                counts: Rc::clone(counts),
+                commands: commands.clone(),
                 timing,
             }))
         }))
@@ -351,32 +347,22 @@ fn sum_passes(frame: u64, passes: Passes, bytes: &[u8], period: f32) -> (Viewpor
 pub(crate) fn mark_untracked_commands() {
     ACTIVE.with(|active| {
         if let Some(active) = active.borrow().as_ref() {
-            let mut counts = active.counts.get();
-            counts.complete = false;
-            active.counts.set(counts);
+            active.commands.mark_incomplete();
         }
     });
 }
 
-type CommandCounters = Rc<Cell<ViewportCommandStats>>;
-
 fn observe_pass(
-    render: bool,
+    kind: ViewportPassKind,
     label: Option<&str>,
     timestamp: bool,
-) -> (Option<CommandCounters>, Option<(wgpu::QuerySet, u32)>) {
+) -> (Option<PassCommands>, Option<(wgpu::QuerySet, u32)>) {
     ACTIVE.with(|active| {
         let active = active.borrow();
         let Some(active) = active.as_ref() else {
             return (None, None);
         };
-        let mut counts = active.counts.get();
-        if render {
-            counts.render_passes += 1;
-        } else {
-            counts.compute_passes += 1;
-        }
-        active.counts.set(counts);
+        let counts = active.commands.begin_pass(kind, label);
         let query = active
             .timing
             .as_ref()
@@ -393,24 +379,30 @@ fn observe_pass(
                     .push((timing.view, label.unwrap_or("3D pass").to_owned()));
                 Some((passes.queries.clone(), begin))
             });
-        (Some(Rc::clone(&active.counts)), query)
+        (Some(counts), query)
     })
 }
 
 pub(crate) struct RecordedRenderPass<'a> {
     pass: wgpu::RenderPass<'a>,
-    counts: Option<CommandCounters>,
+    counts: Option<PassCommands>,
 }
 
 impl<'a> RecordedRenderPass<'a> {
-    pub fn untracked(self) -> wgpu::RenderPass<'a> {
-        mark_untracked_commands();
+    pub fn untracked(mut self) -> wgpu::RenderPass<'a> {
+        self.mark_incomplete();
         self.pass
     }
 
     pub fn untracked_mut(&mut self) -> &mut wgpu::RenderPass<'a> {
-        mark_untracked_commands();
+        self.mark_incomplete();
         &mut self.pass
+    }
+
+    fn mark_incomplete(&mut self) {
+        if let Some(counts) = &mut self.counts {
+            counts.mark_incomplete();
+        }
     }
 
     pub fn set_bind_group<'b, BG>(&mut self, index: u32, group: BG, offsets: &[u32])
@@ -418,6 +410,23 @@ impl<'a> RecordedRenderPass<'a> {
         Option<&'b wgpu::BindGroup>: From<BG>,
     {
         self.pass.set_bind_group(index, group, offsets);
+    }
+
+    pub fn observe_mesh(
+        &self,
+        label: &'static str,
+        vertices: &wgpu::Buffer,
+        indices: Option<&wgpu::Buffer>,
+    ) {
+        if let Some(counts) = &self.counts {
+            counts.mesh(label, vertices, indices);
+        }
+    }
+
+    pub fn observe_material_textures(&self, textures: &[wgpu::Texture]) {
+        if let Some(counts) = &self.counts {
+            counts.textures(textures);
+        }
     }
 
     pub fn set_pipeline(&mut self, pipeline: &wgpu::RenderPipeline) {
@@ -461,23 +470,19 @@ impl<'a> RecordedRenderPass<'a> {
         self.pass.draw_indexed(indices, base_vertex, instances);
     }
 
-    fn record_draw(&self, elements: &Range<u32>, instances: &Range<u32>) {
-        if let Some(counts) = &self.counts {
-            let mut sample = counts.get();
-            sample.draw_calls += 1;
-            let elements = u64::from(elements.end.saturating_sub(elements.start));
-            let instances = u64::from(instances.end.saturating_sub(instances.start));
-            sample.draw_vertex_references = sample
-                .draw_vertex_references
-                .saturating_add(elements * instances);
-            counts.set(sample);
+    fn record_draw(&mut self, elements: &Range<u32>, instances: &Range<u32>) {
+        if let Some(counts) = &mut self.counts {
+            counts.draw(
+                u64::from(elements.end.saturating_sub(elements.start)),
+                u64::from(instances.end.saturating_sub(instances.start)),
+            );
         }
     }
 }
 
 pub(crate) struct RecordedComputePass<'a> {
     pass: wgpu::ComputePass<'a>,
-    counts: Option<CommandCounters>,
+    counts: Option<PassCommands>,
 }
 
 impl RecordedComputePass<'_> {
@@ -493,10 +498,8 @@ impl RecordedComputePass<'_> {
     }
 
     pub fn dispatch_workgroups(&mut self, x: u32, y: u32, z: u32) {
-        if let Some(counts) = &self.counts {
-            let mut sample = counts.get();
-            sample.compute_dispatches += 1;
-            counts.set(sample);
+        if let Some(counts) = &mut self.counts {
+            counts.dispatch();
         }
         self.pass.dispatch_workgroups(x, y, z);
     }
@@ -507,7 +510,7 @@ pub(crate) fn render_pass<'a>(
     descriptor: &wgpu::RenderPassDescriptor<'_>,
 ) -> RecordedRenderPass<'a> {
     let (counts, query) = observe_pass(
-        true,
+        ViewportPassKind::Render,
         descriptor.label,
         descriptor.timestamp_writes.is_none(),
     );
@@ -530,7 +533,7 @@ pub(crate) fn compute_pass<'a>(
     descriptor: &wgpu::ComputePassDescriptor<'_>,
 ) -> RecordedComputePass<'a> {
     let (counts, query) = observe_pass(
-        false,
+        ViewportPassKind::Compute,
         descriptor.label,
         descriptor.timestamp_writes.is_none(),
     );

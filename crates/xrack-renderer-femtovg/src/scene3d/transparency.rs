@@ -2,6 +2,7 @@
 use crate::viewport_gpu_timing::RecordedRenderPass;
 use std::collections::HashMap;
 
+use super::multisampling::SampleCount;
 use super::{
     DEPTH_FORMAT, attachment_view,
     linked_transparency::{LinkedFrame, LinkedTransparency},
@@ -25,6 +26,7 @@ struct Mode {
 }
 
 struct Layers {
+    samples: SampleCount,
     size: [u32; 2],
     depth: Option<wgpu::TextureView>,
     sampled_depth: Option<wgpu::TextureView>,
@@ -51,15 +53,15 @@ impl Transparency {
         (retain_depth, linked_region): (bool, Option<[u32; 4]>),
         depth_override: Option<&'a wgpu::TextureView>,
     ) -> TransparencyFrame<'a> {
-        let mode = self.modes[usize::from(output.multisampling)]
-            .get_or_insert_with(|| Mode::new(device, output.multisampling));
+        let mode = self.modes[usize::from(output.multisampling())]
+            .get_or_insert_with(|| Mode::new(device, output.multisampling()));
         let hdr = usize::from(output.hdr);
         let create = || {
             composite_pipeline(
                 device,
                 &mode.layout,
                 output.format(),
-                output.multisampling,
+                output.multisampling(),
                 false,
             )
         };
@@ -71,10 +73,10 @@ impl Transparency {
         if mode
             .layers
             .as_ref()
-            .is_some_and(|layers| layers.size != size)
+            .is_some_and(|layers| layers.size != size || layers.samples != output.sample_count)
         {
             mode.layers = None;
-            self.linked.invalidate_bindings(output.multisampling);
+            self.linked.invalidate_bindings(output.multisampling());
         }
         let layers = mode.layers.get_or_insert_with(|| {
             let samples = output.samples();
@@ -89,6 +91,7 @@ impl Transparency {
                 )
             });
             Layers {
+                samples: output.sample_count,
                 size,
                 depth: None,
                 sampled_depth: None,
@@ -97,7 +100,7 @@ impl Transparency {
                 multisampled_color: [None, None],
             }
         });
-        let multisampled_color = output.multisampling.then(|| {
+        let multisampled_color = output.multisampling().then(|| {
             &*layers.multisampled_color[hdr].get_or_insert_with(|| {
                 attachment_view(
                     device,
@@ -109,9 +112,9 @@ impl Transparency {
                 )
             })
         });
-        let input_slot = if output.multisampling { hdr } else { 0 };
+        let input_slot = if output.multisampling() { hdr } else { 0 };
         let inputs = layers.inputs[input_slot].get_or_insert_with(|| {
-            let first = first_binding(output.multisampling);
+            let first = first_binding(output.multisampling());
             let entries: Vec<_> = layers
                 .colors
                 .iter()

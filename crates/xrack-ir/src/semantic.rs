@@ -15,8 +15,13 @@ pub const LOADER_REPEAT_ITEM: &str = "_";
 pub const LOADER_SELECTED: &str = "__loader_selected";
 pub const LOADER_SOURCE: &str = "__loader_source";
 pub const LOADER_ASYNC: &str = "__loader_async";
+pub(crate) const LOADER3D_SCENE_CALL: &str = "$loader-3d-scene";
+pub(crate) const LOADER3D_EXTERNAL_SCENE_CALL: &str = "$loader-3d-external-scene";
+pub(crate) const LOADER3D_PROGRESS_CALL: &str = "$loader-3d-progress";
 pub(crate) const LOADER_MOUNTED_CALL: &str = "$loader-mounted";
 pub(crate) const LOADER_EXTERNAL_STATUS_CALL: &str = "$loader-external-status";
+pub(crate) const REPEATER_3D_COUNT_CALL: &str = "$repeater-3d-count";
+pub(crate) const REPEATER_3D_SCENE_CALL: &str = "$repeater-3d-scene";
 pub(crate) const LOADER_SCENE_CALL: &str = "$loader-scene";
 pub(crate) const LOADER_EXTERNAL_SCENE_CALL: &str = "$loader-external-scene";
 
@@ -445,6 +450,9 @@ pub fn builtin_property(kind: &str, name: &str) -> Option<Type> {
 }
 
 pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
+    if kind == ItemKind::Repeater3D {
+        return (name == builtins::SCENE_REPEATER_MODEL_ACCESS).then_some(Type::String);
+    }
     if name == "preload-model" && item_is_window(kind) {
         return Some(Type::SceneModel3D);
     }
@@ -471,11 +479,13 @@ pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
     if kind == ItemKind::DynamicContainer {
         return item_builtin_property(ItemKind::VerticalLayout, name);
     }
-    if kind == ItemKind::Loader {
+    if kind.is_component_loader() {
         return match name {
             "active" | "asynchronous" => Some(Type::Bool),
             "source" | "source-url" | "status" => Some(Type::String),
-            _ => item_builtin_property(ItemKind::VerticalLayout, name),
+            _ if kind == ItemKind::Loader => item_builtin_property(ItemKind::VerticalLayout, name),
+            "progress" => Some(Type::Float),
+            _ => builtins::loader3d_transform_property(name),
         };
     }
     if kind == ItemKind::ProgressIndicator && item_range_position_property(kind, name) {
@@ -1806,6 +1816,9 @@ pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
             Type::Bool
         }
         "model" if kind == ItemKind::SceneView3D => Type::RecordList("SceneObject3D".into()),
+        "render-models" if kind == ItemKind::SceneView3D => {
+            Type::Record("SceneModelSelection".into())
+        }
         "preload-model" if kind == ItemKind::SceneView3D => Type::SceneModel3D,
         "camera-fit" if kind == ItemKind::SceneView3D => Type::Bounds3D,
         "auto-camera" if kind == ItemKind::SceneView3D => Type::Bool,
@@ -1841,6 +1854,7 @@ pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
         "selected-object"
         | "environment"
         | "skybox-source"
+        | "skybox-texture"
         | "camera"
         | "temporal-aa-mode"
         | "render-mode"
@@ -1877,13 +1891,17 @@ pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
         | "fxaa"
         | "temporal-aa"
         | "screen-space-reflections"
+        | "ssr-clip-depth"
         | "screen-space-global-illumination"
+        | "ssgi-indirect-light-enabled"
+        | "ssgi-simulated-bounce-enabled"
         | "specular-aa"
         | "order-independent-transparency"
         | "fog-depth-enabled"
         | "fog-height-enabled"
         | "fog-transmit-enabled"
         | "ambient-occlusion"
+        | "ao-dither"
         | "scene-hdr"
         | "scene-dithering"
         | "bloom"
@@ -1900,6 +1918,14 @@ pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
         {
             Type::Bool
         }
+        "reflection-faces-per-frame"
+        | "reflection-capture-texels-per-frame"
+        | "reflection-filter-passes-per-frame"
+        | "reflection-filter-texels-per-frame"
+            if item_is_window(kind) || kind == ItemKind::SceneView3D =>
+        {
+            Type::Int
+        }
         "shadow-map-size"
         | "shadow-cascades"
         | "bloom-levels"
@@ -1908,15 +1934,14 @@ pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
         | "lens-flare-blur-levels"
         | "texture-width"
         | "texture-height"
+        | "multisample-count"
         | "progressive-aa"
         | "fxaa-search-steps"
-        | "reflection-faces-per-frame"
-        | "reflection-filter-passes-per-frame"
-        | "reflection-filter-texels-per-frame"
         | "bake-denoise-passes"
         | "ssr-steps"
         | "ssgi-rays"
         | "ssgi-steps"
+        | "ao-sample-rate"
         | "fog-volume-samples"
         | "fog-volume-density-samples"
         | "scene-effect-history-revision"
@@ -1994,6 +2019,7 @@ pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
         | "ssr-roughness-cutoff"
         | "ssr-scale"
         | "ssgi-strength"
+        | "ssgi-simulated-bounce-factor"
         | "ssgi-occlusion"
         | "ssgi-radius"
         | "ssgi-thickness"
@@ -2013,6 +2039,7 @@ pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
         | "ao-strength"
         | "ao-distance"
         | "ao-bias"
+        | "ao-softness"
         | "bloom-strength"
         | "bloom-threshold"
         | "bloom-soft-knee"
@@ -2886,8 +2913,9 @@ fn item_control_event(kind: ItemKind, event: &str) -> bool {
         || kind == ItemKind::MonthGrid && event == "activated"
         || kind == ItemKind::TimePicker && event == "changed"
         || kind == ItemKind::SwipeDelegate && matches!(event, "clicked" | "changed")
-        || kind == ItemKind::Loader && event == "loaded"
+        || kind.is_component_loader() && event == "loaded"
         || kind == ItemKind::DynamicContainer && event == "mounted"
+        || kind == ItemKind::Repeater3D && builtins::SCENE_REPEATER_EVENTS.contains(&event)
         || kind == ItemKind::StyledText && event == "link-activated"
         || kind == ItemKind::AnimatedImage && event == "finished"
         || matches!(kind, ItemKind::Timer | ItemKind::FrameAnimation) && event == "triggered"
@@ -2956,6 +2984,13 @@ pub fn item_builtin_event(kind: ItemKind, event: &str) -> bool {
         ItemKind::StandardButton | ItemKind::TouchArea | ItemKind::CustomItem
     ) && event == "clicked")
         || item_control_event(kind, event)
+}
+
+fn scene_repeater_delegate(members: &[Member]) -> Option<&str> {
+    members.iter().find_map(|member| match member {
+        Member::Element(element) => Some(element.ty.as_str()),
+        _ => None,
+    })
 }
 
 pub fn event_parameters<'a>(
@@ -3288,6 +3323,10 @@ fn analyze_components(
         return Err(errors);
     }
 
+    for component in &components {
+        crate::loader::verify_scene_components(component, &definitions)
+            .map_err(|error| vec![error])?;
+    }
     for component in &mut components {
         crate::loader::elaborate(component).map_err(|error| vec![error])?;
     }
@@ -4174,6 +4213,151 @@ fn validate_scene_records(
     )
 }
 
+fn validate_capture_pipeline_state(
+    state: Type,
+    scope: &Scope<'_>,
+    span: Span,
+    shared_projection: bool,
+) -> Result<()> {
+    let Type::Record(state) = state else {
+        return fail(
+            span,
+            "3D scene captures requires a record field named `pipeline-state`",
+        );
+    };
+    for (field, expected) in builtins::SCENE_CAPTURE_PIPELINE_FIELDS {
+        if let Some(actual) = record_field_type(&scope.records, &state, field)
+            && actual != *expected
+        {
+            return fail(
+                span,
+                format!(
+                    "3D capture pipeline state requires a {} field named `{field}`",
+                    expected.name()
+                ),
+            );
+        }
+    }
+    for (name, state_fields) in [
+        ("stencil", builtins::SCENE_CAPTURE_STENCIL_FIELDS),
+        ("target-blend", builtins::SCENE_CAPTURE_TARGET_BLEND_FIELDS),
+    ] {
+        let Some(nested) = record_field_type(&scope.records, &state, name) else {
+            continue;
+        };
+        let Type::Record(nested) = nested else {
+            return fail(
+                span,
+                format!("3D capture pipeline state requires a record field named `{name}`"),
+            );
+        };
+        for (field, expected) in state_fields {
+            if record_field_type(&scope.records, &nested, field).is_some_and(|ty| ty != *expected) {
+                return fail(
+                    span,
+                    format!(
+                        "3D capture {name} state requires a {} field named `{field}`",
+                        expected.name()
+                    ),
+                );
+            }
+        }
+    }
+    if let Some(targets) = record_field_type(&scope.records, &state, "target-blends") {
+        let Type::RecordList(target) = targets else {
+            return fail(span, "3D capture target-blends requires a record list");
+        };
+        validate_scene_record_list_type(
+            &Type::RecordList(target.clone()),
+            span,
+            scope,
+            "3D capture target-blends",
+            &[("attachment", Type::String)],
+            builtins::SCENE_CAPTURE_TARGET_BLEND_FIELDS,
+        )?;
+        if record_field_type(&scope.records, &target, "constant").is_some() {
+            return fail(
+                span,
+                "3D capture target-blends uses a shared pipeline blend-constant",
+            );
+        }
+    }
+    if shared_projection
+        && ["viewport", "scissor"]
+            .into_iter()
+            .any(|field| record_field_type(&scope.records, &state, field).is_some())
+    {
+        return fail(
+            span,
+            "3D capture subpasses use the parent viewport and scissor",
+        );
+    }
+    for region in ["viewport", "scissor"] {
+        let Some(rect) = record_field_type(&scope.records, &state, region) else {
+            continue;
+        };
+        let Type::Record(rect) = rect else {
+            return fail(
+                span,
+                format!("3D capture pipeline state requires a record field named `{region}`"),
+            );
+        };
+        for field in builtins::SCENE_CAPTURE_RECT_FIELDS {
+            if record_field_type(&scope.records, &rect, field) != Some(Type::Float) {
+                return fail(
+                    span,
+                    format!("3D capture {region} requires a float field named `{field}`"),
+                );
+            }
+        }
+        if record_field_type(&scope.records, &rect, "enabled").is_some_and(|ty| ty != Type::Bool) {
+            return fail(
+                span,
+                format!("3D capture {region} requires a bool field named `enabled`"),
+            );
+        }
+    }
+    Ok(())
+}
+
+fn validate_capture_models(record: &str, scope: &Scope<'_>, span: Span) -> Result<()> {
+    let Some(models) = record_field_type(&scope.records, record, "models") else {
+        return Ok(());
+    };
+    let Type::Record(models) = models else {
+        return fail(span, "3D capture requires a record field named `models`");
+    };
+    validate_model_selection(
+        &models,
+        scope,
+        span,
+        "3D capture models",
+        &[("scale", Type::Float)],
+    )
+}
+
+fn validate_model_selection(
+    record: &str,
+    scope: &Scope<'_>,
+    span: Span,
+    subject: &str,
+    extra: &[(&str, Type)],
+) -> Result<()> {
+    for (name, expected) in builtins::SCENE_MODEL_SELECTION_FIELDS.iter().chain(extra) {
+        if record_field_type(&scope.records, record, name).is_some_and(|actual| actual != *expected)
+        {
+            return fail(
+                span,
+                format!(
+                    "{subject} requires a {} field named `{name}`",
+                    expected.name()
+                ),
+            );
+        }
+    }
+    Ok(())
+}
+
 fn validate_scene_effect_list(
     ty: &Type,
     span: Span,
@@ -4658,18 +4842,27 @@ impl CallbackResolver<'_, '_> {
             } else {
                 None
             };
-            let types = event_parameters(
-                &element.kind,
-                name,
-                combo.as_ref().map(|combo| &combo.value_type),
-                span,
-            )?;
+            let types = if element.kind == "Repeater3D" {
+                let delegate =
+                    scene_repeater_delegate(element.members).ok_or_else(|| Diagnostic {
+                        span,
+                        message: "invalid Repeater3D delegate".into(),
+                    })?;
+                builtins::scene_repeater_event_types(delegate).to_vec()
+            } else {
+                event_parameters(
+                    &element.kind,
+                    name,
+                    combo.as_ref().map(|combo| &combo.value_type),
+                    span,
+                )?
+                .to_vec()
+            };
             ResolvedCallback {
                 signature: ast::Callback {
                     name: name.into(),
                     parameters: types
-                        .iter()
-                        .cloned()
+                        .into_iter()
                         .map(|ty| ast::Parameter {
                             name: String::new(),
                             ty,
@@ -4866,6 +5059,8 @@ pub fn item_nonvisual_element(kind: ItemKind) -> bool {
             | ItemKind::FrameAnimation
             | ItemKind::SoundEffect
             | ItemKind::MeshLoader3D
+            | ItemKind::Repeater3D
+            | ItemKind::Loader3D
             | ItemKind::SecondaryWindow
     ) || item_native_dialog(kind)
 }
@@ -5080,7 +5275,8 @@ impl<'a> Scope<'a> {
         let mut properties = BTreeMap::new();
         let mut callbacks = BTreeMap::new();
         let mut names = BTreeSet::new();
-        let loader = kind == "Loader" || instance && definitions[kind].base == "Loader";
+        let loader =
+            matches!(kind, "Loader" | "Loader3D") || instance && definitions[kind].base == "Loader";
         for p in property_members.iter().filter_map(as_property) {
             let loader_member = loader
                 && matches!(
@@ -5092,8 +5288,16 @@ impl<'a> Scope<'a> {
             }
             self.checked_type(&p.ty, p.span)?;
             self.record_type_reference(&p.ty, p.type_span);
+            let loader3d_property = kind == "Loader3D"
+                && (p.name == "progress"
+                    || builtins::loader3d_transform_property(&p.name).is_some());
+            let repeater_mode =
+                kind == "Repeater3D" && p.name == builtins::SCENE_REPEATER_MODEL_ACCESS;
             if !names.insert(rust_name(&p.name))
-                || !loader_member && builtin_property(kind, &p.name).is_some()
+                || !loader_member
+                    && !repeater_mode
+                    && !loader3d_property
+                    && builtin_property(kind, &p.name).is_some()
             {
                 return fail(
                     p.span,
@@ -5332,7 +5536,9 @@ impl<'a> Scope<'a> {
                             return fail(e.span, "SecondaryWindow requires a root Window parent");
                         }
                         let Some(id) = e.id.as_deref().filter(|_| {
-                            (owner == "root" || kind == "ActionGroup" && e.ty == "Action")
+                            (owner == "root"
+                                || matches!(e.ty.as_str(), "Loader3D" | "Repeater3D")
+                                || kind == "ActionGroup" && e.ty == "Action")
                                 && e.repeat.is_none()
                                 && e.condition.is_none()
                         }) else {
@@ -5539,15 +5745,17 @@ impl<'a> Scope<'a> {
                     };
                     if !is_builtin(&e.ty) && (e.repeat.is_some() || row_delegate) {
                         if e.repeat.is_some()
-                            && (!matches!(kind, "ListView" | "GridView" | "Loader")
-                                || e.id.is_some())
+                            && (!matches!(
+                                kind,
+                                "ListView" | "GridView" | "Loader" | "Loader3D" | "Repeater3D"
+                            ) || e.id.is_some())
                         {
                             return fail(
                                 e.span,
-                                "repeated component instances require an anonymous ListView template or an anonymous GridView template",
+                                "repeated component instances require an anonymous ListView, GridView, Loader or Repeater3D template",
                             );
                         }
-                        if (row_delegate || kind == "Loader")
+                        if (row_delegate || matches!(kind, "Loader" | "Loader3D" | "Repeater3D"))
                             && contains_element(
                                 &e.ty,
                                 &e.members,
@@ -6901,26 +7109,18 @@ impl<'a> Scope<'a> {
             return Ok(None);
         };
         let target = &self.owners[owner];
-        if target.kind != "DynamicContainer"
-            || target.callbacks.contains_key(method)
-            || !matches!(
-                method,
-                "mount"
-                    | "mount-async"
-                    | "mount-url"
-                    | "remove"
-                    | "move"
-                    | "is-mounted"
-                    | "status"
-                    | "get"
-                    | "set"
-                    | "call"
-            )
+        if target.callbacks.contains_key(method)
+            || !builtins::dynamic_component_methods(&target.kind)
+                .iter()
+                .any(|candidate| candidate.name == method)
         {
             return Ok(None);
         }
         self.require_static_viewport(owner, call.span)?;
-        let read = matches!(method, "get" | "is-mounted" | "status");
+        let read = matches!(
+            method,
+            "get" | "is-mounted" | "status" | "object-at" | "item"
+        );
         if !read && !self.effects_allowed {
             return fail(
                 call.span,
@@ -6934,7 +7134,58 @@ impl<'a> Scope<'a> {
         let descriptor;
         let mut values = Vec::new();
         let ty;
-        if method == "mount-url" {
+        let delegate = (target.kind == "Repeater3D")
+            .then(|| scene_repeater_delegate(target.members))
+            .flatten();
+        let loader = target.kind == "Loader3D";
+        let candidates = || {
+            target.members.iter().filter_map(|member| match member {
+                Member::Element(candidate) => Some(candidate.ty.as_str()),
+                _ => None,
+            })
+        };
+        if method == "item" {
+            let component = match call.arguments.as_slice() {
+                [] => {
+                    let mut types = candidates();
+                    let Some(component) = types.next() else {
+                        return fail(
+                            span,
+                            "Loader3D item requires a declared component candidate",
+                        );
+                    };
+                    if types.any(|other| other != component) {
+                        return fail(
+                            span,
+                            "Loader3D item requires a component type when candidate types differ",
+                        );
+                    }
+                    component
+                }
+                [component] => {
+                    let component = dynamic_member_name(component)?;
+                    candidates()
+                        .find(|&candidate| candidate == component)
+                        .ok_or_else(|| Diagnostic {
+                            span,
+                            message: format!("Loader3D does not declare a `{component}` candidate"),
+                        })?
+                }
+                _ => return fail(span, "Loader3D item takes at most one component type name"),
+            };
+            descriptor = vec![method, component];
+            ty = Type::Record(crate::dynamic::handle_type(component).into());
+        } else if method == "object-at" {
+            let Some(delegate) = delegate else {
+                return fail(span, "invalid Repeater3D delegate");
+            };
+            let [index] = call.arguments.as_slice() else {
+                return fail(span, "object-at expects one zero-based index");
+            };
+            values.push(expression_as(index, self, current, Type::Int)?);
+            descriptor = vec![method, delegate];
+            ty = Type::Record(crate::dynamic::handle_type(delegate).into());
+        } else if method == "mount-url" {
             let [source] = call.arguments.as_slice() else {
                 return fail(span, "mount-url expects a source URL");
             };
@@ -7010,6 +7261,24 @@ impl<'a> Scope<'a> {
                 .copied();
             if component.is_none() && handle_type.as_ref() != "ExternalComponentHandle" {
                 return fail(handle.span, "expected a component handle");
+            }
+            if let Some(delegate) = delegate
+                && component.is_none_or(|component| component.name != delegate)
+            {
+                return fail(
+                    handle.span,
+                    format!("expected a {}Handle for this Repeater3D", delegate),
+                );
+            }
+            if loader
+                && component.is_none_or(|component| {
+                    !candidates().any(|candidate| candidate == component.name)
+                })
+            {
+                return fail(
+                    handle.span,
+                    "handle type is not a declared candidate of this Loader3D",
+                );
             }
             values.push(handle);
             let mut names = vec![
@@ -7091,6 +7360,10 @@ impl<'a> Scope<'a> {
                 _ => return fail(span, format!("invalid arguments to {method}")),
             };
             descriptor = names;
+        }
+        if loader {
+            let (selected, ty) = self.property(owner, "self.__loader_selected", false, span)?;
+            values.push(ir::Expr::read(selected, ty, span));
         }
         let value = descriptor.join(":");
         Ok(Some(ir::Expr {
@@ -8617,6 +8890,8 @@ fn component<'a>(c: &'a ast::Component, scope: Scope<'a>) -> Result<Vec<LoweredM
             | "FrameAnimation"
             | "SoundEffect"
             | "MeshLoader3D"
+            | "Repeater3D"
+            | "Loader3D"
             | "ActionGroup"
             | "ButtonGroup"
             | "SecondaryWindow"
@@ -9012,10 +9287,9 @@ fn element<'a>(
             )?;
         }
         let loader_candidate = repeat.item == LOADER_REPEAT_ITEM
-            && scope.owners[owner]
-                .parent
-                .as_deref()
-                .is_some_and(|parent| scope.owners[parent].kind == "Loader");
+            && scope.owners[owner].parent.as_deref().is_some_and(|parent| {
+                matches!(scope.owners[parent].kind.as_str(), "Loader" | "Loader3D")
+            });
         if !loader_candidate {
             check_name(&repeat.item, span)?;
         }
@@ -9049,11 +9323,17 @@ fn element<'a>(
                 }
             }
         }
-        let item_type = if model.ty == Type::Int {
-            Type::Int
-        } else if let Some(item) = model.ty.list_item() {
-            item
-        } else {
+        let scene_repeater = scope.owners[owner]
+            .parent
+            .as_deref()
+            .is_some_and(|parent| scope.owners[parent].kind == "Repeater3D");
+        let Some(item_type) = model.ty.repeat_item(scene_repeater) else {
+            if model.ty == Type::InstanceTable3D {
+                return fail(
+                    model.span,
+                    "instance tables may only be repeated by Repeater3D",
+                );
+            }
             return fail(model.span, "repeat expects an integer or a list model");
         };
         let mut template = scope.clone();
@@ -10011,6 +10291,7 @@ fn element<'a>(
                     && matches!(
                         b.name.as_str(),
                         "model"
+                            | "render-models"
                             | "scissor-rect"
                             | "lights"
                             | "environment-sky"
@@ -10025,7 +10306,18 @@ fn element<'a>(
                     )
                 {
                     let value = expression(&b.value, scope, owner)?;
-                    if b.name == "scissor-rect" {
+                    if b.name == "render-models" {
+                        let Type::Record(record) = &value.ty else {
+                            return fail(value.span, "3D viewport render-models requires a record");
+                        };
+                        validate_model_selection(
+                            record,
+                            scope,
+                            value.span,
+                            "3D viewport render-models",
+                            &[],
+                        )?;
+                    } else if b.name == "scissor-rect" {
                         let Type::Record(record) = &value.ty else {
                             return fail(
                                 value.span,
@@ -10362,94 +10654,48 @@ fn element<'a>(
                                 "augment-textures",
                             )?;
                         }
-                        if let Type::RecordList(capture) = &value.ty
-                            && let Some(state) =
+                        if let Type::RecordList(capture) = &value.ty {
+                            validate_capture_models(capture, scope, value.span)?;
+                            if let Some(state) =
                                 record_field_type(&scope.records, capture, "pipeline-state")
-                        {
-                            let Type::Record(state) = state else {
-                                return fail(
+                            {
+                                validate_capture_pipeline_state(state, scope, value.span, false)?;
+                            }
+                            if let Some(subpasses) =
+                                record_field_type(&scope.records, capture, "subpasses")
+                            {
+                                validate_scene_record_list_type(
+                                    &subpasses,
                                     value.span,
-                                    "3D scene captures requires a record field named `pipeline-state`",
-                                );
-                            };
-                            for (field, expected) in builtins::SCENE_CAPTURE_PIPELINE_FIELDS {
-                                if let Some(actual) =
-                                    record_field_type(&scope.records, &state, field)
-                                    && actual != *expected
-                                {
-                                    return fail(
-                                        value.span,
-                                        format!(
-                                            "3D capture pipeline state requires a {} field named `{field}`",
-                                            expected.name()
-                                        ),
-                                    );
-                                }
-                            }
-                            for (name, state_fields) in [
-                                ("stencil", builtins::SCENE_CAPTURE_STENCIL_FIELDS),
-                                ("target-blend", builtins::SCENE_CAPTURE_TARGET_BLEND_FIELDS),
-                            ] {
-                                let Some(nested) = record_field_type(&scope.records, &state, name)
-                                else {
-                                    continue;
-                                };
-                                let Type::Record(nested) = nested else {
-                                    return fail(
-                                        value.span,
-                                        format!(
-                                            "3D capture pipeline state requires a record field named `{name}`"
-                                        ),
-                                    );
-                                };
-                                for (field, expected) in state_fields {
-                                    if record_field_type(&scope.records, &nested, field)
-                                        .is_some_and(|ty| ty != *expected)
-                                    {
-                                        return fail(
-                                            value.span,
-                                            format!(
-                                                "3D capture {name} state requires a {} field named `{field}`",
-                                                expected.name()
-                                            ),
-                                        );
+                                    scope,
+                                    "3D capture subpasses",
+                                    &[],
+                                    builtins::SCENE_CAPTURE_SUBPASS_FIELDS,
+                                )?;
+                                if let Type::RecordList(subpass) = subpasses {
+                                    validate_capture_models(&subpass, scope, value.span)?;
+                                    if let Some(state) = record_field_type(
+                                        &scope.records,
+                                        &subpass,
+                                        "pipeline-state",
+                                    ) {
+                                        validate_capture_pipeline_state(
+                                            state, scope, value.span, true,
+                                        )?;
                                     }
-                                }
-                            }
-                            for region in ["viewport", "scissor"] {
-                                let Some(rect) = record_field_type(&scope.records, &state, region)
-                                else {
-                                    continue;
-                                };
-                                let Type::Record(rect) = rect else {
-                                    return fail(
-                                        value.span,
-                                        format!(
-                                            "3D capture pipeline state requires a record field named `{region}`"
-                                        ),
-                                    );
-                                };
-                                for field in builtins::SCENE_CAPTURE_RECT_FIELDS {
-                                    if record_field_type(&scope.records, &rect, field)
-                                        != Some(Type::Float)
-                                    {
-                                        return fail(
-                                            value.span,
-                                            format!(
-                                                "3D capture {region} requires a float field named `{field}`"
-                                            ),
-                                        );
+                                    if let Some(material) = record_field_type(
+                                        &scope.records,
+                                        &subpass,
+                                        "override-material",
+                                    ) {
+                                        let Type::Record(material) = material else {
+                                            return fail(
+                                                value.span,
+                                                "3D capture subpass override-material requires a record",
+                                            );
+                                        };
+                                        validate_scene_material(&value, scope, &material)?;
                                     }
-                                }
-                                if record_field_type(&scope.records, &rect, "enabled")
-                                    .is_some_and(|ty| ty != Type::Bool)
-                                {
-                                    return fail(
-                                        value.span,
-                                        format!(
-                                            "3D capture {region} requires a bool field named `enabled`"
-                                        ),
-                                    );
                                 }
                             }
                         }
@@ -10739,15 +10985,34 @@ fn element<'a>(
                         "elements with handlers require an id (`name := Button { ... }`)",
                     );
                 }
-                let parameter_types = event_parameters(
-                    kind,
-                    &h.name,
-                    combo.as_ref().map(|combo| &combo.value_type),
-                    h.span,
-                )?;
+                let scene_parameters = if kind == "Repeater3D" {
+                    let delegate = scene_repeater_delegate(members).ok_or_else(|| Diagnostic {
+                        span: h.span,
+                        message: "invalid Repeater3D delegate".into(),
+                    })?;
+                    Some(builtins::scene_repeater_event_types(delegate))
+                } else {
+                    None
+                };
+                let parameter_types = if let Some(types) = &scene_parameters {
+                    types.as_slice()
+                } else {
+                    event_parameters(
+                        kind,
+                        &h.name,
+                        combo.as_ref().map(|combo| &combo.value_type),
+                        h.span,
+                    )?
+                };
                 if h.parameters.len() != parameter_types.len() {
                     let message = if parameter_types.is_empty() {
                         format!("event {} takes no parameters", h.name)
+                    } else if kind == "Repeater3D" {
+                        format!(
+                            "event {} expects an int index and a {} handle",
+                            h.name,
+                            parameter_types[1].name()
+                        )
                     } else if kind == "FrameAnimation" {
                         "event triggered expects frame-time: float, elapsed-time: float and current-frame: int".into()
                     } else if kind == "RangeSlider" {
@@ -11031,7 +11296,7 @@ pub fn state_property(kind: &str, property: &str) -> Option<Type> {
 }
 
 pub fn item_state_property(kind: ItemKind, property: &str) -> Option<Type> {
-    if kind == ItemKind::Loader
+    if kind.is_component_loader()
         && matches!(
             property,
             "active" | "source" | "source-url" | "asynchronous" | "status"
@@ -12831,7 +13096,23 @@ fn expression(e: &ast::Expr, scope: &Scope<'_>, owner: &str) -> Result<ir::Expr>
                 )
             }
         }
-        ExprKind::TextureUrl(path) => {
+        ExprKind::TextureUrl { path, options } => {
+            for option in options {
+                if !builtins::TEXTURE_URL_OPTIONS
+                    .iter()
+                    .any(|(name, _)| *name == option)
+                {
+                    return fail(span, format!("unknown texture URL option `{option}`"));
+                }
+            }
+            if options.len() > 1 {
+                return fail(span, "duplicate generate-mipmaps texture URL option");
+            }
+            let op = if options.is_empty() {
+                "texture_url"
+            } else {
+                "texture_mip_url"
+            };
             let value = serde_json::from_str::<String>(path).map_err(|error| Diagnostic {
                 span,
                 message: format!("invalid texture path: {error}"),
@@ -12839,9 +13120,13 @@ fn expression(e: &ast::Expr, scope: &Scope<'_>, owner: &str) -> Result<ir::Expr>
             if value.is_empty() {
                 return fail(span, "texture URL requires a nonempty path");
             }
+            xrack_syntax::texture_source::cubemap_paths(&value).map_err(|error| Diagnostic {
+                span,
+                message: error.into(),
+            })?;
             ir::Expr {
                 value,
-                ..ir::Expr::operation("texture_url", Type::String, vec![], span)
+                ..ir::Expr::operation(op, Type::String, vec![], span)
             }
         }
         ExprKind::EnvironmentUrl(path) => {
@@ -13090,6 +13375,15 @@ fn expression(e: &ast::Expr, scope: &Scope<'_>, owner: &str) -> Result<ir::Expr>
                 .unwrap_or_else(|| ("make_record", Type::Record(name.as_str().into())));
             ir::Expr::operation(op, ty, args, span)
         }
+        ExprKind::Call(call) if call.callee == REPEATER_3D_COUNT_CALL => ir::Expr {
+            owner: Some(owner.into()),
+            value: "count:scene".into(),
+            ..ir::Expr::operation("dynamic_read", Type::Int, Vec::new(), span)
+        },
+        ExprKind::Call(call) if call.callee == REPEATER_3D_SCENE_CALL => ir::Expr {
+            owner: Some(owner.into()),
+            ..ir::Expr::operation("repeater_3d_scene", Type::SceneModel3D, Vec::new(), span)
+        },
         ExprKind::Call(call) if call.callee == LOADER_EXTERNAL_STATUS_CALL => {
             let [source] = call.arguments.as_slice() else {
                 return fail(span, "invalid Loader source");
@@ -13124,6 +13418,50 @@ fn expression(e: &ast::Expr, scope: &Scope<'_>, owner: &str) -> Result<ir::Expr>
                     op,
                     Type::SceneModel3D,
                     vec![expression_as(input, scope, owner, input_type)?],
+                    span,
+                )
+            }
+        }
+        ExprKind::Call(call)
+            if matches!(
+                call.callee.as_str(),
+                LOADER3D_SCENE_CALL | LOADER3D_EXTERNAL_SCENE_CALL
+            ) =>
+        {
+            let [source, position, orientation, scale, pivot] = call.arguments.as_slice() else {
+                return fail(span, "invalid Loader3D placement");
+            };
+            let external = call.callee == LOADER3D_EXTERNAL_SCENE_CALL;
+            let (operation, source_type) = if external {
+                ("loader_3d_external_scene", Type::String)
+            } else {
+                ("loader_3d_scene", Type::Int)
+            };
+            let inputs = [
+                (source, source_type),
+                (position, Type::Point3D),
+                (orientation, Type::Quaternion3D),
+                (scale, Type::Vector3D),
+                (pivot, Type::Point3D),
+            ]
+            .into_iter()
+            .map(|(value, ty)| expression_as(value, scope, owner, ty))
+            .collect::<Result<Vec<_>>>()?;
+            ir::Expr {
+                owner: Some(owner.into()),
+                ..ir::Expr::operation(operation, Type::SceneModel3D, inputs, span)
+            }
+        }
+        ExprKind::Call(call) if call.callee == LOADER3D_PROGRESS_CALL => {
+            let [source] = call.arguments.as_slice() else {
+                return fail(span, "invalid Loader3D progress source");
+            };
+            ir::Expr {
+                owner: Some(owner.into()),
+                ..ir::Expr::operation(
+                    "loader_3d_progress",
+                    Type::Float,
+                    vec![expression_as(source, scope, owner, Type::String)?],
                     span,
                 )
             }

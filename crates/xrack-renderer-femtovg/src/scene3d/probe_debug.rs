@@ -15,6 +15,7 @@ struct ProbeGeometry {
     min: [f32; 3],
     max: [f32; 3],
     position: [f32; 3],
+    world: [[f32; 4]; 3],
 }
 
 #[derive(Default)]
@@ -41,6 +42,7 @@ impl ProbeDebug {
                 min: probe.min,
                 max: probe.max,
                 position: probe.position,
+                world: probe.world_from_box(),
             })
             .collect();
         if geometry.is_empty() {
@@ -51,12 +53,13 @@ impl ProbeDebug {
             .as_ref()
             .is_none_or(|(cached, _)| *cached != geometry)
         {
-            let mut bytes = Vec::with_capacity(36 * geometry.len());
+            let mut bytes = Vec::with_capacity(84 * geometry.len());
             for probe in &geometry {
                 append_floats(
                     &mut bytes,
                     [probe.min, probe.max, probe.position].into_iter().flatten(),
                 );
+                append_floats(&mut bytes, probe.world.into_iter().flatten());
             }
             self.geometry = Some((
                 geometry,
@@ -91,49 +94,63 @@ impl ProbeDebug {
         let multisampled = depth.multisampled;
         let reverse_depth = depth.camera.reverse_depth();
         let depth_binding = if multisampled { 2 } else { 1 };
-        let pipeline = self.pipelines.entry((ctx.format, multisampled, reverse_depth)).or_insert_with(|| {
-            let shader = self.shader.get_or_insert_with(|| {
-                ctx.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some("XRack reflection probe guides"),
-                    source: wgpu::ShaderSource::Wgsl(include_str!("probe_debug.wgsl").into()),
-                })
+        let pipeline = self
+            .pipelines
+            .entry((ctx.format, multisampled, reverse_depth))
+            .or_insert_with(|| {
+                let shader = self.shader.get_or_insert_with(|| {
+                    ctx.device
+                        .create_shader_module(wgpu::ShaderModuleDescriptor {
+                            label: Some("XRack reflection probe guides"),
+                            source: wgpu::ShaderSource::Wgsl(
+                                include_str!("probe_debug.wgsl").into(),
+                            ),
+                        })
+                });
+                ctx.device
+                    .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                        label: Some("XRack reflection probe guides"),
+                        layout: None,
+                        vertex: wgpu::VertexState {
+                            module: shader,
+                            entry_point: Some("vertex"),
+                            compilation_options: Default::default(),
+                            buffers: &[Some(wgpu::VertexBufferLayout {
+                                array_stride: 84,
+                                step_mode: wgpu::VertexStepMode::Instance,
+                                attributes: &wgpu::vertex_attr_array![
+                                    0 => Float32x3, 1 => Float32x3, 2 => Float32x3,
+                                    3 => Float32x4, 4 => Float32x4, 5 => Float32x4
+                                ],
+                            })],
+                        },
+                        fragment: Some(wgpu::FragmentState {
+                            module: shader,
+                            entry_point: Some(if multisampled {
+                                "multisampled"
+                            } else {
+                                "single_sample"
+                            }),
+                            compilation_options: wgpu::PipelineCompilationOptions {
+                                constants: &[("REVERSE_DEVICE_DEPTH", f64::from(reverse_depth))],
+                                ..Default::default()
+                            },
+                            targets: &[Some(wgpu::ColorTargetState {
+                                format: ctx.format,
+                                blend: None,
+                                write_mask: wgpu::ColorWrites::ALL,
+                            })],
+                        }),
+                        primitive: wgpu::PrimitiveState {
+                            topology: wgpu::PrimitiveTopology::LineList,
+                            ..Default::default()
+                        },
+                        depth_stencil: None,
+                        multisample: Default::default(),
+                        multiview_mask: None,
+                        cache: None,
+                    })
             });
-            ctx.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("XRack reflection probe guides"),
-                layout: None,
-                vertex: wgpu::VertexState {
-                    module: shader,
-                    entry_point: Some("vertex"),
-                    compilation_options: Default::default(),
-                    buffers: &[Some(wgpu::VertexBufferLayout {
-                        array_stride: 36,
-                        step_mode: wgpu::VertexStepMode::Instance,
-                        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3],
-                    })],
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: shader,
-                    entry_point: Some(if multisampled { "multisampled" } else { "single_sample" }),
-                    compilation_options: wgpu::PipelineCompilationOptions {
-                        constants: &[("REVERSE_DEVICE_DEPTH", f64::from(reverse_depth))],
-                        ..Default::default()
-                    },
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: ctx.format,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::LineList,
-                    ..Default::default()
-                },
-                depth_stencil: None,
-                multisample: Default::default(),
-                multiview_mask: None,
-                cache: None,
-            })
-        });
         let bindings = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("XRack reflection probe guide inputs"),
             layout: &pipeline.get_bind_group_layout(0),

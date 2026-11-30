@@ -327,6 +327,16 @@ public interface XrackListener extends ParseTreeListener {
 	 */
 	void exitBinding(XrackParser.BindingContext ctx);
 	/**
+	 * Enter a parse tree produced by {@link XrackParser#oneWayBinding}.
+	 * @param ctx the parse tree
+	 */
+	void enterOneWayBinding(XrackParser.OneWayBindingContext ctx);
+	/**
+	 * Exit a parse tree produced by {@link XrackParser#oneWayBinding}.
+	 * @param ctx the parse tree
+	 */
+	void exitOneWayBinding(XrackParser.OneWayBindingContext ctx);
+	/**
 	 * Enter a parse tree produced by {@link XrackParser#handler}.
 	 * @param ctx the parse tree
 	 */
@@ -537,6 +547,16 @@ public interface XrackListener extends ParseTreeListener {
 	 */
 	void exitPrimary(XrackParser.PrimaryContext ctx);
 	/**
+	 * Enter a parse tree produced by {@link XrackParser#ifExpression}.
+	 * @param ctx the parse tree
+	 */
+	void enterIfExpression(XrackParser.IfExpressionContext ctx);
+	/**
+	 * Exit a parse tree produced by {@link XrackParser#ifExpression}.
+	 * @param ctx the parse tree
+	 */
+	void exitIfExpression(XrackParser.IfExpressionContext ctx);
+	/**
 	 * Enter a parse tree produced by {@link XrackParser#enumValue}.
 	 * @param ctx the parse tree
 	 */
@@ -717,6 +737,36 @@ public interface XrackListener extends ParseTreeListener {
 	 */
 	void exitMaterialShaderUrl(XrackParser.MaterialShaderUrlContext ctx);
 	/**
+	 * Enter a parse tree produced by {@link XrackParser#skyShaderUrl}.
+	 * @param ctx the parse tree
+	 */
+	void enterSkyShaderUrl(XrackParser.SkyShaderUrlContext ctx);
+	/**
+	 * Exit a parse tree produced by {@link XrackParser#skyShaderUrl}.
+	 * @param ctx the parse tree
+	 */
+	void exitSkyShaderUrl(XrackParser.SkyShaderUrlContext ctx);
+	/**
+	 * Enter a parse tree produced by {@link XrackParser#instanceTableUrl}.
+	 * @param ctx the parse tree
+	 */
+	void enterInstanceTableUrl(XrackParser.InstanceTableUrlContext ctx);
+	/**
+	 * Exit a parse tree produced by {@link XrackParser#instanceTableUrl}.
+	 * @param ctx the parse tree
+	 */
+	void exitInstanceTableUrl(XrackParser.InstanceTableUrlContext ctx);
+	/**
+	 * Enter a parse tree produced by {@link XrackParser#particleShapeUrl}.
+	 * @param ctx the parse tree
+	 */
+	void enterParticleShapeUrl(XrackParser.ParticleShapeUrlContext ctx);
+	/**
+	 * Exit a parse tree produced by {@link XrackParser#particleShapeUrl}.
+	 * @param ctx the parse tree
+	 */
+	void exitParticleShapeUrl(XrackParser.ParticleShapeUrlContext ctx);
+	/**
 	 * Enter a parse tree produced by {@link XrackParser#imageSlice}.
 	 * @param ctx the parse tree
 	 */
@@ -806,4 +856,54 @@ public interface XrackListener extends ParseTreeListener {
 	 * @param ctx the parse tree
 	 */
 	void exitIdentifier(XrackParser.IdentifierContext ctx);
+	/**
+	 * Enter a parse tree produced by {@link XrackParser#view}.
+	 * @param ctx the parse tree
+	 */
+	void enterView(XrackParser.ViewContext ctx);
+	/**
+	 * Exit a parse tree produced by {@link XrackParser#view}.
+	 * @param ctx the parse tree
+	 */
+	void exitView(XrackParser.ViewContext ctx);
+	/**
+	 * Enter a parse tree produced by {@link XrackParser#viewBlock}.
+	 * @param ctx the parse tree
+	 */
+	void enterViewBlock(XrackParser.ViewBlockContext ctx);
+	/**
+	 * Exit a parse tree produced by {@link XrackParser#viewBlock}.
+	 * @param ctx the parse tree
+	 */
+	void exitViewBlock(XrackParser.ViewBlockContext ctx);
+	/**
+	 * Enter a parse tree produced by {@link XrackParser#viewIf}.
+	 * @param ctx the parse tree
+	 */
+	void enterViewIf(XrackParser.ViewIfContext ctx);
+	/**
+	 * Exit a parse tree produced by {@link XrackParser#viewIf}.
+	 * @param ctx the parse tree
+	 */
+	void exitViewIf(XrackParser.ViewIfContext ctx);
+	/**
+	 * Enter a parse tree produced by {@link XrackParser#viewFor}.
+	 * @param ctx the parse tree
+	 */
+	void enterViewFor(XrackParser.ViewForContext ctx);
+	/**
+	 * Exit a parse tree produced by {@link XrackParser#viewFor}.
+	 * @param ctx the parse tree
+	 */
+	void exitViewFor(XrackParser.ViewForContext ctx);
+	/**
+	 * Enter a parse tree produced by {@link XrackParser#callbackImplementation}.
+	 * @param ctx the parse tree
+	 */
+	void enterCallbackImplementation(XrackParser.CallbackImplementationContext ctx);
+	/**
+	 * Exit a parse tree produced by {@link XrackParser#callbackImplementation}.
+	 * @param ctx the parse tree
+	 */
+	void exitCallbackImplementation(XrackParser.CallbackImplementationContext ctx);
 }

@@ -6,8 +6,9 @@ use std::{
 };
 
 use super::{
-    LodGroup, LodSceneNodes, MAX_NODES, MAX_SCENE_LIGHTS, NodeFrame, SceneCamera, SceneGeometry,
-    SceneLodFade, SceneModel, SceneObject, SceneVisibility, SelectedCamera,
+    ExternalLodCameras, LodGroup, LodSceneNodes, MAX_NODES, MAX_SCENE_LIGHTS, NodeFrame,
+    SceneCamera, SceneGeometry, SceneLodFade, SceneModel, SceneObject, SceneVisibility,
+    SelectedCamera,
 };
 use crate::PhysicsWorld3D;
 
@@ -16,6 +17,7 @@ struct ScenePart {
     model: Arc<SceneModel>,
     row_offset: u32,
     scope_offset: u16,
+    lod_cameras: OnceLock<Option<Arc<ExternalLodCameras>>>,
 }
 
 impl ScenePart {
@@ -50,6 +52,7 @@ struct ViewGeometry {
 #[derive(Debug)]
 pub(super) struct SceneComposition {
     parts: Box<[ScenePart]>,
+    lod_group_count: usize,
     has_lods: bool,
     pub(super) has_subtree_lods: bool,
     pub(super) preload_count: usize,
@@ -100,6 +103,32 @@ fn combined_geometry<'a>(
 }
 
 impl SceneComposition {
+    pub(super) fn capture_subtrees(&self, name: &str, offset: u16, ranges: &mut Vec<[u16; 2]>) {
+        for part in &self.parts {
+            part.model
+                .capture_subtrees(name, offset + part.scope_offset, ranges);
+        }
+    }
+
+    pub(super) fn place_loaded_parts(
+        &self,
+        key: &str,
+        transform: super::SceneTransform,
+        rotation: nalgebra::Rotation3<f32>,
+        cache: &mut super::SceneMeshCache,
+    ) -> Option<Arc<SceneModel>> {
+        let parts = self
+            .parts
+            .iter()
+            .enumerate()
+            .map(|(index, part)| {
+                part.model
+                    .place_loaded_scene(&format!("{key}/{index}"), transform, rotation, cache)
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(SceneModel::from_parts(parts))
+    }
+
     pub(super) fn node_key(&self, row: u32) -> Option<(crate::RowKey, &str)> {
         let part = self
             .parts
@@ -131,12 +160,9 @@ impl SceneComposition {
 
     pub(super) fn camera(&self, id: &str) -> Option<SelectedCamera<'_>> {
         self.parts.iter().find_map(|part| {
-            let (name, entry) = part.model.cameras.get_key_value(id)?;
-            Some(SelectedCamera {
-                entry,
-                name: Some(name),
-                row: entry.row + part.row_offset,
-            })
+            let mut camera = part.model.named_camera(id)?;
+            camera.row += part.row_offset;
+            Some(camera)
         })
     }
 
@@ -152,11 +178,8 @@ impl SceneComposition {
 
     pub(super) fn frame(&self, id: &str) -> Option<(&SceneModel, &NodeFrame, u16)> {
         self.parts.iter().find_map(|part| {
-            Some((
-                part.model.as_ref(),
-                part.model.frames.get(id)?,
-                part.scope_offset,
-            ))
+            let (model, frame, offset) = part.model.find_frame(id)?;
+            Some((model, frame, offset + part.scope_offset))
         })
     }
 
@@ -176,10 +199,17 @@ impl SceneComposition {
 
     pub(super) fn lod_group(&self, mut index: usize) -> Option<&LodGroup> {
         for part in &self.parts {
-            if let Some(group) = part.model.lod_groups.get(index) {
-                return Some(group);
+            if let Some(composition) = &part.model.composition {
+                if index < composition.lod_group_count {
+                    return composition.lod_group(index);
+                }
+                index -= composition.lod_group_count;
+            } else {
+                if let Some(group) = part.model.lod_groups.get(index) {
+                    return Some(group);
+                }
+                index -= part.model.lod_groups.len();
             }
-            index -= part.model.lod_groups.len();
         }
         None
     }
@@ -199,15 +229,30 @@ impl SceneComposition {
         primary: &Arc<SceneGeometry>,
         camera: &SceneCamera,
         fade: SceneLodFade,
+        allow_subtree_fade: bool,
     ) -> Arc<SceneGeometry> {
         if !self.has_lods {
             return primary.clone();
         }
 
+        let geometry_for = |part: &ScenePart, fade, allow_subtree_fade| {
+            let references = part.lod_cameras.get_or_init(|| {
+                part.model
+                    .subtree_lods
+                    .as_ref()?
+                    .external_cameras(|id| self.camera(id).map(|camera| camera.entry))
+            });
+            part.model.render_geometry_with_references(
+                camera,
+                fade,
+                references.as_ref(),
+                allow_subtree_fade,
+            )
+        };
         let mut geometries: Vec<_> = self
             .parts
             .iter()
-            .map(|part| part.model.render_geometry(camera, fade))
+            .map(|part| geometry_for(part, fade, allow_subtree_fade))
             .collect();
         // A fade needs both variants. Use hard choices when concatenation
         // would cut through a coarse/fine pair at the instance limit.
@@ -219,7 +264,7 @@ impl SceneComposition {
                 > MAX_NODES
         {
             for (part, geometry) in self.parts.iter().zip(&mut geometries) {
-                *geometry = part.model.render_geometry(camera, 0.0);
+                *geometry = geometry_for(part, SceneLodFade::default(), false);
             }
         }
         if self
@@ -322,6 +367,7 @@ impl SceneModel {
                 model,
                 row_offset: source_rows,
                 scope_offset: scope_span,
+                lod_cameras: OnceLock::new(),
             });
             source_rows = next_rows;
             scope_span = next_scope;
@@ -360,6 +406,15 @@ impl SceneModel {
             })
             .collect();
         let has_colliders = parts.iter().any(|part| part.model.has_collision_shapes());
+        let lod_group_count = parts
+            .iter()
+            .map(|part| {
+                part.model
+                    .composition
+                    .as_ref()
+                    .map_or(part.model.lod_groups.len(), |nested| nested.lod_group_count)
+            })
+            .sum();
         let has_lods = parts.iter().any(|part| {
             !part.model.lod_groups.is_empty()
                 || part.model.subtree_lods.is_some()
@@ -384,7 +439,7 @@ impl SceneModel {
         {
             let row = parts
                 .iter()
-                .find_map(|part| Some(part.model.cameras.get(name)?.row + part.row_offset));
+                .find_map(|part| Some(part.model.named_camera(name)?.row + part.row_offset));
             if row != Some(camera.entry.row) {
                 camera.name = None;
             }
@@ -414,9 +469,11 @@ impl SceneModel {
             row_keys: Default::default(),
             node_namespace: Default::default(),
             fragment: None,
+            placement_source: None,
             scope_span,
             composition: Some(Box::new(SceneComposition {
                 parts: parts.into_boxed_slice(),
+                lod_group_count,
                 has_lods,
                 has_subtree_lods,
                 preload_count,

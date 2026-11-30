@@ -513,6 +513,20 @@ impl<'a> Index<'a> {
         }
     }
 
+    fn scene_repeater_event_types(&self, scope: usize) -> Option<[Type; 2]> {
+        let delegate = self.scopes.iter().find_map(|candidate| {
+            if candidate.parent == scope
+                && !candidate.repeat_model.is_empty()
+                && let Role::Element { kind, .. } = candidate.role
+            {
+                Some(kind)
+            } else {
+                None
+            }
+        })?;
+        Some(builtins::scene_repeater_event_types(delegate))
+    }
+
     fn choice_value_type(&self, scope: usize) -> Option<Type> {
         let (Some(mut ty @ Type::Record(_)), _) = self.choice_model_item(scope) else {
             return None;
@@ -642,10 +656,14 @@ impl<'a> Index<'a> {
                 _ => None,
             };
             if let Some((ty, file)) = ty {
-                let item_type = match ty {
-                    Type::Int => Some(Type::Int),
-                    ty => ty.list_item(),
-                };
+                let scene_repeater = matches!(
+                    self.scopes[parent].role,
+                    Role::Element {
+                        kind: "Repeater3D",
+                        ..
+                    }
+                );
+                let item_type = ty.repeat_item(scene_repeater);
                 if let Some(item_type) = item_type
                     && let Some(item) = self.scopes[i].members.first_mut()
                 {
@@ -701,6 +719,11 @@ impl<'a> Index<'a> {
                 };
                 if !builtin_event(kind, name) {
                     return None;
+                }
+                if kind == "Repeater3D" {
+                    return self
+                        .scene_repeater_event_types(scope.parent)
+                        .map(|types| (types.to_vec(), None));
                 }
                 let value_type = (name == "value-selected")
                     .then(|| self.choice_value_type(scope.parent))
@@ -1188,6 +1211,16 @@ impl<'a> Items<'a> {
                 }
             )
         });
+        let has_handles = dynamic
+            || index.scopes.iter().any(|scope| {
+                matches!(
+                    scope.role,
+                    Role::Element {
+                        kind: "Repeater3D",
+                        ..
+                    }
+                )
+            });
         if dynamic {
             self.add(
                 "ExternalComponentHandle",
@@ -1196,7 +1229,7 @@ impl<'a> Items<'a> {
             );
         }
         for scope in &index.scopes {
-            if dynamic
+            if has_handles
                 && let Role::Component { name, base, .. } = scope.role
                 && base != "global"
             {
@@ -1381,7 +1414,7 @@ fn shortcut_values(
     )
 }
 
-fn mesh_options(
+fn asset_options(
     text: &str,
     source: &Source<'_>,
     tokens: &[Token<'_>],
@@ -1391,8 +1424,12 @@ fn mesh_options(
         let [url, open, path, delimiter] = window else {
             continue;
         };
-        if url.text != "@mesh-url"
-            || open.text != "("
+        let options = match url.text {
+            "@mesh-url" => builtins::MESH_URL_OPTIONS,
+            "@texture-url" => builtins::TEXTURE_URL_OPTIONS,
+            _ => continue,
+        };
+        if open.text != "("
             || !path.quoted()
             || delimiter.text != ","
             || delimiter.range.end > cursor
@@ -1427,7 +1464,7 @@ fn mesh_options(
             .find(|token| token.range.start == start && name(token.text))
             .map_or(cursor, |token| token.range.end);
         return Some(
-            builtins::MESH_URL_OPTIONS
+            options
                 .iter()
                 .filter(|(option, _)| option.starts_with(prefix) && !used.contains(option))
                 .map(|(option, description)| {
@@ -1442,6 +1479,66 @@ fn mesh_options(
     None
 }
 
+fn loader_item_types(
+    text: &str,
+    source: &Source<'_>,
+    tokens: &[Token<'_>],
+    cursor: usize,
+) -> Option<Vec<Value>> {
+    let end = tokens.partition_point(|token| token.range.start < cursor);
+    let [receiver, dot, method, open, literal] = tokens.get(end.checked_sub(5)?..end)? else {
+        return None;
+    };
+    if dot.text != "."
+        || method.text != "item"
+        || open.text != "("
+        || !literal.text.starts_with('"')
+        || !literal.blocks_completion(cursor)
+    {
+        return None;
+    }
+    let code: Vec<_> = tokens.iter().filter(|token| token.code()).collect();
+    let index = Index::new(&code, text.len());
+    let scope = index.scope_at(cursor);
+    let owner = match receiver.text {
+        "self" => index.element(scope),
+        id => index.named_element(scope, id),
+    }?;
+    if !matches!(
+        index.scopes[owner].role,
+        Role::Element {
+            kind: "Loader3D",
+            ..
+        }
+    ) {
+        return None;
+    }
+    let prefix = &text[literal.range.start + 1..cursor];
+    let range = source.range(
+        literal.range.start + 1,
+        literal.range.end - usize::from(literal.quoted()),
+    );
+    let types: BTreeSet<_> = index
+        .scopes
+        .iter()
+        .filter_map(|scope| {
+            if scope.parent == owner
+                && let Role::Element { kind, .. } = scope.role
+                && kind.starts_with(prefix)
+                && !is_builtin(kind)
+            {
+                Some(kind)
+            } else {
+                None
+            }
+        })
+        .collect();
+    Some(types.into_iter().map(|kind| json!({
+        "label": kind, "kind": CLASS, "detail": format!("{kind}Handle"),
+        "textEdit": {"range": range, "newText": if literal.quoted() { kind.to_owned() } else { format!("{kind}\"") }}
+    })).collect())
+}
+
 pub(crate) fn complete_with_imports(
     text: &str,
     line: usize,
@@ -1454,11 +1551,17 @@ pub(crate) fn complete_with_imports(
         return vec![];
     };
     let tokens = editor_tokens::scan(text);
-    if let Some(items) = mesh_options(text, &source, &tokens, cursor) {
+    if let Some(items) = loader_item_types(text, &source, &tokens, cursor) {
+        return items;
+    }
+    if let Some(items) = asset_options(text, &source, &tokens, cursor) {
         return items;
     }
     if let Some(kinds) = imports::scene_string_options(&source, &tokens, cursor, text.len()) {
         return kinds;
+    }
+    if let Some(models) = imports::capture_model_values(&source, &tokens, cursor) {
+        return models;
     }
     if let Some(items) = imports::scene_item_texture_values(&source, &tokens, cursor, text.len()) {
         return items;
@@ -2094,6 +2197,7 @@ fn suggest<'a>(index: &Index<'a>, scope: usize, head: &[&Token<'a>], items: &mut
         items.elements(index, |kind| match kind {
             "SecondaryWindow" => root && window,
             "Action" => root || named && action_group,
+            "Repeater3D" | "Loader3D" => root || named && matches!(role, Role::Element { .. }),
             _ => root,
         });
         return;
@@ -2350,7 +2454,7 @@ fn suggest<'a>(index: &Index<'a>, scope: usize, head: &[&Token<'a>], items: &mut
                 items.add(property, PROPERTY, &detail);
             }
         }
-        if kind == "Loader" && !animation {
+        if matches!(kind, "Loader" | "Loader3D") && !animation {
             items.handler("loaded", "event handler", Some(&[]), &[], None);
             items.components(index);
             return;
@@ -2498,6 +2602,19 @@ fn suggest<'a>(index: &Index<'a>, scope: usize, head: &[&Token<'a>], items: &mut
             for event in catalog::EVENTS.split_ascii_whitespace().filter(|event| {
                 builtin_event(kind, event) && (!has_action || !linked_action_owns_handler(event))
             }) {
+                if kind == "Repeater3D" {
+                    if let Some(types) = index.scene_repeater_event_types(scope) {
+                        let labels = [
+                            "index: int".to_owned(),
+                            format!("item: {}", types[1].name()),
+                        ];
+                        let detail = format!("{event}({})", labels.join(", "));
+                        items.handler(event, &detail, Some(&types), &labels, None);
+                    } else {
+                        items.add(event, FUNCTION, "event handler (index, item)");
+                    }
+                    continue;
+                }
                 let value_type = if event == "value-selected" {
                     index.choice_value_type(scope)
                 } else {
@@ -2755,10 +2872,8 @@ fn qualified<'a>(index: &Index<'a>, scope: usize, head: &[&Token<'a>], items: &m
             Role::Element { kind, .. } | Role::Component { base: kind, .. } => kind,
             _ => "",
         };
-        if kind == "Loader" {
-            for (property, ty) in builtins::LOADER_OUTPUTS {
-                items.add(property, PROPERTY, &format!("read-only {}", ty.name()));
-            }
+        for (property, ty) in builtins::loader_outputs(kind) {
+            items.add(property, PROPERTY, &format!("read-only {}", ty.name()));
         }
         if builtins::navigation_group(kind) {
             items.add(
@@ -2864,8 +2979,10 @@ fn qualified<'a>(index: &Index<'a>, scope: usize, head: &[&Token<'a>], items: &m
             }
         }
         for method in catalog::dynamic_methods(kind) {
-            if matches!(method.name, "get" | "status" | "is-mounted")
-                || matches!(index.scopes[scope].role, Role::Handler)
+            if matches!(
+                method.name,
+                "get" | "status" | "is-mounted" | "object-at" | "item"
+            ) || matches!(index.scopes[scope].role, Role::Handler)
             {
                 items.add(method.name, FUNCTION, &method.signature());
             }
@@ -3022,10 +3139,8 @@ fn qualified<'a>(index: &Index<'a>, scope: usize, head: &[&Token<'a>], items: &m
                 items.add(method.name, FUNCTION, &method.signature());
             }
         }
-        if kind == "Loader" {
-            for (property, ty) in builtins::LOADER_OUTPUTS {
-                items.add(property, PROPERTY, &format!("read-only {}", ty.name()));
-            }
+        for (property, ty) in builtins::loader_outputs(kind) {
+            items.add(property, PROPERTY, &format!("read-only {}", ty.name()));
         }
         if matches!(kind, "ScrollBar" | "ScrollIndicator") {
             items.words(

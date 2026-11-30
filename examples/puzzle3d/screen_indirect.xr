@@ -12,9 +12,13 @@ export component ScreenIndirectDemo inherits Window {
     background <- #141d29;
 
     in-out property <bool> global-light: true;
+    in-out property <bool> indirect-light: true;
+    in-out property <bool> second-bounce: false;
+    in-out property <float> bounce-factor: 0.5;
     in-out property <bool> warm-panel: true;
     in-out property <bool> show-panel: true;
     in-out property <bool> msaa: false;
+    in-out property <int> msaa-count: 0;
     in-out property <bool> reflect-screen: false;
     in-out property <bool> ambient-occlusion: false;
     in-out property <float> strength: 3.0;
@@ -71,10 +75,14 @@ export component ScreenIndirectDemo inherits Window {
         scene-background <- #172538;
         cache-rendering <- true;
         multisampling <- root.msaa;
+        multisample-count <- root.msaa-count;
         ambient-occlusion <- root.ambient-occlusion;
         screen-space-reflections <- root.reflect-screen;
         ssr-steps <- 96;
         screen-space-global-illumination <- root.global-light;
+        ssgi-indirect-light-enabled <- root.indirect-light;
+        ssgi-simulated-bounce-enabled <- root.second-bounce;
+        ssgi-simulated-bounce-factor <- root.bounce-factor;
         ssgi-radius <- 3.3; ssgi-thickness <- 0.31;
         ssgi-strength <- root.strength; ssgi-occlusion <- root.occlusion;
         ssgi-scale <- root.buffer-scale; ssgi-rays <- 16; ssgi-steps <- 30;
@@ -82,13 +90,14 @@ export component ScreenIndirectDemo inherits Window {
 
     HorizontalLayout {
         x <- 12px; y <- 346px; width <- 576px; height <- 36px; spacing <- 12px;
-        gi-switch := CheckBox { width <- 112px; text <- "间接光"; checked <-> root.global-light; }
+        gi-switch := CheckBox { width <- 80px; text <- "间接光"; checked <-> root.global-light; }
         color-switch := Button {
-            width <- 92px; text <- root.warm-panel ? "红色" : "蓝色";
+            width <- 64px; text <- root.warm-panel ? "红色" : "蓝色";
             clicked => { root.warm-panel = !root.warm-panel; }
         }
-        msaa-switch := CheckBox { width <- 82px; text <- "MSAA"; checked <-> root.msaa; }
-        reflection-switch := CheckBox { width <- 110px; text <- "屏幕反射"; checked <-> root.reflect-screen; }
+        msaa-switch := CheckBox { width <- 76px; text <- "MSAA"; checked <-> root.msaa; }
+        reflection-switch := CheckBox { width <- 90px; text <- "屏幕反射"; checked <-> root.reflect-screen; }
+        bounce-switch := CheckBox { width <- 96px; text <- "二次反弹"; checked <-> root.second-bounce; }
         strength-slider := Slider { minimum <- 0; maximum <- 8; value <-> root.strength; }
     }
 }

@@ -7,7 +7,7 @@ use std::{
     rc::Weak,
 };
 use xrack_runtime::ItemKind;
-use xrack_runtime::scene3d::SceneModel;
+use xrack_runtime::scene3d::{SceneLoaderTransform, SceneModel};
 use xrack_runtime::{
     Brush, CallbackSlot, Component, ComponentLifetime, ControlAction, DragEvent, EffectfulCallback,
     EventResult, FocusEvent, GradientStop, ImagePlaybackSlot, InputProperty, InputRoute, Length,
@@ -576,6 +576,8 @@ impl Element {
             .chain(&self.commands)
             .chain(&self.native_dialogs)
             .chain(&self.secondary_windows)
+            .chain(&self.scene_repeaters)
+            .chain(&self.scene_loaders)
             .chain(self.day_cell.as_deref())
     }
 
@@ -732,8 +734,10 @@ impl Instance {
     /// Get the current declared candidate of a Loader in this component.
     pub fn loader_item(&self, id: &str) -> Option<xrack_runtime::LoaderItem<Self>> {
         fn find<'a>(element: &'a Element, id: &str) -> Option<&'a Element> {
-            if matches!(element.visual, Visual::Builtin(ItemKind::Loader))
-                && (element.id.as_ref() == id || element.key == "root" && id == "root")
+            if matches!(
+                element.visual,
+                Visual::Builtin(ItemKind::Loader | ItemKind::Loader3D)
+            ) && (element.id.as_ref() == id || element.key == "root" && id == "root")
             {
                 return Some(element);
             }
@@ -786,14 +790,73 @@ impl Instance {
         let [verb, component, members @ ..] = names else {
             return Err(evaluation("invalid dynamic component operation"));
         };
-        let children = self.dynamic_children(owner);
         let arg = |index| {
             values
                 .get(index)
                 .ok_or_else(|| evaluation("missing dynamic argument"))
                 .and_then(|value| self.evaluate(value, args))
         };
+        let owner_element = self.definition().root.find_key(owner);
+        let scene_loader = owner_element
+            .is_some_and(|element| matches!(element.visual, Visual::Builtin(ItemKind::Loader3D)));
+        let argument_count = values
+            .len()
+            .checked_sub(usize::from(scene_loader))
+            .ok_or_else(|| evaluation("missing Loader3D selection"))?;
+        let loader = scene_loader.then(|| self.loader_slot(owner));
+        let selected = || {
+            let Value::Int(selected) = arg(argument_count)? else {
+                return Err(evaluation("expected Loader3D selection"));
+            };
+            Ok(selected)
+        };
+        if verb == "item"
+            && let Some(slot) = &loader
+        {
+            let selected = selected()?;
+            let id = usize::try_from(selected)
+                .ok()
+                .and_then(|index| self.mounted_loader_child(owner, index))
+                .filter(|child| child.0.name == *component)
+                .map_or(0, |_| slot.mounted_handle(selected));
+            return Ok(dynamic_handle(component, id));
+        }
+        let repeater = owner_element
+            .filter(|element| matches!(element.visual, Visual::Builtin(ItemKind::Repeater3D)))
+            .map(|element| -> Result<_> {
+                let template = element
+                    .children
+                    .first()
+                    .ok_or_else(|| evaluation("missing Repeater3D delegate"))?;
+                let repeat = template
+                    .repeat
+                    .as_ref()
+                    .ok_or_else(|| evaluation("missing Repeater3D model"))?;
+                let state = self.repeat_state(template);
+                let model = state.row_model(self, repeat)?;
+                Ok((template, state, model))
+            })
+            .transpose()?;
+        if let Some((_, state, model)) = &repeater {
+            if verb == "count" {
+                return Ok(Value::Int(
+                    xrack_runtime::ListModel::row_count(model.as_ref()) as i64,
+                ));
+            }
+            if verb == "object-at" {
+                let Value::Int(index) = arg(0)? else {
+                    return Err(evaluation("expected a delegate index"));
+                };
+                return Ok(dynamic_handle(
+                    component,
+                    state.scene_handle_at(model, index),
+                ));
+            }
+        }
+        let children =
+            (repeater.is_none() && loader.is_none()).then(|| self.dynamic_children(owner));
         if verb == "mount-url" {
+            let children = children.ok_or_else(|| evaluation("expected DynamicContainer"))?;
             let Value::String(source) = arg(0)? else {
                 return Err(evaluation("expected component URL"));
             };
@@ -801,6 +864,7 @@ impl Instance {
             return Ok(dynamic_handle("ExternalComponent", id));
         }
         if matches!(verb.as_str(), "mount" | "mount-async") {
+            let children = children.ok_or_else(|| evaluation("expected DynamicContainer"))?;
             let initial = values
                 .iter()
                 .map(|value| self.evaluate(value, args))
@@ -847,27 +911,64 @@ impl Instance {
             return Err(evaluation("invalid component handle"));
         };
         let id = *id;
-        let item = || {
-            children
-                .get::<Self>(id)
-                .filter(|child| child.0.name == *component)
+        let writes_row = verb == "set"
+            && repeater.as_ref().is_some_and(|(template, ..)| {
+                matches!((&template.visual, members), (Visual::Instance { inputs, .. }, [member])
+                if inputs.get(member.as_str()).is_some_and(|input| {
+                    matches!(input.source, Some(InputSource::RowLink(_)))
+                }))
+            });
+        if writes_row && !self.scene_model_write_allowed(owner)? {
+            return Ok(Value::Bool(false));
+        }
+        let item = || -> Result<Option<Self>> {
+            let candidate = if let Some(slot) = &loader {
+                let selected = selected()?;
+                slot.matches_handle(selected, id)
+                    .then(|| self.mounted_loader_child(owner, usize::try_from(selected).ok()?))
+                    .flatten()
+            } else if let Some((template, state, model)) = &repeater {
+                state.scene_handle_item(model, template, id, writes_row)
+            } else {
+                children
+                    .as_ref()
+                    .and_then(|children| children.get::<Self>(id))
+            };
+            Ok(candidate.filter(|child| child.0.name == *component))
         };
         match (verb.as_str(), members) {
-            ("is-mounted", []) => Ok(Value::Bool(children.contains(id))),
-            ("status", []) => Ok(Value::String(children.status(id).into())),
-            ("remove", []) => Ok(Value::Bool(children.remove(id))),
+            ("is-mounted", []) => Ok(Value::Bool(if let Some(children) = &children {
+                children.contains(id)
+            } else {
+                item()?.is_some()
+            })),
+            ("status", []) => Ok(Value::String(
+                children
+                    .as_ref()
+                    .map_or("null", |children| children.status(id))
+                    .into(),
+            )),
+            ("remove", []) => Ok(Value::Bool(
+                children
+                    .as_ref()
+                    .is_some_and(|children| children.remove(id)),
+            )),
             ("move", []) => {
                 let Value::Int(index) = arg(1)? else {
                     return Err(evaluation("expected index"));
                 };
-                Ok(Value::Bool(children.move_to(id, index)))
+                Ok(Value::Bool(
+                    children
+                        .as_ref()
+                        .is_some_and(|children| children.move_to(id, index)),
+                ))
             }
-            ("get", [member]) => match item() {
+            ("get", [member]) => match item()? {
                 Some(ui) => ui.get(member),
                 None => arg(1),
             },
             ("set", [member]) => {
-                let Some(ui) = item() else {
+                let Some(ui) = item()? else {
                     return Ok(Value::Bool(false));
                 };
                 ui.set(member, arg(1)?)?;
@@ -875,7 +976,7 @@ impl Instance {
             }
             ("call" | "call-value", [member]) => {
                 let has_value = verb == "call-value";
-                let Some(ui) = item() else {
+                let Some(ui) = item()? else {
                     return if has_value {
                         arg(1)
                     } else {
@@ -883,7 +984,9 @@ impl Instance {
                     };
                 };
                 let first = if has_value { 2 } else { 1 };
-                let arguments = (first..values.len()).map(arg).collect::<Result<Vec<_>>>()?;
+                let arguments = (first..argument_count)
+                    .map(arg)
+                    .collect::<Result<Vec<_>>>()?;
                 let value = ui.invoke(member, &arguments)?;
                 if has_value {
                     value.ok_or_else(|| evaluation("dynamic callback returned no value"))
@@ -914,7 +1017,7 @@ impl Instance {
         slot
     }
 
-    fn mounted_loader_scene(&self, owner: &str, index: usize) -> Option<Arc<SceneModel>> {
+    fn mounted_loader_child(&self, owner: &str, index: usize) -> Option<Self> {
         let state = self.loader_slot(owner).read_mounted::<RepeatState>(index)?;
         let loader = self.definition().root.find_key(owner)?;
         let (element, repeat) = loader.children.iter().find_map(|element| {
@@ -925,7 +1028,50 @@ impl Instance {
         let row = self
             .capture_result(state.row(self, repeat, 0, key, false))
             .flatten()?;
-        row.children().get(&element.key)?.exported_scene3d()
+        row.children().get(&element.key).cloned()
+    }
+
+    fn mounted_loader_scene(
+        &self,
+        owner: &str,
+        index: usize,
+    ) -> Option<(Arc<SceneModel>, Option<xrack_runtime::LoaderMount>)> {
+        let instance = self.mounted_loader_child(owner, index)?;
+        let scene = instance.exported_scene3d()?;
+        let loader = self.definition().root.find_key(owner)?;
+        let mount = matches!(loader.visual, Visual::Builtin(ItemKind::Loader3D))
+            .then(|| instance.0.binding_lifetime.loader_mount().clone());
+        Some((scene, mount))
+    }
+
+    fn loader3d_placement(
+        &self,
+        placement: Option<&[Expr; 4]>,
+        args: &[Value],
+    ) -> Result<SceneLoaderTransform> {
+        let Some([position, orientation, scale, pivot]) = placement else {
+            return Ok(SceneLoaderTransform::default());
+        };
+        let (
+            Value::Point3D(position),
+            Value::Quaternion3D(orientation),
+            Value::Vector3D(scale),
+            Value::Point3D(pivot),
+        ) = (
+            self.evaluate(position, args)?,
+            self.evaluate(orientation, args)?,
+            self.evaluate(scale, args)?,
+            self.evaluate(pivot, args)?,
+        )
+        else {
+            return Err(evaluation("invalid Loader3D placement"));
+        };
+        Ok(SceneLoaderTransform {
+            position,
+            orientation,
+            scale,
+            pivot,
+        })
     }
 
     pub(crate) fn repeat_state(&self, template: &Element) -> Rc<RepeatState> {
@@ -980,7 +1126,8 @@ impl Instance {
     fn with_row_model<R>(
         &self,
         field: &RowField,
-        action: impl FnOnce(&Self, &RowScope, &Model) -> Result<R>,
+        identity_read: bool,
+        action: impl FnOnce(&Self, &RowScope, &Model, bool) -> Result<R>,
     ) -> Result<R> {
         let row = self
             .0
@@ -991,7 +1138,7 @@ impl Instance {
             .row_owner()
             .ok_or_else(|| evaluation("row binding has no live model owner"))?;
         if row.item != field.item {
-            return owner.with_row_model(field, action);
+            return owner.with_row_model(field, identity_read, action);
         }
         let template = owner
             .definition()
@@ -1002,8 +1149,14 @@ impl Instance {
             .repeat
             .as_ref()
             .ok_or_else(|| evaluation("row model is missing"))?;
-        let model = owner.repeat_state(template).row_model(&owner, repeat)?;
-        action(&owner, row, &model)
+        let scene = repeat.scene_repeater.is_some();
+        let state = owner.repeat_state(template);
+        let model = if scene && identity_read {
+            state.scene_row_model(&owner, repeat)?
+        } else {
+            state.row_model(&owner, repeat)?
+        };
+        action(&owner, row, &model, scene)
     }
 
     fn read_row_field_from(
@@ -1029,9 +1182,47 @@ impl Instance {
         })
     }
 
+    fn scene_model_write_allowed(&self, owner: &str) -> Result<bool> {
+        use xrack_syntax::builtins::{SCENE_REPEATER_MODEL_ACCESS, SCENE_REPEATER_READ_WRITE};
+        let access = Member::new(owner, SCENE_REPEATER_MODEL_ACCESS);
+        if !self.definition().properties.contains_key(&access) {
+            return Ok(true);
+        }
+        Ok(
+            matches!(self.read(&access)?, Value::String(value) if value == SCENE_REPEATER_READ_WRITE),
+        )
+    }
+
     fn read_row_field(&self, field: &RowField) -> Result<Option<Value>> {
-        self.with_row_model(field, |_, row, model| {
-            Self::read_row_field_from(field, row, model)
+        self.with_row_model(field, true, |_, row, model, scene| {
+            if let Some(snapshot) = row.context.detached_item() {
+                return Ok(if field.path.is_empty() {
+                    Some(snapshot)
+                } else if let Value::Record(record) = snapshot {
+                    record.field_path(&field.path).cloned()
+                } else {
+                    None
+                });
+            }
+            if !scene {
+                return Self::read_row_field_from(field, row, model);
+            }
+            Ok(match model {
+                Model::Records(records) => row
+                    .context
+                    .read_live_scene_row(records.model(), |record| {
+                        if field.path.is_empty() {
+                            Some(Value::Record(record.clone()))
+                        } else {
+                            record.field_path(&field.path).cloned()
+                        }
+                    })
+                    .flatten(),
+                Model::Strings(strings) if field.path.is_empty() => row
+                    .context
+                    .read_live_scene_row(strings, |text| Value::String(text.clone())),
+                _ => return Err(evaluation("invalid Repeater3D row link")),
+            })
         })
     }
 
@@ -1084,7 +1275,17 @@ impl Instance {
             &dyn Fn() -> Result<bool>,
         ) -> Result<Option<bool>>,
     ) -> Result<bool> {
-        self.with_row_model(field, |owner, row, model| {
+        self.with_row_model(field, false, |owner, row, model, _| {
+            if let Some(scene) = owner
+                .definition()
+                .root
+                .find_key(&row.root_key)
+                .and_then(|template| template.repeat.as_ref())
+                .and_then(|repeat| repeat.scene_repeater.as_deref())
+                && !owner.scene_model_write_allowed(scene)?
+            {
+                return Ok(false);
+            }
             let field_current = || {
                 expected.is_none_or(|expected| {
                     model
@@ -2329,21 +2530,65 @@ impl Instance {
                 self.loader_slot(target)
                     .is_mounted(self.int_argument(selection, args)?),
             )),
-            LoaderExternalScene(target, source) => {
+            Loader3DProgress(target, source) => {
+                let Value::String(source) = self.evaluate(source, args)? else {
+                    return Err(evaluation("expected Loader3D source URL"));
+                };
+                Ok(Value::Float(self.external_loader(target).progress(&source)))
+            }
+            LoaderExternalScene(target, source, placement) => {
                 let Value::String(source) = self.evaluate(source, args)? else {
                     return Err(evaluation("expected Loader source URL"));
                 };
+                let loader = self.external_loader(target);
+                let scene = if self
+                    .definition()
+                    .root
+                    .find_key(target)
+                    .is_some_and(|element| {
+                        matches!(element.visual, Visual::Builtin(ItemKind::Loader3D))
+                    }) {
+                    if let Some((scene, mount)) = loader.mounted_scene(&source) {
+                        Some(
+                            mount.place_scene(
+                                scene,
+                                self.loader3d_placement(placement.as_ref(), args)?,
+                            ),
+                        )
+                    } else {
+                        None
+                    }
+                } else {
+                    loader.scene_model(&source)
+                };
+                Ok(Value::SceneObjects(scene.unwrap_or_default()))
+            }
+            Repeater3DScene(target) => {
+                let repeater = self
+                    .definition()
+                    .root
+                    .find_key(target)
+                    .ok_or_else(|| evaluation("missing Repeater3D"))?;
+                let template = repeater
+                    .children
+                    .first()
+                    .ok_or_else(|| evaluation("missing Repeater3D delegate"))?;
                 Ok(Value::SceneObjects(
-                    self.external_loader(target)
-                        .scene_model(&source)
-                        .unwrap_or_default(),
+                    self.repeat_state(template).scene_model(self, template)?,
                 ))
             }
-            LoaderScene(target, selection) => {
+            LoaderScene(target, selection, placement) => {
                 let model = usize::try_from(self.int_argument(selection, args)?)
                     .ok()
                     .and_then(|index| self.mounted_loader_scene(target, index));
-                Ok(Value::SceneObjects(model.unwrap_or_default()))
+                let scene = match model {
+                    Some((scene, Some(mount))) => {
+                        mount.place_scene(scene, self.loader3d_placement(placement.as_ref(), args)?)
+                    }
+                    Some((scene, None)) => scene,
+                    None => Arc::default(),
+                };
+                Ok(Value::SceneObjects(scene))
             }
             StackRead(target, read) => Ok(crate::stack::read(
                 self.stack_snapshot_by_key(target)?.as_ref(),
@@ -3268,14 +3513,155 @@ impl Instance {
         Ok(())
     }
 
+    fn prepare_scene_loaders(
+        &self,
+        element: &Element,
+        registrations: &mut Vec<(String, xrack_runtime::SceneLoaderRegistration)>,
+    ) -> Result<()> {
+        if !element.has_scene_loaders {
+            return Ok(());
+        }
+        for loader in &element.scene_loaders {
+            let mut registration = xrack_runtime::SceneLoaderRegistration::default();
+            if let Some(source) = loader
+                .bindings
+                .iter()
+                .find(|binding| binding.name == "source-url")
+            {
+                let Value::String(source) = self.evaluate(&source.expression, &[])? else {
+                    return Err(evaluation("expected Loader3D source URL"));
+                };
+                registration = self.external_loader(&loader.key).prepare_scene(&source);
+            } else {
+                let slot = self.loader_slot(&loader.key);
+                for (candidate, template) in loader.children.iter().enumerate() {
+                    let Some(repeat) = &template.repeat else {
+                        continue;
+                    };
+                    let mode = self.int_argument(&repeat.model, &[])?;
+                    if mode <= 0 {
+                        slot.clear(candidate);
+                        continue;
+                    }
+                    registration = slot.try_prepare_scene::<RepeatState, _>(
+                        candidate,
+                        mode == 2,
+                        |state| state.prepare_scene_loader(self, template),
+                        |state| {
+                            let key = xrack_runtime::ListModel::row_key(&1i64, 0);
+                            let row = state.row(self, repeat, 0, key, false)?;
+                            Ok(row.and_then(|row| {
+                                row.children()
+                                    .get(&template.key)
+                                    .map(|child| child.0.binding_lifetime.loader_mount().clone())
+                            }))
+                        },
+                        evaluation,
+                    )?;
+                }
+            }
+            registrations.push((loader.key.clone(), registration));
+        }
+        for child in element
+            .children
+            .iter()
+            .filter(|child| child.repeat.is_none() && matches!(child.visual, Visual::Builtin(_)))
+        {
+            self.prepare_scene_loaders(child, registrations)?;
+        }
+        Ok(())
+    }
+
+    fn attach_scene_loaders(
+        &self,
+        node: &mut Node,
+        registrations: Vec<(String, xrack_runtime::SceneLoaderRegistration)>,
+    ) {
+        for (key, registration) in registrations {
+            let owner = self.as_weak();
+            let observed = self
+                .definition()
+                .root
+                .find_key(&key)
+                .is_some_and(|loader| loader.handlers.contains_key("loaded"));
+            registration.attach(
+                node,
+                observed.then_some(move || {
+                    if let Some(owner) = owner.upgrade()
+                        && let Some(loader) = owner.definition().root.find_key(&key)
+                    {
+                        owner.capture_result(owner.handler(loader, "loaded", &[]));
+                    }
+                }),
+            );
+        }
+    }
+
+    fn append_scene_delegate_commits(&self, element: &Element, node: &mut Node) {
+        for repeater in &element.scene_repeaters {
+            if !xrack_syntax::builtins::SCENE_REPEATER_EVENTS
+                .iter()
+                .any(|event| repeater.handlers.contains_key(*event))
+            {
+                continue;
+            }
+            let Some(template) = repeater.children.first() else {
+                continue;
+            };
+            let Visual::Instance { component, .. } = &template.visual else {
+                continue;
+            };
+            let owner = self.as_weak();
+            let key = repeater.key.clone();
+            let component = component.clone();
+            if let Some(commit) = self
+                .repeat_state(template)
+                .scene_delegate_commit(move |event| {
+                    let Some(owner) = owner.upgrade() else {
+                        return;
+                    };
+                    let Some(element) = owner.definition().root.find_key(&key) else {
+                        return;
+                    };
+                    let name = if event.added {
+                        "object-added"
+                    } else {
+                        "object-removed"
+                    };
+                    owner.capture_result(owner.handler(
+                        element,
+                        name,
+                        &[
+                            Value::Int(event.index),
+                            dynamic_handle(&component, event.handle),
+                        ],
+                    ));
+                })
+            {
+                node.push_scene_delegate_commit(commit);
+            }
+        }
+        for child in element
+            .children
+            .iter()
+            .filter(|child| child.repeat.is_none() && matches!(child.visual, Visual::Builtin(_)))
+        {
+            self.append_scene_delegate_commits(child, node);
+        }
+    }
+
     pub(crate) fn render_scene(&self) -> Result<Rc<Node>> {
         self.0.scene.try_get(|| {
             let root = &self.definition().root;
             for loader in &root.mesh_loaders {
                 self.configure_mesh_loader(loader)?;
             }
+            let mut registrations = Vec::new();
+            self.prepare_scene_loaders(root, &mut registrations)?;
             let mut node = self.render_element(root)?;
+            self.attach_scene_loaders(&mut node, registrations);
             self.bind_button_groups(&mut node)?;
+            self.append_scene_delegate_commits(root, &mut node);
             node.set_loaded_fonts(self.0.program.fonts.clone());
             Ok(Rc::new(node))
         })
@@ -3979,6 +4365,16 @@ impl Instance {
                         }),
                     ),
                 );
+            } else if node.kind == ItemKind::SceneView3D && name == "render-models" {
+                let Value::Record(record) = value else {
+                    return Err(evaluation("expected a viewport model selection record"));
+                };
+                node.properties.insert(
+                    name,
+                    Value::SceneRenderModels(
+                        xrack_runtime::scene_effect::CaptureModels::from_view_record(&record),
+                    ),
+                );
             } else if node.kind == ItemKind::SceneView3D && name == "scene-captures" {
                 let Value::RecordList(model) = value else {
                     return Err(evaluation("expected a scene capture record list"));
@@ -4013,9 +4409,12 @@ impl Instance {
                 let Value::RecordList(model) = value else {
                     return Err(evaluation("expected a reflection probe record list"));
                 };
-                let probes = xrack_runtime::scene3d::record_reflections(&model, |key| {
-                    self.program().scene_assets.environments.get(key).cloned()
-                });
+                let assets = &self.program().scene_assets;
+                let probes = xrack_runtime::scene3d::record_reflections(
+                    &model,
+                    |key| assets.environments.get(key).cloned(),
+                    |key| assets.textures.get(key).cloned(),
+                );
                 node.properties
                     .insert(name, Value::SceneReflections(probes));
             } else if node.kind == ItemKind::SceneView3D
@@ -4048,6 +4447,18 @@ impl Instance {
                 };
                 let probe = self.program().scene_assets.environments.get(&key).cloned();
                 node.properties.insert(name, Value::SceneEnvironment(probe));
+            } else if node.kind == ItemKind::SceneView3D && name == "skybox-texture" {
+                let Value::String(key) = value else {
+                    return Err(evaluation("expected a skybox texture key"));
+                };
+                let cube = self
+                    .program()
+                    .scene_assets
+                    .textures
+                    .get(&key)
+                    .cloned()
+                    .and_then(xrack_runtime::scene3d::TextureAsset3D::into_cubemap);
+                node.properties.insert(name, Value::SceneCubemap(cube));
             } else {
                 node.properties.insert(name, scene_value(value));
             }
@@ -8142,7 +8553,11 @@ fn geometry_function(
             model.resolve_node(reference).into()
         }
         (Fragment3D, [Value::RecordList(records)]) => {
-            Value::SceneObjects(program.prepare_scene_variant(records, true, true))
+            Value::SceneObjects(program.prepare_scene_variant(
+                records,
+                true,
+                xrack_runtime::scene3d::ScenePreparation::Fragment,
+            ))
         }
         (
             Mount3D,
@@ -8196,10 +8611,22 @@ fn geometry_function(
             Value::SceneObjects(program.scene_projections.repeat_record_rows(fragment, rows))
         }
         (Prepare3D, [Value::RecordList(records)]) => {
-            Value::SceneObjects(program.prepare_scene(records, true))
+            Value::SceneObjects(program.prepare_scene_variant(
+                records,
+                true,
+                xrack_runtime::scene3d::ScenePreparation::Mountable,
+            ))
         }
         (Prepare3D, [Value::RecordList(records), Value::PhysicsWorld3D(world)]) => {
-            Value::SceneObjects(program.prepare_scene(records, true).resolve_physics(world))
+            Value::SceneObjects(
+                program
+                    .prepare_scene_variant(
+                        records,
+                        true,
+                        xrack_runtime::scene3d::ScenePreparation::Mountable,
+                    )
+                    .resolve_physics(world),
+            )
         }
         (QuaternionTrack, [Value::RecordList(keys)]) => {
             program.scene_projections.record_rotation_track(keys).into()

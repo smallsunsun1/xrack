@@ -1,0 +1,111 @@
+struct BackgroundSurface { enabled: bool, metalness: float, roughness: float }
+
+struct BackgroundActor {
+    id: string, mesh: string, x: float, y: float, z: float,
+    scale-x: float, scale-y: float, scale-z: float, yaw: float, pitch: float, roll: float,
+    color: color, casts-reflections: bool, material: BackgroundSurface,
+}
+
+struct BackgroundProbe {
+    position: point3d, box-size: vector3d, clear-color: color, capture-skybox: bool,
+    capture-size: int, refresh-mode: string, capture-revision: int, time-slicing: string,
+    intensity: float,
+}
+
+export component ProbeBackgroundDemo inherits Window {
+    title: "XRack · Reflection probe backgrounds";
+    width: 400px; height: 220px; background: #172235;
+    in-out property <color> left-clear: #ef331c;
+    in-out property <color> scene-clear: #202b3e;
+    in-out property <bool> show-sky: true;
+    in-out property <bool> capture-sky: false;
+    in-out property <bool> caster: false;
+    in-out property <bool> compare-roughness: false;
+    in-out property <float> orbit: 0;
+    in-out property <string> refresh: "on-change";
+    in-out property <string> slicing: "none";
+    in-out property <int> revision: 0;
+    in-out property <int> probe-size: 64;
+    in-out property <int> face-budget: 0;
+    in-out property <int> capture-budget: 0;
+    in-out property <int> texel-budget: 0;
+    in-out property <int> window-face-budget: 0;
+    in-out property <int> window-capture-budget: 0;
+    in-out property <int> window-filter-budget: 0;
+    in-out property <int> window-texel-budget: 0;
+
+    reflection-faces-per-frame <- root.window-face-budget;
+    reflection-capture-texels-per-frame <- root.window-capture-budget;
+    reflection-filter-passes-per-frame <- root.window-filter-budget;
+    reflection-filter-texels-per-frame <- root.window-texel-budget;
+
+    property <BackgroundActor> base: BackgroundActor {
+        id: "", mesh: "", x: 0, y: 0, z: 0,
+        scale-x: 1, scale-y: 1, scale-z: 1, yaw: 0, pitch: 0, roll: 0,
+        color: #fff, casts-reflections: false,
+        material: BackgroundSurface { enabled: false, metalness: 1, roughness: 0.15 },
+    };
+    property <scenemodel3d> scene <- Scene3D.prepare([
+        BackgroundActor {
+            id: "mirror", mesh: @mesh-url("models/probe-sphere.gltf"),
+            x: root.compare-roughness ? -1.46 : 0,
+            scale-x: root.compare-roughness ? 1.20 : 1.65,
+            scale-y: root.compare-roughness ? 1.20 : 1.65,
+            scale-z: root.compare-roughness ? 1.20 : 1.65,
+            material: BackgroundSurface { enabled: root.compare-roughness, metalness: 1, roughness: 0.045 },
+            ..root.base
+        },
+        BackgroundActor {
+            id: "rough", mesh: root.compare-roughness ? @mesh-url("models/probe-sphere.gltf") : "",
+            x: 1.46, scale-x: 1.20, scale-y: 1.20, scale-z: 1.20,
+            material: BackgroundSurface { enabled: true, metalness: 1, roughness: 1 }, ..root.base
+        },
+        BackgroundActor {
+            id: "card", mesh: "primitive:box",
+            y: root.compare-roughness ? 30 : 0, z: 12, scale-x: 14, scale-y: 12,
+            scale-z: 0.3, color: #f2bd31, casts-reflections: root.caster, ..root.base
+        },
+    ]);
+    property <BackgroundProbe> settings: BackgroundProbe {
+        position: Point3D.new(0, 0, 0), box-size: Vector3D.new(8, 8, 12),
+        clear-color: #2271e8, capture-skybox: false, capture-size: 64,
+        refresh-mode: "on-change", capture-revision: 0, time-slicing: "none", intensity: 1.8,
+    };
+    property <string> sky: @environment-url("models/studio.hdr");
+
+    SceneView3D {
+        width: 200px; height: 160px; model <- root.scene;
+        camera-distance: 8; camera-yaw <- root.orbit; camera-pitch: 0;
+        scene-background <- root.scene-clear; cache-rendering: true;
+        environment-skybox <- root.show-sky; skybox-source <- root.sky;
+        reflection-faces-per-frame <- root.face-budget;
+        reflection-capture-texels-per-frame <- root.capture-budget;
+        reflection-filter-texels-per-frame <- root.texel-budget;
+        reflection-probes <- [BackgroundProbe {
+            clear-color: root.left-clear, capture-skybox: root.capture-sky,
+            refresh-mode: root.refresh, time-slicing: root.slicing,
+            capture-revision: root.revision, capture-size: root.probe-size, ..root.settings
+        }];
+    }
+    SceneView3D {
+        x: 200px; width: 200px; height: 160px; model <- root.scene;
+        camera-distance: 8; camera-pitch: 0;
+        scene-background <- root.scene-clear; cache-rendering: true;
+        environment-skybox <- root.show-sky; skybox-source <- root.sky;
+        reflection-probes <- [root.settings];
+    }
+    Label { x: 12px; y: 164px; text: "Configurable capture"; }
+    Label { x: 212px; y: 164px; text: "Independent probe"; }
+    background-toggle := Button {
+        x: 12px; y: 189px; width: 108px; height: 24px; text: "Swap color";
+        clicked => { root.left-clear = root.left-clear == #ef331c ? #29df58 : #ef331c; }
+    }
+    CheckBox {
+        x: 126px; y: 187px; text: "Capture sky";
+        checked <-> root.capture-sky;
+    }
+    CheckBox {
+        x: 266px; y: 187px; text: "Reflect card";
+        checked <-> root.caster;
+    }
+}

@@ -1,0 +1,81 @@
+struct OutlineMaterial { enabled: bool, unlit: bool, base-color: color }
+struct ReplayActor {
+    id: string, parent: string, mesh: string, layers: int,
+    x: float, y: float, z: float, scale-x: float, scale-y: float, scale-z: float,
+    yaw: float, pitch: float, roll: float, color: color, material: OutlineMaterial,
+    camera-kind: string, camera-height: float, camera-near: float, camera-far: float,
+}
+struct ReplayFeed {
+    name: string, camera: string, layers: int, renderables: string, background: color,
+    models: OutlineModels, render-extensions: [string], combine-attachments: bool,
+}
+struct ReplayInput { capture: string, attachment: string, filter: string }
+struct ReplayDisplay { shader: string, buffers: [ReplayInput] }
+struct OutlineModels { include: [string], exclude: [string], recursive: bool, scale: float }
+
+export component NativeCaptureReplayDemo inherits Window {
+    title: "XRack · Native capture replay";
+    width: 200px; height: 132px; background: #222b39;
+    in-out property <bool> alternate-camera: false;
+    in-out property <bool> built-in-models: true;
+    in-out property <bool> combine-attachments: false;
+    in-out property <color> actor-color: #ed543a;
+    private property <ReplayActor> tile: ReplayActor {
+        id: "", parent: "", mesh: "primitive:rectangle", layers: 2,
+        x: 0, y: 0, z: 0, scale-x: 1.6, scale-y: 1.6, scale-z: 1,
+        yaw: 0, pitch: 0, roll: 0, color: #fff,
+        material: OutlineMaterial { enabled: true, unlit: true, base-color: #fff },
+        camera-kind: "", camera-height: 4, camera-near: 1, camera-far: 12,
+    };
+    private property <ReplayActor> camera: ReplayActor {
+        layers: 1, mesh: "", camera-kind: "orthographic", z: 8, ..root.tile
+    };
+    private property <scenemodel3d> scene <- Scene3D.prepare([
+        ReplayActor { id: "main", ..root.camera },
+        ReplayActor { id: "close", x: -1, ..root.camera },
+        ReplayActor { id: "side", x: 2, ..root.camera },
+        ReplayActor { id: "actors", mesh: "", x: -1, ..root.tile },
+        ReplayActor { id: "subject", parent: "actors", z: 1, color: root.actor-color, ..root.tile },
+        ReplayActor { id: "excluded", parent: "actors", x: 2.5, color: #902eff, ..root.tile },
+        ReplayActor { id: "different-layer", parent: "actors", x: -2.5, layers: 4, color: #36bf63, ..root.tile },
+    ]);
+    view := SceneView3D {
+        width: 200px; height: 96px;
+        camera: "main"; layer-mask: 1; model <- root.scene;
+        scene-background: #263347; scene-tone-map: none;
+        cache-rendering: true; shadows: false;
+        scene-captures <- [ReplayFeed {
+            name: "inspection",
+            camera: root.alternate-camera ? "side" : "close",
+            layers: 2, background: #263347,
+            renderables: root.built-in-models ? "opaque" : "none",
+            models: OutlineModels { include: [], exclude: ["excluded"], recursive: true, scale: 1 },
+            render-extensions: ["xrack/demo-capture-replay", "xrack/demo-capture-color"],
+            combine-attachments: root.combine-attachments,
+        }];
+        scene-effects: [ReplayDisplay {
+            shader: @shader-url("effects/native_capture_replay.wgsl"),
+            buffers: [
+                ReplayInput { capture: "inspection", attachment: "color", filter: "nearest" },
+                ReplayInput { capture: "inspection", attachment: "base-metalness", filter: "nearest" },
+                ReplayInput { capture: "inspection", attachment: "depth", filter: "nearest" },
+                ReplayInput { capture: "inspection", attachment: "normal-roughness", filter: "nearest" },
+            ],
+        }];
+    }
+    switch-camera := Button {
+        x: 5px; y: 99px; width: 56px; height: 29px;
+        text <- root.alternate-camera ? "相机 B" : "相机 A";
+        clicked => { root.alternate-camera = !root.alternate-camera; }
+    }
+    toggle-builtins := Button {
+        x: 65px; y: 99px; width: 70px; height: 29px;
+        text <- root.built-in-models ? "原模型" : "仅扩展";
+        clicked => { root.built-in-models = !root.built-in-models; }
+    }
+    toggle-mrt := Button {
+        x: 139px; y: 99px; width: 56px; height: 29px;
+        text <- root.combine-attachments ? "合并" : "分开";
+        clicked => { root.combine-attachments = !root.combine-attachments; }
+    }
+}

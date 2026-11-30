@@ -10,6 +10,7 @@ use xrack_runtime::{
 #[derive(Clone)]
 pub(crate) enum Model {
     Count(i64),
+    Instances(xrack_runtime::InstanceTable3D),
     Integers(VecModel<i64>),
     Dates(VecModel<xrack_runtime::Date>),
     Hits(VecModel<xrack_runtime::Hit3D>),
@@ -30,7 +31,7 @@ impl Model {
             Self::PhysicsHits(rows) => rows.move_row(from, to),
             Self::Strings(rows) => rows.move_row(from, to),
             Self::Records(rows) => rows.model().move_row(from, to),
-            Self::Count(_) | Self::Touches(_) => false,
+            Self::Count(_) | Self::Touches(_) | Self::Instances(_) => false,
         }
     }
 }
@@ -106,6 +107,7 @@ impl ListModel for Model {
     fn row_count(&self) -> usize {
         match self {
             Self::Count(count) => count.row_count(),
+            Self::Instances(rows) => rows.row_count(),
             Self::Integers(rows) => rows.row_count(),
             Self::Dates(rows) => rows.row_count(),
             Self::Hits(rows) => rows.row_count(),
@@ -120,6 +122,7 @@ impl ListModel for Model {
     fn item(&self, row: usize) -> Value {
         match self {
             Self::Count(count) => Value::Int(count.item(row)),
+            Self::Instances(rows) => Value::Instance3D(rows.item(row)),
             Self::Integers(rows) => rows.item(row).into(),
             Self::Dates(rows) => rows.item(row).into(),
             Self::Hits(rows) => rows.item(row).into(),
@@ -134,6 +137,7 @@ impl ListModel for Model {
     fn track_item(&self, row: usize) {
         match self {
             Self::Count(count) => count.track_item(row),
+            Self::Instances(rows) => rows.track_item(row),
             Self::Integers(rows) => rows.track_item(row),
             Self::Dates(rows) => rows.track_item(row),
             Self::Hits(rows) => rows.track_item(row),
@@ -148,6 +152,7 @@ impl ListModel for Model {
     fn row_key(&self, row: usize) -> RowKey {
         match self {
             Self::Count(count) => count.row_key(row),
+            Self::Instances(rows) => rows.row_key(row),
             Self::Integers(rows) => ListModel::row_key(rows, row),
             Self::Dates(rows) => ListModel::row_key(rows, row),
             Self::Hits(rows) => ListModel::row_key(rows, row),
@@ -162,6 +167,7 @@ impl ListModel for Model {
     fn visit_row_keys(&self, range: Range<usize>, visit: impl FnMut(RowKey)) {
         match self {
             Self::Count(count) => count.visit_row_keys(range, visit),
+            Self::Instances(rows) => rows.visit_row_keys(range, visit),
             Self::Integers(rows) => ListModel::visit_row_keys(rows, range, visit),
             Self::Dates(rows) => ListModel::visit_row_keys(rows, range, visit),
             Self::Hits(rows) => ListModel::visit_row_keys(rows, range, visit),
@@ -176,6 +182,7 @@ impl ListModel for Model {
     fn index_of_key(&self, key: RowKey) -> Option<usize> {
         match self {
             Self::Count(count) => count.index_of_key(key),
+            Self::Instances(rows) => rows.index_of_key(key),
             Self::Integers(rows) => ListModel::index_of_key(rows, key),
             Self::Dates(rows) => ListModel::index_of_key(rows, key),
             Self::Hits(rows) => ListModel::index_of_key(rows, key),
@@ -190,6 +197,7 @@ impl ListModel for Model {
     fn row_lifetime(&self, key: RowKey) -> RowLifetime {
         match self {
             Self::Count(count) => count.row_lifetime(key),
+            Self::Instances(rows) => rows.row_lifetime(key),
             Self::Integers(rows) => ListModel::row_lifetime(rows, key),
             Self::Dates(rows) => ListModel::row_lifetime(rows, key),
             Self::Hits(rows) => ListModel::row_lifetime(rows, key),
@@ -204,6 +212,7 @@ impl ListModel for Model {
     fn structure_stamp(&self) -> (u64, u64) {
         match self {
             Self::Count(count) => count.structure_stamp(),
+            Self::Instances(rows) => rows.structure_stamp(),
             Self::Integers(rows) => ListModel::structure_stamp(rows),
             Self::Dates(rows) => ListModel::structure_stamp(rows),
             Self::Hits(rows) => ListModel::structure_stamp(rows),
@@ -215,9 +224,20 @@ impl ListModel for Model {
         }
     }
 
+    fn scene_instance_placement(
+        &self,
+        row: usize,
+    ) -> Option<xrack_runtime::scene3d::SceneInstancePlacement> {
+        match self {
+            Self::Instances(table) => table.scene_instance_placement(row),
+            _ => None,
+        }
+    }
+
     fn contents_stamp(&self) -> (u64, u64) {
         match self {
             Self::Count(count) => count.contents_stamp(),
+            Self::Instances(rows) => rows.contents_stamp(),
             Self::Integers(rows) => rows.contents_stamp(),
             Self::Dates(rows) => rows.contents_stamp(),
             Self::Hits(rows) => rows.contents_stamp(),
@@ -270,10 +290,11 @@ impl RepeatState {
         self.tree.get_or_init(Default::default)
     }
 
-    fn model(&self, owner: &Instance, source: &Expr) -> Result<Rc<Model>> {
-        let model = self.model.try_get(|| {
+    fn resolved_model(&self, owner: &Instance, source: &Expr) -> Result<Rc<Model>> {
+        self.model.try_get(|| {
             let model = match owner.evaluate(source, &[])? {
                 Value::Int(count) => Ok(Model::Count(count)),
+                Value::InstanceTable3D(table) => Ok(Model::Instances(table)),
                 Value::IntModel(model) => Ok(Model::Integers(model)),
                 Value::IntList(items) => Ok(Model::Integers(items.into())),
                 Value::DateModel(model) => Ok(Model::Dates(model)),
@@ -288,7 +309,11 @@ impl RepeatState {
                 _ => Err(Error::Evaluation("invalid repeated model".into())),
             }?;
             Ok(Rc::new(model))
-        })?;
+        })
+    }
+
+    fn model(&self, owner: &Instance, source: &Expr) -> Result<Rc<Model>> {
+        let model = self.resolved_model(owner, source)?;
         if let Model::Records(records) = model.as_ref() {
             owner.program().validate_live_record_list(records)?;
         }
@@ -297,6 +322,16 @@ impl RepeatState {
 
     pub(crate) fn row_model(&self, owner: &Instance, repeat: &Repeat) -> Result<Rc<Model>> {
         self.model(owner, &repeat.model)
+    }
+
+    pub(crate) fn scene_row_model(&self, owner: &Instance, repeat: &Repeat) -> Result<Rc<Model>> {
+        let model = self.resolved_model(owner, &repeat.model)?;
+        if let Model::Records(records) = model.as_ref() {
+            owner
+                .program()
+                .validate_live_record_list_untracked(records)?;
+        }
+        Ok(model)
     }
 
     pub fn render(
@@ -411,6 +446,64 @@ impl RepeatState {
                 mounted: repeat.uses_row_identity,
             },
         )
+    }
+
+    pub(crate) fn scene_delegate_commit(
+        &self,
+        listener: impl Fn(xrack_runtime::SceneDelegateEvent) + 'static,
+    ) -> Option<xrack_runtime::SceneDelegateCommit> {
+        self.rows.scene_delegate_commit(listener)
+    }
+
+    pub(crate) fn scene_handle_at(&self, model: &Model, index: i64) -> i64 {
+        self.rows.resolved_scene_handle_at(model, index)
+    }
+
+    pub(crate) fn scene_handle_item(
+        &self,
+        model: &Model,
+        template: &Element,
+        handle: i64,
+        live_only: bool,
+    ) -> Option<Instance> {
+        let read = |row: &Instance| row.children().get(&template.key).cloned();
+        if live_only {
+            self.rows
+                .with_resolved_live_scene_handle(model, handle, read)
+        } else {
+            self.rows.with_resolved_scene_handle(model, handle, read)
+        }
+        .flatten()
+    }
+
+    pub(crate) fn scene_model(
+        &self,
+        owner: &Instance,
+        template: &Element,
+    ) -> Result<Arc<xrack_runtime::scene3d::SceneModel>> {
+        let repeat = template
+            .repeat
+            .as_ref()
+            .ok_or_else(|| Error::Invalid("missing Repeater3D delegate".into()))?;
+        if repeat.empty {
+            return Ok(Arc::default());
+        }
+        self.rows.try_scene_model(
+            || self.row_model(owner, repeat),
+            |context| Self::allocate_row(owner, template, repeat, context),
+            |row| xrack_runtime::Component::exported_scene3d(row.children().get(&template.key)?),
+        )
+    }
+
+    pub(crate) fn prepare_scene_loader(&self, owner: &Instance, template: &Element) -> Result<()> {
+        let repeat = template
+            .repeat
+            .as_ref()
+            .ok_or_else(|| Error::Invalid("missing Loader3D candidate".into()))?;
+        let model = self.row_model(owner, repeat)?;
+        self.rows.try_prepare_first(model.as_ref(), |context| {
+            Self::allocate_row(owner, template, repeat, context)
+        })
     }
 
     pub(crate) fn prepare_loader(&self, owner: &Instance, template: &Element) -> Result<()> {

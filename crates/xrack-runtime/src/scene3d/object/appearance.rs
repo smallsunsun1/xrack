@@ -1,8 +1,17 @@
 //! Render settings resolved for a scene object.
 
 use super::SceneObject;
+use crate::{Color, scene3d::Mesh3D};
 
 impl SceneObject {
+    pub(crate) fn with_capture_mesh(mut self, mesh: Mesh3D) -> Self {
+        self.mesh = mesh;
+        self.color = Color(0xffffffff);
+        self.styled_blend_centers = None;
+        self.update_styled_blend_centers(false);
+        self
+    }
+
     /// Set the depth-sort offset. Positive values move the sort key farther away.
     pub fn with_depth_bias(mut self, bias: f64) -> Self {
         self.depth_bias = if bias.is_finite() { bias } else { 0.0 };

@@ -70,7 +70,10 @@ fn controls() -> Result<String, Box<dyn std::error::Error>> {
             rendered,
             "<details class=\"control\" id=\"api-{name}\"><summary><code>{name}</code></summary><div class=\"control-body\"><pre><code>{name} {{ … }}</code></pre>"
         )?;
-        if matches!(kind, "SceneView3D" | "MeshLoader3D") {
+        if matches!(
+            kind,
+            "SceneView3D" | "MeshLoader3D" | "Loader3D" | "Repeater3D"
+        ) {
             rendered.push_str("<p><a href=\"#scene3d\">3D 场景入门与可运行示例</a></p>");
         }
         let mut fields = properties
@@ -79,6 +82,7 @@ fn controls() -> Result<String, Box<dyn std::error::Error>> {
                 builtin_property(kind, property)
                     .or_else(|| media_object_read_type(kind, property))
                     .or_else(|| mesh_loader_output_type(kind, property))
+                    .or_else(|| xrack_syntax::builtins::loader_output_type(kind, property))
                     .or_else(|| combo_state_property(kind, property))
                     .or_else(|| {
                         xrack_ir::semantic::navigation_active_property(kind, property)
@@ -96,6 +100,7 @@ fn controls() -> Result<String, Box<dyn std::error::Error>> {
                     escape(property),
                     if media_object_read_type(kind, property).is_some()
                         || mesh_loader_output_type(kind, property).is_some()
+                        || xrack_syntax::builtins::loader_output_type(kind, property).is_some()
                         || property == "acceptable-input"
                         || xrack_ir::semantic::scroll_view_bar_metric(kind, property)
                         || xrack_ir::semantic::scroll_visual_property(kind, property)
@@ -154,14 +159,18 @@ fn controls() -> Result<String, Box<dyn std::error::Error>> {
         if callbacks.peek().is_some() {
             rendered.push_str("<h3>回调</h3><ul>");
             for event in callbacks {
-                let args = event_parameters(kind, event, None, Span::default())
-                    .map(|args| {
-                        args.iter()
-                            .map(|ty| ty.name())
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    })
-                    .unwrap_or_else(|_| "由模型字段类型决定".into());
+                let args = if kind == "Repeater3D" {
+                    "index: int, item: 委托组件句柄".into()
+                } else {
+                    event_parameters(kind, event, None, Span::default())
+                        .map(|args| {
+                            args.iter()
+                                .map(|ty| ty.name())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        })
+                        .unwrap_or_else(|_| "由模型字段类型决定".into())
+                };
                 let result = event_return_type(kind, event)
                     .map(|ty| format!(" → {}", ty.name()))
                     .unwrap_or_default();
@@ -187,6 +196,7 @@ fn controls() -> Result<String, Box<dyn std::error::Error>> {
             .chain(viewport_methods)
             .chain(navigation_move_methods(kind))
             .chain(scene_view_methods(kind))
+            .chain(xrack_syntax::builtins::dynamic_component_methods(kind))
             .chain(xrack_ir::semantic::content_viewport(kind).then_some(&POSITION_CHILD_METHOD))
             .peekable();
         if methods.peek().is_some() {

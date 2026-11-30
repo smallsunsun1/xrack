@@ -1,7 +1,8 @@
 struct Settings {
     depth_mapping: ClipDepthMapping,
-    // Sampling radius and self-shadow bias.
+    // Sampling radius, self-shadow bias, number of samples and dither flag.
     options: vec4<f32>,
+    softening: vec4<f32>,
 }
 
 @group(0) @binding(0) var depth_buffer: texture_depth_2d;
@@ -14,6 +15,14 @@ struct OcclusionSamples {
 }
 
 @group(0) @binding(2) var<storage, read_write> output_samples: OcclusionSamples;
+@group(0) @binding(3) var<storage, read> input_samples: OcclusionSamples;
+
+fn spatial_noise(pixel: vec2<i32>) -> u32 {
+    var hash = u32(pixel.x) * 0x9e3779b9u ^ u32(pixel.y) * 0x85ebca6bu;
+    hash = (hash ^ (hash >> 16u)) * 0x7feb352du;
+    hash = (hash ^ (hash >> 15u)) * 0x846ca68bu;
+    return hash ^ (hash >> 16u);
+}
 
 fn orthographic() -> bool {
     return settings.depth_mapping.distances.z > 0.5;
@@ -60,12 +69,20 @@ fn evaluate(pixel: vec2<i32>, size: vec2<i32>) -> vec2<f32> {
         pixel_radius = radius * vec2<f32>(length(dx), length(dy)) * vec2<f32>(size) * (0.5 / clip.w);
     }
     let extent = clamp(pixel_radius, vec2<f32>(1.0), vec2<f32>(64.0));
-    // A small deterministic spiral covers the disk with a fixed sample cost.
-    let angle = f32((u32(pixel.x) * 13u + u32(pixel.y) * 7u) & 7u) * 0.7853982;
+    // Keep the original spiral when dithering is disabled. The optional
+    // per-pixel phase is static, so cached views do not shimmer.
+    var angle = f32((u32(pixel.x) * 13u + u32(pixel.y) * 7u) & 7u) * 0.7853982;
+    var phase = 0.5;
+    if settings.options.w > 0.0 {
+        let noise = spatial_noise(pixel);
+        angle = f32(noise >> 8u) * (6.28318531 / 16777216.0);
+        phase = (f32(noise & 255u) + 0.5) / 256.0;
+    }
+    let samples = u32(settings.options.z);
     var obscurance = 0.0;
-    for (var i = 0u; i < 16u; i += 1u) {
+    for (var i = 0u; i < samples; i += 1u) {
         let theta = angle + f32(i) * 2.3999632;
-        let r = (0.22 + 0.78 * (f32(i) + 0.5) / 16.0) * extent;
+        let r = (0.22 + 0.78 * (f32(i) + phase) / f32(samples)) * extent;
         let step = vec2<i32>(round(vec2<f32>(cos(theta), sin(theta)) * r));
         let at = pixel + step;
         if all(step == vec2<i32>(0)) || any(at < vec2<i32>(0)) || any(at >= size) {
@@ -85,7 +102,7 @@ fn evaluate(pixel: vec2<i32>, size: vec2<i32>) -> vec2<f32> {
         let falloff = 1.0 - length_squared;
         obscurance += hemisphere * falloff * falloff;
     }
-    return vec2<f32>(clamp(obscurance * (3.0 / 16.0), 0.0, 1.0), center.z);
+    return vec2<f32>(clamp(obscurance * (3.0 / f32(samples)), 0.0, 1.0), center.z);
 }
 
 @compute @workgroup_size(8, 8)
@@ -98,4 +115,45 @@ fn compute(@builtin(global_invocation_id) id: vec3<u32>) {
         output_samples.size = size;
     }
     output_samples.samples[id.y * size.x + id.x] = evaluate(vec2<i32>(id.xy), vec2<i32>(size));
+}
+
+@compute @workgroup_size(8, 8)
+fn soften(@builtin(global_invocation_id) id: vec3<u32>) {
+    let size = input_samples.size;
+    if any(id.xy >= size) {
+        return;
+    }
+    if all(id.xy == vec2<u32>(0u)) {
+        output_samples.size = size;
+    }
+    let index = id.y * size.x + id.x;
+    let center = input_samples.samples[index];
+    if center.y <= 0.0 {
+        output_samples.samples[index] = center;
+        return;
+    }
+    let amount = settings.softening.x;
+    let support = 1.5 + 1.5 * amount;
+    let radius = i32(ceil(support)) - 1;
+    let tolerance = max(settings.options.x * 0.22, center.y * 0.003);
+    var sum = 0.0;
+    var weights = 0.0;
+    for (var y = -radius; y <= radius; y += 1) {
+        for (var x = -radius; x <= radius; x += 1) {
+            let tap = vec2<i32>(id.xy) + vec2<i32>(x, y);
+            if any(tap < vec2<i32>(0)) || any(vec2<u32>(tap) >= size) {
+                continue;
+            }
+            let sample = input_samples.samples[u32(tap.y) * size.x + u32(tap.x)];
+            if sample.y <= 0.0 {
+                continue;
+            }
+            let depth_weight = 1.0 - smoothstep(0.0, tolerance, abs(sample.y - center.y));
+            let kernel = (support - f32(abs(x))) * (support - f32(abs(y)));
+            let weight = kernel * depth_weight;
+            sum += sample.x * weight;
+            weights += weight;
+        }
+    }
+    output_samples.samples[index] = vec2<f32>(mix(center.x, sum / weights, amount), center.y);
 }

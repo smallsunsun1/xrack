@@ -266,6 +266,7 @@ crate.annotation(
         "//bazel:femtovg_xrack_zzzzzzzzzzzzzzz_rounded_glyph_runs.patch",
         "//bazel:femtovg_xrack_zzzzzzzzzzzzzzzz_rounded_image_tiles.patch",
         "//bazel:femtovg_xrack_zzzzzzzzzzzzzzzzz_selection_advances.patch",
+        "//bazel:femtovg_xrack_zzzzzzzzzzzzzzzzzz_deferred_fonts.patch",
     ],
 )
 

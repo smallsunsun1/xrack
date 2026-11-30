@@ -37,10 +37,10 @@ fn with_row_source_watch<T>(render: impl FnOnce(&ReadWatch) -> T) -> T {
 
 /// Sample an ordinary repeat's model once, then reject writes to that model source during rendering.
 #[doc(hidden)]
-pub fn try_render_rows_from_source<M, E>(
+pub fn try_render_rows_from_source<M, T, E>(
     source: impl FnOnce() -> Result<M, E>,
-    render: impl FnOnce(M) -> Result<Vec<Node>, E>,
-) -> Result<Vec<Node>, E> {
+    render: impl FnOnce(M) -> Result<Vec<T>, E>,
+) -> Result<Vec<T>, E> {
     with_row_source_watch(|watch| {
         let model = source()?;
         watch.clear_changes();
@@ -51,12 +51,12 @@ pub fn try_render_rows_from_source<M, E>(
 }
 
 /// Stop before another lookup if rendering changed the order or an already sampled item.
-pub(crate) fn try_render_stable_rows<M: ListModel, E>(
+pub(crate) fn try_render_stable_rows<M: ListModel, T, E>(
     model: &M,
     stamp: (u64, u64),
     indices: impl IntoIterator<Item = usize>,
-    mut render: impl FnMut(usize) -> Result<Node, E>,
-) -> Result<Vec<Node>, E> {
+    mut render: impl FnMut(usize) -> Result<T, E>,
+) -> Result<Vec<T>, E> {
     let watch = ROW_SOURCE_WATCH.with(|slot| {
         let watch = slot.take();
         slot.set(watch.clone());
@@ -1210,6 +1210,14 @@ pub trait ListModel {
         }
     }
     fn row_key(&self, row: usize) -> RowKey;
+    /// Returns the affine placement for a spatial delegate when this model provides one.
+    #[doc(hidden)]
+    fn scene_instance_placement(
+        &self,
+        _row: usize,
+    ) -> Option<crate::scene3d::SceneInstancePlacement> {
+        None
+    }
     /// Read a key after the caller has tracked the model's structure.
     #[doc(hidden)]
     fn row_key_untracked(&self, row: usize) -> RowKey {

@@ -33,7 +33,7 @@ impl PartialEq for CaptureMaterial {
 }
 
 impl CaptureMaterial {
-    pub(crate) fn new(style: SceneMaterial) -> Arc<Self> {
+    pub fn new(style: SceneMaterial) -> Arc<Self> {
         let replacement = Arc::from([style.prepare(&default_mesh_material())]);
         Arc::new(Self {
             style,

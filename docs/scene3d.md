@@ -65,15 +65,33 @@ export component BoxDemo inherits Window {
 | 基础图元与拾取 | [primitive_meshes.xr](../examples/puzzle3d/primitive_meshes.xr) | `play_primitive_meshes` |
 | 随场景节点移动的坐标轴与三面网格 | [axis_grid.xr](../examples/puzzle3d/axis_grid.xr) | `play_axis_grid` |
 | 本地模型加载与点击拾取 | [declarative_mesh.xr](../examples/puzzle3d/declarative_mesh.xr) | `play_declarative_mesh` |
+| 按需加载完整 3D 子场景并查看单个挂载实例 | [loader3d.xr](../examples/puzzle3d/loader3d.xr) | `play_loader3d` |
+| 从 GPU 实例表派生可独立交互的 3D 委托 | [instance_repeater.xr](../examples/puzzle3d/instance_repeater.xr) | `play_instance_repeater` |
+| 实例化、重排和按稳定节点引用选取 3D 委托 | [repeater3d.xr](../examples/puzzle3d/repeater3d.xr) | `play_repeater3d` |
 | 按相机距离切换整棵子树 | [subtree_lod.xr](../examples/puzzle3d/subtree_lod.xr) | `play_subtree_lod` |
+| 给子树 LOD 指定参考相机和淡变宽度 | [subtree_lod_camera.xr](../examples/puzzle3d/subtree_lod_camera.xr) | `play_subtree_lod_camera` |
 | 子树 LOD 的声明式和导入灯光 | [subtree_lod_lights.xr](../examples/puzzle3d/subtree_lod_lights.xr) | `play_subtree_lod_lights` |
 | 子树 LOD 的粒子、跟随发射与力场 | [subtree_lod_particles.xr](../examples/puzzle3d/subtree_lod_particles.xr) | `play_subtree_lod_particles` |
 | 跟随节点和视口 LOD 的体积雾 | [subtree_lod_fog.xr](../examples/puzzle3d/subtree_lod_fog.xr) | `play_subtree_lod_fog` |
+| 跟随节点和视口 LOD 的反射探针 | [subtree_lod_probes.xr](../examples/puzzle3d/subtree_lod_probes.xr) | `play_subtree_lod_probes` |
+| 独立设置反射探针的清屏色与天空盒 | [probe_background.xr](../examples/puzzle3d/probe_background.xr) | `play_probe_background` |
+| 原尺寸 KTX2 天空盒与独立 IBL | [skybox.xr](../examples/puzzle3d/skybox.xr) | `play_skybox` |
+| KTX2 与六张独立面图驱动的反射探针 | [reflection_cubemap.xr](../examples/puzzle3d/reflection_cubemap.xr) | `play_reflection_cubemap` |
 | 2D / 3D 叠层 | [window_layers.xr](../examples/puzzle3d/window_layers.xr) | `play_window_layers` |
 | 视口输出作为纹理 | [viewport_texture.xr](../examples/puzzle3d/viewport_texture.xr) | `play_viewport_texture` |
 | 每个材质独立的 HDR 环境探针 | [material_probe.xr](../examples/puzzle3d/material_probe.xr) | `play_material_probe` |
 | 自定义 WGSL 材质 | [material_shader.xr](../examples/puzzle3d/material_shader.xr) | `play_material_shader` |
+| 同一捕获中的有序绘制阶段 | [capture_subpasses.xr](../examples/puzzle3d/capture_subpasses.xr) | `play_capture_subpasses` |
+| 递归选取场景分支并复用几何绘制模板描边 | [capture_model_outline.xr](../examples/puzzle3d/capture_model_outline.xr) | `play_capture_model_outline` |
+| 按稳定引用分流主视口模型并共享捕获深度 | [capture_model_outline.xr](../examples/puzzle3d/capture_model_outline.xr) | `play_capture_model_outline -- --route` |
+| 在原生扩展中接管模型并合成捕获附件 | [play_capture_model_outline.rs](../examples/puzzle3d/play_capture_model_outline.rs) | `play_capture_model_outline -- --native-route` |
+| 复用主通道的网格、实例和形变进行原生重绘 | [play_capture_model_outline.rs](../examples/puzzle3d/play_capture_model_outline.rs) | `play_capture_model_outline -- --native-redraw` |
+| 给原生网格重绘指定替换材质 | [play_capture_model_outline.rs](../examples/puzzle3d/play_capture_model_outline.rs) | `play_capture_model_outline -- --native-material` |
+| 原生扩展用副相机重绘并合并颜色和几何附件 | [native_capture_replay.xr](../examples/puzzle3d/native_capture_replay.xr) | `play_capture_model_outline -- --native-capture` |
+| 命名数据附件的混合与通道写入 | [capture_attachment_blends.xr](../examples/puzzle3d/capture_attachment_blends.xr) | `play_capture_attachment_blends` |
 | 命名渲染捕获 | [scene_capture.xr](../examples/puzzle3d/scene_capture.xr) | `play_scene_capture` |
+| 屏幕空间间接光和第二次漫反射 | [screen_indirect.xr](../examples/puzzle3d/screen_indirect.xr) | `play_screen_indirect` |
+| 环境遮蔽、采样档位和深度引导柔化 | [occlusion.xr](../examples/puzzle3d/occlusion.xr) | `play_occlusion` |
 | 光照贴图 | [lightmaps.xr](../examples/puzzle3d/lightmaps.xr) | `play_lightmaps` |
 | 刚体关节 | [physics_joints.xr](../examples/puzzle3d/physics_joints.xr) | `play_physics_joints` |
 | 随场景节点变化的立体声音效 | [sound_effect.xr](../examples/sound_effect/sound_effect.xr) | `bazel run --config=media //examples/sound_effect -- --spatial` |

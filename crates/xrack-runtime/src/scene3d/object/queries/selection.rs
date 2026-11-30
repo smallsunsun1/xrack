@@ -2,7 +2,7 @@
 
 use nalgebra::Vector3;
 
-use super::SceneObject;
+use super::super::SceneObject;
 use crate::scene3d::{Mesh3D, MeshCullMode, MeshMaterial, SceneCamera, visibility::Frustum};
 
 impl SceneObject {
@@ -24,7 +24,7 @@ impl SceneObject {
         if planes == 0 && !test_faces {
             return true;
         }
-        let pose = self.pick_pose();
+        let pose = self.vertex_deformation();
         let intersects = |vertex, material: Option<&MeshMaterial>, planes| {
             if material.is_some_and(|material| !material.is_visible()) {
                 return false;

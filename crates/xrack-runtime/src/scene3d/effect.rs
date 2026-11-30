@@ -268,6 +268,157 @@ impl CaptureAugment {
     }
 }
 
+/// A model selection and local uniform scale for one draw stage.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CaptureModels(Option<Arc<CaptureModelSettings>>);
+
+#[derive(Debug, PartialEq)]
+struct CaptureModelSettings {
+    include: Vec<String>,
+    exclude: Vec<String>,
+    recursive: bool,
+    scale: f32,
+}
+
+impl CaptureModels {
+    #[doc(hidden)]
+    pub fn new(include: Vec<String>, exclude: Vec<String>, recursive: bool, scale: f64) -> Self {
+        let ordered = |mut names: Vec<String>| {
+            names.sort_unstable();
+            names.dedup();
+            names
+        };
+        let (include, exclude) = (ordered(include), ordered(exclude));
+        let scale = if (0.0001..=200.0).contains(&scale) {
+            scale as f32
+        } else {
+            1.0
+        };
+        let has_names = !include.is_empty() || !exclude.is_empty();
+        if !has_names && scale == 1.0 {
+            return Self::default();
+        }
+        Self(Some(Arc::new(CaptureModelSettings {
+            include,
+            exclude,
+            recursive: recursive && has_names,
+            scale,
+        })))
+    }
+
+    pub fn is_default(&self) -> bool {
+        self.0.is_none()
+    }
+
+    pub(crate) fn includes(
+        &self,
+        id: Option<&str>,
+        resolved_include: bool,
+        resolved_exclude: bool,
+    ) -> bool {
+        self.0.as_deref().is_none_or(|models| {
+            let has = |list: &[String]| {
+                id.is_some_and(|id| list.binary_search_by(|name| name.as_str().cmp(id)).is_ok())
+            };
+            (models.include.is_empty() || resolved_include || has(&models.include))
+                && !resolved_exclude
+                && !has(&models.exclude)
+        })
+    }
+
+    pub(crate) fn roots(&self) -> (&[String], &[String], bool) {
+        self.0.as_deref().map_or((&[], &[], false), |models| {
+            (&models.include, &models.exclude, models.recursive)
+        })
+    }
+
+    pub fn includes_particles(&self) -> bool {
+        self.0
+            .as_deref()
+            .is_none_or(|models| models.include.is_empty())
+    }
+
+    pub(crate) fn scale(&self) -> f32 {
+        self.0.as_deref().map_or(1.0, |models| models.scale)
+    }
+
+    fn from_record(record: &crate::RecordValue, scale: f64) -> Self {
+        let strings = |key| match record.field(key) {
+            Some(Value::StringList(names)) => names.clone(),
+            Some(Value::StringModel(names)) => names.clone().into_snapshot(),
+            _ => Vec::new(),
+        };
+        let recursive = record.field("recursive") == Some(&Value::Bool(true));
+        Self::new(strings("include"), strings("exclude"), recursive, scale)
+    }
+
+    fn from_row(row: &crate::RecordValue) -> Option<Self> {
+        let Some(Value::Record(record)) = row.field("models") else {
+            return None;
+        };
+        let scale = match record.field("scale") {
+            Some(Value::Float(value)) => *value,
+            _ => 1.0,
+        };
+        Some(Self::from_record(record, scale))
+    }
+
+    #[doc(hidden)]
+    pub fn from_view_record(record: &crate::RecordValue) -> Self {
+        Self::from_record(record, 1.0)
+    }
+}
+
+#[doc(hidden)]
+pub fn viewport_models(view: &crate::Node) -> Option<&CaptureModels> {
+    match view.properties.get("render-models") {
+        Some(Value::SceneRenderModels(models)) => Some(models),
+        _ => None,
+    }
+}
+
+/// An additional draw stage using its parent capture's attachments and projection.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CaptureSubpass {
+    pub layers: Option<i64>,
+    pub renderables: CaptureRenderables,
+    pub pipeline_state: CapturePipelineState,
+    pub attachment_blends: Arc<[CaptureAttachmentBlend]>,
+    pub models: Option<CaptureModels>,
+    pub override_material: Option<Arc<crate::scene3d::CaptureMaterial>>,
+}
+
+impl CaptureSubpass {
+    pub fn new(
+        layers: Option<i64>,
+        renderables: &str,
+        pipeline_state: CapturePipelineState,
+        attachment_blends: Arc<[CaptureAttachmentBlend]>,
+        models: Option<CaptureModels>,
+        override_material: Option<crate::scene3d::SceneMaterial>,
+    ) -> Self {
+        Self {
+            layers,
+            renderables: CaptureRenderables::parse(renderables),
+            pipeline_state,
+            attachment_blends,
+            models,
+            override_material: override_material.map(crate::scene3d::CaptureMaterial::new),
+        }
+    }
+}
+
+#[doc(hidden)]
+pub fn model_capture_subpasses<T: Clone>(
+    model: crate::VecModel<T>,
+    mut project: impl FnMut(T) -> Option<CaptureSubpass>,
+) -> Arc<[CaptureSubpass]> {
+    model
+        .into_rows(32)
+        .filter_map(|row| project(row?))
+        .collect()
+}
+
 /// A scene-linear color target rendered from a viewport's scene.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Capture {
@@ -283,12 +434,15 @@ pub struct Capture {
     pub stencil_clear: u8,
     pub inputs: CaptureInputs,
     pub renderables: CaptureRenderables,
+    pub models: CaptureModels,
+    pub subpasses: Arc<[CaptureSubpass]>,
     pub override_material: Option<Arc<crate::scene3d::CaptureMaterial>>,
     pub augment: Option<CaptureAugment>,
     pub effects: Option<Arc<Chain>>,
     pub render_extensions: Arc<[String]>,
     pub render_extension_revision: i64,
     pub pipeline_state: CapturePipelineState,
+    pub attachment_blends: Arc<[CaptureAttachmentBlend]>,
     pub raster: CaptureRasterSettings,
 }
 
@@ -309,6 +463,8 @@ pub struct CaptureDefinition<'a> {
     pub depth_source: &'a str,
     pub stencil_source: &'a str,
     pub renderables: &'a str,
+    pub models: CaptureModels,
+    pub subpasses: Arc<[CaptureSubpass]>,
     pub override_material: Option<crate::scene3d::SceneMaterial>,
     pub augment_shader: Option<Arc<str>>,
     pub augment_parameters: Vector3D,
@@ -317,6 +473,7 @@ pub struct CaptureDefinition<'a> {
     pub render_extensions: Arc<[String]>,
     pub render_extension_revision: i64,
     pub pipeline_state: CapturePipelineState,
+    pub attachment_blends: Arc<[CaptureAttachmentBlend]>,
     pub raster: CaptureRasterSettings,
 }
 
@@ -346,6 +503,8 @@ impl CaptureDefinition<'_> {
                         self.stencil_source,
                     ),
                     renderables: CaptureRenderables::parse(self.renderables),
+                    models: self.models,
+                    subpasses: self.subpasses,
                     override_material: self
                         .override_material
                         .map(crate::scene3d::CaptureMaterial::new),
@@ -361,6 +520,7 @@ impl CaptureDefinition<'_> {
                     render_extensions: self.render_extensions,
                     render_extension_revision: self.render_extension_revision,
                     pipeline_state: self.pipeline_state,
+                    attachment_blends: self.attachment_blends,
                     raster: self.raster,
                 },
             )
@@ -799,6 +959,52 @@ impl CaptureTargetBlend {
     }
 }
 
+/// A named auxiliary color target's fixed blend function and write mask.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct CaptureAttachmentBlend {
+    pub attachment: CaptureAttachment,
+    pub blend: CaptureBlend,
+    pub write_mask: u8,
+}
+
+impl CaptureAttachmentBlend {
+    pub fn new(attachment: &str, target: CaptureTargetBlend) -> Option<Self> {
+        let attachment = CaptureAttachment::from_texture_name(attachment)?;
+        if matches!(
+            attachment,
+            CaptureAttachment::Color | CaptureAttachment::Depth | CaptureAttachment::Stencil
+        ) {
+            return None;
+        }
+        Some(Self {
+            attachment,
+            blend: target.blend,
+            write_mask: target.write_mask,
+        })
+    }
+
+    pub fn blending(self) -> bool {
+        self.blend != CaptureBlend::Replace && self.write_mask != 0
+    }
+
+    pub fn uses_constant(self) -> bool {
+        matches!(self.blend, CaptureBlend::Custom { color, alpha } if color.uses_constant() || alpha.uses_constant())
+            && self.write_mask != 0
+    }
+}
+
+#[doc(hidden)]
+pub fn model_attachment_blends<T: Clone>(
+    model: crate::VecModel<T>,
+    mut project: impl FnMut(T) -> Option<CaptureAttachmentBlend>,
+) -> Arc<[CaptureAttachmentBlend]> {
+    let mut attachments = [None; CaptureAttachment::ALL.len()];
+    for value in model.into_rows(32).filter_map(|row| project(row?)) {
+        attachments[value.attachment.index()] = Some(value);
+    }
+    attachments.into_iter().flatten().collect()
+}
+
 impl CapturePipelineState {
     pub fn new(
         depth_test: Option<bool>,
@@ -845,12 +1051,19 @@ impl CapturePipelineState {
         self
     }
 
+    pub fn with_blend_constant(mut self, constant: Option<Color>) -> Self {
+        self.blend_constant = constant.or(self.blend_constant);
+        self
+    }
+
     pub fn with_polygon_mode(mut self, mode: &str) -> Self {
         self.wireframe = mode == "line";
         self
     }
 
-    fn from_record(record: &crate::RecordValue) -> (Self, CaptureRasterSettings) {
+    fn from_record(
+        record: &crate::RecordValue,
+    ) -> (Self, CaptureRasterSettings, Arc<[CaptureAttachmentBlend]>) {
         let boolean = |field| match record.field(field) {
             Some(Value::Bool(value)) => Some(*value),
             _ => None,
@@ -885,10 +1098,28 @@ impl CapturePipelineState {
                 Some(Value::Record(target)) => CaptureTargetBlend::from_record(target),
                 _ => None,
             })
+            .with_blend_constant(match record.field("blend-constant") {
+                Some(Value::Color(constant)) => Some(*constant),
+                _ => None,
+            })
             .with_polygon_mode(text("polygon-mode")),
             CaptureRasterSettings {
                 viewport: rect("viewport"),
                 scissor: rect("scissor"),
+            },
+            match record.field("target-blends") {
+                Some(Value::RecordList(records)) => {
+                    model_attachment_blends(records.model().clone(), |row| {
+                        let Value::String(attachment) = row.field("attachment")? else {
+                            return None;
+                        };
+                        CaptureAttachmentBlend::new(
+                            attachment,
+                            CaptureTargetBlend::from_record(&row)?,
+                        )
+                    })
+                }
+                _ => Arc::default(),
             },
         )
     }
@@ -1006,12 +1237,13 @@ impl SceneScissor {
 pub type Captures = BTreeMap<String, Capture>;
 
 pub fn model_captures<T: Clone>(
-    model: &VecModel<T>,
+    model: VecModel<T>,
     project: impl Fn(T) -> Option<(String, Capture)>,
 ) -> Arc<Captures> {
     Arc::new(
-        (0..model.len())
-            .filter_map(|index| project(model.row(index)?))
+        model
+            .into_rows(usize::MAX)
+            .filter_map(|row| project(row?))
             .collect(),
     )
 }
@@ -1022,8 +1254,8 @@ pub fn record_captures(
     shaders: impl Fn(&str) -> Option<Arc<str>>,
     probes: impl Fn(&str) -> Option<Arc<crate::scene3d::EnvironmentProbe>>,
 ) -> Arc<Captures> {
-    model_captures(model.model(), |row| {
-        let (pipeline_state, raster) = match row.field("pipeline-state") {
+    model_captures(model.model().clone(), |row| {
+        let (pipeline_state, raster, attachment_blends) = match row.field("pipeline-state") {
             Some(Value::Record(state)) => CapturePipelineState::from_record(state),
             _ => Default::default(),
         };
@@ -1064,6 +1296,45 @@ pub fn record_captures(
             depth_source: text("depth-source"),
             stencil_source: text("stencil-source"),
             renderables: text("renderables"),
+            models: CaptureModels::from_row(&row).unwrap_or_default(),
+            subpasses: match row.field("subpasses") {
+                Some(Value::RecordList(subpasses)) => {
+                    model_capture_subpasses(subpasses.model().clone(), |pass| {
+                        if pass.field("enabled") == Some(&Value::Bool(false)) {
+                            return None;
+                        }
+                        let layers = match pass.field("layers") {
+                            Some(Value::Int(layers)) => Some(*layers),
+                            _ => None,
+                        };
+                        let renderables = match pass.field("renderables") {
+                            Some(Value::String(renderables)) => renderables,
+                            _ => "",
+                        };
+                        let (state, _, target_blends) = match pass.field("pipeline-state") {
+                            Some(Value::Record(state)) => CapturePipelineState::from_record(state),
+                            _ => Default::default(),
+                        };
+                        let material = match pass.field("override-material") {
+                            Some(Value::Record(material)) => {
+                                crate::scene3d::SceneMaterial::from_record(
+                                    material, &textures, &shaders, &probes,
+                                )
+                            }
+                            _ => None,
+                        };
+                        Some(CaptureSubpass::new(
+                            layers,
+                            renderables,
+                            state,
+                            target_blends,
+                            CaptureModels::from_row(&pass),
+                            material,
+                        ))
+                    })
+                }
+                _ => Arc::default(),
+            },
             override_material: match row.field("override-material") {
                 Some(Value::Record(material)) => crate::scene3d::SceneMaterial::from_record(
                     material, &textures, &shaders, &probes,
@@ -1097,6 +1368,7 @@ pub fn record_captures(
                 _ => 0,
             },
             pipeline_state,
+            attachment_blends,
             raster,
         }
         .prepare()
@@ -1571,24 +1843,26 @@ impl Chain {
 }
 
 pub fn model_passes<T: Clone>(
-    model: &VecModel<T>,
+    model: VecModel<T>,
     project: impl Fn(T) -> Option<Pass>,
 ) -> Arc<Chain> {
     Arc::new(Chain::new(
-        (0..model.len())
-            .filter_map(|index| project(model.row(index)?))
+        model
+            .into_rows(usize::MAX)
+            .filter_map(|row| project(row?))
             .collect(),
     ))
 }
 
 pub fn model_buffer_inputs<T: Clone>(
-    model: &VecModel<T>,
+    model: VecModel<T>,
     limit: usize,
     input: impl Fn(T) -> BufferInput,
 ) -> Vec<BufferInput> {
-    (0..model.len().min(limit))
-        .map(|index| {
-            model.row(index).map_or_else(
+    model
+        .into_rows(limit)
+        .map(|row| {
+            row.map_or_else(
                 || BufferInput {
                     source: BufferInputSource::Unavailable,
                     sampling: BufferSampling::DEFAULT,
@@ -1644,7 +1918,7 @@ fn record_inputs(
     resolve: &impl Fn(&str) -> Option<TextureAsset3D>,
     preload: bool,
 ) -> Vec<BufferInput> {
-    model_buffer_inputs(buffers.model(), limit, |item| {
+    model_buffer_inputs(buffers.model().clone(), limit, |item| {
         let text = |field| match item.field(field) {
             Some(Value::String(value)) => value.as_str(),
             _ => "",
@@ -1691,7 +1965,7 @@ pub fn record_passes(
     model: &RecordList,
     resolve: impl Fn(&str) -> Option<TextureAsset3D>,
 ) -> Arc<Chain> {
-    model_passes(model.model(), |row| {
+    model_passes(model.model().clone(), |row| {
         let Value::String(source) = row.field("shader")? else {
             return None;
         };

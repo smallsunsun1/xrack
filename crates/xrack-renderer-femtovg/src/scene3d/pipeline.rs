@@ -18,15 +18,16 @@ use xrack_runtime::{
         VALIDATION_TEXTURES, VERTEX_APPLICATION, capture_augment_parts,
     },
     scene_effect::{
-        CAPTURE_DEPTH_READ, CAPTURE_POSITION, CaptureAttachment, CaptureBlend,
-        CaptureBlendComponent, CaptureBlendFactor, CaptureBlendOp, CaptureDepthCompare,
-        CapturePipelineState, CaptureRenderables, CaptureStencilOp, MATERIAL_DATA_ATTACHMENTS,
-        ShaderTextureKinds, write_volume_interface,
+        CAPTURE_DEPTH_READ, CAPTURE_POSITION, CaptureAttachment, CaptureAttachmentBlend,
+        CaptureBlend, CaptureBlendComponent, CaptureBlendFactor, CaptureBlendOp,
+        CaptureDepthCompare, CapturePipelineState, CaptureRenderables, CaptureStencilOp,
+        MATERIAL_DATA_ATTACHMENTS, ShaderTextureKinds, write_volume_interface,
     },
     scene3d::{MeshBlendMode, MeshCullMode, MeshDepthDraw, MeshTopology, MeshVertex},
 };
 
 use super::deform::{Deformation, DeformationLayouts, SKIN_LAYOUT, shader_source};
+use super::multisampling::SampleCount;
 use super::transparency::{ACCUMULATION, REVEALAGE};
 use super::volumetric_fog::FogMode;
 use super::wireframe::{self, RasterMode};
@@ -53,6 +54,7 @@ pub(super) enum BinormalSource {
 pub(super) struct Surface {
     pub wide_points: bool,
     pub wide_lines: bool,
+    pub replace_instance_rgb: bool,
     pub unlit_primitive: bool,
     pub topology: MeshTopology,
     pub blend: bool,
@@ -396,11 +398,12 @@ impl GeometryOutput {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct ColorOutput {
+pub(super) struct ColorOutput<'a> {
+    pub attachment_blends: Option<&'a Arc<[CaptureAttachmentBlend]>>,
     pub hdr: bool,
     pub format_override: Option<wgpu::TextureFormat>,
     pub encode_srgb: bool,
-    pub multisampling: bool,
+    pub sample_count: SampleCount,
     pub pass: ColorPass,
     pub renderables: CaptureRenderables,
     pub pipeline_state: CapturePipelineState,
@@ -420,7 +423,7 @@ pub(super) struct ColorOutput {
     pub fog: FogMode,
 }
 
-impl ColorOutput {
+impl ColorOutput<'_> {
     pub(super) fn writes_material_data(self) -> bool {
         self.capture_geometry
             .is_some_and(|geometry| geometry.data_formats().iter().any(Option::is_some))
@@ -463,7 +466,11 @@ impl ColorOutput {
     }
 
     pub(super) fn samples(self) -> u32 {
-        if self.multisampling { 4 } else { 1 }
+        self.sample_count.get()
+    }
+
+    pub(super) fn multisampling(self) -> bool {
+        self.sample_count.multisampled()
     }
 
     fn multisample_state(self) -> wgpu::MultisampleState {
@@ -516,13 +523,13 @@ pub(super) struct Pipelines {
     variants: [[Option<wgpu::RenderPipeline>; 64]; 24],
     weighted: [[Option<wgpu::RenderPipeline>; 32]; 24],
     skybox: [Option<wgpu::RenderPipeline>; 48 * FogMode::COUNT],
-    skybox_formats: HashMap<(usize, wgpu::TextureFormat, bool), wgpu::RenderPipeline>,
+    skybox_formats: HashMap<(usize, wgpu::TextureFormat, bool, SampleCount), wgpu::RenderPipeline>,
     specialized: HashMap<VariantKey, wgpu::RenderPipeline>,
     custom: CustomMaterials,
 }
 
 type VariantKey = (
-    usize,
+    (usize, SampleCount),
     usize,
     bool,
     bool,
@@ -541,7 +548,7 @@ type VariantKey = (
         bool,
         bool,
         Option<GeometryOutput>,
-        CapturePipelineState,
+        (CapturePipelineState, Option<Arc<[CaptureAttachmentBlend]>>),
         bool,
         RasterMode,
         Option<wgpu::TextureFormat>,
@@ -553,6 +560,7 @@ type VariantKey = (
             bool,
             BinormalSource,
             MeshTopology,
+            bool,
             bool,
             bool,
             bool,
@@ -1341,7 +1349,7 @@ impl Pipelines {
     ) -> &wgpu::RenderPipeline {
         output.raster = output.raster.for_topology(surface.topology);
         let coated = usize::from(surface.clearcoat);
-        let mode = usize::from(output.multisampling)
+        let mode = usize::from(output.multisampling())
             + 2 * coated
             + 4 * surface.volume as usize
             + 12 * usize::from(output.reverse_winding);
@@ -1388,13 +1396,13 @@ impl Pipelines {
         let globals = globals_layout(
             &self.globals,
             &self.augment_globals,
-            self.linked_globals[usize::from(output.multisampling)].as_ref(),
+            self.linked_globals[usize::from(output.multisampling())].as_ref(),
             augment_slots,
             linked,
         );
         let wireframe = output.raster == RasterMode::ShaderLine;
         let linked_samples =
-            linked.then(|| LinkedSamples::from_multisampling(output.multisampling));
+            linked.then(|| LinkedSamples::from_multisampling(output.multisampling()));
         let line_mode = surface.wide_lines.then_some(deformation);
         let shader = if let Some(line_mode) = line_mode {
             let binormals = surface.binormals != BinormalSource::Derived;
@@ -1529,22 +1537,65 @@ impl Pipelines {
                 blend: state.blend.map_or(default_blend, override_blend),
                 write_mask: color_writes(state),
             };
-            let geometry_targets = output
-                .capture_geometry
-                .map(|geometry| geometry.geometry_targets(wgpu::ColorWrites::ALL));
-            let data_targets = output.capture_geometry.and_then(|geometry| {
-                matches!(geometry, GeometryOutput::Data(_))
-                    .then(|| geometry.data_targets(wgpu::ColorWrites::ALL))
+            let apply_blend =
+                |attachment: CaptureAttachment, target: &mut Option<wgpu::ColorTargetState>| {
+                    if let Some(target) = target
+                        && let Some(blend) = output.attachment_blends.and_then(|blends| {
+                            blends.iter().find(|blend| blend.attachment == attachment)
+                        })
+                    {
+                        target.write_mask =
+                            wgpu::ColorWrites::from_bits_truncate(u32::from(blend.write_mask));
+                        target.blend = blend
+                            .blending()
+                            .then(|| override_blend(blend.blend))
+                            .flatten();
+                    }
+                };
+            let geometry_targets = output.capture_geometry.map(|geometry| {
+                let mut targets = geometry.geometry_targets(wgpu::ColorWrites::ALL);
+                for (attachment, target) in NAMED_GEOMETRY_ATTACHMENTS.into_iter().zip(&mut targets)
+                {
+                    apply_blend(attachment, target);
+                }
+                targets
+            });
+            let data_targets = output.capture_geometry.map(|geometry| {
+                let mut targets = geometry.data_targets(wgpu::ColorWrites::ALL);
+                for (attachment, target) in MATERIAL_DATA_ATTACHMENTS.into_iter().zip(&mut targets)
+                {
+                    apply_blend(attachment, target);
+                }
+                targets
             });
             let combined = output
                 .capture_geometry
                 .is_some_and(GeometryOutput::combined);
-            let combined_targets = output.capture_geometry.and_then(|geometry| {
-                geometry.combined_targets(color.clone(), wgpu::ColorWrites::ALL)
+            let combined_targets = combined.then(|| {
+                let [normal, base, emissive, depth] =
+                    geometry_targets.clone().unwrap_or([None, None, None, None]);
+                let [data0, data1, data2] = data_targets.clone().unwrap_or([None, None, None]);
+                let targets = [
+                    normal,
+                    base,
+                    emissive,
+                    depth,
+                    Some(color.clone()),
+                    data0,
+                    data1,
+                    data2,
+                ];
+                let len = targets
+                    .iter()
+                    .rposition(Option::is_some)
+                    .map_or(0, |index| index + 1);
+                (targets, len)
             });
+            let data_targets = data_targets
+                .filter(|_| matches!(output.capture_geometry, Some(GeometryOutput::Data(_))));
             let ordinary = [Some(color)];
             let reflection_targets =
-                surface_targets(output.multisampling, output.screen_indirect_light);
+                surface_targets(output.multisampling(), output.screen_indirect_light);
             let volume = f64::from(u8::from(surface.volume != VolumeMode::Off));
             let dispersion = f64::from(u8::from(surface.volume == VolumeMode::Dispersion));
             let constants = [
@@ -1656,7 +1707,7 @@ impl Pipelines {
                 ),
                 (
                     "PACK_REFLECTION_ATTRIBUTES",
-                    f64::from(u8::from(output.multisampling)),
+                    f64::from(u8::from(output.multisampling())),
                 ),
                 (
                     "SCREEN_REFLECTIONS",
@@ -1715,6 +1766,10 @@ impl Pipelines {
                     compilation_options: wgpu::PipelineCompilationOptions {
                         constants: &[
                             ("WIDE_POINTS", f64::from(surface.wide_points)),
+                            (
+                                "REPLACE_INSTANCE_RGB",
+                                f64::from(surface.replace_instance_rgb),
+                            ),
                             ("VOLUME_MATERIAL", volume),
                             (
                                 "ANISOTROPIC_MATERIAL",
@@ -1829,7 +1884,7 @@ impl Pipelines {
             output.format_override
         };
         let key = (
-            mode,
+            (mode, output.sample_count),
             index,
             output.screen_reflections,
             output.screen_indirect_light,
@@ -1856,7 +1911,10 @@ impl Pipelines {
                 surface.custom_coat_fresnel,
                 surface.anisotropy,
                 output.capture_geometry,
-                fixed_state(output.pipeline_state),
+                (
+                    fixed_state(output.pipeline_state),
+                    output.attachment_blends.cloned(),
+                ),
                 output.stenciled,
                 output.raster,
                 format,
@@ -1871,6 +1929,7 @@ impl Pipelines {
                     surface.unlit_primitive,
                     surface.wide_points,
                     surface.wide_lines,
+                    surface.replace_instance_rgb,
                 ),
             ),
         );
@@ -1886,14 +1945,16 @@ impl Pipelines {
                     surface.reflection_map,
                     line_mode,
                 ),
-                key,
+                key.clone(),
                 create,
             )
         {
             return pipeline;
         }
         if linked
+            || !output.sample_count.default_pipeline()
             || surface.unlit_primitive
+            || surface.replace_instance_rgb
             || surface.topology != MeshTopology::Triangles
             || surface.binormals != BinormalSource::Derived
             || output.stenciled
@@ -1971,13 +2032,13 @@ impl Pipelines {
         };
         let ignore_depth = ignore_depth && output.fog != FogMode::Off;
         let index = 2 * (stage + 3 * output.fog as usize)
-            + usize::from(output.multisampling)
+            + usize::from(output.multisampling())
             + 6 * FogMode::COUNT * usize::from(output.hdr)
             + 12 * FogMode::COUNT * usize::from(ignore_depth)
             + 24 * FogMode::COUNT * usize::from(output.stenciled)
             + 48 * FogMode::COUNT * usize::from(output.reverse_depth);
         let create = || {
-            let targets = surface_targets(output.multisampling, output.screen_indirect_light);
+            let targets = surface_targets(output.multisampling(), output.screen_indirect_light);
             let ordinary = [Some(wgpu::ColorTargetState {
                 format: output.format(),
                 blend: None,
@@ -2048,12 +2109,12 @@ impl Pipelines {
                 cache: None,
             })
         };
-        if let Some(format) = output
-            .format_override
-            .or_else(|| (output.reverse_depth || screen_sky).then(|| output.format()))
-        {
+        if let Some(format) = output.format_override.or_else(|| {
+            (output.reverse_depth || screen_sky || !output.sample_count.default_pipeline())
+                .then(|| output.format())
+        }) {
             self.skybox_formats
-                .entry((index, format, screen_sky))
+                .entry((index, format, screen_sky, output.sample_count))
                 .or_insert_with(create)
         } else {
             self.skybox[index].get_or_insert_with(create)

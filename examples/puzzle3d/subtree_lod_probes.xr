@@ -1,0 +1,99 @@
+struct ProbeSceneNode {
+    id: string, parent: string, mesh: string, x: float, y: float, z: float,
+    scale-x: float, scale-y: float, scale-z: float, yaw: float, pitch: float, roll: float,
+    color: color, layers: int, casts-reflections: bool, visible: bool,
+    lod-switch: bool, lod-min-distance: float, camera-kind: string, camera-height: float,
+}
+
+struct MountedProbe {
+    parent: string, parent-node: string, source: string, position: point3d, box-size: vector3d,
+    box-offset: vector3d, layers: int, capture-size: int, intensity: float,
+    parallax-correction: bool, debug-view: bool, visible: bool,
+}
+
+struct ProbeCameraFeed { name: string, camera: string, layers: int }
+
+export component SubtreeLodProbesDemo inherits Window {
+    title: "XRack · Reflection probes attached to 3D nodes";
+    width: 420px; height: 218px; background: #131f32;
+    in-out property <float> camera-z: 5;
+    in-out property <float> anchor-x: -1.1;
+    in-out property <float> anchor-roll: 0;
+    in-out property <bool> anchor-visible: true;
+    in-out property <string> near-anchor: "near-probe";
+    in-out property <string> imported-node: "";
+    in-out property <int> feed-layers: 1;
+    in-out property <bool> guides: false;
+    in-out property <bool> parallax: true;
+    in-out property <bool> extra-near: false;
+    in-out property <bool> panorama: false;
+
+    property <ProbeSceneNode> base: ProbeSceneNode {
+        id: "", parent: "", mesh: "", x: 0, y: 0, z: 0,
+        scale-x: 1, scale-y: 1, scale-z: 1, yaw: 0, pitch: 0, roll: 0,
+        color: #fff, layers: 1, casts-reflections: true, visible: true,
+        lod-switch: false, lod-min-distance: 0, camera-kind: "", camera-height: 4,
+    };
+    property <ProbeSceneNode> card: ProbeSceneNode {
+        mesh: "primitive:box", z: 16, scale-x: 16, scale-y: 12, scale-z: 0.3, ..root.base
+    };
+    property <[ProbeSceneNode]> nodes <- [
+        ProbeSceneNode {
+            id: "moving", z: root.camera-z, camera-kind: "orthographic", ..root.base
+        },
+        ProbeSceneNode { id: "fixed", z: 12, camera-kind: "orthographic", ..root.base },
+        ProbeSceneNode { id: "detail", lod-switch: true, ..root.base },
+        ProbeSceneNode { id: "near", parent: "detail", ..root.base },
+        ProbeSceneNode { id: "far", parent: "detail", lod-min-distance: 8, ..root.base },
+        ProbeSceneNode {
+            id: "near-probe", parent: "near", x: root.anchor-x, roll: root.anchor-roll,
+            visible: root.anchor-visible, mesh: @mesh-url("models/punctual-rig.gltf"), ..root.base
+        },
+        ProbeSceneNode { id: "far-probe", parent: "far", z: 9, ..root.base },
+        ProbeSceneNode { id: "near-card", parent: "near", color: #f34a25, ..root.card },
+        ProbeSceneNode { id: "far-card", parent: "far", color: #2387f2, ..root.card },
+        ProbeSceneNode { id: "green-card", parent: "far", layers: 2, color: #15df64, ..root.card },
+        ProbeSceneNode {
+            id: "mirror", mesh: @mesh-url("models/probe-sphere.gltf"), layers: 3,
+            scale-x: 1.55, scale-y: 1.55, scale-z: 1.55, casts-reflections: false, ..root.base
+        },
+    ];
+    property <scenemodel3d> scene <- Scene3D.prepare(root.nodes);
+    property <MountedProbe> near-probe <- MountedProbe {
+        parent: root.near-anchor, parent-node: root.imported-node,
+        source: root.panorama ? @environment-url("models/studio.hdr") : "",
+        position: Point3D.new(0, 0, 0), box-size: Vector3D.new(4, 2, 12),
+        box-offset: Vector3D.new(1.5, 0.6, 0), capture-size: 32,
+        layers: 1, intensity: 3, parallax-correction: root.parallax, debug-view: root.guides,
+        visible: true,
+    };
+    property <MountedProbe> near-extra <- MountedProbe { visible: root.extra-near, ..root.near-probe };
+    property <[MountedProbe]> probes <- [
+        root.near-probe, root.near-extra, root.near-extra, root.near-extra,
+        root.near-extra, root.near-extra, root.near-extra, root.near-extra,
+        MountedProbe {
+            parent: "far-probe", parent-node: "", source: "", position: Point3D.new(0, 0, 0),
+            box-size: Vector3D.new(8, 7, 24), box-offset: Vector3D.new(0, 0, 0),
+            capture-size: 32, layers: 3, intensity: 3, parallax-correction: root.parallax,
+            debug-view: false, visible: true,
+        },
+    ];
+
+    SceneView3D {
+        width: 210px; height: 155px; model <- root.scene; camera: "moving";
+        reflection-probes <- root.probes; layer-mask: 1; cache-rendering: true;
+        imported-lights: false; scene-background: #202b3e;
+    }
+    SceneView3D {
+        x: 210px; width: 210px; height: 155px; model <- root.scene; camera: "moving";
+        reflection-probes <- root.probes; imported-lights: false; scene-background: #202b3e;
+        scene-captures <- [ProbeCameraFeed { name: "far-mirror", camera: "fixed", layers: root.feed-layers }];
+        scene-color-capture: "far-mirror"; render-overrides: "disable-internal-passes";
+        cache-rendering: true;
+    }
+    Label { x: 12px; y: 155px; text: "Moving camera"; }
+    Label { x: 222px; y: 155px; text: "Fixed camera capture"; }
+    Slider { x: 12px; y: 180px; width: 132px; minimum: 3; maximum: 15; value <-> root.camera-z; }
+    Slider { x: 154px; y: 180px; width: 132px; minimum: -90; maximum: 90; value <-> root.anchor-roll; }
+    CheckBox { x: 296px; y: 181px; text: "Probe box"; checked <-> root.guides; }
+}

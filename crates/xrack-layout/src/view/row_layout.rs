@@ -249,6 +249,41 @@ mod local_layout_tests {
     }
 
     #[test]
+    fn cached_translation_matches_exact_geometry_and_rejects_changed_projections() {
+        let mut local = entry(1, 2).layout;
+        let bounds = local.bounds;
+        let label = Node::new("Label", None);
+        local.children.push(LayoutNode::leaf(
+            &label,
+            Rect::new(2.25, 1.5, 8.0, 9.0),
+            bounds,
+            true,
+            true,
+            None,
+            12.0,
+        ));
+        prepare_local_translation(&mut local);
+        let viewport = Rect::new(0.0, 0.0, 128.0, 96.0);
+        let before = clone_in_view(&local, Rect::new(4.0, 8.0, 16.0, 16.0), viewport, None);
+        let shifted = Rect::new(20.5, 12.5, 16.0, 16.0);
+        let mut after = clone_in_view(&local, shifted, viewport, None);
+        assert!(before.matches_local_translation(&after));
+        let shift = |r: Rect| Rect::new(r.x + 16.5, r.y + 4.5, r.width, r.height);
+        assert!(before.matches_translated(&after, false, |a, b| {
+            shift(a.bounds) == b.bounds
+                && shift(a.clip.intersect(before.bounds)) == b.clip.intersect(after.bounds)
+        }));
+        assert!(before.matches_local_translation(&after));
+        after.children[0].bounds.x += 1.0;
+        assert!(!before.matches_local_translation(&after));
+
+        let clipped = clone_in_view(&local, shifted, Rect::new(21.0, 0.0, 80.0, 80.0), None);
+        assert!(!before.matches_local_translation(&clipped));
+        let off_grid = clone_in_view(&local, Rect::new(20.1, 12.5, 16.0, 16.0), viewport, None);
+        assert!(!before.matches_local_translation(&off_grid));
+    }
+
+    #[test]
     fn projected_rows_materialize_exact_geometry_on_access_and_reuse() {
         let mut view = Node::new("ScrollView", None);
         view.children = vec![Node::new("Rectangle", None); 2];
@@ -1327,9 +1362,12 @@ impl RowLayoutCache {
         self.stats.subtree_reuses += 1;
         // Each field is refreshed from the cached template. The old
         // slot provides the child storage when the shape fits.
-        let old_children =
+        let old_children = if row.layout.child_storage.translation_template().is_some() {
+            None
+        } else {
             recycled_children(&mut self.recycled_layout, path, row.layout.children.len())
-                .map(std::mem::take);
+                .map(std::mem::take)
+        };
         Some((&row.layout, old_children))
     }
 
@@ -1768,7 +1806,62 @@ pub(crate) fn clone_in_view_reusing(
     ancestors: Option<&Rc<ClipChain>>,
     reuse: Option<Vec<LayoutNode>>,
 ) -> LayoutNode {
+    if let Some(template) = layout.child_storage.translation_template() {
+        let mut placed = layout.clone_with_placement(bounds, clip, ancestors, Vec::new());
+        placed.child_storage =
+            ChildStorage::Projected(Box::new(template.repositioned(bounds, clip, ancestors)));
+        return placed;
+    }
     clone_template_in_view(layout, &layout.children, bounds, clip, ancestors, reuse)
+}
+
+fn on_translation_grid(value: f32) -> bool {
+    // Keep the coordinates, sums, differences and rectangle edges exact in
+    // f32, including quarter-pixel positions on common high-DPI displays.
+    value.abs() <= 16_384.0 && (value * 64.0).fract() == 0.0
+}
+
+pub(crate) fn prepare_local_translation(layout: &mut LayoutNode) {
+    fn inside(rect: Rect, bounds: Rect) -> bool {
+        [rect.x, rect.y, rect.width, rect.height]
+            .into_iter()
+            .all(on_translation_grid)
+            && rect.width >= 0.0
+            && rect.height >= 0.0
+            && rect.intersect(bounds) == rect
+    }
+
+    fn eligible(node: &LayoutNode, root: Rect) -> bool {
+        node.ancestor_shapes.is_none()
+            && node.space.is_none()
+            && node.child_clip_shape().is_none()
+            && inside(node.bounds, root)
+            && inside(node.clip, root)
+            && node.children.iter().all(|child| eligible(child, root))
+    }
+
+    let bounds = layout.bounds;
+    if bounds.x != 0.0
+        || bounds.y != 0.0
+        || !on_translation_grid(bounds.width)
+        || !on_translation_grid(bounds.height)
+        || layout.ancestor_shapes.is_some()
+        || layout.space.is_some()
+        || layout.children.is_empty()
+        || !layout.children.iter().all(|child| eligible(child, bounds))
+    {
+        return;
+    }
+    let template = Rc::new(std::mem::take(&mut layout.child_storage).into_children());
+    layout.child_storage = ChildStorage::Projected(Box::new(ProjectedChildren {
+        template,
+        x: 0.0,
+        y: 0.0,
+        clip: layout.clip,
+        ancestors: None,
+        translation_size: Some(Size::new(bounds.width, bounds.height)),
+        ready: OnceCell::new(),
+    }));
 }
 
 fn clone_template_in_view(
@@ -1820,6 +1913,28 @@ impl Default for ChildStorage {
 }
 
 impl ChildStorage {
+    fn translation_template(&self) -> Option<&ProjectedChildren> {
+        match self {
+            Self::Projected(template) if template.translation_size.is_some() => Some(template),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn matches_local_translation(
+        &self,
+        other: &Self,
+        before: Rect,
+        after: Rect,
+    ) -> bool {
+        self.translation_template()
+            .zip(other.translation_template())
+            .is_some_and(|(left, right)| {
+                Rc::ptr_eq(&left.template, &right.template)
+                    && left.proves_translation_at(before)
+                    && right.proves_translation_at(after)
+            })
+    }
+
     pub(crate) fn children(&self) -> &LayoutNodeChildren {
         match self {
             Self::Ready(children) => children,
@@ -1831,6 +1946,7 @@ impl ChildStorage {
         match self {
             Self::Ready(children) => children,
             Self::Projected(children) => {
+                children.translation_size = None;
                 children.ready();
                 #[expect(
                     clippy::expect_used,
@@ -1848,7 +1964,11 @@ impl ChildStorage {
     fn materialized_mut(&mut self) -> Option<&mut LayoutNodeChildren> {
         match self {
             Self::Ready(children) => Some(children),
-            Self::Projected(children) => children.ready.get_mut(),
+            Self::Projected(children) => {
+                let ready = children.ready.get_mut()?;
+                children.translation_size = None;
+                Some(ready)
+            }
         }
     }
 
@@ -1867,6 +1987,7 @@ impl ChildStorage {
                 y: projection.y,
                 clip: projection.clip,
                 ancestors: projection.ancestors.cloned(),
+                translation_size: None,
                 ready: OnceCell::new(),
             }));
             return;
@@ -1877,6 +1998,7 @@ impl ChildStorage {
         previous.x = projection.x;
         previous.y = projection.y;
         previous.clip = projection.clip;
+        previous.translation_size = None;
         previous
             .ancestors
             .clone_from(&projection.ancestors.cloned());
@@ -1897,17 +2019,60 @@ impl ChildStorage {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub(crate) struct ProjectedChildren {
     template: Rc<Vec<LayoutNode>>,
     x: f32,
     y: f32,
     clip: Rect,
     ancestors: Option<Rc<ClipChain>>,
+    translation_size: Option<Size>,
     ready: OnceCell<LayoutNodeChildren>,
 }
 
+impl Clone for ProjectedChildren {
+    fn clone(&self) -> Self {
+        Self {
+            template: self.template.clone(),
+            x: self.x,
+            y: self.y,
+            clip: self.clip,
+            ancestors: self.ancestors.clone(),
+            translation_size: self.translation_size,
+            ready: if self.translation_size.is_some() {
+                OnceCell::new()
+            } else {
+                self.ready.clone()
+            },
+        }
+    }
+}
+
 impl ProjectedChildren {
+    fn repositioned(&self, bounds: Rect, clip: Rect, ancestors: Option<&Rc<ClipChain>>) -> Self {
+        Self {
+            template: self.template.clone(),
+            x: bounds.x,
+            y: bounds.y,
+            clip,
+            ancestors: ancestors.cloned(),
+            translation_size: self.translation_size,
+            ready: OnceCell::new(),
+        }
+    }
+
+    fn proves_translation_at(&self, bounds: Rect) -> bool {
+        self.translation_size == Some(Size::new(bounds.width, bounds.height))
+            && self.x == bounds.x
+            && self.y == bounds.y
+            && on_translation_grid(self.x)
+            && on_translation_grid(self.y)
+            && self.ancestors.is_none()
+            // Every canonical child clip fits inside the root. Its
+            // projection therefore doesn't change when the viewport fully covers it.
+            && self.clip.intersect(bounds) == bounds
+    }
+
     fn projection(&self) -> ViewProjection<'_> {
         ViewProjection {
             x: self.x,
@@ -2046,6 +2211,11 @@ pub(crate) fn place_in_view(
     layout.clip = clip;
     if let Some(ancestors) = ancestors {
         layout.ancestor_shapes = Some(ancestors.clone());
+    }
+    if let Some(template) = layout.child_storage.translation_template() {
+        layout.child_storage =
+            ChildStorage::Projected(Box::new(template.repositioned(bounds, clip, ancestors)));
+        return;
     }
     for child in &mut layout.children {
         translate(child, bounds.x, bounds.y, clip, ancestors);

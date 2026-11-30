@@ -2,7 +2,7 @@
 
 use nalgebra::Vector3;
 
-use super::SceneObject;
+use super::super::SceneObject;
 use crate::scene3d::{
     Mesh3D, MeshMaterial, MeshTopology, MeshVertex, Ray3D, RayHit, SurfaceHit, bake_opaque,
 };
@@ -39,7 +39,7 @@ impl SceneObject {
         }
         let ray_scale = world_step.norm();
         let local_direction = world_step / ray_scale;
-        let pose = self.pick_pose();
+        let pose = self.vertex_deformation();
         let tint_alpha = self.tint_alpha();
         let moves_positions = pose.moves_positions();
         let mut best = None;
@@ -142,7 +142,9 @@ impl SceneObject {
         surface: SurfaceHit,
     ) -> RayHit<'_> {
         let base = *self.mesh.triangle_at(surface.vertex);
-        let [a, b, c] = self.pick_pose().deform::<true>(surface.vertex, base);
+        let [a, b, c] = self
+            .vertex_deformation()
+            .deform::<true>(surface.vertex, base);
         let [w, u, v] = surface.weights;
         let local_position = Vector3::from(a.position) * w
             + Vector3::from(b.position) * u

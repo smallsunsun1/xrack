@@ -38,7 +38,7 @@ impl SceneObject {
         back_face: bool,
     ) -> Option<BakedSurface> {
         let triangle = *self.mesh.vertices().get(vertex..)?.first_chunk::<3>()?;
-        let vertices = self.pick_pose().deform::<true>(vertex, triangle);
+        let vertices = self.vertex_deformation().deform::<true>(vertex, triangle);
         let interpolate = |value: fn(&MeshVertex) -> [f32; 3]| {
             vertices
                 .iter()

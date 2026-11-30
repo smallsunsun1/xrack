@@ -1,5 +1,32 @@
 @group(0) @binding(9) var indirect_light: texture_2d<f32>;
 @group(0) @binding(10) var indirect_guides: texture_2d<f32>;
+@group(0) @binding(11) var indirect_bounce: texture_2d<f32>;
+
+struct Hemisphere {
+    tangent: vec3<f32>,
+    bitangent: vec3<f32>,
+    normal: vec3<f32>,
+    rotation: f32,
+}
+
+fn hemisphere(n: vec3<f32>, position: vec2<f32>) -> Hemisphere {
+    let reference = select(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(0.0, 1.0, 0.0), abs(n.z) > 0.9);
+    let tangent = normalize(cross(reference, n));
+    let rotation = f32((u32(position.x) * 13u + u32(position.y) * 7u) & 15u) * 0.39269908;
+    return Hemisphere(tangent, cross(n, tangent), n, rotation);
+}
+
+fn hemisphere_ray(basis: Hemisphere, index: u32, count: u32) -> vec3<f32> {
+    // Cosine-weighted hemisphere. The PDF cancels the receiver cosine and 1/pi.
+    let fraction = (f32(index) + 0.5) / f32(count);
+    let angle = basis.rotation + 2.3999632 * f32(index);
+    return (basis.tangent * cos(angle) + basis.bitangent * sin(angle)) * sqrt(fraction)
+        + basis.normal * sqrt(1.0 - fraction);
+}
+
+fn ray_falloff(distance: f32) -> f32 {
+    return 1.0 - smoothstep(0.0, settings.indirect.x, distance);
+}
 
 @fragment
 fn trace_indirect(@builtin(position) position: vec4<f32>) -> TraceOutput {
@@ -14,27 +41,18 @@ fn trace_indirect(@builtin(position) position: vec4<f32>) -> TraceOutput {
     }
     let center_uv = (vec2<f32>(pixel) + 0.5) / settings.extents.xy;
     let origin = point(center_uv, scene_depth(pixel));
-    let reference = select(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(0.0, 1.0, 0.0), abs(n.z) > 0.9);
-    let tangent = normalize(cross(reference, n));
-    let bitangent = cross(n, tangent);
-    let rotation = f32((u32(position.x) * 13u + u32(position.y) * 7u) & 15u) * 0.39269908;
+    let basis = hemisphere(n, position.xy);
     let count = u32(settings.indirect_buffer.z);
     var bounce = vec3<f32>(0.0);
     var obscured = 0.0;
     for (var index = 0u; index < count; index += 1u) {
-        // Cosine-weighted hemisphere: the sampling PDF cancels the
-        // receiver cosine and Lambert's 1/pi in the mean.
-        let fraction = (f32(index) + 0.5) / f32(count);
-        let angle = rotation + 2.3999632 * f32(index);
-        let hemisphere = sqrt(fraction);
-        let ray = (tangent * cos(angle) + bitangent * sin(angle)) * hemisphere
-            + n * sqrt(1.0 - fraction);
+        let ray = hemisphere_ray(basis, index, count);
         let hit = trace_ray(origin, n, ray,
             vec3<f32>(settings.indirect.xy, settings.indirect_buffer.w), true);
         if !hit.hit {
             continue;
         }
-        let falloff = 1.0 - smoothstep(0.0, settings.indirect.x, hit.distance);
+        let falloff = ray_falloff(hit.distance);
         obscured += falloff;
         if receives_bounce {
             let source = address(hit.uv);
@@ -83,6 +101,47 @@ fn denoise_indirect(@builtin(position) position: vec4<f32>) -> @location(0) vec4
     return total / max(sum, 1e-5);
 }
 
+@fragment
+fn simulate_bounce(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+    let pixel = address(position.xy / settings.indirect_buffer.xy);
+    let sample = nearest_sample(pixel);
+    let n = indirect_normal(pixel, sample);
+    if dot(n, n) < 0.5 || all(diffuse_response(pixel, sample) <= vec3<f32>(0.0)) {
+        return vec4<f32>(0.0);
+    }
+    let origin = point((vec2<f32>(pixel) + 0.5) / settings.extents.xy, scene_depth(pixel));
+    var basis = hemisphere(n, position.xy);
+    basis.rotation += 1.57079633;
+    let count = u32(settings.indirect_buffer.z);
+    var bounced = vec3<f32>(0.0);
+    for (var index = 0u; index < count; index += 1u) {
+        let ray = hemisphere_ray(basis, index, count);
+        let hit = trace_ray(origin, n, ray,
+            vec3<f32>(settings.indirect.xy, settings.indirect_buffer.w), true);
+        if !hit.hit {
+            continue;
+        }
+        let source = address(hit.uv);
+        let source_sample = nearest_sample(source);
+        let source_normal = indirect_normal(source, source_sample);
+        let faces_ray = smoothstep(0.0, 0.35, dot(source_normal, -ray));
+        if faces_ray <= 0.0 {
+            continue;
+        }
+        let low_limit = vec2<i32>(settings.indirect_buffer.xy) - 1;
+        let low_uv = (vec2<f32>(source) + 0.5) / settings.extents.xy;
+        let low = clamp(vec2<i32>(low_uv * settings.indirect_buffer.xy), vec2<i32>(0), low_limit);
+        let source_depth = view_depth(source, sample_depth(source, source_sample));
+        let weight = guide_weight(textureLoad(indirect_guides, low, 0), source_normal, source_depth);
+        // Only the first bounce is an input here. The sender's diffuse
+        // response turns incoming light into outgoing light for this ray.
+        let incident = textureLoad(indirect_light, low, 0).rgb;
+        bounced += incident * diffuse_response(source, source_sample)
+            * (faces_ray * weight * ray_falloff(hit.distance));
+    }
+    return vec4<f32>(bounced / f32(count), 0.0);
+}
+
 fn indirect_delta(position: vec2<f32>, sample: u32) -> vec3<f32> {
     let pixel = vec2<i32>(position);
     let n = indirect_normal(pixel, sample);
@@ -99,12 +158,18 @@ fn indirect_delta(position: vec2<f32>, sample: u32) -> vec3<f32> {
     let base = vec2<i32>(floor(site));
     let fraction = fract(site);
     var gathered = vec4<f32>(0.0);
+    var bounced = vec3<f32>(0.0);
     for (var index = 0; index < 4; index += 1) {
         let offset = vec2<i32>(index & 1, index >> 1);
         let at = clamp(base + offset, vec2<i32>(0), vec2<i32>(settings.indirect_buffer.xy) - 1);
         let bilinear = select(1.0 - fraction, fraction, offset != vec2<i32>(0));
         let guide = textureLoad(indirect_guides, at, 0);
-        gathered += textureLoad(indirect_light, at, 0) * (bilinear.x * bilinear.y * guide_weight(guide, n, depth));
+        let weight = bilinear.x * bilinear.y * guide_weight(guide, n, depth);
+        gathered += textureLoad(indirect_light, at, 0) * weight;
+        if settings.reflection.y > 0.0 {
+            bounced += textureLoad(indirect_bounce, at, 0).rgb * weight;
+        }
     }
-    return gathered.rgb * response - ambient * clamp(gathered.a, 0.0, 1.0);
+    return (gathered.rgb + bounced * settings.reflection.y) * response
+        - ambient * clamp(gathered.a, 0.0, 1.0);
 }

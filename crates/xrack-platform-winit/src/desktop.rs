@@ -179,7 +179,11 @@ impl DesktopGraphics {
         }
     }
 
-    pub(crate) fn renderer(&mut self, surface: &wgpu::Surface<'_>) -> Result<Renderer, String> {
+    pub(crate) fn renderer(
+        &mut self,
+        surface: &wgpu::Surface<'_>,
+        initial_scene: &xrack_runtime::Node,
+    ) -> Result<Renderer, String> {
         if let Some(device) = self
             .devices
             .iter()
@@ -187,9 +191,11 @@ impl DesktopGraphics {
         {
             return Renderer::with_device(device.clone());
         }
-        let device =
-            pollster::block_on(RenderDevice::request(self.instance.clone(), Some(surface)))?;
-        let renderer = Renderer::with_device(device.clone())?;
+        let (renderer, device) = pollster::block_on(Renderer::new_with_render_device(
+            self.instance.clone(),
+            Some(surface),
+            Some(initial_scene),
+        ))?;
         self.devices.push(device);
         Ok(renderer)
     }

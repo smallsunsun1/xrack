@@ -9,7 +9,10 @@ pub fn declare_handles(document: &Document) -> Cow<'_, Document> {
     fn has_container(members: &[Member]) -> bool {
         members.iter().any(|member| match member {
             Member::Element(element) => {
-                element.ty == "DynamicContainer" || has_container(&element.members)
+                matches!(
+                    element.ty.as_str(),
+                    "DynamicContainer" | "Repeater3D" | "Loader3D"
+                ) || has_container(&element.members)
             }
             _ => false,
         })

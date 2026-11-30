@@ -1183,7 +1183,14 @@ fn primary_expr(ctx: &PrimaryContextAll<'_>) -> Expr {
     } else if let Some(url) = ctx.environmentUrl() {
         ExprKind::EnvironmentUrl(url.STRING().required("environment URL").get_text())
     } else if let Some(url) = ctx.textureUrl() {
-        ExprKind::TextureUrl(url.STRING().required("3D texture URL").get_text())
+        ExprKind::TextureUrl {
+            path: url.STRING().required("3D texture URL").get_text(),
+            options: url
+                .identifier_all()
+                .iter()
+                .map(|option| option.get_text())
+                .collect(),
+        }
     } else if let Some(url) = ctx.shaderUrl() {
         ExprKind::ShaderUrl(url.STRING().required("shader URL").get_text())
     } else if let Some(url) = ctx.materialShaderUrl() {

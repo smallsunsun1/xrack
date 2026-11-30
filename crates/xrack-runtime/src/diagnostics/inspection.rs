@@ -188,6 +188,9 @@ pub struct ViewportRenderStats {
     pub samples: Option<u32>,
     pub cpu_record_micros: u64,
     pub commands: ViewportCommandStats,
+    pub command_passes: Vec<ViewportPassCommandStats>,
+    pub command_passes_truncated: bool,
+    pub assets: ViewportAssetUse,
     pub mesh_draws: u64,
     pub mesh_vertices: u64,
     pub sprite_draws: u64,
@@ -203,6 +206,31 @@ pub struct ViewportRenderStats {
     pub linked_working_bytes: Option<u64>,
 }
 
+/// Mesh geometry and material texture allocations bound by observed draws.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ViewportAssetUse {
+    pub meshes: Vec<ViewportMeshUse>,
+    pub textures: Vec<ViewportTextureUse>,
+    pub truncated: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ViewportMeshUse {
+    pub label: &'static str,
+    pub vertex_bytes: u64,
+    pub index_bytes: u64,
+    pub draws: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ViewportTextureUse {
+    pub format: String,
+    pub extent: [u32; 3],
+    pub mip_levels: u32,
+    pub bytes: u64,
+    pub bindings: u64,
+}
+
 /// Recorded commands issued by the viewport's built-in renderer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ViewportCommandStats {
@@ -212,6 +240,38 @@ pub struct ViewportCommandStats {
     pub compute_dispatches: u64,
     pub draw_calls: u64,
     pub draw_vertex_references: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewportPassKind {
+    Render,
+    Compute,
+}
+
+impl ViewportPassKind {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Render => "render",
+            Self::Compute => "compute",
+        }
+    }
+}
+
+/// Recorded command statistics for passes with the same kind and label.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ViewportPassCommandStats {
+    pub name: String,
+    pub kind: ViewportPassKind,
+    pub commands: ViewportCommandStats,
+}
+
+impl ViewportPassCommandStats {
+    pub fn count(&self) -> u64 {
+        match self.kind {
+            ViewportPassKind::Render => self.commands.render_passes,
+            ViewportPassKind::Compute => self.commands.compute_passes,
+        }
+    }
 }
 
 impl ViewportRenderStats {

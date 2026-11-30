@@ -60,6 +60,11 @@ impl Program {
             .map_err(|error| Error::Evaluation(format!("model {}{error}", list.name())))
     }
 
+    pub(super) fn validate_live_record_list_untracked(&self, list: &RecordList) -> Result<()> {
+        list.validate_rows_untracked(&self.record_validator)
+            .map_err(|error| Error::Evaluation(format!("model {}{error}", list.name())))
+    }
+
     /// A model lookup depends on the selected row, including its shape.
     pub(super) fn record_at(&self, list: &RecordList, index: i64) -> Result<Option<RecordValue>> {
         let Some(row) = list.model().row_at(index) else {

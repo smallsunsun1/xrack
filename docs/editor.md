@@ -13,10 +13,10 @@
 打开仓库根目录，安装推荐的 Rust Analyzer 和 CodeLLDB 扩展。用 **Terminal → Run Task → Bazel: Generate rust-project.json** 生成本机项目图，或在终端运行：
 
 ```sh
-bazel run //:rust_project -- //... //tests:gpu_test //tests:scene3d_test
+CARGO_BAZEL_ISOLATED=false bazel run //:rust_project -- //... //tests:gpu_test //tests:scene3d_test
 ```
 
-Rust Analyzer 读取 Bazel 的 crate 图、标准库源码、生成的 Rust 文件和过程宏。项目图包含本机路径，由 Git 忽略。更改 `BUILD.bazel`、依赖或工具链后重新生成；如果编辑器仍显示旧图，运行 **Rust Analyzer: Reload Workspace**。
+Rust Analyzer 读取 Bazel 的 crate 图、标准库源码、生成的 Rust 文件和过程宏。生成器会启动另一层 Bazel，终端命令和 VS Code 任务通过环境变量让两层都沿用模块锁中的 Cargo 隔离设置。项目图包含本机路径，由 Git 忽略。更改 `BUILD.bazel`、依赖或工具链后重新生成。如果编辑器仍显示旧图，运行 **Rust Analyzer: Reload Workspace**。
 
 C++ 使用 clangd。运行 **Bazel: Generate compile_commands.json** 或 `python3 tools/compile_commands.py`，从 Bazel 的编译动作导出 MLIR 桥接和方言源码的参数。脚本会先生成 TableGen 文件，并保留 Bazel 的头文件路径、宏、C++20 和 macOS SDK 参数。数据库包含本机路径，由 Git 忽略。
 
@@ -69,7 +69,9 @@ Rust 宿主可用 `xrack_interpreter::load_mlir_file` 加载文本 MLIR。图片
 
 在 VS Code 预览工具栏点击 **3D Stats**，可查看当帧各个视口的输出尺寸、光栅尺寸和采样数，以及网格绘制、顶点引用、粒子、阴影、捕获、深度预通道和透明合成等计数。视口用声明 ID 或场景路径标识。复用的纹理和仅重做显示处理的视口会标出各自的状态。面板显示 CPU 录制耗时。支持时间戳查询的设备也会异步回读实际完成的 GPU 通道时间，逐视口显示通道次数和耗时总和。GPU 数据带有独立的帧号，可对应较早的一帧。动态预览的后续帧会随画面更新这些数据，再点一次 **3D Stats** 可关闭采样。
 
-面板的绘制调用、顶点或索引引用数以及渲染、计算通道数来自 CPU 侧的命令录制，在 GPU 时间戳不可用时也有数据。计数覆盖视口内的阴影、捕获和后处理。执行原生渲染扩展时，面板提示其直接记录的命令可能没有计入。
+面板的绘制调用、顶点或索引引用数以及渲染、计算通道数来自 CPU 侧的命令录制，在 GPU 时间戳不可用时也有数据。计数覆盖视口内的阴影、捕获和后处理。开启检查后，同名且同类型的通道合并显示执行次数、绘制数和顶点引用，计算通道显示派发次数。每个视口最多保留 128 个通道分组，超出的命令仍计入总量。面板会标出原生渲染扩展中可能未计入的命令。MCP 的 `viewportStatistics.views[].commandPasses` 提供同一份明细。
+
+每个视口也会列出该帧绘制使用的网格，以及材质和材质着色器绑定的纹理。同一视口内共享的网格缓冲组合和纹理各只列一次。网格显示顶点、索引缓冲的字节数和绘制次数，纹理显示格式、尺寸、mip 层数、估算存储字节和绑定次数。保留帧沿用已渲染的视口纹理；其未重新绘制的网格不会进入该帧清单。每种资源最多记录 128 项，超出时标为截断。MCP 在 `viewportStatistics.views[].assets` 中返回同一组数据。
 
 面板还会显示共享的 3D 网格、纹理、保留视口和管线缓存。资源统计按秒刷新并带独立帧号，应用请求指定采样序号时会立即在该帧结束时取样。支持分配器报告的后端同时显示设备级已用和保留字节。
 

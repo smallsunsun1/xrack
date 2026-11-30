@@ -1,14 +1,36 @@
 use crate::Program;
-use std::{collections::BTreeMap, path::Path};
-use xrack_runtime::{ExternalSource, LoadedExternal};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+use xrack_resources::{EmbeddedTranslations, ResolvedAssets, ResourceImages};
+use xrack_runtime::{ExternalFactory, ExternalSource, LoadedExternal};
 use xrack_syntax::builtins::ItemKind;
 
 /// Enable file and HTTP(S) sources for Loaders in the current process.
 pub fn install_external_loader() {
-    xrack_runtime::register_external_loader(load);
+    xrack_runtime::register_external_loader(prepare);
 }
 
-fn load(source: ExternalSource) -> Result<LoadedExternal, String> {
+fn check_current(cancelled: &AtomicBool) -> Result<(), String> {
+    if cancelled.load(Ordering::Relaxed) {
+        return Err("external Loader request was cancelled".into());
+    }
+    Ok(())
+}
+
+fn prepare(source: ExternalSource, cancelled: &AtomicBool) -> Result<ExternalFactory, String> {
+    // Reading a source can run in parallel with compilation. Limit the
+    // expensive preparation stage to one request to bound native memory.
+    static COMPILER: Mutex<()> = Mutex::new(());
+    let _compiler = COMPILER
+        .lock()
+        .map_err(|_| "external Loader preparation failed")?;
+    check_current(cancelled)?;
     let filename = source
         .path
         .as_deref()
@@ -91,6 +113,7 @@ fn load(source: ExternalSource) -> Result<LoadedExternal, String> {
         return Err("external Loader source must be .xr, .mlir or xrack-module.json".into());
     };
 
+    check_current(cancelled)?;
     let selected = match source.component {
         Some(name) => name,
         None => {
@@ -128,28 +151,104 @@ fn load(source: ExternalSource) -> Result<LoadedExternal, String> {
     ) {
         return Err("external Loader requires an embeddable component".into());
     }
-    let program = if source.path.is_some() {
-        let assets = package_inputs.as_deref();
+    let (module, filename, translations, assets) = if source.path.is_some() {
+        let declared = package_inputs.as_deref();
         let (module, translations) =
-            xrack_resources::prepare_module(module, filename, assets, &BTreeMap::new())
+            xrack_resources::prepare_module(module, filename, declared, &BTreeMap::new())
                 .map_err(|error| error.to_string())?;
-        Program::from_module_with_declared_resources(
+        check_current(cancelled)?;
+        let assets = Program::resolve_file_resources(
             &module,
             filename,
-            translations.catalog,
-            assets,
+            translations.catalog.as_ref(),
+            declared,
         )
-        .map(|(program, _)| program)
+        .map_err(|error| error.to_string())?;
+        (module, filename.to_path_buf(), translations.catalog, assets)
     } else {
-        module.verify()?;
-        Program::from_module(&module.optimize()?)
+        let module = module.optimize()?;
+        check_current(cancelled)?;
+        let mut assets = ResolvedAssets::default();
+        xrack_resources::validate_module_resources(
+            &module,
+            ResourceImages::Embedded(&assets.images),
+            std::iter::empty(),
+            None::<std::iter::Empty<(&str, &str, bool)>>,
+            true,
+        )?;
+        assets.paths = xrack_resources::collect_vector_paths(&module)?;
+        (module, PathBuf::new(), None::<EmbeddedTranslations>, assets)
+    };
+    xrack_resources::require_scene_assets(&module, &assets.scene)?;
+    check_current(cancelled)?;
+    let module = module.prepare_transfer()?;
+    Ok(Box::new(move || {
+        let module = module.open()?;
+        let (program, _) =
+            Program::load_resolved_resources(&module, &filename, translations, assets, None)
+                .map_err(|error| error.to_string())?;
+        let instance = program
+            .create(&selected)
+            .map_err(|error| error.to_string())?;
+        let weak = instance.as_weak();
+        Ok(LoadedExternal::new(instance, weak))
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicU64;
+
+    #[test]
+    fn external_handoff_keeps_resolved_imports_and_file_assets() {
+        struct TestDirectory(PathBuf);
+        impl Drop for TestDirectory {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "xrack-external-resources-{}-{id}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&path).unwrap();
+        let directory = TestDirectory(path);
+        let panel = directory.0.join("panel.xr");
+        let tile = directory.0.join("tile.svg");
+        std::fs::write(
+            &panel,
+            r#"export component Panel inherits Rectangle { Image { source <- @image-url("tile.svg"); } }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            &tile,
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="5" height="7"><rect width="5" height="7" fill="#7755ee"/></svg>"##,
+        )
+        .unwrap();
+        let entry = directory.0.join("entry.xr");
+        let text = r#"
+            import { Panel } from "panel.xr";
+            export component Body inherits Rectangle { Panel {} }
+        "#;
+        std::fs::write(&entry, text).unwrap();
+        let source = ExternalSource {
+            location: entry.to_string_lossy().into_owned(),
+            path: Some(entry),
+            component: None,
+            text: text.into(),
+        };
+        let handoff = std::thread::spawn(move || prepare(source, &AtomicBool::new(false)))
+            .join()
+            .unwrap()
+            .unwrap();
+
+        std::fs::remove_file(panel).unwrap();
+        std::fs::remove_file(tile).unwrap();
+        // Instance creation validates the complete definition, including the
+        // imported component's resolved image. The input files are gone.
+        drop(handoff().unwrap());
     }
-    .map_err(|error| error.to_string())?;
-    program
-        .create(&selected)
-        .map(|instance| {
-            let weak = instance.as_weak();
-            LoadedExternal::new(instance, weak)
-        })
-        .map_err(|error| error.to_string())
 }

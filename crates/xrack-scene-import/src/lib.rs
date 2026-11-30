@@ -22,7 +22,7 @@ pub use mesh::MeshSource;
 #[doc(hidden)]
 pub use mesh_lod::generate as generate_mesh_lod;
 #[doc(hidden)]
-pub use mesh_materials::{pack_mesh_image, prepare_scene_texture};
+pub use mesh_materials::{decode_scene_texture, pack_mesh_image, prepare_scene_texture};
 pub use xrack_runtime::scene3d::MeshImportOptions;
 
 use std::{

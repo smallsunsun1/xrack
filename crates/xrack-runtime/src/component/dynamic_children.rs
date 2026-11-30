@@ -128,6 +128,11 @@ impl Child {
     }
 }
 
+pub(crate) fn new_component_handle() -> i64 {
+    static NEXT_ID: AtomicI64 = AtomicI64::new(1);
+    NEXT_ID.fetch_add(1, Ordering::Relaxed)
+}
+
 /// Owns the mounted children of a DynamicContainer.
 #[doc(hidden)]
 #[derive(Default)]
@@ -138,8 +143,7 @@ pub struct DynamicChildren {
 
 impl DynamicChildren {
     fn insert(&self, content: Content) -> i64 {
-        static NEXT_ID: AtomicI64 = AtomicI64::new(1);
-        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let id = new_component_handle();
         self.children.borrow_mut().push(Rc::new(Child {
             id,
             content,

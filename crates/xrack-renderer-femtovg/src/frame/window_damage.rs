@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 use xrack_layout::item::{ButtonStyle, ContainerPaint, ItemPaint, paint as item_paint};
-use xrack_runtime::{CAPTURE_TEXTURE_PREFIX, SceneFeature};
+use xrack_runtime::{CAPTURE_TEXTURE_PREFIX, ItemKind, SceneFeature};
 
 /// A nonempty rectangle in physical window pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1491,15 +1491,23 @@ impl Geometry {
             );
         }
         if let Some(work) = island_work {
-            if node.contains_scene_feature(SceneFeature::SceneImageTexture) {
-                index_capture_images(node, layout, index, &mut self.capture_images, true);
+            let native_captures = crate::scene3d::extensions::has_capture_inputs();
+            if native_captures || node.contains_scene_feature(SceneFeature::SceneImageTexture) {
+                index_capture_consumers(
+                    node,
+                    layout,
+                    index,
+                    &mut self.capture_images,
+                    true,
+                    native_captures,
+                );
             }
             self.islands.push(PaintViewport { item: index, work });
             return Some(Batchable::Barrier);
         }
         let image_source = node.image_texture_input();
         if image_source.is_some() {
-            index_capture_images(node, layout, index, &mut self.capture_images, false);
+            index_capture_consumers(node, layout, index, &mut self.capture_images, false, false);
         }
         if tracks_input {
             self.paths.insert(path.clone(), index);
@@ -1553,28 +1561,38 @@ impl Geometry {
     }
 }
 
-fn index_capture_images(
+fn index_capture_consumers(
     node: &Node,
     layout: &LayoutNode,
     item: usize,
     images: &mut BTreeMap<String, Vec<usize>>,
     in_viewport: bool,
+    native_captures: bool,
 ) {
     if !layout.visible || node.opacity() == 0.0 || node.scene_texture_only() {
         return;
     }
-    if let Some(name) = node
-        .image_texture_input()
-        .filter(|name| name.starts_with(CAPTURE_TEXTURE_PREFIX))
-    {
+    let mut record = |name: &str| {
         let consumers = images.entry(name.to_owned()).or_default();
         if consumers.last() != Some(&item) {
             consumers.push(item);
         }
+    };
+    if let Some(name) = node
+        .image_texture_input()
+        .filter(|name| name.starts_with(CAPTURE_TEXTURE_PREFIX))
+    {
+        record(name);
     }
-    if in_viewport && node.contains_scene_feature(SceneFeature::SceneImageTexture) {
+    if native_captures && node.kind == ItemKind::SceneView3D {
+        crate::scene3d::item_textures::visit_extension_capture_sources(node, record);
+    }
+    if in_viewport
+        && (node.contains_scene_feature(SceneFeature::SceneImageTexture)
+            || native_captures && node.contains_scene_feature(SceneFeature::SceneViewport))
+    {
         for (_, child, placed) in layout.children_in_paint_order(node) {
-            index_capture_images(child, placed, item, images, true);
+            index_capture_consumers(child, placed, item, images, true, native_captures);
         }
     }
 }

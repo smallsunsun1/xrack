@@ -19,6 +19,15 @@ globalThis.formatViewportStatistics = function (report) {
                 + view.computePasses + ' compute passes · ' + view.computeDispatches + ' dispatches'
                 + (view.commandsComplete === false ? ' · Native commands may be missing' : '')
             : '';
+        const passes = (view.commandPasses ?? []).map(pass => {
+            const work = pass.kind === 'compute'
+                ? pass.computeDispatches.toLocaleString() + ' dispatches'
+                : pass.drawCalls.toLocaleString() + ' draws · '
+                    + pass.drawVertexReferences.toLocaleString() + ' vertex/index references';
+            return pass.name + ' · ' + pass.count.toLocaleString() + '× ' + pass.kind + ' · ' + work
+                + (pass.complete === false ? ' · Native commands may be missing' : '');
+        });
+        if (view.commandPassesTruncated) passes.push('Showing the first 128 distinct pass groups');
         const workCounts = [
             [view.spriteDraws, 'sprite draws'],
             [view.shadowPasses, 'shadow passes'],
@@ -40,7 +49,20 @@ globalThis.formatViewportStatistics = function (report) {
         const emitters = (particles?.emitters ?? []).map((emitter, index) =>
             (emitter.id || 'Emitter ' + (index + 1)) + ' · ' + emitter.candidates.toLocaleString()
             + ' / ' + emitter.limit.toLocaleString() + ' candidates');
-        return [name + ' · ' + (work[view.work] ?? view.work), size, commands, drawing, particleWork,
+        const assets = view.assets;
+        const meshUses = (assets?.meshes ?? []).map(mesh =>
+            mesh.label + ' · ' + mesh.draws.toLocaleString() + ' draws · '
+            + mesh.vertexBytes.toLocaleString() + ' B vertices · ' + mesh.indexBytes.toLocaleString() + ' B indices');
+        const textureUses = (assets?.textures ?? []).map(texture =>
+            texture.format + ' · ' + texture.extent.join(' × ') + ' · ' + texture.mipLevels + ' mip levels · '
+            + texture.bytes.toLocaleString() + ' B · ' + texture.bindings.toLocaleString() + ' bindings');
+        const assetDetails = [
+            meshUses.length && ['Drawn meshes', ...meshUses].join('\n'),
+            textureUses.length && ['Material texture bindings', ...textureUses].join('\n'),
+            assets?.truncated && 'Showing up to 128 mesh and 128 texture allocations',
+        ].filter(Boolean).join('\n');
+        return [name + ' · ' + (work[view.work] ?? view.work), size, commands, ...passes, drawing,
+            assetDetails, particleWork,
             ...emitters, workCounts.join(' · ')]
             .filter(Boolean).join('\n');
     });

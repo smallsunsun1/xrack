@@ -5437,6 +5437,7 @@ dependencies = [
  "tracing",
  "ttf-parser",
  "unicode-bidi",
+ "unicode-properties",
  "unicode-segmentation",
  "wgpu",
  "wgpu-core",

@@ -1,10 +1,16 @@
 use crate::semantic::{
     LOADER_ASYNC, LOADER_EXTERNAL_SCENE_CALL, LOADER_EXTERNAL_STATUS_CALL, LOADER_MOUNTED_CALL,
-    LOADER_REPEAT_ITEM, LOADER_SCENE_CALL, LOADER_SELECTED, LOADER_SOURCE, check_name, is_builtin,
+    LOADER_REPEAT_ITEM, LOADER_SCENE_CALL, LOADER_SELECTED, LOADER_SOURCE,
+    LOADER3D_EXTERNAL_SCENE_CALL, LOADER3D_PROGRESS_CALL, LOADER3D_SCENE_CALL,
+    REPEATER_3D_COUNT_CALL, REPEATER_3D_SCENE_CALL, check_name, is_builtin,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use xrack_syntax::ast::{
     Binding, Call, Component, Diagnostic, Expr, ExprKind, Member, Property, Repeat, Span, Type,
+};
+use xrack_syntax::builtins::{
+    LOADER3D_TRANSFORM_PROPERTIES, SCENE_REPEATER_ACCESS_MODES, SCENE_REPEATER_MODEL_ACCESS,
+    SCENE_REPEATER_READ_WRITE, loader3d_transform_property,
 };
 
 pub(crate) fn elaborate(component: &mut Component) -> Result<(), Diagnostic> {
@@ -12,8 +18,87 @@ pub(crate) fn elaborate(component: &mut Component) -> Result<(), Diagnostic> {
 }
 
 fn elaborate_members(kind: &str, members: &mut Vec<Member>, span: Span) -> Result<(), Diagnostic> {
-    if kind == "Loader" {
-        elaborate_loader(members, span)?;
+    if matches!(kind, "Loader" | "Loader3D") {
+        elaborate_loader(members, span, kind == "Loader3D")?;
+    } else if kind == "Repeater3D" {
+        let mut mode = None;
+        let mut retained = Vec::with_capacity(members.len() + 3);
+        for member in std::mem::take(members) {
+            match member {
+                Member::Binding(binding) if binding.name == SCENE_REPEATER_MODEL_ACCESS => {
+                    if binding.two_way || mode.is_some() {
+                        return Err(error(
+                            binding.span,
+                            "delegate-model-access accepts one one-way binding",
+                        ));
+                    }
+                    if let ExprKind::Literal {
+                        value,
+                        ty: Type::String,
+                    } = &binding.value.kind
+                        && !serde_json::from_str::<String>(value).is_ok_and(|mode| {
+                            SCENE_REPEATER_ACCESS_MODES
+                                .iter()
+                                .any(|(name, _)| *name == mode)
+                        })
+                    {
+                        return Err(error(
+                            binding.span,
+                            "delegate-model-access requires read-only or read-write",
+                        ));
+                    }
+                    let initial = binding.initial;
+                    let Member::Property(mut access) = property(
+                        SCENE_REPEATER_MODEL_ACCESS,
+                        Type::String,
+                        "out",
+                        binding.value,
+                    ) else {
+                        return Err(error(binding.span, "invalid delegate-model-access"));
+                    };
+                    if initial {
+                        access.mode = xrack_syntax::ast::PropertyMode::Once;
+                    }
+                    mode = Some(Member::Property(access));
+                }
+                member => retained.push(member),
+            }
+        }
+        retained.push(mode.unwrap_or_else(|| {
+            property(
+                SCENE_REPEATER_MODEL_ACCESS,
+                Type::String,
+                "out",
+                string(SCENE_REPEATER_READ_WRITE, span),
+            )
+        }));
+        *members = retained;
+        members.push(property(
+            "scene-model",
+            Type::SceneModel3D,
+            "out",
+            Expr {
+                kind: ExprKind::Call(Call {
+                    callee: REPEATER_3D_SCENE_CALL.into(),
+                    arguments: Vec::new(),
+                    span,
+                }),
+                span,
+            },
+        ));
+        members.push(property(
+            "count",
+            Type::Int,
+            "out",
+            Expr {
+                kind: ExprKind::Call(Call {
+                    callee: REPEATER_3D_COUNT_CALL.into(),
+                    arguments: Vec::new(),
+                    span,
+                }),
+                span,
+            },
+        ));
     }
     for member in members {
         if let Member::Element(element) = member {
@@ -23,11 +108,141 @@ fn elaborate_members(kind: &str, members: &mut Vec<Member>, span: Span) -> Resul
     Ok(())
 }
 
-fn elaborate_loader(members: &mut Vec<Member>, span: Span) -> Result<(), Diagnostic> {
+pub(crate) fn verify_scene_components(
+    component: &Component,
+    definitions: &BTreeMap<&str, &Component>,
+) -> Result<(), Diagnostic> {
+    fn visit(
+        members: &[Member],
+        definitions: &BTreeMap<&str, &Component>,
+        dynamic_parent: bool,
+    ) -> Result<(), Diagnostic> {
+        for element in members.iter().filter_map(|member| match member {
+            Member::Element(element) => Some(element),
+            _ => None,
+        }) {
+            if element.ty == "Loader3D" {
+                if dynamic_parent
+                    || element.id.is_none()
+                    || element.repeat.is_some()
+                    || element.condition.is_some()
+                {
+                    return Err(error(
+                        element.span,
+                        "Loader3D requires a named, statically declared instance",
+                    ));
+                }
+                for member in &element.members {
+                    match member {
+                        Member::Element(candidate) if exports_scene(definitions, &candidate.ty) => {
+                        }
+                        Member::Element(candidate) => {
+                            return Err(error(
+                                candidate.span,
+                                "Loader3D candidates must expose a public scenemodel3d property named scene",
+                            ));
+                        }
+                        Member::Binding(binding)
+                            if matches!(
+                                binding.name.as_str(),
+                                "active"
+                                    | "source"
+                                    | "source-url"
+                                    | "asynchronous"
+                                    | "status"
+                                    | "scene-model"
+                            ) => {}
+                        Member::Binding(binding)
+                            if binding.name == "progress"
+                                || loader3d_transform_property(&binding.name).is_some() => {}
+                        Member::Handler(_) => {}
+                        member => {
+                            return Err(error(
+                                member.span(),
+                                "Loader3D accepts loading properties, component candidates and loaded()",
+                            ));
+                        }
+                    }
+                }
+            }
+            if element.ty == "Repeater3D" {
+                if dynamic_parent
+                    || element.id.is_none()
+                    || element.repeat.is_some()
+                    || element.condition.is_some()
+                {
+                    return Err(error(
+                        element.span,
+                        "Repeater3D requires a named, statically declared instance",
+                    ));
+                }
+                let mut templates = element.members.iter().filter_map(|member| match member {
+                    Member::Element(element) => Some(element),
+                    _ => None,
+                });
+                let Some(delegate) = templates.next().filter(|_| templates.next().is_none()) else {
+                    return Err(error(
+                        element.span,
+                        "Repeater3D requires one anonymous component delegate with a for clause",
+                    ));
+                };
+                if let Some(member) = element
+                    .members
+                    .iter()
+                    .find(|member| {
+                        !matches!(member, Member::Element(_) | Member::Handler(_))
+                            && !matches!(member, Member::Binding(binding) if binding.name == SCENE_REPEATER_MODEL_ACCESS)
+                    })
+                {
+                    return Err(error(
+                        member.span(),
+                        "Repeater3D accepts a delegate, lifecycle handlers and delegate-model-access",
+                    ));
+                }
+                if delegate.id.is_some()
+                    || delegate.repeat.is_none()
+                    || delegate.condition.is_some()
+                {
+                    return Err(error(
+                        delegate.span,
+                        "Repeater3D requires one anonymous component delegate with a for clause",
+                    ));
+                }
+                if !exports_scene(definitions, &delegate.ty) {
+                    return Err(error(
+                        delegate.span,
+                        "Repeater3D delegate must expose a public scenemodel3d property named scene",
+                    ));
+                }
+            }
+            visit(
+                &element.members,
+                definitions,
+                dynamic_parent || element.repeat.is_some() || element.condition.is_some(),
+            )?;
+        }
+        Ok(())
+    }
+    visit(&component.members, definitions, false)
+}
+
+fn exports_scene(definitions: &BTreeMap<&str, &Component>, name: &str) -> bool {
+    definitions.get(name).is_some_and(|definition| {
+        definition.members.iter().any(|member| {
+            matches!(member,
+            Member::Property(property) if property.name == "scene"
+                && property.ty == Type::SceneModel3D
+                && property.visibility != "private")
+        })
+    })
+}
+
+fn elaborate_loader(members: &mut Vec<Member>, span: Span, scene: bool) -> Result<(), Diagnostic> {
     let mut active = None;
     let mut source = None;
     let mut source_url = None;
     let mut asynchronous = None;
+    let mut placement = BTreeMap::new();
     let mut ordinary_members = Vec::new();
     for member in std::mem::take(members) {
         match member {
@@ -52,8 +267,25 @@ fn elaborate_loader(members: &mut Vec<Member>, span: Span) -> Result<(), Diagnos
                 *slot = Some(binding);
             }
             Member::Binding(binding)
-                if xrack_syntax::builtins::loader_output_type("Loader", &binding.name)
-                    .is_some() =>
+                if scene && loader3d_transform_property(&binding.name).is_some() =>
+            {
+                if binding.two_way
+                    || placement
+                        .insert(binding.name.clone(), binding.clone())
+                        .is_some()
+                {
+                    return Err(error(
+                        binding.span,
+                        format!("Loader3D {} accepts one one-way binding", binding.name),
+                    ));
+                }
+            }
+            Member::Binding(binding)
+                if xrack_syntax::builtins::loader_output_type(
+                    if scene { "Loader3D" } else { "Loader" },
+                    &binding.name,
+                )
+                .is_some() =>
             {
                 return Err(error(
                     binding.span,
@@ -80,6 +312,23 @@ fn elaborate_loader(members: &mut Vec<Member>, span: Span) -> Result<(), Diagnos
         }
     }
 
+    if scene {
+        for (name, ty) in LOADER3D_TRANSFORM_PROPERTIES {
+            let default = || match *name {
+                "orientation" => call("Quaternion3D.identity", Vec::new(), span),
+                "scale" => call("Vector3D.new", vec![int(1, span); 3], span),
+                _ => call("Point3D.new", vec![int(0, span); 3], span),
+            };
+            let binding = placement.remove(*name);
+            let initial = binding.as_ref().is_some_and(|binding| binding.initial);
+            let value = binding.map_or_else(default, |binding| binding.value);
+            let mut declaration = property(name, ty.clone(), "out", value);
+            if initial && let Member::Property(property) = &mut declaration {
+                property.mode = xrack_syntax::ast::PropertyMode::Once;
+            }
+            ordinary_members.push(declaration);
+        }
+    }
     let count = ordinary_members
         .iter()
         .filter(|member| matches!(member, Member::Element(_)))
@@ -128,7 +377,20 @@ fn elaborate_loader(members: &mut Vec<Member>, span: Span) -> Result<(), Diagnos
             LOADER_EXTERNAL_SCENE_CALL,
             LOADER_SOURCE,
             span,
+            scene,
         ));
+        if scene {
+            ordinary_members.push(property(
+                "progress",
+                Type::Float,
+                "out",
+                call(
+                    LOADER3D_PROGRESS_CALL,
+                    vec![read(LOADER_SOURCE, span)],
+                    span,
+                ),
+            ));
+        }
         *members = ordinary_members;
         return Ok(());
     }
@@ -221,13 +483,16 @@ fn elaborate_loader(members: &mut Vec<Member>, span: Span) -> Result<(), Diagnos
     };
     ordinary_members.push(property(LOADER_SELECTED, Type::Int, "private", selected));
     let ready = string("ready", span);
-    let valid = if let Some(asynchronous) = asynchronous {
+    let defer = asynchronous.is_some();
+    if let Some(asynchronous) = asynchronous {
         ordinary_members.push(property(
             LOADER_ASYNC,
             Type::Bool,
             "private",
             asynchronous.value,
         ));
+    }
+    let valid = if scene || defer {
         let mounted = Expr {
             kind: ExprKind::Call(Call {
                 callee: LOADER_MOUNTED_CALL.into(),
@@ -236,12 +501,12 @@ fn elaborate_loader(members: &mut Vec<Member>, span: Span) -> Result<(), Diagnos
             }),
             span,
         };
-        select(
-            read(LOADER_ASYNC, span),
-            select(mounted, ready.clone(), string("loading", span), span),
-            ready,
-            span,
-        )
+        let status = select(mounted, ready.clone(), string("loading", span), span);
+        if scene {
+            status
+        } else {
+            select(read(LOADER_ASYNC, span), status, ready, span)
+        }
     } else {
         ready
     };
@@ -257,24 +522,61 @@ fn elaborate_loader(members: &mut Vec<Member>, span: Span) -> Result<(), Diagnos
         span,
     );
     ordinary_members.push(property("status", Type::String, "out", status));
-    ordinary_members.push(scene_output(LOADER_SCENE_CALL, LOADER_SELECTED, span));
+    ordinary_members.push(scene_output(
+        LOADER_SCENE_CALL,
+        LOADER_SELECTED,
+        span,
+        scene,
+    ));
+    if scene {
+        ordinary_members.push(property(
+            "progress",
+            Type::Float,
+            "out",
+            select(
+                binary("==", read("status", span), string("ready", span), span),
+                literal(Type::Float, "1.0".into(), span),
+                literal(Type::Float, "0.0".into(), span),
+                span,
+            ),
+        ));
+    }
     *members = ordinary_members;
     Ok(())
 }
 
-fn scene_output(callee: &str, input: &str, span: Span) -> Member {
+fn call(callee: &str, arguments: Vec<Expr>, span: Span) -> Expr {
+    Expr {
+        kind: ExprKind::Call(Call {
+            callee: callee.into(),
+            arguments,
+            span,
+        }),
+        span,
+    }
+}
+
+fn scene_output(callee: &str, input: &str, span: Span, place: bool) -> Member {
+    let mut args = vec![read(input, span)];
+    let callee = if place {
+        args.extend(
+            LOADER3D_TRANSFORM_PROPERTIES
+                .iter()
+                .map(|(name, _)| read(name, span)),
+        );
+        if callee == LOADER_EXTERNAL_SCENE_CALL {
+            LOADER3D_EXTERNAL_SCENE_CALL
+        } else {
+            LOADER3D_SCENE_CALL
+        }
+    } else {
+        callee
+    };
     property(
         "scene-model",
         Type::SceneModel3D,
         "out",
-        Expr {
-            kind: ExprKind::Call(Call {
-                callee: callee.into(),
-                arguments: vec![read(input, span)],
-                span,
-            }),
-            span,
-        },
+        call(callee, args, span),
     )
 }
 

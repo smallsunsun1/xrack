@@ -1,17 +1,14 @@
-use std::{
-    cell::Cell,
-    rc::Rc,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 use xrack_runtime::{
     FrameCadence, GeometryTarget, Node, PresentationCadenceFeedback, PresentationTiming,
-    RenderStats3D, SceneResourceStats, Value, ViewportCommandStats, ViewportGpuFrame,
-    ViewportParticleEmitterStats, ViewportParticleStats, ViewportRenderStats, ViewportRenderWork,
-    ViewportStatistics, WindowFrameTiming,
+    RenderStats3D, SceneResourceStats, Value, ViewportGpuFrame, ViewportParticleEmitterStats,
+    ViewportParticleStats, ViewportRenderStats, ViewportRenderWork, ViewportStatistics,
+    WindowFrameTiming,
 };
 
 use super::{SceneDrawStats, SceneRenderer, effect_history::Owner};
+use crate::frame::viewport_commands::ViewportCommands;
 
 const MAX_VIEWPORT_REPORTS: usize = 64;
 const RESOURCE_INTERVAL: Duration = Duration::from_secs(1);
@@ -41,7 +38,7 @@ pub(crate) struct RecordedViewport {
     shadows: u64,
     mesh_bytes: u64,
     inspector: bool,
-    pub commands: Rc<Cell<ViewportCommandStats>>,
+    pub commands: ViewportCommands,
     pub samples: Vec<RenderSampleTarget>,
 }
 
@@ -243,10 +240,7 @@ impl SceneRenderer {
             shadows: self.shadow_passes(),
             mesh_bytes: self.mesh_bytes_uploaded(),
             inspector,
-            commands: Rc::new(Cell::new(ViewportCommandStats {
-                complete: true,
-                ..Default::default()
-            })),
+            commands: ViewportCommands::new(inspector),
             samples,
         })
     }
@@ -272,6 +266,7 @@ impl SceneRenderer {
             ViewportRenderWork::Inline | ViewportRenderWork::Offscreen
         ) && after.last_raster_size != [0, 0])
         .then_some(after.last_raster_size);
+        let (command_passes, command_passes_truncated, assets) = before.commands.take_details();
         let item = ViewportRenderStats {
             path: if before.inspector {
                 owner.path.to_vec()
@@ -285,7 +280,10 @@ impl SceneRenderer {
             samples: raster_size.map(|_| after.last_sample_count),
             cpu_record_micros: u64::try_from(before.started.elapsed().as_micros())
                 .unwrap_or(u64::MAX),
-            commands: before.commands.get(),
+            commands: before.commands.totals(),
+            command_passes,
+            command_passes_truncated,
+            assets,
             mesh_draws: after
                 .color_draws
                 .saturating_sub(before.counters.color_draws),

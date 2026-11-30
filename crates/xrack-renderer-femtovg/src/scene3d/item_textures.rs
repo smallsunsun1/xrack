@@ -30,6 +30,7 @@ use super::{
     COLOR_FORMAT,
     color_capture::{CaptureAllocation, CaptureViews, CapturedTexture, capture_postorder},
     effect_history::Owner,
+    extensions,
     retained_view::{ViewOutput, ViewSize, viewport_bytes, viewport_format},
     supersampling::{mip_count, mip_extent, mip_views},
 };
@@ -56,7 +57,10 @@ impl ItemTextureVersions {
 }
 
 #[derive(Default)]
-pub(super) struct ViewportTextureNames(VecDeque<(SharedNodeIdentity, BTreeSet<String>)>);
+pub(super) struct ViewportTextureNames {
+    entries: VecDeque<(SharedNodeIdentity, BTreeSet<String>)>,
+    capture_input_revision: u64,
+}
 
 impl ViewportTextureNames {
     pub fn versions(
@@ -72,9 +76,17 @@ impl ViewportTextureNames {
         if has_particle_instances(node) {
             return ItemTextureVersions::select(items, |_| true);
         }
-        let position = self.0.iter().position(|(entry, _)| entry.matches(node));
+        let revision = extensions::capture_input_revision();
+        if self.capture_input_revision != revision {
+            self.entries.clear();
+            self.capture_input_revision = revision;
+        }
+        let position = self
+            .entries
+            .iter()
+            .position(|(entry, _)| entry.matches(node));
         let entry = position
-            .and_then(|position| self.0.remove(position))
+            .and_then(|position| self.entries.remove(position))
             .unwrap_or_else(|| {
                 let slots = super::material::augment_texture_slots(
                     device,
@@ -88,8 +100,8 @@ impl ViewportTextureNames {
                 (node.snapshot_identity(), names)
             });
         let versions = ItemTextureVersions::select(items, |name| entry.1.contains(name));
-        self.0.truncate(31);
-        self.0.push_front(entry);
+        self.entries.truncate(31);
+        self.entries.push_front(entry);
         versions
     }
 }
@@ -527,28 +539,40 @@ fn item_references(node: &Node, augment_slots: usize) -> TextureReferences<'_> {
     if let Some(Value::SceneEffects(effects)) = node.properties.get("scene-effects") {
         references.sampled(effects.item_sources());
     }
+    let mut roots = Vec::new();
+    if !node.scene_internal_passes_disabled() {
+        extension_item_dependencies(
+            node.strings("render-extensions"),
+            &mut references,
+            &mut roots,
+        );
+    }
     if let Some(Value::SceneCaptures(captures)) = node.properties.get("scene-captures") {
-        if captures.values().any(|capture| {
-            capture.effects.is_some()
-                || capture.override_material.is_some()
-                || capture
-                    .inputs
-                    .iter()
-                    .any(|read| is_published_attachment(&read.name, read.attachment))
-        }) || captures
-            .values()
-            .filter_map(|capture| capture.augment.as_ref())
-            .any(|augment| {
-                augment
-                    .item_sources(augment.textures.len())
-                    .next()
-                    .is_some()
+        if !roots.is_empty()
+            || captures.values().any(|capture| {
+                capture.effects.is_some()
+                    || capture.override_material.is_some()
+                    || !capture.render_extensions.is_empty()
+                    || capture
+                        .subpasses
+                        .iter()
+                        .any(|pass| pass.override_material.is_some())
+                    || capture
+                        .inputs
+                        .iter()
+                        .any(|read| is_published_attachment(&read.name, read.attachment))
             })
+            || captures
+                .values()
+                .filter_map(|capture| capture.augment.as_ref())
+                .any(|augment| {
+                    augment
+                        .item_sources(augment.textures.len())
+                        .next()
+                        .is_some()
+                })
         {
-            let mut roots: Vec<_> = super::composite_input::capture_reads(node)
-                .iter()
-                .cloned()
-                .collect();
+            roots.extend(super::composite_input::capture_reads(node).iter().cloned());
             if let Some(Value::SceneEffects(effects)) = node.properties.get("scene-effects") {
                 roots.extend(effects.capture_sources().cloned());
             }
@@ -567,6 +591,20 @@ fn item_references(node: &Node, augment_slots: usize) -> TextureReferences<'_> {
     }
     references.sampled(model_item_sources(node));
     references
+}
+
+pub(crate) fn visit_extension_capture_sources(node: &Node, mut visit: impl FnMut(&str)) {
+    if (node.scene_internal_passes_disabled() || node.strings("render-extensions").is_empty())
+        && !matches!(node.properties.get("scene-captures"), Some(Value::SceneCaptures(captures))
+            if captures.values().any(|capture| !capture.render_extensions.is_empty()))
+    {
+        return;
+    }
+    for name in item_references(node, xrack_runtime::material_shader::MAX_TEXTURES).names {
+        if name.starts_with(CAPTURE_TEXTURE_PREFIX) {
+            visit(name);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -711,10 +749,7 @@ fn capture_parts(reference: &str) -> Option<(&str, &str, CaptureAttachment)> {
 }
 
 pub(super) fn is_published_attachment(name: &str, attachment: CaptureAttachment) -> bool {
-    matches!(
-        attachment,
-        CaptureAttachment::Color | CaptureAttachment::Depth | CaptureAttachment::Stencil
-    ) && capture_parts(name).is_some_and(|(_, _, actual)| actual == attachment)
+    capture_parts(name).is_some_and(|(_, _, actual)| actual == attachment)
 }
 
 pub(super) fn published_capture<'a>(
@@ -726,6 +761,20 @@ pub(super) fn published_capture<'a>(
     }
     let (attachment, capture) = items.get(read.name.as_ref())?.capture.as_ref()?;
     (*attachment == read.attachment).then_some(capture)
+}
+
+fn extension_item_dependencies(
+    names: &[String],
+    references: &mut TextureReferences<'_>,
+    pending: &mut Vec<CaptureRead>,
+) {
+    extensions::visit_capture_inputs(names, |input, read| {
+        if is_published_attachment(input.name, input.attachment) {
+            references.names.insert(input.name);
+        } else {
+            pending.push(read.clone());
+        }
+    });
 }
 
 fn capture_item_dependencies<'a>(
@@ -745,11 +794,12 @@ fn capture_item_dependencies<'a>(
         if !seen.insert(read.clone()) {
             continue;
         }
-        if read.attachment == CaptureAttachment::Color
-            && let Some(effects) = &capture.effects
-        {
-            references.sampled(effects.item_sources());
-            pending.extend(effects.capture_sources().cloned());
+        if read.attachment == CaptureAttachment::Color {
+            if let Some(effects) = &capture.effects {
+                references.sampled(effects.item_sources());
+                pending.extend(effects.capture_sources().cloned());
+            }
+            extension_item_dependencies(&capture.render_extensions, &mut references, &mut pending);
         }
         for input in capture.inputs.iter() {
             if is_published_attachment(&input.name, input.attachment) {
@@ -761,7 +811,12 @@ fn capture_item_dependencies<'a>(
                 pending.push(input.clone());
             }
         }
-        if let Some(style) = &capture.override_material {
+        for style in capture.override_material.iter().chain(
+            capture
+                .subpasses
+                .iter()
+                .filter_map(|pass| pass.override_material.as_ref()),
+        ) {
             let material = style.material();
             references.sampled(material_item_sources(material));
             if let Some(shader) = &material.shader {

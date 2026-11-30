@@ -7,23 +7,24 @@ use std::{
 
 pub(super) use xrack_runtime::scene3d::ViewportEnvironment as EnvironmentInput;
 use xrack_runtime::scene3d::{
-    EnvironmentOrientation, EnvironmentProbe, EnvironmentSource, Mesh3D, ReflectionProbe,
-    ReflectionSource, SceneObject, SceneVisibility, SkyProgram, SkyProgramSettings, SkySettings,
-    SkyShader,
+    CubeTexture3D, EnvironmentOrientation, EnvironmentProbe, EnvironmentSource, MeshMaterial,
+    ReflectionProbe, ReflectionSource, SceneObject, SceneVisibility, SkyProgram,
+    SkyProgramSettings, SkySettings, SkyShader,
 };
 use xrack_runtime::{Node, RowKey, Value, scene_effect::BufferInput};
 
 use super::{
     append_floats, buffer,
     effect_history::Owner,
-    material::MaterialBindings,
-    reflection_capture::CapturedCube,
+    material::{MaterialBindings, SharedImages},
+    reflection_capture::ProbeCube,
     screen_sky::ScreenSkyInput,
     sky_cube::{SkyGenerator, SkyPrefilter},
 };
 
-pub(super) const SKYBOX_PROPERTIES: [&str; 7] = [
+pub(super) const SKYBOX_PROPERTIES: [&str; 8] = [
     "skybox-source",
+    "skybox-texture",
     "skybox-sky",
     "skybox-yaw",
     "skybox-pitch",
@@ -34,10 +35,32 @@ pub(super) const SKYBOX_PROPERTIES: [&str; 7] = [
 
 type SkyboxRows = [[f32; 4]; 3];
 const LIGHTING_BYTES: usize = 224;
-const UNIFORM_BYTES: usize = 480;
+const UNIFORM_BYTES: usize = 528;
+
+#[derive(Clone, Copy)]
+enum SkyboxSource<'a> {
+    Environment(EnvironmentSource<'a>),
+    Cubemap(&'a Arc<CubeTexture3D>),
+}
+
+impl<'a> SkyboxSource<'a> {
+    fn dedicated(node: &'a Node) -> Option<Self> {
+        if let Some(Value::SceneCubemap(Some(cube))) = node.properties.get("skybox-texture") {
+            return Some(Self::Cubemap(cube));
+        }
+        EnvironmentSource::from_node(node, "skybox-sky", "skybox-source").map(Self::Environment)
+    }
+
+    fn last_mip(self) -> u32 {
+        match self {
+            Self::Environment(environment) => environment.last_mip(),
+            Self::Cubemap(cube) => cube.levels() - 1,
+        }
+    }
+}
 
 pub(super) struct SkyboxInput<'a> {
-    source: EnvironmentSource<'a>,
+    source: SkyboxSource<'a>,
     rows: SkyboxRows,
     shares_lighting: bool,
 }
@@ -47,9 +70,10 @@ impl<'a> SkyboxInput<'a> {
         if !node.boolean("environment-skybox", false) {
             return None;
         }
-        let dedicated = EnvironmentSource::from_node(node, "skybox-sky", "skybox-source");
+        let dedicated = SkyboxSource::dedicated(node);
         let inherited = lighting.filter(|_| dedicated.is_none());
-        let source = dedicated.or_else(|| inherited.map(|input| input.source))?;
+        let source =
+            dedicated.or_else(|| inherited.map(|input| SkyboxSource::Environment(input.source)))?;
         let angle = |name, fallback| {
             node.number(name)
                 .filter(|value| value.is_finite())
@@ -75,7 +99,8 @@ impl<'a> SkyboxInput<'a> {
             .filter(|value| !value.is_nan())
             .unwrap_or(0.0)
             .clamp(0.0, 1.0);
-        let screen = matches!(source, EnvironmentSource::Program(program) if program.skybox_mode.screen_divisor().is_some());
+        let screen = matches!(source, SkyboxSource::Environment(EnvironmentSource::Program(program))
+            if program.skybox_mode.screen_divisor().is_some());
         let shares_lighting = !screen
             && inherited.is_some_and(|input| {
                 input.orientation == orientation
@@ -99,7 +124,7 @@ impl<'a> SkyboxInput<'a> {
     }
 
     pub fn screen(&self) -> Option<ScreenSkyInput<'a>> {
-        let EnvironmentSource::Program(program) = self.source else {
+        let SkyboxSource::Environment(EnvironmentSource::Program(program)) = self.source else {
             return None;
         };
         Some(ScreenSkyInput {
@@ -134,6 +159,12 @@ impl From<&EnvironmentInput<'_>> for LightingSettings {
             horizon: input.horizon,
         }
     }
+}
+
+struct CubemapSkybox {
+    source: Weak<CubeTexture3D>,
+    rows: SkyboxRows,
+    group: wgpu::BindGroup,
 }
 
 struct ResidentProbe {
@@ -373,6 +404,9 @@ impl ColorEnvironments<'_> {
                 .unwrap_or(self.fallback)
         };
         if active != binding {
+            if let Some((view, _)) = &material.reflection_map {
+                pass.observe_material_textures(std::slice::from_ref(view.texture()));
+            }
             pass.set_bind_group(2, binding, &[]);
             *active = binding.clone();
         }
@@ -390,6 +424,8 @@ pub(super) struct EnvironmentGpu {
     sampler: wgpu::Sampler,
     fallback: wgpu::BindGroup,
     empty_cube: wgpu::TextureView,
+    images: SharedImages,
+    cubemap_skyboxes: VecDeque<CubemapSkybox>,
     analytic_skybox: Option<(SkySettings, SkyboxRows, wgpu::BindGroup)>,
     screen_skybox: Option<(SkyboxRows, wgpu::BindGroup)>,
     probes: VecDeque<ResidentProbe>,
@@ -411,6 +447,8 @@ pub(super) struct EnvironmentGpu {
 impl EnvironmentGpu {
     pub fn begin_frame(&mut self) {
         self.frame = self.frame.wrapping_add(1);
+        self.cubemap_skyboxes
+            .retain(|entry| entry.source.strong_count() != 0);
         let frame = self.frame;
         self.sky_viewports
             .retain(|view| frame.wrapping_sub(view.frame) <= 120);
@@ -454,7 +492,7 @@ impl EnvironmentGpu {
     pub fn new(
         device: &wgpu::Device,
         layout: wgpu::BindGroupLayout,
-        images: super::material::SharedImages,
+        images: SharedImages,
         native_anisotropy: bool,
     ) -> Self {
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -472,6 +510,8 @@ impl EnvironmentGpu {
             sampler,
             fallback,
             empty_cube,
+            images: images.clone(),
+            cubemap_skyboxes: VecDeque::new(),
             analytic_skybox: None,
             screen_skybox: None,
             probes: VecDeque::new(),
@@ -674,10 +714,9 @@ impl EnvironmentGpu {
         &mut self,
         (device, queue, encoder): (&wgpu::Device, &wgpu::Queue, &mut wgpu::CommandEncoder),
         node: &Node,
-        meshes: impl Iterator<Item = &'a Mesh3D>,
+        materials: impl Iterator<Item = &'a MeshMaterial>,
     ) -> MaterialProbes {
-        let mut probes = meshes
-            .flat_map(Mesh3D::materials)
+        let mut probes = materials
             .filter_map(|material| material.pbr.as_ref()?.light_probe.as_ref())
             .peekable();
         let (intensity, horizon) = probes
@@ -715,13 +754,16 @@ impl EnvironmentGpu {
             return Some(group);
         }
         Some(match input.source {
-            EnvironmentSource::Panorama(probe) => {
+            SkyboxSource::Cubemap(cube) => {
+                return self.bind_cubemap_skybox(device, queue, input, cube);
+            }
+            SkyboxSource::Environment(EnvironmentSource::Panorama(probe)) => {
                 let mut entry = self.resident(device, queue, probe);
                 let group = self.skybox_binding(device, input, &entry.view, &mut entry.skybox);
                 self.retain(entry);
                 group
             }
-            EnvironmentSource::Sky(sky) if input.rows[1][3] == 0.0 => {
+            SkyboxSource::Environment(EnvironmentSource::Sky(sky)) if input.rows[1][3] == 0.0 => {
                 if let Some((cached, rows, group)) = &self.analytic_skybox
                     && *cached == sky
                     && *rows == input.rows
@@ -732,13 +774,13 @@ impl EnvironmentGpu {
                 self.analytic_skybox = Some((sky, input.rows, group.clone()));
                 group
             }
-            EnvironmentSource::Sky(sky) => {
+            SkyboxSource::Environment(EnvironmentSource::Sky(sky)) => {
                 let mut entry = self.resident_sky(device, encoder, sky, 0.0);
                 let group = self.skybox_binding(device, input, &entry.view, &mut entry.skybox);
                 self.retain_sky(entry);
                 group
             }
-            EnvironmentSource::Program(program) => {
+            SkyboxSource::Environment(EnvironmentSource::Program(program)) => {
                 let work = if input.rows[1][3] > 0.0 {
                     ProgramWork::BlurredBackground
                 } else {
@@ -750,6 +792,33 @@ impl EnvironmentGpu {
                 group
             }
         })
+    }
+
+    fn bind_cubemap_skybox(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        input: &SkyboxInput<'_>,
+        cube: &Arc<CubeTexture3D>,
+    ) -> Option<wgpu::BindGroup> {
+        let index = self.cubemap_skyboxes.iter().position(|entry| {
+            entry.source.as_ptr() == Arc::as_ptr(cube) && entry.rows == input.rows
+        });
+        let entry = if let Some(entry) = index.and_then(|index| self.cubemap_skyboxes.remove(index))
+        {
+            entry
+        } else {
+            let view = self.images.borrow_mut().cubemap_view(device, queue, cube)?;
+            CubemapSkybox {
+                source: Arc::downgrade(cube),
+                rows: input.rows,
+                group: self.skybox_binding(device, input, &view, &mut None),
+            }
+        };
+        let group = entry.group.clone();
+        self.cubemap_skyboxes.truncate(7);
+        self.cubemap_skyboxes.push_front(entry);
+        Some(group)
     }
 
     fn skybox_binding(
@@ -766,7 +835,11 @@ impl EnvironmentGpu {
         }
         let mut bytes = Vec::with_capacity(UNIFORM_BYTES);
         bytes.resize(LIGHTING_BYTES, 0); // Lighting is bound separately for draws of geometry.
-        append_skybox_uniforms(&mut bytes, Some(input.source), input.rows);
+        let environment = match input.source {
+            SkyboxSource::Environment(environment) => Some(environment),
+            SkyboxSource::Cubemap(_) => None,
+        };
+        append_skybox_uniforms(&mut bytes, environment, input.rows);
         bytes.resize(UNIFORM_BYTES, 0);
         let group = bind_probe(device, &self.layout, view, &self.sampler, &bytes, None);
         *cached = Some((input.rows, group.clone()));
@@ -961,12 +1034,11 @@ impl EnvironmentGpu {
         let hit = self.assignments.iter().position(|entry| {
             std::ptr::addr_eq(entry.objects.as_ptr(), Arc::as_ptr(objects))
                 && entry.probes.len() == probes.len()
-                && entry.probes.iter().zip(probes.iter()).all(|(old, new)| {
-                    old.position == new.position
-                        && old.min == new.min
-                        && old.max == new.max
-                        && old.layers == new.layers
-                })
+                && entry
+                    .probes
+                    .iter()
+                    .zip(probes.iter())
+                    .all(|(old, new)| old.same_influence(new))
                 && entry.layers == layers
         });
         let entry = hit
@@ -1008,8 +1080,8 @@ impl EnvironmentGpu {
         ambient: Option<&EnvironmentInput<'_>>,
         probes: &[ReflectionProbe],
         slots: &[u8],
-        visibility: &SceneVisibility,
-        captures: &[Option<CapturedCube>],
+        (visibility, layers): (&SceneVisibility, u64),
+        captures: &[ProbeCube],
     ) -> Vec<Option<wgpu::BindGroup>> {
         let used = slots
             .iter()
@@ -1047,8 +1119,11 @@ impl EnvironmentGpu {
                     return None;
                 }
                 let capture = match &probe.source {
-                    ReflectionSource::Panorama(_) => None,
-                    ReflectionSource::Scene(_) => Some(captures.get(index)?.as_ref()?),
+                    ReflectionSource::Panorama(_) | ReflectionSource::Cubemap(_) => None,
+                    ReflectionSource::Scene(_) => {
+                        let key = (probe.index(), probe.layers & layers);
+                        Some(&captures.iter().find(|entry| entry.key == key)?.cube)
+                    }
                 };
                 let view = capture.map(|cube| &cube.view);
                 let sample_origin = capture.map_or(probe.position, |cube| cube.position);
@@ -1061,40 +1136,32 @@ impl EnvironmentGpu {
                 let entry = index
                     .and_then(|index| self.local_bindings.remove(index))
                     .or_else(|| {
-                        let group = match &probe.source {
+                        let (texture, last_mip) = match &probe.source {
                             ReflectionSource::Panorama(environment) => {
-                                let texture = self.resident(device, queue, environment);
-                                let bytes = environment_uniforms(
-                                    ambient,
-                                    Some((probe, EnvironmentProbe::LEVELS - 1, sample_origin)),
-                                );
-                                let group = bind_probe(
-                                    device,
-                                    &self.layout,
-                                    &texture.view,
-                                    &self.sampler,
-                                    &bytes,
-                                    coefficients.as_ref().map(|buffer| (&mut *encoder, buffer)),
-                                );
-                                self.retain(texture);
-                                group
+                                let resident = self.resident(device, queue, environment);
+                                let view = resident.view.clone();
+                                self.retain(resident);
+                                (view, EnvironmentProbe::LEVELS - 1)
                             }
+                            ReflectionSource::Cubemap(cube) => (
+                                self.images.borrow_mut().cubemap_view(device, queue, cube)?,
+                                cube.levels() - 1,
+                            ),
                             ReflectionSource::Scene(_) => {
                                 let cube = capture?;
-                                let bytes = environment_uniforms(
-                                    ambient,
-                                    Some((probe, cube.last_mip, sample_origin)),
-                                );
-                                bind_probe(
-                                    device,
-                                    &self.layout,
-                                    &cube.view,
-                                    &self.sampler,
-                                    &bytes,
-                                    coefficients.as_ref().map(|buffer| (&mut *encoder, buffer)),
-                                )
+                                (cube.view.clone(), cube.last_mip)
                             }
                         };
+                        let bytes =
+                            environment_uniforms(ambient, Some((probe, last_mip, sample_origin)));
+                        let group = bind_probe(
+                            device,
+                            &self.layout,
+                            &texture,
+                            &self.sampler,
+                            &bytes,
+                            coefficients.as_ref().map(|buffer| (&mut *encoder, buffer)),
+                        );
                         Some(LocalBinding {
                             probe: probe.clone(),
                             ambient: ambient_key.clone(),
@@ -1150,9 +1217,7 @@ fn stage_program_node(
     published: Option<&PublishedSky>,
 ) -> Node {
     let mut staged = node.clone();
-    if node.boolean("environment-skybox", false)
-        && EnvironmentSource::from_node(node, "skybox-sky", "skybox-source").is_none()
-    {
+    if node.boolean("environment-skybox", false) && SkyboxSource::dedicated(node).is_none() {
         // An unblurred backdrop can display the latest radiance without
         // waiting for the lighting job. Blurred backdrops need complete mips.
         let screen = matches!(desired.source, EnvironmentSource::Program(program) if program.skybox_mode.screen_divisor().is_some());
@@ -1230,12 +1295,13 @@ fn environment_uniforms(
             settings(probe.intensity, last_mip)
         }),
     );
+    let inverse = local.and_then(|(probe, _, _)| probe.box_from_world());
     let [position, min, max] = local.map_or([[0.0; 4]; 3], |(probe, _, [x, y, z])| {
         let [a, b, c] = probe.min;
         let [d, e, f] = probe.max;
         [
             [x, y, z, f32::from(u8::from(probe.parallax))],
-            [a, b, c, 0.0],
+            [a, b, c, f32::from(inverse.is_some())],
             [d, e, f, 0.0],
         ]
     });
@@ -1245,15 +1311,17 @@ fn environment_uniforms(
     });
     append_skybox_uniforms(&mut bytes, global.map(|input| input.source), rows);
     let diffuse = global.map_or_else(EnvironmentOrientation::default, |input| input.orientation);
-    let specular = local.map_or(diffuse, |(probe, _, _)| probe.orientation);
+    let specular = local.map_or_else(|| diffuse.rows(), |(probe, _, _)| probe.sampling_rows());
     append_floats(
         &mut bytes,
-        [diffuse, specular].into_iter().flat_map(|orientation| {
-            orientation
-                .rows()
-                .into_iter()
-                .flat_map(|[x, y, z]| [x, y, z, 0.0])
-        }),
+        [diffuse.rows(), specular]
+            .into_iter()
+            .flatten()
+            .flat_map(|[x, y, z]| [x, y, z, 0.0]),
+    );
+    append_floats(
+        &mut bytes,
+        inverse.unwrap_or_default().into_iter().flatten(),
     );
     bytes
 }

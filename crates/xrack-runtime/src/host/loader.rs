@@ -119,12 +119,6 @@ struct PendingBuild {
     started: bool,
 }
 
-impl PendingBuild {
-    fn waiting_scene(&self) -> Node {
-        LoaderFrame::waiting(&self.gate)
-    }
-}
-
 /// Stores the live candidate and the jobs required to finish a deferred candidate.
 #[doc(hidden)]
 #[derive(Default)]
@@ -132,6 +126,7 @@ pub struct LoaderSlot {
     instance: RefCell<Option<(usize, Rc<dyn Any>)>>,
     pending: RefCell<Option<(usize, PendingBuild)>>,
     mounted: Property<Option<usize>>,
+    handle: Cell<i64>,
 }
 
 impl LoaderSlot {
@@ -172,6 +167,24 @@ impl LoaderSlot {
         self.mounted.get(|| None) == usize::try_from(candidate).ok() && candidate >= 0
     }
 
+    /// Return the identity of the selected mount, allocating it only on demand.
+    pub fn mounted_handle(&self, candidate: i64) -> i64 {
+        if !self.is_mounted(candidate) {
+            return 0;
+        }
+        let id = self.handle.get();
+        if id != 0 {
+            return id;
+        }
+        let id = crate::component::dynamic_children::new_component_handle();
+        self.handle.set(id);
+        id
+    }
+
+    pub fn matches_handle(&self, candidate: i64, id: i64) -> bool {
+        self.is_mounted(candidate) && id != 0 && self.handle.get() == id
+    }
+
     /// Observe the mount before reading the live child. A changed selection
     /// must never expose the outgoing candidate while it is still in storage.
     pub fn read_mounted<T: 'static>(&self, candidate: usize) -> Option<Rc<T>> {
@@ -205,13 +218,72 @@ impl LoaderSlot {
         render: impl FnOnce(&T) -> Result<Node, E>,
         build_error: impl FnOnce(String) -> E,
     ) -> Result<Node, E> {
+        self.try_update(
+            candidate,
+            (deferred, false),
+            prepare,
+            render,
+            |frame| {
+                let mut node = Node::hidden();
+                node.set_loader_frame(frame);
+                node
+            },
+            build_error,
+        )
+    }
+
+    pub fn prepare_scene<T: Default + 'static>(
+        &self,
+        candidate: usize,
+        deferred: bool,
+        prepare: impl FnOnce(&T),
+        mount: impl FnOnce(&T) -> Option<LoaderMount>,
+    ) -> SceneLoaderRegistration {
+        self.try_prepare_scene(
+            candidate,
+            deferred,
+            |value| Ok(prepare(value)),
+            |value| Ok(mount(value)),
+            |error| panic!("generated 3D component construction failed: {error}"),
+        )
+        .unwrap_or_else(|error: std::convert::Infallible| match error {})
+    }
+
+    pub fn try_prepare_scene<T: Default + 'static, E>(
+        &self,
+        candidate: usize,
+        deferred: bool,
+        prepare: impl FnOnce(&T) -> Result<(), E>,
+        mount: impl FnOnce(&T) -> Result<Option<LoaderMount>, E>,
+        build_error: impl FnOnce(String) -> E,
+    ) -> Result<SceneLoaderRegistration, E> {
+        self.try_update(
+            candidate,
+            (deferred, true),
+            prepare,
+            |value| mount(value).map(|mount| SceneLoaderRegistration { frame: None, mount }),
+            SceneLoaderRegistration::waiting,
+            build_error,
+        )
+    }
+
+    pub(super) fn try_update<T: Default + 'static, Output, E>(
+        &self,
+        candidate: usize,
+        (deferred, prepare_sync): (bool, bool),
+        prepare: impl FnOnce(&T) -> Result<(), E>,
+        ready: impl FnOnce(&T) -> Result<Output, E>,
+        waiting: impl FnOnce(LoaderFrame) -> Output,
+        build_error: impl FnOnce(String) -> E,
+    ) -> Result<Output, E> {
         if let Some(value) = self.get::<T>(candidate) {
-            return render(&value);
+            return ready(&value);
         }
 
         let stored = self.storage::<T>(candidate);
         if stored.is_none() {
             self.instance.take();
+            self.handle.set(0);
             self.mounted.set_if_changed(None);
         }
         let mut request = self
@@ -221,10 +293,10 @@ impl LoaderSlot {
         if deferred {
             let pending = request.get_or_insert_with(PendingBuild::default);
             if !pending.gate.get(|| false) {
-                let scene = pending.waiting_scene();
+                let frame = LoaderFrame::pending(&pending.gate);
                 self.pending
                     .replace(request.map(|build| (candidate, build)));
-                return Ok(scene);
+                return Ok(waiting(frame));
             }
         }
 
@@ -251,19 +323,24 @@ impl LoaderSlot {
                 Ok(true) => {}
                 Ok(false) => {
                     pending.gate = Rc::default();
-                    let scene = pending.waiting_scene();
+                    let frame = LoaderFrame::pending(&pending.gate);
                     self.pending.replace(Some((candidate, pending)));
-                    return Ok(scene);
+                    return Ok(waiting(frame));
                 }
                 Err(error) => {
                     self.instance.take();
                     return Err(build_error(error));
                 }
             }
+        } else if prepare_sync {
+            if let Err(error) = prepare(&value) {
+                self.instance.take();
+                return Err(error);
+            }
         }
-        let node = render(&value)?;
+        let output = ready(&value)?;
         self.mounted.set_if_changed(Some(candidate));
-        Ok(node)
+        Ok(output)
     }
 
     pub fn clear(&self, candidate: usize) {
@@ -274,6 +351,7 @@ impl LoaderSlot {
             .is_some_and(|(key, _)| *key == candidate)
         {
             self.instance.take();
+            self.handle.set(0);
             self.mounted.set_if_changed(None);
         }
         if self
@@ -329,11 +407,20 @@ impl<T> Clone for LoaderItem<T> {
 pub struct LoaderFrame(Weak<Property<bool>>);
 
 impl LoaderFrame {
-    pub(crate) fn waiting(gate: &Rc<Property<bool>>) -> Node {
+    pub(crate) fn pending(gate: &Rc<Property<bool>>) -> Self {
         gate.get(|| false);
-        let mut node = Node::hidden();
-        node.set_loader_frame(Self(Rc::downgrade(gate)));
-        node
+        Self(Rc::downgrade(gate))
+    }
+
+    fn finish(&self) -> bool {
+        let Some(gate) = self.0.upgrade() else {
+            return false;
+        };
+        if gate.cached_value() == Some(true) {
+            return false;
+        }
+        gate.set(true);
+        true
     }
 }
 
@@ -345,15 +432,9 @@ impl PartialEq for LoaderFrame {
 
 #[doc(hidden)]
 pub fn finish_loader_frame(scene: &Node) -> bool {
-    let mut advanced = false;
-    if let Some(gate) = scene
-        .loader_frame
-        .as_ref()
-        .and_then(|frame| frame.0.upgrade())
-        && gate.cached_value() != Some(true)
-    {
-        gate.set(true);
-        advanced = true;
+    let mut advanced = scene.loader_frame.as_ref().is_some_and(LoaderFrame::finish);
+    for frame in scene.scene_loader_frames() {
+        advanced |= frame.finish();
     }
     for (_, child) in scene.materialized_children() {
         advanced |= finish_loader_frame(child);
@@ -365,14 +446,20 @@ pub fn finish_loader_frame(scene: &Node) -> bool {
 #[doc(hidden)]
 #[derive(Clone, Debug)]
 pub struct LoaderMount {
-    pending: Rc<Cell<bool>>,
+    state: Rc<MountState>,
     pub(crate) key: RowKey,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct LoaderMountTarget {
     pub(crate) key: RowKey,
-    pending: Weak<Cell<bool>>,
+    state: Weak<MountState>,
+}
+
+#[derive(Debug)]
+struct MountState {
+    pending: Cell<bool>,
+    scene: RefCell<Option<Box<crate::scene3d::hierarchy::SceneLoaderCache>>>,
 }
 
 impl PartialEq for LoaderMountTarget {
@@ -385,16 +472,37 @@ impl LoaderMountTarget {
     pub(crate) fn resolve(&self) -> Option<LoaderMount> {
         Some(LoaderMount {
             key: self.key,
-            pending: self.pending.upgrade()?,
+            state: self.state.upgrade()?,
         })
     }
 }
 
 impl LoaderMount {
+    #[doc(hidden)]
+    pub fn prepare_scene(
+        &self,
+        scene: std::sync::Arc<crate::scene3d::SceneModel>,
+    ) -> std::sync::Arc<crate::scene3d::SceneModel> {
+        self.place_scene(scene, Default::default())
+    }
+
+    #[doc(hidden)]
+    pub fn place_scene(
+        &self,
+        scene: std::sync::Arc<crate::scene3d::SceneModel>,
+        placement: crate::scene3d::SceneLoaderTransform,
+    ) -> std::sync::Arc<crate::scene3d::SceneModel> {
+        self.state
+            .scene
+            .borrow_mut()
+            .get_or_insert_with(Box::default)
+            .project(&scene, self.key.row, placement)
+    }
+
     pub(crate) fn downgrade(&self) -> LoaderMountTarget {
         LoaderMountTarget {
             key: self.key,
-            pending: Rc::downgrade(&self.pending),
+            state: Rc::downgrade(&self.state),
         }
     }
 }
@@ -403,12 +511,61 @@ impl Default for LoaderMount {
     fn default() -> Self {
         static NEXT_MOUNT: AtomicU64 = AtomicU64::new(1);
         Self {
-            pending: Rc::new(Cell::new(true)),
+            state: Rc::new(MountState {
+                pending: Cell::new(true),
+                scene: RefCell::default(),
+            }),
             key: RowKey {
                 model: 0,
                 row: NEXT_MOUNT.fetch_add(1, Ordering::Relaxed),
                 scope: 0,
             },
+        }
+    }
+}
+
+/// Deferred work and a pending mount notification for a nonvisual 3D loader.
+#[doc(hidden)]
+#[derive(Default)]
+pub struct SceneLoaderRegistration {
+    frame: Option<LoaderFrame>,
+    mount: Option<LoaderMount>,
+}
+
+impl SceneLoaderRegistration {
+    pub(crate) fn waiting(frame: LoaderFrame) -> Self {
+        Self {
+            frame: Some(frame),
+            mount: None,
+        }
+    }
+
+    pub(crate) fn mounted(mount: LoaderMount) -> Self {
+        Self {
+            frame: None,
+            mount: Some(mount),
+        }
+    }
+
+    pub fn attach(self, node: &mut Node, loaded: Option<impl Fn() + 'static>) {
+        if let Some(frame) = self.frame {
+            node.push_scene_loader_frame(frame);
+        }
+        if let (Some(mount), Some(loaded)) = (self.mount, loaded)
+            && mount.state.pending.get()
+        {
+            let mount = mount.downgrade();
+            node.push_scene_delegate_commit(crate::SceneDelegateCommit::delivery(move || {
+                if mount
+                    .resolve()
+                    .is_some_and(|state| state.state.pending.replace(false))
+                {
+                    loaded();
+                    true
+                } else {
+                    false
+                }
+            }));
         }
     }
 }
@@ -430,12 +587,19 @@ pub fn dispatch_loader_events(ui: &mut (impl Component + ?Sized), scene: &Node) 
         node: &Node,
         path: &mut Vec<usize>,
     ) -> bool {
+        for commit in node.scene_delegate_commits() {
+            while commit.deliver_one() {
+                if ui.scene_dirty() {
+                    return false;
+                }
+            }
+        }
         if node.kind == ItemKind::Loader
             && node
                 .children
                 .iter()
                 .find_map(|candidate| candidate.children.first()?.loader_mount())
-                .is_some_and(|mount| mount.pending.replace(false))
+                .is_some_and(|mount| mount.state.pending.replace(false))
         {
             ui.dispatch_at(scene, path, "loaded");
             if ui.scene_dirty() {
@@ -446,7 +610,7 @@ pub fn dispatch_loader_events(ui: &mut (impl Component + ?Sized), scene: &Node) 
             for child in &node.children {
                 if child
                     .loader_mount()
-                    .is_some_and(|mount| mount.pending.replace(false))
+                    .is_some_and(|mount| mount.state.pending.replace(false))
                 {
                     ui.dispatch_at(scene, path, "mounted");
                     if ui.scene_dirty() {

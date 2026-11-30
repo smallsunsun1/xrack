@@ -101,7 +101,7 @@ impl ColorFormat {
     }
 }
 
-fn srgb_lut() -> &'static [f32; 256] {
+pub(super) fn srgb_lut() -> &'static [f32; 256] {
     static LINEAR: OnceLock<[f32; 256]> = OnceLock::new();
     LINEAR.get_or_init(|| {
         std::array::from_fn(|channel| {
@@ -115,7 +115,7 @@ fn srgb_lut() -> &'static [f32; 256] {
     })
 }
 
-fn decode_half(bits: u16) -> f32 {
+pub(super) fn decode_half(bits: u16) -> f32 {
     let sign = u32::from(bits & 0x8000) << 16;
     let exponent = u32::from(bits >> 10) & 31;
     let fraction = u32::from(bits & 1023);
@@ -631,7 +631,7 @@ pub(super) fn decode_texture(bytes: &[u8]) -> Result<(usize, usize, Vec<u8>), St
     Ok((side, levels, texels))
 }
 
-fn encode_half(value: f32) -> u16 {
+pub(super) fn encode_half(value: f32) -> u16 {
     let magnitude = value.abs().min(65_504.0);
     let sign = ((value.to_bits() >> 16) & 0x8000) as u16;
     let bits = magnitude.to_bits();
@@ -780,11 +780,17 @@ mod tests {
         assert_eq!(encode_half(f32::MAX), 0x7bff);
 
         let path = std::path::Path::new("authored-cube.ktx2");
-        let original = super::super::decode_cubemap(path, &file).unwrap();
-        let reloaded = super::super::decode_cubemap(path, &file).unwrap();
+        let original =
+            super::super::decode_cubemap(path, &file, super::super::TextureMipmaps::Authored)
+                .unwrap();
+        let reloaded =
+            super::super::decode_cubemap(path, &file, super::super::TextureMipmaps::Authored)
+                .unwrap();
         assert!(std::sync::Arc::ptr_eq(&original, &reloaded));
         file[first_base + 3] = 64;
-        let changed = super::super::decode_cubemap(path, &file).unwrap();
+        let changed =
+            super::super::decode_cubemap(path, &file, super::super::TextureMipmaps::Authored)
+                .unwrap();
         assert!(!std::sync::Arc::ptr_eq(&original, &changed));
         assert_ne!(original.texels(), changed.texels());
     }

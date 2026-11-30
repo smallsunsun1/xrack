@@ -5,7 +5,13 @@ use xrack_runtime::{
     scene3d::{Mesh3D, MeshDepthDraw, SceneCamera},
 };
 
-use super::{Attachment, COLOR_FORMAT, HDR_FORMAT, append_floats, buffer, screen_depth};
+use super::{
+    Attachment, COLOR_FORMAT, HDR_FORMAT, append_floats, buffer, multisampling::SampleCount,
+    screen_depth,
+};
+
+pub(super) const REFLECTION_METADATA_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+pub(super) const INDIRECT_METADATA_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Uint;
 
 #[derive(Clone, Copy)]
 pub(super) struct ReflectionSettings {
@@ -15,6 +21,7 @@ pub(super) struct ReflectionSettings {
     steps: u32,
     roughness: f32,
     scale: f32,
+    clip_depth: bool,
 }
 
 impl ReflectionSettings {
@@ -36,6 +43,7 @@ impl ReflectionSettings {
             steps: node.int("ssr-steps").unwrap_or(64).clamp(8, 256) as u32,
             roughness: read("ssr-roughness-cutoff", 0.65, 0.05, 1.0),
             scale: read("ssr-scale", 0.5, 0.25, 1.0),
+            clip_depth: node.boolean("ssr-clip-depth", false),
         })
     }
     pub fn receives(self, mesh: &Mesh3D) -> bool {
@@ -69,6 +77,7 @@ pub(super) struct IndirectSettings {
     thickness: f32,
     strength: f32,
     pub occlusion: f32,
+    bounce: f32,
     scale: f32,
     rays: u32,
     steps: u32,
@@ -85,7 +94,16 @@ impl IndirectSettings {
                 .unwrap_or(default)
                 .clamp(low, high)
         };
-        let strength = read("ssgi-strength", 1.0, 0.0, 8.0);
+        let strength = if node.boolean("ssgi-indirect-light-enabled", true) {
+            read("ssgi-strength", 1.0, 0.0, 8.0)
+        } else {
+            0.0
+        };
+        let bounce = if strength > 0.0 && node.boolean("ssgi-simulated-bounce-enabled", false) {
+            read("ssgi-simulated-bounce-factor", 0.5, 0.0, 1.0)
+        } else {
+            0.0
+        };
         let occlusion = read("ssgi-occlusion", 0.5, 0.0, 1.0);
         (strength > 0.0 || occlusion > 0.0).then(|| Self {
             radius: read("ssgi-radius", 3.0, 0.1, 50.0),
@@ -95,6 +113,7 @@ impl IndirectSettings {
             steps: node.int("ssgi-steps").unwrap_or(24).clamp(4, 64) as u32,
             strength,
             occlusion,
+            bounce,
         })
     }
 }
@@ -120,10 +139,11 @@ pub(super) struct ScreenLighting {
     indirect: [Option<Attachment>; 2],
     filtered: Option<Attachment>,
     shaders: [Option<wgpu::ShaderModule>; 4],
-    trace: [[Option<PassPipeline>; 4]; screen_depth::MODES],
+    trace: [[Option<PassPipeline>; 8]; screen_depth::MODES],
     indirect_trace: [[Option<PassPipeline>; 2]; screen_depth::MODES],
+    bounce: [[Option<PassPipeline>; 2]; screen_depth::MODES],
     denoise: Option<PassPipeline>,
-    composite: [[Option<PassPipeline>; 6]; screen_depth::MODES],
+    composite: [[Option<PassPipeline>; 10]; screen_depth::MODES],
 }
 
 pub(super) struct OpaqueSurfaces {
@@ -183,6 +203,7 @@ pub(super) enum ScreenTarget<'a> {
         hdr: bool,
     },
     Multisampled {
+        samples: SampleCount,
         color: &'a wgpu::TextureView,
         resolve: Option<&'a wgpu::TextureView>,
         keep_samples: bool,
@@ -195,16 +216,15 @@ impl ScreenLighting {
         &mut self,
         device: &wgpu::Device,
         size: [u32; 2],
-        multisampled: bool,
+        samples: SampleCount,
         indirect: bool,
     ) -> OpaqueSurfaces {
-        let layout = (multisampled, indirect);
+        let layout = (samples.multisampled(), indirect);
         if self.layout != layout {
             self.layout = layout;
             self.data = Default::default();
         }
-        let formats = surface_formats(multisampled, indirect);
-        let samples = if multisampled { 4 } else { 1 };
+        let formats = surface_formats(samples.multisampled(), indirect);
         OpaqueSurfaces {
             radiance: Attachment::get(&mut self.radiance, device, size, HDR_FORMAT, 1, true)
                 .clone(),
@@ -214,7 +234,7 @@ impl ScreenLighting {
                     device,
                     size,
                     formats[index + 1],
-                    samples,
+                    samples.get(),
                     true,
                 )
                 .clone()
@@ -229,10 +249,11 @@ impl ScreenLighting {
         (target, depth): (ScreenTarget<'_>, &wgpu::TextureView),
         size: [u32; 2],
         (camera, settings): (SceneCamera, ScreenSettings),
-    ) -> [u64; 2] {
+    ) -> [u64; 3] {
         let extent = |scale: f32| size.map(|n| ((n as f32 * scale).ceil() as u32).max(1));
         let reflection_size = settings.reflection.map(|settings| extent(settings.scale));
         let indirect_size = settings.indirect.map(|settings| extent(settings.scale));
+        let bounce = settings.indirect.map_or(0.0, |settings| settings.bounce);
         let [rw, rh] = reflection_size.unwrap_or([0; 2]).map(|axis| axis as f32);
         let [iw, ih] = indirect_size.unwrap_or([0; 2]).map(|axis| axis as f32);
         let mut bytes = Vec::with_capacity(screen_depth::UNIFORM_BYTES + 80);
@@ -243,7 +264,7 @@ impl ScreenLighting {
                 settings
                     .reflection
                     .map_or(0.0, |settings| settings.strength),
-                0.0,
+                bounce,
                 0.0,
                 0.0,
             ],
@@ -285,7 +306,11 @@ impl ScreenLighting {
         );
         let projection = screen_depth::mode(camera);
         let depth_mode = projection as usize;
-        let multisampled = matches!(target, ScreenTarget::Multisampled { .. });
+        let samples = match target {
+            ScreenTarget::Single { .. } => SampleCount::Single,
+            ScreenTarget::Multisampled { samples, .. } => samples,
+        };
+        let multisampled = samples.multisampled();
         let packed = indirect_size.is_some();
         let shader_index = 2 * usize::from(packed) + usize::from(multisampled);
         let shader = self.shaders[shader_index]
@@ -310,14 +335,29 @@ impl ScreenLighting {
                 resource: depth_snapshot.as_entire_binding(),
             });
         }
-        let reflected = reflection_size.map(|size| {
-            let views = trace_targets(&mut self.reflection, device, size);
-            let trace = self.trace[depth_mode][shader_index].get_or_insert_with(|| {
-                PassPipeline::new(device, shader, "trace", HDR_FORMAT, false, projection)
+        let reflected = reflection_size
+            .zip(settings.reflection)
+            .map(|(size, settings)| {
+                let views = trace_targets(&mut self.reflection, device, size);
+                let clip = settings.clip_depth
+                    && matches!(
+                        projection,
+                        screen_depth::Mode::Flat | screen_depth::Mode::FlatReverse
+                    );
+                let index = shader_index + usize::from(clip) * 4;
+                let trace = self.trace[depth_mode][index].get_or_insert_with(|| {
+                    PassPipeline::new(
+                        device,
+                        shader,
+                        "trace",
+                        HDR_FORMAT,
+                        SampleCount::Single,
+                        (projection, clip),
+                    )
+                });
+                trace.draw(device, encoder, &ray_inputs, &effect_attachments(views));
+                views
             });
-            trace.draw(device, encoder, &ray_inputs, &effect_attachments(views));
-            views
-        });
         let indirect = indirect_size.map(|size| {
             let views = trace_targets(&mut self.indirect, device, size);
             ray_inputs.push(texture(4, &surfaces.data[1]));
@@ -328,8 +368,8 @@ impl ScreenLighting {
                         shader,
                         "trace_indirect",
                         HDR_FORMAT,
-                        false,
-                        projection,
+                        SampleCount::Single,
+                        (projection, false),
                     )
                 });
             trace.draw(device, encoder, &ray_inputs, &effect_attachments(views));
@@ -340,8 +380,8 @@ impl ScreenLighting {
                     shader,
                     "denoise_indirect",
                     HDR_FORMAT,
-                    false,
-                    screen_depth::Mode::Flat,
+                    SampleCount::Single,
+                    (screen_depth::Mode::Flat, false),
                 )
             });
             filter.draw(
@@ -350,10 +390,42 @@ impl ScreenLighting {
                 &[uniform.clone(), texture(9, views[0]), texture(10, views[1])],
                 &[Some(color_attachment(filtered, wgpu::Color::TRANSPARENT))],
             );
-            [filtered, views[1]]
+            let second = if bounce > 0.0 {
+                let pipeline = self.bounce[depth_mode][usize::from(multisampled)]
+                    .get_or_insert_with(|| {
+                        PassPipeline::new(
+                            device,
+                            shader,
+                            "simulate_bounce",
+                            HDR_FORMAT,
+                            SampleCount::Single,
+                            (projection, false),
+                        )
+                    });
+                // The first trace has already been filtered, so its raw buffer
+                // can be overwritten without reading and writing the same texture.
+                let mut inputs: Vec<_> = ray_inputs
+                    .iter()
+                    .filter(|input| input.binding != 1)
+                    .cloned()
+                    .collect();
+                inputs.extend([texture(9, filtered), texture(10, views[1])]);
+                pipeline.draw(
+                    device,
+                    encoder,
+                    &inputs,
+                    &[Some(color_attachment(views[0], wgpu::Color::TRANSPARENT))],
+                );
+                views[0]
+            } else {
+                filtered
+            };
+            [filtered, views[1], second]
         });
-        let Some([reflected, reflection_guide]) = reflected.or(indirect) else {
-            return [0; 2];
+        let Some([reflected, reflection_guide]) =
+            reflected.or(indirect.map(|[light, guide, _]| [light, guide]))
+        else {
+            return [0; 3];
         };
         let mut composite_inputs = vec![
             uniform,
@@ -364,8 +436,8 @@ impl ScreenLighting {
             texture(6, reflected),
             texture(8, reflection_guide),
         ];
-        if let Some([light, guide]) = indirect {
-            composite_inputs.extend([texture(9, light), texture(10, guide)]);
+        if let Some([light, guide, bounce]) = indirect {
+            composite_inputs.extend([texture(9, light), texture(10, guide), texture(11, bounce)]);
         }
         let (mode, fragment, format, attachment) = match target {
             ScreenTarget::Single { color, hdr } => {
@@ -383,7 +455,7 @@ impl ScreenLighting {
                 keep_samples,
                 ..
             } => (
-                2,
+                1 + samples.slot(),
                 "composite_samples",
                 HDR_FORMAT,
                 wgpu::RenderPassColorAttachment {
@@ -401,13 +473,24 @@ impl ScreenLighting {
                 },
             ),
         };
-        let composite = self.composite[depth_mode][3 * usize::from(packed) + mode]
+        let composite = self.composite[depth_mode][5 * usize::from(packed) + mode]
             .get_or_insert_with(|| {
-                PassPipeline::new(device, shader, fragment, format, multisampled, projection)
+                PassPipeline::new(
+                    device,
+                    shader,
+                    fragment,
+                    format,
+                    samples,
+                    (projection, false),
+                )
             });
         composite.draw(device, encoder, &composite_inputs, &[Some(attachment)]);
-        [reflection_size, indirect_size]
-            .map(|size| size.map_or(0, |size| size.into_iter().map(u64::from).product()))
+        [
+            reflection_size,
+            indirect_size,
+            indirect_size.filter(|_| bounce > 0.0),
+        ]
+        .map(|size| size.map_or(0, |size| size.into_iter().map(u64::from).product()))
     }
 }
 
@@ -488,9 +571,9 @@ pub(super) fn surface_targets(
 
 fn surface_formats(multisampled: bool, indirect: bool) -> [wgpu::TextureFormat; 4] {
     let metadata = if indirect {
-        wgpu::TextureFormat::Rgba16Uint
+        INDIRECT_METADATA_FORMAT
     } else if multisampled {
-        wgpu::TextureFormat::Rgba8Unorm
+        REFLECTION_METADATA_FORMAT
     } else {
         HDR_FORMAT
     };
@@ -508,9 +591,22 @@ impl PassPipeline {
         shader: &wgpu::ShaderModule,
         fragment: &str,
         format: wgpu::TextureFormat,
-        apply_to_samples: bool,
-        projection: screen_depth::Mode,
+        samples: SampleCount,
+        (projection, clip_depth): (screen_depth::Mode, bool),
     ) -> Self {
+        let compilation = screen_depth::compilation(projection);
+        let mut constants;
+        let compilation = if clip_depth {
+            constants = compilation.constants.to_vec();
+            constants.push(("SSR_CLIP_DEPTH", 1.0));
+            wgpu::PipelineCompilationOptions {
+                constants: &constants,
+                ..compilation
+            }
+        } else {
+            compilation
+        };
+        let apply_to_samples = samples.multisampled();
         let add = wgpu::BlendComponent {
             src_factor: wgpu::BlendFactor::One,
             dst_factor: wgpu::BlendFactor::One,
@@ -547,13 +643,13 @@ impl PassPipeline {
             fragment: Some(wgpu::FragmentState {
                 module: shader,
                 entry_point: Some(fragment),
-                compilation_options: screen_depth::compilation(projection),
+                compilation_options: compilation,
                 targets: &targets[..if fragment.starts_with("trace") { 2 } else { 1 }],
             }),
             primitive: Default::default(),
             depth_stencil: None,
             multisample: wgpu::MultisampleState {
-                count: if apply_to_samples { 4 } else { 1 },
+                count: samples.get(),
                 ..Default::default()
             },
             multiview_mask: None,

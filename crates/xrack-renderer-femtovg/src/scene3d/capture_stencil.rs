@@ -11,6 +11,7 @@ pub(super) struct StencilBuffers {
     transfer: Option<wgpu::Buffer>,
 }
 
+#[derive(Clone)]
 pub(super) struct StencilPass {
     pub view: wgpu::TextureView,
     clear: u8,
@@ -20,6 +21,13 @@ pub(super) struct StencilPass {
 }
 
 impl StencilPass {
+    pub fn with_reference(&self, pipeline: CapturePipelineState) -> Self {
+        Self {
+            reference: pipeline.stencil.map_or(0, |stencil| stencil.reference),
+            ..self.clone()
+        }
+    }
+
     pub fn operations(&self, first: bool) -> Option<wgpu::Operations<u32>> {
         (!self.read_only).then_some(wgpu::Operations {
             load: if first && !self.load {
@@ -48,9 +56,11 @@ impl StencilBuffers {
         exported: Option<&wgpu::TextureView>,
         source: Option<&wgpu::TextureView>,
         (clear, pipeline): (u8, CapturePipelineState),
+        shared: bool,
     ) -> (StencilPass, bool) {
         let reference = pipeline.stencil.map_or(0, |stencil| stencil.reference);
-        if exported.is_none()
+        if !shared
+            && exported.is_none()
             && stencil_state(pipeline).is_read_only(None)
             && let Some(source) = source.filter(|view| {
                 let texture = view.texture();

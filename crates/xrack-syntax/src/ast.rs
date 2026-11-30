@@ -344,6 +344,14 @@ pub enum Type {
 }
 
 impl Type {
+    pub fn repeat_item(&self, scene_repeater: bool) -> Option<Self> {
+        match self {
+            Self::Int => Some(Self::Int),
+            Self::InstanceTable3D if scene_repeater => Some(Self::Instance3D),
+            model => model.list_item(),
+        }
+    }
+
     pub fn input_field(&self, field: &str) -> Option<Self> {
         match self {
             Self::KeyEvent
@@ -1044,7 +1052,10 @@ pub enum ExprKind {
         options: Vec<String>,
     },
     EnvironmentUrl(String),
-    TextureUrl(String),
+    TextureUrl {
+        path: String,
+        options: Vec<String>,
+    },
     ShaderUrl(String),
     MaterialShaderUrl(String),
     SkyShaderUrl(String),
