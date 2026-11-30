@@ -48,7 +48,7 @@ XRack 0.10.0 继续降低复杂界面的绘制开销，扩展可交互的 3D 视
 
 将 macOS 或 Linux ARM64 的编译器归档暂存为 Cargo 包时，使用 XZ Utils 5.4 或更新版本的 ARM64 过滤器压缩可执行文件。Cargo 解压后获得归档中的原始二进制。
 
-Linux x64 和 Windows ARM64 的编译器 Cargo 包依赖同版本的编译器尾包。安装时按顺序读取两段压缩数据，解压出归档中的完整编译器。Windows 主包的体积预算也包含现有的 MLIR 尾段。CI 分别检查最终 `.crate` 的体积。
+Linux x64、Windows x64 和 Windows ARM64 的编译器 Cargo 包依赖同版本的编译器尾包。安装时按顺序读取两段压缩数据，解压出归档中的完整编译器。Windows 主包的体积预算也包含现有的 MLIR 尾段。CI 分别检查最终 `.crate` 的体积。
 
 ```sh
 cargo package --locked -p xrack-syntax -p xrack-runtime -p xrack-assets \

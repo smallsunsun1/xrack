@@ -11,12 +11,16 @@ use xrackc_bin_aarch64_pc_windows_msvc::{COMPILER, COMPILER_TAIL};
 #[cfg(all(target_os = "linux", target_arch = "aarch64", target_env = "gnu"))]
 use xrackc_bin_aarch64_unknown_linux_gnu::COMPILER;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-use xrackc_bin_x86_64_pc_windows_msvc::COMPILER;
+use xrackc_bin_x86_64_pc_windows_msvc::{COMPILER, COMPILER_TAIL};
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
 use xrackc_bin_x86_64_unknown_linux_gnu::{COMPILER, COMPILER_TAIL};
 #[cfg(not(any(
     all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"),
-    all(target_os = "windows", target_arch = "aarch64", target_env = "msvc"),
+    all(
+        target_os = "windows",
+        any(target_arch = "aarch64", target_arch = "x86_64"),
+        target_env = "msvc"
+    ),
 )))]
 const COMPILER_TAIL: &[u8] = &[];
 #[cfg(not(any(
