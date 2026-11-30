@@ -2,8 +2,12 @@
 
 These files cover dependencies of the compiler and native preview host whose crates.io packages omit the license text.
 
+- [bcdec_rs 0.2.0](https://github.com/ScanMountGoat/image_dds/blob/be82800d4cdf20375cd1f3dedb662d42e62242a3/LICENSE)
+- [draco-core 2.5.1](https://github.com/Filyus/draco-rust/blob/1de4055532db61eacf02c4af771f51a49ed0cc7b/LICENSE)
 - [fluent-langneg 0.13.1](https://github.com/projectfluent/fluent-langneg-rs/blob/7fdc590466ea63ca2367ac10fb1b881fe561f1a8/LICENSE-MIT)
 - [intl_pluralrules 7.0.2](https://github.com/zbraniecki/pluralrules/blob/d0715d5b7cca72e228d6e6c4de154bd30dfdd06a/intl_pluralrules/LICENSE-MIT)
+- lyon_geom 1.0.20 and lyon_tessellation 1.0.23 ([MIT](https://github.com/nical/lyon/blob/db98d26a1a90076a7a894262dcb51117eef643c8/LICENSE-MIT), [Apache-2.0](https://github.com/nical/lyon/blob/db98d26a1a90076a7a894262dcb51117eef643c8/LICENSE-APACHE))
+- lyon_path 1.0.19 ([MIT](https://github.com/nical/lyon/blob/56219c95c658d4f39de7b190d98e57d5773ba241/LICENSE-MIT), [Apache-2.0](https://github.com/nical/lyon/blob/56219c95c658d4f39de7b190d98e57d5773ba241/LICENSE-APACHE))
 - [parry3d 0.31.1](https://github.com/dimforge/parry/blob/3383f51cbbe9af70565427e7a66c605e1557c1fc/LICENSE)
 - [rapier3d 0.36.1](https://github.com/dimforge/rapier/blob/475caa3ff4646fd9a796b67d14116256f4962bc7/LICENSE)
 - rstar 0.13.1 ([MIT](https://github.com/georust/rstar/blob/72ca121d1c0f835e1a3bb975d45fd1b115da1b95/LICENSE-MIT), [Apache-2.0](https://github.com/georust/rstar/blob/72ca121d1c0f835e1a3bb975d45fd1b115da1b95/LICENSE-APACHE))
