@@ -770,16 +770,17 @@ fn control_body_completions_rank_members_and_insert_handlers_with_their_paramete
 
 #[test]
 fn local_completion_can_reply_during_a_workspace_scan() {
+    let uri = fixture_uri("demo.xr");
     let prefix = "component Demo inherits Window { Button {\n    cli";
     let documents = BTreeMap::from([(
-        URI.to_owned(),
+        uri.clone(),
         Document {
             version: 1,
             text: format!("{prefix}\n}} }}").into(),
             analysis: Default::default(),
         },
     )]);
-    let params = json!({"textDocument":{"uri":URI}, "position":{"line":1,"character":7}});
+    let params = json!({"textDocument":{"uri":uri}, "position":{"line":1,"character":7}});
     let response = local_completion(&documents, &params, true, true).unwrap();
     assert_eq!(response["isIncomplete"], true);
     assert_eq!(response["items"][0]["label"], "clicked");
