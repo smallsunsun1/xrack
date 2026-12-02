@@ -110,7 +110,10 @@ fn texture_bytes<const D: usize>(
     if size.iter().any(|side| !(1..=limit).contains(side)) {
         return Err(invalid());
     }
-    let count = size.iter().map(|side| *side as usize).product::<usize>() * 4;
+    let count = size
+        .iter()
+        .try_fold(4usize, |bytes, &side| bytes.checked_mul(side as usize))
+        .ok_or_else(invalid)?;
     if count > runtime::TextureData3D::MAX_BYTES || hex.len() != count * 2 {
         return Err(invalid());
     }

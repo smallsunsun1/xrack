@@ -271,7 +271,7 @@ impl DepthPipelines {
                 *active = Some(key);
             }
             mesh.bind_deformation(pass, deformation, part.surface.wide_lines);
-            part.material.base.bind(pass);
+            part.material.base(device).bind(pass);
             mesh.draw_range(pass, part.vertices.clone(), range.clone());
             draws += 1;
         }

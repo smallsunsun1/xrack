@@ -1,3 +1,10 @@
+mod compact;
+
+pub(super) use compact::CompactPipelineKey;
+
+#[cfg(target_os = "macos")]
+const MAX_INITIAL_PIPELINES: usize = 4;
+
 use std::{
     collections::{HashMap, VecDeque},
     sync::Arc,
@@ -58,6 +65,10 @@ pub(super) struct Surface {
     pub unlit_primitive: bool,
     pub topology: MeshTopology,
     pub blend: bool,
+    pub alpha_mask: bool,
+    pub texture_maps: bool,
+    pub imported_material: bool,
+    pub pbr_material: bool,
     pub blend_mode: MeshBlendMode,
     pub depth_draw: MeshDepthDraw,
     pub channel_remapping: bool,
@@ -68,6 +79,8 @@ pub(super) struct Surface {
     pub iridescent: bool,
     pub sheen: bool,
     pub vertex_colors: bool,
+    pub all_white_colors: bool,
+    pub packed_vertices: bool,
     pub vertex_masks: bool,
     pub custom_base_fresnel: bool,
     pub custom_coat_fresnel: bool,
@@ -397,6 +410,16 @@ impl GeometryOutput {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub(super) enum CompactProjection {
+    #[default]
+    General,
+    Perspective,
+    Orthographic,
+    OrthographicModelBasis,
+    FlatOrthographic,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct ColorOutput<'a> {
     pub attachment_blends: Option<&'a Arc<[CaptureAttachmentBlend]>>,
@@ -420,6 +443,11 @@ pub(super) struct ColorOutput<'a> {
     pub model_particles: bool,
     pub linked_transparency: bool,
     pub debug_material: bool,
+    pub direct_lighting: bool,
+    pub compact_view: bool,
+    pub compact_projection: CompactProjection,
+    pub selection_highlight: bool,
+    pub global_directional_count: Option<u8>,
     pub fog: FogMode,
 }
 
@@ -494,6 +522,34 @@ pub(super) const GEOMETRY_LAYOUTS: [Option<wgpu::VertexBufferLayout<'static>>; 2
     }),
 ];
 
+const COMPACT_VERTEX_LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
+    array_stride: MeshVertex::STRIDE as u64,
+    step_mode: wgpu::VertexStepMode::Vertex,
+    attributes: &[
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x3,
+            offset: 0,
+            shader_location: 0,
+        },
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x3,
+            offset: 12,
+            shader_location: 1,
+        },
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x4,
+            offset: 32,
+            shader_location: 3,
+        },
+    ],
+};
+
+const PACKED_VERTEX_LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
+    array_stride: size_of::<[f32; 6]>() as u64,
+    step_mode: wgpu::VertexStepMode::Vertex,
+    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
+};
+
 // Skin and lightmap streams are mutually exclusive and reuse location 11.
 pub(super) const INSTANCE_DATA_LAYOUT: Option<wgpu::VertexBufferLayout<'static>> =
     Some(wgpu::VertexBufferLayout {
@@ -503,9 +559,11 @@ pub(super) const INSTANCE_DATA_LAYOUT: Option<wgpu::VertexBufferLayout<'static>>
     });
 
 pub(super) struct Pipelines {
+    specialize_materials: bool,
     pub capture_augment: Option<Arc<str>>,
     pub capture_augment_slots: usize,
     pub globals: wgpu::BindGroupLayout,
+    pub compact_material: wgpu::BindGroupLayout,
     augment_globals: [Option<wgpu::BindGroupLayout>; MAX_TEXTURES],
     linked_globals: [Option<wgpu::BindGroupLayout>; 2],
     pub materials: [wgpu::BindGroupLayout; 2],
@@ -513,8 +571,15 @@ pub(super) struct Pipelines {
     pub panorama: wgpu::BindGroupLayout,
     pub shader_materials: [[Option<wgpu::BindGroupLayout>; 2]; 2],
     pub deformations: DeformationLayouts,
-    layouts: [[wgpu::PipelineLayout; 8]; 2],
-    shader: wgpu::ShaderModule,
+    layouts: [[std::sync::OnceLock<wgpu::PipelineLayout>; 8]; 2],
+    shader: std::sync::OnceLock<wgpu::ShaderModule>,
+    compact_shader: std::sync::OnceLock<wgpu::ShaderModule>,
+    compact_layouts: [std::sync::OnceLock<wgpu::PipelineLayout>; 4],
+    compact_variants: HashMap<CompactPipelineKey, wgpu::RenderPipeline>,
+    #[cfg(target_os = "macos")]
+    compact_preparation_attempted: bool,
+    #[cfg(target_os = "macos")]
+    compact_shader_worker: Option<std::thread::JoinHandle<wgpu::ShaderModule>>,
     wire_shader: Option<wgpu::ShaderModule>,
     line_shaders: HashMap<(Deformation, usize, bool, bool), wgpu::ShaderModule>,
     linked_shaders: [Option<wgpu::ShaderModule>; 4],
@@ -541,7 +606,19 @@ type VariantKey = (
     MeshDepthDraw,
     MeshCullMode,
     (
-        (bool, bool, bool, bool, bool, bool, bool),
+        (
+            (bool, Option<u8>),
+            bool,
+            bool,
+            bool,
+            bool,
+            bool,
+            bool,
+            bool,
+            bool,
+            bool,
+            bool,
+        ),
         bool,
         bool,
         bool,
@@ -875,6 +952,8 @@ fn mesh_shader(
     let standard = concat!(
         include_str!("light_eval.wgsl"),
         "\n",
+        include_str!("scene_common.wgsl"),
+        "\n",
         include_str!("scene.wgsl")
     );
     let sky_radiance = include_str!("sky_radiance.wgsl");
@@ -986,6 +1065,36 @@ fn mesh_shader(
             include_str!("volumetric_fog_noise.wgsl"),
             scene
         )),
+    })
+}
+
+fn standard_mesh_shader(device: &wgpu::Device) -> wgpu::ShaderModule {
+    mesh_shader(
+        device,
+        &MaterialHooks::default().prepare(""),
+        (0, ShaderTextureKinds::PLANAR),
+        (false, None, false, false, None),
+        (None, 0),
+    )
+}
+
+fn compact_mesh_shader(device: &wgpu::Device) -> wgpu::ShaderModule {
+    // This path needs morphs and material colors, but no texture sampling,
+    // skinning or primitive expansion. Keep those modules out of validation.
+    let source = concat!(
+        include_str!("morph.wgsl"),
+        "\n",
+        include_str!("material_color.wgsl"),
+        "\n",
+        include_str!("light_eval.wgsl"),
+        "\n",
+        include_str!("scene_common.wgsl"),
+        "\n",
+        include_str!("compact_scene.wgsl")
+    );
+    device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("XRack untextured 3D mesh shader"),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
     })
 }
 
@@ -1101,7 +1210,7 @@ fn global_layout(
     };
     let mut entries = vec![
         uniform(0, wgpu::ShaderStages::VERTEX_FRAGMENT),
-        uniform(1, wgpu::ShaderStages::FRAGMENT),
+        uniform(1, wgpu::ShaderStages::VERTEX_FRAGMENT),
         uniform(2, wgpu::ShaderStages::FRAGMENT),
         wgpu::BindGroupLayoutEntry {
             binding: 3,
@@ -1222,6 +1331,10 @@ impl Pipelines {
             count: None,
         };
         let globals = global_layout(device, 0, None);
+        let compact_material = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("XRack untextured 3D material layout"),
+            entries: &[uniform(0, wgpu::ShaderStages::VERTEX_FRAGMENT)],
+        });
         let materials = [false, true]
             .map(|coated| material_layout(device, coated, 0, false, ShaderTextureKinds::PLANAR));
         let shader_materials = [false, true].map(|coated| {
@@ -1259,39 +1372,25 @@ impl Pipelines {
         let environment = environment_layout(wgpu::TextureViewDimension::Cube);
         let panorama = environment_layout(wgpu::TextureViewDimension::D2);
         let deformations = DeformationLayouts::new(device);
-        let layouts = std::array::from_fn(|coat| {
-            std::array::from_fn(|index| {
-                let (mode, wide) = Deformation::at_pipeline(index);
-                let extra = deformations.get_for_line(mode, wide);
-                let bind_groups = [
-                    Some(&globals),
-                    Some(&materials[coat]),
-                    Some(&environment),
-                    extra,
-                ];
-                device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                    label: Some("XRack 3D pipeline layout"),
-                    bind_group_layouts: &bind_groups[..if extra.is_some() { 4 } else { 3 }],
-                    immediate_size: 0,
-                })
-            })
-        });
-        let shader = mesh_shader(
-            device,
-            &MaterialHooks::default().prepare(""),
-            (0, ShaderTextureKinds::PLANAR),
-            (false, None, false, false, None),
-            (None, 0),
-        );
         Self {
+            specialize_materials: std::env::var_os("XRACK_GENERIC_SCENE_SHADERS")
+                .is_none_or(|value| value != "1"),
             globals,
+            compact_material,
             materials,
             shader_materials,
             environment,
             panorama,
             deformations,
-            layouts,
-            shader,
+            layouts: Default::default(),
+            shader: Default::default(),
+            compact_shader: Default::default(),
+            compact_layouts: Default::default(),
+            compact_variants: HashMap::new(),
+            #[cfg(target_os = "macos")]
+            compact_preparation_attempted: false,
+            #[cfg(target_os = "macos")]
+            compact_shader_worker: None,
             wire_shader: None,
             line_shaders: HashMap::new(),
             linked_shaders: Default::default(),
@@ -1307,6 +1406,28 @@ impl Pipelines {
             capture_augment_slots: 0,
             augment_globals: Default::default(),
             linked_globals: Default::default(),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn prepare_compact_shader(
+        &mut self,
+        device: &wgpu::Device,
+        eligible: impl FnOnce() -> bool,
+    ) {
+        if self.specialize_materials
+            && self.compact_shader.get().is_none()
+            && self.compact_shader_worker.is_none()
+            && device
+                .features()
+                .contains(wgpu::Features::MAPPABLE_PRIMARY_BUFFERS)
+            && eligible()
+        {
+            let device = device.clone();
+            self.compact_shader_worker = std::thread::Builder::new()
+                .name("xrack-compact-mesh-shader".into())
+                .spawn(move || compact_mesh_shader(&device))
+                .ok();
         }
     }
 
@@ -1339,6 +1460,102 @@ impl Pipelines {
         )
     }
 
+    fn prepared_compact_shader(&mut self, device: &wgpu::Device) -> &wgpu::ShaderModule {
+        #[cfg(target_os = "macos")]
+        let worker = &mut self.compact_shader_worker;
+        self.compact_shader.get_or_init(|| {
+            #[cfg(target_os = "macos")]
+            if let Some(shader) = worker.take().and_then(|worker| worker.join().ok()) {
+                return shader;
+            }
+            compact_mesh_shader(device)
+        })
+    }
+
+    fn compact_layout(
+        &self,
+        device: &wgpu::Device,
+        key: CompactPipelineKey,
+    ) -> &wgpu::PipelineLayout {
+        let slot = usize::from(key.deformation.morph()) + 2 * usize::from(key.wide_lines);
+        self.compact_layouts[slot].get_or_init(|| {
+            let extra = self
+                .deformations
+                .get_for_line(key.deformation, key.wide_lines);
+            let groups = [
+                Some(&self.globals),
+                Some(&self.compact_material),
+                Some(&self.environment),
+                extra,
+            ];
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("XRack untextured mesh pipeline layout"),
+                bind_group_layouts: &groups[..if extra.is_some() { 4 } else { 3 }],
+                immediate_size: 0,
+            })
+        })
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn can_prepare_compact_pipelines(&self) -> bool {
+        !self.compact_preparation_attempted
+            && self.specialize_materials
+            && self.compact_variants.is_empty()
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn prepare_compact_pipelines(
+        &mut self,
+        device: &wgpu::Device,
+        visit: impl FnOnce(&mut dyn FnMut(CompactPipelineKey)),
+    ) {
+        self.compact_preparation_attempted = true;
+        let completed = std::thread::scope(|scope| {
+            let mut workers = Vec::new();
+            let mut completed = Vec::new();
+            let mut submit = |key: CompactPipelineKey| {
+                let shader = self.prepared_compact_shader(device).clone();
+                let layout = self.compact_layout(device, key).clone();
+                match std::thread::Builder::new()
+                    .name("xrack-mesh-pipeline".into())
+                    .spawn_scoped(scope, move || key.create(device, &shader, &layout))
+                {
+                    Ok(worker) => workers.push((key, worker)),
+                    Err(_) => {
+                        let shader = self.prepared_compact_shader(device).clone();
+                        let layout = self.compact_layout(device, key);
+                        completed.push((key, key.create(device, &shader, layout)));
+                    }
+                }
+            };
+            let mut requested = Vec::new();
+            visit(&mut |key| {
+                if requested.len() == MAX_INITIAL_PIPELINES || requested.contains(&key) {
+                    return;
+                }
+                requested.push(key);
+                // A lone variant compiles on first use. With several variants,
+                // start compiling as the viewport visits the remaining meshes.
+                if requested.len() == 1 {
+                    return;
+                }
+                if requested.len() == 2 {
+                    submit(requested[0]);
+                }
+                submit(key);
+            });
+            for (key, worker) in workers {
+                let pipeline = match worker.join() {
+                    Ok(pipeline) => pipeline,
+                    Err(error) => std::panic::resume_unwind(error),
+                };
+                completed.push((key, pipeline));
+            }
+            completed
+        });
+        self.compact_variants.extend(completed);
+    }
+
     pub(super) fn get(
         &mut self,
         device: &wgpu::Device,
@@ -1346,8 +1563,19 @@ impl Pipelines {
         mut output: ColorOutput,
         deformation: Deformation,
         custom: Option<MaterialProgram<'_>>,
-    ) -> &wgpu::RenderPipeline {
+    ) -> (&wgpu::RenderPipeline, bool, bool) {
         output.raster = output.raster.for_topology(surface.topology);
+        if self.specialize_materials
+            && custom.is_none()
+            && let Some(key) = CompactPipelineKey::new(surface, output, deformation)
+        {
+            if !self.compact_variants.contains_key(&key) {
+                let shader = self.prepared_compact_shader(device).clone();
+                let pipeline = key.create(device, &shader, self.compact_layout(device, key));
+                self.compact_variants.insert(key, pipeline);
+            }
+            return (&self.compact_variants[&key], true, key.packed_vertices);
+        }
         let coated = usize::from(surface.clearcoat);
         let mode = usize::from(output.multisampling())
             + 2 * coated
@@ -1392,7 +1620,21 @@ impl Pipelines {
         } else {
             0
         };
+        // Keep programmable materials on the same pipeline when the host
+        // changes lights or updates the inputs to the shader.
+        let specialize_materials =
+            self.specialize_materials && custom.is_none() && augment.is_none();
+        let direct_lighting = specialize_materials && output.direct_lighting;
+        let global_directional_count = if specialize_materials {
+            output.global_directional_count
+        } else {
+            None
+        };
+        let texture_maps = !specialize_materials || surface.texture_maps;
+        let alpha_mask = specialize_materials && surface.alpha_mask;
+        let linear_tint = specialize_materials && surface.imported_material;
         let linked = output.linked_transparency;
+        let vertex_colors = surface.vertex_colors;
         let globals = globals_layout(
             &self.globals,
             &self.augment_globals,
@@ -1473,7 +1715,7 @@ impl Pipelines {
                 )
             })
         } else {
-            &self.shader
+            self.shader.get_or_init(|| standard_mesh_shader(device))
         };
         let material_layout = custom.and_then(|program| program.layout);
         let create = |custom: Option<&wgpu::ShaderModule>, augmented: bool| {
@@ -1603,6 +1845,22 @@ impl Pipelines {
                 ("DISPERSION_MATERIAL", dispersion),
                 ("LOD_FADE", f64::from(output.lod_fade)),
                 ("ENCODE_SRGB", f64::from(output.encode_srgb)),
+                ("DIRECT_LIGHTING", f64::from(direct_lighting)),
+                (
+                    "GLOBAL_DIRECTIONAL_COUNT",
+                    f64::from(global_directional_count.unwrap_or(u8::MAX)),
+                ),
+                ("LINEAR_INSTANCE_TINT", f64::from(linear_tint)),
+                ("MATERIAL_TEXTURE_MAPS", f64::from(texture_maps)),
+                (
+                    "ALPHA_COVERAGE",
+                    f64::from(
+                        !specialize_materials
+                            || alpha_mask
+                            || surface.blend
+                            || output.model_particles,
+                    ),
+                ),
                 (
                     "CAPTURE_EFFECT_SURFACE",
                     f64::from(output.capture_geometry.is_some() && !combined),
@@ -1733,15 +1991,44 @@ impl Pipelines {
             } else {
                 &constants
             };
+            let vertex_constants = [
+                ("WIDE_POINTS", f64::from(surface.wide_points)),
+                ("LINEAR_INSTANCE_TINT", f64::from(linear_tint)),
+                (
+                    "REPLACE_INSTANCE_RGB",
+                    f64::from(surface.replace_instance_rgb),
+                ),
+                ("VOLUME_MATERIAL", volume),
+                (
+                    "ANISOTROPIC_MATERIAL",
+                    f64::from(u8::from(surface.anisotropy)),
+                ),
+            ];
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(if surface.blend {
                     "XRack 3D blended meshes"
                 } else {
                     "XRack 3D depth-writing meshes"
                 }),
-                layout: Some(layout.as_ref().unwrap_or(
-                    &self.layouts[coated][deformation.pipeline_index(surface.wide_lines)],
-                )),
+                layout: Some(layout.as_ref().unwrap_or_else(|| {
+                    self.layouts[coated][deformation.pipeline_index(surface.wide_lines)]
+                        .get_or_init(|| {
+                            let extra = self
+                                .deformations
+                                .get_for_line(deformation, surface.wide_lines);
+                            let groups = [
+                                Some(&self.globals),
+                                Some(&self.materials[coated]),
+                                Some(&self.environment),
+                                extra,
+                            ];
+                            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                                label: Some("XRack 3D pipeline layout"),
+                                bind_group_layouts: &groups[..if extra.is_some() { 4 } else { 3 }],
+                                immediate_size: 0,
+                            })
+                        })
+                })),
                 vertex: wgpu::VertexState {
                     module: custom.filter(|_| hooks.vertex).unwrap_or(shader),
                     entry_point: Some(
@@ -1764,18 +2051,7 @@ impl Pipelines {
                         },
                     ),
                     compilation_options: wgpu::PipelineCompilationOptions {
-                        constants: &[
-                            ("WIDE_POINTS", f64::from(surface.wide_points)),
-                            (
-                                "REPLACE_INSTANCE_RGB",
-                                f64::from(surface.replace_instance_rgb),
-                            ),
-                            ("VOLUME_MATERIAL", volume),
-                            (
-                                "ANISOTROPIC_MATERIAL",
-                                f64::from(u8::from(surface.anisotropy)),
-                            ),
-                        ],
+                        constants: &vertex_constants,
                         ..Default::default()
                     },
                     buffers: &buffers,
@@ -1897,6 +2173,10 @@ impl Pipelines {
             surface.cull,
             (
                 (
+                    (direct_lighting, global_directional_count),
+                    texture_maps,
+                    alpha_mask,
+                    linear_tint,
                     surface.channel_remapping,
                     surface.separate_surface_maps,
                     surface.reflection_map,
@@ -1905,7 +2185,7 @@ impl Pipelines {
                     surface.iridescent,
                     surface.sheen,
                 ),
-                surface.vertex_colors,
+                vertex_colors,
                 surface.vertex_masks,
                 surface.custom_base_fresnel,
                 surface.custom_coat_fresnel,
@@ -1949,9 +2229,9 @@ impl Pipelines {
                 create,
             )
         {
-            return pipeline;
+            return (pipeline, false, false);
         }
-        if linked
+        let pipeline = if linked
             || !output.sample_count.default_pipeline()
             || surface.unlit_primitive
             || surface.replace_instance_rgb
@@ -1971,6 +2251,11 @@ impl Pipelines {
             || surface.blend_mode != MeshBlendMode::SourceOver
             || surface.depth_draw != MeshDepthDraw::OpaqueOnly
             || surface.cull == MeshCullMode::Front
+            || !direct_lighting
+            || global_directional_count.is_some()
+            || linear_tint
+            || texture_maps
+            || alpha_mask
             || surface.channel_remapping
             || surface.separate_surface_maps
             || surface.reflection_map
@@ -1992,7 +2277,8 @@ impl Pipelines {
                 .get_or_insert_with(|| create(None, false))
         } else {
             self.variants[mode][index].get_or_insert_with(|| create(None, false))
-        }
+        };
+        (pipeline, false, false)
     }
 
     pub(super) fn material_shader_builds(&self) -> u64 {
@@ -2008,6 +2294,7 @@ impl Pipelines {
             .flatten()
             .chain(self.skybox_formats.values())
             .chain(self.specialized.values())
+            .chain(self.compact_variants.values())
             .chain(
                 self.custom
                     .programs
@@ -2053,7 +2340,7 @@ impl Pipelines {
                 label: Some("XRack skybox"),
                 layout: Some(&layout),
                 vertex: wgpu::VertexState {
-                    module: &self.shader,
+                    module: self.shader.get_or_init(|| standard_mesh_shader(device)),
                     entry_point: Some("sky_vertex"),
                     compilation_options: wgpu::PipelineCompilationOptions {
                         constants: &[("REVERSE_DEVICE_DEPTH", f64::from(output.reverse_depth))],
@@ -2062,7 +2349,7 @@ impl Pipelines {
                     buffers: &[],
                 },
                 fragment: Some(wgpu::FragmentState {
-                    module: &self.shader,
+                    module: self.shader.get_or_init(|| standard_mesh_shader(device)),
                     entry_point: Some(if output.screen_indirect_light {
                         "sky_with_indirect"
                     } else if output.screen_reflections {

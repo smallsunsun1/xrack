@@ -76,6 +76,23 @@ python3 tools/test_cargo_consumer.py .tools/dist aarch64-apple-darwin
 
 将最后一个参数换成 `rustc -vV` 输出的宿主三元组。该命令在独立的临时目录构建示例。
 
+### 在 Cargo 项目中使用图表和 Canvas
+
+`xrack` crate 随包提供 `ui/charts.xr` 和 `ui/canvas.xr`。用 `cargo metadata --format-version 1` 查到 `xrack` 的 `manifest_path`，从该 `Cargo.toml` 所在目录复制所需文件到项目的 `ui/`。版本与应用使用的 `xrack` 保持一致。然后在同目录的 `app.xr` 中按相对路径导入。
+
+```xr
+import { ChartPoint, ChartSeries, LineChart } from "charts.xr";
+import { Canvas, Canvas2D } from "canvas.xr";
+```
+
+`xrack_build::compile("ui/app.xr")` 会跟踪这些导入文件。 [图表和 Canvas 用法](controls.md#canvas-和统计图表)
+
+使用 3D 图表时，将 `ui/charts3d.xr` 和它导入的 `ui/camera3d.xr` 一起复制，再从 `charts3d.xr` 导入 `Bars3D`、`Scatter3D` 或 `Surface3D`。 [3D 图表用法](controls.md#3d-图表)
+
+### 在 Cargo 项目中使用 PDF
+
+`xrack::pdf::PdfDocument` 提供 PDF 解析和按页栅格化接口。使用声明式预览时，将 crate 随包提供的 `ui/pdf.xr` 复制到应用的 `ui/` 目录，再导入 `PdfView` 并接上文档加载与页面渲染回调。[PDF 预览](controls.md#pdf-预览)
+
 ### 从 Cargo 加载 MLIR
 
 启用 `xrack` 的 `interpreter` feature 后，可以在应用运行时加载 `xrackc --emit mlir` 生成的 `.mlir` 文件。

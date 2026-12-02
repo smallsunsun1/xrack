@@ -6,7 +6,7 @@ use std::{fmt::Display, rc::Rc};
 
 pub(super) fn record_validator(records: Rc<RecordSchemas>) -> Rc<RecordRowValidator> {
     Rc::new(move |name, row| {
-        validate_record(&records, name, row, &mut String::new()).map_err(|error| error.to_string())
+        validate_record(&records, name, row, &"").map_err(|error| error.to_string())
     })
 }
 
@@ -42,7 +42,7 @@ impl Program {
     ) -> Result<()> {
         match (ty, value) {
             (ValueType::Record(name), Value::Record(record)) => {
-                validate_record(&self.records, name, record, &mut context.to_string())
+                validate_record(&self.records, name, record, &context)
             }
             (ValueType::RecordList(name), Value::RecordList(list))
                 if name.as_ref() == list.name() =>
@@ -75,7 +75,7 @@ impl Program {
             &self.records,
             name,
             &row,
-            &mut format!("model {name}[{index}]"),
+            &format_args!("model {name}[{index}]"),
         )?;
         Ok(Some(row))
     }
@@ -133,7 +133,7 @@ fn validate_record(
     records: &RecordSchemas,
     name: &str,
     record: &RecordValue,
-    path: &mut String,
+    path: &dyn Display,
 ) -> Result<()> {
     if record.name() != name {
         return Err(Error::Evaluation(format!(
@@ -156,25 +156,26 @@ fn validate_record(
     };
     let fields = schema.fields.iter().chain(payload);
     for field in fields.clone() {
-        let length = path.len();
-        path.push('.');
-        path.push_str(&field.name);
         let value = record
             .field(&field.name)
-            .ok_or_else(|| Error::Evaluation(format!("{path}: missing field")))?;
+            .ok_or_else(|| Error::Evaluation(format!("{path}.{}: missing field", field.name)))?;
         match (&field.ty, value) {
             (ValueType::Record(name), Value::Record(record)) => {
-                validate_record(records, name, record, path)?;
+                validate_record(
+                    records,
+                    name,
+                    record,
+                    &format_args!("{path}.{}", field.name),
+                )?;
             }
             _ if !field.ty.matches(value) => {
                 return Err(Error::Evaluation(format!(
-                    "{path}: expected {:?}",
-                    field.ty
+                    "{path}.{}: expected {:?}",
+                    field.name, field.ty
                 )));
             }
             _ => {}
         }
-        path.truncate(length);
     }
     if record.fields().len() != schema.fields.len() + payload.len()
         && let Some((extra, _)) = record

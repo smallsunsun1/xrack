@@ -53,6 +53,7 @@ namespace {
 struct CollapsePrivateAliases
     : impl::XrCollapsePrivateAliasesBase<CollapsePrivateAliases> {
   void runOnOperation() override {
+    bool changed = false;
     for (auto component : getOperation().getOps<ComponentOp>()) {
       llvm::StringMap<PropertyOp> properties;
       for (auto property : component.getBody().front().getOps<PropertyOp>())
@@ -112,9 +113,13 @@ struct CollapsePrivateAliases
             assign.setNameAttr(terminal);
       });
       for (const auto &entry : resolved)
-        if (entry.second)
+        if (entry.second) {
           properties.lookup(entry.getKey()).erase();
+          changed = true;
+        }
     }
+    if (!changed)
+      markAllAnalysesPreserved();
   }
 };
 
@@ -1140,10 +1145,11 @@ struct FoldWalkResultField : OpRewritePattern<WalkResult3DFieldOp> {
   }
 };
 
-LogicalResult rewriteExpressions(ModuleOp module, RewritePatternSet patterns) {
+LogicalResult rewriteExpressions(ModuleOp module, RewritePatternSet patterns,
+                                 bool *changed = nullptr) {
   GreedyRewriteConfig config;
   config.setRegionSimplificationLevel(GreedySimplifyRegionLevel::Disabled);
-  return applyPatternsGreedily(module, std::move(patterns), config);
+  return applyPatternsGreedily(module, std::move(patterns), config, changed);
 }
 
 LogicalResult foldConstants(ModuleOp module, const PropertyAnalysis &properties) {
@@ -1279,6 +1285,7 @@ struct FoldRecordProjections
     auto module = getOperation();
     const PropertyAnalysis *properties = nullptr;
     std::optional<RecordLayouts> layouts;
+    bool changed = false;
     for (;;) {
       ConstantRecordValues constants;
       llvm::SmallVector<std::pair<GetFieldOp, StringAttr>> projections;
@@ -1291,8 +1298,12 @@ struct FoldRecordProjections
             literal && literal.getResult().getType() == field.getResult().getType())
           projections.emplace_back(field, literal.getValueAttr());
       });
-      if (projections.empty())
+      if (projections.empty()) {
+        if (!changed)
+          markAllAnalysesPreserved();
         return;
+      }
+      changed = true;
       IRRewriter rewriter(&getContext());
       for (auto [field, spelling] : projections) {
         rewriter.setInsertionPoint(field);
@@ -1316,8 +1327,10 @@ struct SpecializeRotationTracks
       if (op.getValue() == "quaternion-track")
         tracks.push_back(op);
     });
-    if (tracks.empty())
+    if (tracks.empty()) {
+      markAllAnalysesPreserved();
       return;
+    }
     const auto &layouts = getAnalysis<RecordLayouts>();
     IRRewriter rewriter(&getContext());
     bool changed = false;
@@ -1354,7 +1367,9 @@ struct SpecializeRotationTracks
           track, track.getResult().getType(), inputs, "quaternion-track-keys");
       changed = true;
     }
-    if (changed && failed(foldConstants(module, getAnalysis<PropertyAnalysis>())))
+    if (!changed)
+      markAllAnalysesPreserved();
+    else if (failed(foldConstants(module, getAnalysis<PropertyAnalysis>())))
       signalPassFailure();
   }
 };
@@ -1500,8 +1515,12 @@ struct SimplifyExpressions
   void runOnOperation() override {
     RewritePatternSet patterns(&getContext());
     patterns.add<SimplifyUnary, SimplifyBinary, SimplifyBooleanSelect>(&getContext());
-    if (failed(rewriteExpressions(getOperation(), std::move(patterns))))
+    bool changed = false;
+    if (failed(
+            rewriteExpressions(getOperation(), std::move(patterns), &changed)))
       signalPassFailure();
+    else if (!changed)
+      markAllAnalysesPreserved();
   }
 };
 
@@ -1510,6 +1529,7 @@ struct SimplifyExpressions
 struct FuseStringConcats : impl::XrFuseStringConcatsBase<FuseStringConcats> {
   void runOnOperation() override {
     IRRewriter rewriter(&getContext());
+    bool changed = false;
     getOperation()->walk([&](BinaryOp add) {
       if (add.getValue() != "+" || !isa<StringType>(add.getResult().getType()))
         return;
@@ -1540,37 +1560,52 @@ struct FuseStringConcats : impl::XrFuseStringConcatsBase<FuseStringConcats> {
       for (auto attr : add->getDiscardableAttrs())
         concat->setDiscardableAttr(attr.getName(), attr.getValue());
       rewriter.replaceOp(add, concat.getResult());
+      changed = true;
     });
+    if (!changed)
+      markAllAnalysesPreserved();
   }
 };
 
 struct SimplifyVisuals : impl::XrSimplifyVisualsBase<SimplifyVisuals> {
   void runOnOperation() override {
+    bool changed = false;
     getOperation()->walk([&](AnimateOp animation) {
       auto enabled = animation.getEnabled();
       if (enabled && isBoolLiteral(enabled, false)) {
         animation.erase();
+        changed = true;
         return;
       }
-      if (enabled && isBoolLiteral(enabled, true))
+      if (enabled && isBoolLiteral(enabled, true)) {
         animation.getEnabledMutable().clear();
+        changed = true;
+      }
       if (!animation.getEnabled() && isIntLiteral(animation.getInput(), 0) &&
-          (!animation.getDelayAttr() || animation.getDelayAttr().getInt() == 0))
+          (!animation.getDelayAttr() ||
+           animation.getDelayAttr().getInt() == 0)) {
         animation.erase();
+        changed = true;
+      }
     });
     getOperation()->walk([&](ShowIfOp guard) {
       // Keep the element and its event path. A false guard also preserves its
       // hidden slot, so only erase a sole guard known to be true.
       if (isBoolLiteral(guard.getInput(), true) &&
-          llvm::hasSingleElement(guard->getBlock()->getOps<ShowIfOp>()))
+          llvm::hasSingleElement(guard->getBlock()->getOps<ShowIfOp>())) {
         guard.erase();
+        changed = true;
+      }
     });
+    if (!changed)
+      markAllAnalysesPreserved();
   }
 };
 
 struct PruneConstantStates
     : impl::XrPruneConstantStatesBase<PruneConstantStates> {
   void runOnOperation() override {
+    bool changed = false;
     getOperation()->walk([&](StateSelectOp selector) {
       llvm::SmallVector<Operation *> users;
       for (auto &use : selector.getResult().getUses()) {
@@ -1599,6 +1634,7 @@ struct PruneConstantStates
       }
       if (conditions.size() == indices.size())
         return;
+      changed = true;
       Builder builder(&getContext());
       for (auto *user : users) {
         auto index = user->getAttrOfType<IntegerAttr>("case_index").getInt();
@@ -1615,21 +1651,29 @@ struct PruneConstantStates
         selector.setNamesAttr(builder.getArrayAttr(names));
       }
     });
+    if (!changed)
+      markAllAnalysesPreserved();
   }
 };
 
 struct SimplifyStateTransitions
     : impl::XrSimplifyStateTransitionsBase<SimplifyStateTransitions> {
   void runOnOperation() override {
+    bool changed = false;
     getOperation()->walk([&](StateTimingOp timing) {
       auto enabled = timing.getEnabled();
       // Both backends evaluate enabled before duration. A disabled timing
       // contributes no entry or exit animation to the selected state.
-      if (enabled && isBoolLiteral(enabled, false))
+      if (enabled && isBoolLiteral(enabled, false)) {
         timing.erase();
-      else if (enabled && isBoolLiteral(enabled, true))
+        changed = true;
+      } else if (enabled && isBoolLiteral(enabled, true)) {
         timing.getEnabledMutable().clear();
+        changed = true;
+      }
     });
+    if (!changed)
+      markAllAnalysesPreserved();
   }
 };
 
@@ -1648,6 +1692,7 @@ Value joinStateConditions(ValueRange conditions, IRRewriter &rewriter,
 struct MergeStateCases : impl::XrMergeStateCasesBase<MergeStateCases> {
   void runOnOperation() override {
     IRRewriter rewriter(&getContext());
+    bool changed = false;
     getOperation()->walk([&](StateSelectOp selector) {
       using Target = std::tuple<Operation *, OperationName, StringAttr>;
       struct Case {
@@ -1695,8 +1740,11 @@ struct MergeStateCases : impl::XrMergeStateCasesBase<MergeStateCases> {
       if (mergedConditions.size() != cases.size()) {
         selector.getConditionsMutable().assign(mergedConditions);
         selector.setNamesAttr(rewriter.getArrayAttr(mergedNames));
+        changed = true;
       }
     });
+    if (!changed)
+      markAllAnalysesPreserved();
   }
 };
 
@@ -1738,6 +1786,7 @@ struct MaterializeStaticStates
     : impl::XrMaterializeStaticStatesBase<MaterializeStaticStates> {
   void runOnOperation() override {
     IRRewriter rewriter(&getContext());
+    bool changed = false;
     llvm::SmallVector<StateSelectOp> selectors;
     getOperation()->walk(
         [&](StateSelectOp selector) { selectors.push_back(selector); });
@@ -1764,7 +1813,10 @@ struct MaterializeStaticStates
           materializeState<BindOp>(rewriter, state);
       }
       rewriter.eraseOp(selector);
+      changed = true;
     }
+    if (!changed)
+      markAllAnalysesPreserved();
   }
 };
 
@@ -1791,6 +1843,10 @@ struct RemoveUnusedProperties
         pending.insert(property);
     };
     getOperation()->walk([&](PropertyOp property) { scheduleProperty(property); });
+    if (pending.empty()) {
+      markAllAnalysesPreserved();
+      return;
+    }
     while (!pending.empty()) {
       auto *op = pending.pop_back_val();
       if (auto read = dyn_cast<ReadOp>(op)) {
@@ -1812,13 +1868,18 @@ struct PruneExpressions : impl::XrPruneExpressionsBase<PruneExpressions> {
   void runOnOperation() override {
     // XR scopes have one block. Visit users before definitions, including uses
     // in nested scopes, so dead expression trees disappear in a single walk.
+    bool changed = false;
     getOperation()->walk<WalkOrder::PostOrder, ReverseIterator>(
-        [](Operation *op) {
+        [&](Operation *op) {
           // These expressions are lowered at their use sites. An unused xr.call
           // never executes; standalone calls are represented by xr.invoke.
-          if (unusedExpression(op))
+          if (unusedExpression(op)) {
             op->erase();
+            changed = true;
+          }
         });
+    if (!changed)
+      markAllAnalysesPreserved();
   }
 };
 
@@ -1827,15 +1888,23 @@ struct SpecializeHiddenVisuals
   void runOnOperation() override {
     auto name = StringAttr::get(&getContext(), "xr.static_hidden");
     auto marker = StringAttr::get(&getContext(), "true");
+    bool changed = false;
     getOperation()->walk([&](ShowIfOp guard) {
-      if (guard->getDiscardableAttr(name))
-        guard->removeDiscardableAttr(name);
+      auto previous = guard->getDiscardableAttr(name);
       auto *block = guard->getBlock();
-      if (isBoolLiteral(guard.getInput(), false) &&
-          llvm::hasSingleElement(block->getOps<ShowIfOp>()) &&
-          block->getOps<RepeatOp>().empty())
+      bool hidden = isBoolLiteral(guard.getInput(), false) &&
+                    llvm::hasSingleElement(block->getOps<ShowIfOp>()) &&
+                    block->getOps<RepeatOp>().empty();
+      if (hidden && previous != marker) {
         guard->setDiscardableAttr(name, marker);
+        changed = true;
+      } else if (!hidden && previous) {
+        guard->removeDiscardableAttr(name);
+        changed = true;
+      }
     });
+    if (!changed)
+      markAllAnalysesPreserved();
   }
 };
 } // namespace

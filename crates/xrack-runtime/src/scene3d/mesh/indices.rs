@@ -37,17 +37,17 @@ struct VertexKey<'a> {
 }
 
 impl VertexKey<'_> {
-    fn attribute_words(&self) -> impl Iterator<Item = u32> {
-        let vertex = self.vertex;
-        vertex
-            .position
-            .into_iter()
-            .chain(vertex.normal)
-            .chain(vertex.uv)
-            .chain(vertex.uv1)
-            .chain(vertex.color)
-            .chain(self.lightmap_uv.into_iter().flatten().copied())
-            .map(f32::to_bits)
+    fn attribute_words(&self) -> [u32; MeshVertex::STRIDE / 4] {
+        let [x, y, z] = self.vertex.position;
+        let [nx, ny, nz] = self.vertex.normal;
+        let [u, v] = self.vertex.uv;
+        let [u1, v1] = self.vertex.uv1;
+        let [r, g, b, a] = self.vertex.color;
+        [x, y, z, nx, ny, nz, u, v, u1, v1, r, g, b, a].map(f32::to_bits)
+    }
+
+    fn lightmap_words(&self) -> Option<[u32; 2]> {
+        self.lightmap_uv.map(|uv| uv.map(f32::to_bits))
     }
 
     fn influence_bytes(&self) -> Option<[u8; MeshInfluence::STRIDE]> {
@@ -57,7 +57,10 @@ impl VertexKey<'_> {
 
 impl Hash for VertexKey<'_> {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.attribute_words().for_each(|word| word.hash(state));
+        // Hash the fixed vertex record in one write. SipHash still protects
+        // the dictionary for externally supplied geometry.
+        u32::hash_slice(&self.attribute_words(), state);
+        self.lightmap_words().hash(state);
         self.tangent.hash(state);
         self.binormal.hash(state);
         self.influence_bytes().hash(state);
@@ -73,7 +76,8 @@ impl Hash for VertexKey<'_> {
 
 impl PartialEq for VertexKey<'_> {
     fn eq(&self, other: &Self) -> bool {
-        self.attribute_words().eq(other.attribute_words())
+        self.attribute_words() == other.attribute_words()
+            && self.lightmap_words() == other.lightmap_words()
             && self.tangent == other.tangent
             && self.binormal == other.binormal
             && self.influence_bytes() == other.influence_bytes()
@@ -104,8 +108,9 @@ impl MeshDrawIndices {
         if vertices.len() < MIN_INDEXED_VERTICES {
             return None;
         }
-        let mut unique = HashMap::new();
-        let mut rows = Vec::new();
+        let estimated_unique = vertices.len() / 3;
+        let mut unique = HashMap::with_capacity(estimated_unique);
+        let mut rows = Vec::with_capacity(estimated_unique);
         let mut elements = Vec::with_capacity(vertices.len());
         for (row, vertex) in vertices.iter().enumerate() {
             let key = VertexKey {

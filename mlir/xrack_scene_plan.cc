@@ -35,10 +35,28 @@ bool isCacheableCallbackDefault(CallbackOp callback);
 bool isInlineableCallbackDefault(CallbackOp callback);
 
 namespace {
-void clearMarker(Operation *op, StringAttr name) {
-  if (op->getDiscardableAttr(name))
-    op->removeDiscardableAttr(name);
-}
+struct MarkerChanges {
+  void clear(Operation *op, StringAttr name) {
+    if (op->getDiscardableAttr(name)) {
+      op->removeDiscardableAttr(name);
+      changed = true;
+    }
+  }
+
+  void set(Operation *op, StringAttr name, Attribute value) {
+    if (op->getDiscardableAttr(name) != value) {
+      op->setDiscardableAttr(name, value);
+      changed = true;
+    }
+  }
+
+  // An unchanged pass can keep cached analyses and avoid re-verifying the
+  // same operations. Changing a discardable attribute still counts as an edit.
+  bool unchanged() const { return !changed; }
+
+private:
+  bool changed = false;
+};
 
 bool nonvisualSceneComponent(ItemKind kind) {
   return kind == ItemKind::Loader3D || kind == ItemKind::Repeater3D;
@@ -534,40 +552,49 @@ bool ordinaryPassiveRepeat(ElementOp element) {
 struct SpecializeEmptyRepeats
     : impl::XrSpecializeEmptyRepeatsBase<SpecializeEmptyRepeats> {
   void runOnOperation() override {
+    MarkerChanges markers;
     auto name = StringAttr::get(&getContext(), "xr.empty_repeat");
     auto marker = StringAttr::get(&getContext(), "true");
     getOperation()->walk([&](RepeatOp repeat) {
-      clearMarker(repeat, name);
+      markers.clear(repeat, name);
       auto element = dyn_cast_or_null<ElementOp>(repeat->getParentOp());
       if (element && emptyModel(repeat.getInput()) && ordinaryPassiveRepeat(element))
-        repeat->setDiscardableAttr(name, marker);
+        markers.set(repeat, name, marker);
     });
+    if (markers.unchanged())
+      markAllAnalysesPreserved();
   }
 };
 
 struct PlanUpdateEffects : impl::XrPlanUpdateEffectsBase<PlanUpdateEffects> {
   void runOnOperation() override {
+    MarkerChanges markers;
     const auto &analysis = getAnalysis<SceneAnalysis>();
     auto name = StringAttr::get(&getContext(), "xr.update_effect");
     auto paint = StringAttr::get(&getContext(), "paint");
     getOperation()->walk([&](BindOp binding) {
-      clearMarker(binding, name);
+      markers.clear(binding, name);
       if (analysis.paintOnly.contains(binding))
-        binding->setDiscardableAttr(name, paint);
+        markers.set(binding, name, paint);
       else if (analysis.accessibilityOnly.contains(binding))
-        binding->setDiscardableAttr(name, StringAttr::get(&getContext(), "accessibility"));
+        markers.set(binding, name,
+                    StringAttr::get(&getContext(), "accessibility"));
     });
     auto cache = StringAttr::get(&getContext(), "xr.cache_callback_default");
     auto inlineDefault = StringAttr::get(&getContext(), "xr.inline_callback_default");
     getOperation()->walk([&](CallbackOp callback) {
-      clearMarker(callback, cache);
-      clearMarker(callback, inlineDefault);
+      markers.clear(callback, cache);
+      markers.clear(callback, inlineDefault);
       if (analysis.cachedDefaults.contains(callback))
-        callback->setDiscardableAttr(cache, StringAttr::get(&getContext(), "true"));
+        markers.set(callback, cache, StringAttr::get(&getContext(), "true"));
       if (analysis.inlineDefaults.contains(callback))
-        callback->setDiscardableAttr(inlineDefault, StringAttr::get(&getContext(), "true"));
+        markers.set(callback, inlineDefault,
+                    StringAttr::get(&getContext(), "true"));
     });
-    markAnalysesPreserved<SceneAnalysis>();
+    if (markers.unchanged())
+      markAllAnalysesPreserved();
+    else
+      markAnalysesPreserved<SceneAnalysis>();
   }
 };
 
@@ -608,6 +635,7 @@ bool fixedVisualBox(ElementOp element) {
 struct PlanFixedTextUpdates
     : impl::XrPlanFixedTextUpdatesBase<PlanFixedTextUpdates> {
   void runOnOperation() override {
+    MarkerChanges markers;
     auto name = StringAttr::get(&getContext(), "xr.update_effect");
     auto paint = StringAttr::get(&getContext(), "paint");
     getOperation()->walk([&](ElementOp element) {
@@ -617,17 +645,20 @@ struct PlanFixedTextUpdates
       for (auto binding : element.getBody().front().getOps<BindOp>()) {
         if (binding.getName() != "text")
           continue;
-        clearMarker(binding, name);
+        markers.clear(binding, name);
         if (!binding.getInput().getDefiningOp<LiteralOp>() && fixedVisualBox(element))
-          binding->setDiscardableAttr(name, paint);
+          markers.set(binding, name, paint);
       }
     });
+    if (markers.unchanged())
+      markAllAnalysesPreserved();
   }
 };
 
 struct PlanFixedImageUpdates
     : impl::XrPlanFixedImageUpdatesBase<PlanFixedImageUpdates> {
   void runOnOperation() override {
+    MarkerChanges markers;
     auto name = StringAttr::get(&getContext(), "xr.update_effect");
     auto paint = StringAttr::get(&getContext(), "paint");
     getOperation()->walk([&](BindOp binding) {
@@ -635,53 +666,64 @@ struct PlanFixedImageUpdates
       if (!element || element.getItemKind() != ItemKind::Image ||
           binding.getName() != "source")
         return;
-      clearMarker(binding, name);
+      markers.clear(binding, name);
       if (!binding.getInput().getDefiningOp<ImageUrlOp>() && fixedVisualBox(element))
-        binding->setDiscardableAttr(name, paint);
+        markers.set(binding, name, paint);
     });
+    if (markers.unchanged())
+      markAllAnalysesPreserved();
   }
 };
 
 struct PlanStaticZOrder : impl::XrPlanStaticZOrderBase<PlanStaticZOrder> {
   void runOnOperation() override {
+    MarkerChanges markers;
     const auto &analysis = getAnalysis<SceneAnalysis>();
     auto name = StringAttr::get(&getContext(), "xr.static_z_order");
     getOperation()->walk([&](ElementOp element) {
-      clearMarker(element, name);
+      markers.clear(element, name);
       if (auto order = analysis.zOrders.find(element);
           order != analysis.zOrders.end())
-        element->setDiscardableAttr(
-            name, DenseI64ArrayAttr::get(&getContext(), order->second));
+        markers.set(element, name,
+                    DenseI64ArrayAttr::get(&getContext(), order->second));
     });
-    markAnalysesPreserved<SceneAnalysis>();
+    if (markers.unchanged())
+      markAllAnalysesPreserved();
+    else
+      markAnalysesPreserved<SceneAnalysis>();
   }
 };
 
 struct PlanRepeatRows : impl::XrPlanRepeatRowsBase<PlanRepeatRows> {
   void runOnOperation() override {
+    MarkerChanges markers;
     const auto &analysis = getAnalysis<SceneAnalysis>();
     auto name = StringAttr::get(&getContext(), "xr.row_scene_cache");
     getOperation()->walk([&](Operation *row) {
       if (!isa<ElementOp, InstanceOp>(row))
         return;
-      clearMarker(row, name);
+      markers.clear(row, name);
       if (auto index = analysis.repeatRows.find(row);
           index != analysis.repeatRows.end())
-        row->setDiscardableAttr(
-            name, StringAttr::get(&getContext(),
-                                  index->second ? "indexed" : "keyed"));
+        markers.set(row, name,
+                    StringAttr::get(&getContext(),
+                                    index->second ? "indexed" : "keyed"));
     });
-    markAnalysesPreserved<SceneAnalysis>();
+    if (markers.unchanged())
+      markAllAnalysesPreserved();
+    else
+      markAnalysesPreserved<SceneAnalysis>();
   }
 };
 
 struct PrecompileStaticPaths
     : impl::XrPrecompileStaticPathsBase<PrecompileStaticPaths> {
   void runOnOperation() override {
+    MarkerChanges markers;
     auto name = StringAttr::get(&getContext(), "xr.precompiled_path");
     auto marker = StringAttr::get(&getContext(), "true");
     getOperation()->walk([&](BindOp binding) {
-      clearMarker(binding, name);
+      markers.clear(binding, name);
       auto element = dyn_cast_or_null<ElementOp>(binding->getParentOp());
       if (element &&
           ((element.getItemKind() == ItemKind::Path &&
@@ -690,8 +732,10 @@ struct PrecompileStaticPaths
             binding.getName() == "path")) &&
           isa<StringType>(binding.getInput().getType()) &&
           binding.getInput().getDefiningOp<LiteralOp>())
-        binding->setDiscardableAttr(name, marker);
+        markers.set(binding, name, marker);
     });
+    if (markers.unchanged())
+      markAllAnalysesPreserved();
   }
 };
 
@@ -736,10 +780,11 @@ bool fixedGridChild(ElementOp element, bool allowRow) {
 
 struct PlanStaticGrid : impl::XrPlanStaticGridBase<PlanStaticGrid> {
   void runOnOperation() override {
+    MarkerChanges markers;
     auto name = StringAttr::get(&getContext(), "xr.static_grid");
     auto marker = StringAttr::get(&getContext(), "true");
     getOperation()->walk([&](ElementOp element) {
-      clearMarker(element, name);
+      markers.clear(element, name);
       if (element.getItemKind() != ItemKind::GridLayout)
         return;
       auto &body = element.getBody().front();
@@ -750,8 +795,10 @@ struct PlanStaticGrid : impl::XrPlanStaticGridBase<PlanStaticGrid> {
           llvm::all_of(children, [](ElementOp child) {
             return fixedGridChild(child, true);
           }))
-        element->setDiscardableAttr(name, marker);
+        markers.set(element, name, marker);
     });
+    if (markers.unchanged())
+      markAllAnalysesPreserved();
   }
 };
 
@@ -831,7 +878,7 @@ public:
       : name(StringAttr::get(context, name)),
         indexType(IntegerType::get(context, 64)) {}
 
-  void add(Operation *op, unsigned signature) {
+  void add(Operation *op, unsigned signature, MarkerChanges &markers) {
     auto [first, inserted] = representatives.try_emplace(signature, op);
     if (inserted)
       return;
@@ -839,9 +886,9 @@ public:
         first->second->getDiscardableAttr(name));
     if (!group) {
       group = IntegerAttr::get(indexType, nextGroup++);
-      first->second->setDiscardableAttr(name, group);
+      markers.set(first->second, name, group);
     }
-    op->setDiscardableAttr(name, group);
+    markers.set(op, name, group);
   }
 
 private:
@@ -854,6 +901,7 @@ private:
 struct CacheStaticGradients
     : impl::XrCacheStaticGradientsBase<CacheStaticGradients> {
   void runOnOperation() override {
+    MarkerChanges markers;
     auto name = StringAttr::get(&getContext(), "xr.static_gradient");
     auto group = StringAttr::get(&getContext(), "xr.static_gradient_group");
     auto marker = StringAttr::get(&getContext(), "true");
@@ -863,14 +911,16 @@ struct CacheStaticGradients
     getOperation()->walk([&](Operation *op) {
       if (!isa<LinearGradientOp, RadialGradientOp>(op))
         return;
-      clearMarker(op, name);
-      clearMarker(op, group);
+      markers.clear(op, name);
+      markers.clear(op, group);
       if (staticValue(op->getResult(0), values)) {
         auto signature = signatures.value(op->getResult(0));
-        op->setDiscardableAttr(name, marker);
-        op->setDiscardableAttr(group, IntegerAttr::get(indexType, signature));
+        markers.set(op, name, marker);
+        markers.set(op, group, IntegerAttr::get(indexType, signature));
       }
     });
+    if (markers.unchanged())
+      markAllAnalysesPreserved();
   }
 };
 
@@ -944,52 +994,62 @@ struct StaticSceneAnalysis {
 struct CacheStaticSubtrees
     : impl::XrCacheStaticSubtreesBase<CacheStaticSubtrees> {
   void runOnOperation() override {
+    MarkerChanges markers;
     const auto &analysis = getAnalysis<StaticSceneAnalysis>();
     auto name = StringAttr::get(&getContext(), "xr.static_subtree");
     auto marker = StringAttr::get(&getContext(), "true");
     getOperation()->walk([&](ElementOp element) {
-      clearMarker(element, name);
+      markers.clear(element, name);
       auto *parent = element->getParentOp();
       if (analysis.subtrees.contains(element) &&
           isa_and_nonnull<ElementOp, InstanceOp>(parent) &&
           !analysis.subtrees.contains(parent) && !analysis.repeats.contains(parent))
-        element->setDiscardableAttr(name, marker);
+        markers.set(element, name, marker);
     });
-    markAnalysesPreserved<StaticSceneAnalysis>();
+    if (markers.unchanged())
+      markAllAnalysesPreserved();
+    else
+      markAnalysesPreserved<StaticSceneAnalysis>();
   }
 };
 
 struct SpecializeStaticRepeats
     : impl::XrSpecializeStaticRepeatsBase<SpecializeStaticRepeats> {
   void runOnOperation() override {
+    MarkerChanges markers;
     const auto &analysis = getAnalysis<StaticSceneAnalysis>();
     auto name = StringAttr::get(&getContext(), "xr.static_repeat_count");
     auto subtree = StringAttr::get(&getContext(), "xr.static_subtree");
     auto marker = StringAttr::get(&getContext(), "true");
     auto indexType = IntegerType::get(&getContext(), 64);
     getOperation()->walk([&](ElementOp element) {
-      clearMarker(element, name);
+      markers.clear(element, name);
       if (auto rows = analysis.repeats.lookup(element)) {
-        element->setDiscardableAttr(name, IntegerAttr::get(indexType, rows));
-        element->setDiscardableAttr(subtree, marker);
+        markers.set(element, name, IntegerAttr::get(indexType, rows));
+        markers.set(element, subtree, marker);
       }
     });
+    if (markers.unchanged())
+      markAllAnalysesPreserved();
   }
 };
 
 struct ShareStaticSubtrees
     : impl::XrShareStaticSubtreesBase<ShareStaticSubtrees> {
   void runOnOperation() override {
+    MarkerChanges markers;
     auto group = StringAttr::get(&getContext(), "xr.static_subtree_group");
     StaticSignatures signatures(&getContext());
     SharedStaticGroups groups(&getContext(), group.getValue());
     getOperation()->walk([&](ElementOp element) {
-      clearMarker(element, group);
+      markers.clear(element, group);
       if (!element->getDiscardableAttr("xr.static_subtree"))
         return;
       if (auto signature = signatures.subtree(element))
-        groups.add(element, signature);
+        groups.add(element, signature, markers);
     });
+    if (markers.unchanged())
+      markAllAnalysesPreserved();
   }
 };
 } // namespace

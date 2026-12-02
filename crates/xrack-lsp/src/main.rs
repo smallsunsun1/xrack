@@ -175,6 +175,28 @@ fn serve(
             continue;
         }
         if let Some(id) = message.get("id") {
+            if initialized && !shutdown && method == "xrack/sceneObjectSource" {
+                let result = (|| {
+                    let doc = documents.get(uri?)?;
+                    if params["version"].as_i64()? != doc.version {
+                        return None;
+                    }
+                    let object = params["object"].as_str()?;
+                    if let Some(location) = params.get("sourceLocation") {
+                        let line = usize::try_from(location["line"].as_u64()?).ok()?;
+                        let column = usize::try_from(location["column"].as_u64()?).ok()?;
+                        return completion::scene_object_source_at(&doc.text, line, column, object);
+                    }
+                    completion::scene_object_source(
+                        &doc.text,
+                        params["component"].as_str()?,
+                        params["viewport"].as_str(),
+                        object,
+                    )
+                })();
+                respond(output, id, Ok(result.unwrap_or(Value::Null)))?;
+                continue;
+            }
             if initialized
                 && !shutdown
                 && matches!(

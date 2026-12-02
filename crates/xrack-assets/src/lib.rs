@@ -1,9 +1,13 @@
 //! Image decoding and SVG path parsing shared by the compiler and renderer.
 #[doc(hidden)]
 pub mod files;
+#[doc(hidden)]
+pub mod shader2d;
+#[doc(hidden)]
+pub mod shader_uniforms;
 
 use resvg::{tiny_skia, usvg};
-use std::io::Cursor;
+use std::io::{Cursor, Write};
 use svgtypes::{SimplePathSegment, SimplifyingPathParser};
 pub use tiny_skia::{Path as VectorPath, PathSegment};
 pub use xrack_runtime::ImageFormat;
@@ -11,6 +15,9 @@ use xrack_runtime::{Image, ImageAsset, VectorSegment};
 
 pub const MAX_IMAGE_DIMENSION: u32 = 4096;
 pub const MAX_ASSET_BYTES: u64 = 16 * 1024 * 1024;
+
+// File decoding has its own allocation budget, independent of Canvas snapshots.
+const MAX_CANVAS_DECODED_PIXELS: u64 = 256 * 1024 * 1024 / 4;
 
 /// Validate a horizontal PNG LUT strip, with red along each tile's width,
 /// green along its height, and blue selecting a tile.
@@ -42,6 +49,22 @@ pub struct Raster {
     pub rgba: Vec<u8>,
 }
 
+/// Convert premultiplied RGBA8 pixels to straight alpha in place.
+pub fn unpremultiply_rgba(rgba: &mut [u8]) {
+    for pixel in rgba.chunks_exact_mut(4) {
+        let alpha = u32::from(pixel[3]);
+        match alpha {
+            0 => pixel[..3].fill(0),
+            255 => {}
+            _ => {
+                for channel in &mut pixel[..3] {
+                    *channel = ((u32::from(*channel) * 255 + alpha / 2) / alpha).min(255) as u8;
+                }
+            }
+        }
+    }
+}
+
 pub fn validate_image_size(size: [u32; 2]) -> Result<[u32; 2], String> {
     if size
         .into_iter()
@@ -58,11 +81,54 @@ pub fn validate_image_size(size: [u32; 2]) -> Result<[u32; 2], String> {
 pub fn image_size(format: ImageFormat, bytes: &[u8]) -> Result<[u32; 2], String> {
     match format {
         ImageFormat::Png => Ok(decode_png(bytes)?.size),
-        ImageFormat::Svg => {
-            let size = parse_svg(bytes)?.size().to_int_size();
-            validate_image_size([size.width(), size.height()])
-        }
+        ImageFormat::Svg => validate_image_size(svg_intrinsic_size(bytes)?),
+        ImageFormat::Rgba8 => Err("raw RGBA8 images require explicit dimensions".into()),
     }
+}
+
+/// Validate and borrow straight-alpha RGBA8 pixels with explicit dimensions.
+pub fn rgba8_pixels(bytes: &[u8], size: [u32; 2]) -> Result<&[u8], String> {
+    let [width, height] = size;
+    if !xrack_runtime::TextureData2D::accepts_size(size)
+        || bytes.len() as u64 != u64::from(width) * u64::from(height) * 4
+    {
+        return Err("invalid RGBA8 image stride or dimensions".into());
+    }
+    Ok(bytes)
+}
+
+/// Decode a bitmap asset to straight-alpha RGBA8.
+pub fn decode_bitmap(format: ImageFormat, bytes: &[u8], size: [u32; 2]) -> Result<Raster, String> {
+    match format {
+        ImageFormat::Png => decode_png(bytes),
+        ImageFormat::Rgba8 => Ok(Raster {
+            size,
+            rgba: rgba8_pixels(bytes, size)?.to_vec(),
+        }),
+        ImageFormat::Svg => Err("SVG requires vector rasterization".into()),
+    }
+}
+
+/// Read an SVG's intrinsic dimensions before choosing a raster output size.
+pub fn svg_intrinsic_size(bytes: &[u8]) -> Result<[u32; 2], String> {
+    let size = parse_svg(bytes)?.size().to_int_size();
+    Ok([size.width(), size.height()])
+}
+
+/// Write straight-alpha RGBA8 pixels as PNG.
+pub fn write_rgba_png(
+    writer: impl Write,
+    [width, height]: [u32; 2],
+    rgba: &[u8],
+) -> Result<(), String> {
+    let mut encoder = png::Encoder::new(writer, width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder
+        .write_header()
+        .map_err(|error| error.to_string())?
+        .write_image_data(rgba)
+        .map_err(|error| error.to_string())
 }
 
 pub fn decode_png(bytes: &[u8]) -> Result<Raster, String> {
@@ -138,8 +204,8 @@ pub fn rasterize_icon_asset(image: &ImageAsset, size: [u32; 2]) -> Result<Option
             let fitted = fit(validate_image_size(intrinsic)?);
             (rasterize_svg(bytes, fitted)?, fitted)
         }
-        ImageFormat::Png => {
-            let mut source = decode_png(bytes)?;
+        ImageFormat::Png | ImageFormat::Rgba8 => {
+            let mut source = decode_bitmap(format, bytes, intrinsic)?;
             for pixel in source.rgba.chunks_exact_mut(4) {
                 let alpha = u16::from(pixel[3]);
                 for channel in &mut pixel[..3] {
@@ -199,7 +265,32 @@ pub fn rasterize_svg_region(
     size: [u32; 2],
     region: Option<[u32; 4]>,
 ) -> Result<Raster, String> {
-    let [width, height] = validate_image_size(size)?;
+    rasterize_svg_pixels(bytes, validate_image_size(size)?, region)
+}
+
+/// Check the decoded RGBA8 size of a Canvas image independently of pixel readback.
+#[doc(hidden)]
+pub fn validate_canvas_image_size([width, height]: [u32; 2]) -> Result<[u32; 2], String> {
+    let pixels = u64::from(width) * u64::from(height);
+    if (1..=MAX_CANVAS_DECODED_PIXELS).contains(&pixels) {
+        return Ok([width, height]);
+    }
+    Err(format!(
+        "decoded Canvas image must have between 1 and {MAX_CANVAS_DECODED_PIXELS} pixels"
+    ))
+}
+
+/// Rasterize an SVG within the decoded Canvas pixel budget.
+pub fn rasterize_canvas_svg(bytes: &[u8], size: [u32; 2]) -> Result<Raster, String> {
+    rasterize_svg_pixels(bytes, validate_canvas_image_size(size)?, None)
+}
+
+fn rasterize_svg_pixels(
+    bytes: &[u8],
+    size: [u32; 2],
+    region: Option<[u32; 4]>,
+) -> Result<Raster, String> {
+    let [width, height] = size;
     let tree = parse_svg(bytes)?;
     let source = tree.size();
     let transform = if let Some([x, y, w, h]) = region {
@@ -283,6 +374,13 @@ pub fn parse_path(commands: &str) -> Result<Option<VectorPath>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn straight_alpha_conversion_preserves_opaque_and_fractional_pixels() {
+        let mut rgba = [19, 108, 63, 255, 4, 9, 81, 0, 128, 64, 32, 128, 12];
+        unpremultiply_rgba(&mut rgba);
+        assert_eq!(rgba, [19, 108, 63, 255, 0, 0, 0, 0, 255, 128, 64, 128, 12]);
+    }
 
     #[test]
     fn png_icon_premultiplies_pixels_and_preserves_padding() {

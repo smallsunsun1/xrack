@@ -1,0 +1,195 @@
+import {
+    ChartCursor, ChartLayer, ChartPoint, ChartReference, ChartStyle, ChartTimeUnit, ChartViewport,
+    ComposedChart, FunnelChart, GaugeBand, GaugeChart, PieValue, RadarAxis, RadarChart, RadarSeries,
+    RadarValue, SankeyChart, SankeyLink, SankeyNode, SankeyStage, TreemapChart, TreemapGroup
+} from "../../crates/xrack/ui/charts.xr";
+
+component Card inherits Rectangle {
+    in property <string> title;
+    in property <length> card-width;
+    in property <length> card-height;
+    width <- root.card-width; height <- root.card-height;
+    background: #ffffff;
+    border-radius: 8px;
+    border-color: #e2e8f0;
+    border-width: 1px;
+    Text { x: 12px; y: 10px; text <- root.title; font-size: 15px; font-weight: 650; color: #1e293b; }
+    Rectangle {
+        x: 12px; y: 32px; width <- root.card-width - 24px; height <- root.card-height - 42px;
+        @children
+    }
+}
+
+export component ChartsDashboard inherits Window {
+    width: 1120px; height: 820px;
+    title: "XRack · 订单分析";
+    color-scheme: light;
+    background: #f4f7fb;
+    in-out property <float> latest: 31;
+    private property <ChartViewport> selected-range: ChartViewport { active: false, minimum: 0, maximum: 0 };
+    private property <ChartCursor> selected-point: ChartCursor { active: false, x: 0 };
+
+    private property <[ChartLayer]> orders <- [
+        ChartLayer { id: "orders", name: "订单", color: #2563eb, style: ChartStyle::Bar, points: [
+            ChartPoint { x: 0, y: 20, label: "" }, ChartPoint { x: 1, y: 28, label: "" },
+            ChartPoint { x: 2, y: 24, label: "" }, ChartPoint { x: 3, y: 33, label: "" },
+            ChartPoint { x: 4, y: 29, label: "" }, ChartPoint { x: 5, y: root.latest, label: "" },
+        ] },
+        ChartLayer { id: "plan", name: "计划", color: #93c5fd, style: ChartStyle::Area, points: [
+            ChartPoint { x: 0, y: 19, label: "" }, ChartPoint { x: 1, y: 21, label: "" },
+            ChartPoint { x: 2, y: 23, label: "" }, ChartPoint { x: 3, y: 25, label: "" },
+            ChartPoint { x: 4, y: 27, label: "" }, ChartPoint { x: 5, y: 29, label: "" },
+        ] },
+    ];
+
+    private property <[ChartLayer]> conversion: [
+        ChartLayer { id: "conversion", name: "转化率", color: #0d9488, style: ChartStyle::Line, points: [
+            ChartPoint { x: 0, y: 35, label: "" }, ChartPoint { x: 1, y: 40, label: "" },
+            ChartPoint { x: 2, y: 46, label: "" }, ChartPoint { x: 3, y: 43, label: "" },
+            ChartPoint { x: 4, y: 55, label: "" }, ChartPoint { x: 5, y: 60, label: "" },
+        ] },
+    ];
+
+    out property <float> view-start <- trend.x-min;
+    out property <float> view-end <- trend.x-max;
+    out property <float> linked-start <- conversion-trend.x-min;
+    out property <float> linked-end <- conversion-trend.x-max;
+    out property <string> cursor-date <- trend.cursor-label;
+    out property <string> linked-date <- conversion-trend.cursor-label;
+    out property <int> hidden-count <- Model.count(trend.hidden-series);
+    out property <float> right-axis-max <- trend.right-y-max;
+    out property <float> gauge-value <- gauge.progress;
+
+    callback zoom(minimum: float, maximum: float) => { trend.set-range(minimum, maximum); }
+    callback reset-view() => { trend.reset-range(); }
+    callback inspect(x: float) => { trend.select-x(x); }
+    callback clear-inspection() => { trend.clear-cursor(); }
+    callback toggle-orders() => { trend.toggle-series("orders"); }
+
+    Text { x: 16px; y: 12px; text: "订单分析"; color: #0f172a; font-size: 27px; font-weight: 700; }
+    Text { x: 153px; y: 21px; text: "拖动时间条选择范围，双击恢复全量"; color: #475569; font-size: 13px; }
+    reset-view-button := Button { x: 985px; y: 12px; width: 117px; height: 35px; text: "恢复范围"; clicked => { root.reset-view(); } }
+
+    Card {
+        x: 16px; y: 54px; card-width: 650px; card-height: 306px; title: "订单量与转化率";
+        trend := ComposedChart {
+            chart-width: 626px; chart-height: 264px;
+            primary-series <- root.orders; secondary-series <- root.conversion;
+            viewport <-> root.selected-range; cursor <-> root.selected-point;
+            x-time-unit: ChartTimeUnit::Days; time-origin: Date { year: 2026, month: 11, day: 28 };
+            x-tick-count: 6; y-unit: " 单"; secondary-y-unit: "%"; label-precision: 0;
+            line-width: 3px; bar-width: 22px;
+            references: [
+                ChartReference { value: 30, label: "目标 30 单", color: #d97706, vertical: false, secondary: false },
+            ];
+            tooltip-row(series, point, secondary) => {
+                Strings.format("{}｜{:.0}{}", series, point.y, secondary ? "%" : " 单")
+            }
+        }
+    }
+    Card {
+        x: 678px; y: 54px; card-width: 426px; card-height: 306px; title: "转化率走势";
+        conversion-trend := ComposedChart {
+            chart-width: 402px; chart-height: 264px;
+            primary-series <- root.conversion;
+            viewport <-> root.selected-range; cursor <-> root.selected-point;
+            x-time-unit: ChartTimeUnit::Days; time-origin: Date { year: 2026, month: 11, day: 28 };
+            x-tick-count: 4; show-range-selector: false; show-legend: false;
+            y-unit: "%"; label-precision: 0; tooltip-width: 154px; tooltip-background: #0f766e;
+            tooltip-header(x, label) => { "查看 " + label }
+        }
+    }
+    Card {
+        x: 16px; y: 372px; card-width: 354px; card-height: 213px; title: "目标完成度";
+        gauge := GaugeChart {
+            chart-width: 330px; chart-height: 171px;
+            value <- root.latest / 40 * 100; unit: "%"; caption: "今日订单";
+            stroke-width: 9px; value-color: #1e293b;
+            bands: [
+                GaugeBand { start: 0, end: 45, color: #f59e0b },
+                GaugeBand { start: 45, end: 70, color: #60a5fa },
+                GaugeBand { start: 70, end: 100, color: #14b8a6 },
+            ];
+        }
+    }
+    Card {
+        x: 382px; y: 372px; card-width: 354px; card-height: 213px; title: "渠道维度";
+        radar := RadarChart {
+            chart-width: 330px; chart-height: 171px;
+            padding: 4px; label-size: 11px;
+            axes: [
+                RadarAxis { name: "曝光", minimum: 0, maximum: 100 },
+                RadarAxis { name: "访问", minimum: 0, maximum: 100 },
+                RadarAxis { name: "转化", minimum: 0, maximum: 100 },
+                RadarAxis { name: "客单价", minimum: 0, maximum: 100 },
+                RadarAxis { name: "复购", minimum: 0, maximum: 100 },
+            ];
+            series: [
+                RadarSeries { name: "线上", color: #2563eb, values: [
+                    RadarValue { value: 88 }, RadarValue { value: 70 }, RadarValue { value: 65 }, RadarValue { value: 73 }, RadarValue { value: 41 },
+                ] },
+                RadarSeries { name: "门店", color: #0d9488, values: [
+                    RadarValue { value: 51 }, RadarValue { value: 53 }, RadarValue { value: 90 }, RadarValue { value: 86 }, RadarValue { value: 70 },
+                ] },
+            ];
+        }
+    }
+    Card {
+        x: 748px; y: 372px; card-width: 356px; card-height: 213px; title: "下单漏斗";
+        funnel := FunnelChart {
+            chart-width: 332px; chart-height: 171px; label-color: #ffffff; outlet-width: 0.82;
+            stages: [
+                PieValue { name: "访问", value: 100, color: #2563eb },
+                PieValue { name: "选购", value: 79, color: #4f46e5 },
+                PieValue { name: "支付", value: 57, color: #0f766e },
+            ];
+        }
+    }
+    Card {
+        x: 16px; y: 597px; card-width: 426px; card-height: 205px; title: "订单来源与区域";
+        treemap := TreemapChart {
+            chart-width: 402px; chart-height: 163px; padding: 3px;
+            groups <- [
+                TreemapGroup { name: "线上", color: #dbeafe, tiles: [
+                    PieValue { name: "华东", value: root.latest, color: #93c5fd },
+                    PieValue { name: "华南", value: 18, color: #bfdbfe },
+                ] },
+                TreemapGroup { name: "门店", color: #ccfbf1, tiles: [
+                    PieValue { name: "华北", value: 22, color: #5eead4 },
+                    PieValue { name: "华东", value: 16, color: #99f6e4 },
+                ] },
+            ];
+        }
+    }
+    Card {
+        x: 454px; y: 597px; card-width: 650px; card-height: 205px; title: "渠道流向";
+        sankey := SankeyChart {
+            chart-width: 626px; chart-height: 163px;
+            link-opacity: 0.45; label-size: 11px;
+            stages: [
+                SankeyStage { name: "来源", nodes: [
+                    SankeyNode { id: "web", name: "搜索", color: #2563eb },
+                    SankeyNode { id: "recommend", name: "推荐", color: #0d9488 },
+                ], links: [
+                    SankeyLink { id: "a", source: "web", target: "shop", value: 44, color: #2563eb },
+                    SankeyLink { id: "b", source: "web", target: "help", value: 13, color: #2563eb },
+                    SankeyLink { id: "c", source: "recommend", target: "shop", value: 21, color: #0d9488 },
+                    SankeyLink { id: "d", source: "recommend", target: "help", value: 23, color: #0d9488 },
+                ] },
+                SankeyStage { name: "落地页", nodes: [
+                    SankeyNode { id: "shop", name: "商品页", color: #7c3aed },
+                    SankeyNode { id: "help", name: "帮助页", color: #0e7490 },
+                ], links: [
+                    SankeyLink { id: "e", source: "shop", target: "pay", value: 47, color: #7c3aed },
+                    SankeyLink { id: "f", source: "shop", target: "leave", value: 18, color: #7c3aed },
+                    SankeyLink { id: "g", source: "help", target: "pay", value: 9, color: #0e7490 },
+                    SankeyLink { id: "h", source: "help", target: "leave", value: 27, color: #0e7490 },
+                ] },
+                SankeyStage { name: "结果", nodes: [
+                    SankeyNode { id: "pay", name: "支付", color: #0f766e },
+                    SankeyNode { id: "leave", name: "离开", color: #64748b },
+                ], links: [] },
+            ];
+        }
+    }
+}

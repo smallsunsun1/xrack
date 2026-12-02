@@ -9,7 +9,16 @@ impl Instance {
 
     fn timer_config(&self, timer: &Element) -> Result<Option<TimerConfig>> {
         if matches!(timer.visual, Visual::Builtin(ItemKind::FrameAnimation)) {
-            return Ok(self.timer_running(timer)?.then(TimerConfig::frame));
+            if !self.timer_running(timer)? {
+                return Ok(None);
+            }
+            return Ok(Some(
+                if self.binding_value(timer, "canvas-offscreen")? == Some(Value::Bool(true)) {
+                    TimerConfig::hidden_frame()
+                } else {
+                    TimerConfig::frame()
+                },
+            ));
         }
         TimerConfig::try_read(
             || self.timer_running(timer),

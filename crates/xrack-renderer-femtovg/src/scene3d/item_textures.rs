@@ -203,16 +203,19 @@ pub(super) fn sampled_item<'a>(
     })
 }
 
-pub(super) struct FrozenItemTextures {
-    pub views: Arc<ItemTextureViews>,
+pub(crate) struct FrozenItemTextures {
+    pub(super) views: Arc<ItemTextureViews>,
     _readers: Vec<Arc<()>>,
     _captures: Vec<Arc<CaptureAllocation>>,
 }
 
 impl FrozenItemTextures {
-    pub fn new(views: &ItemTextureViews) -> Self {
+    pub(super) fn new(views: &ItemTextureViews) -> Self {
+        Self::from_views(views.clone())
+    }
+
+    fn from_views(views: ItemTextureViews) -> Self {
         Self {
-            views: Arc::new(views.clone()),
             _readers: views
                 .values()
                 .filter_map(|view| view.readers.upgrade())
@@ -221,6 +224,7 @@ impl FrozenItemTextures {
                 .values()
                 .filter_map(|view| view.capture.as_ref()?.1.pin())
                 .collect(),
+            views: Arc::new(views),
         }
     }
 }
@@ -412,7 +416,7 @@ impl Capture {
 }
 
 #[derive(PartialEq)]
-struct Feedback {
+pub(super) struct Feedback {
     hovered: Option<Target>,
     pressed: Option<Target>,
     focused: Option<Target>,
@@ -429,7 +433,7 @@ struct SceneFeedback {
 }
 
 impl Feedback {
-    fn within(input: &Interaction, path: &[usize]) -> Self {
+    pub(super) fn within(input: &Interaction, path: &[usize]) -> Self {
         let below = |target: &Option<Target>| {
             target
                 .as_ref()
@@ -616,6 +620,15 @@ struct TextureReferences<'a> {
 }
 
 impl<'a> TextureReferences<'a> {
+    fn display(&mut self, node: &'a Node) {
+        for name in node.sampled_texture_inputs() {
+            self.names.insert(name);
+            if name.starts_with(NATIVE_TEXTURE_PREFIX) || name.starts_with(CAPTURE_TEXTURE_PREFIX) {
+                self.displays.insert(name);
+            }
+        }
+    }
+
     fn sampled(&mut self, names: impl IntoIterator<Item = &'a str>) {
         for name in names {
             self.names.insert(name);
@@ -662,17 +675,46 @@ fn collect_visible_references<'a>(
     {
         return;
     }
-    if let Some(name) = node.image_texture_input() {
-        references.names.insert(name);
-        if name.starts_with(NATIVE_TEXTURE_PREFIX) || name.starts_with(CAPTURE_TEXTURE_PREFIX) {
-            references.displays.insert(name);
-        }
-    }
+    references.display(node);
     if node.kind == ItemKind::SceneView3D {
         references.extend(item_references(node, augment_slots));
     }
     for (_, child, placed) in layout.children_in_paint_order(node) {
         collect_visible_references(child, placed, references, augment_slots);
+    }
+}
+
+fn collect_canvas_references<'a>(node: &'a Node, references: &mut TextureReferences<'a>) {
+    if !node.contains_scene_feature(SceneFeature::SceneImageTexture) {
+        return;
+    }
+    references.display(node);
+    let start = xrack_runtime::canvas_drawing_start(node).unwrap_or_default();
+    for child in &node.children[start..] {
+        collect_canvas_references(child, references);
+    }
+}
+
+fn collect_pending_canvas_drawings(node: &Node, layout: &LayoutNode, drawings: &mut Vec<Node>) {
+    if !node.contains_scene_feature(SceneFeature::WindowEffects) {
+        return;
+    }
+    if let Some(registrations) = node.window_registrations()
+        && let Some(canvas) = &registrations.canvas
+    {
+        if canvas.pending_request().is_some() {
+            drawings.extend(canvas.drawing().cloned());
+            drawings.extend(canvas.sources().iter().cloned());
+        }
+        if !layout.visible
+            && canvas.pending_paint()
+            && node.contains_scene_feature(SceneFeature::SceneImageTexture)
+        {
+            drawings.push(node.clone());
+        }
+    }
+    for (_, child, placed) in layout.children_in_paint_order(node) {
+        collect_pending_canvas_drawings(child, placed, drawings);
     }
 }
 
@@ -685,8 +727,11 @@ fn source_references<'a>(
         return item_references(node, augment_slots);
     }
     let mut references = TextureReferences::default();
-    for (_, child, placed) in layout.children_in_paint_order(node) {
-        collect_visible_references(child, placed, &mut references, augment_slots);
+    let drawing_start = xrack_runtime::canvas_drawing_start(node).unwrap_or_default();
+    for (index, child, placed) in layout.children_in_paint_order(node) {
+        if index >= drawing_start {
+            collect_visible_references(child, placed, &mut references, augment_slots);
+        }
     }
     references
 }
@@ -973,20 +1018,50 @@ impl Renderer {
         layout: &LayoutNode,
         frame: PaintFrame<'_>,
     ) -> Result<bool, String> {
-        let mut cache = std::mem::take(&mut self.scene_item_textures);
-        let inline = self.inline_target.take();
-        let result = self.capture_scene_item_textures(root, layout, frame, &mut cache);
-        self.inline_target = inline;
-        self.scene_item_textures = cache;
-        result
+        self.prepare_item_textures(root, layout, frame, None)
     }
 
-    fn capture_scene_item_textures(
+    pub(crate) fn prepare_sync_canvas_textures(
         &mut self,
         root: &Node,
         layout: &LayoutNode,
         frame: PaintFrame<'_>,
+        drawing: &Node,
+        overrides: &[Node],
+    ) -> Result<bool, String> {
+        self.prepare_item_textures(root, layout, frame, Some((drawing, overrides)))
+    }
+
+    fn prepare_item_textures<'a>(
+        &mut self,
+        root: &'a Node,
+        layout: &'a LayoutNode,
+        frame: PaintFrame<'_>,
+        requested: Option<(&'a Node, &'a [Node])>,
+    ) -> Result<bool, String> {
+        // Isolated Canvas snapshots sample the producers of the full scene.
+        // Their temporary root deliberately has no producer nodes of its own.
+        if self.canvas_tiles.synchronous {
+            return Ok(false);
+        }
+        let mut cache = std::mem::take(&mut self.scene_item_textures);
+        let inline = self.inline_target.take();
+        let result =
+            self.capture_scene_item_textures(root, layout, frame, &mut cache, None, requested);
+        self.inline_target = inline;
+        self.scene_item_textures = cache;
+        self.canvas_texture_scene = result.as_ref().ok().map(|_| root.snapshot_identity());
+        result
+    }
+
+    fn capture_scene_item_textures<'a>(
+        &mut self,
+        root: &'a Node,
+        layout: &'a LayoutNode,
+        frame: PaintFrame<'_>,
         cache: &mut ItemTextures,
+        fallback: Option<&ItemTextureViews>,
+        requested: Option<(&'a Node, &'a [Node])>,
     ) -> Result<bool, String> {
         use SceneFeature::SceneTextureSource;
 
@@ -995,8 +1070,22 @@ impl Renderer {
             super::material::BASE_MATERIAL_TEXTURES,
         );
         let mut wanted = TextureReferences::default();
-        if root.contains_scene_feature(SceneTextureSource) || native::has_providers() {
+        let mut pending_drawings = Vec::new();
+        if let Some((drawing, overrides)) = requested {
+            collect_canvas_references(drawing, &mut wanted);
+            for source in overrides {
+                collect_canvas_references(source, &mut wanted);
+            }
+            for name in overrides.iter().filter_map(Node::scene_texture_source) {
+                wanted.names.remove(name);
+                wanted.displays.remove(name);
+            }
+        } else if root.contains_scene_feature(SceneTextureSource) || native::has_providers() {
             collect_visible_references(root, layout, &mut wanted, augment_slots);
+            collect_pending_canvas_drawings(root, layout, &mut pending_drawings);
+            for drawing in &pending_drawings {
+                collect_canvas_references(drawing, &mut wanted);
+            }
         }
         let mut sources = BTreeMap::new();
         if !wanted.names.is_empty() {
@@ -1020,6 +1109,18 @@ impl Renderer {
                 },
             );
         }
+        let schedule = prepare_order(sources, wanted, augment_slots);
+        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+        if self.backend == wgpu::Backend::Gl
+            && (!schedule.native.is_empty()
+                || schedule.sources.iter().any(|item| {
+                    let node = item.source.node;
+                    xrack_runtime::canvas_drawing_start(node).is_none()
+                        && node.contains_scene_feature(SceneFeature::SceneViewport)
+                }))
+        {
+            return Err("Canvas WebGL readback cannot sample native or 3D GPU textures".into());
+        }
         let mut previous = std::mem::take(&mut cache.current);
         let changed = std::mem::take(&mut cache.reset);
         let result = self.update_scene_item_textures(
@@ -1027,8 +1128,9 @@ impl Renderer {
             frame,
             cache,
             &mut previous,
-            prepare_order(sources, wanted, augment_slots),
+            schedule,
             changed,
+            fallback,
         );
         if result.is_err() {
             cache.reset = true;
@@ -1044,6 +1146,7 @@ impl Renderer {
         previous: &mut BTreeMap<String, Capture>,
         TextureSchedule { sources, native }: TextureSchedule<'_>,
         mut changed: bool,
+        fallback: Option<&ItemTextureViews>,
     ) -> Result<bool, String> {
         let mut budget = MAX_BYTES;
         let mut previous_viewports = std::mem::take(&mut cache.viewports);
@@ -1083,14 +1186,17 @@ impl Renderer {
                     self.device.limits().max_texture_dimension_2d,
                 )
             } else {
-                if source
-                    .node
-                    .contains_scene_feature(SceneFeature::SceneViewport)
+                if xrack_runtime::canvas_drawing_start(source.node).is_none()
+                    && source
+                        .node
+                        .contains_scene_feature(SceneFeature::SceneViewport)
                 {
                     continue;
                 }
-                [source.layout.bounds.width, source.layout.bounds.height]
-                    .map(|edge| ((edge * frame.scale).ceil() + 1.0) as u32)
+                let bounds =
+                    xrack_layout::canvas_viewport_bounds(source.node, source.layout.bounds)
+                        .unwrap_or(source.layout.bounds);
+                [bounds.width, bounds.height].map(|edge| ((edge * frame.scale).ceil() + 1.0) as u32)
             };
             if !size
                 .iter()
@@ -1119,6 +1225,9 @@ impl Renderer {
         }
         let mut previous_native = std::mem::take(&mut cache.native);
         for (name, display) in native {
+            if fallback.is_some_and(|views| views.contains_key(name)) {
+                continue;
+            }
             if cache.native.len() + admitted == MAX_SOURCES {
                 break;
             }
@@ -1180,7 +1289,10 @@ impl Renderer {
                 staged_views = true;
                 let dependencies: ItemTextureViews = references
                     .into_iter()
-                    .filter_map(|name| Some((name.to_owned(), cache.view(name)?)))
+                    .filter_map(|name| {
+                        let view = cache.view(name).or_else(|| fallback?.get(name).cloned())?;
+                        Some((name.to_owned(), view))
+                    })
                     .collect();
                 item_versions = ItemTextureVersions::select(&dependencies, |_| true);
                 self.scene3d.set_item_textures(dependencies);
@@ -1195,7 +1307,7 @@ impl Renderer {
                     layout,
                     &path,
                     (size, format),
-                    frame.scale,
+                    frame,
                     SceneOutput::Export {
                         color,
                         reads: &reads,
@@ -1300,6 +1412,8 @@ impl Renderer {
                 continue;
             }
             let feedback = Feedback::within(frame.input, &path);
+            let drawing = crate::items::canvas::canvas_drawing_only(node);
+            let node = drawing.as_ref();
             let capture = match previous.remove(name) {
                 Some(old)
                     if old.scale == frame.scale
@@ -1315,7 +1429,8 @@ impl Renderer {
                 }
                 old => {
                     let Some(texture) = self.capture_scene_item(
-                        layout.bounds,
+                        xrack_layout::canvas_viewport_bounds(node, layout.bounds)
+                            .unwrap_or(layout.bounds),
                         frame.scale,
                         old.as_ref()
                             .filter(|capture| !capture.image.is_pinned())
@@ -1392,6 +1507,159 @@ impl Renderer {
         Ok(changed)
     }
 
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    pub(crate) fn canvas_viewport_sources(&self, drawing: &Node) -> Option<Vec<Node>> {
+        fn detach(node: &Node) -> Node {
+            let mut copy = Node::new(node.kind, None);
+            copy.properties = node.properties.clone();
+            copy.children = node.children.iter().map(detach).collect();
+            copy
+        }
+        let mut references = TextureReferences::default();
+        collect_canvas_references(drawing, &mut references);
+        let mut pending = references
+            .names
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        let mut seen = BTreeSet::new();
+        let mut sources = Vec::new();
+        while let Some(name) = pending.pop() {
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            // Native textures, scene viewports and their custom renderers are
+            // allocated on the original GPU device and cannot be transferred.
+            let capture = self.scene_item_textures.current.get(&name)?;
+            let source = &capture.source;
+            if source.contains_scene_feature(SceneFeature::SceneViewport)
+                || source.contains_scene_feature(SceneFeature::CustomItem)
+            {
+                return None;
+            }
+            let mut refs = TextureReferences::default();
+            collect_canvas_references(source, &mut refs);
+            pending.extend(refs.names.into_iter().map(str::to_owned));
+            let mut frozen = detach(source);
+            let bounds = xrack_layout::canvas_viewport_bounds(source, capture.layout.bounds)
+                .unwrap_or(capture.layout.bounds);
+            for (key, value) in [
+                ("x", 0.0),
+                ("y", 0.0),
+                ("width", bounds.width),
+                ("height", bounds.height),
+            ] {
+                frozen
+                    .properties
+                    .insert(key, xrack_runtime::Length(f64::from(value)).into());
+            }
+            frozen.properties.insert("texture-only", true.into());
+            sources.push(frozen);
+        }
+        Some(sources)
+    }
+
+    /// Pin the exact source versions sampled by the first tile until the
+    /// remaining tiles finish. Later frame producers can write new allocations.
+    pub(crate) fn freeze_canvas_item_textures(&self, window: &Node) -> FrozenItemTextures {
+        let mut references = TextureReferences::default();
+        collect_canvas_references(window, &mut references);
+        let views = self
+            .scene3d
+            .item_textures
+            .iter()
+            .filter(|(name, _)| references.names.contains(name.as_str()))
+            .map(|(name, view)| (name.clone(), view.clone()))
+            .collect();
+        FrozenItemTextures::from_views(views)
+    }
+
+    pub(crate) fn with_frozen_canvas_textures<T>(
+        &mut self,
+        sources: &FrozenItemTextures,
+        render: impl FnOnce(&mut Self) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let previous = std::mem::replace(&mut self.scene3d.item_textures, sources.views.clone());
+        let result = render(self);
+        self.scene3d.item_textures = previous;
+        result
+    }
+
+    pub(crate) fn with_canvas_snapshot_sources<T>(
+        &mut self,
+        window: &Node,
+        sources: &[Node],
+        render: impl FnOnce(&mut Self) -> Result<T, String>,
+    ) -> Result<T, String> {
+        if sources.is_empty() {
+            return render(self);
+        }
+        let mut names = BTreeSet::new();
+        for source in sources {
+            let name = source
+                .scene_texture_source()
+                .ok_or("Canvas snapshot source has no output texture")?;
+            if !names.insert(name) {
+                return Err(format!("duplicate Canvas snapshot source `{name}`"));
+            }
+        }
+        let previous = self.scene3d.item_textures.clone();
+        let mut textures = (*previous).clone();
+        textures.retain(|name, _| !names.contains(name.as_str()));
+        let mut root = window.clone();
+        root.children.extend(sources.iter().cloned());
+        let extent = |property| {
+            root.children
+                .iter()
+                .filter_map(|child| child.length(property))
+                .fold(root.length(property).unwrap_or(1.0), f32::max)
+        };
+        let viewport = xrack_layout::Size::new(extent("width"), extent("height"));
+        for (name, value) in [("width", viewport.width), ("height", viewport.height)] {
+            root.properties
+                .insert(name, xrack_runtime::Length(f64::from(value)).into());
+        }
+        let input = Interaction::default();
+        self.text.set_window(window);
+        let layout = self.layout_with_input(&root, viewport, &input);
+        let frame = PaintFrame {
+            input: &input,
+            scale: self.canvas_frame_scale,
+            theme: self.palette(window),
+            transitions: None,
+            indicator_phase: None,
+            cleared_background: None,
+            damage: None,
+            prepared_layout: None,
+        };
+        let mut cache = ItemTextures::default();
+        let result = self.capture_scene_item_textures(
+            &root,
+            &layout,
+            frame,
+            &mut cache,
+            Some(&textures),
+            None,
+        );
+        let rendered = result.and_then(|_| {
+            let mut wanted = TextureReferences::default();
+            collect_canvas_references(window, &mut wanted);
+            let captured = cache.views();
+            if let Some(name) = wanted
+                .names
+                .into_iter()
+                .find(|name| names.contains(name) && !captured.contains_key(*name))
+            {
+                return Err(format!("could not render Canvas snapshot source `{name}`"));
+            }
+            textures.extend(captured);
+            self.scene3d.set_item_textures(textures);
+            render(self)
+        });
+        self.scene3d.item_textures = previous;
+        rendered
+    }
+
     fn capture_viewport_output(
         &mut self,
         root: &Node,
@@ -1399,9 +1667,10 @@ impl Renderer {
         layout: &LayoutNode,
         path: &[usize],
         (pixels, format): ([u32; 2], wgpu::TextureFormat),
-        scale: f32,
+        frame: PaintFrame<'_>,
         output_mode: SceneOutput<'_>,
     ) -> Result<Option<ViewOutput>, String> {
+        let scale = frame.scale;
         let mut scope = [None, None];
         let mut ancestor = root;
         for &slot in path {
@@ -1439,6 +1708,7 @@ impl Renderer {
                 format,
             },
             scale * layout.world_transform().max_scale(),
+            (layout, frame),
             output_mode,
         )
     }

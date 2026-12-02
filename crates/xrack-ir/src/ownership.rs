@@ -35,6 +35,7 @@ impl OwnershipChecks {
         local: bool,
         path: &impl Fn(&str, &str) -> String,
     ) {
+        let local = local && !callback.composed_body;
         if callback.pure || (!local && endpoint.is_none()) {
             return;
         }

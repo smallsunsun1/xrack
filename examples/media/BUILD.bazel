@@ -35,6 +35,7 @@ exports_files(
     ],
     visibility = [
         "//examples/android:__pkg__",
+        "//examples/charts:__pkg__",
         "//tests:__pkg__",
     ],
 )

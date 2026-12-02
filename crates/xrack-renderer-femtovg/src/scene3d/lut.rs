@@ -1,7 +1,7 @@
 //! Display-referred color lookup tables stored as horizontal RGB strips.
 use std::collections::VecDeque;
 
-use xrack_assets::{color_lut_size, decode_png};
+use xrack_assets::{color_lut_size, decode_bitmap};
 use xrack_runtime::{ImageAsset, ImageFormat, ImageIdentity, Node};
 
 const MAX_CACHED_LUTS: usize = 4;
@@ -23,7 +23,7 @@ impl LutSettings {
         }
         let asset = node.image_asset("scene-lut")?;
         let pixels = asset.pixels()?;
-        if pixels.format != ImageFormat::Png || pixels.edges.is_some() {
+        if pixels.format == ImageFormat::Svg || pixels.edges.is_some() {
             return None;
         }
         let size = color_lut_size(pixels.size, node.int("scene-lut-size").unwrap_or(0))?;
@@ -80,7 +80,7 @@ impl LutCache {
         asset: &ImageAsset,
     ) -> Option<LutBinding> {
         let pixels = asset.pixels()?;
-        if pixels.format != ImageFormat::Png || pixels.edges.is_some() {
+        if pixels.format == ImageFormat::Svg || pixels.edges.is_some() {
             return None;
         }
         let key = (pixels.identity, pixels.size, pixels.bytes.len());
@@ -88,7 +88,7 @@ impl LutCache {
         let cached = index.and_then(|index| self.textures.remove(index));
         let uploaded = cached.is_none();
         let texture = cached.unwrap_or_else(|| {
-            let view = decode_png(pixels.bytes)
+            let view = decode_bitmap(pixels.format, pixels.bytes, pixels.size)
                 .ok()
                 .filter(|raster| raster.size == pixels.size)
                 .map(|raster| {

@@ -16,6 +16,13 @@ pub(crate) fn apply(
     if local.is_identity() {
         return (clip, None);
     }
+    // A Canvas transform can minify a large path down to a visible size
+    // even when the determinant would be too small for ordinary item input.
+    let threshold = if node.boolean("__canvas-command-state", false) {
+        0.0
+    } else {
+        1e-6
+    };
     let parent_space = space.clone();
     let world = local.then(
         parent_space
@@ -32,7 +39,7 @@ pub(crate) fn apply(
     }));
     *space = Some(Rc::new(TransformSpace {
         world,
-        inverse: world.inverse(),
+        inverse: world.inverse_with_threshold(threshold),
     }));
     let transform = TransformPlacement {
         local,
@@ -40,7 +47,7 @@ pub(crate) fn apply(
         parent_space,
     };
     let clip = local
-        .inverse()
+        .inverse_with_threshold(threshold)
         .map_or(Rect::default(), |inverse| inverse.map_rect(clip));
     (clip, Some(Box::new(transform)))
 }

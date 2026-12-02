@@ -8,7 +8,7 @@ use std::{
     sync::OnceLock,
 };
 
-const SCHEMA: u32 = 2;
+const SCHEMA: u32 = 3;
 const MAX_BYTES: u64 = 128 * 1024 * 1024;
 
 pub(super) struct Cache {

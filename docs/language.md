@@ -49,7 +49,7 @@ rename(new-name) => {
 
 直接写在元素上的普通计算绑定也使用缓存，例如 `Text { text <- "计数：" + root.count; }`。纯回调被 Rust 重新注册时，依赖它的绑定会失效。生成组件通过 `Component::render_shared()` 复用干净的 `Node` 快照。
 
-`for` 按位置保存每行的场景和绑定缓存。替换字符串列表时会比较被使用的行，值相同的位置复用原有绑定。嵌套 `for` 各自跟踪依赖，`if` 隐藏的列表会等到再次显示才求值。普通重复项最多生成 4096 行。
+内建元素的 `for` 按位置保存每行的场景和绑定缓存。自定义组件可以作为普通布局的匿名重复项并带有子组件或命名插槽。组件实例按模型行保存，移动记录时保留该行的局部状态。替换字符串列表时会比较被使用的行，值相同的位置复用原有绑定。嵌套 `for` 各自跟踪依赖，`if` 隐藏的列表会等到再次显示才求值。在横向、纵向、网格、流式和 Flexbox 布局中，未指定位置的重复结果与相邻子项共享布局间距和轨道。普通容器在没有布局规则时纵向排列重复结果。重复项指定 `x` 或 `y` 时，组内按坐标放置。普通重复项最多生成 4096 行。
 
 Rust 可用 `model_<property>()` 取得列表属性的共享模型，用 `bind_model_<property>(model)` 接入已有的 `VecModel<T>`。`set_row`、`push`、`insert` 和 `remove` 分别通知行数据和结构变化。`get_<property>()`、`set_<property>(Vec<T>)` 和 Rust 回调使用 `Vec<T>` 快照。模型属于 UI 线程，后台任务可以通过组件弱句柄的 `upgrade_in_event_loop` 在 UI 线程更新指定行。winit 会复用没有受变化影响的视口场景与布局。
 
@@ -268,6 +268,8 @@ export component ResultsDemo inherits Window {
 - **Strings.format** 的模板是字符串字面量。`{}` 按顺序消费字符串、整数、浮点数、布尔值、日期或时间参数。`{{` 和 `}}` 表示字面量大括号。`Strings.format("{:.2}", value)` 输出两位小数，精度可设为 0 到 20。
 - **Model** 的 `count` 和 `is-empty` 跟踪模型的行数。修改已有行的内容会保留行数绑定的缓存。`Model.at(root.rows, index, fallback)` 按从零开始的索引取行，只有索引越界时才求值默认表达式。默认值类型必须和模型行一致。
 - **Model.filter(model, "field", query)** 按常量字符串字段路径筛选记录，忽略大小写，去除查询两端空白。**Model.sort-by(model, "field", descending)** 按常量整数或字符串字段稳定排序。两者返回可绑定、可组合的只读模型，保留源行的键。源数据或查询变化时重新计算投影，编辑应用于源模型。**Model.lookup(model, "field", key)** 按常量字符串字段路径精确匹配键，区分大小写并保持源行顺序。按键索引在同一模型上共享。只修改其他键组时，当前查找的绑定可继续复用已有投影。
+- **Model.sum-prefix(model, "field", end, sign)** 对记录模型中索引小于 `end` 的行累加数值字段，返回 `float`。字段使用常量路径，支持以点分隔的嵌套 `int` 或 `float` 字段。正的 `sign` 只累加正数，负的只累加负数，0 累加所有有限值。索引从零开始，空区间返回 0，绑定会跟踪参与求和的行。
+- **Model.min-field(model, "field", fallback)** 和 **Model.max-field(model, "field", fallback)** 求有限数值字段的最小值和最大值，无匹配项时返回默认值。极值和 `sum-prefix` 可以用 `rows[].field` 遍历一层嵌套记录列表，极值还可用 `rows[]` 比较其行数。**Model.nearest-index(model, "field", target)** 返回数字最接近目标的首行索引。**Model.index-of(model, "field", key)** 返回字符串字段完全匹配的首行索引。索引从零开始，无匹配时返回 `-1`。
 - **Model** 的 `append(model, value)`、`insert(model, index, value)`、`set(model, index, value)`、`remove(model, index)`、`move(model, from, to)` 和 `clear(model)` 可在有副作用的回调中编辑模型。第一个参数必须是可写的列表属性，行值必须匹配列表的元素类型。索引从零开始，`insert` 接受当前行数作为追加位置，`move` 的目标是行移动后的索引。无效索引会忽略。
 - **Colors** 提供 `rgb`、`rgba`、`with-alpha` 和 `mix`，例如 `Colors.rgba(30, 120, 200, 75%)`。RGB 通道限制在 0 到 255，透明度与混合系数限制在 0 到 1。`mix` 对 RGBA 四个通道做线性插值。
 - **I18n.locale()** 返回协商后的语言标识，例如 `"fr"`。调用会跟踪 UI 语言变化。有 Fluent 语言包时使用匹配语言或语言包的默认语言。没有语言包时返回应用设置的语言，尚未设置时返回 `"und"`。词条翻译使用 `@tr`。
@@ -308,7 +310,7 @@ export component TransformExample inherits Window {
 
 ### 图层缓存
 
-`cache-rendering-hint` 是视觉元素的布尔属性，默认关闭。启用后，渲染器可将内容稳定的子树绘制到纹理中。元素的 `x`、`y` 和 `opacity` 变化时可以直接合成这张纹理。
+`cache-rendering-hint` 是视觉元素的布尔属性，默认关闭。启用后，渲染器可将内容稳定的子树绘制到纹理中。元素的 `x`、`y` 和 `opacity` 变化时可以直接合成这张纹理。 完整可见的提示图层也可以缓存处于静止状态的普通按钮。按钮悬停、按下或获得焦点时，渲染器会直接绘制当前状态。
 
 ```xr
 Rectangle {

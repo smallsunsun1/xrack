@@ -1,0 +1,93 @@
+struct ViewEnvironment {
+    scene-background: color,
+    ambient-intensity: float,
+    scene-exposure: float,
+    scene-tone-map: SceneToneMap,
+    environment: string,
+    environment-intensity: float,
+}
+struct SolidGeometry { shape: string, width: float, height: float, depth: float }
+struct Vertex { position: point3d }
+struct TypedTriangles { vertices: [Vertex], indices: [int] }
+struct Placement { position: point3d, orientation: quaternion3d, scale: vector3d, color: color }
+struct MorphWeights { extend: float }
+
+export component Model3DFeatures inherits Window {
+    width: 416px;
+    height: 172px;
+    background: #182536;
+    in-out property <float> time: 0;
+    in-out property <float> morph: 0;
+    in-out property <float> exposure: 0.8;
+    in-out property <int> copies: 2;
+    property <ViewEnvironment> shared <- ViewEnvironment {
+        scene-background: #223147, ambient-intensity: 0.7, scene-exposure: root.exposure,
+        scene-tone-map: reinhard, environment: @environment-url("models/studio.hdr"),
+        environment-intensity: 0.2,
+    };
+
+    main-view := SceneView3D {
+        width: 288px; height: 172px;
+        camera: "eye";
+        environment-settings <- root.shared;
+        eye := Camera3D { position: Point3D.new(0, 0, 6); orthographic-height: 4; }
+        stage := Node3D {
+            triangle := Model3D {
+                position: Point3D.new(-2.2, 0.45, 0);
+                geometry: TypedTriangles {
+                    vertices: [
+                        Vertex { position: Point3D.new(-0.52, -0.42, 0) },
+                        Vertex { position: Point3D.new(0.52, -0.42, 0) },
+                        Vertex { position: Point3D.new(0, 0.58, 0) },
+                    ],
+                    indices: [0, 1, 2],
+                };
+                color: #9fd8ff;
+            }
+            instanced := Model3D {
+                geometry: SolidGeometry { shape: "box", width: 0.36, height: 0.36, depth: 0.36 };
+                instance-table: Scene3D.instance-table([
+                    Placement {
+                        position: Point3D.new(-1.9, -0.95, 0),
+                        orientation: Quaternion3D.from-euler(Vector3D.new(24, 30, 0)),
+                        scale: Vector3D.new(1, 1, 1), color: #d5b773,
+                    },
+                    Placement {
+                        position: Point3D.new(-1.25, -0.95, 0),
+                        orientation: Quaternion3D.from-euler(Vector3D.new(24, 30, 0)),
+                        scale: Vector3D.new(1, 1, 1), color: #ff8866,
+                    },
+                ]);
+                instance-count-override <- root.copies;
+            }
+            animated := Model3D {
+                position: Point3D.new(-0.7, 0.5, 0);
+                mesh: @mesh-url("models/animated-panel.glb");
+                animation: "Slide";
+                animation-time <- root.time;
+                animation-loop: true;
+                color: #eeae82;
+            }
+            deformed := Model3D {
+                position: Point3D.new(1.2, -0.42, 0);
+                mesh: @mesh-url("models/morph-panel.glb");
+                morph-weights <- MorphWeights { extend: root.morph };
+                color: #90e8c7;
+            }
+        }
+    }
+
+    auxiliary-view := SceneView3D {
+        x: 288px; width: 128px; height: 172px;
+        scene-exposure: 1.25;
+        environment-settings <- root.shared;
+        scene-background: #34382c;
+        camera: "auxiliary-eye";
+        auxiliary-eye := Camera3D { position: Point3D.new(0, 0, 6); orthographic-height: 4; }
+        cube := Model3D {
+            mesh: "primitive:box";
+            orientation: Quaternion3D.from-euler(Vector3D.new(25, 30, 0));
+            color: #e7ce8d;
+        }
+    }
+}

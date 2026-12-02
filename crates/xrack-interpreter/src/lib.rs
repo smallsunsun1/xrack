@@ -496,7 +496,66 @@ enum TextPart {
     Static(Rc<str>),
     Dynamic(Expr),
 }
-type VisualSlot = VisualCacheKey<usize>;
+#[derive(Clone, Copy)]
+struct VisualSlot {
+    index: usize,
+    group: Option<VisualCacheGroup>,
+}
+
+impl VisualSlot {
+    fn uses_component_scope(self) -> bool {
+        self.group
+            .is_some_and(|group| VisualCacheKey::<usize>::Planned(group).uses_component_scope())
+    }
+}
+
+#[derive(Clone)]
+enum ModelNumberField {
+    Value(Vec<String>),
+    Count(Vec<String>),
+    Nested(Vec<String>, Vec<String>),
+}
+
+impl ModelNumberField {
+    fn parse(path: &str) -> Self {
+        fn fields(path: &str) -> Vec<String> {
+            path.split('.').map(str::to_owned).collect()
+        }
+        if let Some(model) = path.strip_suffix("[]") {
+            Self::Count(fields(model))
+        } else if let Some((model, value)) = path.split_once("[].") {
+            Self::Nested(fields(model), fields(value))
+        } else {
+            Self::Value(fields(path))
+        }
+    }
+
+    fn read(
+        &self,
+        row: &RecordValue,
+        nested: impl FnOnce(&xrack_runtime::RecordList, &[String]) -> f64,
+    ) -> f64 {
+        match self {
+            Self::Value(path) => model_number(row, path),
+            Self::Count(path) => match row.field_path(path) {
+                Some(Value::RecordList(rows)) => rows.model().len() as f64,
+                _ => f64::NAN,
+            },
+            Self::Nested(model, path) => match row.field_path(model) {
+                Some(Value::RecordList(rows)) => nested(rows, path),
+                _ => f64::NAN,
+            },
+        }
+    }
+}
+
+fn model_number(row: &RecordValue, field: &[String]) -> f64 {
+    match row.field_path(field) {
+        Some(Value::Float(value)) => *value,
+        Some(Value::Int(value)) => *value as f64,
+        _ => f64::NAN,
+    }
+}
 
 #[derive(Clone)]
 enum Expression {
@@ -504,6 +563,7 @@ enum Expression {
     CachedVisual(VisualSlot, Expr),
     CachedInitializer(VisualSlot, Expr),
     Read(Member),
+    ReadRoot(Member, usize),
     Param(usize),
     RowParam(String),
     SplitHandleParam(split::Parameter),
@@ -535,7 +595,21 @@ enum Expression {
     },
     ModelCount(Expr),
     ModelIsEmpty(Expr),
+    ModelNumericBound {
+        model: Expr,
+        field: ModelNumberField,
+        fallback: Expr,
+        upper: Expr,
+    },
+    ModelNearestIndex(Expr, ModelNumberField, Expr),
+    ModelIndexOf(Expr, Vec<String>, Expr),
     ModelAt(Expr, Expr, Expr),
+    ModelSumPrefix {
+        model: Expr,
+        field: ModelNumberField,
+        end: Expr,
+        sign: Expr,
+    },
     ColorFunction(xrack_syntax::builtins::ColorFunction, Vec<Expr>),
     Locale,
     FormatNumber(Expr, Expr),
@@ -645,6 +719,19 @@ enum Expression {
     TimeInRange(Expr, Expr, Expr),
     MakeFont([Expr; 4]),
     Call(Member, Vec<Expr>, CallSite),
+}
+
+impl Expression {
+    fn fixed_literal(&self) -> Option<&Value> {
+        let expression = match self {
+            Self::CachedInitializer(_, value) | Self::CachedVisual(_, value) => value.as_ref(),
+            expression => expression,
+        };
+        match expression {
+            Self::Literal(value) => Some(value),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -772,7 +859,7 @@ type RecordSchemas = BTreeMap<String, RecordSchema>;
 struct Definition {
     #[cfg(all(feature = "live-reload", unix))]
     source: Option<live_inspect::Source>,
-    properties: BTreeMap<Member, PropertyDef>,
+    properties: BTreeMap<Member, Rc<PropertyDef>>,
     callbacks: BTreeMap<Member, Function>,
     callback_defaults: BTreeMap<Vec<Member>, Member>,
     root: Element,
@@ -803,6 +890,7 @@ struct Element {
     #[cfg(all(feature = "live-reload", unix))]
     source: Option<live_inspect::Source>,
     media_source_file: Option<String>,
+    spatial_editor_source: Option<(Arc<str>, usize, usize)>,
     id: Arc<str>,
     repeat: Option<Repeat>,
     delegate: bool,
@@ -828,6 +916,8 @@ struct Element {
     grid_plan: Option<Arc<[xrack_runtime::GridCellSlot]>>,
     paint_plan: Option<Arc<[usize]>>,
     static_subtree: Option<StaticCache<Node>>,
+    fixed_instance_placement: bool,
+    literal_properties: Option<Box<LiteralProperties>>,
     static_hidden: bool,
     bindings: Vec<Binding>,
     read_only_bindings: BTreeSet<&'static str>,
@@ -898,10 +988,16 @@ enum Visual {
     },
 }
 
+struct LiteralProperties {
+    values: BTreeMap<&'static str, Value>,
+    paint_only: Box<[&'static str]>,
+}
+
 struct Binding {
     name: &'static str,
     expression: Expr,
     paint_only: bool,
+    prepared_literal: bool,
     vector_path: Option<LoadedVectorPath>,
 }
 

@@ -802,11 +802,16 @@ impl Builder<'_> {
         row: Option<(RowKey, usize)>,
         view: Option<ItemKind>,
     ) -> Option<NodeId> {
-        if !node.scene_texture_only() {
+        if !node.scene_texture_only() || (node.kind.is_spatial() && node.kind != ItemKind::Item2D) {
             return self.visit_node(node, item, path, row, view);
         }
-        let name = node.text("texture-source")?;
-        if !xrack_layout::scene_texture_source_active(self.scene, self.layout, path, name) {
+        let active = if node.kind == ItemKind::Item2D {
+            xrack_layout::spatial_item_active(self.scene, self.layout, path)
+        } else {
+            let name = node.text("texture-source")?;
+            xrack_layout::scene_texture_source_active(self.scene, self.layout, path, name)
+        };
+        if !active {
             return None;
         }
         // Keep the controls' semantics and actions. Their layout rectangles
@@ -832,7 +837,10 @@ impl Builder<'_> {
                 .or_else(|| item.visible.then_some(item.bounds))?,
         );
         let has_bounds = rect.width > 0.0 && rect.height > 0.0;
-        if !has_bounds && !item.allows_overflow() && !(node.kind == ItemKind::Tab && item.visible)
+        if !has_bounds
+            && !node.kind.is_spatial()
+            && !item.allows_overflow()
+            && !(node.kind == ItemKind::Tab && item.visible)
             || matches!(
                 node.kind,
                 ItemKind::Tooltip | ItemKind::StandardListItem | ItemKind::ScrollIndicator

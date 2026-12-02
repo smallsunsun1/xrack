@@ -50,7 +50,7 @@ impl GeometryStatus {
 }
 
 #[doc(hidden)]
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct PreparedText {
     pub(crate) mesh: Option<Mesh3D>,
     pub(crate) status: GeometryStatus,

@@ -26,6 +26,7 @@ use xrack_ir::semantic::{
 };
 use xrack_parser::{ast::Type, builtins};
 
+pub(crate) use imports::{scene_object_source, scene_object_source_at};
 pub(crate) use imports::{Workspace, document_links, file_path, import_definition};
 pub(crate) use symbols::{legend, query, signature_help};
 pub(crate) use workspace_index::{BackgroundIndex, Index as WorkspaceIndex};
@@ -1175,11 +1176,20 @@ impl<'a> Items<'a> {
             kind.starts_with(prefix)
                 && is_builtin(kind)
                 && xrack_ir::semantic::control_part_parents(kind).is_empty()
+                && builtins::spatial_physics_parent(kind).is_none()
                 && (!nonvisual_element(kind) || allow_nonvisual(kind))
         }) {
             self.add(kind, CLASS, "built-in element");
         }
         self.components(index);
+    }
+
+    fn spatial_physics_items(&mut self, parent: &str) {
+        for kind in catalog::ELEMENTS.split_ascii_whitespace() {
+            if builtins::spatial_physics_parent(kind) == Some(parent) {
+                self.add(kind, CLASS, "declarative physics item");
+            }
+        }
     }
 
     fn components(&mut self, index: &Index<'a>) {
@@ -1647,10 +1657,10 @@ pub(crate) fn complete_with_imports(
             workspace.and_then(|workspace| workspace.import_symbols(&tokens, cursor))
     {
         for (symbol, kind) in symbols {
-            let detail = if kind == STRUCT {
-                "exported record"
-            } else {
-                "exported component"
+            let detail = match kind {
+                STRUCT => "exported record",
+                ENUM => "exported enum",
+                _ => "exported component",
             };
             items.add(&symbol, kind, detail);
         }
@@ -1659,28 +1669,23 @@ pub(crate) fn complete_with_imports(
     let prior = &code[..code.partition_point(|t| t.range.end <= start)];
     if let [.., type_name, separator] = prior
         && separator.text == "::"
-        && let Some(declaration) = code.windows(3).position(|tokens| {
-            tokens[0].text == "enum" && tokens[1].text == type_name.text && tokens[2].text == "{"
-        })
     {
-        let mut depth = 0_usize;
-        let mut next_variant = true;
-        for token in &code[declaration + 3..] {
-            if token.text == "}" && depth == 0 {
-                break;
+        if let Some(declaration) = code.windows(3).position(|tokens| {
+            tokens[0].text == "enum" && tokens[1].text == type_name.text && tokens[2].text == "{"
+        }) {
+            for variant in imports::enum_members(&code[declaration + 3..]) {
+                items.add(variant, ENUM_MEMBER, type_name.text);
             }
-            match token.text {
-                "(" | "{" => depth += 1,
-                ")" | "}" => depth = depth.saturating_sub(1),
-                "," if depth == 0 => next_variant = true,
-                variant if depth == 0 && next_variant && name(variant) => {
-                    items.add(variant, ENUM_MEMBER, type_name.text);
-                    next_variant = false;
-                }
-                _ => {}
-            }
+            return items.values;
         }
-        return items.values;
+        if let Some(variants) =
+            workspace.and_then(|workspace| workspace.imported_enum(&tokens, type_name.text))
+        {
+            for variant in variants {
+                items.add(&variant, ENUM_MEMBER, type_name.text);
+            }
+            return items.values;
+        }
     }
     if matches!(
         index.scopes[scope].role,
@@ -2194,6 +2199,9 @@ fn suggest<'a>(index: &Index<'a>, scope: usize, head: &[&Token<'a>], items: &mut
                 ..
             }
         );
+        if let Role::Element { kind, .. } | Role::Component { base: kind, .. } = role {
+            items.spatial_physics_items(kind);
+        }
         items.elements(index, |kind| match kind {
             "SecondaryWindow" => root && window,
             "Action" => root || named && action_group,
@@ -2651,6 +2659,7 @@ fn suggest<'a>(index: &Index<'a>, scope: usize, head: &[&Token<'a>], items: &mut
             if radio_group {
                 items.add("RadioButton", CLASS, "RadioGroup option");
             } else {
+                items.spatial_physics_items(kind);
                 items.elements(index, |_| false);
             }
             items.words(
@@ -3189,6 +3198,9 @@ fn qualified<'a>(index: &Index<'a>, scope: usize, head: &[&Token<'a>], items: &m
         }
         if kind == "SwipeGestureHandler" && matches!(role, Role::Handler) {
             items.add("cancel", FUNCTION, "()");
+        }
+        if kind == "StandardTableView" {
+            items.add("column-index-for-field", FUNCTION, "(field: string) -> int");
         }
         if matches!(kind, "TableView" | "StandardTableView") {
             items.add("current-column", PROPERTY, "read-only int");

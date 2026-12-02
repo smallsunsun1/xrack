@@ -1,3 +1,5 @@
+import { Canvas } from "../crates/xrack/ui/canvas.xr";
+
 export component DamageDemo inherits Window {
     in property <length> tile-x: 34px;
     in property <bool> show-tile: true;
@@ -141,4 +143,18 @@ export component MixedDamageDemo inherits Window {
             Label { x <- 4px; y <- 1px; width <- 92px; height <- 22px; text <- "Drop here"; }
         }
     }
+}
+
+export component CanvasDamageDemo inherits Window {
+    width: 320px; height: 200px;
+    background: #ffffff;
+
+    callback draw-sample(ink: color) => {
+        drawing.reset();
+        drawing.rect(10px, 5px, 12px, 10px);
+        drawing.translate(30px, 0px);
+        drawing.fill-path(ink, false);
+    }
+
+    drawing := Canvas { canvas-width: 100px; canvas-height: 50px; }
 }

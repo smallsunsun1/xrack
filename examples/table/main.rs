@@ -7,6 +7,9 @@ use xrack_runtime::{Length, SelectionTarget, Time};
 fn main() -> std::process::ExitCode {
     let mode = std::env::args().nth(1);
     let result = match mode.as_deref() {
+        Some("--dynamic-columns") => {
+            xrack_platform_winit::run(dynamic_columns_ui::DynamicColumnsDemo::new())
+        }
         Some(
             "--standard" | "--frozen" | "--rows" | "--row-headers" | "--move-rows" | "--sort-state"
             | "--selection-api" | "--position-cells" | "--editable",

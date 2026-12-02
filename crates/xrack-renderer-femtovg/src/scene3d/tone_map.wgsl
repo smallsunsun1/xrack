@@ -25,6 +25,7 @@ struct Settings {
 @group(0) @binding(5) var lookup_sampler: sampler;
 @group(0) @binding(6) var source_sampler: sampler;
 @group(0) @binding(7) var lens_flare: texture_2d<f32>;
+@group(0) @binding(8) var<uniform> reinhard_exposure: f32;
 
 @vertex
 fn vertex(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
@@ -39,6 +40,11 @@ fn filmic(x: vec3<f32>) -> vec3<f32> {
     let toe = 0.20;
     return ((x * (shoulder * x + 0.10 * linear) + toe * 0.02)
         / (x * (shoulder * x + linear) + toe * 0.30)) - 0.02 / 0.30;
+}
+
+fn reinhard(x: vec3<f32>) -> vec3<f32> {
+    // Use a shared denominator so bright colors keep their ratios.
+    return x / (1.0 + max(x.r, max(x.g, x.b)));
 }
 
 fn map_radiance(radiance: vec3<f32>) -> vec3<f32> {
@@ -62,10 +68,7 @@ fn map_radiance(radiance: vec3<f32>) -> vec3<f32> {
         case 5u: {
             return filmic(x) / max(filmic(vec3<f32>(settings.tone.w)), vec3<f32>(0.00001));
         }
-        default: {
-            // Use a shared denominator so bright colors keep their ratios.
-            return x / (1.0 + max(x.r, max(x.g, x.b)));
-        }
+        default: { return reinhard(x); }
     }
 }
 
@@ -220,6 +223,13 @@ fn display_with_bloom(sample: vec4<f32>, glow: vec3<f32>, flare: vec3<f32>) -> v
 fn flare_glow(position: vec4<f32>) -> vec3<f32> {
     let uv = position.xy / settings.lut.zw;
     return textureSampleLevel(lens_flare, source_sampler, uv, 0.0).rgb * settings.optics.x;
+}
+
+@fragment
+fn fragment_reinhard(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+    let radiance = textureLoad(source, vec2<i32>(position.xy), 0).rgb;
+    let exposed = max(vec3<f32>(0.0), radiance * reinhard_exposure);
+    return vec4(clamp(reinhard(exposed), vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
 }
 
 @fragment

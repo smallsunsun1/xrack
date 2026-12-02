@@ -52,12 +52,12 @@ void XrackDialect::initialize() {
 bool isExpression(Operation &op) {
   return isa<LiteralOp, ReadOp, DynamicActionOp, DynamicReadOp, LoaderMountedOp, LoaderExternalStatusOp, LoaderSceneOp, LoaderExternalSceneOp, Loader3DSceneOp, Loader3DExternalSceneOp, Loader3DProgressOp, Repeater3DSceneOp, ControlReadOp, GeometryReadOp, SceneViewQueryOp, StackReadOp, TreeQueryOp, TreeSelectionKeysOp, ListSelectionKeysOp, ViewIndexOp, ViewCountOp, ListSelectionReadOp, TableSortReadOp, TableSelectionReadOp, TableHistoryReadOp, SplitStateReadOp, SplitResizingOp, ImagePlaybackReadOp, MediaReadOp, TextAcceptsOp, TextValidityOp, WindowReadOp, CheckGroupReadOp, ActionGroupReadOp, NativeDialogReadOp, MeshLoaderReadOp, FocusReadOp, TextSelectionReadOp, TextCommandAvailableOp, ViewportReadOp, FlickMotionReadOp, ScrollControlReadOp, ScaleRotateReadOp, SwipeReadOp, HoverReadOp, TouchAreaReadOp, ButtonPressedOp, ButtonCheckedOp, RadioCheckedOp, NavigationActiveOp, NavigationIndexOp, NavigationCountOp, ToggleStateReadOp, NumericValueReadOp, ComboStateReadOp, ComboPopupReadOp, RangePositionReadOp, ParamOp, UnaryOp, CastOp,
              ListRowSelectedOp, StringifyOp, BinaryOp, ConcatOp, SelectOp, SolidBrushOp, GradientStopOp,
-             LinearGradientOp, RadialGradientOp, ImageUrlOp, MeshUrlOp, MeshLodUrlOp, MeshLightmapUrlOp, MeshLodLightmapUrlOp, TextureUrlOp, TextureMipUrlOp, ShaderUrlOp, MaterialShaderUrlOp, SkyShaderUrlOp, InstanceTableUrlOp, ParticleShapeUrlOp, EnvironmentUrlOp, ImageDimensionOp, NineSliceOp, MarkdownOp, TranslateOp, LocaleOp, FormatNumberOp, ParseNumberOp, ArrayOp, IntArrayOp, DateArrayOp, Hit3DArrayOp, PointerButtonsOp, CallOp,
+             LinearGradientOp, RadialGradientOp, ImageUrlOp, MeshUrlOp, MeshLodUrlOp, MeshLightmapUrlOp, MeshLodLightmapUrlOp, TextureUrlOp, TextureMipUrlOp, ShaderUrlOp, MaterialShaderUrlOp, SkyShaderUrlOp, InstanceTableUrlOp, ParticleShapeUrlOp, EnvironmentUrlOp, ImageDimensionOp, NineSliceOp, MarkdownOp, TranslateOp, SourceDirectoryOp, LocaleOp, FormatNumberOp, ParseNumberOp, ArrayOp, IntArrayOp, DateArrayOp, Hit3DArrayOp, PointerButtonsOp, CallOp,
              RoundOp, MathFunctionOp, GeometryFunctionOp, PhysicsFunctionOp, Point2DFieldOp, Point3DFieldOp,
              ProjectedPoint3DFieldOp, RenderStats3DFieldOp, Bounds3DFieldOp, MeshAsset3DFieldOp, MeshNode3DFieldOp, WalkResult3DOp, WalkResult3DFieldOp, Hit3DFieldOp, Instance3DFieldOp, InstanceTable3DFieldOp, TextureData2DFieldOp, TextureData3DFieldOp,
              PhysicsContact3DFieldOp, PhysicsContact3DArrayOp, PhysicsHit3DFieldOp, PhysicsHit3DArrayOp,
              Vector3DFieldOp, Vector2DFieldOp, Quaternion3DFieldOp, RotationTrack3DFieldOp,
-             StringFunctionOp, ColorFunctionOp, ModelCountOp, ModelIsEmptyOp, ModelAtOp, FormatFixedOp, ToRatioOp, MakeRecordOp, UpdateRecordOp, DefaultRecordOp, RecordArrayOp,
+             StringFunctionOp, ColorFunctionOp, ModelCountOp, ModelIsEmptyOp, ModelAtOp, ModelSumPrefixOp, ModelNumericBoundOp, ModelNearestIndexOp, ModelIndexOfOp, FormatFixedOp, ToRatioOp, MakeRecordOp, UpdateRecordOp, DefaultRecordOp, RecordArrayOp,
              GetFieldOp, LoopParamOp, MatchEnumOp, EnumConstructOp, EnumMatchOp, EnumParameterOp, ModelFilterOp, ModelLookupOp, ModelSortByOp, KeyFieldOp, WheelFieldOp, PointerFieldOp, TouchPointFieldOp, MakeDateOp, DateFieldOp,
              DateIsValidOp, DateAddDaysOp, DateAddMonthsOp, DateWeekdayOp, DateMonthsOp, DateMonthIndexOp, DateParseIsoOp, DateIsSelectableOp,
              MakeTimeOp, TimeFieldOp, TimeParseIsoOp, TimeIsValidIsoOp, TimeFormatIsoOp, TimeInRangeOp, MakeFontOp, FontFieldOp>(op);
@@ -364,11 +364,16 @@ LogicalResult GeometryReadOp::verify() {
 
 LogicalResult PropertyOp::verify() {
   auto mode = getMode().value_or("");
-  if (!mode.empty() && mode != "stored" && mode != "formula" && mode != "once")
+  if (!mode.empty() && mode != "stored" && mode != "formula" &&
+      mode != "once" && mode != "bound-input")
     return emitOpError("unknown property mode ") << mode;
+  if (mode == "bound-input" &&
+      ((getVisibility() != "in-out" && getVisibility() != "out" &&
+        getVisibility() != "private") || !isa<ElementOp>((*this)->getParentOp())))
+    return emitOpError("bound-input requires composed writable storage");
   if (mode == "formula" && getVisibility() == "in-out")
     return emitOpError("in-out property requires writable storage");
-  if (getAlias() && (mode == "formula" || mode == "once"))
+  if (getAlias() && (mode == "formula" || mode == "once" || mode == "bound-input"))
     return emitOpError("an alias cannot supply its own initializer");
   if (!getAlias())
     return success();
@@ -970,6 +975,11 @@ LogicalResult ElementOp::verify() {
     return emitOpError("toggle storage must be true on a push button");
   auto parent = dyn_cast<ElementOp>((*this)->getParentOp());
   auto parentKind = parent ? parent.getItemKind() : ItemKind::Invalid;
+  if ((kind == ItemKind::RigidBody3D || kind == ItemKind::PhysicsJoint3D) &&
+      parentKind != ItemKind::SceneView3D)
+    return emitOpError("declarative bodies and joints require a SceneView3D parent");
+  if (kind == ItemKind::CollisionShape3D && parentKind != ItemKind::RigidBody3D)
+    return emitOpError("CollisionShape3D requires a RigidBody3D parent");
   auto &body = getBody().front();
   if (kind == ItemKind::StackLayout && !isStaticViewport(*this))
     return emitOpError("StackLayout in a repeated scope requires a component delegate");
@@ -1431,7 +1441,9 @@ LogicalResult ElementOp::verify() {
             ((name == "interval" && isa<IntType>(type)) ||
              ((name == "repeat" || name == "triggered-on-start") &&
               isa<BoolType>(type)));
-        if (!common && !timed)
+        const bool offscreen = kind == ItemKind::FrameAnimation &&
+                               name == "canvas-offscreen" && isa<BoolType>(type);
+        if (!common && !timed && !offscreen)
           return child.emitOpError("incorrect property type or name for ") << kind;
         if (!properties.insert(name).second)
           return child.emitOpError("duplicate property for ") << kind;
@@ -1897,9 +1909,14 @@ LogicalResult ElementOp::verify() {
           !isa<StringType>(type))
         return child.emitOpError("Image texture-input requires a string");
       if (kind == ItemKind::CustomRender &&
-          (((name == "renderer" || name == "data") && !isa<StringType>(type)) ||
+          (((name == "renderer" || name == "data" || name == "fragment-shader" ||
+             name == "texture-input") && !isa<StringType>(type)) ||
            (name == "revision" && !isa<IntType>(type))))
-        return child.emitOpError("CustomRender requires string renderer and data and integer revision");
+        return child.emitOpError("CustomRender requires strings for renderer, data, fragment-shader and texture-input, and an integer revision");
+      if (kind == ItemKind::CustomRender &&
+          ((name == "texture-inputs" && !isa<StringListType>(type)) ||
+           (name == "shader-uniforms" && !isa<RecordType>(type))))
+        return child.emitOpError("CustomRender texture-inputs requires a string list and shader-uniforms requires a record");
       if ((isWindow(kind) || kind == ItemKind::SceneView3D) &&
           name == "preload-textures" && !isa<RecordListType>(type))
         return child.emitOpError("preload-textures requires a record list");
@@ -1910,13 +1927,37 @@ LogicalResult ElementOp::verify() {
            name == "reflection-filter-texels-per-frame") &&
           !isa<IntType>(type))
         return child.emitOpError("reflection work budgets require integers");
+      if ((kind == ItemKind::RigidBody3D || kind == ItemKind::CollisionShape3D ||
+           kind == ItemKind::PhysicsJoint3D) &&
+          (((name == "body-kind" || name == "joint-kind" || name == "shape" ||
+             name == "mesh" || name == "first" || name == "second") && !isa<StringType>(type)) ||
+           ((name == "position" || name == "first-anchor" || name == "second-anchor") &&
+            !isa<Point3DType>(type)) ||
+           ((name == "size" || name == "first-rotation" || name == "second-rotation") &&
+            !isa<Vector3DType>(type)) ||
+           (name == "orientation" && !isa<Quaternion3DType>(type)) ||
+           (name == "visible" && !isa<BoolType>(type)) ||
+           ((name == "mass" || name == "friction" || name == "restitution" ||
+             name == "min" || name == "max") && !isa<FloatType>(type))))
+        return child.emitOpError("invalid declarative physics binding type");
+      if (kind == ItemKind::Model3D &&
+          (((name == "geometry" || name == "morph-weights") && !isa<RecordType>(type)) ||
+           (name == "instance-table" && !isa<InstanceTable3DType>(type)) ||
+           ((name == "instance-start-index" || name == "instance-count-override") &&
+            !isa<IntType>(type)) ||
+           ((name == "instance-depth-sorting" || name == "instance-has-transparency" ||
+             name == "animation-loop" || name == "animation-to-loop") && !isa<BoolType>(type)) ||
+           ((name == "animation" || name == "animation-to") && !isa<StringType>(type)) ||
+           ((name == "animation-time" || name == "animation-to-time" || name == "animation-blend") &&
+            !isa<FloatType>(type))))
+        return child.emitOpError("invalid Model3D geometry, instancing or animation binding type");
       if (kind == ItemKind::SceneView3D &&
           ((name == "model" && !isa<RecordListType, SceneModel3DType>(type)) ||
            (name == "render-extensions" && !isa<StringListType>(type)) ||
            (name == "preload-model" && !isa<SceneModel3DType>(type)) ||
            (name == "camera-fit" && !isa<Bounds3DType>(type)) ||
-           ((name == "environment-sky" || name == "skybox-sky" ||
-             name == "scissor-rect" || name == "render-models") &&
+           ((name == "environment-settings" || name == "environment-sky" ||
+             name == "skybox-sky" || name == "scissor-rect" || name == "render-models") &&
             !isa<RecordType>(type)) ||
            ((name == "lights" || name == "reflection-probes" ||
              name == "fog-volumes" || name == "particle-emitters" ||
@@ -3195,12 +3236,9 @@ LogicalResult InstanceOp::verify() {
             !repeat.getIndex().empty() || !isa<IntType>(repeat.getInput().getType()))
           return child.emitOpError(
               "Loader requires an anonymous component and an integer repeat with no named parameters");
-      } else if (repeated ||
-                 (!usesListTemplate(parent.getItemKind()) &&
-                  parent.getItemKind() != ItemKind::Repeater3D) ||
-                 !getId().empty()) {
+      } else if (repeated || !getId().empty()) {
         return child.emitOpError(
-            "repeated instances require an anonymous ListView, GridView, Loader or Repeater3D template");
+            "requires an anonymous component with a single repeat");
       }
       repeated = true;
     } else if (!isa<EndOp, ShowIfOp, StateSelectOp, StateSetOp, StateTimingOp, InstanceStateOp>(child) && !isExpression(child)) {
@@ -4376,6 +4414,10 @@ static LogicalResult verifyCallback(Operation *op, Region &body,
     if (kind == ItemKind::AnimatedImage &&
         (handler.getName() != "finished" || !args->empty()))
       return handler.emitOpError("AnimatedImage requires finished() without parameters");
+    if (kind == ItemKind::Rectangle && handler.getName() == "canvas-frame-result" &&
+        (args->size() != 6 || !argIs(0, "int") || !argIs(1, "texturedata2d") ||
+         !argIs(2, "string") || !argIs(3, "length") || !argIs(4, "string") || !argIs(5, "image")))
+      return handler.emitOpError("Canvas frame result has an invalid signature");
     if (kind == ItemKind::Timer &&
         (handler.getName() != "triggered" || !args->empty()))
       return handler.emitOpError("Timer requires triggered() without parameters");
@@ -4716,6 +4758,15 @@ void GeometryFunctionOp::getEffects(
   // Asset catalogs return editable, detached model snapshots.
   if (isa<StringListType>(getResult().getType()))
     effects.emplace_back(MemoryEffects::Allocate::get(), cast<OpResult>(getResult()));
+  if (getValue() == "canvas-text-width" || getValue() == "canvas-text-outline" ||
+      getValue() == "canvas-image-data" || getValue() == "canvas-image-url" ||
+      getValue() == "canvas-frame-timestamp")
+    effects.emplace_back(MemoryEffects::Read::get());
+  if (getValue() == "canvas-save" || getValue() == "canvas-frame-handle")
+    effects.emplace_back(MemoryEffects::Write::get());
+  if (getValue() == "canvas-image-data" || getValue() == "texture-transparent" ||
+      getValue() == "canvas-put-image-region")
+    effects.emplace_back(MemoryEffects::Allocate::get(), cast<OpResult>(getResult()));
   // Scene queries read mutable models, including nested vertex and index
   // tables. An unchanged SSA model handle does not imply unchanged geometry.
   if (llvm::any_of(getInputs(), [](Value input) {
@@ -4976,7 +5027,9 @@ LogicalResult GeometryFunctionOp::verify() {
   if (operation == "point" || operation == "vector") {
     inputs = {length, length};
     output = operation == "point" ? point : vector;
-  } else if (operation == "translation")
+  } else if (operation == "matrix-2d")
+    inputs = {number, number, number, number, length, length};
+  else if (operation == "translation")
     inputs = {length, length};
   else if (operation == "rotation")
     inputs = {number};
@@ -4989,6 +5042,12 @@ LogicalResult GeometryFunctionOp::verify() {
   else if (operation == "map-point") {
     inputs = {transform, point};
     output = point;
+  } else if (operation == "inverse-2d") {
+    inputs = {transform};
+    output = transform;
+  } else if (operation == "is-invertible-2d") {
+    inputs = {transform};
+    output = BoolType::get(getContext());
   } else if (operation == "map-vector") {
     inputs = {transform, vector};
     output = vector;
@@ -5075,6 +5134,10 @@ LogicalResult GeometryFunctionOp::verify() {
         inputs.push_back(StringType::get(getContext()));
       output = StringListType::get(getContext());
     }
+  } else if (operation == "grid-indices-3d") {
+    auto integer = IntType::get(getContext());
+    inputs = {integer, integer};
+    output = IntListType::get(getContext());
   } else if (operation == "scene-node-3d") {
     auto args = getInputs().getTypes();
     if (args.size() != 3 || !isa<RecordListType, SceneModel3DType>(args[0]) ||
@@ -5145,6 +5208,98 @@ LogicalResult GeometryFunctionOp::verify() {
     auto integer = IntType::get(getContext());
     inputs = {integer, integer, integer, IntListType::get(getContext())};
     output = TextureData3DType::get(getContext());
+  } else if (operation == "path-contains") {
+    inputs = {StringType::get(getContext()), Point2DType::get(getContext()), BoolType::get(getContext())};
+    output = BoolType::get(getContext());
+  } else if (operation == "canvas-gradient-empty" || operation == "canvas-gradient-stop") {
+    output = BrushType::get(getContext());
+    if (operation == "canvas-gradient-stop")
+      inputs = {output, number, ColorType::get(getContext())};
+  } else if (operation == "texture-transparent") {
+    auto integer = IntType::get(getContext());
+    inputs = {integer, integer};
+    output = TextureData2DType::get(getContext());
+  } else if (operation == "canvas-frame-handle" || operation == "canvas-frame-timestamp") {
+    auto callback = (*this)->getParentOfType<CallbackOp>();
+    if ((callback && callback.getPure().value_or("false") == "true") ||
+        (!callback && !(*this)->getParentOfType<HandlerOp>()))
+      return emitOpError("Canvas frame operations require an effectful callback");
+    output = IntType::get(getContext());
+  } else if (operation == "canvas-image-url") {
+    auto string = StringType::get(getContext());
+    inputs = {string, string};
+    output = string;
+  } else if (operation == "canvas-image-data") {
+    auto callback = (*this)->getParentOfType<CallbackOp>();
+    if ((callback && callback.getPure().value_or("false") == "true") ||
+        (!callback && !(*this)->getParentOfType<HandlerOp>()))
+      return emitOpError("Canvas image decoding requires an effectful callback");
+    inputs = {ImageType::get(getContext())};
+    output = TextureData2DType::get(getContext());
+  } else if (operation == "canvas-put-image-region") {
+    output = TextureData2DType::get(getContext());
+    inputs = {output, number, number, number, number};
+  } else if (operation == "canvas-read-pixels" ||
+             operation == "canvas-read-viewport-pixels" ||
+             operation == "canvas-data-url" || operation == "canvas-save") {
+    const bool viewport = operation == "canvas-read-viewport-pixels";
+    const bool read = viewport || operation == "canvas-read-pixels";
+    const bool save = operation == "canvas-save";
+    auto callback = (*this)->getParentOfType<CallbackOp>();
+    if ((callback && callback.getPure().value_or("false") == "true") ||
+        (!callback && !(*this)->getParentOfType<HandlerOp>()))
+      return emitOpError() << (read ? "Canvas pixel reads" : "Canvas exports")
+                           << " require an effectful callback";
+    const unsigned arity = viewport ? 6 : (read ? 7 : (save ? 5 : 3));
+    if (getInputs().size() != arity)
+      return emitOpError("invalid Canvas pixel operation signature");
+    auto record = dyn_cast<RecordType>(getInputs()[0].getType());
+    auto sources = dyn_cast<RecordListType>(getInputs()[1].getType());
+    if (!record || !sources || record.getName() != sources.getName())
+      return emitOpError("Canvas pixel operation sources must use the same record type");
+    auto integer = IntType::get(getContext());
+    auto string = StringType::get(getContext());
+    if (read) {
+      inputs = {record, sources, integer, integer, integer, integer};
+      if (!viewport)
+        inputs.push_back(BoolType::get(getContext()));
+      output = TextureData2DType::get(getContext());
+    } else if (save) {
+      inputs = {record, sources, string, integer, integer};
+      output = BoolType::get(getContext());
+    } else {
+      inputs = {record, sources, string};
+      output = string;
+    }
+  } else if (operation == "canvas-text-width" || operation == "canvas-text-outline") {
+    auto callback = (*this)->getParentOfType<CallbackOp>();
+    if ((callback && callback.getPure().value_or("false") == "true") ||
+        (!callback && !(*this)->getParentOfType<HandlerOp>()))
+      return emitOpError("Canvas text queries require an effectful callback");
+    inputs = {StringType::get(getContext()), FontType::get(getContext())};
+    if (getInputs().size() >= 3)
+      inputs.push_back(BoolType::get(getContext()));
+    if (getInputs().size() == 4)
+      inputs.push_back(BoolType::get(getContext()));
+    output = operation == "canvas-text-width" ? length : StringType::get(getContext());
+  } else if (operation == "path-transform") {
+    inputs = {StringType::get(getContext()), Transform2DType::get(getContext())};
+    output = StringType::get(getContext());
+  } else if (operation == "path-arc") {
+    inputs = {point, length, number, number, BoolType::get(getContext()), BoolType::get(getContext())};
+    output = StringType::get(getContext());
+  } else if (operation == "path-tangent-arc") {
+    inputs = {point, point, point, length};
+    output = StringType::get(getContext());
+  } else if (operation == "path-last-point") {
+    inputs = {StringType::get(getContext())};
+    output = point;
+  } else if (operation == "texture-rgba-bytes") {
+    inputs = {TextureData2DType::get(getContext())};
+    output = IntListType::get(getContext());
+  } else if (operation == "texture-pixel") {
+    inputs = {TextureData2DType::get(getContext()), IntType::get(getContext()), IntType::get(getContext())};
+    output = ColorType::get(getContext());
   } else if (operation == "texture-rgba8") {
     inputs = {IntType::get(getContext()), IntType::get(getContext()), IntListType::get(getContext())};
     output = TextureData2DType::get(getContext());
@@ -7529,7 +7684,7 @@ static LogicalResult verifyInstanceTree(ComponentOp component,
       }
       break;
     }
-    if (instanceRepeat(instance) && enclosingRepeatedElement(instance)) {
+    if (instanceRepeat(instance)) {
       llvm::DenseSet<Operation *> visited;
       if (containsElement(child, components, visited, [](ItemKind kind) {
             return isWindow(kind) || kind == ItemKind::SecondaryWindow;
@@ -7750,6 +7905,27 @@ static std::optional<llvm::StringRef> recordFieldType(
     path = rest;
   }
   return std::nullopt;
+}
+
+static bool numericModelField(const Records &records, const EnumLayouts &enums,
+                              llvm::StringRef record, llvm::StringRef path,
+                              bool allowNested, bool allowCount) {
+  if (auto count = path; count.consume_back("[]")) {
+    auto type = recordFieldType(records, enums, record, count);
+    return allowCount && type && recordListElement(*type).has_value();
+  }
+  if (auto split = path.find("[]."); split != llvm::StringRef::npos) {
+    if (!allowNested)
+      return false;
+    auto model = recordFieldType(records, enums, record, path.take_front(split));
+    auto row = model ? recordListElement(*model) : std::nullopt;
+    if (!row)
+      return false;
+    record = *row;
+    path = path.drop_front(split + 3);
+  }
+  auto type = recordFieldType(records, enums, record, path);
+  return type == "int" || type == "float";
 }
 
 static LogicalResult verifyStandardTable(ElementOp table, const Records &records, const EnumLayouts &enums) {
@@ -8892,6 +9068,8 @@ static LogicalResult verifySceneCaptures(BindOp captures, const Records &records
            {"background", "color"}, {"enabled", "bool"}, {"color-source", "string"},
            {"color-format", "string"}, {"material-data-format", "string"},
            {"combine-attachments", "bool"}, {"render-extensions", "[string]"},
+           {"skybox", "bool"}, {"preserve-color", "bool"}, {"preserve-depth-stencil", "bool"},
+           {"attachment-reset-revision", "int"},
            {"render-extension-revision", "int"},
            {"depth-source", "string"}, {"depth-clear", "float"}, {"stencil-source", "string"},
            {"stencil-clear", "int"}, {"renderables", "string"}})))
@@ -9081,6 +9259,34 @@ static LogicalResult verifyRecords(ModuleOp module, const Records &records,
         if (binding.getName() == "preload-textures" &&
             failed(verifyPreloadTextures(binding, records, enums)))
           return WalkResult::interrupt();
+    if (auto model = dyn_cast<ElementOp>(op); model && model.getItemKind() == ItemKind::Model3D)
+      for (auto binding : model.getBody().front().getOps<BindOp>()) {
+        if (binding.getName() != "material" && binding.getName() != "material-slots")
+          continue;
+        auto type = dyn_cast<RecordType>(binding.getInput().getType());
+        if (!type) {
+          binding.emitOpError("Model3D material bindings require a record");
+          return WalkResult::interrupt();
+        }
+        if (binding.getName() == "material") {
+          if (failed(verifySceneMaterial(binding, type.getName(), records, enums)))
+            return WalkResult::interrupt();
+        } else {
+          auto found = records.find(type.getName());
+          if (found == records.end() || enums.contains(type.getName())) {
+            binding.emitOpError("unknown Model3D material slots record");
+            return WalkResult::interrupt();
+          }
+          for (const auto &[name, field] : found->second) {
+            if (failed(verifySceneMaterial(binding, field, records, enums)))
+              return WalkResult::interrupt();
+            if (auto slot = recordFieldType(records, enums, field, "slot"); slot && *slot != "string") {
+              binding.emitOpError("3D material slot requires a string selector for ") << name;
+              return WalkResult::interrupt();
+            }
+          }
+        }
+      }
     if (auto scene = dyn_cast<ElementOp>(op);
         scene && scene.getItemKind() == ItemKind::SceneView3D)
       for (auto binding : scene.getBody().front().getOps<BindOp>())
@@ -9258,6 +9464,18 @@ static LogicalResult verifyRecords(ModuleOp module, const Records &records,
           op->emitOpError("unknown, duplicate or mismatched record update field: ") << name;
           return WalkResult::interrupt();
         }
+      }
+    } else if (isa<ModelSumPrefixOp, ModelNumericBoundOp, ModelNearestIndexOp, ModelIndexOfOp>(op)) {
+      auto name = cast<RecordListType>(op->getOperand(0).getType()).getName();
+      auto path = op->getAttrOfType<StringAttr>("value").getValue();
+      bool bound = isa<ModelNumericBoundOp>(op);
+      bool valid = isa<ModelIndexOfOp>(op)
+          ? recordFieldType(records, enums, name, path) == "string"
+          : numericModelField(records, enums, name, path,
+                              bound || isa<ModelSumPrefixOp>(op), bound);
+      if (!valid) {
+        op->emitOpError("invalid model query field: ") << path;
+        return WalkResult::interrupt();
       }
     } else if (isa<ModelFilterOp, ModelLookupOp, ModelSortByOp>(op)) {
       auto name = cast<RecordListType>(op->getResult(0).getType()).getName();

@@ -1,0 +1,299 @@
+import { PdfView, PdfMultiPageView } from "../../crates/xrack/ui/pdf.xr";
+
+export struct PdfOutlineItem { title: string, depth: int, index: int, enabled: bool }
+
+export component PdfViewerDemo inherits Window {
+    width: 840px; height: 720px; title: "XRack PDF";
+    in property <bool> open-initial: false;
+    in property <bool> continuous: false;
+    out property <float> device-pixel-ratio: 1;
+    out property <bool> password-required: false;
+    private property <string> last-path;
+    private property <string> password-value;
+    private property <string> page-value;
+    private property <string> search-value;
+    private property <[PdfOutlineItem]> outline-items: [];
+    private property <bool> show-outline: false;
+    out property <string> selected-text: "";
+    private property <bool> has-selection: false;
+    out property <bool> can-go-back: false;
+    out property <string> interaction-error: "";
+    out property <int> match-count: 0;
+    out property <int> match-index: -1;
+    out property <bool> searching: false;
+    private property <int> multi-current: -1;
+    private property <bool> multi-rendering: false;
+    private property <string> multi-error: "";
+    in property <string> initial-path: "";
+    private property <bool> initial-requested: false;
+    private property <bool> tile-frame-pending: false;
+    out property <int> document-id: 0;
+    out property <string> document-error: "";
+    out property <bool> opening: false;
+    out property <int> current-page <- root.continuous ? root.multi-current : viewer.current-page;
+    out property <float> current-zoom <- viewer.effective-zoom;
+    out property <bool> rendering <- root.continuous ? root.multi-rendering : viewer.rendering;
+    out property <string> render-error <- root.continuous ? root.multi-error : viewer.render-error;
+    in-out property <int> page-count: 0;
+
+    callback open-document(document: int, path: string);
+    callback retry-document(document: int, path: string, password: string);
+    callback outline-selected(index: int);
+    callback go-back();
+    callback copy-selection();
+    callback page-pointer(page: int, event: PointerEvent);
+    callback set-outline(items: [PdfOutlineItem]) => { root.outline-items = items; }
+    callback set-back-available(value: bool) => { root.can-go-back = value; }
+    callback set-interaction-error(error: string) => { root.interaction-error = error; }
+    callback clear-selection() => {
+        root.selected-text = "";
+        root.has-selection = false;
+        multi.clear-selection();
+    }
+    callback selection-available(value: bool) => { root.has-selection = value; }
+    callback set-selection-box(key: string, x: length, y: length, width: length, height: length) => {
+        multi.set-selection-box(key, x, y, width, height);
+    }
+    callback remove-selection-box(key: string) => { multi.remove-selection-box(key); }
+    callback selection-text(text: string) => {
+        root.has-selection = text != "";
+        root.selected-text = text;
+    }
+    callback selection-rect(x: length, y: length, width: length, height: length) => {
+        multi.add-selection(x, y, width, height);
+    }
+    callback move-view(x: length, y: length, zoom: float) => {
+        viewer.zoom = zoom;
+        multi.scroll-to(x, y);
+    }
+    callback viewport-changed(x: length, y: length, width: length, height: length, zoom: float);
+    callback locate-page(page: int);
+    callback search-document(document: int, query: string);
+    callback search-step(delta: int);
+    callback set-search-status(count: int, index: int, running: bool) => {
+        root.match-count = count;
+        root.match-index = index;
+        root.searching = running;
+    }
+    callback highlight(x: length, y: length, width: length, height: length) => {
+        multi.set-highlight(x, y, width, height);
+    }
+    callback fit-request(page: int, width: length, height: length, whole-page: bool);
+    callback page-requested(document: int, page: int, zoom: float);
+    callback reset-document() => {
+        root.document-id += 1;
+        root.password-required = false;
+        root.multi-current = -1;
+        root.multi-rendering = false;
+        root.multi-error = "";
+        root.interaction-error = "";
+        root.outline-items = [];
+        root.tile-frame-pending = false;
+        root.set-back-available(false);
+        root.clear-selection();
+        root.set-search-status(0, -1, false);
+        multi.reset();
+        root.opening = true;
+        root.document-error = "";
+        root.page-count = 0;
+        viewer.page-index = 0;
+    }
+    callback begin-open(path: string) => {
+        root.last-path = path;
+        root.reset-document();
+        root.open-document(root.document-id, path);
+    }
+    callback need-password(document: int) => {
+        if document == root.document-id {
+            root.opening = false;
+            root.password-required = true;
+        }
+    }
+    callback retry-password(password: string) => {
+        if root.password-required {
+            root.password-value = "";
+            root.reset-document();
+            root.retry-document(root.document-id, root.last-path, password);
+        }
+    }
+    callback open-result(document: int, count: int, error: string) => {
+        if document == root.document-id {
+            root.page-count = count;
+            root.document-error = error;
+            root.opening = false;
+        }
+    }
+    callback page-result(document: int, page: int, zoom: float, width: length, height: length, pixels: image, error: string) => {
+        viewer.accept-page(document, page, zoom, width, height, pixels, error);
+    }
+    callback go-to(page: int) => {
+        if root.page-count > 0 {
+            let target = Math.clamp(page, 0, root.page-count - 1);
+            if root.continuous { root.locate-page(target); } else { viewer.go-to-page(target); }
+        }
+    }
+    callback go-next() => { root.go-to(root.current-page + 1); }
+    callback go-previous() => { root.go-to(root.current-page - 1); }
+    callback set-device-pixel-ratio(scale: float) => {
+        if Math.is-finite(scale) && scale > 0 && scale != root.device-pixel-ratio {
+            root.device-pixel-ratio = scale;
+            if root.continuous {
+                multi.refresh-viewport();
+            } else if root.current-page >= 0 {
+                root.page-requested(root.document-id, root.current-page, root.current-zoom);
+            }
+        }
+    }
+    callback set-zoom(zoom: float) => {
+        viewer.zoom = zoom;
+        if root.continuous { multi.refresh-viewport(); }
+    }
+    callback zoom-to-fit(whole-page: bool) => {
+        let width = root.continuous ? multi.viewport-width : viewer.viewport-width;
+        let height = root.continuous ? multi.viewport-height : viewer.viewport-height;
+        root.fit-request(root.current-page, width, height, whole-page);
+    }
+    callback refresh-multi() => { multi.refresh-viewport(); }
+    callback multi-scroll(x: length, y: length) => { multi.scroll-to(x, y); }
+    callback multi-size(width: length, height: length) => { multi.set-document-size(width, height); }
+    callback multi-status(page: int, rendering: bool, error: string) => {
+        root.multi-current = page;
+        root.multi-rendering = rendering;
+        root.multi-error = error;
+    }
+    callback schedule-tile-frame() => { root.tile-frame-pending = true; }
+    callback tile-frame-ready();
+    callback multi-page(index: int, x: length, y: length, width: length, height: length, bitmap: image) => {
+        multi.set-page(index, x, y, width, height, bitmap);
+    }
+    callback remove-multi-page(index: int) => { multi.remove-page(index); }
+    callback multi-tile(key: string, x: length, y: length, width: length, height: length, bitmap: image) => {
+        multi.set-tile(key, x, y, width, height, bitmap);
+    }
+    callback remove-multi-tile(key: string) => { multi.remove-tile(key); }
+
+    tile-frame := FrameAnimation {
+        running <- root.tile-frame-pending;
+        triggered(delta, elapsed, frame) => {
+            root.tile-frame-pending = false;
+            root.tile-frame-ready();
+        }
+    }
+    startup := FrameAnimation {
+        running <- root.open-initial && !root.initial-requested;
+        triggered(delta, elapsed, frame) => {
+            root.initial-requested = true;
+            root.begin-open(root.initial-path);
+        }
+    }
+    picker := FileDialog {
+        title: "打开 PDF";
+        mode: open-file;
+        name-filters: ["PDF (*.pdf)"];
+        accepted(paths) => { root.begin-open(self.selected-file); }
+        failed(message) => { root.document-error = message; }
+    }
+
+    VerticalLayout {
+        anchor-fill: parent;
+        spacing: 8px;
+        HorizontalLayout {
+            height: 40px; spacing: 8px;
+            open-button := Button { text: "打开"; clicked => { picker.open(); } }
+            previous-button := Button { text: "上一页"; enabled <- root.current-page > 0; clicked => { root.go-previous(); } }
+            next-button := Button { text: "下一页"; enabled <- root.current-page + 1 < root.page-count; clicked => { root.go-next(); } }
+            Text { text <- (root.current-page + 1) + " / " + root.page-count; width: 66px; }
+            jump-input := LineEdit {
+                width: 62px;
+                placeholder-text: "页码";
+                text <-> root.page-value;
+                accessible-name: "跳转到页码";
+                accepted => { root.go-to(Strings.to-int(root.page-value, root.current-page + 1) - 1); }
+            }
+            jump-button := Button { text: "跳转"; clicked => { root.go-to(Strings.to-int(root.page-value, root.current-page + 1) - 1); } }
+            zoom-out := Button { text: "−"; enabled <- root.current-zoom > 0.25; clicked => { root.set-zoom(root.current-zoom / 1.25); } }
+            Text { text <- Math.round(root.current-zoom * 100) + "%"; width: 60px; }
+            zoom-in := Button { text: "+"; enabled <- root.current-zoom < 4; clicked => { root.set-zoom(root.current-zoom * 1.25); } }
+            fit-width := Button { text: "适合宽度"; enabled <- root.current-page >= 0; clicked => { root.zoom-to-fit(false); } }
+            fit-page := Button { text: "适合整页"; enabled <- root.current-page >= 0; clicked => { root.zoom-to-fit(true); } }
+        }
+        Text {
+            text <- root.opening ? "正在打开 PDF…" : root.document-error != "" ? root.document-error
+                : root.render-error != "" ? root.render-error
+                : root.interaction-error != "" ? root.interaction-error
+                : root.rendering ? "正在渲染页面…" : "";
+            height: 24px;
+        }
+        navigation-bar := HorizontalLayout {
+            visible <- root.continuous && root.page-count > 0;
+            height: 32px; spacing: 8px;
+            outline-toggle := Button {
+                text: "目录"; enabled <- Model.count(root.outline-items) > 0;
+                clicked => { root.show-outline = !root.show-outline; }
+            }
+            back := Button {
+                text: "返回"; enabled <- root.can-go-back;
+                clicked => { root.go-back(); }
+            }
+            copy-button := Button {
+                text: "复制所选文字"; enabled <- root.has-selection;
+                clicked => { root.copy-selection(); }
+            }
+        }
+        search-bar := HorizontalLayout {
+            visible <- root.continuous && root.page-count > 0;
+            height: 32px; spacing: 8px;
+            search-input := LineEdit {
+                text <-> root.search-value;
+                placeholder-text: "查找 PDF 文字";
+                accessible-name: "查找 PDF 文字";
+                accepted => { root.search-document(root.document-id, root.search-value); }
+            }
+            find-button := Button { text: "查找"; clicked => { root.search-document(root.document-id, root.search-value); } }
+            previous-match := Button { text: "上一个"; enabled <- root.match-count > 0; clicked => { root.search-step(-1); } }
+            next-match := Button { text: "下一个"; enabled <- root.match-count > 0; clicked => { root.search-step(1); } }
+            Text { text <- (root.match-index + 1) + " / " + root.match-count + (root.searching ? " 搜索中" : ""); width: 112px; }
+        }
+        password-bar := HorizontalLayout {
+            visible <- root.password-required;
+            height: 36px; spacing: 8px;
+            password-input := LineEdit {
+                input-type: password;
+                text <-> root.password-value;
+                placeholder-text: "请输入 PDF 密码";
+                accepted => { root.retry-password(root.password-value); }
+            }
+            unlock := Button { text: "打开文档"; clicked => { root.retry-password(root.password-value); } }
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            outline := ListView {
+                width: 184px;
+                visible <- root.continuous && root.show-outline && Model.count(root.outline-items) > 0;
+                row-height: 32px;
+                for entry in root.outline-items : ItemDelegate {
+                    text <- entry.depth > 0 ? "↳ " + entry.title : entry.title;
+                    enabled <- entry.enabled;
+                    clicked => { root.outline-selected(entry.index); }
+                }
+            }
+            Rectangle {
+                min-height: 100px;
+                viewer := PdfView {
+                    anchor-fill: parent;
+                    visible <- !root.continuous;
+                    document-id <- root.document-id;
+                    page-count <- root.page-count;
+                    page-requested(document, page, zoom) => { root.page-requested(document, page, zoom); }
+                }
+                multi := PdfMultiPageView {
+                    anchor-fill: parent;
+                    interactive: true;
+                    visible <- root.continuous;
+                    page-pointer(page, event) => { root.page-pointer(page, event); }
+                    viewport-changed(x, y, width, height) => { root.viewport-changed(x, y, width, height, root.current-zoom); }
+                }
+            }
+        }
+    }
+}

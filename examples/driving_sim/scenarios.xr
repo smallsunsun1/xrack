@@ -1,0 +1,338 @@
+export struct RouteShape { left: float, right: float }
+
+export struct DrivingObject {
+    id: string, mesh: string, color: color, pickable: bool,
+    x: float, y: float, z: float, yaw: float, pitch: float, roll: float,
+    scale-x: float, scale-y: float, scale-z: float,
+    camera-kind: string, camera-look-at: string, camera-height: float, camera-fov: float,
+    morph-weights: RouteShape,
+}
+
+struct TrafficPlacement {
+    position: point3d, orientation: quaternion3d, scale: vector3d, color: color,
+}
+struct TrafficBand {
+    id: string, mesh: string, instance-table: instancetable3d,
+    x: float, y: float, z: float, yaw: float, pitch: float, roll: float,
+    scale-x: float, scale-y: float, scale-z: float, color: color,
+}
+
+export component PilotScenarios inherits Rectangle {
+    in property <int> ticks: 0;
+    in property <float> parking-z: -2.4;
+    out property <int> city-stop-tick: 24;
+    out property <int> city-green-tick: 66;
+    out property <int> city-end-tick: 179;
+    out property <bool> red-light <- root.phase < root.city-green-tick;
+    private property <bool> city-waiting-at-signal <- root.red-light && root.phase >= root.city-stop-tick;
+    private property <float> city-stop-depth <- root.city-depth-at(root.city-stop-tick);
+    out property <float> city-ego-z <- root.city-depth-at(root.phase);
+    out property <int> city-speed <- root.phase >= root.city-end-tick ? 0
+        : root.phase < root.city-stop-tick ? 17 : root.red-light ? 0 : 25;
+    // A simulated sensor report can disappear while its identity is retained.
+    out property <int> cut-in-tick: 78;
+    out property <int> occlusion-tick: 104;
+    out property <int> reacquired-tick: 122;
+    out property <string> city-tracking-state <- root.phase < root.cut-in-tick ? "adjacent"
+        : root.phase < root.occlusion-tick ? "cut-in"
+        : root.phase < root.reacquired-tick ? "occluded" : "reacquired";
+    out property <bool> city-target-visible <- root.city-tracking-state != "occluded";
+    private property <float> city-adjacent-lane-x: 3.56;
+    private property <float> city-target-initial-gap: 4.2;
+    out property <float> city-target-x <- root.city-adjacent-lane-x * (1 - root.merge-progress);
+    out property <float> city-target-z <- root.city-ego-z - root.city-target-initial-gap - root.merge-progress * 1.8;
+    private property <float> merge-progress <- root.city-merge-at(root.phase);
+    private property <int> last-observed-tick <- root.occlusion-tick - 1;
+    private property <float> last-observed-merge <- root.city-merge-at(root.last-observed-tick);
+    out property <float> city-last-x <- root.city-adjacent-lane-x * (1 - root.last-observed-merge);
+    out property <float> city-last-z <- root.city-depth-at(root.last-observed-tick) - root.city-target-initial-gap
+        - root.last-observed-merge * 1.8;
+    out property <int> city-last-range <- Math.round(root.city-depth-at(root.last-observed-tick) - root.city-last-z);
+    out property <float> parking-x <- root.park-x(root.parking-z);
+    out property <float> parking-yaw <- Math.to-degrees(root.park-heading(root.parking-z));
+    out property <float> parking-gap <- Math.max(0, 9.2 - root.parking-z
+        - 2.42 * Math.cos(root.park-heading(root.parking-z)) - 1.12 * Math.sin(root.park-heading(root.parking-z)));
+    out property <float> parking-left-gap <- Math.max(0, root.parking-x + 1.75 - root.parking-half-width);
+    out property <float> parking-right-gap <- Math.max(0, 2.0 - root.parking-x - root.parking-half-width);
+    out property <bool> parking-obstacle <- root.ticks >= 55 && root.ticks < 73;
+    private property <float> parking-half-width <- 1.12 * Math.cos(root.park-heading(root.parking-z))
+        + 2.42 * Math.sin(root.park-heading(root.parking-z));
+    private property <int> phase <- Math.clamp(root.ticks, 0, root.city-end-tick);
+    private property <DrivingObject> unit: DrivingObject {
+        id: "", mesh: "", color: #fff, pickable: false,
+        x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0,
+        scale-x: 1, scale-y: 1, scale-z: 1,
+        camera-kind: "", camera-look-at: "", camera-height: 42, camera-fov: 48,
+        morph-weights: RouteShape { left: 0, right: 0 },
+    };
+
+    pure function city-depth-at(tick: int) -> float {
+        tick < root.city-stop-tick ? 5.0 - tick * 0.23
+            : tick < root.city-green-tick ? -0.52 : -0.52 - (tick - root.city-green-tick) * 0.35
+    }
+
+    pure function city-merge-at(tick: int) -> float {
+        let fraction = Math.clamp((tick - root.cut-in-tick) / 26.0, 0.0, 1.0);
+        fraction * fraction * (3 - 2 * fraction)
+    }
+
+    pure function block(id: string, center: Point3D, size: Vector3D, tint: color) -> DrivingObject {
+        DrivingObject {
+            id: id, mesh: @mesh-url("assets/block.glb"), color: tint,
+            x: center.x, y: center.y, z: center.z,
+            scale-x: size.x, scale-y: size.y, scale-z: size.z, ..root.unit
+        }
+    }
+    pure function vehicle(id: string, x: float, z: float, heading: float, tint: color) -> DrivingObject {
+        DrivingObject {
+            id: id, mesh: @mesh-url("assets/vehicle.glb"), pickable: true, color: tint,
+            x: x, z: z, yaw: heading, ..root.unit
+        }
+    }
+    pure function stripe(id: string, x: float, z: float) -> DrivingObject {
+        root.block(id, Point3D.new(x, 0.035, z), Vector3D.new(0.39, 0.018, 3.5), #d8e4df)
+    }
+    pure function bay(id: string, x: float, z: float) -> DrivingObject {
+        root.block(id, Point3D.new(x, 0.011, z), Vector3D.new(0.09, 0.02, 5.8), #d5e5df)
+    }
+
+    // Capture mesh identity from the same resource declarations that build the scene.
+    out property <scenemodel3d> replay-assets <- Scene3D.prepare([
+        root.block("block", Point3D.new(0,0,0), Vector3D.new(1,1,1), #fff),
+        root.vehicle("vehicle", 0, 0, 0, #fff),
+        DrivingObject { id: "person", mesh: @mesh-url("assets/pedestrian.glb"), ..root.unit },
+        DrivingObject { id: "cycle", mesh: @mesh-url("assets/cyclist.glb"), ..root.unit },
+    ]);
+
+    private property <[TrafficPlacement]> north-placements: [];
+    private property <[TrafficPlacement]> south-placements: [];
+    private property <instancetable3d> north-table;
+    private property <instancetable3d> south-table;
+    callback configure-density(count: int);
+    configure-density(count) => {
+        root.north-placements = [];
+        root.south-placements = [];
+        let row-count = Math.floor((count + 15) / 16);
+        for index in count {
+            let col = index % 16;
+            let z = (Math.floor(index / 16) - (row-count - 1) * 0.5) * 6.4;
+            let facing-north = col % 2 == 0;
+            let tint = index % 4 == 0 ? #9aada8 : index % 4 == 1 ? #c1ada4
+                : index % 4 == 2 ? #a0b5c3 : #c5c9b4;
+            let placement = TrafficPlacement {
+                position: Point3D.new((col - 7.5) * 4.0, 0, z),
+                orientation: Quaternion3D.from-euler(Vector3D.new(0, facing-north ? 0 : 180, 0)),
+                scale: Vector3D.new(1, 1, 1), color: tint,
+            };
+            if facing-north { Model.append(root.north-placements, placement); }
+            else { Model.append(root.south-placements, placement); }
+        }
+        root.north-table = Scene3D.instance-table(root.north-placements);
+        root.south-table = Scene3D.instance-table(root.south-placements);
+    }
+
+    private property <scenemodel3d> dense-ground <- Scene3D.prepare([
+        root.block("dense-pavement", Point3D.new(0, -0.18, 0), Vector3D.new(79, 0.32, 101), #4c605e),
+        root.block("dense-side-west", Point3D.new(-39, 0.18, 0), Vector3D.new(1.25, 0.34, 95), #c6d5cf),
+        root.block("dense-side-east", Point3D.new(39, 0.18, 0), Vector3D.new(1.25, 0.34, 95), #c6d5cf),
+        DrivingObject { id: "dense-eye", y: 52, pitch: -90, camera-kind: "orthographic",
+                        camera-height: 93, ..root.unit },
+    ]);
+    private property <scenemodel3d> dense-vehicles <- Scene3D.prepare([
+        TrafficBand {
+            id: "dense-north", mesh: @mesh-url("assets/vehicle.glb"),
+            instance-table: root.north-table, x: 0, y: 0, yaw: 0, pitch: 0, roll: 0,
+            scale-x: 1, scale-y: 1, scale-z: 1,
+            z: Math.sin(root.ticks * 0.024) * 1.4, color: #fff,
+        },
+        TrafficBand {
+            id: "dense-south", mesh: @mesh-url("assets/vehicle.glb"),
+            instance-table: root.south-table, x: 0, y: 0, yaw: 0, pitch: 0, roll: 0,
+            scale-x: 1, scale-y: 1, scale-z: 1,
+            z: -Math.sin(root.ticks * 0.024) * 1.4, color: #fff,
+        },
+    ]);
+    out property <scenemodel3d> dense <- Scene3D.combine(root.dense-ground, root.dense-vehicles);
+
+    pure function park-progress(z: float) -> float {
+        Math.clamp((z + 2.4) / 8.3, 0.0, 1.0)
+    }
+
+    pure function park-x(z: float) -> float {
+        let t = root.park-progress(z);
+        -2.0 + 2.0 * t * t * (3.0 - 2.0 * t)
+    }
+
+    pure function park-heading(z: float) -> float {
+        let t = root.park-progress(z);
+        Math.atan2(12.0 * t * (1.0 - t), 8.3)
+    }
+
+    pure function guide(id: string, z: float, lateral: float) -> DrivingObject {
+        let heading = root.park-heading(z);
+        let marker = root.block(id, Point3D.new(root.park-x(z) + lateral * Math.cos(heading),
+            0.018, z - lateral * Math.sin(heading)), Vector3D.new(0.09, 0.015, 0.85), #76a897);
+        DrivingObject { yaw: Math.to-degrees(heading), ..marker }
+    }
+
+    private property <scenemodel3d> city-ground <- Scene3D.prepare([
+        root.block("city-base", Point3D.new(0, -0.34, -18), Vector3D.new(125, 0.48, 147), #aebdba),
+        root.block("city-road", Point3D.new(0, -0.08, -18), Vector3D.new(14, 0.14, 143), #465459),
+        root.block("cross-road", Point3D.new(0, -0.04, -14), Vector3D.new(114, 0.08, 15), #465459),
+        root.block("city-building-1", Point3D.new(-15, 3.5, -30), Vector3D.new(15, 7, 18), #7f9e9f),
+        root.block("city-building-2", Point3D.new(17, 4.8, -35), Vector3D.new(16, 9.6, 19), #96a8ab),
+        root.block("city-building-3", Point3D.new(-20.5, 2.6, 3), Vector3D.new(14, 5.2, 12), #9aaba7),
+        root.block("city-building-4", Point3D.new(22.5, 2.6, 7), Vector3D.new(16, 5.2, 15), #a2b3af),
+        root.block("road-divider", Point3D.new(-1.78, 0.018, 17.8), Vector3D.new(0.075, 0.016, 35.2), #d2bb76),
+        root.block("exit-divider", Point3D.new(-1.78, 0.018, -43.2), Vector3D.new(0.075, 0.016, 41.6), #d2bb76),
+        root.block("city-route", Point3D.new(0, 0.009, -12), Vector3D.new(0.48, 0.013, 52), #478d7b),
+        root.block("stop-line", Point3D.new(1.78, 0.025, -2.95), Vector3D.new(7, 0.018, 0.22), #e3e9e7),
+        root.block("exit-stop-line", Point3D.new(-1.78, 0.025, -24.1), Vector3D.new(7, 0.018, 0.22), #e3e9e7),
+        root.stripe("cross-1", -5.6, -5), root.stripe("cross-2", -4.0, -5), root.stripe("cross-3", -2.4, -5),
+        root.stripe("cross-4", -0.8, -5), root.stripe("cross-5", 0.8, -5), root.stripe("cross-6", 2.4, -5),
+        root.stripe("cross-7", 4.0, -5), root.stripe("cross-8", 5.6, -5),
+        root.block("signal-pole", Point3D.new(7.7, 2.2, -7), Vector3D.new(0.10, 4.4, 0.10), #294342),
+        root.block("signal-head", Point3D.new(7.7, 4.1, -7.1), Vector3D.new(0.32, 0.60, 0.22), #182e30),
+    ]);
+    pure function city-ego-lane-at(depth: float) -> [DrivingObject] {
+        [
+            root.vehicle("city-ego", 0, depth, 0, #effff8),
+            root.vehicle("city-lead", 0, depth - 8.5, 0, #83aba5),
+        ]
+    }
+    private property <scenemodel3d> city-ego-stopped <- Scene3D.prepare(root.city-ego-lane-at(root.city-stop-depth));
+    private property <scenemodel3d> city-ego-lane <- root.city-waiting-at-signal
+        ? root.city-ego-stopped : Scene3D.prepare(root.city-ego-lane-at(root.city-ego-z));
+
+    // Cross traffic reuses the mesh and material of each vehicle while its lane position changes.
+    private property <DrivingObject> city-east-1 <- root.vehicle("city-east-1", 0, -12, -90, #c1a08c);
+    private property <DrivingObject> city-east-2 <- root.vehicle("city-east-2", 0, -12, -90, #a3b2bf);
+    private property <DrivingObject> city-east-3 <- root.vehicle("city-east-3", 0, -12, -90, #7daba3);
+    private property <DrivingObject> city-east-4 <- root.vehicle("city-east-4", 0, -12, -90, #dde0d9);
+    private property <DrivingObject> city-east-5 <- root.vehicle("city-east-5", 0, -8.5, -90, #a69a9c);
+    private property <DrivingObject> city-east-6 <- root.vehicle("city-east-6", 0, -8.5, -90, #89aebc);
+    private property <DrivingObject> city-east-7 <- root.vehicle("city-east-7", 0, -8.5, -90, #acb3a8);
+    private property <DrivingObject> city-west-1 <- root.vehicle("city-west-1", 0, -18, 90, #cfd6d5);
+    private property <DrivingObject> city-west-2 <- root.vehicle("city-west-2", 0, -18, 90, #9baab3);
+    private property <DrivingObject> city-west-3 <- root.vehicle("city-west-3", 0, -18, 90, #9ebbb0);
+    private property <DrivingObject> city-west-4 <- root.vehicle("city-west-4", 0, -18, 90, #c9b2ad);
+    private property <DrivingObject> city-west-5 <- root.vehicle("city-west-5", 0, -21.2, 90, #9aa7bd);
+    private property <DrivingObject> city-west-6 <- root.vehicle("city-west-6", 0, -21.2, 90, #94a8a4);
+    private property <DrivingObject> city-west-7 <- root.vehicle("city-west-7", 0, -21.2, 90, #afb9a1);
+    private property <DrivingObject> city-person: DrivingObject {
+        id: "city-person", mesh: @mesh-url("assets/pedestrian.glb"),
+        z: -4.8, yaw: -90, ..root.unit
+    };
+
+    pure function crossing-at(tick: int) -> [DrivingObject] {
+        let east = tick * 0.77;
+        let west = tick * 0.69;
+        [
+            DrivingObject { x: -29 + east, ..root.city-east-1 },
+            DrivingObject { x: -36 + east, ..root.city-east-2 },
+            DrivingObject { x: -44 + east, ..root.city-east-3 },
+            DrivingObject { x: -52 + east, ..root.city-east-4 },
+            DrivingObject { x: -21 + east, ..root.city-east-5 },
+            DrivingObject { x: -36 + east, ..root.city-east-6 },
+            DrivingObject { x: -48 + east, ..root.city-east-7 },
+            DrivingObject { x: 22 - west, ..root.city-west-1 },
+            DrivingObject { x: 30 - west, ..root.city-west-2 },
+            DrivingObject { x: 38 - west, ..root.city-west-3 },
+            DrivingObject { x: 46 - west, ..root.city-west-4 },
+            DrivingObject { x: 26 - west, ..root.city-west-5 },
+            DrivingObject { x: 39 - west, ..root.city-west-6 },
+            DrivingObject { x: 53 - west, ..root.city-west-7 },
+            DrivingObject { x: -7.1 + tick * 0.19, ..root.city-person },
+        ]
+    }
+
+    // Cross traffic and the pedestrian stop moving at the green signal.
+    // Keep that scene prepared while the ego lane and cyclist continue.
+    private property <scenemodel3d> city-crossing-stopped <- Scene3D.prepare(root.crossing-at(root.city-green-tick));
+    private property <scenemodel3d> city-crossing <- root.red-light
+        ? Scene3D.prepare(root.crossing-at(root.phase)) : root.city-crossing-stopped;
+
+    private property <DrivingObject> city-red-lamp <- root.block(
+        "signal-red", Point3D.new(7.7, 4.27, -6.969), Vector3D.new(0.2, 0.2, 0.035), #432522);
+    private property <DrivingObject> city-green-lamp <- root.block(
+        "signal-green", Point3D.new(7.7, 3.99, -6.969), Vector3D.new(0.2, 0.2, 0.035), #173c32);
+    private property <DrivingObject> city-red-lit <- DrivingObject { color: #ff6651, ..root.city-red-lamp };
+    private property <DrivingObject> city-green-lit <- DrivingObject { color: #51e7a5, ..root.city-green-lamp };
+    private property <DrivingObject> city-overhead-camera <- DrivingObject {
+        id: "city-top", y: 42, z: -13, pitch: -90,
+        camera-kind: "orthographic", camera-height: 48, ..root.unit
+    };
+
+    private property <scenemodel3d> city-moving <- Scene3D.prepare([
+        DrivingObject {
+            id: "city-cyclist", mesh: @mesh-url("assets/cyclist.glb"),
+            x: 8.4, z: 5.0 - root.phase * 0.22, ..root.unit
+        },
+        root.red-light ? root.city-red-lit : root.city-red-lamp,
+        root.red-light ? root.city-green-lamp : root.city-green-lit,
+        DrivingObject { id: "city-aim", z: root.city-ego-z - 13, y: 0.2, ..root.unit },
+        DrivingObject {
+            id: "city-chase", x: -7.4, y: 11.8, z: root.city-ego-z + 15.8,
+            camera-kind: "perspective", camera-look-at: "city-aim", camera-fov: 45, ..root.unit
+        },
+        root.city-overhead-camera,
+    ]);
+    private property <[DrivingObject]> no-detections: [];
+    private property <scenemodel3d> city-stopped-detection <- Scene3D.prepare([
+        root.vehicle("city-neighbor", root.city-adjacent-lane-x,
+            root.city-stop-depth - root.city-target-initial-gap, 0, #ce9863),
+    ]);
+    private property <scenemodel3d> city-detection <- root.city-waiting-at-signal && root.phase < root.cut-in-tick
+        ? root.city-stopped-detection : Scene3D.prepare(root.city-target-visible ? [
+            root.vehicle("city-neighbor", root.city-target-x, root.city-target-z, 0, #ce9863),
+        ] : root.no-detections);
+    private property <scenemodel3d> city-streets <- Scene3D.combine(
+        Scene3D.combine(root.city-ground, root.city-ego-lane), root.city-crossing);
+    out property <scenemodel3d> city <- Scene3D.combine(
+        Scene3D.combine(root.city-streets, root.city-moving), root.city-detection);
+
+    private property <scenemodel3d> parking-ground <- Scene3D.prepare([
+        root.block("park-base", Point3D.new(0, -0.16, 1.5), Vector3D.new(34, 0.30, 25), #536861),
+        root.block("park-curb", Point3D.new(0, 0.10, 9.45), Vector3D.new(31, 0.20, 0.49), #bbcfc4),
+        root.block("park-wall", Point3D.new(0, 0.8, 11), Vector3D.new(31, 1.6, 0.55), #8da6a1),
+        root.bay("bay-1", -9.25, 6), root.bay("bay-2", -5.5, 6), root.bay("bay-3", -1.75, 6),
+        root.bay("bay-4", 2, 6), root.bay("bay-5", 5.75, 6), root.bay("bay-6", 9.5, 6),
+        root.vehicle("park-left", -3.63, 6.2, 0, #94b1ae),
+        root.vehicle("park-right", 3.875, 6.3, 180, #c7aba0),
+        root.vehicle("park-far-left", -7.38, 6.3, 180, #979fb2),
+        root.vehicle("park-far-right", 7.625, 6.2, 0, #a6aead),
+        root.guide("park-guide-1l", 0.4, -1.1), root.guide("park-guide-1r", 0.4, 1.1),
+        root.guide("park-guide-2l", 1.9, -1.1), root.guide("park-guide-2r", 1.9, 1.1),
+        root.guide("park-guide-3l", 3.4, -1.1), root.guide("park-guide-3r", 3.4, 1.1),
+        root.guide("park-guide-4l", 4.9, -1.1), root.guide("park-guide-4r", 4.9, 1.1),
+        root.block("park-stop", Point3D.new(0, 0.055, 8.76), Vector3D.new(2.5, 0.12, 0.15), #d2ba73),
+    ]);
+    private property <scenemodel3d> parking-moving <- Scene3D.prepare([
+        root.vehicle("park-ego", root.parking-x, root.parking-z, root.parking-yaw, #effff8),
+        DrivingObject {
+            id: "park-obstacle", mesh: @mesh-url("assets/pedestrian.glb"), z: 3.6, yaw: -90,
+            x: root.ticks < 55 ? -15 : root.parking-obstacle ? -3 + (root.ticks - 55) * 0.37 : 15,
+            ..root.unit
+        },
+        DrivingObject {
+            id: "rear-aim", y: 0.1, x: root.parking-x + 7 * Math.sin(root.park-heading(root.parking-z)),
+            z: root.parking-z + 7 * Math.cos(root.park-heading(root.parking-z)), ..root.unit
+        },
+        DrivingObject {
+            id: "park-rear", y: 1.24, x: root.parking-x + 2.46 * Math.sin(root.park-heading(root.parking-z)),
+            z: root.parking-z + 2.46 * Math.cos(root.park-heading(root.parking-z)),
+            camera-kind: "perspective", camera-look-at: "rear-aim", camera-fov: 57, ..root.unit
+        },
+        DrivingObject {
+            id: "park-top", y: 23, z: 2.8, pitch: -90,
+            camera-kind: "orthographic", camera-height: 19, ..root.unit
+        },
+        root.block("park-distance", Point3D.new(0, 0.025, 8.28), Vector3D.new(2.8, 0.018, 0.14),
+                   root.parking-gap <= 1 ? #ff795f : root.parking-gap <= 2.6 ? #f1b973 : #70dfaa),
+    ]);
+    out property <scenemodel3d> parking <- Scene3D.combine(root.parking-ground, root.parking-moving);
+
+    width: 0px;
+    height: 0px;
+    visible: false;
+}

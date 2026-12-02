@@ -38,6 +38,7 @@ enum TimerSchedule {
         triggered_on_start: bool,
     },
     Frame,
+    HiddenFrame,
 }
 
 impl TimerConfig {
@@ -53,6 +54,10 @@ impl TimerConfig {
 
     pub fn frame() -> Self {
         Self(TimerSchedule::Frame)
+    }
+
+    pub fn hidden_frame() -> Self {
+        Self(TimerSchedule::HiddenFrame)
     }
 
     pub fn try_read<E>(
@@ -253,6 +258,25 @@ pub struct TimerRegistration {
     deliver: Rc<dyn Fn(TimerTick) -> bool>,
 }
 
+impl TimerRegistration {
+    pub fn accepts_visibility(&self, visible: bool) -> bool {
+        visible != (self.config.0 == TimerSchedule::HiddenFrame)
+    }
+
+    /// Capture this registration using a frame clock sample supplied by the host.
+    pub fn frame_delivery(&self, frame: FrameTick) -> Option<TimerDelivery> {
+        matches!(
+            self.config.0,
+            TimerSchedule::Frame | TimerSchedule::HiddenFrame
+        )
+        .then(|| TimerDelivery {
+            registration: self.clone(),
+            completed: false,
+            frame: Some(frame),
+        })
+    }
+}
+
 impl fmt::Debug for TimerRegistration {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("TimerRegistration")
@@ -411,13 +435,7 @@ impl TimerQueue {
     pub fn frame_deliveries(&mut self, now: Instant) -> Vec<TimerDelivery> {
         self.frames
             .values_mut()
-            .filter_map(|entry| {
-                Some(TimerDelivery {
-                    registration: entry.registration.clone(),
-                    completed: false,
-                    frame: Some(entry.clock.sample(now)?),
-                })
-            })
+            .filter_map(|entry| entry.registration.frame_delivery(entry.clock.sample(now)?))
             .collect()
     }
 

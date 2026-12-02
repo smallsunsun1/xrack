@@ -37,9 +37,11 @@ xrack-codegen = { path = "crates/xrack-codegen" }
 xrack-resources = { path = "crates/xrack-resources", version = "0.11.0" }
 xrack-scene-import = { path = "crates/xrack-scene-import", version = "0.11.0" }
 xrack-layout = { path = "crates/xrack-layout", version = "0.11.0" }
+xrack-pdf = { path = "crates/xrack-pdf", version = "0.11.0" }
 xrack-renderer-femtovg = { path = "crates/xrack-renderer-femtovg", version = "0.11.0" }
 xrack-platform-winit = { path = "crates/xrack-platform-winit", version = "0.11.0" }
-femtovg = { version = "=0.28.0", default-features = false, features = ["wgpu", "textlayout"] }
+# Rasterize filled glyph masks before atlas placement for stable clipped rich text.
+femtovg = { version = "=0.28.0", default-features = false, features = ["wgpu", "textlayout", "swash"] }
 wgpu = { version = "=30.0.0", default-features = false, features = ["std", "wgsl", "metal", "vulkan", "dx12"] }
 winit = "=0.30.13"
 fontdb = "0.23"

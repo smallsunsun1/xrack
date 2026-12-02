@@ -6,7 +6,10 @@ use std::{
     fmt,
     ops::{Deref, Range},
     rc::{Rc, Weak},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 static NEXT_MODEL: AtomicU64 = AtomicU64::new(1);
@@ -80,6 +83,161 @@ impl<T: Clone> Entry<T> {
     }
 }
 
+struct ModelRow<'a, T> {
+    id: u64,
+    value: &'a T,
+}
+
+enum ModelRows<T> {
+    Entries(Vec<Entry<T>>),
+    Packed(PackedRows<T>),
+}
+
+struct PackedRows<T> {
+    bytes: Arc<Vec<u8>>,
+    decode: fn(&u8) -> &T,
+    widen: fn(u8) -> T,
+    encode: fn(&T) -> Option<u8>,
+    exceptions: BTreeMap<usize, T>,
+}
+
+impl<T> PackedRows<T> {
+    fn row(&self, index: usize) -> Option<ModelRow<'_, T>> {
+        let byte = self.bytes.get(index)?;
+        let value = self
+            .exceptions
+            .get(&index)
+            .unwrap_or_else(|| (self.decode)(byte));
+        Some(ModelRow {
+            id: index as u64,
+            value,
+        })
+    }
+
+    fn needs_byte_write(&self, index: usize, value: &T) -> bool {
+        (self.encode)(value).is_some_and(|byte| self.bytes[index] != byte)
+    }
+
+    fn make_writable(&mut self) -> Option<&mut Vec<u8>> {
+        if Arc::get_mut(&mut self.bytes).is_none() {
+            let mut bytes = Vec::new();
+            bytes.try_reserve_exact(self.bytes.len()).ok()?;
+            bytes.extend_from_slice(&self.bytes);
+            self.bytes = Arc::new(bytes);
+        }
+        Arc::get_mut(&mut self.bytes)
+    }
+
+    fn prepare_swap(&mut self, index: usize, next: &T) -> bool
+    where
+        T: PartialEq,
+    {
+        if !self.row(index).is_some_and(|row| row.value != next) {
+            return false;
+        }
+        !self.needs_byte_write(index, next) || self.make_writable().is_some()
+    }
+
+    #[expect(
+        clippy::expect_used,
+        reason = "the packed row and its writable backing were prepared before notification"
+    )]
+    fn swap_prepared(&mut self, index: usize, next: &mut T) -> ModelRow<'_, T> {
+        let byte = self.bytes[index];
+        if let Some(encoded) = (self.encode)(next) {
+            if encoded != byte {
+                Arc::get_mut(&mut self.bytes).expect("prepared packed bytes")[index] = encoded;
+            }
+            *next = self
+                .exceptions
+                .remove(&index)
+                .unwrap_or_else(|| (self.widen)(byte));
+        } else {
+            let value = self
+                .exceptions
+                .entry(index)
+                .or_insert_with(|| (self.widen)(byte));
+            std::mem::swap(next, value);
+        }
+        self.row(index).expect("prepared packed row")
+    }
+}
+
+impl<T> ModelRows<T> {
+    fn len(&self) -> usize {
+        match self {
+            Self::Entries(rows) => rows.len(),
+            Self::Packed(rows) => rows.bytes.len(),
+        }
+    }
+
+    fn get(&self, index: usize) -> Option<ModelRow<'_, T>> {
+        match self {
+            Self::Entries(rows) => rows.get(index).map(|row| ModelRow {
+                id: row.id,
+                value: &*row.value,
+            }),
+            Self::Packed(rows) => rows.row(index),
+        }
+    }
+
+    #[expect(
+        clippy::expect_used,
+        reason = "model iteration only visits existing rows"
+    )]
+    fn iter(&self) -> impl Iterator<Item = ModelRow<'_, T>> {
+        let (entries, packed) = match self {
+            Self::Entries(entries) => (entries.as_slice(), None),
+            Self::Packed(rows) => (&[][..], Some(rows)),
+        };
+        entries
+            .iter()
+            .map(|row| ModelRow {
+                id: row.id,
+                value: &*row.value,
+            })
+            .chain(packed.into_iter().flat_map(|rows| {
+                (0..rows.bytes.len()).map(|index| rows.row(index).expect("existing packed row"))
+            }))
+    }
+
+    /// Structural list operations keep ordinary model semantics and preserve
+    /// every row ID. The byte editing path never needs to expand the entries.
+    fn entries_mut(&mut self) -> Option<&mut Vec<Entry<T>>> {
+        if let Self::Packed(packed) = self {
+            let mut rows = Vec::new();
+            rows.try_reserve_exact(packed.bytes.len().saturating_add(1))
+                .ok()?;
+            for (index, &byte) in packed.bytes.iter().enumerate() {
+                let value = packed
+                    .exceptions
+                    .remove(&index)
+                    .unwrap_or_else(|| (packed.widen)(byte));
+                rows.push(Entry::new(index as u64, value));
+            }
+            *self = Self::Entries(rows);
+        }
+        match self {
+            Self::Entries(rows) => Some(rows),
+            Self::Packed(_) => None,
+        }
+    }
+
+    fn projected(&self, index: usize) -> Option<Entry<T>>
+    where
+        T: Clone,
+    {
+        match self {
+            Self::Entries(rows) => rows.get(index).map(Entry::projected),
+            Self::Packed(rows) => rows.row(index).map(|row| Entry {
+                id: row.id,
+                value: RowValue::Snapshot(Rc::new(row.value.clone())),
+                projection: OnceCell::new(),
+            }),
+        }
+    }
+}
+
 #[derive(Default)]
 struct RowSignals {
     positions: TrackedRows<usize>,
@@ -141,7 +299,7 @@ struct TextColumn<T> {
 }
 
 impl<T> TextColumn<T> {
-    fn new(read: impl Fn(&T) -> Option<&str> + 'static, rows: &[Entry<T>]) -> Self {
+    fn new(read: impl Fn(&T) -> Option<&str> + 'static, rows: &ModelRows<T>) -> Self {
         let mut column = Self {
             read: Box::new(read),
             keys: Vec::new(),
@@ -170,7 +328,7 @@ impl<T> TextColumn<T> {
         bucket.changed.notify();
     }
 
-    fn replace_suffix(&mut self, start: usize, rows: &[Entry<T>]) {
+    fn replace_suffix(&mut self, start: usize, rows: &ModelRows<T>) {
         let start = start.min(self.keys.len()).min(rows.len());
         for (offset, key) in self.keys.split_off(start).into_iter().enumerate() {
             if let Some(key) = key {
@@ -179,7 +337,7 @@ impl<T> TextColumn<T> {
         }
         crate::update_profile::model_work(rows.len() - start, 0);
         for (index, row) in rows.iter().enumerate().skip(start) {
-            let key = (self.read)(&row.value).map(str::to_owned);
+            let key = (self.read)(row.value).map(str::to_owned);
             if let Some(key) = &key {
                 self.insert(index, key);
             }
@@ -209,7 +367,7 @@ impl<T> TextColumn<T> {
 struct ModelData<T> {
     id: u64,
     origin: Option<VecModel<T>>,
-    rows: RefCell<Vec<Entry<T>>>,
+    rows: RefCell<ModelRows<T>>,
     next_row: Cell<u64>,
     revision: Cell<u64>,
     edit_revision: Cell<u64>,
@@ -243,17 +401,23 @@ impl<T> Clone for VecModel<T> {
 
 impl<T> From<Vec<T>> for VecModel<T> {
     fn from(rows: Vec<T>) -> Self {
+        Self::from_rows(ModelRows::Entries(
+            rows.into_iter()
+                .enumerate()
+                .map(|(id, value)| Entry::new(id as u64, value))
+                .collect(),
+        ))
+    }
+}
+
+impl<T> VecModel<T> {
+    fn from_rows(rows: ModelRows<T>) -> Self {
         let id = next_model_id();
         let next_row = rows.len() as u64;
         Self(Rc::new(ModelData {
             id,
             origin: None,
-            rows: RefCell::new(
-                rows.into_iter()
-                    .enumerate()
-                    .map(|(id, value)| Entry::new(id as u64, value))
-                    .collect(),
-            ),
+            rows: RefCell::new(rows),
             next_row: Cell::new(next_row),
             revision: Cell::default(),
             edit_revision: Cell::default(),
@@ -266,6 +430,36 @@ impl<T> From<Vec<T>> for VecModel<T> {
             row_observers: RefCell::default(),
             text_columns: RefCell::default(),
         }))
+    }
+}
+
+impl VecModel<i64> {
+    pub(crate) fn from_packed_bytes(bytes: Arc<Vec<u8>>) -> Self {
+        static INTS: [i64; 256] = {
+            let mut values = [0; 256];
+            let mut index = 0;
+            while index < values.len() {
+                values[index] = index as i64;
+                index += 1;
+            }
+            values
+        };
+        Self::from_rows(ModelRows::Packed(PackedRows {
+            bytes,
+            decode: |byte| &INTS[usize::from(*byte)],
+            widen: i64::from,
+            encode: |integer| u8::try_from(*integer).ok(),
+            exceptions: BTreeMap::new(),
+        }))
+    }
+
+    /// A packed model returns shared immutable bytes only while all values
+    /// are valid RGBA channels. Ordinary integer models use the row visitor.
+    pub(crate) fn packed_bytes(&self) -> Option<Option<Arc<Vec<u8>>>> {
+        match &*self.0.rows.borrow() {
+            ModelRows::Entries(_) => None,
+            ModelRows::Packed(rows) => Some(rows.exceptions.is_empty().then(|| rows.bytes.clone())),
+        }
     }
 }
 
@@ -333,12 +527,15 @@ impl<T> VecModel<T> {
 
     pub(crate) fn visit_row_keys(&self, range: Range<usize>, mut visit: impl FnMut(RowKey)) {
         self.0.structure.track();
-        for entry in &self.0.rows.borrow()[range] {
-            visit(RowKey {
-                model: self.0.id,
-                row: entry.id,
-                scope: 0,
-            });
+        let rows = self.0.rows.borrow();
+        for index in range {
+            if let Some(entry) = rows.get(index) {
+                visit(RowKey {
+                    model: self.0.id,
+                    row: entry.id,
+                    scope: 0,
+                });
+            }
         }
     }
 
@@ -361,7 +558,7 @@ impl<T> VecModel<T> {
                     row: entry.id,
                     scope: 0,
                 },
-                &entry.value,
+                entry.value,
             );
         }
     }
@@ -372,14 +569,13 @@ impl<T> VecModel<T> {
         range: std::ops::Range<usize>,
         mut predicate: impl FnMut(&T) -> bool,
     ) -> Option<usize> {
-        let start = range.start;
-        self.0
-            .rows
-            .borrow()
-            .get(range)?
-            .iter()
-            .position(|entry| predicate(&entry.value))
-            .map(|offset| start + offset)
+        let rows = self.0.rows.borrow();
+        if range.end > rows.len() {
+            return None;
+        }
+        range
+            .into_iter()
+            .find(|&index| rows.get(index).is_some_and(|entry| predicate(entry.value)))
     }
 
     /// Check an editor's field against the identified row without watching other fields.
@@ -391,7 +587,7 @@ impl<T> VecModel<T> {
                 .rows
                 .borrow()
                 .get(index)
-                .is_some_and(|entry| entry.id == key.row && matches(&entry.value))
+                .is_some_and(|entry| entry.id == key.row && matches(entry.value))
     }
 
     pub(crate) fn project_row_untracked<R>(
@@ -403,7 +599,7 @@ impl<T> VecModel<T> {
             .rows
             .borrow()
             .get(index)
-            .map(|entry| project(&entry.value))
+            .map(|entry| project(entry.value))
     }
 
     /// Subscribe to changes in the projected value of existing rows. The caller also tracks
@@ -546,11 +742,9 @@ impl<T> VecModel<T> {
         map: impl FnMut(&T) -> R,
     ) -> (usize, Vec<R>) {
         let rows = self.0.rows.borrow();
-        let items = rows
-            .iter()
-            .skip(offset)
+        let items = (offset..rows.len())
             .take(limit)
-            .map(|row| &*row.value)
+            .filter_map(|index| rows.get(index).map(|row| row.value))
             .map(map)
             .collect();
         (rows.len(), items)
@@ -567,6 +761,9 @@ impl<T> VecModel<T> {
         let index = {
             let mut rows = self.0.rows.borrow_mut();
             let index = rows.len();
+            let Some(rows) = rows.entries_mut() else {
+                return;
+            };
             let entry = self.entry(value);
             self.row_changed(entry.id, Some(&entry.value));
             rows.push(entry);
@@ -585,6 +782,9 @@ impl<T> VecModel<T> {
             if index > rows.len() {
                 return false;
             }
+            let Some(rows) = rows.entries_mut() else {
+                return false;
+            };
             let entry = self.entry(value);
             self.row_changed(entry.id, Some(&entry.value));
             rows.insert(index, entry);
@@ -602,7 +802,7 @@ impl<T> VecModel<T> {
             if index >= rows.len() {
                 return None;
             }
-            rows.remove(index)
+            rows.entries_mut()?.remove(index)
         };
         self.row_changed(removed.id, None);
         self.0.lifetimes.borrow_mut().remove(&removed.id);
@@ -623,19 +823,21 @@ impl<T> VecModel<T> {
             let rows = self.0.rows.borrow();
             crate::update_profile::model_work(rows.len(), 0);
             rows.iter()
-                .map(|entry| !keep(&entry.value))
+                .map(|entry| !keep(entry.value))
                 .collect::<Vec<_>>()
         };
         let Some(first) = remove.iter().position(|&remove| remove) else {
             return 0;
         };
         let mut flags = remove.into_iter().skip(first);
-        let removed = self
-            .0
-            .rows
-            .borrow_mut()
-            .extract_if(first.., |_| flags.next().unwrap_or(false))
-            .collect::<Vec<_>>();
+        let removed = {
+            let mut rows = self.0.rows.borrow_mut();
+            let Some(rows) = rows.entries_mut() else {
+                return 0;
+            };
+            rows.extract_if(first.., |_| flags.next().unwrap_or(false))
+                .collect::<Vec<_>>()
+        };
         for entry in &removed {
             self.0.lifetimes.borrow_mut().remove(&entry.id);
             self.row_changed(entry.id, None);
@@ -649,11 +851,11 @@ impl<T> VecModel<T> {
         if self.0.origin.is_some() {
             return;
         }
-        let removed = std::mem::take(&mut *self.0.rows.borrow_mut());
-        if removed.is_empty() {
+        let removed = self.0.rows.replace(ModelRows::Entries(Vec::new()));
+        if removed.len() == 0 {
             return;
         }
-        for entry in &removed {
+        for entry in removed.iter() {
             self.row_changed(entry.id, None);
         }
         self.0.lifetimes.borrow_mut().clear();
@@ -676,12 +878,16 @@ impl<T> VecModel<T> {
         compare: Option<impl FnMut(&T, &T) -> Comparison>,
     ) -> Vec<usize> {
         let rows = self.0.rows.borrow();
+        let value = |index| rows.get(index).map(|row| row.value);
         let mut order: Vec<_> = (0..rows.len().min(limit))
             .map(|index| base_order.map_or(index, |order| order[index]))
-            .filter(|&index| include(&rows[index].value))
+            .filter(|&index| value(index).is_some_and(&include))
             .collect();
         if let Some(mut compare) = compare {
-            order.sort_by(|&a, &b| compare(&rows[a].value, &rows[b].value));
+            order.sort_by(|&a, &b| match (value(a), value(b)) {
+                (Some(a), Some(b)) => compare(a, b),
+                _ => Comparison::Equal,
+            });
         }
         order
     }
@@ -696,6 +902,9 @@ impl<T> VecModel<T> {
         }
         {
             let mut rows = self.0.rows.borrow_mut();
+            let Some(rows) = rows.entries_mut() else {
+                return false;
+            };
             if from < to {
                 rows[from..=to].rotate_left(1);
             } else {
@@ -718,6 +927,9 @@ impl<T> VecModel<T> {
         };
         {
             let mut rows = self.0.rows.borrow_mut();
+            let Some(rows) = rows.entries_mut() else {
+                return false;
+            };
             let mut source: Vec<_> = rows.drain(first_changed..).map(Some).collect();
             #[expect(
                 clippy::expect_used,
@@ -791,7 +1003,7 @@ impl<T> VecModel<T> {
                 .get_or_insert_with(Box::default)
                 .track(key.row);
         }
-        Some(project(&row.value))
+        Some(project(row.value))
     }
 
     pub(crate) fn project_row<R>(&self, index: usize, project: impl FnOnce(&T) -> R) -> Option<R> {
@@ -800,7 +1012,7 @@ impl<T> VecModel<T> {
             if ChangeSignal::is_tracking() {
                 self.0.row_signals.borrow_mut().positions.track(index);
             }
-            Some(project(&entry.value))
+            Some(project(entry.value))
         } else {
             self.0.count.track();
             None
@@ -809,6 +1021,26 @@ impl<T> VecModel<T> {
 }
 
 impl<T: Clone> VecModel<T> {
+    pub(crate) fn visit_row_snapshots(&self, mut visit: impl FnMut(usize, RowKey, Rc<T>)) {
+        self.0.values.track();
+        let rows = self.0.rows.borrow();
+        for (index, entry) in (0..rows.len()).filter_map(|i| rows.projected(i).map(|row| (i, row)))
+        {
+            let RowValue::Snapshot(snapshot) = entry.value else {
+                unreachable!("a projected entry shares its immutable snapshot");
+            };
+            visit(
+                index,
+                RowKey {
+                    model: self.0.id,
+                    row: entry.id,
+                    scope: 0,
+                },
+                snapshot,
+            );
+        }
+    }
+
     /// A read-only model projection. Reads track the source values and the rows keep their keys.
     fn project(
         &self,
@@ -836,12 +1068,12 @@ impl<T: Clone> VecModel<T> {
         Self(Rc::new(ModelData {
             id: self.0.id,
             origin: Some(self.0.origin.as_ref().unwrap_or(self).clone()),
-            rows: RefCell::new(
+            rows: RefCell::new(ModelRows::Entries(
                 indices
                     .into_iter()
-                    .map(|index| rows[index].projected())
+                    .filter_map(|index| rows.projected(index))
                     .collect(),
-            ),
+            )),
             next_row: Cell::default(),
             revision: Cell::new(revision),
             edit_revision: Cell::new(revision),
@@ -977,6 +1209,93 @@ impl<T: Clone> VecModel<T> {
         self.row(usize::try_from(index).ok()?)
     }
 
+    /// Read and sum a numeric projection of the rows before an exclusive index.
+    #[doc(hidden)]
+    pub fn sum_prefix(&self, end: i64, sign: i64, field: impl Fn(&T) -> f64) -> f64 {
+        let end = usize::try_from(end.max(0)).unwrap_or(usize::MAX);
+        let include = |value: &f64| {
+            value.is_finite() && (sign == 0 || sign > 0 && *value > 0.0 || sign < 0 && *value < 0.0)
+        };
+        if self.0.origin.is_some() {
+            // Projection creation already observes the source model. The
+            // read-only result has no independent changes to observe.
+            return self
+                .0
+                .rows
+                .borrow()
+                .iter()
+                .take(end)
+                .map(|row| field(row.value))
+                .filter(include)
+                .sum();
+        }
+        (0..self.len().min(end))
+            .filter_map(|index| self.project_row(index, &field))
+            .filter(include)
+            .sum()
+    }
+
+    /// Compute a finite minimum or maximum of a numeric projection.
+    #[doc(hidden)]
+    pub fn numeric_bound(&self, upper: bool, field: impl Fn(&T) -> f64) -> f64 {
+        if self.0.origin.is_none() {
+            self.0.values.track();
+        }
+        self.0
+            .rows
+            .borrow()
+            .iter()
+            .map(|row| field(row.value))
+            .filter(|value| value.is_finite())
+            .reduce(|left, right| {
+                if upper {
+                    left.max(right)
+                } else {
+                    left.min(right)
+                }
+            })
+            .unwrap_or(f64::NAN)
+    }
+
+    /// Return the first finite projected value closest to a finite target.
+    #[doc(hidden)]
+    pub fn nearest_index(&self, target: f64, field: impl Fn(&T) -> f64) -> i64 {
+        if !target.is_finite() {
+            return -1;
+        }
+        if self.0.origin.is_none() {
+            self.0.values.track();
+        }
+        self.0
+            .rows
+            .borrow()
+            .iter()
+            .enumerate()
+            .filter_map(|(index, row)| {
+                let value = field(row.value);
+                value.is_finite().then_some((index, (value - target).abs()))
+            })
+            .min_by(|left, right| left.1.total_cmp(&right.1))
+            .map_or(-1, |(index, _)| index as i64)
+    }
+
+    /// Find the first row matching a projection.
+    #[doc(hidden)]
+    pub fn first_index(&self, field: impl Fn(&T) -> bool) -> i64 {
+        if self.0.origin.is_some() {
+            return self
+                .0
+                .rows
+                .borrow()
+                .iter()
+                .position(|row| field(row.value))
+                .map_or(-1, |index| index as i64);
+        }
+        (0..self.len())
+            .find(|&index| self.project_row(index, &field).unwrap_or(false))
+            .map_or(-1, |index| index as i64)
+    }
+
     pub fn snapshot(&self) -> Vec<T> {
         self.0.values.track();
         self.snapshot_untracked()
@@ -987,7 +1306,7 @@ impl<T: Clone> VecModel<T> {
     pub fn snapshot_untracked(&self) -> Vec<T> {
         let rows = self.0.rows.borrow();
         crate::update_profile::model_work(0, rows.len());
-        rows.iter().map(|entry| (*entry.value).clone()).collect()
+        rows.iter().map(|entry| entry.value.clone()).collect()
     }
 
     /// Transfer an owned model's rows at a by-value boundary. A shared model
@@ -995,12 +1314,12 @@ impl<T: Clone> VecModel<T> {
     #[doc(hidden)]
     pub fn into_snapshot(self) -> Vec<T> {
         match Rc::try_unwrap(self.0) {
-            Ok(data) => data
-                .rows
-                .into_inner()
-                .into_iter()
-                .map(Entry::into_value)
-                .collect(),
+            Ok(data) => match data.rows.into_inner() {
+                ModelRows::Entries(rows) => rows.into_iter().map(Entry::into_value).collect(),
+                ModelRows::Packed(rows) => (0..rows.bytes.len())
+                    .filter_map(|i| rows.row(i).map(|row| row.value.clone()))
+                    .collect(),
+            },
             Err(data) => Self(data).snapshot(),
         }
     }
@@ -1008,9 +1327,12 @@ impl<T: Clone> VecModel<T> {
     /// Consume temporary rows without observing their lifetime as a dependency.
     /// Shared models keep the same tracked reads as ordinary row iteration.
     pub(crate) fn into_rows(self, limit: usize) -> impl Iterator<Item = Option<T>> {
-        let (owned, shared) = match Rc::try_unwrap(self.0) {
-            Ok(data) => (Some(data.rows.into_inner()), None),
-            Err(data) => (None, Some(Self(data))),
+        let (owned, packed, shared) = match Rc::try_unwrap(self.0) {
+            Ok(data) => match data.rows.into_inner() {
+                ModelRows::Entries(rows) => (Some(rows), None, None),
+                ModelRows::Packed(rows) => (None, Some(rows), None),
+            },
+            Err(data) => (None, None, Some(Self(data))),
         };
         let len = shared.as_ref().map_or(0, |model| model.len().min(limit));
         owned
@@ -1018,6 +1340,10 @@ impl<T: Clone> VecModel<T> {
             .flatten()
             .take(limit)
             .map(|row| Some(row.into_value()))
+            .chain(packed.into_iter().flat_map(move |rows| {
+                (0..rows.bytes.len().min(limit))
+                    .map(move |index| rows.row(index).map(|row| row.value.clone()))
+            }))
             .chain((0..len).map(move |index| shared.as_ref()?.row(index)))
     }
 }
@@ -1101,7 +1427,7 @@ impl<T: PartialEq> VecModel<T> {
             else {
                 return false;
             };
-            update(&entry.value)
+            update(entry.value)
         };
         next.is_some_and(|value| self.set_row(index, value))
     }
@@ -1115,10 +1441,7 @@ impl<T: PartialEq> VecModel<T> {
         let mut retired = Vec::new();
         let changed = {
             let mut rows = self.0.rows.borrow_mut();
-            let Some(current) = rows.get_mut(index) else {
-                return false;
-            };
-            self.swap_row(index, current, &mut value, &mut retired)
+            self.swap_row(index, &mut rows, &mut value, &mut retired)
         };
         if changed {
             self.values_changed();
@@ -1141,10 +1464,18 @@ impl<T: PartialEq> VecModel<T> {
         if values.iter().any(|(index, _)| *index >= rows.len()) {
             return false;
         }
+        if let ModelRows::Packed(packed) = &mut *rows
+            && values
+                .iter()
+                .any(|(index, value)| packed.needs_byte_write(*index, value))
+            && packed.make_writable().is_none()
+        {
+            return false;
+        }
         let mut changed = false;
         let mut retired = Vec::new();
         for (index, value) in &mut values {
-            changed |= self.swap_row(*index, &mut rows[*index], value, &mut retired);
+            changed |= self.swap_row(*index, &mut rows, value, &mut retired);
         }
         drop(rows);
         if changed {
@@ -1156,35 +1487,60 @@ impl<T: PartialEq> VecModel<T> {
     fn swap_row(
         &self,
         index: usize,
-        entry: &mut Entry<T>,
+        rows: &mut ModelRows<T>,
         next: &mut T,
         retired: &mut Vec<Rc<T>>,
     ) -> bool {
-        let RowValue::Owned(value) = &mut entry.value else {
-            return false;
-        };
-        if value == next {
-            return false;
-        }
-        self.0.projections.borrow_mut().retain(|projection| {
-            let Some(signal) = projection.signal.upgrade() else {
-                return false;
-            };
-            if index < projection.limit && (projection.changed)(index, value, next) {
-                signal.notify();
+        let row = match rows {
+            ModelRows::Entries(rows) => {
+                let Some(entry) = rows.get_mut(index) else {
+                    return false;
+                };
+                let RowValue::Owned(value) = &mut entry.value else {
+                    return false;
+                };
+                if value == next {
+                    return false;
+                }
+                self.notify_projected_change(index, value, next);
+                std::mem::swap(value, next);
+                retired.extend(entry.projection.take());
+                ModelRow {
+                    id: entry.id,
+                    value,
+                }
             }
-            true
-        });
-        std::mem::swap(value, next);
-        retired.extend(entry.projection.take());
+            ModelRows::Packed(rows) => {
+                if !rows.prepare_swap(index, next) {
+                    return false;
+                }
+                let Some(row) = rows.row(index) else {
+                    return false;
+                };
+                self.notify_projected_change(index, row.value, next);
+                rows.swap_prepared(index, next)
+            }
+        };
         for column in self.0.text_columns.borrow_mut().values_mut() {
-            column.update(index, &entry.value);
+            column.update(index, row.value);
         }
-        self.row_changed(entry.id, Some(&entry.value));
+        self.row_changed(row.id, Some(row.value));
         if let Some(signal) = self.0.row_signals.borrow().positions.signals.get(&index) {
             signal.notify();
         }
         true
+    }
+
+    fn notify_projected_change(&self, index: usize, before: &T, after: &T) {
+        self.0.projections.borrow_mut().retain(|projection| {
+            let Some(signal) = projection.signal.upgrade() else {
+                return false;
+            };
+            if index < projection.limit && (projection.changed)(index, before, after) {
+                signal.notify();
+            }
+            true
+        });
     }
 
     /// Compare the current values, independently of handle identity.
@@ -1209,12 +1565,12 @@ impl<T: PartialEq> VecModel<T> {
         }
         track(self);
         track(other);
-        self.0.rows.borrow().iter().map(|row| &*row.value).eq(other
+        self.0.rows.borrow().iter().map(|row| row.value).eq(other
             .0
             .rows
             .borrow()
             .iter()
-            .map(|row| &*row.value))
+            .map(|row| row.value))
     }
 }
 

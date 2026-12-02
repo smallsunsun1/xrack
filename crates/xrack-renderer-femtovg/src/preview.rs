@@ -2613,8 +2613,14 @@ impl PreviewScene {
         self.advance_at(renderer, Instant::now());
     }
 
+    /// Bind Canvas queries to the component targeted by a preview event.
     #[doc(hidden)]
+    pub fn canvas_callback_scope(&self, renderer: &mut Renderer) -> crate::CanvasCallbackScope {
+        renderer.canvas_callback_scope(self.component.render_shared())
+    }
+
     pub fn advance_at(&mut self, renderer: &mut Renderer, now: Instant) {
+        let _canvas = self.canvas_callback_scope(renderer);
         self.sampled_at = now.duration_since(self.clock);
         self.input.expire_password_echo(now);
         self.image_playback.advance(now);
@@ -2692,6 +2698,8 @@ impl PreviewScene {
         snapshot.write_png(&mut self.png)?;
         self.input
             .set_painted_combo_completion(renderer.take_painted_combo_completion());
+        let _canvas = renderer.canvas_callback_scope(scene.clone());
+        self.renderer_needs_redraw |= renderer.finish_canvas_frame(scene, layout);
         self.loader_redraw |= xrack_runtime::finish_loader_frame(scene);
         Ok(&self.png)
     }
@@ -2914,11 +2922,15 @@ impl PreviewScene {
     }
 
     fn prepare_snapshot(&mut self, renderer: &mut Renderer, animated: bool) {
+        let _canvas = self.canvas_callback_scope(renderer);
         xrack_runtime::poll_mesh_loaders();
         self.loader_redraw = false;
         let _scroll = self.scroll.enter();
         let _focus = self.focus.enter();
         let mut prepared = self.settle_frame(renderer, animated);
+        if renderer.prepare_canvas_frame(prepared.parts().0) {
+            prepared = self.settle_frame(renderer, animated);
+        }
         let (mut scene, mut layout) = prepared.parts();
         if self
             .input

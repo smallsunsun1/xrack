@@ -760,7 +760,7 @@ iOS 会把 `visible` 为真的纯文本 `Tooltip` 提供给 VoiceOver，作为�
 
 Android 导航示例的 **Open images** 通过设备截图核对 PNG 图集的裁剪和尺寸适配，以及 GIF 首末帧和完成回调。设备回归目标为 `//examples/android:images_ui_test`。[Android 示例](../examples/android/README.md#图像和-gif-回归)
 
-`Path` 的 `commands` 接受 SVG 路径字符串，包括相对坐标、直线、曲线、弧线和闭合。可以用 `fill`、`stroke`、`stroke-width` 设置外观，用 `viewbox-x`、`viewbox-y`、`viewbox-width`、`viewbox-height` 和 `fit` 控制适配。默认以非零环绕规则填充并使用 `contain`。
+`Path` 的 `commands` 接受 SVG 路径字符串，包括相对坐标、直线、曲线、弧线和闭合。可以用 `fill`、`stroke`、`stroke-width` 设置外观，用 `viewbox-x`、`viewbox-y`、`viewbox-width`、`viewbox-height` 和 `fit` 控制适配。默认以非零环绕规则填充并使用 `contain`。 可选的 `fill-even-odd` 使用奇偶填充规则。描边可配置 `stroke-line-cap`、`stroke-line-join`、`stroke-miter-limit`、`stroke-dashes` 和 `stroke-dash-offset`。虚线数组使用非负的整数逻辑像素，至少有一个正值。
 
 生成的 Rust API：
 
@@ -772,6 +772,31 @@ ui.invoke_increment(2);
 ui.dispatch("add", "clicked");
 let scene = ui.render();
 ```
+
+### 3D 图表
+
+`charts3d.xr` 在 `SceneView3D` 上提供 `Bars3D`、`Scatter3D` 和 `Surface3D`。将 `charts3d.xr` 和 `camera3d.xr` 一起放入工程的 UI 目录，从 `.xr` 按相对路径导入。Bazel 工程在 `xr_ui_library.sources` 中声明两个模块。
+
+```xr
+import { Bars3D, ChartAxis3D, ChartPoint3D, ChartSeries3D } from "charts3d.xr";
+
+Bars3D {
+    width: 440px; height: 300px;
+    x-axis: ChartAxis3D { title: "季度", minimum: 0, maximum: 0, segments: 0, labels: ["Q1", "Q2"] };
+    y-axis: ChartAxis3D { title: "差额", minimum: -3, maximum: 8, segments: 4, labels: [] };
+    series: [ChartSeries3D { id: "sales", name: "销售", color: #57ceb2, points: [
+        ChartPoint3D { id: "q1", x: 0, y: 6, z: 0, label: "第一季度" },
+        ChartPoint3D { id: "q2", x: 1, y: -2, z: 0, label: "第二季度" },
+    ] }];
+}
+```
+
+- `Bars3D.series` 与 `Scatter3D.series` 接收 `[ChartSeries3D]`。点坐标由 `ChartPoint3D.x/y/z` 提供。柱状图沿 X 按系列分组，Y 轴以可见的零基准为起点，支持负值。散点可以配置 `marker-size` 和 `marker-mesh`。`series <- root.data` 响应属性和模型编辑。
+- 三轴用 `x-axis`、`y-axis`、`z-axis` 配置标题、范围和网格标签。有效的 `minimum < maximum` 指定范围，否则按数据自动取值。`labels` 为类目轴标签，从 0 开始对应各个类目。数值轴用 `segments` 设置段数。`show-axes`、`show-grid` 和 `axis-color` 控制视觉样式。
+- `Surface3D.series` 接收 `[SurfaceSeries3D]`。每个系列给出 `columns` 和 `[SurfacePoint3D]`，样本 `position` 按行优先排列，列沿 X 增加、行沿 Z 增加，Y 为高度。至少两行两列，形状完整时自动生成索引三角形。`wireframe` 可查看网格。曲面采用样本的世界坐标比例。
+- 默认支持拖动绕视、滚轮或捏合缩放和点击拾取。`point-picked(series-id: string, series-name: string, point: ChartPoint3D)` 返回柱或散点的原始数据。`surface-picked(series-id: string, series-name: string, hit: hit3d)` 返回曲面的命中位置。通用 `picked(hit: hit3d)` 也会报告空白处点击，可用来清空详情面板。
+- `selected-id` 控制高亮，`Chart3D.item-id(series-id, point-id)` 与 `Chart3D.surface-id(series-id)` 构造对应 ID。系列 ID 在图表内唯一，点 ID 在所属系列内唯一。`show-legend` 控制系列图例。可从回调调用 `select-at(point: point2d)`，或调用 `reset-camera()` 恢复默认角度和距离。
+- Rust AOT 和解释器走同一套模型与拾取。运行 `bazel run //examples/charts:charts3d`，或在 VS Code 实时预览 [3D 图表图库](../examples/charts/charts3d.xr)。
 
 ### CustomItem
 
@@ -820,6 +845,332 @@ let _meter = register_custom_item_factory("level-meter", || LevelMeter)?;
 
 运行 `bazel run //examples/layout:layout -- --native-item` 体验 Rust 注册的原生控件，点击或使用键盘调整读数。
 
+### PDF 预览
+
+`xrack::pdf::PdfDocument` 可以从路径或字节打开 PDF。一个文档可反复查询页数和尺寸，渲染任意一页。`page_size(index)` 返回考虑原始页面旋转后的 PDF 点数。`render_page(index, [width, height])` 返回指定像素尺寸的 RGBA 图像，`render_image()` 返回可以交给普通 `Image` 的值。页号从 0 开始。加密文档可通过 `from_bytes_with_password()` 打开。`page_text()` 提供解码后的文字、字节范围及对应的页面坐标，`outline()` 和 `page_links()` 提供目录及页内链接数据。
+
+从 `ui/pdf.xr` 导入 `PdfView`。将 `document-id` 和 `page-count` 接到宿主的文档状态，每次更换文档时使用新的 `document-id`。`page-index` 和 `zoom` 可双向绑定。`previous-page()` 和 `next-page()` 切换页面，缩放范围为 0.25 到 4 倍。放大后可以滚动查看页面。
+
+当前页或缩放变化时，`page-requested(document, page, zoom)` 会通知宿主。应用可以在后台打开和栅格化 PDF，再交回 `accept-page(document, page, zoom, width, height, image, error)`。其中 `width` 和 `height` 是缩放前的页面尺寸，按 `1` PDF 点对应 `1px` 传入。控件只接受当前文档、页号和缩放对应的结果。`rendering` 和 `render-error` 可绑定到加载指示器和错误提示。
+
+原生应用可用 `PdfSession` 打开 PDF 并接收后台结果。`set_pages()` 和 `set_tiles()` 分别提交整页或区域请求，每次替换当前请求集合。工作线程在交付前检查请求是否仍然有效，界面收到后按文档、页号、像素尺寸和区域再次核对。整页和瓦片共用 64 MiB 的 RGBA 像素缓存。`search()` 逐页查找解码出的文字，在可见页渲染请求之间推进。结果从工作线程交付，应用可以用 `upgrade_in_event_loop()` 更新界面。
+
+`PdfMultiPageView` 提供连续滚动视口。宿主用 `PdfPageLayout` 从实际页面尺寸计算文档范围和可见页。可以用 `set-page()` 交付整页图片，或传入空图片保留纸面及指针区域，再用 `set-tile(key, x, y, width, height, bitmap)` 提交局部图像。`x`、`y`、`width` 和 `height` 是瓦片在文档中的逻辑位置和尺寸。将 `PdfDocument::render_tile_image()` 的结果传给 `bitmap`，相邻瓦片的插值会使用各自保留的邻边像素。离开视口可用 `remove-tile(key)` 移除图像。搜索结果通过 `set-highlight()` 高亮，并用 `scroll-to()` 移到命中位置。
+
+`PdfDocument::render_region_image(index, page_pixels, [x, y, width, height])` 按完整页面的目标像素尺寸计算比例，并直接栅格化指定的左上角像素区域。连续阅读示例默认按 1024 × 1024 设备像素划分瓦片，小页面保留在一张图内。原生示例接受 `XRACK_PDF_TILE_EDGE=512`、`768` 或 `1024`，可用同一份文档对照首块、整屏和回滚性能。与视口相交的瓦片优先请求，邻接边各多采样 1 个像素。页面按逻辑尺寸布局，链接和文字选区使用同一套页内坐标。缩放或设备倍率变化时，每块新瓦片就绪后替换自己覆盖的区域。其余区域继续用旧倍率的瓦片。裁下的旧瓦片片段共享原图和 GPU 纹理，渲染失败的区域继续显示可用的旧图。单页 `PdfView` 仍通过 `render_image()` 接收长边不超过 4096 像素的整页预览。
+
+后台会为视口中新出现的区域先返回一块清晰瓦片，再合并同页、同倍率且能填满矩形的相邻缺失瓦片。每组最多四块，合并区域最多 2050 × 2050 像素的面积。同批瓦片以独立采样窗口共享像素存储和 GPU 纹理。CPU 缓存按底层存储计费，同一存储上的瓦片一起淘汰。原生查看器按靠近视口中心及滚动方向的顺序请求，界面每次最多合并两批结果。PDF 瓦片离开画面后有独立的 32 MiB GPU 纹理预算，最多保留 24 个渲染帧。搜索和选字共享最多 512 页、16 MiB 的文本缓存，打开其他文档时会清空。
+
+查看器通过 `set_tiles_with_prefetch()` 沿移动方向预取最多两块未进入视口的瓦片。后台连续空闲约 12 ms 后才会预取，仅填充现有的 64 MiB 像素缓存，且不会驱逐视口正在请求的图块。下一次视口变化会替换尚未开始的预取。后台的 Hayro 缓存会在同页的连续栅格化之间复用，切页时重建，同一页最多复用 24 次栅格化。
+
+连续两次可见请求变化相隔不到 80 ms 时，后台临时把合批上限降到两块，推迟预取，并优先交付新视口的第一块。已经开始的 Hayro 调用结束后才会检查新请求，过期结果不进入像素缓存。UI 按页归并同批结果，只对旧图做一次裁切。整批已经覆盖可见区域时直接替换。
+
+原生查看器用 `open_deferred_outline()` 先交付页尺寸，再把目录交给后台处理。第一批可见页面的渲染结果先交付，目录返回时才启用目录按钮。使用 `XRACK_PROFILE_PDF=1` 可记录 PDF 文件读取、页面解析、尺寸收集、排队、栅格化、界面提交和纹理上传调用的时间。上传日志记录 CPU 调用耗时和字节数。栅格化日志分别记录 Hayro 解释与命令生成、Vello 像素绘制和 Alpha 转换。macOS 实窗诊断可同时设置 `XRACK_PROFILE_PRESENT=1` 和 `XRACK_PROFILE_GPU_PRESENT=1`。探针在绘制后从窗口纹理拷贝一个像素，用同一帧编号异步记录 GPU 依赖完成和实际呈现。
+
+原生示例默认即时提交。设置 `XRACK_PDF_FRAME_COALESCE=1` 可试用按显示节拍提交，设为 `0` 做即时提交对照。启用时，首块可见瓦片立即交付，后续已到达的瓦片在帧回调里一起更新，过期请求会在视口更新时清掉。帧回调执行时宿主已经取得当前 drawable，当前帧直接包含这些更新，动画仍在运行或回调产生待处理状态时会继续安排下一帧。
+
+macOS 的 Metal 窗口接受 `XRACK_METAL_FRAME_LATENCY=1` 或 `2`，可对照两张和三张 drawable。设置 `XRACK_PROFILE_GPU_PRESENT=1` 会记录取 drawable 的 CPU 耗时；再打开 `XRACK_PROFILE_PRESENT=1`，可对应同一诊断帧的 GPU 完成和实际呈现时间。
+
+查看器的目录和链接使用 `PdfSession` 交付的文档大纲与页面链接数据。`PdfDestination::Location` 保留内部链接显式指定的页内坐标和缩放，并转换旋转后的页面坐标。示例在跳转前记录阅读位置，点击「返回」恢复原滚动位置和缩放。桌面示例将 HTTP 和 HTTPS 外链交给系统默认浏览器处理。
+
+启用 `PdfMultiPageView.interactive` 后，`page-pointer(page, event)` 提供页内指针事件。桌面示例按需提取选区涉及的页文本，可以跨可见页拖选文字，并用「复制所选文字」写入系统剪贴板。选区可用 `clear-selection()` 和 `add-selection()` 绘制。使用 `set-selection-box(key, x, y, width, height)` 和 `remove-selection-box(key)` 可按键更新单个高亮框。查看器只更新变化的可见高亮，拖选结束或复制时组装全文。搜索高亮独立更新。搜索和选字依赖文档中可解码的文本。
+
+运行 `bazel run //examples/pdf_viewer:pdf_viewer` 打开内置的两页样例。样例包含目录、页内跳转和外链。也可以通过文件对话框打开自己的 PDF，或在命令后传入 `-- /path/to/file.pdf`。[PDF 查看器的 .xr 与 Rust 示例](../examples/pdf_viewer)
+
+### Canvas 和统计图表
+
+`canvas.xr` 和 `charts.xr` 随 `xrack` Cargo crate 和 Python wheel 分发。应用可以把安装包里的源文件放进项目，再用相对路径导入。Bazel 工程在 `xr_ui_library.sources` 中声明对应模块。两个模块复用普通 2D 控件和路径绘制，可用于解释器预览和 AOT 应用。 [Cargo 接入](cargo.md#在-cargo-项目中使用图表和-canvas) · [Python 接入](../bindings/python/README.md#charts-and-canvas)
+
+`Canvas` 用 `canvas-width`、`canvas-height` 指定首选尺寸。使用锚点或布局容器时，视口跟随布局确定的实际尺寸。绘制坐标以画布左上角为原点。按 `commands` 顺序合成矩形、椭圆、直线、SVG 路径和文字。用 `Canvas2D` 生成类型化的 `CanvasCommand`。将命令列表绑定到输入状态可自动更新画面，也可用 `:` 初始化可写命令列表，在 .xr 回调中调用 `draw(command)` 追加或用 `clear()` 清空。
+
+```xr
+import { Canvas, Canvas2D } from "canvas.xr";
+
+Canvas {
+    canvas-width: 260px;
+    canvas-height: 100px;
+    commands: [
+        Canvas2D.rectangle(8px, 8px, 90px, 48px, #93c5fd),
+        Canvas2D.line(110px, 50px, 170px, 12px, #0d9488, 3px),
+        Canvas2D.text(8px, 64px, "局部坐标", #334155, 14px),
+    ];
+}
+```
+
+#### Canvas 绘制状态和图像
+
+Canvas 可以直接包含普通子组件，例如接收点击的 `TouchArea`。子组件按普通布局和输入规则工作，默认绘制在画布内容上方。像素读回、导出和 `output-texture` 只包含画布绘制内容。
+
+封装 Canvas 时，可以用 `in-out property <[CanvasCommand]> drawing <-> root.commands` 给命令列表声明别名。实例上的 `drawing <- expr` 会持续更新底层 Canvas，即使实例带有子组件。绑定期间通过别名写入也会被编译器拒绝。
+
+在 `VerticalLayout` 等普通容器、`ListView` 或 `GridView` 中可以用 `for row[index] in model: Canvas { ... }` 创建多个画布。每行保留独立的绘制状态和子组件。封装组件的默认子组件和命名插槽都能读取行变量、行下标以及调用方命名元素的属性。事件处理器可以更新调用方属性或调用其回调。重排时，Canvas 和子组件的状态随模型行一起移动。在 `HorizontalLayout` 等布局中，未指定位置的 Canvas 重复项与同级普通子组件一起参与布局，间距由父布局分配。 重复项和普通同级组件重叠时，共用父项的 `z` 顺序。显式指定 `x` 或 `y` 的重复项也按各自的 `z` 绘制。点击按同一顺序从上方的组件开始命中。
+
+在这类模板中，子组件可以用 `<->` 连接调用方的可写属性或可写模型的行字段。连接行字段时，写入跟随原来的模型行，重排后也适用。
+
+`commands <- root.draw-list` 在添加子组件后仍会跟随父侧的命令列表。`replace()` 会替换整个列表，需要用 `commands: ...` 初始化可写存储。`clear()` 清空当前命令模型。
+
+形状的填充和描边可以传入 `brush`，包括纯色和框架提供的线性、径向渐变。用 `rounded-rectangle` 绘制圆角矩形。用 `move-to`、`line-to`、`quadratic-to`、`bezier-to`、`arc-to` 和 `close-path` 拼接类型化路径片段，再交给 `Canvas2D.path`。用 `stroke-style` 配置线帽、连接和斜接限制，`dashed` 配置虚线，`even-odd` 切换填充规则。
+
+`dashed-lengths(command, [Canvas2D.dash(1.5px), Canvas2D.dash(2.5px)], offset)` 接收小数长度。段长和偏移都用逻辑像素。奇数段的序列会重复一次再循环。
+
+`Canvas2D.arc(x, y, radius, start, end, clockwise)` 以圆心和角度生成圆弧，可画整圆。角度以向右的射线为零度，按顺时针方向增加。`append-arc` 先把当前路径连到圆弧起点。`tangent-arc-to(current, corner, end, radius)` 在两段线之间生成相切圆角，`current`、`corner` 和 `end` 使用 `Point2D.new` 构造。
+
+`rect-path` 生成矩形子路径，`rounded-rect-path` 可分别设置水平和垂直圆角半径。`stroke-rect` 以矩形边为中心描边。
+
+`Canvas2D.image(source, x, y, width, height)` 把 `image` 值绘制到目标区域，`image-region` 按源像素裁剪，`image-sampling` 选择图像采样。用 `transformed`、`with-opacity` 和 `clipped` 为命令设置仿射变换、透明度和画布局部矩形裁剪。边框圆角和背景可通过 `canvas-border-radius`、`canvas-background` 设置。
+
+在一个 Canvas 上声明 `output-texture: "preview"`，在另一个 Canvas 用 `Canvas2D.texture("preview", x, y, width, height)` 可以实时绘制它的 GPU 纹理。读回与导出会采样该纹理。依赖实时纹理的瓦片在窗口的共享渲染阶段更新，其他瓦片可继续在后台绘制和复用。`Canvas2D.image-data(pixels, x, y, width, height)` 使用 `request-image-data` 返回的快照作为图片，可进行裁剪、缩放、变换和混合。
+
+在回调里，可用 `save()`、`restore()` 管理当前状态。平移、旋转、缩放、透明度和裁剪会应用到后续的 `draw()`，并随该命令存入列表。`clip-rect` 和 `clip-path` 使用固定的画布坐标。`clip-local-rect` 和 `clip-local-path` 在设置裁剪时应用当前变换，之后的变换只影响后续绘图。旋转矩形保留四条边。多次裁剪取交集。声明式列表和 `replace(commands)` 使用命令自身的样式。用 `reset-state()` 重置状态栈。
+
+```xr
+clicked => {
+    drawing.save();
+    drawing.translate(20px, 12px);
+    drawing.set-opacity(0.7);
+    drawing.draw(Canvas2D.image(root.atlas, 0px, 0px, 72px, 64px));
+    drawing.restore();
+}
+```
+
+用 `shear(horizontal, vertical)` 叠加水平或竖直错切。也可以用 `Transform2D.matrix(a, b, c, d, x, y)` 构造任意二维仿射矩阵，再传给 `set-transform` 或 `transform-by`。
+
+只读属性 `available` 表示 Canvas 的绘制上下文已就绪。初始值为 `false`，窗口或预览准备好渲染器后变为 `true`，并调用一次 `available-changed()`。隐藏、零尺寸和后续调整大小都保留该状态。可在回调中提交绘制、读取像素或登记动画帧。
+
+Canvas 首次进入绘制帧时会为有效视口调用绘制回调，视口尺寸变化也会触发。显式固定视口宽高时，改变可见 Canvas 控件的布局尺寸仍会请求重绘当前视口。移动视口会处理已经登记的脏区域，只有偏移变化时会沿用画布里已有的绘制内容。`request-paint()` 将当前视口加入待重绘区域。`request-paint-region(x, y, width, height)` 在内容坐标中登记区域，交付前的请求合并成一个包围矩形。普通 Canvas 的回调接收按 Qt 规则取整后的矩形，包括超出视口的部分。零尺寸 Canvas 也能交付显式请求。绘制帧先调用 `paint-region(region, elapsed-seconds, delta-seconds)`，再调用 `paint(elapsed-seconds, delta-seconds)`。`cancel-paint()` 清掉待处理的显式请求。Canvas 或其祖先隐藏时，初次绘制和显式重绘请求仍能更新画布内容，可在回调中同步读取结果。开启 `animating` 可以每帧更新可见区域，隐藏期间暂停连续重绘。动画可用 `replace` 或更新既有命令来维持固定的命令数量。
+
+用 `tile-width` 和 `tile-height` 分别设置瓦片的逻辑宽高。任意一轴省略或设为 0 时，该轴取 `tile-size` 的值，两个方向都至少为 1px 时启用瓦片。指定内容尺寸的瓦片 Canvas 在交付时按当前视口裁剪区域，再对齐到内容坐标中的整块瓦片。边缘瓦片可能延伸到视口之外，完全越界会交付空矩形。屏幕输出始终按可见视口裁剪。 虚拟 Canvas 在 `paint-region` 或 `paint` 中追加的绘制命令只更新命中的瓦片和本次进入视口的新瓦片。即使一条命令跨过瓦片边界，其他瓦片仍保留原内容。瓦片完全滚出时，画布释放绘制回调写入该瓦片的内容。滚回时，这些内容等到下一次绘制才会重新出现。未显式指定瓦片时，绘制按视口尺寸划分瓦片。直接设置 `commands` 或调用 `replace()` 仍用于替换整张画布的命令列表。
+
+`request-animation-frame(tag)` 返回进程内唯一的句柄，动画回调通过 `animation-frame(handle, tag, elapsed-seconds, delta-seconds)` 交付。隐藏期间保留待执行的请求。`cancel-animation-frame(handle)` 可以取消当前 Canvas 队列中的回调。已经进入当前批次的回调按原顺序执行。只读的 `animation-timestamp-millis` 是当前批次开始时距 Unix 纪元的毫秒数。同批次的回调读到相同时间戳，首次交付前值为 0。
+
+动画回调优先于同一批次的绘制回调，待重绘区域会保留到 Canvas 再次获得调度。新的重绘请求会合并已有区域。动画回调内部请求重绘时，框架可以在当前窗口提交前继续处理这次绘制。仅登记下一个动画回调时，会安排后续帧。命令变化、实时纹理源更新和显式重绘的画面提交后都会触发 `painted()`。 隐藏 Canvas 的绘制回调提交的内容在离屏 GPU 栅格化完成后也会触发 `painted()`，不参与窗口合成。
+
+#### 持续绘图样式
+
+`fill()`、`stroke()`、`fill-rect()`、`stroke-rect()`、`fill-text()` 和 `stroke-text()` 使用当前绘图样式。默认用黑色填充和描边，线宽为 1px，无虚线，字体为 10px sans-serif。默认文本按起始边和字母基线定位。
+
+```xr
+drawing.set-fill-style(#2563eb);
+drawing.fill-rect(8px, 8px, 40px, 24px);
+drawing.save();
+drawing.set-fill-style(#ef4444);
+drawing.fill-rect(56px, 8px, 40px, 24px);
+drawing.restore();
+drawing.fill-rect(104px, 8px, 40px, 24px);
+```
+
+- `set-fill-style(brush)` 和 `set-stroke-style(brush)` 接收颜色或画刷。用 `set-fill-paint` 和 `set-stroke-paint` 应用 `Canvas2D.linear-paint` 等按画布坐标定义的画刷或图案。
+- 用 `set-line-width`、`set-line-cap`、`set-line-join` 和 `set-miter-limit` 设置线型。用 `set-line-dash([Canvas2D.dash-factor(4), Canvas2D.dash-factor(2)])` 和 `set-line-dash-offset` 设置虚线。数值以当前线宽为单位，线宽为 2px 时，倍率 4 对应 8px。奇数长度的列表会重复一遍。传入的列表和 `get-line-dash()` 返回的列表都可独立修改。
+- 用 `set-font`、`set-text-align`、`set-text-baseline` 和 `set-shadow(color, blur, x, y)` 配置文字与阴影。只读的 `drawing-style` 可查询当前值，也可把 `drawing-style.font` 传给文字测量。 `Font.family` 可以使用逗号分隔的列表，例如 `"未安装的字体, XRack Demo, sans-serif"`。Canvas 会按顺序尝试可用字体，并为各字素选择支持它的字体。测量、填充、描边和转路径使用相同的顺序。 用 `set-small-caps(true)` 启用小型大写字母。小写字母按缩小的大写字形排版，原有大写字母保持字号。测量、绘制和转路径沿用同一套字形布局，`save()` 和 `restore()` 保存恢复该选项。 `set-font-style(CanvasFontStyle::Oblique)` 选择倾斜字形，也可以选 `Normal` 或 `Italic`。`set-font()` 根据 `Font.italic` 恢复常规或斜体设置。倾斜字形优先由字体提供，直立字体可沿基线合成倾斜。单条文字命令用 `Canvas2D.with-font-style(command, style)` 设置。也可用 `Canvas2D.small-caps(command)` 配置单条文字命令，或在 `CanvasText.width(text, font, true)` 和 `CanvasText.outline(text, font, true)` 中显式启用。
+- `set-fill-rule(CanvasFillRule::EvenOdd)` 设置偶奇填充规则，影响 `fill()`、`clip-current()` 和 `contains-point(x, y)`。默认规则是 `NonZero`。
+- `contains-point()` 按绘制时的画布坐标命中二次和三次 Bézier 曲线。命中测试包含曲线边界，并按当前填充规则处理重叠轮廓。
+
+`save()` 和 `restore()` 保存与恢复样式及变换、裁剪、透明度和混合模式。每次绘制时，样式随命令一起记录。用 `draw-with-stroke(command)` 可以把当前描边应用到自建命令。直接调用 `draw(command)` 时，命令使用自己的画刷、线型、字体和阴影。用 `reset-state()` 可恢复默认样式并清空状态栈。
+
+`antialiasing` 默认开启。设置 `antialiasing: false` 可以用整像素覆盖绘制图形、文字轮廓和路径裁剪。切换时重新栅格化保留的绘图命令。同步读回使用当前设置，异步像素读取和导出沿用请求时的设置。位图内部的采样方式仍由 `set-image-sampling()` 控制。
+
+#### 当前路径
+
+`begin-path()` 开始一条新路径。用 `move-to`、`line-to`、`quadratic-to`、`bezier-to`、`arc`、`arc-to`、`rect`、`rounded-rect`、`ellipse` 和 `close-path` 构建。圆弧角度沿用 XRack 的度数。用 `append-path(svg)` 加入 SVG 子路径，也可以加入 `request-text-path` 返回的文字轮廓。 `ellipse()` 接受负宽高，路径绕向随轴反转。单轴尺寸为零时可描边成线段，两轴为零时将当前点移到指定原点。
+
+已加入的线段固定在画布坐标中。改变变换后，接着加入的线段使用新的坐标系，可以跨 `save()` 和 `restore()` 连续构建同一条路径。
+
+```xr
+drawing.begin-path();
+drawing.move-to(2px, 2px);
+drawing.line-to(10px, 2px);
+drawing.save();
+drawing.translate(10px, 0px);
+drawing.line-to(10px, 10px);
+drawing.restore();
+drawing.close-path();
+drawing.fill-path(#ff0000, false);
+```
+
+`fill-path(brush, even-odd)`、`stroke-path(brush, width)` 和 `clip-current-path(even-odd)` 使用当前路径。`is-point-in-current-path(x, y, even-odd)` 在画布坐标中命中测试。`current-path` 返回画布坐标中的 SVG 路径，便于保存或复用。`reset()` 清除当前路径和状态栈，恢复默认绘图状态。对于虚拟画布，它从画布坐标原点擦除一个视口大小的矩形，绘制回调中仍受本次重绘的瓦片范围约束。用 `clear()` 清空整个命令列表。
+
+#### 擦除、混合和虚拟视口
+
+- `Canvas2D.with-blend(command, CanvasBlend::Multiply)` 为单条命令设置混合模式。`set-blend()` 设置后续 `draw()` 的默认模式，由 `save()` 和 `restore()` 一起保存和恢复。混合发生在 Canvas 自己的透明图层。`Copy`、`SourceIn`、`SourceOut`、`DestinationIn` 和 `DestinationAtop` 按图形覆盖区域合成，阴影在自己的绘制区域合成。抗锯齿边缘按覆盖率保留底色。常见纯色绘制直接使用 GPU 混合。复杂画刷使用局部纹理分别保存图形覆盖率和源颜色，并在需要时采样绘制前的目标。`clear-rect()` 把指定区域擦成透明，受当前变换和裁剪影响。矩形的负宽高从给定起点向左或向上延伸，可直接用于反向拖拽。
+- `Canvas2D.clipped-path(command, path, even-odd)` 和 `clip-path(path, even-odd)` 使用画布坐标中的 SVG 路径进行裁剪。多次设置状态裁剪取交集。`Canvas2D.is-point-in-path(path, x, y, even-odd)` 可以测试路径填充区，包括偶奇规则或非零绕数规则形成的孔。`Canvas2D.with-shadow(command, color, blur, x, y)` 设置绘图命令的阴影。阴影根据画刷或图像的源 Alpha 生成。偏移和模糊随绘图变换和设备倍率计算。
+- `content-width`、`content-height` 设置逻辑内容尺寸，默认跟随组件布局尺寸。虚拟画布通过 `view-x`、`view-y` 移动可见窗口，支持负坐标和超过内容尺寸的原点。视口部分超出内容时，外侧可见 Canvas 背景或下方内容。视口完全移出内容后，窗口和同步视口读回沿用上一次有效绘制，越界期间的绘制请求不触发 `painted()`。在越界时调整视口尺寸，屏幕会缩放保留的位图。`smooth` 默认开启线性采样，设为 `false` 可切换到最近邻采样。`get-image-data()` 按原位图的设备像素读取。使用实时纹理绘制的画面保留上一次有效绘制取到的像素。按内容坐标进行的读回仍读取当前命令。内容与视口等尺寸时，绘制仍从画布原点开始，视口原点参与区域回调。`snapshot-image()` 按 1 倍倍率读视口，`get-image-data()` 读取视口的设备像素，`get-content-image-data()` 读取完整内容。命令列表仍按模型顺序保存。
+- `view-width`、`view-height` 可以独立设置视口宽高。默认的 `-1px` 让该轴跟随布局，`0px` 表示空视口。比如为一个布局尺寸 `40px × 20px` 的 Canvas 设置 `view-width: 20px` 和 `view-height: 10px`，绘图会裁剪到左上角的 `20px × 10px` 区域。视口快照和导出也使用这个尺寸。显式视口可以伸出组件的布局区域，父元素的裁剪和 Canvas 的圆角裁剪依然生效。
+- 空视口暂停 `painted()` 通知，恢复非空尺寸并完成绘制后重新交付通知。按内容坐标进行的读回仍可以读取当前命令。
+- `Canvas2D.replace-image-data(x, y, pixels)` 将 `TextureData2D.rgba8` 构造的 RGBA 数据写到整数坐标，透明像素也会替换目标像素。该操作沿用画布边界。Rust 宿主可用 `Renderer::read_canvas_pixels` 读取当前可见画布区域，也可用 `Renderer::snapshot_canvas` 指定采样倍率。这两个接口在浏览器沿用 Canvas 的同步读回路径。原生宿主可用 `Snapshot::save_png` 导出。
+- `Canvas2D.text-style` 为文字命令设置字族、字重、斜体、对齐和基线。`CanvasTextBaseline::Hanging` 沿用 Qt Quick 的顶部定位。`outlined-text` 添加描边。Rust 宿主可通过 `Renderer::measure_canvas_text` 使用窗口字体测量文字宽度。`set-opacity()` 接受 0 到 1，越界值保留当前绘图状态。
+- `Canvas2D.image-region(command, x, y, width, height)` 使用可带小数的源像素坐标。部分越界时，画布只绘制落在源图像内的部分，目标中的位置和缩放比例保持一致。空或无效的源矩形不绘制。像素替换接口 `replace-image-region` 使用整数像素。
+
+#### 画刷、读回和瓦片缓存
+
+`CanvasBlend::Clear` 清除图形覆盖的像素，包含源颜色为透明的情况。`CanvasBlend::Destination` 保留目标像素。这两个模式对应 Qt Quick 的 `qt-clear` 和 `qt-destination`。
+
+`Multiply`、`Screen`、`Overlay` 等高级混合模式对每次绘制分别应用。阴影先混合进画布，随后图形使用更新后的底色。含填充和描边的命令会依次绘制填充阴影、填充、描边阴影和描边。
+
+`Canvas2D.stroke-path(commands, stroke, stroke-width)` 和 `Canvas2D.stroke-rect(...)` 只描边，相当于 Qt Quick 的 `stroke()` 与 `strokeRect()`。用 `Canvas2D.path` 可以同时指定填充和描边。
+
+- `Canvas2D.with-conic-fill(command, center-x, center-y, angle, stops)` 给形状设置锥形渐变。角度以向右的射线为零度，逆时针增加。可以用已有的线性或径向渐变语法提供颜色停靠点。
+- `Canvas2D.with-pattern(command, source, mode, x, y)` 以图片作为填充画刷。`CanvasFillMode` 提供 `NoRepeat`、`RepeatX`、`RepeatY` 和 `Repeat`。`x`、`y` 指定图案在画布中的起点，图片保持原始尺寸。
+- `Canvas2D.pixel-pattern-paint(pixels, mode, x, y)` 以读回快照或自建 RGBA 数据作为图案。`hatch-paint(color, CanvasHatch::Cross, x, y)` 生成颜色线纹。`CanvasHatch` 还提供水平线、垂直线、两种斜线、斜交叉线和七档疏密图案。
+- 可在回调中调用 `Canvas2D.create-linear-gradient`、`create-radial-gradient` 或 `create-conic-gradient` 创建渐变，锥形角用度表示。用 `Canvas2D.add-color-stop(gradient, offset, color)` 将停靠点加入新的绘制值。位置范围是 0 到 1，重复位置替换颜色，越界位置保留已有渐变。空渐变从黑到白，单个停靠点绘制为该颜色。画布坐标的渐变按预乘 Alpha 插值，完全透明的停靠点仅影响透明度。把更新后的值传给 `set-fill-paint` 或 `set-stroke-paint`，即可应用于后续绘制。
+- `Canvas2D.linear-paint` 接收线性渐变的起止点，`radial-paint` 接收两个圆，`conic-paint` 与 `pattern-paint` 分别构造锥形渐变和图案。用 `with-fill-paint` 和 `with-stroke-paint` 将画刷应用到形状或文字的填充与描边。不同图元可共享同一组坐标和颜色停靠点。
+- `create-image-data(width, height)` 创建透明 RGBA 像素，宽高可以使用小数并四舍五入。`create-image-data-like(data)` 按已有数据的宽高创建一块新的透明图像。在回调里可用 `create-image-data-from-image(image)` 读取图像首帧，或用 `create-image-data-from-url(source)` 读取该 Canvas 已加载的图像。可用 `TextureData2D.rgba-bytes(data)` 获取可编辑的行优先字节模型，再用 `TextureData2D.rgba8` 生成更新后的快照。编辑模型与图像快照共享紧凑的 RGBA8 存储。首次改动时，如果快照仍引用这块内存，模型会复制字节，保留已有快照的内容。把模型重新交给 `TextureData2D.rgba8` 时，新快照直接共享当前字节。
+- 窗口回调可以用 `get-image-data(x, y, width, height)` 同步读取当前视口的设备像素，包括本次回调刚提交的绘制。原点是视口左上角。设备倍率为 2 时，1 个逻辑像素对应 2 个设备像素。四个参数接受小数。起点先四舍五入，宽高再按起点偏移调整后取整。视口范围外返回透明像素，结果为直通 RGBA。两个正尺寸都取整为 0 时读取整个设备像素视口。
+- 用 `get-content-image-data(x, y, width, height)` 按逻辑坐标和 1 倍倍率读取完整画布，包括可见视口外的内容。`snapshot-image()` 同步读取整个视口的 1 倍倍率图像。
+- 可以用 `destination.draw-image(Canvas2D.image-data-at(source.snapshot-image(), 8px, 8px))` 冻结源 Canvas 当时的像素。用 `Canvas2D.image-data` 或 `Canvas2D.image-region` 可缩放或裁剪副本。单次像素读回及像素数据缓冲要求 RGBA8 字节总数能用有符号 32 位整数表示。实际容量取决于宿主可用内存。宽度或高度可超过单张 GPU 纹理的限制，像素读回和 `replace-image-data` 会分块处理。位图绘制也会分块上传超过设备纹理尺寸的源数据。线性采样跨块时会读取相邻像素，混合和阴影按一次绘制计算。超长或超高的图案画刷会按行重排像素，填充、描边和文字仍按原尺寸与重复方式采样，超过单张纹理总容量时，按当前视口和阴影的覆盖范围生成一块画刷纹理，保留原图的重复周期和坐标。如果缩放后可见区域覆盖了大量源像素，画刷会在当前渲染目标的像素中心直接取样。阴影按自己的渲染坐标取样。同步读取使用当前绘制状态。WebGPU 浏览器宿主复用当前设备，在首次读回时创建离屏表面。同步读回可以采样三维视口和同一设备上由宿主提供的纹理。WebGL 2 路径覆盖普通 2D 绘制。缺少所需渲染上下文或区域无效时，结果为 `valid == false`。支持 GPU 异步读回的宿主也可使用 `request-image-data`。
+- `request-image-data(tag, x, y, width, height)` 按画布内容坐标读取直通 alpha 的 RGBA 数据，包括当前视口之外的区域。GPU 读回映射在后续帧完成，结果通过 `image-data-ready(tag, pixels, error)` 返回。大图每个请求同时保留一个瓦片的 GPU 读回缓冲，完成后再提交下一块。各瓦片共享首次执行时确定的源纹理版本。用 `TextureData2D.pixel(pixels, x, y)` 取单点颜色，或用 `TextureData2D.rgba-bytes(pixels)` 复制为可编辑的字节模型。`replace-image-region(x, y, pixels, source-x, source-y, width, height)` 只写指定源矩形，写入位置为 `(x + source-x, y + source-y)`。
+- 读回、保存和导出在提交请求时保存 Canvas 自己的命令列表、内容尺寸和背景。同一回调里的后续绘制会出现在随后提交的请求中。用 `snapshot-sources <- [source.snapshot-source]` 把另一个提供 `output-texture` 的 Canvas 一起冻结。引用有多层时，把需要冻结的各级源都列出来。其余实时纹理在请求执行时从窗口采样。屏幕上的绘制仍随实时源更新。
+- `compact(tag)` 把当前绘图命令合成透明 RGBA 底图，用一条像素命令替换这段历史，并保留请求后追加的命令。通过 `compacted(tag, error)` 接收结果。如果等待期间被合成的命令序列或画布内容尺寸改变，回调返回错误并保留当前绘图。底图按 1 倍倍率栅格化，遵循像素数据缓冲的容量限制。画布背景仍可独立变化。已合成的矢量和实时纹理随后以底图像素显示。
+- `export-png(tag, x, y, width, height)` 通过 `png-ready(tag, data-url, error)` 返回 PNG 数据 URL。`save-png(tag, path, x, y, width, height)` 写入指定文件，并通过 `png-saved(tag, error)` 返回结果。
+- 在窗口的绘制或交互回调里，`text-width(text)` 立即返回当前字体的文字宽度，四舍五入到整逻辑像素。需要小数宽度时，可在回调里调用 `CanvasText.width(text, font)`。`text(text, x, y)` 将字形轮廓追加到当前路径，位置以左侧字母基线为原点。追加后可立即填充、描边、裁剪或命中测试。这两项使用窗口内嵌字体、系统字体和文字缩放，由 CPU 完成。
+- Canvas 文字按单行排版。测量、绘制和转路径会跳过换行，因此 `"A\nB"` 和 `"AB"` 会得到同一行字。`stroke-text()` 按当前线宽、虚线和偏移描边。`Italic` 和 `Oblique` 优先用字体提供的字形或变体轴，只有直立字形可用时沿基线合成倾斜，保留文字宽度。渐变和图案仍按原来的画刷坐标采样。
+- 按 Qt Quick 的行为，测量文字时每个 `\t` 会把累计宽度推进到下一个 80px 制表位。居中、右对齐沿用这个宽度，填充、描边和转路径会连续绘制其余字形。需要把多个文本列分别对齐时，可以为每列设置单独的绘制坐标。
+- `measure-text(tag, text, font)` 使用 Canvas 窗口字体，宽度通过 `text-measured(tag, width, error)` 返回。每个 Canvas 的请求按顺序完成。
+- `request-text-path(tag, text, font)` 使用同一字体和排版生成 SVG 字形轮廓，通过 `text-path-ready(tag, path, error)` 返回。路径以左侧字母基线为原点。用 `PathGeometry.transform(path, Transform2D.translation(x, y))` 放置基线，再把结果用于 `path`、命中测试或裁剪。位图字形没有向量轮廓。
+- `tile-size` 提供正方形瓦片的默认边长。开启瓦片后，可见瓦片依据覆盖到它的命令复用。GPU 缓存按各轴在当前倍率下的像素边界和纹理预算决定是否可用。
+- `render-strategy: CanvasRenderStrategy::Threaded` 让后台渲染器生成 Canvas 的 GPU 纹理。启用瓦片时，变换、混合、阴影和裁剪也参与瓦片复用。渲染阴影时会保留瓦片周围所需的像素，合成时只使用该瓦片的输出区域。后台处理中可以继续显示同位置已绘制的纹理，`painted()` 在对应结果用于绘制帧后触发。后台绘制需要支持线程和共享 GPU 资源的宿主，超出纹理预算时使用即时绘制。
+- `CanvasRenderStrategy::Cooperative` 在窗口共享的渲染阶段生成并复用纹理。窗口宿主决定这个渲染阶段在哪个线程执行。
+- `render-strategy` 是上下文创建时的请求值，可以在 `available-changed()` 里设置。在就绪回调中开始绘制、同步读回或调用 `activate-context()` 会立即激活上下文。默认在就绪回调返回时自动激活。设置 `auto-activate-context: false` 后，可以等配置就绪再选择策略，并用 `activate-context()` 创建上下文。首次绘制、读回或导出也会激活它。`available` 表示渲染器已就绪，`context-active` 表示该实例的上下文已激活。绘制和动画回调可在手动激活前交付，回调可以完成首次绘制。激活后的策略通过只读的 `context-render-strategy` 查看。
+- 只读的 `effective-render-strategy` 表示最近实际采用的绘制策略。策略变化时会先更新属性，再调用 `effective-render-strategy-changed(strategy)`。线程不可用或纹理超预算时会回退。只要当前呈现的任一瓦片采用即时绘制，属性就报告 `Immediate`。等待后台任务期间即可读取策略，图像绘制完成仍由 `painted()` 通知。读取像素和导出图像沿用独立的渲染路径，保留窗口绘制报告的策略。
+
+嵌入式宿主可以在调用回调前用 `TextSystem::canvas_text_scope` 绑定窗口字体环境。也可用 `Renderer::canvas_callback_scope` 一起提供同步像素读取。尚未挂载的组件在宿主直接调用时，`text-width` 返回 0，`text` 追加空路径。
+
+#### Canvas 图像加载和多格式导出
+
+`draw-image(command)` 使用当前变换、裁剪、透明度、混合和阴影绘制图像。用 `Canvas2D.image-at(source, x, y)` 或 `Canvas2D.image-data-at(pixels, x, y)` 按原尺寸绘制，也可以传入 `Canvas2D.image`、`Canvas2D.image-data`、`Canvas2D.texture` 或经 `Canvas2D.image-region` 裁剪的命令。未加载的图像值显示为空。
+
+```xr
+drawing.set-shadow(#00000080, 4px, 2px, 3px);
+drawing.draw-image(Canvas2D.image-at(root.sprite, 8px, 8px));
+```
+
+`draw-image` 默认使用最近邻采样。可用 `set-image-sampling(smooth)` 切换为平滑采样，设置会随 `save()` 和 `restore()` 保存恢复。用 `replace-image-data` 或 `replace-image-region` 可以直接替换像素，包括写入完全透明的像素。这两个接口使用整数坐标，并独立于当前绘图状态。
+
+`put-image-data(x, y, pixels, source-x, source-y, width, height)` 对应 Qt Quick 带源矩形的像素绘制。它继承变换、裁剪、透明度、混合、采样和阴影。传入 `0, 0, pixels.width, pixels.height` 可以绘制整个像素缓冲。源矩形先处理反向尺寸与越界，再按 Qt 的规则进行两次裁剪。第二次裁剪超出第一次结果的部分补为透明，例如用 `CanvasBlend::Copy` 时会清除这部分目标像素。
+
+
+`load-image(source)` 异步加载图像。`source` 可用本地路径、`file://`、HTTP(S) 或 `data:` URL。可以把 `export-image` 返回的数据 URL 直接传给 `load-image`。相对路径从声明该 Canvas 实例的 `.xr` 文件所在目录解析。导入组件内部声明的 Canvas 使用库文件所在目录。可以给 `resource-directory` 绑定部署目录。Canvas 支持加载 PNG、JPEG、WebP、BMP、GIF、TIFF、ICO、CUR、TGA 2.0、Netpbm（PBM、PGM、PPM、PAM）、XBM、WBMP、XPM3、SVG 和 gzip 压缩的 SVGZ。SVGZ 解压后的文档上限为 256 MiB。动画文件读取首帧，多图 ICO 和 CUR 按文件顺序读取第一幅图像。XPM3 支持透明色和 X11 命名颜色。 ICNS 支持 PNG、JPEG 2000 图标块以及带遮罩的旧式位图。JPEG 2000（JP2、J2K）可跨平台加载。JP2 支持将嵌入的灰度、RGB、CMYK 和 Lab ICC 配置转换为 sRGB。macOS 和 iOS 还可通过系统 Image I/O 加载 HEIC/HEIF。
+
+原生宿主加载本地路径时优先使用文件的精确名称。省略后缀且精确路径不存在时，Canvas 会在同一个目录按字母顺序尝试支持的图像后缀。例如，`load-image("logo")` 可以找到 `logo.png` 或 `logo.svg`。加载状态和回调使用调用时的 URL。
+
+Rust 宿主可用 `xrack::renderer::register_canvas_image_provider("thumbnails", callback)` 响应 `load-image("image://thumbnails/photo-42")`。回调接收 `CanvasImageRequest`，返回一个产出 `Result<TextureData2D, String>` 的 future。提供器名称忽略大小写，图像 ID 保留大小写、查询参数和片段。请求尺寸里的 `0` 表示该轴未指定，由提供器决定实际输出尺寸。原生宿主使用图像工作线程，浏览器宿主使用本地执行器。
+
+在渲染器所在的 UI 线程持有注册句柄。调用 `unload-image()`、替换请求尺寸或卸载 Canvas 后，渲染器会在下一次处理 Canvas 帧时撤销该 Canvas 对旧请求的等待。提供器如果在一次轮询中执行长时间计算，可以用 `request.is_cancelled()` 提前退出。释放注册句柄后，新请求会报告找不到提供器。已加载的图像仍可使用，并可用 `unload-image()` 清除。
+
+同一 UI 线程上的 Canvas 请求同一个 URL 和尺寸时共用一次读取和解码，包括位于不同窗口的 Canvas。最后一个等待者离开时，渲染器会取消任务并释放挂起的提供器 future。最近加载的图片仍有 Canvas 持有时，后来的请求可以复用图像数据。给更新后的内容使用不同的 URL（例如更新查询参数里的版本号）会发起一次新请求。
+
+`load-image-sized(source, width, height)` 将位图按比例缩小到给定范围，尺寸上限超过原图时保留原尺寸。SVG 同时指定宽高时按指定尺寸栅格化，只指定一轴时按自然比例推导另一轴。两轴均为 `0`，或任一轴为负值时，使用自然尺寸。对同一 URL 重新指定尺寸会发起新的加载请求。
+
+Canvas 文件图像按解码成 RGBA8 后的尺寸检查，单张图的解码预算为 256 MiB。长边超过 4096 像素的图像也可以按原尺寸绘制、裁剪、读回和用作图案。当源图超过设备的单张纹理尺寸时，图像绘制会按需分块上传，图案会重排像素以适配设备纹理。例如，`5120 × 1024` 的 PNG 可按 `640 × 640` 的上限加载为 `640 × 128`，也可以直接加载原尺寸。
+
+原生和浏览器宿主都会在最后一个等待者卸载时中止正在进行的 HTTP(S) 请求，包括等待响应头和读取响应体。本地文件、HTTP(S) 和 data URL 都可以加载大于 16 MiB 的图片。编码数据的容量取决于宿主可用内存，解码仍按图像尺寸检查。
+
+嵌入 `wasm32-unknown-unknown` 渲染器的浏览器宿主也可加载 `data:` URL 和浏览器可访问的 HTTP(S) 图像。浏览器以页面或 Worker 的地址为入口目录，再应用 Canvas 相对于 `.xr` 入口的目录。可以通过 `resource-directory` 指定另一资源位置。跨域请求遵循 Fetch 的 CORS 规则。
+
+使用 `image-status(source)` 查询 `Unloaded`、`Loading`、`Loaded` 或 `Error`，或者调用 `is-image-loading`、`is-image-loaded`、`is-image-error`。加载完成后可在 `image-loaded(source)` 中绘制，也可以把 `loaded-image(source)` 绑定到命令列表。失败会触发 `image-load-failed(source, error)`，并可用 `image-error(source)` 取得原因。`unload-image(source)` 移除加载状态和缓存，撤销尚未交付的请求。同一 Canvas 可以同时加载多张图，完成顺序取决于各图的读取和解码。解析为同一 URL、请求尺寸相同的在途请求会合并。`sample image.png`、`./sample image.png` 和 `sample%20image.png` 可以共用加载状态、绘制结果和卸载操作。查询参数与片段仍参与区分。完成回调保留发起请求时的原始写法，失败后可重新发起。加载期间仍可测量文字、读取像素或导出画布。
+
+`create-image-data-from-url(source)` 第一次读取尚未加载的 URL 时会启动异步加载，并立即返回空数据。在 `image-loaded(source)` 回调中再次读取即可取得像素。加载期间重复读取会复用同一请求。
+
+回调里可用 `image-from-url(source)` 将 URL 交给图像和图案命令。第一次调用会启动加载，并立即返回空图像。加载完成后，在 `image-loaded(source)` 中再次绘制。重复调用、URL 别名和像素读取共用该 Canvas 的加载状态。绑定到 `commands` 的代码可以用 `loaded-image(source)` 查询缓存。
+
+```xr
+drawing.draw-image(Canvas2D.image-at(drawing.image-from-url("sprite.png"), 8px, 8px));
+```
+
+用同一个图像值也可以调用 `Canvas2D.image` 缩放、用 `Canvas2D.image-region` 裁剪，或用 `Canvas2D.pattern-paint` 创建图案。空图像的 `draw-image()` 会跳过这次绘制。原来的绘制状态会继续用于下一次绘制。
+
+`save-image(tag, path, x, y, width, height)` 根据文件后缀编码，并通过 `image-saved(tag, error)` 返回结果。`export-image(tag, mime-type, x, y, width, height)` 通过 `image-exported(tag, data-url, error)` 返回数据 URL。两者支持 PNG、JPEG、WebP、BMP、GIF、TIFF、ICO、PPM、PBM、PGM、XBM、WBMP 和 XPM。PBM、PGM、PPM 的数据 URL 分别使用 `image/x-portable-bitmap`、`image/x-portable-graymap`、`image/x-portable-pixmap`。XBM、WBMP、XPM 分别使用 `image/x-xbitmap`、`image/vnd.wap.wbmp`、`image/xpm`。 ICNS 文件使用 PNG 图标块，也支持 `image/x-icns` 数据 URL。非方形或非标准尺寸会按较短边选择图标尺寸。JP2 容器和 J2K 裸码流均使用无损编码。JP2 对应 `image/jp2`，J2K 对应 `image/j2c`，保存裸码流可用 `.j2k`、`.j2c` 或 `.jpc` 后缀。保存到 `.cur` 沿用 Qt 的行为，写出 ICO 格式的图标。Apple 宿主还可通过系统 Image I/O 保存 HEIC，异步数据 URL 对应 `image/heic`。HEIC 的可写尺寸取决于系统编码器。PBM、XBM 和 WBMP 输出经误差扩散的单色位图，PGM 输出 16 位灰度。JPEG 和 PPM 输出 RGB。XPM 保留全透明像素，半透明像素按预乘 Alpha 的颜色输出为不透明像素。区域使用画布内容坐标，可导出当前视口之外的内容。
+
+`save-image` 和 `export-image` 使用窗口的设备像素倍率。`save-image-scaled` 和 `export-image-scaled` 在区域参数之后接收显式 `scale`。用 `save-image-sized` 和 `export-image-sized` 可以分别指定输出宽高，例如把同一逻辑区域导出为 `600 × 300` 像素。取景坐标和范围仍按画布内容定义。GPU 读回分帧等待，原生宿主在后台编码文件或 data URL。同步和异步导出都支持分块渲染后编码为单张图片。例如，`20000 × 8` 可以保存为一个 PNG。分块时沿用同一源区域和输出倍率，单张图片遵循像素数据缓冲的容量限制。
+
+在窗口回调里，`to-data-url(mime-type)` 立即返回编码结果，`""` 使用 PNG。支持 PNG、BMP、JPEG、PPM（`image/x-portable-pixmap`）、TIFF 和 XPM，失败时返回 `data:,`。原生窗口的 `save-to-file(path)` 按后缀编码并写入文件，成功返回 `true`。同步与异步保存的相对文件路径都使用 Canvas 的资源目录。浏览器可用 `to-data-url`，`save-to-file` 返回 `false`。
+
+`to-data-url` 和 `save-to-file` 沿用 Qt Quick 的视口缓冲裁切行为。输出尺寸按窗口的设备像素倍率换算，虚拟视口的原点也参与裁切，超出缓冲范围的部分填透明。`save-to-file-sized(path, width, height)` 从视口缓冲左上角按原像素截取指定宽高。同步导出会等待读回和编码，结果包括当前回调中已提交的绘制。需要在后续帧处理结果或导出完整内容坐标区域时，可以使用上面的异步接口。
+
+运行 `bazel run //examples/charts:charts -- --canvas` 查看图像裁剪、渐变、曲线、虚线、状态恢复和按帧绘制。 [绘图示例](../examples/charts/canvas_playground.xr)
+
+图表模块提供 22 个组件，覆盖 Qt Charts QML 的 13 个具体系列类型，还提供组合图、环形图、极坐标图、热力图、仪表盘图、雷达图、漏斗图、矩形树图和桑基图。Qt Charts 把环形作为饼图的一种配置，把极坐标作为单独视图。这里按可导入的 XRack 组件计数。[Qt Charts QML 类型](https://doc.qt.io/qt-6/qtcharts-qmlmodule-obsolete.html)
+
+| 图表 | 组件 | 数据 |
+| --- | --- | --- |
+| 折线、样条、面积、散点 | `LineChart`、`SplineChart`、`AreaChart`、`ScatterChart` | `series: [ChartSeries]` |
+| 纵向分组、叠加、百分比 | `BarChart`、`StackedBarChart`、`PercentBarChart` | `BarChart` 接收 `series`，其余接收 `groups: [BarGroup]` |
+| 横向分组、叠加、百分比 | `HorizontalBarChart`、`HorizontalStackedBarChart`、`HorizontalPercentBarChart` | `groups: [BarGroup]` |
+| 箱线、K 线 | `BoxPlotChart`、`CandlestickChart` | `points: [BoxPlotPoint]` 或 `points: [CandlePoint]` |
+| 饼图、环形 | `PieChart`、`DonutChart` | `weights: [PieValue]` 或 `slices: [PieSlice]` |
+| 极坐标 | `PolarChart` | `series: [ChartSeries]`，其中 `x` 是角度（度），`y` 是半径 |
+| 热力图 | `HeatmapChart` | `cells: [HeatmapCell]`，位置从零开始 |
+| 双轴组合 | `ComposedChart` | `primary-series`、`secondary-series: [ChartLayer]` |
+| 仪表盘 | `GaugeChart` | `value`、`minimum`、`maximum` 和可选的 `bands: [GaugeBand]` |
+| 雷达 | `RadarChart` | `axes: [RadarAxis]`、`series: [RadarSeries]` |
+| 漏斗 | `FunnelChart` | `stages: [PieValue]`，按提供的顺序排列 |
+| 矩形树 | `TreemapChart` | `items: [PieValue]` 或 `groups: [TreemapGroup]` |
+| 桑基 | `SankeyChart` | `stages: [SankeyStage]`，包含节点和连到下一阶段的边 |
+
+
+每条 `ChartSeries` 有 `name`、`color` 和 `points: [ChartPoint]`，每个点有数值 `x`、`y` 和可选的提示文字 `label`。折线、样条和面积图按点的顺序连线。分组柱状图将同一横坐标的系列并排绘制。箱线图接收最小值、四分位数、中位数、最大值，K 线接收开盘、收盘、最低和最高价。
+
+分类柱状图的每个 `BarGroup` 有名称和一组带名称、数值及颜色的 `BarValue`。默认从第一组生成图例，也可设置 `legend`。叠加从零向正负两侧分别累积。百分比图分别将每组正数、负数归一化为 100% 和 −100%，有负数时设置 `value-min: -100`。柱宽比例、间距和圆角可分别用 `bar-coverage`、`bar-gap`、`bar-radius` 设置。
+
+饼图和环形图根据 `weights` 中的正数生成扇区与百分比，权重为空时使用 `slices` 中的比例区间 `start`、`end`。区间以 0 表示起点，顺时针到 1 绕完一圈。用 `start-angle` 旋转起点，用 `hole-ratio` 调整内孔，用 `legend-at-left` 和 `legend-width` 布置图例。极坐标可配置 `radius-max`、`start-angle`、`ring-count` 和 `spoke-count`，也可闭合连线。热力图将 `value` 在 `minimum` 和 `maximum` 间映射成颜色，可调整单元格间隙、圆角、色带与数值标签。
+
+直角坐标图支持 `chart-width`、`chart-height`、四边边距、`plot-background`、各轴刻度数量（`x-tick-count`、`y-tick-count`）、单位、精度、颜色和字体大小。可控制坐标轴、横纵网格、图例、提示及适用图表的数值标签。不同系列还可调整线宽、标记样式、面积透明度、样条曲率、箱体宽度或 K 线涨跌色。
+
+```xr
+import { BarGroup, BarValue, StackedBarChart } from "charts.xr";
+
+StackedBarChart {
+    title: "订单与退款";
+    chart-width: 400px;
+    chart-height: 240px;
+    value-min: -30;
+    value-max: 100;
+    y-unit: " 单";
+    label-precision: 0;
+    legend-at-bottom: true;
+    bar-radius: 3px;
+    plot-background: #f8fafc;
+    groups: [
+        BarGroup { name: "一月", values: [
+            BarValue { name: "线上", value: 42, color: #2563eb },
+            BarValue { name: "门店", value: 28, color: #0d9488 },
+            BarValue { name: "退款", value: -10, color: #e11d48 },
+        ] },
+    ];
+}
+```
+
+运行 `bazel run //examples/charts:charts -- --expanded` 查看扩展图表和样式，拖动滑块更新曲线、柱状图和环形图。运行 `bazel run //examples/charts:charts` 查看基础图表和 Canvas 回调。 [运行示例](../examples/charts/charts.xr) · [Canvas 模块](../crates/xrack/ui/canvas.xr) · [图表模块](../crates/xrack/ui/charts.xr)
+
+#### 组合图与共享交互
+
+`ComposedChart` 的每个 `ChartLayer` 提供唯一 `id`、名称、颜色、点模型和 `ChartStyle`。柱、线、样条、面积和散点可共享 X 轴。将订单放入 `primary-series`，将转化率放入 `secondary-series`，即可使用左右两条独立的 Y 轴和单位。默认根据数据拟合坐标范围并计算自动刻度。可关闭相应的 `auto-x`、`auto-y` 和 `auto-secondary-y` 后指定固定范围。时间轴使用 `ChartTimeUnit::Days` 或 `ChartTimeUnit::Seconds`，X 值表示相对 `time-origin` 日期午夜的偏移。用 `references: [ChartReference]` 添加带标签的水平阈值线或竖直时间标记。
+
+悬停时十字线的竖线吸附到最近的可见数据点，横线跟随指针。联动的其他图表显示同一个 X 值的竖线。默认提示按同一个 X 值列出可见系列。可用纯回调 `tooltip-header(x, label)` 和 `tooltip-row(name, point, secondary)` 定制文字，或开启 `custom-tooltip` 后绑定 `cursor-visible`、`cursor-label`、`tooltip-x`、`tooltip-y`，自行绘制提示内容。点击图例可切换系列显隐，也可用 `toggle-series(id)` 控制。
+
+拖动底部时间条可选择范围，双击恢复全量。多个图表可把 `viewport` 和 `cursor` 双向绑定到父组件的同一份 `ChartViewport` 和 `ChartCursor` 存储，以共享 X 范围和悬停位置。应用也可以调用 `set-range(minimum, maximum)`、`reset-range()`、`select-x(value)` 和 `clear-cursor()`，或处理 `range-changed`、`cursor-changed` 和 `series-visibility-changed` 事件。
+
+```xr
+import { ChartCursor, ChartViewport, ComposedChart } from "charts.xr";
+
+export component Dashboard inherits Window {
+    private property <ChartViewport> view-range;
+    private property <ChartCursor> selected-x;
+
+    ComposedChart { viewport <-> root.view-range; cursor <-> root.selected-x; }
+    ComposedChart { y: 230px; viewport <-> root.view-range; cursor <-> root.selected-x; }
+}
+```
+
+#### 仪表盘图、雷达图和流程图
+
+- `GaugeChart` 支持起始角、扫描方向、分段色带以及指针样式。无色带时弧线显示当前进度。
+- `RadarChart` 为每个分类轴提供独立上下限。按轴顺序给每条系列传入数值，可配置网格、旋转、标记和填充。
+- `FunnelChart` 按各阶段相对于最大值的比例计算宽度，可配置间距、出口宽度和文字。
+- `TreemapChart` 用切片交替布局按正权重分配面积，支持平铺或分组两级矩形，可调整分组方向、间距和标签。
+- `SankeyChart` 按业务阶段横向排列节点。节点 ID 在各自阶段唯一，边 ID 在来源阶段唯一。连接的粗细与正权重成比例，边连接当前阶段和下一阶段。节点顺序可由模型控制，并可配置曲率、边透明度和节点间距。
+
+运行 `bazel run //examples/charts:charts -- --dashboard` 查看组合图、跨图联动和五类新图表。 [仪表盘示例](../examples/charts/dashboard.xr)
+
 ### CustomRender
 
 `CustomRender` 将 Rust 应用的绘制放在普通布局节点中。设置尺寸和 `renderer: "注册名"`，用 `data: string` 和 `revision: int` 向 painter 传参数。它遵循布局、祖先裁剪、变换、透明度和 `z` 顺序。应用需要触发更新时，可以修改绑定到 `data` 或 `revision` 的属性。
@@ -852,6 +1203,61 @@ let _painter = register_geometry("level-meter", |context| {
 ```
 
 `register_geometry` 接受本地逻辑像素坐标的矩形、折线、多边形、图像和文本。`register_gpu` 提供当前设备、命令编码器和节点纹理视图，应用可创建自己的 pipeline 或深度纹理并录制 render pass。颜色目标为 `Rgba8Unorm`，输出采用预乘 alpha。XRack 按布局计算纹理像素尺寸，先执行这些命令，再把纹理合成到场景。应用可通过回调捕获自己的资源缓存，按设备和尺寸复用资源。[GPU 注册与绘制用例](../tests/custom_render_test.rs)
+
+#### 2D 着色器与 Canvas 纹理
+
+在 `CustomRender` 上设置 `fragment-shader: @shader-url("canvas-color.wgsl")` 可直接运行 2D WGSL。`AOT`、解释器和 VS Code 预览使用同一个着色器文件，Bazel 工程把文件列入 `xr_ui_library.assets`。编译器验证 WGSL 和资源绑定，生成代码与解释器都会得到已嵌入的源码。也可以给 `fragment-shader` 传 WGSL 字符串。空的 `fragment-shader` 会沿用已注册的 `renderer`。
+
+Canvas 的 `output-texture` 发布窗口内的 GPU 纹理，效果用 `texture-input` 引用该名字。如果画布只用于采样，设 `output-texture-only: true`。画布命令或状态变化后，着色器会采样更新后的 GPU 内容。效果也可以位于另一个命名纹理内，供下游效果或 `Image` 采样。
+
+```xr
+drawing := Canvas {
+    canvas-width: 128px;
+    canvas-height: 64px;
+    output-texture: "drawing";
+    output-texture-only: true;
+    commands: [Canvas2D.rectangle(0px, 0px, 128px, 64px, #ff0000)];
+}
+CustomRender {
+    width: 128px;
+    height: 64px;
+    fragment-shader: @shader-url("canvas-color.wgsl");
+    texture-input <- drawing.output-texture;
+}
+```
+
+```wgsl
+fn shade(uv: vec2<f32>, frame: vec4<f32>) -> vec4<f32> {
+    let color = sample_source(uv);
+    return vec4(color.b, color.r, color.g, color.a);
+}
+```
+
+`sample_source(uv)` 用顶左原点的归一化坐标做双线性采样，返回直通 alpha 的 RGBA。`source_size()` 返回输入纹理的像素尺寸，缺失输入采用 `1 × 1` 透明纹理。`shade(uv, frame)` 返回直通 alpha，`frame` 依次是输出像素宽高、缩放和修订号。Rust 注册的 `register_shader_effect` 着色器也能使用这两个采样函数。 [Canvas 与 2D 效果回归](../examples/charts/canvas_effects.xr)
+
+一个效果可用 `texture-inputs` 按顺序选择最多 16 路窗口纹理，WGSL 用 `sample_texture(index, uv)` 和 `texture_size(index)` 访问。非空列表从槽位 0 开始，空列表沿用 `texture-input`。当前未发布的名字和空字符串保留原槽位，并采样透明色。`sample_source` 和 `source_size` 仍指向槽位 0。
+
+在 WGSL 声明 `EffectUniforms` 结构体，用 `effect_uniforms()` 读取。`shader-uniforms` 绑定任意具有相应字段的 .xr 记录。WGSL 的下划线对应 .xr 字段名里的连字符。未提供的字段取零值。支持布尔、整数、标量、点和向量、颜色、四元数以及 `transform2d`。2D 着色器中的颜色参数为显示空间的直通 RGBA。已知着色器文件中的参数类型会在编译时和 .xr 记录核对，动态选择的源码在绘制时核对。修改参数值或替换同一槽位的纹理会使用现有管线。
+
+```xr
+struct BlendSettings { blend-amount: float, tint: color }
+CustomRender {
+    width: 128px; height: 64px;
+    fragment-shader: @shader-url("blend.wgsl");
+    texture-inputs <- [foreground.output-texture, background.output-texture];
+    shader-uniforms <- BlendSettings { blend-amount: root.amount, tint: #ffffff };
+}
+```
+
+```wgsl
+struct EffectUniforms { blend_amount: f32, tint: vec4<f32> }
+
+fn shade(uv: vec2<f32>, frame: vec4<f32>) -> vec4<f32> {
+    let settings = effect_uniforms();
+    return mix(sample_texture(0u, uv), sample_texture(1u, uv), settings.blend_amount)
+        * settings.tint;
+}
+```
 
 ### SceneView3D
 
@@ -903,6 +1309,36 @@ struct SceneObject3D {
 | `primitive:cone` | 底面半径 0.5，底面中心在原点，尖端在 Y=1。材质槽是 `side`、`base`，对应 `#0`、`#1`。 |
 
 圆柱和圆锥均使用 32 等分。侧面沿周向展开 UV，盖面使用独立的圆盘 UV。矩形可以作为图面或通过旋转作地面，默认可从两面看到和拾取。射线查询使用可见材质的 alpha 裁切规则，球体扫掠使用图元的几何表面。相同图元共享准备后的顶点数据，并可用作粒子模型或网格发射表面。 [基础图元示例](../examples/puzzle3d/primitive_meshes.xr)
+
+#### 共享视口环境
+
+`environment-settings` 接收自行定义的记录，可将同一份记录绑定到多个 `SceneView3D`。记录中的字段可以只写需要共享的部分，类型沿用对应的视口属性。支持背景色、环境光、HDR 环境和天空盒、雾、基本阴影配置、曝光及色调映射。在视口上显式声明的同名属性优先，和两条绑定的书写顺序无关。
+
+```xr
+struct ViewEnvironment {
+    scene-background: color,
+    ambient-intensity: float,
+    scene-exposure: float,
+}
+
+export component SharedEnvironmentDemo inherits Window {
+    property <ViewEnvironment> shared: ViewEnvironment {
+        scene-background: #223147,
+        ambient-intensity: 0.6,
+        scene-exposure: 0.9,
+    };
+
+    HorizontalLayout {
+        SceneView3D { environment-settings <- root.shared; }
+        SceneView3D {
+            scene-exposure: 1.15;
+            environment-settings <- root.shared;
+        }
+    }
+}
+```
+
+[共用 HDR 环境与局部覆盖示例](../examples/puzzle3d/model3d_features.xr)
 
 #### 参数化几何
 
@@ -1057,6 +1493,50 @@ Rust 应用可用 `xrack_scene_import::load_mesh_file(path, options)` 加载本�
 在 `.xr` 中声明 `in property <meshasset3d> loaded;`，可在场景记录字面量里写 `mesh-asset: root.loaded`。该行的变换、动画、材质、层和拾取沿用原有设置。自定义 `geometry` 优先，空资产回退到同一行的 `mesh`，可用于加载前的占位。将准备好的资产赋到属性只传递共享句柄。相机或物体变换继续复用 GPU 网格。
 
 用 `bazel run //examples/puzzle3d:play_runtime_mesh` 打开系统文件选择器。这个示例会在后台导入，完成后通过弱句柄更新原窗口。导入失败会显示错误并保留上一个模型。也可在命令末尾加 `-- /path/to/model.obj` 指定启动模型。 [运行时加载示例](../examples/puzzle3d/runtime_mesh.xr)
+
+#### 声明式 3D 节点与 Item2D
+
+可以在 `SceneView3D` 内嵌套 `Node3D`、`Model3D`、`Camera3D`、`Light3D`、`ReflectionProbe3D` 和 `Item2D`。子节点使用父节点的局部坐标系。公共变换是 `position: point3d`、`orientation: quaternion3d`、`scale: vector3d` 和 `pivot: point3d`，默认使用原点和单位变换。给节点声明 ID 后可用它选相机或识别拾取结果。嵌套节点使用父子路径，例如 `rig/eye`。视口已有的 `model` 仍可提供额外的记录或场景对象。
+
+- `Node3D` 提供分组和局部变换。父节点不可见时，整个分支隐藏。
+- `Model3D` 用 `mesh: string` 绑定图元或 `@mesh-url`，也可绑定 `mesh-asset: meshasset3d`。支持 `color`、`pickable`、`casts-shadow` 和 `receives-shadow`。
+- `Model3D.material` 接收现有 PBR 材质记录，`material-slots` 可按网格材质槽覆盖，例如 `default-slot` 或带 `slot: string` 的材质记录。
+- `Model3D.geometry` 直接接收参数化形状或自定义顶点、索引和材质分段记录。有效几何优先于 `mesh-asset` 和 `mesh`。空形状名或空顶点列表沿用既有网格回退；自定义骨骼权重及关节仍使用场景模型记录。
+- `instance-table: instancetable3d` 可以绑定 `Scene3D.instance-table`、随机实例表或文件表。它支持 `instance-start-index`、`instance-count-override`、`instance-depth-sorting` 和 `instance-has-transparency`，点击查询沿用准备后的实例。
+- 在 `Model3D` 中直接绑定 `animation`、`animation-time` 和 `animation-loop` 播放 glTF 片段。用 `animation-to`、`animation-to-time`、`animation-to-loop` 和 `animation-blend` 配置混合。`morph-weights` 接收以形变目标为字段的浮点记录。 [声明式 Model3D 示例](../examples/puzzle3d/model3d_features.xr)
+
+- `Light3D` 用 `kind` 选择 `point`、`directional` 或 `spot`，通过节点的位姿定位灯光。可配置颜色、强度、范围、锥角和阴影。
+- `ReflectionProbe3D` 用 `box-size` 定义影响范围。可以绑定立方贴图、环境图或捕获实时场景。探针的位置和范围跟随父节点，也可设置清屏颜色、图层、刷新模式和逐面捕获。
+- `Camera3D` 默认使用 45 度透视视角。可设置 `field-of-view`、`near-clip`、`far-clip`。正值 `orthographic-height` 切换到指定可见高度的正交投影。
+- `Item2D` 接受常规 2D 控件，需指定正的 `width` 和 `height`。局部原点是左上角，`units-per-pixel` 默认 0.01。绘制继承父节点的变换，视口中的 3D 深度控制遮挡，鼠标位置映射回控件自己的像素坐标。
+
+`Item2D` 在常规视口中把 2D 顶点投影到 3D 场景，文字和控件直接写入该视口的颜色目标。它使用不透明几何的深度进行遮挡，普通单采样视口直接读取已有深度。多个平面按距离排序后绘制。该通道用于主视口和 VS Code 预览，使用 Bazel 和发布版随附的 FemtoVG 实现。
+
+具名颜色捕获的 `renderables: "all"` 和 `"transparent"` 阶段会按图层和模型名称筛选 `Item2D`，沿用捕获相机、裁剪与场景深度。面板先进入颜色目标，再执行捕获的后处理和 mip 生成。也可通过 `capture:` 名称把结果用于其他视口和图像。动态反射探针按自身图层采样面板，同一次逐面捕获共享任务开始时的 UI 快照。布局、颜色或文字更新会按配置的刷新策略进入后续捕获。示例的模式按钮可切换直接绘制、具名捕获、反射和发布后的捕获。
+
+视口有透明或透射网格时，面板使用与具名捕获、反射探针相同的场景合成。面板的实心像素参与深度测试，前方玻璃在其上合成，后方玻璃受实心像素遮挡。鼠标命中按面板距离分发，透明和透射材质让点击继续到面板。
+
+打开示例可以点击 3D 平面上的按钮，前方模型挡住的区域保留 3D 遮挡。 [声明式空间控件示例](../examples/puzzle3d/spatial_items.xr)
+
+#### 声明式 3D 物理节点
+
+将 `Physics3D.new` 创建的 `physicsworld3d` 绑定到 `SceneView3D.physics-world`。在视口内声明刚体和关节，把碰撞形状和可视网格放入对应刚体。窗口和编辑器预览在准备帧时将这些声明同步到现有物理世界。
+
+- `RigidBody3D` 直接放在 `SceneView3D` 下。用 `body-kind` 选择 `dynamic`（默认）、`fixed`、`kinematic` 或 `trigger`。它接受 `position: point3d`、`orientation: quaternion3d`、`mass: float`、`friction: float` 和 `restitution: float`。子节点使用刚体的模拟位姿，可在子 `Model3D` 上单独配置网格缩放。
+- `CollisionShape3D` 直接放在 `RigidBody3D` 下。可声明多个形状。默认形状为 `"box"`、尺寸为 `Vector3D.new(1, 1, 1)`。用 `shape: string`、`size: vector3d`、局部 `position` 和 `orientation` 配置碰撞体，网格形状还可通过 `mesh: string` 绑定资源。尺寸和形状限制与 `Physics3D.sync-bodies` 相同。刚体至少要有一个可见的碰撞形状才会进入模拟。
+- `PhysicsJoint3D` 直接放在 `SceneView3D` 下。用 `first` 和 `second` 引用同视口的刚体 ID。支持 `fixed`（默认）、`spherical`、`distance`、`prismatic` 和 `revolute`，通过 `joint-kind` 选择。局部锚点是 `first-anchor` 和 `second-anchor`，局部旋转及限位与 `Physics3D.sync-scene` 的同名字段一致。 距离关节需要为 `max` 指定正的上限，`min` 默认是 0。
+
+例如给一个刚体绑定球形碰撞体和画面网格。
+
+```xr
+ball := RigidBody3D {
+    position: Point3D.new(0, 1.5, 0);
+    CollisionShape3D { shape: "sphere"; size: Vector3D.new(0.7, 0.7, 0.7); }
+    Model3D { mesh: "primitive:sphere"; scale: Vector3D.new(0.7, 0.7, 0.7); }
+}
+```
+
+使用 `Physics3D.advance` 推进模拟。可以用 `Physics3D.body-by-id(world, "ball")` 或 `Physics3D.joint-by-id` 查询已装载的句柄。同一个世界里只有一个声明与该 ID 匹配时可通过名称取得它，已有记录声明的同名句柄优先。定义未变时，重复绘制保留句柄和模拟状态。条件分支卸载刚体时会移除关联关节，移除整个视口会清理它声明的物理对象。因此可以同时用同一个世界运行记录声明和视口声明。 [声明式物理示例](../examples/puzzle3d/spatial_physics.xr)
 
 #### 声明式 MeshLoader3D
 
@@ -1587,7 +2067,7 @@ struct Sampler {
 
 **程序生成贴图**
 
-`TextureData2D.rgba8(width, height, pixels)` 从 `[int]` 生成不可变的 `texturedata2d`。每个像素依次提供 R、G、B 和直通 alpha，行从上到下排列。宽高各为 1–2048，列表必须恰好有 `width * height * 4` 项，每项为 0–255。无效输入返回 `valid: false`，宽高均为 0。
+`TextureData2D.rgba8(width, height, pixels)` 从 `[int]` 生成不可变的 `texturedata2d`。每个像素依次提供 R、G、B 和直通 alpha，行从上到下排列。宽高为正整数且总像素数最多为 16,777,216，列表必须恰好有 `width * height * 4` 项，每项为 0–255。无效输入返回 `valid: false`，宽高均为 0。
 
 ```xr
 struct PixelSampler { data: texturedata2d, min-filter: string, mag-filter: string }
@@ -2396,9 +2876,13 @@ SceneView3D {
 
 捕获记录可声明 `subpasses: [record]`。先绘制父捕获，再按列表顺序执行最多 32 条子通道。设父级的 `renderables: "none"` 可让父级只初始化目标或导入上游数据。每个子通道可声明 `layers: int`、`renderables: string`、`pipeline-state: record`、`override-material: record` 和 `enabled: bool`，沿用同名父字段的类型约定。省略图层或覆盖材质时继承父级，子通道的管线状态按自身配置。
 
-各阶段共享父捕获的相机、视口、裁剪和颜色、深度、模板附件。附件只在首个阶段清除，后续阶段直接加载前面留下的像素和遮罩。后处理及 mip 生成读取所有阶段完成后的颜色。命名的深度和表面数据取自允许写入深度的不透明阶段，供后续通道继续读取。捕获输入稳定时复用整组输出，修改阶段状态时复用已有附件分配。Rust 的 `scene_capture_subpasses` 统计实际执行的附加阶段。 [共享深度与模板示例](../examples/puzzle3d/capture_subpasses.xr)
+各阶段共享父捕获的相机、视口、裁剪和颜色、深度、模板附件。默认在首个阶段清除附件，后续阶段直接加载前面留下的像素和遮罩。后处理及 mip 生成读取所有阶段完成后的颜色。命名的深度和表面数据取自允许写入深度的不透明阶段，供后续通道继续读取。捕获输入稳定时复用整组输出，修改阶段状态时复用已有附件分配。Rust 的 `scene_capture_subpasses` 统计实际执行的附加阶段。 [共享深度与模板示例](../examples/puzzle3d/capture_subpasses.xr)
+
+捕获记录可以用 `preserve-color: bool` 保留上次绘制的颜色及材质附件，用 `preserve-depth-stencil: bool` 保留测试用深度、模板和已输出的深度图。两项默认关闭。启用后，第一次绘制仍清除目标，下一次有变化时会在已有内容上绘制。后处理从保留的原始颜色重新计算输出。每个捕获名独立保留，静止场景继续复用输出。改变 `attachment-reset-revision: int` 会在下一次捕获时清除保留内容。尺寸、投影、附件配置变化或缓存回收也会清除。显式声明的颜色、深度或模板输入仍按捕获通道的规则应用。打开示例，切换「留颜色」后点「移动」可观察累积绘制，再点「清历史」初始化附件。 [跨帧捕获示例](../examples/puzzle3d/capture_subpasses.xr)
 
 与 `combine-attachments: true` 一起使用时，兼容的不透明阶段在一次绘制中写出颜色和几何附件。父级可以用 `renderables: "none"` 只初始化目标。明确设置 `depth-write: false` 且只读模板的子通道仍可使用同一个深度和模板缓冲来绘制颜色，几何附件保留前面阶段写出的值。如果纯颜色子通道可能修改模板、附件依赖互相冲突或设备预算不足，系统会分别执行颜色和几何捕获。示例的 **合并／分开** 按钮同时启用下游深度读取，可在 3D Stats 中观察捕获次数。 [逐附件混合示例](../examples/puzzle3d/capture_attachment_blends.xr)
+
+捕获记录可用 `skybox: bool` 控制这个通道的天空背景，省略时继承视口的 `environment-skybox`。设置 `skybox: true` 和 `renderables: "none"` 可单独输出天空，用作下游颜色输入。天空使用视口的独立天空盒来源和方向，可沿用环境贴图。开启天空背景时，颜色与几何输出分别执行。 [天空盒示例](../examples/puzzle3d/skybox.xr)
 
 **用 WGSL 处理命名捕获**
 

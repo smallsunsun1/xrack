@@ -197,6 +197,83 @@ impl VisibilityIndex {
         })
     }
 
+    /// Query a moving stream without building an index for a single view.
+    /// Runs with equal local bounds and basis are tested together first.
+    pub fn visibility_for_instances(
+        objects: &[SceneObject],
+        camera: &SceneCamera,
+    ) -> SceneVisibility {
+        let frustum = Frustum::new(camera);
+        let count = objects.len();
+        let mut words = vec![0_u64; count.div_ceil(64)];
+        let mut visible = 0;
+        let mut mark = |index: usize| {
+            words[index / 64] |= 1 << (index % 64);
+            visible += 1;
+        };
+        let basis = |rows: [[f32; 4]; 3]| rows.map(|[a, b, c, _]| [a, b, c]);
+        let mut first = 0;
+        while first < count {
+            let rows = objects[first].transform_rows();
+            let linear = basis(rows);
+            let bounds = objects[first].render_bounds();
+            let mut low = rows.map(|row| row[3]);
+            let mut high = low;
+            let mut end = first + 1;
+            while let Some(object) = objects.get(end) {
+                let next = object.transform_rows();
+                if basis(next) != linear || object.render_bounds() != bounds {
+                    break;
+                }
+                for axis in 0..3 {
+                    low[axis] = low[axis].min(next[axis][3]);
+                    high[axis] = high[axis].max(next[axis][3]);
+                }
+                end += 1;
+            }
+            let local = Bounds3D {
+                min: bounds.0,
+                max: bounds.1,
+            };
+            let at = |translation: [f32; 3]| {
+                local.transform(std::array::from_fn(|axis| {
+                    let [x, y, z] = linear[axis];
+                    [x, y, z, translation[axis]]
+                }))
+            };
+            // Each axis of the conservative world interval is monotone
+            // with translation. Its two extremes enclose the whole run.
+            let run = at(low).union(at(high));
+            if !run.is_finite() {
+                return SceneVisibility::all(count);
+            }
+            match frustum.bounds_planes(run) {
+                None => {}
+                Some(0) => (first..end).for_each(&mut mark),
+                Some(_) if end == first + 1 => mark(first),
+                Some(planes) => {
+                    for (index, object) in objects[first..end].iter().enumerate() {
+                        if frustum
+                            .intersecting_planes(object.world_bounds(), planes)
+                            .is_some()
+                        {
+                            mark(first + index);
+                        }
+                    }
+                }
+            }
+            first = end;
+        }
+        match visible {
+            0 => SceneVisibility::none(),
+            n if n == count => SceneVisibility::all(n),
+            n => SceneVisibility {
+                visible: n,
+                mask: Mask::Mixed(words.into()),
+            },
+        }
+    }
+
     pub fn visibility(&self, camera: &SceneCamera) -> SceneVisibility {
         let count = self.objects.len();
         let frustum = Frustum::new(camera);
@@ -527,6 +604,51 @@ mod selection_tests {
         scene3d::camera::{CameraNode, SceneCameraSettings},
     };
     use nalgebra::UnitQuaternion;
+
+    #[test]
+    fn moving_instance_runs_match_the_index_at_frustum_boundaries() {
+        use crate::{Color, scene3d::Mesh3D};
+
+        let settings =
+            SceneCameraSettings::orthographic(4.0, 2.0, 0.5, 15.0).expect("valid test camera");
+        let objects: Vec<_> = (0..120)
+            .map(|index| {
+                let placement = f64::from(index % 40) * 0.1 - 1.95;
+                let (offset, scale) = match index / 40 {
+                    0 => (0.0, [0.6, 0.4, 0.3]),
+                    1 => (20.0, [-0.6, 0.4, 0.3]),
+                    _ => (0.0, [0.03; 3]),
+                };
+                SceneObject::from_mesh(
+                    index.to_string(),
+                    Mesh3D::Box,
+                    [placement + offset, 0.0, 0.0],
+                    scale,
+                    [0.0; 3],
+                    Color(0xffff_ffff),
+                )
+                .expect("valid test placement")
+            })
+            .collect();
+        let index = VisibilityIndex::new(&objects).expect("finite test geometry");
+        for x in [0.0, 0.5, -0.5, 20.0, 40.0] {
+            let camera = SceneCamera::from_node(
+                &CameraNode {
+                    eye: Vector3::new(x, 0.0, 8.0),
+                    rotation: UnitQuaternion::identity(),
+                    settings: settings.clone(),
+                    lod_bias: 1.0,
+                    layers: 1,
+                },
+                [400.0, 200.0],
+            )
+            .expect("valid frame");
+            assert_eq!(
+                VisibilityIndex::visibility_for_instances(&objects, &camera),
+                index.visibility(&camera),
+            );
+        }
+    }
 
     #[test]
     fn selection_clips_triangles_and_respects_letterbox_and_depth() {

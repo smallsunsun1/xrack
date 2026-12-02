@@ -1,0 +1,468 @@
+import { OrbitCameraController } from "camera3d.xr";
+
+export struct ChartAxis3D {
+    title: string,
+    minimum: float,
+    maximum: float,
+    segments: int,
+    labels: [string],
+}
+
+export struct ChartPoint3D { id: string, x: float, y: float, z: float, label: string }
+export struct ChartSeries3D { id: string, name: string, color: color, points: [ChartPoint3D] }
+export struct SurfacePoint3D { position: point3d }
+export struct SurfaceSeries3D {
+    id: string, name: string, color: color, columns: int, points: [SurfacePoint3D],
+}
+
+export global Chart3D {
+    pure function item-id(series-id: string, point-id: string) -> string {
+        Strings.format("point:{}:{}:{}", Strings.character-count(series-id), series-id, point-id)
+    }
+    pure function surface-id(series-id: string) -> string { "surface:" + series-id }
+}
+
+global ChartScale3D {
+    pure function resolve(axis: ChartAxis3D, low: float, high: float) -> ChartAxis3D {
+        let categories = Model.count(axis.labels);
+        let explicit = Math.is-finite(axis.minimum) && Math.is-finite(axis.maximum)
+            && axis.maximum > axis.minimum && Math.is-finite(axis.maximum - axis.minimum);
+        let minimum = categories > 0 ? -0.5
+            : !Math.is-finite(low) || !Math.is-finite(high - low) ? -1
+            : high > low ? low : low - Math.max(0.5, Math.abs(low) * 0.05);
+        let maximum = categories > 0 ? categories - 0.5
+            : !Math.is-finite(high) || !Math.is-finite(high - low) ? 1
+            : high > low ? high : high + Math.max(0.5, Math.abs(high) * 0.05);
+        ChartAxis3D {
+            minimum: explicit ? axis.minimum : minimum,
+            maximum: explicit ? axis.maximum : maximum,
+            segments: axis.segments > 0 ? Math.min(12, axis.segments) : 4,
+            ..axis
+        }
+    }
+
+    pure function contains(axis: ChartAxis3D, value: float) -> bool {
+        Math.is-finite(value) && value >= axis.minimum && value <= axis.maximum
+    }
+    pure function fraction(axis: ChartAxis3D, value: float) -> float {
+        (value - axis.minimum) / (axis.maximum - axis.minimum)
+    }
+    pure function tick-count(axis: ChartAxis3D) -> int {
+        let count = Model.count(axis.labels);
+        count == 0 ? axis.segments + 1 : Math.min(count, 24)
+    }
+    pure function tick-value(axis: ChartAxis3D, index: int) -> float {
+        Model.is-empty(axis.labels)
+            ? axis.minimum + (axis.maximum - axis.minimum) * index / axis.segments
+            : index
+    }
+    pure function tick-label(axis: ChartAxis3D, index: int) -> string {
+        let value = root.tick-value(axis, index);
+        Model.is-empty(axis.labels)
+            ? I18n.format-number(value, value == Math.floor(value) ? 0 : axis.maximum - axis.minimum < 4 ? 2 : 1)
+            : Model.at(axis.labels, index, "")
+    }
+}
+
+struct AxisVertex3D { position: point3d }
+struct AxisMesh3D { vertices: [AxisVertex3D], topology: string }
+struct AxisMaterial3D { unlit: bool, line-width: float }
+struct AxisObject3D {
+    id: string, mesh: string, geometry: AxisMesh3D, material: AxisMaterial3D,
+    x: float, y: float, z: float, yaw: float, pitch: float, roll: float,
+    scale-x: float, scale-y: float, scale-z: float, color: color, pickable: bool,
+}
+
+struct AxisText3D { shape: string, text: string, text-scale: float, depth: float }
+struct AxisLabelObject3D {
+    id: string, mesh: string, geometry: AxisText3D, material: AxisMaterial3D,
+    x: float, y: float, z: float, yaw: float, pitch: float, roll: float,
+    scale-x: float, scale-y: float, scale-z: float, color: color,
+    orientation: quaternion3d, visible: bool, pickable: bool,
+}
+
+component ChartTick3D inherits Rectangle {
+    in property <ChartAxis3D> axis;
+    in property <int> index;
+    in property <point3d> start;
+    in property <point3d> end;
+    in property <quaternion3d> facing;
+    in property <float> text-scale;
+    in property <color> tint;
+    private property <float> value <- ChartScale3D.tick-value(root.axis, root.index);
+    private property <float> fraction <- ChartScale3D.fraction(root.axis, root.value);
+    out property <scenemodel3d> scene <- Scene3D.fragment([
+        AxisLabelObject3D {
+            id: "", mesh: "", color: root.tint, orientation: root.facing, pickable: false,
+            visible: ChartScale3D.contains(root.axis, root.value),
+            geometry: AxisText3D { shape: "text", text: ChartScale3D.tick-label(root.axis, root.index),
+                text-scale: root.text-scale, depth: 0 },
+            material: AxisMaterial3D { unlit: true, line-width: 1 },
+            x: root.start.x + (root.end.x - root.start.x) * root.fraction,
+            y: root.start.y + (root.end.y - root.start.y) * root.fraction,
+            z: root.start.z + (root.end.z - root.start.z) * root.fraction,
+            yaw: 0, pitch: 0, roll: 0, scale-x: 1, scale-y: 1, scale-z: 1,
+        },
+    ]);
+}
+
+component ChartAxisTicks3D inherits Rectangle {
+    in property <ChartAxis3D> axis;
+    in property <point3d> start;
+    in property <point3d> end;
+    in property <quaternion3d> facing;
+    in property <float> text-scale;
+    in property <color> tint;
+    in property <bool> omit-last: false;
+    ticks := Repeater3D {
+        for index in ChartScale3D.tick-count(root.axis) - (root.omit-last ? 1 : 0) : ChartTick3D {
+            axis <- root.axis; index <- index; start <- root.start; end <- root.end;
+            facing <- root.facing; text-scale <- root.text-scale; tint <- root.tint;
+        }
+    }
+    out property <scenemodel3d> scene <- ticks.scene-model;
+}
+
+component ChartPlot3D inherits Rectangle {
+    in property <string> chart-label;
+    in property <ChartAxis3D> x-axis;
+    in property <ChartAxis3D> y-axis;
+    in property <ChartAxis3D> z-axis;
+    in property <color> plot-background: #162435;
+    in property <color> axis-color: #adbed1;
+    in property <bool> show-axes: true;
+    in property <bool> show-grid: true;
+    in property <bool> show-legend: true;
+    in property <bool> wireframe: false;
+    in property <bool> navigation-enabled: true;
+    in property <float> supersampling: 1;
+    in-out property <string> selected-id: "";
+    in-out property <float> yaw: -32;
+    in-out property <float> pitch: -28;
+    in-out property <float> distance-factor: 1;
+
+    callback picked(hit: hit3d);
+    callback data-hit(hit: hit3d);
+    callback select-at(point: point2d) => {
+        let hit = viewport.hit(point);
+        root.selected-id = hit.valid ? hit.object-id : "";
+        if hit.valid { root.data-hit(hit); }
+        root.picked(hit);
+    }
+    callback reset-camera() => { root.yaw = -32; root.pitch = -28; root.distance-factor = 1; }
+    pure function project(point: point3d) -> projectedpoint3d { viewport.project(point) }
+    pure function hit-at(point: point2d) -> hit3d { viewport.hit(point) }
+
+    in property <scenemodel3d> chart-content;
+    in property <ChartAxis3D> resolved-x;
+    in property <ChartAxis3D> resolved-y;
+    in property <ChartAxis3D> resolved-z;
+    in property <point3d> plot-min: Point3D.new(-2, -1.25, -2);
+    in property <point3d> plot-max: Point3D.new(2, 1.25, 2);
+
+    private property <float> span-x <- root.plot-max.x - root.plot-min.x;
+    private property <float> span-y <- root.plot-max.y - root.plot-min.y;
+    private property <float> span-z <- root.plot-max.z - root.plot-min.z;
+    private property <float> fit-distance <- Math.max(0.5,
+        Math.sqrt(root.span-x * root.span-x + root.span-y * root.span-y + root.span-z * root.span-z) * 1.5);
+    private property <AxisObject3D> axis-style <- AxisObject3D {
+        id: "", mesh: "", x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0,
+        scale-x: 1, scale-y: 1, scale-z: 1, color: root.axis-color, pickable: false,
+        geometry: AxisMesh3D { topology: "lines", vertices: [] },
+        material: AxisMaterial3D { unlit: true, line-width: 1.25 },
+    };
+    private property <scenemodel3d> axes <- Scene3D.prepare([
+        AxisObject3D {
+            id: "chart-axes",
+            geometry: AxisMesh3D { topology: "lines", vertices: [
+                AxisVertex3D { position: Point3D.new(root.plot-min.x, root.plot-min.y, root.plot-max.z) },
+                AxisVertex3D { position: Point3D.new(root.plot-max.x, root.plot-min.y, root.plot-max.z) },
+                AxisVertex3D { position: Point3D.new(root.plot-min.x, root.plot-min.y, root.plot-max.z) },
+                AxisVertex3D { position: Point3D.new(root.plot-min.x, root.plot-max.y, root.plot-max.z) },
+                AxisVertex3D { position: Point3D.new(root.plot-max.x, root.plot-min.y, root.plot-max.z) },
+                AxisVertex3D { position: Point3D.new(root.plot-max.x, root.plot-min.y, root.plot-min.z) },
+            ] },
+            ..root.axis-style
+        },
+    ]);
+    pure function floor-point(x: float, z: float) -> AxisVertex3D {
+        AxisVertex3D { position: Point3D.new(root.plot-min.x + root.span-x * x,
+            root.plot-min.y - root.span-y * 0.001, root.plot-min.z + root.span-z * z) }
+    }
+    private property <scenemodel3d> grid <- Scene3D.prepare([
+        AxisObject3D {
+            id: "chart-grid",
+            color: Colors.mix(root.plot-background, root.axis-color, 0.26),
+            geometry: AxisMesh3D { topology: "lines", vertices: [
+                root.floor-point(0, 0), root.floor-point(1, 0),
+                root.floor-point(0, 0.25), root.floor-point(1, 0.25),
+                root.floor-point(0, 0.5), root.floor-point(1, 0.5),
+                root.floor-point(0, 0.75), root.floor-point(1, 0.75),
+                root.floor-point(0, 1), root.floor-point(1, 1),
+                root.floor-point(0, 0), root.floor-point(0, 1),
+                root.floor-point(0.25, 0), root.floor-point(0.25, 1),
+                root.floor-point(0.5, 0), root.floor-point(0.5, 1),
+                root.floor-point(0.75, 0), root.floor-point(0.75, 1),
+                root.floor-point(1, 0), root.floor-point(1, 1),
+            ] },
+            ..root.axis-style
+        },
+    ]);
+    private property <scenemodel3d> empty-scene;
+    private property <scenemodel3d> guides <- Scene3D.combine(
+        root.show-axes ? root.axes : root.empty-scene,
+        root.show-grid ? root.grid : root.empty-scene);
+    private property <scenemodel3d> content <- Scene3D.combine(root.chart-content,
+        Scene3D.combine(root.guides, root.axis-labels));
+
+
+    clip: true;
+    viewport := SceneView3D {
+        width <- 100%; height <- 100%;
+        accessible-name <- root.chart-label;
+        model <- Scene3D.combine(root.content, orbit.camera-model);
+        camera <- orbit.camera-id;
+        selected-object <- root.selected-id;
+        scene-background <- root.plot-background;
+        debug-wireframe <- root.wireframe;
+        supersampling <- root.supersampling;
+
+    }
+
+    orbit := OrbitCameraController {
+        width <- 100%; height <- 100%;
+        active <- root.navigation-enabled;
+        yaw <-> root.yaw;
+        pitch <-> root.pitch;
+        pivot <- Point3D.new(root.plot-min.x + root.span-x / 2,
+            root.plot-min.y + root.span-y / 2, root.plot-min.z + root.span-z / 2);
+        min-distance <- root.fit-distance / 8;
+        max-distance <- root.fit-distance / 0.15;
+        distance <-> root.distance-factor;
+        distance-scale <- root.fit-distance;
+        pan-enabled: false;
+        tapped(point) => { root.select-at(point); }
+    }
+
+    x-ticks := ChartAxisTicks3D {
+        visible: false;
+        axis <- root.resolved-x; tint <- root.axis-color; facing <- orbit.camera-orientation;
+        text-scale <- root.fit-distance / 36;
+        start <- Point3D.new(root.plot-min.x, root.plot-min.y - root.span-y * 0.12, root.plot-max.z + root.span-z * 0.10);
+        end <- Point3D.new(root.plot-max.x, root.plot-min.y - root.span-y * 0.12, root.plot-max.z + root.span-z * 0.10);
+    }
+    y-ticks := ChartAxisTicks3D {
+        visible: false;
+        axis <- root.resolved-y; tint <- root.axis-color; facing <- orbit.camera-orientation;
+        text-scale <- root.fit-distance / 36;
+        start <- Point3D.new(root.plot-min.x - root.span-x * 0.2, root.plot-min.y, root.plot-max.z);
+        end <- Point3D.new(root.plot-min.x - root.span-x * 0.2, root.plot-max.y, root.plot-max.z);
+    }
+    z-ticks := ChartAxisTicks3D {
+        visible: false;
+        axis <- root.resolved-z; tint <- root.axis-color; facing <- orbit.camera-orientation;
+        text-scale <- root.fit-distance / 36;
+        omit-last <- Model.is-empty(root.resolved-z.labels);
+        start <- Point3D.new(root.plot-max.x + root.span-x * 0.04, root.plot-min.y - root.span-y * 0.06, root.plot-min.z);
+        end <- Point3D.new(root.plot-max.x + root.span-x * 0.04, root.plot-min.y - root.span-y * 0.06, root.plot-max.z);
+    }
+    private property <scenemodel3d> axis-labels <- root.show-axes
+        ? Scene3D.combine(x-ticks.scene, Scene3D.combine(y-ticks.scene, z-ticks.scene))
+        : root.empty-scene;
+
+    Text {
+        x: 12px; y: 10px;
+        visible <- root.show-axes;
+        color <- root.axis-color;
+        font-size: 12px;
+        text <- Strings.format("X  {}     Y  {}     Z  {}", root.resolved-x.title, root.resolved-y.title, root.resolved-z.title);
+    }
+}
+
+struct ChartMarkObject3D {
+    id: string, mesh: string, color: color, visible: bool,
+    x: float, y: float, z: float, yaw: float, pitch: float, roll: float,
+    scale-x: float, scale-y: float, scale-z: float,
+}
+
+component ChartMark3D inherits Rectangle {
+    in property <ChartPoint3D> point;
+    in property <ChartAxis3D> x-domain;
+    in property <ChartAxis3D> y-domain;
+    in property <ChartAxis3D> z-domain;
+    in property <string> series-id;
+    in property <color> series-color;
+    in property <bool> bar;
+    in property <string> marker-mesh;
+    in property <float> marker-size;
+    in property <float> group-offset;
+    in property <float> group-width;
+
+    private property <float> baseline <- Math.clamp(0, root.y-domain.minimum, root.y-domain.maximum);
+    private property <float> base-y <- 2.5 * ChartScale3D.fraction(root.y-domain, root.baseline) - 1.25;
+    private property <float> point-y <- 2.5 * Math.clamp(ChartScale3D.fraction(root.y-domain, root.point.y), 0, 1) - 1.25;
+    private property <float> bar-height <- Math.abs(root.point-y - root.base-y);
+    out property <scenemodel3d> scene <- Scene3D.fragment([
+        ChartMarkObject3D {
+            id: Chart3D.item-id(root.series-id, root.point.id),
+            mesh: root.bar ? "primitive:box" : root.marker-mesh,
+            color: root.series-color,
+            visible: root.series-id != "" && root.point.id != ""
+                && ChartScale3D.contains(root.x-domain, root.point.x)
+                && ChartScale3D.contains(root.z-domain, root.point.z)
+                && (root.bar ? Math.is-finite(root.point.y) && root.bar-height > 0
+                    : ChartScale3D.contains(root.y-domain, root.point.y)),
+            x: 4 * ChartScale3D.fraction(root.x-domain, root.point.x + root.group-offset) - 2,
+            y: root.bar ? (root.point-y + root.base-y) / 2 : root.point-y,
+            z: 4 * ChartScale3D.fraction(root.z-domain, root.point.z) - 2,
+            yaw: 0, pitch: 0, roll: 0,
+            scale-x: root.bar ? root.group-width * 4 / (root.x-domain.maximum - root.x-domain.minimum) : root.marker-size,
+            scale-y: root.bar ? root.bar-height : root.marker-size,
+            scale-z: root.bar ? 0.72 * 4 / (root.z-domain.maximum - root.z-domain.minimum) : root.marker-size,
+        },
+    ]);
+}
+
+component ChartSeriesItems3D inherits Rectangle {
+    in property <ChartSeries3D> data;
+    in property <ChartAxis3D> x-domain;
+    in property <ChartAxis3D> y-domain;
+    in property <ChartAxis3D> z-domain;
+    in property <bool> bar;
+    in property <string> marker-mesh;
+    in property <float> marker-size;
+    in property <float> group-offset;
+    in property <float> group-width;
+
+    points := Repeater3D {
+        for point in root.data.points : ChartMark3D {
+            point <- point; series-id <- root.data.id; series-color <- root.data.color;
+            x-domain <- root.x-domain; y-domain <- root.y-domain; z-domain <- root.z-domain;
+            bar <- root.bar; marker-mesh <- root.marker-mesh; marker-size <- root.marker-size;
+            group-offset <- root.group-offset; group-width <- root.group-width;
+        }
+    }
+    out property <scenemodel3d> scene <- points.scene-model;
+}
+
+component ChartMarks3D inherits ChartPlot3D {
+    in property <[ChartSeries3D]> series;
+    in property <string> marker-mesh: "primitive:sphere";
+    in property <float> marker-size: 0.18;
+    in property <float> bar-width: 0.76;
+    in property <bool> bars: false;
+    callback point-picked(series-id: string, series-name: string, point: ChartPoint3D);
+    data-hit(hit) => {
+        for entry in root.series {
+            for point in entry.points {
+                if Chart3D.item-id(entry.id, point.id) == hit.object-id {
+                    root.point-picked(entry.id, entry.name, point);
+                }
+            }
+        }
+    }
+
+    private property <float> pad <- root.bars ? 0.5 : 0;
+    private property <float> min-y <- Model.min-field(root.series, "points[].y", 0);
+    private property <float> max-y <- Model.max-field(root.series, "points[].y", 1);
+    private property <float> series-count <- Math.max(1, Model.count(root.series));
+    private property <float> group-width <- Math.clamp(root.bar-width, 0.02, 1) / root.series-count;
+    resolved-x <- ChartScale3D.resolve(root.x-axis,
+        Model.min-field(root.series, "points[].x", -1) - root.pad,
+        Model.max-field(root.series, "points[].x", 1) + root.pad);
+    resolved-y <- ChartScale3D.resolve(root.y-axis, root.bars ? Math.min(0, root.min-y) : root.min-y,
+        root.bars ? Math.max(0, root.max-y) : root.max-y);
+    resolved-z <- ChartScale3D.resolve(root.z-axis,
+        Model.min-field(root.series, "points[].z", -1) - root.pad,
+        Model.max-field(root.series, "points[].z", 1) + root.pad);
+
+    groups := Repeater3D {
+        for entry[index] in root.series : ChartSeriesItems3D {
+            data <- entry;
+            x-domain <- root.resolved-x; y-domain <- root.resolved-y; z-domain <- root.resolved-z;
+            bar <- root.bars;
+            marker-mesh <- root.marker-mesh;
+            marker-size <- Math.clamp(root.marker-size, 0.01, 1);
+            group-offset <- root.bars ? (index + 0.5 - root.series-count / 2) * root.group-width : 0;
+            group-width <- root.group-width * 0.88;
+        }
+    }
+    chart-content <- groups.scene-model;
+
+    HorizontalLayout {
+        x: 12px; y <- root.show-axes ? 29px : 10px;
+        spacing: 10px;
+        visible <- root.show-legend;
+        for entry in root.series : HorizontalLayout {
+            spacing: 4px;
+            Rectangle { width: 8px; height: 8px; border-radius: 4px; background <- entry.color; }
+            Text { text <- entry.name; color <- root.axis-color; font-size: 11px; }
+        }
+    }
+}
+
+export component Bars3D inherits ChartMarks3D { bars: true; }
+export component Scatter3D inherits ChartMarks3D {}
+
+struct SurfaceMesh3D { vertices: [SurfacePoint3D], indices: [int] }
+struct SurfaceMaterial3D { double-sided: bool, roughness: float }
+struct SurfaceObject3D {
+    id: string, mesh: string, color: color,
+    geometry: SurfaceMesh3D, material: SurfaceMaterial3D,
+    x: float, y: float, z: float, yaw: float, pitch: float, roll: float,
+    scale-x: float, scale-y: float, scale-z: float,
+}
+
+component SurfaceItems3D inherits Rectangle {
+    in property <SurfaceSeries3D> data;
+    private property <[SurfacePoint3D]> empty-points;
+    private property <[int]> empty-indices;
+    private property <[int]> indices <- Scene3D.grid-indices(root.data.columns, Model.count(root.data.points));
+    out property <scenemodel3d> scene <- Scene3D.fragment([
+        SurfaceObject3D {
+            id: Chart3D.surface-id(root.data.id), mesh: "", color: root.data.color,
+            material: SurfaceMaterial3D { double-sided: true, roughness: 0.85 },
+            geometry: SurfaceMesh3D {
+                vertices: root.data.id != "" && !Model.is-empty(root.indices) ? root.data.points : root.empty-points,
+                indices: root.data.id != "" ? root.indices : root.empty-indices,
+            },
+            x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0, scale-x: 1, scale-y: 1, scale-z: 1,
+        },
+    ]);
+}
+
+export component Surface3D inherits ChartPlot3D {
+    in property <[SurfaceSeries3D]> series;
+    callback surface-picked(series-id: string, series-name: string, hit: hit3d);
+    data-hit(hit) => {
+        for entry in root.series {
+            if Chart3D.surface-id(entry.id) == hit.object-id {
+                root.surface-picked(entry.id, entry.name, hit);
+            }
+        }
+    }
+    surfaces := Repeater3D {
+        for entry in root.series : SurfaceItems3D { data <- entry; }
+    }
+    chart-content <- surfaces.scene-model;
+    private property <bounds3d> data-bounds <- Scene3D.bounds(root.chart-content);
+    resolved-x <- ChartScale3D.resolve(root.x-axis,
+        root.data-bounds.valid ? root.data-bounds.min.x : -2, root.data-bounds.valid ? root.data-bounds.max.x : 2);
+    resolved-y <- ChartScale3D.resolve(root.y-axis,
+        root.data-bounds.valid ? root.data-bounds.min.y : 0, root.data-bounds.valid ? root.data-bounds.max.y : 1);
+    resolved-z <- ChartScale3D.resolve(root.z-axis,
+        root.data-bounds.valid ? root.data-bounds.min.z : -2, root.data-bounds.valid ? root.data-bounds.max.z : 2);
+    plot-min <- Point3D.new(root.resolved-x.minimum, root.resolved-y.minimum, root.resolved-z.minimum);
+    plot-max <- Point3D.new(root.resolved-x.maximum, root.resolved-y.maximum, root.resolved-z.maximum);
+
+    HorizontalLayout {
+        x: 12px; y <- root.show-axes ? 29px : 10px;
+        spacing: 10px;
+        visible <- root.show-legend;
+        for entry in root.series : HorizontalLayout {
+            spacing: 4px;
+            Rectangle { width: 8px; height: 8px; border-radius: 4px; background <- entry.color; }
+            Text { text <- entry.name; color <- root.axis-color; font-size: 11px; }
+        }
+    }
+}

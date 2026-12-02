@@ -1,5 +1,6 @@
 //! Long-lived offscreen preview host used by the VS Code extension.
 mod dialog;
+mod scene_edit;
 mod windows;
 
 use serde::{Deserialize, Serialize};
@@ -15,7 +16,7 @@ use xrack_interpreter::debugger::{Action as DebugAction, Breakpoints, Debugger, 
 use xrack_interpreter::{Error, Instance, Program};
 use xrack_layout::{ActivationKey, EditAction, NavigationKey, Point};
 use xrack_renderer_femtovg::{
-    Renderer,
+    HeadlessRendererStartup, Renderer,
     preview::{PointerContact, PreviewScene},
 };
 use xrack_runtime::ItemKind;
@@ -112,6 +113,18 @@ enum Request {
     },
     Frame,
     Inspect,
+    SceneTree,
+    SelectSceneNode {
+        viewport_path: Vec<usize>,
+        row: Option<u32>,
+        id: String,
+    },
+    PickSceneObject {
+        x: f32,
+        y: f32,
+        #[serde(default)]
+        parent: bool,
+    },
     ViewportStatistics {
         enabled: bool,
     },
@@ -279,6 +292,12 @@ struct Reply {
     window: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     inspection: Option<Inspection>,
+    #[serde(skip_serializing_if = "is_false")]
+    scene_editing: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scene_object: Option<scene_edit::InspectedSceneObject>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scene_tree: Option<scene_edit::SceneTree>,
     #[serde(skip_serializing_if = "Option::is_none")]
     viewport_statistics: Option<serde_json::Value>,
 }
@@ -416,6 +435,12 @@ fn inspect(scene: &PreviewScene) -> Result<Inspection, PreviewError> {
     Ok(inspect_nodes(scene, layout, focus))
 }
 
+fn has_scene_viewport(scene: &PreviewScene) -> bool {
+    scene.inspect_frame().is_some_and(|(root, _, _)| {
+        root.contains_scene_feature(xrack_runtime::SceneFeature::SceneViewport)
+    })
+}
+
 fn inspect_nodes(
     scene: &xrack_runtime::Node,
     layout: &xrack_layout::LayoutNode,
@@ -522,12 +547,20 @@ struct Host {
     active: Option<Preview>,
     pending: Option<Preview>,
     renderer: Option<Renderer>,
+    renderer_startup: Option<HeadlessRendererStartup>,
     scale: Option<f32>,
     check: bool,
     scope: u64,
 }
 
 impl Host {
+    fn start_renderer(&mut self) {
+        if !self.check && self.renderer.is_none() {
+            self.renderer_startup
+                .get_or_insert_with(HeadlessRendererStartup::start);
+        }
+    }
+
     fn load(
         &mut self,
         filename: &str,
@@ -536,6 +569,7 @@ impl Host {
         component: Option<String>,
     ) -> Result<(Reply, Vec<u8>), PreviewError> {
         self.pending = None;
+        self.start_renderer();
         let preview = xrack_compiler::prepare_preview(text, filename, buffers)
             .map_err(|error| failure(error.to_string()))?;
         self.stage_module(preview, filename, component)
@@ -601,14 +635,11 @@ impl Host {
             Vec::new()
         } else {
             if self.renderer.is_none() {
-                let (renderer, _) = pollster::block_on(Renderer::new_with_render_device(
-                    wgpu::Instance::new(
-                        wgpu::InstanceDescriptor::new_without_display_handle_from_env(),
-                    ),
-                    None,
-                    Some(&initial_scene),
-                ))
-                .map_err(failure)?;
+                let startup = self
+                    .renderer_startup
+                    .take()
+                    .unwrap_or_else(HeadlessRendererStartup::start);
+                let (renderer, _) = startup.finish(&initial_scene).map_err(failure)?;
                 self.renderer = Some(renderer);
             }
             drop(initial_scene);
@@ -634,6 +665,7 @@ impl Host {
             window_minimized: windows.selected().window_status().minimized,
             size: (!png.is_empty()).then(|| windows.selected().logical_size()),
             ime_area: ime_area(windows.selected()),
+            scene_editing: has_scene_viewport(windows.selected()),
             viewport_statistics: self
                 .renderer
                 .as_ref()
@@ -677,6 +709,7 @@ impl Host {
             (None, _) => return Err(failure("no preview component is loaded")),
             _ => return Err(failure("no preview renderer is active")),
         };
+        let _canvas = windows.selected().canvas_callback_scope(renderer);
         let redraw = !windows.closed() && action(windows.selected_mut(), renderer);
         self.render_active(redraw)
     }
@@ -750,6 +783,7 @@ impl Host {
                 menu_open: scene.menu_open(),
                 cursor: Some(cursor_name(scene.cursor_shape())),
                 ime_area: ime_area(scene),
+                scene_editing: has_scene_viewport(scene),
                 split_navigation_enabled: scene.split_navigation_enabled(),
                 delay_keyboard_enabled: scene.delay_keyboard_enabled(),
                 viewport_statistics: renderer.viewport_statistics().map(viewport_statistics_json),
@@ -789,6 +823,7 @@ impl Host {
                 let source = std::fs::read_to_string(&filename)
                     .map_err(|error| failure(format!("{}: {error}", filename.display())))?;
                 let filename = filename.to_string_lossy();
+                self.start_renderer();
                 let preview = xrack_compiler::prepare_mlir_preview(&source, &filename)
                     .map_err(|error| failure(error.to_string()))?;
                 self.stage_module(preview, &filename, component)
@@ -840,6 +875,49 @@ impl Host {
                 Ok((
                     Reply {
                         inspection: Some(inspection),
+                        ..Reply::default()
+                    },
+                    Vec::new(),
+                ))
+            }
+            Request::SceneTree => {
+                let scene = self.active_windows()?.selected();
+                let scene_tree = scene
+                    .inspect_frame()
+                    .map(|(node, layout, _)| scene_edit::tree(node, layout));
+                Ok((
+                    Reply {
+                        scene_tree,
+                        ..Reply::default()
+                    },
+                    Vec::new(),
+                ))
+            }
+            Request::SelectSceneNode {
+                viewport_path,
+                row,
+                id,
+            } => {
+                let scene = self.active_windows()?.selected();
+                let scene_object = scene.inspect_frame().and_then(|(node, layout, _)| {
+                    scene_edit::select(node, layout, &viewport_path, row, &id)
+                });
+                Ok((
+                    Reply {
+                        scene_object,
+                        ..Reply::default()
+                    },
+                    Vec::new(),
+                ))
+            }
+            Request::PickSceneObject { x, y, parent } => {
+                let scene = self.active_windows()?.selected();
+                let scene_object = scene.inspect_frame().and_then(|(node, layout, _)| {
+                    scene_edit::pick(node, layout, Point { x, y }, parent)
+                });
+                Ok((
+                    Reply {
+                        scene_object,
                         ..Reply::default()
                     },
                     Vec::new(),

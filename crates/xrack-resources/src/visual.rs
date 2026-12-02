@@ -31,6 +31,27 @@ pub fn runtime_asset_source_file<'a>(op: OperationRef<'a>, entry: &'a str) -> Co
     Cow::Borrowed(asset_declaration_file(op, entry))
 }
 
+/// File identity for generated runtime path lookups and a relocatable browser directory.
+pub fn canvas_source_paths(op: OperationRef<'_>, entry: &str) -> (String, String, String) {
+    let file = runtime_asset_source_file(op, entry);
+    let absolute = |path: &str| {
+        let path = Path::new(path);
+        // Preserve a valid lexical path when the original source has been packaged.
+        path.canonicalize().or_else(|_| std::path::absolute(path)).unwrap_or_else(|_| path.to_owned())
+    };
+    let source = absolute(file.as_ref());
+    let absolute_entry = absolute(entry);
+    let (source_directory, entry_directory) = (source.parent(), absolute_entry.parent());
+    let web = source_directory.zip(entry_directory).and_then(|(source, entry)| {
+        entry.ancestors().enumerate().find_map(|(depth, ancestor)| {
+            let tail = source.strip_prefix(ancestor).ok()?;
+            let parent: std::path::PathBuf = std::iter::repeat_n("..", depth).collect();
+            Some(parent.join(tail).to_string_lossy().replace('\\', "/"))
+        })
+    }).unwrap_or_default();
+    (file.into_owned(), source.to_string_lossy().into_owned(), web)
+}
+
 /// A media effect whose seek position has yet to be evaluated.
 #[derive(Clone)]
 pub enum MediaEffect<Position> {

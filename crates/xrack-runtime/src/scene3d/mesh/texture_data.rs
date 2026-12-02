@@ -6,7 +6,10 @@ use std::{
     sync::{Arc, OnceLock, Weak},
 };
 
-use super::material::{MeshImage, TextureColorSpace, mip_color_decode, mip_encode, mip_extents};
+use super::material::{
+    MAX_MESH_TEXTURE_DIMENSION, MeshImage, TextureColorSpace, mip_color_decode, mip_encode,
+    mip_extents,
+};
 use crate::VecModel;
 
 type SnapshotCache<const D: usize, T> = RefCell<VecDeque<(((u64, u64), [u32; D]), Weak<T>)>>;
@@ -23,7 +26,7 @@ fn snapshot<const D: usize, T: 'static>(
     size: [u32; D],
     count: usize,
     pixels: &VecModel<i64>,
-    image: impl FnOnce(Vec<u8>) -> Option<T>,
+    image: impl FnOnce(&VecModel<i64>) -> Option<T>,
 ) -> Option<Arc<T>> {
     if pixels.len() != count {
         return None;
@@ -37,13 +40,7 @@ fn snapshot<const D: usize, T: 'static>(
     }) {
         return Some(cached);
     }
-    let mut bytes = Vec::with_capacity(count);
-    pixels.visit_rows_untracked(count, |_, _, value| {
-        if let Ok(byte) = u8::try_from(*value) {
-            bytes.push(byte);
-        }
-    });
-    let image = Arc::new(image(bytes)?);
+    let image = Arc::new(image(pixels)?);
     cache.with_borrow_mut(|textures| {
         textures.retain(|(id, value)| *id != key && value.strong_count() != 0);
         textures.truncate(31);
@@ -52,18 +49,53 @@ fn snapshot<const D: usize, T: 'static>(
     Some(image)
 }
 
+fn copy_model_bytes(pixels: &VecModel<i64>, count: usize) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(count).ok()?;
+    pixels.visit_rows_untracked(count, |_, _, value| {
+        if let Ok(byte) = u8::try_from(*value) {
+            bytes.push(byte);
+        }
+    });
+    (bytes.len() == count).then_some(bytes)
+}
+
 /// A snapshot of top-to-bottom RGBA8 pixels with straight alpha.
 #[derive(Clone, Default)]
 pub struct TextureData2D(Option<Arc<MeshImage>>);
 
 impl TextureData2D {
-    // Bound raw data to 16 MiB before allocating or reading a pixel model.
-    pub const MAX_DIMENSION: u32 = 2048;
+    /// RGBA8 snapshots must fit within a signed 32-bit byte length.
+    pub const MAX_PIXELS: u32 = i32::MAX as u32 / 4;
+
+    /// The largest possible side of a one-row or one-column image.
+    pub const MAX_DIMENSION: u32 = Self::MAX_PIXELS;
+
+    pub fn accepts_size([width, height]: [u32; 2]) -> bool {
+        width != 0
+            && height != 0
+            && u64::from(width) * u64::from(height) <= u64::from(Self::MAX_PIXELS)
+    }
+
+    /// Create a straight-alpha RGBA8 snapshot filled with transparent black.
+    pub fn transparent(width: i64, height: i64) -> Self {
+        let Some(size) = Self::dimensions(width, height) else {
+            return Self::default();
+        };
+        let len = Self::byte_len(size);
+        let mut pixels = Vec::new();
+        if pixels.try_reserve_exact(len).is_err() {
+            return Self::default();
+        }
+        pixels.resize(len, 0);
+        Self(Some(Arc::new(MeshImage::from_rgba(size, pixels))))
+    }
 
     pub fn from_rgba8(width: i64, height: i64, pixels: Vec<u8>) -> Self {
         Self(
             Self::dimensions(width, height)
-                .and_then(|size| MeshImage::new(size, pixels))
+                .filter(|size| Self::byte_len(*size) == pixels.len())
+                .map(|size| MeshImage::from_rgba(size, pixels))
                 .map(Arc::new),
         )
     }
@@ -83,7 +115,7 @@ impl TextureData2D {
         Self(
             pixels
                 .ok()
-                .and_then(|pixels| MeshImage::new(size, pixels))
+                .map(|pixels| MeshImage::from_rgba(size, pixels))
                 .map(Arc::new),
         )
     }
@@ -92,20 +124,19 @@ impl TextureData2D {
         let Some(size) = Self::dimensions(width, height) else {
             return Self::default();
         };
-        Self(snapshot(
-            &TEXTURES,
-            size,
-            Self::byte_len(size),
-            pixels,
-            |bytes| MeshImage::new(size, bytes),
-        ))
+        let count = Self::byte_len(size);
+        Self(snapshot(&TEXTURES, size, count, pixels, |pixels| {
+            let bytes = match pixels.packed_bytes() {
+                Some(bytes) => bytes?,
+                None => Arc::new(copy_model_bytes(pixels, count)?),
+            };
+            Some(MeshImage::from_shared_rgba(size, bytes))
+        }))
     }
 
     fn dimensions(width: i64, height: i64) -> Option<[u32; 2]> {
         let size = [u32::try_from(width).ok()?, u32::try_from(height).ok()?];
-        size.iter()
-            .all(|side| (1..=Self::MAX_DIMENSION).contains(side))
-            .then_some(size)
+        Self::accepts_size(size).then_some(size)
     }
 
     fn byte_len([width, height]: [u32; 2]) -> usize {
@@ -128,8 +159,53 @@ impl TextureData2D {
             .map_or(0, |image| i64::from(image.size()[1]))
     }
 
+    /// The GPU material image when both dimensions are within the mesh texture limit.
     pub fn image(&self) -> Option<Arc<MeshImage>> {
+        self.0
+            .as_ref()
+            .filter(|image| {
+                image
+                    .size()
+                    .into_iter()
+                    .all(|side| side <= MAX_MESH_TEXTURE_DIMENSION)
+            })
+            .cloned()
+    }
+
+    /// The backing pixels, including CPU images larger than a material texture.
+    #[doc(hidden)]
+    pub fn pixel_image(&self) -> Option<Arc<MeshImage>> {
         self.0.clone()
+    }
+
+    /// Row-major RGBA8 bytes, including for snapshots wider than a texture.
+    pub fn rgba(&self) -> &[u8] {
+        self.0.as_ref().map_or(&[], |image| image.rgba())
+    }
+
+    pub fn pixel(&self, x: i64, y: i64) -> crate::Color {
+        let Some(image) = &self.0 else {
+            return crate::Color(0);
+        };
+        let [width, height] = image.size();
+        if !(0..i64::from(width)).contains(&x) || !(0..i64::from(height)).contains(&y) {
+            return crate::Color(0);
+        }
+        let offset = (y as usize * width as usize + x as usize) * 4;
+        image.rgba()[offset..offset + 4]
+            .try_into()
+            .map_or(crate::Color(0), |pixel| {
+                crate::Color(u32::from_be_bytes(pixel))
+            })
+    }
+
+    /// Share packed row-major RGBA bytes with an editable model. A write
+    /// detaches the model's bytes if an immutable texture still owns them.
+    pub fn rgba_bytes(&self) -> crate::VecModel<i64> {
+        self.0
+            .as_ref()
+            .and_then(|image| image.shared_rgba())
+            .map_or_else(crate::VecModel::default, crate::VecModel::from_packed_bytes)
     }
 }
 
@@ -212,8 +288,8 @@ impl TextureData3D {
         let Some((size, count)) = Self::dimensions(width, height, depth) else {
             return Self::default();
         };
-        Self(snapshot(&VOLUMES, size, count, voxels, |bytes| {
-            VolumeImage3D::new(size, count, bytes)
+        Self(snapshot(&VOLUMES, size, count, voxels, |voxels| {
+            VolumeImage3D::new(size, count, copy_model_bytes(voxels, count)?)
         }))
     }
 
@@ -409,5 +485,38 @@ mod tests {
         assert!(!TextureData2D::from_model(1, 1, &pixels).is_valid());
         assert!(!TextureData2D::from_model(0, 1, &pixels).is_valid());
         assert!(!TextureData2D::from_model(2, 1, &pixels).is_valid());
+    }
+    #[test]
+    fn editing_packed_channels_preserves_texture_snapshots_and_model_identity() {
+        let original = TextureData2D::from_rgba8(1, 1, vec![0, 0, 0, 0]);
+        let pixels = original.rgba_bytes();
+        let key = pixels.row_key(0).unwrap();
+        let binding = crate::Property::default();
+        let read = || binding.get(|| TextureData2D::from_model(1, 1, &pixels));
+        let before = read();
+        assert_eq!(before.rgba().as_ptr(), original.rgba().as_ptr());
+        assert!(pixels.set_row(0, 18));
+        assert!(binding.is_dirty());
+        let edited = read();
+        assert_eq!(edited.rgba(), &[18, 0, 0, 0]);
+        assert_eq!(before.rgba(), &[0, 0, 0, 0]);
+        assert_eq!(
+            edited.rgba().as_ptr(),
+            pixels.packed_bytes().unwrap().unwrap().as_ptr()
+        );
+        assert!(pixels.set_row(1, 256));
+        assert_eq!(pixels.row(1), Some(256));
+        assert!(!read().is_valid());
+        assert!(pixels.set_row(1, 143));
+        assert_eq!(read().rgba(), &[18, 143, 0, 0]);
+        assert_eq!(edited.rgba(), &[18, 0, 0, 0]);
+
+        assert!(pixels.insert(0, 300));
+        assert_eq!(pixels.row_key(1), Some(key));
+        assert!(pixels.move_row(1, 4));
+        assert_eq!(pixels.row_index(key), Some(4));
+        assert_eq!(pixels.remove(0), Some(300));
+        assert_eq!(pixels.snapshot(), [143, 0, 0, 18]);
+        assert_eq!(read().rgba(), &[143, 0, 0, 18]);
     }
 }

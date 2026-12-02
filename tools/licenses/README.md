@@ -11,5 +11,6 @@ These files cover dependencies of the compiler and native preview host whose cra
 - [parry3d 0.31.1](https://github.com/dimforge/parry/blob/3383f51cbbe9af70565427e7a66c605e1557c1fc/LICENSE)
 - [rapier3d 0.36.1](https://github.com/dimforge/rapier/blob/475caa3ff4646fd9a796b67d14116256f4962bc7/LICENSE)
 - rstar 0.13.1 ([MIT](https://github.com/georust/rstar/blob/72ca121d1c0f835e1a3bb975d45fd1b115da1b95/LICENSE-MIT), [Apache-2.0](https://github.com/georust/rstar/blob/72ca121d1c0f835e1a3bb975d45fd1b115da1b95/LICENSE-APACHE))
+- [zune-core 0.4.12](https://github.com/etemesi254/zune-image/tree/f8fbb123d5ed04441e8324a555bfcda0cb1bd28f) and zune-jpeg 0.4.21 ([license notice](https://github.com/etemesi254/zune-image/blob/fa2c767a01d7d9373911d0bf63e0588553d67e0e/LICENSE.md), [Zlib](https://github.com/etemesi254/zune-image/blob/fa2c767a01d7d9373911d0bf63e0588553d67e0e/LICENSE-ZLIB))
 
 The objc2 repository [identifies MIT as an available license for its crates](https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md). The package includes the MIT text and the original Cargo manifest for each affected crate. The SPIR-V and profiling crates supply an Apache-2.0 option and use the repository's standard Apache text alongside their original manifests.

@@ -42,9 +42,18 @@ use display_list::DisplayList;
 pub use entry::{PointerCaret, TouchSelectionHandle};
 /// FemtoVG types accepted and returned by this renderer, including `TextSystem`.
 pub use femtovg;
+
+/// Whether this build provides the optional fast paths from the FemtoVG patch set.
+#[doc(hidden)]
+pub const FEMTOVG_PATCH_OPTIMIZATIONS: bool = cfg!(xrack_femtovg_glyph_samples);
 use femtovg::{
     Canvas, Color, FillRule, LayerEffects, Paint, Path, Solidity, renderer::WGPURenderer,
 };
+pub use items::canvas::CanvasCallbackScope;
+pub use items::canvas_images::{
+    CanvasImageRegistration, CanvasImageRequest, register_canvas_image_provider,
+};
+pub use items::canvas_tiles::CanvasTileStats;
 use primitive::Primitive;
 pub use primitive::{
     Geometry, GpuPaintContext, GpuPassContext, PaintContext, PaintRegistration, register_geometry,
@@ -59,12 +68,13 @@ use std::{
     path::Path as FilePath,
     rc::Rc,
     sync::{Arc, OnceLock},
-    time::{Duration, Instant},
+    time::Duration,
 };
 pub use text::TextSystem;
 pub use theme::Theme;
 use theme::{Palette, PaletteRole as Role};
 use transform::{CanvasTransform, canvas_transform, has_device_scale, has_pixel_aligned_scale};
+use web_time::Instant;
 pub use window_damage::{DamageRect, DamageRegions, WindowDamage};
 use xrack_layout::item::{
     ButtonStyle, ContainerPaint, ItemPaint, ItemRef, PartPaint, ToggleStyle, paint as item_paint,
@@ -102,7 +112,7 @@ struct PaintDamage<'a> {
 
 #[derive(Clone, Copy)]
 struct PaintChild {
-    index: usize,
+    path: xrack_layout::PaintPath,
     flush_before: bool,
 }
 
@@ -179,6 +189,20 @@ fn paint_brush(brush: &Brush, bounds: Rect, shade: f32) -> Paint {
     paint_brush_with(brush, bounds, |value| color(tint(value, shade)))
 }
 
+fn gradient_stops(stops: &[GradientStop]) -> &[GradientStop] {
+    const DEFAULT: [GradientStop; 2] = [
+        GradientStop {
+            offset: 0.0,
+            color: UiColor(0x000000ff),
+        },
+        GradientStop {
+            offset: 1.0,
+            color: UiColor(0xffffffff),
+        },
+    ];
+    if stops.is_empty() { &DEFAULT } else { stops }
+}
+
 fn paint_brush_with(brush: &Brush, bounds: Rect, tinted: impl Fn(UiColor) -> Color) -> Paint {
     let stop = |stop: &GradientStop| (stop.offset as f32, tinted(stop.color));
     let cx = bounds.x + bounds.width * 0.5;
@@ -203,12 +227,18 @@ fn paint_brush_with(brush: &Brush, bounds: Rect, tinted: impl Fn(UiColor) -> Col
                 cy - dy * half_span,
                 cx + dx * half_span,
                 cy + dy * half_span,
-                colors.iter().map(stop),
+                gradient_stops(colors).iter().map(stop),
             )
         }
         Brush::Radial { stops: colors } => {
             let radius = bounds.width.hypot(bounds.height) * 0.5;
-            Paint::radial_gradient_stops(cx, cy, 0.0, radius, colors.iter().map(stop))
+            Paint::radial_gradient_stops(
+                cx,
+                cy,
+                0.0,
+                radius,
+                gradient_stops(colors).iter().map(stop),
+            )
         }
     }
 }
@@ -252,7 +282,7 @@ fn first_clear_colored_panel<'a>(
         return None;
     }
     let (_, panel, item) = layout
-        .children_in_paint_order(scene)
+        .paint_entries(scene)
         .find(|(_, node, item)| item.visible && node.opacity() != 0.0)?;
     // The rounded panel paints directly onto the just-cleared target.
     // Leave its child clip active even when the background fill is redundant.
@@ -276,7 +306,7 @@ fn table_frame_background<'a>(
     // visible child. A full opaque table can supply both background fills.
     let (table, item) = if matches!(item_paint(scene), ItemPaint::Window) {
         let (_, child, item) = layout
-            .children_in_paint_order(scene)
+            .paint_entries(scene)
             .find(|(_, _, item)| item.visible)?;
         if !matches!(item_paint(child), ItemPaint::TableView)
             || scene.application_window
@@ -323,19 +353,49 @@ fn indicator_phase(elapsed: Duration) -> f32 {
     (elapsed.as_nanos() % PERIOD_NS) as f32 / PERIOD_NS as f32
 }
 
+/// Offscreen output and the lease that keeps an aliased viewport readable.
+pub struct OffscreenFrame {
+    texture: wgpu::Texture,
+    _reader: Option<Arc<()>>,
+}
+
+impl OffscreenFrame {
+    /// The rendered image. Hold this frame while using the texture.
+    pub fn texture(&self) -> &wgpu::Texture {
+        &self.texture
+    }
+}
+
 pub struct Renderer {
     pub instance: wgpu::Instance,
     pub adapter: wgpu::Adapter,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
+    backend: wgpu::Backend,
     canvas: Canvas<WGPURenderer>,
     canvas_font_context: Rc<()>,
     images: image::Images,
     scroll_images: scroll_images::ScrollImages,
     retained_layers: retained_layers::RetainedLayers,
+    canvas_tiles: items::canvas_tiles::CanvasTiles,
+    canvas_texture_scene: Option<xrack_runtime::SharedNodeIdentity>,
+    canvas_availability_scene: Option<xrack_runtime::SharedNodeIdentity>,
+    canvas_frame_scale: f32,
+    canvas_shadow: Option<items::canvas::CanvasShadowReach>,
+    canvas_composite_target: Option<items::canvas::CanvasCompositeTarget>,
+    canvas_images: items::canvas_images::CanvasImageLoader,
+    #[cfg(any(not(target_arch = "wasm32"), target_os = "unknown"))]
+    canvas_pixel_renderer: items::canvas::CanvasPixelRenderer,
+    canvas_viewports: items::canvas::CanvasViewportHistory,
+    canvas_readbacks:
+        std::collections::HashMap<xrack_runtime::MountedItemId, items::canvas::CanvasReadback>,
+    hidden_canvas_paints:
+        std::collections::HashMap<xrack_runtime::MountedItemId, items::canvas::HiddenCanvasPaint>,
+    system_fonts: Arc<OnceLock<text::SystemFonts>>,
     layer_compositor: Option<layer_compositor::LayerCompositor>,
     cached_layer_compositing: bool,
     rectangle_batches: rectangle::RectangleBatches,
+    surface_paths: rectangle::SurfacePaths,
     geometry_cache: retained_geometry::GeometryCache,
     glyph_masks: glyph_masks::GlyphMasks,
     label_batch_scratch: label_glyphs::BatchScratch,
@@ -344,20 +404,27 @@ pub struct Renderer {
     inspect_scene: bool,
     scene_changes: xrack_runtime::SceneChanges,
     transient_textures: transient_textures::TransientTextures,
-    scene3d: scene3d::SceneRenderer,
+    scene3d: Box<scene3d::SceneRenderer>,
     scene_extensions: scene3d::extensions::RegistrySnapshot,
     native_texture_revision: u64,
     viewport_gpu_timing: viewport_gpu_timing::ViewportGpuTimer,
     viewport_textures: scene3d::retained_view::ViewportTextures,
     scene_texture_sizes: scene3d::retained_view::TextureSizeObservations,
     scene_item_textures: scene3d::item_textures::ItemTextures,
+    spatial_snapshots: scene3d::spatial_capture::SpatialSnapshots,
     inline_target: Option<wgpu::Texture>,
     window_damage: window_damage::WindowDamageState,
+    viewport_blit: window_damage::ViewportBlit,
+    allow_offscreen_alias: bool,
+    offscreen_alias: Option<OffscreenFrame>,
     geometry_row: Option<xrack_runtime::RowKey>,
     effect_mount: Option<xrack_runtime::RowKey>,
     display_batching: bool,
     display_batch_stats: DisplayBatchStats,
     custom_encoder: Option<wgpu::CommandEncoder>,
+    shader_effects: shader_effect::ShaderEffects,
+    overlap_viewports: bool,
+    viewport_submitted_early: bool,
     vector_paths: vector::Paths,
     row_layouts: xrack_layout::RowLayoutCache,
     clock: Instant,
@@ -377,7 +444,9 @@ fn canvas_renderer(
     instance: &wgpu::Instance,
     device: &wgpu::Device,
     queue: &wgpu::Queue,
+    backend: wgpu::Backend,
 ) -> WGPURenderer {
+    let _ = backend;
     #[cfg(xrack_femtovg_glyph_samples)]
     {
         WGPURenderer::new_with_device_cache(instance, device.clone(), queue.clone())
@@ -400,6 +469,11 @@ pub struct RenderDevice {
 }
 
 impl RenderDevice {
+    /// The adapter selected for this device.
+    pub fn adapter_info(&self) -> wgpu::AdapterInfo {
+        self.adapter.get_info()
+    }
+
     pub async fn request(
         instance: wgpu::Instance,
         surface: Option<&wgpu::Surface<'_>>,
@@ -414,8 +488,14 @@ impl RenderDevice {
             .await
             .map_err(|e| format!("no compatible GPU adapter: {e}"))?;
         let supported_limits = adapter.limits();
-        let mut required_limits =
-            wgpu::Limits::default().using_resolution(supported_limits.clone());
+        let browser_gl = cfg!(all(target_arch = "wasm32", target_os = "unknown"))
+            && adapter.get_info().backend == wgpu::Backend::Gl;
+        let mut required_limits = if browser_gl {
+            wgpu::Limits::downlevel_webgl2_defaults()
+        } else {
+            wgpu::Limits::default()
+        }
+        .using_resolution(supported_limits.clone());
         // Programmable materials use samplerless loads and share the device's
         // sampled-texture budget with the built-in material and lighting maps.
         required_limits.max_sampled_textures_per_shader_stage = required_limits
@@ -469,6 +549,9 @@ impl RenderDevice {
         };
         required_features |=
             features & (wgpu::Features::FLOAT32_FILTERABLE | wgpu::Features::FLOAT32_BLENDABLE);
+        if std::env::var_os("XRACK_DISABLE_DUAL_SOURCE_BLENDING").is_none() {
+            required_features |= features & wgpu::Features::DUAL_SOURCE_BLENDING;
+        }
         required_features |= features
             & (wgpu::Features::TEXTURE_COMPRESSION_BC
                 | wgpu::Features::TEXTURE_COMPRESSION_ETC2
@@ -497,6 +580,11 @@ impl RenderDevice {
             })
             .await
             .map_err(|e| format!("GPU device creation failed: {e}"))?;
+        #[cfg(target_os = "macos")]
+        if info.backend == wgpu::Backend::Metal {
+            // Queue initialization is pending. Start it while the first frame is recorded.
+            queue.submit([]);
+        }
         Ok(Self {
             instance,
             adapter,
@@ -508,6 +596,91 @@ impl RenderDevice {
 
     pub fn supports_surface(&self, surface: &wgpu::Surface<'_>) -> bool {
         self.adapter.is_surface_supported(surface)
+    }
+}
+
+/// Begin preparing an offscreen renderer while the host loads its first scene.
+/// The renderer and its mutable font context are built on the calling thread.
+#[doc(hidden)]
+pub struct HeadlessRendererStartup {
+    bundled_only: bool,
+    #[cfg(target_os = "macos")]
+    device: Option<std::thread::JoinHandle<Result<RenderDevice, String>>>,
+    #[cfg(target_os = "macos")]
+    fonts: Option<std::sync::mpsc::Receiver<text::PreparedSystemFonts>>,
+}
+
+impl HeadlessRendererStartup {
+    fn instance() -> wgpu::Instance {
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env())
+    }
+
+    pub fn start() -> Self {
+        Self::start_with_font_policy(false)
+    }
+
+    /// Begin preparing a renderer that uses the scene's embedded fonts.
+    pub fn start_bundled_only() -> Self {
+        Self::start_with_font_policy(true)
+    }
+
+    fn start_with_font_policy(bundled_only: bool) -> Self {
+        Self {
+            bundled_only,
+            #[cfg(target_os = "macos")]
+            device: std::thread::Builder::new()
+                .name("xrack-headless-device".into())
+                .spawn(|| pollster::block_on(RenderDevice::request(Self::instance(), None)))
+                .ok(),
+            #[cfg(target_os = "macos")]
+            fonts: (!bundled_only).then(|| text::PreparedSystemFonts::spawn(false)),
+        }
+    }
+
+    pub fn finish(self, initial_scene: &Node) -> Result<(Renderer, RenderDevice), String> {
+        #[cfg(target_os = "macos")]
+        {
+            let indices_prepared = scene3d::prepare_initial_scene_indices(initial_scene);
+            let prepared = self.fonts.and_then(|fonts| fonts.recv().ok());
+            #[cfg(xrack_femtovg_glyph_samples)]
+            if let Some(fonts) = &prepared
+                && text::startup_scene_prefers_emoji(initial_scene)
+            {
+                fonts.prefetch_emoji();
+            }
+            #[cfg(not(xrack_femtovg_glyph_samples))]
+            let _ = initial_scene;
+            let gpu = match self.device.and_then(|worker| worker.join().ok()) {
+                Some(result) => result?,
+                None => pollster::block_on(RenderDevice::request(Self::instance(), None))?,
+            };
+            let mut renderer = match prepared {
+                Some(fonts) => {
+                    Renderer::with_device_and_text(gpu.clone(), fonts.register(&gpu.system_fonts)?)?
+                }
+                None if self.bundled_only => {
+                    Renderer::with_device_and_text(gpu.clone(), TextSystem::bundled_only())?
+                }
+                None => Renderer::with_device(gpu.clone())?,
+            };
+            renderer.scene3d.initial_indices_prepared = indices_prepared;
+            Ok((renderer, gpu))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            if self.bundled_only {
+                let gpu = pollster::block_on(RenderDevice::request(Self::instance(), None))?;
+                let renderer =
+                    Renderer::with_device_and_text(gpu.clone(), TextSystem::bundled_only())?;
+                Ok((renderer, gpu))
+            } else {
+                pollster::block_on(Renderer::new_with_render_device(
+                    Self::instance(),
+                    None,
+                    Some(initial_scene),
+                ))
+            }
+        }
     }
 }
 
@@ -543,12 +716,21 @@ impl Renderer {
         let prepare_emoji = false;
         #[cfg(target_os = "macos")]
         let fonts = text::PreparedSystemFonts::spawn(prepare_emoji);
+        #[cfg(target_os = "macos")]
+        let indices_prepared = initial_scene.is_some_and(scene3d::prepare_initial_scene_indices);
         let gpu = RenderDevice::request(instance, surface).await?;
         #[cfg(target_os = "macos")]
-        if let Ok(prepared) = fonts.recv() {
-            let text = prepared.register(&gpu.system_fonts)?;
-            return Ok((Self::with_device_and_text(gpu.clone(), text)?, gpu));
+        {
+            let mut renderer = match fonts.recv() {
+                Ok(fonts) => {
+                    Self::with_device_and_text(gpu.clone(), fonts.register(&gpu.system_fonts)?)?
+                }
+                Err(_) => Self::with_device(gpu.clone())?,
+            };
+            renderer.scene3d.initial_indices_prepared = indices_prepared;
+            Ok((renderer, gpu))
         }
+        #[cfg(not(target_os = "macos"))]
         Ok((Self::with_device(gpu.clone())?, gpu))
     }
 
@@ -573,11 +755,13 @@ impl Renderer {
             adapter,
             device,
             queue,
-            ..
+            system_fonts,
         } = gpu;
         let scene3d = scene3d::SceneRenderer::new(&adapter, device.features());
+        let backend = adapter.get_info().backend;
+        let overlap_viewports = backend == wgpu::Backend::Metal;
         let canvas = Canvas::new_with_text_context(
-            canvas_renderer(&instance, &device, &queue),
+            canvas_renderer(&instance, &device, &queue, backend),
             text.context().clone(),
         )
         .map_err(|e| e.to_string())?;
@@ -586,6 +770,7 @@ impl Renderer {
             adapter,
             device,
             queue,
+            backend,
             canvas,
             canvas_font_context: text.context_key().clone(),
             glyph_masks: Default::default(),
@@ -593,9 +778,23 @@ impl Renderer {
             images: image::Images::default(),
             scroll_images: Default::default(),
             retained_layers: Default::default(),
+            canvas_tiles: Default::default(),
+            canvas_texture_scene: None,
+            canvas_availability_scene: None,
+            #[cfg(any(not(target_arch = "wasm32"), target_os = "unknown"))]
+            canvas_pixel_renderer: Default::default(),
+            canvas_viewports: Default::default(),
+            canvas_frame_scale: 1.0,
+            canvas_shadow: None,
+            canvas_composite_target: None,
+            canvas_images: Default::default(),
+            canvas_readbacks: Default::default(),
+            hidden_canvas_paints: Default::default(),
+            system_fonts,
             layer_compositor: None,
             cached_layer_compositing: true,
             rectangle_batches: Default::default(),
+            surface_paths: Default::default(),
             geometry_cache: retained_geometry::GeometryCache::new(
                 std::env::var_os("XRACK_RETAINED_GEOMETRY").is_some_and(|value| value == "1"),
             ),
@@ -607,17 +806,24 @@ impl Renderer {
             viewport_textures: Default::default(),
             scene_texture_sizes: Default::default(),
             scene_item_textures: Default::default(),
+            spatial_snapshots: Default::default(),
             render_scene: Default::default(),
             scene_generation: 0,
             inspect_scene: false,
             scene_changes: Default::default(),
             inline_target: None,
             window_damage: Default::default(),
+            viewport_blit: Default::default(),
+            allow_offscreen_alias: false,
+            offscreen_alias: None,
             geometry_row: None,
             effect_mount: None,
             display_batching: true,
             display_batch_stats: DisplayBatchStats::default(),
             custom_encoder: None,
+            shader_effects: Default::default(),
+            overlap_viewports,
+            viewport_submitted_early: false,
             vector_paths: Default::default(),
             row_layouts: Default::default(),
             clock: Instant::now(),
@@ -982,6 +1188,35 @@ impl Renderer {
         scale: f32,
         input: &Interaction,
     ) -> Result<LayoutNode, String> {
+        let (layout, frame) = self.prepare_draw(scene, target, scale, input)?;
+        self.paint_frame(scene, &layout, target, frame)?;
+        Ok(layout)
+    }
+
+    /// Render a complete offscreen frame. The returned texture can be the
+    /// retained viewport when it covers the frame, or the supplied attachment.
+    ///
+    /// Keep the result alive through GPU access to the texture. If the
+    /// fallback is used, the caller is responsible for reusing it safely.
+    pub fn draw_offscreen(
+        &mut self,
+        scene: &Node,
+        fallback: &wgpu::Texture,
+        scale: f32,
+        input: &Interaction,
+    ) -> Result<(LayoutNode, OffscreenFrame), String> {
+        let (layout, frame) = self.prepare_draw(scene, fallback, scale, input)?;
+        let output = self.paint_offscreen_frame(scene, &layout, fallback, frame)?;
+        Ok((layout, output))
+    }
+
+    fn prepare_draw<'a>(
+        &mut self,
+        scene: &Node,
+        target: &wgpu::Texture,
+        scale: f32,
+        input: &'a Interaction,
+    ) -> Result<(LayoutNode, PaintFrame<'a>), String> {
         let size = target.size();
         validate_extent(
             size.width,
@@ -989,27 +1224,42 @@ impl Renderer {
             scale,
             self.device.limits().max_texture_dimension_2d,
         )?;
-        let layout = self.layout_with_input(
+        let layout = xrack_layout::layout_with_input_cached(
             scene,
             Size::new(size.width as f32 / scale, size.height as f32 / scale),
+            &mut self.text,
             input,
+            &mut self.row_layouts,
         );
-        self.paint_frame(
-            scene,
-            &layout,
-            target,
-            PaintFrame {
-                input,
-                scale,
-                theme: self.palette(scene),
-                transitions: None,
-                indicator_phase: Some(indicator_phase(self.clock.elapsed())),
-                cleared_background: None,
-                damage: None,
-                prepared_layout: None,
-            },
-        )?;
-        Ok(layout)
+        let frame = PaintFrame {
+            input,
+            scale,
+            theme: self.palette(scene),
+            transitions: None,
+            indicator_phase: Some(indicator_phase(self.clock.elapsed())),
+            cleared_background: None,
+            damage: None,
+            prepared_layout: None,
+        };
+        Ok((layout, frame))
+    }
+
+    fn paint_offscreen_frame(
+        &mut self,
+        scene: &Node,
+        layout: &LayoutNode,
+        fallback: &wgpu::Texture,
+        frame: PaintFrame<'_>,
+    ) -> Result<OffscreenFrame, String> {
+        self.allow_offscreen_alias = true;
+        let result = self.paint_frame(scene, layout, fallback, frame);
+        self.allow_offscreen_alias = false;
+        let alias = self.offscreen_alias.take();
+        result?;
+        Ok(alias.unwrap_or_else(|| OffscreenFrame {
+            texture: fallback.clone(),
+            _reader: None,
+        }))
     }
 
     /// Draw a scene with the viewport layout used for input and virtual rows.
@@ -1156,6 +1406,9 @@ impl Renderer {
         transfer: Option<wgpu::CommandBuffer>,
         capture_damage: Option<&mut window_damage::WindowCaptureDamage<'_>>,
     ) -> Result<(), String> {
+        if !self.canvas_tiles.synchronous {
+            self.canvas_frame_scale = frame.scale;
+        }
         self.sync_scene_producers(scene);
         if self.scene3d.animated_capture_history() {
             self.retained_layers.invalidate_layers_where(
@@ -1180,11 +1433,18 @@ impl Renderer {
             && !frame.transitions.is_some_and(StackTransitions::is_active))
         .then(|| target.clone());
         let result = self.record_frame(scene, layout, target, frame, transfer, capture_damage);
+        if result.is_ok()
+            && !self.canvas_tiles.synchronous
+            && let Err(error) = self.record_canvas_viewports(scene, layout, frame)
+        {
+            tracing::debug!(%error, "Canvas viewport history capture failed");
+        }
         let submitted_at = (result.is_ok()
             && (self.scene3d.viewport_collector.tracks_frame_timing()
                 || scene.contains_scene_feature(xrack_runtime::SceneFeature::SceneViewport)))
         .then(Instant::now);
         self.viewport_textures.finish_frame(result.is_ok());
+        self.viewport_textures.finish_canvas_frame(&mut self.canvas);
         self.scene3d.finish_frame(result.is_ok());
         self.needs_redraw |= result.is_ok()
             && (self.scene3d.animated_capture_history() || self.scene3d.extension_redraws.active());
@@ -1214,6 +1474,9 @@ impl Renderer {
                 compositor.discard_pending_instances();
             }
             self.retained_layers.reset_canvas();
+            if !self.canvas_tiles.synchronous {
+                self.canvas_tiles.clear_strategies();
+            }
             self.canvas_font_context = Rc::new(());
         }
         self.transient_textures.finish_frame(&self.queue);
@@ -1275,6 +1538,7 @@ impl Renderer {
             ..
         } = frame;
         self.text.set_window(scene);
+        self.canvas_tiles.begin_frame();
         let canvas_changed = !Rc::ptr_eq(&self.canvas_font_context, self.text.context_key());
         if canvas_changed {
             self.canvas = self
@@ -1286,8 +1550,11 @@ impl Renderer {
             self.images = image::Images::default();
             self.scroll_images = Default::default();
             self.retained_layers.reset_canvas();
+            self.canvas_tiles.reset_canvas();
+            self.viewport_textures.reset_canvas();
             self.scene_item_textures.clear();
         }
+        self.spatial_snapshots.begin_frame(canvas_changed);
         self.glyph_masks.begin_frame();
         self.vector_paths.begin_frame();
         self.rectangle_batches.begin_frame(canvas_changed);
@@ -1307,6 +1574,7 @@ impl Renderer {
         self.viewport_gpu_timing
             .start_frame(self.scene3d.viewport_collector.gpu_frame());
         self.custom_encoder = None;
+        self.viewport_submitted_early = false;
         #[cfg(any(target_os = "android", target_os = "ios"))]
         self.text.begin_color_glyph_frame(canvas_changed);
         self.retained_layers.begin_frame(&mut self.canvas);
@@ -1324,6 +1592,11 @@ impl Renderer {
         self.images.begin_frame();
         self.scroll_images.begin_frame();
         let other_textures_changed = self.prepare_scene_item_textures(scene, layout, frame)?;
+        if !self.canvas_tiles.synchronous
+            && let Err(error) = self.prepare_canvas_viewport_scaling(scene, layout, frame)
+        {
+            tracing::debug!(%error, "Canvas viewport history could not be scaled");
+        }
         let changed_captures = self.scene_item_textures.capture_changes();
         let textures_changed = other_textures_changed || !changed_captures.is_empty();
         if textures_changed {
@@ -1352,7 +1625,17 @@ impl Renderer {
             ..frame
         };
         let mut live_paints = Vec::new();
-        let composed = if self.cached_layer_compositing
+        let fullscreen_viewport = self.cached_layer_compositing
+            && self.display_batching
+            && self.inline_target.is_some()
+            && frame.damage.is_none()
+            && self.compose_fullscreen_viewport(scene, layout, target, frame, scrim_bounds)?;
+        if !fullscreen_viewport {
+            self.viewport_blit.release_source();
+        }
+        let composed = if fullscreen_viewport {
+            true
+        } else if self.cached_layer_compositing
             && self.display_batching
             && self.inline_target.is_some()
             && layer_compositor::supports_target(target)
@@ -1414,7 +1697,7 @@ impl Renderer {
                             .flatten(),
                     })
                 });
-            self.start_frame_canvas(size, scale, &mut canvas_started);
+            self.start_frame_canvas(target, scale, &mut canvas_started);
             let clear = color(
                 cleared_background
                     .as_ref()
@@ -1444,7 +1727,7 @@ impl Renderer {
             }
         }
         for paint in live_paints {
-            self.start_frame_canvas(size, scale, &mut canvas_started);
+            self.start_frame_canvas(target, scale, &mut canvas_started);
             paint.paint(self, frame)?;
         }
         for path in input.overlay_layers(layout) {
@@ -1454,7 +1737,7 @@ impl Renderer {
             if !node.is_modal() && !input.allows_popup(layout, path) {
                 continue;
             }
-            self.start_frame_canvas(size, scale, &mut canvas_started);
+            self.start_frame_canvas(target, scale, &mut canvas_started);
             if node.boolean("dim", node.is_modal()) {
                 let reveal = input.closing_drawer_scrim(scene, layout, path);
                 self.paint_overlay_scrim(scrim_bounds, theme, reveal);
@@ -1462,7 +1745,7 @@ impl Renderer {
             self.paint(node, item, &mut path.to_vec(), frame, false)?;
         }
         if let Some((node, viewport, reveal)) = input.opening_drawer_preview(scene, layout) {
-            self.start_frame_canvas(size, scale, &mut canvas_started);
+            self.start_frame_canvas(target, scale, &mut canvas_started);
             if node.boolean("dim", node.is_modal()) {
                 self.paint_overlay_scrim(scrim_bounds, theme, reveal);
             }
@@ -1487,11 +1770,11 @@ impl Renderer {
             result?;
         }
         if let Some(menu) = input.choice_menu(scene, layout) {
-            self.start_frame_canvas(size, scale, &mut canvas_started);
+            self.start_frame_canvas(target, scale, &mut canvas_started);
             self.paint_choice_menu(&menu, frame)?;
         }
         for panel in input.menu_panels(scene, layout) {
-            self.start_frame_canvas(size, scale, &mut canvas_started);
+            self.start_frame_canvas(target, scale, &mut canvas_started);
             controls::menu_panel(
                 &mut self.canvas,
                 &self.text,
@@ -1502,11 +1785,11 @@ impl Renderer {
             )?;
         }
         for handle in self.text.touch_selection_handles(scene, layout, input) {
-            self.start_frame_canvas(size, scale, &mut canvas_started);
+            self.start_frame_canvas(target, scale, &mut canvas_started);
             handle.paint(&mut self.canvas, color(theme.focus));
         }
         if let Some(popup) = input.tooltip_popup(scene, layout) {
-            self.start_frame_canvas(size, scale, &mut canvas_started);
+            self.start_frame_canvas(target, scale, &mut canvas_started);
             let viewport = Rect::new(
                 0.0,
                 0.0,
@@ -1534,7 +1817,7 @@ impl Renderer {
         if let Some(bounds) =
             inspection_outline.filter(|rect| rect.width >= 3.0 && rect.height >= 3.0)
         {
-            self.start_frame_canvas(size, scale, &mut canvas_started);
+            self.start_frame_canvas(target, scale, &mut canvas_started);
             let rect = bounds.inset(1.5);
             let mut outline = Path::new();
             outline.rect(rect.x, rect.y, rect.width, rect.height);
@@ -1576,6 +1859,7 @@ impl Renderer {
         }
         self.viewport_gpu_timing
             .finish(&self.device, &mut self.custom_encoder);
+        self.scene3d.stats.viewport_frame_aliases += u64::from(self.offscreen_alias.is_some());
         self.submit_canvas_with_transfer(target, transfer);
         #[cfg(any(target_os = "android", target_os = "ios"))]
         self.text.end_color_glyph_frame(&mut self.canvas);
@@ -1589,12 +1873,16 @@ impl Renderer {
         #[cfg(xrack_femtovg_glyph_samples)]
         let renderer = self.canvas.renderer().new_sibling();
         #[cfg(not(xrack_femtovg_glyph_samples))]
-        let renderer = WGPURenderer::new(self.device.clone(), self.queue.clone());
+        let renderer = canvas_renderer(&self.instance, &self.device, &self.queue, self.backend);
         Canvas::new_with_text_context(renderer, self.text.context().clone())
     }
 
-    fn start_frame_canvas(&mut self, size: wgpu::Extent3d, scale: f32, started: &mut bool) {
+    fn start_frame_canvas(&mut self, target: &wgpu::Texture, scale: f32, started: &mut bool) {
         if !*started {
+            if let Some(source) = self.offscreen_alias.take() {
+                self.blit_fullscreen_viewport(source.texture, target);
+            }
+            let size = target.size();
             // A viewport can revisit the same clip after several frames of
             // motion. Retain the masks within the existing byte budget.
             #[cfg(xrack_femtovg_glyph_samples)]
@@ -1615,9 +1903,20 @@ impl Renderer {
         self.submit_canvas_with_transfer(target, None);
     }
 
+    #[cfg(xrack_femtovg_glyph_samples)]
+    fn submit_canvas_output(&mut self, target: femtovg::renderer::WGPURenderOutput) {
+        self.submit_canvas_with_transfer(target, None);
+    }
+
+    fn finish_scene_encoder(&mut self) -> Option<wgpu::CommandBuffer> {
+        let encoder = self.custom_encoder.take()?;
+        self.scene3d.finish_uploads(&encoder);
+        Some(encoder.finish())
+    }
+
     fn submit_canvas_with_transfer(
         &mut self,
-        target: &wgpu::Texture,
+        target: impl Into<femtovg::renderer::WGPURenderOutput>,
         transfer: Option<wgpu::CommandBuffer>,
     ) {
         #[cfg(xrack_femtovg_glyph_samples)]
@@ -1630,7 +1929,7 @@ impl Renderer {
         xrack_runtime::update_profile::submit_gpu();
         let rounded = self.rectangle_batches.take_rounded_commands();
         let opacity = self.take_opacity_atlas_commands();
-        let commands = self.custom_encoder.take().map(wgpu::CommandEncoder::finish);
+        let commands = self.finish_scene_encoder();
         let image_coverage = self.images.encode_coverage(&self.device, &self.queue);
         // Rounded tiles feed the opacity atlas, and both feed the canvas.
         // The window can read the backing image only after the canvas writes it.
@@ -1742,6 +2041,26 @@ impl Renderer {
         if !layout.visible || opacity == 0.0 {
             return Ok(());
         }
+        if let Some(result) =
+            self.paint_previous_canvas_viewport(node, layout, path, frame, in_layout)
+        {
+            return result;
+        }
+        if items::canvas::has_effects(node) {
+            return self.paint_canvas_effects(node, layout, path, frame, in_layout);
+        }
+        if node.boolean("__canvas-path", false) {
+            // Path items have a layout frame for their coordinate mapping, but
+            // the enclosing Canvas establishes their actual clip.
+            return self.paint_element(node, layout, path, frame, in_layout);
+        }
+        if items::canvas::uses_ancestor_clip(node) {
+            // A Canvas command can carry geometry outside the transformed
+            // layout frame, for example after rebasing an existing path.
+            return self.paint_group(layout.clip, opacity, |renderer| {
+                renderer.paint_element(node, layout, path, frame, in_layout)
+            });
+        }
         if !self.rectangle_batches.disabled
             && matches!(item_paint(node), ItemPaint::Rectangle)
             && has_device_scale(canvas_transform(&self.canvas), frame.scale)
@@ -1814,6 +2133,20 @@ impl Renderer {
                 if let Some(shadow) = shadow {
                     shadow.draw(&mut renderer.canvas);
                 }
+                renderer.paint_element(node, layout, path, frame, in_layout)
+            });
+        }
+        if shadow.is_none()
+            && node.kind == ItemKind::Image
+            && node.children.is_empty()
+            && node
+                .properties
+                .get("source")
+                .is_some_and(image::has_sampling_window)
+        {
+            // The hard sampling-window geometry owns the tile edges. A second,
+            // soft item scissor would fade them on fractional pixel boundaries.
+            return self.paint_group(layout.clip, opacity, |renderer| {
                 renderer.paint_element(node, layout, path, frame, in_layout)
             });
         }
@@ -2335,7 +2668,12 @@ impl Renderer {
         };
         let radii = corner_radii(node, bounds);
         if let Some(background) = background {
-            rectangle::fill_surface(&mut self.canvas, bounds, radii, background);
+            if radii == [0.0; 4] {
+                rectangle::fill_surface(&mut self.canvas, bounds, radii, background);
+            } else {
+                let path = self.surface_paths.get(bounds, radii, 0.0);
+                self.canvas.fill_path(path, &background);
+            }
         }
         let image_scale = scale * layout.world_transform().max_scale();
         shadow::draw_inner(&mut self.canvas, node, bounds, radii, image_scale);
@@ -2438,10 +2776,10 @@ impl Renderer {
             .max(0.0)
             .min(bounds.width.min(bounds.height));
         if border > 0.0 {
-            let path = border_path(bounds, radii, border);
+            let path = self.surface_paths.get(bounds, radii, border);
             let paint = brush_paint(node, "border-color", bounds, 0.0)
                 .unwrap_or_else(|| Paint::color(color(theme.role(Role::Border))));
-            self.canvas.fill_path(&path, &paint);
+            self.canvas.fill_path(path, &paint);
         }
         if (is_button
             || boxed
@@ -2490,13 +2828,18 @@ impl Renderer {
         {
             let texture = self.viewport_display_texture(texture);
             let size = [texture.width(), texture.height()];
-            image::draw_live_texture(
-                &mut self.canvas,
-                texture,
-                bounds,
-                ImagePresentation::for_node(node, size, in_layout),
-                image::Colorize::from_value(node.properties.get("colorize")),
-            )?;
+            let presentation = ImagePresentation::for_node(node, size, in_layout);
+            if node.boolean("__canvas-image-coverage", false) {
+                image::draw_canvas_image_coverage(&mut self.canvas, bounds, presentation);
+            } else {
+                image::draw_live_texture(
+                    &mut self.canvas,
+                    texture,
+                    bounds,
+                    presentation,
+                    image::Colorize::from_value(node.properties.get("colorize")),
+                )?;
+            }
         } else if let ItemPaint::Image { animated } = item_paint
             && let Some(image) = node.image_asset("source")
         {
@@ -2505,16 +2848,24 @@ impl Renderer {
             } else {
                 image
             };
-            let presentation = ImagePresentation::for_node(node, image.size(), in_layout);
-            self.draw_primitive(Primitive::Image {
-                bounds,
-                clip: None,
-                quad: None,
-                asset: image,
-                presentation,
-                colorize: image::Colorize::from_value(node.properties.get("colorize")),
-                scale: image_scale,
-            })?;
+            let size = image.size();
+            let presentation = ImagePresentation::for_node(node, size, in_layout);
+            let presentation = image.sampling_region().map_or(presentation, |window| {
+                presentation.with_sampling_window(size, window)
+            });
+            if node.boolean("__canvas-image-coverage", false) {
+                image::draw_canvas_image_coverage(&mut self.canvas, bounds, presentation);
+            } else {
+                self.draw_primitive(Primitive::Image {
+                    bounds,
+                    clip: None,
+                    quad: None,
+                    asset: image,
+                    presentation,
+                    colorize: image::Colorize::from_value(node.properties.get("colorize")),
+                    scale: image_scale,
+                })?;
+            }
         } else if matches!(item_paint, ItemPaint::Vector) {
             self.draw_primitive(Primitive::Vector {
                 node,
@@ -2522,7 +2873,7 @@ impl Renderer {
                 scale,
             })?;
         } else if matches!(item_paint, ItemPaint::SceneView3D) {
-            self.paint_scene3d(node, layout, path, scale)?;
+            self.paint_scene3d(node, layout, path, frame)?;
         } else if matches!(item_paint, ItemPaint::CustomRender) {
             self.paint_custom(node, layout, path, scale)?;
         } else if matches!(item_paint, ItemPaint::CustomItem) {
@@ -3023,10 +3374,9 @@ impl Renderer {
         clip: xrack_layout::RoundedClip,
         paint: impl FnOnce(&mut Self) -> Result<(), String>,
     ) -> Result<(), String> {
-        let mut path_clip = Path::new();
-        append_rect(&mut path_clip, clip.bounds, clip.radii);
+        let path_clip = self.surface_paths.get(clip.bounds, clip.radii, 0.0);
         self.canvas.save();
-        self.canvas.clip_path(&path_clip, FillRule::NonZero);
+        self.canvas.clip_path(path_clip, FillRule::NonZero);
         let result = paint(self);
         self.canvas.restore();
         result
@@ -3155,7 +3505,7 @@ impl Renderer {
             ItemPaint::Container(ContainerPaint::Vertical)
                 | ItemPaint::ScrollView
                 | ItemPaint::Flickable
-        ) && layout.children.len() >= 32
+        ) && layout.paint_entry_count() >= 32
             && offset.is_none();
         let clipped = |child: &Node, item: &LayoutNode| {
             !item.allows_overflow()
@@ -3177,28 +3527,32 @@ impl Renderer {
                     .map(Vec::as_slice)
                     .unwrap_or_default()
             });
-        let children = layout
-            .children_in_paint_order_trimming_edges(node, cull_clipped_children, |child, item| {
-                !item.visible || clipped(child, item)
-            })
-            .filter(|(index, _, _)| Some(*index) != thumb_index)
-            .chain(thumb)
-            .take(if selected.is_some() {
-                0
-            } else {
-                child_range.end
-            })
-            .skip(child_range.start)
-            .map(|(index, node, layout)| (index, node, layout, false))
-            .chain(selected.into_iter().flatten().filter_map(|child| {
-                let index = child.index;
-                Some((
-                    index,
-                    node.child_at(index)?,
-                    layout.child_at(index)?,
-                    child.flush_before,
-                ))
-            }));
+        let children =
+            layout
+                .paint_entries_trimming_edges(node, cull_clipped_children, |child, item| {
+                    !item.visible || clipped(child, item)
+                })
+                .filter(|(path, _, _)| thumb_index.is_none() || path.direct_index() != thumb_index)
+                .chain(thumb.map(|(index, child, item)| {
+                    (xrack_layout::PaintPath::Child([index]), child, item)
+                }))
+                .take(if selected.is_some() {
+                    0
+                } else {
+                    child_range.end
+                })
+                .skip(child_range.start)
+                .map(|(path, child, item)| (path, child, item, path.in_layout(node), false))
+                .chain(selected.into_iter().flatten().filter_map(|child| {
+                    let path = child.path;
+                    Some((
+                        path,
+                        node.at_path(path.as_slice())?,
+                        layout.at_path(path.as_slice())?,
+                        path.in_layout(node),
+                        child.flush_before,
+                    ))
+                }));
         // The color-atlas shader does not inherit the canvas's global alpha.
         let transform = canvas_transform(&self.canvas);
         let axis_aligned = offset.is_none()
@@ -3279,9 +3633,10 @@ impl Renderer {
             && !layout.has_ancestor_clip_chain()
             && layout.child_clip_shape().is_none()
             && !layout.allows_overflow();
+        let depth = path.len();
         let mut children = children.peekable();
         let mut opacity_run = Vec::new();
-        while let Some((i, node, layout, flush_before)) = children.next() {
+        while let Some((i, node, layout, in_layout, flush_before)) = children.next() {
             if flush_before {
                 display.submit(self)?;
             }
@@ -3318,33 +3673,27 @@ impl Renderer {
             }
             if batch_opacity_groups && Self::is_batchable_opacity_group(node, layout, scale) {
                 display.submit(self)?;
-                opacity_run.push((i, node, layout));
+                opacity_run.push((i, node, layout, in_layout));
                 while opacity_run.len() < retained_layers::MAX_OPACITY_GROUP_BATCH {
-                    let Some((index, child, item, _)) =
-                        children.next_if(|(_, child, item, flush)| {
+                    let Some((index, child, item, in_layout, _)) =
+                        children.next_if(|(_, child, item, _, flush)| {
                             !*flush && Self::is_batchable_opacity_group(child, item, scale)
                         })
                     else {
                         break;
                     };
-                    opacity_run.push((index, child, item));
+                    opacity_run.push((index, child, item, in_layout));
                 }
-                if self.draw_opacity_group_batch(
-                    &opacity_run,
-                    prepare_opacity_for,
-                    path,
-                    frame,
-                    is_layout,
-                )? {
+                if self.draw_opacity_group_batch(&opacity_run, prepare_opacity_for, path, frame)? {
                     opacity_run.clear();
                 } else {
                     if let Some((parent, parent_layout)) = prepare_opacity_for.take() {
                         self.prepare_opacity_atlas_for_children(parent, parent_layout, frame)?;
                     }
-                    for (index, child, item) in opacity_run.drain(..) {
-                        path.push(index);
-                        let result = self.paint(child, item, path, frame, is_layout);
-                        path.pop();
+                    for (index, child, item, in_layout) in opacity_run.drain(..) {
+                        path.extend_from_slice(index.as_slice());
+                        let result = self.paint(child, item, path, frame, in_layout);
+                        path.truncate(depth);
                         result?;
                     }
                 }
@@ -3354,11 +3703,11 @@ impl Renderer {
                 && layout.enabled == row_enabled
                 && (resizing_row.is_none() || resizing_row != node.row_key)
             {
-                path.push(i);
+                path.extend_from_slice(i.as_slice());
                 let collected = display.try_append(|display| {
                     self.collect_passive_table_row(node, layout, path, frame, &cell_paint, display)
                 });
-                path.pop();
+                path.truncate(depth);
                 if collected {
                     continue;
                 }
@@ -3380,7 +3729,7 @@ impl Renderer {
             }
             if batch_images
                 && let Some(image) =
-                    self.display_image(node, layout, is_layout, scale, transform, false)
+                    self.display_image(node, layout, in_layout, scale, transform, false)
             {
                 display.push(image);
                 continue;
@@ -3399,10 +3748,10 @@ impl Renderer {
                 continue;
             }
             if plain_table_row && layout.enabled == row_enabled {
-                path.push(i);
+                path.extend_from_slice(i.as_slice());
                 let collected =
                     self.append_table_cell(node, layout, path, frame, &cell_paint, &mut display);
-                path.pop();
+                path.truncate(depth);
                 if collected {
                     continue;
                 }
@@ -3415,7 +3764,7 @@ impl Renderer {
                 }
             }
             display.submit(self)?;
-            path.push(i);
+            path.extend_from_slice(i.as_slice());
             let result = if let Some(offset) = offset {
                 self.canvas.save();
                 self.canvas.intersect_scissor(
@@ -3425,13 +3774,13 @@ impl Renderer {
                     slide_viewport.height,
                 );
                 self.canvas.translate(offset.x, offset.y);
-                let result = self.paint(node, layout, path, frame, is_layout);
+                let result = self.paint(node, layout, path, frame, in_layout);
                 self.canvas.restore();
                 result
             } else {
-                self.paint(node, layout, path, frame, is_layout)
+                self.paint(node, layout, path, frame, in_layout)
             };
-            path.pop();
+            path.truncate(depth);
             result?;
         }
         display.submit(self)
@@ -4132,6 +4481,25 @@ impl Renderer {
         layout: Option<LayoutNode>,
         frame: PaintFrame<'_>,
     ) -> Result<Snapshot, String> {
+        let (readback, layout) = self.begin_snapshot_frame(scene, width, height, layout, frame)?;
+        let rgba = readback.wait(&self.device)?;
+        self.poll_viewport_gpu_timing();
+        Ok(Snapshot {
+            width,
+            height,
+            rgba,
+            layout,
+        })
+    }
+
+    fn begin_snapshot_frame(
+        &mut self,
+        scene: &Node,
+        width: u32,
+        height: u32,
+        layout: Option<LayoutNode>,
+        frame: PaintFrame<'_>,
+    ) -> Result<(PixelReadback, LayoutNode), String> {
         let scale = frame.scale;
         validate_extent(
             width,
@@ -4150,7 +4518,9 @@ impl Renderer {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
         let layout = layout.unwrap_or_else(|| {
@@ -4160,16 +4530,33 @@ impl Renderer {
                 frame.input,
             )
         });
-        self.paint_frame(scene, &layout, &texture, frame)?;
+        let output = self.paint_offscreen_frame(scene, &layout, &texture, frame)?;
+        let readback = PixelReadback::begin(&self.device, &self.queue, output.texture());
+        Ok((readback, layout))
+    }
+}
+
+struct PixelReadback {
+    width: u32,
+    height: u32,
+    stride: u32,
+    buffer: wgpu::Buffer,
+    ready: std::sync::mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
+}
+
+impl PixelReadback {
+    fn begin(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Texture) -> Self {
+        let width = texture.width();
+        let height = texture.height();
         let stride = (width * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
             * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("XRack readback"),
             size: stride as u64 * height as u64,
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let mut encoder = self.device.create_command_encoder(&Default::default());
+        let mut encoder = device.create_command_encoder(&Default::default());
         encoder.copy_texture_to_buffer(
             texture.as_image_copy(),
             wgpu::TexelCopyBufferInfo {
@@ -4182,39 +4569,50 @@ impl Renderer {
             },
             texture.size(),
         );
-        self.queue.submit([encoder.finish()]);
+        queue.submit([encoder.finish()]);
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
         buffer
             .slice(..)
             .map_async(wgpu::MapMode::Read, move |result| {
                 let _ = tx.send(result);
             });
-        self.device
+        Self {
+            width,
+            height,
+            stride,
+            buffer,
+            ready: rx,
+        }
+    }
+
+    fn wait(&self, device: &wgpu::Device) -> Result<Vec<u8>, String> {
+        device
             .poll(wgpu::PollType::Wait {
                 submission_index: None,
                 timeout: Some(Duration::from_secs(15)),
             })
-            .map_err(|e| e.to_string())?;
-        rx.recv_timeout(Duration::from_secs(15))
-            .map_err(|e| e.to_string())?
-            .map_err(|e| e.to_string())?;
-        let view = buffer
+            .map_err(|error| error.to_string())?;
+        self.ready
+            .recv_timeout(Duration::from_secs(15))
+            .map_err(|error| error.to_string())?
+            .map_err(|error| error.to_string())?;
+        self.pixels()
+    }
+
+    fn pixels(&self) -> Result<Vec<u8>, String> {
+        let view = self
+            .buffer
             .slice(..)
             .get_mapped_range()
-            .map_err(|e| e.to_string())?;
-        let mut rgba = Vec::with_capacity((width * height * 4) as usize);
-        for row in view.chunks_exact(stride as usize) {
-            rgba.extend_from_slice(&row[..width as usize * 4]);
+            .map_err(|error| error.to_string())?;
+        let row_size = self.width as usize * 4;
+        let mut rgba = Vec::with_capacity(row_size * self.height as usize);
+        for row in view.chunks_exact(self.stride as usize) {
+            rgba.extend_from_slice(&row[..row_size]);
         }
         drop(view);
-        buffer.unmap();
-        self.poll_viewport_gpu_timing();
-        Ok(Snapshot {
-            width,
-            height,
-            rgba,
-            layout,
-        })
+        self.buffer.unmap();
+        Ok(rgba)
     }
 }
 
@@ -4255,6 +4653,70 @@ fn clipped_out_matches_rectangular_intersection() {
             );
         }
     }
+}
+
+#[cfg(all(test, xrack_femtovg_glyph_samples))]
+#[test]
+fn cached_paint_reads_reallocated_images_and_grown_uniform_buffers() -> Result<(), String> {
+    use femtovg::{ImageFlags, PixelFormat, RenderTarget};
+
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let mut renderer = pollster::block_on(Renderer::new(instance, None))?;
+    let extent = wgpu::Extent3d {
+        width: 4,
+        height: 4,
+        depth_or_array_layers: 1,
+    };
+    let target = renderer.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Paint binding regression target"),
+        size: extent,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let canvas = &mut renderer.canvas;
+    canvas.set_size(4, 4, 1.0);
+    let image = canvas
+        .create_image_empty(2, 2, PixelFormat::Rgba8, ImageFlags::NEAREST)
+        .map_err(|error| error.to_string())?;
+    let mut path = Path::new();
+    path.rect(0.0, 0.0, 4.0, 4.0);
+    let device = &renderer.device;
+    let queue = &renderer.queue;
+    let flush = |canvas: &mut Canvas<WGPURenderer>, draws: u32| -> Result<Vec<u8>, String> {
+        canvas.set_render_target(RenderTarget::Screen);
+        for index in 0..draws {
+            // Different paint uniforms require different offsets even though
+            // every draw samples the same solid-color image.
+            let offset = index as f32 / draws as f32;
+            let paint = Paint::image(image, offset, 0.0, 4.0, 4.0, 0.0, 1.0);
+            canvas.fill_path(&path, &paint);
+        }
+        queue.submit(canvas.flush_to_output(&target));
+        PixelReadback::begin(device, queue, &target).wait(device)
+    };
+
+    canvas.set_render_target(RenderTarget::Image(image));
+    canvas.clear_rect(0, 0, 2, 2, Color::rgb(255, 0, 0));
+    for _ in 0..3 {
+        assert_eq!(&flush(canvas, 1)?[40..44], &[255, 0, 0, 255]);
+    }
+    assert_eq!(&flush(canvas, 2048)?[40..44], &[255, 0, 0, 255]);
+
+    // This changes the texture under the same FemtoVG image ID.
+    canvas
+        .realloc_image(image, 4, 4, PixelFormat::Rgba8, ImageFlags::NEAREST)
+        .map_err(|error| error.to_string())?;
+    canvas.set_render_target(RenderTarget::Image(image));
+    canvas.clear_rect(0, 0, 4, 4, Color::rgb(0, 255, 0));
+    for _ in 0..3 {
+        assert_eq!(&flush(canvas, 1)?[40..44], &[0, 255, 0, 255]);
+    }
+    Ok(())
 }
 
 fn border_path(bounds: Rect, radii: [f32; 4], border: f32) -> Path {
@@ -4315,14 +4777,7 @@ impl Snapshot {
     }
 
     pub fn write_png(&self, writer: impl Write) -> Result<(), String> {
-        let mut encoder = png::Encoder::new(writer, self.width, self.height);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-        encoder
-            .write_header()
-            .map_err(|e| e.to_string())?
-            .write_image_data(&self.rgba)
-            .map_err(|e| e.to_string())
+        xrack_assets::write_rgba_png(writer, [self.width, self.height], &self.rgba)
     }
     pub fn pixel(&self, x: u32, y: u32) -> Option<[u8; 4]> {
         if x >= self.width || y >= self.height {

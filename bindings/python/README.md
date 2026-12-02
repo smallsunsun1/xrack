@@ -39,6 +39,32 @@ python3.11 -m venv /tmp/xrack-python-venv
 /tmp/xrack-python-venv/bin/python bindings/python/async_demo.py examples/async_demo/async.xr
 ```
 
+### Charts and Canvas
+
+The wheel includes `xrack/ui/charts.xr` and `xrack/ui/canvas.xr`. Copy the resources you use next to your application's `.xr` entry file.
+
+```python
+from importlib.resources import files
+from pathlib import Path
+
+ui = Path("ui")
+ui.mkdir(exist_ok=True)
+modules = files("xrack").joinpath("ui")
+for name in ("charts.xr", "canvas.xr"):
+    (ui / name).write_bytes(modules.joinpath(name).read_bytes())
+```
+
+An entry file such as `ui/app.xr` can then import them by relative path and load through `xrack.load_file("ui/app.xr")`.
+
+```xr
+import { ChartPoint, ChartSeries, LineChart } from "charts.xr";
+import { Canvas, Canvas2D } from "canvas.xr";
+```
+
+For 3D charts, copy both `charts3d.xr` and `camera3d.xr`. Import `Bars3D`, `Scatter3D`, or `Surface3D` from `charts3d.xr`. [3D chart API](../../docs/controls.md#3d-图表)
+
+### Typed bindings and live reload
+
 From an installed package, run `python -m xrack.stubgen ui/async.xr -o async_ui.pyi`. This writes `async_ui.py` and `async_ui.pyi` together. Import `AsyncDemo` from `async_ui` to use typed properties such as `ui.query` and typed callback registration such as `ui.on_search(handler)`. Re-run the generator after changing the component's public API.
 
 Open the Python example as a reloadable application with `bazel run //bindings/python:async_demo -- --live --project "$PWD"`. You can also pass `live=True` to `xrack.load_file` or to a generated component constructor. On Unix, open the project directory in VS Code and run **XRack: Sync Editor to Running App** to attach.

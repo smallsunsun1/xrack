@@ -229,6 +229,15 @@ item_kinds! {
         WindowMoveArea = 154,
         Repeater3D = 155,
         Loader3D = 156,
+        Node3D = 157,
+        Model3D = 158,
+        Camera3D = 159,
+        Item2D = 160,
+        Light3D = 161,
+        ReflectionProbe3D = 162,
+        RigidBody3D = 163,
+        CollisionShape3D = 164,
+        PhysicsJoint3D = 165,
     ],
     internal [
         CalendarCells,
@@ -250,6 +259,21 @@ item_kinds! {
 }
 
 impl ItemKind {
+    pub const fn is_spatial(self) -> bool {
+        matches!(
+            self,
+            Self::Node3D
+                | Self::Model3D
+                | Self::Camera3D
+                | Self::Item2D
+                | Self::Light3D
+                | Self::ReflectionProbe3D
+                | Self::RigidBody3D
+                | Self::CollisionShape3D
+                | Self::PhysicsJoint3D
+        )
+    }
+
     pub const fn is_component_loader(self) -> bool {
         matches!(self, Self::Loader | Self::Loader3D)
     }
@@ -699,6 +723,114 @@ pub const DYNAMIC_CONTAINER_METHODS: &[BuiltinSignature] = &[
     },
 ];
 
+/// Record layout consumed by the standard Canvas's shared primitive path.
+pub const CANVAS_COMMAND_FIELDS: &[(&str, Type)] = &[
+    ("x", Type::Length),
+    ("y", Type::Length),
+    ("width", Type::Length),
+    ("height", Type::Length),
+    ("end-x", Type::Length),
+    ("end-y", Type::Length),
+    ("radius", Type::Length),
+    ("fill", Type::Brush),
+    ("stroke", Type::Brush),
+    ("stroke-width", Type::Length),
+    ("miter-limit", Type::Float),
+    ("dashes", Type::IntList),
+    ("dash-offset", Type::Length),
+    ("even-odd", Type::Bool),
+    ("path", Type::String),
+    ("text", Type::String),
+    ("text-color", Type::Color),
+    ("font-size", Type::Length),
+    ("font-family", Type::String),
+    ("font-weight", Type::Int),
+    ("font-italic", Type::Bool),
+    ("text-outline-color", Type::Color),
+    ("source", Type::Image),
+    ("pixel-data", Type::TextureData2D),
+    ("pixel-region", Type::Bool),
+    ("texture-input", Type::String),
+    ("sampling", Type::ImageRendering),
+    ("natural-image-size", Type::Bool),
+    ("transform", Type::Transform2D),
+    ("opacity", Type::Float),
+    ("clip-paths", Type::StringList),
+    ("shadow-color", Type::Color),
+    ("shadow-blur", Type::Length),
+    ("shadow-x", Type::Length),
+    ("shadow-y", Type::Length),
+];
+pub const CANVAS_NESTED_FIELDS: &[(&str, Type)] = &[
+    ("clip.enabled", Type::Bool),
+    ("clip.x", Type::Length),
+    ("clip.y", Type::Length),
+    ("clip.width", Type::Length),
+    ("clip.height", Type::Length),
+    ("source-region.x", Type::Int),
+    ("source-region.y", Type::Int),
+    ("source-region.width", Type::Int),
+    ("source-region.height", Type::Int),
+    ("source-sample.enabled", Type::Bool),
+    ("source-sample.x", Type::Float),
+    ("source-sample.y", Type::Float),
+    ("source-sample.width", Type::Float),
+    ("source-sample.height", Type::Float),
+];
+pub const CANVAS_IMAGE_REQUEST_FIELDS: &[(&str, Type)] = &[
+    ("id", Type::Int),
+    ("source", Type::String),
+    ("width", Type::Int),
+    ("height", Type::Int),
+];
+
+pub const CANVAS_SNAPSHOT_SOURCE_FIELDS: &[(&str, Type)] = &[
+    ("name", Type::String),
+    ("width", Type::Length),
+    ("height", Type::Length),
+    ("content-width", Type::Length),
+    ("content-height", Type::Length),
+    ("view-x", Type::Length),
+    ("view-y", Type::Length),
+    ("background", Type::Brush),
+    ("border-radius", Type::Length),
+    ("no-antialias", Type::Bool),
+];
+pub const CANVAS_ENUM_FIELDS: &[(&str, &[&str])] = &[
+    (
+        "shape",
+        &["Rectangle", "Ellipse", "Line", "Path", "Text", "Image", "Pixels", "Bitmap", "StrokePath"],
+    ),
+    ("line-cap", &["Butt", "Round", "Square"]),
+    ("line-join", &["Miter", "Round", "Bevel"]),
+    ("text-align", &["Left", "Center", "Right", "Start", "End"]),
+    ("text-baseline", &["Top", "Middle", "Alphabetic", "Bottom", "Hanging"]),
+    (
+        "blend",
+        &[
+            "Inherit", "SourceOver", "SourceIn", "SourceOut", "SourceAtop", "DestinationOver",
+            "DestinationIn", "DestinationOut", "DestinationAtop", "Lighter", "Copy", "Xor",
+            "Multiply", "Screen", "Overlay", "Darken", "Lighten", "ColorDodge", "ColorBurn",
+            "HardLight", "SoftLight", "Difference", "Exclusion", "Clear", "Destination",
+        ],
+    ),
+];
+
+pub const CANVAS_PAINT_FIELDS: &[(&str, Type)] = &[
+    ("pixels", Type::TextureData2D),
+    ("brush", Type::Brush), ("source", Type::Image), ("x", Type::Length), ("y", Type::Length),
+    ("end-x", Type::Length), ("end-y", Type::Length), ("inner-radius", Type::Length),
+    ("outer-radius", Type::Length), ("angle", Type::Float),
+];
+pub const CANVAS_PAINT_PROPERTIES: &[&str] = &["fill-paint", "stroke-paint"];
+pub const CANVAS_PAINT_MODES: &[&str] = &[
+    "Regular", "Conic", "NoRepeat", "RepeatX", "RepeatY", "Repeat", "Linear", "Radial", "Brush",
+];
+pub const CANVAS_HATCH_MODES: &[&str] = &[
+    "None", "Solid", "Horizontal", "Vertical", "Cross", "ForwardDiagonal", "BackwardDiagonal",
+    "DiagonalCross", "Dense1", "Dense2", "Dense3", "Dense4", "Dense5", "Dense6", "Dense7",
+];
+
 pub const SCENE_REPEATER_MODEL_ACCESS: &str = "delegate-model-access";
 pub const SCENE_REPEATER_READ_WRITE: &str = "read-write";
 pub const SCENE_REPEATER_ACCESS_MODES: &[(&str, &str)] = &[
@@ -1108,6 +1240,11 @@ pub const NAMESPACES: &[&str] = &[
     "Quaternion3D",
     "Vector2D",
     "Transform2D",
+    "PathGeometry",
+    "CanvasText",
+    "CanvasPixels",
+    "CanvasFrames",
+    "CanvasGradient",
     "TextureData2D",
     "TextureData3D",
     "Scene3D",
@@ -1125,6 +1262,11 @@ pub enum FunctionKind {
     ModelCount,
     ModelIsEmpty,
     ModelAt,
+    ModelSumPrefix,
+    ModelMinField,
+    ModelMaxField,
+    ModelNearestIndex,
+    ModelIndexOf,
     ModelFilter,
     ModelLookup,
     ModelSortBy,
@@ -1180,12 +1322,34 @@ operations!(GeometryFunction {
     Point => "point",
     Vector => "vector",
     Identity => "identity",
+    Matrix2D => "matrix-2d",
     Translation => "translation",
     Rotation => "rotation",
     Scale => "scale",
     Compose => "compose",
     Around => "around",
     MapPoint => "map-point",
+    Inverse2D => "inverse-2d",
+    IsInvertible2D => "is-invertible-2d",
+    PathContains => "path-contains",
+    PathTransform => "path-transform",
+    PathArc => "path-arc",
+    PathTangentArc => "path-tangent-arc",
+    PathLastPoint => "path-last-point",
+    CanvasGradientEmpty => "canvas-gradient-empty",
+    CanvasGradientStop => "canvas-gradient-stop",
+    CanvasPutImageRegion => "canvas-put-image-region",
+    CanvasReadPixels => "canvas-read-pixels",
+    CanvasReadViewportPixels => "canvas-read-viewport-pixels",
+    CanvasDataUrl => "canvas-data-url",
+    CanvasSave => "canvas-save",
+    CanvasImageData => "canvas-image-data",
+    CanvasImageUrl => "canvas-image-url",
+    CanvasFrameHandle => "canvas-frame-handle",
+    CanvasFrameTimestamp => "canvas-frame-timestamp",
+    TextureTransparent => "texture-transparent",
+    CanvasTextWidth => "canvas-text-width",
+    CanvasTextOutline => "canvas-text-outline",
     MapVector => "map-vector",
     Prepare3D => "prepare-3d",
     Combine3D => "combine-3d",
@@ -1202,12 +1366,15 @@ operations!(GeometryFunction {
     MeshNode3D => "mesh-node-3d",
     SceneNode3D => "scene-node-3d",
     MeshNodeIndices3D => "mesh-node-indices-3d",
+    GridIndices3D => "grid-indices-3d",
     MeshMaterialSlots3D => "mesh-material-slots-3d",
     MeshMaterialVariants3D => "mesh-material-variants-3d",
     MeshAnimationClips3D => "mesh-animation-clips-3d",
     MeshAnimationDuration3D => "mesh-animation-duration-3d",
     PrepareInstanceTable3D => "prepare-instance-table-3d",
     TextureRgba8 => "texture-rgba8",
+    TexturePixel => "texture-pixel",
+    TextureRgbaBytes => "texture-rgba-bytes",
     VolumeRgba8 => "volume-rgba8",
     RandomInstanceTable3D => "random-instance-table-3d",
     TableInstance3D => "table-instance-3d",
@@ -1273,7 +1440,11 @@ operations!(GeometryFunction {
 impl GeometryFunction {
     pub const fn result(self) -> Type {
         match self {
-            Self::Point | Self::MapPoint => Type::Point2D,
+            Self::Point | Self::MapPoint | Self::PathLastPoint => Type::Point2D,
+            Self::PathContains | Self::IsInvertible2D | Self::CanvasSave => Type::Bool,
+            Self::CanvasGradientEmpty | Self::CanvasGradientStop => Type::Brush,
+            Self::CanvasTextWidth => Type::Length,
+            Self::PathTransform | Self::PathArc | Self::PathTangentArc | Self::CanvasTextOutline | Self::CanvasDataUrl | Self::CanvasImageUrl => Type::String,
             Self::Vector | Self::MapVector => Type::Vector2D,
             Self::Prepare3D
             | Self::Combine3D
@@ -1284,15 +1455,18 @@ impl GeometryFunction {
             | Self::RepeatRows3D => Type::SceneModel3D,
             Self::Bounds3D => Type::Bounds3D,
             Self::GeometryStatus3D | Self::GeometryError3D | Self::NodeReference3D => Type::String,
-            Self::ResolveNode3D => Type::Int,
+            Self::ResolveNode3D | Self::CanvasFrameHandle | Self::CanvasFrameTimestamp => Type::Int,
             Self::MeshNode3D | Self::SceneNode3D => Type::MeshNode3D,
-            Self::MeshNodeIndices3D => Type::IntList,
+            Self::MeshNodeIndices3D | Self::GridIndices3D => Type::IntList,
             Self::MeshMaterialSlots3D
             | Self::MeshMaterialVariants3D
             | Self::MeshAnimationClips3D => Type::StringList,
             Self::MeshAnimationDuration3D => Type::Float,
             Self::PrepareInstanceTable3D | Self::RandomInstanceTable3D => Type::InstanceTable3D,
-            Self::TextureRgba8 => Type::TextureData2D,
+            Self::TextureRgba8 | Self::CanvasReadPixels | Self::CanvasReadViewportPixels
+            | Self::CanvasImageData | Self::TextureTransparent | Self::CanvasPutImageRegion => Type::TextureData2D,
+            Self::TexturePixel => Type::Color,
+            Self::TextureRgbaBytes => Type::IntList,
             Self::VolumeRgba8 => Type::TextureData3D,
             Self::TableInstance3D
             | Self::SceneInstance3D
@@ -2168,7 +2342,9 @@ pub const SCENE_SKY_FIELDS: &[(&str, Type)] = &[
     ("resolution", Type::Int),
 ];
 
-pub const SCENE_SKY_UNIFORM_TYPES: &[Type] = &[
+pub const SHADER_EFFECT_TEXTURE_LIMIT: usize = 16;
+
+pub const SHADER_UNIFORM_TYPES: &[Type] = &[
     Type::Bool,
     Type::Int,
     Type::Float,
@@ -2563,6 +2739,10 @@ pub const SCENE_CAPTURE_OPTIONAL_FIELDS: &[(&str, Type)] = &[
     ("render-extensions", Type::StringList),
     ("render-extension-revision", Type::Int),
     ("combine-attachments", Type::Bool),
+    ("skybox", Type::Bool),
+    ("preserve-color", Type::Bool),
+    ("preserve-depth-stencil", Type::Bool),
+    ("attachment-reset-revision", Type::Int),
     ("depth-source", Type::String),
     ("depth-clear", Type::Float),
     ("stencil-clear", Type::Int),
@@ -3279,6 +3459,215 @@ pub const LOADER_OUTPUTS: &[(&str, Type)] = &[
 const REPEATER_3D_OUTPUTS: &[(&str, Type)] =
     &[("scene-model", Type::SceneModel3D), ("count", Type::Int)];
 
+/// Parent of each declarative physics item.
+pub fn spatial_physics_parent(kind: &str) -> Option<&'static str> {
+    match kind {
+        "RigidBody3D" | "PhysicsJoint3D" => Some("SceneView3D"),
+        "CollisionShape3D" => Some("RigidBody3D"),
+        _ => None,
+    }
+}
+
+pub const SPATIAL_PROPERTY_NAMES: &[&str] = &[
+    "body-kind",
+    "mass",
+    "friction",
+    "restitution",
+    "shape",
+    "size",
+    "joint-kind",
+    "first",
+    "second",
+    "first-anchor",
+    "second-anchor",
+    "first-rotation",
+    "second-rotation",
+    "min",
+    "max",
+    "position",
+    "pivot",
+    "orientation",
+    "scale",
+    "visible",
+    "opacity",
+    "layers",
+    "mesh",
+    "mesh-asset",
+    "color",
+    "pickable",
+    "casts-shadow",
+    "receives-shadow",
+    "field-of-view",
+    "near-clip",
+    "far-clip",
+    "orthographic-height",
+    "units-per-pixel",
+    "material",
+    "material-slots",
+    "kind",
+    "intensity",
+    "range",
+    "inner-angle",
+    "outer-angle",
+    "box-size",
+    "box-offset",
+    "clear-color",
+    "capture-skybox",
+    "capture-size",
+    "capture-revision",
+    "time-slicing",
+    "refresh-mode",
+    "parallax-correction",
+    "texture",
+    "source",
+    "debug-view",
+    "casts-reflections",
+    "receives-reflections",
+    "geometry",
+    "instance-table",
+    "instance-start-index",
+    "instance-count-override",
+    "instance-depth-sorting",
+    "instance-has-transparency",
+    "animation",
+    "animation-time",
+    "animation-loop",
+    "animation-to",
+    "animation-to-time",
+    "animation-to-loop",
+    "animation-blend",
+    "morph-weights",
+];
+
+/// Viewport properties that can be supplied by a reusable environment.
+pub const SCENE_ENVIRONMENT_FIELDS: &[(&str, Type)] = &[
+    ("scene-background", Type::Color),
+    ("ambient-color", Type::Color),
+    ("ambient-intensity", Type::Float),
+    ("environment", Type::String),
+    ("environment-intensity", Type::Float),
+    ("environment-yaw", Type::Float),
+    ("environment-pitch", Type::Float),
+    ("environment-roll", Type::Float),
+    ("environment-skybox", Type::Bool),
+    ("skybox-source", Type::String),
+    ("skybox-texture", Type::String),
+    ("skybox-yaw", Type::Float),
+    ("skybox-intensity", Type::Float),
+    ("skybox-blur", Type::Float),
+    ("fog-color", Type::Color),
+    ("fog-near", Type::Float),
+    ("fog-far", Type::Float),
+    ("fog-density", Type::Float),
+    ("shadows", Type::Bool),
+    ("shadow-map-size", Type::Int),
+    ("shadow-cascades", Type::Int),
+    ("shadow-distance", Type::Float),
+    ("scene-hdr", Type::Bool),
+    ("scene-exposure", Type::Float),
+    ("scene-tone-map", Type::SceneToneMap),
+];
+
+pub fn spatial_property(kind: ItemKind, name: &str) -> Option<Type> {
+    match kind {
+        ItemKind::RigidBody3D => {
+            return Some(match name {
+                "body-kind" => Type::String,
+                "position" => Type::Point3D,
+                "orientation" => Type::Quaternion3D,
+                "visible" => Type::Bool,
+                "mass" | "friction" | "restitution" => Type::Float,
+                _ => return None,
+            });
+        }
+        ItemKind::CollisionShape3D => {
+            return Some(match name {
+                "shape" | "mesh" => Type::String,
+                "position" => Type::Point3D,
+                "orientation" => Type::Quaternion3D,
+                "size" => Type::Vector3D,
+                "visible" => Type::Bool,
+                _ => return None,
+            });
+        }
+        ItemKind::PhysicsJoint3D => {
+            return Some(match name {
+                "joint-kind" | "first" | "second" => Type::String,
+                "first-anchor" | "second-anchor" => Type::Point3D,
+                "first-rotation" | "second-rotation" => Type::Vector3D,
+                "min" | "max" => Type::Float,
+                "visible" => Type::Bool,
+                _ => return None,
+            });
+        }
+        kind if !kind.is_spatial() => return None,
+        _ => {}
+    }
+    Some(match name {
+        "position" | "pivot" => Type::Point3D,
+        "orientation" => Type::Quaternion3D,
+        "scale" => Type::Vector3D,
+        "visible" => Type::Bool,
+        "opacity" => Type::Float,
+        "layers" => Type::Int,
+        "mesh" if kind == ItemKind::Model3D => Type::String,
+        "mesh-asset" if kind == ItemKind::Model3D => Type::MeshAsset3D,
+        "geometry" if kind == ItemKind::Model3D => Type::Record("SceneGeometry3D".into()),
+        "morph-weights" if kind == ItemKind::Model3D => Type::Record("SceneMorphWeights3D".into()),
+        "instance-table" if kind == ItemKind::Model3D => Type::InstanceTable3D,
+        "instance-start-index" | "instance-count-override" if kind == ItemKind::Model3D => {
+            Type::Int
+        }
+        "instance-depth-sorting"
+        | "instance-has-transparency"
+        | "animation-loop"
+        | "animation-to-loop"
+            if kind == ItemKind::Model3D =>
+        {
+            Type::Bool
+        }
+        "animation" | "animation-to" if kind == ItemKind::Model3D => Type::String,
+        "animation-time" | "animation-to-time" | "animation-blend" if kind == ItemKind::Model3D => {
+            Type::Float
+        }
+        "material" | "material-slots" if kind == ItemKind::Model3D => {
+            Type::Record("SceneMaterial3D".into())
+        }
+        "color" if matches!(kind, ItemKind::Model3D | ItemKind::Light3D) => Type::Color,
+        "pickable" | "receives-shadow" | "casts-reflections" | "receives-reflections"
+            if kind == ItemKind::Model3D =>
+        {
+            Type::Bool
+        }
+        "casts-shadow" if matches!(kind, ItemKind::Model3D | ItemKind::Light3D) => Type::Bool,
+        "kind" if kind == ItemKind::Light3D => Type::String,
+        "range" | "inner-angle" | "outer-angle" if kind == ItemKind::Light3D => Type::Float,
+        "intensity" if matches!(kind, ItemKind::Light3D | ItemKind::ReflectionProbe3D) => {
+            Type::Float
+        }
+        "box-size" | "box-offset" if kind == ItemKind::ReflectionProbe3D => Type::Vector3D,
+        "capture-size" | "capture-revision" if kind == ItemKind::ReflectionProbe3D => Type::Int,
+        "clear-color" if kind == ItemKind::ReflectionProbe3D => Type::Color,
+        "capture-skybox" | "parallax-correction" | "debug-view"
+            if kind == ItemKind::ReflectionProbe3D =>
+        {
+            Type::Bool
+        }
+        "source" | "texture" | "refresh-mode" | "time-slicing"
+            if kind == ItemKind::ReflectionProbe3D =>
+        {
+            Type::String
+        }
+        "field-of-view" | "near-clip" | "far-clip" | "orthographic-height"
+            if kind == ItemKind::Camera3D =>
+        {
+            Type::Float
+        }
+        "units-per-pixel" if kind == ItemKind::Item2D => Type::Float,
+        _ => return None,
+    })
+}
+
 pub const LOADER3D_TRANSFORM_PROPERTIES: &[(&str, Type)] = &[
     ("position", Type::Point3D),
     ("orientation", Type::Quaternion3D),
@@ -3740,6 +4129,7 @@ const fn geometry(
         GeometryFunction::MeshNode3D => ("Scene3D", "mesh-node", "meshnode3d"),
         GeometryFunction::SceneNode3D => ("Scene3D", "scene-node", "meshnode3d"),
         GeometryFunction::MeshNodeIndices3D => ("Scene3D", "mesh-node-indices", "[int]"),
+        GeometryFunction::GridIndices3D => ("Scene3D", "grid-indices", "[int]"),
         GeometryFunction::MeshMaterialSlots3D => ("Scene3D", "mesh-material-slots", "[string]"),
         GeometryFunction::MeshMaterialVariants3D => {
             ("Scene3D", "mesh-material-variants", "[string]")
@@ -3750,6 +4140,8 @@ const fn geometry(
         }
         GeometryFunction::VolumeRgba8 => ("TextureData3D", "rgba8", "texturedata3d"),
         GeometryFunction::TextureRgba8 => ("TextureData2D", "rgba8", "texturedata2d"),
+        GeometryFunction::TexturePixel => ("TextureData2D", "pixel", "color"),
+        GeometryFunction::TextureRgbaBytes => ("TextureData2D", "rgba-bytes", "[int]"),
         GeometryFunction::PrepareInstanceTable3D => {
             ("Scene3D", "instance-table", "instancetable3d")
         }
@@ -3813,6 +4205,28 @@ const fn geometry(
         GeometryFunction::CapsuleWalk3D => ("Scene3D", "capsule-walk", "point3d"),
         GeometryFunction::Vector => ("Vector2D", "new", "vector2d"),
         GeometryFunction::MapPoint => ("Transform2D", kind.name(), "point2d"),
+        GeometryFunction::Inverse2D => ("Transform2D", "inverse-or-identity", "transform2d"),
+        GeometryFunction::IsInvertible2D => ("Transform2D", "is-invertible", "bool"),
+        GeometryFunction::PathContains => ("PathGeometry", "contains", "bool"),
+        GeometryFunction::PathTransform => ("PathGeometry", "transform", "string"),
+        GeometryFunction::CanvasGradientEmpty => ("CanvasGradient", "empty", "brush"),
+        GeometryFunction::CanvasGradientStop => ("CanvasGradient", "with-stop", "brush"),
+        GeometryFunction::Matrix2D => ("Transform2D", "matrix", "transform2d"),
+        GeometryFunction::CanvasPutImageRegion => ("CanvasPixels", "put-image-region", "texturedata2d"),
+        GeometryFunction::CanvasReadPixels => ("CanvasPixels", "read", "texturedata2d"),
+        GeometryFunction::CanvasReadViewportPixels => ("CanvasPixels", "read-viewport", "texturedata2d"),
+        GeometryFunction::CanvasDataUrl => ("CanvasPixels", "data-url", "string"),
+        GeometryFunction::CanvasSave => ("CanvasPixels", "save", "bool"),
+        GeometryFunction::CanvasImageData => ("CanvasPixels", "from-image", "texturedata2d"),
+        GeometryFunction::CanvasImageUrl => ("CanvasPixels", "image-url", "string"),
+        GeometryFunction::CanvasFrameHandle => ("CanvasFrames", "next-handle", "int"),
+        GeometryFunction::CanvasFrameTimestamp => ("CanvasFrames", "timestamp-millis", "int"),
+        GeometryFunction::TextureTransparent => ("TextureData2D", "transparent", "texturedata2d"),
+        GeometryFunction::CanvasTextWidth => ("CanvasText", "width", "length"),
+        GeometryFunction::CanvasTextOutline => ("CanvasText", "outline", "string"),
+        GeometryFunction::PathArc => ("PathGeometry", "arc", "string"),
+        GeometryFunction::PathTangentArc => ("PathGeometry", "tangent-arc", "string"),
+        GeometryFunction::PathLastPoint => ("PathGeometry", "last-point", "point2d"),
         GeometryFunction::MapVector => ("Transform2D", kind.name(), "vector2d"),
         GeometryFunction::Pick3D => ("Scene3D", "pick", "string"),
         GeometryFunction::PickCamera3D => ("Scene3D", "pick-camera", "string"),
@@ -5165,6 +5579,14 @@ pub const FUNCTIONS: &[Function] = &[
         "Returns the error for a failed text geometry request. Returns an empty string in other states.",
     ),
     geometry(
+        GeometryFunction::GridIndices3D,
+        &[
+            Parameter::with_type("columns: int", &Type::Int),
+            Parameter::with_type("vertex-count: int", &Type::Int),
+        ],
+        "Builds triangle indices for a row-major grid along +X and +Z, with faces pointing up. Returns an empty list for an incomplete or oversized grid.",
+    ),
+    geometry(
         GeometryFunction::Prepare3D,
         &[
             Parameter::new("objects: [record]"),
@@ -5252,13 +5674,204 @@ pub const FUNCTIONS: &[Function] = &[
         "Prepares a 3D RGBA8 texture snapshot in X, Y, Z order with X changing fastest. Supply width × height × depth × 4 bytes, at most 16 MiB, with dimensions in 1..256. Invalid data returns an invalid texture. Bind it to the data field of a shader input.",
     ),
     geometry(
+        GeometryFunction::PathContains,
+        &[
+            Parameter::with_type("path: string", &Type::String),
+            Parameter::with_type("position: point2d", &Type::Point2D),
+            Parameter::with_type("even-odd: bool", &Type::Bool),
+        ],
+        "Tests the filled area of an SVG path in its logical coordinate space.",
+    ),
+    geometry(
+        GeometryFunction::TextureTransparent,
+        &[
+            Parameter::with_type("width: int", &Type::Int),
+            Parameter::with_type("height: int", &Type::Int),
+        ],
+        "Creates a transparent RGBA8 image. Positive width and height must result in an RGBA8 byte count that fits in a signed 32-bit integer.",
+    ),
+    geometry(
+        GeometryFunction::CanvasFrameHandle,
+        &[],
+        "Allocates a process-wide Canvas animation handle during an effectful callback.",
+    ),
+    geometry(
+        GeometryFunction::CanvasFrameTimestamp,
+        &[],
+        "Reads the UTC clock in milliseconds since the Unix epoch during an effectful callback.",
+    ),
+    geometry(
+        GeometryFunction::CanvasImageUrl,
+        &[
+            Parameter::with_type("directory: string", &Type::String),
+            Parameter::with_type("source: string", &Type::String),
+        ],
+        "Resolves a Canvas image source to the URL used for loading and image status lookups.",
+    ),
+    geometry(
+        GeometryFunction::CanvasImageData,
+        &[Parameter::with_type("source: image", &Type::Image)],
+        "Decodes the first frame of an image to straight RGBA8 pixels during a Canvas callback.",
+    ),
+    geometry(
+        GeometryFunction::CanvasGradientEmpty,
+        &[],
+        "Starts a Canvas gradient. Its default colors span black to white until the first explicit stop.",
+    ),
+    geometry(
+        GeometryFunction::CanvasGradientStop,
+        &[
+            Parameter::with_type("gradient: brush", &Type::Brush),
+            Parameter::with_type("offset: float", &Type::Float),
+            Parameter::with_type("color: color", &Type::Color),
+        ],
+        "Returns a gradient with the specified stop added or replaced. Offsets must lie in 0..1.",
+    ),
+    geometry(
+        GeometryFunction::Matrix2D,
+        &[
+            Parameter::with_type("a: float", &Type::Float),
+            Parameter::with_type("b: float", &Type::Float),
+            Parameter::with_type("c: float", &Type::Float),
+            Parameter::with_type("d: float", &Type::Float),
+            Parameter::with_type("x: length", &Type::Length),
+            Parameter::with_type("y: length", &Type::Length),
+        ],
+        "Constructs an affine transform that maps (u,v) to (a*u+c*v+x,b*u+d*v+y).",
+    ),
+    geometry(
+        GeometryFunction::CanvasPutImageRegion,
+        &[
+            Parameter::with_type("pixels: texturedata2d", &Type::TextureData2D),
+            Parameter::with_type("source-x: float", &Type::Float),
+            Parameter::with_type("source-y: float", &Type::Float),
+            Parameter::with_type("width: float", &Type::Float),
+            Parameter::with_type("height: float", &Type::Float),
+        ],
+        "Prepares a pixel region for Qt Quick Canvas compositing, including padding when the replayed crop extends outside the first copy.",
+    ),
+    geometry(
+        GeometryFunction::CanvasReadPixels,
+        &[
+            Parameter::new("drawing: CanvasSnapshotSource"),
+            Parameter::new("sources: [CanvasSnapshotSource]"),
+            Parameter::with_type("x: int", &Type::Int),
+            Parameter::with_type("y: int", &Type::Int),
+            Parameter::with_type("width: int", &Type::Int),
+            Parameter::with_type("height: int", &Type::Int),
+            Parameter::with_type("content-coordinates: bool", &Type::Bool),
+        ],
+        "Synchronously captures Canvas content or viewport pixels at 1x in a window callback.",
+    ),
+    geometry(
+        GeometryFunction::CanvasReadViewportPixels,
+        &[
+            Parameter::new("drawing: CanvasSnapshotSource"),
+            Parameter::new("sources: [CanvasSnapshotSource]"),
+            Parameter::with_type("x: int", &Type::Int),
+            Parameter::with_type("y: int", &Type::Int),
+            Parameter::with_type("width: int", &Type::Int),
+            Parameter::with_type("height: int", &Type::Int),
+        ],
+        "Synchronously captures a rectangle in viewport device pixels. Two zero dimensions capture the complete viewport.",
+    ),
+    geometry(
+        GeometryFunction::CanvasDataUrl,
+        &[
+            Parameter::new("drawing: CanvasSnapshotSource"),
+            Parameter::new("sources: [CanvasSnapshotSource]"),
+            Parameter::with_type("mime-type: string", &Type::String),
+        ],
+        "Exports a Canvas viewport to a data URL in the current window callback. Empty MIME type selects PNG. Failed exports return data:,.",
+    ),
+    geometry(
+        GeometryFunction::CanvasSave,
+        &[
+            Parameter::new("drawing: CanvasSnapshotSource"),
+            Parameter::new("sources: [CanvasSnapshotSource]"),
+            Parameter::with_type("path: string", &Type::String),
+            Parameter::with_type("width: int", &Type::Int),
+            Parameter::with_type("height: int", &Type::Int),
+        ],
+        "Synchronously saves Canvas pixels to a native file. Positive dimensions specify a crop in device pixels. Nonpositive dimensions use the default viewport capture.",
+    ),
+    geometry(
+        GeometryFunction::CanvasTextWidth,
+        &[
+            Parameter::with_type("text: string", &Type::String),
+            Parameter::with_type("font: font", &Type::Font),
+            Parameter::optional("small-caps?: bool", &Type::Bool),
+            Parameter::optional("oblique?: bool", &Type::Bool),
+        ],
+        "Measures the text advance in the current window's font context. Use inside a UI callback.",
+    ),
+    geometry(
+        GeometryFunction::CanvasTextOutline,
+        &[
+            Parameter::with_type("text: string", &Type::String),
+            Parameter::with_type("font: font", &Type::Font),
+            Parameter::optional("small-caps?: bool", &Type::Bool),
+            Parameter::optional("oblique?: bool", &Type::Bool),
+        ],
+        "Returns the vector glyph outlines at the left alphabetic baseline. Use inside a UI callback.",
+    ),
+    geometry(
+        GeometryFunction::PathTransform,
+        &[
+            Parameter::with_type("path: string", &Type::String),
+            Parameter::with_type("transform: transform2d", &Type::Transform2D),
+        ],
+        "Returns an SVG path with the affine transform applied to its geometry.",
+    ),
+    geometry(
+        GeometryFunction::PathArc,
+        &[
+            Parameter::with_type("center: point2d", &Type::Point2D),
+            Parameter::with_type("radius: length", &Type::Length),
+            Parameter::with_type("start: float", &Type::Float),
+            Parameter::with_type("end: float", &Type::Float),
+            Parameter::with_type("clockwise: bool", &Type::Bool),
+            Parameter::with_type("join: bool", &Type::Bool),
+        ],
+        "Builds a circular SVG arc. Angles use degrees. Join connects the current point to the arc.",
+    ),
+    geometry(
+        GeometryFunction::PathTangentArc,
+        &[
+            Parameter::with_type("current: point2d", &Type::Point2D),
+            Parameter::with_type("corner: point2d", &Type::Point2D),
+            Parameter::with_type("next: point2d", &Type::Point2D),
+            Parameter::with_type("radius: length", &Type::Length),
+        ],
+        "Connects the current point through a corner with a circular tangent arc.",
+    ),
+    geometry(
+        GeometryFunction::PathLastPoint,
+        &[Parameter::with_type("path: string", &Type::String)],
+        "Returns the current point of an SVG path. Close returns to the start of its subpath.",
+    ),
+    geometry(
+        GeometryFunction::TextureRgbaBytes,
+        &[Parameter::with_type("image: texturedata2d", &Type::TextureData2D)],
+        "Creates an editable model over packed top-to-bottom straight-alpha RGBA8 bytes. Edits preserve the original texture snapshot.",
+    ),
+    geometry(
+        GeometryFunction::TexturePixel,
+        &[
+            Parameter::with_type("image: texturedata2d", &Type::TextureData2D),
+            Parameter::with_type("x: int", &Type::Int),
+            Parameter::with_type("y: int", &Type::Int),
+        ],
+        "Reads a straight-alpha pixel, or transparent black outside the image.",
+    ),
+    geometry(
         GeometryFunction::TextureRgba8,
         &[
             Parameter::with_type("width: int", &Type::Int),
             Parameter::with_type("height: int", &Type::Int),
             Parameter::with_type("pixels: [int]", &Type::IntList),
         ],
-        "Prepares top-to-bottom RGBA8 pixels as a texture snapshot. Pass exactly width × height × 4 bytes, each in 0..255, with dimensions in 1..2048. Invalid data returns an invalid texture with width and height 0. Pixel model edits produce a new snapshot. Use it directly as a material map or as the data field of an input record.",
+        "Prepares top-to-bottom RGBA8 pixels as a texture snapshot. Pass exactly width × height × 4 bytes, each in 0..255, with the total byte count fitting in a signed 32-bit integer. Invalid data returns an invalid texture with width and height 0. Pixel model edits produce a new snapshot. Material maps and shader input textures support sides up to 4096.",
     ),
     geometry(
         GeometryFunction::PrepareInstanceTable3D,
@@ -5573,6 +6186,16 @@ pub const FUNCTIONS: &[Function] = &[
         "Maps a point including translation.",
     ),
     geometry(
+        GeometryFunction::Inverse2D,
+        &[TRANSFORM],
+        "Returns the inverse affine map, or the identity for a singular or non-finite map.",
+    ),
+    geometry(
+        GeometryFunction::IsInvertible2D,
+        &[TRANSFORM],
+        "Returns whether the affine map has a finite inverse.",
+    ),
+    geometry(
         GeometryFunction::MapVector,
         &[TRANSFORM, VECTOR],
         "Maps a displacement by the linear part.",
@@ -5849,6 +6472,67 @@ pub const FUNCTIONS: &[Function] = &[
         ],
         result: Some("Row"),
         documentation: "Reads a zero-based row. Evaluates the fallback only if the row does not exist.",
+    },
+    Function {
+        namespace: "Model",
+        member: "sum-prefix",
+        kind: FunctionKind::ModelSumPrefix,
+        parameters: &[
+            MODEL,
+            Parameter::with_type("field: string", &Type::String),
+            Parameter::with_type("end: int", &Type::Int),
+            Parameter::with_type("sign: int", &Type::Int),
+        ],
+        result: Some("float"),
+        documentation: "Sums a constant numeric field before the exclusive end index. Sign 0 includes all finite values, positive includes positive values, and negative includes negative values. Use rows[].field to sum a nested model.",
+    },
+    Function {
+        namespace: "Model",
+        member: "min-field",
+        kind: FunctionKind::ModelMinField,
+        parameters: &[
+            MODEL,
+            Parameter::with_type("field: string", &Type::String),
+            Parameter::with_type("fallback: float", &Type::Float),
+        ],
+        result: Some("float"),
+        documentation: "Returns the smallest finite numeric field, or the fallback. Use rows[].field for nested values or rows[] for nested row counts.",
+    },
+    Function {
+        namespace: "Model",
+        member: "max-field",
+        kind: FunctionKind::ModelMaxField,
+        parameters: &[
+            MODEL,
+            Parameter::with_type("field: string", &Type::String),
+            Parameter::with_type("fallback: float", &Type::Float),
+        ],
+        result: Some("float"),
+        documentation: "Returns the largest finite numeric field, or the fallback. Use rows[].field for nested values or rows[] for nested row counts.",
+    },
+    Function {
+        namespace: "Model",
+        member: "nearest-index",
+        kind: FunctionKind::ModelNearestIndex,
+        parameters: &[
+            MODEL,
+            Parameter::with_type("field: string", &Type::String),
+            Parameter::with_type("target: float", &Type::Float),
+        ],
+        result: Some("int"),
+        documentation: "Returns the first row nearest to the given finite numeric value, or -1.",
+    },
+    Function {
+        namespace: "Model",
+        member: "index-of",
+        kind: FunctionKind::ModelIndexOf,
+        parameters: &[
+            MODEL,
+            Parameter::with_type("field: string", &Type::String),
+            Parameter::with_type("key: string", &Type::String),
+        ],
+        result: Some("int"),
+        documentation: "Returns the first row whose string field exactly matches the key, or -1.",
     },
     Function {
         namespace: "Model",

@@ -93,7 +93,7 @@ pub struct MeshImage {
 
 #[derive(Debug)]
 enum MeshPixels {
-    Rgba(Box<[u8]>),
+    Rgba(Arc<Vec<u8>>),
     Compressed(Box<CompressedPixels>),
     Basis(Box<MeshBasisTexture>),
 }
@@ -106,11 +106,26 @@ struct CompressedPixels {
 
 impl MeshImage {
     pub fn new(size: [u32; 2], rgba: Vec<u8>) -> Option<Self> {
-        (Self::byte_len(size)? == rgba.len()).then(|| Self {
+        (Self::byte_len(size)? == rgba.len()).then(|| Self::from_rgba(size, rgba))
+    }
+
+    pub(super) fn from_rgba(size: [u32; 2], rgba: Vec<u8>) -> Self {
+        Self::from_shared_rgba(size, Arc::new(rgba))
+    }
+
+    pub(super) fn from_shared_rgba(size: [u32; 2], rgba: Arc<Vec<u8>>) -> Self {
+        Self {
             size,
-            pixels: MeshPixels::Rgba(rgba.into_boxed_slice()),
+            pixels: MeshPixels::Rgba(rgba),
             mips: Default::default(),
-        })
+        }
+    }
+
+    pub(super) fn shared_rgba(&self) -> Option<Arc<Vec<u8>>> {
+        match &self.pixels {
+            MeshPixels::Rgba(rgba) => Some(rgba.clone()),
+            _ => None,
+        }
     }
 
     #[doc(hidden)]
@@ -1743,6 +1758,29 @@ pub struct SceneMaterialBinding {
 }
 
 impl SceneMaterialBinding {
+    #[doc(hidden)]
+    pub fn palette_from_record(
+        palette: &RecordValue,
+        textures: &impl Fn(&str) -> Option<TextureAsset3D>,
+        shaders: &impl Fn(&str) -> Option<Arc<str>>,
+        probes: &impl Fn(&str) -> Option<Arc<EnvironmentProbe>>,
+    ) -> Vec<Self> {
+        palette
+            .fields()
+            .filter_map(|(name, value)| {
+                let Value::Record(record) = value else {
+                    return None;
+                };
+                let style = SceneMaterial::from_record(record, textures, shaders, probes)?;
+                let slot = match record.field("slot") {
+                    Some(Value::String(slot)) => Some(slot.as_str()),
+                    _ => None,
+                };
+                Self::for_field(name, slot, style)
+            })
+            .collect()
+    }
+
     pub fn new(slot: &str, style: SceneMaterial) -> Option<Self> {
         let target = match slot {
             "" => return None,
@@ -1902,7 +1940,8 @@ impl SceneMaterial {
         }
     }
 
-    pub(crate) fn from_record(
+    #[doc(hidden)]
+    pub fn from_record(
         record: &RecordValue,
         textures: &impl Fn(&str) -> Option<TextureAsset3D>,
         shaders: &impl Fn(&str) -> Option<Arc<str>>,

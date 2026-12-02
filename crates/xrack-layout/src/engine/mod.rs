@@ -6,4 +6,5 @@ pub(crate) mod frame_projection;
 pub(crate) mod geometry;
 pub(crate) mod grid;
 pub(crate) mod linear;
+pub(crate) mod repeat_layout;
 pub(crate) mod transform;

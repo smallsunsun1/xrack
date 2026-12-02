@@ -383,12 +383,82 @@ fn observe_pass(
     })
 }
 
+enum BundleCommand {
+    Bind(u32, wgpu::BindGroup, Vec<u32>),
+    Pipeline(wgpu::RenderPipeline),
+    Vertex(u32, wgpu::Buffer, Range<u64>),
+    Index(wgpu::Buffer, Range<u64>, wgpu::IndexFormat),
+    Draw(Range<u32>, Range<u32>),
+    Indexed(Range<u32>, i32, Range<u32>),
+}
+
+impl BundleCommand {
+    fn encode<'a>(&'a self, encoder: &mut wgpu::RenderBundleEncoder<'a>) {
+        match self {
+            Self::Bind(index, group, offsets) => encoder.set_bind_group(*index, group, offsets),
+            Self::Pipeline(pipeline) => encoder.set_pipeline(pipeline),
+            Self::Vertex(slot, buffer, range) => {
+                encoder.set_vertex_buffer(*slot, buffer.slice(range.clone()))
+            }
+            Self::Index(buffer, range, format) => {
+                encoder.set_index_buffer(buffer.slice(range.clone()), *format)
+            }
+            Self::Draw(vertices, instances) => encoder.draw(vertices.clone(), instances.clone()),
+            Self::Indexed(indices, base, instances) => {
+                encoder.draw_indexed(indices.clone(), *base, instances.clone())
+            }
+        }
+    }
+}
+
 pub(crate) struct RecordedRenderPass<'a> {
     pass: wgpu::RenderPass<'a>,
     counts: Option<PassCommands>,
+    bundle_commands: Option<Vec<BundleCommand>>,
 }
 
 impl<'a> RecordedRenderPass<'a> {
+    pub fn records_commands(&self) -> bool {
+        self.counts.is_some()
+    }
+
+    pub fn begin_bundle(&mut self, globals: &wgpu::BindGroup, environment: &wgpu::BindGroup) {
+        self.bundle_commands = Some(vec![
+            BundleCommand::Bind(0, globals.clone(), Vec::new()),
+            BundleCommand::Bind(2, environment.clone(), Vec::new()),
+        ]);
+    }
+
+    pub fn finish_bundle(
+        &mut self,
+        device: &wgpu::Device,
+        color: wgpu::TextureFormat,
+        depth: wgpu::TextureFormat,
+        samples: u32,
+    ) -> Option<wgpu::RenderBundle> {
+        let commands = self.bundle_commands.take()?;
+        let mut encoder =
+            device.create_render_bundle_encoder(&wgpu::RenderBundleEncoderDescriptor {
+                label: Some("XRack opaque geometry commands"),
+                color_formats: &[Some(color)],
+                depth_stencil: Some(wgpu::RenderBundleDepthStencil {
+                    format: depth,
+                    depth_read_only: false,
+                    stencil_read_only: true,
+                }),
+                sample_count: samples,
+                multiview: None,
+            });
+        for command in &commands {
+            command.encode(&mut encoder);
+        }
+        Some(encoder.finish(&wgpu::RenderBundleDescriptor::default()))
+    }
+
+    pub fn execute_bundle(&mut self, bundle: &wgpu::RenderBundle) {
+        self.pass.execute_bundles([bundle]);
+    }
+
     pub fn untracked(mut self) -> wgpu::RenderPass<'a> {
         self.mark_incomplete();
         self.pass
@@ -400,6 +470,7 @@ impl<'a> RecordedRenderPass<'a> {
     }
 
     fn mark_incomplete(&mut self) {
+        self.bundle_commands = None;
         if let Some(counts) = &mut self.counts {
             counts.mark_incomplete();
         }
@@ -409,7 +480,16 @@ impl<'a> RecordedRenderPass<'a> {
     where
         Option<&'b wgpu::BindGroup>: From<BG>,
     {
-        self.pass.set_bind_group(index, group, offsets);
+        let group = Option::<&wgpu::BindGroup>::from(group);
+        if let Some(commands) = &mut self.bundle_commands {
+            if let Some(group) = group {
+                commands.push(BundleCommand::Bind(index, group.clone(), offsets.to_vec()));
+            } else {
+                self.bundle_commands = None;
+            }
+        }
+        self.pass
+            .set_bind_group::<Option<&wgpu::BindGroup>>(index, group, offsets);
     }
 
     pub fn observe_mesh(
@@ -430,14 +510,25 @@ impl<'a> RecordedRenderPass<'a> {
     }
 
     pub fn set_pipeline(&mut self, pipeline: &wgpu::RenderPipeline) {
+        if let Some(commands) = &mut self.bundle_commands {
+            commands.push(BundleCommand::Pipeline(pipeline.clone()));
+        }
         self.pass.set_pipeline(pipeline);
     }
 
     pub fn set_blend_constant(&mut self, color: wgpu::Color) {
+        self.bundle_commands = None;
         self.pass.set_blend_constant(color);
     }
 
     pub fn set_index_buffer(&mut self, buffer: wgpu::BufferSlice<'_>, format: wgpu::IndexFormat) {
+        if let Some(commands) = &mut self.bundle_commands {
+            commands.push(BundleCommand::Index(
+                buffer.buffer().clone(),
+                buffer.offset()..buffer.offset() + buffer.size(),
+                format,
+            ));
+        }
         self.pass.set_index_buffer(buffer, format);
     }
 
@@ -445,28 +536,54 @@ impl<'a> RecordedRenderPass<'a> {
     where
         Option<wgpu::BufferSlice<'b>>: From<B>,
     {
-        self.pass.set_vertex_buffer(slot, buffer);
+        let buffer = Option::<wgpu::BufferSlice<'b>>::from(buffer);
+        if let Some(commands) = &mut self.bundle_commands {
+            if let Some(slice) = buffer {
+                commands.push(BundleCommand::Vertex(
+                    slot,
+                    slice.buffer().clone(),
+                    slice.offset()..slice.offset() + slice.size(),
+                ));
+            } else {
+                self.bundle_commands = None;
+            }
+        }
+        self.pass
+            .set_vertex_buffer::<Option<wgpu::BufferSlice<'_>>>(slot, buffer);
     }
 
     pub fn set_scissor_rect(&mut self, x: u32, y: u32, width: u32, height: u32) {
+        self.bundle_commands = None;
         self.pass.set_scissor_rect(x, y, width, height);
     }
 
     pub fn set_viewport(&mut self, x: f32, y: f32, width: f32, height: f32, near: f32, far: f32) {
+        self.bundle_commands = None;
         self.pass.set_viewport(x, y, width, height, near, far);
     }
 
     pub fn set_stencil_reference(&mut self, reference: u32) {
+        self.bundle_commands = None;
         self.pass.set_stencil_reference(reference);
     }
 
     pub fn draw(&mut self, vertices: Range<u32>, instances: Range<u32>) {
         self.record_draw(&vertices, &instances);
+        if let Some(commands) = &mut self.bundle_commands {
+            commands.push(BundleCommand::Draw(vertices.clone(), instances.clone()));
+        }
         self.pass.draw(vertices, instances);
     }
 
     pub fn draw_indexed(&mut self, indices: Range<u32>, base_vertex: i32, instances: Range<u32>) {
         self.record_draw(&indices, &instances);
+        if let Some(commands) = &mut self.bundle_commands {
+            commands.push(BundleCommand::Indexed(
+                indices.clone(),
+                base_vertex,
+                instances.clone(),
+            ));
+        }
         self.pass.draw_indexed(indices, base_vertex, instances);
     }
 
@@ -525,7 +642,11 @@ pub(crate) fn render_pass<'a>(
     } else {
         encoder.begin_render_pass(descriptor)
     };
-    RecordedRenderPass { pass, counts }
+    RecordedRenderPass {
+        pass,
+        counts,
+        bundle_commands: None,
+    }
 }
 
 pub(crate) fn compute_pass<'a>(

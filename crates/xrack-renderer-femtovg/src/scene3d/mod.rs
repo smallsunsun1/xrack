@@ -30,6 +30,7 @@ pub(crate) use material::material_texture_limit;
 mod motion;
 mod multisampling;
 mod occlusion;
+mod orthographic_indices;
 mod particle_affectors;
 mod particle_follow;
 mod particle_instances;
@@ -58,6 +59,9 @@ mod shadow_debug;
 mod shadow_tiles;
 mod sky_cube;
 mod sky_shader;
+pub(crate) mod spatial_capture;
+#[cfg(xrack_femtovg_glyph_samples)]
+mod spatial_ui;
 mod supersampling;
 mod temporal;
 #[cfg(test)]
@@ -75,8 +79,9 @@ use crate::{GpuPaintContext, Node, viewport_gpu_timing::RecordedRenderPass};
 use capture_region::CaptureRegion;
 use capture_stencil::{StencilBuffers, StencilPass};
 use color_capture::{
-    CaptureInput, CaptureMask, CapturePlan, CaptureStage, CaptureViews, ColorCaptures,
-    MaterialSourceModels, SharedProjectionBuffers, capture_scene, geometry_scene, material_sources,
+    CaptureInput, CaptureLoads, CaptureMask, CapturePlan, CaptureStage, CaptureViews,
+    ColorCaptures, MaterialSourceModels, SharedProjectionBuffers, capture_scene, geometry_scene,
+    material_sources,
 };
 use composite_input::{CompositeInput, CompositeInputs};
 use custom_effect::EffectSurface;
@@ -102,8 +107,8 @@ use particles::{
     ModelParticleBatch, ParticleBatches, ParticleDepth, ParticleDraw, ParticlePipelines,
 };
 use pipeline::{
-    BinormalSource, ColorOutput, ColorPass, GeometryOutput, NAMED_GEOMETRY_ATTACHMENTS, Pipelines,
-    Surface, VolumeMode,
+    BinormalSource, ColorOutput, ColorPass, CompactProjection, GeometryOutput,
+    NAMED_GEOMETRY_ATTACHMENTS, Pipelines, Surface, VolumeMode,
 };
 use postprocess::{PostProcess, PostSettings, PostStats};
 use reflection_capture::{ProbeBudget, ProbeCube, Reflections, capture_node, cube_revisions};
@@ -183,6 +188,16 @@ pub struct SceneDrawStats {
     pub viewport_inline_renders: u64,
     /// 3D viewport textures sampled for 2D composition.
     pub viewport_texture_composites: u64,
+    /// Complete opaque viewports transferred without recording a canvas quad.
+    pub viewport_blits: u64,
+    /// Fullscreen transfers encoded as a texture copy.
+    pub viewport_copies: u64,
+    /// Retained viewport textures returned as complete offscreen frames.
+    pub viewport_frame_aliases: u64,
+    /// Opaque passes restored from an already validated render bundle.
+    pub viewport_bundle_hits: u64,
+    /// Sorted transparency passes that replayed a resident command bundle.
+    pub viewport_transparent_bundle_hits: u64,
     /// Floating-point views converted to premultiplied sRGB for 2D.
     pub viewport_display_resolves: u64,
     /// Viewports composited from a completed offscreen color texture.
@@ -282,6 +297,8 @@ pub struct SceneDrawStats {
     pub partial_instance_uploads: u64,
     /// New vertex instance buffers initialized with all their rows.
     pub instance_buffer_allocations: u64,
+    /// Writes directly into CPU-visible geometry or camera buffers.
+    pub shared_scene_writes: u64,
     /// Uploaded static irradiance atlas textures.
     pub lightmap_uploads: u64,
     /// Opaque draw calls using a baked irradiance atlas.
@@ -480,12 +497,19 @@ pub(super) struct SceneRenderer {
     animated_capture_history: bool,
     pub(super) extension_redraws: extensions::ExtensionRedraws,
     capture_effect_input: Option<Attachment>,
+    #[cfg(xrack_femtovg_glyph_samples)]
+    spatial_depth: Option<FocusDepth>,
+    #[cfg(xrack_femtovg_glyph_samples)]
+    spatial_depth_target: spatial_ui::PanelDepth,
+    spatial_capture: spatial_capture::PanelDraws,
     composite_inputs: CompositeInputs,
     stencil_buffers: StencilBuffers,
     item_textures: Arc<ItemTextureViews>,
     viewport_texture_names: ViewportTextureNames,
     preloads: preload::Preloads,
     scene: Option<SceneGpu>,
+    #[cfg(target_os = "macos")]
+    pub(super) initial_indices_prepared: bool,
     native_anisotropy: bool,
     linked_transparency_supported: bool,
     linked_sample_shading: bool,
@@ -530,6 +554,7 @@ enum DrawTarget<'a> {
         retain_display: bool,
         scissor: Option<[f64; 4]>,
         extension_redraw: Option<&'a std::cell::Cell<bool>>,
+        panels: &'a [&'a spatial_capture::Panel],
     },
     ColorCapture {
         cubes: &'a [ProbeCube],
@@ -546,12 +571,15 @@ enum DrawTarget<'a> {
         composite: Option<CompositeInput<'a>>,
         extension: Option<CaptureExtension<'a>>,
         shared: Option<SharedCaptureStage<'a>>,
+        loads: CaptureLoads,
         attachment_blends: Option<&'a Arc<[xrack_runtime::scene_effect::CaptureAttachmentBlend]>>,
+        panels: &'a [&'a spatial_capture::Panel],
     },
     Reflection(
         Option<ReflectionParticles<'a>>,
         &'a CaptureViews,
         Option<&'a FrozenItemTextures>,
+        &'a [&'a spatial_capture::Panel],
     ),
 }
 
@@ -595,11 +623,18 @@ impl NamedGeometry<'_> {
         self,
         encoder: &'a mut wgpu::CommandEncoder,
         depth: Option<&wgpu::TextureView>,
-        (depth_clear, shared): (f32, Option<SharedCaptureStage<'_>>),
+        (depth_clear, shared, history, sample_depth): (
+            f32,
+            Option<SharedCaptureStage<'_>>,
+            CaptureLoads,
+            bool,
+        ),
         stencil: Option<&StencilPass>,
         color: Option<(&wgpu::TextureView, wgpu::Color)>,
     ) -> RecordedRenderPass<'a> {
-        let load = shared.is_some_and(|stage| stage.load);
+        let continuing = shared.is_some_and(|stage| stage.load);
+        let load_color = continuing || history.color;
+        let load_depth = continuing || history.depth_stencil;
         fn color_attachment(
             view: &wgpu::TextureView,
             color: wgpu::Color,
@@ -620,7 +655,8 @@ impl NamedGeometry<'_> {
             }
         }
         let [normal, base, emissive, captured_depth] = std::array::from_fn(|index| {
-            let color = if NAMED_GEOMETRY_ATTACHMENTS[index] == CaptureAttachment::Depth {
+            let is_depth = NAMED_GEOMETRY_ATTACHMENTS[index] == CaptureAttachment::Depth;
+            let color = if is_depth {
                 wgpu::Color {
                     r: encode_capture_depth_clear(depth_clear),
                     ..wgpu::Color::TRANSPARENT
@@ -628,17 +664,19 @@ impl NamedGeometry<'_> {
             } else {
                 wgpu::Color::TRANSPARENT
             };
-            self.views[index].map(|view| color_attachment(view, color, load))
+            self.views[index].map(|view| {
+                color_attachment(view, color, if is_depth { load_depth } else { load_color })
+            })
         });
-        let [data0, data1, data2] = self
-            .data
-            .map(|view| view.map(|view| color_attachment(view, wgpu::Color::TRANSPARENT, load)));
+        let [data0, data1, data2] = self.data.map(|view| {
+            view.map(|view| color_attachment(view, wgpu::Color::TRANSPARENT, load_color))
+        });
         let targets = [
             normal,
             base,
             emissive,
             captured_depth,
-            color.map(|(view, value)| color_attachment(view, value, load)),
+            color.map(|(view, value)| color_attachment(view, value, load_color)),
             data0,
             data1,
             data2,
@@ -670,18 +708,18 @@ impl NamedGeometry<'_> {
                     wgpu::RenderPassDepthStencilAttachment {
                         view,
                         depth_ops: Some(wgpu::Operations {
-                            load: if load {
+                            load: if load_depth {
                                 wgpu::LoadOp::Load
                             } else {
                                 wgpu::LoadOp::Clear(depth_clear)
                             },
-                            store: if shared.is_some() {
+                            store: if shared.is_some() || sample_depth {
                                 wgpu::StoreOp::Store
                             } else {
                                 wgpu::StoreOp::Discard
                             },
                         }),
-                        stencil_ops: stencil.and_then(|pass| pass.operations(!load)),
+                        stencil_ops: stencil.and_then(|pass| pass.operations(!continuing)),
                     }
                 }),
                 ..Default::default()
@@ -744,6 +782,7 @@ struct CaptureContext<'a> {
     encoder: &'a mut wgpu::CommandEncoder,
     owner: effect_history::Owner<'a>,
     paint: crate::PaintContext<'a>,
+    panels: &'a [spatial_capture::Panel],
 }
 
 pub(super) fn has_capture_history(node: &Node) -> bool {
@@ -769,7 +808,7 @@ struct GpuPart {
     material: MaterialBindings,
     surface: Surface,
     visible: bool,
-    mask: bool,
+    flat_lighting: bool,
     depth_coverage: Option<MeshDepthCoverage>,
 }
 
@@ -785,6 +824,18 @@ struct CachedReplayMaterial {
     gpu: Arc<GpuReplayMaterial>,
 }
 
+fn flat_triangle_attributes(vertices: &[MeshVertex]) -> bool {
+    !vertices.is_empty()
+        && vertices.len().is_multiple_of(3)
+        && vertices.chunks_exact(3).all(|triangle| {
+            let first = &triangle[0];
+            first.normal != [0.0; 3]
+                && triangle[1..]
+                    .iter()
+                    .all(|vertex| vertex.normal == first.normal && vertex.color == first.color)
+        })
+}
+
 fn material_surface(material: &MeshMaterial, binding: &MaterialBindings) -> Surface {
     let pbr = material.pbr.as_ref();
     let transmission = material.transmission_blur().is_some();
@@ -795,6 +846,10 @@ fn material_surface(material: &MeshMaterial, binding: &MaterialBindings) -> Surf
         replace_instance_rgb: false,
         topology: MeshTopology::Triangles,
         blend: material.is_blended(),
+        alpha_mask: material.alpha_mode.cutoff().is_some(),
+        texture_maps: binding.texture_maps,
+        imported_material: binding.imported_material,
+        pbr_material: binding.pbr_material,
         blend_mode: material.blend_mode,
         depth_draw: material.depth_draw_mode,
         channel_remapping: material.channels.has_remapping(),
@@ -805,6 +860,8 @@ fn material_surface(material: &MeshMaterial, binding: &MaterialBindings) -> Surf
         sheen: binding.sheen,
         separate_surface_maps: pbr.is_some_and(|pbr| pbr.separate_surface_maps.is_some()),
         vertex_colors: material.vertex_colors,
+        all_white_colors: false,
+        packed_vertices: false,
         vertex_masks: pbr.is_some() && material.vertex_masks.uses_vertex_masks(),
         custom_base_fresnel: pbr.is_some_and(|pbr| pbr.fresnel.is_custom()),
         custom_coat_fresnel: binding.coated
@@ -834,6 +891,7 @@ fn material_surface(material: &MeshMaterial, binding: &MaterialBindings) -> Surf
 struct MeshBuffer {
     geometry: Arc<MeshBuffers>,
     parts: Vec<GpuPart>,
+    orthographic_indices: orthographic_indices::Cache,
 }
 
 impl std::ops::Deref for MeshBuffer {
@@ -847,6 +905,8 @@ impl std::ops::Deref for MeshBuffer {
 struct MeshBuffers {
     label: &'static str,
     vertices: wgpu::Buffer,
+    all_white_colors: bool,
+    packed_vertices: Option<wgpu::Buffer>,
     index: Option<(wgpu::Buffer, wgpu::IndexFormat)>,
     tangents: Option<wgpu::Buffer>,
     binormals: Option<wgpu::Buffer>,
@@ -878,6 +938,7 @@ struct MeshTransfers {
 impl MeshTransfers {
     fn upload(&mut self, mesh: &MeshBuffers) {
         self.vertex_bytes += mesh.vertices.size();
+        self.vertex_bytes += mesh.packed_vertices.as_ref().map_or(0, wgpu::Buffer::size);
         if let Some(lines) = &mesh.line_vertices {
             self.vertex_bytes += lines.endpoints.size();
         }
@@ -917,14 +978,25 @@ impl MeshBuffer {
         elements: Range<u32>,
         instances: Range<u32>,
     ) {
+        self.draw_elements(
+            pass,
+            self.index.as_ref().map(|(index, _)| index),
+            elements,
+            instances,
+        );
+    }
+
+    fn draw_elements(
+        &self,
+        pass: &mut RecordedRenderPass<'_>,
+        index: Option<&wgpu::Buffer>,
+        elements: Range<u32>,
+        instances: Range<u32>,
+    ) {
         if !elements.is_empty() && !instances.is_empty() {
-            pass.observe_mesh(
-                self.label,
-                &self.vertices,
-                self.index.as_ref().map(|(buffer, _)| buffer),
-            );
+            pass.observe_mesh(self.label, &self.vertices, index);
         }
-        if self.index.is_some() {
+        if index.is_some() {
             pass.draw_indexed(elements, 0, instances);
         } else {
             pass.draw(elements, instances);
@@ -997,7 +1069,8 @@ struct MeshCache {
     model_blends: model_blend::ModelBlendBuffers,
     line_layout: wgpu::BindGroupLayout,
     box_mesh: MeshBuffer,
-    sphere_mesh: MeshBuffer,
+    sphere_mesh: Option<MeshBuffer>,
+    builtin_material: MaterialBindings,
     wire_sphere: Option<MeshBuffer>,
     materials: Materials,
     imported: HashMap<(usize, bool), ImportedMesh>,
@@ -1024,7 +1097,301 @@ struct ImportedMesh {
     frame: u64,
 }
 
+/// Copies recorded by the scene pass share staging memory until submission.
+#[derive(Default)]
+pub(super) struct SceneUploads {
+    staging: Option<wgpu::util::StagingBelt>,
+    direct_writes: u64,
+}
+
+impl SceneUploads {
+    fn supported(device: &wgpu::Device) -> bool {
+        device
+            .features()
+            .contains(wgpu::Features::MAPPABLE_PRIMARY_BUFFERS)
+    }
+
+    fn copy(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::Buffer,
+        offset: u64,
+        bytes: &[u8],
+        size: wgpu::BufferSize,
+    ) {
+        if self.write_shared(device, target, offset..offset + size.get(), |destination| {
+            destination.copy_from_slice(bytes);
+        }) {
+            return;
+        }
+        let belt = self
+            .staging
+            .get_or_insert_with(|| wgpu::util::StagingBelt::new(device.clone(), 8192));
+        belt.write_buffer(encoder, target, offset, size)
+            .copy_from_slice(bytes);
+    }
+
+    fn write_shared(
+        &mut self,
+        device: &wgpu::Device,
+        target: &wgpu::Buffer,
+        range: Range<u64>,
+        write: impl FnOnce(&mut wgpu::BufferViewMut),
+    ) -> bool {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        if !target.usage().contains(wgpu::BufferUsages::MAP_WRITE)
+            || !range.start.is_multiple_of(wgpu::MAP_ALIGNMENT)
+        {
+            return false;
+        }
+        let slice = target.slice(range);
+        let mapped = Arc::new(AtomicBool::new(false));
+        let notification = mapped.clone();
+        slice.map_async(wgpu::MapMode::Write, move |result| {
+            notification.store(result.is_ok(), Ordering::Release);
+        });
+        if !mapped.load(Ordering::Acquire) {
+            let _ = device.poll(wgpu::PollType::Poll);
+        }
+        let completed = if mapped.load(Ordering::Acquire) {
+            slice.get_mapped_range_mut().is_ok_and(|mut destination| {
+                write(&mut destination);
+                self.direct_writes += 1;
+                true
+            })
+        } else {
+            false
+        };
+        // Cancel a pending map before recording an ordered GPU copy.
+        target.unmap();
+        completed
+    }
+
+    fn finish(&mut self, encoder: &wgpu::CommandEncoder) {
+        if let Some(belt) = &mut self.staging {
+            belt.finish_and_recall_on_submit(encoder);
+        }
+    }
+}
+
+#[derive(Default)]
+struct UniformUploads {
+    buffers: Vec<UniformUpload>,
+    next: usize,
+}
+
+struct UniformUpload {
+    buffer: wgpu::Buffer,
+    contents: Vec<u8>,
+}
+
+impl UniformUploads {
+    fn upload(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        uploads: &mut SceneUploads,
+        label: &str,
+        bytes: &[u8],
+    ) -> (wgpu::Buffer, bool) {
+        const MAX_REUSED_UNIFORMS: usize = 8;
+        let size = wgpu::BufferSize::new(bytes.len() as u64);
+        let Some(size) =
+            size.filter(|_| self.next < MAX_REUSED_UNIFORMS && SceneUploads::supported(device))
+        else {
+            return (
+                buffer(device, label, bytes, wgpu::BufferUsages::UNIFORM),
+                true,
+            );
+        };
+
+        let create = || UniformUpload {
+            buffer: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: size.get(),
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            contents: Vec::with_capacity(bytes.len()),
+        };
+        if self.next == self.buffers.len() {
+            self.buffers.push(create());
+        }
+        let slot = &mut self.buffers[self.next];
+        if slot.buffer.size() != size.get() {
+            *slot = create();
+        }
+        self.next += 1;
+
+        // Keep unchanged constants resident. Copy changes before the passes that use them.
+        let changed = slot.contents != bytes;
+        if changed {
+            uploads.copy(device, encoder, &slot.buffer, 0, bytes, size);
+            slot.contents.clear();
+            slot.contents.extend_from_slice(bytes);
+        }
+        (slot.buffer.clone(), changed)
+    }
+}
+
+// A window normally paints one or two live viewports. Bound the retained state
+// when an application switches between many cameras or visibility sets.
+const RETAINED_MESH_VIEWS: usize = 4;
+
+#[derive(Clone, PartialEq)]
+struct MeshBundleBindings {
+    globals: wgpu::BindGroup,
+    environment: wgpu::BindGroup,
+    instances: wgpu::Buffer,
+    format: wgpu::TextureFormat,
+    samples: u32,
+    reverse_depth: bool,
+    reverse_winding: bool,
+    encode_srgb: bool,
+    directional_lights: Option<u8>,
+    projection: CompactProjection,
+    selection_highlight: bool,
+}
+
+#[derive(PartialEq)]
+struct OpaqueBundleKey {
+    bindings: MeshBundleBindings,
+    draws: Vec<OpaqueBundleDraw>,
+    transparent: Option<Vec<TransparentDrawBatch>>,
+}
+
+#[derive(PartialEq)]
+struct TransparentBundleKey {
+    bindings: MeshBundleBindings,
+    draws: Vec<(TransparentDrawBatch, Option<(Deformation, wgpu::BindGroup)>)>,
+}
+
+#[derive(PartialEq)]
+struct OpaqueBundleDraw {
+    source: u32,
+    mesh: Mesh3D,
+    instances: Range<u32>,
+    reflected: bool,
+    indices: Option<Rc<orthographic_indices::Indices>>,
+    compact_projection: CompactProjection,
+    allow_flat_lighting: bool,
+}
+
+#[derive(Clone, PartialEq)]
+struct TransparentDrawBatch {
+    instances: Range<u32>,
+    mesh: Mesh3D,
+    part: usize,
+    reflected: bool,
+}
+
+fn bundle_mesh_compatible(mesh: &Mesh3D) -> bool {
+    mesh.model_blend().is_none()
+        && !matches!(mesh, Mesh3D::Imported(data)
+            if !data.item_sources().is_empty() || !data.capture_sources().is_empty())
+        && mesh
+            .materials()
+            .iter()
+            .all(|material| material.shader.is_none())
+}
+
+struct MeshBundle<K> {
+    key: K,
+    frame: u64,
+    recorded: Option<RecordedMeshBundle>,
+}
+
+struct RecordedMeshBundle {
+    commands: wgpu::RenderBundle,
+    draws: u64,
+    instances: u64,
+    vertices: u64,
+}
+
+struct MeshBundlePass<'a> {
+    device: &'a wgpu::Device,
+    bindings: (&'a wgpu::BindGroup, &'a wgpu::BindGroup),
+    output: ColorOutput<'a>,
+    frame: u64,
+}
+
+impl MeshBundlePass<'_> {
+    fn draw<K: PartialEq>(
+        &self,
+        pass: &mut RecordedRenderPass<'_>,
+        cache: &mut VecDeque<MeshBundle<K>>,
+        key: Option<K>,
+        stats: &mut SceneDrawStats,
+        paint: impl FnOnce(&mut RecordedRenderPass<'_>, &mut SceneDrawStats, Option<&K>),
+    ) -> bool {
+        if pass.records_commands() {
+            paint(pass, stats, key.as_ref());
+            return false;
+        }
+        let Some(key) = key else {
+            paint(pass, stats, None);
+            return false;
+        };
+        let matched = cache
+            .iter()
+            .position(|bundle| bundle.key == key)
+            .and_then(|index| cache.remove(index));
+        let already_seen = matched.is_some();
+        if let Some(mut bundle) = matched
+            && let Some(recorded) = &bundle.recorded
+        {
+            bundle.frame = self.frame;
+            pass.execute_bundle(&recorded.commands);
+            pass.set_bind_group(0, self.bindings.0, &[]);
+            pass.set_bind_group(2, self.bindings.1, &[]);
+            stats.color_draws += recorded.draws;
+            stats.color_instances += recorded.instances;
+            stats.color_vertices += recorded.vertices;
+            cache.push_front(bundle);
+            return true;
+        }
+        let before = *stats;
+        // Record a reusable bundle once the draw signature has repeated.
+        if already_seen {
+            pass.begin_bundle(self.bindings.0, self.bindings.1);
+        }
+        paint(pass, stats, Some(&key));
+        let recorded = pass
+            .finish_bundle(
+                self.device,
+                self.output.format(),
+                self.output.depth_format(),
+                self.output.samples(),
+            )
+            .map(|commands| RecordedMeshBundle {
+                commands,
+                draws: stats.color_draws - before.color_draws,
+                instances: stats.color_instances - before.color_instances,
+                vertices: stats.color_vertices - before.color_vertices,
+            });
+        cache.truncate(RETAINED_MESH_VIEWS - 1);
+        cache.push_front(MeshBundle {
+            key,
+            frame: self.frame,
+            recorded,
+        });
+        false
+    }
+}
+
+struct DefaultSceneBindings {
+    buffers: [wgpu::Buffer; 5],
+    shadow_depth: wgpu::TextureView,
+    group: wgpu::BindGroup,
+}
+
 struct SceneGpu {
+    opaque_bundles: VecDeque<MeshBundle<OpaqueBundleKey>>,
+    transparent_bundles: VecDeque<MeshBundle<TransparentBundleKey>>,
+    default_bindings: VecDeque<DefaultSceneBindings>,
+    uploads: SceneUploads,
+    camera_uploads: UniformUploads,
     pipelines: Pipelines,
     meshes: MeshCache,
     lightmaps: LightmapTextures,
@@ -1039,6 +1406,67 @@ struct SceneGpu {
     deformations: DeformationBuffers,
     occlusion: AmbientOcclusion,
     material_depth: Option<DepthPipelines>,
+}
+
+fn builtin_mesh(device: &wgpu::Device, mesh: &Mesh3D, material: MaterialBindings) -> MeshBuffer {
+    MeshBuffer {
+        geometry: Arc::new(mesh_buffer(device, mesh, false, None)),
+        orthographic_indices: Default::default(),
+        parts: vec![GpuPart {
+            vertices: 0..mesh.vertices().len() as u32,
+            material,
+            visible: true,
+            flat_lighting: false,
+            depth_coverage: Some(MeshDepthCoverage::Opaque),
+            surface: Surface {
+                unlit_primitive: false,
+                wide_points: false,
+                wide_lines: false,
+                replace_instance_rgb: false,
+                topology: MeshTopology::Triangles,
+                blend: false,
+                alpha_mask: false,
+                texture_maps: false,
+                imported_material: false,
+                pbr_material: false,
+                blend_mode: Default::default(),
+                depth_draw: Default::default(),
+                channel_remapping: false,
+                separate_surface_maps: false,
+                reflection_map: false,
+                height_mapped: false,
+                tinted_dielectric: false,
+                iridescent: false,
+                sheen: false,
+                vertex_colors: true,
+                all_white_colors: false,
+                packed_vertices: false,
+                vertex_masks: false,
+                custom_base_fresnel: false,
+                custom_coat_fresnel: false,
+                transmission: false,
+                volume: VolumeMode::Off,
+                cull: MeshCullMode::None,
+                vertex_tangents: false,
+                binormals: BinormalSource::Derived,
+                anisotropy: false,
+                clearcoat: false,
+            },
+        }],
+    }
+}
+
+fn builtin_sphere<'a>(
+    slot: &'a mut Option<MeshBuffer>,
+    transfers: &mut MeshTransfers,
+    device: &wgpu::Device,
+    material: &MaterialBindings,
+) -> &'a MeshBuffer {
+    slot.get_or_insert_with(|| {
+        let mesh = builtin_mesh(device, &Mesh3D::Sphere, material.clone());
+        transfers.upload(&mesh);
+        mesh
+    })
 }
 
 impl SceneGpu {
@@ -1064,51 +1492,16 @@ impl SceneGpu {
         );
         materials.items.clone_from(item_textures);
         let default = materials.bind(device, queue, None, None);
-        let builtin = |mesh: &Mesh3D| MeshBuffer {
-            geometry: Arc::new(mesh_buffer(device, mesh, false, None)),
-            parts: vec![GpuPart {
-                vertices: 0..mesh.vertices().len() as u32,
-                material: default.clone(),
-                visible: true,
-                mask: false,
-                depth_coverage: Some(MeshDepthCoverage::Opaque),
-                surface: Surface {
-                    unlit_primitive: false,
-                    wide_points: false,
-                    wide_lines: false,
-                    replace_instance_rgb: false,
-                    topology: MeshTopology::Triangles,
-                    blend: false,
-                    blend_mode: Default::default(),
-                    depth_draw: Default::default(),
-                    channel_remapping: false,
-                    separate_surface_maps: false,
-                    reflection_map: false,
-                    height_mapped: false,
-                    tinted_dielectric: false,
-                    iridescent: false,
-                    sheen: false,
-                    vertex_colors: true,
-                    vertex_masks: false,
-                    custom_base_fresnel: false,
-                    custom_coat_fresnel: false,
-                    transmission: false,
-                    volume: VolumeMode::Off,
-                    cull: MeshCullMode::None,
-                    vertex_tangents: false,
-                    binormals: BinormalSource::Derived,
-                    anisotropy: false,
-                    clearcoat: false,
-                },
-            }],
-        };
-        let box_mesh = builtin(&Mesh3D::Box);
-        let sphere_mesh = builtin(&Mesh3D::Sphere);
+        let box_mesh = builtin_mesh(device, &Mesh3D::Box, default.clone());
         let mut transfers = MeshTransfers::default();
         transfers.upload(&box_mesh);
-        transfers.upload(&sphere_mesh);
         let line_layout = pipelines.deformations.wide(Deformation::Rigid).clone();
         Self {
+            opaque_bundles: VecDeque::new(),
+            transparent_bundles: VecDeque::new(),
+            default_bindings: VecDeque::new(),
+            uploads: Default::default(),
+            camera_uploads: Default::default(),
             shadows: Shadows::new(
                 device,
                 pipelines.materials[0].clone(),
@@ -1148,7 +1541,8 @@ impl SceneGpu {
                 line_layout,
                 model_blends: Default::default(),
                 box_mesh,
-                sphere_mesh,
+                sphere_mesh: None,
+                builtin_material: default,
                 wire_sphere: None,
                 transfers,
                 materials,
@@ -1162,6 +1556,45 @@ impl SceneGpu {
             },
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+fn prepare_draw_indices<'a>(meshes: impl Iterator<Item = &'a Mesh3D>) -> bool {
+    let candidate = meshes
+        .map(|mesh| (mesh, mesh.pending_index_vertices()))
+        .filter(|(_, vertices)| *vertices >= 4096)
+        .max_by_key(|(_, vertices)| *vertices);
+    let Some((mesh, _)) = candidate else {
+        return false;
+    };
+    let mesh = mesh.clone();
+    // Drawing can still prepare the same OnceLock on demand.
+    std::thread::Builder::new()
+        .name("xrack-mesh-draw-indices".into())
+        .spawn(move || {
+            mesh.draw_indices();
+        })
+        .is_ok()
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn prepare_initial_scene_indices(node: &Node) -> bool {
+    fn visible_model(node: &Node) -> Option<&Arc<xrack_runtime::scene3d::SceneModel>> {
+        if !node.is_visible() {
+            return None;
+        }
+        if node.kind == xrack_runtime::ItemKind::SceneView3D
+            && !node.scene_texture_only()
+            && let Some(Value::SceneObjects(model)) = node.properties.get("model")
+        {
+            return Some(model);
+        }
+        node.children.iter().find_map(visible_model)
+    }
+
+    visible_model(node).is_some_and(|model| {
+        prepare_draw_indices(model.objects().iter().map(|object| &object.mesh))
+    })
 }
 
 impl MeshCache {
@@ -1263,29 +1696,35 @@ impl MeshCache {
         let expand_triangles = raster == RasterMode::ShaderLine;
         match kind {
             Mesh3D::Box => &self.box_mesh,
-            Mesh3D::Sphere if expand_triangles && self.sphere_mesh.index.is_some() => {
-                self.wire_sphere.get_or_insert_with(|| {
-                    let mesh = mesh_buffer(device, kind, true, None);
-                    self.transfers.upload(&mesh);
-                    self.transfers.wireframe_meshes += 1;
-                    MeshBuffer {
-                        geometry: Arc::new(mesh),
-                        parts: self.sphere_mesh.parts.clone(),
-                    }
-                })
+            Mesh3D::Sphere => {
+                let sphere = builtin_sphere(
+                    &mut self.sphere_mesh,
+                    &mut self.transfers,
+                    device,
+                    &self.builtin_material,
+                );
+                if expand_triangles && sphere.index.is_some() {
+                    self.wire_sphere.get_or_insert_with(|| {
+                        let mesh = mesh_buffer(device, kind, true, None);
+                        self.transfers.upload(&mesh);
+                        self.transfers.wireframe_meshes += 1;
+                        MeshBuffer {
+                            geometry: Arc::new(mesh),
+                            parts: sphere.parts.clone(),
+                            orthographic_indices: Default::default(),
+                        }
+                    })
+                } else {
+                    sphere
+                }
             }
-            Mesh3D::Sphere => &self.sphere_mesh,
             Mesh3D::Imported(data) => {
                 let expanded = kind.model_blend().is_some()
                     || expand_triangles && kind.draw_indices().is_some();
                 let posed_geometry = self.model_blends.get(kind).cloned();
-                let posed_builtin = match data.model_blend_primitive() {
-                    Some(Mesh3D::Box) => Some(&self.box_mesh.parts),
-                    Some(Mesh3D::Sphere) => Some(&self.sphere_mesh.parts),
-                    _ => None,
-                };
-                let box_geometry = &self.box_mesh.geometry;
-                let sphere_geometry = &self.sphere_mesh.geometry;
+                let box_mesh = &self.box_mesh;
+                let sphere_mesh = &mut self.sphere_mesh;
+                let builtin_material = &self.builtin_material;
                 let materials = &mut self.materials;
                 let capture_bound = !data.capture_sources().is_empty();
                 let texture_bound = capture_bound || data.uses_item_textures();
@@ -1334,11 +1773,18 @@ impl MeshCache {
                         point_ranges.cloned(),
                         line_ranges.cloned(),
                     );
-                    let builtin = data.instance_blend_primitive().and_then(|kind| match kind {
-                        Mesh3D::Box if !expanded => Some(box_geometry.clone()),
-                        Mesh3D::Sphere if !expanded => Some(sphere_geometry.clone()),
+                    let posed_primitive = data.model_blend_primitive();
+                    let instance_primitive = (!expanded)
+                        .then(|| data.instance_blend_primitive())
+                        .flatten();
+                    let sphere = (matches!(posed_primitive, Some(Mesh3D::Sphere))
+                        || matches!(instance_primitive, Some(Mesh3D::Sphere)))
+                    .then(|| builtin_sphere(sphere_mesh, transfers, device, builtin_material));
+                    let builtin = match instance_primitive {
+                        Some(Mesh3D::Box) => Some(box_mesh.geometry.clone()),
+                        Some(Mesh3D::Sphere) => sphere.as_ref().map(|mesh| mesh.geometry.clone()),
                         _ => None,
-                    });
+                    };
                     let geometry = posed_geometry.clone().or(builtin).unwrap_or_else(|| {
                         geometry_cache
                             .entry(key)
@@ -1358,12 +1804,18 @@ impl MeshCache {
                             .1
                             .clone()
                     });
+                    let posed_builtin = match posed_primitive {
+                        Some(Mesh3D::Box) => Some(&box_mesh.parts),
+                        Some(Mesh3D::Sphere) => sphere.as_ref().map(|mesh| &mesh.parts),
+                        _ => None,
+                    };
                     if let Some(parts) = posed_builtin {
                         return ImportedMesh {
                             source: Arc::downgrade(data),
                             buffer: MeshBuffer {
                                 geometry,
                                 parts: parts.clone(),
+                                orthographic_indices: Default::default(),
                             },
                             frame,
                         };
@@ -1379,28 +1831,20 @@ impl MeshCache {
                                 part.material,
                                 volume_inverse.map(|rows| rows.map(|row| row.map(f32::to_bits))),
                             );
-                            let (material, mask, surface) =
-                                bindings.entry(key).or_insert_with(|| {
-                                    let binding = materials.bind(
-                                        device,
-                                        queue,
-                                        Some(material),
-                                        volume_inverse,
-                                    );
-                                    let pbr = material.pbr.as_ref();
-                                    let mut surface = material_surface(material, &binding);
-                                    surface.vertex_tangents = kind
-                                        .uses_vertex_tangents(part.material)
-                                        && (surface.anisotropy
-                                            || !kind.binormals().is_empty()
-                                            || kind
-                                                .morph_geometry()
-                                                .is_some_and(|geometry| geometry.has_binormals())
-                                            || pbr
-                                                .and_then(|pbr| pbr.tangent_normal_map())
-                                                .is_some());
-                                    (binding, material.alpha_mode.cutoff().is_some(), surface)
-                                });
+                            let (material, surface) = bindings.entry(key).or_insert_with(|| {
+                                let binding =
+                                    materials.bind(device, queue, Some(material), volume_inverse);
+                                let pbr = material.pbr.as_ref();
+                                let mut surface = material_surface(material, &binding);
+                                surface.vertex_tangents = kind.uses_vertex_tangents(part.material)
+                                    && (surface.anisotropy
+                                        || !kind.binormals().is_empty()
+                                        || kind
+                                            .morph_geometry()
+                                            .is_some_and(|geometry| geometry.has_binormals())
+                                        || pbr.and_then(|pbr| pbr.tangent_normal_map()).is_some());
+                                (binding, surface)
+                            });
                             let unlit_primitive = part.lighting == MeshLighting::BaseAndEmission;
                             let points = geometry
                                 .point_ranges
@@ -1435,14 +1879,26 @@ impl MeshCache {
                                     ..*surface
                                 },
                                 visible: kind.materials()[part.material].is_visible(),
-                                mask: *mask,
+                                flat_lighting: part.topology == MeshTopology::Triangles
+                                    && part.vertices.len() <= 384
+                                    && kind.influences().is_none()
+                                    && kind.morph_geometry().is_none()
+                                    && kind.model_blend().is_none()
+                                    && kind
+                                        .vertices()
+                                        .get(part.vertices.clone())
+                                        .is_some_and(flat_triangle_attributes),
                                 depth_coverage: kind.materials()[part.material].depth_coverage(),
                             }
                         })
                         .collect();
                     ImportedMesh {
                         source: Arc::downgrade(data),
-                        buffer: MeshBuffer { geometry, parts },
+                        buffer: MeshBuffer {
+                            geometry,
+                            parts,
+                            orthographic_indices: Default::default(),
+                        },
                         frame,
                     }
                 };
@@ -1462,19 +1918,20 @@ impl MeshCache {
 }
 
 impl SceneRenderer {
-    pub(super) fn new(adapter: &wgpu::Adapter, features: wgpu::Features) -> Self {
+    pub(super) fn new(adapter: &wgpu::Adapter, features: wgpu::Features) -> Box<Self> {
         let capabilities = adapter.get_downlevel_capabilities().flags;
-        let mut scene = Self {
-            sample_support: multisampling::SampleSupport::new(adapter, features),
-            native_anisotropy: capabilities.contains(wgpu::DownlevelFlags::ANISOTROPIC_FILTERING),
-            linked_transparency_supported: capabilities.contains(
-                wgpu::DownlevelFlags::FRAGMENT_WRITABLE_STORAGE
-                    | wgpu::DownlevelFlags::READ_ONLY_DEPTH_STENCIL,
-            ),
-            linked_sample_shading: capabilities
-                .contains(wgpu::DownlevelFlags::MULTISAMPLED_SHADING),
-            ..Default::default()
-        };
+        // Canvas readback constructs a second Renderer synchronously. Keep
+        // the large 3D caches out of both renderers' stack frames.
+        let mut scene = Box::<Self>::default();
+        scene.sample_support = multisampling::SampleSupport::new(adapter, features);
+        scene.native_anisotropy =
+            capabilities.contains(wgpu::DownlevelFlags::ANISOTROPIC_FILTERING);
+        scene.linked_transparency_supported = capabilities.contains(
+            wgpu::DownlevelFlags::FRAGMENT_WRITABLE_STORAGE
+                | wgpu::DownlevelFlags::READ_ONLY_DEPTH_STENCIL,
+        );
+        scene.linked_sample_shading =
+            capabilities.contains(wgpu::DownlevelFlags::MULTISAMPLED_SHADING);
         scene.postprocess.effects.formats = custom_effect::OutputFormats::new(adapter, features);
         scene
     }
@@ -1501,6 +1958,11 @@ impl SceneRenderer {
                 .color_texture
                 .clone(),
         )
+    }
+
+    pub(super) fn item_color_stamp(&self, name: &str) -> Option<(u64, u64)> {
+        let source = item_textures::sampled_item(&self.item_textures, name)?;
+        Some((source.allocation, source.revision))
     }
 
     pub(super) fn viewport_item_versions(
@@ -1530,8 +1992,17 @@ impl SceneRenderer {
         self.postprocess.effects.images.borrow_mut().prune();
         if let Some(scene) = &mut self.scene {
             scene.environment.begin_frame();
+            scene.camera_uploads.next = 0;
+            scene.deformations.begin_frame();
             scene.instances.begin_frame();
             scene.meshes.begin_frame();
+            let frame = scene.meshes.frame;
+            scene
+                .opaque_bundles
+                .retain(|bundle| frame.wrapping_sub(bundle.frame) <= 1);
+            scene
+                .transparent_bundles
+                .retain(|bundle| frame.wrapping_sub(bundle.frame) <= 1);
         }
     }
 
@@ -1580,8 +2051,23 @@ impl SceneRenderer {
         self.animated_capture_history
     }
 
+    pub(super) fn finish_uploads(&mut self, encoder: &wgpu::CommandEncoder) {
+        if let Some(scene) = &mut self.scene {
+            scene.uploads.finish(encoder);
+            self.stats.shared_scene_writes = scene.uploads.direct_writes;
+        }
+    }
+
     pub(super) fn discard_recorded_passes(&mut self) {
         if let Some(scene) = &mut self.scene {
+            scene.camera_uploads = Default::default();
+            scene.deformations.discard_staged_morphs();
+            scene.opaque_bundles.clear();
+            scene.transparent_bundles.clear();
+            scene.default_bindings.clear();
+            if scene.uploads.staging.take().is_some() {
+                scene.instances.discard_staged_uploads();
+            }
             scene.shadows.discard_recorded_layers();
             scene.occlusion.discard_recorded_maps();
             scene.environment.finish_frame(false);
@@ -1728,8 +2214,12 @@ impl SceneRenderer {
         owner: effect_history::Owner<'_>,
         camera: Option<SceneCamera>,
         (cubes, sample, mut captures): (&[ProbeCube], Option<&AaSample>, PreparedCaptures),
-        (retain_display, scissor): (bool, Option<[f64; 4]>),
+        (retain_display, scissor, panels): (bool, Option<[f64; 4]>, &[spatial_capture::Panel]),
     ) -> (Option<Rc<DisplayFrame>>, bool) {
+        #[cfg(xrack_femtovg_glyph_samples)]
+        {
+            self.spatial_depth = None;
+        }
         let extension_redraw = std::cell::Cell::new(false);
         self.stats.viewport_renders = self.stats.viewport_renders.saturating_add(1);
         let plan = captures.plan.take().unwrap_or_else(|| {
@@ -1755,6 +2245,7 @@ impl SceneRenderer {
                 encoder: &mut *ctx.encoder,
                 owner,
                 paint: ctx.paint,
+                panels,
             },
             (internal_passes || !cubes.is_empty()).then_some(cubes),
             plan.stages,
@@ -1769,6 +2260,20 @@ impl SceneRenderer {
                 captures.ready.insert(read.clone(), input.clone());
             }
         });
+        let viewport_panels: Vec<_> = if spatial_capture::uses_scene_composition(node) {
+            panels
+                .iter()
+                .filter(|panel| {
+                    camera.is_some_and(|camera| {
+                        panel.layers & camera.layer_mask() != 0
+                            && viewport_models(node)
+                                .is_none_or(|models| models.includes_spatial_item(&panel.name))
+                    })
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let prepared = self.draw_target(
             node,
             GpuPaintContext {
@@ -1788,6 +2293,7 @@ impl SceneRenderer {
                     && !node.properties.contains_key("__xr-physics-debug-lines"),
                 scissor,
                 extension_redraw: Some(&extension_redraw),
+                panels: &viewport_panels,
             },
         );
         let region = CaptureRegion::scissor(scissor, ctx.size);
@@ -1876,6 +2382,7 @@ impl SceneRenderer {
                 retain_display: false,
                 scissor,
                 extension_redraw: None,
+                panels: &[],
             },
         );
     }
@@ -1899,6 +2406,7 @@ impl SceneRenderer {
             encoder,
             owner,
             paint,
+            panels,
         } = context;
         let model_items = if self.item_textures.is_empty() {
             BTreeSet::new()
@@ -1915,6 +2423,8 @@ impl SceneRenderer {
             let extensions = extensions::ViewExtensions::for_names(&stage.extensions);
             let inputs = stage.inputs(views, items, extensions.capture_reads());
             let direct_effect_input = extensions.is_empty()
+                && !target.retention.enabled()
+                && !target.skybox
                 && stage.effects.is_some()
                 && target.renderables == CaptureRenderables::None
                 && stage.subpasses.is_empty()
@@ -1932,13 +2442,27 @@ impl SceneRenderer {
                     geometry_scene(node)
                 }
             } else {
-                capture_scene(node, target.background, static_probes)
+                capture_scene(node, target, static_probes)
             };
             let Some(primary) = stage.outputs.first() else {
                 continue;
             };
             let attachments = stage.attachments();
-            let color_format = if attachments & (1 << CaptureAttachment::Color.index()) == 0 {
+            let has_color = attachments & (1 << CaptureAttachment::Color.index()) != 0;
+            let select = |panel: &spatial_capture::Panel,
+                          draw: &color_capture::CaptureDrawStage<'_>| {
+                has_color
+                    && draw.renderables.includes(true)
+                    && draw.pipeline_state.color_write_mask != 0
+                    && panel.layers & draw.camera.layer_mask() != 0
+                    && draw.models.includes_spatial_item(&panel.name)
+            };
+            let panel_stamps = panels
+                .iter()
+                .filter(|panel| stage.renderable_stages().any(|draw| select(panel, &draw)))
+                .map(|panel| panel.stamp.clone())
+                .collect();
+            let color_format = if !has_color {
                 HDR_FORMAT
             } else {
                 target.color_format
@@ -1950,8 +2474,20 @@ impl SceneRenderer {
             let history = stage.has_effect_history();
             let advance_history = history && animate_history;
             let advance_extension = self.extension_redraws.requested(capture_owner);
+            let stencil_input = stage
+                .composition
+                .stencil
+                .as_ref()
+                .and_then(|read| inputs.get(read));
+            let uses_stencil = attachments & (1 << CaptureAttachment::Stencil.index()) != 0
+                || stencil_input.is_some()
+                || target.pipeline_state.stencil.is_some()
+                || stage
+                    .subpasses
+                    .iter()
+                    .any(|stage| stage.pipeline_state.stencil.is_some());
             let work = self.color_captures.prepare(
-                device,
+                (device, encoder),
                 owner,
                 primary.name.as_ref(),
                 CaptureInput {
@@ -1987,12 +2523,21 @@ impl SceneRenderer {
                     augment: stage.augment.clone(),
                     effects: stage.effects.clone(),
                     effect_history_revision: history.then_some(owner.revision),
+                    panels: panel_stamps,
                     extension_versions: extensions.versions(),
                     extension_revision: stage.extension_revision,
                     pipeline_state: target.pipeline_state,
                     region: target.region,
                     depth_clear: target.depth_clear,
                     stencil_clear: target.stencil_clear,
+                    retention: target.retention,
+                    retained_depth_format: target.retention.depth_stencil.then_some(
+                        if uses_stencil {
+                            capture_stencil::FORMAT
+                        } else {
+                            DEPTH_FORMAT
+                        },
+                    ),
                 },
                 advance_history || advance_extension,
             );
@@ -2021,25 +2566,19 @@ impl SceneRenderer {
                         )
                 };
                 let stencil_output = work.views[CaptureAttachment::Stencil.index()].as_ref();
-                let stencil_input = stage
-                    .composition
-                    .stencil
-                    .as_ref()
-                    .and_then(|read| inputs.get(read));
-                let stencil = (stencil_output.is_some()
-                    || stencil_input.is_some()
-                    || target.pipeline_state.stencil.is_some()
-                    || stage
-                        .subpasses
-                        .iter()
-                        .any(|stage| stage.pipeline_state.stencil.is_some()))
-                .then(|| {
+                let stencil = uses_stencil.then(|| {
                     let (pass, copied) = self.stencil_buffers.prepare(
                         (device, encoder),
                         target.size,
-                        stencil_output.map(|output| &output.view),
+                        stencil_output
+                            .map(|output| &output.view)
+                            .or(work.retained_depth.as_ref()),
                         stencil_input.map(|input| &input.view),
-                        (target.stencil_clear, target.pipeline_state),
+                        (
+                            target.stencil_clear,
+                            target.pipeline_state,
+                            work.loads.depth_stencil,
+                        ),
                         !stage.subpasses.is_empty(),
                     );
                     self.stats.scene_capture_stencil_copies += u64::from(copied);
@@ -2063,7 +2602,9 @@ impl SceneRenderer {
                     combined: !target.geometry,
                 });
                 let need_input_draw = !direct_effect_input;
-                let target_view = if need_input_draw && stage.effects.is_some() {
+                let target_view = if let Some(retained) = work.retained_effect_input {
+                    retained
+                } else if need_input_draw && stage.effects.is_some() {
                     Attachment::get(
                         &mut self.capture_effect_input,
                         device,
@@ -2078,10 +2619,13 @@ impl SceneRenderer {
                 };
                 if need_input_draw {
                     let redraw = std::cell::Cell::new(false);
-                    let shared_depth = (!stage.subpasses.is_empty()).then(|| {
+                    let shared_depth = (target.retention.depth_stencil
+                        || !stage.subpasses.is_empty())
+                    .then(|| {
                         stencil
                             .as_ref()
                             .map(|stencil| stencil.view.clone())
+                            .or(work.retained_depth)
                             .unwrap_or_else(|| {
                                 Attachment::get(
                                     &mut self.capture_stage_depth,
@@ -2103,6 +2647,8 @@ impl SceneRenderer {
                                 || first
                                 || draw.pipeline_state.depth_write != Some(false)
                         });
+                        let stage_panels: Vec<_> =
+                            panels.iter().filter(|panel| select(panel, &draw)).collect();
                         let shared = shared_depth.as_ref().map(|depth| SharedCaptureStage {
                             depth,
                             load: !first,
@@ -2153,6 +2699,8 @@ impl SceneRenderer {
                                     },
                                 ),
                                 shared,
+                                loads: work.loads,
+                                panels: &stage_panels,
                                 attachment_blends: draw_geometry
                                     .is_some()
                                     .then_some(draw.attachment_blends)
@@ -2245,7 +2793,7 @@ impl SceneRenderer {
             crate::PaintContext<'_>,
         ),
         reflections: &mut ReflectionFrame,
-        additional: &BTreeSet<CaptureRead>,
+        (additional, panels): (&BTreeSet<CaptureRead>, &[spatial_capture::Panel]),
     ) -> CaptureViews {
         let captures = &mut reflections.captures;
         let mut plan = captures.plan.take().unwrap_or_else(|| {
@@ -2271,6 +2819,7 @@ impl SceneRenderer {
                 encoder,
                 owner,
                 paint,
+                panels,
             },
             (!node.scene_internal_passes_disabled() || !reflections.cubes.is_empty())
                 .then_some(reflections.cubes.as_slice()),
@@ -2291,7 +2840,7 @@ impl SceneRenderer {
         (owner, texture_size): (effect_history::Owner<'_>, [u32; 2]),
         camera: Option<SceneCamera>,
         paint: crate::PaintContext<'_>,
-        additional: &BTreeSet<CaptureRead>,
+        (additional, panels): (&BTreeSet<CaptureRead>, &[spatial_capture::Panel]),
     ) -> ReflectionFrame {
         let path = owner.path;
         let (Some(Value::SceneObjects(model)), Some(Value::SceneReflections(probes))) = (
@@ -2401,10 +2950,17 @@ impl SceneRenderer {
         let has_items = !self.item_textures.is_empty();
         let mut feed_names = Vec::with_capacity(jobs.len());
         let mut item_inputs = Vec::with_capacity(jobs.len());
+        let mut panel_inputs = Vec::with_capacity(jobs.len());
         let mut sources = Vec::with_capacity(jobs.len());
         let jobs: Vec<_> = jobs.into_iter().collect();
         for &((index, layers), (ref probe, capture)) in &jobs {
-            let source = capture_node(node, layers, probe);
+            let probe_panels: spatial_capture::Panels = panels
+                .iter()
+                .filter(|panel| panel.layers & layers != 0)
+                .cloned()
+                .collect();
+            let source = capture_node(node, layers, probe, !probe_panels.is_empty());
+            panel_inputs.push(probe_panels);
             let mut feeds = BTreeSet::new();
             let mut item_names = BTreeSet::new();
             if !source.solid
@@ -2453,6 +3009,7 @@ impl SceneRenderer {
                     encoder: &mut *encoder,
                     owner,
                     paint,
+                    panels,
                 },
                 None,
                 upstream,
@@ -2492,6 +3049,7 @@ impl SceneRenderer {
                     scene: &sources[job],
                     feeds: &feeds,
                     items: &item_inputs[job],
+                    panels: &panel_inputs[job],
                 },
                 (owner, index, layers),
                 probe,
@@ -2558,6 +3116,7 @@ impl SceneRenderer {
                 } else {
                     &empty
                 };
+                let panels: Vec<_> = step.panels.iter().collect();
                 for face in step.faces.clone() {
                     let face_view = step.cube.face(face);
                     let face_camera =
@@ -2612,6 +3171,7 @@ impl SceneRenderer {
                             face_particles,
                             face_inputs,
                             step.frozen_inputs.as_ref().map(|frozen| &frozen.items),
+                            &panels,
                         ),
                     );
                 }
@@ -2664,6 +3224,11 @@ impl SceneRenderer {
         kind: DrawTarget<'_>,
     ) -> Option<Rc<DisplayFrame>> {
         let reflection = matches!(kind, DrawTarget::Reflection(..));
+        let panels = match kind {
+            DrawTarget::ColorCapture { panels, .. }
+            | DrawTarget::Viewport { panels, .. }
+            | DrawTarget::Reflection(_, _, _, panels) => panels,
+        };
         let (inline, scissor) = match &kind {
             DrawTarget::Viewport {
                 inline, scissor, ..
@@ -2724,6 +3289,12 @@ impl SceneRenderer {
             _ => &all_models,
         };
         let load_shared = shared.is_some_and(|stage| stage.load);
+        let history = match kind {
+            DrawTarget::ColorCapture { loads, .. } => loads,
+            _ => CaptureLoads::default(),
+        };
+        let load_color = load_shared || history.color;
+
         let custom_clear = depth_clear != 1.0;
         let reverse_depth = camera.is_some_and(|camera| camera.reverse_depth());
         let depth_clear = if reverse_depth {
@@ -2731,7 +3302,7 @@ impl SceneRenderer {
         } else {
             depth_clear
         };
-        let initial_depth = if load_shared {
+        let initial_depth = if load_shared || history.depth_stencil {
             wgpu::LoadOp::Load
         } else {
             wgpu::LoadOp::Clear(depth_clear)
@@ -2833,7 +3404,7 @@ impl SceneRenderer {
                     composite,
                     ..
                 } => (cubes, None, None, None, Some(inputs), composite, false),
-                DrawTarget::Reflection(particles, captures, _) => {
+                DrawTarget::Reflection(particles, captures, _, _) => {
                     (&[][..], None, particles, None, Some(captures), None, false)
                 }
             };
@@ -3080,7 +3651,14 @@ impl SceneRenderer {
         if !offscreen && matches!(ctx.format, HDR_FORMAT | wgpu::TextureFormat::Rgba32Float) {
             post.require_linear_intermediate();
         }
+        let spatial_depth = cfg!(xrack_femtovg_glyph_samples)
+            && !offscreen
+            && inline_origin.is_none()
+            && panels.is_empty()
+            && node.boolean("__xr-spatial-ui", false);
         let retain_depth = shared.is_some()
+            || spatial_depth
+            || !panels.is_empty()
             || extensions.needs_depth(offscreen)
             || !offscreen && (debug_probes || post.focus.is_some() || post.needs_effect_depth());
         let raster_size =
@@ -3114,6 +3692,7 @@ impl SceneRenderer {
             (offscreen || !region.is_empty())
                 && (debug_probes
                     || has_drawables
+                    || !panels.is_empty()
                     || environment.is_some()
                     || skybox
                     || fog_background)
@@ -3125,7 +3704,7 @@ impl SceneRenderer {
                 drop(named.begin(
                     ctx.encoder,
                     supplied_depth,
-                    (depth_clear, shared),
+                    (depth_clear, shared, history, !panels.is_empty()),
                     stencil,
                     named.combined.then_some((ctx.target, clear)),
                 ));
@@ -3152,7 +3731,7 @@ impl SceneRenderer {
                 supplied_depth,
                 shared.is_some(),
                 (
-                    Some(clear),
+                    (!load_color).then_some(clear),
                     initial_depth,
                     stencil.and_then(|pass| pass.operations(!load_shared)),
                 ),
@@ -3227,7 +3806,7 @@ impl SceneRenderer {
             _ => None,
         };
         scene.pipelines.capture_augment = augment.map(|augment| augment.source.clone());
-        if let DrawTarget::Reflection(_, _, Some(items)) = kind {
+        if let DrawTarget::Reflection(_, _, Some(items), _) = kind {
             scene.meshes.materials.items.clone_from(&items.views);
         } else {
             scene.meshes.materials.items.clone_from(&self.item_textures);
@@ -3259,7 +3838,13 @@ impl SceneRenderer {
         let selected = node.text("selected-object").unwrap_or_default();
         let instances = objects
             .filter(|_| has_geometry || has_requested_mesh_draws)
-            .map(|objects| scene.instances.get(ctx.device, queue, objects, selected));
+            .map(|objects| {
+                scene.instances.get(
+                    (ctx.device, queue, ctx.encoder, &mut scene.uploads),
+                    objects,
+                    selected,
+                )
+            });
         let culling_filter = if has_requested_mesh_draws {
             &replay_eligibility
         } else {
@@ -3303,6 +3888,21 @@ impl SceneRenderer {
             prepared
         });
         let prepared_visibility = prepared.as_deref().unwrap_or(visibility);
+        #[cfg(target_os = "macos")]
+        if !self.initial_indices_prepared
+            && !offscreen
+            && SceneUploads::supported(ctx.device)
+            && let Some(objects) = objects
+            && prepared_visibility.visible_count() != 0
+        {
+            self.initial_indices_prepared = true;
+            prepare_draw_indices(
+                prepared_visibility
+                    .runs(0..objects.len() as u32)
+                    .flatten()
+                    .map(|index| &objects[index as usize].mesh),
+            );
+        }
         let material_meshes = geometry
             .as_ref()
             .into_iter()
@@ -3461,6 +4061,45 @@ impl SceneRenderer {
         });
         let lights =
             LightSet::from_node(node, model.map(Arc::as_ref), selection, camera.layer_mask());
+        let directional = lights.lights().iter().all(|light| {
+            matches!(
+                light.source,
+                xrack_runtime::scene3d::SceneLightSource::Directional { .. }
+            )
+        });
+        let global_directional_count = if directional
+            && lights.lights().len() <= 2
+            && lights
+                .lights()
+                .iter()
+                .all(|light| light.scope.packed() == 0)
+        {
+            Some(lights.lights().len() as u8)
+        } else {
+            None
+        };
+        let fog = Fog::from_node(node, [r, g, b]);
+        let specular_aa = f32::from(u8::from(node.boolean("specular-aa", false)));
+        let compact_view = !lights.has_ambient() && !raster_camera.has_custom_projection();
+        // Compile the built-in shader while this viewport prepares attachments and buffers.
+        #[cfg(target_os = "macos")]
+        scene.pipelines.prepare_compact_shader(ctx.device, || {
+            has_geometry
+                && !offscreen
+                && compact_view
+                && global_directional_count.is_some()
+                && !node.boolean("shadows", false)
+                && environment.is_none()
+                && probes.is_none()
+                && !has_material_probes
+                && !effects.active()
+                && !weighted
+                && !lod_fade
+                && raster == RasterMode::Fill
+                && !debug_material
+                && fog.color_density[3] == 0.0
+                && specular_aa == 0.0
+        });
         let scattering = volumetric_fog::Scattering::for_view(
             node,
             fog_background,
@@ -3502,6 +4141,18 @@ impl SceneRenderer {
             model_particles: false,
             linked_transparency: false,
             debug_material,
+            direct_lighting: false,
+            compact_view: false,
+            compact_projection: if !camera.is_orthographic() {
+                CompactProjection::Perspective
+            } else {
+                CompactProjection::General
+            },
+            // Keep a ready highlight variant for perspective views with an authored selection.
+            selection_highlight: !selected.is_empty()
+                || (!raster_camera.is_orthographic()
+                    && node.properties.contains_key("selected-object")),
+            global_directional_count: None,
             fog: scattering.mode(&fog_volumes),
         };
         let post_target = (!offscreen && (supersampled || post.needs_target() || sample.is_some()))
@@ -3518,7 +4169,7 @@ impl SceneRenderer {
             self.transmission
                 .prepare(ctx.device, raster_size, output, blur)
         });
-        if load_shared && let Some((frame, filter, _)) = capture.as_mut() {
+        if load_color && let Some((frame, filter, _)) = capture.as_mut() {
             filter.resolve(
                 ctx.device,
                 ctx.encoder,
@@ -3528,7 +4179,8 @@ impl SceneRenderer {
             );
         }
         let capturing = capture.is_some();
-        let defer_direct_sprites = soft_direct && !capturing && surfaces.is_none();
+        let defer_direct_sprites =
+            panels.is_empty() && soft_direct && !capturing && surfaces.is_none();
         let continue_opaque = visible_transmission.is_some_and(|(_, writes_depth, _)| {
             !weighted_meshes || writes_depth || has_custom_blend || prepasses[1]
         });
@@ -3653,7 +4305,7 @@ impl SceneRenderer {
                 .zip(objects)
                 .and_then(|((set, visibility), objects)| {
                     scene.instances.color_plan(
-                        (ctx.device, queue),
+                        (ctx.device, queue, &mut *ctx.encoder, &mut scene.uploads),
                         set,
                         visibility,
                         objects,
@@ -3696,7 +4348,7 @@ impl SceneRenderer {
             .map(|draw| {
                 let plan = instances.as_ref().zip(objects).and_then(|(set, objects)| {
                     scene.instances.color_plan(
-                        (ctx.device, queue),
+                        (ctx.device, queue, &mut *ctx.encoder, &mut scene.uploads),
                         set,
                         &draw.visibility,
                         objects,
@@ -3723,7 +4375,6 @@ impl SceneRenderer {
             [x, y, z, if camera.is_orthographic() { 1.0 } else { 0.0 }],
         );
         append_floats(&mut uniforms, camera.depth_row());
-        let fog = Fog::from_node(node, [r, g, b]);
         append_floats(&mut uniforms, fog.color_density);
         append_floats(&mut uniforms, fog.depth);
         append_floats(&mut uniforms, fog.height);
@@ -3816,7 +4467,6 @@ impl SceneRenderer {
                 (view, particles.affectors.as_ref(), scene_depth),
             );
         };
-        let specular_aa = f32::from(u8::from(node.boolean("specular-aa", false)));
         append_floats(
             &mut uniforms,
             [
@@ -3878,12 +4528,16 @@ impl SceneRenderer {
             .as_ref()
             .map_or([0; 4], |(flags, _, _)| *flags);
         uniforms.extend(augment_flags.into_iter().flat_map(u32::to_ne_bytes));
-        let uniform_buffer = buffer(
-            ctx.device,
-            "XRack 3D camera",
-            &uniforms,
-            wgpu::BufferUsages::UNIFORM,
-        );
+        let uniform_buffer = scene
+            .camera_uploads
+            .upload(
+                ctx.device,
+                ctx.encoder,
+                &mut scene.uploads,
+                "XRack 3D camera",
+                &uniforms,
+            )
+            .0;
         let sky_uniform = (region.maps_viewport()
             && named_geometry.is_none()
             && (skybox || fog_background))
@@ -3909,12 +4563,16 @@ impl SceneRenderer {
                         inverse.as_flattened(),
                     );
                 }
-                buffer(
-                    ctx.device,
-                    "XRack 3D background camera",
-                    &uniforms,
-                    wgpu::BufferUsages::UNIFORM,
-                )
+                scene
+                    .camera_uploads
+                    .upload(
+                        ctx.device,
+                        ctx.encoder,
+                        &mut scene.uploads,
+                        "XRack 3D background camera",
+                        &uniforms,
+                    )
+                    .0
             });
         let cascade_camera = owner.map_or(camera, |owner| {
             self.shadow_cameras.reference(
@@ -3956,10 +4614,20 @@ impl SceneRenderer {
             self.stats.model_blend_allocations = blends.allocations;
             self.stats.model_blend_source_uploads = blends.source_uploads;
         }
+        let can_retain_morph_bindings = sorted_meshes
+            && !offscreen
+            && !weighted
+            && !raster_camera.is_orthographic()
+            && !has_shadows
+            && compact_view
+            && global_directional_count.is_some()
+            && environment.is_none()
+            && probes.is_none();
         let deformations = scene.deformations.prepare(
             ctx.device,
             queue,
             (&mut scene.meshes, RasterMode::Fill),
+            can_retain_morph_bindings.then_some((&mut *ctx.encoder, &mut scene.uploads)),
             objects.map_or(&[][..], Arc::as_ref),
             |index, object| {
                 prepared_visibility.contains(index)
@@ -3986,6 +4654,7 @@ impl SceneRenderer {
                     ctx.device,
                     queue,
                     (&mut scene.meshes, raster),
+                    None,
                     objects,
                     |index, _| prepared_visibility.contains(index),
                 )
@@ -4039,6 +4708,23 @@ impl SceneRenderer {
         let shadow = scene
             .shadows
             .prepare(&mut ctx, queue, &mut scene.meshes, geometry, request);
+        // Ambient, fog and shadows still use the full shader. The light
+        // count and type can be specialized independently in that shader.
+        let direct_lighting = directional
+            && environment.is_none()
+            && probes.is_none()
+            && !has_material_probes
+            && mesh_replays.is_empty()
+            && ao_frame.is_none()
+            && fog.color_density[3] == 0.0
+            && specular_aa == 0.0
+            && shadow.atlas.slots.iter().all(|&slot| slot == 0);
+        let output = ColorOutput {
+            direct_lighting,
+            compact_view,
+            global_directional_count,
+            ..output
+        };
         let lights = scene.lights.get(ctx.device, lights, shadow.atlas.slots);
         self.stats.light_buffer_uploads = scene.lights.uploads;
         self.stats.particle_shadow_draws = shadow.particle_draws;
@@ -4189,13 +4875,54 @@ impl SceneRenderer {
             })
         };
 
-        let bind_group = bind_background(
-            &uniform_buffer,
-            &scene.background,
-            &scene.background_sampler,
-            &scene.background_depth,
-            false,
-        );
+        let create_default_bindings = || {
+            bind_background(
+                &uniform_buffer,
+                &scene.background,
+                &scene.background_sampler,
+                &scene.background_depth,
+                false,
+            )
+        };
+        let bind_group = if augment_textures.is_none() {
+            // These bindings also use the per-device fallback background and
+            // samplers, which stay fixed for the lifetime of SceneGpu.
+            let buffers = [
+                &uniform_buffer,
+                &lights,
+                &shadow.matrices,
+                &shadow.packed,
+                ao_frame
+                    .as_ref()
+                    .map_or(&scene.occlusion.fallback, |frame| &frame.map),
+            ];
+            let previous = scene.default_bindings.iter().position(|bindings| {
+                buffers == bindings.buffers.each_ref() && bindings.shadow_depth == shadow.depth
+            });
+            if let Some(bindings) = previous.and_then(|index| scene.default_bindings.remove(index))
+            {
+                let group = bindings.group.clone();
+                scene.default_bindings.push_front(bindings);
+                group
+            } else {
+                let group = create_default_bindings();
+                // Shadow and occlusion attachments can own large textures.
+                let limit = if has_shadows || ao_frame.is_some() {
+                    1
+                } else {
+                    RETAINED_MESH_VIEWS
+                };
+                scene.default_bindings.truncate(limit - 1);
+                scene.default_bindings.push_front(DefaultSceneBindings {
+                    buffers: buffers.map(wgpu::Buffer::clone),
+                    shadow_depth: shadow.depth.clone(),
+                    group: group.clone(),
+                });
+                group
+            }
+        } else {
+            create_default_bindings()
+        };
         let screen_sky = sky
             .as_ref()
             .filter(|_| named_geometry.is_none())
@@ -4343,7 +5070,7 @@ impl SceneRenderer {
             let mut pass = named.begin(
                 ctx.encoder,
                 Some(depth),
-                (depth_clear, shared),
+                (depth_clear, shared, history, !panels.is_empty()),
                 stencil,
                 named.combined.then_some((ctx.target, clear)),
             );
@@ -4396,8 +5123,22 @@ impl SceneRenderer {
                     (ctx.device, queue),
                     &mut pass,
                     &mut self.stats,
-                    capture,
+                    (capture, None),
                     shading,
+                );
+            }
+            drop(pass);
+            if named.combined && !panels.is_empty() {
+                self.spatial_capture.draw(
+                    GpuPaintContext {
+                        encoder: &mut *ctx.encoder,
+                        ..ctx
+                    },
+                    panels,
+                    (depth, None, stencil),
+                    raster_camera,
+                    region,
+                    pipeline_state,
                 );
             }
             return None;
@@ -4452,7 +5193,7 @@ impl SceneRenderer {
                     (ctx.device, queue),
                     &mut pass,
                     &mut self.stats,
-                    capture,
+                    (capture, None),
                     (global_reflections, None),
                 );
             }
@@ -4544,11 +5285,11 @@ impl SceneRenderer {
                     Some(depth),
                     weighted || retain_depth || capturing || depth_snapshot.is_some(),
                     (
-                        (inline_origin.is_none() && !load_shared).then_some(clear),
+                        (inline_origin.is_none() && !load_color).then_some(clear),
                         depth_load,
                         stencil.and_then(|pass| pass.operations(!load_shared)),
                     ),
-                    capturing,
+                    capturing || !panels.is_empty(),
                 ),
                 output,
             )
@@ -4567,7 +5308,7 @@ impl SceneRenderer {
                 .is_some_and(|extensions| extensions.replacements().next().is_some());
         let background_first =
             custom_clear || has_composites || offscreen && region != CaptureRegion::Full;
-        if !load_shared && (skybox && !fog_background || fog_background && background_first) {
+        if !load_color && (skybox && !fog_background || fog_background && background_first) {
             if let Some(group) = &sky_bind_group {
                 pass.set_bind_group(0, group, &[]);
             }
@@ -4651,17 +5392,121 @@ impl SceneRenderer {
             &mut self.stats,
             opaque_output,
         );
+        let mut bundled_transparency = false;
+        let mut transparent_key = None;
+        let bundle_pass = MeshBundlePass {
+            device: ctx.device,
+            bindings: (&bind_group, &environment_bindings),
+            output: opaque_output,
+            frame: scene.meshes.frame,
+        };
         if let Some(draws) = &draws {
-            draws.batches(
-                (&mut scene.meshes, &mut scene.pipelines),
-                (ctx.device, queue),
+            // Command observation still emits individual commands and reports the same indices.
+            let use_bundle = !pass.records_commands();
+            let bindings = (opaque_output.compact_view
+                && opaque_output.direct_lighting
+                && opaque_output.global_directional_count.is_some()
+                && SceneUploads::supported(ctx.device)
+                && !offscreen
+                && inline_origin.is_none()
+                && region == CaptureRegion::Full
+                && surfaces.is_none()
+                && !capturing
+                && !has_shadows
+                && ao_frame.is_none()
+                && extensions.is_none()
+                && panels.is_empty()
+                && !skybox
+                && !fog_background
+                && lightmaps.is_none()
+                && !opaque_output.stenciled
+                && opaque_output.pipeline_state == CapturePipelineState::default()
+                && opaque_output.capture_geometry.is_none()
+                && particles.models.is_empty()
+                && !opaque_output.lod_fade
+                && !opaque_output.debug_material
+                && opaque_output.attachment_blends.is_none())
+            .then(|| draws.bundle_bindings(&bind_group, &environment_bindings, opaque_output))
+            .flatten();
+            let mut bundle_key = bindings.as_ref().and_then(|bindings| {
+                draws.opaque_bundle_key(
+                    (&mut scene.meshes, ctx.device, queue),
+                    bindings.clone(),
+                    opaque_output,
+                    orthographic_indices::View::new(&raster_camera, raster_size),
+                )
+            });
+            if use_bundle && sorted_meshes && ground_grid.is_none() {
+                if raster_camera.is_orthographic()
+                    && let Some(key) = &mut bundle_key
+                {
+                    let alpha: Vec<_> = draws
+                        .transparent_batches(output, &camera, reflections)
+                        .collect();
+                    if alpha.iter().all(|draw| {
+                        bundle_mesh_compatible(&draw.mesh)
+                            && draws
+                                .geometry
+                                .deformation_for(draw.instances.start, output.raster)
+                                .is_none()
+                    }) {
+                        key.transparent = Some(alpha);
+                        bundled_transparency = true;
+                    }
+                }
+                if !bundled_transparency && let Some(bindings) = bindings {
+                    transparent_key =
+                        draws.transparent_bundle_key(bindings, output, &camera, reflections);
+                }
+            }
+            #[cfg(target_os = "macos")]
+            if use_bundle
+                && opaque_output.compact_projection == CompactProjection::Perspective
+                && scene.pipelines.can_prepare_compact_pipelines()
+                && let Some(key) = &bundle_key
+            {
+                scene
+                    .pipelines
+                    .prepare_compact_pipelines(ctx.device, |add| {
+                        draws.visit_compact_pipeline_keys(
+                            ctx.device,
+                            queue,
+                            &mut scene.meshes,
+                            (key, transparent_key.as_ref()),
+                            (opaque_output, output),
+                            add,
+                        );
+                    });
+            }
+            let hit = bundle_pass.draw(
                 &mut pass,
+                &mut scene.opaque_bundles,
+                bundle_key,
                 &mut self.stats,
-                opaque_output,
-                (reflections, lightmaps.as_ref()),
+                |pass, stats, key| {
+                    draws.batches(
+                        (&mut scene.meshes, &mut scene.pipelines),
+                        (ctx.device, queue),
+                        pass,
+                        stats,
+                        (opaque_output, key.map(|key| key.draws.as_slice())),
+                        (reflections, lightmaps.as_ref()),
+                    );
+                    if let Some(alpha) = key.and_then(|key| key.transparent.as_deref()) {
+                        draws.paint_transparent_batches(
+                            (&mut scene.meshes, &mut scene.pipelines),
+                            (ctx.device, queue),
+                            pass,
+                            stats,
+                            (output, &camera, reflections),
+                            alpha.iter().cloned(),
+                        );
+                    }
+                },
             );
+            self.stats.viewport_bundle_hits += u64::from(hit);
         }
-        if !load_shared && fog_background && !background_first {
+        if !load_color && fog_background && !background_first {
             pass.set_pipeline(scene.pipelines.skybox(
                 ctx.device,
                 opaque_output,
@@ -4692,20 +5537,43 @@ impl SceneRenderer {
             pass.set_bind_group(0, &bind_group, &[]);
             pass.set_bind_group(2, &environment_bindings, &[]);
         }
-        if !capturing && surfaces.is_none() {
-            if sorted_meshes && let Some(draws) = &draws {
+        if !capturing && surfaces.is_none() && panels.is_empty() {
+            if sorted_meshes
+                && !bundled_transparency
+                && let Some(draws) = &draws
+            {
                 if lightmaps.is_some() {
                     pass.set_bind_group(0, &bind_group, &[]);
                 }
-                draws.sorted_transparency(
-                    (&mut scene.meshes, &mut scene.pipelines),
-                    (ctx.device, queue),
+                let hit = bundle_pass.draw(
                     &mut pass,
+                    &mut scene.transparent_bundles,
+                    transparent_key,
                     &mut self.stats,
-                    output,
-                    &camera,
-                    reflections,
+                    |pass, stats, key| {
+                        if let Some(key) = key {
+                            draws.paint_transparent_batches(
+                                (&mut scene.meshes, &mut scene.pipelines),
+                                (ctx.device, queue),
+                                pass,
+                                stats,
+                                (output, &camera, reflections),
+                                key.draws.iter().map(|(batch, _)| batch.clone()),
+                            );
+                        } else {
+                            draws.sorted_transparency(
+                                (&mut scene.meshes, &mut scene.pipelines),
+                                (ctx.device, queue),
+                                pass,
+                                stats,
+                                output,
+                                &camera,
+                                reflections,
+                            );
+                        }
+                    },
                 );
+                self.stats.viewport_transparent_bundle_hits += u64::from(hit);
             }
             draw_direct_models(
                 &mut pass,
@@ -4755,7 +5623,8 @@ impl SceneRenderer {
             draw_particles(&mut pass, false, soft_depth.as_ref());
         }
         if let Some(surfaces) = &surfaces {
-            let resume_blending = !capturing
+            let resume_blending = panels.is_empty()
+                && !capturing
                 && (sorted_meshes
                     || if weighted {
                         has_custom_blend
@@ -4768,7 +5637,10 @@ impl SceneRenderer {
                         samples: output.sample_count,
                         color,
                         resolve: (capturing || !weighted).then_some(opaque),
-                        keep_samples: resume_blending || continue_opaque || weighted,
+                        keep_samples: resume_blending
+                            || continue_opaque
+                            || weighted
+                            || !panels.is_empty(),
                         depth_snapshot,
                     }
                 } else {
@@ -4808,6 +5680,64 @@ impl SceneRenderer {
                 if sorted_meshes && let Some(draws) = &draws {
                     pass.set_bind_group(0, &bind_group, &[]);
                     pass.set_bind_group(2, &environment_bindings, &[]);
+                    draws.sorted_transparency(
+                        (&mut scene.meshes, &mut scene.pipelines),
+                        (ctx.device, queue),
+                        &mut pass,
+                        &mut self.stats,
+                        output,
+                        &camera,
+                        reflections,
+                    );
+                }
+                draw_direct_models(
+                    &mut pass,
+                    (&mut scene.meshes, &mut scene.pipelines),
+                    &bind_group,
+                    &mut self.stats,
+                );
+                draw_particles(&mut pass, false, soft_depth.as_ref());
+            }
+        }
+        if !panels.is_empty() {
+            let color = multisampled.unwrap_or(opaque);
+            let resolve = multisampled
+                .filter(|_| capturing || !weighted)
+                .map(|_| opaque);
+            self.spatial_capture.draw(
+                GpuPaintContext {
+                    encoder: &mut *ctx.encoder,
+                    target: color,
+                    size: raster_size,
+                    format: output.format(),
+                    ..ctx
+                },
+                panels,
+                (depth, resolve, stencil),
+                raster_camera,
+                region,
+                pipeline_state,
+            );
+            // Panel color and opaque coverage are available to every later
+            // blended or transmissive draw in this viewport.
+            if !capturing && (sorted_meshes || direct_models || has_particles) {
+                let mut pass = viewport_pass(
+                    ctx.encoder,
+                    color,
+                    resolve,
+                    Some(depth),
+                    weighted || retain_depth,
+                    (
+                        None,
+                        wgpu::LoadOp::Load,
+                        stencil.and_then(|pass| pass.operations(false)),
+                    ),
+                    weighted,
+                );
+                prepare_pass(&mut pass);
+                pass.set_bind_group(0, &bind_group, &[]);
+                pass.set_bind_group(2, &environment_bindings, &[]);
+                if sorted_meshes && let Some(draws) = &draws {
                     draws.sorted_transparency(
                         (&mut scene.meshes, &mut scene.pipelines),
                         (ctx.device, queue),
@@ -4885,10 +5815,13 @@ impl SceneRenderer {
                         (ctx.device, queue),
                         &mut pass,
                         &mut self.stats,
-                        ColorOutput {
-                            pass: ColorPass::Transmission,
-                            ..output
-                        },
+                        (
+                            ColorOutput {
+                                pass: ColorPass::Transmission,
+                                ..output
+                            },
+                            None,
+                        ),
                         (reflections, None),
                     );
                     if sorted_meshes {
@@ -4945,11 +5878,14 @@ impl SceneRenderer {
                     (ctx.device, queue),
                     &mut pass,
                     &mut self.stats,
-                    ColorOutput {
-                        pass: ColorPass::Weighted,
-                        linked_transparency: linked_frame.is_some(),
-                        ..output
-                    },
+                    (
+                        ColorOutput {
+                            pass: ColorPass::Weighted,
+                            linked_transparency: linked_frame.is_some(),
+                            ..output
+                        },
+                        None,
+                    ),
                     (reflections, None),
                 );
             }
@@ -5014,6 +5950,10 @@ impl SceneRenderer {
             self.stats.shadow_debug_draws += 1;
             self.stats.shadow_debug_lines += u64::from(lines);
             self.stats.shadow_debug_uploads += u64::from(uploaded);
+        }
+        #[cfg(xrack_femtovg_glyph_samples)]
+        if spatial_depth {
+            self.spatial_depth = focus_depth;
         }
         prepared
     }
@@ -5208,11 +6148,14 @@ impl MeshColorDraws<'_> {
                 (device, queue),
                 pass,
                 stats,
-                ColorOutput {
-                    pipeline_state: request.state,
-                    renderables: CaptureRenderables::Opaque,
-                    ..output
-                },
+                (
+                    ColorOutput {
+                        pipeline_state: request.state,
+                        renderables: CaptureRenderables::Opaque,
+                        ..output
+                    },
+                    None,
+                ),
                 shading,
             );
         }
@@ -5296,7 +6239,7 @@ impl MeshColorDraws<'_> {
             .into_iter()
             .flatten();
         let raw_batches = raw
-            .then_some(self.set.draws.iter())
+            .then_some(self.set.draw_ranges().iter())
             .into_iter()
             .flatten()
             .flat_map(|range| self.visibility.runs(range.clone()))
@@ -5346,20 +6289,195 @@ impl MeshColorDraws<'_> {
         total
     }
 
+    fn bundle_bindings(
+        &self,
+        globals: &wgpu::BindGroup,
+        environment: &wgpu::BindGroup,
+        output: ColorOutput<'_>,
+    ) -> Option<MeshBundleBindings> {
+        if self.plan.is_some()
+            || !self.geometry.offsets.is_empty()
+            || self.geometry.instance_data.is_some()
+            || self.material_override.is_some()
+            || output.raster != RasterMode::Fill
+        {
+            return None;
+        }
+        Some(MeshBundleBindings {
+            globals: globals.clone(),
+            environment: environment.clone(),
+            instances: self.geometry.instances.clone(),
+            format: output.format(),
+            samples: output.samples(),
+            reverse_depth: output.reverse_depth,
+            reverse_winding: output.reverse_winding,
+            encode_srgb: output.encode_srgb,
+            directional_lights: output.global_directional_count,
+            projection: output.compact_projection,
+            selection_highlight: output.selection_highlight,
+        })
+    }
+
+    fn transparent_bundle_key(
+        &self,
+        bindings: MeshBundleBindings,
+        output: ColorOutput<'_>,
+        camera: &SceneCamera,
+        reflections: ColorEnvironments<'_>,
+    ) -> Option<TransparentBundleKey> {
+        let draws = self
+            .transparent_batches(output, camera, reflections)
+            .map(|batch| {
+                if !bundle_mesh_compatible(&batch.mesh) {
+                    return None;
+                }
+                // A changed morph or skin uses a different bind group and must be recorded again.
+                let deformation = self
+                    .geometry
+                    .deformation_for(batch.instances.start, output.raster)
+                    .map(|deformation| (deformation.mode, deformation.group.clone()));
+                Some((batch, deformation))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        (!draws.is_empty()).then_some(TransparentBundleKey { bindings, draws })
+    }
+
+    #[cfg(target_os = "macos")]
+    fn visit_compact_pipeline_keys(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        meshes: &mut MeshCache,
+        (opaque, transparent): (&OpaqueBundleKey, Option<&TransparentBundleKey>),
+        (opaque_output, transparent_output): (ColorOutput<'_>, ColorOutput<'_>),
+        visit: &mut dyn FnMut(pipeline::CompactPipelineKey),
+    ) {
+        let mut add = |mesh: &MeshBuffer,
+                       part: &GpuPart,
+                       mode: Deformation,
+                       output: ColorOutput<'_>| {
+            if !part.visible || part.vertices.is_empty() || part.material.program(false).is_some() {
+                return;
+            }
+            let surface = mesh_color_surface(mesh, part.surface, mode, output);
+            if let Some(key) = pipeline::CompactPipelineKey::new(surface, output, mode) {
+                visit(key);
+            }
+        };
+        if opaque_output.draws_geometry() {
+            for draw in &opaque.draws {
+                let mesh = meshes.get_for_raster(device, queue, &draw.mesh, opaque_output.raster);
+                let output = ColorOutput {
+                    reverse_winding: opaque_output.reverse_winding ^ draw.reflected,
+                    compact_projection: draw.compact_projection,
+                    ..opaque_output
+                };
+                for part in &mesh.parts {
+                    if !part.surface.blend && !part.surface.transmission {
+                        add(mesh, part, Deformation::Rigid, output);
+                    }
+                }
+            }
+        }
+        if let Some(transparent) = transparent {
+            for (draw, _) in &transparent.draws {
+                let mesh =
+                    meshes.get_for_raster(device, queue, &draw.mesh, transparent_output.raster);
+                let mode = self
+                    .geometry
+                    .deformation_for(draw.instances.start, transparent_output.raster)
+                    .map_or(Deformation::Rigid, |binding| binding.mode);
+                let output = ColorOutput {
+                    reverse_winding: transparent_output.reverse_winding ^ draw.reflected,
+                    ..transparent_output
+                };
+                add(mesh, &mesh.parts[draw.part], mode, output);
+            }
+        }
+    }
+
+    fn opaque_bundle_key(
+        &self,
+        (meshes, device, queue): (&mut MeshCache, &wgpu::Device, &wgpu::Queue),
+        bindings: MeshBundleBindings,
+        output: ColorOutput<'_>,
+        view: Option<orthographic_indices::View>,
+    ) -> Option<OpaqueBundleKey> {
+        let mut draws = Vec::new();
+        for draw in self.set.color_draws(None, self.visibility) {
+            let object = &self.objects[draw.source as usize];
+            if !object.mesh.has_opaque_parts() {
+                continue;
+            }
+            if self
+                .geometry
+                .deformation_for(draw.source, output.raster)
+                .is_some()
+                || !bundle_mesh_compatible(&object.mesh)
+            {
+                return None;
+            }
+            let reflected = object.is_reflected();
+            let filtered = view.and_then(|view| {
+                let range = draw.instances.start as usize..draw.instances.end as usize;
+                if range.len() < orthographic_indices::MIN_INSTANCES
+                    || !matches!(object.mesh, Mesh3D::Imported(_))
+                {
+                    return None;
+                }
+                let mesh = meshes.get(device, queue, &object.mesh);
+                let (indices, uploaded, model_basis) = mesh.orthographic_indices.select(
+                    device,
+                    view,
+                    (&object.mesh, &mesh.parts, &self.objects[range]),
+                    output.reverse_winding ^ reflected,
+                )?;
+                meshes.transfers.index_bytes += uploaded;
+                let projection = if !reflected && model_basis {
+                    CompactProjection::OrthographicModelBasis
+                } else {
+                    CompactProjection::Orthographic
+                };
+                Some((indices, projection))
+            });
+            let (indices, compact_projection) = match filtered {
+                Some((indices, projection)) => (Some(indices), projection),
+                None => (None, output.compact_projection),
+            };
+            draws.push(OpaqueBundleDraw {
+                source: draw.source,
+                mesh: object.mesh.clone(),
+                instances: draw.instances,
+                reflected,
+                indices,
+                compact_projection,
+                allow_flat_lighting: view.is_some(),
+            });
+        }
+        if draws.is_empty() {
+            return None;
+        }
+        Some(OpaqueBundleKey {
+            bindings,
+            draws,
+            transparent: None,
+        })
+    }
+
     fn batches(
         &self,
         (meshes, pipelines): (&mut MeshCache, &mut Pipelines),
         (device, queue): (&wgpu::Device, &wgpu::Queue),
         pass: &mut RecordedRenderPass<'_>,
         stats: &mut SceneDrawStats,
-        output: ColorOutput,
+        (output, bundle_draws): (ColorOutput, Option<&[OpaqueBundleDraw]>),
         (reflections, lightmaps): (ColorEnvironments<'_>, Option<&LightmapBindings<'_>>),
     ) {
         if !output.draws_geometry() {
             return;
         }
         let mut bound_instances = None;
-        let mut active = None;
+        let mut active = MeshDrawState::default();
         let mut active_environment = reflections.fallback.clone();
         let mut active_lightmap = None;
         for draw in self.set.color_draws(self.plan, self.visibility) {
@@ -5376,6 +6494,18 @@ impl MeshColorDraws<'_> {
             self.bind_instances(pass, &mut bound_instances, &draw);
             let mesh = meshes.get_for_raster(device, queue, kind, output.raster);
             mesh.bind(pass);
+            let bundle_draw = bundle_draws
+                .and_then(|draws| draws.iter().find(|entry| entry.source == draw.source));
+            let filtered = bundle_draw.and_then(|draw| draw.indices.as_deref());
+            let output = ColorOutput {
+                compact_projection: bundle_draw
+                    .map_or(output.compact_projection, |draw| draw.compact_projection),
+                ..output
+            };
+            if let Some(indices) = filtered {
+                pass.set_index_buffer(indices.buffer.slice(..), wgpu::IndexFormat::Uint16);
+            }
+            active.packed_vertices = false;
             let mut lightmapped = false;
             if let Some(bindings) = lightmaps {
                 let map = object
@@ -5392,7 +6522,7 @@ impl MeshColorDraws<'_> {
                     mesh.bind_lightmap_uv(device, pass, kind);
                 }
             }
-            for part in mesh.parts.iter().filter(|part| {
+            for (part_index, part) in mesh.parts.iter().enumerate().filter(|(_, part)| {
                 part.visible
                     && match output.pass {
                         ColorPass::Opaque => !part.surface.blend && !part.surface.transmission,
@@ -5400,6 +6530,12 @@ impl MeshColorDraws<'_> {
                         ColorPass::Transparent | ColorPass::Weighted => part.surface.blend,
                     }
             }) {
+                let elements =
+                    filtered.map(|indices| (&indices.buffer, &indices.parts[part_index]));
+                let vertices = elements.map_or(&part.vertices, |(_, vertices)| vertices);
+                if vertices.is_empty() {
+                    continue;
+                }
                 if output.capture_geometry.is_some() {
                     let coverage = self
                         .material_override
@@ -5414,7 +6550,7 @@ impl MeshColorDraws<'_> {
                     }
                 }
                 if output.capture_geometry.is_none_or(GeometryOutput::combined) {
-                    stats.submit(&draw.instances, &part.vertices);
+                    stats.submit(&draw.instances, vertices);
                 }
                 if lightmapped {
                     stats.lightmapped_draws += 1;
@@ -5431,7 +6567,7 @@ impl MeshColorDraws<'_> {
                     pipelines,
                     pass,
                     &mut active,
-                    (mesh, part, self.material_override),
+                    (mesh, part, self.material_override, elements),
                     (
                         draw.instances.clone(),
                         self.geometry.deformation_for(draw.source, output.raster),
@@ -5439,6 +6575,17 @@ impl MeshColorDraws<'_> {
                     ColorOutput {
                         lightmapped,
                         reverse_winding: output.reverse_winding ^ object.is_reflected(),
+                        compact_projection: if bundle_draw
+                            .is_some_and(|draw| draw.allow_flat_lighting)
+                            && part.flat_lighting
+                            && part.surface.cull == MeshCullMode::Back
+                            && !part.surface.alpha_mask
+                            && part.surface.pbr_material
+                        {
+                            CompactProjection::FlatOrthographic
+                        } else {
+                            output.compact_projection
+                        },
                         ..output
                     },
                 );
@@ -5457,28 +6604,39 @@ impl MeshColorDraws<'_> {
         camera: &SceneCamera,
         reflections: ColorEnvironments<'_>,
     ) {
+        self.paint_transparent_batches(
+            (meshes, pipelines),
+            (device, queue),
+            pass,
+            stats,
+            (output, camera, reflections),
+            self.transparent_batches(output, camera, reflections),
+        );
+    }
+
+    fn transparent_batches<'a>(
+        &'a self,
+        output: ColorOutput<'a>,
+        camera: &'a SceneCamera,
+        reflections: ColorEnvironments<'a>,
+    ) -> impl Iterator<Item = TransparentDrawBatch> + 'a {
         let mut draws = self
             .set
-            .transparent_draws(camera, self.objects, self.visibility)
+            .transparent_draws(
+                camera,
+                self.objects,
+                self.visibility,
+                output.raster == RasterMode::Fill
+                    && output.capture_geometry.is_none()
+                    && !output.stenciled
+                    && self.material_override.is_none()
+                    && self.inline_rect.is_none(),
+            )
             .peekable();
-        if draws.peek().is_none() {
-            return;
-        }
-        let mut bound_instances = None;
-        let mut active_mesh = None;
-        let mut active = None;
-        let mut active_environment = reflections.fallback.clone();
-        while let Some(draw) = draws.next() {
-            self.geometry
-                .bind_instance_range(pass, &mut bound_instances, draw.instance);
+
+        std::iter::from_fn(move || {
+            let draw = draws.next()?;
             let object = &self.objects[draw.instance as usize];
-            let kind = &object.mesh;
-            let mesh = meshes.get_for_raster(device, queue, kind, output.raster);
-            if active_mesh != Some(kind) {
-                mesh.bind(pass);
-                active_mesh = Some(kind);
-            }
-            let part = &mesh.parts[draw.part];
             let mut range = draw.instance..draw.instance + 1;
             let deformation = self.geometry.deformation_for(draw.instance, output.raster);
             if deformation.is_none()
@@ -5505,25 +6663,91 @@ impl MeshColorDraws<'_> {
                     draws.next();
                 }
             }
-            stats.submit(&range, &part.vertices);
-            reflections.bind(
-                pass,
-                &mut active_environment,
-                Some(draw.instance),
-                &part.material,
-            );
-            draw_part(
-                device,
-                pipelines,
-                pass,
-                &mut active,
-                (mesh, part, None),
-                (range, deformation),
-                ColorOutput {
-                    reverse_winding: output.reverse_winding ^ object.is_reflected(),
-                    ..output
-                },
-            );
+            Some(TransparentDrawBatch {
+                instances: range,
+                mesh: object.mesh.clone(),
+                part: draw.part,
+                reflected: object.is_reflected(),
+            })
+        })
+    }
+
+    fn paint_transparent_batches(
+        &self,
+        (meshes, pipelines): (&mut MeshCache, &mut Pipelines),
+        (device, queue): (&wgpu::Device, &wgpu::Queue),
+        pass: &mut RecordedRenderPass<'_>,
+        stats: &mut SceneDrawStats,
+        (output, camera, reflections): (ColorOutput, &SceneCamera, ColorEnvironments<'_>),
+        batches: impl IntoIterator<Item = TransparentDrawBatch>,
+    ) {
+        let mut batches = batches.into_iter().peekable();
+        if batches.peek().is_none() {
+            return;
+        }
+        let mut bound_instances = None;
+        let mut active_mesh = None;
+        let mut active = MeshDrawState::default();
+        let mut active_environment = reflections.fallback.clone();
+        while let Some(first) = batches.next() {
+            let kind = &self.objects[first.instances.start as usize].mesh;
+            let mesh = meshes.get_for_raster(device, queue, kind, output.raster);
+            if active_mesh != Some(kind) {
+                mesh.bind(pass);
+                active.packed_vertices = false;
+                active_mesh = Some(kind);
+            }
+            // Preserve the sorted order and reuse only the same GPU cache entry.
+            let adjacent = std::iter::from_fn(|| {
+                batches.next_if(|draw| {
+                    let next = &self.objects[draw.instances.start as usize].mesh;
+                    match (kind, next) {
+                        (Mesh3D::Imported(left), Mesh3D::Imported(right)) => {
+                            Arc::ptr_eq(left, right)
+                        }
+                        (Mesh3D::Box, Mesh3D::Box) | (Mesh3D::Sphere, Mesh3D::Sphere) => true,
+                        _ => false,
+                    }
+                })
+            });
+            for draw in std::iter::once(first).chain(adjacent) {
+                let source = draw.instances.start;
+                self.geometry
+                    .bind_instance_range(pass, &mut bound_instances, source);
+                let part = &mesh.parts[draw.part];
+                let deformation = self.geometry.deformation_for(source, output.raster);
+                stats.submit(&draw.instances, &part.vertices);
+                reflections.bind(pass, &mut active_environment, Some(source), &part.material);
+                draw_part(
+                    device,
+                    pipelines,
+                    pass,
+                    &mut active,
+                    (mesh, part, None, None),
+                    (draw.instances, deformation),
+                    ColorOutput {
+                        reverse_winding: output.reverse_winding ^ draw.reflected,
+                        compact_projection: if camera.is_orthographic()
+                            && !camera.has_custom_projection()
+                            && !output.stenciled
+                            && output.raster == RasterMode::Fill
+                            && output.pipeline_state == CapturePipelineState::default()
+                            && part.flat_lighting
+                            && !part.surface.pbr_material
+                            && !part.surface.alpha_mask
+                            && part.surface.cull == MeshCullMode::Back
+                            && part.surface.blend_mode
+                                == xrack_runtime::scene3d::MeshBlendMode::SourceOver
+                            && deformation.is_none()
+                        {
+                            CompactProjection::FlatOrthographic
+                        } else {
+                            output.compact_projection
+                        },
+                        ..output
+                    },
+                );
+            }
         }
         reflections.restore(pass, &active_environment);
     }
@@ -5652,13 +6876,14 @@ fn draw_model_particles(
         lod_fade: false,
         ..output
     };
-    let mut active = None;
+    let mut active = MeshDrawState::default();
     let mut active_environment = reflections.fallback.clone();
     for batch in batches {
         deform::bind_instance_streams(pass, &batch.instances, zero_data);
         for prototype in batch.meshes.iter() {
             let mesh = meshes.get_for_raster(device, queue, prototype, output.raster);
             mesh.bind(pass);
+            active.packed_vertices = false;
             for part in mesh.parts.iter().filter(|part| part.visible) {
                 let translucent = batch.fading || part.surface.blend;
                 let draw = match output.pass {
@@ -5692,7 +6917,7 @@ fn draw_model_particles(
                     pipelines,
                     pass,
                     &mut active,
-                    (mesh, part, None),
+                    (mesh, part, None, None),
                     (range, None),
                     output,
                 );
@@ -5708,6 +6933,8 @@ struct MeshPipelineKey {
     deformation: Deformation,
     lightmapped: bool,
     reverse_winding: bool,
+    compact_projection: CompactProjection,
+    selection_highlight: bool,
     shader: Option<(
         usize,
         usize,
@@ -5715,12 +6942,47 @@ struct MeshPipelineKey {
     )>,
 }
 
+#[derive(Default)]
+struct MeshDrawState {
+    pipeline: Option<(MeshPipelineKey, bool, bool)>,
+    packed_vertices: bool,
+}
+
+fn mesh_color_surface(
+    mesh: &MeshBuffer,
+    surface: Surface,
+    mode: Deformation,
+    output: ColorOutput,
+) -> Surface {
+    let binormals = if !surface.vertex_tangents {
+        BinormalSource::Derived
+    } else if mode.morph() && mesh.morph.as_ref().is_some_and(|morph| morph.binormals) {
+        BinormalSource::Morph
+    } else if mode == Deformation::Rigid && mesh.binormals.is_some() {
+        BinormalSource::Vertex
+    } else {
+        BinormalSource::Derived
+    };
+    Surface {
+        blend: surface.blend || output.model_particles && output.transparent(),
+        all_white_colors: mode == Deformation::Rigid && mesh.all_white_colors,
+        packed_vertices: mode == Deformation::Rigid && mesh.packed_vertices.is_some(),
+        binormals,
+        ..surface
+    }
+}
+
 fn draw_part(
     device: &wgpu::Device,
     pipelines: &mut Pipelines,
     pass: &mut RecordedRenderPass<'_>,
-    active: &mut Option<MeshPipelineKey>,
-    (mesh, part, replacement): (&MeshBuffer, &GpuPart, Option<&GpuReplayMaterial>),
+    active: &mut MeshDrawState,
+    (mesh, part, replacement, elements): (
+        &MeshBuffer,
+        &GpuPart,
+        Option<&GpuReplayMaterial>,
+        Option<(&wgpu::Buffer, &Range<u32>)>,
+    ),
     (instances, deformation): (Range<u32>, Option<&DeformationBinding>),
     output: ColorOutput,
 ) {
@@ -5739,20 +7001,7 @@ fn draw_part(
             },
         )
     });
-    let binormals = if !surface.vertex_tangents {
-        BinormalSource::Derived
-    } else if mode.morph() && mesh.morph.as_ref().is_some_and(|morph| morph.binormals) {
-        BinormalSource::Morph
-    } else if mode == Deformation::Rigid && mesh.binormals.is_some() {
-        BinormalSource::Vertex
-    } else {
-        BinormalSource::Derived
-    };
-    let surface = Surface {
-        blend: surface.blend || output.model_particles && output.transparent(),
-        binormals,
-        ..surface
-    };
+    let surface = mesh_color_surface(mesh, surface, mode, output);
     let shader =
         material.program(output.writes_material_data() && pipelines.capture_augment.is_none());
     let selection = MeshPipelineKey {
@@ -5760,6 +7009,8 @@ fn draw_part(
         deformation: mode,
         lightmapped: output.lightmapped,
         reverse_winding: output.reverse_winding,
+        compact_projection: output.compact_projection,
+        selection_highlight: output.selection_highlight,
         shader: shader.map(|program| {
             (
                 Arc::as_ptr(program.source) as *const () as usize,
@@ -5768,15 +7019,43 @@ fn draw_part(
             )
         }),
     };
-    if *active != Some(selection) {
-        pass.set_pipeline(pipelines.get(device, surface, output, selection.deformation, shader));
-        *active = Some(selection);
+    if active
+        .pipeline
+        .as_ref()
+        .is_none_or(|(key, _, _)| *key != selection)
+    {
+        let (pipeline, compact, packed) =
+            pipelines.get(device, surface, output, selection.deformation, shader);
+        pass.set_pipeline(pipeline);
+        active.pipeline = Some((selection, compact, packed));
+    }
+    let compact = active.pipeline.is_some_and(|(_, compact, _)| compact);
+    let packed = active.pipeline.is_some_and(|(_, _, packed)| packed);
+    if active.packed_vertices != packed {
+        let vertices = if packed {
+            mesh.packed_vertices.as_ref().unwrap_or(&mesh.vertices)
+        } else {
+            &mesh.vertices
+        };
+        pass.set_vertex_buffer(0, vertices.slice(..));
+        active.packed_vertices = packed;
     }
     mesh.bind_deformation(pass, deformation, surface.wide_lines);
-    material
-        .color(shader.map_or(0, |program| program.slots))
-        .bind(pass);
-    mesh.draw_range(pass, part.vertices.clone(), instances);
+    if compact {
+        material.bind_compact(device, &pipelines.compact_material, pass);
+    } else {
+        material
+            .color(device, shader.map_or(0, |program| program.slots))
+            .bind(pass);
+    }
+    let (index, vertices) = match elements {
+        Some((index, vertices)) => (Some(index), vertices),
+        None => (
+            mesh.index.as_ref().map(|(buffer, _)| buffer),
+            &part.vertices,
+        ),
+    };
+    mesh.draw_elements(pass, index, vertices.clone(), instances);
 }
 
 fn append_floats(bytes: &mut Vec<u8>, values: impl IntoIterator<Item = f32>) {
@@ -5798,12 +7077,66 @@ fn buffer(
     })
 }
 
-fn mesh_rows<'a, T>(rows: &'a [T], source_rows: Option<&'a [u32]>) -> impl Iterator<Item = &'a T> {
+fn mesh_rows<'a, T>(
+    rows: &'a [T],
+    source_rows: Option<&'a [u32]>,
+) -> impl ExactSizeIterator<Item = &'a T> + Clone {
     let len = source_rows.map_or(rows.len(), <[u32]>::len);
     (0..len).map(move |index| {
         let source = source_rows.map_or(index, |source| source[index] as usize);
         &rows[source]
     })
+}
+
+// On shared memory, store each geometry record in the final GPU allocation.
+fn mesh_row_buffer<const STRIDE: usize>(
+    device: &wgpu::Device,
+    label: &str,
+    usage: wgpu::BufferUsages,
+    rows: impl ExactSizeIterator<Item = [u8; STRIDE]> + Clone,
+    shared_memory: bool,
+) -> wgpu::Buffer {
+    let size = (rows.len() * STRIDE) as u64;
+    if shared_memory && size != 0 {
+        let target = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size: size.next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT),
+            usage,
+            mapped_at_creation: true,
+        });
+        let mapped = target.get_mapped_range_mut(..).is_ok_and(|mut upload| {
+            let (destination, _) = upload.slice(..size as usize).into_chunks::<STRIDE>();
+            destination.write_iter(rows.clone());
+            true
+        });
+        target.unmap();
+        if mapped {
+            return target;
+        }
+    }
+    let bytes: Vec<_> = rows.collect();
+    buffer(device, label, bytes.as_flattened(), usage)
+}
+
+fn mesh_vertex_bytes(vertex: &MeshVertex) -> [u8; MeshVertex::STRIDE] {
+    let [x, y, z] = vertex.position;
+    let [nx, ny, nz] = vertex.normal;
+    let [u, v] = vertex.uv;
+    let [r, g, b, a] = vertex.color;
+    let [u1, v1] = vertex.uv1;
+    let fields = [x, y, z, nx, ny, nz, u, v, r, g, b, a, u1, v1].map(f32::to_ne_bytes);
+    let mut bytes = [0; MeshVertex::STRIDE];
+    bytes.copy_from_slice(fields.as_flattened());
+    bytes
+}
+
+fn compact_mesh_vertex_bytes(vertex: &MeshVertex) -> [u8; size_of::<[f32; 6]>()] {
+    let [x, y, z] = vertex.position;
+    let [nx, ny, nz] = vertex.normal;
+    let fields = [x, y, z, nx, ny, nz].map(f32::to_ne_bytes);
+    let mut bytes = [0; size_of::<[f32; 6]>()];
+    bytes.copy_from_slice(fields.as_flattened());
+    bytes
 }
 
 fn mesh_buffer(
@@ -5814,6 +7147,7 @@ fn mesh_buffer(
 ) -> MeshBuffers {
     use xrack_runtime::scene3d::MeshIndexElements;
 
+    let shared_memory = SceneUploads::supported(device);
     let compact = if expanded { None } else { mesh.draw_indices() };
     let vertex_usage = if mesh.model_blend().is_some() {
         wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE
@@ -5847,53 +7181,60 @@ fn mesh_buffer(
         .as_ref()
         .map(|quads| quads.rows.as_slice())
         .or_else(|| compact.map(|data| data.rows.as_ref()));
-    let count = source_rows.map_or(vertices.len(), <[u32]>::len);
-    let mut bytes = Vec::with_capacity(count * MeshVertex::STRIDE);
-    for vertex in mesh_rows(vertices, source_rows) {
-        append_floats(
-            &mut bytes,
-            vertex
-                .position
-                .into_iter()
-                .chain(vertex.normal)
-                .chain(vertex.uv)
-                .chain(vertex.color)
-                .chain(vertex.uv1),
-        );
-    }
+    let rows = mesh_rows(vertices, source_rows);
+    let all_white_colors = vertex_usage == wgpu::BufferUsages::VERTEX
+        && rows.clone().all(|vertex| vertex.color == [1.0; 4]);
     let index = elements
         .as_ref()
         .or_else(|| compact.map(|data| &data.elements))
-        .map(|elements| {
-            let (bytes, format) = match elements {
-                MeshIndexElements::U16(elements) => (
-                    elements
-                        .iter()
-                        .copied()
-                        .flat_map(u16::to_ne_bytes)
-                        .collect::<Vec<_>>(),
-                    wgpu::IndexFormat::Uint16,
-                ),
-                MeshIndexElements::U32(elements) => (
-                    elements
-                        .iter()
-                        .copied()
-                        .flat_map(u32::to_ne_bytes)
-                        .collect(),
-                    wgpu::IndexFormat::Uint32,
-                ),
-            };
-            (
-                buffer(
+        .map(|elements| match elements {
+            MeshIndexElements::U16(elements) => (
+                mesh_row_buffer(
                     device,
                     "XRack 3D mesh indices",
-                    &bytes,
                     wgpu::BufferUsages::INDEX,
+                    elements.iter().copied().map(u16::to_ne_bytes),
+                    shared_memory,
                 ),
-                format,
-            )
+                wgpu::IndexFormat::Uint16,
+            ),
+            MeshIndexElements::U32(elements) => (
+                mesh_row_buffer(
+                    device,
+                    "XRack 3D mesh indices",
+                    wgpu::BufferUsages::INDEX,
+                    elements.iter().copied().map(u32::to_ne_bytes),
+                    shared_memory,
+                ),
+                wgpu::IndexFormat::Uint32,
+            ),
         });
+    let packed_vertices = (shared_memory
+        && all_white_colors
+        && !expanded
+        && quads.is_none()
+        && matches!(mesh, Mesh3D::Imported(_))
+        && mesh.morph_geometry().is_none()
+        && (1024..=65536).contains(&rows.len()))
+    .then(|| {
+        mesh_row_buffer(
+            device,
+            "XRack untextured mesh vertices",
+            wgpu::BufferUsages::VERTEX,
+            rows.clone().map(compact_mesh_vertex_bytes),
+            shared_memory,
+        )
+    });
+    let vertex_buffer = mesh_row_buffer(
+        device,
+        "XRack 3D unit mesh",
+        vertex_usage,
+        rows.map(mesh_vertex_bytes),
+        shared_memory,
+    );
     MeshBuffers {
+        packed_vertices,
+        all_white_colors,
         label: match mesh {
             Mesh3D::Box => "Box",
             Mesh3D::Sphere => "Sphere",
@@ -5901,7 +7242,7 @@ fn mesh_buffer(
         },
         lightmap_uv: std::sync::OnceLock::new(),
         index,
-        vertices: buffer(device, "XRack 3D unit mesh", &bytes, vertex_usage),
+        vertices: vertex_buffer,
         skin_weights: mesh.influences().map(|weights| {
             let packed: Vec<_> = mesh_rows(weights, source_rows)
                 .copied()
@@ -6050,6 +7391,13 @@ pub(super) fn prepare_inline_geometry(
                 && (format.is_srgb() || mesh.blended_parts().is_empty())
         }))
     .then_some(geometry)
+}
+
+pub(super) fn is_opaque_viewport(node: &Node) -> bool {
+    background(node).0 as u8 == 255
+        && composite_input::viewport_sources(node).next().is_none()
+        && node.strings("render-extensions").is_empty()
+        && custom_effect::EffectList::from_node(node).is_empty()
 }
 
 pub(super) fn background(node: &Node) -> Color {

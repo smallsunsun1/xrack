@@ -308,6 +308,7 @@ struct State {
     attached: bool,
     picking: bool,
     selected: Option<String>,
+    selected_spatial: Option<(String, String)>,
     revision: u64,
     pick_revision: u64,
     scene: Weak<Node>,
@@ -567,6 +568,7 @@ impl WindowInspector {
         state.attached = attached;
         state.picking = false;
         state.selected = None;
+        state.selected_spatial = None;
         state.scene = Weak::new();
         state.targets.clear();
         state.revision += 1;
@@ -600,12 +602,60 @@ impl WindowInspector {
     pub fn select(&self, key: &str) {
         let mut state = self.0.borrow_mut();
         if state.attached
-            && state.selected.as_deref() != Some(key)
+            && (state.selected.as_deref() != Some(key) || state.selected_spatial.is_some())
             && state.targets.iter().any(|(target, _)| target == key)
         {
             state.selected = Some(key.to_owned());
+            state.selected_spatial = None;
             state.revision += 1;
         }
+    }
+
+    pub fn spatial_selection(&self) -> Option<(String, String)> {
+        self.0.borrow().selected_spatial.clone()
+    }
+
+    pub fn spatial_selection_path(&self) -> Option<(Vec<usize>, String)> {
+        let state = self.0.borrow();
+        let (viewport, object) = state.selected_spatial.as_ref()?;
+        let path = state.targets.iter().find(|(key, _)| key == viewport)?.1.clone();
+        Some((path, object.clone()))
+    }
+
+    pub fn select_spatial(&self, viewport: &str, object: &str) {
+        let mut state = self.0.borrow_mut();
+        if !state.attached {
+            return;
+        }
+        let exists = state.targets.iter().find(|(key, _)| key == viewport)
+            .zip(state.scene.upgrade()).is_some_and(|((_, path), scene)| {
+                scene.at_path(path).is_some_and(|node| {
+                    matches!(node.properties.get("model"), Some(crate::Value::SceneObjects(model))
+                        if model.named_row(object).is_some())
+                })
+            });
+        if exists {
+            state.selected = Some(viewport.to_owned());
+            state.selected_spatial = Some((viewport.to_owned(), object.to_owned()));
+            state.revision += 1;
+        }
+    }
+
+    pub fn pick_spatial(&self, path: &[usize], object: &str) -> bool {
+        let mut state = self.0.borrow_mut();
+        if !state.attached {
+            return false;
+        }
+        let Some((key, _)) = state.targets.iter().find(|(_, target)| target == path) else {
+            return false;
+        };
+        let key = key.clone();
+        state.selected = Some(key.clone());
+        state.selected_spatial = Some((key, object.to_owned()));
+        state.picking = false;
+        state.pick_revision += 1;
+        state.revision += 1;
+        true
     }
 
     pub fn matches_scene(&self, scene: &Rc<Node>) -> bool {
@@ -635,6 +685,7 @@ impl WindowInspector {
             return;
         }
         state.picking = false;
+        state.selected_spatial = None;
         if let Some(key) = path.and_then(|path| {
             state
                 .targets

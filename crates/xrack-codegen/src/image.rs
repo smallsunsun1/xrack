@@ -10,6 +10,7 @@ pub(crate) fn declaration(name: &Ident, image: &EmbeddedImage) -> TokenStream {
             let variant = match format {
                 ImageFormat::Png => quote!(Png),
                 ImageFormat::Svg => quote!(Svg),
+                ImageFormat::Rgba8 => quote!(Rgba8),
             };
             let bytes = Literal::byte_string(bytes);
             quote!(::xrack_runtime::Image::Embedded {

@@ -24,6 +24,33 @@ pub fn frame_presented(host_micros: u64, input_to_present_micros: Option<u64>) {
     tracing::debug!(target: TARGET, event = "frame_presented", host_micros, input_to_present_micros);
 }
 
+#[doc(hidden)]
+pub fn frame_presented_with_extent(
+    host_micros: u64,
+    input_to_present_micros: Option<u64>,
+    [drawable_width, drawable_height]: [u32; 2],
+) {
+    tracing::debug!(
+        target: TARGET, event = "frame_presented", host_micros, input_to_present_micros,
+        drawable_width, drawable_height,
+    );
+}
+
+#[doc(hidden)]
+pub fn native_presentation_adapter(adapter: &str) {
+    tracing::debug!(target: TARGET, event = "native_presentation_adapter", adapter);
+}
+
+#[doc(hidden)]
+pub fn timer_delivered_for_presentation(sequence: u64) {
+    tracing::debug!(target: TARGET, event = "timer_delivered_for_presentation", sequence);
+}
+
+#[doc(hidden)]
+pub fn timer_frame_presented(sequence: u64, started_host_micros: u64, host_micros: u64) {
+    tracing::debug!(target: TARGET, event = "timer_frame_presented", sequence, started_host_micros, host_micros);
+}
+
 #[derive(Clone, Default)]
 pub struct Buffer(Arc<Mutex<VecDeque<Fields>>>);
 

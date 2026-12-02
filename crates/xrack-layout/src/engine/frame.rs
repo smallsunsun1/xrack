@@ -322,6 +322,7 @@ pub struct FrameCache {
     recyclable: Option<Rc<LayoutNode>>,
     mounted_paths: Rc<OnceCell<MountedPaths>>,
     retired_positions: Option<RetiredPositions>,
+    spatial_physics: Option<xrack_runtime::scene3d::SpatialPhysicsFrame>,
 }
 
 impl FrameCache {
@@ -386,6 +387,15 @@ impl FrameCache {
         recycle: bool,
         resolve: impl FnOnce(Rc<Node>, Option<LayoutNode>) -> (Rc<Node>, LayoutNode),
     ) -> PreparedFrame {
+        let scene = if self.spatial_physics.is_some()
+            || scene.contains_scene_feature(SceneFeature::SpatialPhysics)
+        {
+            self.spatial_physics
+                .get_or_insert_with(Default::default)
+                .prepare(scene)
+        } else {
+            scene
+        };
         let changed_scene = self
             .input
             .as_ref()

@@ -30,13 +30,18 @@ mod screen_pick;
 pub(crate) mod sky;
 mod sky_textures;
 mod sky_uniforms;
+mod spatial;
+pub(crate) use spatial::SpatialPhysicsPlan;
+#[doc(hidden)]
+pub use spatial::SpatialPhysicsFrame;
 pub(crate) mod surface;
 pub(crate) mod visibility;
 
 pub use crate::scene3d::camera::{
     CAMERA_MATRIX_FIELDS, Point3D, ProjectedPoint3D, SceneCamera, SceneCameraSettings,
-    hit_all_camera, hit_all_objects, hit_camera, hit_instance, hit_instance_camera, hit_model,
-    hit_objects, hit_row, hit_row_camera, hit_subset, hit_subset_camera, pick_camera, pick_in_rect,
+    SceneTranslationAxis, SceneTranslationGizmo, hit_all_camera, hit_all_objects, hit_camera,
+    hit_instance, hit_instance_camera, hit_model, hit_objects, hit_row, hit_row_camera, hit_subset,
+    hit_subset_camera, inspect_scene_transform, inspect_scene_view, pick_camera, pick_in_rect,
     pick_in_rect_camera, pick_model, pick_objects, project, project_camera, unproject,
     unproject_camera,
 };
@@ -57,7 +62,7 @@ pub use crate::scene3d::fog::{
 pub use crate::scene3d::hierarchy::{
     FragmentPlacementRow, SceneCollisionShape, SceneGeometry, SceneGeometryInput, SceneLodFade,
     SceneModel, SceneNodeDefinition, ScenePreloadCursor, ScenePreloadStep, model_cameras,
-    model_nodes, prepare_collision_shapes, record_cameras, record_objects,
+    SpatialGeometry, model_nodes, prepare_collision_shapes, record_cameras, record_objects, record_scene_geometry,
 };
 use crate::scene3d::hierarchy::{NO_MESH_NODE, SceneTransform};
 pub use crate::scene3d::instance_table::{
@@ -149,6 +154,8 @@ pub use crate::scene3d::mesh::authored::{
     SceneSkinWeight,
 };
 pub use crate::scene3d::mesh::parametric::SceneParametricGeometry;
+#[doc(hidden)]
+pub use crate::scene3d::mesh::authored::grid_indices;
 
 pub use mesh::data::{
     CaptureMaterial, MAX_IMPORTED_VERTICES, Mesh3D, MeshData, MeshGeometry, MeshHeightField,

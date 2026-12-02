@@ -302,6 +302,69 @@
         if (node) vscode.postMessage({ type: 'source', key: node.key, component });
     }
 
+    let spatialStructure;
+    let spatialButtons = [];
+    function showSpatial(tree) {
+        const viewports = tree?.views ?? [];
+        const section = byId('spatial-section');
+        const selected = tree?.selection;
+        section.hidden = !viewports.length && !selected;
+        const structure = JSON.stringify(viewports);
+        if (structure !== spatialStructure) {
+            spatialStructure = structure;
+            spatialButtons = [];
+            const trees = viewports.map(view => {
+                const group = document.createElement('details');
+                group.open = true;
+                const title = document.createElement('summary');
+                title.textContent = view.name || 'SceneView3D';
+                group.append(title);
+                const rows = new Set(view.nodes.map(node => node.row));
+                const children = new Map();
+                for (const node of view.nodes) {
+                    const parent = rows.has(node.parent) ? node.parent : null;
+                    if (!children.has(parent)) children.set(parent, []);
+                    children.get(parent).push(node);
+                }
+                function append(parent, row) {
+                    const list = document.createElement('ul');
+                    list.className = 'tree';
+                    for (const node of children.get(row) ?? []) {
+                        const item = document.createElement('li');
+                        const button = document.createElement('button');
+                        button.type = 'button';
+                        button.textContent = node.id + ' · ' + node.kind + (node.visible ? '' : ' · hidden');
+                        button.onclick = () => vscode.postMessage({
+                            type: 'selectSpatial', viewport: view.key, object: node.id,
+                        });
+                        spatialButtons.push({ button, key: view.key, id: node.id });
+                        item.append(button);
+                        if (children.has(node.row)) append(item, node.row);
+                        list.append(item);
+                    }
+                    parent.append(list);
+                }
+                append(group, null);
+                return group;
+            });
+            byId('spatial-tree').replaceChildren(...trees);
+        }
+        for (const { button, key, id } of spatialButtons) {
+            button.setAttribute('aria-pressed', String(selected?.viewport === key && selected?.object === id));
+        }
+        const detail = byId('spatial-details');
+        detail.hidden = !selected;
+        const row = selected?.detail;
+        detail.textContent = !selected ? '' : row
+            ? selected.object + ' · Row ' + row.row + ' · ' + row.position.map(axis => axis.toFixed(2)).join(', ')
+                + (row.materialSlots.length ? ' · ' + row.materialSlots.join(', ') : '')
+            : selected.object + ' · No row in this frame';
+        const reveal = byId('spatial-source');
+        reveal.hidden = !selected;
+        reveal.onclick = selected ? () => vscode.postMessage({ type: 'source', key: selected.viewport }) : null;
+        return viewports.find(view => view.key === selected?.viewport)?.path;
+    }
+
     const copyRecording = byId('copy-recording');
     const saveUiTest = byId('save-ui-test');
     saveUiTest.addEventListener('click', () => vscode.postMessage({ type: 'saveUiTest' }));
@@ -346,6 +409,7 @@
         byId('truncated').hidden = !data.tree?.truncated;
         showTree(nodes);
         select();
+        const selectedViewport = showSpatial(data.spatialTree);
         showCalls(data.trace);
         showDiagnostics(data.diagnostics);
         const viewports = data.viewportStatistics;
@@ -353,7 +417,7 @@
         viewportSection.hidden = !viewports?.views?.length && !viewports?.gpu?.views?.length;
         if (!viewportSection.hidden) {
             const output = byId('viewport-statistics-data');
-            const text = globalThis.formatViewportStatistics(viewports);
+            const text = globalThis.formatViewportStatistics(viewports, selectedViewport);
             if (text !== output.textContent) output.textContent = text;
         }
         if (nativePick) buttons.get(selected)?.scrollIntoView({ block: 'nearest' });

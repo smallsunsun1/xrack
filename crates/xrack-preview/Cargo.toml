@@ -7,12 +7,10 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
-pollster.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
-wgpu.workspace = true
 xrack-compiler = { path = "../xrack-compiler" }
 xrack-interpreter = { workspace = true, features = ["live-reload"] }
 xrack-layout.workspace = true

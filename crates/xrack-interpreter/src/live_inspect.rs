@@ -203,6 +203,47 @@ pub(crate) fn sync_targets(instance: &Instance, scene: &Rc<Node>, inspector: &Wi
     );
 }
 
+fn spatial_tree(scene: &Node, tree: &Tree<'_>, inspector: &WindowInspector) -> Json {
+    let selected = inspector.spatial_selection();
+    let mut remaining = 512;
+    let mut truncated = false;
+    let mut views = Vec::new();
+    let mut detail = None;
+    for viewport in &tree.nodes {
+        let Some(node) = scene.at_path(&viewport.path) else { continue };
+        if node.kind != ItemKind::SceneView3D || !node.is_visible() {
+            continue;
+        }
+        let Some(Value::SceneObjects(model)) = node.properties.get("model") else { continue };
+        let mut rows = model.inspection_nodes();
+        truncated |= rows.len() > remaining;
+        rows.truncate(remaining);
+        remaining -= rows.len();
+        if let Some((key, object)) = &selected
+            && key == &viewport.key
+            && let Some(row) = rows.iter().find(|row| &row.id == object)
+        {
+            detail = Some(json!({
+                "row": row.row, "position": row.world_position, "visible": row.visible,
+                "materialSlots": model.inspection_material_slots(row.row),
+            }));
+        }
+        views.push(json!({
+            "key": viewport.key, "name": viewport.name, "path": viewport.path,
+            "nodes": rows.iter().map(|row| json!({
+                "row": row.row, "id": shortened(&row.id), "parent": row.parent,
+                "kind": row.kind, "visible": row.visible,
+            })).collect::<Vec<_>>(),
+        }));
+    }
+    json!({
+        "views": views, "truncated": truncated,
+        "selection": selected.map(|(viewport, object)| json!({
+            "viewport": viewport, "object": object, "detail": detail,
+        })),
+    })
+}
+
 pub(crate) fn snapshot(ui: &ReloadableInstance, versions: SourceVersions) -> Json {
     let instance = ui.current();
     let mut payload = json!({"version": 1, "properties": public_properties(&instance, 128)});
@@ -309,6 +350,7 @@ pub(crate) fn snapshot(ui: &ReloadableInstance, versions: SourceVersions) -> Jso
                             .collect(),
                     );
                 }
+                payload["spatialTree"] = spatial_tree(&scene, &tree, inspector);
                 let (key, pick_revision) = inspector.selection();
                 payload["inspection"] = json!({
                     "key": key,

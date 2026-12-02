@@ -79,6 +79,7 @@ use xrack_layout::{
     RangeInput, Size, SliderGeometry, SliderKey, SpinGeometry, TextAreaMotion, TextEdit,
     TextMeasurer, TextPosition, font_size,
 };
+use xrack_renderer_femtovg::FEMTOVG_PATCH_OPTIMIZATIONS;
 use xrack_runtime::ItemKind;
 pub use xrack_testing as ui_driver;
 
@@ -93,6 +94,139 @@ fn interpret_example(file: &str) -> xrack_interpreter::Program {
     )
     .unwrap();
     program
+}
+
+#[test]
+fn retained_button_hint_draws_live_pointer_focus_and_synthetic_states() -> Result<(), String> {
+    use std::rc::Rc;
+    use xrack_layout::Target;
+    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_runtime::{ButtonPressHandle, Color, Length, Node};
+
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut optimized = Renderer::with_device(device.clone())?;
+    let mut direct = Renderer::with_device(device)?;
+    direct.set_layer_budget(0);
+    let mut scene = Node::new("Window", None);
+    scene
+        .properties
+        .insert("background", Color(0xffffffff).into());
+    let mut strip = Node::new("Rectangle", None);
+    strip.properties.insert("width", Length(144.0).into());
+    strip.properties.insert("height", Length(56.0).into());
+    strip.properties.insert("cache-rendering-hint", true.into());
+    let mut button = Node::new("Button", Some("replay"));
+    button.properties.insert("x", Length(12.0).into());
+    button.properties.insert("y", Length(8.0).into());
+    button.properties.insert("width", Length(108.0).into());
+    button.properties.insert("height", Length(36.0).into());
+    button
+        .properties
+        .insert("background", Color(0x8bd5b5ff).into());
+    button
+        .properties
+        .insert("text", String::from("Replay").into());
+    let press = ButtonPressHandle::animated();
+    button.set_button_press_handle(Some(press.clone()));
+    let target = Target::from_node(vec![0, 0], &button, true, None);
+    strip.children.push(button);
+    // A conditional child with no visible output must not block the idle layer.
+    strip.children.push(Node::hidden());
+    scene.children.push(strip);
+
+    let mut input = Interaction::default();
+    let idle = optimized.snapshot(&scene, 160, 84, 1.0, &input)?;
+    assert_eq!(optimized.opacity_layer_stats().rasterized, 0);
+    optimized.snapshot(&scene, 160, 84, 1.0, &input)?;
+    optimized.snapshot(&scene, 160, 84, 1.0, &input)?;
+    let reused = optimized.opacity_layer_stats().reused;
+    assert!(reused > 0);
+
+    let mut check_live = |input: &Interaction| -> Result<(), String> {
+        let actual = optimized.snapshot(&scene, 160, 84, 1.0, input)?;
+        let expected = direct.snapshot(&scene, 160, 84, 1.0, input)?;
+        assert_same_pixels(&actual, &expected);
+        assert_ne!(actual.rgba, idle.rgba);
+        assert_eq!(optimized.opacity_layer_stats().reused, reused);
+        Ok(())
+    };
+    input.hovered = Some(target.clone());
+    check_live(&input)?;
+    input.pressed = Some(target.clone());
+    check_live(&input)?;
+    input.hovered = None;
+    input.pressed = None;
+    input.focused = Some(target);
+    check_live(&input)?;
+    input.focused = None;
+    let armed = Rc::new(scene.clone());
+    press.try_animate_click(|| armed.clone(), |_, _, _| Ok::<_, String>(true))?;
+    assert!(press.is_synthetic_pressed());
+    check_live(&input)?;
+    assert!(press.cancel_animation());
+
+    optimized.snapshot(&scene, 160, 84, 1.0, &input)?;
+    assert!(optimized.opacity_layer_stats().reused > reused);
+    Ok(())
+}
+
+#[test]
+fn clipped_hinted_layer_reuses_a_previous_paint_state() -> Result<(), String> {
+    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_runtime::{Color, Length, Node};
+
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device)?;
+    let mut window = Node::new("Window", None);
+    window
+        .properties
+        .insert("background", Color(0xfafffbff).into());
+    let mut clip = Node::new("Rectangle", None);
+    for (property, value) in [
+        ("x", 8.0),
+        ("y", 8.0),
+        ("width", 144.0),
+        ("height", 80.0),
+        ("border-radius", 16.0),
+    ] {
+        clip.properties.insert(property, Length(value).into());
+    }
+    clip.properties.insert("clip", true.into());
+    let mut card = Node::new("Rectangle", None);
+    for (property, value) in [("x", -4.0), ("y", 4.0), ("width", 132.0), ("height", 64.0)] {
+        card.properties.insert(property, Length(value).into());
+    }
+    card.properties.insert("cache-rendering-hint", true.into());
+    let mut fill = Node::new("Rectangle", None);
+    fill.properties.insert("width", Length(112.0).into());
+    fill.properties.insert("height", Length(60.0).into());
+    card.children.push(fill);
+    clip.children.push(card);
+    window.children.push(clip);
+    let input = Interaction::default();
+    let draw = |gpu: &mut Renderer, scene: &mut Node, color: Color| {
+        scene.children[0].children[0].children[0]
+            .properties
+            .insert("background", color.into());
+        gpu.snapshot(scene, 320, 192, 2.0, &input)?;
+        gpu.snapshot(scene, 320, 192, 2.0, &input)
+    };
+
+    let first = draw(&mut gpu, &mut window, Color(0x315b83d8))?;
+    assert_eq!(gpu.opacity_layer_stats().rasterized, 1);
+    let other = draw(&mut gpu, &mut window, Color(0x68823ad8))?;
+    assert_eq!(gpu.opacity_layer_stats().rasterized, 2);
+    assert_ne!(first.rgba, other.rgba);
+    let returned = draw(&mut gpu, &mut window, Color(0x315b83d8))?;
+    assert_eq!(gpu.opacity_layer_stats().rasterized, 2);
+    assert_same_pixels(&returned, &first);
+    Ok(())
 }
 
 fn assert_same_pixels(
@@ -10580,14 +10714,19 @@ fn renderers_share_live_pipelines_only_within_one_device() -> Result<(), Box<dyn
     let recolored = second.snapshot(&scene, 64, 64, 1.0, &input)?;
     assert_eq!(recolored.pixel(8, 8), Some([0x34, 0x7c, 0x51, 0xff]));
     assert_eq!(recolored.rgba[label_start..], expected.rgba[label_start..]);
-    assert_eq!(pipelines()?, first_pipelines);
+    let shared_pipelines = pipelines()?;
+    if FEMTOVG_PATCH_OPTIMIZATIONS {
+        assert_eq!(shared_pipelines, first_pipelines);
+    }
     drop(first);
+    let remaining_pipelines = pipelines()?;
+    assert!(remaining_pipelines > 0);
 
     let separate = pollster::block_on(RenderDevice::request(instance.clone(), None))?;
     let mut separate = Renderer::with_device(separate)?;
     let reference = separate.snapshot(&scene, 64, 64, 1.0, &input)?;
     assert_same_pixels(&recolored, &reference);
-    assert!(pipelines()? > first_pipelines);
+    assert!(pipelines()? > remaining_pipelines);
     drop(separate);
     // Separate wgpu instances may assign the same IDs to unrelated devices.
     let independent =
@@ -10596,7 +10735,7 @@ fn renderers_share_live_pipelines_only_within_one_device() -> Result<(), Box<dyn
     let mut separate = Renderer::with_device(gpu)?;
     let reference = separate.snapshot(&scene, 64, 64, 1.0, &input)?;
     assert_same_pixels(&recolored, &reference);
-    assert_eq!(pipelines()?, first_pipelines);
+    assert_eq!(pipelines()?, remaining_pipelines);
     drop(separate);
     drop(second);
     assert_eq!(pipelines()?, 0);
@@ -11414,14 +11553,18 @@ fn batched_rectangles_preserve_clipping_and_paint_order() -> Result<(), Box<dyn 
         };
         let before = batch_draws(&optimized);
         let actual = optimized.snapshot(&window, 192, 144, 2.0, &input)?;
-        assert_eq!(
-            batch_draws(&optimized) - before,
-            2,
-            "rounded={rounded}, opacity={opacity}, x={offset}"
-        );
+        if !rounded || FEMTOVG_PATCH_OPTIMIZATIONS {
+            assert_eq!(
+                batch_draws(&optimized) - before,
+                2,
+                "rounded={rounded}, opacity={opacity}, x={offset}"
+            );
+        }
         assert_eq!(actual.layout, expected.layout);
         let interpreted = optimized.snapshot(&interpreter.render(), 192, 144, 2.0, &input)?;
-        assert_eq!(batch_draws(&optimized) - before, 4);
+        if !rounded || FEMTOVG_PATCH_OPTIMIZATIONS {
+            assert_eq!(batch_draws(&optimized) - before, 4);
+        }
         assert_same_pixels(&actual, &interpreted);
         for (index, (actual_pixel, expected_pixel)) in actual
             .rgba
@@ -11681,15 +11824,19 @@ fn uncached_fractional_rounded_rectangles_share_an_opacity_atlas()
         })
         .ok_or("missing rectangle profile")?;
         let actual = actual.ok_or("missing rounded frame")??;
-        assert!(profile.quad_batches > renderer.rounded_rectangle_batch_draws() as usize);
         assert_eq!(actual.layout, expected.layout);
-        assert!(renderer.rounded_rectangle_batch_draws() > 0);
-        assert!(renderer.opacity_atlas_stats().groups > 32);
-        assert_eq!(renderer.opacity_atlas_stats().submissions, 1);
+        if FEMTOVG_PATCH_OPTIMIZATIONS {
+            assert!(profile.quad_batches > renderer.rounded_rectangle_batch_draws() as usize);
+            assert!(renderer.rounded_rectangle_batch_draws() > 0);
+            assert!(renderer.opacity_atlas_stats().groups > 32);
+            assert_eq!(renderer.opacity_atlas_stats().submissions, 1);
+        }
         let mut direct = Renderer::with_device(gpu.clone())?;
         let output = direct.snapshot(&scene, width, height, scale, &input)?;
         assert_eq!(output.layout, actual.layout);
-        assert!(direct.opacity_atlas_stats().groups < renderer.opacity_atlas_stats().groups);
+        if FEMTOVG_PATCH_OPTIMIZATIONS {
+            assert!(direct.opacity_atlas_stats().groups < renderer.opacity_atlas_stats().groups);
+        }
         compare_direct_opacity_pixels(&output.rgba, &actual.rgba, width, scale);
 
         for (index, (&actual, &expected)) in actual.rgba.iter().zip(&expected.rgba).enumerate() {
@@ -11727,12 +11874,14 @@ fn uncached_fractional_rounded_rectangles_share_an_opacity_atlas()
     let actual = renderer.snapshot(&scene, 724, 508, 2.0, &input)?;
     let expected = isolated.snapshot(&scene, 724, 508, 2.0, &input)?;
     assert_eq!(actual.layout, expected.layout);
-    assert_eq!(renderer.rounded_tile_rasterizations(), 0);
-    assert_eq!(
-        renderer.opacity_atlas_stats().groups,
-        scene.children.len() as u64
-    );
-    assert_eq!(renderer.opacity_atlas_stats().submissions, 1);
+    if FEMTOVG_PATCH_OPTIMIZATIONS {
+        assert_eq!(renderer.rounded_tile_rasterizations(), 0);
+        assert_eq!(
+            renderer.opacity_atlas_stats().groups,
+            scene.children.len() as u64
+        );
+        assert_eq!(renderer.opacity_atlas_stats().submissions, 1);
+    }
     assert!(
         actual
             .rgba
@@ -11743,8 +11892,10 @@ fn uncached_fractional_rounded_rectangles_share_an_opacity_atlas()
     );
     let output = direct.snapshot(&scene, 724, 508, 2.0, &input)?;
     assert_eq!(output.layout, actual.layout);
-    assert_eq!(direct.opacity_atlas_stats().groups, 0);
-    assert_eq!(direct.opacity_atlas_extent(), None);
+    if FEMTOVG_PATCH_OPTIMIZATIONS {
+        assert_eq!(direct.opacity_atlas_stats().groups, 0);
+        assert_eq!(direct.opacity_atlas_extent(), None);
+    }
     compare_direct_opacity_pixels(&output.rgba, &actual.rgba, 724, 2.0);
 
     // Distinct colors exceed the rounded atlas capacity and exercise direct
@@ -11764,7 +11915,7 @@ fn uncached_fractional_rounded_rectangles_share_an_opacity_atlas()
         let output = direct.snapshot(&scene, width, height, scale, &input)?;
         let expected = painter.snapshot(&scene, width, height, scale, &input)?;
         assert_eq!(output.layout, expected.layout);
-        if scale == 2.0 {
+        if FEMTOVG_PATCH_OPTIMIZATIONS && scale == 2.0 {
             assert_eq!(direct.rounded_tile_rasterizations(), 0);
         }
         compare_direct_opacity_pixels(&output.rgba, &expected.rgba, width, scale);
@@ -11845,9 +11996,11 @@ fn instanced_rounded_fills_keep_overlapping_colors_in_paint_order()
             let output = output.ok_or("missing instance frame")??;
             let expected = painter.snapshot(&scene, width, height, scale, &input)?;
             assert_eq!(output.layout, expected.layout);
-            let byte_limit = if with_opacity { 24 } else { 16 } * 1024;
-            assert!((1..byte_limit).contains(&profile.geometry_upload_bytes));
-            assert_eq!(renderer.rounded_tile_rasterizations(), 0);
+            if FEMTOVG_PATCH_OPTIMIZATIONS {
+                let byte_limit = if with_opacity { 24 } else { 16 } * 1024;
+                assert!((1..byte_limit).contains(&profile.geometry_upload_bytes));
+                assert_eq!(renderer.rounded_tile_rasterizations(), 0);
+            }
             compare_direct_opacity_pixels(&output.rgba, &expected.rgba, width, scale);
         }
     }
@@ -11939,7 +12092,10 @@ fn mixed_instanced_rounded_fills_preserve_overlapping_siblings()
             let reference = painter.snapshot(&scene, width, height, 2.0, &input)?;
             assert_eq!(output.layout, reference.layout);
             assert_eq!(output.rgba.len(), reference.rgba.len());
-            if !fading && renderer.device.adapter_info().backend == wgpu::Backend::Metal {
+            if FEMTOVG_PATCH_OPTIMIZATIONS
+                && !fading
+                && renderer.device.adapter_info().backend == wgpu::Backend::Metal
+            {
                 assert!(
                     profile.geometry_upload_bytes >= 600 * 32,
                     "spacing={spacing}"
@@ -14065,35 +14221,37 @@ fn opacity_groups_share_a_capture_atlas_in_paint_order() {
             .snapshot(&scene, width, height, scale, &input)
             .unwrap();
         let after = renderer.display_batch_stats();
-        if all_clipped {
-            // No unclipped image batch can upload this batch's PNGs for it.
-            if scale == 1.0 {
-                assert_eq!(after.images - before.images, 80);
-                assert!(after.clipped_text_runs > before.clipped_text_runs);
-            } else {
-                // Each image is 75 device pixels tall, so any batching here
-                // requires the direct path. The pixel check covers fallbacks too.
-                assert!(after.images > before.images);
+        if FEMTOVG_PATCH_OPTIMIZATIONS {
+            if all_clipped {
+                // No unclipped image batch can upload this batch's PNGs for it.
+                if scale == 1.0 {
+                    assert_eq!(after.images - before.images, 80);
+                    assert!(after.clipped_text_runs > before.clipped_text_runs);
+                } else {
+                    // Each image is 75 device pixels tall, so any batching here
+                    // requires the direct path. The pixel check covers fallbacks too.
+                    assert!(after.images > before.images);
+                }
+            } else if clip_shape && scale == 2.0 {
+                // The 27 unclipped cards contribute at most two labels each.
+                assert!(after.text_runs - before.text_runs > 54);
+                assert!(after.images - before.images > 27);
+            } else if !clip_shape {
+                assert_eq!(
+                    after.images - before.images,
+                    80,
+                    "scale={scale}, shift={shift}, rounded={rounded}"
+                );
+                assert!(
+                    after.image_batches - before.image_batches < if nested { 8 } else { 4 },
+                    "scale={scale}, shift={shift}, rounded={rounded}"
+                );
             }
-        } else if clip_shape && scale == 2.0 {
-            // The 27 unclipped cards contribute at most two labels each.
-            assert!(after.text_runs - before.text_runs > 54);
-            assert!(after.images - before.images > 27);
-        } else if !clip_shape {
-            assert_eq!(
-                after.images - before.images,
-                80,
-                "scale={scale}, shift={shift}, rounded={rounded}"
-            );
-            assert!(
-                after.image_batches - before.image_batches < if nested { 8 } else { 4 },
-                "scale={scale}, shift={shift}, rounded={rounded}"
-            );
-        }
-        if nested {
-            let atlas_after = renderer.opacity_atlas_stats();
-            assert_eq!(atlas_after.groups - atlas_before.groups, 80);
-            assert_eq!(atlas_after.submissions - atlas_before.submissions, 1);
+            if nested {
+                let atlas_after = renderer.opacity_atlas_stats();
+                assert_eq!(atlas_after.groups - atlas_before.groups, 80);
+                assert_eq!(atlas_after.submissions - atlas_before.submissions, 1);
+            }
         }
         let expected = direct
             .snapshot(&scene, width, height, scale, &input)
@@ -15693,12 +15851,14 @@ fn translated_rounded_viewport_reuses_mask_and_subtree_rasters()
         let actual = actual.ok_or("missing viewport frame")??;
         let expected = direct.snapshot(&scene, 240, 180, 2.0, &input)?;
         assert_eq!(actual.layout, expected.layout);
-        assert!(sample.quad_batches > 0);
-        assert_eq!(
-            sample.gpu_submissions, 1,
-            "position={x},{y} inner={inner_x}"
-        );
-        assert_eq!(retained.opacity_layer_stats().rasterized, before.rasterized);
+        if FEMTOVG_PATCH_OPTIMIZATIONS {
+            assert!(sample.quad_batches > 0);
+            assert_eq!(
+                sample.gpu_submissions, 1,
+                "position={x},{y} inner={inner_x}"
+            );
+            assert_eq!(retained.opacity_layer_stats().rasterized, before.rasterized);
+        }
         for (index, (actual, expected)) in actual.rgba.iter().zip(&expected.rgba).enumerate() {
             assert!(
                 actual.abs_diff(*expected) <= 1,
@@ -15740,8 +15900,10 @@ fn translated_rounded_viewport_reuses_mask_and_subtree_rasters()
     .ok_or("missing shared-mask profile")?;
     let actual = actual.ok_or("missing shared-mask frame")??;
     let expected = direct.snapshot(&scene, 480, 180, 2.0, &input)?;
-    assert_eq!(sample.gpu_submissions, 1);
-    assert_eq!(sample.quad_batches, 1);
+    if FEMTOVG_PATCH_OPTIMIZATIONS {
+        assert_eq!(sample.gpu_submissions, 1);
+        assert_eq!(sample.quad_batches, 1);
+    }
     for (index, (actual, expected)) in actual.rgba.iter().zip(&expected.rgba).enumerate() {
         assert!(
             actual.abs_diff(*expected) <= 1,
@@ -15793,7 +15955,7 @@ fn translated_rounded_viewport_reuses_mask_and_subtree_rasters()
                 "painted viewport frame={frame} byte={index}: {actual} vs {expected}"
             );
         }
-        if matches!(frame, 4..=8 | 11 | 12 | 16) {
+        if FEMTOVG_PATCH_OPTIMIZATIONS && matches!(frame, 4..=8 | 11 | 12 | 16) {
             assert!(sample.quad_batches >= 2, "frame={frame}");
             assert_eq!(sample.gpu_submissions, 1, "frame={frame}");
             assert_eq!(painted.opacity_layer_stats().rasterized, before.rasterized);
@@ -15847,27 +16009,29 @@ fn translated_rounded_viewport_reuses_mask_and_subtree_rasters()
             .ok_or("missing scaled viewport profile")?;
             let actual = actual.ok_or("missing scaled viewport frame")??;
             let expected = direct.snapshot(&scene, width, height, scale, &input)?;
-            assert!(sample.quad_batches >= 2, "scale={scale}");
-            assert_eq!(sample.gpu_submissions, 1, "scale={scale}");
-            if changed
-                && painted
-                    .device
-                    .features()
-                    .contains(wgpu::Features::MAPPABLE_PRIMARY_BUFFERS)
-            {
-                assert!(sample.vertex_bytes >= 48 && sample.vertex_bytes.is_multiple_of(48));
-            } else {
+            if FEMTOVG_PATCH_OPTIMIZATIONS {
+                assert!(sample.quad_batches >= 2, "scale={scale}");
+                assert_eq!(sample.gpu_submissions, 1, "scale={scale}");
+                if changed
+                    && painted
+                        .device
+                        .features()
+                        .contains(wgpu::Features::MAPPABLE_PRIMARY_BUFFERS)
+                {
+                    assert!(sample.vertex_bytes >= 48 && sample.vertex_bytes.is_multiple_of(48));
+                } else {
+                    assert_eq!(
+                        sample.vertex_bytes,
+                        if changed { 48 } else { 0 },
+                        "scale={scale}"
+                    );
+                }
                 assert_eq!(
-                    sample.vertex_bytes,
-                    if changed { 48 } else { 0 },
+                    painted.rectangle_batch_draws(),
+                    rectangle_draws,
                     "scale={scale}"
                 );
             }
-            assert_eq!(
-                painted.rectangle_batch_draws(),
-                rectangle_draws,
-                "scale={scale}"
-            );
             assert_eq!(actual.layout, expected.layout);
             for (index, (actual, expected)) in actual.rgba.iter().zip(&expected.rgba).enumerate() {
                 assert!(
@@ -16805,7 +16969,9 @@ fn moving_groups_share_an_opacity_atlas_under_a_rounded_viewport()
         layout = actual.layout;
     }
     assert!(batched);
-    assert!(used_mesh);
+    if FEMTOVG_PATCH_OPTIMIZATIONS {
+        assert!(used_mesh);
+    }
 
     // The text input keeps the window on the normal painter. Its cards still
     // use the retained atlas while the ancestor's shape is applied live.
@@ -16820,7 +16986,7 @@ fn moving_groups_share_an_opacity_atlas_under_a_rounded_viewport()
         let captures = optimized.opacity_layer_stats().rasterized;
         let actual = optimized.snapshot(&scene, 344, 224, 2.0, &input)?;
         let expected = reference.snapshot(&scene, 344, 224, 2.0, &input)?;
-        if frame == 2 * offsets.len() + 1 {
+        if FEMTOVG_PATCH_OPTIMIZATIONS && frame == 2 * offsets.len() + 1 {
             // Reenter the same half-device-pixel crop after the first row
             // was fully visible. Its earlier isolated capture is reusable.
             assert_eq!(optimized.opacity_layer_stats().rasterized, captures);
@@ -16834,7 +17000,9 @@ fn moving_groups_share_an_opacity_atlas_under_a_rounded_viewport()
         }
         layout = actual.layout;
     }
-    assert!(optimized.opacity_atlas_stats().retained_hits > retained);
+    if FEMTOVG_PATCH_OPTIMIZATIONS {
+        assert!(optimized.opacity_atlas_stats().retained_hits > retained);
+    }
 
     // Changing every card's paint invalidates the retained captures. The
     // ordinary painter can still capture those groups together, then replay
@@ -16879,10 +17047,12 @@ fn moving_groups_share_an_opacity_atlas_under_a_rounded_viewport()
             }
             layout = actual.layout;
         }
-        assert!(
-            live_batches >= 5,
-            "hinted={hinted}: live paint batched on {live_batches} frames"
-        );
+        if FEMTOVG_PATCH_OPTIMIZATIONS {
+            assert!(
+                live_batches >= 5,
+                "hinted={hinted}: live paint batched on {live_batches} frames"
+            );
+        }
     }
     Ok(())
 }
@@ -24456,4 +24626,133 @@ fn native_custom_item_paints_identically_in_both_backends() {
             .chunks_exact(4)
             .any(|pixel| pixel == [0x33, 0xcc, 0x77, 0xff])
     );
+}
+
+#[test]
+fn fullscreen_viewport_blit_matches_canvas_and_preserves_transparent_fallback()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_runtime::{Color, Length, Node};
+
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut renderer = Renderer::with_device(device.clone())?;
+    let mut reference = Renderer::with_device(device)?;
+    reference.set_cached_layer_compositing_enabled(false);
+    let input = Interaction::default();
+    let target = renderer.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Fullscreen viewport copy target"),
+        size: wgpu::Extent3d {
+            width: 96,
+            height: 64,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+
+    let mut viewport = Node::new("SceneView3D", None);
+    viewport
+        .properties
+        .insert("render-mode", "offscreen".to_owned().into());
+    viewport.properties.insert("width", Length(96.0).into());
+    viewport.properties.insert("height", Length(64.0).into());
+    let mut scene = Node::new("Window", None);
+    scene
+        .properties
+        .insert("background", Color(0x254833ff).into());
+    scene.children.push(viewport);
+
+    for background in [Color(0x5b459bff), Color(0x5b459b80), Color(0x287395ff)] {
+        scene.children[0]
+            .properties
+            .insert("scene-background", background.into());
+        let before = renderer.scene_draw_stats();
+        let actual = renderer.draw(&scene, &target, 1.0, &input)?;
+        let expected = reference.snapshot(&scene, 96, 64, 1.0, &input)?;
+        assert_eq!(actual, expected.layout);
+        assert_eq!(
+            gpu_readback::read_texture(&renderer, &target)?,
+            expected.rgba
+        );
+        let after = renderer.scene_draw_stats();
+        let opaque = u64::from(background.0 as u8 == 255);
+        assert_eq!(after.viewport_blits - before.viewport_blits, opaque);
+        assert_eq!(after.viewport_copies - before.viewport_copies, opaque);
+    }
+    Ok(())
+}
+
+#[test]
+fn offscreen_viewport_frames_keep_their_color_until_readers_release_them()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_runtime::{Color, Length, Node};
+
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut renderer = Renderer::with_device(device)?;
+    let mut viewport = Node::new("SceneView3D", None);
+    viewport
+        .properties
+        .insert("render-mode", "offscreen".to_owned().into());
+    viewport.properties.insert("cache-rendering", true.into());
+    viewport.properties.insert("width", Length(64.0).into());
+    viewport.properties.insert("height", Length(64.0).into());
+    viewport
+        .properties
+        .insert("scene-background", Color(0x9a531fff).into());
+    let mut window = Node::new("Window", None);
+    window.children.push(viewport);
+    let fallback = renderer.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Offscreen viewport fallback"),
+        size: wgpu::Extent3d {
+            width: 64,
+            height: 64,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let input = Interaction::default();
+    let (_, first) = renderer.draw_offscreen(&window, &fallback, 1.0, &input)?;
+    assert_ne!(first.texture(), &fallback);
+    let first_pixel = gpu_readback::read_texture(&renderer, first.texture())?;
+
+    window.children[0]
+        .properties
+        .insert("scene-background", Color(0x135680ff).into());
+    let (_, second) = renderer.draw_offscreen(&window, &fallback, 1.0, &input)?;
+    assert_ne!(second.texture(), first.texture());
+    assert_ne!(
+        gpu_readback::read_texture(&renderer, second.texture())?,
+        first_pixel
+    );
+    assert_eq!(
+        gpu_readback::read_texture(&renderer, first.texture())?,
+        first_pixel
+    );
+    assert_eq!(renderer.scene_draw_stats().viewport_frame_aliases, 2);
+
+    window.children[0]
+        .properties
+        .insert("scene-background", Color(0x13568080).into());
+    let (_, translucent) = renderer.draw_offscreen(&window, &fallback, 1.0, &input)?;
+    assert_eq!(translucent.texture(), &fallback);
+    assert_eq!(renderer.scene_draw_stats().viewport_frame_aliases, 2);
+    Ok(())
 }

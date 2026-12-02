@@ -90,8 +90,10 @@ pub struct ImagePresentation {
     pub region: ImageRegion,
     pub modes: [ImageTileMode; 2],
     pub rendering: ImageRendering,
+    pub antialiasing: bool,
     fit: ImageFit,
     alignment: [f32; 2],
+    source_window: Option<Rect>,
 }
 
 impl ImagePresentation {
@@ -100,13 +102,51 @@ impl ImagePresentation {
             region: ImageRegion::full(size),
             modes: [ImageTileMode::Stretch; 2],
             rendering: ImageRendering::Smooth,
+            antialiasing: true,
             fit,
             alignment: [0.5; 2],
+            source_window: None,
         }
     }
 
     pub fn for_node(node: &Node, size: [u32; 2], in_layout: bool) -> Self {
         let mut presentation = Self::for_whole_node(node, size, in_layout);
+        presentation.antialiasing = !node.boolean("__canvas-no-antialias", false);
+        if node.properties.contains_key("__canvas-source-x") {
+            let [x, y, w, h] = [
+                "__canvas-source-x",
+                "__canvas-source-y",
+                "__canvas-source-w",
+                "__canvas-source-h",
+            ]
+            .map(|name| node.float(name).unwrap_or(f32::NAN));
+            let source = Rect::new(x, y, w, h);
+            let limit = Rect::new(0.0, 0.0, size[0] as f32, size[1] as f32);
+            let clipped =
+                if [x, y, w, h].iter().all(|value| value.is_finite()) && w > 0.0 && h > 0.0 {
+                    source.intersect(limit)
+                } else {
+                    Rect::default()
+                };
+            presentation.region = if clipped.width > 0.0 && clipped.height > 0.0 {
+                let left = clipped.x.floor();
+                let top = clipped.y.floor();
+                ImageRegion {
+                    x: left as u32,
+                    y: top as u32,
+                    width: ((clipped.x + clipped.width).ceil() - left) as u32,
+                    height: ((clipped.y + clipped.height).ceil() - top) as u32,
+                }
+            } else {
+                ImageRegion {
+                    width: 0,
+                    height: 0,
+                    ..ImageRegion::full(size)
+                }
+            };
+            presentation.source_window = Some(source);
+            return presentation;
+        }
         presentation.region = ImageRegion::for_node(node, size);
         presentation.modes = [
             node.image_tile_mode("horizontal-tile-mode"),
@@ -168,12 +208,55 @@ impl ImagePresentation {
             region: ImageRegion::full(size),
             modes: [ImageTileMode::Stretch; 2],
             rendering,
+            antialiasing: true,
             fit,
             alignment: [x, y],
+            source_window: None,
         }
     }
 
+    /// Map a subrectangle of the uploaded source to the drawing bounds.
+    /// Use hard geometry so adjacent windows cover each pixel exactly once.
+    #[doc(hidden)]
+    pub fn with_sampling_window(mut self, size: [u32; 2], [x, y, width, height]: [f32; 4]) -> Self {
+        self.region = ImageRegion::full(size);
+        self.source_window = Some(Rect::new(x, y, width, height));
+        self.antialiasing = false;
+        self
+    }
+
     pub fn placement(self, bounds: Rect) -> ImagePlacement {
+        if let Some(source) = self.source_window {
+            if self.region.width == 0 || self.region.height == 0 {
+                return ImagePlacement {
+                    pattern: bounds,
+                    visible: Rect::default(),
+                    repeat: [false; 2],
+                };
+            }
+            let sx = bounds.width / source.width;
+            let sy = bounds.height / source.height;
+            let map = |rect: Rect| {
+                Rect::new(
+                    bounds.x + (rect.x - source.x) * sx,
+                    bounds.y + (rect.y - source.y) * sy,
+                    rect.width * sx,
+                    rect.height * sy,
+                )
+            };
+            let region = self.region;
+            let pixels = Rect::new(
+                region.x as f32,
+                region.y as f32,
+                region.width as f32,
+                region.height as f32,
+            );
+            return ImagePlacement {
+                pattern: map(pixels),
+                visible: map(source.intersect(pixels)).intersect(bounds),
+                repeat: [false; 2],
+            };
+        }
         let source = self.region.logical_size();
         let mut pattern = fitted_rect(bounds, source, self.fit, self.alignment);
         let repeat = self.modes.map(|mode| mode != ImageTileMode::Stretch);

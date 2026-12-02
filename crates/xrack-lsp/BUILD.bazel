@@ -30,6 +30,12 @@ rust_binary(
 rust_test(
     name = "xrack_lsp_test",
     size = "small",
+    compile_data = [
+        "//crates/xrack:ui/camera3d.xr",
+        "//crates/xrack:ui/canvas.xr",
+        "//crates/xrack:ui/charts3d.xr",
+        "//crates/xrack:ui/pdf.xr",
+    ],
     crate = ":xrack-lsp",
 )
 

@@ -1,5 +1,5 @@
 use crate::analysis::Source;
-use crate::completion::{CLASS, Index, Member, Role, STRUCT};
+use crate::completion::{CLASS, ENUM, Index, Member, Role, STRUCT};
 use crate::editor_tokens::{self, Token, name};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -131,20 +131,20 @@ impl<'a> Workspace<'a> {
                 .map(|text| Module::new(&file, &text))
         });
         Some(module.map_or_else(Vec::new, |module| {
-            module
-                .components
-                .into_iter()
-                .filter(|(name, component)| component.exported && !used.contains(name.as_str()))
-                .map(|(name, _)| (name, CLASS))
-                .chain(
-                    module
-                        .records
-                        .into_iter()
-                        .filter(|(name, record)| record.exported && !used.contains(name.as_str()))
-                        .map(|(name, _)| (name, STRUCT)),
-                )
+            module.symbols()
+                .filter(|(name, _, _, exported)| *exported && !used.contains(*name))
+                .map(|(name, kind, _, _)| (name.to_owned(), kind))
                 .collect()
         }))
+    }
+
+    pub(super) fn imported_enum(&self, tokens: &[Token<'_>], alias: &str) -> Option<Vec<String>> {
+        let imports = import_targets(&self.entry, tokens);
+        let target = imports.get(alias)?;
+        let mut modules = BTreeMap::new();
+        let module = self.module(&target.file, &mut modules);
+        let declaration = module.enums.get(&target.name)?;
+        declaration.exported.then(|| declaration.variants.clone())
     }
 
     pub(crate) fn load(&self, path: &Path) -> Option<Cow<'_, str>> {
@@ -262,6 +262,7 @@ pub(super) struct Target {
 pub(super) struct Module {
     pub(super) components: BTreeMap<String, Component>,
     pub(super) records: BTreeMap<String, Record>,
+    enums: BTreeMap<String, Enum>,
     pub(super) imports: BTreeMap<String, Target>,
 }
 
@@ -280,6 +281,33 @@ pub(super) struct Record {
     pub(super) fields: Vec<Member>,
 }
 
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Enum {
+    exported: bool,
+    range: Range<usize>,
+    variants: Vec<String>,
+}
+
+pub(super) fn enum_members<'a>(code: &[&Token<'a>]) -> Vec<&'a str> {
+    let mut variants = Vec::new();
+    let mut depth = 0_usize;
+    let mut next_variant = true;
+    for token in code {
+        match token.text {
+            "}" if depth == 0 => break,
+            "(" | "{" => depth += 1,
+            ")" | "}" => depth = depth.saturating_sub(1),
+            "," if depth == 0 => next_variant = true,
+            variant if depth == 0 && next_variant && name(variant) => {
+                variants.push(variant);
+                next_variant = false;
+            }
+            _ => {}
+        }
+    }
+    variants
+}
+
 impl Module {
     pub(super) fn symbols(&self) -> impl Iterator<Item = (&str, u32, &Range<usize>, bool)> {
         self.components
@@ -290,6 +318,10 @@ impl Module {
                     .iter()
                     .map(|(name, item)| (name.as_str(), STRUCT, &item.range, item.exported)),
             )
+            .chain(
+                self.enums.iter()
+                    .map(|(name, item)| (name.as_str(), ENUM, &item.range, item.exported)),
+            )
     }
 
     pub(super) fn new(path: &Path, text: &str) -> Self {
@@ -298,6 +330,16 @@ impl Module {
 
     pub(super) fn from_tokens(path: &Path, tokens: &[Token<'_>], end: usize) -> Self {
         let code: Vec<_> = tokens.iter().filter(|t| t.code()).collect();
+        let enums = code.windows(3).enumerate()
+            .filter(|(_, head)| head[0].text == "enum" && name(head[1].text) && head[2].text == "{")
+            .map(|(index, head)| {
+                let exported = index.checked_sub(1)
+                    .is_some_and(|previous| code[previous].text == "export");
+                let variants = enum_members(&code[index + 3..])
+                    .into_iter().map(str::to_owned).collect();
+                (head[1].text.into(), Enum { exported, range: head[1].range.clone(), variants })
+            })
+            .collect();
         let index = Index::new(&code, end);
         let mut components = BTreeMap::new();
         let mut records = BTreeMap::new();
@@ -353,6 +395,7 @@ impl Module {
         Self {
             components,
             records,
+            enums,
             imports: import_targets(path, tokens),
         }
     }
@@ -1015,12 +1058,30 @@ fn scene_array_rows(tokens: &[Token<'_>], array: usize) -> Vec<usize> {
 
 /// Follow static scene properties through prepared and combined scene expressions.
 fn scene_view_rows(tokens: &[Token<'_>], view: usize, property: &str) -> Option<Vec<usize>> {
+    scene_rows(tokens, view, property, false)
+}
+
+fn scene_rows(
+    tokens: &[Token<'_>],
+    view: usize,
+    property: &str,
+    complete: bool,
+) -> Option<Vec<usize>> {
     let mut pending = vec![literal_field_value(tokens, view, property)?];
     let mut visited = BTreeSet::new();
     let mut rows = None::<Vec<usize>>;
     while let Some(expression) = pending.pop() {
         if !visited.insert(expression) {
+            if complete {
+                return None;
+            }
             continue;
+        }
+        if complete {
+            let end = scene_expression_end(tokens, expression)?;
+            if !matches!(tokens.get(end)?.text, "," | ")" | ";" | "}") {
+                return None;
+            }
         }
         match tokens.get(expression).map(|token| token.text) {
             Some("[") => rows
@@ -1035,6 +1096,8 @@ fn scene_view_rows(tokens: &[Token<'_>], view: usize, property: &str) -> Option<
                 }
                 if let Some(next) = component_scene_field(tokens, view, member.text) {
                     pending.push(next);
+                } else if complete {
+                    return None;
                 }
             }
             Some("Scene3D") if property == "model" => {
@@ -1048,6 +1111,8 @@ fn scene_view_rows(tokens: &[Token<'_>], view: usize, property: &str) -> Option<
                         "combine" => {
                             if let Some(next) = second_scene_argument(tokens, argument) {
                                 pending.push(next);
+                            } else if complete {
+                                return None;
                             }
                             pending.push(argument);
                         }
@@ -1055,26 +1120,487 @@ fn scene_view_rows(tokens: &[Token<'_>], view: usize, property: &str) -> Option<
                     }
                 }
             }
+            _ if complete => return None,
             _ => {}
         }
     }
     rows
 }
 
+fn scene_expression_end(tokens: &[Token<'_>], start: usize) -> Option<usize> {
+    if tokens.get(start)?.text == "root" && tokens.get(start + 1)?.text == "." {
+        return Some(start + 3);
+    }
+    let open = if tokens[start].text == "[" {
+        start
+    } else {
+        let [scene, dot, function, paren] = tokens.get(start..start + 4)? else {
+            return None;
+        };
+        if scene.text != "Scene3D"
+            || dot.text != "."
+            || paren.text != "("
+            || !matches!(function.text, "prepare" | "combine")
+        {
+            return None;
+        }
+        start + 3
+    };
+    delimited_expression_end(tokens, open)
+}
+
+fn delimited_expression_end(tokens: &[Token<'_>], open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (index, token) in tokens.iter().enumerate().skip(open) {
+        match token.text {
+            "{" | "[" | "(" => depth += 1,
+            "}" | "]" | ")" => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(index + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 fn component_scene_field(tokens: &[Token<'_>], view: usize, member: &str) -> Option<usize> {
+    literal_field_value(tokens, scene_component(tokens, view)?.0, member)
+}
+
+fn scene_component<'a>(tokens: &[Token<'a>], view: usize) -> Option<(usize, &'a str)> {
     let mut container = view;
     loop {
         container = enclosing_block(tokens, container)?;
-        if tokens[..container]
+        let component = tokens[..container]
             .iter()
+            .enumerate()
             .rev()
-            .filter(|token| token.code())
-            .take_while(|token| !matches!(token.text, "{" | "}" | ";"))
-            .any(|token| token.text == "component")
-        {
-            return literal_field_value(tokens, container, member);
+            .filter(|(_, token)| token.code())
+            .take_while(|(_, token)| !matches!(token.text, "{" | "}" | ";"))
+            .find(|(_, token)| token.text == "component");
+        if let Some((index, _)) = component {
+            return Some((container, tokens.get(index + 1)?.text));
         }
     }
+}
+
+pub(crate) fn scene_object_source(
+    text: &str,
+    component: &str,
+    viewport: Option<&str>,
+    object: &str,
+) -> Option<Value> {
+    let tokens: Vec<_> = editor_tokens::scan(text)
+        .into_iter()
+        .filter(|token| token.code() || token.quoted())
+        .collect();
+    let mut views = tokens.windows(2).enumerate().filter_map(|(index, pair)| {
+        if pair[0].text != "SceneView3D"
+            || pair[1].text != "{"
+            || scene_component(&tokens, index + 1)?.1 != component
+        {
+            return None;
+        }
+        let label = index
+            .checked_sub(2)
+            .and_then(|start| tokens.get(start..index))
+            .filter(|pair| pair[1].text == ":=")
+            .map(|pair| pair[0].text);
+        (label == viewport).then_some(index + 1)
+    });
+    let view = views.next()?;
+    if views.next().is_some() {
+        return None;
+    }
+    if let Some((node, id)) = spatial_source_node(&tokens, view, object) {
+        return Some(spatial_source_info(text, &tokens, view, node, id));
+    }
+    let rows = scene_rows(&tokens, view, "model", true)?;
+    let mut matches = rows.into_iter().filter(|&row| {
+        literal_field_value(&tokens, row, "id").is_some_and(|index| {
+            matches!(tokens.get(index + 1).map(|t| t.text), Some("," | "}"))
+                && scene_row_string(&tokens, row, "id").as_deref() == Some(object)
+        })
+    });
+    let row = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    let id = scene_row_field(&tokens, row, "id")?;
+    let source = Source::new(text);
+    let fields = [
+        "x", "y", "z", "yaw", "pitch", "roll", "scale-x", "scale-y", "scale-z",
+    ]
+    .into_iter()
+    .filter_map(|field| {
+        let start = literal_field_value(&tokens, row, field)?;
+        let negative = tokens.get(start)?.text == "-";
+        let number = start + usize::from(negative);
+        if !matches!(tokens.get(number + 1)?.text, "," | "}") {
+            return None;
+        }
+        let literal = tokens.get(number)?.text;
+        if !literal.as_bytes().first().is_some_and(u8::is_ascii_digit) {
+            return None;
+        }
+        let value: f64 = literal.parse().ok()?;
+        if !value.is_finite() {
+            return None;
+        }
+        let start = tokens[start].range.start;
+        let end = tokens[number].range.end;
+        if negative
+            && !text[start + 1..tokens[number].range.start]
+                .trim()
+                .is_empty()
+        {
+            return None;
+        }
+        Some(json!({
+            "name": field,
+            "range": source.range(start, end),
+            "literal": &text[start..end],
+            "value": if negative { -value } else { value },
+        }))
+    })
+    .collect::<Vec<_>>();
+    Some(json!({
+        "range": source.range(id.range.start + 1, id.range.end - 1),
+        "fields": fields,
+        "asset": scene_object_mesh(text, &source, &tokens, view, row),
+    }))
+}
+
+/// An imported viewport carries the interpreter's source location for each
+/// declaration. Require that exact location and a matching authored node ID.
+pub(crate) fn scene_object_source_at(
+    text: &str,
+    line: usize,
+    column: usize,
+    object: &str,
+) -> Option<Value> {
+    if line == 0 {
+        return None;
+    }
+    let mut lines = text.split_inclusive('\n');
+    let mut start = 0;
+    for _ in 1..line {
+        start += lines.next()?.len();
+    }
+    let column = lines.next()?.char_indices().nth(column.checked_sub(1)?)?.0;
+    let offset = start + column;
+    let label = object.rsplit('/').next()?;
+    let tokens: Vec<_> = editor_tokens::scan(text)
+        .into_iter()
+        .filter(|token| token.code() || token.quoted())
+        .collect();
+    let (index, [id, _, _, _]) = tokens
+        .array_windows()
+        .enumerate()
+        .find(|(_, [id, separator, kind, open])| {
+            id.range.start == offset
+                && id.text == label
+                && separator.text == ":="
+                && is_spatial_source_kind(kind.text)
+                && open.text == "{"
+        })?;
+    let node = index + 3;
+    delimited_expression_end(&tokens, node)?;
+    Some(spatial_source_info(text, &tokens, node, node, id))
+}
+
+fn is_spatial_source_kind(kind: &str) -> bool {
+    xrack_parser::builtins::ItemKind::from_name(kind).is_some_and(|kind| kind.is_spatial())
+}
+
+fn spatial_source_info(
+    text: &str,
+    tokens: &[Token<'_>],
+    view: usize,
+    node: usize,
+    id: &Token<'_>,
+) -> Value {
+    let source = Source::new(text);
+    let fields = [
+        (
+            "position",
+            &["Point3D", ".", "new", "("][..],
+            ["x", "y", "z"],
+            &[")"][..],
+        ),
+        (
+            "scale",
+            &["Vector3D", ".", "new", "("][..],
+            ["scale-x", "scale-y", "scale-z"],
+            &[")"][..],
+        ),
+        (
+            "orientation",
+            &[
+                "Quaternion3D",
+                ".",
+                "from-euler",
+                "(",
+                "Vector3D",
+                ".",
+                "new",
+                "(",
+            ][..],
+            ["pitch", "yaw", "roll"],
+            &[")", ")"][..],
+        ),
+    ]
+    .into_iter()
+    .flat_map(|(member, prefix, names, suffix)| {
+        spatial_literal_fields(text, &source, tokens, node, member, prefix, names, suffix)
+    })
+    .collect::<Vec<_>>();
+    let bindings = ["position", "orientation", "scale", "mesh", "material", "material-slots"]
+        .into_iter()
+        .filter(|name| {
+            literal_field_value(tokens, node, name)
+                .is_some_and(|value| tokens[value - 1].text == "<-")
+        })
+        .collect::<Vec<_>>();
+    json!({
+        "range": source.range(id.range.start, id.range.end),
+        "fields": fields,
+        "asset": scene_object_mesh(text, &source, tokens, view, node),
+        "bindings": bindings,
+    })
+}
+
+fn spatial_source_node<'a, 't>(
+    tokens: &'t [Token<'a>],
+    mut parent: usize,
+    object: &str,
+) -> Option<(usize, &'t Token<'a>)> {
+    let mut names = object.split('/').peekable();
+    while let Some(segment) = names.next() {
+        if !name(segment) {
+            return None;
+        }
+        let end = delimited_expression_end(tokens, parent)?;
+        let mut at = parent + 1;
+        let mut found = None;
+        while at < end - 1 {
+            if let Some([id, separator, kind, open]) = tokens.get(at..at + 4)
+                && id.text == segment
+                && separator.text == ":="
+                && open.text == "{"
+                && is_spatial_source_kind(kind.text)
+            {
+                if found.replace((at + 3, id)).is_some() {
+                    return None;
+                }
+                at = delimited_expression_end(tokens, at + 3)?;
+            } else if matches!(tokens[at].text, "{" | "[" | "(") {
+                at = delimited_expression_end(tokens, at)?;
+            } else {
+                at += 1;
+            }
+        }
+        let (node, id) = found?;
+        if names.peek().is_none() {
+            return Some((node, id));
+        }
+        parent = node;
+    }
+    None
+}
+
+fn spatial_literal_fields(
+    text: &str,
+    source: &Source<'_>,
+    tokens: &[Token<'_>],
+    node: usize,
+    member: &str,
+    prefix: &[&str],
+    names: [&str; 3],
+    suffix: &[&str],
+) -> Vec<Value> {
+    let Some(start) = literal_field_value(tokens, node, member) else {
+        return Vec::new();
+    };
+    if !tokens
+        .iter()
+        .skip(start)
+        .take(prefix.len())
+        .map(|token| token.text)
+        .eq(prefix.iter().copied())
+    {
+        return Vec::new();
+    }
+    let mut at = start + prefix.len();
+    let mut fields = Vec::new();
+    for (index, name) in names.into_iter().enumerate() {
+        let segment = at;
+        while tokens
+            .get(at)
+            .is_some_and(|token| !matches!(token.text, "," | ")" | "}" | ";"))
+        {
+            if matches!(tokens[at].text, "(" | "[" | "{") {
+                let Some(end) = delimited_expression_end(tokens, at) else {
+                    return Vec::new();
+                };
+                at = end;
+            } else {
+                at += 1;
+            }
+        }
+        if index < 2 && tokens.get(at).is_none_or(|token| token.text != ",") {
+            return Vec::new();
+        }
+        if let Some(literal) = tokens.get(segment..at) {
+            let numeric = match literal {
+                [value] => Some((false, value)),
+                [sign, value] if sign.text == "-" => Some((true, value)),
+                _ => None,
+            };
+            if let Some((negative, value)) = numeric
+                && value.code()
+                && let Ok(number) = value.text.parse::<f64>()
+                && number.is_finite()
+            {
+                let start = tokens[segment].range.start;
+                let end = value.range.end;
+                if !negative || text[start + 1..value.range.start].trim().is_empty() {
+                    fields.push(json!({
+                        "name": name, "range": source.range(start, end),
+                        "literal": &text[start..end], "value": if negative { -number } else { number },
+                    }));
+                }
+            }
+        }
+        if index < 2 {
+            at += 1;
+        }
+    }
+    if tokens
+        .iter()
+        .skip(at)
+        .take(suffix.len())
+        .map(|token| token.text)
+        .eq(suffix.iter().copied())
+        && tokens
+            .get(at + suffix.len())
+            .is_some_and(|token| matches!(token.text, ";" | "}"))
+    {
+        fields
+    } else {
+        Vec::new()
+    }
+}
+
+fn scene_object_mesh(
+    text: &str,
+    source: &Source<'_>,
+    tokens: &[Token<'_>],
+    view: usize,
+    row: usize,
+) -> Option<Value> {
+    let mut current = row;
+    let mut visited = BTreeSet::new();
+    let mut mesh = None;
+    let mut insertion = None;
+    loop {
+        if !visited.insert(current) {
+            return None;
+        }
+        if ["geometry", "mesh-asset"]
+            .iter()
+            .any(|name| literal_field_value(tokens, current, name).is_some())
+        {
+            return None;
+        }
+        if mesh.is_none() {
+            mesh = literal_field_value(tokens, current, "mesh").map(|value| (value, insertion));
+        }
+        let end = delimited_expression_end(tokens, current)?;
+        let mut index = current + 1;
+        let mut base = None;
+        while index < end - 1 {
+            match tokens[index].text {
+                "{" | "[" | "(" => index = delimited_expression_end(tokens, index)?,
+                ".." => {
+                    base = Some(index);
+                    break;
+                }
+                _ => index += 1,
+            }
+        }
+        let Some(base) = base else { break };
+        let [root, dot, member] = tokens.get(base + 1..base + 4)? else {
+            return None;
+        };
+        if root.text != "root"
+            || dot.text != "."
+            || !matches!(tokens.get(base + 4)?.text, "," | "}")
+        {
+            return None;
+        }
+        insertion.get_or_insert(tokens[base].range.start);
+        let value = component_scene_field(tokens, view, member.text)?;
+        current = value + 1;
+        if !name(tokens[value].text) || tokens.get(current)?.text != "{" {
+            return None;
+        }
+        let end = delimited_expression_end(tokens, current)?;
+        if !matches!(tokens.get(end)?.text, ";" | "}") {
+            return None;
+        }
+    }
+    let (value, insertion) = mesh?;
+    let token = tokens.get(value)?;
+    let from_file = token.text == "@mesh-url";
+    let (reference, end) = if from_file {
+        if tokens.get(value + 1)?.text != "(" {
+            return None;
+        }
+        (
+            tokens.get(value + 2)?,
+            delimited_expression_end(tokens, value + 1)?,
+        )
+    } else {
+        (token, value + 1)
+    };
+    if !reference.quoted() || !matches!(tokens.get(end)?.text, "," | ";" | "}") {
+        return None;
+    }
+    let path: String = serde_json::from_str(reference.text).ok()?;
+    let (start, stop, prefix, suffix) = if let Some(offset) = insertion {
+        let suffix = if from_file {
+            &text[reference.range.end..tokens[end - 1].range.end]
+        } else {
+            ")"
+        };
+        (offset, offset, "mesh: @mesh-url(", format!("{suffix}, "))
+    } else if from_file {
+        (
+            reference.range.start,
+            reference.range.end,
+            "",
+            String::new(),
+        )
+    } else {
+        (
+            reference.range.start,
+            reference.range.end,
+            "@mesh-url(",
+            ")".to_owned(),
+        )
+    };
+    Some(json!({
+        "path": path,
+        "fromFile": from_file,
+        "range": source.range(start, stop),
+        "literal": &text[start..stop],
+        "prefix": prefix,
+        "suffix": suffix,
+    }))
 }
 
 fn second_scene_argument(tokens: &[Token<'_>], first: usize) -> Option<usize> {
@@ -2191,6 +2717,17 @@ pub(super) fn scene_item_texture_values(
                 && literal.text.starts_with('"')
                 && literal.blocks_completion(cursor))
             .then_some((index, field, literal))
+        }).or_else(|| {
+            let (literal_index, literal) = tokens.iter().enumerate().find(|(_, token)| {
+                token.text.starts_with('"') && token.blocks_completion(cursor)
+            })?;
+            let list = enclosing_array(tokens, literal_index)?;
+            let field_index = list.checked_sub(2)?;
+            let [field, operator] = tokens.get(field_index..list)? else {
+                return None;
+            };
+            (field.text == "texture-inputs" && matches!(operator.text, ":" | "<-"))
+                .then_some((field_index, field, literal))
         })?;
     let attachment = match field.text {
         "scene-color-capture" | "color-source" => Some("color"),
@@ -2224,11 +2761,11 @@ pub(super) fn scene_item_texture_values(
     };
     let code: Vec<_> = tokens.iter().filter(|token| token.code()).collect();
     let index = Index::new(&code, text_len);
+    let role = &index.scopes[index.scope_at(cursor)].role;
     if field.text == "texture-input"
-        && !matches!(
-            index.scopes[index.scope_at(cursor)].role,
-            Role::Element { kind: "Image", .. }
-        )
+        && !matches!(role, Role::Element { kind: "Image" | "CustomRender", .. })
+        || field.text == "texture-inputs"
+            && !matches!(role, Role::Element { kind: "CustomRender", .. })
     {
         return None;
     }
@@ -2345,20 +2882,15 @@ pub(super) fn scene_item_texture_values(
             let [field, colon, value] = window else {
                 return None;
             };
-            if field.text != "texture-source"
-                || !matches!(colon.text, ":" | "<-")
-                || !value.quoted()
-            {
+            if !matches!(colon.text, ":" | "<-") || !value.quoted() {
                 return None;
             }
             let scope = index.scope_at(field.range.start);
             if index.component(scope) != Some(component)
                 || !matches!(
-                    index.scopes[scope].role,
-                    Role::Element {
-                        kind: "Rectangle" | "SceneView3D",
-                        ..
-                    }
+                    (field.text, &index.scopes[scope].role),
+                    ("texture-source", Role::Element { kind: "Rectangle" | "SceneView3D", .. })
+                    | ("output-texture", Role::Element { kind: "Canvas", .. })
                 )
             {
                 return None;
@@ -2671,12 +3203,13 @@ fn in_collision_shapes(tokens: &[Token<'_>], position: usize) -> bool {
     else {
         return false;
     };
-    tokens.windows(4).any(|field| {
-        field[0].text == "collision-shapes"
-            && matches!(field[1].text, ":" | "<-")
-            && field[2].text == "["
-            && field[3].text == record.text
-    })
+    record.text == "CollisionShape3D"
+        || tokens.windows(4).any(|field| {
+            field[0].text == "collision-shapes"
+                && matches!(field[1].text, ":" | "<-")
+                && field[2].text == "["
+                && field[3].text == record.text
+        })
 }
 
 fn physics_shape_argument(tokens: &[Token<'_>], position: usize) -> Option<PhysicsFunction> {
@@ -2696,6 +3229,50 @@ fn physics_shape_argument(tokens: &[Token<'_>], position: usize) -> Option<Physi
     })
 }
 
+fn joint_endpoint_options(
+    tokens: &[Token<'_>],
+    text_len: usize,
+    cursor: usize,
+    prefix: &str,
+    range: &Value,
+) -> Option<Vec<Value>> {
+    let code: Vec<_> = tokens.iter().filter(|token| token.code()).collect();
+    let index = Index::new(&code, text_len);
+    let joint = &index.scopes[index.scope_at(cursor)];
+    if !matches!(
+        joint.role,
+        Role::Element {
+            kind: "PhysicsJoint3D",
+            ..
+        }
+    ) {
+        return None;
+    }
+    Some(
+        index
+            .scopes
+            .iter()
+            .filter_map(|scope| {
+                let Role::Element {
+                    kind: "RigidBody3D",
+                    id: Some(id),
+                } = scope.role
+                else {
+                    return None;
+                };
+                (scope.parent == joint.parent && id.starts_with(prefix)).then(|| {
+                    json!({
+                        "label": id,
+                        "kind": 12,
+                        "detail": "rigid body in this viewport",
+                        "textEdit": {"range": range, "newText": id},
+                    })
+                })
+            })
+            .collect(),
+    )
+}
+
 pub(super) fn scene_string_options(
     source: &Source<'_>,
     tokens: &[Token<'_>],
@@ -2706,6 +3283,18 @@ pub(super) fn scene_string_options(
     let [field, colon, literal] = tokens.get(end.checked_sub(3)?..end)? else {
         return None;
     };
+    if matches!(field.text, "first" | "second")
+        && matches!(colon.text, ":" | "<-")
+        && literal.text.starts_with('"')
+        && literal.blocks_completion(cursor)
+    {
+        let prefix = &literal.text[1..cursor - literal.range.start];
+        let range = source.range(
+            literal.range.start + 1,
+            literal.range.end - usize::from(literal.quoted()),
+        );
+        return joint_endpoint_options(tokens, text_len, cursor, prefix, &range);
+    }
     let physics = if field.text == "shape" {
         physics_shape_argument(tokens, end - 3)
     } else {
@@ -2863,6 +3452,16 @@ pub(super) fn scene_string_options(
                 ..
             }
         )
+    } else if matches!(field.text, "shape" | "body-kind" | "joint-kind")
+        && matches!(
+            role,
+            Role::Element {
+                kind: "CollisionShape3D" | "RigidBody3D" | "PhysicsJoint3D",
+                ..
+            }
+        )
+    {
+        true
     } else if field.text == "distance-model" {
         matches!(
             role,

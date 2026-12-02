@@ -13,6 +13,7 @@ xrack-platform-winit.workspace = true
 xrack-layout.workspace = true
 xrack-renderer-femtovg.workspace = true
 xrack-assets.workspace = true
+xrack-pdf.workspace = true
 xrack-interpreter = { workspace = true, optional = true, features = ["bundled"] }
 
 [features]

@@ -258,6 +258,8 @@ pub(super) struct PostProcess {
     colors: [VecDeque<Attachment>; 4],
     supersampling: Option<Supersampling>,
     tone_maps: [[Option<ToneMap>; 16]; 5],
+    reinhard_map: Option<ToneMap>,
+    reinhard_bindings: VecDeque<ReinhardBindings>,
     resolve_sampler: Option<wgpu::Sampler>,
     transparent_source: Option<wgpu::TextureView>,
     accumulator: Option<Accumulator>,
@@ -685,6 +687,26 @@ impl PostProcess {
         settings: &PostSettings<'_>,
         packed: bool,
     ) -> PostStats {
+        let texture = frame.color.texture();
+        // A separate pipeline pays off in large opaque views. The general
+        // pipeline handles small views and any display effects.
+        if !packed
+            && ctx.format == COLOR_FORMAT
+            && settings.hdr
+            && settings.tone_map == SceneToneMap::Reinhard
+            && !settings.composite_alpha
+            && settings.adjustments.is_none()
+            && !settings.finish.active()
+            && settings.lut.is_none()
+            && frame.glow.is_none()
+            && frame.flare.is_none()
+            && texture.format() == HDR_FORMAT
+            && texture.mip_level_count() == 1
+            && [texture.width(), texture.height()] == ctx.size
+            && u64::from(ctx.size[0]) * u64::from(ctx.size[1]) >= 512 * 512
+        {
+            return self.resolve_reinhard(ctx, &frame.color, settings.exposure);
+        }
         let lut = settings.lut.as_ref().and_then(|lut| {
             self.luts
                 .get_or_insert_with(|| LutCache::new(ctx.device))
@@ -707,7 +729,7 @@ impl PostProcess {
             ToneMap::new(
                 ctx.device,
                 ctx.format,
-                mode,
+                DISPLAY_FRAGMENTS[mode],
                 settings.composite_alpha,
                 packed,
             )
@@ -839,30 +861,65 @@ impl PostProcess {
             layout: &tone_map.layout,
             entries: &inputs,
         });
-        let mut pass = crate::viewport_gpu_timing::render_pass(
-            ctx.encoder,
-            &wgpu::RenderPassDescriptor {
-                label: Some("XRack 3D HDR resolve"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: ctx.target,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                ..Default::default()
-            },
-        );
-        pass.set_pipeline(&tone_map.pipeline);
-        pass.set_bind_group(0, &bindings, &[]);
-        pass.draw(0..3, 0..1);
+        tone_map.draw(ctx, &bindings);
         PostStats {
             display_resolves: 1,
             display_pipeline_builds,
             lut_resolves: u64::from(lut.is_some()),
             lut_uploads: u64::from(lut.is_some_and(|lut| lut.uploaded)),
+            ..Default::default()
+        }
+    }
+
+    fn resolve_reinhard(
+        &mut self,
+        ctx: &mut GpuPaintContext<'_>,
+        source: &wgpu::TextureView,
+        exposure: f32,
+    ) -> PostStats {
+        let display_pipeline_builds = u64::from(self.reinhard_map.is_none());
+        let tone_map = self.reinhard_map.get_or_insert_with(|| {
+            ToneMap::new(ctx.device, COLOR_FORMAT, "fragment_reinhard", false, false)
+        });
+        let exposure = exposure.to_bits();
+        let previous = self
+            .reinhard_bindings
+            .iter()
+            .position(|entry| entry.source == *source && entry.exposure == exposure)
+            .and_then(|index| self.reinhard_bindings.remove(index));
+        let entry = previous.unwrap_or_else(|| {
+            let settings = buffer(
+                ctx.device,
+                "XRack Reinhard exposure",
+                &exposure.to_ne_bytes(),
+                wgpu::BufferUsages::UNIFORM,
+            );
+            let group = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("XRack Reinhard resolve inputs"),
+                layout: &tone_map.layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(source),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 8,
+                        resource: settings.as_entire_binding(),
+                    },
+                ],
+            });
+            ReinhardBindings {
+                source: source.clone(),
+                exposure,
+                group,
+            }
+        });
+        tone_map.draw(ctx, &entry.group);
+        self.reinhard_bindings.truncate(1);
+        self.reinhard_bindings.push_front(entry);
+        PostStats {
+            display_resolves: 1,
+            display_pipeline_builds,
             ..Default::default()
         }
     }
@@ -880,6 +937,23 @@ pub(super) fn color_target(
     })
 }
 
+struct ReinhardBindings {
+    source: wgpu::TextureView,
+    exposure: u32,
+    group: wgpu::BindGroup,
+}
+
+const DISPLAY_FRAGMENTS: [&str; 8] = [
+    "fragment",
+    "fragment_bloom",
+    "fragment_lut",
+    "fragment_bloom_lut",
+    "fragment_flare",
+    "fragment_bloom_flare",
+    "fragment_flare_lut",
+    "fragment_bloom_flare_lut",
+];
+
 struct ToneMap {
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
@@ -889,7 +963,7 @@ impl ToneMap {
     fn new(
         device: &wgpu::Device,
         format: wgpu::TextureFormat,
-        mode: usize,
+        fragment: &str,
         composite_alpha: bool,
         packed: bool,
     ) -> Self {
@@ -917,18 +991,7 @@ impl ToneMap {
             },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
-                entry_point: Some(
-                    [
-                        "fragment",
-                        "fragment_bloom",
-                        "fragment_lut",
-                        "fragment_bloom_lut",
-                        "fragment_flare",
-                        "fragment_bloom_flare",
-                        "fragment_flare_lut",
-                        "fragment_bloom_flare_lut",
-                    ][mode],
-                ),
+                entry_point: Some(fragment),
                 compilation_options: wgpu::PipelineCompilationOptions {
                     constants: &[
                         ("COMPOSITE_ALPHA", f64::from(u8::from(composite_alpha))),
@@ -953,5 +1016,26 @@ impl ToneMap {
             layout: pipeline.get_bind_group_layout(0),
             pipeline,
         }
+    }
+    fn draw(&self, ctx: &mut GpuPaintContext<'_>, bindings: &wgpu::BindGroup) {
+        let mut pass = crate::viewport_gpu_timing::render_pass(
+            ctx.encoder,
+            &wgpu::RenderPassDescriptor {
+                label: Some("XRack 3D HDR resolve"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: ctx.target,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            },
+        );
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, bindings, &[]);
+        pass.draw(0..3, 0..1);
     }
 }

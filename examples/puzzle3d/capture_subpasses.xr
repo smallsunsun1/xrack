@@ -15,14 +15,20 @@ struct Segment {
 struct PassCapture {
     name: string, renderables: string, background: color,
     combine-attachments: bool, subpasses: [Segment],
+    preserve-color: bool, preserve-depth-stencil: bool, attachment-reset-revision: int,
 }
 
 export component CaptureSubpassesDemo inherits Window {
     title: "XRack · Shared capture attachments";
     width: 160px;
-    height: 158px;
+    height: 190px;
     background: #202936;
     in-out property <bool> ignore-depth: false;
+    in-out property <bool> preserve-color: false;
+    in-out property <bool> preserve-depth-stencil: false;
+    in-out property <int> attachment-reset-revision: 0;
+    in-out property <bool> move-near: false;
+    in-out property <bool> draw-near: true;
     in-out property <bool> reverse-order: false;
     in-out property <bool> inspect-depth: false;
     in-out property <bool> combine: false;
@@ -63,7 +69,10 @@ export component CaptureSubpassesDemo inherits Window {
         scene-background: #202936;
         model <- [
             PassModel { id: "eye", mesh: "", z: 8, camera-kind: "orthographic", ..root.default-model },
-            PassModel { id: "near", x: -0.5, z: 0.6, color: #f04a43, ..root.default-model },
+            PassModel {
+                id: "near", x: root.move-near ? 0.85 : -0.5, z: 0.6,
+                color: #f04a43, ..root.default-model
+            },
             PassModel {
                 id: "far", x: 0.65, z: -0.6, layers: 2,
                 color: root.transparent-overlay ? #378afd80 : #378afd,
@@ -78,7 +87,12 @@ export component CaptureSubpassesDemo inherits Window {
         scene-captures <- [PassCapture {
             name: "stack", renderables: "none", background: #243548,
             combine-attachments: root.combine,
-            subpasses: root.reverse-order ? [root.far-pass, root.near-pass] : [root.near-pass, root.far-pass],
+            preserve-color: root.preserve-color,
+            preserve-depth-stencil: root.preserve-depth-stencil,
+            attachment-reset-revision: root.attachment-reset-revision,
+            subpasses: root.draw-near
+                ? (root.reverse-order ? [root.far-pass, root.near-pass] : [root.near-pass, root.far-pass])
+                : [root.far-pass],
         }];
         scene-color-capture: "stack";
         scene-depth-capture <- root.inspect-depth ? "stack" : "";
@@ -97,5 +111,38 @@ export component CaptureSubpassesDemo inherits Window {
         x: 107px; y: 125px; width: 48px; height: 27px;
         text <- root.combine ? "合并" : "分开";
         clicked => { root.inspect-depth = true; root.combine = !root.combine; }
+    }
+    retention-mode := Button {
+        x: 5px; y: 157px; width: 48px; height: 27px;
+        text <- root.preserve-color ? "留颜色" : (root.preserve-depth-stencil ? "留深度" : "逐帧清除");
+        clicked => {
+            if (root.preserve-color) {
+                root.preserve-color = false;
+                root.preserve-depth-stencil = true;
+                root.move-near = false;
+                root.draw-near = true;
+            } else if (root.preserve-depth-stencil) {
+                root.preserve-depth-stencil = false;
+                root.draw-near = true;
+            } else {
+                root.preserve-color = true;
+            }
+        }
+    }
+    step-capture := Button {
+        x: 56px; y: 157px; width: 48px; height: 27px;
+        text <- root.preserve-depth-stencil ? "切近面" : "移动";
+        clicked => {
+            if (root.preserve-depth-stencil) {
+                root.draw-near = !root.draw-near;
+            } else {
+                root.move-near = !root.move-near;
+            }
+        }
+    }
+    reset-capture := Button {
+        x: 107px; y: 157px; width: 48px; height: 27px;
+        text: "清历史";
+        clicked => { root.attachment-reset-revision += 1; }
     }
 }

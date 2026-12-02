@@ -9,12 +9,19 @@ use xrack_runtime::{
     scene_effect::CaptureRenderables,
     scene3d::{
         MAX_MESH_INSTANCES, MAX_PARTICLES, Mesh3D, MeshBlendMode, MeshData, MeshDepthDraw,
-        MeshVertexStreams, SceneCamera, SceneGeometry, SceneObject, SceneVisibility,
+        MeshTopology, MeshVertexStreams, SceneCamera, SceneGeometry, SceneObject, SceneVisibility,
         VisibilityIndex,
     },
 };
 
-use super::{INSTANCE_STRIDE, append_floats, buffer};
+use super::{INSTANCE_STRIDE, SceneUploads, append_floats, buffer, orthographic_indices::Bounds};
+
+type InstanceGpu<'a> = (
+    &'a wgpu::Device,
+    &'a wgpu::Queue,
+    &'a mut wgpu::CommandEncoder,
+    &'a mut SceneUploads,
+);
 
 const MAX_RETAINED_SETS: usize = 4;
 const MAX_PATCH_RANGES: usize = 8;
@@ -42,6 +49,13 @@ enum Upload {
     Unchanged,
     New,
     Patched,
+    Rewritten,
+}
+
+impl Upload {
+    fn overwrites_cached_rows(self) -> bool {
+        matches!(self, Self::Patched | Self::Rewritten)
+    }
 }
 
 #[derive(Default)]
@@ -59,8 +73,7 @@ impl VertexTransfers {
 
     fn upload<T, I, J>(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        (device, queue, encoder, uploads): InstanceGpu<'_>,
         label: &'static str,
         rows: I,
         previous: Option<(&wgpu::Buffer, J)>,
@@ -70,6 +83,8 @@ impl VertexTransfers {
         I: ExactSizeIterator<Item = T> + Clone,
         J: ExactSizeIterator<Item = T>,
     {
+        let stage_uploads = SceneUploads::supported(device);
+        let previous_buffer = previous.as_ref().map(|(buffer, _)| *buffer);
         if let Some((previous, old_rows)) = previous
             && let Some(ranges) = changed_rows(old_rows, rows.clone())
         {
@@ -78,12 +93,38 @@ impl VertexTransfers {
             }
             if !self.protected.contains(previous) {
                 let mut bytes = Vec::new();
-                for range in ranges {
+                let pack_range = |bytes: &mut Vec<u8>, range: &Range<usize>| {
                     bytes.clear();
                     for vertex in rows.clone().skip(range.start).take(range.len()) {
-                        vertex.pack(&mut bytes);
+                        vertex.pack(bytes);
                     }
-                    queue.write_buffer(previous, range.start as u64 * T::STRIDE, &bytes);
+                };
+                // Map once for disjoint dirty ranges and leave the intervening rows intact.
+                if stage_uploads && let [first, .., last] = ranges.as_slice() {
+                    let start = first.start as u64 * T::STRIDE;
+                    let end = last.end as u64 * T::STRIDE;
+                    if uploads.write_shared(device, previous, start..end, |destination| {
+                        for range in &ranges {
+                            pack_range(&mut bytes, range);
+                            let offset = (range.start - first.start) * T::STRIDE as usize;
+                            destination
+                                .slice(offset..offset + bytes.len())
+                                .copy_from_slice(&bytes);
+                            self.bytes = self.bytes.saturating_add(bytes.len() as u64);
+                        }
+                    }) {
+                        self.patches = self.patches.saturating_add(1);
+                        return (previous.clone(), Upload::Patched);
+                    }
+                }
+                for range in ranges {
+                    pack_range(&mut bytes, &range);
+                    let offset = range.start as u64 * T::STRIDE;
+                    if stage_uploads && let Some(size) = wgpu::BufferSize::new(bytes.len() as u64) {
+                        uploads.copy(device, encoder, previous, offset, &bytes, size);
+                    } else {
+                        queue.write_buffer(previous, offset, &bytes);
+                    }
                     self.bytes = self.bytes.saturating_add(bytes.len() as u64);
                 }
                 self.patches = self.patches.saturating_add(1);
@@ -95,20 +136,38 @@ impl VertexTransfers {
             row.pack(&mut bytes);
         }
         self.bytes = self.bytes.saturating_add(bytes.len() as u64);
+        // The encoder orders a staged overwrite with the draws that use it.
+        // Earlier passes in the same frame may still refer to the previous rows.
+        if stage_uploads
+            && let Some(previous) = previous_buffer
+            && let Some(size) = wgpu::BufferSize::new(bytes.len() as u64)
+            && previous.size() >= size.get()
+            && !self.protected.contains(previous)
+        {
+            uploads.copy(device, encoder, previous, 0, &bytes, size);
+            return (previous.clone(), Upload::Rewritten);
+        }
         self.allocations = self.allocations.saturating_add(1);
-        (
-            buffer(
-                device,
-                label,
-                &bytes,
-                wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            ),
-            Upload::New,
-        )
+        let usage = wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST;
+        let output = if stage_uploads && let Some(size) = wgpu::BufferSize::new(bytes.len() as u64)
+        {
+            let target = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: size.get(),
+                usage: usage | wgpu::BufferUsages::MAP_WRITE,
+                mapped_at_creation: false,
+            });
+            uploads.copy(device, encoder, &target, 0, &bytes, size);
+            target
+        } else {
+            buffer(device, label, &bytes, usage)
+        };
+        (output, Upload::New)
     }
+
     fn upload_data<'a>(
         &mut self,
-        (device, queue): (&wgpu::Device, &wgpu::Queue),
+        gpu: InstanceGpu<'_>,
         label: &'static str,
         rows: Vec<[f32; 4]>,
         candidates: impl Iterator<Item = &'a InstanceData>,
@@ -117,7 +176,7 @@ impl VertexTransfers {
             .filter(|data| data.rows.len() == rows.len())
             .find(|data| data.rows == rows || !self.protected.contains(&data.buffer))
             .map(|data| (&data.buffer, data.rows.iter().copied()));
-        let (buffer, update) = self.upload(device, queue, label, rows.iter().copied(), previous);
+        let (buffer, update) = self.upload(gpu, label, rows.iter().copied(), previous);
         (InstanceData { buffer, rows }, update)
     }
 }
@@ -193,6 +252,13 @@ impl InstanceBuffers {
         self.transfers.protected.clear();
     }
 
+    pub fn discard_staged_uploads(&mut self) {
+        self.sets.clear();
+        self.visibility.clear();
+        self.color_plans.clear();
+        self.transfers.protected.clear();
+    }
+
     pub fn record_transfer_stats(&self, stats: &mut super::SceneDrawStats) {
         stats.instance_upload_bytes = self.transfers.bytes;
         stats.partial_instance_uploads = self.transfers.patches;
@@ -207,7 +273,7 @@ impl InstanceBuffers {
         layer_filter: Option<&Arc<SceneVisibility>>,
     ) -> Arc<SceneVisibility> {
         let index = self.visibility.iter().position(|query| {
-            let same_source = if set.rigid {
+            let same_source = if set.plan.rigid {
                 query
                     .rigid_source
                     .as_ref()
@@ -222,14 +288,18 @@ impl InstanceBuffers {
         let query = index
             .and_then(|index| self.visibility.remove(index))
             .unwrap_or_else(|| {
-                let sampled = if set.rigid {
-                    set.rigid_visibility
-                        .get_or_init(|| VisibilityIndex::new(model))
-                        .as_ref()
-                        .map_or_else(
-                            || SceneVisibility::all(model.len()),
-                            |index| index.visibility(camera),
-                        )
+                let sampled = if set.plan.rigid {
+                    if model.len() <= 512 && set.frustum_queried.set(()).is_ok() {
+                        VisibilityIndex::visibility_for_instances(model, camera)
+                    } else {
+                        set.rigid_visibility
+                            .get_or_init(|| VisibilityIndex::new(model))
+                            .as_ref()
+                            .map_or_else(
+                                || SceneVisibility::all(model.len()),
+                                |index| index.visibility(camera),
+                            )
+                    }
                 } else {
                     model.visibility(camera)
                 };
@@ -245,7 +315,7 @@ impl InstanceBuffers {
                     .map_or(sampled, |query| query.result.clone());
                 VisibilityQuery {
                     source: Arc::downgrade(model.objects()),
-                    rigid_source: set.rigid.then(|| Arc::downgrade(set)),
+                    rigid_source: set.plan.rigid.then(|| Arc::downgrade(set)),
                     camera: *camera,
                     layer_filter: layer_filter.cloned(),
                     result,
@@ -259,7 +329,7 @@ impl InstanceBuffers {
 
     pub fn color_plan(
         &mut self,
-        gpu: (&wgpu::Device, &wgpu::Queue),
+        gpu: InstanceGpu<'_>,
         set: &Arc<InstanceSet>,
         visibility: &Arc<SceneVisibility>,
         objects: &[SceneObject],
@@ -291,34 +361,43 @@ impl InstanceBuffers {
                     (include_blended, allow_compaction),
                     (probes, lightmaps),
                     |rows, data_rows| {
+                        // The draw uses only the compacted rows in the prefix. The
+                        // untouched capacity can serve a larger visible set later.
+                        let reuse_capacity = SceneUploads::supported(gpu.0);
+                        let required = rows.len() as u64 * INSTANCE_STRIDE;
                         let previous = self
                             .color_plans
                             .iter()
-                            .filter(|plan| plan.compact_rows.len() == rows.len())
                             .filter_map(|plan| plan.compact.as_ref().map(|buffer| (plan, buffer)))
-                            .find(|(_, buffer)| !self.transfers.protected.contains(*buffer))
+                            .filter(|(plan, buffer)| {
+                                (plan.compact_rows.len() == rows.len()
+                                    || reuse_capacity && buffer.size() >= required)
+                                    && !self.transfers.protected.contains(*buffer)
+                            })
+                            .min_by_key(|(plan, buffer)| {
+                                (plan.compact_rows.len() != rows.len(), buffer.size())
+                            })
                             .map(|(plan, buffer)| (buffer, plan.compact_rows.iter().copied()));
                         let (buffer, update) = self.transfers.upload(
-                            gpu.0,
-                            gpu.1,
+                            (gpu.0, gpu.1, &mut *gpu.2, &mut *gpu.3),
                             "XRack visible 3D instances",
                             rows.iter().copied(),
                             previous,
                         );
-                        if update == Upload::Patched {
+                        if update.overwrites_cached_rows() {
                             self.color_plans
                                 .retain(|plan| plan.compact.as_ref() != Some(&buffer));
                         }
                         let custom = data_rows.iter().any(|row| *row != [0.0; 4]).then(|| {
                             let (data, update) = self.transfers.upload_data(
-                                gpu,
+                                (gpu.0, gpu.1, &mut *gpu.2, &mut *gpu.3),
                                 "XRack visible 3D instance data",
                                 data_rows,
                                 self.color_plans
                                     .iter()
                                     .filter_map(|plan| plan.compact_data.as_ref()),
                             );
-                            if update == Upload::Patched {
+                            if update.overwrites_cached_rows() {
                                 self.color_plans.retain(|plan| {
                                     plan.compact_data
                                         .as_ref()
@@ -351,8 +430,7 @@ impl InstanceBuffers {
 
     pub fn get(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        (device, queue, encoder, uploads): InstanceGpu<'_>,
         objects: &Arc<[SceneObject]>,
         selected: &str,
     ) -> Arc<InstanceSet> {
@@ -380,7 +458,7 @@ impl InstanceBuffers {
                         device,
                         objects,
                         selected,
-                        None,
+                        (None, None),
                         data,
                         Some(view),
                         |_| vertex_buffer,
@@ -391,13 +469,18 @@ impl InstanceBuffers {
                     .iter()
                     .find(|set| set.view.is_none() && set.matches_vertex_data(objects, selected))
                     .cloned();
+                let draw_plan = self
+                    .sets
+                    .iter()
+                    .find(|set| set.view.is_none() && set.plan.matches(objects))
+                    .map(|set| set.plan.clone());
                 let mut patched_data = None;
                 let data = objects
                     .iter()
                     .any(|object| object.instance_data() != [0.0; 4])
                     .then(|| {
                         let (data, update) = self.transfers.upload_data(
-                            (device, queue),
+                            (device, queue, &mut *encoder, &mut *uploads),
                             "XRack 3D instance data",
                             objects.iter().map(SceneObject::instance_data).collect(),
                             self.sets
@@ -405,7 +488,7 @@ impl InstanceBuffers {
                                 .filter(|set| set.view.is_none())
                                 .filter_map(|set| set.data.as_ref()),
                         );
-                        if update == Upload::Patched {
+                        if update.overwrites_cached_rows() {
                             patched_data = Some(data.buffer.clone());
                         }
                         data
@@ -415,27 +498,26 @@ impl InstanceBuffers {
                     device,
                     objects,
                     selected,
-                    geometry_only.as_deref(),
+                    (geometry_only.as_deref(), draw_plan),
                     data,
                     None,
-                    |keys| {
+                    |vertices| {
                         let previous = self
                             .sets
                             .iter()
                             .find(|set| {
                                 set.view.is_none()
-                                    && set.keys.len() == keys.len()
+                                    && set.vertices.len() == vertices.len()
                                     && !self.transfers.protected.contains(&set.buffer)
                             })
-                            .map(|set| (&set.buffer, set.keys.iter().map(|key| key.vertex)));
+                            .map(|set| (&set.buffer, set.vertices.iter().copied()));
                         let (buffer, update) = self.transfers.upload(
-                            device,
-                            queue,
+                            (device, queue, &mut *encoder, &mut *uploads),
                             "XRack 3D instances",
-                            keys.iter().map(|key| key.vertex),
+                            vertices.iter().copied(),
                             previous,
                         );
-                        if update == Upload::Patched {
+                        if update.overwrites_cached_rows() {
                             patched_vertices = Some(buffer.clone());
                         }
                         self.uploads = self
@@ -474,17 +556,19 @@ impl InstanceBuffers {
             .sets
             .iter()
             .map(|set| set.view.as_ref().map_or(set, |view| &view.resident))
-            .filter(|resident| resident.has_instance_rows && resident.keys.len() >= objects.len());
+            .filter(|resident| {
+                resident.plan.has_instance_rows && resident.vertices.len() >= objects.len()
+            });
         // A zero-count override can leave only ordinary glTF nodes in a scene
         // that previously contained an instance table.
         residents.find_map(|resident| {
-            let mut available = resident.keys.iter().enumerate();
+            let mut available = resident.vertices.iter().enumerate();
             let mut offsets = Vec::with_capacity(objects.len());
             for (index, object) in objects.iter().enumerate() {
                 let vertex = InstanceVertex::from_object(object, selected);
                 let data = object.instance_data();
-                let (slot, _) = available.find(|&(slot, key)| {
-                    key.vertex == vertex
+                let (slot, _) = available.find(|&(slot, candidate)| {
+                    *candidate == vertex
                         && resident
                             .data
                             .as_ref()
@@ -546,6 +630,7 @@ impl ColorPlan {
         let lightmap_keys = set.lightmaps.as_deref().filter(|_| lightmaps);
         let mut draws = Vec::new();
         for original in set
+            .plan
             .draws
             .iter()
             .flat_map(|range| probe_runs(range.clone(), probes.as_deref()))
@@ -584,7 +669,7 @@ impl ColorPlan {
             // instance rows into a separate buffer used by the color pass.
             let start = compact_rows.len() as u32;
             for index in [first, second].into_iter().chain(ranges).flatten() {
-                compact_rows.push(set.keys[index as usize].vertex);
+                compact_rows.push(set.vertices[index as usize]);
                 if let Some(data) = &set.data {
                     data_rows.push(data.rows[index as usize]);
                 }
@@ -673,18 +758,26 @@ fn lightmap_runs(
 pub(super) struct InstanceSet {
     source: Weak<[SceneObject]>,
     selected: String,
-    keys: Vec<InstanceKey>,
+    vertices: Vec<InstanceVertex>,
     view: Option<InstanceView>,
-    has_instance_rows: bool,
-    rigid: bool,
+    plan: Arc<InstanceDrawPlan>,
     rigid_visibility: OnceLock<Option<VisibilityIndex>>,
+    frustum_queried: OnceLock<()>,
     pub buffer: wgpu::Buffer,
     pub data: Option<InstanceData>,
     lightmaps: Option<Box<[Option<InstanceLightmap>]>>,
     pub lightmap_parameters: Option<wgpu::Buffer>,
-    pub draws: Vec<Range<u32>>,
+}
+
+/// Mesh order, material pass participation and transparency groups survive
+/// position and color updates. Only the vertex streams follow those edits.
+struct InstanceDrawPlan {
+    keys: Vec<InstanceKey>,
+    has_instance_rows: bool,
+    rigid: bool,
+    draws: Vec<Range<u32>>,
     transparent: Vec<TransparentPart>,
-    transparent_tables: Vec<Vec<TransparentPart>>,
+    transparent_tables: Vec<TransparentTable>,
     sorted_blends: Vec<u32>,
     prepasses: [Vec<u32>; 2],
     blended_depth: Vec<u32>,
@@ -697,11 +790,19 @@ struct InstanceView {
     offsets: Vec<u32>,
 }
 
+#[derive(Default)]
+struct TransparentTable {
+    ordered: Vec<TransparentPart>,
+    by_material: Vec<TransparentPart>,
+    rigid_bounds: Option<Bounds>,
+}
+
+#[derive(Clone, Copy)]
 pub(super) struct TransparentPart {
     pub instance: u32,
     pub part: usize,
     blend_slot: usize,
-    center: [f32; 3],
+    local_center: [f32; 3],
 }
 
 // Key immutable GPU instances without extending the lifetime of imported
@@ -759,8 +860,9 @@ impl InstanceLightmap {
 
 struct InstanceKey {
     mesh: MeshKey,
-    vertex: InstanceVertex,
     order: Option<([u32; 2], u32)>,
+    reflected: bool,
+    draws_transparent: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -856,6 +958,10 @@ pub(super) fn mesh_transmission(
 }
 
 impl InstanceSet {
+    pub fn draw_ranges(&self) -> &[Range<u32>] {
+        &self.plan.draws
+    }
+
     pub fn buffer_offsets(&self) -> &[u32] {
         self.view
             .as_ref()
@@ -863,14 +969,21 @@ impl InstanceSet {
     }
 
     pub fn has_visible_transparency(&self, visibility: &SceneVisibility) -> bool {
-        self.transparent
+        self.plan
+            .transparent
             .iter()
-            .chain(self.transparent_tables.iter().flatten())
+            .chain(
+                self.plan
+                    .transparent_tables
+                    .iter()
+                    .flat_map(|table| &table.ordered),
+            )
             .any(|part| visibility.contains(part.instance))
     }
 
     pub fn requires_sorted_transparency(&self, visibility: &SceneVisibility) -> bool {
-        self.sorted_blends
+        self.plan
+            .sorted_blends
             .iter()
             .any(|&index| visibility.contains(index))
     }
@@ -880,7 +993,7 @@ impl InstanceSet {
         visibility: &SceneVisibility,
         objects: &[SceneObject],
     ) -> bool {
-        self.draws.iter().any(|range| {
+        self.plan.draws.iter().any(|range| {
             visibility.runs(range.clone()).next().is_some()
                 && objects[range.start as usize]
                     .mesh
@@ -895,7 +1008,7 @@ impl InstanceSet {
         renderables: CaptureRenderables,
     ) -> [bool; 2] {
         std::array::from_fn(|stage| {
-            self.prepasses[stage].iter().any(|&index| {
+            self.plan.prepasses[stage].iter().any(|&index| {
                 visibility.contains(index)
                     && (renderables == CaptureRenderables::All
                         || mesh_material_prepass(&objects[index as usize].mesh, renderables, stage))
@@ -904,7 +1017,8 @@ impl InstanceSet {
     }
 
     pub fn has_visible_blended_depth(&self, visibility: &SceneVisibility) -> bool {
-        self.blended_depth
+        self.plan
+            .blended_depth
             .iter()
             .any(|&index| visibility.contains(index))
     }
@@ -915,7 +1029,8 @@ impl InstanceSet {
         objects: &[SceneObject],
         renderables: CaptureRenderables,
     ) -> Option<(f32, bool, bool)> {
-        self.transmissive
+        self.plan
+            .transmissive
             .iter()
             .filter(|&&(instance, ..)| visibility.contains(instance))
             .filter_map(|&(instance, blur, writes_depth, volume)| {
@@ -934,7 +1049,8 @@ impl InstanceSet {
         visibility: &SceneVisibility,
     ) -> impl Iterator<Item = ColorDraw> + 'a {
         let direct = plan.is_none() && visibility.visible_count() != 0;
-        self.draws
+        self.plan
+            .draws
             .iter()
             .filter(move |_| direct)
             .map(|range| ColorDraw {
@@ -946,15 +1062,17 @@ impl InstanceSet {
     }
 
     fn matches_vertex_data(&self, objects: &[SceneObject], selected: &str) -> bool {
-        self.keys.len() == objects.len()
+        self.vertices.len() == objects.len()
             && self
+                .plan
                 .keys
                 .iter()
+                .zip(&self.vertices)
                 .zip(objects)
                 .enumerate()
-                .all(|(index, (key, object))| {
+                .all(|(index, ((key, vertex), object))| {
                     key.mesh.matches_geometry(&object.mesh)
-                        && key.vertex == InstanceVertex::from_object(object, selected)
+                        && *vertex == InstanceVertex::from_object(object, selected)
                         && self.lightmaps.as_ref().and_then(|maps| maps[index])
                             == InstanceLightmap::for_object(object)
                 })
@@ -964,50 +1082,26 @@ impl InstanceSet {
         self.selected == selected
             && (std::ptr::addr_eq(self.source.as_ptr(), Arc::as_ptr(objects))
                 || self.matches_vertex_data(objects, selected)
-                    && self.keys.iter().zip(objects.iter()).enumerate().all(
-                        |(index, (key, object))| {
-                            key.mesh.matches(&object.mesh)
-                                && key.order
-                                    == object
-                                        .instance_order()
-                                        .map(|order| (order.group, order.ordinal))
-                                && self.data.as_ref().map_or([0.0; 4], |data| data.rows[index])
-                                    == object.instance_data()
-                        },
-                    ))
+                    && self.plan.matches(objects)
+                    && objects.iter().enumerate().all(|(index, object)| {
+                        self.data.as_ref().map_or([0.0; 4], |data| data.rows[index])
+                            == object.instance_data()
+                    }))
     }
 
     fn new(
         device: &wgpu::Device,
         objects: &Arc<[SceneObject]>,
         selected: &str,
-        retained: Option<&Self>,
+        (retained, plan): (Option<&Self>, Option<Arc<InstanceDrawPlan>>),
         data: Option<InstanceData>,
         view: Option<InstanceView>,
-        upload: impl FnOnce(&[InstanceKey]) -> wgpu::Buffer,
+        upload: impl FnOnce(&[InstanceVertex]) -> wgpu::Buffer,
     ) -> Self {
-        let mut draws: Vec<Range<u32>> = Vec::new();
-        let mut keys = Vec::with_capacity(objects.len());
+        let mut vertices = Vec::with_capacity(objects.len());
         let mut lightmaps: Option<Vec<Option<InstanceLightmap>>> = None;
-        let mut transparent = Vec::new();
-        let mut table_indices = HashMap::new();
-        let mut transparent_tables: Vec<Vec<TransparentPart>> = Vec::new();
-        let mut sorted_blends = Vec::new();
-        let mut prepasses: [Vec<u32>; 2] = Default::default();
-        let mut blended_depth = Vec::new();
-        let mut transmissive = Vec::new();
-        let mut rigid = true;
-        let mut has_instance_rows = false;
         for (index, object) in objects.iter().enumerate() {
-            let vertex = InstanceVertex::from_object(object, selected);
-            let transform = vertex.transform;
-            let key = InstanceKey {
-                mesh: MeshKey::from_mesh(&object.mesh),
-                vertex,
-                order: object
-                    .instance_order()
-                    .map(|order| (order.group, order.ordinal)),
-            };
+            vertices.push(InstanceVertex::from_object(object, selected));
             let lightmap = InstanceLightmap::for_object(object);
             if lightmap.is_some() || lightmaps.is_some() {
                 lightmaps
@@ -1018,82 +1112,9 @@ impl InstanceSet {
                     })
                     .push(lightmap);
             }
-            has_instance_rows |= key.order.is_some();
-            keys.push(key);
-            let instance = index as u32;
-            let (depth_prepasses, depth_transparency) = object.mesh.depth_participation();
-            for (rows, enabled) in prepasses.iter_mut().zip(depth_prepasses) {
-                if enabled {
-                    rows.push(instance);
-                }
-            }
-            if depth_transparency {
-                blended_depth.push(instance);
-            }
-            if let Some(blur) = object.mesh.transmission_blur() {
-                transmissive.push((
-                    instance,
-                    blur,
-                    object.mesh.has_depth_writing_transmission(),
-                    object.mesh.has_volume(),
-                ));
-            }
-            if object.tint_alpha() > 0.0 && !object.mesh.blended_parts().is_empty() {
-                let draws = if let Some(order) = object.instance_order() {
-                    let table = *table_indices.entry(order.group).or_insert_with(|| {
-                        transparent_tables.push(Vec::new());
-                        transparent_tables.len() - 1
-                    });
-                    &mut transparent_tables[table]
-                } else {
-                    &mut transparent
-                };
-                for (blend_slot, &(part, [x, y, z])) in
-                    object.mesh.blended_parts().iter().enumerate()
-                {
-                    let material = object.mesh.parts()[part].material;
-                    let material = &object.mesh.materials()[material];
-                    let ordered = material.blend_mode != MeshBlendMode::SourceOver
-                        || material.depth_draw_mode == MeshDepthDraw::Always;
-                    if ordered && sorted_blends.last() != Some(&instance) {
-                        sorted_blends.push(instance);
-                    }
-                    draws.push(TransparentPart {
-                        instance,
-                        part,
-                        blend_slot,
-                        center: transform.map(|[a, b, c, offset]| a * x + b * y + c * z + offset),
-                    });
-                }
-            }
-            let instance_rigid =
-                object.mesh.influences().is_none() && object.mesh.morph_geometry().is_none();
-            rigid &= instance_rigid;
-            // Preserve equal-depth scene order. Front-face winding is fixed per draw.
-            match draws.last_mut() {
-                Some(range)
-                    if instance_rigid
-                        && objects[range.start as usize].mesh == object.mesh
-                        && objects[range.start as usize].is_reflected()
-                            == object.is_reflected()
-                        && view.as_ref().is_none_or(|view| {
-                            view.offsets[range.start as usize] == view.offsets[index]
-                        }) =>
-                {
-                    range.end += 1;
-                }
-                _ => draws.push(instance..instance + 1),
-            }
         }
-        for table in &mut transparent_tables {
-            table.sort_unstable_by_key(|part| {
-                let ordinal = keys[part.instance as usize]
-                    .order
-                    .map_or(0, |(_, ordinal)| ordinal);
-                (ordinal, part.instance, part.part)
-            });
-        }
-        let vertex_buffer = retained.map_or_else(|| upload(&keys), |set| set.buffer.clone());
+        let plan = plan.unwrap_or_else(|| Arc::new(InstanceDrawPlan::new(objects, view.as_ref())));
+        let vertex_buffer = retained.map_or_else(|| upload(&vertices), |set| set.buffer.clone());
         let lightmap_parameters = if let Some(set) = retained {
             set.lightmap_parameters.clone()
         } else {
@@ -1115,22 +1136,15 @@ impl InstanceSet {
         Self {
             source: Arc::downgrade(objects),
             selected: selected.to_owned(),
-            keys,
+            vertices,
             view,
-            has_instance_rows,
-            rigid,
+            plan,
             rigid_visibility: OnceLock::new(),
+            frustum_queried: OnceLock::new(),
             buffer: vertex_buffer,
             data,
             lightmaps: lightmaps.map(Vec::into_boxed_slice),
             lightmap_parameters,
-            draws,
-            transparent,
-            transparent_tables,
-            sorted_blends,
-            prepasses,
-            blended_depth,
-            transmissive,
         }
     }
 
@@ -1139,22 +1153,24 @@ impl InstanceSet {
         camera: &'a SceneCamera,
         objects: &'a [SceneObject],
         visibility: &'a SceneVisibility,
+        allow_part_batching: bool,
     ) -> impl Iterator<Item = &'a TransparentPart> + 'a {
         let mut groups: Vec<_> = self
+            .plan
             .transparent
             .iter()
             .filter(|part| visibility.contains(part.instance))
             .filter_map(|part| {
                 let object = &objects[part.instance as usize];
-                let center = if object.skin_palette().is_some() || object.morph_weights().is_some()
-                {
-                    let (_, [x, y, z]) = object.blended_parts()[part.blend_slot];
-                    object
-                        .transform_rows()
-                        .map(|[a, b, c, offset]| a * x + b * y + c * z + offset)
-                } else {
-                    part.center
-                };
+                let [x, y, z] =
+                    if object.skin_palette().is_some() || object.morph_weights().is_some() {
+                        object.blended_parts()[part.blend_slot].1
+                    } else {
+                        part.local_center
+                    };
+                let center = object
+                    .transform_rows()
+                    .map(|[a, b, c, offset]| a * x + b * y + c * z + offset);
                 let depth = f64::from(camera.view_depth(center));
                 let bias = object.depth_bias();
                 // Read the live row setting rather than keying instance uploads on it.
@@ -1164,11 +1180,16 @@ impl InstanceSet {
                     part.instance,
                     part.part,
                     std::slice::from_ref(part),
+                    None,
                 ))
             })
             .collect();
-        for table in &self.transparent_tables {
-            let Some(first) = table.iter().find(|part| visibility.contains(part.instance)) else {
+        for table in &self.plan.transparent_tables {
+            let Some(first) = table
+                .ordered
+                .iter()
+                .find(|part| visibility.contains(part.instance))
+            else {
                 continue;
             };
             let object = &objects[first.instance as usize];
@@ -1177,11 +1198,17 @@ impl InstanceSet {
             };
             let depth = f64::from(camera.view_depth(order.group_origin)) + object.depth_bias();
             if depth.is_finite() {
-                groups.push((depth, first.instance, first.part, table));
+                groups.push((
+                    depth,
+                    first.instance,
+                    first.part,
+                    table.ordered.as_slice(),
+                    Some(table),
+                ));
             }
         }
         groups.sort_unstable_by(
-            |(a_depth, a_instance, a_part, _), (b_depth, b_instance, b_part, _)| {
+            |(a_depth, a_instance, a_part, _, _), (b_depth, b_instance, b_part, _, _)| {
                 b_depth
                     .total_cmp(a_depth)
                     .then_with(|| a_instance.cmp(b_instance))
@@ -1190,34 +1217,333 @@ impl InstanceSet {
         );
         groups
             .into_iter()
-            .flat_map(move |(_, first, _, mut parts)| {
-                let mut sorted = Vec::new();
-                if objects[first as usize]
+            .flat_map(move |(_, first, _, parts, table)| {
+                let depth_sorted = objects[first as usize]
                     .instance_order()
-                    .is_some_and(|order| order.depth_sorting)
-                {
-                    sorted.extend(
+                    .is_some_and(|order| order.depth_sorting);
+                let batch = allow_part_batching && parts.len() >= 4 && camera.is_orthographic();
+                let mut ordered = Vec::new();
+                let mut uncollected = parts;
+                if depth_sorted || batch {
+                    ordered.extend(
                         parts
                             .iter()
                             .enumerate()
                             .filter(|(_, part)| visibility.contains(part.instance))
                             .filter_map(|(index, part)| {
-                                let order = objects[part.instance as usize].instance_order()?;
-                                let depth = camera.view_depth(order.origin);
+                                let depth = if depth_sorted {
+                                    let order = objects[part.instance as usize].instance_order()?;
+                                    camera.view_depth(order.origin)
+                                } else {
+                                    0.0
+                                };
                                 depth.is_finite().then_some((depth, index, part))
                             }),
                     );
-                    parts = &[];
-                    sorted.sort_unstable_by(|(a_depth, a_index, _), (b_depth, b_index, _)| {
+                    uncollected = &[];
+                }
+                if depth_sorted {
+                    ordered.sort_unstable_by(|(a_depth, a_index, _), (b_depth, b_index, _)| {
                         b_depth
                             .total_cmp(a_depth)
                             .then_with(|| a_index.cmp(b_index))
                     });
                 }
-                parts
+                if batch
+                    && let Some(table) = table
+                    && batch_transparent_parts(camera, objects, table.rigid_bounds, &mut ordered)
+                {
+                    ordered.clear();
+                    uncollected = &table.by_material;
+                }
+                uncollected
                     .iter()
-                    .filter(move |part| visibility.contains(part.instance))
-                    .chain(sorted.into_iter().map(|(_, _, part)| part))
+                    .filter(move |part| {
+                        visibility.contains(part.instance)
+                            && (!depth_sorted
+                                || objects[part.instance as usize]
+                                    .instance_order()
+                                    .is_some_and(|order| {
+                                        camera.view_depth(order.origin).is_finite()
+                                    }))
+                    })
+                    .chain(ordered.into_iter().map(|(_, _, part)| part))
             })
     }
+}
+
+impl InstanceDrawPlan {
+    fn matches(&self, objects: &[SceneObject]) -> bool {
+        self.keys.len() == objects.len()
+            && self.keys.iter().zip(objects).all(|(key, object)| {
+                key.mesh.matches(&object.mesh)
+                    && key.order
+                        == object
+                            .instance_order()
+                            .map(|order| (order.group, order.ordinal))
+                    && key.reflected == object.is_reflected()
+                    && key.draws_transparent
+                        == (object.tint_alpha() > 0.0 && !object.mesh.blended_parts().is_empty())
+            })
+    }
+
+    fn new(objects: &[SceneObject], view: Option<&InstanceView>) -> Self {
+        let mut draws: Vec<Range<u32>> = Vec::new();
+        let mut keys = Vec::with_capacity(objects.len());
+        let mut transparent = Vec::new();
+        let mut table_indices = HashMap::new();
+        let mut transparent_tables: Vec<TransparentTable> = Vec::new();
+        let mut sorted_blends = Vec::new();
+        let mut prepasses: [Vec<u32>; 2] = Default::default();
+        let mut blended_depth = Vec::new();
+        let mut transmissive = Vec::new();
+        let mut rigid = true;
+        let mut has_instance_rows = false;
+        for (index, object) in objects.iter().enumerate() {
+            let key = InstanceKey {
+                mesh: MeshKey::from_mesh(&object.mesh),
+                order: object
+                    .instance_order()
+                    .map(|order| (order.group, order.ordinal)),
+                reflected: object.is_reflected(),
+                draws_transparent: object.tint_alpha() > 0.0
+                    && !object.mesh.blended_parts().is_empty(),
+            };
+            has_instance_rows |= key.order.is_some();
+            let instance = index as u32;
+            let (depth_prepasses, depth_transparency) = object.mesh.depth_participation();
+            for (rows, enabled) in prepasses.iter_mut().zip(depth_prepasses) {
+                if enabled {
+                    rows.push(instance);
+                }
+            }
+            if depth_transparency {
+                blended_depth.push(instance);
+            }
+            if let Some(blur) = object.mesh.transmission_blur() {
+                transmissive.push((
+                    instance,
+                    blur,
+                    object.mesh.has_depth_writing_transmission(),
+                    object.mesh.has_volume(),
+                ));
+            }
+            if key.draws_transparent {
+                let draws = if let Some(order) = object.instance_order() {
+                    let table = *table_indices.entry(order.group).or_insert_with(|| {
+                        transparent_tables.push(TransparentTable::default());
+                        transparent_tables.len() - 1
+                    });
+                    &mut transparent_tables[table].ordered
+                } else {
+                    &mut transparent
+                };
+                for (blend_slot, &(part, [x, y, z])) in
+                    object.mesh.blended_parts().iter().enumerate()
+                {
+                    let material = object.mesh.parts()[part].material;
+                    let material = &object.mesh.materials()[material];
+                    let ordered = material.blend_mode != MeshBlendMode::SourceOver
+                        || material.depth_draw_mode == MeshDepthDraw::Always;
+                    if ordered && sorted_blends.last() != Some(&instance) {
+                        sorted_blends.push(instance);
+                    }
+                    draws.push(TransparentPart {
+                        instance,
+                        part,
+                        blend_slot,
+                        local_center: [x, y, z],
+                    });
+                }
+            }
+            keys.push(key);
+            let instance_rigid =
+                object.mesh.influences().is_none() && object.mesh.morph_geometry().is_none();
+            rigid &= instance_rigid;
+            // Preserve equal-depth scene order. Front-face winding is fixed per draw.
+            match draws.last_mut() {
+                Some(range)
+                    if instance_rigid
+                        && objects[range.start as usize].mesh == object.mesh
+                        && objects[range.start as usize].is_reflected()
+                            == object.is_reflected()
+                        && view.is_none_or(|view| {
+                            view.offsets[range.start as usize] == view.offsets[index]
+                        }) =>
+                {
+                    range.end += 1;
+                }
+                _ => draws.push(instance..instance + 1),
+            }
+        }
+        for table in &mut transparent_tables {
+            table.ordered.sort_unstable_by_key(|part| {
+                let ordinal = keys[part.instance as usize]
+                    .order
+                    .map_or(0, |(_, ordinal)| ordinal);
+                (ordinal, part.instance, part.part)
+            });
+            if table.ordered.len() >= 4 {
+                table.by_material = table.ordered.clone();
+                table
+                    .by_material
+                    .sort_unstable_by_key(|part| (part.part, part.instance));
+                let mesh = &objects[table.ordered[0].instance as usize].mesh;
+                if matches!(mesh, Mesh3D::Imported(_))
+                    && mesh.shader_displacement() == 0.0
+                    && mesh.influences().is_none()
+                    && mesh.morph_geometry().is_none()
+                    && mesh.model_blend().is_none()
+                    && table
+                        .ordered
+                        .iter()
+                        .all(|part| objects[part.instance as usize].mesh == *mesh)
+                {
+                    table.rigid_bounds = Some(Bounds::new(mesh));
+                }
+            }
+        }
+        Self {
+            keys,
+            has_instance_rows,
+            rigid,
+            draws,
+            transparent,
+            transparent_tables,
+            sorted_blends,
+            prepasses,
+            blended_depth,
+            transmissive,
+        }
+    }
+}
+
+type ProjectedBounds = [[f64; 2]; 2];
+
+// The table is contiguous in the scene transparency order. Only transpose
+// part order across consecutive rows whose screen bounds are all disjoint.
+fn batch_transparent_parts(
+    camera: &SceneCamera,
+    objects: &[SceneObject],
+    rigid_bounds: Option<Bounds>,
+    parts: &mut [(f32, usize, &TransparentPart)],
+) -> bool {
+    if parts.len() < 4 || camera.has_custom_projection() {
+        return false;
+    }
+    let rows = camera.clip_rows();
+    if rows[3][..3] != [0.0; 3] || rows[3][3] <= 0.0 {
+        return false;
+    }
+    let mesh = &objects[parts[0].2.instance as usize].mesh;
+    if !matches!(mesh, Mesh3D::Imported(_))
+        || mesh
+            .parts()
+            .iter()
+            .any(|part| part.topology != MeshTopology::Triangles)
+        || mesh
+            .materials()
+            .iter()
+            .any(|material| material.shader.is_some() || material.transmission_blur().is_some())
+    {
+        return false;
+    }
+
+    let projection = [rows[0], rows[1]].map(|row| row.map(f64::from));
+    let mut rectangles = Vec::new();
+    let mut previous = None;
+    let mut projected_basis = None;
+    for (start, (_, _, part)) in parts.iter().enumerate() {
+        if previous == Some(part.instance) {
+            continue;
+        }
+        previous = Some(part.instance);
+        let object = &objects[part.instance as usize];
+        if object.mesh != *mesh {
+            return false;
+        }
+        let rect = if let Some(bounds) = rigid_bounds {
+            let rows = object.transform_rows();
+            let basis = rows.map(|[a, b, c, _]| [a, b, c]);
+            if projected_basis
+                .as_ref()
+                .is_some_and(|(cached, _)| *cached != basis)
+            {
+                projected_basis = None;
+            }
+            let (_, prepared) = projected_basis
+                .get_or_insert_with(|| (basis, bounds.project_basis(basis, projection)));
+            let rect = prepared.translated(rows.map(|row| row[3]));
+            if !rect.iter().flatten().all(|value| value.is_finite()) {
+                return false;
+            }
+            rect
+        } else {
+            let mut rect = [[f64::INFINITY, f64::NEG_INFINITY]; 2];
+            for corner in object.bounds_corners() {
+                let [x, y, z] = corner.map(f64::from);
+                for (extent, [a, b, c, d]) in rect.iter_mut().zip(projection) {
+                    let terms = [a * x, b * y, c * z, d];
+                    let coordinate: f64 = terms.iter().sum();
+                    if !coordinate.is_finite() {
+                        return false;
+                    }
+                    // Pad proportionally to the terms so cancellation at large
+                    // world coordinates cannot certify touching silhouettes.
+                    let rounding = terms.into_iter().map(f64::abs).sum::<f64>()
+                        * (16.0 * f64::from(f32::EPSILON));
+                    extent[0] = extent[0].min(coordinate - rounding);
+                    extent[1] = extent[1].max(coordinate + rounding);
+                }
+            }
+            rect
+        };
+        rectangles.push((start, rect));
+    }
+    if rectangles.len() < 2 {
+        return false;
+    }
+
+    let margin = 0.0001 * f64::from(rows[3][3]);
+    let overlapping = |a: ProjectedBounds, b: ProjectedBounds| {
+        a.into_iter()
+            .zip(b)
+            .all(|([a_min, a_max], [b_min, b_max])| {
+                a_min <= b_max + margin && b_min <= a_max + margin
+            })
+    };
+    let mut spatial: Vec<_> = rectangles.iter().map(|(_, bounds)| *bounds).collect();
+    spatial.sort_unstable_by(|a, b| a[0][0].total_cmp(&b[0][0]));
+    let mut sweep_budget = spatial.len().saturating_mul(32);
+    let whole_table_disjoint = spatial.iter().enumerate().all(|(index, &a)| {
+        spatial[index + 1..]
+            .iter()
+            .take_while(|b| a[0][1] + margin >= b[0][0])
+            .all(|&b| {
+                let available = sweep_budget != 0;
+                sweep_budget = sweep_budget.saturating_sub(1);
+                available && !overlapping(a, b)
+            })
+    });
+    let by_part = |entry: &(f32, usize, &TransparentPart)| (entry.2.part, entry.2.instance);
+    if whole_table_disjoint {
+        return true;
+    }
+
+    // Bound the work in partially overlapping tables. A row that touches
+    // the current batch begins the next batch in the original depth order.
+    const MAX_PARTIAL_BATCH_ROWS: usize = 32;
+    let mut first = 0;
+    for (index, &(start, bounds)) in rectangles.iter().enumerate().skip(1) {
+        if index - first == MAX_PARTIAL_BATCH_ROWS
+            || rectangles[first..index]
+                .iter()
+                .any(|&(_, a)| overlapping(a, bounds))
+        {
+            parts[rectangles[first].0..start].sort_unstable_by_key(by_part);
+            first = index;
+        }
+    }
+    parts[rectangles[first].0..].sort_unstable_by_key(by_part);
+    false
 }

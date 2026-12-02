@@ -1364,7 +1364,7 @@ struct RetainedSelection {
 enum Hit {
     None,
     Blocked(Vec<usize>),
-    SceneTexture(Vec<usize>, xrack_runtime::scene3d::SceneTextureHit),
+    SceneTexture(Vec<usize>, crate::scene_texture_input::ViewportUiHit),
     StackSlide,
     WindowMove(Target),
     Target(Target),
@@ -1711,11 +1711,12 @@ fn hit_children(
     transitioning_stacks: &BTreeSet<Vec<usize>>,
     purpose: HitPurpose,
 ) -> Hit {
-    for (i, child, child_layout) in layout.children_in_paint_order(node).rev() {
+    for (i, child, child_layout) in layout.paint_entries(node).rev() {
         if is_window_overlay(child.kind) {
             continue;
         }
-        path.push(i);
+        let depth = path.len();
+        path.extend_from_slice(i.as_slice());
         let found = hit(
             child,
             child_layout,
@@ -1724,7 +1725,7 @@ fn hit_children(
             transitioning_stacks,
             purpose,
         );
-        path.pop();
+        path.truncate(depth);
         if !matches!(found, Hit::None) {
             return found;
         }
@@ -1739,15 +1740,16 @@ fn inspect_at(node: &Node, layout: &LayoutNode, point: Point, path: &mut Vec<usi
     }
     // Virtual rows are not individual instances in the inspected tree.
     if node.list.is_none() {
-        for (index, child, item) in layout.children_in_paint_order(node).rev() {
+        for (index, child, item) in layout.paint_entries(node).rev() {
             if is_window_overlay(child.kind) {
                 continue;
             }
-            path.push(index);
+            let depth = path.len();
+            path.extend_from_slice(index.as_slice());
             if inspect_at(child, item, point, path) {
                 return true;
             }
-            path.pop();
+            path.truncate(depth);
         }
     }
     layout
@@ -2205,6 +2207,7 @@ pub(crate) fn focus_targets_with_reveal(
         }
         let clip = layout.clip_rect(layout.bounds);
         if !clipped_candidates
+            && !node.kind.is_spatial()
             && !layout.allows_overflow()
             && (clip.width <= 0.0 || clip.height <= 0.0)
         {
@@ -5076,18 +5079,19 @@ impl Interaction {
                 return false;
             }
             for (index, child) in layout
-                .child_paint_order()
+                .paint_paths()
                 .rev()
-                .filter_map(|index| layout.child_at(index).map(|child| (index, child)))
+                .filter_map(|path| layout.at_path(path.as_slice()).map(|child| (path, child)))
             {
                 if child.is_texture_only() {
                     continue;
                 }
-                path.push(index);
+                let depth = path.len();
+                path.extend_from_slice(index.as_slice());
                 if target(child, point, path, accepts) {
                     return true;
                 }
-                path.pop();
+                path.truncate(depth);
             }
             layout
                 .map_from_window(point)

@@ -530,35 +530,112 @@ impl RadianceImage {
     }
 
     fn prepare(&self) -> Option<EnvironmentProbe> {
-        let mut texels = Vec::with_capacity(EnvironmentProbe::BYTE_LEN);
-        for level in 0..EnvironmentProbe::LEVELS {
-            let size = EnvironmentProbe::FACE_SIZE >> level;
-            let roughness = level as f32 / (EnvironmentProbe::LEVELS - 1) as f32;
-            let samples = if level == 0 {
-                Vec::new()
-            } else {
-                ggx_samples(roughness)
-            };
-            for face in 0..6 {
-                for row in 0..size {
-                    for column in 0..size {
-                        let pixel_center = |index| (index as f32 + 0.5) * 2.0 / size as f32 - 1.0;
-                        let n = cube_direction(face, pixel_center(column), pixel_center(row));
-                        let rgb = if level == 0 {
-                            self.sample(n)
-                        } else {
-                            self.filter(n, &samples)
-                        };
-                        texels.extend_from_slice(&pack_rgb9e5(rgb).to_le_bytes());
-                    }
-                }
-            }
-        }
+        let workers = if cfg!(target_family = "wasm") {
+            1
+        } else {
+            std::thread::available_parallelism().map_or(1, usize::from)
+        };
+        let texels = self.filtered_cube(workers);
         let (full, upper) = self.diffuse();
         EnvironmentProbe::new(full, upper, texels)
     }
 
-    fn filter(&self, n: Vector3<f32>, samples: &[Vector3<f32>]) -> [f32; 3] {
+    fn filtered_cube(&self, workers: usize) -> Vec<u8> {
+        let levels: Vec<_> = (0..EnvironmentProbe::LEVELS)
+            .map(|level| {
+                let size = EnvironmentProbe::FACE_SIZE >> level;
+                let samples = if level == 0 {
+                    Vec::new()
+                } else {
+                    ggx_samples(level as f32 / (EnvironmentProbe::LEVELS - 1) as f32)
+                };
+                let weight = samples.iter().map(|sample| sample.z).sum();
+                (size, samples, weight)
+            })
+            .collect();
+        let mut texels = Vec::with_capacity(EnvironmentProbe::BYTE_LEN);
+        let workers = workers.clamp(1, 6);
+        if workers == 1 {
+            for (size, samples, weight) in &levels {
+                for face in 0..6 {
+                    self.append_filtered_face(&mut texels, face, *size, samples, *weight);
+                }
+            }
+            return texels;
+        }
+
+        let prepare_faces = |worker| {
+            let faces = 6 * worker / workers..6 * (worker + 1) / workers;
+            faces
+                .map(|face| {
+                    let mut pixels = Vec::with_capacity(EnvironmentProbe::BYTE_LEN / 6);
+                    for (size, samples, weight) in &levels {
+                        self.append_filtered_face(
+                            &mut pixels,
+                            face as u32,
+                            *size,
+                            samples,
+                            *weight,
+                        );
+                    }
+                    pixels
+                })
+                .collect::<Vec<_>>()
+        };
+        let faces = std::thread::scope(|scope| {
+            let mut jobs = Vec::with_capacity(workers - 1);
+            for worker in 1..workers {
+                let job =
+                    std::thread::Builder::new().spawn_scoped(scope, move || prepare_faces(worker));
+                jobs.push((worker, job));
+            }
+            let mut faces = prepare_faces(0);
+            for (worker, job) in jobs {
+                faces.extend(match job {
+                    Ok(handle) => handle
+                        .join()
+                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+                    Err(_) => prepare_faces(worker),
+                });
+            }
+            faces
+        });
+        // Workers finish every mip of their assigned faces. Store one complete
+        // set of six faces per mip in the order expected by texture uploads.
+        let mut start = 0;
+        for (size, _, _) in &levels {
+            let end = start + (4 * size * size) as usize;
+            for face in &faces {
+                texels.extend_from_slice(&face[start..end]);
+            }
+            start = end;
+        }
+        texels
+    }
+
+    fn append_filtered_face(
+        &self,
+        texels: &mut Vec<u8>,
+        face: u32,
+        size: u32,
+        samples: &[Vector3<f32>],
+        weight: f32,
+    ) {
+        let pixel_center = |index| (index as f32 + 0.5) * 2.0 / size as f32 - 1.0;
+        for row in 0..size {
+            for column in 0..size {
+                let n = cube_direction(face, pixel_center(column), pixel_center(row));
+                let rgb = if samples.is_empty() {
+                    self.sample(n)
+                } else {
+                    self.filter(n, samples, weight)
+                };
+                texels.extend_from_slice(&pack_rgb9e5(rgb).to_le_bytes());
+            }
+        }
+    }
+
+    fn filter(&self, n: Vector3<f32>, samples: &[Vector3<f32>], weight: f32) -> [f32; 3] {
         let up = if n.z.abs() < 0.99 {
             Vector3::z()
         } else {
@@ -567,15 +644,13 @@ impl RadianceImage {
         let tangent = up.cross(&n).normalize();
         let bitangent = n.cross(&tangent);
         let mut weighted = [0.0; 3];
-        let mut total = 0.0;
         for l in samples {
             let pixel = self.sample(tangent * l.x + bitangent * l.y + n * l.z);
             for i in 0..3 {
                 weighted[i] += pixel[i] * l.z;
             }
-            total += l.z;
         }
-        weighted.map(|channel| channel / total)
+        weighted.map(|channel| channel / weight)
     }
 }
 
@@ -907,6 +982,22 @@ pub(crate) fn test_probe(color: impl Fn(Vector3<f32>) -> [f32; 3]) -> Option<Env
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parallel_filter_preserves_cubemap_face_and_mip_order() {
+        let image = RadianceImage {
+            size: [8, 4],
+            layout: RadianceLayout::Equirectangular,
+            rgb: (0..32)
+                .map(|i| [i as f32 / 16.0, (i % 7) as f32 / 8.0, (i % 3) as f32])
+                .collect(),
+        };
+        let reference = image.filtered_cube(1);
+        assert_eq!(reference.len(), EnvironmentProbe::BYTE_LEN);
+        for workers in [2, 5, 6] {
+            assert_eq!(image.filtered_cube(workers), reference, "{workers} workers");
+        }
+    }
 
     #[test]
     fn baking_uses_probe_orientation_and_masks_probe_local_ground() -> Result<(), String> {

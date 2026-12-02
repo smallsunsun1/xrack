@@ -12,6 +12,8 @@ type Key<'m> = VisualCacheKey<ValueRef<'m>>;
 #[derive(Default)]
 pub(crate) struct VisualBindings<'m> {
     slots: HashMap<(Scope<'m>, Key<'m>), VisualSlot>,
+    planned: HashMap<VisualCacheGroup, VisualSlot>,
+    next_slot: usize,
     use_visual_plan: bool,
 }
 
@@ -58,11 +60,28 @@ impl<'m> VisualBindings<'m> {
         if scope.is_some() && key.uses_component_scope() {
             return;
         }
-        let index = self.slots.len();
-        self.slots.entry((scope, key)).or_insert_with(|| match key {
-            Key::Operand(_) | Key::Initializer(_) => VisualSlot::Operand(index),
-            Key::Planned(group) => VisualSlot::Planned(group),
-        });
+        if !self.slots.contains_key(&(scope, key)) {
+            let slot = match key {
+                Key::Operand(_) | Key::Initializer(_) => self.allocate(None),
+                Key::Planned(group) => self.planned_slot(group),
+            };
+            self.slots.insert((scope, key), slot);
+        }
+    }
+
+    fn allocate(&mut self, group: Option<VisualCacheGroup>) -> VisualSlot {
+        let index = self.next_slot;
+        self.next_slot += 1;
+        VisualSlot { index, group }
+    }
+
+    pub(crate) fn planned_slot(&mut self, group: VisualCacheGroup) -> VisualSlot {
+        if let Some(&slot) = self.planned.get(&group) {
+            return slot;
+        }
+        let slot = self.allocate(Some(group));
+        self.planned.insert(group, slot);
+        slot
     }
 
     fn empty_repeat(&self, element: OperationRef<'m>) -> bool {

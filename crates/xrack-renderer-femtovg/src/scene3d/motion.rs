@@ -206,7 +206,7 @@ impl MotionPass {
         let mut active = None;
         let mut count = 0;
         for phase in [Phase::Opaque, Phase::Refraction, Phase::Translucent] {
-            for batch in &draws.set.draws {
+            for batch in draws.set.draw_ranges() {
                 let source = batch.start;
                 let object = &objects[source as usize];
                 let kind = &object.mesh;
@@ -252,7 +252,7 @@ impl MotionPass {
                         topology: part.surface.topology,
                         phase,
                         mode,
-                        coverage: part.mask || part.surface.blend,
+                        coverage: part.surface.alpha_mask || part.surface.blend,
                         cull: part.surface.cull,
                         reflected: object.is_reflected() ^ reverses_winding,
                         reverse_depth,
@@ -287,7 +287,7 @@ impl MotionPass {
                         encoder.set_bind_group(0, &globals, &[offset]);
                         active_parameters = offset;
                     }
-                    part.material.base.bind(&mut encoder);
+                    part.material.base(device).bind(&mut encoder);
                     for range in draws.visibility.runs(batch.clone()) {
                         mesh.draw_range(&mut encoder, part.vertices.clone(), range);
                         count += 1;

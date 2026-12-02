@@ -37,7 +37,8 @@ function serverCommand(context) {
 }
 
 async function activate(context) {
-    registerDebugger(context, registerPreview(context));
+    registerDebugger(context, registerPreview(context, params =>
+        client?.isRunning() ? client.sendRequest('xrack/sceneObjectSource', params) : undefined));
     registerAttach(context);
     registerUiTests(context);
     const command = serverCommand(context);

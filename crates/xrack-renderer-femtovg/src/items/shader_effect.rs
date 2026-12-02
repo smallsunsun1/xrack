@@ -1,82 +1,254 @@
-use crate::{PaintRegistration, register_gpu};
-use std::{borrow::Cow, cell::RefCell};
+use super::primitive::{GpuPaintContext, register_shader_source};
+use crate::PaintRegistration;
+use std::{borrow::Cow, collections::VecDeque, rc::Rc};
 use wgpu::util::DeviceExt;
+use xrack_assets::shader2d::{self, texture_binding, uniform_binding};
+use xrack_runtime::{
+    Color, RecordValue,
+    shader_uniforms::{ShaderUniformField, pack_uniforms},
+};
 
-const INTERFACE: &str = r#"
-struct Vertex {
-    @builtin(position) position: vec4<f32>,
-    @location(0) uv: vec2<f32>,
-}
-@group(0) @binding(0) var<uniform> xrack_frame: vec4<f32>;
-
-@vertex fn xrack_vertex(@builtin(vertex_index) index: u32) -> Vertex {
-    let corner = array<vec2<f32>, 3>(vec2(0.0, 0.0), vec2(2.0, 0.0), vec2(0.0, 2.0))[index];
-    return Vertex(vec4(corner * vec2(2.0, -2.0) + vec2(-1.0, 1.0), 0.0, 1.0), corner);
-}
-
-@fragment fn xrack_fragment(input: Vertex) -> @location(0) vec4<f32> {
-    let color = shade(input.uv, xrack_frame);
-    return vec4(color.rgb * color.a, color.a);
-}
-"#;
-
-struct Pipeline {
-    device: wgpu::Device,
-    format: wgpu::TextureFormat,
-    result: Result<wgpu::RenderPipeline, String>,
-}
-
-/// Register a WGSL function `shade(uv, frame)` for `CustomRender`.
-/// UV is in local element coordinates, normalized to 0–1. Frame inputs are
-/// target width and height in pixels, scale, and the element revision.
+/// Register WGSL `shade(uv, frame)` for a `CustomRender` on this UI thread.
+/// The shader may sample its live `texture-input` with `sample_source(uv)`.
 /// Return a straight-alpha RGBA color.
 pub fn register_shader_effect(
     name: impl Into<String>,
     wgsl: &str,
 ) -> Result<PaintRegistration, String> {
-    let source = format!("{INTERFACE}\n{wgsl}");
-    let cached = RefCell::new(None::<Pipeline>);
-    register_gpu(name, move |ctx| {
-        let mut cache = cached.borrow_mut();
-        if !cache
-            .as_ref()
-            .is_some_and(|item| item.device == *ctx.device && item.format == ctx.format)
+    register_shader_source(name.into(), wgsl.to_owned())
+}
+
+const CACHED_EFFECTS: usize = 16;
+
+#[derive(Default)]
+pub(crate) struct ShaderEffects {
+    programs: VecDeque<CachedProgram>,
+}
+
+struct CachedProgram {
+    source: String,
+    textures: usize,
+    result: Result<Rc<ShaderProgram>, String>,
+}
+
+impl ShaderEffects {
+    pub(super) fn program(
+        &mut self,
+        device: &wgpu::Device,
+        source: &str,
+        textures: usize,
+    ) -> Result<Rc<ShaderProgram>, String> {
+        if let Some(index) = self
+            .programs
+            .iter()
+            .position(|entry| entry.source == source && entry.textures == textures)
+            && let Some(entry) = self.programs.remove(index)
         {
-            *cache = Some(Pipeline {
-                device: ctx.device.clone(),
-                format: ctx.format,
-                result: make_pipeline(ctx.device, ctx.format, &source),
-            });
+            let result = entry.result.clone();
+            self.programs.push_back(entry);
+            return result;
         }
-        let item = cache
-            .as_ref()
-            .ok_or("shader pipeline was not initialized")?;
-        let pipeline = item.result.as_ref().map_err(Clone::clone)?;
+        let program = ShaderProgram::new(device, source, textures).map(Rc::new);
+        if source.len() > xrack_assets::shader2d::MAX_SOURCE_BYTES {
+            return program;
+        }
+        if self.programs.len() >= CACHED_EFFECTS {
+            self.programs.pop_front();
+        }
+        self.programs.push_back(CachedProgram {
+            source: source.to_owned(),
+            textures,
+            result: program.clone(),
+        });
+        program
+    }
+}
+
+pub(super) struct ShaderProgram {
+    layout: wgpu::BindGroupLayout,
+    pipeline: wgpu::RenderPipeline,
+    empty: wgpu::TextureView,
+    sampler: wgpu::Sampler,
+    textures: usize,
+    uniforms: Vec<ShaderUniformField>,
+}
+
+impl ShaderProgram {
+    fn new(device: &wgpu::Device, source: &str, textures: usize) -> Result<Self, String> {
+        let shader2d::ShaderSource { wgsl, uniforms } =
+            shader2d::validated_source(source, textures)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("XRack 2D shader effect"),
+            source: wgpu::ShaderSource::Wgsl(Cow::Owned(wgsl)),
+        });
+        let mut entries = vec![
+            uniform_entry(0, 16),
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+        ];
+        entries.extend((0..textures).map(|index| wgpu::BindGroupLayoutEntry {
+            binding: texture_binding(index),
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        }));
+        if !uniforms.is_empty() {
+            let slots: usize = uniforms.iter().map(|field| field.kind.slots()).sum();
+            entries.push(uniform_entry(
+                uniform_binding(textures),
+                (slots * 16) as u64,
+            ));
+        }
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("XRack 2D shader bindings"),
+            entries: &entries,
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("XRack 2D shader pipeline layout"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("XRack 2D shader effect"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("xrack_vertex"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("xrack_fragment"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(error) = pollster::block_on(scope.pop()) {
+            return Err(format!("invalid WGSL shader effect: {error}"));
+        }
+        let transparent = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("XRack missing shader input"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let empty = transparent.create_view(&Default::default());
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("XRack 2D shader sampling"),
+            min_filter: wgpu::FilterMode::Linear,
+            mag_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        Ok(Self {
+            layout,
+            pipeline,
+            empty,
+            sampler,
+            textures,
+            uniforms,
+        })
+    }
+
+    pub(super) fn paint(
+        &self,
+        ctx: GpuPaintContext<'_>,
+        inputs: &[Option<wgpu::TextureView>],
+        uniforms: Option<&RecordValue>,
+    ) -> Result<(), String> {
         let params = [
             ctx.size[0] as f32,
             ctx.size[1] as f32,
             ctx.paint.scale,
             ctx.paint.revision as f32,
         ]
-        .map(f32::to_ne_bytes)
-        .concat();
+        .map(f32::to_ne_bytes);
         let buffer = ctx
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("XRack shader parameters"),
-                contents: &params,
+                contents: params.as_flattened(),
                 usage: wgpu::BufferUsages::UNIFORM,
             });
-        let group = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("XRack shader resources"),
-            layout: &pipeline.get_bind_group_layout(0),
-            entries: &[wgpu::BindGroupEntry {
+        let uniform_buffer = if self.uniforms.is_empty() {
+            None
+        } else {
+            let words = pack_uniforms(&self.uniforms, uniforms, display_rgba, true)?;
+            let bytes: Vec<_> = words
+                .into_iter()
+                .flatten()
+                .flat_map(u32::to_ne_bytes)
+                .collect();
+            Some(
+                ctx.device
+                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("XRack named effect uniforms"),
+                        contents: &bytes,
+                        usage: wgpu::BufferUsages::UNIFORM,
+                    }),
+            )
+        };
+        let mut entries = vec![
+            wgpu::BindGroupEntry {
                 binding: 0,
                 resource: buffer.as_entire_binding(),
-            }],
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::Sampler(&self.sampler),
+            },
+        ];
+        entries.extend((0..self.textures).map(|index| {
+            let view = inputs
+                .get(index)
+                .and_then(Option::as_ref)
+                .unwrap_or(&self.empty);
+            wgpu::BindGroupEntry {
+                binding: texture_binding(index),
+                resource: wgpu::BindingResource::TextureView(view),
+            }
+        }));
+        if let Some(uniform_buffer) = &uniform_buffer {
+            entries.push(wgpu::BindGroupEntry {
+                binding: uniform_binding(self.textures),
+                resource: uniform_buffer.as_entire_binding(),
+            });
+        }
+        let group = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("XRack shader resources"),
+            layout: &self.layout,
+            entries: &entries,
         });
         let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("XRack shader effect"),
+            label: Some("XRack 2D shader effect"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: ctx.target,
                 depth_slice: None,
@@ -88,50 +260,29 @@ pub fn register_shader_effect(
             })],
             ..Default::default()
         });
-        pass.set_pipeline(pipeline);
+        pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &group, &[]);
         pass.draw(0..3, 0..1);
         Ok(())
-    })
+    }
 }
 
-fn make_pipeline(
-    device: &wgpu::Device,
-    format: wgpu::TextureFormat,
-    source: &str,
-) -> Result<wgpu::RenderPipeline, String> {
-    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("XRack shader effect"),
-        source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
-    });
-    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("XRack shader effect"),
-        layout: None,
-        vertex: wgpu::VertexState {
-            module: &shader,
-            entry_point: Some("xrack_vertex"),
-            compilation_options: Default::default(),
-            buffers: &[],
+fn uniform_entry(binding: u32, bytes: u64) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            min_binding_size: wgpu::BufferSize::new(bytes),
         },
-        fragment: Some(wgpu::FragmentState {
-            module: &shader,
-            entry_point: Some("xrack_fragment"),
-            compilation_options: Default::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format,
-                blend: None,
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
-        }),
-        primitive: Default::default(),
-        depth_stencil: None,
-        multisample: Default::default(),
-        multiview_mask: None,
-        cache: None,
-    });
-    if let Some(error) = pollster::block_on(scope.pop()) {
-        return Err(format!("invalid WGSL shader effect: {error}"));
+        count: None,
     }
-    Ok(pipeline)
+}
+
+fn display_rgba(color: Color) -> [f32; 4] {
+    color
+        .0
+        .to_be_bytes()
+        .map(|channel| f32::from(channel) / 255.0)
 }

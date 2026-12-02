@@ -35,6 +35,7 @@ pub fn repeat_scene(children: Vec<Node>, positioned: bool) -> Node {
         "VerticalLayout"
     };
     let mut scene = Node::new(kind, None);
+    scene.repeat_group = true;
     scene.children = children;
     scene
 }

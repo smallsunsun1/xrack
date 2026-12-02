@@ -6,9 +6,35 @@ rust_library(
     testonly = True,
     srcs = ["gpu_readback.rs"],
     edition = "2024",
-    visibility = ["//examples/agent-workbench:__pkg__"],
+    visibility = ["//examples/agent-workbench:__pkg__", "//examples/charts:__pkg__"],
     deps = [
         "//crates/xrack-renderer-femtovg:xrack_renderer_femtovg",
+        "@crates//:wgpu",
+    ],
+)
+
+xr_ui_library(
+    name = "canvas_clear_ui",
+    src = "canvas_clear.xr",
+    sources = ["//crates/xrack:ui/canvas.xr"],
+)
+
+rust_test(
+    name = "canvas_clear_test",
+    size = "small",
+    srcs = ["canvas_clear_test.rs"],
+    compile_data = ["canvas_clear.xr"],
+    data = ["//crates/xrack:ui/canvas.xr"],
+    edition = "2024",
+    tags = ["local", "manual", "no-sandbox", "requires-gpu"],
+    deps = [
+        ":canvas_clear_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-layout:xrack_layout",
+        "//crates/xrack-renderer-femtovg:xrack_renderer_femtovg",
+        "//crates/xrack-runtime:xrack_runtime",
+        "@crates//:pollster",
         "@crates//:wgpu",
     ],
 )
@@ -100,6 +126,7 @@ rust_test(
 xr_ui_library(
     name = "window_damage_ui",
     src = "window_damage.xr",
+    sources = ["//crates/xrack:ui/canvas.xr"],
 )
 
 rust_test(
@@ -111,6 +138,7 @@ rust_test(
     ],
     crate_root = "window_damage_test.rs",
     compile_data = ["window_damage.xr"],
+    data = ["//crates/xrack:ui/canvas.xr"],
     edition = "2024",
     tags = ["local", "manual", "no-sandbox", "requires-gpu"],
     deps = [
@@ -1433,5 +1461,33 @@ rust_test(
     deps = [
         "@crates//:serde_json",
         "@rules_rust//rust/runfiles",
+    ],
+)
+
+rust_test(
+    name = "spatial_3d_test",
+    srcs = ["spatial_3d_test.rs"],
+    data = [
+        "//examples/puzzle3d:model3d_features.xr",
+        "//examples/puzzle3d:models/animated-panel.glb",
+        "//examples/puzzle3d:models/morph-panel.glb",
+        "//examples/puzzle3d:models/studio.hdr",
+        "//examples/puzzle3d:spatial_items.xr",
+        "//examples/puzzle3d:spatial_physics.xr",
+    ],
+    edition = "2024",
+    tags = ["local", "manual", "no-sandbox", "requires-gpu"],
+    deps = [
+        "//crates/xrack-assets:xrack_assets",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-layout:xrack_layout",
+        "//crates/xrack-renderer-femtovg:xrack_renderer_femtovg",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//examples/puzzle3d:model3d_features_ui",
+        "//examples/puzzle3d:spatial_items_ui",
+        "//examples/puzzle3d:spatial_physics_ui",
+        "@crates//:pollster",
+        "@crates//:wgpu",
     ],
 )

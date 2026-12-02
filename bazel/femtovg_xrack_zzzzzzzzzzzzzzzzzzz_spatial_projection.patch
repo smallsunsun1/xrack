@@ -1,0 +1,760 @@
+diff --git a/src/renderer/wgpu.rs b/src/renderer/wgpu.rs
+--- a/src/renderer/wgpu.rs
++++ b/src/renderer/wgpu.rs
+@@ -48,6 +48,19 @@
+     pub height: u32,
+     /// Texture format of the render target.
+     pub format: wgpu::TextureFormat,
++}
++
++#[derive(Debug)]
++pub struct SpatialLayer {
++    /// Column-major local physical-pixel to homogeneous clip transform.
++    pub clip_from_pixels: [[f32; 4]; 4],
++    /// A single-sampled depth view matching the color target.
++    pub depth: wgpu::TextureView,
++    /// Device depth as a function of the plane's NDC x and y.
++    pub depth_plane: [f32; 3],
++    pub reverse_depth: bool,
++    pub flip_winding: bool,
++    pub scissor: Option<[u32; 4]>,
+ }
+ 
+ impl From<&wgpu::Texture> for WGPURenderOutput {
+@@ -705,11 +718,20 @@
+             label: Some("Bind Group Layout for Viewport uniform"),
+             entries: &[wgpu::BindGroupLayoutEntry {
+                 binding: 0,
+-                visibility: wgpu::ShaderStages::VERTEX,
++                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                 ty: wgpu::BindingType::Buffer {
+                     ty: wgpu::BufferBindingType::Uniform,
+                     has_dynamic_offset: false,
+                     min_binding_size: None,
++                },
++                count: None,
++            }, wgpu::BindGroupLayoutEntry {
++                binding: 1,
++                visibility: wgpu::ShaderStages::FRAGMENT,
++                ty: wgpu::BindingType::Texture {
++                    sample_type: wgpu::TextureSampleType::Depth,
++                    view_dimension: wgpu::TextureViewDimension::D2,
++                    multisampled: false,
+                 },
+                 count: None,
+             }],
+@@ -803,6 +825,7 @@
+ 
+     shared: Rc<SharedGpuResources>,
+     screen_view: [f32; 2],
++    spatial_layer: Option<SpatialLayer>,
+     uniform_buffer: wgpu::Buffer,
+     uniform_stride: u64,
+     vertex_buffer: wgpu::Buffer,
+@@ -1102,6 +1125,11 @@
+         Self::with_shared_resources(device, queue, shared)
+     }
+ 
++    /// Applies the projection to the next canvas flush. Image targets stay local.
++    pub fn set_spatial_layer(&mut self, layer: SpatialLayer) {
++        self.spatial_layer = Some(layer);
++    }
++
+     /// Creates an independent canvas renderer on the same device and queue.
+     /// The shader, bind group layouts and compiled pipelines are shared.
+     pub fn new_sibling(&self) -> Self {
+@@ -1147,10 +1175,11 @@
+         Self {
+             staging_belt: wgpu::util::StagingBelt::new(device.clone(), STAGING_CHUNK_BYTES),
+             pending_copies: Vec::new(),
+-            device,
++            device: device.clone(),
+             queue,
+ 
+-            viewport_bind_groups: ViewportBindGroups::new(shared.viewport_layout.clone()),
++            viewport_bind_groups: ViewportBindGroups::new(&device, shared.viewport_layout.clone()),
++            spatial_layer: None,
+             shared,
+ 
+             screen_view: [0.0, 0.0],
+@@ -1581,8 +1610,12 @@
+         verts: &[super::Vertex],
+         commands: Vec<super::Command>,
+     ) -> Self::CommandBuffer {
++        let spatial = self.spatial_layer.take();
+         if commands.is_empty() {
+             return None;
++        }
++        if spatial.is_some() {
++            self.screen_stencil.clip_armed = false;
+         }
+         self.flush_count += 1;
+ 
+@@ -1716,6 +1749,7 @@
+             texture_view,
+             vertex_buffer,
+             self.fan_index_buffer.clone(),
++            spatial,
+         );
+         // The screen is the target until a command sets another.
+         render_pass_builder.set_render_target_screen();
+@@ -3366,6 +3400,7 @@
+     primitive_topology: wgpu::PrimitiveTopology,
+     cull_mode: Option<wgpu::Face>,
+     stencil_state: Option<wgpu::StencilState>,
++    flipped_spatial: bool,
+     /// The draw is under a clip shape, which only its fragment entry point evaluates.
+     clip_shape: bool,
+     /// The draw is under a coverage mask, which only its fragment entry point reads.
+@@ -3430,6 +3465,7 @@
+             primitive_topology,
+             cull_mode,
+             stencil_state: has_stencil_buffer.then_some(stencil_state),
++            flipped_spatial: false,
+             clip_shape: false,
+             clip_mask: false,
+             fragment_paint: FragmentPaint::Generic,
+@@ -3459,6 +3495,7 @@
+             primitive_topology,
+             cull_mode,
+             stencil_state,
++            flipped_spatial,
+             clip_shape,
+             clip_mask,
+             fragment_paint,
+@@ -3630,7 +3667,7 @@
+                 topology: *primitive_topology,
+                 strip_index_format: (*primitive_topology == wgpu::PrimitiveTopology::TriangleStrip)
+                     .then_some(wgpu::IndexFormat::Uint32),
+-                front_face: if *render_to_texture {
++                front_face: if *render_to_texture || *flipped_spatial {
+                     wgpu::FrontFace::Cw
+                 } else {
+                     wgpu::FrontFace::Ccw
+@@ -3848,23 +3885,31 @@
+ #[derive(Debug)]
+ struct ViewportBindGroups {
+     layout: wgpu::BindGroupLayout,
++    empty_depth: wgpu::TextureView,
+     /// The bind group of each size and the last flush that bound it.
+     groups: HashMap<[u32; 2], (wgpu::BindGroup, u64)>,
+ }
+ 
+ impl ViewportBindGroups {
+-    fn new(layout: wgpu::BindGroupLayout) -> Self {
+-        Self {
+-            layout,
+-            groups: HashMap::new(),
+-        }
++    fn new(device: &wgpu::Device, layout: wgpu::BindGroupLayout) -> Self {
++        let empty_depth = device.create_texture(&wgpu::TextureDescriptor {
++            label: Some("Canvas depth placeholder"),
++            size: wgpu::Extent3d::default(),
++            mip_level_count: 1,
++            sample_count: 1,
++            dimension: wgpu::TextureDimension::D2,
++            format: wgpu::TextureFormat::Depth32Float,
++            usage: wgpu::TextureUsages::TEXTURE_BINDING,
++            view_formats: &[],
++        }).create_view(&Default::default());
++        Self { layout, empty_depth, groups: HashMap::new() }
+     }
+ 
+     fn get(&mut self, device: &wgpu::Device, viewport: [f32; 2], flush: u64) -> wgpu::BindGroup {
+         let (group, last_used) = self
+             .groups
+             .entry(viewport.map(|extent| extent as u32))
+-            .or_insert_with(|| (Self::create(device, &self.layout, viewport), flush));
++            .or_insert_with(|| (Self::create(device, &self.layout, viewport, &self.empty_depth, None), flush));
+         *last_used = flush;
+         group.clone()
+     }
+@@ -3879,9 +3924,21 @@
+         );
+     }
+ 
+-    fn create(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, viewport: [f32; 2]) -> wgpu::BindGroup {
+-        // WebGL requires 16 byte alignment for uniforms, so pad accordingly.
+-        let viewport_padded: [f32; 4] = [viewport[0], viewport[1], 0.0, 0.0];
++    fn create(
++        device: &wgpu::Device,
++        layout: &wgpu::BindGroupLayout,
++        viewport: [f32; 2],
++        default_depth: &wgpu::TextureView,
++        spatial: Option<&SpatialLayer>,
++    ) -> wgpu::BindGroup {
++        let mut viewport_padded = [0.0f32; 24];
++        viewport_padded[..2].copy_from_slice(&viewport);
++        if let Some(layer) = spatial {
++            viewport_padded[2] = 1.0;
++            viewport_padded[3] = u8::from(layer.reverse_depth).into();
++            viewport_padded[4..20].copy_from_slice(layer.clip_from_pixels.as_flattened());
++            viewport_padded[20..23].copy_from_slice(&layer.depth_plane);
++        }
+ 
+         let view_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+             label: Some("Vertex Uniform Buffer for Viewport"),
+@@ -3891,10 +3948,13 @@
+ 
+         device.create_bind_group(&wgpu::BindGroupDescriptor {
+             layout,
+-            entries: &[wgpu::BindGroupEntry {
+-                binding: 0,
+-                resource: view_buf.as_entire_binding(),
+-            }],
++            entries: &[
++                wgpu::BindGroupEntry { binding: 0, resource: view_buf.as_entire_binding() },
++                wgpu::BindGroupEntry {
++                    binding: 1,
++                    resource: wgpu::BindingResource::TextureView(spatial.map_or(default_depth, |layer| &layer.depth)),
++                },
++            ],
+             label: None,
+         })
+     }
+@@ -4112,6 +4172,7 @@
+     stencil_uses: Vec<StencilUse>,
+     command_index: usize,
+     viewport_bind_group: wgpu::BindGroup,
++    spatial: Option<(SpatialLayer, wgpu::BindGroup)>,
+     current_pipeline_state: Option<PipelineState>,
+     current_stencil_reference: Option<u32>,
+     current_bound_offset: Option<u32>,
+@@ -4137,8 +4198,13 @@
+         texture_view: wgpu::TextureView,
+         vertex_buffer: wgpu::Buffer,
+         fan_indices: wgpu::Buffer,
++        spatial: Option<SpatialLayer>,
+     ) -> Self {
+         let viewport_bind_group = viewport_bind_groups.get(&device, screen_view, flush_count);
++        let spatial = spatial.map(|layer| {
++            let group = ViewportBindGroups::create(&device, &viewport_bind_groups.layout, screen_view, &viewport_bind_groups.empty_depth, Some(&layer));
++            (layer, group)
++        });
+         Self {
+             device: device.clone(),
+             frame,
+@@ -4163,6 +4229,7 @@
+             stencil_uses,
+             command_index: 0,
+             viewport_bind_group,
++            spatial,
+             current_pipeline_state: None,
+             current_stencil_reference: None,
+             current_bound_offset: None,
+@@ -4191,7 +4258,12 @@
+     /// Scissors the target's draws to the pixels `command`'s clip leaves
+     /// them, or to the whole target again.
+     fn set_clip_bounds(&mut self, command: &super::Command) {
+-        self.clip_bounds = command.clip_bounds([self.viewport[0] as u32, self.viewport[1] as u32]);
++        self.clip_bounds = if let Some((layer, _)) = self.spatial_screen() {
++            // Shape and mask coverage are evaluated in the unprojected coordinates.
++            layer.scissor
++        } else {
++            command.clip_bounds([self.viewport[0] as u32, self.viewport[1] as u32])
++        };
+         if self.rpass.is_some() {
+             self.apply_clip_bounds();
+         }
+@@ -4351,11 +4423,15 @@
+         self.pending_load = Some(load);
+     }
+ 
++    fn spatial_screen(&self) -> Option<&(SpatialLayer, wgpu::BindGroup)> {
++        if self.rendering_to_texture { None } else { self.spatial.as_ref() }
++    }
++
+     /// Makes a clear of the rect `verts` outline to `color` (what its quad
+     /// writes) the load op of the current target's pass, if no draw has
+     /// begun the pass and the rect covers the target; returns whether it did.
+     fn clear_on_load(&mut self, verts: &[super::Vertex], [r, g, b, a]: [f32; 4]) -> bool {
+-        if self.rpass.is_some() {
++        if self.rpass.is_some() || self.spatial_screen().is_some() {
+             return false;
+         }
+         let (mut min, mut max) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
+@@ -4388,6 +4464,8 @@
+             .as_ref()
+             .map(|(texture, ops)| (texture.create_view(&Default::default()), *ops));
+ 
++        let spatial = if self.rendering_to_texture { None } else { self.spatial.as_ref() };
++        let group = spatial.map_or(&self.viewport_bind_group, |(_, group)| group).clone();
+         let mut rpass = self.frame.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+             label: None,
+             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+@@ -4413,7 +4491,7 @@
+         rpass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
+         rpass.set_index_buffer(self.fan_indices.slice(..), wgpu::IndexFormat::Uint32);
+         rpass.set_viewport(0., 0., self.viewport[0], self.viewport[1], 0., 0.);
+-        rpass.set_bind_group(0, &self.viewport_bind_group, &[]);
++        rpass.set_bind_group(0, &group, &[]);
+         self.rpass = Some(rpass.forget_lifetime());
+         self.apply_clip_bounds();
+     }
+@@ -4656,6 +4734,8 @@
+             render_pass_builder.stencil_buffer.is_some() || stencil_test == StencilTest::Disabled,
+             "a draw tests or writes the stencil in a pass that attaches none: StencilUse::of misses its command"
+         );
++        let flipped_spatial = render_pass_builder.spatial_screen()
++            .is_some_and(|(layer, _)| layer.flip_winding);
+         let render_pass = render_pass_builder.rpass.as_mut().unwrap();
+ 
+         let stencil_reference = match &stencil_test {
+@@ -4678,6 +4758,7 @@
+         );
+         // Set in place: a copy of the state with the flags changed was slower
+         // to hash, by 1.3 % of the time 600 unclipped fills take to encode.
++        pipeline_state.flipped_spatial = flipped_spatial;
+         pipeline_state.clip_shape = params.clip.is_some();
+         pipeline_state.clip_mask = params.clip_mask.is_some();
+         // These programs share the generic vertex geometry. Batched
+diff --git a/src/renderer.rs b/src/renderer.rs
+--- a/src/renderer.rs
++++ b/src/renderer.rs
+@@ -14,7 +14,7 @@
+ #[cfg(feature = "wgpu")]
+ mod wgpu;
+ #[cfg(feature = "wgpu")]
+-pub use wgpu::{DirectOpacityPath, MeshFillInstance, MeshFillOpacity, OpacityTile, RoundedGlyphRun, RoundedImageTile, SubmissionSlicing, WGPURenderOutput, WGPURenderer};
++pub use wgpu::{DirectOpacityPath, MeshFillInstance, MeshFillOpacity, OpacityTile, RoundedGlyphRun, RoundedImageTile, SpatialLayer, SubmissionSlicing, WGPURenderOutput, WGPURenderer};
+ 
+ mod void;
+ pub use void::Void;
+diff --git a/src/renderer/wgpu/shader.wgsl b/src/renderer/wgpu/shader.wgsl
+--- a/src/renderer/wgpu/shader.wgsl
++++ b/src/renderer/wgpu/shader.wgsl
+@@ -61,11 +61,38 @@
+     x: f32,
+     y: f32,
+     pad: vec2<f32>,
++    clip_from_pixels: mat4x4f,
++    depth_plane: vec4f,
+ }
+ 
+ @group(0)
+ @binding(0)
+ var<uniform> viewSize: ViewSize;
++
++@group(0) @binding(1) var spatial_depth: texture_depth_2d;
++
++fn occlude_spatial(pixel: vec4f) {
++    if viewSize.pad.x == 0.0 {
++        return;
++    }
++    let uv = pixel.xy / vec2f(viewSize.x, viewSize.y);
++    let ndc = uv * vec2f(2.0, -2.0) + vec2f(-1.0, 1.0);
++    let plane_depth = dot(viewSize.depth_plane.xyz, vec3f(ndc, 1.0));
++    let opaque_depth = textureLoad(spatial_depth, vec2i(pixel.xy), 0);
++    let reversed = viewSize.pad.y != 0.0;
++    if select(plane_depth > opaque_depth + 0.0000001,
++              plane_depth < opaque_depth - 0.0000001, reversed) {
++        discard;
++    }
++}
++
++fn project_canvas(point: vec2f, ordinary: vec4f) -> vec4f {
++    if viewSize.pad.x != 0.0 {
++        return viewSize.clip_from_pixels * vec4f(point, 0.0, 1.0);
++    }
++    return ordinary;
++}
++
+ 
+ @group(1)
+ @binding(0)
+@@ -90,7 +117,7 @@
+     var result: VertexOutput;
+     result.ftcoord = tcoord;
+     result.fpos = vertex;
+-    result.position = vec4<f32>(2.0 * vertex.x / viewSize.x - 1.0, 1.0 - 2.0 * vertex.y / viewSize.y, 0, 1);
++    result.position = project_canvas(vertex, vec4<f32>(2.0 * vertex.x / viewSize.x - 1.0, 1.0 - 2.0 * vertex.y / viewSize.y, 0, 1));
+     return result;
+ }
+ 
+@@ -102,7 +129,7 @@
+     var result: VertexOutput;
+     result.ftcoord = tcoord;
+     result.fpos = vertex;
+-    result.position = vec4<f32>(2.0 * vertex.x / viewSize.x - 1.0, 2.0 * vertex.y / viewSize.y - 1.0, 0, 1);
++    result.position = project_canvas(vertex, vec4<f32>(2.0 * vertex.x / viewSize.x - 1.0, 2.0 * vertex.y / viewSize.y - 1.0, 0, 1));
+     return result;
+ }
+ 
+@@ -126,12 +153,14 @@
+ 
+ @fragment
+ fn fs_main(vertex: VertexOutput) -> @location(0) vec4<f32> {
++    occlude_spatial(vertex.position);
+     return shade(vertex, 1.0);
+ }
+ 
+ // The entry point of a draw under a clip shape: no other draw evaluates one.
+ @fragment
+ fn fs_main_clip(vertex: VertexOutput) -> @location(0) vec4<f32> {
++    occlude_spatial(vertex.position);
+     return shade(vertex, clipMask(vertex.fpos));
+ }
+ 
+@@ -139,21 +168,25 @@
+ // shape: no other draw reads one.
+ @fragment
+ fn fs_main_mask(vertex: VertexOutput) -> @location(0) vec4<f32> {
++    occlude_spatial(vertex.position);
+     return shade(vertex, clipMaskCoverage(vertex.fpos));
+ }
+ 
+ @fragment
+ fn fs_main_clip_mask(vertex: VertexOutput) -> @location(0) vec4<f32> {
++    occlude_spatial(vertex.position);
+     return shade(vertex, clipMask(vertex.fpos) * clipMaskCoverage(vertex.fpos));
+ }
+ 
+ @fragment
+ fn fs_premult_image_mask(vertex: VertexOutput) -> @location(0) vec4f {
++    occlude_spatial(vertex.position);
+     return shade_premult_image(vertex, clipMaskCoverage(vertex.fpos));
+ }
+ 
+ @fragment
+ fn fs_premult_image_clip_mask(vertex: VertexOutput) -> @location(0) vec4f {
++    occlude_spatial(vertex.position);
+     return shade_premult_image(vertex, clipMask(vertex.fpos) * clipMaskCoverage(vertex.fpos));
+ }
+ 
+@@ -169,21 +202,25 @@
+ 
+ @fragment
+ fn fs_solid_color(vertex: VertexOutput) -> @location(0) vec4f {
++    occlude_spatial(vertex.position);
+     return shade_solid_color(vertex, 1.0);
+ }
+ 
+ @fragment
+ fn fs_solid_color_clip(vertex: VertexOutput) -> @location(0) vec4f {
++    occlude_spatial(vertex.position);
+     return shade_solid_color(vertex, clipMask(vertex.fpos));
+ }
+ 
+ @fragment
+ fn fs_solid_color_mask(vertex: VertexOutput) -> @location(0) vec4f {
++    occlude_spatial(vertex.position);
+     return shade_solid_color(vertex, clipMaskCoverage(vertex.fpos));
+ }
+ 
+ @fragment
+ fn fs_solid_color_clip_mask(vertex: VertexOutput) -> @location(0) vec4f {
++    occlude_spatial(vertex.position);
+     return shade_solid_color(vertex, clipMask(vertex.fpos) * clipMaskCoverage(vertex.fpos));
+ }
+ 
+@@ -196,27 +233,32 @@
+ }
+ 
+ @fragment
+-fn fs_clear_color() -> @location(0) vec4f {
++fn fs_clear_color(@builtin(position) pixel: vec4f) -> @location(0) vec4f {
++    occlude_spatial(pixel);
+     return params.inner_col;
+ }
+ 
+ @fragment
+ fn fs_alpha_glyph(vertex: VertexOutput) -> @location(0) vec4f {
++    occlude_spatial(vertex.position);
+     return shade_alpha_glyph(vertex, 1.0);
+ }
+ 
+ @fragment
+ fn fs_alpha_glyph_clip(vertex: VertexOutput) -> @location(0) vec4f {
++    occlude_spatial(vertex.position);
+     return shade_alpha_glyph(vertex, clipMask(vertex.fpos));
+ }
+ 
+ @fragment
+ fn fs_alpha_glyph_mask(vertex: VertexOutput) -> @location(0) vec4f {
++    occlude_spatial(vertex.position);
+     return shade_alpha_glyph(vertex, clipMaskCoverage(vertex.fpos));
+ }
+ 
+ @fragment
+ fn fs_alpha_glyph_clip_mask(vertex: VertexOutput) -> @location(0) vec4f {
++    occlude_spatial(vertex.position);
+     return shade_alpha_glyph(vertex, clipMask(vertex.fpos) * clipMaskCoverage(vertex.fpos));
+ }
+ 
+diff --git a/src/renderer/wgpu/stencil.wgsl b/src/renderer/wgpu/stencil.wgsl
+--- a/src/renderer/wgpu/stencil.wgsl
++++ b/src/renderer/wgpu/stencil.wgsl
+@@ -2,18 +2,28 @@
+     x: f32,
+     y: f32,
+     pad: vec2<f32>,
++    clip_from_pixels: mat4x4f,
++    depth_plane: vec4f,
+ }
+ 
+ @group(0) @binding(0) var<uniform> view_size: ViewSize;
+ 
++fn project_canvas(point: vec2f, ordinary: vec4f) -> vec4f {
++    if view_size.pad.x != 0.0 {
++        return view_size.clip_from_pixels * vec4f(point, 0.0, 1.0);
++    }
++    return ordinary;
++}
++
++
+ @vertex
+ fn vs_main(@location(0) point: vec2<f32>) -> @builtin(position) vec4<f32> {
+-    return vec4<f32>(2.0 * point.x / view_size.x - 1.0, 1.0 - 2.0 * point.y / view_size.y, 0.0, 1.0);
++    return project_canvas(point, vec4<f32>(2.0 * point.x / view_size.x - 1.0, 1.0 - 2.0 * point.y / view_size.y, 0.0, 1.0));
+ }
+ 
+ @vertex
+ fn vs_main_texture(@location(0) point: vec2<f32>) -> @builtin(position) vec4<f32> {
+-    return vec4<f32>(2.0 * point.x / view_size.x - 1.0, 2.0 * point.y / view_size.y - 1.0, 0.0, 1.0);
++    return project_canvas(point, vec4<f32>(2.0 * point.x / view_size.x - 1.0, 2.0 * point.y / view_size.y - 1.0, 0.0, 1.0));
+ }
+ 
+ @fragment
+diff --git a/src/renderer/wgpu/atlas_fills.wgsl b/src/renderer/wgpu/atlas_fills.wgsl
+--- a/src/renderer/wgpu/atlas_fills.wgsl
++++ b/src/renderer/wgpu/atlas_fills.wgsl
+@@ -2,9 +2,36 @@
+     x: f32,
+     y: f32,
+     pad: vec2f,
++    clip_from_pixels: mat4x4f,
++    depth_plane: vec4f,
+ }
+ 
+ @group(0) @binding(0) var<uniform> view_size: ViewSize;
++
++@group(0) @binding(1) var spatial_depth: texture_depth_2d;
++
++fn occlude_spatial(pixel: vec4f) {
++    if view_size.pad.x == 0.0 {
++        return;
++    }
++    let uv = pixel.xy / vec2f(view_size.x, view_size.y);
++    let ndc = uv * vec2f(2.0, -2.0) + vec2f(-1.0, 1.0);
++    let plane_depth = dot(view_size.depth_plane.xyz, vec3f(ndc, 1.0));
++    let opaque_depth = textureLoad(spatial_depth, vec2i(pixel.xy), 0);
++    let reversed = view_size.pad.y != 0.0;
++    if select(plane_depth > opaque_depth + 0.0000001,
++              plane_depth < opaque_depth - 0.0000001, reversed) {
++        discard;
++    }
++}
++
++fn project_canvas(point: vec2f, ordinary: vec4f) -> vec4f {
++    if view_size.pad.x != 0.0 {
++        return view_size.clip_from_pixels * vec4f(point, 0.0, 1.0);
++    }
++    return ordinary;
++}
++
+ 
+ struct AtlasVertex {
+     @builtin(position) position: vec4f,
+@@ -17,17 +44,18 @@
+ 
+ @vertex fn atlas_vertex(@location(0) point: vec2f, @location(1) uv: vec2f,
+     @location(2) color: vec4f, @location(3) scissor_mat: vec4f, @location(4) scissor: vec4f) -> AtlasVertex {
+-    let p = vec4f(2.0 * point.x / view_size.x - 1.0, 1.0 - 2.0 * point.y / view_size.y, 0.0, 1.0);
++    let p = project_canvas(point, vec4f(2.0 * point.x / view_size.x - 1.0, 1.0 - 2.0 * point.y / view_size.y, 0.0, 1.0));
+     return AtlasVertex(p, point, uv, color, scissor_mat, scissor);
+ }
+ 
+ @vertex fn atlas_vertex_texture(@location(0) point: vec2f, @location(1) uv: vec2f,
+     @location(2) color: vec4f, @location(3) scissor_mat: vec4f, @location(4) scissor: vec4f) -> AtlasVertex {
+-    let p = vec4f(2.0 * point.x / view_size.x - 1.0, 2.0 * point.y / view_size.y - 1.0, 0.0, 1.0);
++    let p = project_canvas(point, vec4f(2.0 * point.x / view_size.x - 1.0, 2.0 * point.y / view_size.y - 1.0, 0.0, 1.0));
+     return AtlasVertex(p, point, uv, color, scissor_mat, scissor);
+ }
+ 
+ @fragment fn atlas_fragment(input: AtlasVertex) -> @location(0) vec4f {
++    occlude_spatial(input.position);
+     let side = min(1.0, 1.0 - abs(input.uv.x * 2.0 - 1.0));
+     let stroke = side * min(1.0, input.uv.y);
+     let point = input.device_point * input.scissor_mat.xy + input.scissor_mat.zw;
+@@ -45,11 +73,12 @@
+ @vertex fn mesh_vertex(@location(0) point: vec2f, @location(1) uv: vec2f,
+     @location(2) instance: vec4f, @location(3) color: vec4f) -> MeshFragment {
+     let xy = point + instance.xy;
+-    let p = vec4f(2.0 * xy.x / view_size.x - 1.0, 1.0 - 2.0 * xy.y / view_size.y, 0.0, 1.0);
++    let p = project_canvas(xy, vec4f(2.0 * xy.x / view_size.x - 1.0, 1.0 - 2.0 * xy.y / view_size.y, 0.0, 1.0));
+     return MeshFragment(p, uv, color);
+ }
+ 
+ @fragment fn mesh_fragment(input: MeshFragment) -> @location(0) vec4f {
++    occlude_spatial(input.position);
+     let side = min(1.0, 1.0 - abs(input.uv.x * 2.0 - 1.0));
+     return input.color * (side * min(1.0, input.uv.y));
+ }
+diff --git a/src/renderer/wgpu/opacity_tiles.wgsl b/src/renderer/wgpu/opacity_tiles.wgsl
+--- a/src/renderer/wgpu/opacity_tiles.wgsl
++++ b/src/renderer/wgpu/opacity_tiles.wgsl
+@@ -2,9 +2,36 @@
+     x: f32,
+     y: f32,
+     pad: vec2f,
++    clip_from_pixels: mat4x4f,
++    depth_plane: vec4f,
+ }
+ 
+ @group(0) @binding(0) var<uniform> view_size: ViewSize;
++
++@group(0) @binding(1) var spatial_depth: texture_depth_2d;
++
++fn occlude_spatial(pixel: vec4f) {
++    if view_size.pad.x == 0.0 {
++        return;
++    }
++    let uv = pixel.xy / vec2f(view_size.x, view_size.y);
++    let ndc = uv * vec2f(2.0, -2.0) + vec2f(-1.0, 1.0);
++    let plane_depth = dot(view_size.depth_plane.xyz, vec3f(ndc, 1.0));
++    let opaque_depth = textureLoad(spatial_depth, vec2i(pixel.xy), 0);
++    let reversed = view_size.pad.y != 0.0;
++    if select(plane_depth > opaque_depth + 0.0000001,
++              plane_depth < opaque_depth - 0.0000001, reversed) {
++        discard;
++    }
++}
++
++fn project_canvas(point: vec2f, ordinary: vec4f) -> vec4f {
++    if view_size.pad.x != 0.0 {
++        return view_size.clip_from_pixels * vec4f(point, 0.0, 1.0);
++    }
++    return ordinary;
++}
++
+ @group(1) @binding(1) var atlas: texture_2d<f32>;
+ @group(1) @binding(2) var atlas_sampler: sampler;
+ 
+@@ -22,7 +49,7 @@
+     let p = vec2f(select(bounds.x, bounds.z, (index & 1u) != 0u),
+                   select(bounds.y, bounds.w, index >= 2u));
+     let y = select(1.0 - 2.0 * p.y / view_size.y, 2.0 * p.y / view_size.y - 1.0, flipped);
+-    return TileVertex(vec4f(2.0 * p.x / view_size.x - 1.0, y, 0.0, 1.0),
++    return TileVertex(project_canvas(p, vec4f(2.0 * p.x / view_size.x - 1.0, y, 0.0, 1.0)),
+         p, paint_mat, scissor_mat, scissor, image);
+ }
+ 
+@@ -39,6 +66,7 @@
+ }
+ 
+ @fragment fn opacity_fragment(input: TileVertex) -> @location(0) vec4f {
++    occlude_spatial(input.position);
+     let uv = (input.device_point * input.paint_mat.xy + input.paint_mat.zw) / input.image.xy;
+     let sample = textureSampleBias(atlas, atlas_sampler, uv, -0.5);
+     let distance = abs(input.device_point * input.scissor_mat.xy + input.scissor_mat.zw) - input.scissor.xy;
+@@ -47,6 +75,7 @@
+ }
+ 
+ @fragment fn clipped_alpha_fragment(input: TileVertex) -> @location(0) vec4f {
++    occlude_spatial(input.position);
+     let uv = input.device_point * input.paint_mat.xy + input.paint_mat.zw;
+     let mask = textureSample(atlas, atlas_sampler, uv).r;
+     let distance = abs(input.device_point * input.scissor_mat.xy + input.scissor_mat.zw) - input.scissor.xy;
+@@ -113,6 +142,7 @@
+ }
+ 
+ @fragment fn rounded_alpha_fragment(input: RoundedTileVertex) -> @location(0) vec4f {
++    occlude_spatial(input.position);
+     let p = input.device_point;
+     let uv = p * input.paint_mat.xy + input.paint_mat.zw;
+     let mask = textureSample(atlas, atlas_sampler, uv).r;
+@@ -124,6 +154,7 @@
+ // Rounded images share the clip's outline. Apply its coverage once and
+ // output premultiplied RGBA straight into the opacity capture.
+ @fragment fn rounded_image_fragment(input: TileVertex) -> @location(0) vec4f {
++    occlude_spatial(input.position);
+     let p = input.device_point - input.image.zw;
+     let uv = clamp(p * input.paint_mat.xy + input.paint_mat.zw,
+         input.scissor_mat.xy, input.scissor_mat.zw);
+diff --git a/src/renderer/wgpu/direct_opacity.wgsl b/src/renderer/wgpu/direct_opacity.wgsl
+--- a/src/renderer/wgpu/direct_opacity.wgsl
++++ b/src/renderer/wgpu/direct_opacity.wgsl
+@@ -2,9 +2,36 @@
+     x: f32,
+     y: f32,
+     pad: vec2f,
++    clip_from_pixels: mat4x4f,
++    depth_plane: vec4f,
+ }
+ 
+ @group(0) @binding(0) var<uniform> view_size: ViewSize;
++
++@group(0) @binding(1) var spatial_depth: texture_depth_2d;
++
++fn occlude_spatial(pixel: vec4f) {
++    if view_size.pad.x == 0.0 {
++        return;
++    }
++    let uv = pixel.xy / vec2f(view_size.x, view_size.y);
++    let ndc = uv * vec2f(2.0, -2.0) + vec2f(-1.0, 1.0);
++    let plane_depth = dot(view_size.depth_plane.xyz, vec3f(ndc, 1.0));
++    let opaque_depth = textureLoad(spatial_depth, vec2i(pixel.xy), 0);
++    let reversed = view_size.pad.y != 0.0;
++    if select(plane_depth > opaque_depth + 0.0000001,
++              plane_depth < opaque_depth - 0.0000001, reversed) {
++        discard;
++    }
++}
++
++fn project_canvas(point: vec2f, ordinary: vec4f) -> vec4f {
++    if view_size.pad.x != 0.0 {
++        return view_size.clip_from_pixels * vec4f(point, 0.0, 1.0);
++    }
++    return ordinary;
++}
++
+ 
+ struct DirectVertex {
+     @builtin(position) position: vec4f,
+@@ -20,15 +47,17 @@
+ @vertex fn direct_vertex(@location(0) point: vec2f, @location(1) uv: vec2f,
+     @location(2) color: vec4f, @location(3) scissor_mat: vec4f, @location(4) scissor: vec4f,
+     @location(5) bounds: vec4f) -> DirectVertex {
+-    let p = vec4f(2.0 * point.x / view_size.x - 1.0, 1.0 - 2.0 * point.y / view_size.y, 0.0, 1.0);
++    let p = project_canvas(point, vec4f(2.0 * point.x / view_size.x - 1.0, 1.0 - 2.0 * point.y / view_size.y, 0.0, 1.0));
+     return DirectVertex(p, point, uv.x, color, scissor_mat, scissor, bounds, uv.y);
+ }
+ 
+ @fragment fn direct_fragment(input: DirectVertex) -> @location(0) vec4f {
++    occlude_spatial(input.position);
+     return isolated_color(input);
+ }
+ 
+ @fragment fn mesh_opacity_fragment(input: DirectVertex) -> @location(0) vec4f {
++    occlude_spatial(input.position);
+     if input.opacity < 0.0 {
+         return input.color * min(1.0, 1.0 - abs(input.fringe_u * 2.0 - 1.0));
+     }
+@@ -60,6 +89,6 @@
+     @location(4) scissor_mat: vec4f, @location(5) scissor: vec4f,
+     @location(6) bounds: vec4f) -> DirectVertex {
+     let point = mesh_point + instance.xy;
+-    let p = vec4f(2.0 * point.x / view_size.x - 1.0, 1.0 - 2.0 * point.y / view_size.y, 0.0, 1.0);
++    let p = project_canvas(point, vec4f(2.0 * point.x / view_size.x - 1.0, 1.0 - 2.0 * point.y / view_size.y, 0.0, 1.0));
+     return DirectVertex(p, point, uv.x, color, scissor_mat, scissor, bounds, instance.z);
+ }
+diff --git a/src/renderer/wgpu/mesh_palette.wgsl b/src/renderer/wgpu/mesh_palette.wgsl
+--- a/src/renderer/wgpu/mesh_palette.wgsl
++++ b/src/renderer/wgpu/mesh_palette.wgsl
+@@ -22,7 +22,7 @@
+ ) -> MeshPaletteVertex {
+     let sample = palette_vertex(vertex, mesh);
+     let point = sample.xy + instance.xy;
+-    let position = vec4f(2.0 * point.x / view_size.x - 1.0, 1.0 - 2.0 * point.y / view_size.y, 0.0, 1.0);
++    let position = project_canvas(point, vec4f(2.0 * point.x / view_size.x - 1.0, 1.0 - 2.0 * point.y / view_size.y, 0.0, 1.0));
+     return MeshPaletteVertex(position, sample.zw, color);
+ }
+ 
+@@ -39,6 +39,6 @@
+ ) -> DirectVertex {
+     let sample = palette_vertex(vertex, mesh);
+     let point = sample.xy + instance.xy;
+-    let p = vec4f(2.0 * point.x / view_size.x - 1.0, 1.0 - 2.0 * point.y / view_size.y, 0.0, 1.0);
++    let p = project_canvas(point, vec4f(2.0 * point.x / view_size.x - 1.0, 1.0 - 2.0 * point.y / view_size.y, 0.0, 1.0));
+     return DirectVertex(p, point, sample.z, color, scissor_mat, scissor, bounds, instance.z);
+ }

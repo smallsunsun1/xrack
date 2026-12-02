@@ -124,14 +124,14 @@ pub(crate) fn fill_with_selection(
 struct FontRequest {
     family: String,
     weight: u16,
-    italic: bool,
+    style: Style,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct StyledFace {
     id: Option<FontId>,
     weight: u16,
-    italic: bool,
+    style: Style,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1225,7 +1225,7 @@ struct FontCatalog {
     // Glyph bounds use the same bytes as the registered font.
     outline_faces: HashMap<FontId, FontSource>,
     parsed_outlines: RefCell<HashMap<FontId, ParsedOutlineFace>>,
-    matches: HashMap<FontRequest, Option<FontId>>,
+    matches: HashMap<FontRequest, [Option<Option<FontId>>; 2]>,
     match_generation: u64,
 }
 
@@ -1318,7 +1318,7 @@ impl GlyphExtents {
 }
 
 impl FontCatalog {
-    fn outline_glyph(&self, font: FontId, glyph: u16) -> Option<OutlineGlyph> {
+    fn with_outline_face<R>(&self, font: FontId, read: impl FnOnce(&OutlineFace<'_>) -> R) -> Option<R> {
         use std::collections::hash_map::Entry;
 
         let mut parsed = self.parsed_outlines.borrow_mut();
@@ -1334,18 +1334,18 @@ impl FontCatalog {
             }
         }
         .borrow_dependent();
-        let glyph = ttf_parser::GlyphId(glyph);
-        if face.is_variable()
-            || face.is_color_glyph(glyph)
-            || face.glyph_svg_image(glyph).is_some()
-            || face.glyph_raster_image(glyph, u16::MAX).is_some()
-        {
-            return None;
-        }
-        Some(OutlineGlyph {
-            bounds: face.glyph_bounding_box(glyph),
-            units_per_em: face.units_per_em(),
-        })
+        Some(read(face))
+    }
+
+    fn outline_glyph(&self, font: FontId, glyph: u16) -> Option<OutlineGlyph> {
+        self.with_outline_face(font, |face| {
+            let glyph = ttf_parser::GlyphId(glyph);
+            if face.is_variable() || face.is_color_glyph(glyph) || face.glyph_svg_image(glyph).is_some()
+                || face.glyph_raster_image(glyph, u16::MAX).is_some() {
+                return None;
+            }
+            Some(OutlineGlyph { bounds: face.glyph_bounding_box(glyph), units_per_em: face.units_per_em() })
+        }).flatten()
     }
 
     fn new(
@@ -1379,14 +1379,18 @@ impl FontCatalog {
         }
     }
 
+    fn cached_match(&self, request: &FontRequest, fallback: bool) -> Option<Option<FontId>> {
+        self.matches.get(request).and_then(|cached| cached[usize::from(fallback)])
+    }
+
     fn resolve(
         &mut self,
         context: &TextContext,
         request: &FontRequest,
         fallback: bool,
     ) -> Option<FontId> {
-        if let Some(font) = self.matches.get(request) {
-            return *font;
+        if let Some(font) = self.cached_match(request, fallback) {
+            return font;
         }
         let family = match request.family.as_str() {
             "" => self.primary.as_str(),
@@ -1409,11 +1413,7 @@ impl FontCatalog {
         let id = self.db.query(&Query {
             families: &families[..if fallback { 2 } else { 1 }],
             weight: Weight(request.weight),
-            style: if request.italic {
-                Style::Italic
-            } else {
-                Style::Normal
-            },
+            style: request.style,
             ..Default::default()
         });
         let font = id.and_then(|id| {
@@ -1429,7 +1429,7 @@ impl FontCatalog {
             self.matches.clear();
             self.match_generation = self.match_generation.wrapping_add(1);
         }
-        self.matches.insert(request.clone(), font);
+        self.matches.entry(request.clone()).or_default()[usize::from(fallback)] = Some(font);
         font
     }
 }
@@ -1685,6 +1685,25 @@ impl PreparedSystemFonts {
         })
     }
 
+    #[cfg(xrack_femtovg_glyph_samples)]
+    fn deferred_emoji_bytes(&self) -> Option<FontBytes> {
+        self.fallback_sources
+            .iter()
+            .find(|face| face.source.deferred)
+            .map(|face| face.source.bytes.clone())
+    }
+
+    #[cfg(xrack_femtovg_glyph_samples)]
+    pub(super) fn prefetch_emoji(&self) {
+        if let Some(bytes) = self.deferred_emoji_bytes() {
+            let _ = std::thread::Builder::new()
+                .name("xrack-emoji-font".into())
+                .spawn(move || {
+                    let _ = bytes.as_ref();
+                });
+        }
+    }
+
     pub(super) fn spawn(prepare_emoji: bool) -> std::sync::mpsc::Receiver<Self> {
         let (send, receive) = std::sync::mpsc::sync_channel(1);
         let _ = std::thread::Builder::new()
@@ -1695,14 +1714,8 @@ impl PreparedSystemFonts {
                 };
                 #[cfg(xrack_femtovg_glyph_samples)]
                 let emoji = prepare_emoji
-                    .then(|| {
-                        prepared
-                            .fallback_sources
-                            .iter()
-                            .find(|face| face.source.deferred)
-                    })
-                    .flatten()
-                    .map(|face| face.source.bytes.clone());
+                    .then(|| prepared.deferred_emoji_bytes())
+                    .flatten();
                 #[cfg(not(xrack_femtovg_glyph_samples))]
                 let _ = prepare_emoji;
                 if send.send(prepared).is_err() {
@@ -1778,6 +1791,7 @@ fn system_fallback_files_are_shared_across_independent_font_contexts() {
     );
 }
 
+#[derive(Clone)]
 struct FallbackFace {
     id: Option<fontdb::ID>,
     source: FontSource,
@@ -1848,6 +1862,35 @@ fn system_emoji_bytes_remain_unread_until_a_face_is_used() {
 enum SceneFonts {
     Embedded(&'static EmbeddedFonts),
     Loaded(xrack_runtime::LoadedFonts),
+}
+
+#[derive(Clone)]
+pub(crate) struct CanvasFonts {
+    bundled: Option<SceneFonts>,
+    family: String,
+    weight: u16,
+    italic: bool,
+    size: Option<f32>,
+    scale: f32,
+    bold: bool,
+}
+
+impl CanvasFonts {
+    pub(crate) fn apply(self, renderer: &mut crate::Renderer, window: &mut Node) {
+        match self.bundled {
+            Some(SceneFonts::Embedded(fonts)) => window.set_embedded_fonts(fonts),
+            Some(SceneFonts::Loaded(fonts)) => window.set_loaded_fonts(Some(fonts)),
+            None => {}
+        }
+        window.properties.insert("default-font-family", self.family.into());
+        window.properties.insert("default-font-weight", i64::from(self.weight).into());
+        window.properties.insert("default-font-italic", self.italic.into());
+        if let Some(size) = self.size {
+            window.properties.insert("default-font-size", xrack_runtime::Length(f64::from(size)).into());
+        }
+        renderer.set_text_scale(self.scale);
+        renderer.set_system_bold_text(self.bold);
+    }
 }
 
 impl SceneFonts {
@@ -1925,6 +1968,75 @@ fn android_emoji_font(
 }
 
 impl FontContext {
+    fn resolve(&self, request: FontRequest) -> StyledFace {
+        let id = self
+            .bundled
+            .as_ref()
+            .filter(|_| !request.family.is_empty() || self.fallback.is_empty())
+            .and_then(|catalog| {
+                catalog
+                    .borrow_mut()
+                    .resolve(&self.context, &request, self.fallback.is_empty())
+            })
+            .or_else(|| {
+                self
+                    .catalog
+                    .borrow_mut()
+                    .resolve(&self.context, &request, true)
+            });
+        StyledFace {
+            id,
+            weight: request.weight,
+            style: request.style,
+        }
+    }
+
+    fn apply_paint(
+        &self,
+        face: Option<StyledFace>,
+        font_size: f32,
+        mut paint: Paint,
+        centered: bool,
+        system_bold_text: bool,
+    ) -> CellPaint {
+        #[cfg(not(target_os = "ios"))]
+        let _ = system_bold_text;
+        let fallback = &self.fallback;
+        #[cfg(target_os = "ios")]
+        let fallback = self
+            .native_fallback
+            .as_ref()
+            .filter(|_| system_bold_text)
+            .map_or(fallback, |native| &native.bold_fonts);
+        let primary = face.and_then(|face| face.id);
+        let ordered = primary.into_iter().chain(
+            fallback
+                .iter()
+                .copied()
+                .filter(|font| Some(*font) != primary),
+        );
+        let mut fonts = [None; 8];
+        for (slot, font) in fonts.iter_mut().zip(ordered) {
+            *slot = Some(font);
+        }
+        if let Some(first) = fonts[0] {
+            let paint_fonts = fonts.map(|font| font.unwrap_or(first));
+            let count = fonts.iter().take_while(|font| font.is_some()).count();
+            paint.set_font(&paint_fonts[..count]);
+        }
+        if let Some(face) = face {
+            paint.set_font_weight(f32::from(face.weight));
+            paint.set_font_italic(face.style == Style::Italic);
+            if face.style == Style::Oblique {
+                paint.set_font_slant(canvas_path::OBLIQUE_DEGREES);
+            }
+        }
+        paint.set_font_size(font_size);
+        paint.set_text_baseline(Baseline::Top);
+        paint.set_text_align(if centered { Align::Center } else { Align::Left });
+        CellPaint { paint, fonts }
+    }
+
     fn with_bundle(&self, sources: &[FallbackFace], fonts: &SceneFonts) -> Self {
         // FemtoVG tries its registered faces after the paint's fallback list.
         // A separate context keeps fonts from a previous scene out of that search.
@@ -1974,34 +2086,33 @@ impl FontContext {
             native_emoji: None,
         };
         #[cfg(target_os = "ios")]
-        let result = if let Some(native) = &self.native_fallback {
-            result.with_native_fallback(
-                native.regular.1.clone(),
-                native.bold.as_ref().map(|(_, font)| font.clone()),
-            )
-        } else {
-            result
-        };
-        #[cfg(target_os = "ios")]
-        let result = if let Some((_, emoji)) = &self.native_emoji {
-            result.with_native_emoji(emoji.clone())
-        } else {
+        let result = {
+            let mut result = result;
+            if let Some(native) = &self.native_fallback {
+                result.install_native_fallback(
+                    native.regular.1.clone(),
+                    native.bold.as_ref().map(|(_, font)| font.clone()),
+                );
+            }
+            if let Some((_, emoji)) = &self.native_emoji {
+                result.install_native_emoji(emoji.clone());
+            }
             result
         };
         result
     }
 
     #[cfg(target_os = "ios")]
-    fn with_native_fallback(
-        mut self,
+    fn install_native_fallback(
+        &mut self,
         regular: Rc<NativeFont>,
         bold: Option<Rc<NativeFont>>,
-    ) -> Self {
+    ) {
         let Ok(regular_id) = self
             .context
             .add_shared_font_with_index(regular.data.clone(), 0)
         else {
-            return self;
+            return;
         };
         let position = self.fallback.len().min(1);
         self.fallback.insert(position, regular_id);
@@ -2022,16 +2133,15 @@ impl FontContext {
             bold,
             bold_fonts,
         });
-        self
     }
 
     #[cfg(target_os = "ios")]
-    fn with_native_emoji(mut self, font: Rc<NativeFont>) -> Self {
+    fn install_native_emoji(&mut self, font: Rc<NativeFont>) {
         let Ok(id) = self
             .context
             .add_shared_font_with_index(font.data.clone(), 0)
         else {
-            return self;
+            return;
         };
         let position = if self.native_fallback.is_some() { 2 } else { 1 };
         let insert = |fonts: &mut Vec<FontId>| {
@@ -2051,7 +2161,6 @@ impl FontContext {
             catalog.loaded.insert(face.id, Some(id));
         }
         self.native_emoji = Some((id, font));
-        self
     }
 }
 
@@ -2084,6 +2193,7 @@ fn font_family_names(system: &Database, bundled: Option<&Database>) -> Vec<Strin
 }
 
 mod cell_shaping;
+mod canvas_path;
 
 pub(super) type CellFonts = [Option<FontId>; 8];
 
@@ -2094,9 +2204,9 @@ pub(super) struct CellPaint {
 
 /// One font registry and shaping cache shared by measurement and drawing.
 pub struct TextSystem {
-    base: FontContext,
+    base: Rc<FontContext>,
     fallback_sources: Vec<FallbackFace>,
-    bundled: Option<(SceneFonts, FontContext)>,
+    bundled: Option<(SceneFonts, Rc<FontContext>)>,
     active_fonts: Option<SceneFonts>,
     default_family: String,
     default_weight: u16,
@@ -2216,7 +2326,9 @@ impl TextSystem {
         {
             let mut system = system;
             let bold = NativeFont::with_post_script_name("PingFangSC-Semibold").map(Rc::new);
-            system.base = system.base.with_native_fallback(Rc::new(regular), bold);
+            if let Some(base) = Rc::get_mut(&mut system.base) {
+                base.install_native_fallback(Rc::new(regular), bold);
+            }
             system
         } else {
             system
@@ -2224,7 +2336,9 @@ impl TextSystem {
         #[cfg(target_os = "ios")]
         let system = if let Some(emoji) = color_emoji {
             let mut system = system;
-            system.base = system.base.with_native_emoji(Rc::new(emoji));
+            if let Some(base) = Rc::get_mut(&mut system.base) {
+                base.install_native_emoji(Rc::new(emoji));
+            }
             system
         } else {
             system
@@ -2273,22 +2387,34 @@ impl TextSystem {
             fallback.first().copied(),
             &fallback_sources,
         ));
+        let base = Rc::new(FontContext {
+            identity: Rc::new(()),
+            known_styled_fonts: RefCell::default(),
+            families,
+            context,
+            fallback,
+            catalog,
+            bundled: None,
+            #[cfg(target_os = "android")]
+            emoji_font,
+            #[cfg(target_os = "ios")]
+            native_fallback: None,
+            #[cfg(target_os = "ios")]
+            native_emoji: None,
+        });
+        Self::from_font_context(base, fallback_sources)
+    }
+
+    #[cfg(any(not(target_arch = "wasm32"), target_os = "unknown"))]
+    pub(crate) fn canvas_capture_fonts(&self) -> (Rc<()>, impl Fn() -> Self + 'static + use<>) {
+        let base = self.base.clone();
+        let fallback = self.fallback_sources.clone();
+        (base.identity.clone(), move || Self::from_font_context(base.clone(), fallback.clone()))
+    }
+
+    fn from_font_context(base: Rc<FontContext>, fallback_sources: Vec<FallbackFace>) -> Self {
         Self {
-            base: FontContext {
-                identity: Rc::new(()),
-                known_styled_fonts: RefCell::default(),
-                families,
-                context,
-                fallback,
-                catalog,
-                bundled: None,
-                #[cfg(target_os = "android")]
-                emoji_font,
-                #[cfg(target_os = "ios")]
-                native_fallback: None,
-                #[cfg(target_os = "ios")]
-                native_emoji: None,
-            },
+            base,
             fallback_sources,
             bundled: None,
             active_fonts: None,
@@ -2366,7 +2492,7 @@ impl TextSystem {
             {
                 self.bundled = Some((
                     fonts.clone(),
-                    self.base.with_bundle(&self.fallback_sources, fonts),
+                    Rc::new(self.base.with_bundle(&self.fallback_sources, fonts)),
                 ));
             }
             self.active_fonts = fonts;
@@ -2460,7 +2586,7 @@ impl TextSystem {
         }
     }
 
-    fn font_context(&self) -> &FontContext {
+    fn font_context(&self) -> &Rc<FontContext> {
         match (&self.bundled, &self.active_fonts) {
             (Some((_, context)), Some(_)) => context,
             _ => &self.base,
@@ -2708,6 +2834,22 @@ impl TextSystem {
         )
     }
 
+    pub(crate) fn canvas_fonts(&self) -> CanvasFonts {
+        CanvasFonts {
+            bundled: self.active_fonts.clone(),
+            family: self.default_family.clone(),
+            weight: self.default_weight,
+            italic: self.default_italic,
+            size: self.default_size,
+            scale: self.text_scale,
+            bold: self.system_bold_text,
+        }
+    }
+
+    pub(crate) fn canvas_typography(&self) -> Rc<()> {
+        self.typography.clone()
+    }
+
     pub(crate) fn font_attributes<'a>(&'a self, node: Option<&'a Node>) -> (&'a str, u16, bool) {
         let font = node.and_then(|node| node.font("font"));
         let family = node
@@ -2785,33 +2927,13 @@ impl TextSystem {
         Some(FontRequest {
             family: family.into(),
             weight,
-            italic,
+            style: if italic { Style::Italic } else { Style::Normal },
         })
     }
 
     fn resolve_face(&self, attributes: (&str, u16, bool), style: TextStyle) -> Option<StyledFace> {
         let request = self.font_request(attributes, style)?;
-        let fonts = self.font_context();
-        let id = fonts
-            .bundled
-            .as_ref()
-            .filter(|_| !request.family.is_empty() || fonts.fallback.is_empty())
-            .and_then(|catalog| {
-                catalog
-                    .borrow_mut()
-                    .resolve(&fonts.context, &request, fonts.fallback.is_empty())
-            })
-            .or_else(|| {
-                fonts
-                    .catalog
-                    .borrow_mut()
-                    .resolve(&fonts.context, &request, true)
-            });
-        Some(StyledFace {
-            id,
-            weight: request.weight,
-            italic: request.italic,
-        })
+        Some(self.font_context().resolve(request))
     }
 
     pub fn paint(&self, font_size: f32, color: Color, centered: bool) -> Paint {
@@ -2913,39 +3035,18 @@ impl TextSystem {
         color: Color,
         centered: bool,
     ) -> CellPaint {
-        let mut paint = Paint::color(color);
-        let fallback = &self.font_context().fallback;
-        #[cfg(target_os = "ios")]
-        let fallback = self
-            .font_context()
-            .native_fallback
-            .as_ref()
-            .filter(|_| self.system_bold_text)
-            .map_or(fallback, |native| &native.bold_fonts);
-        let primary = face.and_then(|face| face.id);
-        let ordered = primary.into_iter().chain(
-            fallback
-                .iter()
-                .copied()
-                .filter(|font| Some(*font) != primary),
-        );
-        let mut fonts = [None; 8];
-        for (slot, font) in fonts.iter_mut().zip(ordered) {
-            *slot = Some(font);
-        }
-        if let Some(first) = fonts[0] {
-            let paint_fonts = fonts.map(|font| font.unwrap_or(first));
-            let count = fonts.iter().take_while(|font| font.is_some()).count();
-            paint.set_font(&paint_fonts[..count]);
-        }
-        if let Some(face) = face {
-            paint.set_font_weight(f32::from(face.weight));
-            paint.set_font_italic(face.italic);
-        }
-        paint.set_font_size(font_size);
-        paint.set_text_baseline(Baseline::Top);
-        paint.set_text_align(if centered { Align::Center } else { Align::Left });
-        CellPaint { paint, fonts }
+        self.apply_font_paint(face, font_size, Paint::color(color), centered)
+    }
+
+    fn apply_font_paint(
+        &self,
+        face: Option<StyledFace>,
+        font_size: f32,
+        paint: Paint,
+        centered: bool,
+    ) -> CellPaint {
+        self.font_context()
+            .apply_paint(face, font_size, paint, centered, self.system_bold_text)
     }
 
     pub fn shape(&self, text: &str, size: f32) -> Result<TextMetrics, String> {
@@ -3430,7 +3531,7 @@ impl TextMeasurer for TextSystem {
                 if let Some(bundled) = &bundled
                     && (!request.family.is_empty() || fonts.fallback.is_empty())
                 {
-                    match bundled.matches.get(&request) {
+                    match bundled.cached_match(&request, fonts.fallback.is_empty()) {
                         Some(Some(_)) => {
                             known.styles |= bit;
                             continue;
@@ -3439,7 +3540,7 @@ impl TextMeasurer for TextSystem {
                         None => return false,
                     }
                 }
-                if !base.matches.contains_key(&request) {
+                if base.cached_match(&request, true).is_none() {
                     return false;
                 }
             }

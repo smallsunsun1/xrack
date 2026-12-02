@@ -58,7 +58,7 @@ impl LightmapTextures {
         if width > limit || height > limit {
             return None;
         }
-        let source = xrack_assets::decode_png(pixels.bytes).ok()?;
+        let source = xrack_assets::decode_bitmap(pixels.format, pixels.bytes, pixels.size).ok()?;
         if source.size != pixels.size {
             return None;
         }

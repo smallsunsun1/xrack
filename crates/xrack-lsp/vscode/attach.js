@@ -62,6 +62,11 @@ function page(webview, media) {
     <button id="pick" hidden aria-pressed="false">Pick in Window</button></div>
   <ul id="tree" class="tree"></ul><p id="truncated" hidden>Showing the first part of the tree.</p>
 </section>
+<section id="spatial-section" hidden aria-labelledby="spatial-title">
+  <h2 id="spatial-title">3D scene</h2>
+  <div id="spatial-tree"></div><p id="spatial-details" hidden></p>
+  <button type="button" id="spatial-source" hidden>Go to Viewport Source</button>
+</section>
 <section aria-labelledby="property-title">
   <h2 id="property-title">Properties</h2>
   <div id="sources"><button id="source" hidden>Go to Definition</button>
@@ -201,12 +206,14 @@ function registerAttach(context) {
             app: connection.label,
             status: connection.description + (connection.editorReady ? ' · Editor sync' : ''),
             tree: snapshot?.tree,
+            spatialTree: connection.inspecting ? snapshot?.spatialTree : undefined,
             inspection: connection.inspecting ? snapshot?.inspection : undefined,
             properties: snapshot?.properties ?? [],
             trace: snapshot?.trace,
             updatePlan: snapshot?.updatePlan,
             updates: snapshot?.updates,
             diagnostics: snapshot?.diagnostics,
+            viewportStatistics: snapshot?.viewportStatistics,
             recording: snapshot?.recording && {
                 count: snapshot.recording.steps.length, truncated: snapshot.recording.truncated,
                 canSave: !!connection.source,
@@ -355,6 +362,10 @@ function registerAttach(context) {
                 } else if (message?.type === 'select'
                     && connection.snapshot?.tree?.nodes.some(node => node.key === message.key)) {
                     inspectWindow(connection, { type: 'select', key: message.key });
+                } else if (message?.type === 'selectSpatial'
+                    && connection.snapshot?.spatialTree?.views.some(view => view.key === message.viewport
+                        && view.nodes.some(node => node.id === message.object))) {
+                    inspectWindow(connection, { type: 'selectSpatial', viewport: message.viewport, object: message.object });
                 } else if (message?.type === 'pick' && typeof message.active === 'boolean') {
                     inspectWindow(connection, { type: 'pick', active: message.active });
                 }

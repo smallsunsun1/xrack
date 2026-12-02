@@ -154,19 +154,13 @@ bazel test //tests:transcript_layout_benchmark -c opt --nocache_test_results --t
 
 `XRACK_PEER_LOAD_DOCUMENT=1` 在首帧计时内装载整条回复并滚到末尾。使用 `XRACK_PEER_LIVE_START=1` 可以在计时前解析原有 Markdown，再从首次追加开始计时。每帧输出分别报告更新、布局、提交和 GPU 等待，稳态分位数从第 11 帧开始统计。做跨框架对比时，各框架应在相同的装载边界开始计时。设置 `XRACK_PEER_VERIFY_LAYOUT=1` 可对照关闭富文本增量与剔除的渲染结果。同时启用逐帧跟踪时，输出还会附上采样帧的像素哈希，供同一机器上的构建间对照。
 
+设置 `XRACK_PEER_VERIFY_ONLY=1` 运行 CI 使用的像素检查。用例以 100 段 Markdown 对照加载和首次追加两帧的裁剪绘制与完整绘制。Ubuntu CI 通过 Vulkan 软件适配器执行该检查和 Canvas 清除用例。
+
 对照已装载文档的首个追加帧时，单独记录首次设置整份文档的耗时。有些框架在设置文本时同步完成部分排版，这段工作属于全量装载。
 
 加上 `--test_env=XRACK_PEER_SELECTABLE=1` 可为流式回复开启文字选择，测量装载和追加时准备选区几何的成本。
 
-在 macOS Metal 的 Bazel 构建上，基准把窗口文字管线的后台准备算进首帧。设 `XRACK_PEER_LAZY_PIPELINES=1` 可在同一二进制中对照按需创建。
-
-用 Python 3.11 或更新版本可按 Cargo 发布流程暂存渲染器，再运行同一份会话基准。暂存流程从锁定的上游源码应用 Bazel 补丁并启用对应的渲染路径。直接从源码工作区运行 Cargo 会使用上游 FemtoVG，测得的是另一条路径。
-
-```sh
-stage=$(mktemp -d)/sdk
-XRACK_PEER_ROWS=2048 XRACK_PEER_PARAGRAPHS=2400 XRACK_PEER_TRACE_FRAMES=1 \
-  python3 tools/femtovg_bundle.py "$stage" --benchmark
-```
+Bazel 与 Cargo 消费测试使用相同版本的上游 FemtoVG。比较构建之间的渲染性能时，固定 GPU 后端、字体和基准参数。
 
 富文本交互基准预先布局 10,000 段文档并滚到末尾，分别测链接矩形枚举、鼠标命中、Tab 导航、选区命中和水平光标移动。输出包含普通和旋转视口的 CPU 耗时。
 

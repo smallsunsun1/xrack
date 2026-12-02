@@ -324,14 +324,20 @@ impl<T: TextMeasurer> LayoutServices for T {
     }
 
     fn measure_line(&mut self, node: &Node, available: Size, axis: Axis) -> Metrics {
+        let projected = crate::engine::repeat_layout::project(node);
+        let node = projected.as_ref().unwrap_or(node);
         linear::measure_axis(node, available, axis, self)
     }
 
     fn measure_flow(&mut self, node: &Node, available: Size) -> Metrics {
+        let projected = crate::engine::repeat_layout::project(node);
+        let node = projected.as_ref().unwrap_or(node);
         flow::measure(node, available, self)
     }
 
     fn measure_grid(&mut self, node: &Node, available: Size) -> Metrics {
+        let projected = crate::engine::repeat_layout::project(node);
+        let node = projected.as_ref().unwrap_or(node);
         grid::measure(node, available, self)
     }
 
@@ -341,7 +347,9 @@ impl<T: TextMeasurer> LayoutServices for T {
         bounds: Rect,
         direction: LayoutDirection,
     ) -> Vec<Placement> {
-        grid::children(node, bounds, direction, self)
+        crate::engine::repeat_layout::arrange(node, bounds, |node| {
+            grid::children(node, bounds, direction, self)
+        })
     }
 
     fn absolute_child(&mut self, node: &Node, bounds: Rect) -> Rect {

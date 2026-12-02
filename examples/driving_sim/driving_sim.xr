@@ -1,14 +1,61 @@
-struct RouteShape { left: float, right: float }
-struct DrivingObject {
-    id: string, mesh: string, color: color, pickable: bool,
-    x: float, y: float, z: float, yaw: float, pitch: float, roll: float,
-    scale-x: float, scale-y: float, scale-z: float,
-    camera-kind: string, camera-look-at: string, camera-height: float, camera-fov: float,
-    morph-weights: RouteShape,
+import { DrivingObject, RouteShape, PilotScenarios } from "scenarios.xr";
+
+export struct ReplayMarker { tick: int, label: string }
+export struct RecordedFrame {
+    time-ms: int, speed: int, vehicle-count: int, scene: scenemodel3d,
 }
+
+struct CityReplayFrame {
+    ready: bool, azimuth: float, elevation: float, distance: float,
+    scene: scenemodel3d,
+}
+
 struct DrivingLight {
     kind: string, yaw: float, elevation: float, color: color, intensity: float,
     x: float, y: float, z: float, range: float, inner-angle: float, outer-angle: float,
+}
+
+component CityReplayHistory inherits Rectangle {
+    visible: false;
+    in property <int> phase;
+    in property <float> azimuth;
+    in property <float> elevation;
+    in property <float> distance;
+    in property <scenemodel3d> prepared;
+    out property <scenemodel3d> scene <- root.current ? root.frame.scene : root.prepared;
+
+    private property <[CityReplayFrame]> frames: [];
+    private property <scenemodel3d> empty-scene;
+    private property <CityReplayFrame> empty-frame: CityReplayFrame {
+        ready: false, azimuth: 0, elevation: 0, distance: 0, scene: root.empty-scene,
+    };
+    private property <CityReplayFrame> frame <- Model.at(root.frames, root.phase, root.empty-frame);
+    private property <bool> current <- root.frame.ready
+        && root.frame.azimuth == root.azimuth
+        && root.frame.elevation == root.elevation
+        && root.frame.distance == root.distance;
+
+    // Keep prepared scenes for visited frames of this finite replay.
+    // A different orbit camera uses the fresh scene at that tick.
+    callback remember;
+    remember => {
+        if !root.current {
+            let phase = root.phase;
+            let frame = CityReplayFrame {
+                ready: true, azimuth: root.azimuth, elevation: root.elevation,
+                distance: root.distance, scene: root.prepared,
+            };
+            let count = Model.count(root.frames);
+            if phase < count {
+                Model.set(root.frames, phase, frame);
+            } else {
+                for slot in phase - count {
+                    Model.append(root.frames, root.empty-frame);
+                }
+                Model.append(root.frames, frame);
+            }
+        }
+    }
 }
 
 component CockpitButton inherits Button {
@@ -37,12 +84,183 @@ component CockpitButton inherits Button {
     }
 }
 
+component ReplayKey inherits Button {
+    in property <ReplayMarker> marker;
+    callback seek(tick: int);
+    width: 98px; height: 36px; border-radius: 9px;
+    text <- root.marker.label;
+    background: #e5eee8;
+    font-size: 12px;
+    clicked => { root.seek(root.marker.tick); }
+}
+
+component LaneDirectionGlyph inherits Path {
+    in property <string> outline;
+    in property <color> tint: #58746a;
+    in property <string> description;
+    x: 21px; y: 9px; width: 24px; height: 24px;
+    viewbox-width: 24; viewbox-height: 24;
+    commands <- root.outline;
+    accessible-name <- root.description;
+    fill: #00000000;
+    stroke <- root.tint;
+    stroke-width: 2.25px;
+    stroke-line-cap: "round"; stroke-line-join: "round";
+}
+
+component CityReplayScale inherits Rectangle {
+    in property <length> track-width;
+    in property <[ReplayMarker]> events;
+    in property <int> end-tick;
+    in property <int> occluded-from;
+    in property <int> occluded-until;
+
+    width <- root.track-width;
+    height: 8px; cache-rendering-hint: true;
+
+    // The default Slider thumb travels between its two 8 px insets.
+    pure function tick-x(tick: int) -> length {
+        8px + (root.track-width - 16px) * Math.clamp(tick / Math.max(1.0, root.end-tick), 0.0, 1.0)
+    }
+
+    if root.occluded-until > root.occluded-from: city-occluded-interval := Rectangle {
+        x <- root.tick-x(root.occluded-from);
+        y: 5px; height: 2px; border-radius: 1px;
+        width <- root.tick-x(root.occluded-until) - root.tick-x(root.occluded-from);
+        background: #b48758;
+    }
+    for marker in root.events: Rectangle {
+        x <- root.tick-x(marker.tick) - 1px;
+        width: 2px; height: 5px; border-radius: 1px;
+        background <- marker.tick == root.occluded-from ? #a36f3f : #678278;
+    }
+}
+
+component CityReplayMarkers inherits Rectangle {
+    in property <[ReplayMarker]> events;
+    callback seek(tick: int);
+
+    pure function marker-at(index: int) -> ReplayMarker {
+        Model.at(root.events, index, ReplayMarker { tick: 0, label: "" })
+    }
+
+    width: 627px; height: 36px; cache-rendering-hint: true;
+    city-marker-stop := ReplayKey {
+        x: 10px; marker <- root.marker-at(0);
+        seek(tick) => { root.seek(tick); }
+    }
+    city-marker-green := ReplayKey {
+        x: 112px; marker <- root.marker-at(1);
+        seek(tick) => { root.seek(tick); }
+    }
+    city-marker-merge := ReplayKey {
+        x: 214px; marker <- root.marker-at(2);
+        seek(tick) => { root.seek(tick); }
+    }
+    city-marker-occlusion := ReplayKey {
+        x: 316px; marker <- root.marker-at(3);
+        seek(tick) => { root.seek(tick); }
+    }
+    city-marker-reacquired := ReplayKey {
+        x: 418px; marker <- root.marker-at(4);
+        seek(tick) => { root.seek(tick); }
+    }
+    city-marker-end := ReplayKey {
+        x: 520px; marker <- root.marker-at(5);
+        seek(tick) => { root.seek(tick); }
+    }
+}
+
+component DrivingModeStrip inherits Rectangle {
+    in property <int> mode;
+    in property <int> scenario;
+    in property <bool> takeover;
+    in property <bool> dusk;
+    callback select-mode(next: int);
+    callback select-scenario(next: int);
+    callback toggle-appearance;
+
+    width: 910px; height: 55px; cache-rendering-hint: true;
+    Text { x: 16px; height: 55px; text: "驾驶模式"; font-size: 13px; color: #526d60; vertical-alignment: center; }
+    pilot-mode := CockpitButton {
+        x: 96px; y: 6px; width: 104px; active <- root.mode == 2; label: "领航辅助";
+        available <- root.scenario != 2 && !root.takeover;
+        action => { root.select-mode(2); }
+    }
+    lane-mode := CockpitButton {
+        x: 208px; y: 6px; width: 104px; active <- root.mode == 1; label: "车道保持";
+        available <- root.scenario != 2 && !root.takeover;
+        action => { root.select-mode(1); }
+    }
+    manual-mode := CockpitButton {
+        x: 320px; y: 6px; width: 104px; active <- root.mode == 0; label: "手动视图";
+        available <- root.scenario != 2;
+        action => { root.select-mode(0); }
+    }
+    road-tab := CockpitButton {
+        x: 443px; y: 6px; width: 94px; active <- root.scenario == 0; label: "道路";
+        action => { if root.scenario != 0 { root.select-scenario(0); } }
+    }
+    city-tab := CockpitButton {
+        x: 543px; y: 6px; width: 94px; active <- root.scenario == 1; label: "城市路口";
+        action => { if root.scenario != 1 { root.select-scenario(1); } }
+    }
+    parking-tab := CockpitButton {
+        x: 643px; y: 6px; width: 94px; active <- root.scenario == 2; label: "泊车";
+        action => { if root.scenario != 2 { root.select-scenario(2); } }
+    }
+    display-button := CockpitButton {
+        x: 754px; y: 6px; width: 150px; active <- root.dusk;
+        label <- root.dusk ? "恢复日间" : "切至暮色";
+        action => { root.toggle-appearance(); }
+    }
+}
+
+component DrivingCameraTabs inherits Rectangle {
+    in property <int> view-mode;
+    callback select-view(next: int);
+
+    width: 253px; height: 52px; cache-rendering-hint: true;
+    Rectangle {
+        width: 253px; height: 52px; border-radius: 16px;
+        background: #f6faf6f5; border-width: 1px; border-color: #c8dbd1;
+    }
+    chase-tab := CockpitButton {
+        x: 5px; y: 5px; width: 77px; height: 42px; active <- root.view-mode == 0;
+        label: "跟车";
+        action => { root.select-view(0); }
+    }
+    top-tab := CockpitButton {
+        x: 88px; y: 5px; width: 77px; height: 42px; active <- root.view-mode == 1;
+        label: "俯视";
+        action => { root.select-view(1); }
+    }
+    free-tab := CockpitButton {
+        x: 171px; y: 5px; width: 77px; height: 42px; active <- root.view-mode == 2;
+        label: "自由";
+        action => { root.select-view(2); }
+    }
+}
+
+component ParkingClearance inherits ProgressIndicator {
+    in property <float> distance;
+    in property <float> range-limit: 1.0;
+    in property <float> caution: 0.5;
+    in property <float> close: 0.2;
+    height: 6px;
+    progress <- Math.clamp(root.distance / root.range-limit, 0.05, 1.0);
+    track-color: #d8e7dd;
+    color <- root.distance <= root.close ? #bd5b49
+        : root.distance <= root.caution ? #af773f : #328a68;
+}
+
 export component DrivingSimulator inherits Window {
     title: "Pilot · 驾驶模拟";
     width: 1240px;
     height: 736px;
     resizable: false;
     color-scheme: light;
+    accent-color: #328a68;
     background: #f2f5f1;
 
     in-out property <bool> running: false;
@@ -52,43 +270,343 @@ export component DrivingSimulator inherits Window {
     in-out property <float> orbit-distance: 28;
     in-out property <int> mode: 2;
     in-out property <int> ticks: 0;
+    in-out property <int> reported-speed: -1;
     in-out property <int> target-lane: 0;
     in-out property <float> ego-x: 0;
     in-out property <string> selected: "lead";
+    in-out property <[RecordedFrame]> recording: [];
+    out property <bool> recorded-mode <- Model.count(root.recording) > 0;
+    private property <scenemodel3d> empty-recorded-scene;
+    private property <RecordedFrame> recorded-frame <- Model.at(root.recording, root.ticks,
+        RecordedFrame { time-ms: 0, speed: 0, vehicle-count: 0, scene: root.empty-recorded-scene });
+    out property <int> recorded-time-ms <- root.recorded-frame.time-ms;
 
-    out property <string> camera-name <- root.view-mode == 2 ? "free" : root.view-mode == 1 ? "top" : "chase";
+    // Scenario numbers are shared with the host replay and the three dashboard buttons.
+    out property <int> scenario: 0;
+    out property <int> density: 0;
+    out property <scenemodel3d> replay-assets <- worlds.replay-assets;
+    out property <int> replay-end <- root.recorded-mode ? Model.count(root.recording) - 1
+        : root.scenario == 1 && root.density == 0 ? worlds.city-end-tick
+        : root.scenario == 2 ? 144 : 1240;
+    out property <bool> replay-ended <- root.ticks >= root.replay-end || root.gear == "P";
+    out property <string> gear <- root.scenario == 2 ? (root.parking-z >= 5.9 ? "P" : "R") : "D";
+    out property <string> camera-name <- root.scenario == 2 ? "park-rear"
+        : root.density > 0 ? "dense-eye"
+        : root.view-mode == 2 ? "free"
+        : root.scenario == 1 ? (root.view-mode == 1 ? "city-top" : "city-chase")
+        : root.view-mode == 1 ? "top" : "chase";
+    out property <string> assist-state <- root.scenario == 2 || root.mode == 0 ? "manual"
+        : root.takeover ? "takeover" : !root.markings-visible ? "unavailable"
+        : root.assist-engaged ? "active" : "available";
+    out property <string> lane-state <- root.lane-requested
+        ? (root.requested-lane < 0 && root.left-lane-occupied ? "waiting" : "requested")
+        : root.lane-result == "aborted" || root.takeover ? "aborted"
+        : root.changing-lane ? "executing" : root.lane-result;
     out property <string> mode-name <- root.mode == 2 ? "领航辅助" : root.mode == 1 ? "车道保持" : "手动视图";
     out property <bool> changing-lane <- Math.abs(root.ego-x - root.target-lane * 3.56) > 0.10;
-    out property <int> speed <- root.changing-lane ? 68 : 72;
-    out property <int> remaining <- 1240 - root.ticks;
+    out property <int> speed <- root.recorded-mode ? root.recorded-frame.speed
+        : root.reported-speed >= 0 ? root.reported-speed
+        : root.scenario == 1 ? worlds.city-speed : root.lane-state == "executing" ? 68 : 72;
+    out property <[ReplayMarker]> city-events <- [
+        ReplayMarker { tick: worlds.city-stop-tick, label: "停车" },
+        ReplayMarker { tick: worlds.city-green-tick, label: "绿灯" },
+        ReplayMarker { tick: worlds.cut-in-tick, label: "切入" },
+        ReplayMarker { tick: worlds.occlusion-tick, label: "遮挡" },
+        ReplayMarker { tick: worlds.reacquired-tick, label: "再捕获" },
+        ReplayMarker { tick: worlds.city-end-tick, label: "结束" },
+    ];
+    out property <string> city-tracking-state <- worlds.city-tracking-state;
+    out property <string> city-tracking-label <- root.city-tracking-state == "adjacent" ? "右侧跟踪"
+        : root.city-tracking-state == "cut-in" ? "切入本车道"
+        : root.city-tracking-state == "occluded" ? "遮挡 · 保留身份" : "重新捕获";
+    out property <int> city-stop-distance <- Math.round(Math.max(0, worlds.city-ego-z + 0.53));
+    out property <bool> city-past-stop-line <- worlds.city-ego-z < -0.55;
+    out property <bool> city-red-light <- worlds.red-light;
+    out property <int> city-target-range <- Math.round(worlds.city-ego-z - worlds.city-target-z);
+    out property <int> city-observed-range <- worlds.city-target-visible
+        ? root.city-target-range : worlds.city-last-range;
+    out property <int> city-report-age-ticks <- worlds.city-target-visible
+        ? 0 : root.ticks - worlds.occlusion-tick + 1;
+    private property <bool> city-review <- root.scenario == 1 && root.density == 0;
+    private property <bool> city-target-selected <- root.selected == "city-neighbor";
+    private property <int> city-event-index <- root.city-event-at(root.ticks);
+    private property <ReplayMarker> city-event-marker <- root.city-marker(root.city-event-index);
+    private property <length> city-timeline-width: 607px;
+    private property <int> replay-step-ms: 50;
+    private property <string> city-end-timecode <- root.city-timecode(root.replay-end);
+    private property <int> city-speed-choice: 0;
+    private property <int> city-playback-interval <- root.city-speed-choice == 1 ? root.replay-step-ms * 2
+        : root.city-speed-choice == 2 ? root.replay-step-ms / 2 : root.replay-step-ms;
+    private property <string> city-speed-label <- root.city-speed-choice == 1 ? "0.5×"
+        : root.city-speed-choice == 2 ? "2×" : "1×";
+    out property <int> remaining <- Math.max(0, root.replay-end - root.ticks);
+    out property <int> tracked-vehicle-count <- root.recorded-mode ? root.recorded-frame.vehicle-count
+        : 3 + Model.count(root.passing-vehicles);
+    private property <bool> dusk: false;
+    private property <bool> markings-visible: true;
+    private property <bool> takeover: false;
+    private property <bool> assist-engaged: false;
+    private property <bool> lane-requested: false;
+    private property <int> requested-lane: 0;
+    private property <string> lane-result: "idle";
+    private property <float> parking-z: -2.4;
+    private property <bool> dual-parking: true;
+    private property <scenemodel3d> displayed-model <- root.recorded-mode
+        ? Scene3D.combine(Scene3D.combine(root.environment, root.cameras), root.recorded-frame.scene)
+        : root.scenario == 2 ? worlds.parking
+        : root.density > 0 ? worlds.dense
+        : root.scenario == 1 ? city-history.scene
+        : Scene3D.combine(Scene3D.combine(root.environment, root.cameras), Scene3D.combine(root.traffic, root.guidance));
+    private property <string> assist-label <- root.assist-state == "takeover" ? "请接管 · 车道线丢失"
+        : root.assist-state == "unavailable" ? "辅助暂不可用"
+        : root.assist-state == "active" ? "辅助已介入"
+        : root.assist-state == "available" ? "辅助可用" : "手动驾驶";
+    private property <[DrivingObject]> passing-vehicles: [];
+    private property <DrivingObject> passing-vehicle <- Model.at(root.passing-vehicles, 0, root.unit);
     private property <float> lead-z <- -13 + Math.sin(root.ticks * 0.023) * 2.8;
     private property <float> left-z <- -22 + Math.sin(root.ticks * 0.019) * 4.6;
     private property <float> right-z <- -7 + Math.sin(root.ticks * 0.031) * 3.1;
+    // This demo measures longitudinal separation from the ego vehicle.
+    private property <bool> left-lane-occupied <- Math.abs(root.left-z - 4.0) < 9.0
+        || (Model.count(root.passing-vehicles) > 0 && Math.abs(root.passing-vehicle.z - 4.0) < 9.0);
     private property <float> lane-delta <- root.target-lane * 3.56 - root.ego-x;
     private property <length> pointer-x: 0px;
     private property <length> pointer-y: 0px;
     private property <bool> dragging: false;
     private property <bool> view-pressed: false;
-    private property <float> target-x <- root.selected == "left" ? -3.56 : root.selected == "right" ? 3.56 : root.selected == "ego" ? root.ego-x : 0.0;
-    private property <float> target-z <- root.selected == "left" ? root.left-z : root.selected == "right" ? root.right-z : root.selected == "ego" ? 4.0 : root.lead-z;
+    private property <float> target-x <- root.selected == "passing" ? root.passing-vehicle.x
+        : root.selected == "left" ? -3.56 : root.selected == "right" ? 3.56
+        : root.selected == "ego" ? root.ego-x : 0.0;
+    private property <float> target-z <- root.selected == "passing" ? root.passing-vehicle.z
+        : root.selected == "left" ? root.left-z : root.selected == "right" ? root.right-z
+        : root.selected == "ego" ? 4.0 : root.lead-z;
     private property <projectedpoint3d> target-point <- Scene3D.project-camera(
         root.cameras, root.camera-name, Point2D.new(1174px, 550px),
         Point3D.new(root.target-x, 1.9, root.target-z)
     );
-    private property <string> selected-name <- root.selected == "ego" ? "本车"
+    private property <projectedpoint3d> city-target-point <- Scene3D.project-camera(
+        root.displayed-model, root.camera-name, Point2D.new(1174px, 550px),
+        Point3D.new(worlds.city-target-x, 1.9, worlds.city-target-z)
+    );
+    private property <projectedpoint3d> city-last-point <- Scene3D.project-camera(
+        root.displayed-model, root.camera-name, Point2D.new(1174px, 550px),
+        Point3D.new(worlds.city-last-x, 1.9, worlds.city-last-z)
+    );
+    private property <string> selected-name <- root.recorded-mode
+        ? (root.selected == "" ? "未选择" : root.selected == "ego" ? "本车" : root.selected)
+        : root.selected == "ego" ? "本车"
         : root.selected == "lead" ? "前方车辆"
         : root.selected == "left" ? "左侧车辆"
-        : root.selected == "right" ? "右侧车辆" : "未选择";
-    private property <string> scene-action <- root.changing-lane ? "模拟变道中"
+        : root.selected == "right" ? "右侧车辆"
+        : root.selected == "passing" ? "超车车辆" : "未选择";
+    private property <bool> has-target-range <- root.selected == "lead" || root.selected == "left"
+        || root.selected == "right"
+        || (root.selected == "passing" && Model.count(root.passing-vehicles) > 0);
+    private property <string> scene-action <- root.lane-state == "waiting" ? "等待左侧车辆通过"
+        : root.lane-state == "requested" ? "已请求变道"
+        : root.lane-state == "aborted" ? "变道中止 · 车道线丢失"
+        : root.lane-state == "executing" ? "模拟变道中"
+        : root.lane-state == "completed" ? "变道完成"
         : root.mode == 0 ? "手动视图" : "保持当前车道";
+
+    worlds := PilotScenarios {
+        ticks <- root.ticks;
+        parking-z <- root.parking-z;
+    }
+
+    city-history := CityReplayHistory {
+        phase <- Math.clamp(root.ticks, 0, worlds.city-end-tick);
+        azimuth <- root.orbit-azimuth;
+        elevation <- root.orbit-elevation;
+        distance <- root.orbit-distance;
+        prepared <- Scene3D.combine(worlds.city, root.cameras);
+    }
+
+    callback set-scenario(next: int);
+    set-scenario(next) => {
+        if !root.recorded-mode {
+            root.scenario = next == 1 ? 1 : next == 2 ? 2 : 0;
+            if root.density != 0 {
+                root.density = 0;
+                worlds.configure-density(0);
+            }
+            root.reset();
+        }
+    }
+
+    callback seek-recording(tick: int);
+    seek-recording(tick) => {
+        if root.recorded-mode {
+            root.running = false;
+            root.ticks = Math.clamp(tick, 0, root.replay-end);
+        }
+    }
+
+    callback set-density(count: int);
+    set-density(count) => {
+        if root.scenario == 1 {
+            let bounded = Math.clamp(count, 0, 192);
+            if root.density != bounded {
+                root.density = bounded;
+                worlds.configure-density(bounded);
+                root.reset();
+            }
+        }
+    }
+
+    callback toggle-replay;
+    toggle-replay => {
+        if root.replay-ended { root.reset(); }
+        root.running = !root.running;
+        if root.running && root.mode != 0 && root.scenario != 2
+            && root.markings-visible && !root.takeover {
+            root.assist-engaged = true;
+        }
+    }
+
+    callback step-replay;
+    step-replay => {
+        if !root.running && !root.replay-ended {
+            root.running = true;
+            root.advance();
+            root.running = false;
+        }
+    }
+
+    pure function city-marker(index: int) -> ReplayMarker {
+        Model.at(root.city-events, index, ReplayMarker { tick: 0, label: "" })
+    }
+
+    pure function city-event-at(tick: int) -> int {
+        tick >= worlds.city-end-tick ? 5
+            : tick >= worlds.reacquired-tick ? 4
+            : tick >= worlds.occlusion-tick ? 3
+            : tick >= worlds.cut-in-tick ? 2
+            : tick >= worlds.city-green-tick ? 1
+            : tick >= worlds.city-stop-tick ? 0 : -1
+    }
+
+    pure function city-timecode(tick: int) -> string {
+        let hundredths = tick * root.replay-step-ms / 10;
+        let seconds = hundredths / 100;
+        let fraction = hundredths % 100;
+        "" + seconds + "." + (fraction < 10 ? "0" : "") + fraction + " s"
+    }
+
+    callback seek-city(tick: int);
+    seek-city(tick) => {
+        if root.city-review {
+            root.running = false;
+            root.ticks = Math.clamp(tick, 0, root.replay-end);
+            city-history.remember();
+        }
+    }
+
+    callback next-city-event;
+    next-city-event => {
+        if root.city-review {
+            let next = root.city-event-index + 1;
+            let marker = root.city-marker(next);
+            root.seek-city(marker.tick);
+        }
+    }
+
+    callback previous-city-event;
+    previous-city-event => {
+        if root.city-review && root.ticks > 0 {
+            let previous = root.city-event-at(root.ticks - 1);
+            let marker = root.city-marker(previous);
+            root.seek-city(marker.tick);
+        }
+    }
+
+    callback set-markings(visible: bool);
+    set-markings(visible) => {
+        if root.markings-visible && !visible && root.scenario == 0 && root.mode != 0 {
+            if root.lane-requested || root.changing-lane {
+                root.lane-result = "aborted";
+            }
+            root.takeover = root.assist-engaged || root.lane-requested || root.changing-lane;
+            root.assist-engaged = false;
+            root.lane-requested = false;
+        }
+        root.markings-visible = visible;
+    }
+
+    callback acknowledge-takeover;
+    acknowledge-takeover => {
+        if root.takeover {
+            root.takeover = false;
+            root.mode = 0;
+            root.assist-engaged = false;
+            root.target-lane = root.ego-x < -1.78 ? -1 : 0;
+        }
+    }
+
+    callback request-lane-change;
+    request-lane-change => {
+        if root.takeover {
+            root.acknowledge-takeover();
+        } else if root.lane-requested {
+            root.lane-requested = false;
+            root.lane-result = "idle";
+        } else if root.scenario == 0 && root.mode == 2 && root.markings-visible
+            && !root.changing-lane && root.remaining > 0 {
+            root.requested-lane = root.target-lane == 0 ? -1 : 0;
+            root.lane-requested = true;
+            root.lane-result = "idle";
+            root.assist-engaged = true;
+            root.running = true;
+        }
+    }
 
     callback advance;
     advance => {
-        if root.running {
+        if root.running && !root.replay-ended {
             root.ticks += 1;
-            let delta = root.target-lane * 3.56 - root.ego-x;
-            root.ego-x = Math.abs(delta) < 0.025 ? root.target-lane * 3.56 : root.ego-x + delta * 0.068;
-            if root.ticks >= 1240 { root.running = false; }
+            if root.city-review { city-history.remember(); }
+            if root.recorded-mode {
+                if root.replay-ended { root.running = false; }
+            } else if root.scenario == 2 {
+                if !worlds.parking-obstacle { root.parking-z = Math.min(5.9, root.parking-z + 0.068); }
+                if root.replay-ended { root.running = false; }
+            } else {
+                if root.scenario == 0 {
+                    if root.markings-visible && !root.takeover && root.mode != 0 {
+                        let was-changing = root.changing-lane;
+                        let delta = root.target-lane * 3.56 - root.ego-x;
+                        root.ego-x = Math.abs(delta) < 0.025 ? root.target-lane * 3.56 : root.ego-x + delta * 0.068;
+                        if was-changing && !root.changing-lane { root.lane-result = "completed"; }
+                    }
+                    // Replay a detection entering, moving through, and leaving the tracked area.
+                    let phase = root.ticks % 160;
+                    let tracked = Model.count(root.passing-vehicles) > 0;
+                    if phase >= 40 && phase < 112 {
+                        let vehicle = DrivingObject {
+                            id: "passing", x: -3.56, z: 5.5 - (phase - 40) * 0.24,
+                            color: #83ada2, ..root.car
+                        };
+                        if tracked {
+                            Model.set(root.passing-vehicles, 0, vehicle);
+                        } else {
+                            Model.append(root.passing-vehicles, vehicle);
+                        }
+                    } else if tracked {
+                        Model.remove(root.passing-vehicles, 0);
+                        if root.selected == "passing" { root.selected = ""; }
+                    }
+                    if root.lane-requested && root.ticks < 1240 && root.mode == 2
+                        && root.markings-visible && !root.takeover
+                        && (root.requested-lane == 0 || !root.left-lane-occupied) {
+                        root.lane-requested = false;
+                        root.target-lane = root.requested-lane;
+                    }
+                }
+                if root.replay-ended {
+                    root.lane-requested = false;
+                    root.running = false;
+                }
+            }
         }
     }
     callback reset-camera;
@@ -106,10 +624,35 @@ export component DrivingSimulator inherits Window {
         root.ticks = 0;
         root.target-lane = 0;
         root.ego-x = 0;
-        root.selected = "lead";
+        root.passing-vehicles = [];
+        root.markings-visible = true;
+        root.takeover = false;
+        root.assist-engaged = false;
+        root.lane-requested = false;
+        root.lane-result = "idle";
+        root.parking-z = -2.4;
+        root.dual-parking = true;
+        root.selected = root.recorded-mode ? "" : root.city-review ? "city-neighbor" : "lead";
+        if root.city-review { city-history.remember(); }
     }
+    Shortcut {
+        sequence: "Ctrl+J";
+        enabled <- root.city-review && root.ticks > 0;
+        activated => { root.previous-city-event(); }
+    }
+    Shortcut {
+        sequence: "Ctrl+K";
+        enabled <- root.city-review;
+        activated => { root.toggle-replay(); }
+    }
+    Shortcut {
+        sequence: "Ctrl+L";
+        enabled <- root.city-review;
+        activated => { root.next-city-event(); }
+    }
+
     clock := Timer {
-        interval: 50;
+        interval <- root.city-review ? root.city-playback-interval : root.replay-step-ms;
         repeat: true;
         running <- root.running;
         triggered => { root.advance(); }
@@ -144,16 +687,16 @@ export component DrivingSimulator inherits Window {
             ..root.unit
         },
     ]);
-    private property <scenemodel3d> traffic <- Scene3D.prepare([
+    private property <scenemodel3d> traffic <- Scene3D.combine(Scene3D.prepare([
         DrivingObject { id: "ego", x: root.ego-x, z: 4.0, color: #effff8, ..root.car },
         DrivingObject { id: "lead", z: root.lead-z, color: #9aaeb4, ..root.car },
         DrivingObject { id: "left", x: -3.56, z: root.left-z, color: #b1a6a0, ..root.car },
         DrivingObject { id: "right", x: 3.56, z: root.right-z, color: #9ba6b4, ..root.car },
-    ]);
+    ]), Scene3D.prepare(root.passing-vehicles));
     private property <scenemodel3d> guidance <- Scene3D.prepare([
         DrivingObject {
             id: "corridor",
-            mesh: root.mode == 0 ? "" : @mesh-url("assets/trajectory.glb"),
+            mesh: root.mode == 0 || root.takeover || !root.markings-visible ? "" : @mesh-url("assets/trajectory.glb"),
             x: root.ego-x, z: 0,
             morph-weights: RouteShape {
                 left: Math.clamp(-root.lane-delta / 3.56, 0.0, 1.0),
@@ -183,30 +726,73 @@ export component DrivingSimulator inherits Window {
 
     // Cockpit header
     Rectangle {
-        x: 32px; y: 24px; width: 42px; height: 42px; border-radius: 14px;
-        background: #163f3a;
-        Rectangle { x: 12px; y: 10px; width: 4px; height: 22px; border-radius: 2px; background: #e4fcf5; }
-        Rectangle { x: 19px; y: 10px; width: 11px; height: 4px; border-radius: 2px; background: #a8e0cc; }
-        Rectangle { x: 19px; y: 18px; width: 11px; height: 4px; border-radius: 2px; background: #a8e0cc; }
-    }
-    Text { x: 86px; y: 19px; text: "Pilot"; font-size: 30px; font-weight: 750; color: #172c27; }
-    Text { x: 88px; y: 55px; text: "驾驶模拟"; font-size: 12px; font-weight: 590; color: #5a736a; }
-    Text {
-        x: 489px; y: 27px; width: 264px; height: 36px; text: "滨江大道";
-        font-size: 15px; font-weight: 650; color: #415d53;
-        horizontal-alignment: center; vertical-alignment: center;
-    }
-    Rectangle {
-        x: 1052px; y: 28px; width: 156px; height: 34px; border-radius: 17px;
-        background: #e5eee8; border-width: 1px; border-color: #d4e3da;
+        width: 1240px; height: 80px; cache-rendering-hint: true;
         Rectangle {
-            x: 12px; y: 13px; width: 8px; height: 8px; border-radius: 4px;
-            background <- root.running ? #328a68 : #a77c48;
+            x: 32px; y: 24px; width: 42px; height: 42px; border-radius: 14px;
+            background: #163f3a;
+            Rectangle { x: 12px; y: 10px; width: 4px; height: 22px; border-radius: 2px; background: #e4fcf5; }
+            Rectangle { x: 19px; y: 10px; width: 11px; height: 4px; border-radius: 2px; background: #a8e0cc; }
+            Rectangle { x: 19px; y: 18px; width: 11px; height: 4px; border-radius: 2px; background: #a8e0cc; }
         }
+        Text { x: 86px; y: 19px; text: "Pilot"; font-size: 30px; font-weight: 750; color: #172c27; }
+        Text { x: 88px; y: 55px; text: "驾驶模拟"; font-size: 12px; font-weight: 590; color: #5a736a; }
         Text {
-            x: 28px; width: 119px; height: 34px; vertical-alignment: center;
-            text <- root.running ? "模拟运行中" : "模拟已暂停";
-            color: #456c5c; font-size: 13px; font-weight: 620;
+            x <- root.city-review ? 276px : 489px;
+            y: 27px; width: 264px; height: 36px;
+            text <- root.recorded-mode ? "录制回放 · " + root.recorded-time-ms + " ms"
+                : root.scenario == 2 ? "低速泊车" : root.density > 0 ? "密集车流 · " + root.density + " 辆"
+                : root.scenario == 1 ? "滨江大道 · 城市路口" : "滨江大道";
+            font-size: 15px; font-weight: 650; color: #415d53;
+            horizontal-alignment: center; vertical-alignment: center;
+        }
+        if root.city-review: city-playback-rate := CockpitButton {
+            x: 548px; y: 24px; width: 96px;
+            label <- "速率 " + root.city-speed-label;
+            active <- root.city-speed-choice != 0;
+            action => { root.city-speed-choice = (root.city-speed-choice + 1) % 3; }
+        }
+        step-button := CockpitButton {
+            x <- root.city-review ? 651px : 754px;
+            y: 24px; width: 92px; label: "单步";
+            available <- !root.running && !root.replay-ended;
+            action => { root.step-replay(); }
+        }
+        if root.city-review: city-previous-event := CockpitButton {
+            x: 750px; y: 24px; width: 96px; label: "上一事件";
+            available <- root.ticks > 0;
+            action => { root.previous-city-event(); }
+        }
+        if root.city-review: city-event-button := CockpitButton {
+            x: 853px; y: 24px; width: 91px; label: "下一事件";
+            action => { root.next-city-event(); }
+        }
+        if root.scenario == 1: density-button := CockpitButton {
+            x: 950px; y: 24px; width: 90px; active <- root.density > 0;
+            label <- root.density == 0 ? "密集车流" : root.density == 192 ? "城市路口" : root.density + " 辆";
+            action => { root.set-density(root.density == 0 ? 48 : root.density == 48 ? 96 : root.density == 96 ? 192 : 0); }
+        }
+        if root.scenario == 0: markings-button := CockpitButton {
+            x: 857px; y: 24px; width: 178px;
+            label <- root.markings-visible ? "模拟车道线丢失" : "恢复模拟车道线";
+            action => { root.set-markings(!root.markings-visible); }
+        }
+        if root.scenario == 2: park-view-button := CockpitButton {
+            x: 857px; y: 24px; width: 178px;
+            label <- root.dual-parking ? "仅后视" : "恢复双视口";
+            action => { root.dual-parking = !root.dual-parking; }
+        }
+        Rectangle {
+            x: 1052px; y: 28px; width: 156px; height: 34px; border-radius: 17px;
+            background: #e5eee8; border-width: 1px; border-color: #d4e3da;
+            Rectangle {
+                x: 12px; y: 13px; width: 8px; height: 8px; border-radius: 4px;
+                background <- root.running ? #328a68 : #a77c48;
+            }
+            Text {
+                x: 28px; width: 119px; height: 34px; vertical-alignment: center;
+                text <- root.running ? "模拟运行中" : "模拟已暂停";
+                color: #456c5c; font-size: 13px; font-weight: 620;
+            }
         }
     }
 
@@ -215,14 +801,15 @@ export component DrivingSimulator inherits Window {
         x: 32px; y: 86px; width: 1176px; height: 552px;
         border-radius: 28px; clip: true; background: #d8e5df; border-width: 1px; border-color: #cfddd5;
         viewport := SceneView3D {
-            x: 1px; y: 1px; width: 1174px; height: 550px;
-            model <- Scene3D.combine(Scene3D.combine(root.environment, root.cameras), Scene3D.combine(root.traffic, root.guidance));
+            x: 1px; y: 1px; width <- root.scenario == 2 && root.dual-parking ? 587px : 1174px; height: 550px;
+            model <- root.displayed-model;
             camera <- root.camera-name;
             lights <- root.lighting;
             ambient-color: #edf8ee;
             ambient-intensity: 0.48;
             environment: @environment-url("assets/studio.hdr");
             environment-intensity: 0.54;
+            scene-exposure <- root.dusk ? 0.48 : 1.0;
             environment-yaw: 28;
             shadows: true;
             shadow-distance: 48;
@@ -234,185 +821,455 @@ export component DrivingSimulator inherits Window {
             multisample-count: 4;
             cache-rendering: true;
         }
-        Rectangle {
-            x: 1px; y: 1px; width: 1174px; height: 112px;
-            background: @linear-gradient(180deg, #e7f0e9cc 0%, #e7f0e900 100%);
+        if root.scenario == 2 && root.dual-parking: parking-top := SceneView3D {
+            x: 588px; y: 1px; width: 587px; height: 550px;
+            model <- root.displayed-model;
+            camera: "park-top";
+            lights <- root.lighting;
+            ambient-color: #edf8ee;
+            ambient-intensity: 0.48;
+            environment: @environment-url("assets/studio.hdr");
+            environment-intensity: 0.54;
+            environment-yaw: 28;
+            scene-exposure <- root.dusk ? 0.48 : 1.0;
+            shadows: true;
+            shadow-distance: 32;
+            shadow-cascades: 2;
+            scene-background: #d3e3dd;
+            multisample-count: 4;
+            cache-rendering: true;
         }
-        Rectangle {
-            x: 1px; y: 473px; width: 1174px; height: 78px;
-            background: @linear-gradient(0deg, #d7e5dbd9 0%, #d7e5db00 100%);
-        }
-        Rectangle {
-            x: 1px; y: 1px; width: 274px; height: 550px;
-            background: @linear-gradient(90deg, #e0ebe4d9 0%, #e0ebe400 100%);
-        }
-        scene-input := TouchArea {
+
+        if root.scenario == 2: Rectangle {
             x: 1px; y: 1px; width: 1174px; height: 550px;
-            pointer-event(event) => {
-                if event.kind == PointerEventKind.down {
-                    root.pointer-x = event.x;
-                    root.pointer-y = event.y;
-                    root.view-pressed = true;
-                    root.dragging = false;
+            if root.dual-parking: Rectangle {
+                x: 586px; width: 2px; height: 550px; background: #c3d5cd;
+            }
+            Rectangle {
+                x: 20px; y: 20px; width: 132px; height: 38px;
+                border-radius: 12px; background: #edf6f1ed;
+                Text { x: 13px; height: 38px; vertical-alignment: center; text: "后视模拟画面"; color: #193d33; font-size: 14px; }
+            }
+            if root.dual-parking: Rectangle {
+                x: 607px; y: 20px; width: 124px; height: 38px;
+                border-radius: 12px; background: #edf6f1ed;
+                Text { x: 13px; height: 38px; vertical-alignment: center; text: "俯视模拟画面"; color: #193d33; font-size: 14px; }
+            }
+            Rectangle {
+                x: 20px; y: 418px; width: 322px; height: 108px;
+                border-radius: 14px; background: #eaf3eff7;
+                parking-status := Text {
+                    x: 16px; y: 12px;
+                    text <- worlds.parking-obstacle ? "行人经过 · 暂停倒车"
+                        : root.gear == "R" ? "R · 倒车演示" : "P · 模拟泊车完成";
+                    color <- worlds.parking-obstacle ? #9b372b : #183b32;
+                    font-size: 15px; font-weight: 670;
                 }
-                if event.kind == PointerEventKind.move && root.view-pressed && root.view-mode == 2 {
-                    let dx = (event.x - root.pointer-x) / 1px;
-                    let dy = (event.y - root.pointer-y) / 1px;
-                    if root.dragging || Math.abs(dx) + Math.abs(dy) > 4 {
-                        root.orbit-azimuth -= dx * 0.011;
-                        root.orbit-elevation = Math.clamp(root.orbit-elevation + dy * 0.008, 0.20, 1.30);
+                Rectangle { x: 16px; y: 41px; width: 290px; height: 1px; background: #d1e3d8; }
+                parking-left-distance := Text {
+                    x: 16px; y: 51px; width: 82px; height: 21px; color: #31594e; font-size: 12px;
+                    text <- "左侧 " + Math.round(worlds.parking-left-gap * 10) / 10.0 + " m";
+                }
+                parking-distance := Text {
+                    x: 105px; y: 51px; width: 112px; height: 21px; color: #31594e; font-size: 12px;
+                    text <- "后方距离 " + Math.round(worlds.parking-gap * 10) / 10.0 + " m";
+                }
+                parking-right-distance := Text {
+                    x: 230px; y: 51px; width: 76px; height: 21px; color: #31594e; font-size: 12px;
+                    text <- "右侧 " + Math.round(worlds.parking-right-gap * 10) / 10.0 + " m";
+                }
+                parking-left-meter := ParkingClearance {
+                    x: 16px; y: 78px; width: 82px;
+                    distance <- worlds.parking-left-gap;
+                }
+                parking-rear-meter := ParkingClearance {
+                    x: 105px; y: 78px; width: 112px;
+                    range-limit: 5.0; caution: 2.6; close: 1.0;
+                    distance <- worlds.parking-gap;
+                }
+                parking-right-meter := ParkingClearance {
+                    x: 230px; y: 78px; width: 76px;
+                    distance <- worlds.parking-right-gap;
+                }
+            }
+        }
+
+        if root.scenario != 2: Rectangle {
+            width: 1176px; height: 552px;
+            scene-input := TouchArea {
+                x: 1px; y: 1px; width: 1174px; height: 550px;
+                pointer-event(event) => {
+                    if event.kind == PointerEventKind.down {
                         root.pointer-x = event.x;
                         root.pointer-y = event.y;
-                        root.dragging = true;
+                        root.view-pressed = true;
+                        root.dragging = false;
+                    }
+                    if event.kind == PointerEventKind.move && root.view-pressed && root.view-mode == 2 {
+                        let dx = (event.x - root.pointer-x) / 1px;
+                        let dy = (event.y - root.pointer-y) / 1px;
+                        if root.dragging || Math.abs(dx) + Math.abs(dy) > 4 {
+                            root.orbit-azimuth -= dx * 0.011;
+                            root.orbit-elevation = Math.clamp(root.orbit-elevation + dy * 0.008, 0.20, 1.30);
+                            root.pointer-x = event.x;
+                            root.pointer-y = event.y;
+                            root.dragging = true;
+                        }
+                    }
+                    if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
+                        if event.kind == PointerEventKind.up && root.view-pressed && event.inside && !root.dragging {
+                            if root.scenario == 0 {
+                                root.selected = viewport.pick(Point2D.new(event.x, event.y));
+                            } else if root.city-review {
+                                let hit = viewport.pick(Point2D.new(event.x, event.y));
+                                if hit != "" { root.selected = hit; }
+                            }
+                        }
+                        root.view-pressed = false;
                     }
                 }
-                if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
-                    if event.kind == PointerEventKind.up && root.view-pressed && event.inside && !root.dragging {
-                        root.selected = viewport.pick(Point2D.new(event.x, event.y));
+                scroll-event(event) => {
+                    if root.view-mode == 2 {
+                        root.orbit-distance = Math.clamp(root.orbit-distance + event.y / 100px, 9, 52);
                     }
-                    root.view-pressed = false;
+                    root.view-mode == 2 ? accept : reject
                 }
             }
-            scroll-event(event) => {
-                if root.view-mode == 2 {
-                    root.orbit-distance = Math.clamp(root.orbit-distance + event.y / 100px, 9, 52);
-                }
-                root.view-mode == 2 ? accept : reject
-            }
-        }
 
-        Text { x: 28px; y: 31px; text: "当前车速"; font-size: 14px; font-weight: 660; color: #426459; }
-        Text { x: 24px; y: 49px; text <- "" + root.speed; font-size: 86px; font-weight: 720; color: #142e26; }
-        Text { x: 135px; y: 116px; text: "km/h"; font-size: 15px; font-weight: 600; color: #426459; }
-        Rectangle {
-            x: 29px; y: 155px; width: 42px; height: 42px; border-radius: 21px;
-            background: #f9fbf6; border-width: 2px; border-color: #c4675a;
-            Text {
-                width: 42px; height: 42px; text: "80"; font-size: 17px; font-weight: 720;
-                color: #273b32; horizontal-alignment: center; vertical-alignment: center;
-            }
-        }
-        Text {
-            x: 84px; y: 155px; height: 42px; text: "限速";
-            font-size: 13px; color: #426459; vertical-alignment: center;
-        }
-        Rectangle {
-            x: 28px; y: 219px; width: 110px; height: 31px; border-radius: 15px;
-            background: #e8f4eaed; border-width: 1px; border-color: #bad4c6;
-            Text {
-                width: 110px; height: 31px; text <- root.mode-name;
-                font-size: 12px; font-weight: 650; color: #2d5b4a;
-                horizontal-alignment: center; vertical-alignment: center;
-            }
-        }
-
-        Rectangle {
-            x: 895px; y: 22px; width: 253px; height: 52px; border-radius: 16px;
-            background: #f6faf6f5; border-width: 1px; border-color: #c8dbd1;
-        }
-        chase-tab := CockpitButton {
-            x: 900px; y: 27px; width: 77px; height: 42px; active <- root.view-mode == 0;
-            label: "跟车";
-            action => { root.view-mode = 0; }
-        }
-        top-tab := CockpitButton {
-            x: 983px; y: 27px; width: 77px; height: 42px; active <- root.view-mode == 1;
-            label: "俯视";
-            action => { root.view-mode = 1; }
-        }
-        free-tab := CockpitButton {
-            x: 1066px; y: 27px; width: 77px; height: 42px; active <- root.view-mode == 2;
-            label: "自由";
-            action => { root.view-mode = 2; }
-        }
-
-        if root.selected != "" && root.target-point.inside
-            && root.target-point.point.y > 96px && root.target-point.point.y < 460px
-            && root.target-point.point.x > 218px && root.target-point.point.x < 849px: Rectangle {
-            x <- root.target-point.point.x - 48px;
-            y <- root.target-point.point.y - 32px;
-            width: 98px; height: 25px; border-radius: 9px;
-            border-width: 1px; border-color: #8cbfb0; background: #effaf4f6;
-            Text {
-                width: 98px; height: 25px; text <- root.selected-name; font-size: 11px;
-                font-weight: 650; color: #275b4e; horizontal-alignment: center; vertical-alignment: center;
-            }
-            Rectangle { x: 48px; y: 25px; width: 1px; height: 10px; background: #75b8a1; }
-        }
-
-        // A single route and tracking panel.
-        Rectangle {
-            x: 895px; y: 96px; width: 253px; height: 323px; border-radius: 22px;
-            background: #f4faf6f7; border-width: 1px; border-color: #c6dbcf;
             Rectangle {
-                x: 17px; y: 17px; width: 43px; height: 43px; border-radius: 14px; background: #d8ece3;
-                Text {
-                    width: 43px; height: 43px;
-                    text <- root.remaining == 0 ? "•" : root.changing-lane ? (root.target-lane == -1 ? "↖" : "↗") : "↑";
-                    horizontal-alignment: center; vertical-alignment: center; font-size: 27px; font-weight: 670; color: #216854;
+                width: 274px; height: 268px; cache-rendering-hint: true;
+                Rectangle {
+                    x: 16px; y: 20px; width: 258px; height: 244px; border-radius: 20px;
+                    background: #ecf6eff0; border-width: 1px; border-color: #c8dbd1;
+                }
+                Text { x: 28px; y: 31px; text <- root.density > 0 ? "车辆数" : "当前车速"; font-size: 14px; font-weight: 660; color: #426459; }
+                HorizontalLayout {
+                    x: 24px; y: 49px; width: 246px; height: 102px;
+                    alignment: start; spacing: 12px;
+                    cross-axis-alignment: CrossAxisAlignment.baseline;
+                    Text {
+                        text <- "" + (root.density > 0 ? root.density : root.speed); wrap: no-wrap;
+                        font-size: 86px; font-weight: 720; color: #142e26;
+                    }
+                    Text {
+                        text <- root.density > 0 ? "辆" : "km/h"; wrap: no-wrap;
+                        font-size: 15px; font-weight: 600; color: #426459;
+                    }
+                }
+                if root.density == 0: Rectangle {
+                    x: 29px; y: 155px; width: 42px; height: 42px; border-radius: 21px;
+                    background: #f9fbf6; border-width: 2px; border-color: #c4675a;
+                    Text {
+                        width: 42px; height: 42px; text <- root.scenario == 1 ? "30" : "80"; font-size: 17px; font-weight: 720;
+                        color: #273b32; horizontal-alignment: center; vertical-alignment: center;
+                    }
+                }
+                if root.density == 0: Text {
+                    x: 84px; y: 155px; height: 42px; text: "限速";
+                    font-size: 13px; color: #426459; vertical-alignment: center;
+                }
+                Rectangle {
+                    x: 28px; y: 219px; width: 164px; height: 31px; border-radius: 15px;
+                    background <- root.takeover ? #f8dfd6 : #e8f4eaed;
+                    border-width: 1px; border-color <- root.takeover ? #d7a18f : #bad4c6;
+                    assist-status := Text {
+                        width: 164px; height: 31px;
+                        text <- root.density > 0 ? "密集渲染回放"
+                        : root.scenario == 1 ? (worlds.red-light ? "红灯 · 路口演示" : "绿灯 · 路口演示") : root.assist-label;
+                        font-size: 12px; font-weight: 650; color <- root.takeover ? #8c3729 : #2d5b4a;
+                        horizontal-alignment: center; vertical-alignment: center;
+                    }
                 }
             }
-            Text { x: 70px; y: 16px; text: "前方路口"; font-size: 12px; color: #556f64; }
-            Text {
-                x: 69px; y: 34px; text <- "" + root.remaining + " m";
-                font-size: 23px; font-weight: 725; color: #213b31;
-            }
-            Text { x: 18px; y: 78px; text <- root.remaining == 0 ? "到达模拟路口" : "临江路"; font-size: 20px; font-weight: 710; color: #213b31; }
-            Text { x: 19px; y: 105px; text <- root.scene-action; font-size: 13px; color: #526f62; }
-            Rectangle { x: 17px; y: 135px; width: 219px; height: 1px; background: #d1e3d8; }
-            Text { x: 18px; y: 154px; text: "车辆跟踪"; font-size: 13px; font-weight: 640; color: #456a5b; }
-            Text {
-                x: 151px; y: 155px; width: 85px; text: "监测到 3 辆";
-                font-size: 11px; color: #4e7765; horizontal-alignment: right;
-            }
-            Text { x: 18px; y: 180px; text <- root.selected-name; font-size: 21px; font-weight: 720; color: #203d32; }
-            Text {
-                x: 19px; y: 210px; font-size: 13px; color: #566f63;
-                text <- root.selected == "left" ? "左侧车道"
-                    : root.selected == "right" ? "右侧车道"
-                    : root.selected == "lead" ? "同向跟踪目标"
-                    : root.selected == "ego" ? "模拟车辆" : "点选场景中的车辆";
-            }
-            lane-button := CockpitButton {
-                x: 17px; y: 263px; width: 219px; height: 42px;
-                label <- root.changing-lane ? "变道中" : root.target-lane == 0 ? "模拟向左变道" : "模拟返回中间车道";
-                available <- root.mode == 2 && !root.changing-lane && root.remaining > 0;
-                action => {
-                    root.target-lane = root.target-lane == 0 ? -1 : 0;
-                    root.running = true;
-                }
-            }
-        }
 
-        Rectangle { x: 30px; y: 513px; width: 15px; height: 3px; border-radius: 2px; background: #21866b; }
-        Text { x: 51px; y: 504px; text: "规划轨迹"; font-size: 13px; font-weight: 590; color: #395c4d; }
-        if root.view-mode == 2: camera-reset := CockpitButton {
-            x: 1035px; y: 486px; width: 108px; height: 42px;
-            label: "复位视角";
-            action => { root.reset-camera(); }
-        }
-        Text {
-            x: 767px; y: 501px; width <- root.view-mode == 2 ? 248px : 375px;
-            text <- root.view-mode == 2 ? "拖动旋转 · 滚轮缩放" : "点选车辆查看目标";
-            font-size: 13px; color: #385e4d; horizontal-alignment: right;
+            if root.density == 0: DrivingCameraTabs {
+                x: 895px; y: 22px;
+                view-mode <- root.view-mode;
+                select-view(next) => { root.view-mode = next; }
+            }
+
+            if root.scenario == 0 && !root.recorded-mode && root.selected != "" && root.target-point.inside
+                && root.target-point.point.y > 96px && root.target-point.point.y < 460px
+                && root.target-point.point.x > 218px && root.target-point.point.x < 849px: Rectangle {
+                x <- root.target-point.point.x - 48px;
+                y <- root.target-point.point.y - 32px;
+                width: 98px; height: 25px; border-radius: 9px;
+                border-width: 1px; border-color: #8cbfb0; background: #effaf4f6;
+                Text {
+                    width: 98px; height: 25px; text <- root.selected-name; font-size: 11px;
+                    font-weight: 650; color: #275b4e; horizontal-alignment: center; vertical-alignment: center;
+                }
+                Rectangle { x: 48px; y: 25px; width: 1px; height: 10px; background: #75b8a1; }
+            }
+
+            if root.city-review && root.city-target-selected && worlds.city-target-visible
+                && root.city-target-point.inside && root.city-target-point.point.x > 222px
+                && root.city-target-point.point.x < 863px && root.city-target-point.point.y > 90px
+                && root.city-target-point.point.y < 432px: city-target-tag := Rectangle {
+                x <- root.city-target-point.point.x - 43px;
+                y <- root.city-target-point.point.y - 28px;
+                width: 86px; height: 24px; border-radius: 8px;
+                background: #fff2de; border-width: 1px; border-color: #d7ae7f;
+                Text {
+                    width: 86px; height: 24px; text: "C-01";
+                    color: #794c26; font-size: 12px; font-weight: 650;
+                    horizontal-alignment: center; vertical-alignment: center;
+                }
+            }
+
+            if root.city-review && root.city-target-selected && !worlds.city-target-visible
+                && root.city-last-point.inside && root.city-last-point.point.x > 244px
+                && root.city-last-point.point.x < 826px && root.city-last-point.point.y > 90px
+                && root.city-last-point.point.y < 432px: city-last-seen-tag := Rectangle {
+                x <- 1px + root.city-last-point.point.x - 70px;
+                y <- 1px + root.city-last-point.point.y - 28px;
+                width: 140px; height: 24px; border-radius: 8px;
+                background: #f1ede5; border-width: 1px; border-color: #ad977c;
+                city-last-seen-caption := Text {
+                    width: 140px; height: 24px; text: "C-01 · 上次位置";
+                    color: #654d34; font-size: 12px; font-weight: 650;
+                    horizontal-alignment: center; vertical-alignment: center;
+                }
+            }
+
+            if root.city-review: Rectangle {
+                x: 895px; y: 96px; width: 253px; height: 338px;
+                // Reuse the card artwork as signal, distance and tracking update.
+                Rectangle {
+                    width: 253px; height: 338px; border-radius: 22px;
+                    background: #f4faf6f7; border-width: 1px; border-color: #c6dbcf;
+                    cache-rendering-hint: true;
+                    Text { x: 19px; y: 19px; text: "下一动作"; font-size: 12px; color: #556f64; }
+                    Text { x: 18px; y: 43px; text: "直行通过·滨江路口"; font-size: 19px; font-weight: 720; color: #213b31; }
+                    Rectangle { x: 18px; y: 107px; width: 216px; height: 1px; background: #d1e3d8; }
+                    Text { x: 19px; y: 120px; text: "推荐车道"; font-size: 13px; color: #526f62; }
+                    Rectangle {
+                        x: 20px; y: 147px; width: 66px; height: 42px; border-radius: 10px; background: #e2ebe6;
+                        left-lane-glyph := LaneDirectionGlyph {
+                            outline: "M16 21 V14 Q16 8 10 8 H4 M9 3 L4 8 L9 13";
+                            description: "左转";
+                        }
+                    }
+                    Rectangle {
+                        x: 94px; y: 147px; width: 66px; height: 42px; border-radius: 10px; background: #cbeade;
+                        straight-lane-glyph := LaneDirectionGlyph {
+                            outline: "M12 21 V4 M6 10 L12 4 L18 10";
+                            tint: #216854;
+                            description: "推荐车道，直行";
+                        }
+                    }
+                    Rectangle {
+                        x: 168px; y: 147px; width: 66px; height: 42px; border-radius: 10px; background: #e2ebe6;
+                        right-lane-glyph := LaneDirectionGlyph {
+                            outline: "M8 21 V14 Q8 8 14 8 H20 M15 3 L20 8 L15 13";
+                            description: "右转";
+                        }
+                    }
+                    Rectangle { x: 18px; y: 242px; width: 216px; height: 1px; background: #d1e3d8; }
+                }
+                Text {
+                    x: 19px; y: 75px; text <- root.city-past-stop-line ? "已过停止线"
+                        : "距停止线 " + root.city-stop-distance + " m";
+                    font-size: 13px; color: #526f62;
+                }
+                city-signal := Text {
+                    x: 19px; y: 211px; text <- worlds.red-light ? "红灯 · 等待" : "绿灯 · 通过路口";
+                    font-size: 16px; font-weight: 680; color <- worlds.red-light ? #9e4032 : #236c52;
+                }
+                city-target-status := Text {
+                    x: 19px; y: 255px; text <- "C-01 · " + root.city-tracking-label;
+                    font-size: 14px; font-weight: 660; color: #794c26;
+                }
+                city-target-distance := Text {
+                    x: 19px; y: 279px; font-size: 12px; color: #526f62;
+                    text <- worlds.city-target-visible ? "前方 " + root.city-target-range + " m" : "距离暂不可用";
+                }
+                if root.city-report-age-ticks > 0: city-observation-history := Rectangle {
+                    x: 18px; y: 299px; width: 116px; height: 34px; border-radius: 7px;
+                    background: #f2e7d8;
+                    city-last-observed-range := Text {
+                        x: 7px; y: 2px; width: 102px; height: 15px;
+                        vertical-alignment: center; font-size: 11px; font-weight: 650; color: #684a31;
+                        text <- "上次前方 " + root.city-observed-range + " m";
+                    }
+                    city-observation-age := Text {
+                        x: 7px; y: 17px; width: 102px; height: 15px;
+                        vertical-alignment: center; font-size: 11px; color: #684a31;
+                        text <- root.city-timecode(root.city-report-age-ticks) + " 前";
+                    }
+                }
+                city-focus-target := CockpitButton {
+                    x: 147px; y: 274px; width: 90px; height: 44px; label: "选中目标";
+                    active <- root.city-target-selected;
+                    action => { root.selected = "city-neighbor"; }
+                }
+            }
+
+            if root.city-review: Rectangle {
+                x: 244px; y: 443px; width: 627px; height: 92px; border-radius: 16px;
+                background: #f4faf6f7; border-width: 1px; border-color: #c6dbcf;
+                city-replay-chapter := Text {
+                    x: 12px; y: 8px; width: 215px;
+                    text <- "事件回放 · " + (root.city-event-index < 0 ? "接近路口" : root.city-event-marker.label);
+                    color: #31594e; font-size: 13px; font-weight: 650;
+                }
+                Text {
+                    x: 220px; y: 8px; width: 198px; height: 18px;
+                    text: "Ctrl+J/K/L · 上一/播放/下一";
+                    horizontal-alignment: center; color: #526f62; font-size: 11px;
+                }
+                city-replay-frame := Text {
+                    x: 425px; y: 8px; width: 190px; height: 19px; horizontal-alignment: right;
+                    text <- root.city-timecode(root.ticks) + " / " + root.city-end-timecode;
+                    color: #31594e; font-size: 13px;
+                }
+                CityReplayScale {
+                    x: 10px; y: 26px;
+                    track-width <- root.city-timeline-width;
+                    events <- root.city-events;
+                    end-tick <- root.replay-end;
+                    occluded-from <- worlds.occlusion-tick;
+                    occluded-until <- worlds.reacquired-tick;
+                }
+                city-timeline := Slider {
+                    x: 10px; y: 24px; height: 24px;
+                    width <- root.city-timeline-width;
+                    layout-direction: left-to-right;
+                    minimum: 0; maximum <- root.replay-end; step: 1;
+                    accessible-name: "城市路口回放进度";
+                    value <- root.ticks;
+                    changed(value) => { root.seek-city(Math.round(value)); }
+                }
+                CityReplayMarkers {
+                    y: 48px;
+                    events <- root.city-events;
+                    seek(tick) => { root.seek-city(tick); }
+                }
+                if root.city-event-index >= 0: city-marker-indicator := Rectangle {
+                    x <- 45px + root.city-event-index * 102px;
+                    y: 79px; width: 28px; height: 3px; border-radius: 1.5px;
+                    background: #328a68;
+                }
+            }
+
+            if root.recorded-mode: Rectangle {
+                x: 895px; y: 96px; width: 253px; height: 136px; border-radius: 22px;
+                background: #f4faf6f7; border-width: 1px; border-color: #c6dbcf;
+                Text {
+                    x: 18px; y: 16px; width: 210px; height: 24px;
+                    text <- root.selected-name; font-size: 21px; font-weight: 720; color: #203d32;
+                }
+                Text {
+                    x: 18px; y: 48px; text <- "录制目标 " + root.tracked-vehicle-count + " 辆";
+                    font-size: 13px; color: #526f62;
+                }
+                recording-timeline := Slider {
+                    x: 18px; y: 88px; width: 217px;
+                    minimum: 0; maximum <- root.replay-end; step: 1;
+                    accessible-name: "录制回放进度";
+                    value <- root.ticks;
+                    changed(value) => { root.seek-recording(Math.round(value)); }
+                }
+            }
+            if root.scenario == 0 && !root.recorded-mode: Rectangle {
+                x: 895px; y: 96px; width: 253px; height: 323px; border-radius: 22px;
+                background: #f4faf6f7; border-width: 1px; border-color: #c6dbcf;
+                Rectangle {
+                    x: 17px; y: 17px; width: 43px; height: 43px; border-radius: 14px; background: #d8ece3;
+                    Text {
+                        width: 43px; height: 43px;
+                        text <- root.takeover ? "!" : root.remaining == 0 ? "•"
+                            : root.lane-state == "executing" ? (root.target-lane == -1 ? "↖" : "↗") : "↑";
+                        horizontal-alignment: center; vertical-alignment: center; font-size: 27px; font-weight: 670; color <- root.takeover ? #9a382b : #216854;
+                    }
+                }
+                Text { x: 70px; y: 16px; text: "前方路口"; font-size: 12px; color: #556f64; }
+                Text {
+                    x: 69px; y: 34px; text <- "" + root.remaining + " m";
+                    font-size: 23px; font-weight: 725; color: #213b31;
+                }
+                Text { x: 18px; y: 78px; text <- root.remaining == 0 ? "到达模拟路口" : "临江路"; font-size: 20px; font-weight: 710; color: #213b31; }
+                lane-status := Text {
+                    x: 19px; y: 105px; text <- root.scene-action; font-size: 13px;
+                    color <- root.takeover || root.lane-state == "aborted" ? #9a382b : root.lane-requested ? #875019 : #526f62;
+                }
+                Rectangle { x: 17px; y: 135px; width: 219px; height: 1px; background: #d1e3d8; }
+                Text { x: 18px; y: 154px; text: "车辆跟踪"; font-size: 13px; font-weight: 640; color: #456a5b; }
+                Text {
+                    x: 151px; y: 155px; width: 85px;
+                    text <- "监测到 " + root.tracked-vehicle-count + " 辆";
+                    font-size: 11px; color: #4e7765; horizontal-alignment: right;
+                }
+                Text { x: 18px; y: 180px; text <- root.selected-name; font-size: 21px; font-weight: 720; color: #203d32; }
+                Text {
+                    x: 19px; y: 210px; font-size: 13px; color: #566f63;
+                    text <- root.selected == "passing" ? "左侧车道 · 超车中"
+                        : root.selected == "left" ? "左侧车道"
+                        : root.selected == "right" ? "右侧车道"
+                        : root.selected == "lead" ? "同向跟踪目标"
+                        : root.selected == "ego" ? "模拟车辆" : "点选场景中的车辆";
+                }
+                if root.has-target-range: target-range := Text {
+                    x: 19px; y: 234px; font-size: 12px; font-weight: 610; color: #346d59;
+                    text <- (root.target-z <= 4.0 ? "前方 " : "后方 ")
+                        + Math.round(Math.abs(root.target-z - 4.0)) + " m";
+                }
+                lane-button := CockpitButton {
+                    x: 17px; y: 263px; width: 219px; height: 42px;
+                    active <- root.takeover || root.lane-requested;
+                    label <- root.takeover ? "确认接管" : root.lane-requested ? "取消变道请求"
+                        : root.changing-lane ? "变道中" : root.target-lane == 0 ? "模拟向左变道" : "模拟返回中间车道";
+                    available <- root.takeover || (root.mode == 2 && root.markings-visible && !root.changing-lane && root.remaining > 0);
+                    action => { root.request-lane-change(); }
+                }
+            }
+
+            if root.density == 0 && (root.scenario == 1 || (root.mode != 0 && root.markings-visible && !root.takeover)): Rectangle {
+                Rectangle {
+                    x: 20px; y: 498px; width: 120px; height: 31px; border-radius: 10px;
+                    background: #edf6f1ed;
+                }
+                Rectangle { x: 30px; y: 513px; width: 15px; height: 3px; border-radius: 2px; background: #21866b; }
+                Text {
+                    x: 51px; y: 504px; text <- root.scenario == 1 ? "推荐车道" : "规划轨迹";
+                    font-size: 13px; font-weight: 590; color: #395c4d;
+                }
+            }
+            if root.view-mode == 2: camera-reset := CockpitButton {
+                x: 1035px; y: 486px; width: 108px; height: 42px;
+                label: "复位视角";
+                action => { root.reset-camera(); }
+            }
+            if root.density == 0 && (root.view-mode == 2 || root.scenario == 0): Rectangle {
+                x <- root.view-mode == 2 ? 843px : 971px;
+                y: 493px; width: 172px; height: 32px; border-radius: 10px;
+                background: #edf6f1ed;
+                Text {
+                    width: 172px; height: 32px; font-size: 13px; color: #385e4d;
+                    text <- root.view-mode == 2 ? "拖动旋转 · 滚轮缩放" : "点选车辆查看目标";
+                    horizontal-alignment: center; vertical-alignment: center;
+                }
+            }
         }
     }
 
     // Mode and playback controls sit outside the 3D scene.
     Rectangle {
         x: 32px; y: 656px; width: 1176px; height: 55px; border-radius: 16px; background: #e6eee8;
-        Text { x: 16px; height: 55px; text: "驾驶模式"; font-size: 13px; color: #526d60; vertical-alignment: center; }
-        pilot-mode := CockpitButton {
-            x: 96px; y: 6px; width: 104px; active <- root.mode == 2; label: "领航辅助";
-            action => { root.mode = 2; }
-        }
-        lane-mode := CockpitButton {
-            x: 208px; y: 6px; width: 104px; active <- root.mode == 1; label: "车道保持";
-            action => { root.mode = 1; }
-        }
-        manual-mode := CockpitButton {
-            x: 320px; y: 6px; width: 104px; active <- root.mode == 0; label: "手动视图";
-            action => { root.mode = 0; }
+        // Keep playback and reset feedback independent of the mode strip.
+        if !root.recorded-mode: DrivingModeStrip {
+            mode <- root.mode;
+            scenario <- root.scenario;
+            takeover <- root.takeover;
+            dusk <- root.dusk;
+            select-mode(next) => {
+                if next == 0 && root.takeover { root.acknowledge-takeover(); }
+                if next != 2 { root.lane-requested = false; }
+                root.mode = next;
+                root.assist-engaged = next != 0 && root.running && root.markings-visible;
+            }
+            select-scenario(next) => { root.set-scenario(next); }
+            toggle-appearance => { root.dusk = !root.dusk; }
         }
         reset-button := CockpitButton {
             x: 916px; y: 6px; width: 94px; label: "重置";
@@ -420,11 +1277,10 @@ export component DrivingSimulator inherits Window {
         }
         play-button := CockpitButton {
             x: 1018px; y: 6px; width: 151px; featured: true;
-            label <- root.running ? "暂停演示" : root.remaining == 0 ? "重新演示" : "开始演示";
-            action => {
-                if root.remaining == 0 { root.reset(); }
-                root.running = !root.running;
-            }
+            label <- root.running ? "暂停演示" : root.scenario == 2
+                ? (root.gear == "P" ? "重新倒车" : "开始倒车")
+                : root.replay-ended ? "重新演示" : "开始演示";
+            action => { root.toggle-replay(); }
         }
     }
 }

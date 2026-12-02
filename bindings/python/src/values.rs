@@ -2553,7 +2553,10 @@ macro_rules! bridge_values {
                 HostValue::Image(value) => convert!(Image(value.into())),
                 // The combo projection is renderer data and has no public ValueType.
                 HostValue::ComboModel(_) => Err(PyTypeError::new_err("invalid public XRack combo projection")),
-                HostValue::SceneLights(_)
+                HostValue::CanvasPaint(_) | HostValue::CanvasDashPattern(_) | HostValue::SceneLights(_)
+                | HostValue::SpatialMaterial(_)
+                | HostValue::SpatialGeometry(_)
+                | HostValue::SpatialMaterialSlots(_)
                 | HostValue::SceneEnvironment(_)
                 | HostValue::SceneCubemap(_)
                 | HostValue::SceneSky(_)

@@ -3,7 +3,7 @@ use crate::{
 };
 use std::{
     cell::RefCell,
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     fmt,
     rc::{Rc, Weak},
 };
@@ -11,26 +11,135 @@ use std::{
 #[derive(Clone, Debug)]
 pub struct RecordValue {
     name: Rc<str>,
-    fields: Rc<BTreeMap<String, Value>>,
+    fields: Rc<RecordFields>,
+}
+
+#[derive(Clone, Debug)]
+struct RecordFields {
+    // Spread updates usually replace values within the same schema. Share
+    // the sorted names so a write to a shared record only copies its values.
+    names: Rc<Vec<FieldName>>,
+    values: Vec<Value>,
+}
+
+#[derive(Clone, Debug)]
+struct FieldName {
+    text: String,
+    prefix: u64,
+}
+
+impl FieldName {
+    fn new(text: String) -> Self {
+        let prefix = field_prefix(&text);
+        Self { text, prefix }
+    }
+}
+
+// Zero-pad the first eight bytes in lexical order. Resolve equal prefixes
+// using the full name, including names with shared prefixes or zero bytes.
+#[inline]
+fn field_prefix(name: &str) -> u64 {
+    let bytes = name.as_bytes();
+    let size = bytes.len().min(8);
+    let mut prefix = [0; 8];
+    prefix[..size].copy_from_slice(&bytes[..size]);
+    u64::from_be_bytes(prefix)
+}
+
+impl RecordFields {
+    fn locate(&self, name: &str, prefix: u64) -> Result<usize, usize> {
+        self.names.binary_search_by(|field| {
+            field
+                .prefix
+                .cmp(&prefix)
+                .then_with(|| field.text.as_str().cmp(name))
+        })
+    }
+}
+
+// Ordered column positions for repeated projections of a record. The weak
+// schema identity does not keep the record alive and prevents pointer reuse.
+struct RecordColumnSlots<const N: usize> {
+    schema: Weak<Vec<FieldName>>,
+    slots: Rc<[usize; N]>,
+}
+
+pub(crate) struct RecordColumns<const N: usize> {
+    names: [&'static str; N],
+    entries: RefCell<VecDeque<RecordColumnSlots<N>>>,
+}
+
+impl<const N: usize> RecordColumns<N> {
+    pub(crate) const fn new(names: [&'static str; N]) -> Self {
+        Self {
+            names,
+            entries: RefCell::new(VecDeque::new()),
+        }
+    }
+
+    pub(crate) fn select(&self, record: &RecordValue) -> Rc<[usize; N]> {
+        let schema = &record.fields.names;
+        if let Some(entry) = self
+            .entries
+            .borrow()
+            .iter()
+            .find(|entry| std::ptr::eq(entry.schema.as_ptr(), Rc::as_ptr(schema)))
+        {
+            return entry.slots.clone();
+        }
+        debug_assert!(self.names.windows(2).all(|pair| pair[0] < pair[1]));
+        let mut slots = [usize::MAX; N];
+        let mut fields = schema.iter().enumerate().peekable();
+        for (name, slot) in self.names.iter().zip(&mut slots) {
+            if fields.peek().is_none() {
+                break;
+            }
+            while let Some((index, field)) =
+                fields.next_if(|(_, field)| field.text.as_str() <= *name)
+            {
+                if field.text.as_str() == *name {
+                    *slot = index;
+                    break;
+                }
+            }
+        }
+        let slots = Rc::new(slots);
+        let mut entries = self.entries.borrow_mut();
+        entries.retain(|entry| entry.schema.strong_count() != 0);
+        entries.truncate(7);
+        entries.push_front(RecordColumnSlots {
+            schema: Rc::downgrade(schema),
+            slots: slots.clone(),
+        });
+        slots
+    }
 }
 
 impl PartialEq for RecordValue {
     fn eq(&self, other: &Self) -> bool {
         self.name == other.name
-            && self.fields.len() == other.fields.len()
-            && self.fields.iter().zip(other.fields.iter()).all(
-                |((left_name, left), (right_name, right))| {
+            && self.fields.values.len() == other.fields.values.len()
+            && self
+                .fields()
+                .zip(other.fields())
+                .all(|((left_name, left), (right_name, right))| {
                     left_name == right_name && left.eq_with_image_assets(right)
-                },
-            )
+                })
     }
 }
 
 impl RecordValue {
     pub fn new(name: impl Into<Rc<str>>, fields: BTreeMap<String, Value>) -> Self {
+        let (names, values) = fields
+            .into_iter()
+            .map(|(text, value)| (FieldName::new(text), value))
+            .unzip();
         Self {
             name: name.into(),
-            fields: Rc::new(fields),
+            fields: Rc::new(RecordFields {
+                names: Rc::new(names),
+                values,
+            }),
         }
     }
 
@@ -38,14 +147,22 @@ impl RecordValue {
         &self.name
     }
 
+    #[inline]
     pub fn field(&self, name: &str) -> Option<&Value> {
-        self.fields.get(name)
+        let index = self.fields.locate(name, field_prefix(name)).ok()?;
+        self.fields.values.get(index)
+    }
+
+    pub(crate) fn field_at(&self, index: usize) -> Option<&Value> {
+        self.fields.values.get(index)
     }
 
     pub fn fields(&self) -> impl ExactSizeIterator<Item = (&str, &Value)> {
         self.fields
+            .names
             .iter()
-            .map(|(name, value)| (name.as_str(), value))
+            .map(|name| name.text.as_str())
+            .zip(&self.fields.values)
     }
 
     pub fn field_path(&self, path: &[String]) -> Option<&Value> {
@@ -60,10 +177,36 @@ impl RecordValue {
         }
     }
 
+    /// Apply top-level DSL record overrides without reinserting unchanged fields.
+    #[doc(hidden)]
+    pub fn with_overrides<'a>(mut self, overrides: Vec<(&'a str, Value)>) -> Self {
+        if !overrides.is_empty() {
+            let fields = Rc::make_mut(&mut self.fields);
+            for (name, value) in overrides {
+                let prefix = field_prefix(name);
+                match fields.locate(name, prefix) {
+                    Ok(index) => fields.values[index] = value,
+                    Err(index) => {
+                        Rc::make_mut(&mut fields.names).insert(
+                            index,
+                            FieldName {
+                                text: name.to_owned(),
+                                prefix,
+                            },
+                        );
+                        fields.values.insert(index, value);
+                    }
+                }
+            }
+        }
+        self
+    }
+
     pub fn with_field(&self, path: &[String], value: Value) -> Option<Self> {
         let (name, rest) = path.split_first()?;
+        let index = self.fields.locate(name, field_prefix(name)).ok()?;
         let mut record = self.clone();
-        let target = Rc::make_mut(&mut record.fields).get_mut(name)?;
+        let target = Rc::make_mut(&mut record.fields).values.get_mut(index)?;
         if rest.is_empty() {
             *target = value;
         } else if let Value::Record(nested) = target {
@@ -112,11 +255,11 @@ impl TableRowPatch<RecordValue> {
         if Rc::ptr_eq(&before.fields, &after.fields) {
             return;
         }
-        for (name, before) in before.fields.iter() {
+        for (name, before) in before.fields() {
             let Some(after) = after.field(name) else {
                 continue;
             };
-            path.push(name.clone());
+            path.push(name.to_owned());
             if let (Value::Record(before), Value::Record(after)) = (before, after)
                 && !atomic(before.name())
             {
@@ -337,5 +480,77 @@ impl fmt::Debug for RecordList {
             .debug_struct("RecordList")
             .field("name", &self.name)
             .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn indexed_columns_follow_the_field_names_even_when_a_record_shape_changes() {
+        let columns = RecordColumns::new(["color", "x", "z"]);
+        let original = RecordValue::new(
+            "Object",
+            BTreeMap::from([("x".into(), Value::Int(1)), ("z".into(), Value::Int(3))]),
+        );
+        let indexed = columns.select(&original);
+        assert_eq!(original.field_at(indexed[0]), None);
+        assert_eq!(original.field_at(indexed[1]), Some(&Value::Int(1)));
+        assert_eq!(original.field_at(indexed[2]), Some(&Value::Int(3)));
+        let changed = original.with_overrides(vec![("color", Value::Int(5))]);
+        let indexed = columns.select(&changed);
+        assert_eq!(changed.field_at(indexed[0]), Some(&Value::Int(5)));
+        assert_eq!(changed.field_at(indexed[1]), Some(&Value::Int(1)));
+        assert_eq!(changed.field_at(indexed[2]), Some(&Value::Int(3)));
+
+        let updated = changed.with_overrides(vec![("x", Value::Int(2))]);
+        let reused = columns.select(&updated);
+        assert!(Rc::ptr_eq(&indexed, &reused));
+        assert_eq!(updated.field_at(reused[1]), Some(&Value::Int(2)));
+
+        let narrower = RecordValue::new("Object", BTreeMap::from([("z".into(), Value::Int(4))]));
+        let distinct = columns.select(&narrower);
+        assert_eq!(narrower.field_at(distinct[0]), None);
+        assert_eq!(narrower.field_at(distinct[1]), None);
+        assert_eq!(narrower.field_at(distinct[2]), Some(&Value::Int(4)));
+    }
+
+    #[test]
+    fn record_lookup_and_updates_keep_lexical_names_and_shared_snapshots() {
+        let names = ["vehicle-style", "a\0", "vehicle-speed", "a", "方向"];
+        let record = RecordValue::new(
+            "Vehicle",
+            names
+                .into_iter()
+                .zip(0..5)
+                .map(|(name, value)| (name.into(), Value::Int(value)))
+                .collect(),
+        );
+        for (name, value) in names.into_iter().zip(0..5) {
+            assert_eq!(record.field(name), Some(&Value::Int(value)));
+        }
+        let changed = record.clone().with_overrides(vec![
+            ("vehicle-speed", Value::Int(80)),
+            ("vehicle-state", Value::Int(6)),
+        ]);
+        assert_eq!(record.field("vehicle-speed"), Some(&Value::Int(2)));
+        assert_eq!(record.field("vehicle-state"), None);
+        assert_eq!(changed.field("vehicle-speed"), Some(&Value::Int(80)));
+        assert_eq!(changed.field("vehicle-state"), Some(&Value::Int(6)));
+        assert_eq!(
+            changed.fields().map(|(name, _)| name).collect::<Vec<_>>(),
+            [
+                "a",
+                "a\0",
+                "vehicle-speed",
+                "vehicle-state",
+                "vehicle-style",
+                "方向"
+            ],
+        );
+        let wrote = changed.with_field(&["a\0".into()], Value::Int(9)).unwrap();
+        assert_eq!(wrote.field("a\0"), Some(&Value::Int(9)));
+        assert_eq!(changed.field("a\0"), Some(&Value::Int(1)));
     }
 }

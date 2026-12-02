@@ -168,11 +168,11 @@ def XR_InstanceOp : XR_ScopeOp<"instance", [HasParent<"ElementOp">]> {
 def XR_CallbackOp : XR_ScopeOp<"callback", [ParentOneOf<["ComponentOp", "ElementOp", "InstanceOp"]>]> {
   let arguments = (ins StrAttr:$name, StrAttr:$parameters, OptionalAttr<StrAttr>:$pure,
                        OptionalAttr<StrAttr>:$alias_owner, OptionalAttr<StrAttr>:$alias_name,
-                       OptionalAttr<StrAttr>:$implementation);
+                       OptionalAttr<StrAttr>:$implementation, OptionalAttr<StrAttr>:$composed_body);
   let hasVerifier = 1;
 }
 def XR_HandlerOp : XR_ScopeOp<"handler", [HasParent<"ElementOp">]> {
-  let arguments = (ins StrAttr:$name, StrAttr:$parameters);
+  let arguments = (ins StrAttr:$name, StrAttr:$parameters, OptionalAttr<StrAttr>:$composed_body);
   let hasVerifier = 1;
 }
 
@@ -197,7 +197,8 @@ def XR_LocalOp : XR_Op<"local", [AllTypesMatch<["input", "result"]>,
 
 def XR_PropertyOp : XR_Op<"property"> {
   let arguments = (ins XR_Value:$initial, StrAttr:$name, StrAttr:$visibility,
-                       OptionalAttr<StrAttr>:$alias, OptionalAttr<StrAttr>:$mode);
+                       OptionalAttr<StrAttr>:$alias, OptionalAttr<StrAttr>:$mode,
+                       OptionalAttr<StrAttr>:$composed_body);
   let hasVerifier = 1;
 }
 def XR_BindOp : XR_Op<"bind"> {
@@ -479,6 +480,8 @@ def XR_TranslateOp : XR_ExpressionOp<"translate",
     (ins Variadic<AnyTypeOf<[XR_String, XR_Int, XR_Float]>>:$args, StrArrayAttr:$arg_names), XR_String> {
   let hasVerifier = 1;
 }
+def XR_SourceDirectoryOp : XR_ExpressionOp<"source_directory", (ins), XR_String, [Pure]>;
+
 def XR_LocaleOp : XR_ExpressionOp<"locale", (ins), XR_String, [MemoryEffects<[MemRead]>]>;
 def XR_FormatNumberOp : XR_ExpressionOp<"format_number",
     (ins AnyTypeOf<[XR_Int, XR_Float]>:$input, XR_Int:$decimals), XR_String, [MemoryEffects<[MemRead]>]>;
@@ -657,8 +660,8 @@ def XR_MathFunctionOp : XR_ExpressionOp<"math_function", (ins Variadic<XR_MathOp
     AnyTypeOf<[XR_MathOperand, XR_Bool]>, [Pure]> { let hasVerifier = 1; }
 def XR_GeometryValue : AnyTypeOf<[XR_Point2D, XR_Vector2D, XR_Transform2D, XR_Point3D, XR_Vector3D, XR_Quaternion3D, XR_RotationTrack3D, XR_Hit3D, XR_Instance3D, XR_Hit3DList, XR_ProjectedPoint3D, XR_RenderStats3D, XR_WalkResult3D, XR_Bounds3D, XR_MeshNode3D]>;
 def XR_GeometryFunctionOp : XR_ExpressionOp<"geometry_function",
-    (ins Variadic<AnyTypeOf<[XR_GeometryValue, XR_Float, XR_Length, XR_Record, XR_RecordList, XR_SceneModel3D, XR_InstanceTable3D, XR_PhysicsWorld3D, XR_MeshAsset3D, XR_String, XR_Int, XR_IntList, XR_Bool, XR_StringList]>>:$inputs),
-    AnyTypeOf<[XR_GeometryValue, XR_SceneModel3D, XR_InstanceTable3D, XR_TextureData2D, XR_TextureData3D, XR_String, XR_Int, XR_IntList, XR_StringList, XR_Float]>,
+    (ins Variadic<AnyTypeOf<[XR_GeometryValue, XR_Float, XR_Length, XR_Record, XR_RecordList, XR_SceneModel3D, XR_InstanceTable3D, XR_PhysicsWorld3D, XR_MeshAsset3D, XR_String, XR_Int, XR_IntList, XR_Font, XR_Image, XR_Bool, XR_StringList, XR_TextureData2D, XR_Brush, XR_Color]>>:$inputs),
+    AnyTypeOf<[XR_GeometryValue, XR_SceneModel3D, XR_InstanceTable3D, XR_TextureData2D, XR_TextureData3D, XR_String, XR_Int, XR_IntList, XR_StringList, XR_Float, XR_Length, XR_Bool, XR_Color, XR_Brush]>,
     [DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> { let hasVerifier = 1; }
 def XR_PhysicsFunctionOp : XR_ExpressionOp<"physics_function",
     (ins Variadic<AnyTypeOf<[XR_PhysicsWorld3D, XR_Point3D, XR_Vector3D, XR_Int, XR_Float, XR_Bool, XR_String, XR_RecordList]>>:$inputs),
@@ -745,6 +748,18 @@ def XR_ModelEditOp : XR_Op<"model_edit", [ParentOneOf<["CallbackOp", "HandlerOp"
 }
 def XR_ModelCountOp : XR_ExpressionOp<"model_count", (ins XR_Model:$input), XR_Int, [MemoryEffects<[MemRead]>]>;
 def XR_ModelIsEmptyOp : XR_ExpressionOp<"model_is_empty", (ins XR_Model:$input), XR_Bool, [MemoryEffects<[MemRead]>]>;
+def XR_ModelSumPrefixOp : XR_ExpressionOp<"model_sum_prefix",
+    (ins XR_RecordList:$model, XR_Int:$end, XR_Int:$sign),
+    XR_Float, [MemoryEffects<[MemRead]>]>;
+def XR_ModelNumericBoundOp : XR_ExpressionOp<"model_numeric_bound",
+    (ins XR_RecordList:$model, XR_Float:$fallback, XR_Bool:$upper),
+    XR_Float, [MemoryEffects<[MemRead]>]>;
+def XR_ModelNearestIndexOp : XR_ExpressionOp<"model_nearest_index",
+    (ins XR_RecordList:$model, XR_Float:$target),
+    XR_Int, [MemoryEffects<[MemRead]>]>;
+def XR_ModelIndexOfOp : XR_ExpressionOp<"model_index_of",
+    (ins XR_RecordList:$model, XR_String:$key),
+    XR_Int, [MemoryEffects<[MemRead]>]>;
 def XR_ModelAtOp : XR_ExpressionOp<"model_at",
     (ins XR_Model:$model, XR_Int:$index, AnyTypeOf<[XR_Int, XR_String, XR_Date, XR_Record, XR_Hit3D, XR_PhysicsContact3D, XR_PhysicsHit3D]>:$fallback),
     AnyTypeOf<[XR_Int, XR_String, XR_Date, XR_Record, XR_Hit3D, XR_PhysicsContact3D, XR_PhysicsHit3D]>, [MemoryEffects<[MemRead]>, AllTypesMatch<["fallback", "result"]>]> {

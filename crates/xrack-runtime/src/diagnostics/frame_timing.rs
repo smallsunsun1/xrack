@@ -1,8 +1,9 @@
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex, PoisonError},
-    time::{Duration, Instant},
+    time::Duration,
 };
+use web_time::Instant;
 
 const WINDOW: Duration = Duration::from_secs(1);
 const WINDOW_MICROS: u64 = 1_000_000;

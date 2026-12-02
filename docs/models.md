@@ -232,6 +232,35 @@ iOS 增大系统字号时，`TreeCell` 的可见文本按行高绘制，窄单�
 
 `TableView` 使用静态 `TableColumn` 和一个 `for … : TableRow`。每行按列顺序声明一个展示单元格，支持文本、图像及嵌套布局。列宽支持 `width`、`min-width`、`preferred-width`、`max-width` 和 `horizontal-stretch`。超宽时可用触控板或 Shift+滚轮同步滚动表头和单元格。表头固定在垂直滚动区域上方，只创建可见的行。`current-row` 支持双向绑定，鼠标选择或键盘导航触发 `current-row-changed(int)`。可排序表头交替发出 `sort-ascending(int)` 和 `sort-descending(int)`，应用可用 `VecModel::sort_by` 稳定排序并保留行标识。
 
+### 动态列
+
+`StandardTableView` 可用 `columns-model <- root.columns;` 从记录列表决定当前显示的列、标题、宽度和显示顺序。记录至少包含 `field: string` 与 `title: string`，可选 `width`、`preferred-width`、`min-width`、`max-width` 及 `visible`、`editable`、`sortable`、`resizable`。宽度用 `length`，开关用 `bool`。声明了 `editable` 字段时，表格行模型需直接绑定可写属性。
+
+```xr
+struct MetricRow { region: string, orders: int }
+struct MetricColumn { field: string, title: string, width: length }
+
+export component Report inherits Window {
+    private property <[MetricRow]> rows: [MetricRow { region: "华东", orders: 42 }];
+    in-out property <[MetricColumn]> columns: [
+        MetricColumn { field: "orders", title: "订单数", width: 120px },
+        MetricColumn { field: "region", title: "地区", width: 150px },
+    ];
+
+    report := StandardTableView {
+        model <- root.rows;
+        columns-model <- root.columns;
+        frozen-columns: 1;
+    }
+}
+```
+
+`field` 引用行类型中已声明的可显示字段，支持 `totals.amount` 这类嵌套路径。未知字段会跳过，重复字段使用第一次出现的列。列的逻辑身份跟随字段，重排不会把选区、编辑写回或手动列宽换到别的字段。用 `report.column-index-for-field("orders")` 取得稳定逻辑索引，可传给 `select-cell`、`sort-by`、`edit-cell` 等方法。列顺序由模型管理，可用 `Model.move(root.columns, from, to)` 重排。这个模式直接从模型生成列，声明中省略 `TableColumn` 子项。
+
+运行 `bazel run //examples/table:table -- --dynamic-columns` 查看列增删、标题变化、重排、类型化编辑和冻结列。 [动态报表示例](../examples/table/dynamic_columns.xr)
+
+### 表格交互
+
 `TableView` 和 `StandardTableView` 的只读属性 `current-sort-column`、`current-sort-descending` 提供当前排序标记。无排序标记时列索引为 `-1`。在回调中调用 `sort-by(column, descending)` 会设置标记，状态变化时触发对应的排序回调。列参数和读取结果均使用声明索引。`clear-sort()` 清除标记。Rust 可通过 `table_sort(id)` 和 `set_table_sort(id, sort)` 读取或设置同一状态。默认由应用的排序回调处理模型顺序。运行 `bazel run //examples/table:table -- --sort-state` 体验。
 
 表格可用 `movable-columns: true;` 开启表头拖动，默认关闭。拖到目标列的前半或后半时会显示插入位置，松手后提交。靠近表头可见边缘时会自动横向滚动。列宽拖柄和短按排序仍按原操作处理。回调可调用 `table.move-column(0, 2)` 移动显示位置，两个参数都是从零开始的显示索引。`column-moved(column, position)` 给出被移动的声明列索引和新的显示索引。排序、单元格编辑和既有选区保留声明列，键盘导航、Shift 选区和无障碍阅读使用显示顺序。运行 `bazel run //examples/table:table -- --standard` 可试用表头拖动和程序化移动。

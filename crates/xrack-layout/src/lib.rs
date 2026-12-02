@@ -22,6 +22,20 @@ pub use focus_observers::{FocusDelivery, FocusObservers};
 #[doc(hidden)]
 pub use frame::{FrameCache, FrameItem, FramePreparation, FrameRequestOutcome, PreparedFrame};
 pub use geometry::{Point, Rect, Size};
+
+#[doc(hidden)]
+pub fn canvas_viewport_bounds(node: &Node, bounds: Rect) -> Option<Rect> {
+    let [width, height] = xrack_runtime::canvas_viewport_override(node);
+    if width.is_none() && height.is_none() {
+        return None;
+    }
+    Some(Rect::new(
+        bounds.x,
+        bounds.y,
+        width.unwrap_or(bounds.width),
+        height.unwrap_or(bounds.height),
+    ))
+}
 pub use group_box::group_header;
 pub use history::EditSource;
 pub use hover_observers::{HoverDelivery, HoverObservers};
@@ -222,6 +236,46 @@ struct TransformPlacement {
     parent_space: Option<Rc<TransformSpace>>,
 }
 
+/// The original scene path of an item in its parent's stacking order.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PaintPath {
+    Child([usize; 1]),
+    RepeatItem([usize; 2]),
+}
+
+impl PaintPath {
+    pub fn from_indices(path: &[usize]) -> Option<Self> {
+        match *path {
+            [child] => Some(Self::Child([child])),
+            [group, child] => Some(Self::RepeatItem([group, child])),
+            _ => None,
+        }
+    }
+
+    pub fn as_slice(&self) -> &[usize] {
+        match self {
+            Self::Child(path) => path,
+            Self::RepeatItem(path) => path,
+        }
+    }
+
+    pub fn direct_index(self) -> Option<usize> {
+        match self {
+            Self::Child([index]) => Some(index),
+            Self::RepeatItem(_) => None,
+        }
+    }
+    /// Image sizing follows the original parent that arranged this item.
+    pub fn in_layout(self, parent: &Node) -> bool {
+        match self {
+            Self::Child(_) => is_layout(parent.kind),
+            Self::RepeatItem([group, _]) => parent.child_at(group).is_some_and(|group| is_layout(group.kind)),
+        }
+    }
+
+}
+
 #[derive(Clone, Debug, Default)]
 struct LayoutDetails {
     texture_only: bool,
@@ -238,6 +292,7 @@ struct LayoutDetails {
     group_title: Option<Box<label::TitleLayout>>,
     overlays: Option<Box<modal::OverlayIndex>>,
     paint_order: Option<xrack_runtime::ScenePlanSlice<usize>>,
+    repeat_paint_order: Option<Rc<[PaintPath]>>,
     child_shape: Option<RoundedClip>,
     viewport_handle: Option<xrack_runtime::ViewportTarget>,
     transform: Option<Box<TransformPlacement>>,
@@ -278,6 +333,7 @@ impl LayoutDetails {
             group_title,
             overlays,
             paint_order,
+            repeat_paint_order,
             viewport_handle,
             transform,
             table_pane,
@@ -408,9 +464,13 @@ impl WindowEffects {
     }
 
     pub fn timers(&self) -> impl Iterator<Item = &xrack_runtime::TimerRegistration> {
-        self.current()
-            .filter(|entry| entry.visible)
-            .flat_map(|entry| &entry.source.timers)
+        self.current().flat_map(|entry| {
+            entry
+                .source
+                .timers
+                .iter()
+                .filter(|timer| timer.accepts_visibility(entry.visible))
+        })
     }
 
     pub fn dialogs(&self) -> Vec<&xrack_runtime::NativeDialogRegistration> {
@@ -1193,6 +1253,51 @@ impl LayoutNode {
             .filter_map(move |index| Some((index, node.child_at(index)?, self.child_at(index)?)))
     }
 
+    fn repeat_paint_order(&self) -> Option<&[PaintPath]> {
+        self.details.as_deref()?.repeat_paint_order.as_deref()
+    }
+
+    #[doc(hidden)]
+    pub fn paint_entry_count(&self) -> usize {
+        self.repeat_paint_order().map_or(self.children.len(), <[PaintPath]>::len)
+    }
+
+    /// Back to front, keeping the full scene path for entries from a repeat.
+    #[doc(hidden)]
+    pub fn paint_paths(&self) -> impl DoubleEndedIterator<Item = PaintPath> + '_ {
+        let repeats = self.repeat_paint_order();
+        self.child_paint_range(0..repeats.map_or(self.children.len(), |_| 0))
+            .map(|index| PaintPath::Child([index]))
+            .chain(repeats.into_iter().flatten().copied())
+    }
+
+    #[doc(hidden)]
+    pub fn paint_entries<'a>(
+        &'a self,
+        node: &'a Node,
+    ) -> impl DoubleEndedIterator<Item = (PaintPath, &'a Node, &'a LayoutNode)> + 'a {
+        self.paint_entries_trimming_edges(node, false, |_, _| false)
+    }
+
+    #[doc(hidden)]
+    pub fn paint_entries_trimming_edges<'a>(
+        &'a self,
+        node: &'a Node,
+        trim: bool,
+        discard: impl Fn(&Node, &Self) -> bool,
+    ) -> impl DoubleEndedIterator<Item = (PaintPath, &'a Node, &'a LayoutNode)> + 'a {
+        let repeats = self.repeat_paint_order();
+        repeats
+            .is_none()
+            .then(|| self.children_in_paint_order_trimming_edges(node, trim, discard))
+            .into_iter()
+            .flatten()
+            .map(|(index, node, layout)| (PaintPath::Child([index]), node, layout))
+            .chain(repeats.into_iter().flatten().copied().filter_map(move |path| {
+                Some((path, node.at_path(path.as_slice())?, self.at_path(path.as_slice())?))
+            }))
+    }
+
     pub(crate) fn children_in_scene_order<'a, 'b>(
         &'b self,
         node: &'a Node,
@@ -1364,37 +1469,78 @@ impl LayoutNode {
     }
 }
 
-fn sibling_paint_order(node: &Node, count: usize) -> Option<xrack_runtime::ScenePlanSlice<usize>> {
-    use xrack_runtime::ScenePlanSlice;
+struct SiblingStacking {
+    window: bool,
+    drawing_start: Option<usize>,
+}
 
-    if node.has_natural_paint_order() {
-        return None;
+impl SiblingStacking {
+    fn new(node: &Node, count: usize) -> Self {
+        Self {
+            window: matches!(node.kind, ItemKind::Window | ItemKind::ApplicationWindow),
+            drawing_start: xrack_runtime::canvas_drawing_start(node).filter(|&start| {
+                start < count && node.children[..start].iter().any(|child| child.z() >= 0.0)
+            }),
+        }
     }
-    if let Some(order) = node.paint_order_plan().filter(|order| order.len() == count) {
-        return Some(order.clone());
-    }
-    let children = &node.children[..count];
-    let window = matches!(node.kind, ItemKind::Window | ItemKind::ApplicationWindow);
-    let stacking = |child: &Node| {
-        let layer = if window {
+
+    fn key(&self, child: &Node, index: usize) -> (i8, f64, bool) {
+        let layer = if self.window {
             child.scene_view_render_mode().window_layer()
         } else {
             0
         };
-        (layer, child.z())
-    };
+        (layer, child.z(), self.drawing_start.is_none_or(|start| index < start))
+    }
+}
+
+fn compare_stacking(left: (i8, f64, bool), right: (i8, f64, bool)) -> std::cmp::Ordering {
+    left.0.cmp(&right.0)
+        .then_with(|| left.1.total_cmp(&right.1))
+        .then_with(|| left.2.cmp(&right.2))
+}
+
+fn repeat_paint_order(node: &Node, children: &[LayoutNode]) -> Option<Rc<[PaintPath]>> {
+    if !node.children.iter().take(children.len()).any(Node::is_repeat_group) {
+        return None;
+    }
+    let stacking = SiblingStacking::new(node, children.len());
+    let mut order = Vec::new();
+    for (dense, ((index, node), layout)) in node.materialized_children().zip(children).enumerate() {
+        if node.is_repeat_group() {
+            if layout.visible {
+                order.extend(node.materialized_children().take(layout.children.len()).map(
+                    |(child, node)| (stacking.key(node, dense), PaintPath::RepeatItem([index, child])),
+                ));
+            }
+        } else {
+            order.push((stacking.key(node, dense), PaintPath::Child([index])));
+        }
+    }
+    order.sort_by(|(left, _), (right, _)| compare_stacking(*left, *right));
+    Some(order.into_iter().map(|(_, path)| path).collect())
+}
+
+fn sibling_paint_order(node: &Node, count: usize) -> Option<xrack_runtime::ScenePlanSlice<usize>> {
+    use xrack_runtime::ScenePlanSlice;
+
+    let stacking = SiblingStacking::new(node, count);
+    if stacking.drawing_start.is_none() {
+        if node.has_natural_paint_order() {
+            return None;
+        }
+        if let Some(order) = node.paint_order_plan().filter(|order| order.len() == count) {
+            return Some(order.clone());
+        }
+    }
+    let children = &node.children[..count];
+    let key = |index| stacking.key(&children[index], index);
     // Already ordered (including the default of all zeroes) needs no storage.
-    if children.iter().map(stacking).is_sorted() {
+    if (0..count).map(key).is_sorted() {
         return None;
     }
     let mut order: Vec<_> = (0..children.len()).collect();
-    order.sort_by(|&left, &right| {
-        let (left_layer, left_z) = stacking(&children[left]);
-        let (right_layer, right_z) = stacking(&children[right]);
-        left_layer
-            .cmp(&right_layer)
-            .then_with(|| left_z.total_cmp(&right_z))
-    });
+    order.sort_by(|&left, &right| compare_stacking(key(left), key(right)));
     Some(ScenePlanSlice::Owned(order))
 }
 
@@ -1553,6 +1699,11 @@ pub fn child_reading_order(node: &Node) -> impl Iterator<Item = usize> {
 }
 
 /// Root dimensions come from the actual viewport; DSL dimensions size the initial window.
+mod spatial_items;
+pub use spatial_items::{
+    SpatialItem, spatial_item_active, spatial_items, spatial_items_for_layers,
+};
+
 pub fn layout(scene: &Node, viewport: Size, text: &mut impl TextMeasurer) -> LayoutNode {
     layout_with_scroll(scene, viewport, text, &BTreeMap::new())
 }
@@ -1574,8 +1725,66 @@ pub fn layout_with_input(
     text: &mut impl TextMeasurer,
     input: &Interaction,
 ) -> LayoutNode {
+    text.begin_window(scene);
+    layout_with_current_input(scene, viewport, text, input, None)
+}
+
+/// Locate the topmost laid-out 3D viewport at a window-space point.
+#[doc(hidden)]
+pub fn inspection_scene_view<'a>(
+    node: &'a Node,
+    layout: &'a LayoutNode,
+    point: Point,
+    path: &mut Vec<usize>,
+) -> Option<(&'a Node, &'a LayoutNode, Point, Vec<usize>)> {
+    if !layout.visible
+        || !layout.contains_clip_point(point)
+        || !node.contains_scene_feature(xrack_runtime::SceneFeature::SceneViewport)
+    {
+        return None;
+    }
+    for (index, child, item) in layout.children_in_paint_order(node).rev() {
+        path.push(index);
+        let viewport = inspection_scene_view(child, item, point, path);
+        path.pop();
+        if viewport.is_some() {
+            return viewport;
+        }
+    }
+    if node.kind != xrack_runtime::ItemKind::SceneView3D {
+        return None;
+    }
+    let local = layout.map_from_window(point)?;
+    layout.bounds.contains(local).then(|| (node, layout, local, path.clone()))
+}
+
+/// Lay out a caller-provided scene using the same subtree cache as window
+/// preparation. Items that depend on a component's virtual rows are resolved
+/// by the caller as usual.
+#[doc(hidden)]
+pub fn layout_with_input_cached(
+    scene: &Node,
+    viewport: Size,
+    text: &mut impl TextMeasurer,
+    input: &Interaction,
+    cache: &mut RowLayoutCache,
+) -> LayoutNode {
+    text.begin_window(scene);
+    cache.begin_frame(scene, text.typography_revision());
+    let layout = layout_with_current_input(scene, viewport, text, input, Some(cache));
+    cache.finish_frame();
+    layout
+}
+
+fn layout_with_current_input(
+    scene: &Node,
+    viewport: Size,
+    text: &mut impl TextMeasurer,
+    input: &Interaction,
+    cache: Option<&mut RowLayoutCache>,
+) -> LayoutNode {
     let mut layout =
-        layout_with_offsets(scene, viewport, text, input.scroll_offsets(), Some(input));
+        layout_current_window(scene, viewport, text, input.scroll_offsets(), Some(input), cache);
     scroll_bar::attach(scene, &mut layout, text);
     layout
 }
@@ -3416,6 +3625,13 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
             let clip = page.as_ref().map_or(child_clip, |page| {
                 child_clip.intersect(page.band(child).unwrap_or(page.body))
             });
+            let clip = if child.boolean("__canvas-content", false)
+                && let Some(viewport) = canvas_viewport_bounds(node, bounds)
+            {
+                clip.intersect(viewport)
+            } else {
+                clip
+            };
             let region = swipe_delegate
                 .as_ref()
                 .map(|geometry| geometry.region(child.kind));
@@ -3678,6 +3894,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
                 modal_title,
                 group_title,
                 paint_order: self.child_paint_order(node, children.len(), cached_scroll_children),
+                repeat_paint_order: repeat_paint_order(node, &children),
                 child_shape,
                 viewport_handle: node.viewport_target().cloned(),
                 transform,

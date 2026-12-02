@@ -1,0 +1,432 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -144,6 +144,10 @@
+     OneMinusDstAlpha,
+     /// Scale color by minimum of source alpha and destination alpha
+     SrcAlphaSaturate,
++    /// Retain the fraction of the destination outside the geometric coverage.
++    OneMinusCoverage,
++    /// Retain uncovered destination plus the covered source-alpha fraction.
++    OneMinusCoveragePlusAlpha,
+ }
+ 
+ /// Predefined composite oprations.
+@@ -237,6 +241,12 @@
+             )
+         };
+         kept(self.dst_rgb) && kept(self.dst_alpha)
++    }
++}
++
++impl CompositeOperationState {
++    fn preserves_partial_coverage(&self) -> bool {
++        matches!(self.dst_rgb, BlendFactor::OneMinusCoverage | BlendFactor::OneMinusCoveragePlusAlpha)
+     }
+ }
+ 
+@@ -854,6 +864,27 @@
+     /// Sets the composite operation.
+     pub fn global_composite_operation(&mut self, op: CompositeOperation) {
+         self.state_mut().composite_operation = CompositeOperationState::new(op);
++    }
++
++    /// Apply the operator over geometric coverage, interpolating with the
++    /// original target at antialiased geometry and clip edges. Requires dual
++    /// source blending on the WGPU device for fractional coverage.
++    pub fn global_composite_operation_with_coverage(&mut self, op: CompositeOperation) {
++        let mut composite = CompositeOperationState::new(op);
++        let destination = match op {
++            CompositeOperation::Copy | CompositeOperation::SourceIn | CompositeOperation::SourceOut => {
++                Some(BlendFactor::OneMinusCoverage)
++            }
++            CompositeOperation::DestinationIn | CompositeOperation::DestinationAtop => {
++                Some(BlendFactor::OneMinusCoveragePlusAlpha)
++            }
++            _ => None,
++        };
++        if let Some(destination) = destination {
++            composite.dst_rgb = destination;
++            composite.dst_alpha = destination;
++        }
++        self.state_mut().composite_operation = composite;
+     }
+ 
+     /// Sets the composite operation with custom pixel arithmetic.
+diff --git a/src/clip.rs b/src/clip.rs
+--- a/src/clip.rs
++++ b/src/clip.rs
+@@ -935,7 +935,8 @@
+         }
+         let (shape, mask) = self.clips_in_force();
+         let mask = mask.map(|mask| MaskCoverage {
+-            hard: !self.state().composite_operation.takes_coverage(),
++            hard: !(self.state().composite_operation.takes_coverage()
++                || self.state().composite_operation.preserves_partial_coverage()),
+             ..mask
+         });
+         let boxes = self.clip_boxes(shape);
+@@ -1010,7 +1011,8 @@
+             };
+             return (clip, rect);
+         }
+-        self.shape_carried = self.state().composite_operation.takes_coverage();
++        self.shape_carried = self.state().composite_operation.takes_coverage()
++            || self.state().composite_operation.preserves_partial_coverage();
+         if self.shape_carried {
+             let clip = DrawClip {
+                 shape: Some(coverage),
+diff --git a/src/renderer/opengl.rs b/src/renderer/opengl.rs
+--- a/src/renderer/opengl.rs
++++ b/src/renderer/opengl.rs
+@@ -394,6 +394,8 @@
+             BlendFactor::DstAlpha => glow::DST_ALPHA,
+             BlendFactor::OneMinusDstAlpha => glow::ONE_MINUS_DST_ALPHA,
+             BlendFactor::SrcAlphaSaturate => glow::SRC_ALPHA_SATURATE,
++            BlendFactor::OneMinusCoverage => glow::ZERO,
++            BlendFactor::OneMinusCoveragePlusAlpha => glow::SRC_ALPHA,
+         }
+     }
+ 
+diff --git a/src/renderer/wgpu/shader.wgsl b/src/renderer/wgpu/shader.wgsl
+--- a/src/renderer/wgpu/shader.wgsl
++++ b/src/renderer/wgpu/shader.wgsl
+@@ -271,7 +271,16 @@
+     return params.inner_col * (mask * coverage);
+ }
+ 
+-fn shade(vertex: VertexOutput, clip: f32) -> vec4<f32> {
++struct PaintSample {
++    color: vec4f,
++    coverage: f32,
++}
++
++fn shade(vertex: VertexOutput, clip: f32) -> vec4f {
++    return shade_sample(vertex, clip).color;
++}
++
++fn shade_sample(vertex: VertexOutput, clip: f32) -> PaintSample {
+     var result: vec4<f32>;
+     let shader_type_int: i32 = i32(params.shader_type);
+ 
+@@ -302,7 +311,7 @@
+         }
+         case SHADER_TYPE_TextureCopyUnclipped: {
+             // Plain texture copy, unclipped
+-            return renderPlainTextureCopy(vertex, params);
++            return PaintSample(renderPlainTextureCopy(vertex, params), 1.0);
+         }
+         case SHADER_TYPE_Stencil: {
+             // Stencil fill
+@@ -310,11 +319,11 @@
+         }
+         case SHADER_TYPE_FilterImage: {
+             // Filter Image
+-            return renderFilteredImage(vertex, params);
++            return PaintSample(renderFilteredImage(vertex, params), 1.0);
+         }
+         case SHADER_TYPE_FillColorUnclipped: {
+             // Plain color fill
+-            return params.inner_col;
++            return PaintSample(params.inner_col, 1.0);
+         }
+         case SHADER_TYPE_FillGradientConic: {
+             // Set `result` and fall through to the scissor + stroke-AA multiply
+@@ -329,7 +338,7 @@
+             result = ditherGradient(textureSample(image_texture, image_sampler, lutCoord(d)), vertex.position.xy);
+         }
+         case SHADER_TYPE_FilterImageColorMatrix: {
+-            return renderColorMatrix(vertex, params);
++            return PaintSample(renderColorMatrix(vertex, params), 1.0);
+         }
+         case SHADER_TYPE_FillGradientTwoPointRadial: {
+             // Set `result` and fall through to the scissor + stroke-AA multiply.
+@@ -339,19 +348,19 @@
+             result = renderImageGradientTwoPointRadial(vertex, params);
+         }
+         case SHADER_TYPE_FilterImageTurbulence: {
+-            return renderTurbulence(vertex, params);
++            return PaintSample(renderTurbulence(vertex, params), 1.0);
+         }
+         case SHADER_TYPE_FilterImageTransfer: {
+-            return renderTransfer(vertex, params);
++            return PaintSample(renderTransfer(vertex, params), 1.0);
+         }
+         case SHADER_TYPE_FilterImageBlend: {
+-            return renderBlend(vertex, params);
++            return PaintSample(renderBlend(vertex, params), 1.0);
+         }
+         case SHADER_TYPE_FilterImageMorphology: {
+-            return renderMorphology(vertex, params);
++            return PaintSample(renderMorphology(vertex, params), 1.0);
+         }
+         case SHADER_TYPE_FilterImageOffset: {
+-            return renderOffset(vertex, params);
++            return PaintSample(renderOffset(vertex, params), 1.0);
+         }
+         case SHADER_TYPE_FillBlur: {
+             result = renderFillBlur(vertex, params);
+@@ -361,7 +370,8 @@
+         }
+     }
+ 
+-    var scissor: f32 = scissorMask(vertex.fpos, params) * clip;
++    let scissor = scissorMask(vertex.fpos, params) * clip;
++    var coverage = 1.0;
+ 
+     if (params.glyph_texture_type != 0.0) {
+         // Textured tris
+@@ -375,14 +385,14 @@
+         }
+ 
+         mask *= scissor;
++        coverage = mask.a;
+         result *= mask;
+     } else if (shader_type_int != SHADER_TYPE_Stencil && shader_type_int != SHADER_TYPE_FilterImage) {
+-        // Not stencil fill
+-        // Combine alpha
+-        result *= strokeAlpha * scissor;
+-    }
+-
+-    return result;
++        coverage = strokeAlpha * scissor;
++        result *= coverage;
++    }
++
++    return PaintSample(result, coverage);
+ }
+ 
+ fn conicAngleFraction(vertex: VertexOutput, params: Params) -> f32 {
+diff --git a/src/renderer/wgpu/coverage_composite.wgsl b/src/renderer/wgpu/coverage_composite.wgsl
+new file mode 100644
+--- /dev/null
++++ b/src/renderer/wgpu/coverage_composite.wgsl
+@@ -0,0 +1,36 @@
++// The second output determines how much of the original destination to
++// remove. For operator destination factor F, the factor is 1 - C*(1-F).
++override covered_destination_uses_alpha: bool = false;
++
++struct CoverageCompositeOutput {
++    @location(0) @blend_src(0) color: vec4f,
++    @location(0) @blend_src(1) remove_destination: vec4f,
++}
++
++fn composite_with_coverage(vertex: VertexOutput, clip: f32) -> CoverageCompositeOutput {
++    occlude_spatial(vertex.position);
++    let sample = shade_sample(vertex, clip);
++    let remove = select(sample.coverage, sample.coverage - sample.color.a,
++                        covered_destination_uses_alpha);
++    return CoverageCompositeOutput(sample.color, vec4f(clamp(remove, 0.0, 1.0)));
++}
++
++@fragment
++fn fs_coverage(vertex: VertexOutput) -> CoverageCompositeOutput {
++    return composite_with_coverage(vertex, 1.0);
++}
++
++@fragment
++fn fs_coverage_clip(vertex: VertexOutput) -> CoverageCompositeOutput {
++    return composite_with_coverage(vertex, clipMask(vertex.fpos));
++}
++
++@fragment
++fn fs_coverage_mask(vertex: VertexOutput) -> CoverageCompositeOutput {
++    return composite_with_coverage(vertex, clipMaskCoverage(vertex.fpos));
++}
++
++@fragment
++fn fs_coverage_clip_mask(vertex: VertexOutput) -> CoverageCompositeOutput {
++    return composite_with_coverage(vertex, clipMask(vertex.fpos) * clipMaskCoverage(vertex.fpos));
++}
+diff --git a/src/renderer/wgpu.rs b/src/renderer/wgpu.rs
+--- a/src/renderer/wgpu.rs
++++ b/src/renderer/wgpu.rs
+@@ -674,18 +674,19 @@
+     }
+ 
+     fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+-        let module = wgpu::ShaderModuleDescriptor {
++        const CORE: &str = concat!(include_str!("wgpu/shader.wgsl"), "\n", include_str!("wgpu/filters.wgsl"));
++        let source = if device.features().contains(wgpu::Features::DUAL_SOURCE_BLENDING) {
++            format!(
++                "enable dual_source_blending;\n{CORE}\n{}",
++                include_str!("wgpu/coverage_composite.wgsl")
++            ).into()
++        } else {
++            CORE.into()
++        };
++        let shader_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+             label: Some("femtovg"),
+-            source: wgpu::ShaderSource::Wgsl(
+-                concat!(
+-                    include_str!("wgpu/shader.wgsl"),
+-                    "\n",
+-                    include_str!("wgpu/filters.wgsl")
+-                )
+-                .into(),
+-            ),
+-        };
+-        let shader_module = device.create_shader_module(module);
++            source: wgpu::ShaderSource::Wgsl(source),
++        });
+ 
+         let texture_descriptor = wgpu::TextureDescriptor {
+             size: wgpu::Extent3d::default(),
+@@ -3392,6 +3393,39 @@
+     ClearColor,
+ }
+ 
++#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
++enum CoverageComposite {
++    Replace,
++    SourceAlpha,
++}
++
++impl CoverageComposite {
++    fn configure(
++        blend: &mut wgpu::BlendState,
++        enabled: bool,
++    ) -> Option<Self> {
++        use wgpu::BlendFactor;
++        // The two secondary-source factors from blend_factor encode the
++        // requested destination equations until we select the paint shader.
++        let mode = match blend.color.dst_factor {
++            BlendFactor::OneMinusSrc1 => Self::Replace,
++            BlendFactor::OneMinusSrc1Alpha => Self::SourceAlpha,
++            _ => return None,
++        };
++        let destination = if enabled {
++            BlendFactor::OneMinusSrc1Alpha
++        } else {
++            match mode {
++                Self::Replace => BlendFactor::Zero,
++                Self::SourceAlpha => BlendFactor::SrcAlpha,
++            }
++        };
++        blend.color.dst_factor = destination;
++        blend.alpha.dst_factor = destination;
++        enabled.then_some(mode)
++    }
++}
++
+ // Only what materialize() reads belongs in the key; anything else would split the cache for nothing.
+ #[derive(Clone, Debug, Hash, PartialEq, Eq)]
+ struct PipelineState {
+@@ -3406,6 +3440,7 @@
+     /// The draw is under a coverage mask, which only its fragment entry point reads.
+     clip_mask: bool,
+     fragment_paint: FragmentPaint,
++    coverage_composite: Option<CoverageComposite>,
+     /// A winding draw with no sampled coverage and no color output.
+     stencil_only: bool,
+     opacity_tiles: bool,
+@@ -3469,6 +3504,7 @@
+             clip_shape: false,
+             clip_mask: false,
+             fragment_paint: FragmentPaint::Generic,
++            coverage_composite: None,
+             stencil_only: false,
+             opacity_tiles: false,
+             clipped_alpha_tiles: false,
+@@ -3499,6 +3535,7 @@
+             clip_shape,
+             clip_mask,
+             fragment_paint,
++            coverage_composite,
+             stencil_only,
+             opacity_tiles,
+             clipped_alpha_tiles,
+@@ -3530,7 +3567,14 @@
+                 (false, false, false, false) => "vs_main",
+             }
+         };
+-        let fragment_entry_point = if *mesh_palette && !*direct_opacity {
++        let fragment_entry_point = if coverage_composite.is_some() {
++            match (*clip_shape, *clip_mask) {
++                (false, false) => "fs_coverage",
++                (true, false) => "fs_coverage_clip",
++                (false, true) => "fs_coverage_mask",
++                (true, true) => "fs_coverage_clip_mask",
++            }
++        } else if *mesh_palette && !*direct_opacity {
+             "mesh_palette_fragment"
+         } else if *instanced_fill {
+             if *direct_opacity {
+@@ -3660,7 +3704,14 @@
+             fragment: Some(wgpu::FragmentState {
+                 module: shader_module,
+                 entry_point: Some(fragment_entry_point),
+-                compilation_options: Default::default(),
++                compilation_options: wgpu::PipelineCompilationOptions {
++                    constants: if matches!(coverage_composite, Some(CoverageComposite::SourceAlpha)) {
++                        &[("covered_destination_uses_alpha", 1.0)]
++                    } else {
++                        &[]
++                    },
++                    ..Default::default()
++                },
+                 targets: &[Some(color_target_state.clone())],
+             }),
+             primitive: wgpu::PrimitiveState {
+@@ -4747,6 +4798,13 @@
+             render_pass_builder.current_stencil_reference = Some(stencil_reference);
+         }
+ 
++        let mut color_blend = color_blend;
++        let coverage_composite = color_blend.as_mut().and_then(|blend| {
++            CoverageComposite::configure(
++                blend,
++                self.device.features().contains(wgpu::Features::DUAL_SOURCE_BLENDING),
++            )
++        });
+         let mut pipeline_state = PipelineState::new(
+             color_blend,
+             stencil_test,
+@@ -4759,6 +4817,7 @@
+         // Set in place: a copy of the state with the flags changed was slower
+         // to hash, by 1.3 % of the time 600 unclipped fills take to encode.
+         pipeline_state.flipped_spatial = flipped_spatial;
++        pipeline_state.coverage_composite = coverage_composite;
+         pipeline_state.clip_shape = params.clip.is_some();
+         pipeline_state.clip_mask = params.clip_mask.is_some();
+         // These programs share the generic vertex geometry. Batched
+@@ -4912,5 +4971,7 @@
+         BlendFactor::DstAlpha => wgpu::BlendFactor::DstAlpha,
+         BlendFactor::OneMinusDstAlpha => wgpu::BlendFactor::OneMinusDstAlpha,
+         BlendFactor::SrcAlphaSaturate => wgpu::BlendFactor::SrcAlphaSaturated,
+-    }
+-}
++        BlendFactor::OneMinusCoverage => wgpu::BlendFactor::OneMinusSrc1,
++        BlendFactor::OneMinusCoveragePlusAlpha => wgpu::BlendFactor::OneMinusSrc1Alpha,
++    }
++}
+diff --git a/src/shadow.rs b/src/shadow.rs
+--- a/src/shadow.rs
++++ b/src/shadow.rs
+@@ -306,9 +306,26 @@
+         // position, honoring the caller's scissor and composite operation.
+         // A shadow casts no shadow of its own: mute the shadow state around
+         // the blit.
++        // Operators that can erase the target must only see the useful
++        // shadow rectangle. Transient allocation rounding adds transparent
++        // pixels for reuse, but these pixels are outside the drawing.
++        let clip_shadow = !state.composite_operation.takes_coverage();
++        if clip_shadow {
++            let reach = state.shadow_blur * 2.0;
++            let left = (shape_bounds.minx + txx - reach).floor();
++            let top = (shape_bounds.miny + txy - reach).floor();
++            let right = (shape_bounds.maxx + txx + reach).ceil();
++            let bottom = (shape_bounds.maxy + txy + reach).ceil();
++            self.save();
++            self.reset_transform();
++            self.intersect_scissor(left, top, right - left, bottom - top);
++        }
+         self.state_mut().shadow_color = Color::rgbaf(0.0, 0.0, 0.0, 0.0);
+         self.fill_device_rect(dst_x, dst_y, width as f32, height as f32, &shadow_paint.flavor);
+         self.state_mut().shadow_color = shadow_color;
++        if clip_shadow {
++            self.restore();
++        }
+ 
+         // The composite that reads them is recorded; the next shadow of this
+         // size draws into the same images (the chain released its scratches).

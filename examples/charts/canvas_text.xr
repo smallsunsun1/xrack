@@ -1,0 +1,406 @@
+import { Canvas, Canvas2D, CanvasFontStyle, CanvasTextAlign, CanvasTextBaseline } from "../../crates/xrack/ui/canvas.xr";
+import "../puzzle3d/fonts/xrack-outline-example.ttf";
+import "../layout/fonts/demo.ttc";
+
+export component CanvasSyncText inherits Window {
+    width: 64px; height: 48px; background: #ffffff;
+    out property <length> advance: 0px;
+    out property <length> empty-advance: 1px;
+    out property <string> path <- drawing.current-path;
+    drawing := Canvas { canvas-width: 64px; canvas-height: 48px; }
+
+    trigger := TouchArea {
+        width: 64px; height: 48px;
+        clicked => { root.draw-samples(); }
+    }
+
+    callback draw-samples() => {
+        drawing.set-font(Font { family: "XRack Outline Example", size: 20px, weight: 400, italic: false });
+        drawing.set-text-baseline(CanvasTextBaseline::Top);
+        drawing.set-text-align(CanvasTextAlign::Right);
+        root.advance = drawing.text-width("O");
+        root.empty-advance = drawing.text-width("");
+        drawing.begin-path();
+        drawing.rect(2px, 2px, 4px, 4px);
+        drawing.save();
+        drawing.translate(8px, 0px);
+        drawing.text("O", 4px, 31px);
+        drawing.restore();
+        drawing.set-fill-style(#ff0000);
+        drawing.fill();
+        drawing.fill-rect(30px, 40px, root.advance, 2px);
+    }
+}
+
+export component CanvasSmallCapsProbe inherits Window {
+    width: 104px; height: 72px; background: #ffffff;
+    out property <length> measured: 0px;
+    out property <length> rounded: 0px;
+    out property <length> expected: 0px;
+    out property <length> async-width: 0px;
+    out property <bool> uppercase-unchanged: false;
+    out property <bool> restored: false;
+    out property <string> path;
+    out property <string> expected-path;
+    out property <string> async-path;
+
+    callback exercise() => {
+        let font = Font { family: "XRack Outline Example", size: 20px, weight: 400, italic: false };
+        let smaller = Font { family: font.family, size: 14px, weight: 400, italic: false };
+        let first = CanvasText.width("O", font);
+        root.expected = first + CanvasText.width("O", smaller);
+        root.measured = CanvasText.width("Oo", font, true);
+        root.uppercase-unchanged = CanvasText.width("OO", font, true) == CanvasText.width("OO", font);
+        root.expected-path = CanvasText.outline("Oo", font, true);
+
+        drawing.set-font(font);
+        drawing.save();
+        drawing.set-small-caps(true);
+        root.rounded = drawing.text-width("Oo");
+        drawing.set-fill-style(#ff0000);
+        drawing.fill-text("Oo", 5px, 22px);
+        drawing.set-stroke-style(#0000ff);
+        drawing.set-line-width(2px);
+        drawing.stroke-text("Oo", 5px, 46px);
+        drawing.begin-path();
+        drawing.text("Oo", 0px, 0px);
+        root.path = drawing.current-path;
+        drawing.measure-text(1, "Oo", font);
+        drawing.request-text-path(2, "Oo", font);
+        drawing.restore();
+        root.restored = !drawing.drawing-style.small-caps;
+        drawing.draw(Canvas2D.small-caps(Canvas2D.text-style(
+            Canvas2D.text(5px, 68px, "Oo", #008000, 20px), font.family, 400, false,
+            CanvasTextAlign::Left, CanvasTextBaseline::Alphabetic)));
+
+        reference.set-font(font);
+        reference.set-fill-style(#ff0000);
+        reference.fill-text("O", 5px, 22px);
+        reference.set-stroke-style(#0000ff);
+        reference.set-line-width(2px);
+        reference.stroke-text("O", 5px, 46px);
+        reference.set-fill-style(#008000);
+        reference.fill-text("O", 5px, 68px);
+        reference.set-font(smaller);
+        reference.set-fill-style(#ff0000);
+        reference.fill-text("O", 5px + first, 22px);
+        reference.stroke-text("O", 5px + first, 46px);
+        reference.set-fill-style(#008000);
+        reference.fill-text("O", 5px + first, 68px);
+    }
+
+    drawing := Canvas {
+        canvas-width: 52px; canvas-height: 72px;
+        text-measured(tag, width, error) => {
+            if tag == 1 && error == "" { root.async-width = width; }
+        }
+        text-path-ready(tag, path, error) => {
+            if tag == 2 && error == "" { root.async-path = path; }
+        }
+    }
+    reference := Canvas { x: 52px; canvas-width: 52px; canvas-height: 72px; }
+}
+
+
+export component CanvasFontFallbackProbe inherits Window {
+    width: 104px; height: 78px; background: #ffffff;
+    out property <length> preferred-face-width;
+    out property <length> missing-first-width;
+    out property <length> mixed-width;
+    out property <length> expected-mixed-width;
+    out property <length> caps-width;
+    out property <length> expected-caps-width;
+    out property <string> preferred-outline;
+    out property <string> missing-first-outline;
+    out property <string> mixed-outline;
+    out property <string> requested-outline;
+    out property <string> async-outline;
+
+    callback exercise() => {
+        let outline = Font { family: "XRack Outline Example", size: 20px, weight: 400, italic: false };
+        let demo = Font { family: "XRack Demo", size: 20px, weight: 400, italic: false };
+        let demo-small = Font { family: demo.family, size: 14px, weight: 400, italic: false };
+        let missing = Font { family: "Missing XRack Family", size: 20px, weight: 400, italic: false };
+        let ordered = Font { family: "Missing XRack Family, \"XRack Outline Example\", 'XRack Demo'",
+            size: 20px, weight: 400, italic: false };
+        let unused = CanvasText.width("O", missing);
+        root.preferred-face-width = CanvasText.width("O", outline);
+        root.missing-first-width = CanvasText.width("O", ordered);
+        root.preferred-outline = CanvasText.outline("O", outline);
+        root.missing-first-outline = CanvasText.outline("O", ordered);
+
+        let initial = CanvasText.width("X", outline);
+        root.mixed-width = CanvasText.width("XA", ordered);
+        root.expected-mixed-width = initial + CanvasText.width("A", demo);
+        root.caps-width = CanvasText.width("Xa", ordered, true);
+        root.expected-caps-width = initial + CanvasText.width("A", demo-small);
+        root.mixed-outline = CanvasText.outline("XA", ordered);
+
+        drawing.set-font(ordered);
+        drawing.set-fill-style(#ff0000);
+        drawing.fill-text("XA", 5px, 22px);
+        drawing.set-stroke-style(#0000ff);
+        drawing.set-line-width(2px);
+        drawing.stroke-text("XA", 5px, 46px);
+        drawing.set-small-caps(true);
+        drawing.draw(Canvas2D.small-caps(Canvas2D.text-style(
+            Canvas2D.text(5px, 70px, "Xa", #008000, 20px), ordered.family, 400, false,
+            CanvasTextAlign::Left, CanvasTextBaseline::Alphabetic)));
+        root.requested-outline = CanvasText.outline("Xa", ordered, true);
+        drawing.request-text-path(1, "Xa", ordered);
+
+        reference.set-font(outline);
+        reference.set-fill-style(#ff0000);
+        reference.fill-text("X", 5px, 22px);
+        reference.set-stroke-style(#0000ff);
+        reference.set-line-width(2px);
+        reference.stroke-text("X", 5px, 46px);
+        reference.set-fill-style(#008000);
+        reference.fill-text("X", 5px, 70px);
+        reference.set-font(demo);
+        reference.set-fill-style(#ff0000);
+        reference.fill-text("A", 5px + initial, 22px);
+        reference.stroke-text("A", 5px + initial, 46px);
+        reference.set-font(demo-small);
+        reference.set-fill-style(#008000);
+        reference.fill-text("A", 5px + initial, 70px);
+    }
+
+    drawing := Canvas {
+        canvas-width: 52px; canvas-height: 78px;
+        text-path-ready(tag, path, error) => {
+            if tag == 1 && error == "" { root.async-outline = path; }
+        }
+    }
+    reference := Canvas { x: 52px; canvas-width: 52px; canvas-height: 78px; }
+}
+
+export component CanvasObliqueProbe inherits Window {
+    width: 104px; height: 76px; background: #ffffff;
+    out property <bool> italic-selected: false;
+    out property <bool> style-restored: false;
+    out property <length> advance;
+    out property <length> normal-advance;
+    out property <length> async-advance;
+    out property <string> upright-outline;
+    out property <string> oblique-outline;
+    out property <string> current-outline;
+    out property <string> async-outline;
+
+    callback exercise() => {
+        let font = Font { family: "XRack Outline Example", size: 20px, weight: 400, italic: false };
+        let smaller = Font { family: font.family, size: 14px, weight: 400, italic: false };
+        let first = CanvasText.width("O", font);
+        drawing.set-font(Font { family: font.family, size: font.size, weight: font.weight, italic: true });
+        root.italic-selected = drawing.drawing-style.font-style == CanvasFontStyle::Italic;
+        drawing.set-font(font);
+        drawing.save();
+        drawing.set-font-style(CanvasFontStyle::Oblique);
+        drawing.set-fill-style(#ff0000);
+        drawing.fill-text("O", 5px, 22px);
+        drawing.set-stroke-style(#0000ff);
+        drawing.set-line-width(2px);
+        drawing.stroke-text("O", 5px, 46px);
+        drawing.set-small-caps(true);
+        drawing.draw(Canvas2D.with-font-style(Canvas2D.small-caps(Canvas2D.text-style(
+            Canvas2D.text(5px, 70px, "Oo", #008000, 20px), font.family, 400, false,
+            CanvasTextAlign::Left, CanvasTextBaseline::Alphabetic)), CanvasFontStyle::Oblique));
+        root.advance = CanvasText.width("Oo", font, true, true);
+        root.normal-advance = CanvasText.width("Oo", font, true);
+        root.upright-outline = CanvasText.outline("Oo", font, true);
+        root.oblique-outline = CanvasText.outline("Oo", font, true, true);
+        drawing.begin-path();
+        drawing.text("Oo", 0px, 0px);
+        root.current-outline = drawing.current-path;
+        drawing.measure-text(1, "Oo", font);
+        drawing.request-text-path(2, "Oo", font);
+        drawing.restore();
+        root.style-restored = drawing.drawing-style.font-style == CanvasFontStyle::Normal;
+
+        reference.set-font(font);
+        reference.set-fill-style(#ff0000);
+        reference.save();
+        reference.translate(5px, 22px);
+        reference.shear(-0.21255656, 0);
+        reference.fill-text("O", 0px, 0px);
+        reference.restore();
+        reference.set-stroke-style(#0000ff);
+        reference.set-line-width(2px);
+        reference.save();
+        reference.translate(5px, 46px);
+        reference.shear(-0.21255656, 0);
+        reference.stroke-text("O", 0px, 0px);
+        reference.restore();
+        reference.set-fill-style(#008000);
+        reference.translate(5px, 70px);
+        reference.shear(-0.21255656, 0);
+        reference.fill-text("O", 0px, 0px);
+        reference.set-font(smaller);
+        reference.fill-text("O", first, 0px);
+    }
+
+    drawing := Canvas {
+        canvas-width: 52px; canvas-height: 76px;
+        text-measured(tag, width, error) => {
+            if tag == 1 && error == "" { root.async-advance = width; }
+        }
+        text-path-ready(tag, path, error) => {
+            if tag == 2 && error == "" { root.async-outline = path; }
+        }
+    }
+    reference := Canvas { x: 52px; canvas-width: 52px; canvas-height: 76px; }
+}
+
+export component CanvasTextParityProbe inherits Window {
+    width: 168px; height: 124px; background: #ffffff;
+    out property <bool> advances-match: false;
+    out property <bool> outlines-match: false;
+    out property <bool> italic-outline-changed: false;
+    out property <length> advance;
+    out property <length> async-advance;
+    out property <string> outline;
+    out property <string> async-outline;
+
+    callback exercise() => {
+        let font = Font { family: "XRack Outline Example", size: 20px, weight: 400, italic: false };
+        let italic = Font { family: font.family, size: font.size, weight: font.weight, italic: true };
+        root.advance = CanvasText.width("O\nO", italic);
+        root.outline = CanvasText.outline("O\nO", italic);
+        root.advances-match = root.advance == CanvasText.width("OO", font)
+            && CanvasText.width("O\r\nO", font, false, true) == CanvasText.width("OO", font);
+        root.outlines-match = root.outline == CanvasText.outline("OO", italic)
+            && CanvasText.outline("O\r\nO", font, false, true) == CanvasText.outline("OO", font, false, true);
+        root.italic-outline-changed = root.outline != CanvasText.outline("OO", font);
+        drawing.set-font(italic);
+        drawing.fill-text("O\nO", 6px, 22px);
+        drawing.measure-text(3, "O\nO", italic);
+        drawing.request-text-path(4, "O\nO", italic);
+        reference.set-font(font);
+        reference.save();
+        reference.translate(6px, 22px);
+        reference.shear(-0.21255656, 0);
+        reference.fill-text("OO", 0px, 0px);
+        reference.restore();
+        control.set-font(font);
+        control.fill-text("OO", 6px, 22px);
+
+        drawing.set-font-style(CanvasFontStyle::Oblique);
+        drawing.fill-text("O\r\nO", 6px, 46px);
+        reference.set-font-style(CanvasFontStyle::Oblique);
+        reference.fill-text("OO", 6px, 46px);
+        control.set-font-style(CanvasFontStyle::Oblique);
+        control.fill-text("O", 6px, 46px);
+
+        drawing.set-font(font);
+        reference.set-font(font);
+        control.set-font(font);
+        drawing.set-line-width(1.5px);
+        reference.set-line-width(1.5px);
+        control.set-line-width(1.5px);
+        let dash = [Canvas2D.dash-factor(2), Canvas2D.dash-factor(3)];
+        drawing.set-line-dash(dash);
+        reference.set-line-dash(dash);
+        drawing.set-line-dash-offset(1.25);
+        reference.set-line-dash-offset(1.25);
+        drawing.stroke-text("O\nO", 6px, 70px);
+        reference.begin-path();
+        reference.text("OO", 6px, 70px);
+        reference.stroke();
+        control.stroke-text("OO", 6px, 70px);
+
+        drawing.set-font(italic);
+        reference.set-font(italic);
+        control.set-font(italic);
+        drawing.stroke-text("OO", 6px, 94px);
+        reference.begin-path();
+        reference.text("OO", 6px, 94px);
+        reference.stroke();
+        control.stroke-text("OO", 6px, 94px);
+
+        let stops = @linear-gradient(0deg, #ff0000 0%, #0000ff 100%);
+        let brush = Canvas2D.linear-paint(6px, 0px, 42px, 0px, stops);
+        drawing.set-fill-paint(brush);
+        drawing.fill-text("OO", 6px, 118px);
+        reference.set-fill-paint(brush);
+        reference.begin-path();
+        reference.text("OO", 6px, 118px);
+        reference.fill();
+        control.fill-text("OO", 6px, 118px);
+    }
+
+    drawing := Canvas {
+        canvas-width: 56px; canvas-height: 124px;
+        text-measured(tag, width, error) => {
+            if tag == 3 && error == "" { root.async-advance = width; }
+        }
+        text-path-ready(tag, path, error) => {
+            if tag == 4 && error == "" { root.async-outline = path; }
+        }
+    }
+    reference := Canvas { x: 56px; canvas-width: 56px; canvas-height: 124px; }
+    control := Canvas { x: 112px; canvas-width: 56px; canvas-height: 124px; }
+}
+
+export component CanvasTabProbe inherits Window {
+    width: 336px; height: 96px; background: #ffffff;
+    out property <bool> widths-match: false;
+    out property <bool> outlines-match: false;
+    out property <length> width-with-tab;
+    out property <length> async-width;
+    out property <string> outline;
+    out property <string> async-outline;
+
+    callback exercise() => {
+        let font = Font { family: "XRack Outline Example", size: 20px, weight: 400, italic: false };
+        let single-width = CanvasText.width("O", font);
+        root.width-with-tab = CanvasText.width("O\tO", font);
+        root.outline = CanvasText.outline("O\tO", font);
+        drawing.set-font(font);
+        reference.set-font(font);
+        root.widths-match = Math.abs((root.width-with-tab - 80px - single-width) / 1px) < 0.0001
+            && CanvasText.width("\tO", font) == root.width-with-tab
+            && Math.abs((CanvasText.width("O\t\tO", font) - 160px - single-width) / 1px) < 0.0001
+            && CanvasText.width("OOOOO\tO", font) == CanvasText.width("O\t\tO", font)
+            && CanvasText.width("O\t", font) == 80px
+            && CanvasText.width("\t\t", font) == 160px
+            && drawing.text-width("O\tO") == 98px
+            && CanvasText.width("אב\tO", font) == root.width-with-tab;
+        root.outlines-match = root.outline == CanvasText.outline("OO", font)
+            && CanvasText.outline("\t\t", font) == ""
+            && CanvasText.outline("\tO", font) == CanvasText.outline("O", font);
+        drawing.measure-text(1, "O\tO", font);
+        drawing.request-text-path(2, "O\tO", font);
+
+        drawing.draw(Canvas2D.text-style(Canvas2D.text(6px, 2px, "O\tO", #000000, 20px),
+            font.family, 400, false, CanvasTextAlign::Left, CanvasTextBaseline::Top));
+        reference.set-text-baseline(CanvasTextBaseline::Top);
+        reference.fill-text("OO", 6px, 2px);
+        reference.set-text-baseline(CanvasTextBaseline::Alphabetic);
+
+        drawing.set-text-align(CanvasTextAlign::Right);
+        drawing.fill-text("O\tO", 165px, 43px);
+        reference.fill-text("OO", 165px - root.width-with-tab, 43px);
+        drawing.set-text-align(CanvasTextAlign::Left);
+
+        drawing.set-line-width(1.5px);
+        reference.set-line-width(1.5px);
+        drawing.stroke-text("\tO\tO\t", 6px, 67px);
+        reference.stroke-text("OO", 6px, 67px);
+
+        drawing.text("O\tO", 6px, 90px);
+        drawing.fill();
+        reference.text("OO", 6px, 90px);
+        reference.fill();
+    }
+
+    drawing := Canvas {
+        canvas-width: 168px; canvas-height: 96px;
+        text-measured(tag, width, error) => {
+            if tag == 1 && error == "" { root.async-width = width; }
+        }
+        text-path-ready(tag, path, error) => {
+            if tag == 2 && error == "" { root.async-outline = path; }
+        }
+    }
+    reference := Canvas { x: 168px; canvas-width: 168px; canvas-height: 96px; }
+}

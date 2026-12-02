@@ -1,4 +1,5 @@
 load("@aspect_rules_lint//format:defs.bzl", "format_multirun")
+load("@bazel_skylib//rules:copy_file.bzl", "copy_file")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
 load("@rules_python//python:packaging.bzl", "py_wheel")
@@ -66,10 +67,39 @@ filegroup(
     srcs = ["xrack/py.typed", ":native_type_stubs"],
 )
 
+copy_file(
+    name = "canvas_module",
+    src = "//crates/xrack:ui/canvas.xr",
+    out = "xrack/ui/canvas.xr",
+)
+
+copy_file(
+    name = "charts_module",
+    src = "//crates/xrack:ui/charts.xr",
+    out = "xrack/ui/charts.xr",
+)
+
+copy_file(
+    name = "camera3d_module",
+    src = "//crates/xrack:ui/camera3d.xr",
+    out = "xrack/ui/camera3d.xr",
+)
+
+copy_file(
+    name = "charts3d_module",
+    src = "//crates/xrack:ui/charts3d.xr",
+    out = "xrack/ui/charts3d.xr",
+)
+
+filegroup(
+    name = "ui_modules",
+    srcs = [":camera3d_module", ":canvas_module", ":charts_module", ":charts3d_module"],
+)
+
 py_library(
     name = "xrack",
     srcs = ["xrack/__init__.py", "xrack/stubgen.py", "xrack/values.py"],
-    data = [":python_types"],
+    data = [":python_types", ":ui_modules"],
     imports = ["."],
     visibility = ["//visibility:public"],
     deps = [":native"],
@@ -134,6 +164,8 @@ py_wheel(
     extra_distinfo_files = {
         "//:LICENSE-APACHE": "licenses/LICENSE-APACHE",
         "//:LICENSE-MIT": "licenses/LICENSE-MIT",
+        "//crates/xrack-renderer-femtovg:src/items/LICENSE-X11-RGB": "licenses/LICENSE-X11-RGB",
+        "//crates/xrack-pdf:LICENSE-PDF-ASSETS": "licenses/LICENSE-PDF-ASSETS",
     },
     license = "MIT OR Apache-2.0",
     platform = select({
@@ -149,7 +181,7 @@ py_wheel(
     strip_path_prefixes = ["bindings/python"],
     summary = "Declarative native UI for Python with XRack",
     version = "0.11.0",
-    deps = [":native", ":python_types", ":xrack"],
+    deps = [":native", ":python_types", ":ui_modules", ":xrack"],
 )
 
 config_setting(

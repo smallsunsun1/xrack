@@ -34,6 +34,24 @@ impl Mesh3D {
         .as_ref()
     }
 
+    /// Work still needed to populate the CPU draw-index cache.
+    #[doc(hidden)]
+    pub fn pending_index_vertices(&self) -> usize {
+        let Self::Imported(mesh) = self else {
+            return 0;
+        };
+        if mesh.model_blend.is_some()
+            || !mesh
+                .streams
+                .draw_indices
+                .as_deref()
+                .is_some_and(|slot| slot.get().is_none())
+        {
+            return 0;
+        }
+        mesh.streams.vertices.len()
+    }
+
     pub fn transmission_blur(&self) -> Option<f32> {
         match self {
             Self::Imported(mesh) => mesh.transmission_blur,

@@ -70,9 +70,8 @@ class RendererReleaseTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory(prefix="xrack-release-test-") as directory:
             root = Path(directory)
-            if optimized:
-                (root / "tools").mkdir()
-                (root / "tools" / "femtovg_bundle.py").touch()
+            module = 'crate.annotation(\n    crate = "femtovg",\n)\n' if optimized else ""
+            (root / "MODULE.bazel").write_text(module, encoding="utf-8")
             with (
                 patch.object(release, "ROOT", root),
                 patch.object(release, "output", side_effect=output),

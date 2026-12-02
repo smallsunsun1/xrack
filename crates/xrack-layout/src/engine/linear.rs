@@ -529,6 +529,8 @@ pub(crate) fn fill_size_with_fixed_cross_axis(
         Axis::Horizontal => Size::new(measurement_width(node, reference), fixed),
         Axis::Vertical => Size::new(fixed, reference.height),
     };
+    let projected = super::repeat_layout::project(node);
+    let node = projected.as_ref().unwrap_or(node);
     let padding = Padding::read(node);
     let inner = padding.inner_size(available);
     let (mut minimum, mut maximum, mut count) = (0.0_f64, 0.0_f64, 0usize);

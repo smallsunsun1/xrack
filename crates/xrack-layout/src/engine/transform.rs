@@ -71,9 +71,13 @@ impl<From, To> Transform2D<From, To> {
     }
 
     pub fn inverse(&self) -> Option<Transform2D<To, From>> {
+        self.inverse_with_threshold(1e-6)
+    }
+
+    pub(crate) fn inverse_with_threshold(&self, threshold: f64) -> Option<Transform2D<To, From>> {
         let linear = self.linear.cast::<f64>();
         let det = linear.determinant();
-        if !det.is_finite() || det.abs() < 1e-6 {
+        if det == 0.0 || !det.is_finite() || det.abs() < threshold {
             return None;
         }
         let linear = linear.try_inverse()?;

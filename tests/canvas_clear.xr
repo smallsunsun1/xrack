@@ -1,0 +1,295 @@
+import { Canvas, Canvas2D, CanvasBlend, CanvasCommand } from "../crates/xrack/ui/canvas.xr";
+
+export component CanvasClearProbe inherits Window {
+    width: 80px;
+    height: 40px;
+    background: #ffffff;
+    Canvas {
+        canvas-width: 80px;
+        canvas-height: 40px;
+        commands: [
+            Canvas2D.rectangle(0px, 0px, 80px, 40px, #ff0000),
+            Canvas2D.with-opacity(Canvas2D.with-blend(
+                Canvas2D.ellipse(8px, 8px, 16px, 16px, #00000000),
+                CanvasBlend::Clear), 0.25),
+            Canvas2D.clipped(Canvas2D.with-blend(
+                Canvas2D.path("M 32 8 H 48 V 24 H 32 Z", #00000000, #00000000, 0px),
+                CanvasBlend::Clear), 32px, 8px, 8px, 16px),
+            Canvas2D.with-blend(
+                Canvas2D.stroke-path("M 57 9 H 71 V 23 H 57 Z", #00000000, 2px),
+                CanvasBlend::Clear),
+        ];
+    }
+}
+
+export component CanvasCoverageProbe inherits Window {
+    width: 112px;
+    height: 40px;
+    background: #ffffff;
+    private property <texturedata2d> transparent-pixel: TextureData2D.rgba8(1, 1, [0, 0, 255, 0]);
+
+    Canvas {
+        canvas-width: 112px;
+        canvas-height: 40px;
+        commands: [
+            Canvas2D.rectangle(0px, 0px, 112px, 40px, #ff0000),
+            Canvas2D.with-opacity(Canvas2D.with-blend(
+                Canvas2D.image-data(root.transparent-pixel, 8px, 8px, 16px, 16px),
+                CanvasBlend::Clear), 0.25),
+            Canvas2D.with-blend(Canvas2D.image-region(
+                Canvas2D.image-data(root.transparent-pixel, 32px, 8px, 16px, 16px),
+                -1, 0, 2, 1), CanvasBlend::Clear),
+            Canvas2D.with-blend(
+                Canvas2D.ellipse(57.25px, 8.25px, 17.5px, 17.5px, #0000ff),
+                CanvasBlend::Copy),
+            Canvas2D.with-blend(
+                Canvas2D.image-data(root.transparent-pixel, 85.25px, 8px, 16px, 16px),
+                CanvasBlend::Copy),
+        ];
+    }
+}
+
+export component CanvasPorterDuffProbe inherits Window {
+    width: 336px;
+    height: 32px;
+    background: #ffffff;
+    Canvas {
+        canvas-width: 336px;
+        canvas-height: 32px;
+        commands: [
+            Canvas2D.rectangle(0px, 0px, 336px, 32px, #ff0000),
+            Canvas2D.with-blend(
+                Canvas2D.ellipse(4.25px, 6.25px, 17.5px, 17.5px, #0000ff),
+                CanvasBlend::SourceIn),
+            Canvas2D.with-blend(
+                Canvas2D.ellipse(32.25px, 6.25px, 17.5px, 17.5px, #0000ff),
+                CanvasBlend::SourceOut),
+            Canvas2D.with-blend(
+                Canvas2D.ellipse(60.25px, 6.25px, 17.5px, 17.5px, #0000ff),
+                CanvasBlend::DestinationIn),
+            Canvas2D.with-blend(
+                Canvas2D.ellipse(88.25px, 6.25px, 17.5px, 17.5px, #0000ff),
+                CanvasBlend::DestinationAtop),
+            Canvas2D.with-blend(
+                Canvas2D.ellipse(116.25px, 6.25px, 17.5px, 17.5px, #0000ff),
+                CanvasBlend::Clear),
+            Canvas2D.with-blend(
+                Canvas2D.ellipse(144.25px, 6.25px, 17.5px, 17.5px, #0000ff),
+                CanvasBlend::Copy),
+            Canvas2D.with-blend(Canvas2D.with-shadow(
+                Canvas2D.ellipse(172.25px, 6.25px, 17.5px, 17.5px, #0000ff),
+                #000000, 0px, 0px, 40px), CanvasBlend::Copy),
+            Canvas2D.with-opacity(Canvas2D.with-blend(
+                Canvas2D.ellipse(200.25px, 6.25px, 17.5px, 17.5px, #0000ff),
+                CanvasBlend::DestinationIn), 0.5),
+            Canvas2D.with-blend(Canvas2D.with-shadow(
+                Canvas2D.ellipse(228.25px, 6.25px, 17.5px, 17.5px, #0000ff),
+                #000000, 0px, 1px, 3px), CanvasBlend::Copy),
+            Canvas2D.with-blend(
+                Canvas2D.ellipse(257.25px, 9.25px, 17.5px, 17.5px, #000000),
+                CanvasBlend::Copy),
+            Canvas2D.with-blend(
+                Canvas2D.ellipse(256.25px, 6.25px, 17.5px, 17.5px, #0000ff),
+                CanvasBlend::Copy),
+            Canvas2D.with-blend(
+                Canvas2D.rectangle(280px, 0px, 56px, 32px, #ff000080),
+                CanvasBlend::Copy),
+            Canvas2D.with-blend(
+                Canvas2D.ellipse(284.25px, 6.25px, 17.5px, 17.5px, #0000ff),
+                CanvasBlend::SourceIn),
+            Canvas2D.with-blend(
+                Canvas2D.ellipse(312.25px, 6.25px, 17.5px, 17.5px, #0000ff),
+                CanvasBlend::SourceOut),
+        ];
+    }
+}
+
+export component CanvasVariableCoverageProbe inherits Window {
+    width: 336px;
+    height: 124px;
+    background: #ffffff;
+
+    pure function background-panel(column: int, row: int, tint: color) -> CanvasCommand {
+        Canvas2D.rectangle(column * 28px, row * 32px, 28px, 32px, tint)
+    }
+
+    pure function ellipse(column: int, row: int) -> CanvasCommand {
+        Canvas2D.ellipse(column * 28px + 4.25px, row * 32px + 6.25px, 17.5px, 17.5px, #0000ff)
+    }
+
+    pure function gradient(column: int, row: int, first: color) -> CanvasCommand {
+        let x = column * 28px;
+        let y = row * 32px;
+        let paint = Canvas2D.create-linear-gradient(x + 4px, y + 6px, x + 22px, y + 6px);
+        let ramp = Canvas2D.add-color-stop(Canvas2D.add-color-stop(paint, 0.0, first), 1.0, #0000ff);
+        Canvas2D.with-fill-paint(root.ellipse(column, row), ramp)
+    }
+
+    pure function half(column: int) -> CanvasCommand {
+        Canvas2D.with-opacity(root.ellipse(column, 0), 0.5)
+    }
+
+    Canvas {
+        canvas-width: 336px;
+        canvas-height: 124px;
+        commands: [
+            Canvas2D.rectangle(0px, 0px, 336px, 124px, #ff0000),
+            root.background-panel(1, 0, #000000),
+            root.background-panel(2, 0, #ffffff),
+            root.background-panel(1, 1, #000000),
+            root.background-panel(2, 1, #ffffff),
+            Canvas2D.with-blend(root.background-panel(9, 0, #ff000080), CanvasBlend::Copy),
+            Canvas2D.with-blend(root.background-panel(10, 0, #ff000080), CanvasBlend::Copy),
+            Canvas2D.with-blend(root.background-panel(11, 0, #ff000080), CanvasBlend::Copy),
+            Canvas2D.with-blend(root.ellipse(0, 0), CanvasBlend::Clear),
+            root.half(1),
+            root.half(2),
+            Canvas2D.with-blend(root.half(3), CanvasBlend::SourceIn),
+            Canvas2D.with-blend(root.half(4), CanvasBlend::SourceOut),
+            Canvas2D.with-blend(root.half(5), CanvasBlend::DestinationIn),
+            Canvas2D.with-blend(root.half(6), CanvasBlend::DestinationAtop),
+            Canvas2D.with-blend(root.half(7), CanvasBlend::Copy),
+            Canvas2D.with-blend(root.half(9), CanvasBlend::SourceIn),
+            Canvas2D.with-blend(root.half(10), CanvasBlend::SourceOut),
+            Canvas2D.with-blend(root.half(11), CanvasBlend::DestinationAtop),
+            Canvas2D.with-blend(root.ellipse(0, 1), CanvasBlend::Clear),
+            root.gradient(1, 1, #0000ff00),
+            root.gradient(2, 1, #0000ff00),
+            Canvas2D.with-blend(root.gradient(3, 1, #0000ff00), CanvasBlend::SourceIn),
+            Canvas2D.with-blend(root.gradient(4, 1, #0000ff00), CanvasBlend::SourceOut),
+            Canvas2D.with-blend(root.gradient(5, 1, #0000ff00), CanvasBlend::DestinationIn),
+            Canvas2D.with-blend(root.gradient(6, 1, #0000ff00), CanvasBlend::DestinationAtop),
+            Canvas2D.with-blend(root.gradient(7, 1, #0000ff00), CanvasBlend::Copy),
+            Canvas2D.with-blend(Canvas2D.with-shadow(root.gradient(8, 1, #0000ff00),
+                #000000, 0px, 0px, 300px), CanvasBlend::Copy),
+            Canvas2D.with-blend(root.gradient(9, 1, #00ff00), CanvasBlend::Copy),
+            Canvas2D.with-blend(root.gradient(10, 1, #00ff00), CanvasBlend::SourceIn),
+            Canvas2D.clipped(Canvas2D.with-blend(root.gradient(11, 1, #0000ff00),
+                CanvasBlend::SourceIn), 308px, 32px, 13px, 32px),
+            Canvas2D.with-blend(root.ellipse(0, 2), CanvasBlend::Copy),
+            Canvas2D.with-blend(Canvas2D.with-shadow(root.ellipse(1, 2),
+                #000000, 4px, 0px, 300px), CanvasBlend::Copy),
+            Canvas2D.with-blend(Canvas2D.with-shadow(root.ellipse(2, 2),
+                #000000, 4px, 0px, 300px), CanvasBlend::DestinationIn),
+            Canvas2D.with-blend(Canvas2D.with-shadow(root.ellipse(3, 2),
+                #000000, 4px, 0px, 30px), CanvasBlend::Copy),
+            Canvas2D.with-shadow(root.ellipse(4, 2), #000000, 4px, 0px, 30px),
+            Canvas2D.with-blend(Canvas2D.with-shadow(root.gradient(5, 2, #0000ff00),
+                #000000, 0px, 0px, 30px), CanvasBlend::Copy),
+            Canvas2D.with-blend(root.gradient(6, 2, #0000ff00), CanvasBlend::Copy),
+            Canvas2D.with-blend(Canvas2D.with-shadow(
+                Canvas2D.ellipse(200.25px, 70.25px, 17.5px, 17.5px, #0000ff00),
+                #000000, 4px, 0px, 30px), CanvasBlend::Copy),
+        ];
+    }
+}
+
+component CanvasRasterInk inherits Canvas {
+    canvas-width: 96px;
+    canvas-height: 64px;
+
+    in property <int> mode: 0;
+    in property <int> clip-case: 0;
+    in property <int> shadow-case: 0;
+    in property <color> backdrop: #ff0000;
+
+    private property <transform2d> rotation <- Transform2D.around(
+        Transform2D.rotation(21), Point2D.new(48px, 30px));
+
+    pure function ink(geometry: CanvasCommand, start: color, end: color) -> CanvasCommand {
+        let paint = Canvas2D.create-linear-gradient(21.25px, 13.25px, 74.75px, 13.25px);
+        let gradient = Canvas2D.add-color-stop(Canvas2D.add-color-stop(paint, 0.0, start), 1.0, end);
+        Canvas2D.with-fill-paint(geometry, gradient)
+    }
+
+    pure function command(mode: int, clip-case: int, shadow-case: int, rotation: transform2d) -> CanvasCommand {
+        let rectangle = Canvas2D.rectangle(21.25px, 13.25px, 53.5px, 35.5px, #3300ff);
+        let ellipse = Canvas2D.ellipse(21.25px, 13.25px, 53.5px, 35.5px, #3300ff);
+        let geometry = (clip-case == 1 || clip-case == 2 || shadow-case != 0)
+            ? rectangle : ellipse;
+        let paint = shadow-case == 0
+            ? root.ink(geometry, #00ae9680, #5500fe40)
+            : Canvas2D.transformed(root.ink(geometry, #00aa44, #3300ff), rotation);
+        let clipped = if clip-case == 1 {
+            Canvas2D.clipped(paint, 38.4px, 13.25px, 41.5px, 47.5px)
+        } else if clip-case == 2 {
+            Canvas2D.clipped-path(paint, Canvas2D.outline(rectangle), false)
+        } else if clip-case == 3 {
+            Canvas2D.clipped-path(paint, Canvas2D.outline(ellipse), false)
+        } else { paint };
+        let shadowed = shadow-case == 1
+            ? Canvas2D.with-shadow(clipped, #111111, 0px, 5px, 6px) : clipped;
+        let blend = mode == 1 ? CanvasBlend::Clear
+            : mode == 2 ? CanvasBlend::Copy
+            : mode == 3 ? CanvasBlend::SourceIn
+            : mode == 4 ? CanvasBlend::DestinationIn
+            : mode == 5 ? CanvasBlend::DestinationAtop
+            : mode == 6 ? CanvasBlend::SourceOut
+            : CanvasBlend::SourceOver;
+        Canvas2D.with-blend(shadowed, blend)
+    }
+
+    pure function manual-shadow() -> CanvasCommand {
+        let rectangle = Canvas2D.rectangle(21.25px, 13.25px, 53.5px, 35.5px, #111111);
+        let ink = root.ink(rectangle, #111111, #111111);
+        // Rotate the (5px, 6px) shadow offset by the same angle as the ink.
+        Canvas2D.transformed(Canvas2D.transformed(ink, root.rotation),
+            Transform2D.translation(2.517694px, 7.393322px))
+    }
+
+    commands: [
+        Canvas2D.rectangle(0px, 0px, 96px, 64px, root.backdrop),
+        root.shadow-case == 2 ? root.manual-shadow()
+            : Canvas2D.rectangle(0px, 0px, 0px, 0px, #00000000),
+        root.command(root.mode, root.clip-case, root.shadow-case, root.rotation),
+    ];
+}
+
+export component CanvasRasterizationProbe inherits Window {
+    width: 192px;
+    height: 192px;
+    background: #ffffff;
+    for cell in 6: CanvasRasterInk {
+        x: cell % 2 == 0 ? 0px : 96px;
+        y: cell < 2 ? 0px : cell < 4 ? 64px : 128px;
+        tile-width: cell % 2 == 0 ? 0px : 24px;
+        tile-height: cell % 2 == 0 ? 0px : 16px;
+        antialiasing: cell < 4;
+        mode: cell < 2 ? 0 : 1;
+    }
+}
+
+component CanvasClipRow inherits Rectangle {
+    width: 768px;
+    height: 64px;
+    in property <int> clip-case: 1;
+    for column in 8: CanvasRasterInk {
+        x: column * 96px;
+        mode: column == 0 ? 1 : column < 3 ? 0 : column - 1;
+        clip-case: root.clip-case;
+        backdrop: column == 1 ? #000000 : column == 2 ? #ffffff : #ff0000;
+    }
+}
+
+export component CanvasClippedCompositeProbe inherits Window {
+    width: 768px;
+    height: 192px;
+    background: #ffffff;
+    CanvasClipRow { clip-case: 1; }
+    CanvasClipRow { clip-case: 2; y: 64px; }
+    CanvasClipRow { clip-case: 3; y: 128px; }
+}
+
+export component CanvasSharpShadowProbe inherits Window {
+    width: 96px;
+    height: 64px;
+    background: #ffffff;
+    CanvasRasterInk { shadow-case: 1; }
+}
+
+export component CanvasSharpShadowReference inherits Window {
+    width: 96px;
+    height: 64px;
+    background: #ffffff;
+    CanvasRasterInk { shadow-case: 2; }
+}

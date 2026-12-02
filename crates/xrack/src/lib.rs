@@ -3,6 +3,7 @@ pub use xrack_assets as assets;
 #[cfg(feature = "interpreter")]
 pub use xrack_interpreter as interpreter;
 pub use xrack_layout as layout;
+pub use xrack_pdf as pdf;
 pub use xrack_platform_winit as platform;
 #[cfg(target_os = "android")]
 pub use xrack_platform_winit::{AndroidDirectory, AndroidDocument};

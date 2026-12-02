@@ -368,9 +368,17 @@ pub(crate) fn arrange_content(
         ItemLayout::Overlay(_) => Algorithm::Line(Axis::Vertical),
         _ => return None,
     };
-    let bounds = match algorithm {
-        Algorithm::Flow => flow::children(node, content, direction, text),
-        Algorithm::Line(axis) => crate::linear::children(node, axis, content, direction, text),
-    };
-    Some(bounds.into_iter().map(Placement::plain).collect())
+    Some(crate::engine::repeat_layout::arrange(
+        node,
+        content,
+        |node| {
+            let bounds = match algorithm {
+                Algorithm::Flow => flow::children(node, content, direction, text),
+                Algorithm::Line(axis) => {
+                    crate::linear::children(node, axis, content, direction, text)
+                }
+            };
+            bounds.into_iter().map(Placement::plain).collect()
+        },
+    ))
 }

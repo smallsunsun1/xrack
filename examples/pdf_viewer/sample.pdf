@@ -1,0 +1,63 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R /Outlines 8 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 420 540] /Resources << /Font << /F 5 0 R >> >> /Contents 6 0 R /Annots [11 0 R] >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 420 540] /Resources << /Font << /F 5 0 R >> >> /Contents 7 0 R /Annots [12 0 R] >>
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+6 0 obj
+<< /Length 313 >>
+stream
+0.93 0.96 1 rg 0 0 420 540 re f 0.10 0.29 0.58 rg 32 300 356 112 re f BT /F 24 Tf 1 1 1 rg 52 358 Td (XRack PDF Viewer) Tj ET BT /F 13 Tf 0 0 0 rg 36 245 Td (Page 1. Open a PDF, flip pages, or zoom.) Tj ET BT /F 13 Tf 0.06 0.28 0.64 rg 36 200 Td (Jump to page 2) Tj ET 0.06 0.28 0.64 RG 0.5 w 36 198 m 128 198 l S
+endstream
+endobj
+7 0 obj
+<< /Length 320 >>
+stream
+0.95 1 0.96 rg 0 0 420 540 re f 0.13 0.46 0.31 rg 32 300 356 112 re f BT /F 24 Tf 1 1 1 rg 52 358 Td (Second page) Tj ET BT /F 13 Tf 0 0 0 rg 36 245 Td (This page is rendered from the same document.) Tj ET BT /F 13 Tf 0.06 0.28 0.64 rg 36 200 Td (XRack project website) Tj ET 0.06 0.28 0.64 RG 0.5 w 36 198 m 158 198 l S
+endstream
+endobj
+8 0 obj
+<< /Type /Outlines /First 9 0 R /Last 10 0 R /Count 2 >>
+endobj
+9 0 obj
+<< /Title (Overview) /Parent 8 0 R /Next 10 0 R /Dest [3 0 R /Fit] >>
+endobj
+10 0 obj
+<< /Title (Second page) /Parent 8 0 R /Prev 9 0 R /Dest [4 0 R /XYZ 32 412 1.25] >>
+endobj
+11 0 obj
+<< /Subtype /Link /Rect [34 197 141 214] /Border [0 0 0] /Dest [4 0 R /XYZ 32 412 1.5] >>
+endobj
+12 0 obj
+<< /Subtype /Link /Rect [34 197 168 214] /Border [0 0 0] /A << /S /URI /URI (https://github.com/smallsunsun1/xrack) >> >>
+endobj
+xref
+0 13
+0000000000 65535 f 
+0000000009 00000 n 
+0000000074 00000 n 
+0000000137 00000 n 
+0000000279 00000 n 
+0000000421 00000 n 
+0000000491 00000 n 
+0000000855 00000 n 
+0000001226 00000 n 
+0000001298 00000 n 
+0000001383 00000 n 
+0000001483 00000 n 
+0000001589 00000 n 
+trailer
+<< /Size 13 /Root 1 0 R >>
+startxref
+1727
+%%EOF

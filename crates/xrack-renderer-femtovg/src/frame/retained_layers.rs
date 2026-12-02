@@ -10,11 +10,16 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     rc::{Rc, Weak},
 };
-use xrack_layout::RoundedClip;
-use xrack_layout::item::{ContainerPaint, ItemPaint, ItemRef, paint as item_paint};
+use xrack_layout::item::{ButtonStyle, ContainerPaint, ItemPaint, ItemRef, paint as item_paint};
+use xrack_layout::{PaintPath, RoundedClip};
 use xrack_runtime::{SceneIndex, SceneNodeId};
 
 const MAX_LAYERS: usize = 64;
+const IDLE_CONTROL_LAYER_GRACE: u64 = 8;
+const HINTED_LAYER_LIFETIME: u64 = 240;
+const HINTED_LAYER_VARIANTS: usize = 3;
+const MAX_HINTED_LAYER_HISTORY: usize = 12;
+
 const MAX_SHADOW_MASKS: usize = 24;
 const MAX_NEW_SHADOW_MASKS: usize = 4;
 const SHADOW_MASK_LIFETIME: u64 = 60;
@@ -55,6 +60,7 @@ struct OpacityLayer {
     palette: Palette,
     in_layout: bool,
     surface_only: bool,
+    idle_controls: Vec<Box<[usize]>>,
     used: bool,
     last_frame: u64,
     recaptured_at_new_phase: bool,
@@ -463,6 +469,26 @@ impl OpacityLayer {
         }
     }
 
+    // Paint equality verifies the retained paths against the current tree.
+    // Check only controls whose appearance can change without a new scene.
+    fn controls_idle(
+        &self,
+        node: &Node,
+        path: &mut Vec<usize>,
+        input: &crate::Interaction,
+    ) -> bool {
+        let depth = path.len();
+        self.idle_controls.iter().all(|relative| {
+            let Some(control) = node.at_path(relative) else {
+                return false;
+            };
+            path.extend_from_slice(relative);
+            let idle = idle_button(control, path, input);
+            path.truncate(depth);
+            idle
+        })
+    }
+
     fn matches_paint(&self, node: &Node, style: OpacityTileStyle) -> bool {
         !self.surface_only
             && self.scale == style.scale
@@ -733,6 +759,15 @@ pub(crate) struct Raster {
     pub(crate) bytes: u64,
 }
 
+fn capture_bytes(width: u32, height: u32, format: wgpu::TextureFormat) -> u64 {
+    let texel_bytes = match format {
+        wgpu::TextureFormat::Rgba16Float => 8,
+        wgpu::TextureFormat::R16Float => 2,
+        _ => 4,
+    };
+    (u64::from(width) * u64::from(height)).saturating_mul(texel_bytes)
+}
+
 struct CapturedTexture {
     texture: wgpu::Texture,
     bounds: Rect,
@@ -753,12 +788,7 @@ impl CapturedTexture {
             return None;
         }
         let (width, height) = (width as u32, height as u32);
-        let texel_bytes = match format {
-            wgpu::TextureFormat::Rgba16Float => 8,
-            wgpu::TextureFormat::R16Float => 2,
-            _ => 4,
-        };
-        let bytes = u64::from(width) * u64::from(height) * texel_bytes;
+        let bytes = capture_bytes(width, height, format);
         if bytes > budget {
             return None;
         }
@@ -851,10 +881,11 @@ struct OpacityRectangle {
 
 struct ClippedOpacityGroup<'a> {
     slot: usize,
-    index: usize,
+    path: PaintPath,
     node: &'a Node,
     layout: &'a LayoutNode,
     shape: RoundedClip,
+    in_layout: bool,
     children: std::ops::Range<usize>,
 }
 
@@ -1151,6 +1182,9 @@ pub(crate) struct RetainedLayers {
     layers: Vec<Layer>,
     opacity: BTreeMap<LayerOwner, OpacityLayer>,
     alternate_opacity: BTreeMap<LayerOwner, OpacityLayer>,
+    // Previous paint states of explicitly cached groups. They are still
+    // subject to the renderer's shared texture budget and invalidation.
+    hinted_history: Vec<(LayerOwner, OpacityLayer)>,
     opacity_stats: LayerStats,
     pub(crate) vectors: vector_masks::Masks,
     shadow_masks: HashMap<shadow::ShadowMaskKey, ShadowMask>,
@@ -1183,6 +1217,7 @@ impl Default for RetainedLayers {
             layers: Vec::new(),
             opacity: BTreeMap::new(),
             alternate_opacity: BTreeMap::new(),
+            hinted_history: Vec::new(),
             opacity_stats: LayerStats::default(),
             vectors: Default::default(),
             shadow_masks: HashMap::new(),
@@ -1239,6 +1274,14 @@ impl RetainedLayers {
                 }
             });
         }
+        self.hinted_history.retain(|(_, layer)| {
+            if affected(&layer.node) {
+                layer.release_image(canvas);
+                false
+            } else {
+                true
+            }
+        });
         self.layers.retain(|layer| {
             if layer.page.upgrade().is_some_and(|page| affected(&page.0)) {
                 canvas.delete_image(layer.raster.image);
@@ -1253,6 +1296,7 @@ impl RetainedLayers {
         self.layers.clear();
         self.opacity.clear();
         self.alternate_opacity.clear();
+        self.hinted_history.clear();
         self.vectors.reset_canvas();
         self.shadow_masks.clear();
         self.window_clip_masks.clear();
@@ -1328,12 +1372,21 @@ impl RetainedLayers {
         });
         self.opacity.retain(|owner, layer| {
             if layer.used
+                || !layer.idle_controls.is_empty()
+                    && self.frame_number.wrapping_sub(layer.last_frame) <= IDLE_CONTROL_LAYER_GRACE
                 || crate::display_list::fractional_window_composition()
                     && layer.surface_only
                     && self.frame_number.wrapping_sub(layer.last_frame) <= 2
                 || self.frame_number.wrapping_sub(layer.last_frame) <= 120
                     && matches!(owner, LayerOwner::SceneNode(id) if scene.is_pooled(*id))
             {
+                return true;
+            }
+            layer.release_image(canvas);
+            false
+        });
+        self.hinted_history.retain(|(_, layer)| {
+            if self.frame_number.wrapping_sub(layer.last_frame) <= HINTED_LAYER_LIFETIME {
                 return true;
             }
             layer.release_image(canvas);
@@ -1364,12 +1417,63 @@ impl RetainedLayers {
         for layer in self.layers.drain(..) {
             canvas.delete_image(layer.raster.image);
         }
+        self.clear_hinted_history(canvas);
         for layer in std::mem::take(&mut self.opacity)
             .into_values()
             .chain(std::mem::take(&mut self.alternate_opacity).into_values())
         {
             layer.release_image(canvas);
         }
+    }
+
+    fn clear_hinted_history(&mut self, canvas: &mut Canvas<WGPURenderer>) {
+        for (_, layer) in self.hinted_history.drain(..) {
+            layer.release_image(canvas);
+        }
+    }
+
+    fn remember_hinted_layer(
+        &mut self,
+        owner: LayerOwner,
+        layer: OpacityLayer,
+        canvas: &mut Canvas<WGPURenderer>,
+    ) {
+        // Keep the history subordinate to active layers. The shared frame
+        // budget also counts these textures and can discard them on demand.
+        let limit = self.budget / 4;
+        if layer.surface_only
+            || !layer.node.boolean("cache-rendering-hint", false)
+            || layer.image.bytes > limit
+        {
+            layer.release_image(canvas);
+            return;
+        }
+        let oldest_for_owner = self
+            .hinted_history
+            .iter()
+            .enumerate()
+            .filter(|(_, (key, _))| key == &owner)
+            .map(|(index, _)| index);
+        let mut candidates = oldest_for_owner.peekable();
+        let oldest = candidates.peek().copied();
+        if candidates.count() >= HINTED_LAYER_VARIANTS
+            && let Some(index) = oldest
+        {
+            self.hinted_history.remove(index).1.release_image(canvas);
+        }
+        let mut bytes = self
+            .hinted_history
+            .iter()
+            .map(|(_, layer)| layer.image.bytes)
+            .sum::<u64>();
+        while self.hinted_history.len() >= MAX_HINTED_LAYER_HISTORY
+            || bytes + layer.image.bytes > limit
+        {
+            let (_, older) = self.hinted_history.remove(0);
+            bytes -= older.image.bytes;
+            older.release_image(canvas);
+        }
+        self.hinted_history.push((owner, layer));
     }
 
     fn clear_window_opacity_atlas(&mut self, canvas: &mut Canvas<WGPURenderer>) {
@@ -1407,6 +1511,7 @@ impl RetainedLayers {
                     self.opacity
                         .values()
                         .chain(self.alternate_opacity.values())
+                        .chain(self.hinted_history.iter().map(|(_, layer)| layer))
                         .filter(|layer| {
                             Rc::strong_count(&layer.image) == 1 || charged.insert(layer.image.image)
                         })
@@ -2028,7 +2133,10 @@ impl Renderer {
             }
             logical_bounds(device_bounds(bounds, frame.scale), frame.scale)
         } else {
-            if !layer.node.same_paint_except_layer_composition(node) {
+            if !layer.node.same_paint_except_layer_composition(node)
+                || !layer.idle_controls.is_empty()
+                    && !layer.controls_idle(node, &mut path.to_vec(), frame.input)
+            {
                 return None;
             }
             let clip = if full_coverage {
@@ -2246,6 +2354,7 @@ impl Renderer {
                 palette: frame.theme,
                 in_layout,
                 surface_only: true,
+                idle_controls: Vec::new(),
                 used: true,
                 last_frame: self.retained_layers.frame_number,
                 recaptured_at_new_phase: false,
@@ -2550,6 +2659,23 @@ impl Renderer {
         if shadow.is_some() && (!pixel_aligned || layout.has_ancestor_clip_chain()) {
             return Ok(false);
         }
+        let composite =
+            |renderer: &mut Self, raster: Raster, cropped_sample: bool| -> Result<bool, String> {
+                if cropped_sample {
+                    renderer.paint_group(layout.clip, 1.0, |renderer| {
+                        renderer.composite_layer(raster, node.opacity(), false);
+                        Ok(())
+                    })?;
+                } else if resample || clip == raster.bounds && pixel_aligned {
+                    renderer.composite_layer(raster, node.opacity(), false);
+                } else {
+                    renderer.paint_group(clip, 1.0, |renderer| {
+                        renderer.composite_layer(raster, node.opacity(), true);
+                        Ok(())
+                    })?;
+                }
+                Ok(true)
+            };
         let owner = self.opacity_owner(path);
         let placement = LayerPlacement {
             bounds: layout.bounds,
@@ -2580,7 +2706,9 @@ impl Renderer {
             .opacity
             .get_mut(&owner)
             .and_then(|layer| {
-                if !layer.matches_paint(node, style) {
+                if !layer.matches_paint(node, style)
+                    || !layer.controls_idle(node, path, frame.input)
+                {
                     return None;
                 }
                 let sampled = layer.resample_origin.is_some();
@@ -2619,6 +2747,7 @@ impl Renderer {
             let primary = self.retained_layers.opacity.get_mut(&owner)?;
             let layer = self.retained_layers.alternate_opacity.get_mut(&owner)?;
             if !layer.matches_paint(node, style)
+                || !layer.controls_idle(node, path, frame.input)
                 || !layer.reuse_at(layout, clip, full_coverage, true, None)
             {
                 return None;
@@ -2642,25 +2771,38 @@ impl Renderer {
             let defer_unstable = resample
                 || shadow.is_some()
                 || !cfg!(any(target_os = "ios", target_os = "android"));
-            if !passive_content(node) {
+            let mut idle_controls = Vec::new();
+            let group_depth = path.len();
+            if !passive_content(node)
+                && (!resample
+                    || !collect_idle_controls(
+                        node,
+                        layout,
+                        path,
+                        frame.input,
+                        group_depth,
+                        &mut idle_controls,
+                    ))
+            {
                 return Ok(false);
             }
             // A cold atlas can handle shadowed siblings in one pass. Admit
             // a persistent capture only if the group's paint stays stable.
-            let defer_new_capture = shadow.is_some()
-                && node.opacity() < 1.0
-                && self.retained_layers.previous_opacity_demand.groups < 2
-                && self.retained_layers.opacity_atlas.is_some()
-                && !self.retained_layers.vectors.opacity_passthrough
-                && transient_opacity_bounds(
-                    node,
-                    layout,
-                    frame.scale,
-                    self.opacity_atlas_limit(),
-                    shadow,
-                    false,
-                )
-                .is_some();
+            let defer_new_capture = !idle_controls.is_empty()
+                || shadow.is_some()
+                    && node.opacity() < 1.0
+                    && self.retained_layers.previous_opacity_demand.groups < 2
+                    && self.retained_layers.opacity_atlas.is_some()
+                    && !self.retained_layers.vectors.opacity_passthrough
+                    && transient_opacity_bounds(
+                        node,
+                        layout,
+                        frame.scale,
+                        self.opacity_atlas_limit(),
+                        shadow,
+                        false,
+                    )
+                    .is_some();
             if defer_unstable
                 && !self.retained_layers.admit_stable_group(
                     &owner,
@@ -2670,8 +2812,12 @@ impl Renderer {
                     defer_new_capture,
                 )
             {
-                if resample && let Some(layer) = self.retained_layers.opacity.remove(&owner) {
-                    layer.release_image(&mut self.canvas);
+                if hint && let Some(layer) = self.retained_layers.opacity.remove(&owner) {
+                    self.retained_layers.remember_hinted_layer(
+                        owner.clone(),
+                        layer,
+                        &mut self.canvas,
+                    );
                 }
                 let moving = track_phase
                     && self
@@ -2697,6 +2843,32 @@ impl Renderer {
                 }
                 // The atlas can be warming up or full. Preserve the
                 // isolated layer's sampling in that frame as well.
+            }
+            // Reuse a prior raster when this frame would already use a
+            // retained layer. Unstable or interactive paint keeps the
+            // original direct path and its sampling at the transition.
+            if hint {
+                let layers = &mut self.retained_layers;
+                let reused = layers.hinted_history.iter_mut().rposition(|(key, layer)| {
+                    key == &owner
+                        && layer.captured_layout.bounds == layout.bounds
+                        && layer.capture_clip == clip
+                        && layer.resample_origin.is_some() == resample
+                        && layer.matches_paint(node, style)
+                        && layer.controls_idle(node, path, frame.input)
+                        && layer.reuse_at(layout, clip, full_coverage, false, None)
+                });
+                if let Some(index) = reused {
+                    let (_, mut layer) = layers.hinted_history.remove(index);
+                    layer.used = true;
+                    layer.last_frame = layers.frame_number;
+                    let raster = layer.raster();
+                    if let Some(previous) = layers.opacity.insert(owner.clone(), layer) {
+                        layers.remember_hinted_layer(owner.clone(), previous, &mut self.canvas);
+                    }
+                    layers.opacity_stats.reused += 1;
+                    return composite(self, raster, false);
+                }
             }
             if phase_changed && !repeated_phase_change {
                 // A first phase change still gets a retained capture.
@@ -2731,6 +2903,12 @@ impl Renderer {
                     self.retained_layers
                         .alternate_opacity
                         .insert(owner.clone(), layer);
+                } else if hint {
+                    self.retained_layers.remember_hinted_layer(
+                        owner.clone(),
+                        layer,
+                        &mut self.canvas,
+                    );
                 } else {
                     layer.release_image(&mut self.canvas);
                 }
@@ -2874,6 +3052,7 @@ impl Renderer {
                     palette: frame.theme,
                     in_layout,
                     surface_only: false,
+                    idle_controls,
                     used: true,
                     last_frame: self.retained_layers.frame_number,
                     recaptured_at_new_phase: phase_changed,
@@ -2881,20 +3060,7 @@ impl Renderer {
             );
             raster
         };
-        if cropped_sample {
-            self.paint_group(layout.clip, 1.0, |renderer| {
-                renderer.composite_layer(raster, node.opacity(), false);
-                Ok(())
-            })?;
-        } else if resample || clip == raster.bounds && pixel_aligned {
-            self.composite_layer(raster, node.opacity(), false);
-        } else {
-            self.paint_group(clip, 1.0, |renderer| {
-                renderer.composite_layer(raster, node.opacity(), true);
-                Ok(())
-            })?;
-        }
-        Ok(true)
+        composite(self, raster, cropped_sample)
     }
 
     fn composite_layer(&mut self, raster: Raster, opacity: f32, antialias: bool) {
@@ -2934,7 +3100,7 @@ impl Renderer {
             || self.retained_layers.opacity_atlas_disabled
             || self.retained_layers.opacity_atlas.is_some()
             || self.retained_layers.previous_opacity_demand.groups >= 2
-            || layout.children.len() < 2
+            || layout.paint_paths().take(2).count() < 2
         {
             return Ok(());
         }
@@ -2948,7 +3114,7 @@ impl Renderer {
             };
         let mut mask_keys = HashSet::new();
         let mut masks = Vec::new();
-        for (_, child, item) in layout.children_in_paint_order(node) {
+        for (_, child, item) in layout.paint_entries(node) {
             let opacity = child.opacity();
             if !item.visible
                 || !(0.0 < opacity && opacity < 1.0)
@@ -3803,25 +3969,23 @@ impl Renderer {
     pub(crate) fn is_batchable_opacity_group(node: &Node, item: &LayoutNode, scale: f32) -> bool {
         Self::is_plain_opacity_group(node, item, scale)
             && (item.child_clip_shape().is_some()
-                || item
-                    .children_in_paint_order(node)
-                    .all(|(_, child, placed)| {
-                        if !placed.visible || child.opacity() == 0.0 || child.scene_texture_only() {
-                            return true;
-                        }
-                        Self::is_direct_opacity_child(child, placed)
-                            && match item_paint(child) {
-                                ItemPaint::Rectangle => {
-                                    child.color("background").is_some()
-                                        && crate::rectangle::plain_surface(child, placed)
-                                }
-                                ItemPaint::Image { animated: false } => {
-                                    Self::is_plain_image(child, placed)
-                                }
-                                ItemPaint::Label => Self::is_plain_label(child, placed),
-                                _ => false,
+                || item.paint_entries(node).all(|(_, child, placed)| {
+                    if !placed.visible || child.opacity() == 0.0 || child.scene_texture_only() {
+                        return true;
+                    }
+                    Self::is_direct_opacity_child(child, placed)
+                        && match item_paint(child) {
+                            ItemPaint::Rectangle => {
+                                child.color("background").is_some()
+                                    && crate::rectangle::plain_surface(child, placed)
                             }
-                    }))
+                            ItemPaint::Image { animated: false } => {
+                                Self::is_plain_image(child, placed)
+                            }
+                            ItemPaint::Label => Self::is_plain_label(child, placed),
+                            _ => false,
+                        }
+                }))
     }
 
     pub(crate) fn draw_window_opacity_groups(
@@ -3830,7 +3994,8 @@ impl Renderer {
         layout: &LayoutNode,
         frame: PaintFrame<'_>,
     ) -> Result<bool, String> {
-        if !(MIN_OPACITY_GROUP_BATCH..=MAX_OPACITY_GROUP_BATCH).contains(&root.children.len())
+        if !(MIN_OPACITY_GROUP_BATCH..=MAX_OPACITY_GROUP_BATCH)
+            .contains(&layout.paint_entry_count())
             || !self.display_batching
             || self.rectangle_batches.disabled
             || !self.can_capture_transient_rectangles(frame.scale)
@@ -3846,8 +4011,8 @@ impl Renderer {
         {
             return Ok(false);
         }
-        let mut groups = Vec::with_capacity(root.children.len());
-        for (index, node, item) in layout.children_in_paint_order(root) {
+        let mut groups = Vec::with_capacity(layout.paint_entry_count());
+        for (index, node, item) in layout.paint_entries(root) {
             if !item.visible
                 || node.opacity() == 0.0
                 || node.scene_texture_only()
@@ -3858,20 +4023,19 @@ impl Renderer {
             if !Self::is_plain_opacity_group(node, item, frame.scale) {
                 return Ok(false);
             }
-            groups.push((index, node, item));
+            groups.push((index, node, item, index.in_layout(root)));
         }
-        self.draw_opacity_group_batch(&groups, None, &mut Vec::new(), frame, false)
+        self.draw_opacity_group_batch(&groups, None, &mut Vec::new(), frame)
     }
 
     /// Paint a run of opacity groups into disjoint atlas slots in one
     /// display list. The destination still composites each group as a unit.
     pub(crate) fn draw_opacity_group_batch(
         &mut self,
-        children: &[(usize, &Node, &LayoutNode)],
+        children: &[(PaintPath, &Node, &LayoutNode, bool)],
         parent_hint: Option<(&Node, &LayoutNode)>,
         path: &mut Vec<usize>,
         frame: PaintFrame<'_>,
-        in_layout: bool,
     ) -> Result<bool, String> {
         let scale = frame.scale;
         if children.len() < MIN_OPACITY_GROUP_BATCH || !self.can_capture_transient_rectangles(scale)
@@ -3882,7 +4046,7 @@ impl Renderer {
         let limit = self.opacity_atlas_limit();
         let mut demand = OpacityDemand::default();
         let mut groups = Vec::with_capacity(children.len());
-        for &(index, node, item) in children {
+        for &(index, node, item, in_layout) in children {
             let clip = item.bounds.intersect(item.clip);
             let device = device_bounds(clip, scale);
             let [width, height] = [device.width as u32, device.height as u32];
@@ -3890,7 +4054,7 @@ impl Renderer {
                 return Ok(false);
             }
             demand.record(width + 2, height + 2);
-            groups.push((index, node, item, clip, device, node.opacity()));
+            groups.push((index, node, item, clip, device, node.opacity(), in_layout));
         }
         let existing = self.retained_layers.opacity_atlas.as_ref();
         let in_use = existing.is_some_and(|atlas| atlas.cleared);
@@ -3903,7 +4067,7 @@ impl Renderer {
         {
             // Reserve for later runs separated by other painters, even on
             // the first frame when there is no demand history.
-            for (_, node, item) in parent_layout.children_in_paint_order(parent) {
+            for (_, node, item) in parent_layout.paint_entries(parent) {
                 if Self::is_batchable_opacity_group(node, item, scale) {
                     let device = device_bounds(item.bounds.intersect(item.clip), scale);
                     let width = device.width as u32 + 2;
@@ -3942,7 +4106,7 @@ impl Renderer {
         let mut tiles = Vec::with_capacity(groups.len());
         let mut clipped_groups = Vec::new();
         let mut clipped_labels = Vec::new();
-        for (index, node, item, clip, device, opacity) in groups {
+        for (index, node, item, clip, device, opacity, in_layout) in groups {
             // The transparent margin is disjoint from the other tiles even
             // when the source rectangle's antialias fringe crosses an edge.
             let size = (device.width as usize + 2, device.height as usize + 2);
@@ -3963,7 +4127,7 @@ impl Renderer {
                 // Keep the original clip on the prefix. Trailing labels can
                 // be submitted together after the other draws in their slots.
                 let start = clipped_labels.len();
-                let mut order = item.children_in_paint_order(node);
+                let mut order = item.paint_entries(node);
                 let rounded_glyphs = cfg!(xrack_femtovg_glyph_samples)
                     && matches!(scale, 1.0 | 2.0 | 4.0)
                     && shape.radii[0] > 0.0
@@ -4015,10 +4179,11 @@ impl Renderer {
                 clipped_labels[start..].reverse();
                 clipped_groups.push(ClippedOpacityGroup {
                     slot,
-                    index,
+                    path: index,
                     node,
                     layout: item,
                     shape,
+                    in_layout,
                     children: 0..child_limit,
                 });
                 continue;
@@ -4050,7 +4215,7 @@ impl Renderer {
                 };
                 primitives.push((slot, primitive));
             }
-            for (_, child, placed) in item.children_in_paint_order(node) {
+            for (path, child, placed) in item.paint_entries(node) {
                 if !placed.visible || child.opacity() == 0.0 || child.scene_texture_only() {
                     continue;
                 }
@@ -4096,7 +4261,8 @@ impl Renderer {
                         let mut translated = placed.clone();
                         translated.bounds = bounds;
                         translated.clip = clip;
-                        self.display_image(child, &translated, false, scale, transform, false)
+                        let in_layout = path.direct_index().is_none() && path.in_layout(node);
+                        self.display_image(child, &translated, in_layout, scale, transform, false)
                     }
                     _ => None,
                 };
@@ -4176,14 +4342,15 @@ impl Renderer {
                     group.children.end = group
                         .children
                         .end
-                        .min(group.layout.children_in_paint_order(group.node).count());
+                        .min(group.layout.paint_entries(group.node).count());
                     if group.node.properties.contains_key("background") {
                         renderer.canvas.save();
                         renderer.canvas.translate(
                             placement.offset.x - raster.x,
                             placement.offset.y - raster.y,
                         );
-                        path.push(group.index);
+                        let depth = path.len();
+                        path.extend_from_slice(group.path.as_slice());
                         let result = renderer.with_paint_context(group.node, |renderer| {
                             renderer.paint_group(raster, 1.0, |renderer| {
                                 renderer.paint_surface(
@@ -4194,11 +4361,11 @@ impl Renderer {
                                     ItemPaint::Rectangle,
                                     path,
                                     frame,
-                                    in_layout,
+                                    group.in_layout,
                                 )
                             })
                         });
-                        path.pop();
+                        path.truncate(depth);
                         renderer.canvas.restore();
                         result?;
                     }
@@ -4227,7 +4394,8 @@ impl Renderer {
                     }
                     let (position, raster, _, _) = tiles[group.slot];
                     renderer.position_capture_tile(tile(position, raster));
-                    path.push(group.index);
+                    let depth = path.len();
+                    path.extend_from_slice(group.path.as_slice());
                     let result = renderer.with_paint_context(group.node, |renderer| {
                         renderer.paint_group(raster, 1.0, |renderer| {
                             if group.children.start == 0 {
@@ -4236,7 +4404,7 @@ impl Renderer {
                                     group.layout,
                                     path,
                                     frame,
-                                    in_layout,
+                                    group.in_layout,
                                     group.children.end,
                                 )
                             } else {
@@ -4252,7 +4420,7 @@ impl Renderer {
                             }
                         })
                     });
-                    path.pop();
+                    path.truncate(depth);
                     result?;
                 }
                 if !label_list.is_empty() {
@@ -4299,8 +4467,7 @@ impl Renderer {
         tile: OpacityTilePlacement,
         atlas_clip: Rect,
     ) -> Result<Option<(ImageId, image::RoundedImageTile)>, String> {
-        let Some((_, node, layout)) = group.layout.children_in_paint_order(group.node).next()
-        else {
+        let Some((path, node, layout)) = group.layout.paint_entries(group.node).next() else {
             return Ok(None);
         };
         let shape = group.shape;
@@ -4314,7 +4481,8 @@ impl Renderer {
         {
             return Ok(None);
         }
-        let Some(plain) = image::PlainImage::from_node(node, layout, false) else {
+        let in_layout = path.direct_index().is_none() && path.in_layout(group.node);
+        let Some(plain) = image::PlainImage::from_node(node, layout, in_layout) else {
             return Ok(None);
         };
         let Some(asset) = plain.asset() else {
@@ -4604,6 +4772,20 @@ impl Renderer {
             .and_then(|texture| texture.register(&mut self.canvas, flags)))
     }
 
+    /// Capture pre-aligned pixels without rounding a logical rectangle again.
+    pub(crate) fn capture_layer_pixels(
+        &mut self,
+        physical: Rect,
+        scale: f32,
+        format: wgpu::TextureFormat,
+        flags: ImageFlags,
+        draw: impl FnOnce(&mut Self) -> Result<(), String>,
+    ) -> Result<Option<Raster>, String> {
+        Ok(self
+            .capture_device_texture_with_format(physical, scale, format, draw)?
+            .and_then(|texture| texture.register(&mut self.canvas, flags)))
+    }
+
     fn capture_texture(
         &mut self,
         bounds: Rect,
@@ -4638,13 +4820,23 @@ impl Renderer {
         format: wgpu::TextureFormat,
         draw: impl FnOnce(&mut Self) -> Result<(), String>,
     ) -> Result<Option<CapturedTexture>, String> {
-        if self.retained_capture_slots() == 0 {
-            return Ok(None);
-        }
-        let budget = self
+        let mut budget = self
             .retained_layers
             .budget
             .saturating_sub(self.retained_layers.resident_bytes());
+        if !self.retained_layers.hinted_history.is_empty()
+            && (self.retained_capture_slots() == 0
+                || capture_bytes(physical.width as u32, physical.height as u32, format) > budget)
+        {
+            self.retained_layers.clear_hinted_history(&mut self.canvas);
+            budget = self
+                .retained_layers
+                .budget
+                .saturating_sub(self.retained_layers.resident_bytes());
+        }
+        if self.retained_capture_slots() == 0 {
+            return Ok(None);
+        }
         let Some(texture) =
             CapturedTexture::allocate(&self.device, physical, scale, format, budget)
         else {
@@ -4660,6 +4852,7 @@ impl Renderer {
             self.retained_layers.layers.len()
                 + self.retained_layers.opacity.len()
                 + self.retained_layers.alternate_opacity.len()
+                + self.retained_layers.hinted_history.len()
                 + self.retained_layers.shadow_masks.len()
                 + self.retained_layers.window_clip_masks.len(),
         )
@@ -4685,7 +4878,7 @@ impl Renderer {
             .map(|captured| captured.texture))
     }
 
-    fn paint_capture_target(
+    pub(crate) fn paint_capture_target(
         &mut self,
         texture: &wgpu::Texture,
         bounds: Rect,
@@ -4709,7 +4902,7 @@ impl Renderer {
         })
     }
 
-    fn with_capture_canvas<T>(
+    pub(crate) fn with_capture_canvas<T>(
         &mut self,
         draw: impl FnOnce(&mut Self) -> Result<T, String>,
     ) -> Result<Option<T>, String> {
@@ -4784,8 +4977,18 @@ fn opacity_tile_fits(width: u32, height: u32, limit: u32) -> bool {
 }
 
 pub(crate) fn passive_content(node: &Node) -> bool {
+    !threaded_canvas(node)
+        && passive_item(item_paint(node))
+        && node.children.iter().all(passive_content)
+}
+
+fn threaded_canvas(node: &Node) -> bool {
+    node.boolean("__canvas-threaded", false) || node.boolean("__canvas-cooperative", false)
+}
+
+fn passive_item(paint: ItemPaint) -> bool {
     matches!(
-        item_paint(node),
+        paint,
         ItemPaint::Rectangle
             | ItemPaint::Text
             | ItemPaint::Label
@@ -4798,5 +5001,57 @@ pub(crate) fn passive_content(node: &Node) -> bool {
                     | ContainerPaint::Row
                     | ContainerPaint::Column
             )
-    ) && node.children.iter().all(passive_content)
+    )
+}
+
+fn idle_button(node: &Node, path: &[usize], input: &crate::Interaction) -> bool {
+    !input.is_hovered(path)
+        && !input.is_pressed(path)
+        && !input.is_focused(path)
+        && !node
+            .button_press_handle()
+            .as_ref()
+            .is_some_and(xrack_runtime::ButtonPressHandle::is_synthetic_pressed)
+}
+
+/// Hinted groups can retain push buttons in their idle appearance. The
+/// native hit path stays live and interactive frames paint the original tree.
+fn collect_idle_controls(
+    node: &Node,
+    layout: &LayoutNode,
+    path: &mut Vec<usize>,
+    input: &crate::Interaction,
+    group_depth: usize,
+    controls: &mut Vec<Box<[usize]>>,
+) -> bool {
+    if !layout.visible {
+        return true;
+    }
+    if threaded_canvas(node) || node.list.is_some() {
+        return false;
+    }
+    let paint = item_paint(node);
+    let button = matches!(paint, ItemPaint::Button(ButtonStyle::Push))
+        && node.kind == xrack_runtime::ItemKind::Button
+        && !node.is_item_delegate();
+    if button {
+        if !idle_button(node, path, input) {
+            return false;
+        }
+        controls.push(Box::from(&path[group_depth..]));
+    } else if !passive_item(paint)
+        && !matches!(paint, ItemPaint::Container(ContainerPaint::ButtonContent))
+    {
+        return false;
+    }
+    let depth = path.len();
+    for (entry, child, placed) in layout.paint_entries(node) {
+        path.extend_from_slice(entry.as_slice());
+        let idle = collect_idle_controls(child, placed, path, input, group_depth, controls);
+        path.truncate(depth);
+        if !idle {
+            return false;
+        }
+    }
+    true
 }

@@ -78,6 +78,15 @@ impl Command {
 }
 
 impl Element {
+    fn has_managed_columns(&self) -> bool {
+        self.table_columns().any(|column| {
+            column
+                .bindings
+                .iter()
+                .any(|binding| binding.name == "__column-rank")
+        })
+    }
+
     pub(crate) fn table_columns(&self) -> impl Iterator<Item = &Element> {
         self.children
             .iter()
@@ -215,6 +224,22 @@ impl Instance {
         )
     }
 
+    pub(crate) fn table_column_order(&self, view: &Element) -> Result<TableColumnOrder> {
+        if !view.has_managed_columns() {
+            return Ok(self.repeat_state(view).table_state().column_order());
+        }
+        let ranks = view
+            .table_columns()
+            .map(|column| {
+                Ok(match self.binding_value(column, "__column-rank")? {
+                    Some(Value::Int(rank)) => rank,
+                    _ => -1,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(TableColumnOrder::from_ranks(&ranks))
+    }
+
     pub(crate) fn render_table(
         &self,
         view: &Element,
@@ -240,7 +265,7 @@ impl Instance {
             sort: state.table_state().sort.get(|| None),
             column_widths: state.table_state().widths.get(Vec::new),
         }));
-        node.table_column_order = state.table_state().columns.get(Default::default);
+        node.table_column_order = self.table_column_order(view)?;
         node.row_heights = state.table_state().heights.snapshot_over(
             &rows,
             ListMetrics::row_height(node),
@@ -321,13 +346,14 @@ impl Instance {
         model: &TableRows<Model>,
         state: &State,
     ) -> Result<TableSelectionSnapshot> {
+        let order = self.table_column_order(view)?;
         state.selection.try_snapshot_with(
             model,
             view.table_columns().count(),
             || self.current_row(view),
             || self.table_selection_target(view),
             || self.table_flag(view, "multi-select", false),
-            || state.column_order(),
+            || order,
         )
     }
 
@@ -354,7 +380,7 @@ impl Instance {
                 Ok(TableSelectionOptions {
                     target: self.table_selection_target(view)?,
                     multiple: self.table_flag(view, "multi-select", false)?,
-                    order: state.column_order(),
+                    order: self.table_column_order(view)?,
                     drag_select: false,
                 })
             },
@@ -466,6 +492,9 @@ impl Instance {
     }
 
     fn move_table_column(&self, view: &Element, from: usize, to: usize) -> Result<bool> {
+        if view.has_managed_columns() {
+            return Ok(false);
+        }
         let state = self.repeat_state(view);
         let order = state.table_state().columns.get(Default::default);
         let Some((column, order)) = order.moved(view.table_columns().count(), from, to) else {
@@ -722,7 +751,7 @@ impl Instance {
                     Ok(TableSelectionOptions {
                         target: self.table_selection_target(view)?,
                         multiple: self.table_flag(view, "multi-select", false)?,
-                        order: state.column_order(),
+                        order: self.table_column_order(view)?,
                         drag_select: matches!(
                             action,
                             ControlAction::TableSelection(TableSelectionAction::DragRange { .. })
@@ -753,12 +782,13 @@ impl Instance {
             return self.move_table_row(view, from as i64, to as i64, Some(input));
         }
         let state = state.table_state();
+        let order = self.table_column_order(view)?;
         let Some((action, rows)) = TableHeaderAction::try_prepare(
             node,
             input,
             action,
             || state.sort.get(|| None),
-            || state.column_order(),
+            || order,
             || self.view_model(view)?.table_rows(),
         )?
         else {

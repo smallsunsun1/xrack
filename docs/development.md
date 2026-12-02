@@ -112,7 +112,9 @@ xr_ui_library(
 
 内建控件在 XR dialect 中使用 `#xr.item_kind<ComboBox>` 这样的枚举属性。控件编号和名称来自同一份 Rust 清单，生成 TableGen 定义供 MLIR 优化和验证使用。读入旧模块时，`kind = "ComboBox"` 会转换成对应的枚举属性。用户组件实例继续引用模块中的组件符号。
 
-生成的 Rust 源码带有 `CODEGEN_ABI_VERSION` 断言，编译器和运行时需要来自兼容的构建。索引模型投影、融合字符串拼接和 3D 球体查询使用对应的运行时入口，场景材质、贴图和槽位覆盖使用配套的运行时类型。场景投影按值接收模型。运行时节点类型使用 `ItemKind`，生成代码 ABI 为 73。Bazel 会重新生成受影响的 UI。复用外部 AOT 源码的项目需要同步更新运行时，并使用配套 `xrackc` 重新生成源码。
+生成的 Rust 源码带有 `CODEGEN_ABI_VERSION` 断言，编译器和运行时需要来自兼容的构建。索引模型投影、融合字符串拼接和 3D 球体查询使用对应的运行时入口，场景材质、贴图和槽位覆盖使用配套的运行时类型。场景投影按值接收模型。运行时节点类型使用 `ItemKind`，生成代码 ABI 为 93。Bazel 会重新生成受影响的 UI。复用外部 AOT 源码的项目需要同步更新运行时，并使用配套 `xrackc` 重新生成源码。
+
+嵌入式浏览器宿主可从 `WindowEffects::collect` 取得经过可见性筛选的计时器注册。收到浏览器帧通知后，用宿主的时钟构造 `FrameTick`，调用 `TimerRegistration::frame_delivery` 收集这一帧的交付，再逐个触发。Canvas 和 `FrameAnimation` 的回调沿用运行时的实例与注册版本检查。在 Canvas 回调中同步读取像素或测量文字时，用 `Renderer::canvas_callback_scope` 为交付绑定窗口上下文。
 
 带图片的目标在 `xr_ui_library` 里用 `assets = ["assets/icon.svg"]` 声明每个资源。Bazel 会在资源内容变化时重新运行代码生成。编译后的程序可以脱离源目录运行。
 
@@ -135,3 +137,12 @@ xr_ui_library(
 `bazel test //tests:ui_text_benchmark --nocache_test_results` 测中英混排长文档在 73 个不同宽度下的重排，以及固定宽度中文文档的纵向滚动。两个用例都在 2× 离屏纹理上逐帧等待 GPU 完成，之后报告第 17 帧起的 P50、P95 和 P99。比较时保持设备、GPU 后端和系统字体一致。
 
 在 `bazel-testlogs/tests/ui_text_benchmark/test.outputs/` 查看 `wrapped-document-benchmark.json` 和 `wrapped-document-scroll-benchmark.json`。报告分别记录 73 帧重排和 112 帧滚动的输入位置、场景准备、绘制和提交、GPU 等待及整帧时间。单测滚动时可以加 `--test_arg=wrapped_document_scrolls_at_fixed_width`。
+
+### 3D 实机验收
+
+在带硬件 GPU 的开发机上验证前后玻璃、空间面板的点击、具名捕获和探针。测试比对 AOT 与解释器像素，并在固定场景打印 AOT 首次绘制、稳态和连续更新的渲染到读回耗时。GitHub 的 CI 支持用 `spatial-gpu` 手动启用相同的验收。
+
+```sh
+bazel test //tests:spatial_3d_test --nocache_test_results --test_output=all --test_arg=--nocapture \
+  --test_env=XRACK_SPATIAL_REQUIRE_HARDWARE=1 --test_env=XRACK_SPATIAL_BENCHMARK=1
+```

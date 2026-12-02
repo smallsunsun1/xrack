@@ -199,9 +199,8 @@ def main():
     if args.publish and args.archives is None:
         parser.error("--publish requires --archives")
     commit = output("git", "rev-parse", "HEAD")
-    # Manual retries can run newer tooling against a tag that predates the
-    # optimized renderer packages.
-    optimized_renderer = (ROOT / "tools" / "femtovg_bundle.py").is_file()
+    # Manual retries can publish the renderer used by the tagged source.
+    optimized_renderer = femtovg_bundle.has_patches(ROOT)
     # Cargo's temporary package registry caches by crate version and target directory.
     # A fresh directory keeps a previous dry-run of the same version out of this release.
     with tempfile.TemporaryDirectory(prefix="xrack-release-") as directory:

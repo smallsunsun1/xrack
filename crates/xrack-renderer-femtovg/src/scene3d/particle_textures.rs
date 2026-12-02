@@ -82,7 +82,7 @@ fn upload(
     if width > limit || height > limit {
         return None;
     }
-    let mut raster = xrack_assets::decode_png(pixels.bytes).ok()?;
+    let mut raster = xrack_assets::decode_bitmap(pixels.format, pixels.bytes, pixels.size).ok()?;
     if raster.size != pixels.size {
         return None;
     }

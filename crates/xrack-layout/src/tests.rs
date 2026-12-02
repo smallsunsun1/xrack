@@ -6,6 +6,125 @@ mod stack_back;
 mod touch_spin;
 
 #[test]
+fn automatic_repeats_share_parent_tracks_and_keep_scene_paths() {
+    let tile = |width| {
+        let mut item = Node::new("Rectangle", None);
+        length(&mut item, "width", width);
+        length(&mut item, "height", 8.0);
+        item
+    };
+    let check = |parent: &Node, flat_paths: &[(Vec<usize>, Vec<usize>)]| {
+        let mut flat = parent.clone();
+        let host =
+            if parent.kind == ItemKind::GridLayout && parent.children[0].kind == ItemKind::Row {
+                &mut flat.children[0]
+            } else {
+                &mut flat
+            };
+        let repeat = host.children.remove(1);
+        host.children.splice(1..1, repeat.children.iter().cloned());
+        let size = Size::new(38.0, 60.0);
+        let original = layout(parent, size, &mut Text);
+        let expected = layout(&flat, size, &mut Text);
+        for (actual_path, expected_path) in flat_paths {
+            let actual = original.at_path(actual_path).unwrap();
+            let expected_item = expected.at_path(expected_path).unwrap();
+            assert_eq!(
+                actual.bounds, expected_item.bounds,
+                "{:?} {actual_path:?}",
+                parent.kind
+            );
+            assert_eq!(actual.visible, expected_item.visible);
+        }
+        let measured = linear::measure(parent, size, &mut Text);
+        let expected = linear::measure(&flat, size, &mut Text);
+        assert_eq!(
+            (
+                measured.x.min,
+                measured.x.preferred,
+                measured.y.min,
+                measured.y.preferred
+            ),
+            (
+                expected.x.min,
+                expected.x.preferred,
+                expected.y.min,
+                expected.y.preferred
+            ),
+            "{:?}",
+            parent.kind
+        );
+    };
+    let repeat = xrack_runtime::repeat_scene(vec![tile(8.0), tile(10.0), tile(9.0)], false);
+    let children = [tile(6.0), repeat, tile(7.0)];
+    let paths = [
+        (vec![0], vec![0]),
+        (vec![1, 0], vec![1]),
+        (vec![1, 1], vec![2]),
+        (vec![1, 2], vec![3]),
+        (vec![2], vec![4]),
+    ];
+    for kind in [
+        ItemKind::HorizontalLayout,
+        ItemKind::VerticalLayout,
+        ItemKind::FlowLayout,
+        ItemKind::FlexboxLayout,
+        ItemKind::GridLayout,
+    ] {
+        let mut parent = Node::new(kind, None);
+        length(&mut parent, "spacing", 2.0);
+        length(&mut parent, "padding", 3.0);
+        parent.children.extend(children.iter().cloned());
+        check(&parent, &paths);
+    }
+    let mut grid = Node::new(ItemKind::GridLayout, None);
+    length(&mut grid, "spacing", 2.0);
+    let mut row = Node::new(ItemKind::Row, None);
+    row.children.extend(children);
+    grid.children.extend([row, tile(8.0)]);
+    let row_paths = paths.map(|(mut source, mut flat)| {
+        source.insert(0, 0);
+        flat.insert(0, 0);
+        (source, flat)
+    });
+    check(&grid, &row_paths);
+}
+
+#[test]
+fn stacking_repeated_children_keeps_their_original_sizing_parent() {
+    let tile = |z, x| {
+        let mut tile = Node::new(ItemKind::Rectangle, None);
+        length(&mut tile, "width", 12.0);
+        length(&mut tile, "height", 12.0);
+        if let Some(x) = x {
+            length(&mut tile, "x", x);
+        }
+        tile.properties.insert("z", Value::Float(z));
+        tile
+    };
+    let automatic = xrack_runtime::repeat_scene(vec![tile(2.0, None), tile(0.0, None)], false);
+    let positioned = xrack_runtime::repeat_scene(vec![tile(3.0, Some(15.0))], true);
+    let mut window = Node::new(ItemKind::Window, None);
+    window
+        .children
+        .extend([automatic, positioned, tile(1.0, None)]);
+    let placed = layout(&window, Size::new(64.0, 48.0), &mut Text);
+    assert_eq!(
+        placed
+            .paint_paths()
+            .map(|path| (path, path.in_layout(&window)))
+            .collect::<Vec<_>>(),
+        [
+            (PaintPath::RepeatItem([0, 1]), true),
+            (PaintPath::Child([2]), false),
+            (PaintPath::RepeatItem([0, 0]), true),
+            (PaintPath::RepeatItem([1, 0]), false),
+        ],
+    );
+    assert_eq!(placed.at_path(&[1, 0]).unwrap().bounds.x, 15.0);
+}
+
+#[test]
 fn anchor_cycles_fall_back_on_their_own_axis_and_hidden_targets_are_skipped() {
     let box_at = |id, x| {
         let mut child = node("Rectangle", id);
@@ -1367,6 +1486,50 @@ fn unchanged_repeat_rows_reuse_layout_after_the_scene_changes() {
 }
 
 #[test]
+fn built_in_ranges_reuse_layout_and_custom_parts_move() {
+    for (kind, property, part) in [
+        ("Slider", "value", "SliderHandle"),
+        ("ProgressIndicator", "progress", "ProgressFill"),
+    ] {
+        let update = |window: &mut Node, value: f64| {
+            window.children[0].properties.insert(property, value.into());
+        };
+        let mut slider = node(kind, "timeline");
+        length(&mut slider, "width", 140.0);
+        length(&mut slider, "height", 28.0);
+        slider.properties.insert("maximum", 10.0.into());
+        let mut window = node("Window", "root");
+        window.children.push(slider);
+        let input = Interaction::default();
+        let viewport = Size::new(180.0, 80.0);
+        let mut cache = FrameCache::default();
+        let prepare = |cache: &mut FrameCache, window: &Node| {
+            cache.prepare(Rc::new(window.clone()), viewport, &input, |scene| {
+                let layout = layout_with_input(&scene, viewport, &mut Text, &input);
+                (scene, layout)
+            })
+        };
+        update(&mut window, 1.0);
+        let before = prepare(&mut cache, &window);
+        update(&mut window, 7.0);
+        let after = prepare(&mut cache, &window);
+        assert_eq!(after.preparation(), FramePreparation::Reused);
+        assert!(Rc::ptr_eq(before.layout(), after.layout()));
+        assert_eq!(after.scene().children[0].number(property), Some(7.0));
+
+        window.children[0].children.push(node(part, "part"));
+        let custom = prepare(&mut cache, &window);
+        update(&mut window, 3.0);
+        let moved = prepare(&mut cache, &window);
+        assert_ne!(moved.preparation(), FramePreparation::Reused);
+        assert_ne!(
+            custom.layout().children[0].children[0].bounds,
+            moved.layout().children[0].children[0].bounds
+        );
+    }
+}
+
+#[test]
 fn animated_groups_reuse_local_layout_and_follow_current_clipping() {
     use xrack_runtime::{Animation, Easing, StyledText};
 
@@ -1419,6 +1582,8 @@ fn animated_groups_reuse_local_layout_and_follow_current_clipping() {
     let input = Interaction::default();
     let mut text = Measured::default();
     let mut cache = RowLayoutCache::default();
+    let mut raw_text = Measured::default();
+    let mut raw_cache = RowLayoutCache::default();
 
     for (x, width, opacity, caption, new_fonts, measured) in [
         (8.0, 104.0, 0.7, "Load", false, true),
@@ -1460,6 +1625,15 @@ fn animated_groups_reuse_local_layout_and_follow_current_clipping() {
         assert!(Rc::ptr_eq(&scene, &base));
         assert_eq!(retained, direct, "group moved to {x}");
         assert_eq!(text.placements > before, measured, "group moved to {x}");
+
+        if new_fonts {
+            raw_text.typography = Rc::new(());
+        }
+        let raw_before = raw_text.placements;
+        let raw_layout =
+            layout_with_input_cached(&base, viewport, &mut raw_text, &input, &mut raw_cache);
+        assert_eq!(raw_layout, direct, "direct renderer group moved to {x}");
+        assert_eq!(raw_text.placements > raw_before, measured);
     }
 }
 

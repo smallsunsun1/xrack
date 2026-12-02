@@ -124,6 +124,7 @@ component CameraController inherits FocusScope {
 export component OrbitCameraController inherits CameraController {
     in-out property <point3d> pivot: Point3D.new(0, 0, 0);
     in-out property <float> distance: 4;
+    in property <float> distance-scale: 1;
     in property <float> min-distance: 0.2;
     in property <float> max-distance: 250;
     in property <float> zoom-speed: 0.16;
@@ -131,7 +132,9 @@ export component OrbitCameraController inherits CameraController {
     in property <bool> zoom-enabled: true;
     in property <bool> automatic-clipping: true;
 
-    private property <float> effective-distance <- root.bounded-distance(root.distance);
+    private property <float> effective-distance-scale <- Math.is-finite(root.distance-scale)
+        && root.distance-scale > 0 ? root.distance-scale : 1;
+    private property <float> effective-distance <- root.bounded-distance(root.distance * root.effective-distance-scale);
     private property <vector3d> eye-offset <- Quaternion3D.rotate(
         root.camera-orientation, Vector3D.new(0, 0, root.effective-distance));
     private property <float> pinch-distance: 4;
@@ -179,7 +182,8 @@ export component OrbitCameraController inherits CameraController {
         }
         updated => {
             if root.zoom-enabled {
-                root.distance = root.bounded-distance(root.pinch-distance / Math.max(0.01, self.scale));
+                root.distance = root.bounded-distance(root.pinch-distance / Math.max(0.01, self.scale))
+                    / root.effective-distance-scale;
             }
             root.pan-camera(self.center-x - root.pinch-x, self.center-y - root.pinch-y);
             root.pinch-x = self.center-x;
@@ -196,7 +200,7 @@ export component OrbitCameraController inherits CameraController {
             pan(dx, dy) => { root.pan-camera(dx, dy); }
             zoom(amount) => {
                 let scale = 1 + Math.clamp(amount * root.zoom-speed, -0.8, 3);
-                root.distance = root.bounded-distance(root.effective-distance * scale);
+                root.distance = root.bounded-distance(root.effective-distance * scale) / root.effective-distance-scale;
             }
             tapped(point) => { root.tapped(point); }
         }

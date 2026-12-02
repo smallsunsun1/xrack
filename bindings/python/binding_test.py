@@ -4,6 +4,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from importlib.resources import files
 from pathlib import Path
 
 import xrack
@@ -92,6 +93,54 @@ class BindingTest(unittest.TestCase):
             self.ui.invoke("search")
         with self.assertRaises(ValueError):
             self.program.create("Missing")
+
+    def test_packaged_chart_and_canvas_modules(self) -> None:
+        source = """
+            import { Canvas, Canvas2D } from "canvas.xr";
+            import { BarGroup, BarValue, DonutChart, PieValue, StackedBarChart } from "charts.xr";
+            import { Surface3D, SurfacePoint3D, SurfaceSeries3D } from "charts3d.xr";
+
+            export component Dashboard inherits Window {
+                in-out property <float> online: 40;
+                out property <float> total <- Model.sum-prefix([
+                    BarValue { name: "Online", value: root.online, color: #2563eb },
+                    BarValue { name: "Store", value: 20, color: #0d9488 },
+                ], "value", 2, 1);
+                Canvas {
+                    commands: [Canvas2D.rectangle(0px, 0px, 20px, 4px, #0d9488)];
+                }
+                StackedBarChart {
+                    groups <- [BarGroup { name: "Orders", values: [
+                        BarValue { name: "Online", value: root.online, color: #2563eb },
+                        BarValue { name: "Store", value: 20, color: #0d9488 },
+                    ] }];
+                }
+                DonutChart {
+                    weights <- [PieValue { name: "Online", value: root.online, color: #2563eb }];
+                }
+                Surface3D {
+                    series: [SurfaceSeries3D { id: "samples", name: "Samples", color: #2563eb,
+                        columns: 2, points: [
+                            SurfacePoint3D { position: Point3D.new(0, 0, 0) },
+                            SurfacePoint3D { position: Point3D.new(1, 0, 0) },
+                            SurfacePoint3D { position: Point3D.new(0, 1, 1) },
+                            SurfacePoint3D { position: Point3D.new(1, 1, 1) },
+                        ],
+                    }];
+                }
+            }
+        """
+        resources = files("xrack").joinpath("ui")
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            for name in ("camera3d.xr", "canvas.xr", "charts.xr", "charts3d.xr"):
+                (directory / name).write_bytes(resources.joinpath(name).read_bytes())
+            app = directory / "dashboard.xr"
+            app.write_text(source, encoding="utf-8")
+            ui = xrack.load_file(app).create("Dashboard")
+            self.assertEqual(ui.get("total"), 60.0)
+            ui.set("online", 55.0)
+            self.assertEqual(ui.get("total"), 75.0)
 
     def test_runtime_mesh_asset_round_trip(self) -> None:
         source = """

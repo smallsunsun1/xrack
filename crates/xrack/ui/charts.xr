@@ -1,0 +1,1650 @@
+export struct ChartPoint { x: float, y: float, label: string }
+export struct ChartSeries { name: string, color: color, points: [ChartPoint] }
+export enum ChartTimeUnit { Numeric, Days, Seconds }
+
+export enum ChartStyle { Line, Bar, Area, Scatter, Spline }
+
+component ChartFrame inherits Rectangle {
+    in property <length> chart-width: 320px;
+    in property <length> chart-height: 220px;
+    in property <float> x-min: 0;
+    in property <float> x-max: 4;
+    in property <float> y-min: 0;
+    in property <float> y-max: 100;
+    in property <int> tick-count: 5;
+    in property <int> x-tick-count: 0;
+    in property <int> y-tick-count: 0;
+    in property <bool> show-axes: true;
+    in property <bool> show-x-labels: true;
+    in property <bool> show-y-labels: true;
+    in property <bool> show-grid: true;
+    in property <bool> show-horizontal-grid: true;
+    in property <bool> show-vertical-grid: false;
+    in property <bool> show-legend: true;
+    in property <bool> legend-at-bottom: false;
+    in property <bool> show-tooltips: true;
+    in property <bool> show-values: false;
+    in property <string> title: "";
+    in property <string> x-unit: "";
+    in property <string> y-unit: "";
+    in property <int> label-precision: 1;
+    in property <ChartTimeUnit> x-time-unit: ChartTimeUnit::Numeric;
+    in property <Date> time-origin: Date { year: 1970, month: 1, day: 1 };
+    in property <length> x-label-width: 0px;
+    in property <float> x-tick-step: 0;
+    in property <float> y-tick-step: 0;
+    in property <length> axis-font-size: 11px;
+    in property <length> legend-font-size: 12px;
+    in property <length> title-font-size: 15px;
+    in property <length> margin-left: 48px;
+    in property <length> margin-right: 16px;
+    in property <length> margin-top: 12px;
+    in property <length> margin-bottom: 26px;
+    in property <brush> plot-background: #00000000;
+    in property <color> axis-color: #64748b;
+    in property <color> grid-color: #dbe3ec;
+    in property <length> grid-width: 1px;
+
+    width <- root.chart-width;
+    height <- root.chart-height;
+    clip: true;
+    out property <int> x-tick-target <- root.x-tick-count > 1 ? root.x-tick-count : root.tick-count;
+    out property <int> y-tick-target <- root.y-tick-count > 1 ? root.y-tick-count : root.tick-count;
+    private property <length> tick-label-width <- root.x-label-width > 0px ? root.x-label-width
+        : root.x-time-unit == ChartTimeUnit::Numeric ? 64px : 90px;
+    private property <int> x-ticks <- ChartScale.tick-count(root.x-min, root.x-max, root.x-tick-step, root.x-tick-target);
+    private property <int> y-ticks <- ChartScale.tick-count(root.y-min, root.y-max, root.y-tick-step, root.y-tick-target);
+    private property <length> title-height <- root.title == "" ? 0px : root.title-font-size + 8px;
+    private property <length> legend-height <- root.show-legend ? root.legend-font-size + 8px : 0px;
+    private property <length> tick-height <- root.axis-font-size + 5px;
+    out property <length> legend-y <- root.legend-at-bottom ? root.chart-height - root.legend-height : root.title-height;
+    out property <length> plot-left <- Math.max(0px, root.margin-left);
+    out property <length> plot-top <- Math.max(0px, root.margin-top) + root.title-height + (root.legend-at-bottom ? 0px : root.legend-height);
+    out property <length> plot-width <- Math.max(1px, root.chart-width - root.plot-left - Math.max(0px, root.margin-right));
+    out property <length> plot-height <- Math.max(1px, root.chart-height - root.plot-top - Math.max(0px, root.margin-bottom)
+        - (root.legend-at-bottom ? root.legend-height : 0px));
+    out property <float> x-range <- root.x-max - root.x-min;
+    out property <float> y-range <- root.y-max - root.y-min;
+    out property <bool> valid-domain <- Math.is-finite(root.x-range) && root.x-range > 0
+        && Math.is-finite(root.y-range) && root.y-range > 0;
+    out property <length> baseline <- root.valid-domain ? root.plot-y(Math.clamp(0, root.y-min, root.y-max)) : 0px;
+
+    pure function plot-x(value: float) -> length {
+        root.valid-domain ? Math.clamp((value - root.x-min) / root.x-range, -1024, 1024) * root.plot-width : 0px
+    }
+
+    pure function plot-y(value: float) -> length {
+        root.valid-domain ? Math.clamp((root.y-max - value) / root.y-range, -1024, 1024) * root.plot-height : 0px
+    }
+
+    pure function format-value(value: float) -> string {
+        if root.label-precision <= 0 { Strings.format("{:.0}", value) }
+        else if root.label-precision == 1 { Strings.format("{:.1}", value) }
+        else if root.label-precision == 2 { Strings.format("{:.2}", value) }
+        else { Strings.format("{:.3}", value) }
+    }
+
+    pure function format-x(value: float) -> string {
+        let seconds = Math.floor(Math.mod(value, 86400));
+        let day = root.x-time-unit == ChartTimeUnit::Seconds ? Math.floor(value / 86400) : Math.round(value);
+        let date = Dates.add-days(root.time-origin, day, root.time-origin);
+        if root.x-time-unit == ChartTimeUnit::Numeric { root.format-value(value) + root.x-unit }
+        else if root.x-time-unit == ChartTimeUnit::Days { Strings.format("{}", date) }
+        else if root.x-range >= 86400 { Strings.format("{}", date) }
+        else { Times.format-iso(Time { hour: seconds / 3600, minute: (seconds % 3600) / 60, second: seconds % 60 }, root.x-range < 300) }
+    }
+
+    Rectangle { x <- root.plot-left; y <- root.plot-top; width <- root.plot-width; height <- root.plot-height; background <- root.plot-background; }
+    if root.title != "" : Label {
+        x: 0px; y: 0px; width <- root.chart-width; height <- root.title-height;
+        text <- root.title; color <- root.axis-color; font-size <- root.title-font-size;
+        font-weight: 600; horizontal-alignment: center;
+    }
+    if root.valid-domain : Rectangle {
+        x: 0px; y: 0px; width: 100%; height: 100%;
+        for tick in root.y-ticks : Rectangle {
+            x: 0px; y <- root.plot-top + root.plot-y(ChartScale.tick(root.y-min, root.y-max, root.y-tick-step, root.y-ticks, root.y-ticks - 1 - tick)) - root.tick-height / 2;
+            width: 100%; height <- root.tick-height;
+            Text {
+                visible <- root.show-axes && root.show-y-labels;
+                x: 0px; y: 0px; width <- Math.max(1px, root.plot-left - 5px); height <- root.tick-height;
+                horizontal-alignment: end; vertical-alignment: center;
+                text <- root.format-value(ChartScale.tick(root.y-min, root.y-max, root.y-tick-step, root.y-ticks, root.y-ticks - 1 - tick)) + root.y-unit;
+                color <- root.axis-color; font-size <- root.axis-font-size;
+            }
+            Rectangle {
+                visible <- root.show-grid && root.show-horizontal-grid;
+                x <- root.plot-left; y <- root.tick-height / 2; width <- root.plot-width;
+                height <- Math.max(0px, root.grid-width); background <- root.grid-color;
+            }
+        }
+        for tick in root.x-ticks : Text {
+            visible <- root.show-axes && root.show-x-labels;
+            x <- root.plot-left + root.plot-x(ChartScale.tick(root.x-min, root.x-max, root.x-tick-step, root.x-ticks, tick)) - root.tick-label-width / 2;
+            y <- root.plot-top + root.plot-height + 4px; width <- root.tick-label-width; height <- root.tick-height;
+            horizontal-alignment: center;
+            text <- root.format-x(ChartScale.tick(root.x-min, root.x-max, root.x-tick-step, root.x-ticks, tick));
+            color <- root.axis-color; font-size <- root.axis-font-size;
+        }
+        if root.show-grid && root.show-vertical-grid : Rectangle {
+            x: 0px; y: 0px; width: 100%; height: 100%;
+            for tick in root.x-ticks : Rectangle {
+                x <- root.plot-left + root.plot-x(ChartScale.tick(root.x-min, root.x-max, root.x-tick-step, root.x-ticks, tick)); y <- root.plot-top;
+                width <- Math.max(0px, root.grid-width); height <- root.plot-height; background <- root.grid-color;
+            }
+        }
+        if root.show-axes : Rectangle { x <- root.plot-left; y <- root.plot-top; width: 1px; height <- root.plot-height; background <- root.axis-color; }
+        if root.show-axes : Rectangle { x <- root.plot-left; y <- root.plot-top + root.plot-height; width <- root.plot-width; height: 1px; background <- root.axis-color; }
+    }
+}
+
+component CartesianChart inherits ChartFrame {
+    in property <[ChartSeries]> series: [];
+    in property <ChartStyle> chart-style: ChartStyle::Line;
+    in property <length> bar-width: 14px;
+    in property <length> line-width: 2px;
+    in property <length> marker-size: 6px;
+    in property <length> marker-radius: 3px;
+    in property <bool> show-markers: true;
+    in property <float> area-opacity: 0.25;
+    in property <float> smoothness: 1;
+
+    pure function valid-point(point: ChartPoint) -> bool {
+        Math.is-finite(point.x) && Math.is-finite(point.y)
+    }
+
+    pure function has-segment(points: [ChartPoint], index: int, point: ChartPoint) -> bool {
+        index > 0 && root.valid-point(point) && root.valid-point(Model.at(points, index - 1, point))
+    }
+
+    pure function line-path(before: ChartPoint, after: ChartPoint) -> string {
+        Strings.format("M {} {} L {} {}", root.plot-x(before.x) / 1px, root.plot-y(before.y) / 1px,
+            root.plot-x(after.x) / 1px, root.plot-y(after.y) / 1px)
+    }
+
+    pure function spline-path(points: [ChartPoint], index: int, point: ChartPoint) -> string {
+        let before = Model.at(points, index - 1, point);
+        let candidate = Model.at(points, index - 2, before);
+        let next = Model.at(points, index + 1, point);
+        let previous = root.valid-point(candidate) ? candidate : before;
+        let following = root.valid-point(next) ? next : point;
+        let factor = Math.clamp(root.smoothness, 0, 1) / 6;
+        Strings.format("M {} {} C {} {} {} {} {} {}",
+            root.plot-x(before.x) / 1px, root.plot-y(before.y) / 1px,
+            root.plot-x(before.x + (point.x - previous.x) * factor) / 1px,
+            root.plot-y(before.y + (point.y - previous.y) * factor) / 1px,
+            root.plot-x(point.x - (following.x - before.x) * factor) / 1px,
+            root.plot-y(point.y - (following.y - before.y) * factor) / 1px,
+            root.plot-x(point.x) / 1px, root.plot-y(point.y) / 1px)
+    }
+
+    pure function area-path(before: ChartPoint, after: ChartPoint) -> string {
+        let left = root.plot-x(before.x) / 1px;
+        let right = root.plot-x(after.x) / 1px;
+        let base = root.baseline / 1px;
+        Strings.format("M {} {} L {} {} L {} {} L {} {} Z", left, base, left,
+            root.plot-y(before.y) / 1px, right, root.plot-y(after.y) / 1px, right, base)
+    }
+
+    pure function point-label(point: ChartPoint, series-name: string) -> string {
+        (point.label == "" ? series-name : point.label) + Strings.format(" · {:.2}", point.y)
+    }
+
+    if root.show-legend : Rectangle {
+        x <- root.plot-left; y <- root.legend-y; width <- root.plot-width; height <- root.legend-font-size + 8px;
+        for entry[index] in root.series : Rectangle {
+            x <- index * root.plot-width / Math.max(1, Model.count(root.series)); y: 0px;
+            width <- root.plot-width / Math.max(1, Model.count(root.series)); height <- root.legend-font-size + 8px;
+            Rectangle { x: 0px; y: 6px; width: 12px; height: 12px; background <- entry.color; border-radius: 3px; }
+            Label { x: 17px; y: 0px; height <- root.legend-font-size + 8px; text <- entry.name; color <- root.axis-color; font-size <- root.legend-font-size; }
+        }
+    }
+
+    if root.valid-domain : Rectangle {
+        x: 0px; y: 0px; width: 100%; height: 100%;
+        for entry[series-index] in root.series : Rectangle {
+            x <- root.plot-left; y <- root.plot-top;
+            width <- root.plot-width; height <- root.plot-height;
+            clip: true;
+            for item[index] in entry.points : Rectangle {
+                x: 0px; y: 0px; width: 100%; height: 100%;
+                if root.chart-style == ChartStyle::Area && root.has-segment(entry.points, index, item) : Path {
+                    width: 100%; height: 100%;
+                    viewbox-width <- root.plot-width / 1px; viewbox-height <- root.plot-height / 1px;
+                    commands <- root.area-path(Model.at(entry.points, index - 1, item), item);
+                    fill <- entry.color;
+                    opacity <- Math.clamp(root.area-opacity, 0, 1);
+                }
+                if (root.chart-style == ChartStyle::Line || root.chart-style == ChartStyle::Area || root.chart-style == ChartStyle::Spline)
+                    && root.has-segment(entry.points, index, item) : Path {
+                    width: 100%; height: 100%;
+                    viewbox-width <- root.plot-width / 1px; viewbox-height <- root.plot-height / 1px;
+                    commands <- root.chart-style == ChartStyle::Spline
+                        ? root.spline-path(entry.points, index, item)
+                        : root.line-path(Model.at(entry.points, index - 1, item), item);
+                    fill: #00000000;
+                    stroke <- entry.color; stroke-width <- Math.max(0px, root.line-width);
+                }
+                if root.chart-style == ChartStyle::Bar && root.valid-point(item) : Rectangle {
+                    x <- root.plot-x(item.x) + (series-index - Model.count(root.series) / 2.0) * root.bar-width;
+                    y <- Math.min(root.plot-y(item.y), root.baseline);
+                    width <- Math.max(1px, root.bar-width - 2px);
+                    height <- Math.max(1px, Math.abs(root.baseline - root.plot-y(item.y)));
+                    background <- entry.color;
+                    if root.show-tooltips : Tooltip { text <- root.point-label(item, entry.name); }
+                }
+                if root.chart-style != ChartStyle::Bar && root.show-markers && root.valid-point(item) : Rectangle {
+                    x <- root.plot-x(item.x) - root.marker-size / 2; y <- root.plot-y(item.y) - root.marker-size / 2;
+                    width <- Math.max(0px, root.marker-size); height <- Math.max(0px, root.marker-size);
+                    border-radius <- Math.max(0px, root.marker-radius);
+                    background <- entry.color;
+                    if root.show-tooltips : Tooltip { text <- root.point-label(item, entry.name); }
+                }
+                if root.show-values && root.valid-point(item) : Label {
+                    x <- root.plot-x(item.x) - 28px; y <- root.plot-y(item.y) - 20px;
+                    width: 56px; height: 16px; horizontal-alignment: center;
+                    text <- root.format-value(item.y); font-size <- root.axis-font-size; color <- root.axis-color;
+                }
+            }
+        }
+    }
+}
+
+export component LineChart inherits CartesianChart { chart-style: ChartStyle::Line; }
+export component BarChart inherits CartesianChart { chart-style: ChartStyle::Bar; }
+export component AreaChart inherits CartesianChart { chart-style: ChartStyle::Area; }
+export component ScatterChart inherits CartesianChart { chart-style: ChartStyle::Scatter; }
+export component SplineChart inherits CartesianChart { chart-style: ChartStyle::Spline; }
+
+export struct BarValue { name: string, value: float, color: color }
+export struct BarGroup { name: string, values: [BarValue] }
+export enum BarArrangement { Grouped, Stacked, Percent }
+
+component CategoryBarChart inherits ChartFrame {
+    in property <[BarGroup]> groups: [];
+    in property <BarArrangement> arrangement: BarArrangement::Grouped;
+    in property <bool> horizontal: false;
+    in property <float> value-min: 0;
+    in property <float> value-max: 100;
+    in property <float> bar-coverage: 0.76;
+    in property <length> bar-gap: 2px;
+    in property <length> bar-radius: 0px;
+    in property <color> value-label-color: #ffffff;
+    in property <[BarValue]> legend: [];
+    private property <BarGroup> empty-group;
+    private property <BarGroup> first-group <- Model.at(root.groups, 0, root.empty-group);
+    private property <[BarValue]> legend-items <- Model.is-empty(root.legend) ? root.first-group.values : root.legend;
+    private property <int> categories <- Math.max(1, Model.count(root.groups));
+    private property <length> pitch <- (root.horizontal ? root.plot-height : root.plot-width) / root.categories;
+    private property <length> band <- Math.clamp(root.bar-coverage, 0, 1) * root.pitch;
+    x-min <- root.horizontal ? root.value-min : 0;
+    x-max <- root.horizontal ? root.value-max : root.categories;
+    y-min <- root.horizontal ? 0 : root.value-min;
+    y-max <- root.horizontal ? root.categories : root.value-max;
+    show-x-labels <- root.horizontal;
+    show-y-labels <- !root.horizontal;
+    show-horizontal-grid <- !root.horizontal;
+    show-vertical-grid <- root.horizontal;
+
+    pure function position(value: float) -> length {
+        root.horizontal ? root.plot-x(value) : root.plot-y(value)
+    }
+
+    pure function ratio(values: [BarValue], value: float, sign: int) -> float {
+        let total = Math.abs(Model.sum-prefix(values, "value", Model.count(values), sign));
+        Math.is-finite(total) && total > 0 ? value / total * 100 : 0
+    }
+
+    pure function start-value(values: [BarValue], index: int, value: float) -> float {
+        root.arrangement == BarArrangement::Grouped ? 0.0 : root.stack-start(values, index, value)
+    }
+
+    pure function stack-start(values: [BarValue], index: int, value: float) -> float {
+        let sign = value < 0 ? -1 : 1;
+        let previous = Model.sum-prefix(values, "value", index, sign);
+        if !Math.is-finite(previous) { 0.0 }
+        else if root.arrangement == BarArrangement::Percent { root.ratio(values, previous, sign) }
+        else { previous }
+    }
+
+    pure function end-value(values: [BarValue], index: int, value: float) -> float {
+        root.start-value(values, index, value)
+            + (root.arrangement == BarArrangement::Percent ? root.ratio(values, value, value < 0 ? -1 : 1) : value)
+    }
+
+    pure function value-start(values: [BarValue], index: int, value: float) -> length {
+        Math.min(root.position(root.start-value(values, index, value)), root.position(root.end-value(values, index, value)))
+    }
+
+    pure function value-size(values: [BarValue], index: int, value: float) -> length {
+        Math.abs(root.position(root.end-value(values, index, value)) - root.position(root.start-value(values, index, value)))
+    }
+
+    pure function slot-width(values: [BarValue]) -> length {
+        root.arrangement == BarArrangement::Grouped ? root.band / Math.max(1, Model.count(values)) : root.band
+    }
+
+    pure function slot-start(group-index: int, values: [BarValue], index: int) -> length {
+        group-index * root.pitch + (root.pitch - root.band) / 2
+            + (root.arrangement == BarArrangement::Grouped ? root.slot-width(values) * index : 0px)
+    }
+
+    if root.show-legend : Rectangle {
+        x <- root.plot-left; y <- root.legend-y; width <- root.plot-width; height <- root.legend-font-size + 8px;
+        for item[index] in root.legend-items : Rectangle {
+            x <- root.plot-width * index / Math.max(1, Model.count(root.legend-items)); y: 0px;
+            width <- root.plot-width / Math.max(1, Model.count(root.legend-items)); height <- root.legend-font-size + 8px;
+            Rectangle { x: 0px; y: 5px; width: 10px; height: 10px; background <- item.color; }
+            Label { x: 15px; y: 0px; text <- item.name; color <- root.axis-color; font-size <- root.legend-font-size; }
+        }
+    }
+    if root.valid-domain : Rectangle {
+        x <- root.plot-left; y <- root.plot-top; width <- root.plot-width; height <- root.plot-height;
+        clip: true;
+        for group[group-index] in root.groups : Rectangle {
+            x: 0px; y: 0px; width: 100%; height: 100%;
+            for item[index] in group.values : Rectangle {
+                x <- root.horizontal ? root.value-start(group.values, index, item.value) : root.slot-start(group-index, group.values, index);
+                y <- root.horizontal ? root.slot-start(group-index, group.values, index) : root.value-start(group.values, index, item.value);
+                width <- root.horizontal ? root.value-size(group.values, index, item.value)
+                    : Math.max(0px, root.slot-width(group.values) - Math.max(0px, root.bar-gap));
+                height <- root.horizontal ? Math.max(0px, root.slot-width(group.values) - Math.max(0px, root.bar-gap))
+                    : root.value-size(group.values, index, item.value);
+                visible <- Math.is-finite(item.value) && item.value != 0;
+                background <- item.color;
+                border-radius <- Math.max(0px, root.bar-radius);
+                if root.show-values : Label {
+                    width: 100%; height: 100%; horizontal-alignment: center; vertical-alignment: center;
+                    text <- root.format-value(item.value); font-size <- root.axis-font-size; color <- root.value-label-color;
+                }
+                if root.show-tooltips : Tooltip { text <- group.name + " · " + item.name + " " + root.format-value(item.value); }
+            }
+        }
+    }
+    if root.show-axes : Rectangle {
+        x: 0px; y: 0px; width: 100%; height: 100%;
+        for group[index] in root.groups : Text {
+            x <- root.horizontal ? 0px : root.plot-left + index * root.pitch;
+            y <- root.horizontal ? root.plot-top + index * root.pitch : root.plot-top + root.plot-height + 4px;
+            width <- root.horizontal ? Math.max(1px, root.plot-left - 5px) : root.pitch;
+            height <- root.horizontal ? root.pitch : root.axis-font-size + 5px;
+            horizontal-alignment <- root.horizontal ? end : center; vertical-alignment: center;
+            text <- group.name; color <- root.axis-color; font-size <- root.axis-font-size;
+        }
+    }
+}
+
+export component HorizontalBarChart inherits CategoryBarChart { horizontal: true; }
+export component StackedBarChart inherits CategoryBarChart { arrangement: BarArrangement::Stacked; }
+export component PercentBarChart inherits CategoryBarChart { arrangement: BarArrangement::Percent; }
+export component HorizontalStackedBarChart inherits CategoryBarChart { horizontal: true; arrangement: BarArrangement::Stacked; }
+export component HorizontalPercentBarChart inherits CategoryBarChart { horizontal: true; arrangement: BarArrangement::Percent; }
+
+export struct PieSlice { name: string, start: float, end: float, color: color }
+export struct PieValue { name: string, value: float, color: color }
+
+export component PieChart inherits Rectangle {
+    in property <[PieSlice]> slices: [];
+    in property <[PieValue]> weights: [];
+    in property <length> chart-width: 320px;
+    in property <length> chart-height: 220px;
+    in property <string> title: "";
+    in property <bool> show-legend: true;
+    in property <bool> show-percent: true;
+    in property <bool> legend-at-left: false;
+    in property <length> legend-width: 112px;
+    in property <length> legend-font-size: 13px;
+    in property <length> padding: 8px;
+    in property <color> label-color: #334155;
+    in property <float> hole-ratio: 0;
+    in property <float> start-angle: 0;
+    in property <color> slice-border-color: #00000000;
+    in property <length> slice-border-width: 0px;
+    width <- root.chart-width;
+    height <- root.chart-height;
+    clip: true;
+
+    private property <bool> weighted <- !Model.is-empty(root.weights);
+    private property <float> total <- Model.sum-prefix(root.weights, "value", Model.count(root.weights), 1);
+    private property <length> title-height <- root.title == "" ? 0px : root.legend-font-size + 10px;
+    private property <length> reserved <- root.show-legend ? Math.max(0px, root.legend-width) : 0px;
+    private property <length> plot-left <- root.legend-at-left ? root.reserved : 0px;
+    private property <length> plot-width <- Math.max(1px, root.chart-width - root.reserved);
+    private property <length> plot-height <- Math.max(1px, root.chart-height - root.title-height);
+    private property <length> legend-left <- root.legend-at-left ? 0px : root.plot-width;
+    private property <float> cx <- root.plot-width / 2px;
+    private property <float> cy <- root.plot-height / 2px;
+    private property <float> radius <- Math.max(1, Math.min(root.cx, root.cy) - Math.max(0px, root.padding) / 1px);
+    private property <float> inner <- root.radius * (Math.is-finite(root.hole-ratio) ? Math.clamp(root.hole-ratio, 0, 0.95) : 0);
+
+    pure function fraction(end: int) -> float {
+        root.total > 0 && Math.is-finite(root.total) ? Model.sum-prefix(root.weights, "value", end, 1) / root.total : 0
+    }
+
+    pure function caption(name: string, start: float, end: float) -> string {
+        root.show-percent ? Strings.format("{} {:.0}%", name, Math.max(0, end - start) * 100) : name
+    }
+
+    pure function sector(start: float, end: float) -> string {
+        let offset = Math.is-finite(root.start-angle) ? Math.to-radians(root.start-angle) - Math.pi / 2 : -Math.pi / 2;
+        let from = Math.clamp(start, 0, 1) * Math.tau + offset;
+        let to = Math.clamp(end, 0, 1) * Math.tau + offset;
+        let middle = (from + to) / 2;
+        let outer = Strings.format("M {} {} A {} {} 0 0 1 {} {} A {} {} 0 0 1 {} {}",
+            root.cx + Math.cos(from) * root.radius, root.cy + Math.sin(from) * root.radius,
+            root.radius, root.radius,
+            root.cx + Math.cos(middle) * root.radius, root.cy + Math.sin(middle) * root.radius,
+            root.radius, root.radius,
+            root.cx + Math.cos(to) * root.radius, root.cy + Math.sin(to) * root.radius);
+        if !Math.is-finite(start) || !Math.is-finite(end) || end <= start { "" }
+        else if root.inner <= 0 {
+            outer + Strings.format(" L {} {} Z", root.cx, root.cy)
+        } else {
+            outer + Strings.format(" L {} {} A {} {} 0 0 0 {} {} A {} {} 0 0 0 {} {} Z",
+                root.cx + Math.cos(to) * root.inner, root.cy + Math.sin(to) * root.inner,
+                root.inner, root.inner, root.cx + Math.cos(middle) * root.inner, root.cy + Math.sin(middle) * root.inner,
+                root.inner, root.inner, root.cx + Math.cos(from) * root.inner, root.cy + Math.sin(from) * root.inner)
+        }
+    }
+
+    if root.title != "" : Label {
+        x: 0px; y: 0px; width: 100%; height <- root.title-height;
+        text <- root.title; horizontal-alignment: center; font-weight: 600;
+        font-size <- root.legend-font-size + 2px; color <- root.label-color;
+    }
+    if !root.weighted : Rectangle {
+        x: 0px; y: 0px; width: 100%; height: 100%;
+        for slice in root.slices : Path {
+            x <- root.plot-left; y <- root.title-height; width <- root.plot-width; height <- root.plot-height;
+            viewbox-width <- root.plot-width / 1px; viewbox-height <- root.plot-height / 1px;
+            commands <- root.sector(Math.clamp(slice.start, 0, 1), Math.clamp(slice.end, 0, 1));
+            fill <- slice.color; stroke <- root.slice-border-color; stroke-width <- Math.max(0px, root.slice-border-width);
+        }
+    }
+    if root.weighted : Rectangle {
+        x: 0px; y: 0px; width: 100%; height: 100%;
+        for slice[index] in root.weights : Path {
+            x <- root.plot-left; y <- root.title-height; width <- root.plot-width; height <- root.plot-height;
+            viewbox-width <- root.plot-width / 1px; viewbox-height <- root.plot-height / 1px;
+            commands <- root.sector(root.fraction(index), root.fraction(index + 1));
+            fill <- slice.color; stroke <- root.slice-border-color; stroke-width <- Math.max(0px, root.slice-border-width);
+        }
+    }
+    if root.show-legend && !root.weighted : VerticalLayout {
+        x <- root.legend-left; y <- root.title-height + 8px; width <- root.reserved;
+        spacing: 5px;
+        for slice in root.slices : HorizontalLayout {
+            spacing: 4px;
+            Rectangle { width: 12px; height: 12px; background <- slice.color; border-radius: 3px; }
+            Label { text <- root.caption(slice.name, Math.clamp(slice.start, 0, 1), Math.clamp(slice.end, 0, 1)); color <- root.label-color; font-size <- root.legend-font-size; }
+        }
+    }
+    if root.show-legend && root.weighted : VerticalLayout {
+        x <- root.legend-left; y <- root.title-height + 8px; width <- root.reserved;
+        spacing: 5px;
+        for slice[index] in root.weights : HorizontalLayout {
+            spacing: 4px;
+            Rectangle { width: 12px; height: 12px; background <- slice.color; border-radius: 3px; }
+            Label { text <- root.caption(slice.name, root.fraction(index), root.fraction(index + 1)); color <- root.label-color; font-size <- root.legend-font-size; }
+        }
+    }
+}
+
+export component DonutChart inherits PieChart { hole-ratio: 0.52; }
+
+export struct BoxPlotPoint {
+    x: float, minimum: float, lower-quartile: float, median: float,
+    upper-quartile: float, maximum: float, label: string,
+}
+
+export component BoxPlotChart inherits ChartFrame {
+    in property <[BoxPlotPoint]> points: [];
+    in property <length> box-width: 26px;
+    in property <length> whisker-width: 16px;
+    in property <length> stroke-width: 1px;
+    in property <color> box-color: #bfdbfe;
+    in property <color> stroke-color: #1d4ed8;
+    show-legend: false;
+
+    pure function valid(point: BoxPlotPoint) -> bool {
+        Math.is-finite(point.x) && Math.is-finite(point.minimum) && Math.is-finite(point.maximum)
+            && point.minimum <= point.lower-quartile && point.lower-quartile <= point.median
+            && point.median <= point.upper-quartile && point.upper-quartile <= point.maximum
+    }
+
+    if root.valid-domain : Rectangle {
+        x <- root.plot-left; y <- root.plot-top; width <- root.plot-width; height <- root.plot-height;
+        clip: true;
+        for point in root.points : Rectangle {
+            x: 0px; y: 0px; width: 100%; height: 100%;
+            visible <- root.valid(point);
+            Rectangle {
+                x <- root.plot-x(point.x) - root.stroke-width / 2; y <- root.plot-y(point.maximum);
+                width <- Math.max(0px, root.stroke-width); height <- root.plot-y(point.minimum) - root.plot-y(point.maximum);
+                background <- root.stroke-color;
+            }
+            Rectangle {
+                x <- root.plot-x(point.x) - root.whisker-width / 2; y <- root.plot-y(point.maximum);
+                width <- Math.max(0px, root.whisker-width); height <- Math.max(0px, root.stroke-width); background <- root.stroke-color;
+            }
+            Rectangle {
+                x <- root.plot-x(point.x) - root.whisker-width / 2; y <- root.plot-y(point.minimum);
+                width <- Math.max(0px, root.whisker-width); height <- Math.max(0px, root.stroke-width); background <- root.stroke-color;
+            }
+            Rectangle {
+                x <- root.plot-x(point.x) - root.box-width / 2; y <- root.plot-y(point.upper-quartile);
+                width <- Math.max(0px, root.box-width);
+                height <- Math.max(1px, root.plot-y(point.lower-quartile) - root.plot-y(point.upper-quartile));
+                background <- root.box-color; border-color <- root.stroke-color; border-width <- Math.max(0px, root.stroke-width);
+                if root.show-tooltips : Tooltip {
+                    text <- point.label + " · " + root.format-value(point.minimum) + " / "
+                        + root.format-value(point.lower-quartile) + " / " + root.format-value(point.median)
+                        + " / " + root.format-value(point.upper-quartile) + " / " + root.format-value(point.maximum);
+                }
+            }
+            Rectangle {
+                x <- root.plot-x(point.x) - root.box-width / 2; y <- root.plot-y(point.median);
+                width <- Math.max(0px, root.box-width); height <- Math.max(0px, root.stroke-width); background <- root.stroke-color;
+            }
+        }
+    }
+}
+
+export struct CandlePoint { x: float, open: float, close: float, low: float, high: float, label: string }
+
+export component CandlestickChart inherits ChartFrame {
+    in property <[CandlePoint]> points: [];
+    in property <length> candle-width: 18px;
+    in property <length> wick-width: 1px;
+    in property <color> rising-color: #0d9488;
+    in property <color> falling-color: #dc2626;
+    show-legend: false;
+
+    pure function valid(point: CandlePoint) -> bool {
+        Math.is-finite(point.x) && Math.is-finite(point.low) && Math.is-finite(point.high)
+            && point.low <= point.open && point.open <= point.high
+            && point.low <= point.close && point.close <= point.high
+    }
+
+    if root.valid-domain : Rectangle {
+        x <- root.plot-left; y <- root.plot-top; width <- root.plot-width; height <- root.plot-height;
+        clip: true;
+        for point in root.points : Rectangle {
+            x: 0px; y: 0px; width: 100%; height: 100%;
+            visible <- root.valid(point);
+            Rectangle {
+                x <- root.plot-x(point.x) - root.wick-width / 2; y <- root.plot-y(point.high);
+                width <- Math.max(0px, root.wick-width); height <- root.plot-y(point.low) - root.plot-y(point.high);
+                background <- point.close >= point.open ? root.rising-color : root.falling-color;
+            }
+            Rectangle {
+                x <- root.plot-x(point.x) - root.candle-width / 2; y <- root.plot-y(Math.max(point.open, point.close));
+                width <- Math.max(0px, root.candle-width);
+                height <- Math.max(1px, Math.abs(root.plot-y(point.open) - root.plot-y(point.close)));
+                background <- point.close >= point.open ? root.rising-color : root.falling-color;
+                if root.show-tooltips : Tooltip {
+                    text <- point.label + " · " + root.format-value(point.open) + " / "
+                        + root.format-value(point.high) + " / " + root.format-value(point.low) + " / " + root.format-value(point.close);
+                }
+            }
+        }
+    }
+}
+
+export component PolarChart inherits Rectangle {
+    in property <[ChartSeries]> series: [];
+    in property <length> chart-width: 320px;
+    in property <length> chart-height: 220px;
+    in property <float> radius-max: 100;
+    in property <float> start-angle: 0;
+    in property <int> ring-count: 4;
+    in property <int> spoke-count: 8;
+    in property <bool> closed: false;
+    in property <bool> show-grid: true;
+    in property <bool> show-markers: true;
+    in property <bool> show-tooltips: true;
+    in property <length> margin: 12px;
+    in property <length> line-width: 2px;
+    in property <length> marker-size: 6px;
+    in property <color> grid-color: #cbd5e1;
+    width <- root.chart-width;
+    height <- root.chart-height;
+    clip: true;
+    private property <length> center-x <- root.chart-width / 2;
+    private property <length> center-y <- root.chart-height / 2;
+    private property <length> radius <- Math.max(1px, Math.min(root.center-x, root.center-y) - Math.max(0px, root.margin));
+    private property <int> rings <- Math.clamp(root.ring-count, 1, 12);
+    private property <int> spokes <- Math.clamp(root.spoke-count, 1, 24);
+    private property <bool> valid <- Math.is-finite(root.radius-max) && root.radius-max > 0;
+
+    pure function angle(value: float) -> float {
+        let offset = Math.is-finite(root.start-angle) ? root.start-angle : 0.0;
+        Math.to-radians(value) + Math.to-radians(offset) - Math.pi / 2
+    }
+
+    pure function screen-x(angle: float, value: float) -> length {
+        root.center-x + Math.cos(root.angle(angle)) * Math.clamp(value / root.radius-max, 0, 1) * root.radius
+    }
+
+    pure function screen-y(angle: float, value: float) -> length {
+        root.center-y + Math.sin(root.angle(angle)) * Math.clamp(value / root.radius-max, 0, 1) * root.radius
+    }
+
+    pure function line(before: ChartPoint, after: ChartPoint) -> string {
+        if Math.is-finite(before.x) && Math.is-finite(before.y) && Math.is-finite(after.x) && Math.is-finite(after.y) {
+            Strings.format("M {} {} L {} {}", root.screen-x(before.x, before.y) / 1px,
+                root.screen-y(before.x, before.y) / 1px, root.screen-x(after.x, after.y) / 1px, root.screen-y(after.x, after.y) / 1px)
+        } else { "" }
+    }
+
+    if root.valid && root.show-grid : Rectangle {
+        x: 0px; y: 0px; width: 100%; height: 100%;
+        for ring in root.rings : Rectangle {
+            x <- root.center-x - root.radius * (ring + 1) / root.rings;
+            y <- root.center-y - root.radius * (ring + 1) / root.rings;
+            width <- 2 * root.radius * (ring + 1) / root.rings;
+            height <- 2 * root.radius * (ring + 1) / root.rings;
+            border-radius <- root.radius * (ring + 1) / root.rings;
+            border-color <- root.grid-color; border-width: 1px;
+        }
+        for spoke in root.spokes : Path {
+            x: 0px; y: 0px; width: 100%; height: 100%;
+            viewbox-width <- root.chart-width / 1px; viewbox-height <- root.chart-height / 1px;
+            commands <- Strings.format("M {} {} L {} {}", root.center-x / 1px, root.center-y / 1px,
+                root.screen-x(spoke * 360.0 / root.spokes, root.radius-max) / 1px,
+                root.screen-y(spoke * 360.0 / root.spokes, root.radius-max) / 1px);
+            fill: #00000000; stroke <- root.grid-color; stroke-width: 1px;
+        }
+    }
+    if root.valid : Rectangle {
+        x: 0px; y: 0px; width: 100%; height: 100%;
+        for entry in root.series : Rectangle {
+            x: 0px; y: 0px; width: 100%; height: 100%;
+            for point[index] in entry.points : Rectangle {
+                x: 0px; y: 0px; width: 100%; height: 100%;
+                if index > 0 || root.closed && Model.count(entry.points) > 2 : Path {
+                    width: 100%; height: 100%;
+                    viewbox-width <- root.chart-width / 1px; viewbox-height <- root.chart-height / 1px;
+                    commands <- root.line(Model.at(entry.points, index == 0 ? Model.count(entry.points) - 1 : index - 1, point), point);
+                    fill: #00000000; stroke <- entry.color; stroke-width <- Math.max(0px, root.line-width);
+                }
+                if root.show-markers && Math.is-finite(point.x) && Math.is-finite(point.y) : Rectangle {
+                    x <- root.screen-x(point.x, point.y) - root.marker-size / 2;
+                    y <- root.screen-y(point.x, point.y) - root.marker-size / 2;
+                    width <- Math.max(0px, root.marker-size); height <- Math.max(0px, root.marker-size);
+                    border-radius <- Math.max(0px, root.marker-size / 2); background <- entry.color;
+                    if root.show-tooltips : Tooltip {
+                        text <- (point.label == "" ? entry.name : point.label) + Strings.format(" · {:.1}° / {:.1}", point.x, point.y);
+                    }
+                }
+            }
+        }
+    }
+}
+
+export struct HeatmapCell { row: int, column: int, value: float, label: string }
+
+export component HeatmapChart inherits Rectangle {
+    in property <[HeatmapCell]> cells: [];
+    in property <length> chart-width: 320px;
+    in property <length> chart-height: 220px;
+    in property <int> rows: 4;
+    in property <int> columns: 5;
+    in property <float> minimum: 0;
+    in property <float> maximum: 100;
+    in property <color> low-color: #e0f2fe;
+    in property <color> high-color: #075985;
+    in property <length> cell-gap: 2px;
+    in property <length> cell-radius: 0px;
+    in property <bool> show-legend: true;
+    in property <bool> show-tooltips: true;
+    in property <bool> show-values: false;
+    in property <length> label-font-size: 11px;
+    in property <color> label-color: #334155;
+    width <- root.chart-width;
+    height <- root.chart-height;
+    clip: true;
+
+    private property <length> cell-width <- root.chart-width / Math.max(1, root.columns);
+    private property <length> legend-space <- root.show-legend ? root.label-font-size + 17px : 0px;
+    private property <length> cell-height <- Math.max(1px, root.chart-height - root.legend-space) / Math.max(1, root.rows);
+    private property <float> range <- root.maximum - root.minimum;
+
+    for cell in root.cells : Rectangle {
+        visible <- cell.row >= 0 && cell.row < root.rows && cell.column >= 0
+            && cell.column < root.columns && Math.is-finite(cell.value)
+            && Math.is-finite(root.range) && root.range > 0;
+        x <- cell.column * root.cell-width; y <- cell.row * root.cell-height;
+        width <- Math.max(0px, root.cell-width - Math.max(0px, root.cell-gap));
+        height <- Math.max(0px, root.cell-height - Math.max(0px, root.cell-gap));
+        border-radius <- Math.max(0px, root.cell-radius);
+        background <- Colors.mix(root.low-color, root.high-color,
+            root.range > 0 ? Math.clamp((cell.value - root.minimum) / root.range, 0, 1) : 0);
+        if root.show-tooltips : Tooltip { text <- cell.label + Strings.format(" · {:.2}", cell.value); }
+        if root.show-values : Text {
+            width: 100%; height: 100%;
+            horizontal-alignment: center; vertical-alignment: center;
+            text <- Strings.format("{:.1}", cell.value); font-size <- root.label-font-size; color <- root.label-color;
+        }
+    }
+    if root.show-legend : Rectangle {
+        x: 0px; y <- root.chart-height - root.legend-space; width: 100%; height <- root.legend-space;
+        Rectangle {
+            x: 0px; y: 8px; width: 100%; height: 5px;
+            background <- @linear-gradient(90deg, root.low-color 0%, root.high-color 100%);
+        }
+        Text { x: 0px; y: 15px; text <- Strings.format("{:.1}", root.minimum); font-size <- root.label-font-size; color <- root.label-color; }
+        Text {
+            x: 0px; y: 15px; width: 100%;
+            text <- Strings.format("{:.1}", root.maximum); font-size <- root.label-font-size;
+            color <- root.label-color; horizontal-alignment: end;
+        }
+    }
+}
+
+global ChartScale {
+    pure function step(span: float, count: int) -> float {
+        let raw = span / Math.max(1, count - 1);
+        let power = Math.pow(10, Math.floor(Math.ln(raw) / Math.ln(10)));
+        let factor = raw / power;
+        let step = power * (factor <= 1 ? 1 : factor <= 2 ? 2 : factor <= 5 ? 5 : 10);
+        Math.is-finite(step) && step > 0 ? step : 0
+    }
+
+    pure function time-step(span: float, count: int, unit: ChartTimeUnit) -> float {
+        let raw = span / Math.max(1, count - 1);
+        if unit == ChartTimeUnit::Numeric { root.step(span, count) }
+        else if unit == ChartTimeUnit::Days { Math.max(1, root.step(span, count)) }
+        else if raw >= 43200 { 86400 * Math.max(1, root.step(span / 86400, count)) }
+        else if raw >= 21600 { 43200.0 }
+        else if raw >= 10800 { 21600.0 }
+        else if raw >= 3600 { 10800.0 }
+        else if raw >= 1800 { 3600.0 }
+        else if raw >= 900 { 1800.0 }
+        else if raw >= 300 { 900.0 }
+        else if raw >= 60 { 300.0 }
+        else if raw >= 30 { 60.0 }
+        else if raw >= 15 { 30.0 }
+        else if raw >= 5 { 15.0 }
+        else if raw >= 1 { 5.0 }
+        else { 1.0 }
+    }
+
+    pure function first-tick(minimum: float, step: float) -> float {
+        let offset = Math.mod(-minimum, step);
+        minimum + (offset < step * 0.0000001 || step - offset < step * 0.0000001 ? 0.0 : offset)
+    }
+
+    pure function tick-count(minimum: float, maximum: float, step: float, count: int) -> int {
+        let adjusted = step > 0 ? 1 + Math.floor((maximum - root.first-tick(minimum, step)) / step + 0.0000001) : 0;
+        adjusted >= 2 && adjusted <= 16 ? adjusted : Math.clamp(count, 2, 16)
+    }
+
+    pure function tick(minimum: float, maximum: float, step: float, count: int, index: int) -> float {
+        let first = step > 0 ? root.first-tick(minimum, step) : minimum;
+        let actual = step > 0 ? 1 + Math.floor((maximum - first) / step + 0.0000001) : 0;
+        actual >= 2 && actual <= 16 ? first + index * step : minimum + (maximum - minimum) * index / (count - 1)
+    }
+
+    pure function lower(minimum: float, step: float) -> float {
+        step > 0 ? minimum - Math.mod(minimum, step) : minimum
+    }
+
+    pure function upper(maximum: float, step: float) -> float {
+        step > 0 ? root.first-tick(maximum, step) : maximum
+    }
+
+    pure function fraction(value: float, minimum: float, maximum: float) -> float {
+        maximum > minimum ? Math.clamp((value - minimum) / (maximum - minimum), -1024, 1024) : 0
+    }
+
+    pure function valid(point: ChartPoint) -> bool {
+        Math.is-finite(point.x) && Math.is-finite(point.y)
+    }
+}
+
+export struct ChartLayer {
+    id: string, name: string, color: color, style: ChartStyle, points: [ChartPoint],
+}
+
+export struct ChartViewport { active: bool, minimum: float, maximum: float }
+export struct ChartCursor { active: bool, x: float }
+export struct ChartSeriesKey { id: string }
+export struct ChartReference { value: float, label: string, color: color, vertical: bool, secondary: bool, }
+
+export component ComposedChart inherits ChartFrame {
+    in property <[ChartLayer]> primary-series: [];
+    in property <[ChartLayer]> secondary-series: [];
+    in property <[ChartReference]> references: [];
+    in-out property <ChartViewport> viewport: ChartViewport { active: false, minimum: 0, maximum: 0 };
+    in-out property <ChartCursor> cursor: ChartCursor { active: false, x: 0 };
+    in-out property <[ChartSeriesKey]> hidden-series: [];
+    in property <bool> auto-x: true;
+    in property <bool> auto-y: true;
+    in property <bool> auto-secondary-y: true;
+    in property <bool> auto-ticks: true;
+    in property <bool> include-zero: true;
+    in property <float> domain-x-min: 0;
+    in property <float> domain-x-max: 4;
+    in property <float> domain-y-min: 0;
+    in property <float> domain-y-max: 100;
+    in property <float> secondary-y-min: 0;
+    in property <float> secondary-y-max: 100;
+    in property <string> secondary-y-unit: "";
+    in property <bool> show-secondary-axis: true;
+    in property <bool> show-crosshair: true;
+    in property <bool> show-range-selector: true;
+    in property <length> range-height: 30px;
+    in property <color> range-track-color: #e2e8f0;
+    in property <color> range-selection-color: #93c5fd;
+    in property <color> crosshair-color: #475569;
+    in property <color> tooltip-text-color: #ffffff;
+    in property <brush> tooltip-background: #1e293b;
+    in property <length> tooltip-width: 176px;
+    in property <length> tooltip-row-height: 21px;
+    in property <bool> custom-tooltip: false;
+    in property <length> bar-width: 16px;
+    in property <length> line-width: 2px;
+    in property <length> marker-size: 6px;
+    in property <float> area-opacity: 0.18;
+    in property <bool> show-markers: true;
+
+    private property <ChartLayer> empty-layer;
+    private property <ChartPoint> empty-point <- ChartPoint { x: Math.mod(0.0, 0.0), y: Math.mod(0.0, 0.0), label: "" };
+    private property <bool> secondary-axis <- root.show-secondary-axis && !Model.is-empty(root.secondary-series);
+    private property <int> legend-count <- Model.count(root.primary-series) + Model.count(root.secondary-series);
+    private property <int> primary-count <- Model.count(root.primary-series);
+    private property <float> no-number <- Math.mod(0.0, 0.0);
+    private property <float> data-x-min <- root.x-bound(
+        Model.min-field(root.primary-series, "points[].x", root.no-number),
+        Model.min-field(root.secondary-series, "points[].x", root.no-number), root.domain-x-min, false);
+    private property <float> data-x-max <- root.x-bound(
+        Model.max-field(root.primary-series, "points[].x", root.no-number),
+        Model.max-field(root.secondary-series, "points[].x", root.no-number), root.domain-x-max, true);
+    out property <float> full-x-min <- root.auto-x ? root.data-x-min : root.domain-x-min;
+    private property <float> x-upper <- root.auto-x ? root.data-x-max : root.domain-x-max;
+    out property <float> full-x-max <- root.x-upper > root.full-x-min ? root.x-upper : root.full-x-min + 1;
+    private property <float> view-low <- Math.clamp(root.viewport.minimum, root.full-x-min, root.full-x-max);
+    private property <float> view-high <- Math.clamp(root.viewport.maximum, root.full-x-min, root.full-x-max);
+    private property <bool> use-viewport <- root.viewport.active && root.view-high > root.view-low;
+    x-min <- root.use-viewport ? root.view-low : root.full-x-min;
+    x-max <- root.use-viewport ? root.view-high : root.full-x-max;
+    x-tick-step <- root.auto-ticks ? ChartScale.time-step(root.x-range, root.x-tick-target, root.x-time-unit) : 0;
+
+    private property <float> primary-data-min <- Model.min-field(root.primary-series, "points[].y", root.domain-y-min);
+    private property <float> primary-data-max <- Model.max-field(root.primary-series, "points[].y", root.domain-y-max);
+    private property <float> primary-min <- root.include-zero ? Math.min(root.primary-data-min, 0) : root.primary-data-min;
+    private property <float> primary-max <- root.include-zero ? Math.max(root.primary-data-max, 0) : root.primary-data-max;
+    private property <float> primary-step <- ChartScale.step(root.primary-max - root.primary-min, root.y-tick-target);
+    y-min <- root.auto-y ? ChartScale.lower(root.primary-min, root.primary-step) : root.domain-y-min;
+    y-max <- root.auto-y ? Math.max(root.y-min + (root.primary-max == root.primary-min ? 1.0 : 0.0),
+        ChartScale.upper(root.primary-max, root.primary-step)) : root.domain-y-max;
+    y-tick-step <- root.auto-ticks ? ChartScale.step(root.y-range, root.y-tick-target) : 0;
+
+    private property <float> secondary-data-min <- Model.min-field(root.secondary-series, "points[].y", root.secondary-y-min);
+    private property <float> secondary-data-max <- Model.max-field(root.secondary-series, "points[].y", root.secondary-y-max);
+    private property <float> secondary-min <- root.include-zero ? Math.min(root.secondary-data-min, 0) : root.secondary-data-min;
+    private property <float> secondary-max <- root.include-zero ? Math.max(root.secondary-data-max, 0) : root.secondary-data-max;
+    private property <float> secondary-step <- ChartScale.step(root.secondary-max - root.secondary-min, root.y-tick-target);
+    out property <float> right-y-min <- root.auto-secondary-y ? ChartScale.lower(root.secondary-min, root.secondary-step) : root.secondary-y-min;
+    out property <float> right-y-max <- root.auto-secondary-y
+        ? Math.max(root.right-y-min + (root.secondary-max == root.secondary-min ? 1.0 : 0.0),
+            ChartScale.upper(root.secondary-max, root.secondary-step)) : root.secondary-y-max;
+    private property <float> right-tick-step <- root.auto-ticks ? ChartScale.step(root.right-y-max - root.right-y-min, root.y-tick-target) : 0;
+    private property <int> right-ticks <- ChartScale.tick-count(root.right-y-min, root.right-y-max, root.right-tick-step, root.y-tick-target);
+    margin-right <- root.secondary-axis ? 66px : 30px;
+    margin-bottom <- root.show-range-selector ? root.range-height + 30px : 29px;
+    show-vertical-grid: true;
+
+    out property <bool> cursor-visible <- root.cursor.active && root.cursor.x >= root.x-min && root.cursor.x <= root.x-max;
+    out property <string> cursor-label <- root.cursor-visible ? root.format-x(root.cursor.x) : "";
+    out property <length> tooltip-x <- Math.clamp(root.plot-left + root.plot-x(root.cursor.x) + 8px,
+        0px, Math.max(0px, root.chart-width - root.tooltip-width - 3px));
+    out property <length> tooltip-y <- root.plot-top + 6px;
+    callback range-changed(ChartViewport);
+    callback cursor-changed(ChartCursor);
+    callback series-visibility-changed(string, bool);
+
+    callback set-range(minimum: float, maximum: float) => {
+        let low = Math.clamp(minimum, root.full-x-min, root.full-x-max);
+        let high = Math.clamp(maximum, root.full-x-min, root.full-x-max);
+        if Math.is-finite(minimum) && Math.is-finite(maximum) && high > low {
+            root.viewport = ChartViewport { active: true, minimum: low, maximum: high };
+            root.range-changed(root.viewport);
+        }
+    }
+
+    callback reset-range() => {
+        root.viewport = ChartViewport { active: false, minimum: root.full-x-min, maximum: root.full-x-max };
+        root.range-changed(root.viewport);
+    }
+
+    private property <float> closest-x: 0;
+    private property <float> closest-distance: 0;
+
+    callback select-x(value: float) => {
+        if Math.is-finite(value) && root.valid-domain {
+            let x = Math.clamp(value, root.x-min, root.x-max);
+            root.closest-x = x;
+            root.closest-distance = root.x-range + 1;
+            for axis in 2 {
+                for series in root.axis-series(axis) {
+                    if root.series-visible(series) {
+                        let point = root.nearest(series, x);
+                        let distance = Math.abs(point.x - x);
+                        if ChartScale.valid(point) && point.x >= root.x-min && point.x <= root.x-max && distance < root.closest-distance {
+                            root.closest-x = point.x;
+                            root.closest-distance = distance;
+                        }
+                    }
+                }
+            }
+            if !root.cursor.active || root.cursor.x != root.closest-x {
+                root.cursor = ChartCursor { active: true, x: root.closest-x };
+                root.cursor-changed(root.cursor);
+            }
+        }
+    }
+
+    callback clear-cursor() => {
+        if root.cursor.active {
+            root.cursor = ChartCursor { active: false, x: root.cursor.x };
+            root.cursor-changed(root.cursor);
+        }
+    }
+
+    callback toggle-series(key: string) => {
+        if Model.index-of(root.primary-series, "id", key) >= 0 || Model.index-of(root.secondary-series, "id", key) >= 0 {
+            let index = Model.index-of(root.hidden-series, "id", key);
+            if index < 0 { Model.append(root.hidden-series, ChartSeriesKey { id: key }); }
+            else { Model.remove(root.hidden-series, index); }
+            root.series-visibility-changed(key, index >= 0);
+        }
+    }
+
+    pure callback tooltip-header(x: float, label: string) -> string => { label }
+
+    pure callback tooltip-row(name: string, point: ChartPoint, secondary: bool) -> string => {
+        name + "  " + root.format-value(point.y) + (secondary ? root.secondary-y-unit : root.y-unit)
+    }
+
+    pure function x-bound(primary: float, secondary: float, fallback: float, upper: bool) -> float {
+        if !Math.is-finite(primary) { Math.is-finite(secondary) ? secondary : fallback }
+        else if !Math.is-finite(secondary) { primary }
+        else { upper ? Math.max(primary, secondary) : Math.min(primary, secondary) }
+    }
+
+    pure function layer(index: int) -> ChartLayer {
+        index < root.primary-count ? Model.at(root.primary-series, index, root.empty-layer)
+            : Model.at(root.secondary-series, index - root.primary-count, root.empty-layer)
+    }
+
+    pure function axis-series(axis: int) -> [ChartLayer] {
+        axis == 0 ? root.primary-series : root.secondary-series
+    }
+
+    pure function series-visible(series: ChartLayer) -> bool {
+        Model.index-of(root.hidden-series, "id", series.id) < 0
+    }
+
+    pure function nearest(series: ChartLayer, x: float) -> ChartPoint {
+        Model.at(series.points, Model.nearest-index(series.points, "x", x), root.empty-point)
+    }
+
+    pure function has-tooltip-row(series: ChartLayer) -> bool {
+        let point = root.nearest(series, root.cursor.x);
+        root.series-visible(series) && ChartScale.valid(point)
+            && Math.abs(point.x - root.cursor.x) <= Math.max(0.000000001, root.x-range * 0.000000001)
+    }
+
+    pure function project-y(value: float, secondary: bool) -> length {
+        secondary ? ChartScale.fraction(root.right-y-max - value, 0, root.right-y-max - root.right-y-min) * root.plot-height : root.plot-y(value)
+    }
+
+    pure function base(secondary: bool) -> length {
+        secondary ? root.project-y(Math.clamp(0, root.right-y-min, root.right-y-max), true) : root.baseline
+    }
+
+    pure function segment(before: ChartPoint, after: ChartPoint, previous: ChartPoint,
+        next: ChartPoint, secondary: bool, style: ChartStyle) -> string {
+        let x0 = root.plot-x(before.x) / 1px;
+        let x1 = root.plot-x(after.x) / 1px;
+        let y0 = root.project-y(before.y, secondary) / 1px;
+        let y1 = root.project-y(after.y, secondary) / 1px;
+        let p0 = ChartScale.valid(previous) ? previous : before;
+        let p1 = ChartScale.valid(next) ? next : after;
+        if !ChartScale.valid(before) || !ChartScale.valid(after) { "" }
+        else if style == ChartStyle::Spline {
+            Strings.format("M {} {} C {} {} {} {} {} {}", x0, y0,
+                root.plot-x(before.x + (after.x - p0.x) / 6) / 1px,
+                root.project-y(before.y + (after.y - p0.y) / 6, secondary) / 1px,
+                root.plot-x(after.x - (p1.x - before.x) / 6) / 1px,
+                root.project-y(after.y - (p1.y - before.y) / 6, secondary) / 1px, x1, y1)
+        } else {
+            Strings.format("M {} {} L {} {}", x0, y0, x1, y1)
+        }
+    }
+
+    pure function area(before: ChartPoint, after: ChartPoint, secondary: bool) -> string {
+        let x0 = root.plot-x(before.x) / 1px;
+        let x1 = root.plot-x(after.x) / 1px;
+        let base = root.base(secondary) / 1px;
+        ChartScale.valid(before) && ChartScale.valid(after)
+            ? Strings.format("M {} {} L {} {} L {} {} L {} {} Z", x0, base, x0,
+                root.project-y(before.y, secondary) / 1px, x1, root.project-y(after.y, secondary) / 1px, x1, base) : ""
+    }
+
+    pure function track-x(value: float) -> length {
+        Math.clamp(ChartScale.fraction(value, root.full-x-min, root.full-x-max), 0, 1) * root.plot-width
+    }
+
+    pure function track-value(position: length) -> float {
+        root.full-x-min + Math.clamp(position / root.plot-width, 0, 1) * (root.full-x-max - root.full-x-min)
+    }
+
+    if root.show-axes && root.secondary-axis && root.right-y-max > root.right-y-min : Rectangle {
+        x <- root.plot-left + root.plot-width;
+        y <- root.plot-top; width: 1px; height <- root.plot-height; background <- root.axis-color;
+        for tick in root.right-ticks : Text {
+            x: 5px;
+            y <- root.project-y(ChartScale.tick(root.right-y-min, root.right-y-max, root.right-tick-step, root.right-ticks, tick), true) - root.axis-font-size / 2;
+            height <- root.axis-font-size + 4px;
+            text <- root.format-value(ChartScale.tick(root.right-y-min, root.right-y-max, root.right-tick-step, root.right-ticks, tick)) + root.secondary-y-unit;
+            color <- root.axis-color; font-size <- root.axis-font-size;
+        }
+    }
+
+    if root.valid-domain : Rectangle {
+        x <- root.plot-left; y <- root.plot-top; width <- root.plot-width; height <- root.plot-height;
+        clip: true;
+        for axis in 2 : Rectangle {
+            x: 0px; y: 0px; width: 100%; height: 100%;
+            for series in root.axis-series(axis) : Rectangle {
+                x: 0px; y: 0px; width: 100%; height: 100%;
+                visible <- root.series-visible(series);
+                for point[p] in series.points : Rectangle {
+                    x: 0px; y: 0px; width: 100%; height: 100%;
+                    if p > 0 && series.style == ChartStyle::Area : Path {
+                        x: 0px; y: 0px; width: 100%; height: 100%;
+                        viewbox-width <- root.plot-width / 1px; viewbox-height <- root.plot-height / 1px;
+                        commands <- root.area(Model.at(series.points, p - 1, point), point, axis == 1);
+                        fill <- series.color; opacity <- Math.clamp(root.area-opacity, 0, 1);
+                    }
+                    if p > 0 && series.style != ChartStyle::Bar && series.style != ChartStyle::Scatter : Path {
+                        x: 0px; y: 0px; width: 100%; height: 100%;
+                        viewbox-width <- root.plot-width / 1px; viewbox-height <- root.plot-height / 1px;
+                        commands <- root.segment(Model.at(series.points, p - 1, point), point,
+                            Model.at(series.points, p - 2, Model.at(series.points, p - 1, point)),
+                            Model.at(series.points, p + 1, point), axis == 1, series.style);
+                        fill: #00000000; stroke <- series.color; stroke-width <- Math.max(0px, root.line-width);
+                    }
+                    if series.style == ChartStyle::Bar && ChartScale.valid(point) : Rectangle {
+                        x <- root.plot-x(point.x) - root.bar-width / 2;
+                        y <- Math.min(root.project-y(point.y, axis == 1), root.base(axis == 1));
+                        width <- Math.max(0px, root.bar-width);
+                        height <- Math.abs(root.project-y(point.y, axis == 1) - root.base(axis == 1));
+                        background <- series.color;
+                    }
+                    if (series.style == ChartStyle::Scatter || root.show-markers && series.style != ChartStyle::Bar)
+                        && ChartScale.valid(point) : Rectangle {
+                        x <- root.plot-x(point.x) - root.marker-size / 2;
+                        y <- root.project-y(point.y, axis == 1) - root.marker-size / 2;
+                        width <- Math.max(0px, root.marker-size); height <- Math.max(0px, root.marker-size);
+                        border-radius <- Math.max(0px, root.marker-size / 2); background <- series.color;
+                    }
+                }
+            }
+        }
+        for reference in root.references : Rectangle {
+            x <- reference.vertical ? root.plot-x(reference.value) : 0px;
+            y <- reference.vertical ? 0px : root.project-y(reference.value, reference.secondary);
+            width <- reference.vertical ? 1px : root.plot-width;
+            height <- reference.vertical ? root.plot-height : 1px;
+            visible <- Math.is-finite(reference.value);
+            background <- reference.color;
+            Text { x: 3px; y: 2px; text <- reference.label; color <- reference.color; font-size <- root.axis-font-size; }
+        }
+        if root.cursor-visible && root.show-crosshair : Rectangle {
+            x <- root.plot-x(root.cursor.x); y: 0px; width: 1px; height: 100%;
+            background <- root.crosshair-color;
+        }
+        if root.cursor-visible && root.show-crosshair && hover.hovered : Rectangle {
+            x: 0px; y <- Math.clamp(hover.hover-y, 0px, root.plot-height);
+            width: 100%; height: 1px; background <- root.crosshair-color;
+        }
+    }
+
+    legend-input := TouchArea {
+        x <- root.plot-left; y <- root.legend-y;
+        width <- root.plot-width; height <- root.legend-font-size + 8px;
+        visible <- root.show-legend && root.legend-count > 0;
+        cursor-shape: pointer;
+        clicked() => {
+            let index = Math.clamp(Math.floor(legend-input.mouse-x / root.plot-width * root.legend-count), 0, root.legend-count - 1);
+            let series = root.layer(index);
+            root.toggle-series(series.id);
+        }
+        for axis in 2 : Rectangle {
+            x: 0px; y: 0px; width: 100%; height: 100%;
+            for series[index] in root.axis-series(axis) : Rectangle {
+                x <- root.plot-width * (index + axis * root.primary-count) / root.legend-count; y: 0px;
+                width <- root.plot-width / root.legend-count; height: 100%;
+                opacity <- root.series-visible(series) ? 1.0 : 0.42;
+                clip: true;
+                Rectangle { x: 0px; y: 5px; width: 10px; height: 10px; background <- series.color; border-radius: 2px; }
+                Label {
+                    x: 15px; y: 0px; height <- root.legend-font-size + 8px; vertical-alignment: center;
+                    text <- series.name; font-size <- root.legend-font-size; color <- root.axis-color;
+                }
+            }
+        }
+    }
+
+    hover := HoverHandler {
+        x <- root.plot-left; y <- root.plot-top; width <- root.plot-width; height <- root.plot-height;
+        enabled <- root.valid-domain && (root.show-crosshair || root.show-tooltips);
+        cursor-shape: crosshair;
+        entered() => { root.select-x(root.x-min + hover.hover-x / root.plot-width * root.x-range); }
+        moved() => { root.select-x(root.x-min + hover.hover-x / root.plot-width * root.x-range); }
+        exited() => { root.clear-cursor(); }
+    }
+
+    if root.show-tooltips && root.cursor-visible && !root.custom-tooltip : Rectangle {
+        x <- root.tooltip-x; y <- root.tooltip-y; width <- root.tooltip-width;
+        height <- 14px + (root.tooltip-row-height + 2px) * (1 + root.legend-count);
+        background <- root.tooltip-background;
+        border-radius: 5px;
+        VerticalLayout {
+            width: 100%;
+            spacing: 2px; padding: 7px;
+            Text { text <- root.tooltip-header(root.cursor.x, root.cursor-label); height <- root.tooltip-row-height; color <- root.tooltip-text-color; font-weight: 600; }
+            for axis in 2 : VerticalLayout {
+                spacing: 2px;
+                for series in root.axis-series(axis) : Text {
+                    visible <- root.has-tooltip-row(series);
+                    height <- root.tooltip-row-height;
+                    text <- root.tooltip-row(series.name, root.nearest(series, root.cursor.x), axis == 1);
+                    color <- root.tooltip-text-color;
+                }
+            }
+        }
+    }
+
+    private property <length> drag-start: 0px;
+    range-input := TouchArea {
+        x <- root.plot-left; y <- root.plot-top + root.plot-height + 24px;
+        width <- root.plot-width; height <- root.range-height;
+        visible <- root.show-range-selector && root.valid-domain;
+        cursor-shape: crosshair;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down { root.drag-start = event.x; }
+            else if event.kind == PointerEventKind.up && Math.abs(event.x - root.drag-start) >= 4px {
+                root.set-range(root.track-value(Math.min(event.x, root.drag-start)),
+                    root.track-value(Math.max(event.x, root.drag-start)));
+            }
+        }
+        double-clicked() => { root.reset-range(); }
+        Rectangle { y: 7px; width: 100%; height: 10px; background <- root.range-track-color; border-radius: 4px; }
+        Rectangle {
+            x <- root.track-x(root.x-min); y: 7px;
+            width <- root.track-x(root.x-max) - root.track-x(root.x-min); height: 10px;
+            background <- root.range-selection-color; border-radius: 4px;
+        }
+        Rectangle {
+            x <- Math.clamp(Math.min(root.drag-start, range-input.mouse-x), 0px, root.plot-width);
+            y: 3px; height: 18px; border-width: 1px; border-color <- root.crosshair-color; border-radius: 3px;
+            width <- Math.abs(Math.clamp(root.drag-start, 0px, root.plot-width) - Math.clamp(range-input.mouse-x, 0px, root.plot-width));
+            visible <- range-input.pressed;
+        }
+    }
+}
+
+component DiagramChart inherits Rectangle {
+    in property <length> chart-width: 320px;
+    in property <length> chart-height: 220px;
+    in property <length> padding: 12px;
+    in property <length> label-size: 12px;
+    in property <color> label-color: #334155;
+    in property <bool> show-labels: true;
+    in property <bool> show-tooltips: true;
+    width <- root.chart-width;
+    height <- root.chart-height;
+    clip: true;
+    out property <length> plot-width <- Math.max(1px, root.chart-width - 2 * root.padding);
+    out property <length> plot-height <- Math.max(1px, root.chart-height - 2 * root.padding);
+}
+
+export struct GaugeBand { start: float, end: float, color: color }
+
+export component GaugeChart inherits DiagramChart {
+    in property <float> value: 0;
+    in property <float> minimum: 0;
+    in property <float> maximum: 100;
+    in property <float> start-angle: -135;
+    in property <float> sweep-angle: 270;
+    in property <length> stroke-width: 12px;
+    in property <color> track-color: #e2e8f0;
+    in property <color> value-color: #2563eb;
+    in property <string> unit: "";
+    in property <string> caption: "";
+    in property <length> value-font-size: 27px;
+    in property <bool> show-needle: true;
+    in property <[GaugeBand]> bands: [];
+
+    private property <float> cx <- root.chart-width / 2px;
+    private property <float> cy <- root.chart-height / 2px;
+    private property <float> radius <- Math.max(1px, Math.min(root.plot-width, root.plot-height) / 2 - Math.max(0px, root.stroke-width) / 2) / 1px;
+    private property <float> sweep <- Math.clamp(root.sweep-angle, -360, 360);
+    private property <bool> valid <- Math.is-finite(root.maximum - root.minimum) && root.maximum > root.minimum;
+    out property <float> progress <- root.valid && Math.is-finite(root.value)
+        ? Math.clamp(ChartScale.fraction(root.value, root.minimum, root.maximum), 0, 1) : 0;
+
+    pure function angle(ratio: float) -> float {
+        Math.to-radians((Math.is-finite(root.start-angle) ? root.start-angle : 0.0) + ratio * root.sweep - 90)
+    }
+
+    pure function arc(first: float, last: float, r: float) -> string {
+        let a = root.angle(first);
+        let b = root.angle((first + last) / 2);
+        let c = root.angle(last);
+        let clockwise = root.sweep > 0 ? 1 : 0;
+        first < last && root.sweep != 0
+            ? Strings.format("M {} {} A {} {} 0 0 {} {} {} A {} {} 0 0 {} {} {}",
+                root.cx + Math.cos(a) * r, root.cy + Math.sin(a) * r, r, r, clockwise,
+                root.cx + Math.cos(b) * r, root.cy + Math.sin(b) * r, r, r, clockwise,
+                root.cx + Math.cos(c) * r, root.cy + Math.sin(c) * r) : ""
+    }
+
+    pure function needle() -> string {
+        let a = root.angle(root.progress);
+        Strings.format("M {} {} L {} {}", root.cx, root.cy,
+            root.cx + Math.cos(a) * root.radius * 0.73, root.cy + Math.sin(a) * root.radius * 0.73)
+    }
+
+    gauge-track := Path {
+        x: 0px; y: 0px; width: 100%; height: 100%;
+        viewbox-width <- root.chart-width / 1px; viewbox-height <- root.chart-height / 1px;
+        commands <- root.arc(0, 1, root.radius);
+        fill: #00000000; stroke <- root.track-color; stroke-width <- Math.max(0px, root.stroke-width);
+    }
+    for band in root.bands : Path {
+        x: 0px; y: 0px; width: 100%; height: 100%;
+        viewbox-width <- root.chart-width / 1px; viewbox-height <- root.chart-height / 1px;
+        commands <- root.valid && Math.is-finite(band.start) && Math.is-finite(band.end)
+            ? root.arc(Math.clamp(ChartScale.fraction(band.start, root.minimum, root.maximum), 0, 1),
+                Math.clamp(ChartScale.fraction(band.end, root.minimum, root.maximum), 0, 1), root.radius) : "";
+        fill: #00000000; stroke <- band.color; stroke-width <- Math.max(0px, root.stroke-width);
+    }
+    if Model.is-empty(root.bands) : Path {
+        x: 0px; y: 0px; width: 100%; height: 100%;
+        viewbox-width <- root.chart-width / 1px; viewbox-height <- root.chart-height / 1px;
+        commands <- root.arc(0, root.progress, root.radius);
+        fill: #00000000; stroke <- root.value-color; stroke-width <- Math.max(0px, root.stroke-width);
+    }
+    if root.show-needle && root.valid && Math.is-finite(root.value) : Path {
+        x: 0px; y: 0px; width: 100%; height: 100%;
+        viewbox-width <- root.chart-width / 1px; viewbox-height <- root.chart-height / 1px;
+        commands <- root.needle();
+        fill: #00000000; stroke <- root.value-color; stroke-width: 3px;
+    }
+    if root.show-needle && root.valid && Math.is-finite(root.value) : Rectangle {
+        x <- root.cx * 1px - 4px; y <- root.cy * 1px - 4px;
+        width: 8px; height: 8px; border-radius: 4px; background <- root.value-color;
+    }
+    if root.show-labels : Text {
+        y <- root.cy * 1px + 10px; width: 100%;
+        height <- root.value-font-size + 4px; horizontal-alignment: center;
+        text <- root.valid && Math.is-finite(root.value) ? Strings.format("{:.1}{}", root.value, root.unit) : "—";
+        font-size <- root.value-font-size; font-weight: 650; color <- root.label-color;
+    }
+    if root.show-labels && root.caption != "" : Text {
+        y <- root.cy * 1px + root.value-font-size + 14px; width: 100%;
+        horizontal-alignment: center; text <- root.caption;
+        font-size <- root.label-size; color <- root.label-color;
+    }
+}
+
+export struct RadarAxis { name: string, minimum: float, maximum: float }
+export struct RadarValue { value: float }
+export struct RadarSeries { name: string, color: color, values: [RadarValue] }
+
+export component RadarChart inherits DiagramChart {
+    in property <[RadarAxis]> axes: [];
+    in property <[RadarSeries]> series: [];
+    in property <int> ring-count: 4;
+    in property <float> start-angle: 0;
+    in property <length> spoke-label-width: 72px;
+    in property <length> line-width: 2px;
+    in property <length> marker-size: 5px;
+    in property <float> fill-opacity: 0.16;
+    in property <color> grid-color: #cbd5e1;
+    in property <bool> show-grid: true;
+    in property <bool> show-markers: true;
+
+    private property <int> axis-count <- Model.count(root.axes);
+    private property <int> rings <- Math.clamp(root.ring-count, 1, 12);
+    private property <float> cx <- root.chart-width / 2px;
+    private property <float> cy <- root.chart-height / 2px;
+    private property <float> radius <- Math.max(1px, Math.min(root.plot-width / 2 - (root.show-labels ? root.spoke-label-width / 2 : 0px),
+        root.plot-height / 2 - (root.show-labels ? root.label-size + 4px : 0px))) / 1px;
+    private property <RadarValue> missing <- RadarValue { value: Math.mod(0.0, 0.0) };
+    private property <RadarAxis> empty-axis;
+
+    pure function angle(index: int) -> float {
+        Math.to-radians(Math.is-finite(root.start-angle) ? root.start-angle : 0.0) + Math.tau * index / Math.max(1, root.axis-count) - Math.pi / 2
+    }
+
+    pure function x-at(index: int, ratio: float) -> float { root.cx + Math.cos(root.angle(index)) * ratio * root.radius }
+    pure function y-at(index: int, ratio: float) -> float { root.cy + Math.sin(root.angle(index)) * ratio * root.radius }
+
+    pure function ratio(axis: RadarAxis, value: float) -> float {
+        Math.is-finite(value) && Math.is-finite(axis.maximum - axis.minimum) && axis.maximum > axis.minimum
+            ? Math.clamp(ChartScale.fraction(value, axis.minimum, axis.maximum), 0, 1) : 0
+    }
+
+    pure function ratio-at(entry: RadarSeries, index: int) -> float {
+        let axis = Model.at(root.axes, index, root.empty-axis);
+        let value = Model.at(entry.values, index, root.missing);
+        root.ratio(axis, value.value)
+    }
+
+    pure function link(index: int, a: float, b: float) -> string {
+        let next = (index + 1) % Math.max(1, root.axis-count);
+        Strings.format("M {} {} L {} {}", root.x-at(index, a), root.y-at(index, a), root.x-at(next, b), root.y-at(next, b))
+    }
+
+    if root.axis-count >= 3 : Rectangle {
+        x: 0px; y: 0px; width: 100%; height: 100%;
+        if root.show-grid : Rectangle {
+            x: 0px; y: 0px; width: 100%; height: 100%;
+            for ring in root.rings : Rectangle {
+                x: 0px; y: 0px; width: 100%; height: 100%;
+                for index in root.axis-count : Path {
+                    x: 0px; y: 0px; width: 100%; height: 100%;
+                    viewbox-width <- root.chart-width / 1px; viewbox-height <- root.chart-height / 1px;
+                    commands <- root.link(index, (ring + 1.0) / root.rings, (ring + 1.0) / root.rings);
+                    fill: #00000000; stroke <- root.grid-color; stroke-width: 1px;
+                }
+            }
+            for index in root.axis-count : Path {
+                x: 0px; y: 0px; width: 100%; height: 100%;
+                viewbox-width <- root.chart-width / 1px; viewbox-height <- root.chart-height / 1px;
+                commands <- Strings.format("M {} {} L {} {}", root.cx, root.cy, root.x-at(index, 1), root.y-at(index, 1));
+                fill: #00000000; stroke <- root.grid-color; stroke-width: 1px;
+            }
+        }
+        for entry in root.series : Rectangle {
+            x: 0px; y: 0px; width: 100%; height: 100%;
+            for axis[index] in root.axes : Rectangle {
+                x: 0px; y: 0px; width: 100%; height: 100%;
+                Path {
+                    x: 0px; y: 0px; width: 100%; height: 100%;
+                    viewbox-width <- root.chart-width / 1px; viewbox-height <- root.chart-height / 1px;
+                    commands <- root.link(index, root.ratio-at(entry, index), root.ratio-at(entry, (index + 1) % root.axis-count))
+                        + Strings.format(" L {} {} Z", root.cx, root.cy);
+                    fill <- entry.color; stroke: #00000000; opacity <- Math.clamp(root.fill-opacity, 0, 1);
+                }
+                Path {
+                    x: 0px; y: 0px; width: 100%; height: 100%;
+                    viewbox-width <- root.chart-width / 1px; viewbox-height <- root.chart-height / 1px;
+                    commands <- root.link(index, root.ratio-at(entry, index), root.ratio-at(entry, (index + 1) % root.axis-count));
+                    fill: #00000000; stroke <- entry.color; stroke-width <- Math.max(0px, root.line-width);
+                }
+                if root.show-markers : Rectangle {
+                    x <- root.x-at(index, root.ratio-at(entry, index)) * 1px - root.marker-size / 2;
+                    y <- root.y-at(index, root.ratio-at(entry, index)) * 1px - root.marker-size / 2;
+                    width <- Math.max(0px, root.marker-size); height <- Math.max(0px, root.marker-size);
+                    border-radius <- Math.max(0px, root.marker-size / 2); background <- entry.color;
+                    if root.show-tooltips : Tooltip { text <- entry.name + " · " + axis.name + " " + Strings.format("{:.1}", root.ratio-at(entry, index) * (axis.maximum - axis.minimum) + axis.minimum); }
+                }
+            }
+        }
+        if root.show-labels : Rectangle {
+            x: 0px; y: 0px; width: 100%; height: 100%;
+            for axis[index] in root.axes : Text {
+                x <- root.x-at(index, 1) * 1px + Math.cos(root.angle(index)) * 6px - root.spoke-label-width / 2;
+                y <- root.y-at(index, 1) * 1px + Math.sin(root.angle(index)) * (root.label-size + 3px) - root.label-size / 2;
+                width <- root.spoke-label-width;
+                horizontal-alignment: center; text <- axis.name; font-size <- root.label-size; color <- root.label-color;
+            }
+        }
+    }
+}
+
+export component FunnelChart inherits DiagramChart {
+    in property <[PieValue]> stages: [];
+    in property <length> stage-gap: 3px;
+    in property <float> outlet-width: 0.5;
+    in property <bool> show-values: true;
+    private property <PieValue> empty;
+    private property <float> maximum <- Model.max-field(root.stages, "value", 0);
+    private property <length> pitch <- root.plot-height / Math.max(1, Model.count(root.stages));
+
+    pure function fraction(value: float) -> float {
+        root.maximum > 0 && Math.is-finite(value) ? Math.clamp(value / root.maximum, 0, 1) : 0
+    }
+
+    pure function outlet(index: int, value: float) -> float {
+        let next = Model.at(root.stages, index + 1, root.empty);
+        index + 1 < Model.count(root.stages) ? root.fraction(next.value)
+            : root.fraction(value) * Math.clamp(root.outlet-width, 0, 1)
+    }
+
+    pure function trapezoid(value: float, index: int, width: float, height: float) -> string {
+        let top = width * root.fraction(value);
+        let bottom = width * root.outlet(index, value);
+        Strings.format("M {} 0 L {} 0 L {} {} L {} {} Z",
+            (width - top) / 2, (width + top) / 2, (width + bottom) / 2, height, (width - bottom) / 2, height)
+    }
+
+    if root.maximum > 0 : Rectangle {
+        x <- root.padding; y <- root.padding; width <- root.plot-width; height <- root.plot-height;
+        for stage[index] in root.stages : Rectangle {
+            y <- index * root.pitch; width: 100%; height <- Math.max(1px, root.pitch - Math.max(0px, root.stage-gap));
+            visible <- Math.is-finite(stage.value) && stage.value > 0;
+            Path {
+                x: 0px; y: 0px; width: 100%; height: 100%;
+                viewbox-width <- root.plot-width / 1px;
+                viewbox-height <- Math.max(1px, root.pitch - Math.max(0px, root.stage-gap)) / 1px;
+                commands <- root.trapezoid(stage.value, index, root.plot-width / 1px, Math.max(1px, root.pitch - Math.max(0px, root.stage-gap)) / 1px);
+                fill <- stage.color;
+            }
+            if root.show-labels : Text {
+                x: 0px; y: 0px; width: 100%; height: 100%; horizontal-alignment: center; vertical-alignment: center;
+                text <- root.show-values ? Strings.format("{} · {:.0}", stage.name, stage.value) : stage.name;
+                color <- root.label-color; font-size <- root.label-size;
+            }
+            if root.show-tooltips : Tooltip { text <- Strings.format("{} · {:.1}", stage.name, stage.value); }
+        }
+    }
+}
+
+export struct TreemapGroup { name: string, color: color, tiles: [PieValue] }
+
+export component TreemapChart inherits DiagramChart {
+    in property <[TreemapGroup]> groups: [];
+    in property <[PieValue]> items: [];
+    in property <length> group-gap: 3px;
+    in property <length> tile-gap: 2px;
+    in property <length> group-label-height: 20px;
+    in property <length> tile-radius: 2px;
+    in property <bool> vertical-groups: false;
+    in property <bool> show-group-labels: true;
+    in property <bool> show-values: true;
+
+    private property <[TreemapGroup]> layout-groups <- Model.is-empty(root.groups)
+        ? [TreemapGroup { name: "", color: #00000000, tiles: root.items }] : root.groups;
+    private property <float> total <- Model.sum-prefix(root.layout-groups, "tiles[].value", Model.count(root.layout-groups), 1);
+    private property <length> group-title <- root.show-group-labels && !Model.is-empty(root.groups)
+        ? Math.clamp(root.group-label-height, 0px, root.plot-height / 2) : 0px;
+
+    pure function group-edge(end: int) -> length {
+        let amount = Model.sum-prefix(root.layout-groups, "tiles[].value", end, 1);
+        amount / root.total * (root.vertical-groups ? root.plot-height : root.plot-width)
+    }
+
+    pure function tile-ratio(group: TreemapGroup, end: int) -> float {
+        let total = Model.sum-prefix(group.tiles, "value", Model.count(group.tiles), 1);
+        total > 0 && Math.is-finite(total) ? Model.sum-prefix(group.tiles, "value", end, 1) / total : 0
+    }
+
+    if root.total > 0 && Math.is-finite(root.total) : Rectangle {
+        x <- root.padding; y <- root.padding; width <- root.plot-width; height <- root.plot-height;
+        for group[index] in root.layout-groups : Rectangle {
+            x <- root.vertical-groups ? 0px : root.group-edge(index);
+            y <- root.vertical-groups ? root.group-edge(index) : 0px;
+            width <- root.vertical-groups ? root.plot-width
+                : Math.max(0px, root.group-edge(index + 1) - root.group-edge(index) - Math.max(0px, root.group-gap));
+            height <- root.vertical-groups
+                ? Math.max(0px, root.group-edge(index + 1) - root.group-edge(index) - Math.max(0px, root.group-gap))
+                : root.plot-height;
+            clip: true;
+            background <- group.color;
+            visible <- root.group-edge(index + 1) > root.group-edge(index);
+            if root.group-title > 0px : Text {
+                x: 3px; width: 100%; height <- root.group-title;
+                text <- group.name; color <- root.label-color; font-size <- root.label-size; font-weight: 600;
+            }
+            for tile[tile-index] in group.tiles : Rectangle {
+                x <- root.vertical-groups ? root.plot-width * root.tile-ratio(group, tile-index) : 0px;
+                y <- root.vertical-groups ? root.group-title
+                    : root.group-title + (root.plot-height - root.group-title) * root.tile-ratio(group, tile-index);
+                width <- root.vertical-groups
+                    ? Math.max(0px, root.plot-width * (root.tile-ratio(group, tile-index + 1) - root.tile-ratio(group, tile-index)) - Math.max(0px, root.tile-gap))
+                    : Math.max(0px, root.group-edge(index + 1) - root.group-edge(index) - Math.max(0px, root.group-gap));
+                height <- root.vertical-groups
+                    ? Math.max(0px, root.group-edge(index + 1) - root.group-edge(index) - Math.max(0px, root.group-gap) - root.group-title)
+                    : Math.max(0px, (root.plot-height - root.group-title) * (root.tile-ratio(group, tile-index + 1) - root.tile-ratio(group, tile-index)) - Math.max(0px, root.tile-gap));
+                visible <- Math.is-finite(tile.value) && tile.value > 0;
+                clip: true; border-radius <- Math.max(0px, root.tile-radius);
+                background <- tile.color;
+                if root.show-labels : Text {
+                    x: 4px; width: 100%; height: 100%; vertical-alignment: center;
+                    text <- root.show-values ? Strings.format("{} · {:.0}", tile.name, tile.value) : tile.name;
+                    font-size <- root.label-size; color <- root.label-color;
+                }
+                if root.show-tooltips : Tooltip { text <- Strings.format("{} · {:.1}", tile.name, tile.value); }
+            }
+        }
+    }
+}
+
+export struct SankeyNode { id: string, name: string, color: color }
+export struct SankeyLink { id: string, source: string, target: string, value: float, color: color }
+export struct SankeyStage { name: string, nodes: [SankeyNode], links: [SankeyLink] }
+
+export component SankeyChart inherits DiagramChart {
+    in property <[SankeyStage]> stages: [];
+    in property <length> node-width: 12px;
+    in property <length> node-gap: 7px;
+    in property <length> node-label-width: 76px;
+    in property <length> stage-label-height: 22px;
+    in property <bool> show-stage-labels: true;
+    in property <float> link-opacity: 0.42;
+    in property <float> curvature: 0.52;
+    in property <float> flow-capacity: 0;
+
+    private property <SankeyStage> empty-stage;
+    private property <int> stage-count <- Model.count(root.stages);
+    private property <length> header <- root.show-stage-labels ? Math.max(0px, root.stage-label-height) : 0px;
+    private property <length> flow-height <- Math.max(1px, root.plot-height - root.header);
+    private property <length> node-thickness <- Math.clamp(root.node-width, 1px, root.plot-width / Math.max(2, root.stage-count));
+    private property <float> max-lanes <- Math.max(1, Model.max-field(root.stages, "nodes[]", 1));
+    private property <float> total <- Model.sum-prefix(root.stages, "links[].value", root.stage-count, 1);
+    private property <float> capacity <- root.flow-capacity > root.total ? root.flow-capacity : root.total;
+    private property <length> scale <- root.capacity > 0 && Math.is-finite(root.capacity)
+        ? Math.max(0px, root.flow-height / root.max-lanes - Math.max(0px, root.node-gap)) / root.capacity : 0px;
+
+    pure function stage(index: int) -> SankeyStage { Model.at(root.stages, index, root.empty-stage) }
+
+    pure function total-flow(stage: SankeyStage, id: string, incoming: bool) -> float {
+        let total = Model.sum-prefix(incoming ? Model.lookup(stage.links, "target", id)
+            : Model.lookup(stage.links, "source", id), "value", Model.count(stage.links), 1);
+        Math.is-finite(total) ? total : 0
+    }
+
+    pure function weight(stage-index: int, id: string) -> float {
+        Math.max(root.total-flow(root.stage(stage-index - 1), id, true),
+            root.total-flow(root.stage(stage-index), id, false))
+    }
+
+    pure function node-x(index: int) -> length {
+        (root.plot-width - root.node-thickness) * index / Math.max(1, root.stage-count - 1)
+    }
+
+    pure function node-y(stage-index: int, node-index: int, key: string) -> length {
+        let stage = root.stage(stage-index);
+        let pitch = root.flow-height / Math.max(1, Model.count(stage.nodes));
+        pitch * (node-index + 0.5) - root.scale * root.weight(stage-index, key) / 2
+    }
+
+    pure function offset(stage: SankeyStage, key: string, id: string, incoming: bool) -> length {
+        // Keep derived lists in the expression so their lookup subscriptions
+        // stay on the source model instead of a function parameter snapshot.
+        let index = Model.index-of(incoming ? Model.lookup(stage.links, "target", key)
+            : Model.lookup(stage.links, "source", key), "id", id);
+        root.scale * Model.sum-prefix(incoming ? Model.lookup(stage.links, "target", key)
+            : Model.lookup(stage.links, "source", key), "value", index, 1)
+    }
+
+    pure function ribbon(stage-index: int, link: SankeyLink) -> string {
+        let from = root.stage(stage-index);
+        let to = root.stage(stage-index + 1);
+        let source = Model.index-of(from.nodes, "id", link.source);
+        let target = Model.index-of(to.nodes, "id", link.target);
+        let x0 = (root.node-x(stage-index) + root.node-thickness) / 1px;
+        let x1 = root.node-x(stage-index + 1) / 1px;
+        let dx = (x1 - x0) * Math.clamp(root.curvature, 0, 1);
+        let y0 = (root.node-y(stage-index, source, link.source) + root.offset(from, link.source, link.id, false)) / 1px;
+        let y1 = (root.node-y(stage-index + 1, target, link.target) + root.offset(from, link.target, link.id, true)) / 1px;
+        let h = root.scale * link.value / 1px;
+        source >= 0 && target >= 0 && x1 > x0 && Math.is-finite(h) && h > 0
+            ? Strings.format("M {} {} C {} {} {} {} {} {} L {} {} C {} {} {} {} {} {} Z",
+                x0, y0, x0 + dx, y0, x1 - dx, y1, x1, y1,
+                x1, y1 + h, x1 - dx, y1 + h, x0 + dx, y0 + h, x0, y0 + h) : ""
+    }
+
+    if root.stage-count > 1 && root.scale > 0px : Rectangle {
+        x <- root.padding; y <- root.padding + root.header; width <- root.plot-width; height <- root.flow-height;
+        for stage[index] in root.stages : Rectangle {
+            x: 0px; y: 0px; width: 100%; height: 100%;
+            for link in stage.links : Path {
+                x: 0px; y: 0px; width: 100%; height: 100%; viewbox-width <- root.plot-width / 1px; viewbox-height <- root.flow-height / 1px;
+                commands <- root.ribbon(index, link);
+                fill <- link.color; opacity <- Math.clamp(root.link-opacity, 0, 1);
+            }
+        }
+        for stage[index] in root.stages : Rectangle {
+            x: 0px; y: 0px; width: 100%; height: 100%;
+            for node[n] in stage.nodes : Rectangle {
+                x <- root.node-x(index); y <- root.node-y(index, n, node.id);
+                width <- root.node-thickness; height <- root.weight(index, node.id) * root.scale;
+                visible <- root.weight(index, node.id) > 0;
+                border-radius: 2px; background <- node.color;
+                if root.show-tooltips : Tooltip { text <- Strings.format("{} · {:.1}", node.name, root.weight(index, node.id)); }
+            }
+            if root.show-labels : Rectangle {
+                x: 0px; y: 0px; width: 100%; height: 100%;
+                for node[n] in stage.nodes : Text {
+                    x <- root.node-x(index) + (index + 1 == root.stage-count ? -root.node-label-width - 4px : root.node-thickness + 4px);
+                    y <- root.node-y(index, n, node.id) + root.weight(index, node.id) * root.scale / 2 - root.label-size / 2 - 2px;
+                    width <- root.node-label-width; height <- root.label-size + 4px;
+                    visible <- root.weight(index, node.id) > 0;
+                    horizontal-alignment <- index + 1 == root.stage-count ? end : start;
+                    vertical-alignment: center; text <- node.name;
+                    font-size <- root.label-size; color <- root.label-color;
+                }
+            }
+        }
+    }
+    if root.show-stage-labels && root.stage-count > 1 : Rectangle {
+        x <- root.padding; y <- root.padding; width <- root.plot-width; height <- root.header;
+        for stage[index] in root.stages : Text {
+            x <- Math.clamp(root.node-x(index) + root.node-thickness / 2 - root.node-label-width / 2,
+                0px, Math.max(0px, root.plot-width - root.node-label-width));
+            y: 0px; width <- root.node-label-width; height <- root.header;
+            text <- stage.name; horizontal-alignment: center; vertical-alignment: center;
+            color <- root.label-color; font-size <- root.label-size; font-weight: 650;
+        }
+    }
+}

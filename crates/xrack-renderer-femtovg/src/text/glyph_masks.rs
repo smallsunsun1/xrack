@@ -3,11 +3,7 @@ use femtovg::{
     Atlas, Color, DrawCommand, FontId, GlyphDrawCommands, ImageFlags, ImageId, PixelFormat,
     PositionedGlyph, Quad, TextMetrics, renderer::RenderTarget,
 };
-use std::{
-    cell::Cell,
-    collections::HashMap,
-    rc::{Rc, Weak},
-};
+use std::{cell::Cell, collections::HashMap};
 
 const SIDE: usize = 1024;
 const REGION_SIDE: usize = SIDE / 2;
@@ -34,7 +30,6 @@ pub(crate) struct GlyphMasks {
     remaining: usize,
     pub(crate) defer_preparation: bool,
     fallback_runs: usize,
-    retained: Option<RetainedQuads>,
     #[cfg(not(xrack_femtovg_glyph_samples))]
     pipeline_warmup: AtlasPipelineWarmup,
 }
@@ -46,16 +41,6 @@ enum AtlasPipelineWarmup {
     Unrequested,
     Pending,
     Finished,
-}
-
-struct RetainedQuads {
-    positions: Weak<Vec<PositionedGlyph>>,
-    image: ImageId,
-    font: FontId,
-    size: f32,
-    scale: f32,
-    regions: u8,
-    quads: Vec<Quad>,
 }
 
 struct MaskTexture {
@@ -75,15 +60,10 @@ struct MaskRegion {
 
 pub(crate) struct MaskRun<'a> {
     pub(crate) font: FontId,
-    pub(crate) positions: MaskPositions<'a>,
+    pub(crate) positions: &'a [PositionedGlyph],
     pub(crate) paint: &'a Paint,
     pub(crate) scale: f32,
     pub(crate) cache_short_run: bool,
-}
-
-pub(crate) enum MaskPositions<'a> {
-    Transient(&'a [PositionedGlyph]),
-    Retained(&'a Rc<Vec<PositionedGlyph>>),
 }
 
 pub(crate) enum OutlineRuns {
@@ -244,7 +224,6 @@ impl GlyphMasks {
         self.fallback_runs = MAX_FALLBACK_RUNS_PER_FRAME;
         self.remaining = MAX_MASKS_PER_FRAME;
         if let Some(slots) = self.texture.as_mut().and_then(MaskTexture::begin_frame) {
-            self.retained = None;
             for (page, slot) in slots.drain(..) {
                 self.pages[page].remove(slot);
             }
@@ -292,7 +271,6 @@ impl GlyphMasks {
         }
         self.pages.clear();
         self.pending = 0;
-        self.retained = None;
     }
 
     pub(crate) fn draw(
@@ -309,24 +287,8 @@ impl GlyphMasks {
             cache_short_run,
         } = run;
         let size = paint.font_size();
-        let (positions, source) = match positions {
-            MaskPositions::Transient(positions) => (positions, None),
-            MaskPositions::Retained(positions) => (positions.as_slice(), Some(positions)),
-        };
         if (!cache_short_run && positions.len() < 12) || !(size > 0.0 && size * scale <= 40.0) {
             return false;
-        }
-        if let (Some(source), Some(retained), Some(texture)) =
-            (source, &self.retained, &self.texture)
-            && std::ptr::eq(retained.positions.as_ptr(), Rc::as_ptr(source))
-            && retained.image == texture.image
-            && retained.font == font
-            && retained.size == size
-            && retained.scale == scale
-        {
-            texture.touch(retained.regions);
-            draw_mask_quads(canvas, texture.image, retained.quads.clone(), paint);
-            return true;
         }
         let Some(page) = page(&mut self.pages, font, size, scale, || true) else {
             return false;
@@ -342,7 +304,6 @@ impl GlyphMasks {
         };
         let mut ready = true;
         let mut used = 0;
-        let mut empty_glyph = None;
         let mut quads = Vec::with_capacity(positions.len());
         let inverse = 1.0 / scale;
         for glyph in positions {
@@ -359,15 +320,6 @@ impl GlyphMasks {
                 used |= 1 << tile.region;
                 quads.push(quad(placed_edges(tile.extent, x, y), tile.uv, inverse));
             } else {
-                if source.is_some()
-                    && (empty_glyph == Some(glyph.glyph_id)
-                        || text
-                            .outline_glyph(font, glyph.glyph_id)
-                            .is_some_and(|outline| outline.bounds.is_none()))
-                {
-                    empty_glyph = Some(glyph.glyph_id);
-                    continue;
-                }
                 ready = false;
                 if self.remaining != 0
                     && page.schedule(text, texture, index, glyph.glyph_id, mask_phase(index))
@@ -379,17 +331,6 @@ impl GlyphMasks {
         }
         if ready {
             texture.touch(used);
-            if let Some(source) = source {
-                self.retained = Some(RetainedQuads {
-                    positions: Rc::downgrade(source),
-                    image: texture.image,
-                    font,
-                    size,
-                    scale,
-                    regions: used,
-                    quads: quads.clone(),
-                });
-            }
             draw_mask_quads(canvas, texture.image, quads, paint);
         }
         ready

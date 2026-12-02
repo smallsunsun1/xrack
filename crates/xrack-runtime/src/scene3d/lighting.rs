@@ -549,6 +549,22 @@ pub struct SceneLightModel {
 }
 
 impl SceneLightModel {
+    pub(super) fn with_spatial(
+        previous: Option<&Self>,
+        spatial: Vec<(SceneLight, String)>,
+    ) -> Arc<Self> {
+        let mut lights = previous.map_or_else(Vec::new, |old| old.lights.to_vec());
+        let mut targets = previous.map_or_else(Vec::new, |old| old.targets.clone());
+        for (light, name) in spatial {
+            targets.push((lights.len(), name, String::new()));
+            lights.push(light);
+        }
+        Arc::new(Self {
+            lights: lights.into(),
+            targets,
+        })
+    }
+
     pub fn resolve(&self, model: Option<&SceneModel>) -> Arc<[SceneLight]> {
         self.resolve_view(model, None, u64::MAX)
     }

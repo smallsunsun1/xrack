@@ -1546,6 +1546,78 @@ fn frameless_window_properties_are_typed_in_source_and_mlir() {
 }
 
 #[test]
+fn canvas_pixel_reads_validate_scope_and_source_schema() {
+    let source = r#"
+        struct Incomplete { name: string }
+        export component CanvasPixelDemo inherits Window {
+            private property <Incomplete> drawing;
+            private property <[Incomplete]> sources: [];
+            out property <texturedata2d> pixels;
+            callback read() => {
+                root.pixels = CanvasPixels.read(root.drawing, root.sources, 0, 0, 1, 1, true);
+            }
+        }
+    "#;
+    let error = compile(source, "canvas-pixels.xr").err().unwrap();
+    assert!(error.contains("Canvas snapshot source requires a length field named `width`"), "{error}");
+    let binding = r#"
+        struct Incomplete { name: string }
+        component CanvasPixelDemo inherits Window {
+            private property <Incomplete> drawing;
+            private property <[Incomplete]> sources: [];
+            out property <texturedata2d> pixels <- CanvasPixels.read(root.drawing, root.sources, 0, 0, 1, 1, true);
+        }
+    "#;
+    let error = compile(binding, "canvas-pixels.xr").err().unwrap();
+    assert!(error.contains("Canvas pixel reads require an effectful callback"), "{error}");
+}
+
+#[test]
+fn canvas_text_queries_require_an_effectful_callback() {
+    let source = r#"
+        export component CanvasTextDemo inherits Window {
+            private property <font> face;
+            out property <length> advance: 0px;
+            callback measure() => { root.advance = CanvasText.width("O", root.face); }
+        }
+    "#;
+    let compiled = compile(source, "canvas-text.xr").unwrap();
+    assert!(compiled.mlir.contains("canvas-text-width"));
+    let binding = r#"
+        component CanvasTextDemo inherits Window {
+            private property <font> face;
+            out property <length> advance <- CanvasText.width("O", root.face);
+        }
+    "#;
+    let error = compile(binding, "canvas-text.xr").err().unwrap();
+    assert!(error.contains("Canvas text queries require an effectful callback"), "{error}");
+}
+
+#[test]
+fn canvas_frame_operations_require_an_effectful_callback() {
+    let source = r#"
+        export component CanvasFramesDemo inherits Window {
+            out property <bool> distinct: false;
+            out property <int> timestamp: 0;
+            callback sample() => {
+                let first = CanvasFrames.next-handle();
+                let second = CanvasFrames.next-handle();
+                root.distinct = first != second;
+                root.timestamp = CanvasFrames.timestamp-millis();
+            }
+        }
+    "#;
+    let compiled = compile(source, "canvas-frames.xr").unwrap();
+    assert_eq!(compiled.mlir.matches("\"canvas-frame-handle\"").count(), 2);
+    assert!(compiled.mlir.contains("\"canvas-frame-timestamp\""));
+    for expr in ["CanvasFrames.next-handle()", "CanvasFrames.timestamp-millis()"] {
+        let binding = format!("component App inherits Window {{ out property <int> invalid <- {expr}; }}");
+        let error = compile(&binding, "canvas-frames.xr").err().unwrap();
+        assert!(error.contains("Canvas frame operations require an effectful callback"), "{error}");
+    }
+}
+
+#[test]
 fn context_menu_opt_out_requires_a_typed_editor_property() {
     let source = "component App inherits Window { LineEdit { context-menu-enabled <- false; } }";
     let compiled = compile(source, "editor-menu.xr").unwrap();
@@ -10069,22 +10141,48 @@ fn radio_groups_accept_mixed_options_without_relaxing_tab_rules() {
 }
 
 #[test]
-fn repeated_components_require_a_direct_list_view_slot() {
+fn repeated_components_in_layouts_are_anonymous_and_windowless() {
+    let source = r#"
+        component Tile inherits Rectangle {
+            in property <int> value;
+            @slot(marker);
+        }
+        export component App inherits Window {
+            VerticalLayout {
+                for row in 3 : Tile {
+                    value <- row;
+                    slot marker { Text { text <- "Tile " + row; } }
+                }
+            }
+        }
+    "#;
+    let result = compile(source, "layout-repeat.xr").unwrap();
+    assert!(result.mlir.contains("\"xr.repeat\""));
+    assert!(result.rust.to_string().contains("ComponentRepeater"));
+    assert!(compile(
+        &source.replace("slot marker { Text { text <- \"Tile \" + row; } }", "Text {}"),
+        "layout-repeat.xr",
+    ).is_ok());
+    assert!(compile(
+        "component Tile inherits Rectangle {} component App inherits Window { for row in 3 : Tile {} }",
+        "layout-repeat.xr",
+    ).is_ok());
+
     for (source, expected) in [
         (
-            "component RowEditor inherits Rectangle {} component App inherits Window { for row in 3 : RowEditor {} }",
-            "require an anonymous ListView, GridView, Loader or Repeater3D template",
+            "component Tile inherits Rectangle {} component App inherits ListView { for row in 3 : named := Tile {} }",
+            "repeated component instances must be anonymous",
         ),
         (
-            "component RowEditor inherits Rectangle {} component App inherits ListView { for row in 3 : named := RowEditor {} }",
-            "require an anonymous ListView, GridView, Loader or Repeater3D template",
+            "component Tile inherits Window {} component App inherits Window { VerticalLayout { for row in 3 : Tile {} } }",
+            "delegates cannot contain a window",
         ),
         (
-            "component RowEditor inherits Window {} component App inherits TableView { TableColumn {} for row in 3 : TableRow { RowEditor {} } }",
+            "component Tile inherits Window {} component App inherits TableView { TableColumn {} for row in 3 : TableRow { Tile {} } }",
             "delegates cannot contain a window",
         ),
     ] {
-        let error = compile(source, "delegates.xr").err().unwrap();
+        let error = compile(source, "layout-repeat.xr").err().unwrap();
         assert!(error.contains(expected), "{error}");
     }
 }
@@ -14577,6 +14675,153 @@ fn raw_mlir_rejects_conditional_callback_writes_to_a_one_way_input() {
         } else if let Err(error) = r {
             panic!("{error}");
         }
+    }
+}
+
+#[test]
+fn repeated_slot_links_require_writable_caller_storage() {
+    let source = r#"
+        struct SlotLinkRow { selected: bool }
+        component Tile inherits Rectangle {}
+        export component App inherits Window {
+            private property <[SlotLinkRow]> rows: [SlotLinkRow { selected: false }];
+            palette := Rectangle { in-out property <bool> selected: false; }
+            list := ListView {
+                for row in root.rows: Tile {
+                    CheckBox { checked <-> palette.selected; }
+                    CheckBox { checked <-> row.selected; }
+                }
+            }
+        }"#;
+    let compiled = compile(source, "repeated-slot-links.xr").unwrap();
+    assert_eq!(compiled.mlir.matches("\"xr.instance_link\"").count(), 2);
+
+    let read_only_property = source.replace(
+        "in-out property <bool> selected: false",
+        "out property <bool> selected <- false",
+    );
+    let error = compile(&read_only_property, "repeated-slot-links.xr")
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        error.contains("palette.selected") && error.contains("read-only"),
+        "{error}"
+    );
+
+    let read_only_model = source.replace(
+        "private property <[SlotLinkRow]>",
+        "in property <[SlotLinkRow]>",
+    );
+    let error = compile(&read_only_model, "repeated-slot-links.xr")
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        error.contains("root.rows") && error.contains("read-only"),
+        "{error}"
+    );
+}
+
+#[test]
+fn composed_input_bindings_keep_storage_protected_in_source_and_mlir() {
+    let source = r#"
+        component Editor inherits Rectangle {
+            in-out property <string> value;
+            in-out property <string> alias <-> root.value;
+            callback maybe-rename(text: string) => {
+                if text != "" { root.value = text; }
+            }
+        }
+        export component App inherits Window {
+            in property <string> source: "A";
+            editor := Editor {
+                value <- root.source;
+                Rectangle {}
+            }
+            other := Editor {
+                value: "old";
+                Rectangle {}
+            }
+            callback act() => { other.maybe-rename("X"); }
+        }"#;
+    let invalid = source.replace("other.maybe-rename", "editor.maybe-rename");
+    let error = compile(&invalid, "composed-input.xr").err().unwrap().to_string();
+    assert!(error.contains("may write read-only property"), "{error}");
+    assert!(error.contains("one-way input"), "{error}");
+
+    let invalid = source.replace(r#"other.maybe-rename("X");"#, r#"editor.alias = "X";"#);
+    let error = compile(&invalid, "composed-alias.xr").err().unwrap().to_string();
+    assert!(error.contains("cannot write read-only property"), "{error}");
+
+    let raw = lower(source, "composed-input.xr");
+    assert!(raw.contains(r#"mode = "bound-input""#), "{raw}");
+    assert!(mlir::Module::parse(&raw).is_ok());
+    let invalid: String = raw
+        .lines()
+        .map(|line| {
+            if line.contains(r#""xr.invoke""#) && line.contains(r#"owner = "other""#) {
+                line.replace(r#"owner = "other""#, r#"owner = "editor""#)
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_ne!(raw.trim_end(), invalid);
+    let error = mlir::Module::parse(&invalid).err().unwrap();
+    assert!(error.contains("may write read-only property"), "{error}");
+}
+
+#[test]
+fn composed_alias_inputs_preserve_the_shared_storage_and_its_write_permissions() {
+    let source = r#"
+        component Editor inherits Rectangle {
+            private property <string> value;
+            private property <string> intermediate <-> root.value;
+            in-out property <string> label <-> root.intermediate;
+            in-out property <string> alternate <-> root.value;
+            callback rename(text: string) => { root.value = text; }
+        }
+        export component App inherits Window {
+            in property <string> source: "A";
+            editor := Editor {
+                label <- root.source;
+                Rectangle {}
+            }
+            writable := Editor {
+                label: "old";
+                Rectangle {}
+            }
+            callback act() => { writable.rename("X"); }
+        }"#;
+    let raw = lower(source, "composed-private-alias.xr");
+    assert!(raw.contains(r#"mode = "bound-input""#), "{raw}");
+    assert!(mlir::Module::parse(&raw).is_ok());
+
+    for (from, to, diagnostic) in [
+        (
+            "writable.rename",
+            "editor.rename",
+            "its storage is supplied by a one-way input",
+        ),
+        (
+            r#"writable.rename("X");"#,
+            r#"editor.alternate = "X";"#,
+            "cannot write read-only property",
+        ),
+        (
+            "label <- root.source;",
+            r#"label <- root.source; alternate: "X";"#,
+            "duplicate input for storage `value`",
+        ),
+    ] {
+        let invalid = source.replace(from, to);
+        let error = compile(&invalid, "composed-private-alias.xr")
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains(diagnostic), "{error}");
     }
 }
 

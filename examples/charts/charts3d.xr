@@ -1,0 +1,175 @@
+import { Bars3D, Scatter3D, Surface3D, ChartAxis3D, ChartPoint3D, ChartSeries3D,
+    SurfacePoint3D, SurfaceSeries3D } from "../../crates/xrack/ui/charts3d.xr";
+
+component GraphCard inherits Rectangle {
+    in property <string> title;
+    background: #101c2a;
+    border-radius: 12px;
+    clip: true;
+    horizontal-stretch: 1;
+    VerticalLayout {
+        padding: 12px;
+        spacing: 8px;
+        Label { text <- root.title; color: #e4eef9; font-size: 15px; }
+        @children;
+    }
+}
+
+export component Charts3DGallery inherits Window {
+    title: "XRack · 3D Charts";
+    width: 1080px;
+    height: 454px;
+    min-width: 720px;
+    min-height: 352px;
+    background: #0b1420;
+
+    private property <bool> updated: false;
+    out property <string> selection: "";
+    in-out property <bool> surface-wireframe: false;
+    private property <ChartAxis3D> period: ChartAxis3D {
+        title: "季度", minimum: 0, maximum: 0, segments: 0, labels: ["Q1", "Q2", "Q3"],
+    };
+    private property <ChartAxis3D> region: ChartAxis3D {
+        title: "地区", minimum: 0, maximum: 0, segments: 0, labels: ["北区", "南区"],
+    };
+    private property <ChartAxis3D> sales: ChartAxis3D {
+        title: "差额", minimum: -4, maximum: 8, segments: 4, labels: [],
+    };
+    private property <[ChartPoint3D]> actual-values: [
+        ChartPoint3D { id: "n1", x: 0, y: 3, z: 0, label: "北区 Q1" },
+        ChartPoint3D { id: "n2", x: 1, y: 6, z: 0, label: "北区 Q2" },
+        ChartPoint3D { id: "n3", x: 2, y: -2, z: 0, label: "北区 Q3" },
+        ChartPoint3D { id: "s1", x: 0, y: 5, z: 1, label: "南区 Q1" },
+        ChartPoint3D { id: "s2", x: 1, y: 4, z: 1, label: "南区 Q2" },
+        ChartPoint3D { id: "s3", x: 2, y: 7, z: 1, label: "南区 Q3" },
+    ];
+    private property <[ChartSeries3D]> bar-series <- [
+        ChartSeries3D { id: "actual", name: "实际", color: #52d0af, points: root.actual-values },
+        ChartSeries3D { id: "plan", name: "计划", color: #6da4ff, points: [
+            ChartPoint3D { id: "n1", x: 0, y: 4, z: 0, label: "北区 Q1" },
+            ChartPoint3D { id: "n2", x: 1, y: 4, z: 0, label: "北区 Q2" },
+            ChartPoint3D { id: "n3", x: 2, y: 3, z: 0, label: "北区 Q3" },
+            ChartPoint3D { id: "s1", x: 0, y: 3, z: 1, label: "南区 Q1" },
+            ChartPoint3D { id: "s2", x: 1, y: 2, z: 1, label: "南区 Q2" },
+            ChartPoint3D { id: "s3", x: 2, y: 5, z: 1, label: "南区 Q3" },
+        ] },
+    ];
+    private property <[ChartSeries3D]> scatter-series <- [
+        ChartSeries3D { id: "blue", name: "样本 A", color: #74bbff, points: [
+            ChartPoint3D { id: "1", x: -2, y: 1.8, z: -1, label: "A1" },
+            ChartPoint3D { id: "2", x: -1.7, y: 1.4, z: 0.6, label: "A2" },
+            ChartPoint3D { id: "3", x: -1.2, y: 2.6, z: -0.2, label: "A3" },
+            ChartPoint3D { id: "4", x: -0.5, y: 1.6, z: 1.5, label: "A4" },
+            ChartPoint3D { id: "5", x: -1.5, y: 2, z: 1, label: "A5" },
+        ] },
+        ChartSeries3D { id: "gold", name: "样本 B", color: #f8ba6a, points: [
+            ChartPoint3D { id: "1", x: 0.5, y: -0.8, z: -1, label: "B1" },
+            ChartPoint3D { id: "2", x: 1.2, y: 0.1, z: 0.9, label: "B2" },
+            ChartPoint3D { id: "3", x: 2, y: root.updated ? 2.8 : 0.8, z: -0.3, label: "B3" },
+            ChartPoint3D { id: "4", x: 1.5, y: -0.2, z: -0.6, label: "B4" },
+            ChartPoint3D { id: "5", x: 0.8, y: 0.6, z: 1.5, label: "B5" },
+        ] },
+    ];
+    private property <[SurfaceSeries3D]> surface-series <- [
+        SurfaceSeries3D { id: "terrain", name: "高度采样", color: #9c91ee, columns: 4, points: [
+            SurfacePoint3D { position: Point3D.new(-2, 0.05, -2) },
+            SurfacePoint3D { position: Point3D.new(-0.7, 0.38, -2) },
+            SurfacePoint3D { position: Point3D.new(0.7, 0.18, -2) },
+            SurfacePoint3D { position: Point3D.new(2, 0.1, -2) },
+            SurfacePoint3D { position: Point3D.new(-2, 0.28, -0.7) },
+            SurfacePoint3D { position: Point3D.new(-0.7, 1.4, -0.7) },
+            SurfacePoint3D { position: Point3D.new(0.7, root.updated ? 1.9 : 0.9, -0.7) },
+            SurfacePoint3D { position: Point3D.new(2, 0.2, -0.7) },
+            SurfacePoint3D { position: Point3D.new(-2, 0.46, 0.7) },
+            SurfacePoint3D { position: Point3D.new(-0.7, 0.9, 0.7) },
+            SurfacePoint3D { position: Point3D.new(0.7, 1.3, 0.7) },
+            SurfacePoint3D { position: Point3D.new(2, 0.66, 0.7) },
+            SurfacePoint3D { position: Point3D.new(-2, 0.2, 2) },
+            SurfacePoint3D { position: Point3D.new(-0.7, 0.5, 2) },
+            SurfacePoint3D { position: Point3D.new(0.7, 0.65, 2) },
+            SurfacePoint3D { position: Point3D.new(2, 0.3, 2) },
+        ] },
+    ];
+
+    callback update-data() => {
+        root.updated = !root.updated;
+        Model.set(root.actual-values, 1, ChartPoint3D {
+            id: "n2", x: 1, y: root.updated ? 2 : 6, z: 0, label: "北区 Q2",
+        });
+    }
+
+    callback describe-point(series: string, label: string, x: float, y: float, z: float) => {
+        root.selection = Strings.format("{}  {}  ·  ({}, {}, {})", series, label,
+            I18n.format-number(x, 2), I18n.format-number(y, 2), I18n.format-number(z, 2));
+    }
+
+    VerticalLayout {
+        padding: 18px;
+        spacing: 12px;
+        HorizontalLayout {
+            spacing: 10px;
+            Label { text: "3D 图表"; color: #edf4fc; font-size: 23px; horizontal-stretch: 1; }
+            update-button := Button { text: "更新数据"; clicked => { root.update-data(); } }
+            CheckBox { text: "曲面线框"; checked <-> root.surface-wireframe; }
+            pick-surface := Button {
+                text: "选取曲面中心";
+                clicked => {
+                    let sample = surface.project(Point3D.new(0, root.updated ? 1.4 : 0.9, 0));
+                    if sample.inside { surface.select-at(sample.point); }
+                }
+            }
+            reset-button := Button {
+                text: "重置视角";
+                clicked => { bars.reset-camera(); scatter.reset-camera(); surface.reset-camera(); }
+            }
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            vertical-stretch: 1;
+            GraphCard {
+                title: "季度差额 · 柱状图";
+                bars := Bars3D {
+                    vertical-stretch: 1;
+                    chart-label: "季度差额 3D 柱状图";
+                    supersampling: 1.4;
+                    series <- root.bar-series;
+                    x-axis <- root.period; y-axis <- root.sales; z-axis <- root.region;
+                    picked(hit) => { if !hit.valid { root.selection = ""; } }
+                    point-picked(id, name, point) => { root.describe-point(name, point.label, point.x, point.y, point.z); }
+                }
+            }
+            GraphCard {
+                title: "样本分布 · 散点图";
+                scatter := Scatter3D {
+                    vertical-stretch: 1;
+                    chart-label: "样本分布 3D 散点图";
+                    supersampling: 1.4;
+                    y-axis: ChartAxis3D { title: "测量值", minimum: 0, maximum: 0, segments: 3, labels: [] };
+                    series <- root.scatter-series;
+                    marker-size: 0.24;
+                    picked(hit) => { if !hit.valid { root.selection = ""; } }
+                    point-picked(id, name, point) => { root.describe-point(name, point.label, point.x, point.y, point.z); }
+                }
+            }
+            GraphCard {
+                title: "高度采样 · 曲面";
+                surface := Surface3D {
+                    vertical-stretch: 1;
+                    chart-label: "高度采样 3D 曲面图";
+                    supersampling: 1.4;
+                    y-axis: ChartAxis3D { title: "高度", minimum: 0, maximum: 0, segments: 3, labels: [] };
+                    series <- root.surface-series;
+                    wireframe <- root.surface-wireframe;
+                    picked(hit) => { if !hit.valid { root.selection = ""; } }
+                    surface-picked(id, name, hit) => {
+                        root.describe-point(name, "", hit.position.x, hit.position.y, hit.position.z);
+                    }
+                }
+            }
+        }
+        Label {
+            text <- root.selection == "" ? "拖动旋转 · 滚轮缩放 · 点击选取" : root.selection;
+            color: #96adc2;
+        }
+    }
+}

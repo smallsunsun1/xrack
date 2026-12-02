@@ -3,6 +3,118 @@ use super::*;
 const URI: &str = "file:///demo.xr";
 
 #[test]
+fn scene_object_source_follows_the_selected_view_and_keeps_bindings() {
+    let text = r#"
+        component Demo inherits Window {
+            property <[Actor]> road: [Actor { id: "road", x: 0 }];
+            property <scenemodel3d> traffic <- Scene3D.prepare([
+                Actor {
+                    id: "车右", x: -3.56, y: root.height, z: 2 + 3,
+                    yaw: 35, scale-x: - /* mirror */ 1.0, scale-z: 1.2,
+                    ..root.defaults
+                },
+            ]);
+            view := SceneView3D {
+                model <- Scene3D.combine(Scene3D.prepare(root.road), root.traffic);
+            }
+            other := SceneView3D { model: [Actor { id: "车右", x: 999 }]; }
+        }
+    "#;
+    let found = completion::scene_object_source(text, "Demo", Some("view"), "车右")
+        .expect("unique source record");
+    let fields = found["fields"].as_array().expect("editable fields");
+    assert_eq!(
+        fields
+            .iter()
+            .map(|field| &field["name"])
+            .collect::<Vec<_>>(),
+        ["x", "yaw", "scale-z"]
+    );
+    assert_eq!(fields[0]["literal"], "-3.56");
+    assert_eq!(fields[0]["value"], -3.56);
+    let source = analysis::Source::new(text);
+    let offset = |position: &Value| {
+        source
+            .offset_at(
+                position["line"].as_u64().unwrap() as usize,
+                position["character"].as_u64().unwrap() as usize,
+            )
+            .unwrap()
+    };
+    let range = &found["range"];
+    assert_eq!(
+        &text[offset(&range["start"])..offset(&range["end"])],
+        "车右"
+    );
+    assert!(completion::scene_object_source(text, "Other", Some("view"), "车右").is_none());
+    let ambiguous = text.replace(
+        "Actor { id: \"road\", x: 0 }",
+        "Actor { id: \"车右\", x: 0 }",
+    );
+    assert!(completion::scene_object_source(&ambiguous, "Demo", Some("view"), "车右").is_none());
+    let dynamic = text.replace(
+        "root.traffic);",
+        "root.traffic ? root.traffic : root.road);",
+    );
+    assert!(completion::scene_object_source(&dynamic, "Demo", Some("view"), "车右").is_none());
+}
+
+#[test]
+fn scene_object_mesh_keeps_options_and_overrides_only_the_selected_record() {
+    let text = r#"
+        component Demo inherits Window {
+            property <Actor> defaults: Actor { x: 0 };
+            property <Actor> vehicle: Actor {
+                mesh: @mesh-url("assets/car.glb", auto-lod, lightmap-uv),
+                ..root.defaults
+            };
+            view := SceneView3D {
+                model: [
+                    Actor { id: "left", mesh: @mesh-url("assets/left.glb", auto-lod), x: 3 },
+                    Actor { id: "right", x: -3, ..root.vehicle },
+                    Actor { id: "solid", mesh: "primitive:box" },
+                    Actor { id: "runtime", mesh: root.dynamic-mesh },
+                    Actor { id: "custom", geometry: root.geometry, ..root.vehicle },
+                ];
+            }
+        }
+    "#;
+    let asset = |id| {
+        completion::scene_object_source(text, "Demo", Some("view"), id)
+            .expect("scene record")["asset"]
+            .clone()
+    };
+    let direct = asset("left");
+    assert_eq!(direct["path"], "assets/left.glb");
+    assert_eq!(direct["fromFile"], true);
+    assert_eq!(direct["literal"], "\"assets/left.glb\"");
+    assert_eq!(direct["prefix"], "");
+    assert_eq!(direct["suffix"], "");
+
+    let inherited = asset("right");
+    assert_eq!(inherited["path"], "assets/car.glb");
+    assert_eq!(inherited["prefix"], "mesh: @mesh-url(");
+    assert_eq!(inherited["suffix"], ", auto-lod, lightmap-uv), ");
+    let range = &inherited["range"];
+    assert_eq!(range["start"], range["end"]);
+    let start = &range["start"];
+    let offset = analysis::Source::new(text)
+        .offset_at(
+            start["line"].as_u64().unwrap() as usize,
+            start["character"].as_u64().unwrap() as usize,
+        )
+        .unwrap();
+    assert!(text[offset..].starts_with("..root.vehicle"));
+
+    let primitive = asset("solid");
+    assert_eq!(primitive["fromFile"], false);
+    assert_eq!(primitive["prefix"], "@mesh-url(");
+    assert_eq!(primitive["literal"], "\"primitive:box\"");
+    assert!(asset("runtime").is_null());
+    assert!(asset("custom").is_null());
+}
+
+#[test]
 fn completes_renderables_in_a_capture_subpass() {
     let items = complete_at(
         r#"component Demo inherits Window { SceneView3D { scene-captures: [Feed { subpasses: [Segment { renderables: "op|" }] }]; } }"#,
@@ -826,6 +938,26 @@ fn repeat_record_fields_and_indices_use_the_declared_model_types() {
 }
 
 #[test]
+fn repeated_components_with_named_slots_are_valid_in_layouts() {
+    let source = r#"
+        struct TileData { label: string }
+        component Tile inherits Rectangle { @slot(marker); }
+        export component App inherits Window {
+            in property <[TileData]> tiles;
+            VerticalLayout {
+                for row in root.tiles: Tile {
+                    slot marker { Text { text <- row.label; } }
+                }
+            }
+        }
+    "#;
+    let report = analysis::analyze(URI, source, None);
+    assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+    let items = complete_at(&source.replace("row.label;", "row.la|;"));
+    assert!(items.iter().any(|item| item["label"] == "label" && item["detail"] == "string"));
+}
+
+#[test]
 fn completion_resolves_editing_scopes_and_replaces_a_partial_name() {
     let items = complete_at(concat!(
         "component Other inherits Rectangle { property <int> hidden: 0; }\n",
@@ -1397,6 +1529,243 @@ fn imported_global_properties_complete_through_an_alias() {
             .any(|item| item["label"] == "intensity" && item["detail"] == "float")
     );
     assert!(!items.iter().any(|item| item["label"] == "hidden"));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn canvas_drawing_and_region_methods_complete_from_the_standard_module() {
+    let root = workspace_fixture("canvas-drawing-completion");
+    std::fs::write(
+        root.join("canvas.xr"),
+        include_str!("../../xrack/ui/canvas.xr"),
+    )
+    .unwrap();
+    let uri = completion::Workspace::new(&fixture_uri("app.xr"), std::iter::empty())
+        .unwrap()
+        .uri(&root.join("app.xr"))
+        .unwrap();
+    let workspace = completion::Workspace::new(&uri, std::iter::empty()).unwrap();
+    let source = r#"import { Canvas, Canvas2D, CanvasBlend, CanvasHatch, CanvasFontStyle, CanvasRenderStrategy as RenderMode } from "canvas.xr";
+        component App inherits Window {
+            drawing := Canvas {}
+            callback exercise();
+            exercise => { COMMAND; }
+        }"#;
+    let complete = |marker: &str| {
+        let (before, after) = marker.split_once('|').unwrap();
+        let line = before.bytes().filter(|&byte| byte == b'\n').count();
+        let character = before.rsplit('\n').next().unwrap().encode_utf16().count();
+        completion::complete(&format!("{before}{after}"), line, character, Some(&workspace))
+    };
+    let pixels = complete(&source.replace("COMMAND", "drawing.get-image-d|"));
+    assert!(pixels.iter().any(|item| item["label"] == "get-image-data"
+        && item["detail"].as_str().is_some_and(|text| text.contains("width: float"))), "{pixels:?}");
+    let antialiasing = complete(&source.replace("drawing := Canvas {}", "drawing := Canvas { antial| }"));
+    assert!(antialiasing.iter().any(|item| item["label"] == "antialiasing"), "{antialiasing:?}");
+    let smooth = complete(&source.replace("drawing := Canvas {}", "drawing := Canvas { smoo| }"));
+    assert!(smooth.iter().any(|item| item["label"] == "smooth"
+        && item["detail"].as_str().is_some_and(|text| text.contains("bool"))), "{smooth:?}");
+    let viewport = complete(&source.replace("drawing := Canvas {}", "drawing := Canvas { view-| }"));
+    for axis in ["view-width", "view-height"] {
+        assert!(viewport.iter().any(|item| item["label"] == axis
+            && item["detail"].as_str().is_some_and(|text| text.contains("length"))), "{viewport:?}");
+    }
+    let lazy_context = complete(&source.replace("drawing := Canvas {}", "drawing := Canvas { auto-activate-con| }"));
+    assert!(lazy_context.iter().any(|item| item["label"] == "auto-activate-context"
+        && item["detail"].as_str().is_some_and(|text| text.contains("bool"))), "{lazy_context:?}");
+    let active_context = complete(&source.replace("COMMAND", "drawing.context-act|"));
+    assert!(active_context.iter().any(|item| item["label"] == "context-active"), "{active_context:?}");
+    let availability = complete(&source.replace("drawing := Canvas {}", "drawing := Canvas { avail| }"));
+    assert!(
+        availability.iter().any(|item| item["label"] == "available-changed"),
+        "{availability:?}",
+    );
+    let strategy = complete(&source.replace("drawing := Canvas {}", "drawing := Canvas { effective-render-strategy-ch| }"));
+    assert!(strategy.iter().any(|item| item["label"] == "effective-render-strategy-changed"), "{strategy:?}");
+    let imports = complete(&source.replacen("CanvasRenderStrategy as RenderMode", "CanvasRenderStrat|", 1));
+    assert!(imports.iter().any(|item| item["label"] == "CanvasRenderStrategy"), "{imports:?}");
+    for (input, expected) in [
+        ("drawing.avai|", "available"),
+        ("drawing.resource-direct|", "resource-directory"),
+        ("drawing.request-paint-r|", "request-paint-region"),
+        ("drawing.clip-p|", "clip-path"),
+        ("drawing.clip-local-r|", "clip-local-rect"),
+        ("drawing.replace-image-r|", "replace-image-region"),
+        ("drawing.compac|", "compact"),
+        ("drawing.request-animation-fr|", "request-animation-frame"),
+        ("drawing.animation-timestamp-m|", "animation-timestamp-millis"),
+        ("CanvasFrames.timestamp-m|", "timestamp-millis"),
+        ("CanvasFrames.next-ha|", "next-handle"),
+        ("Canvas2D.with-bl|", "with-blend"),
+        ("Canvas2D.with-stroke-p|", "with-stroke-paint"),
+        ("Canvas2D.tangent-arc-t|", "tangent-arc-to"),
+        ("Canvas2D.append-ar|", "append-arc"),
+        ("Canvas2D.rounded-rect-pa|", "rounded-rect-path"),
+        ("Canvas2D.image-dat|", "image-data"),
+        ("Canvas2D.dashed-len|", "dashed-lengths"),
+        ("Canvas2D.pixel-pattern-p|", "pixel-pattern-paint"),
+        ("Canvas2D.hatch-p|", "hatch-paint"),
+        ("CanvasHatch::Cro|", "Cross"),
+        ("Canvas2D.tex|", "texture"),
+        ("drawing.request-text-pa|", "request-text-path"),
+        ("drawing.put-image-d|", "put-image-data"),
+        ("Canvas2D.replace-image-d|", "replace-image-data"),
+        ("CanvasPixels.put-image-r|", "put-image-region"),
+        ("Canvas2D.is-point-in-p|", "is-point-in-path"),
+        ("Canvas2D.text-sty|", "text-style"),
+        ("Canvas2D.with-conic-f|", "with-conic-fill"),
+        ("Canvas2D.with-patt|", "with-pattern"),
+        ("drawing.request-image-d|", "request-image-data"),
+        ("drawing.get-image-d|", "get-image-data"),
+        ("drawing.get-content-im|", "get-content-image-data"),
+        ("CanvasPixels.read-v|", "read-viewport"),
+        ("drawing.create-image-d|", "create-image-data"),
+        ("drawing.create-image-data-l|", "create-image-data-like"),
+        ("drawing.create-image-data-from-im|", "create-image-data-from-image"),
+        ("drawing.create-image-data-from-u|", "create-image-data-from-url"),
+        ("drawing.image-from-u|", "image-from-url"),
+        ("TextureData2D.trans|", "transparent"),
+        ("CanvasPixels.from-im|", "from-image"),
+        ("CanvasPixels.image-u|", "image-url"),
+        ("Canvas2D.create-linear-g|", "create-linear-gradient"),
+        ("Canvas2D.create-radial-g|", "create-radial-gradient"),
+        ("Canvas2D.create-conic-g|", "create-conic-gradient"),
+        ("Canvas2D.add-color-s|", "add-color-stop"),
+        ("CanvasGradient.with-st|", "with-stop"),
+        ("Transform2D.mat|", "matrix"),
+        ("drawing.she|", "shear"),
+        ("drawing.snapshot-im|", "snapshot-image"),
+        ("drawing.to-data-u|", "to-data-url"),
+        ("drawing.context-render-str|", "context-render-strategy"),
+        ("drawing.effective-render-str|", "effective-render-strategy"),
+        ("drawing.save-to-fi|", "save-to-file"),
+        ("drawing.save-to-file-si|", "save-to-file-sized"),
+        ("CanvasPixels.data-u|", "data-url"),
+        ("CanvasPixels.re|", "read"),
+        ("drawing.save-pn|", "save-png"),
+        ("drawing.load-image-si|", "load-image-sized"),
+        ("drawing.is-image-loa|", "is-image-loaded"),
+        ("drawing.unload-im|", "unload-image"),
+        ("drawing.save-im|", "save-image"),
+        ("drawing.export-im|", "export-image"),
+        ("drawing.save-image-scal|", "save-image-scaled"),
+        ("drawing.save-image-siz|", "save-image-sized"),
+        ("drawing.export-image-scal|", "export-image-scaled"),
+        ("drawing.export-image-siz|", "export-image-sized"),
+        ("drawing.snapshot-sourc|", "snapshot-source"),
+        ("CanvasBlend::Cl|", "Clear"),
+        ("CanvasBlend::Destinatio|", "Destination"),
+        ("Canvas2D.stroke-pa|", "stroke-path"),
+        ("drawing.begin-pa|", "begin-path"),
+        ("drawing.arc-t|", "arc-to"),
+        ("drawing.current-pa|", "current-path"),
+        ("drawing.clip-current-pa|", "clip-current-path"),
+        ("drawing.set-fill-sty|", "set-fill-style"),
+        ("drawing.set-line-dash-off|", "set-line-dash-offset"),
+        ("drawing.get-line-da|", "get-line-dash"),
+        ("drawing.stroke-te|", "stroke-text"),
+        ("drawing.text-w|", "text-width"),
+        ("drawing.te|", "text"),
+        ("CanvasText.out|", "outline"),
+        ("CanvasText.wi|", "width"),
+        ("drawing.set-small-ca|", "set-small-caps"),
+        ("Canvas2D.small-ca|", "small-caps"),
+        ("drawing.set-font-sty|", "set-font-style"),
+        ("Canvas2D.with-font-sty|", "with-font-style"),
+        ("CanvasFontStyle::Obl|", "Oblique"),
+        ("drawing.drawing-sty|", "drawing-style"),
+        ("Canvas2D.brush-pa|", "brush-paint"),
+        ("Canvas2D.dash-fa|", "dash-factor"),
+        ("drawing.draw-with-str|", "draw-with-stroke"),
+        ("drawing.tile-w|", "tile-width"),
+        ("drawing.tile-h|", "tile-height"),
+        ("drawing.draw-im|", "draw-image"),
+        ("drawing.set-image-sam|", "set-image-sampling"),
+        ("Canvas2D.image-a|", "image-at"),
+        ("Canvas2D.image-data-a|", "image-data-at"),
+        ("drawing.is-point-in-current-pa|", "is-point-in-current-path"),
+        ("PathGeometry.last-po|", "last-point"),
+        ("Transform2D.inverse-or-iden|", "inverse-or-identity"),
+        ("RenderMode::Coo|", "Cooperative"),
+        ("TextureData2D.pix|", "pixel"),
+        ("TextureData2D.rgba-by|", "rgba-bytes"),
+    ] {
+        let items = complete(&source.replace("COMMAND", input));
+        assert!(
+            items.iter().any(|item| item["label"] == expected),
+            "{expected} at {input}: {items:?}"
+        );
+    }
+    let options = complete(&source.replace("COMMAND", "CanvasText.wid|"));
+    assert!(options.iter().any(|item| item["label"] == "width"
+        && item["detail"].as_str().is_some_and(|text| text.contains("small-caps?: bool"))), "{options:?}");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn pdf_view_module_completes_properties_callbacks_and_methods() {
+    let root = workspace_fixture("pdf-view-module-completion");
+    std::fs::write(root.join("pdf.xr"), include_str!("../../xrack/ui/pdf.xr")).unwrap();
+    let uri = completion::Workspace::new(&fixture_uri("app.xr"), std::iter::empty())
+        .unwrap()
+        .uri(&root.join("app.xr"))
+        .unwrap();
+    let workspace = completion::Workspace::new(&uri, std::iter::empty()).unwrap();
+    for (source, label) in [
+        ("import { Pdf| } from \"pdf.xr\"; component App inherits Window {}", "PdfView"),
+        ("import { PdfView } from \"pdf.xr\"; component App inherits Window { viewer := PdfView { page-c| } }", "page-count"),
+        ("import { PdfView } from \"pdf.xr\"; component App inherits Window { viewer := PdfView { page-r| } }", "page-requested"),
+        ("import { PdfView } from \"pdf.xr\"; component App inherits Window { viewer := PdfView {} go := Button { clicked => { viewer.next-pa| } } }", "next-page"),
+        ("import { PdfMulti| } from \"pdf.xr\"; component App inherits Window {}", "PdfMultiPageView"),
+        ("import { PdfMultiPageView } from \"pdf.xr\"; component App inherits Window { viewer := PdfMultiPageView { viewport-c| } }", "viewport-changed"),
+        (r#"import { PdfMultiPageView } from "pdf.xr"; component App inherits Window { viewer := PdfMultiPageView { page-po| } }"#, "page-pointer"),
+        (r#"import { PdfMultiPageView } from "pdf.xr"; component App inherits Window { viewer := PdfMultiPageView {} go := Button { clicked => { viewer.set-til| } } }"#, "set-tile"),
+        (r#"import { PdfMultiPageView } from "pdf.xr"; component App inherits Window { viewer := PdfMultiPageView {} go := Button { clicked => { viewer.remove-til| } } }"#, "remove-tile"),
+        (r#"import { PdfMultiPageView } from "pdf.xr"; component App inherits Window { viewer := PdfMultiPageView {} go := Button { clicked => { viewer.set-selection-bo| } } }"#, "set-selection-box"),
+        (r#"import { PdfMultiPageView } from "pdf.xr"; component App inherits Window { viewer := PdfMultiPageView {} go := Button { clicked => { viewer.remove-selection-bo| } } }"#, "remove-selection-box"),
+        (r#"import { PdfMultiPageView } from "pdf.xr"; component App inherits Window { viewer := PdfMultiPageView {} go := Button { clicked => { viewer.clear-sele| } } }"#, "clear-selection"),
+    ] {
+        let (before, after) = source.split_once('|').unwrap();
+        let items = completion::complete(
+            &format!("{before}{after}"),
+            0,
+            before.encode_utf16().count(),
+            Some(&workspace),
+        );
+        assert!(items.iter().any(|item| item["label"] == label), "{source}: {items:?}");
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn charts3d_module_completes_imports_properties_and_methods() {
+    let root = workspace_fixture("charts3d-module-completion");
+    for (file, source) in [
+        ("charts3d.xr", include_str!("../../xrack/ui/charts3d.xr")),
+        ("camera3d.xr", include_str!("../../xrack/ui/camera3d.xr")),
+    ] {
+        std::fs::write(root.join(file), source).unwrap();
+    }
+    let uri = completion::Workspace::new(&fixture_uri("app.xr"), std::iter::empty())
+        .unwrap()
+        .uri(&root.join("app.xr"))
+        .unwrap();
+    let workspace = completion::Workspace::new(&uri, std::iter::empty()).unwrap();
+    for (source, label) in [
+        ("import { Surf| } from \"charts3d.xr\"; component App inherits Window {}", "Surface3D"),
+        ("import { Bars3D } from \"charts3d.xr\"; component App inherits Window { Bars3D { seri| } }", "series"),
+        ("import { Scatter3D } from \"charts3d.xr\"; component App inherits Window { chart := Scatter3D {} go := Button { clicked => { chart.reset-ca| } } }", "reset-camera"),
+        ("component App inherits Window { property <[int]> indices <- Scene3D.grid-ind|", "grid-indices"),
+    ] {
+        let (before, after) = source.split_once('|').unwrap();
+        let items = completion::complete(
+            &format!("{before}{after}"),
+            0,
+            before.encode_utf16().count(),
+            Some(&workspace),
+        );
+        assert!(items.iter().any(|item| item["label"] == label), "{source}: {items:?}");
+    }
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -9327,14 +9696,37 @@ component Demo inherits Window {
 #[test]
 fn custom_render_completes_renderer_inputs() {
     let items = complete_at("component App inherits Window { CustomRender { | } }");
-    for name in ["renderer", "data", "revision"] {
+    for name in [
+        "renderer", "data", "revision", "fragment-shader", "texture-input",
+        "texture-inputs", "shader-uniforms",
+    ] {
         assert!(items.iter().any(|item| item["label"] == name), "{items:?}");
     }
     let source = r#"component App inherits Window {
-        CustomRender { renderer <- "waveform"; data <- "samples"; revision <- 1; }
+        CustomRender {
+            renderer <- "waveform"; data <- "samples"; revision <- 1;
+            texture-input: "drawing";
+            fragment-shader: "";
+        }
     }"#;
     let diagnostics = analysis::analyze(URI, source, None).diagnostics;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let items = complete_at(r#"
+        import { Canvas } from "canvas.xr";
+        component App inherits Window {
+            Canvas { output-texture: "drawing"; }
+            CustomRender { texture-input: "draw|"; }
+        }
+    "#);
+    assert!(items.iter().any(|item| item["label"] == "drawing"), "{items:?}");
+    let items = complete_at(r#"
+        import { Canvas } from "canvas.xr";
+        component App inherits Window {
+            Canvas { output-texture: "drawing"; }
+            CustomRender { texture-inputs: ["", "draw|"]; }
+        }
+    "#);
+    assert!(items.iter().any(|item| item["label"] == "drawing"), "{items:?}");
 }
 
 #[test]
@@ -12327,6 +12719,33 @@ fn typed_capture_record_completes_attachment_merge_flag() {
 }
 
 #[test]
+fn capture_record_completes_render_target_fields() {
+    let source = r#"
+        struct Feed {
+            name: string, preserve-color: bool, preserve-depth-stencil: bool,
+            attachment-reset-revision: int, skybox: bool,
+        }
+        component App inherits Window {
+            SceneView3D { scene-captures: [Feed { name: "surface", PREFIX| }]; }
+        }
+    "#;
+    for (prefix, field, ty) in [
+        ("preserve-c", "preserve-color", "bool"),
+        ("preserve-d", "preserve-depth-stencil", "bool"),
+        ("attachment-r", "attachment-reset-revision", "int"),
+        ("sky", "skybox", "bool"),
+    ] {
+        let items = complete_at(&source.replace("PREFIX", prefix));
+        assert!(
+            items
+                .iter()
+                .any(|item| item["label"] == field && item["detail"] == ty),
+            "{items:?}"
+        );
+    }
+}
+
+#[test]
 fn reflection_probe_completes_debug_and_capture_background_fields() {
     let text = r#"
         struct Probe {
@@ -13888,4 +14307,197 @@ fn custom_item_and_baseline_are_available_to_declarative_controls() {
         "component App inherits Window { label := Label {} CustomItem { anchor-baseline: label.base|; } }",
     );
     assert!(anchors.iter().any(|item| item["label"] == "baseline"));
+}
+
+#[test]
+fn spatial_nodes_complete_children_and_typed_properties() {
+    for (body, label, detail) in [
+        ("Nod|", "Node3D", ""),
+        ("Node3D { Cam| }", "Camera3D", ""),
+        ("Node3D { pos| }", "position", "point3d"),
+        (
+            "Camera3D { orthographic-| }",
+            "orthographic-height",
+            "float",
+        ),
+        ("Item2D { units-| }", "units-per-pixel", "float"),
+    ] {
+        let source = format!("component App inherits Window {{ SceneView3D {{ {body} }} }}");
+        let items = complete_at(&source);
+        assert!(
+            items.iter().any(|item| {
+                item["label"] == label && (detail.is_empty() || item["detail"] == detail)
+            }),
+            "{body}: {items:?}"
+        );
+    }
+}
+
+#[test]
+fn spatial_source_targets_nested_literal_transform_components() {
+    let source = r#"
+      component Demo inherits Window {
+        view := SceneView3D {
+          rig := Node3D {
+            position: Point3D.new(0, 0, 2);
+            object := Model3D {
+              position: Point3D.new(-1.5, root.y, 2);
+              orientation: Quaternion3D.from-euler(Vector3D.new(0, 10, 0));
+              scale: Vector3D.new(1, 2, 3);
+              mesh: @mesh-url("car.glb");
+            }
+          }
+        }
+      }
+    "#;
+    let result = completion::scene_object_source(source, "Demo", Some("view"), "rig/object")
+        .expect("declarative model");
+    let fields = result["fields"].as_array().unwrap();
+    let field = |name| fields.iter().find(|field| field["name"] == name);
+    assert_eq!(field("x").unwrap()["literal"], "-1.5");
+    assert!(field("y").is_none());
+    assert_eq!(field("yaw").unwrap()["value"], 10.0);
+    assert_eq!(field("scale-z").unwrap()["value"], 3.0);
+    assert_eq!(result["asset"]["path"], "car.glb");
+    assert!(completion::scene_object_source(source, "Demo", Some("view"), "rig").is_some());
+    assert!(completion::scene_object_source(source, "Demo", Some("view"), "object").is_none());
+}
+
+#[test]
+fn model_numeric_query_completions_include_parameter_types() {
+    for (prefix, name, result) in [
+        ("min-f", "min-field", "float"),
+        ("max-f", "max-field", "float"),
+        ("nearest-i", "nearest-index", "int"),
+        ("index-o", "index-of", "int"),
+    ] {
+        let source = format!(
+            "component App inherits Window {{ out property <{result}> value <- Model.{prefix}|"
+        );
+        let items = complete_at(&source);
+        let item = items
+            .iter()
+            .find(|item| item["label"] == name)
+            .unwrap_or_else(|| panic!("missing {name} in {items:?}"));
+        assert!(item["detail"].as_str().unwrap().contains("field: string"));
+    }
+}
+
+#[test]
+fn standard_table_completes_model_columns_and_the_field_lookup() {
+    let items = complete_at("component Report inherits Window { StandardTableView { columns-m| } }");
+    assert!(items.iter().any(|item| item["label"] == "columns-model"));
+    let items = complete_at(
+        "component Report inherits Window { report := StandardTableView {} out property <int> column <- report.column-index-f|; }",
+    );
+    assert!(items.iter().any(|item| item["label"] == "column-index-for-field"));
+}
+
+#[test]
+fn imported_scene_node_source_requires_exact_authored_location() {
+    let source = r#"export component Panel inherits Rectangle {
+    view := SceneView3D {
+        object := Model3D {
+            mesh: @mesh-url("relative.glb");
+            position: Point3D.new(1, 2, 3);
+            orientation <- Quaternion3D.from-euler(Vector3D.new(0, root.turn, 0));
+        }
+    }
+}"#;
+    let found = completion::scene_object_source_at(source, 3, 9, "group/object")
+        .expect("matching imported declaration");
+    assert_eq!(found["asset"]["path"], "relative.glb");
+    assert_eq!(found["bindings"], serde_json::json!(["orientation"]));
+    let fields = found["fields"].as_array().expect("editable fields");
+    assert!(fields.iter().any(|field| field["name"] == "x" && field["value"] == 1.0));
+    assert!(!fields.iter().any(|field| field["name"] == "yaw"));
+    for (line, column, name) in [(3, 10, "object"), (4, 13, "object"), (3, 9, "other")] {
+        assert!(completion::scene_object_source_at(source, line, column, name).is_none());
+    }
+}
+
+#[test]
+fn declared_model3d_and_shared_view_environment_complete() {
+    for (source, expected) in [
+        (
+            "component App inherits Window { SceneView3D { Model3D { geome| } } }",
+            "geometry",
+        ),
+        (
+            "component App inherits Window { SceneView3D { Model3D { instance-tab| } } }",
+            "instance-table",
+        ),
+        (
+            "component App inherits Window { SceneView3D { Model3D { animation-tim| } } }",
+            "animation-time",
+        ),
+        (
+            "component App inherits Window { SceneView3D { Model3D { morph-weig| } } }",
+            "morph-weights",
+        ),
+        (
+            "component App inherits Window { SceneView3D { environment-sett| } }",
+            "environment-settings",
+        ),
+    ] {
+        assert!(
+            complete_at(source)
+                .iter()
+                .any(|item| item["label"] == expected),
+            "missing {expected}"
+        );
+    }
+}
+
+#[test]
+fn spatial_physics_completes_parented_items_and_typed_bindings() {
+    for (body, label, detail) in [
+        ("SceneView3D { Rig| }", "RigidBody3D", ""),
+        ("SceneView3D { tether := Phys| }", "PhysicsJoint3D", ""),
+        (
+            "SceneView3D { RigidBody3D { Coll| } }",
+            "CollisionShape3D",
+            "",
+        ),
+        (
+            "SceneView3D { RigidBody3D { restitu| } }",
+            "restitution",
+            "float",
+        ),
+        (
+            "SceneView3D { PhysicsJoint3D { first-an| } }",
+            "first-anchor",
+            "point3d",
+        ),
+        (
+            r#"SceneView3D { RigidBody3D { CollisionShape3D { shape: "sphere|"; } } }"#,
+            "sphere",
+            "",
+        ),
+    ] {
+        let source = format!("component App inherits Window {{ {body} }}");
+        let items = complete_at(&source);
+        assert!(
+            items
+                .iter()
+                .any(|item| item["label"] == label
+                    && (detail.is_empty() || item["detail"] == detail)),
+            "{body}: {items:?}"
+        );
+    }
+    let items = complete_at(
+        r#"
+        component App inherits Window {
+            SceneView3D {
+                anchor := RigidBody3D {}
+                PhysicsJoint3D { first: "an|"; }
+            }
+            SceneView3D { another-view := RigidBody3D {} }
+        }
+    "#,
+    );
+    assert!(items.iter().any(|item| item["label"] == "anchor"));
+    assert!(!items.iter().any(|item| item["label"] == "another-view"));
+    let items = complete_at("component App inherits Window { Coll| }");
+    assert!(!items.iter().any(|item| item["label"] == "CollisionShape3D"));
 }

@@ -9,7 +9,9 @@ use xrack_runtime::scene3d::{
     MorphWeights, SceneObject,
 };
 
-use super::{MeshCache, append_floats, buffer, wireframe::RasterMode};
+use super::{
+    MeshCache, SceneUploads, UniformUploads, append_floats, buffer, wireframe::RasterMode,
+};
 
 pub(super) const SKIN_LAYOUT: Option<wgpu::VertexBufferLayout<'static>> = Some(
     wgpu::VertexBufferLayout {
@@ -117,10 +119,11 @@ impl DeformationLayouts {
 pub(super) fn shader_source(source: &str) -> wgpu::ShaderSource<'static> {
     wgpu::ShaderSource::Wgsl(
         format!(
-            "{}\n{}\n{}\n{}\n{}\n{}\n{source}",
+            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{source}",
             include_str!("skin.wgsl"),
             include_str!("morph.wgsl"),
             xrack_runtime::material_shader::TEXTURE_FOOTPRINT,
+            include_str!("material_color.wgsl"),
             include_str!("uv.wgsl"),
             include_str!("lod_coverage.wgsl"),
             include_str!("point_raster.wgsl"),
@@ -250,6 +253,7 @@ pub(super) struct DeformationBuffers {
     layouts: DeformationLayouts,
     palettes: VecDeque<(JointPalette, wgpu::Buffer)>,
     morphs: VecDeque<(([u32; 3], MorphWeights), wgpu::Buffer)>,
+    live_morphs: UniformUploads,
     bindings: VecDeque<(BindingKey, DeformationBinding)>,
     pub skin_uploads: u64,
     pub morph_uploads: u64,
@@ -261,10 +265,19 @@ impl DeformationBuffers {
             layouts,
             palettes: VecDeque::new(),
             morphs: VecDeque::new(),
+            live_morphs: UniformUploads::default(),
             bindings: VecDeque::new(),
             skin_uploads: 0,
             morph_uploads: 0,
         }
+    }
+
+    pub fn begin_frame(&mut self) {
+        self.live_morphs.next = 0;
+    }
+
+    pub fn discard_staged_morphs(&mut self) {
+        self.live_morphs = UniformUploads::default();
     }
 
     pub fn prepare(
@@ -272,6 +285,7 @@ impl DeformationBuffers {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         (meshes, raster): (&mut MeshCache, RasterMode),
+        uploads: Option<(&mut wgpu::CommandEncoder, &mut SceneUploads)>,
         objects: &[SceneObject],
         eligible: impl Fn(u32, &SceneObject) -> bool,
     ) -> Vec<Option<DeformationBinding>> {
@@ -287,6 +301,20 @@ impl DeformationBuffers {
         }) {
             return Vec::new();
         }
+        // An isolated animated mesh can keep the same bind group while its
+        // weights change. Shared poses continue to use the immutable cache.
+        let mut uploads = uploads.filter(|_| {
+            SceneUploads::supported(device)
+                && objects
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, object)| {
+                        object.morph_weights().is_some() && eligible(*index as u32, object)
+                    })
+                    .take(2)
+                    .count()
+                    == 1
+        });
         objects
             .iter()
             .enumerate()
@@ -306,7 +334,21 @@ impl DeformationBuffers {
                     let mesh = meshes.get_for_raster(device, queue, &object.mesh, raster);
                     let morph = mesh.morph.as_ref()?;
                     Some((
-                        self.morph_buffer(device, morph.table_layout, weights),
+                        if let Some((encoder, uploads)) = uploads.as_mut() {
+                            let bytes = morph_uniforms(morph.table_layout, weights);
+                            let (buffer, changed) = self.live_morphs.upload(
+                                device,
+                                encoder,
+                                uploads,
+                                "XRack live glTF morph weights",
+                                &bytes,
+                            );
+                            self.morph_uploads =
+                                self.morph_uploads.saturating_add(u64::from(changed));
+                            buffer
+                        } else {
+                            self.morph_buffer(device, morph.table_layout, weights)
+                        },
                         morph.entries.clone(),
                         morph.remap.clone(),
                     ))
@@ -416,14 +458,7 @@ impl DeformationBuffers {
             &mut self.morphs,
             (layout, weights.clone()),
             |(layout, weights)| {
-                let mut bytes = Vec::with_capacity(16 + MAX_MORPH_TARGETS * 4);
-                bytes.extend(
-                    [layout[0], layout[1], layout[2], 0]
-                        .into_iter()
-                        .flat_map(u32::to_ne_bytes),
-                );
-                append_floats(&mut bytes, weights.iter().copied());
-                bytes.resize(16 + MAX_MORPH_TARGETS * 4, 0);
+                let bytes = morph_uniforms(*layout, weights);
                 self.morph_uploads = self.morph_uploads.saturating_add(1);
                 buffer(
                     device,
@@ -434,6 +469,20 @@ impl DeformationBuffers {
             },
         )
     }
+}
+
+fn morph_uniforms(layout: [u32; 3], weights: &MorphWeights) -> [u8; 16 + MAX_MORPH_TARGETS * 4] {
+    let mut bytes = [0; 16 + MAX_MORPH_TARGETS * 4];
+    bytes[..12].copy_from_slice(layout.map(u32::to_ne_bytes).as_flattened());
+    for (word, weight) in bytes[16..]
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(weights.iter())
+    {
+        *word = weight.to_ne_bytes();
+    }
+    bytes
 }
 
 fn cached<K: PartialEq, V: Clone>(

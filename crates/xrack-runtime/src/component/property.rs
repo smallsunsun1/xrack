@@ -184,7 +184,6 @@ const SOURCE_INDEX_THRESHOLD: usize = 64;
 
 struct SourceIndex {
     slots: HashMap<*const DependencyNode, usize>,
-    observed: usize,
 }
 
 enum SourceLink {
@@ -197,26 +196,19 @@ enum SourceLink {
 struct DependencySources {
     nodes: Vec<Weak<DependencyNode>>,
     index: Option<Box<SourceIndex>>,
+    observed: usize,
 }
 
 impl DependencySources {
-    fn begin_evaluation(&mut self) -> Option<Vec<Weak<DependencyNode>>> {
-        if let Some(index) = &mut self.index {
-            index.observed = 0;
-            None
-        } else {
-            Some(std::mem::take(&mut self.nodes))
-        }
+    fn begin_evaluation(&mut self) {
+        self.observed = 0;
     }
 
     // Reconciliation keeps the inputs read in this evaluation in a prefix.
     // Retain existing reverse links for that prefix and discard the rest
     // once the evaluation ends.
     fn active_nodes(&self) -> &[Weak<DependencyNode>] {
-        &self.nodes[..self
-            .index
-            .as_ref()
-            .map_or(self.nodes.len(), |index| index.observed)]
+        &self.nodes[..self.observed]
     }
 
     fn observes(&self, source: *const DependencyNode) -> bool {
@@ -224,25 +216,27 @@ impl DependencySources {
             index
                 .slots
                 .get(&source)
-                .is_some_and(|slot| *slot < index.observed)
+                .is_some_and(|slot| *slot < self.observed)
         } else {
-            self.nodes.iter().any(|node| node.as_ptr() == source)
+            self.active_nodes()
+                .iter()
+                .any(|node| node.as_ptr() == source)
         }
     }
 
     fn observe(&mut self, node: &Rc<DependencyNode>) -> SourceLink {
         let address = Rc::as_ptr(node);
+        let next = self.observed;
+        if self
+            .nodes
+            .get(next)
+            .is_some_and(|source| source.as_ptr() == address)
+        {
+            // Stable bindings usually read their inputs in the same order.
+            self.observed += 1;
+            return SourceLink::Recorded;
+        }
         if let Some(index) = &mut self.index {
-            let next = index.observed;
-            if self
-                .nodes
-                .get(next)
-                .is_some_and(|source| source.as_ptr() == address)
-            {
-                // Stable bindings usually read their inputs in the same order.
-                index.observed += 1;
-                return SourceLink::Recorded;
-            }
             return match index.slots.entry(address) {
                 Entry::Occupied(mut entry) => {
                     let slot = *entry.get();
@@ -250,14 +244,14 @@ impl DependencySources {
                         *entry.get_mut() = next;
                         self.nodes.swap(slot, next);
                         index.slots.insert(self.nodes[slot].as_ptr(), slot);
-                        index.observed += 1;
+                        self.observed += 1;
                     }
                     SourceLink::Recorded
                 }
                 Entry::Vacant(entry) if next == self.nodes.len() => {
                     entry.insert(next);
                     self.nodes.push(Rc::downgrade(node));
-                    index.observed += 1;
+                    self.observed += 1;
                     SourceLink::Install
                 }
                 // A new input can signal a branch switch. Drop the unread
@@ -265,12 +259,23 @@ impl DependencySources {
                 Entry::Vacant(_) => SourceLink::DiscardUnread,
             };
         }
-        if self.nodes.iter().any(|source| source.as_ptr() == address) {
+        if let Some(slot) = self
+            .nodes
+            .iter()
+            .position(|source| source.as_ptr() == address)
+        {
+            if slot >= next {
+                self.nodes.swap(slot, next);
+                self.observed += 1;
+            }
             return SourceLink::Recorded;
         }
-        // The weak references keep addresses from being reused while they
-        // are present in the index.
+        // Keep the unread suffix available when a short binding moves to a
+        // new branch. Moving a single pointer keeps reads compact.
+        let last = self.nodes.len();
         self.nodes.push(Rc::downgrade(node));
+        self.nodes.swap(next, last);
+        self.observed += 1;
         if self.nodes.len() == SOURCE_INDEX_THRESHOLD {
             self.index = Some(Box::new(SourceIndex {
                 slots: self
@@ -279,26 +284,24 @@ impl DependencySources {
                     .enumerate()
                     .map(|(i, source)| (source.as_ptr(), i))
                     .collect(),
-                observed: self.nodes.len(),
             }));
         }
         SourceLink::Install
     }
 
     fn discard_unread(&mut self) -> Vec<Weak<DependencyNode>> {
-        let Some(index) = &mut self.index else {
-            return Vec::new();
-        };
-        if index.observed == self.nodes.len() {
+        if self.observed == self.nodes.len() {
             return Vec::new();
         }
-        let stale = self.nodes.split_off(index.observed);
-        if index.observed < SOURCE_INDEX_THRESHOLD {
-            self.index = None;
-            self.nodes.shrink_to_fit();
-        } else {
-            for source in &stale {
-                index.slots.remove(&source.as_ptr());
+        let stale = self.nodes.split_off(self.observed);
+        if let Some(index) = &mut self.index {
+            if self.observed < SOURCE_INDEX_THRESHOLD {
+                self.index = None;
+                self.nodes.shrink_to_fit();
+            } else {
+                for source in &stale {
+                    index.slots.remove(&source.as_ptr());
+                }
             }
         }
         stale
@@ -409,18 +412,13 @@ impl DependencyNode {
     }
 
     fn evaluate<T>(self: &Rc<Self>, binding: impl FnOnce() -> T) -> T {
-        let detached = self.sources.borrow_mut().begin_evaluation();
-        let reconcile = detached.is_none();
-        if let Some(detached) = detached {
-            self.unlink_sources(detached);
-        }
+        self.sources.borrow_mut().begin_evaluation();
         self.evaluating.set(true);
         self.dirty.set(false);
         let mut evaluation = Evaluation {
             node: self,
             previous: EVALUATING.with(|current| current.borrow_mut().binding.replace(self.clone())),
             completed: false,
-            reconcile,
         };
         let value = binding();
         evaluation.completed = true;
@@ -440,7 +438,6 @@ struct Evaluation<'a> {
     node: &'a DependencyNode,
     previous: Option<Rc<DependencyNode>>,
     completed: bool,
-    reconcile: bool,
 }
 
 impl Drop for Evaluation<'_> {
@@ -448,10 +445,8 @@ impl Drop for Evaluation<'_> {
         EVALUATING.with(|current| {
             current.borrow_mut().binding = self.previous.take();
         });
-        if self.reconcile {
-            let stale = self.node.sources.borrow_mut().discard_unread();
-            self.node.unlink_sources(stale);
-        }
+        let stale = self.node.sources.borrow_mut().discard_unread();
+        self.node.unlink_sources(stale);
         self.node.evaluating.set(false);
         if !self.completed && !self.node.dirty.replace(true) {
             self.node.notify();
@@ -498,6 +493,13 @@ impl ChangeSignal {
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct MountedItemId(u64);
+
+impl MountedItemId {
+    #[doc(hidden)]
+    pub fn raw(self) -> u64 {
+        self.0
+    }
+}
 
 #[doc(hidden)]
 #[derive(Clone, Debug)]
@@ -1173,78 +1175,82 @@ mod tests {
     }
 
     #[test]
-    fn large_bindings_reconcile_reordered_reads_and_ignore_unread_writes() {
-        let inputs = (0..256_i64)
-            .map(|value| {
-                let input = Property::default();
-                input.set(value);
-                input
-            })
-            .collect::<Vec<_>>();
-        let use_even = Property::default();
-        let change_after_read = Cell::new(false);
-        let result = Property::<i64>::default();
-        let evaluate = || {
-            if !use_even.get(|| false) {
-                return inputs.iter().map(|input| input.get(|| 0)).sum();
-            }
-            // This source participated in the previous evaluation only.
-            inputs[1].set(999);
-            (0..inputs.len())
-                .step_by(2)
-                .rev()
-                .map(|index| {
-                    let value = inputs[index].get(|| 0);
-                    if index == 0 && change_after_read.replace(false) {
-                        inputs[index].set(value + 1);
-                    }
-                    value
+    fn bindings_reconcile_reordered_reads_and_ignore_unread_writes() {
+        for count in [4_i64, 256] {
+            let inputs = (0..count)
+                .map(|value| {
+                    let input = Property::default();
+                    input.set(value);
+                    input
                 })
-                .sum()
-        };
-        assert_eq!(result.get(evaluate), (0..256_i64).sum::<i64>());
-        use_even.set(true);
-        let even: i64 = (0..256_i64).step_by(2).sum();
-        assert_eq!(result.get(evaluate), even);
-        assert!(!result.is_dirty());
-        inputs[1].set(500);
-        assert!(!result.is_dirty());
+                .collect::<Vec<_>>();
+            let use_even = Property::default();
+            let change_after_read = Cell::new(false);
+            let result = Property::<i64>::default();
+            let evaluate = || {
+                if !use_even.get(|| false) {
+                    return inputs.iter().map(|input| input.get(|| 0)).sum();
+                }
+                // This source participated in the previous evaluation only.
+                inputs[1].set(999);
+                (0..inputs.len())
+                    .step_by(2)
+                    .rev()
+                    .map(|index| {
+                        let value = inputs[index].get(|| 0);
+                        if index == 0 && change_after_read.replace(false) {
+                            inputs[index].set(value + 1);
+                        }
+                        value
+                    })
+                    .sum()
+            };
+            assert_eq!(result.get(evaluate), (0..count).sum::<i64>());
+            use_even.set(true);
+            let even: i64 = (0..count).step_by(2).sum();
+            assert_eq!(result.get(evaluate), even);
+            assert!(!result.is_dirty());
+            inputs[1].set(500);
+            assert!(!result.is_dirty());
 
-        inputs[2].set(22);
-        assert!(result.is_dirty());
-        change_after_read.set(true);
-        assert_eq!(result.get(evaluate), even + 20);
-        assert!(result.is_dirty());
-        assert_eq!(result.get(evaluate), even + 21);
-        assert!(!result.is_dirty());
+            inputs[2].set(22);
+            assert!(result.is_dirty());
+            change_after_read.set(true);
+            assert_eq!(result.get(evaluate), even + 20);
+            assert!(result.is_dirty());
+            assert_eq!(result.get(evaluate), even + 21);
+            assert!(!result.is_dirty());
+        }
     }
 
     #[test]
-    fn failed_indexed_evaluation_unlinks_inputs_that_were_not_read() {
-        let inputs = (0..128)
-            .map(|_| ChangeSignal::default())
-            .collect::<Vec<_>>();
-        let result = Property::<i64>::default();
-        assert_eq!(
-            result.get(|| {
-                for input in &inputs {
-                    input.track();
-                }
-                1
-            }),
-            1,
-        );
-        inputs[0].notify();
-        let rejected = result.try_get(|| {
-            inputs[0].track();
-            Err("interrupted binding")
-        });
-        assert_eq!(rejected, Err("interrupted binding"));
-        assert!(result.is_dirty());
-        assert!(inputs[0].has_observers());
-        assert!(!inputs[1].has_observers());
-        assert!(result.dependency.sources.borrow().index.is_none());
-        assert_eq!(result.get(|| 2), 2);
+    fn failed_evaluation_unlinks_inputs_that_were_not_read() {
+        for count in [4, 128] {
+            let inputs = (0..count)
+                .map(|_| ChangeSignal::default())
+                .collect::<Vec<_>>();
+            let result = Property::<i64>::default();
+            assert_eq!(
+                result.get(|| {
+                    for input in &inputs {
+                        input.track();
+                    }
+                    1
+                }),
+                1,
+            );
+            inputs[0].notify();
+            let rejected = result.try_get(|| {
+                inputs[0].track();
+                Err("interrupted binding")
+            });
+            assert_eq!(rejected, Err("interrupted binding"));
+            assert!(result.is_dirty());
+            assert!(inputs[0].has_observers());
+            assert!(!inputs[1].has_observers());
+            assert!(result.dependency.sources.borrow().index.is_none());
+            assert_eq!(result.get(|| 2), 2);
+        }
     }
 
     #[test]

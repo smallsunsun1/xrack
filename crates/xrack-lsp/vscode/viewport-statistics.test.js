@@ -36,3 +36,23 @@ test('displays viewport-bound assets with their allocation sizes', () => {
     assert.match(text, /Rgba8Unorm · 4 × 4 × 1 · 1 mip levels · 64 B · 2 bindings/);
     assert.match(text, /up to 128 mesh and 128 texture allocations/);
 });
+
+test('selection filters CPU and GPU views by path when viewport IDs repeat', () => {
+    const first = {
+        id: 'view', path: [0, 0], work: 'offscreen', outputSize: [128, 96],
+        cpuRecordMicros: 10, meshDraws: 1, meshVertices: 6,
+    };
+    const second = { ...first, path: [0, 1], outputSize: [200, 150] };
+    const report = {
+        frame: 2, views: [first, second], gpuTimingSupported: true,
+        gpu: { frame: 1, views: [
+            { ...first, gpuNanos: 21000, passes: [{ name: 'First pass', count: 1, gpuNanos: 21000 }] },
+            { ...second, gpuNanos: 32000, passes: [{ name: 'Second pass', count: 1, gpuNanos: 32000 }] },
+        ] },
+    };
+    const text = globalThis.formatViewportStatistics(report, [0, 1]);
+    assert.match(text, /Selected viewport/);
+    assert.match(text, /200 × 150 px/);
+    assert.match(text, /Second pass/);
+    assert.doesNotMatch(text, /128 × 96|First pass/);
+});

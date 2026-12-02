@@ -51,6 +51,12 @@ Window presentation commands update the preview component's window state inside 
 
 In the interpreter preview, open **Inspect** to see the rendered element tree and the component's public property declarations. Select an element to highlight its visible bounds. The tree shows which element has focus and which elements are disabled.
 
+In a 3D preview, turn on **3D Edit** and select a model in the image or a node in the **3D scene tree**. The tree groups nodes by viewport and shows cameras, lights, probes, and spatial panels. Selecting a declared node shows its properties and can navigate to its source, including an imported component. **Go to source** reveals the matching declaration. In the current file, edit explicit transform literals and choose **Apply to source** to update the unsaved editor buffer and redraw the preview. Expressions and inherited values stay read-only.
+
+Drag a visible X, Y, or Z handle to move the selected model in its parent's coordinate space. The handle and value follow the drag, and releasing applies a single undoable edit and redraws the scene. The preview pauses automatic frame updates while 3D Edit is enabled.
+
+For static mesh references, **Reveal asset** locates the file in Explorer. **Replace mesh…** opens a file picker and updates the selected record. Import options are retained. Inherited mesh references are overridden on the selected record.
+
 ## Source debugging
 
 Set a breakpoint on a statement in a `.xr` callback or function, then run **XRack: Debug Preview**. Interact with the preview to reach the breakpoint. Use **Step Over**, **Step Into**, and **Step Out** in the VS Code debug toolbar. The **Call Stack** links to XR source, and **Variables** shows locals and cached properties for the innermost call. Restart the debug session after editing the source.

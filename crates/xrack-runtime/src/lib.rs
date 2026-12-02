@@ -2,10 +2,10 @@
 
 /// Compatibility level expected by the Rust code emitted by xrackc.
 #[doc(hidden)]
-pub const CODEGEN_ABI_VERSION: u32 = 83;
+pub const CODEGEN_ABI_VERSION: u32 = 93;
 
 #[doc(hidden)]
-pub use xrack_syntax::builtins::{CAPTURE_TEXTURE_PREFIX, NATIVE_TEXTURE_PREFIX};
+pub use xrack_syntax::builtins::{CAPTURE_TEXTURE_PREFIX, NATIVE_TEXTURE_PREFIX, SHADER_EFFECT_TEXTURE_LIMIT};
 
 mod component;
 mod controls;
@@ -14,7 +14,27 @@ mod host;
 mod input;
 mod scene;
 #[doc(hidden)]
+#[cfg(not(target_arch = "wasm32"))]
+pub use scene::canvas::canvas_image_file_path;
+#[doc(hidden)]
+pub use scene::canvas::canvas_text_single_line;
+#[doc(hidden)]
+pub use scene::canvas::canvas_drawing_start;
+#[doc(hidden)]
+pub use scene::canvas::canvas_viewport_override;
+#[doc(hidden)]
+pub use scene::canvas::{canvas_frame_timestamp_millis, canvas_next_frame_handle};
+#[doc(hidden)]
+pub use scene::canvas::{
+    CanvasCommandData, CanvasExportTarget, CanvasFrameRegistration, CanvasFrameResult, CanvasImageRequest, CanvasPaintData,
+    CanvasPixelCoordinates, CanvasPixelScope, CanvasRenderStrategy, CanvasSnapshotSource, CanvasTextProvider, CanvasTextScope,
+    append_canvas_commands, canvas_export, canvas_image_data, canvas_image_url, canvas_put_image_region, canvas_read_pixels, canvas_read_viewport_pixels, canvas_source_directory, canvas_text_outline, canvas_text_outline_with_small_caps, canvas_text_outline_styled, canvas_text_width, canvas_text_width_with_small_caps, canvas_text_width_styled, canvas_viewport_size,
+};
+pub use scene::canvas_path::{canvas_arc, canvas_path_contains, canvas_path_last_point, canvas_tangent_arc, canvas_transform_path};
+#[doc(hidden)]
 pub mod scene3d;
+#[doc(hidden)]
+pub mod shader_uniforms;
 mod views;
 
 use component::{
@@ -170,6 +190,8 @@ pub use image_animation::{ImageAnimation, ImageAnimationFrame};
 #[doc(hidden)]
 pub use image_animation::{ImagePlaybackQueue, ImagePlaybackRegistration, ImagePlaybackSlot};
 pub use image_asset::{ImageAsset, ImageIdentity, ImagePixels, LoadedAnimation, LoadedImage};
+#[doc(hidden)]
+pub use image_asset::WeakLoadedImage;
 pub use input_mask::{InputMask, MaskDelete, MaskEdit};
 pub use input_pattern::InputValidity;
 #[doc(hidden)]
@@ -1219,6 +1241,8 @@ pub enum SceneToneMap {
 pub enum ImageFormat {
     Png,
     Svg,
+    /// Tightly packed row-major RGBA8, with straight alpha.
+    Rgba8,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1661,6 +1685,43 @@ pub enum Brush {
     },
 }
 
+impl Brush {
+    /// A Canvas gradient whose default colors are supplied until its first stop is set.
+    #[doc(hidden)]
+    pub fn canvas_gradient() -> Self {
+        Self::Linear {
+            angle_degrees: 0.0,
+            stops: Arc::from([]),
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn with_canvas_stop(self, offset: f64, color: Color) -> Self {
+        if !(0.0..=1.0).contains(&offset) {
+            return self;
+        }
+        let stops_with_replacement = |stops: &[GradientStop]| -> Arc<[GradientStop]> {
+            let start = stops.partition_point(|stop| stop.offset < offset);
+            let end = stops.partition_point(|stop| stop.offset <= offset);
+            let mut updated = Vec::with_capacity(stops.len() - (end - start) + 1);
+            updated.extend_from_slice(&stops[..start]);
+            updated.push(GradientStop { offset, color });
+            updated.extend_from_slice(&stops[end..]);
+            updated.into()
+        };
+        match self {
+            Self::Linear { angle_degrees, stops } => Self::Linear {
+                angle_degrees,
+                stops: stops_with_replacement(&stops),
+            },
+            Self::Radial { stops } => Self::Radial {
+                stops: stops_with_replacement(&stops),
+            },
+            Self::Solid(_) => self,
+        }
+    }
+}
+
 impl Default for Brush {
     fn default() -> Self {
         Self::Solid(Color::default())
@@ -1736,6 +1797,12 @@ pub enum Value {
     SceneObjects(Arc<scene3d::SceneModel>),
     #[doc(hidden)]
     SceneLights(Arc<scene3d::SceneLightModel>),
+    #[doc(hidden)]
+    SpatialMaterial(Option<Arc<scene3d::SceneMaterial>>),
+    #[doc(hidden)]
+    SpatialGeometry(Option<scene3d::SpatialGeometry>),
+    #[doc(hidden)]
+    SpatialMaterialSlots(Arc<[scene3d::SceneMaterialBinding]>),
     SceneEnvironment(Option<Arc<scene3d::EnvironmentProbe>>),
     #[doc(hidden)]
     SceneCubemap(Option<Arc<scene3d::CubeTexture3D>>),
@@ -1785,6 +1852,10 @@ pub enum Value {
     Percent(Percent),
     Color(Color),
     Brush(Brush),
+    #[doc(hidden)]
+    CanvasPaint(Box<CanvasPaintData>),
+    #[doc(hidden)]
+    CanvasDashPattern(Box<[f32]>),
     Image(Image),
     ImageAsset(ImageAsset),
     LogLevel(LogLevel),
@@ -1998,7 +2069,7 @@ pub struct Node(Rc<NodeStorage>);
 struct NodeStorage {
     data: NodeData,
     frozen: bool,
-    scene_features: OnceCell<u16>,
+    scene_features: OnceCell<u32>,
     stacking_order: OnceCell<f64>,
     visibility: OnceCell<bool>,
     opacity: OnceCell<f32>,
@@ -2008,6 +2079,7 @@ struct NodeStorage {
 
 /// A storage identity for caches that should not keep a scene node alive.
 #[doc(hidden)]
+#[derive(Clone)]
 pub struct SharedNodeIdentity(std::rc::Weak<NodeStorage>);
 
 impl PartialEq for SharedNodeIdentity {
@@ -2051,6 +2123,8 @@ pub enum SceneFeature {
     CustomItem = 16384,
     ScaleRotateGesture = 1024,
     MountedItem = 32768,
+    CanvasFrame = 65536,
+    SpatialPhysics = 131072,
 }
 
 /// Scene data shared by clones of a node. Mutating a node detaches its data.
@@ -2060,6 +2134,7 @@ pub struct NodeData {
     pub kind: ItemKind,
     #[doc(hidden)]
     pub application_window: bool,
+    repeat_group: bool,
     pub id: Option<&'static str>,
     owned_id: Option<Arc<str>>,
     pub properties: BTreeMap<&'static str, Value>,
@@ -2081,6 +2156,7 @@ pub struct NodeData {
 #[doc(hidden)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NodeMetadata {
+    spatial_physics: Option<Rc<scene3d::SpatialPhysicsPlan>>,
     #[doc(hidden)]
     pub fonts: Option<&'static EmbeddedFonts>,
     #[doc(hidden)]
@@ -2166,6 +2242,7 @@ pub struct NodeMetadata {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct WindowRegistrations {
     pub timers: Vec<TimerRegistration>,
+    pub canvas: Option<CanvasFrameRegistration>,
     pub image_playback: Option<Rc<ImagePlaybackRegistration>>,
     pub media: Option<MediaRegistration>,
     pub sound_effects: Vec<MediaRegistration>,
@@ -2175,6 +2252,7 @@ pub struct WindowRegistrations {
 impl WindowRegistrations {
     fn is_empty(&self) -> bool {
         self.timers.is_empty()
+            && self.canvas.is_none()
             && self.image_playback.is_none()
             && self.media.is_none()
             && self.sound_effects.is_empty()
@@ -2324,6 +2402,7 @@ impl NodeData {
             children: _,
             id: _,
             kind: _,
+            repeat_group: _,
             loaded_path: _,
             media_frame: _,
             owned_id: _,
@@ -2337,6 +2416,7 @@ impl NodeData {
         } = self;
         self.kind == other.kind
             && self.application_window == other.application_window
+            && self.repeat_group == other.repeat_group
             && self.id == other.id
             && self.owned_id == other.owned_id
             && self.row_key == other.row_key
@@ -2387,6 +2467,7 @@ pub fn supports_untyped_dispatch(kind: ItemKind, event: &str) -> bool {
     !matches!(
         event,
         "check-state-changed"
+            | "canvas-frame-result"
             | "close-requested"
             | "editing-finished"
             | "pointer-event"
@@ -2534,6 +2615,7 @@ impl Node {
         let data = NodeData {
             kind: kind.into(),
             application_window: false,
+            repeat_group: false,
             id,
             owned_id: None,
             properties: BTreeMap::new(),
@@ -2652,7 +2734,7 @@ impl Node {
 
     #[doc(hidden)]
     pub fn contains_scene_feature(&self, feature: SceneFeature) -> bool {
-        self.scene_features() & feature as u16 != 0
+        self.scene_features() & feature as u32 != 0
     }
 
     /// Dynamic branches can be cheap to visit directly. Avoid
@@ -2662,7 +2744,7 @@ impl Node {
         self.has_shared_storage() && !self.contains_scene_feature(feature)
     }
 
-    fn scene_features(&self) -> u16 {
+    fn scene_features(&self) -> u32 {
         // A clone retains the same snapshot even for non-frozen nodes.
         // data_mut clears these bits on each edited path.
         *self
@@ -2689,35 +2771,38 @@ impl Node {
         (model, textures)
     }
 
-    fn collect_scene_features(&self) -> u16 {
+    fn collect_scene_features(&self) -> u32 {
         use SceneFeature::*;
 
         let mut features = 0;
         if self.mounted_item.is_some() {
-            features |= MountedItem as u16;
+            features |= MountedItem as u32;
         }
         if self.scene_texture_source().is_some() {
-            features |= SceneTextureSource as u16;
+            features |= SceneTextureSource as u32;
         }
-        if self.image_texture_input().is_some() {
-            features |= SceneImageTexture as u16;
+        if self.sampled_texture_inputs().next().is_some() {
+            features |= SceneImageTexture as u32;
         }
         if self.scale_rotate_handle.is_some() {
-            features |= ScaleRotateGesture as u16;
+            features |= ScaleRotateGesture as u32;
         }
         if self.kind == ItemKind::SceneView3D {
-            features |= SceneViewport as u16;
+            features |= SceneViewport as u32;
+        }
+        if self.spatial_physics.is_some() {
+            features |= SpatialPhysics as u32;
         }
         if self.kind == ItemKind::CustomItem {
-            features |= CustomItem as u16;
+            features |= CustomItem as u32;
         }
         if self.properties.contains_key("preload-model")
             || self.properties.contains_key("preload-textures")
         {
-            features |= ScenePreload as u16;
+            features |= ScenePreload as u32;
         }
         if self.list.is_some() {
-            features |= VirtualList as u16 | ListPreparation as u16;
+            features |= VirtualList as u32 | ListPreparation as u32;
         }
         if let Some((_, page)) = self
             .swipe_preview
@@ -2725,32 +2810,40 @@ impl Node {
             .and_then(|preview| preview.page.as_ref())
         {
             // Only virtual-list preparation visits the separate swipe scene.
-            features |= ListPreparation as u16 | (page.scene_features() & VirtualList as u16);
+            features |= ListPreparation as u32 | (page.scene_features() & VirtualList as u32);
         }
         if is_font_family_choice(self) {
-            features |= FontFamilyChoice as u16;
+            features |= FontFamilyChoice as u32;
         }
         if is_window_overlay(self.kind) {
-            features |= WindowOverlay as u16;
+            features |= WindowOverlay as u32;
         }
         if self.attached_viewport.is_some() {
-            features |= AttachedScrollBar as u16 | ScrollEndpoint as u16;
+            features |= AttachedScrollBar as u32 | ScrollEndpoint as u32;
         }
         if self.viewport.is_some() {
-            features |= ScrollEndpoint as u16;
+            features |= ScrollEndpoint as u32;
         }
         if self.button_press_handle.is_some() || self.window_registrations.is_some() {
-            features |= WindowEffects as u16;
+            features |= WindowEffects as u32;
+        }
+        if self
+            .window_registrations
+            .as_ref()
+            .and_then(|source| source.0.upgrade())
+            .is_some_and(|registrations| registrations.canvas.is_some())
+        {
+            features |= CanvasFrame as u32;
         }
         if self.viewport.is_some()
             || self.range_position_handle.is_some()
             || self.geometry_target.is_some()
             || self.instance_geometry_target.is_some()
         {
-            features |= GeometryObservation as u16;
+            features |= GeometryObservation as u32;
         }
         if matches!(self.kind, ItemKind::StackView | ItemKind::SwipeView) {
-            features |= PageTransition as u16;
+            features |= PageTransition as u32;
         }
         self.children.iter().fold(features, |features, child| {
             features | child.scene_features()
@@ -2789,6 +2882,18 @@ impl Node {
         node.clipped_layout_group.take();
         node.height_independent_metrics.take();
         &mut node.data
+    }
+
+    /// Whether an automatic repeat can contribute its children to a parent layout.
+    #[doc(hidden)]
+    pub fn is_layout_repeat_group(&self) -> bool {
+        self.repeat_group && self.kind == ItemKind::VerticalLayout
+    }
+
+    /// The compiler's scene wrapper for a repeat, sharing stacking with siblings.
+    #[doc(hidden)]
+    pub fn is_repeat_group(&self) -> bool {
+        self.repeat_group
     }
 
     #[doc(hidden)]
@@ -3246,6 +3351,16 @@ impl Node {
             }
             "source" if is_image => !ignore_image_source,
             "text" => !ignore_text(),
+            // Built-in range graphics use the current node at paint time.
+            // Custom handles and fills instead have layout positions.
+            "value" | "progress"
+                if self.children.is_empty()
+                    && other.children.is_empty()
+                    && matches!((self.kind, name),
+                        (ItemKind::Slider, "value") | (ItemKind::ProgressIndicator, "progress")) =>
+            {
+                false
+            }
             "render-mode" if self.kind == ItemKind::SceneView3D => false,
             "texture-source"
                 if self.boolean("texture-only", false) || other.boolean("texture-only", false) =>
@@ -3314,7 +3429,9 @@ impl Node {
         self.shares_storage_with(other)
             || self.same_structure_and_state(other)
                 && self.media_frame == other.media_frame
-                && self.properties == other.properties
+                && (self.properties == other.properties
+                    || self.properties.contains_key("__canvas-version")
+                        && self.same_own_paint_where(other, |name| !matches!(name, "__canvas-model" | "__canvas-version")))
     }
 
     /// Compare this node's paint inputs after the renderer has resolved its position.
@@ -3589,6 +3706,9 @@ impl Node {
             let slot = owner.window.get_or_init(Box::default);
             let mut current = slot.borrow_mut();
             if current.as_deref() != Some(&registrations) {
+                if let (Some(next), Some(before)) = (&registrations.canvas, current.as_ref().and_then(|prev| prev.canvas.as_ref())) {
+                    next.retain_progress(before);
+                }
                 *current = Some(Rc::new(registrations));
             }
             current
@@ -3763,18 +3883,36 @@ impl Node {
     #[doc(hidden)]
     pub fn image_texture_input(&self) -> Option<&str> {
         if self.kind == ItemKind::Image {
-            self.text("texture-input").filter(|name| !name.is_empty())
+            self.sampled_texture_inputs().next()
         } else {
             None
         }
     }
 
+    #[doc(hidden)]
+    pub fn sampled_texture_slots(&self) -> impl Iterator<Item = &str> {
+        let (textures, single) = match self.kind {
+            ItemKind::CustomRender => (self.strings("texture-inputs"), self.text("texture-input")),
+            ItemKind::Image => (&[][..], self.text("texture-input")),
+            _ => (&[][..], None),
+        };
+        textures.iter().map(String::as_str).chain(single.filter(|_| textures.is_empty()))
+    }
+
+    #[doc(hidden)]
+    pub fn sampled_texture_inputs(&self) -> impl Iterator<Item = &str> {
+        self.sampled_texture_slots()
+            .take(xrack_syntax::builtins::SHADER_EFFECT_TEXTURE_LIMIT)
+            .filter(|name| !name.is_empty())
+    }
+
     /// Keep this named source in its texture instead of the 2D window.
     #[doc(hidden)]
     pub fn scene_texture_only(&self) -> bool {
-        matches!(self.kind, ItemKind::Rectangle | ItemKind::SceneView3D)
-            && self.boolean("texture-only", false)
-            && self.scene_texture_source().is_some()
+        self.kind.is_spatial()
+            || matches!(self.kind, ItemKind::Rectangle | ItemKind::SceneView3D)
+                && self.boolean("texture-only", false)
+                && self.scene_texture_source().is_some()
     }
 
     pub fn boolean(&self, name: &str, default: bool) -> bool {
@@ -4833,6 +4971,32 @@ mod node_storage_tests {
         for feature in features {
             assert!(!edited.contains_scene_feature(feature));
         }
+    }
+
+    #[test]
+    fn canvas_feature_follows_registrations_across_scene_snapshots() {
+        let mounts = ItemMounts::default();
+        let mut window = Node::new("Window", None);
+        let mut button = Node::new("Button", None);
+        button.set_button_press_handle(Some(ButtonPressHandle::animated()));
+        let mut canvas = Node::new("Rectangle", None);
+        canvas.set_item_mount(&mounts, "canvas");
+        window.children.extend([button, canvas]);
+        assert!(window.contains_scene_feature(SceneFeature::WindowEffects));
+        assert!(!window.contains_scene_feature(SceneFeature::CanvasFrame));
+
+        let mut registered = window.clone();
+        let canvas = &mut registered.children[1];
+        canvas.set_window_registrations(WindowRegistrations {
+            canvas: CanvasFrameRegistration::new(canvas, |_| true),
+            ..WindowRegistrations::default()
+        });
+        assert!(registered.contains_scene_feature(SceneFeature::CanvasFrame));
+        assert!(!window.contains_scene_feature(SceneFeature::CanvasFrame));
+
+        registered.children[1].set_window_registrations(WindowRegistrations::default());
+        assert!(registered.contains_scene_feature(SceneFeature::WindowEffects));
+        assert!(!registered.contains_scene_feature(SceneFeature::CanvasFrame));
     }
 
     #[test]

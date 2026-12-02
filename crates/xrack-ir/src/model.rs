@@ -31,6 +31,8 @@ pub struct Property {
     pub init: Expr,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub alias: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub composed_body: bool,
     pub span: Span,
 }
 
@@ -48,6 +50,8 @@ pub struct Callback {
     pub alias: Option<CallbackRef>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub has_handler: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub composed_body: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

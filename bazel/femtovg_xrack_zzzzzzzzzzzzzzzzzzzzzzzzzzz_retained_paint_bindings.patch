@@ -1,0 +1,183 @@
+--- a/src/renderer/wgpu.rs
++++ b/src/renderer/wgpu.rs
+@@ -868,6 +868,7 @@
+     spatial_layer: Option<SpatialLayer>,
+     uniform_buffer: wgpu::Buffer,
+     uniform_stride: u64,
++    retained_paint_groups: FnvHashMap<PaintBindingsKey, CachedPaintGroup>,
+     vertex_buffer: wgpu::Buffer,
+     mesh_palette_supported: bool,
+     fan_indices: FanIndices,
+@@ -1228,6 +1229,7 @@
+ 
+             uniform_buffer,
+             uniform_stride,
++            retained_paint_groups: FnvHashMap::default(),
+             vertex_buffer,
+             mesh_palette_supported,
+             fan_indices: FanIndices::default(),
+@@ -1777,10 +1779,14 @@
+ 
+         // The bind groups recorded below hold this buffer, so it cannot grow mid-frame.
+         let needed_slots = commands.len() as u64 * UNIFORM_SLOTS_PER_COMMAND;
++        let uniform_bytes = needed_slots * self.uniform_stride;
++        if uniform_bytes > self.uniform_buffer.size() {
++            self.retained_paint_groups.clear();
++        }
+         grow_buffer(
+             &self.device,
+             &mut self.uniform_buffer,
+-            needed_slots * self.uniform_stride,
++            uniform_bytes,
+             UNIFORM_BUFFER_LABEL,
+             UNIFORM_BUFFER_USAGE,
+         );
+@@ -1924,6 +1930,8 @@
+             self.uniform_buffer.clone(),
+             self.shared.clone(),
+             pipeline_epoch,
++            std::mem::take(&mut self.retained_paint_groups),
++            self.flush_count,
+         );
+ 
+         let mut current_render_target = RenderTarget::Screen;
+@@ -2145,6 +2153,9 @@
+         self.last_frame_slices = slices;
+ 
+         self.viewport_bind_groups.evict(self.flush_count);
++        self.retained_paint_groups = pipeline_and_bindgroup_mapper.retained_paint_groups;
++        self.retained_paint_groups
++            .retain(|_, group| self.flush_count.saturating_sub(group.last_used) <= 3);
+         evict_least_recently_used(
+             &mut self.shared.pipelines.borrow_mut(),
+             pipeline_epoch,
+@@ -2356,6 +2367,11 @@
+     fn delete_image(&mut self, image: Self::Image, _image_id: crate::ImageId) {
+         if let Texture::Internal(texture) = &image.texture {
+             self.stencil_buffer_for_textures.remove(texture);
++            if self.flush_count.saturating_sub(image.flushes_at_alloc) >= 2 {
++                self.retained_paint_groups.retain(|resources, _| {
++                    resources.textures.iter().flatten().all(|(bound, _)| bound != texture)
++                });
++            }
+         }
+         drop(image);
+     }
+@@ -4058,7 +4074,55 @@
+     clip_mask: Option<ImageId>,
+ }
+ 
++const RETAINED_PAINT_GROUP_LIMIT: usize = 64;
++
++#[derive(Debug, Hash, PartialEq, Eq)]
++struct PaintBindingsKey {
++    // Actual resources, since a store-local image ID can be reused for a
++    // different allocation or refer to a different store on a later flush.
++    textures: [Option<(wgpu::Texture, crate::ImageFlags)>; 3],
++    mask_layout: bool,
++}
++
++#[derive(Debug)]
++struct CachedPaintGroup {
++    group: wgpu::BindGroup,
++    last_used: u64,
++}
++
+ impl BindGroupState {
++    fn retained_key(&self, images: &ImageStore<Image>, frame: u64) -> Option<PaintBindingsKey> {
++        let MainTexture::Image(image) = self.image else {
++            return None;
++        };
++        let source = |id| {
++            let Some(id) = id else {
++                return Some(None);
++            };
++            let image = images.get(id)?;
++            // Cache only allocations that have survived a previous flush.
++            // A one-shot render target should not keep a GPU allocation alive.
++            if frame.saturating_sub(image.flushes_at_alloc) < 2 {
++                return None;
++            }
++            match &image.texture {
++                Texture::Internal(texture) => Some(Some((
++                    texture.clone(),
++                    image.info.flags() & SAMPLER_FLAGS,
++                ))),
++                Texture::External(_) => None,
++            }
++        };
++        Some(PaintBindingsKey {
++            textures: [
++                source(image)?,
++                source(self.glyph_texture.image_id())?,
++                source(self.clip_mask)?,
++            ],
++            mask_layout: self.clip_mask.is_some(),
++        })
++    }
++
+     fn materialize(
+         &self,
+         device: &wgpu::Device,
+@@ -4947,6 +5011,8 @@
+     /// each is made once a flush, not at every change. The images and the
+     /// uniform buffer they hold do not change within a flush.
+     bind_groups: FnvHashMap<BindGroupState, wgpu::BindGroup>,
++    retained_paint_groups: FnvHashMap<PaintBindingsKey, CachedPaintGroup>,
++    flush_count: u64,
+     shared: Rc<SharedGpuResources>,
+     pipeline_epoch: u64,
+ }
+@@ -4957,6 +5023,8 @@
+         uniform_buffer: wgpu::Buffer,
+         shared: Rc<SharedGpuResources>,
+         pipeline_epoch: u64,
++        retained_paint_groups: FnvHashMap<PaintBindingsKey, CachedPaintGroup>,
++        flush_count: u64,
+     ) -> Self {
+         Self {
+             device,
+@@ -4966,6 +5034,8 @@
+             current_bind_group_state: None,
+             current_bind_group: None,
+             bind_groups: FnvHashMap::default(),
++            retained_paint_groups,
++            flush_count,
+             shared,
+             pipeline_epoch,
+         }
+@@ -5101,14 +5171,32 @@
+             let bind_group_changed = self.current_bind_group_state.as_ref() != Some(&bind_group_state);
+             if bind_group_changed {
+                 let bind_group = self.bind_groups.entry(bind_group_state.clone()).or_insert_with(|| {
+-                    bind_group_state.materialize(
++                    let create = || bind_group_state.materialize(
+                         &self.device,
+                         images,
+                         &self.shared.draw_layouts[usize::from(bind_group_state.clip_mask.is_some())].bind_group,
+                         &self.shared.empty_texture_view,
+                         &self.shared.sampler_cache,
+                         &self.uniform_buffer,
+-                    )
++                    );
++                    let Some(key) = bind_group_state.retained_key(images, self.flush_count) else {
++                        return create();
++                    };
++                    if let Some(entry) = self.retained_paint_groups.get_mut(&key) {
++                        entry.last_used = self.flush_count;
++                        return entry.group.clone();
++                    }
++                    let group = create();
++                    if self.retained_paint_groups.len() < RETAINED_PAINT_GROUP_LIMIT {
++                        self.retained_paint_groups.insert(
++                            key,
++                            CachedPaintGroup {
++                                group: group.clone(),
++                                last_used: self.flush_count,
++                            },
++                        );
++                    }
++                    group
+                 });
+                 self.current_bind_group = Some(bind_group.clone());
+                 self.current_bind_group_state = Some(bind_group_state);

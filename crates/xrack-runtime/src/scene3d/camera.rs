@@ -696,6 +696,41 @@ impl SceneCamera {
         self.scene_ray(point)?.item_texture(&model.geometry(self))
     }
 
+    /// Find the closest visible planar item and return its logical-pixel coordinates.
+    #[doc(hidden)]
+    pub fn pick_spatial_item(
+        &self,
+        model: &SceneModel,
+        point: Point2D,
+        panels: impl Iterator<Item = ([[f32; 3]; 3], [f32; 2])>,
+    ) -> Option<(usize, [f32; 2])> {
+        let ray = self.scene_ray(point)?;
+        let geometry = model.geometry(self);
+        let mut limit = ray
+            .nearest_matching(&geometry, &super::RayRows::All, true, |object, max| {
+                object.spatial_occluder(ray.ray, ray.min, max)
+            })
+            .map_or(ray.max, |(_, surface)| surface.distance);
+        let mut result = None;
+        for (index, (axes, size)) in panels.enumerate() {
+            let [origin, right, down] = axes.map(Vector3::from);
+            let normal = right.cross(&down);
+            let distance = (origin - ray.ray.origin).dot(&normal) / ray.ray.direction.dot(&normal);
+            if !distance.is_finite() || distance < ray.min || distance > limit {
+                continue;
+            }
+            let delta = ray.ray.origin + ray.ray.direction * distance - origin;
+            let normal_length = normal.norm_squared();
+            let x = delta.cross(&down).dot(&normal) / normal_length;
+            let y = right.cross(&delta).dot(&normal) / normal_length;
+            if (0.0..size[0]).contains(&x) && (0.0..size[1]).contains(&y) {
+                limit = distance;
+                result = Some((index, [x, y]));
+            }
+        }
+        result
+    }
+
     /// A cube face follows the GPU's cubemap orientation. It reverses raster winding.
     #[doc(hidden)]
     pub fn reflection_face(origin: [f32; 3], face: usize, layers: u64) -> Option<Self> {
@@ -1868,6 +1903,101 @@ pub fn hit_camera(
                 ray.first(&model.geometry(&camera), &RayRows::All)
             })
         })
+}
+
+/// Screen-space derivative of a local translation. A delta of `t` projects
+/// to `t * screen_delta / (1 + t * perspective)`.
+#[doc(hidden)]
+pub struct SceneTranslationAxis {
+    pub screen_delta: [f64; 2],
+    pub perspective: f64,
+}
+
+#[doc(hidden)]
+pub struct SceneTranslationGizmo {
+    pub origin: Point2D,
+    pub axes: [SceneTranslationAxis; 3],
+    pub scale_axes: [SceneTranslationAxis; 3],
+    pub local_limit: f64,
+}
+
+/// Pick in a laid-out viewport, including views without geometry observers.
+#[doc(hidden)]
+pub fn inspect_scene_view(
+    node: &Node,
+    viewport: [f64; 2],
+    point: Point2D,
+    select_parent: bool,
+) -> (Hit3D, Option<String>, Option<SceneTranslationGizmo>) {
+    let query = inspect_view_query(node, viewport);
+    let hit = query.hit(point);
+    let parent = (select_parent && hit.valid && hit.instance_index < 0)
+        .then(|| {
+            let (name, _) = hit.object_id.rsplit_once('/')?;
+            let row = query.model.as_ref()?.named_row(name)?;
+            Some((name.to_owned(), row))
+        })
+        .flatten();
+    let row = parent.as_ref().map_or(hit.row_index, |(_, row)| *row);
+    let gizmo = (hit.valid && hit.instance_index < 0)
+        .then(|| translation_gizmo(&query, row))
+        .flatten();
+    (hit, parent.map(|(name, _)| name), gizmo)
+}
+
+fn inspect_view_query(node: &Node, viewport: [f64; 2]) -> SceneViewQuery {
+    node.geometry_handle()
+        .map(|handle| handle.scene_view())
+        .filter(|query| query.model.is_some())
+        .unwrap_or_else(|| SceneViewQuery::for_view(node, viewport))
+}
+
+/// Reuse the same projection and local axes for a row selected without a ray hit.
+#[doc(hidden)]
+pub fn inspect_scene_transform(
+    node: &Node,
+    viewport: [f64; 2],
+    row: u32,
+) -> Option<SceneTranslationGizmo> {
+    translation_gizmo(&inspect_view_query(node, viewport), i64::from(row))
+}
+
+fn translation_gizmo(query: &SceneViewQuery, row: i64) -> Option<SceneTranslationGizmo> {
+    let camera = query.camera.as_ref()?;
+    let (origin, basis, local) = query.model.as_ref()?.translation_frame(row)?;
+    let point = Point3D::new(
+        f64::from(origin.x),
+        f64::from(origin.y),
+        f64::from(origin.z),
+    );
+    let projected = query.project(point);
+    if !projected.inside {
+        return None;
+    }
+    let [x, y, _, w] = camera.clip_position(origin.into()).map(f64::from);
+    if w <= 0.0 {
+        return None;
+    }
+    let [_, _, width, height] = camera.content_rect();
+    let [clip_x, clip_y, _, clip_w] = camera.clip_rows().map(|row| row.map(f64::from));
+    let project_axis = |delta: Vector3<f32>| {
+        let delta = delta.cast::<f64>();
+        let derivative = |[a, b, c, _]: [f64; 4]| a * delta.x + b * delta.y + c * delta.z;
+        let perspective = derivative(clip_w) / w;
+        SceneTranslationAxis {
+            screen_delta: [
+                (derivative(clip_x) / w - x / w * perspective) * width * 0.5,
+                (derivative(clip_y) / w - y / w * perspective) * -height * 0.5,
+            ],
+            perspective,
+        }
+    };
+    Some(SceneTranslationGizmo {
+        origin: projected.point,
+        axes: std::array::from_fn(|axis| project_axis(basis.column(axis).into_owned())),
+        scale_axes: std::array::from_fn(|axis| project_axis(local.column(axis).into_owned())),
+        local_limit: f64::from(super::hierarchy::MAX_AUTHORED_POSITION),
+    })
 }
 
 fn pick_rect_rows(

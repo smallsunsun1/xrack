@@ -57,7 +57,7 @@ cargo package --locked -p xrack-syntax -p xrack-runtime -p xrack-assets \
 
 这条命令和 CI 使用同一组 crate。Cargo 在同一批次打包并验证它们，以当前检出中的 `xrack-syntax` 验证运行时。Cargo 版桌面宿主使用上游 AccessKit，Bazel 版带有 macOS 三态复选框无障碍值修补。
 
-发布版 `xrack-renderer-femtovg` 通过精确版本依赖取得同版本的 `xrack-femtovg`。打包工具从 `Cargo.lock` 校验 FemtoVG 上游源码，在暂存区应用与 Bazel 相同的补丁。应用继续通过 `xrack` 使用渲染器，使用底层 FemtoVG 类型时从 `xrack::renderer::femtovg` 导入。
+Bazel 和 Cargo 使用 `Cargo.lock` 锁定的上游 FemtoVG。应用通过 `xrack` 使用渲染器，可从 `xrack::renderer::femtovg` 导入底层类型。已发布的 0.11.0 使用内含补丁的 `xrack-femtovg`，历史标签补发时仍按该标签的配置打包。
 
 手动运行 [Release XRack](../.github/workflows/release-crates.yml) 并输入 workspace 版本号，可以预检运行时包。正式发布时，给 `main` 上已合并的提交推送与 workspace 版本一致的 tag。发布流程跑各平台 CI，并从五份 Bazel 归档生成宿主编译器包、目标平台 MLIR 包和解析器包。发布依次上传运行时和语法基础包、补丁版 FemtoVG 和渲染器、Bazel 产物对应的包，以及 `xrack-interpreter`、`xrack` 和 `xrack-build` 等上层包。GitHub Release 提供归档及校验文件。
 

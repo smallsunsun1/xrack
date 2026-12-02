@@ -58,6 +58,8 @@ export component BoxDemo inherits Window {
 
 ## 按功能找示例
 
+如果数据是柱状、散点或高度网格，可以使用 [3D 图表](controls.md#3d-图表)。`charts3d.xr` 基于相同的 `SceneView3D`，提供坐标轴、数据系列和点击拾取。运行 `bazel run //examples/charts:charts3d` 体验三个组件。
+
 下表中的 `play_*` 目标可用 `bazel run //examples/puzzle3d:<目标>` 启动。在 VS Code 中也可以直接打开对应的 `.xr` 学习声明和绑定。
 
 | 功能 | 示例源码 | Bazel 目标 |
@@ -81,6 +83,7 @@ export component BoxDemo inherits Window {
 | 视口输出作为纹理 | [viewport_texture.xr](../examples/puzzle3d/viewport_texture.xr) | `play_viewport_texture` |
 | 每个材质独立的 HDR 环境探针 | [material_probe.xr](../examples/puzzle3d/material_probe.xr) | `play_material_probe` |
 | 自定义 WGSL 材质 | [material_shader.xr](../examples/puzzle3d/material_shader.xr) | `play_material_shader` |
+| 声明式 3D 层级与交互式 Item2D | [spatial_items.xr](../examples/puzzle3d/spatial_items.xr) | `play_spatial_items` |
 | 同一捕获中的有序绘制阶段 | [capture_subpasses.xr](../examples/puzzle3d/capture_subpasses.xr) | `play_capture_subpasses` |
 | 递归选取场景分支并复用几何绘制模板描边 | [capture_model_outline.xr](../examples/puzzle3d/capture_model_outline.xr) | `play_capture_model_outline` |
 | 按稳定引用分流主视口模型并共享捕获深度 | [capture_model_outline.xr](../examples/puzzle3d/capture_model_outline.xr) | `play_capture_model_outline -- --route` |
@@ -96,5 +99,7 @@ export component BoxDemo inherits Window {
 | 刚体关节 | [physics_joints.xr](../examples/puzzle3d/physics_joints.xr) | `play_physics_joints` |
 | 随场景节点变化的立体声音效 | [sound_effect.xr](../examples/sound_effect/sound_effect.xr) | `bazel run --config=media //examples/sound_effect -- --spatial` |
 | 粒子拖尾 | [particle_trails.xr](../examples/puzzle3d/particle_trails.xr) | `play_particle_trails` |
+
+在 VS Code 打开 [Model3D 与共享环境示例](../examples/puzzle3d/model3d_features.xr)，可观察两组视口共用 HDR 环境，以及直接声明的自定义几何、GPU 实例、动画片段和形变权重。视口仍可独立覆盖背景与曝光。
 
 [完整视口属性与材质参考](controls.md#sceneview3d) · [视口查询方法用法](controls.md#直接查询-sceneview3d) · [全部 3D 示例](../examples/puzzle3d/)

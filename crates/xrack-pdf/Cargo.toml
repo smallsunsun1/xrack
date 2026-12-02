@@ -1,0 +1,14 @@
+[package]
+name = "xrack-pdf"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "PDF document loading and page rendering for XRack"
+
+[dependencies]
+hayro = "=0.9.0"
+thiserror.workspace = true
+xrack-assets.workspace = true
+xrack-runtime.workspace = true

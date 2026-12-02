@@ -1,17 +1,16 @@
 load("@crates//:defs.bzl", "aliases", "all_crate_deps")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
 
-PATCHED_FEMTOVG_FLAGS = [
-    "--cfg=xrack_femtovg_glyph_samples",
-    "--check-cfg=cfg(xrack_femtovg_glyph_samples)",
-]
+exports_files(["src/items/LICENSE-X11-RGB"])
 
 rust_library(
     name = "xrack_renderer_femtovg",
     srcs = glob(["src/**/*.rs"], exclude = ["src/bin/**"]),
     aliases = aliases(),
     compile_data = [
+        "src/items/canvas_x11_colors.txt",
         "src/scene3d/bloom.wgsl",
+        "src/scene3d/compact_scene.wgsl",
         "src/scene3d/composite_input.wgsl",
         "src/scene3d/cube_direction.wgsl",
         "src/scene3d/depth_of_field.wgsl",
@@ -50,10 +49,13 @@ rust_library(
         "src/scene3d/screen_indirect.wgsl",
         "src/scene3d/screen_packing.wgsl",
         "src/scene3d/screen_reflection.wgsl",
+        "src/scene3d/spatial_capture.wgsl",
         "src/scene3d/screen_reflection_msaa.wgsl",
         "src/scene3d/screen_reflection_single.wgsl",
         "src/scene3d/scene.wgsl",
+        "src/scene3d/scene_common.wgsl",
         "src/scene3d/shadow_compact.wgsl",
+        "src/scene3d/material_color.wgsl",
         "src/scene3d/material_sampling.wgsl",
         "src/scene3d/depth.wgsl",
         "src/scene3d/skin.wgsl",
@@ -68,12 +70,13 @@ rust_library(
         "src/scene3d/volumetric_fog_noise.wgsl",
     ],
     crate_name = "xrack_renderer_femtovg",
-    rustc_flags = PATCHED_FEMTOVG_FLAGS,
+    rustc_flags = ["--check-cfg=cfg(xrack_femtovg_glyph_samples)"],
     crate_root = "src/lib.rs",
     edition = "2024",
     version = "0.11.0",
     visibility = ["//visibility:public"],
     deps = [
+        "//crates/xrack-pdf:xrack_pdf",
         "//crates/xrack-runtime:xrack_runtime",
         "//crates/xrack-layout:xrack_layout",
         "//crates/xrack-assets:xrack_assets",
@@ -84,7 +87,7 @@ rust_library(
 rust_test(
     name = "texture_budget_test",
     crate = ":xrack_renderer_femtovg",
-    rustc_flags = PATCHED_FEMTOVG_FLAGS,
+    rustc_flags = ["--check-cfg=cfg(xrack_femtovg_glyph_samples)"],
     tags = ["manual"],
 )
 

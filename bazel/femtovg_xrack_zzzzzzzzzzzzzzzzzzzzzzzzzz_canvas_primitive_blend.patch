@@ -1,0 +1,162 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -396,6 +396,7 @@
+     shadow_blur: f32,
+     shadow_offset: [f32; 2],
+     canvas_shadow: bool,
++    canvas_blend: Option<BlendMode>,
+ }
+ 
+ impl Default for State {
+@@ -411,6 +412,7 @@
+             shadow_blur: 0.0,
+             shadow_offset: [0.0, 0.0],
+             canvas_shadow: false,
++            canvas_blend: None,
+             clip_depth: 0,
+         }
+     }
+@@ -1399,6 +1401,13 @@
+             return;
+         }
+ 
++        if let Some(mode) = self.state().canvas_blend {
++            self.draw_canvas_blend(mode, Some(bounds), |canvas| {
++                canvas.fill_path_internal(path, path_transform, &paint_flavor, anti_alias, fill_rule);
++            });
++            return;
++        }
++
+         // Apply global alpha
+         paint_flavor.mul_alpha(self.state().alpha);
+ 
+@@ -1822,6 +1831,20 @@
+             || path_cache.bounds.maxy < 0.0
+             || path_cache.bounds.miny > self.height() as f32
+         {
++            return;
++        }
++
++        if let Some(mode) = self.state().canvas_blend {
++            let mut bounds = path_cache.bounds;
++            drop(path_cache);
++            let reach = stroke.line_width * transform.average_scale() * stroke.miter_limit.max(1.0);
++            bounds.minx -= reach;
++            bounds.miny -= reach;
++            bounds.maxx += reach;
++            bounds.maxy += reach;
++            self.draw_canvas_blend(mode, Some(bounds), |canvas| {
++                canvas.stroke_path_internal(path, path_transform, &paint_flavor, anti_alias, stroke);
++            });
+             return;
+         }
+ 
+@@ -2336,6 +2359,8 @@
+                 .ok()
+         };
+ 
++        let blend_mode = self.state().canvas_blend;
++        let mut blend_bounds = None;
+         // Draw the drop shadow (if any) under the text. The shaped layout gives a
+         // user-space box; transform its corners by the CTM to obtain device-space
+         // bounds and let render_shadow re-enter draw_text with the shadow tint.
+@@ -2344,7 +2369,8 @@
+         // operation, matching the drawing model — decorations are not shadowed
+         // separately. (render_shadow disables shadows in the state so this does
+         // not recurse.)
+-        if self.shadow_enabled() {
++        let has_shadow = self.shadow_enabled();
++        if has_shadow || blend_mode.is_some() {
+             // Layout metrics are in the scaled shaping space; bring them back to
+             // user space. The horizontal extent unions the glyph ink boxes with
+             // the run's advance box (layout.x .. layout.x + width): negative letter
+@@ -2400,10 +2426,11 @@
+ 
+             // Skip only when the offset+blurred shadow cannot reach the target;
+             // text just off-screen may still cast an on-screen shadow.
++            blend_bounds = Some(device);
+             let local = self.state().canvas_shadow.then_some(Bounds {
+                 minx: ux0, miny: uy0, maxx: ux1, maxy: uy1,
+             });
+-            if local.is_some() || self.shadow_could_be_visible(device) {
++            if has_shadow && (local.is_some() || self.shadow_could_be_visible(device)) {
+                 let text = text.to_owned();
+                 // Draw the text with its *real* paint so the shadow is built from
+                 // the glyphs' true coverage/alpha; render_shadow keeps that alpha
+@@ -2413,6 +2440,12 @@
+                     let _ = canvas.draw_text(x, y, &text, &shadow_paint, render_mode);
+                 });
+             }
++        }
++
++        if let Some(mode) = blend_mode {
++            return self.draw_canvas_blend(mode, blend_bounds, |canvas| {
++                canvas.draw_text(x, y, text, paint, render_mode)
++            });
+         }
+ 
+         // The run-level shadow above is the only shadow this text should cast.
+@@ -2648,6 +2681,14 @@
+                     let _ = canvas.draw_glyph_run(glyphs, paint, font_id, normalized_coords, render_mode);
+                 });
+             }
++        }
++
++        if let Some(mode) = self.state().canvas_blend {
++            let glyphs: Vec<_> = inline.into_iter().flatten()
++                .chain(non_color_glyphs).chain(color_glyphs).collect();
++            return self.draw_canvas_blend(mode, None, |canvas| {
++                canvas.draw_glyph_run(glyphs, paint, font_id, normalized_coords, render_mode)
++            });
+         }
+ 
+         // When baking scale into the rasterization, pre-multiply glyph positions
+diff --git a/src/layers.rs b/src/layers.rs
+--- a/src/layers.rs
++++ b/src/layers.rs
+@@ -819,6 +819,44 @@
+         state.shadow_blur = 0.0;
+         state.shadow_offset = [0.0, 0.0];
+         state.canvas_shadow = false;
++        state.canvas_blend = None;
++    }
++
++    /// Sets the blend mode of each Canvas painting operation. A shadow is
++    /// blended into the target before its fill, stroke or text.
++    pub fn set_canvas_blend(&mut self, mode: BlendMode) {
++        self.state_mut().canvas_blend = Some(mode);
++    }
++
++    pub(crate) fn draw_canvas_blend<R>(
++        &mut self,
++        mode: BlendMode,
++        bounds: Option<Bounds>,
++        draw: impl FnOnce(&mut Self) -> R,
++    ) -> R {
++        self.save();
++        self.state_mut().canvas_blend = None;
++        self.state_mut().shadow_color = Color::rgbaf(0.0, 0.0, 0.0, 0.0);
++        if let Some(bounds) = bounds.filter(|bounds| [bounds.minx, bounds.miny, bounds.maxx, bounds.maxy]
++            .into_iter().all(f32::is_finite))
++        {
++            let transform = self.state().transform;
++            // The geometry has already been mapped to the target here. Leave
++            // space for the coverage fringe; the shape itself is not clipped.
++            self.reset_transform();
++            self.intersect_scissor(
++                bounds.minx - 2.0,
++                bounds.miny - 2.0,
++                (bounds.maxx - bounds.minx).max(0.0) + 4.0,
++                (bounds.maxy - bounds.miny).max(0.0) + 4.0,
++            );
++            self.set_transform(&transform);
++        }
++        let _ = self.begin_layer(&LayerEffects::new().with_blend(mode));
++        let result = draw(self);
++        self.end_layer();
++        self.restore();
++        result
+     }
+ 
+     /// Fills a device-space rect with `paint` under the identity transform,

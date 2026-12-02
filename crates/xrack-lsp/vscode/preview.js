@@ -91,6 +91,49 @@ function interpreterFor(context, checkout) {
     return fs.existsSync(bundled) ? bundled : undefined;
 }
 
+async function inspectGltfResources(filename) {
+    const extension = path.extname(filename).toLowerCase();
+    if (extension !== '.gltf' && extension !== '.glb') return [];
+    // Inspect only the manifest. The renderer still loads the actual resources.
+    const maxManifestBytes = 4 * 1024 * 1024;
+    try {
+        const handle = await files.open(filename, 'r');
+        try {
+            let offset = 0;
+            let length = (await handle.stat()).size;
+            if (extension === '.glb') {
+                const header = Buffer.alloc(20);
+                const { bytesRead } = await handle.read(header, 0, header.length, 0);
+                if (bytesRead !== header.length || header.toString('ascii', 0, 4) !== 'glTF'
+                    || header.toString('ascii', 16, 20) !== 'JSON') return [];
+                offset = header.length;
+                length = header.readUInt32LE(12);
+            }
+            if (length === 0 || length > maxManifestBytes) return [];
+            const manifest = Buffer.alloc(length);
+            const { bytesRead } = await handle.read(manifest, 0, length, offset);
+            if (bytesRead !== length) return [];
+            const asset = JSON.parse(manifest.toString('utf8'));
+            const images = Array.isArray(asset.images) ? asset.images : [];
+            const buffers = Array.isArray(asset.buffers) ? asset.buffers : [];
+            const linked = [...new Set([...buffers, ...images]
+                .map(entry => entry?.uri)
+                .filter(uri => typeof uri === 'string' && uri && !uri.startsWith('data:')))];
+            const embedded = images.filter(image => image?.bufferView !== undefined ||
+                (typeof image?.uri === 'string' && image.uri.startsWith('data:'))).length;
+            return [
+                ...(linked.length ? [['Linked resources', linked.slice(0, 16).join(', ')
+                    + (linked.length > 16 ? '…' : '')]] : []),
+                ...(embedded ? [['Embedded images', String(embedded)]] : []),
+            ];
+        } finally {
+            await handle.close();
+        }
+    } catch {
+        return [];
+    }
+}
+
 function canonical(file) {
     try {
         return fs.realpathSync(file);
@@ -201,6 +244,7 @@ function page(webview, media, filename) {
             <button type="button" id="zoom-fit" title="Fit preview to panel">Fit</button>
         </div>
         <button type="button" id="inspect" hidden>Inspect</button>
+        <button type="button" id="scene-edit-toggle" aria-pressed="false" hidden>3D Edit</button>
         <button type="button" id="viewport-stats-toggle" aria-pressed="false" hidden>3D Stats</button>
         <span class="status" id="status" data-phase="busy" role="status">Starting preview…</span>
     </div>
@@ -219,6 +263,32 @@ function page(webview, media, filename) {
     <summary>3D viewport statistics</summary>
     <pre id="viewport-stats-data"></pre>
 </details>
+<section id="scene-edit" class="diagnostics" hidden aria-label="3D object editor">
+    <details id="scene-browser" open>
+        <summary>3D scene tree</summary>
+        <div id="scene-browser-views"></div>
+        <p id="scene-browser-note" hidden></p>
+    </details>
+    <p id="scene-edit-status" role="status">Select a node in the tree or preview.</p>
+    <dl id="scene-node-properties" hidden></dl>
+    <div id="scene-asset" hidden>
+        <span id="scene-asset-path"></span>
+        <button type="button" id="scene-asset-reveal" hidden>Reveal asset</button>
+        <button type="button" id="scene-asset-replace">Replace mesh…</button>
+    </div>
+    <form id="scene-transform">
+        <label id="scene-mode-label" hidden>Transform
+            <select id="scene-transform-mode">
+                <option value="move">Move</option>
+                <option value="rotate">Rotate</option>
+                <option value="scale">Scale</option>
+            </select>
+        </label>
+        <div id="scene-transform-fields"></div>
+        <button type="submit" id="scene-apply" hidden>Apply to source</button>
+        <button type="button" id="scene-source" hidden>Go to source</button>
+    </form>
+</section>
 </div>
 <main class="canvas" id="canvas" aria-label="Component preview">
     <div class="waiting" id="waiting">
@@ -226,6 +296,8 @@ function page(webview, media, filename) {
         <p>The rendered component appears here once loading completes.</p>
     </div>
     <div id="inspect-highlight" hidden></div>
+    <div id="scene-pick-point" hidden></div>
+    <div id="scene-translation" role="group" aria-label="Transform selected 3D object" hidden></div>
     <img id="snapshot" alt="XRack component preview" draggable="false" hidden>
     <button type="button" id="restore-window" class="restore-window" hidden>Restore preview window</button>
     <textarea id="editor" class="preview-editor" aria-label="XRack preview keyboard input" tabindex="-1"></textarea>
@@ -235,6 +307,7 @@ function page(webview, media, filename) {
     <span id="dimensions">No frame yet</span>
 </footer>
 <script nonce="${nonce}" src="${resource('viewport-statistics.js')}"></script>
+<script nonce="${nonce}" src="${resource('scene-translation.js')}"></script>
 <script nonce="${nonce}">
 const vscode = acquireVsCodeApi();
 const select = document.getElementById('component');
@@ -249,6 +322,322 @@ const sceneTree = document.getElementById('scene-tree');
 const sceneElements = document.getElementById('scene-elements');
 const sceneProperties = document.getElementById('scene-properties');
 const inspectHighlight = document.getElementById('inspect-highlight');
+const sceneEditToggle = document.getElementById('scene-edit-toggle');
+const sceneEdit = document.getElementById('scene-edit');
+const sceneEditStatus = document.getElementById('scene-edit-status');
+const sceneBrowser = document.getElementById('scene-browser-views');
+const sceneBrowserNote = document.getElementById('scene-browser-note');
+const sceneNodeProperties = document.getElementById('scene-node-properties');
+const sceneAsset = document.getElementById('scene-asset');
+const sceneAssetPath = document.getElementById('scene-asset-path');
+const sceneAssetReveal = document.getElementById('scene-asset-reveal');
+const sceneAssetReplace = document.getElementById('scene-asset-replace');
+const transformForm = document.getElementById('scene-transform');
+const transformFields = document.getElementById('scene-transform-fields');
+const sceneApply = document.getElementById('scene-apply');
+const sceneSource = document.getElementById('scene-source');
+const scenePickPoint = document.getElementById('scene-pick-point');
+const sceneTranslation = document.getElementById('scene-translation');
+const sceneMode = document.getElementById('scene-transform-mode');
+const sceneModeLabel = document.getElementById('scene-mode-label');
+const sceneAxisFields = {
+    move: ['x', 'y', 'z'], rotate: ['pitch', 'yaw', 'roll'],
+    scale: ['scale-x', 'scale-y', 'scale-z'],
+};
+sceneMode.onchange = () => showSceneObject(sceneSelection, sceneEditStatus.textContent);
+let editingScene = false;
+let sceneSelection;
+let translationDrag;
+const translationHandles = [];
+const closedSceneBranches = new Set();
+let sceneBrowserFrame;
+let sceneButtons = new Map();
+const sceneNodeKey = (path, id, row) => JSON.stringify([path, id, row ?? null]);
+function requestSceneBrowser() {
+    if (!editingScene || frame === undefined || image.hidden || sceneBrowserFrame === frame) return;
+    sceneBrowserFrame = frame;
+    vscode.postMessage({ type: 'scene_tree', frame });
+}
+function markSceneNode(selection) {
+    for (const [key, { button, expand }] of sceneButtons) {
+        const selected = selection?.treeKey === key;
+        button.setAttribute('aria-pressed', String(selected));
+        if (selected) expand();
+    }
+}
+function showSceneBrowser(tree, treeFrame) {
+    sceneButtons = new Map();
+    const viewports = tree.viewports.map(view => {
+        const root = document.createElement('details');
+        const viewportKey = JSON.stringify(view.path);
+        root.open = !closedSceneBranches.has(viewportKey);
+        root.ontoggle = () => {
+            if (root.open) closedSceneBranches.delete(viewportKey);
+            else closedSceneBranches.add(viewportKey);
+        };
+        const title = document.createElement('summary');
+        title.textContent = view.id || 'SceneView3D';
+        root.append(title);
+        const children = new Map();
+        for (const [index, node] of view.nodes.entries()) {
+            const parent = node.parent != null && view.nodes[node.parent] ? node.parent : null;
+            if (!children.has(parent)) children.set(parent, []);
+            children.get(parent).push(index);
+        }
+        function render(index, expandParents) {
+            const node = view.nodes[index];
+            const key = sceneNodeKey(view.path, node.id, node.row);
+            const branch = document.createElement('div');
+            const line = document.createElement('div');
+            line.className = 'spatial-tree-line';
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'spatial-tree-node';
+            button.title = node.id;
+            button.classList.toggle('inactive', !node.visible);
+            const label = document.createElement('span');
+            label.textContent = node.id.split('/').at(-1);
+            const kind = document.createElement('span');
+            kind.className = 'spatial-tree-kind';
+            kind.textContent = node.kind;
+            button.append(label, kind);
+            button.onclick = () => vscode.postMessage({
+                type: 'select_scene_node', frame: treeFrame,
+                viewport_path: view.path, row: node.row, id: node.id,
+            });
+            sceneButtons.set(key, { button, expand: expandParents });
+            const descendants = children.get(index) ?? [];
+            const toggle = document.createElement('button');
+            toggle.type = 'button';
+            toggle.className = 'spatial-tree-disclosure';
+            line.append(toggle, button);
+            branch.append(line);
+            if (descendants.length) {
+                const body = document.createElement('div');
+                body.className = 'spatial-tree-children';
+                const setOpen = open => {
+                    body.hidden = !open;
+                    toggle.textContent = open ? '▾' : '▸';
+                    toggle.setAttribute('aria-expanded', String(open));
+                    toggle.setAttribute('aria-label', (open ? 'Collapse ' : 'Expand ') + node.id);
+                    if (open) closedSceneBranches.delete(key);
+                    else closedSceneBranches.add(key);
+                };
+                setOpen(!closedSceneBranches.has(key));
+                toggle.onclick = () => setOpen(body.hidden);
+                const expand = () => { expandParents(); setOpen(true); };
+                body.append(...descendants.map(child => render(child, expand)));
+                branch.append(body);
+            } else {
+                toggle.classList.add('empty');
+                toggle.disabled = true;
+            }
+            return branch;
+        }
+        root.append(...(children.get(null) ?? []).map(index => render(index, () => { root.open = true; })));
+        return root;
+    });
+    sceneBrowser.replaceChildren(...viewports);
+    sceneBrowserNote.textContent = tree.truncated ? 'Showing part of this scene.'
+        : viewports.length ? '' : 'No visible 3D viewports.';
+    sceneBrowserNote.hidden = !sceneBrowserNote.textContent;
+    markSceneNode(sceneSelection);
+}
+function showSceneObject(selection, message) {
+    translationDrag = undefined;
+    sceneSelection = selection;
+    sceneEditStatus.textContent = message ?? 'Select a node in the tree or preview.';
+    markSceneNode(selection);
+    showViewportStatistics(lastViewportStatistics);
+    sceneNodeProperties.replaceChildren();
+    for (const [name, value] of selection?.properties ?? []) {
+        const label = document.createElement('dt');
+        const text = document.createElement('dd');
+        label.textContent = name;
+        text.textContent = value;
+        sceneNodeProperties.append(label, text);
+    }
+    sceneNodeProperties.hidden = !sceneNodeProperties.childElementCount;
+    sceneAsset.hidden = !selection?.asset;
+    sceneAssetPath.textContent = selection?.asset?.path || 'Mesh';
+    sceneAssetPath.title = sceneAssetPath.textContent;
+    sceneAssetReveal.hidden = !selection?.asset?.fromFile;
+    transformFields.replaceChildren();
+    sceneSource.hidden = !selection?.source;
+    sceneApply.hidden = !selection?.fields?.length;
+    for (const {name, value} of selection?.fields ?? []) {
+        const label = document.createElement('label');
+        label.textContent = name;
+        const field = document.createElement('input');
+        field.type = 'number';
+        field.name = name;
+        field.value = String(value);
+        field.step = 'any';
+        field.required = true;
+        label.append(field);
+        transformFields.append(label);
+    }
+    sceneTranslation.replaceChildren();
+    translationHandles.length = 0;
+    const availableModes = Object.entries(sceneAxisFields).filter(([, fields]) =>
+        selection?.fields?.some(entry => fields.includes(entry.name)));
+    sceneModeLabel.hidden = !selection?.translation || !availableModes.length;
+    for (const option of sceneMode.options) {
+        option.disabled = !availableModes.some(([mode]) => mode === option.value);
+    }
+    if (sceneMode.selectedOptions[0]?.disabled && availableModes.length) {
+        sceneMode.value = availableModes[0][0];
+    }
+    const mode = sceneMode.value;
+    sceneTranslation.dataset.mode = mode;
+    const basis = mode === 'scale'
+        ? selection?.translation?.scale_axes : selection?.translation?.axes;
+    for (const [index, projectedAxis] of (basis ?? []).entries()) {
+        const name = sceneAxisFields[mode][index];
+        const axisName = ['x', 'y', 'z'][index];
+        const viewAxis = mode === 'rotate' && Math.hypot(...projectedAxis.screen_delta) < 1e-5
+            ? { ...projectedAxis, screen_delta: [-0.71, 0.71] }
+            : projectedAxis;
+        const axis = mode === 'rotate' ? {
+            ...viewAxis, screen_delta: [-viewAxis.screen_delta[1], viewAxis.screen_delta[0]],
+        } : viewAxis;
+        const field = transformFields.querySelector('input[name="' + name + '"]');
+        const initial = selection.fields.find(entry => entry.name === name)?.value;
+        if (!field || !Number.isFinite(initial)) continue;
+        const length = Math.hypot(...viewAxis.screen_delta);
+        if (!(length > 1e-5)) continue;
+        const stem = document.createElement('span');
+        stem.className = 'scene-axis-stem scene-axis-' + axisName;
+        const handle = document.createElement('button');
+        handle.type = 'button';
+        handle.className = 'scene-axis scene-axis-' + axisName;
+        handle.textContent = (mode === 'rotate' ? '↻' : mode === 'scale' ? '◇' : '') + axisName.toUpperCase();
+        handle.title = mode === 'rotate' ? 'Rotate ' + name
+            : mode === 'scale' ? 'Scale local ' + axisName.toUpperCase()
+            : 'Drag along local ' + axisName.toUpperCase();
+        handle.setAttribute('aria-label', handle.title);
+        const direction = viewAxis.screen_delta.map(value => value / length);
+        const control = { name, field, stem, handle, direction };
+        translationHandles.push(control);
+        sceneTranslation.append(stem, handle);
+        handle.addEventListener('pointerdown', event => {
+            if (event.button !== 0 || translationDrag || sceneSelection !== selection
+                || selection.point.frame !== frame) return;
+            event.preventDefault();
+            event.stopPropagation();
+            handle.setPointerCapture(event.pointerId);
+            translationDrag = {
+                control, axis, initial, previous: field.value,
+                pointer: [event.clientX, event.clientY], id: event.pointerId, scale: zoom,
+                selection, value: undefined, displacement: [0, 0],
+            };
+        });
+        handle.addEventListener('pointermove', event => {
+            const drag = translationDrag;
+            if (drag?.id !== event.pointerId || drag.control !== control) return;
+            const dx = event.clientX - drag.pointer[0];
+            const dy = event.clientY - drag.pointer[1];
+            if (drag.value === undefined && Math.hypot(dx, dy) < 2) return;
+            const moved = globalThis.transformSceneAxis(
+                mode, drag.axis,
+                [dx / drag.scale, dy / drag.scale],
+                drag.initial, selection.translation.local_limit,
+            );
+            if (!moved) return;
+            drag.value = moved.value;
+            drag.displacement = moved.displacement;
+            field.value = String(moved.value);
+            positionScenePick();
+        });
+        handle.addEventListener('pointerup', event => finishSceneTranslation(event, true));
+        handle.addEventListener('pointercancel', event => finishSceneTranslation(event, false));
+        handle.addEventListener('lostpointercapture', event => finishSceneTranslation(event, false));
+    }
+    positionScenePick();
+}
+function finishSceneTranslation(event, commit) {
+    const drag = translationDrag;
+    if (drag?.id !== event.pointerId) return;
+    translationDrag = undefined;
+    drag.control.field.value = drag.previous;
+    if (commit && drag.value !== undefined && drag.value !== drag.initial
+        && sceneSelection === drag.selection && frame === drag.selection.point.frame) {
+        vscode.postMessage({
+            type: 'apply_scene_transform', selection: sceneSelection.token, frame,
+            values: { [drag.control.name]: drag.value },
+        });
+    }
+    positionScenePick();
+}
+function positionScenePick() {
+    const point = sceneSelection?.point;
+    const unavailable = !editingScene || !point || point.frame !== frame || image.hidden;
+    if (translationDrag && (unavailable || translationDrag.scale !== zoom)) {
+        translationDrag.control.field.value = translationDrag.previous;
+        translationDrag = undefined;
+    }
+    sceneTranslation.hidden = unavailable || !translationHandles.length;
+    scenePickPoint.hidden = unavailable;
+    if (scenePickPoint.hidden) return;
+    const shown = image.getBoundingClientRect();
+    const viewport = canvas.getBoundingClientRect();
+    const [px, py] = sceneTranslation.hidden ? [point.x, point.y] : sceneSelection.translation.origin;
+    const [dx, dy] = translationDrag?.displacement ?? [0, 0];
+    const x = shown.left - viewport.left + (px + dx) * zoom;
+    const y = shown.top - viewport.top + (py + dy) * zoom;
+    scenePickPoint.style.left = x + 'px';
+    scenePickPoint.style.top = y + 'px';
+    sceneTranslation.style.left = x + 'px';
+    sceneTranslation.style.top = y + 'px';
+    for (const { direction: [u, v], stem, handle } of translationHandles) {
+        const length = 54;
+        stem.style.transform = 'rotate(' + Math.atan2(v, u) + 'rad)';
+        stem.style.width = length + 'px';
+        handle.style.left = u * length + 'px';
+        handle.style.top = v * length + 'px';
+    }
+}
+function setSceneEditing(enabled) {
+    editingScene = enabled;
+    sceneEdit.hidden = !enabled;
+    sceneEditToggle.setAttribute('aria-pressed', String(enabled));
+    image.classList.toggle('scene-picking', enabled);
+    showSceneObject();
+    vscode.postMessage({ type: 'scene_edit_mode', enabled });
+    if (enabled) requestSceneBrowser();
+    else {
+        sceneBrowserFrame = undefined;
+        sceneButtons.clear();
+        sceneBrowser.replaceChildren();
+        sceneBrowserNote.hidden = true;
+    }
+}
+sceneEditToggle.onclick = () => setSceneEditing(!editingScene);
+transformForm.onsubmit = event => {
+    event.preventDefault();
+    if (!editingScene || !sceneSelection) return;
+    const fields = [...transformFields.querySelectorAll('input')];
+    vscode.postMessage({
+        type: 'apply_scene_transform',
+        selection: sceneSelection.token,
+        values: Object.fromEntries(fields.map(input => [input.name, input.valueAsNumber])),
+    });
+};
+sceneSource.onclick = () => {
+    if (editingScene && sceneSelection) vscode.postMessage({
+        type: 'reveal_scene_source', selection: sceneSelection.token,
+    });
+};
+sceneAssetReveal.onclick = () => {
+    if (editingScene && sceneSelection?.asset?.fromFile) vscode.postMessage({
+        type: 'reveal_scene_asset', selection: sceneSelection.token,
+    });
+};
+sceneAssetReplace.onclick = () => {
+    if (editingScene && sceneSelection?.asset) vscode.postMessage({
+        type: 'replace_scene_mesh', selection: sceneSelection.token,
+    });
+};
 let inspectedBounds;
 let inspectedFrame;
 function clearInspection() {
@@ -281,10 +670,13 @@ viewportStatsToggle.onclick = () => {
         enabled: viewportStatsToggle.getAttribute('aria-pressed') !== 'true',
     });
 };
+let lastViewportStatistics;
 function showViewportStatistics(report) {
+    lastViewportStatistics = report;
     viewportStatsToggle.setAttribute('aria-pressed', String(Boolean(report)));
     viewportStats.hidden = !report;
-    viewportStatsData.textContent = report ? globalThis.formatViewportStatistics(report) : '';
+    viewportStatsData.textContent = report
+        ? globalThis.formatViewportStatistics(report, sceneSelection?.viewportPath) : '';
 }
 const diagnostics = document.getElementById('diagnostics');
 const error = document.getElementById('error');
@@ -420,6 +812,7 @@ function layoutPreview() {
     zoomActual.textContent = Math.round(zoom * 100) + '%';
     positionEditor();
     positionInspection();
+    positionScenePick();
 }
 
 function updateZoom(value, anchor) {
@@ -470,6 +863,7 @@ new ResizeObserver(() => {
 
 canvas.addEventListener('pointerdown', event => {
     if (event.button !== 0 || !event.isPrimary || pan || drags.size || image.hidden
+        || event.target.closest?.('.scene-axis')
         || (!event.altKey && !canvas.classList.contains('pan-mode') && event.target === image)) return;
     event.preventDefault();
     event.stopPropagation();
@@ -551,6 +945,10 @@ image.addEventListener('drop', event => {
     if (uris && point) vscode.postMessage({ type: 'file_drop', frame, ...point, uris });
 });
 image.addEventListener('pointerdown', event => {
+    if (editingScene) {
+        if (event.isPrimary) skipClick = false;
+        return;
+    }
     if (event.button < 0 || event.button > 2 || !event.isPrimary && event.pointerType !== 'touch') return;
     if (event.isPrimary) skipClick = false;
     if (!dynamic || frame === undefined) return;
@@ -575,6 +973,7 @@ function trackPointer(drag, event) {
     drag.current = imagePoint(event) ?? drag.current;
 }
 image.addEventListener('pointermove', event => {
+    if (editingScene) return;
     const drag = drags.get(event.pointerId);
     if (!drag) {
         if (!dynamic || frame === undefined || event.pointerType === 'touch'
@@ -632,6 +1031,10 @@ image.addEventListener('click', event => {
     if (skipClick || frame === undefined || event.button !== 0) return;
     const point = imagePoint(event);
     if (!point) return;
+    if (editingScene) {
+        vscode.postMessage({ type: 'pick_scene_object', frame, ...point, parent: event.altKey });
+        return;
+    }
     editor.focus({ preventScroll: true });
     vscode.postMessage({ type: 'click', frame, ...point });
 });
@@ -644,6 +1047,7 @@ window.addEventListener('message', ({data}) => {
         error.textContent = data.error || '';
     }
     if (data.components) {
+        showSceneObject();
         cancelComposition();
         clearInspection();
         select.replaceChildren(...data.components.map(name => new Option(name, name)));
@@ -699,6 +1103,12 @@ window.addEventListener('message', ({data}) => {
         sceneProperties.hidden = !sceneProperties.textContent;
         positionInspection();
     }
+    if (editingScene && data.sceneTree && data.sceneTreeFrame === frame) {
+        showSceneBrowser(data.sceneTree, data.sceneTreeFrame);
+    }
+    if (editingScene && data.sceneEdit) {
+        showSceneObject(data.sceneEdit.selection, data.sceneEdit.message);
+    }
     if (data.windowClosed) {
         cancelComposition();
         if (pan && canvas.hasPointerCapture(pan.id)) canvas.releasePointerCapture(pan.id);
@@ -714,6 +1124,8 @@ window.addEventListener('message', ({data}) => {
         restoreWindow.hidden = true;
         viewControls.hidden = true;
         inspect.hidden = true;
+        sceneEditToggle.hidden = true;
+        setSceneEditing(false);
         viewportStatsToggle.hidden = true;
         showViewportStatistics();
         clearInspection();
@@ -730,6 +1142,8 @@ window.addEventListener('message', ({data}) => {
             frame = data.frame;
             dynamic = Boolean(data.dynamic);
             inspect.hidden = !dynamic;
+            sceneEditToggle.hidden = !dynamic || !data.sceneEditing || Boolean(data.windowMinimized);
+            if (sceneEditToggle.hidden && editingScene) setSceneEditing(false);
             viewportStatsToggle.hidden = !dynamic || Boolean(data.windowMinimized);
             showViewportStatistics(data.viewportStatistics);
             if (!dynamic) clearInspection();
@@ -749,6 +1163,7 @@ window.addEventListener('message', ({data}) => {
                 editor.blur();
             }
             layoutPreview();
+            requestSceneBrowser();
             if (!densityTimer) reportDensity('scale');
             dimensions.textContent = logicalWidth + ' × ' + logicalHeight + ' px';
         };
@@ -772,7 +1187,7 @@ watchPixelRatio('ready');
 </script></body></html>`;
 }
 
-function registerPreview(context) {
+function registerPreview(context, sceneObjectSource) {
     let current;
     let output;
     const appendLog = text => {
@@ -818,10 +1233,182 @@ function registerPreview(context) {
         let frame = 0;
         let ready = false;
         let scale = 1;
+        let editingSceneView = false;
+        let sceneSelection;
+        let nextSelection = 0;
+        const sceneEditMessage = (message, selection) =>
+            panel.webview.postMessage({ sceneEdit: { message, selection } });
+        const sourceRange = range => new vscode.Range(
+            range.start.line, range.start.character, range.end.line, range.end.character,
+        );
+        async function pickSceneObject(active, message, hit) {
+            sceneSelection = undefined;
+            if (!hit) {
+                await sceneEditMessage('No 3D object at this point.');
+                return;
+            }
+            const version = active.sourceVersion;
+            const navigation = hit.source && path.isAbsolute(hit.source.file)
+                ? hit.source : undefined;
+            const foreign = navigation && canonical(navigation.file) !== canonical(document.uri.fsPath);
+            const sourcePath = foreign ? canonical(navigation.file) : canonical(document.uri.fsPath);
+            const target = foreign
+                ? vscode.workspace.textDocuments.find(doc => doc.uri.scheme === 'file' &&
+                    canonical(doc.uri.fsPath) === sourcePath)
+                : document;
+            const targetVersion = foreign ? active.sourceVersions?.get(sourcePath) : version;
+            if (foreign && target && targetVersion === undefined && dependencies.has(sourcePath)) {
+                queue.refresh(0);
+            }
+            const canResolveSource = !hit.instance && active.window === null && version === document.version
+                && target && targetVersion !== undefined && target.version === targetVersion
+                && (!foreign || dependencies.has(sourcePath));
+            let source;
+            if (canResolveSource) {
+                try {
+                    source = await sceneObjectSource?.({
+                        textDocument: { uri: target.uri.toString() },
+                        version: targetVersion, component: active.component, viewport: hit.viewport, object: hit.id,
+                        ...(foreign && { sourceLocation: { line: navigation.line, column: navigation.column } }),
+                    });
+                } catch (error) {
+                    appendLog('3D source lookup: ' + error.message + '\n');
+                }
+            }
+            const resources = source?.asset?.fromFile
+                ? await inspectGltfResources(path.resolve(path.dirname(target.uri.fsPath), source.asset.path))
+                : [];
+            if (disposed || session !== active || message.frame !== frame) return;
+            const token = ++nextSelection;
+            if ((source || navigation) && version === document.version) {
+                const editable = source && !target.isClosed && target.version === targetVersion;
+                sceneSelection = { token, version, source: editable ? source : undefined, navigation,
+                    target, targetVersion };
+            }
+            const location = hit.hit_position?.map(value => value.toFixed(2)).join(', ');
+            const title = hit.id + (hit.kind ? ' · ' + hit.kind : '')
+                + (location ? ' · World (' + location + ')' : '');
+            const detail = !sceneSelection ? ' · Source unavailable'
+                : !source?.fields.length ? ' · No editable transform literals' : '';
+            const anchor = message.type === 'select_scene_node'
+                ? hit.translation?.origin : [message.x, message.y];
+            await sceneEditMessage(title + detail, {
+                token,
+                source: Boolean(sceneSelection),
+                fields: sceneSelection?.source?.fields,
+                point: anchor && { x: anchor[0], y: anchor[1], frame: message.frame },
+                translation: sceneSelection?.source ? hit.translation : undefined,
+                properties: [
+                    ...(hit.properties ?? []),
+                    ...(sceneSelection?.source ? resources : []),
+                    ...(sceneSelection?.source?.bindings ?? []).map(field => [field, 'Source binding']),
+                ],
+                viewportPath: hit.viewport_path,
+                treeKey: JSON.stringify([hit.viewport_path, hit.id, hit.row ?? null]),
+                asset: sceneSelection?.source?.asset && {
+                    path: source.asset.path, fromFile: source.asset.fromFile,
+                },
+            });
+        }
+        async function editSceneObject(message) {
+            const selected = sceneSelection;
+            if (!selected || message.selection !== selected.token
+                || document.version !== selected.version || queue.busy
+                || (message.frame !== undefined && message.frame !== frame)) {
+                await sceneEditMessage('The source changed. Pick the object again.');
+                return;
+            }
+            if (message.type === 'reveal_scene_source') {
+                const viewColumn = vscode.window.visibleTextEditors.find(editor => editor.document === document)
+                    ?.viewColumn ?? vscode.ViewColumn.One;
+                if (selected.source && !selected.target.isClosed && selected.target.version === selected.targetVersion) {
+                    await vscode.window.showTextDocument(selected.target, {
+                        viewColumn, preserveFocus: true, selection: sourceRange(selected.source.range),
+                    });
+                } else if (selected.navigation) {
+                    const file = await vscode.workspace.openTextDocument(vscode.Uri.file(selected.navigation.file));
+                    const line = Math.min(file.lineCount - 1, selected.navigation.line - 1);
+                    const prefix = Array.from(file.lineAt(line).text).slice(0, selected.navigation.column - 1).join('');
+                    const position = new vscode.Position(line, prefix.length);
+                    await vscode.window.showTextDocument(file, {
+                        viewColumn, preserveFocus: true, selection: new vscode.Range(position, position),
+                    });
+                    if (dependencies.has(canonical(file.uri.fsPath))) queue.refresh(0);
+                }
+                return;
+            }
+            if (!selected.source) return;
+            const { target } = selected;
+            if (target.isClosed || target.version !== selected.targetVersion) {
+                await sceneEditMessage('The source changed. Pick the object again.');
+                return;
+            }
+            const asset = selected.source.asset;
+            if (message.type === 'reveal_scene_asset') {
+                if (asset?.fromFile) await vscode.commands.executeCommand(
+                    'revealInExplorer', vscode.Uri.file(path.resolve(path.dirname(target.uri.fsPath), asset.path)),
+                );
+                return;
+            }
+            const fields = [];
+            if (message.type === 'replace_scene_mesh') {
+                if (!asset) return;
+                const [chosen] = await vscode.window.showOpenDialog({
+                    defaultUri: vscode.Uri.file(path.resolve(path.dirname(target.uri.fsPath),
+                        asset.fromFile ? path.dirname(asset.path) : '.')),
+                    openLabel: 'Use mesh',
+                    canSelectMany: false,
+                    canSelectFiles: true,
+                    canSelectFolders: false,
+                    filters: { '3D assets': ['glb', 'gltf', 'obj', 'png'] },
+                }) ?? [];
+                if (!chosen) return;
+                if (disposed || !editingSceneView || sceneSelection !== selected
+                    || document.version !== selected.version || target.isClosed
+                    || target.version !== selected.targetVersion || queue.busy) {
+                    await sceneEditMessage('The source changed. Pick the object again.');
+                    return;
+                }
+                const directory = path.dirname(target.uri.fsPath);
+                const relative = path.relative(directory, chosen.fsPath);
+                if (chosen.scheme !== 'file' || path.isAbsolute(relative)
+                    || !/\.(glb|gltf|obj|png)$/i.test(relative)) {
+                    throw Error('Choose a GLB, glTF, OBJ or heightfield PNG on the same filesystem volume.');
+                }
+                const meshPath = relative.split(path.sep).join('/');
+                if (asset.fromFile && path.resolve(directory, asset.path) === path.resolve(chosen.fsPath)) return;
+                fields.push({ range: asset.range, literal: asset.literal,
+                    replacement: asset.prefix + JSON.stringify(meshPath) + asset.suffix });
+            } else {
+                for (const { name, literal, value, range } of selected.source.fields) {
+                    if (!Object.hasOwn(message.values ?? {}, name)) continue;
+                    const next = message.values[name];
+                    if (!Number.isFinite(next) || !Number.isFinite(Math.fround(next))) {
+                        throw Error('Enter a finite transform value.');
+                    }
+                    if (next !== value) fields.push({ range, literal, replacement: String(next) });
+                }
+            }
+            if (!fields.length) return;
+            const edit = new vscode.WorkspaceEdit();
+            for (const { range, literal, replacement } of fields) {
+                const span = sourceRange(range);
+                if (target.getText(span) !== literal) {
+                    await sceneEditMessage('The source changed. Pick the object again.');
+                    return;
+                }
+                edit.replace(target.uri, span, replacement);
+            }
+            sceneSelection = undefined;
+            const applied = await vscode.workspace.applyEdit(edit);
+            await sceneEditMessage(applied ? 'Applied to the editor. Pick an object to keep editing.'
+                : 'VS Code could not apply the transform edit.');
+        }
         const showFrame = (image, metadata = {}) => {
             void panel.webview.postMessage({
                 ...metadata, image, size: session?.size, dynamic: session?.dynamic, frame: ++frame,
                 viewportStatistics: session?.viewportStatistics,
+                sceneEditing: session?.sceneEditing && !debug,
             });
         };
         const queue = new PreviewQueue(async isCurrent => {
@@ -835,10 +1422,11 @@ function registerPreview(context) {
                 const compiler = compilerFor(context, document, checkout);
                 const sdk = checkout ?? (path.isAbsolute(compiler) && findCheckout(path.dirname(compiler)));
                 const cwd = sdk || path.dirname(document.uri.fsPath);
-                const buffers = Object.fromEntries(vscode.workspace.textDocuments
-                    .filter(doc => doc.languageId === 'xrack' && doc.uri.scheme === 'file'
-                        && doc !== document && doc.isDirty)
-                    .map(doc => [doc.uri.fsPath, doc.getText()]));
+                const sources = vscode.workspace.textDocuments
+                    .filter(doc => doc.languageId === 'xrack' && doc.uri.scheme === 'file' && doc !== document
+                        && (doc.isDirty || dependencies.has(canonical(doc.uri.fsPath))));
+                const sourceVersions = new Map(sources.map(doc => [canonical(doc.uri.fsPath), doc.version]));
+                const buffers = Object.fromEntries(sources.map(doc => [doc.uri.fsPath, doc.getText()]));
                 const executable = interpreterFor(context, checkout);
                 if (executable) {
                     if (!interpreter?.alive) {
@@ -847,6 +1435,7 @@ function registerPreview(context) {
                     }
                     const renderer = interpreter;
                     const requestedScale = scale;
+                    const sourceVersion = document.version;
                     const reply = await renderer.request({
                         type: 'load', filename: document.uri.fsPath, text: document.getText(),
                         buffers, component, scale: requestedScale,
@@ -867,10 +1456,12 @@ function registerPreview(context) {
                             if (isCurrent()) component = selected;
                             dependencies = new Set(reply.inputs.map(canonical));
                             pointerSessions.clear();
+                            sceneSelection = undefined;
                             const active = session = {
                                 renderer, image: reply.image, component: selected, dynamic: true, cwd, window: reply.window ?? null,
                                 size: reply.size, scale: requestedScale, windowMinimized: reply.window_minimized,
                                 viewportStatistics: reply.viewport_statistics,
+                                sourceVersion, sourceVersions, sceneEditing: Boolean(reply.scene_editing),
                             };
                             showFrame(reply.image, {
                                 status: debug ? 'Debug preview' : 'Live preview', phase: 'live',
@@ -952,7 +1543,8 @@ function registerPreview(context) {
         });
         function scheduleAnimation(active, delay) {
             clearTimeout(animationTimer);
-            if (!Number.isFinite(delay) || disposed || session !== active) return;
+            active.nextFrameDelay = delay;
+            if (editingSceneView || !Number.isFinite(delay) || disposed || session !== active) return;
             animationTimer = setTimeout(() => {
                 if (disposed || session !== active) return;
                 if (queue.busy) scheduleAnimation(active, 16);
@@ -964,6 +1556,7 @@ function registerPreview(context) {
             if (!request) return;
             nativePanels = nativePanels.then(async () => {
                 if (disposed || session !== active || active.closed) return;
+                if (editingSceneView && message.type === 'frame') return;
                 let result;
                 try {
                     result = await presentNativeDialog(request, active.cwd);
@@ -1074,12 +1667,15 @@ function registerPreview(context) {
                     if (pendingUpdate === move) pendingUpdate = undefined;
                 }
                 if (disposed || session !== active || active.closed) return;
-                if (message.type === 'inspect' && message.frame !== frame) return;
+                const sceneRead = ['scene_tree', 'select_scene_node'].includes(message.type);
+                const sceneRequest = sceneRead || message.type === 'pick_scene_object';
+                if ((sceneRequest || message.type === 'inspect') && message.frame !== frame) return;
+                if (sceneRequest && (!active.sceneEditing || debug || !editingSceneView)) return;
                 if (active.windowMinimized && !ending
                     && !['restore_window', 'select_window', 'frame', 'scale'].includes(message.type)) return;
                 if (active.window !== inputWindow
                     && !['select_window', 'frame', 'scale', 'native_dialog_result'].includes(message.type)) return;
-                if (queue.busy && !ending) {
+                if (queue.busy && !ending && !sceneRead) {
                     if (message.type === 'frame') scheduleAnimation(active, 16);
                     return;
                 }
@@ -1120,6 +1716,18 @@ function registerPreview(context) {
                             });
                             return;
                         }
+                        if (message.type === 'scene_tree') {
+                            if (session === active && !disposed && message.frame === frame) {
+                                void panel.webview.postMessage({
+                                    sceneTree: reply.scene_tree, sceneTreeFrame: message.frame,
+                                });
+                            }
+                            return;
+                        }
+                        if (message.type === 'pick_scene_object' || message.type === 'select_scene_node') {
+                            await pickSceneObject(active, message, reply.scene_object);
+                            return;
+                        }
                         if (!reply.image) return;
                         active.image = reply.image;
                         active.size = reply.size;
@@ -1133,6 +1741,7 @@ function registerPreview(context) {
                         active.window = reply.window ?? null;
                         active.windowMinimized = reply.window_minimized;
                         active.viewportStatistics = reply.viewport_statistics;
+                        active.sceneEditing = Boolean(reply.scene_editing);
                         if (session === active && !disposed) scheduleAnimation(active, reply.next_frame_ms);
                     } else {
                         const command = message.type === 'scale'
@@ -1187,7 +1796,12 @@ function registerPreview(context) {
                 } else if (!debug && message.type === 'select' && typeof message.component === 'string') {
                     component = message.component;
                     queue.refresh(0);
-                } else if (['click', 'wheel', 'edit', 'composition', 'escape', 'pointer', 'delay_key', 'key', 'context_menu', 'hover', 'leave', 'select_window', 'restore_window', 'file_drop', 'inspect', 'viewport_statistics'].includes(message.type)) {
+                } else if (!debug && message.type === 'scene_edit_mode') {
+                    editingSceneView = Boolean(message.enabled) && Boolean(session?.sceneEditing);
+                    if (session) scheduleAnimation(session, session.nextFrameDelay);
+                } else if (!debug && ['apply_scene_transform', 'reveal_scene_source', 'reveal_scene_asset', 'replace_scene_mesh'].includes(message.type)) {
+                    void editSceneObject(message).catch(error => sceneEditMessage(error.message));
+                } else if (['click', 'wheel', 'edit', 'composition', 'escape', 'pointer', 'delay_key', 'key', 'context_menu', 'hover', 'leave', 'select_window', 'restore_window', 'file_drop', 'inspect', 'viewport_statistics', 'pick_scene_object', 'scene_tree', 'select_scene_node'].includes(message.type)) {
                     interact(message);
                 }
             }),

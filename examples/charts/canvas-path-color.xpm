@@ -1,0 +1,6 @@
+/* XPM */
+static const char *canvas_color[] = {
+"1 1 1 1",
+"r c #ff0000",
+"r"
+};

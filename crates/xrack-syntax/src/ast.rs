@@ -860,6 +860,7 @@ pub enum PropertyMode {
     Stored,
     Formula,
     Once,
+    BoundInput,
 }
 
 impl PropertyMode {
@@ -872,6 +873,7 @@ impl PropertyMode {
             Self::Stored => None,
             Self::Formula => Some("formula"),
             Self::Once => Some("once"),
+            Self::BoundInput => Some("bound-input"),
         }
     }
 }
@@ -992,8 +994,17 @@ pub struct PlacementScope {
     pub lexical_parent: Option<String>,
     pub source_component: Option<String>,
     pub caller: Option<(usize, String)>,
-    pub caller_members: std::collections::BTreeSet<String>,
+    pub caller_members: std::collections::BTreeMap<String, PlacementCaller>,
     pub slot_parameters: std::collections::BTreeMap<String, (String, Span)>,
+}
+
+/// Lexical origin of a member supplied at a composed component's call site.
+#[doc(hidden)]
+#[derive(Clone, Debug)]
+pub struct PlacementCaller {
+    pub scope: usize,
+    pub owner: String,
+    pub parent: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

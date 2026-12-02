@@ -1,12 +1,14 @@
 // Shared by preview and attached-window webviews.
-globalThis.formatViewportStatistics = function (report) {
+globalThis.formatViewportStatistics = function (report, viewportPath) {
     if (!report) return 'No 3D viewport work in this frame';
+    const includes = view => !viewportPath || (viewportPath.length === view.path.length
+        && viewportPath.every((value, index) => view.path[index] === value));
     const nameOf = view => view.id || ('SceneView3D ' + view.path.join('.')).trimEnd();
     const work = {
         inline: 'Inline', offscreen: 'Offscreen', retained: 'Reused texture', 'display-only': 'Display only',
     };
     const dimensions = size => size.join(' × ') + ' px';
-    const lines = report.views.map(view => {
+    const lines = report.views.filter(includes).map(view => {
         const name = nameOf(view);
         const size = 'Output ' + dimensions(view.outputSize)
             + (view.rasterSize ? ' · Raster ' + dimensions(view.rasterSize) + ' · ' + view.samples + '× sampling' : '');
@@ -66,7 +68,7 @@ globalThis.formatViewportStatistics = function (report) {
             ...emitters, workCounts.join(' · ')]
             .filter(Boolean).join('\n');
     });
-    if (lines.length) lines.unshift('CPU recording · frame ' + report.frame);
+    if (lines.length) lines.unshift((viewportPath ? 'Selected viewport · ' : '') + 'CPU recording · frame ' + report.frame);
     else lines.push('No 3D viewport work in this frame');
     if (report.truncated) lines.push('Showing the first 64 viewport recordings');
     if (report.frameTiming) {
@@ -103,7 +105,7 @@ globalThis.formatViewportStatistics = function (report) {
     if (report.gpu?.views?.length) {
         const milliseconds = nanos => (nanos / 1_000_000).toFixed(3) + ' ms';
         lines.push('GPU pass times · frame ' + report.gpu.frame);
-        for (const view of report.gpu.views) {
+        for (const view of report.gpu.views.filter(includes)) {
             const total = nameOf(view) + ' · ' + milliseconds(view.gpuNanos) + ' GPU pass sum';
             const passes = view.passes.map(pass => pass.name + ' · ' + pass.count + ' × · ' + milliseconds(pass.gpuNanos));
             lines.push([total, ...passes].join('\n'));

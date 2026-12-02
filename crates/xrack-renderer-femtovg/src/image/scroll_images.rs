@@ -6,7 +6,7 @@ use crate::{
 };
 use femtovg::{ImageId, Quad};
 use std::rc::Rc;
-use xrack_layout::{LayoutNode, Rect};
+use xrack_layout::{LayoutNode, PaintPath, Rect};
 use xrack_runtime::ItemKind;
 use xrack_runtime::{Node, SharedNodeIdentity};
 
@@ -64,7 +64,7 @@ impl WindowImageBatch {
 
 struct Placement {
     depth: usize,
-    index: usize,
+    path: PaintPath,
     bounds: Rect,
     painted: bool,
 }
@@ -184,7 +184,7 @@ impl RetainedImages {
             return None;
         }
         let first = self.placements.first()?;
-        let anchor = layout.child_at(first.index)?.bounds;
+        let anchor = layout.at_path(first.path.as_slice())?.bounds;
         let [dx, dy] = [anchor.x - first.bounds.x, anchor.y - first.bounds.y];
         let offset = [dx * scale, dy * scale];
         if offset
@@ -199,7 +199,7 @@ impl RetainedImages {
         // recent parent at each depth while checking the supplied layout.
         let mut parents = [layout; MAX_PLACEMENT_DEPTH + 1];
         for entry in &self.placements {
-            let item = parents[entry.depth].child_at(entry.index)?;
+            let item = parents[entry.depth].at_path(entry.path.as_slice())?;
             let bounds = Rect::new(
                 entry.bounds.x + dx,
                 entry.bounds.y + dy,
@@ -241,11 +241,10 @@ impl Capture {
         clip: Rect,
         depth: usize,
     ) -> Result<bool, String> {
-        let in_layout = xrack_layout::is_layout(node.kind);
         if depth == MAX_PLACEMENT_DEPTH || layout.children.len() != node.children.len() {
             return Ok(false);
         }
-        for (index, child, item) in layout.children_in_paint_order(node) {
+        for (path, child, item) in layout.paint_entries(node) {
             if !item.visible
                 || item.has_ancestor_clip_chain()
                 || item.child_clip_shape().is_some()
@@ -267,12 +266,12 @@ impl Capture {
             let paint_background = background.filter(|fill| fill.0 & 255 != 0);
             self.placements.push(Placement {
                 depth,
-                index,
+                path,
                 bounds: item.bounds,
                 painted: image || paint_background.is_some(),
             });
             let complete = if image {
-                self.image(renderer, child, item, in_layout, transform, clip)?
+                self.image(renderer, child, item, path.in_layout(node), transform, clip)?
             } else {
                 if item.allows_overflow() {
                     return Ok(false);

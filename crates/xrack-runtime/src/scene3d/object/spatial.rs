@@ -25,7 +25,7 @@ impl SceneObject {
         Some(self)
     }
 
-    fn render_bounds(&self) -> ([f32; 3], [f32; 3]) {
+    pub(in crate::scene3d) fn render_bounds(&self) -> ([f32; 3], [f32; 3]) {
         let (min, max) = self.bounds();
         let expansion = self.mesh.shader_displacement();
         (

@@ -450,6 +450,11 @@ pub fn builtin_property(kind: &str, name: &str) -> Option<Type> {
 }
 
 pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
+    if kind.is_spatial()
+        && (kind != ItemKind::Item2D || builtins::spatial_property(kind, name).is_some())
+    {
+        return builtins::spatial_property(kind, name);
+    }
     if kind == ItemKind::Repeater3D {
         return (name == builtins::SCENE_REPEATER_MODEL_ACCESS).then_some(Type::String);
     }
@@ -732,7 +737,7 @@ pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
         };
     }
     if kind == ItemKind::FrameAnimation {
-        return (name == "running").then_some(Type::Bool);
+        return matches!(name, "running" | "canvas-offscreen").then_some(Type::Bool);
     }
     if kind == ItemKind::Timer {
         return match name {
@@ -1348,8 +1353,11 @@ pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
         "enabled-role" if kind == ItemKind::ComboBox => Type::String,
         "current-text" if matches!(kind, ItemKind::Tumbler | ItemKind::PathView) => Type::String,
         "auto-sort" if kind == ItemKind::StandardTableView => Type::Bool,
-        "model" if kind == ItemKind::StandardTableView => Type::RecordList("Record".into()),
+        "model" | "columns-model" if kind == ItemKind::StandardTableView => {
+            Type::RecordList("Record".into())
+        }
         "field" if kind == ItemKind::TableColumn => Type::String,
+        "__column-rank" if kind == ItemKind::TableColumn => Type::Int,
         "follow-current"
             if matches!(
                 kind,
@@ -1802,7 +1810,9 @@ pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
         {
             Type::Brush
         }
-        "renderer" if kind == ItemKind::CustomRender => Type::String,
+        "renderer" | "fragment-shader" | "texture-input" if kind == ItemKind::CustomRender => Type::String,
+        "texture-inputs" if kind == ItemKind::CustomRender => Type::StringList,
+        "shader-uniforms" if kind == ItemKind::CustomRender => Type::Record("EffectUniforms".into()),
         "implementation" if kind == ItemKind::CustomItem => Type::String,
         "data" if matches!(kind, ItemKind::CustomRender | ItemKind::CustomItem) => Type::String,
         "revision" if matches!(kind, ItemKind::CustomRender | ItemKind::CustomItem) => Type::Int,
@@ -1964,6 +1974,9 @@ pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
         "dof-blur-radius" | "lod-fade-width" if kind == ItemKind::SceneView3D => Type::Length,
         "lod-fade-distance" if kind == ItemKind::SceneView3D => Type::Float,
         "scene-tone-map" if kind == ItemKind::SceneView3D => Type::SceneToneMap,
+        "environment-settings" if kind == ItemKind::SceneView3D => {
+            Type::Record("SceneEnvironmentSettings3D".into())
+        }
         "scene-lut"
         | "lens-flare-color-map"
         | "lens-flare-dirt-map"
@@ -2063,10 +2076,40 @@ pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
         {
             Type::Float
         }
+        "canvas-commands" | "canvas-request-commands" if kind == ItemKind::Rectangle => {
+            Type::RecordList("CanvasCommand".into())
+        }
+        "canvas-image-requests" if kind == ItemKind::Rectangle => Type::RecordList("CanvasImageRequest".into()),
+        "canvas-request-sources" if kind == ItemKind::Rectangle => Type::RecordList("CanvasSnapshotSource".into()),
+        "canvas-viewport-w" | "canvas-viewport-h" | "canvas-content-w" | "canvas-content-h"
+        | "canvas-view-w" | "canvas-view-h"
+        | "canvas-offset-x" | "canvas-offset-y" | "canvas-tile-size"
+        | "canvas-tile-width" | "canvas-tile-height"
+            if kind == ItemKind::Rectangle => Type::Length,
+        "canvas-threaded" | "canvas-cooperative" | "canvas-context-idle"
+        | "canvas-no-antialias" | "canvas-smooth" | "canvas-request-no-antialias"
+        | "canvas-request-small-caps" | "canvas-request-oblique"
+            if kind == ItemKind::Rectangle => Type::Bool,
+        "canvas-paint-serial" | "canvas-request-id" | "canvas-request-kind"
+        | "canvas-request-x" | "canvas-request-y" | "canvas-request-w" | "canvas-request-h"
+            if kind == ItemKind::Rectangle => Type::Int,
+        "canvas-request-text" | "canvas-resource-directory" if kind == ItemKind::Rectangle => Type::String,
+        "canvas-request-font" if kind == ItemKind::Rectangle => Type::Font,
+        "canvas-request-scale" if kind == ItemKind::Rectangle => Type::Float,
+        "canvas-request-exact-size" | "canvas-request-window-scale" if kind == ItemKind::Rectangle => Type::Bool,
+        "canvas-request-output-w" | "canvas-request-output-h" if kind == ItemKind::Rectangle => Type::Int,
+        "canvas-request-content-w" | "canvas-request-content-h" | "canvas-request-radius"
+            if kind == ItemKind::Rectangle => Type::Length,
+        "canvas-request-background" if kind == ItemKind::Rectangle => Type::Brush,
         "commands" if kind == ItemKind::Path => Type::String,
         "path" if kind == ItemKind::PathView => Type::String,
         "item-width" | "item-height" if kind == ItemKind::PathView => Type::Length,
         "fill" | "stroke" if kind == ItemKind::Path => Type::Brush,
+        "fill-even-odd" if kind == ItemKind::Path => Type::Bool,
+        "stroke-line-cap" | "stroke-line-join" if kind == ItemKind::Path => Type::String,
+        "stroke-dashes" if kind == ItemKind::Path => Type::IntList,
+        "stroke-dash-offset" if kind == ItemKind::Path => Type::Length,
+        "stroke-miter-limit" if kind == ItemKind::Path => Type::Float,
         "stroke-width"
             if matches!(
                 kind,
@@ -2918,6 +2961,7 @@ fn item_control_event(kind: ItemKind, event: &str) -> bool {
         || kind == ItemKind::Repeater3D && builtins::SCENE_REPEATER_EVENTS.contains(&event)
         || kind == ItemKind::StyledText && event == "link-activated"
         || kind == ItemKind::AnimatedImage && event == "finished"
+        || kind == ItemKind::Rectangle && event == "canvas-frame-result"
         || matches!(kind, ItemKind::Timer | ItemKind::FrameAnimation) && event == "triggered"
         || kind == ItemKind::FileDialog && matches!(event, "accepted" | "canceled" | "failed")
         || kind == ItemKind::MessageDialog
@@ -3018,6 +3062,9 @@ pub fn item_event_parameters<'a>(
     let key_handler =
         matches!(kind, ItemKind::FocusScope | ItemKind::CustomItem) && key_handler(event);
     Ok(match kind {
+        ItemKind::Rectangle if event == "canvas-frame-result" => {
+            &[Type::Int, Type::TextureData2D, Type::String, Type::Length, Type::String, Type::Image]
+        }
         _ if scrolled => &[],
         _ if event == "editing-finished" => &[Type::String, Type::Bool],
         _ if event == "current-cell-changed" => &[Type::Int, Type::Int],
@@ -3324,64 +3371,20 @@ fn analyze_components(
     }
 
     for component in &components {
+        crate::spatial::verify(component, &definitions).map_err(|error| vec![error])?;
         crate::loader::verify_scene_components(component, &definitions)
             .map_err(|error| vec![error])?;
     }
     for component in &mut components {
         crate::loader::elaborate(component).map_err(|error| vec![error])?;
     }
-    let placed = crate::slots::place(components).map_err(|error| vec![error])?;
+    let row_content = specialize_filled_rows(&mut components, &records)?;
+    let placed = crate::slots::place(components, row_content).map_err(|error| vec![error])?;
     let definitions: BTreeMap<_, _> = placed
         .iter()
         .map(|placed| (placed.component.name.as_str(), &placed.component))
         .collect();
-    let mut scopes = BTreeMap::new();
-    for placed in &placed {
-        let c = &placed.component;
-        let mut scope = Scope {
-            records: records.clone(),
-            definitions: Some(&definitions),
-            component_name: &c.name,
-            global: c.global,
-            placement_names: &placed.scopes,
-            references: references.clone(),
-            ..Scope::default()
-        };
-        for (&name, definition) in &definitions {
-            if !definition.global || name == c.name {
-                continue;
-            }
-            let global = format!("__global_{name}");
-            if let Err(error) = scope.register(
-                &definitions,
-                &[],
-                name,
-                &global,
-                Some("root"),
-                definition.span,
-                None,
-            ) {
-                errors.push(error);
-            }
-        }
-        match scope.register(
-            &definitions,
-            &c.members,
-            &c.base,
-            "root",
-            None,
-            c.span,
-            None,
-        ) {
-            Ok(()) => {
-                scopes.insert(c.name.as_str(), scope);
-            }
-            Err(error) => errors.push(error),
-        }
-    }
-    if !errors.is_empty() {
-        return Err(errors);
-    }
+    let mut scopes = register_placed_scopes(&placed, &definitions, &records, references)?;
     let callbacks = std::rc::Rc::new(resolve_callbacks(&scopes).map_err(|error| vec![error])?);
     let mut validated = Vec::new();
     for placed in &placed {
@@ -3412,6 +3415,212 @@ fn analyze_components(
     check_composition(&validated, &doc.source_files).map_err(|error| vec![error])?;
     for (c, members) in validated {
         emit(c, members);
+    }
+    Ok(())
+}
+
+fn register_placed_scopes<'a>(
+    placed: &'a [crate::slots::PlacedComponent],
+    definitions: &'a BTreeMap<&'a str, &'a ast::Component>,
+    records: &BTreeMap<&'a str, &'a ast::RecordDef>,
+    references: Option<SymbolReferences>,
+) -> std::result::Result<BTreeMap<&'a str, Scope<'a>>, Vec<Diagnostic>> {
+    let mut errors = Vec::new();
+    let mut scopes = BTreeMap::new();
+    for placed in placed {
+        let c = &placed.component;
+        let mut scope = Scope {
+            records: records.clone(),
+            definitions: Some(definitions),
+            component_name: &c.name,
+            global: c.global,
+            placement_names: &placed.scopes,
+            references: references.clone(),
+            ..Scope::default()
+        };
+        for (&name, definition) in definitions {
+            if !definition.global || name == c.name {
+                continue;
+            }
+            let global = format!("__global_{name}");
+            if let Err(error) = scope.register(
+                definitions,
+                &[],
+                name,
+                &global,
+                Some("root"),
+                definition.span,
+                None,
+            ) {
+                errors.push(error);
+            }
+        }
+        match scope.register(definitions, &c.members, &c.base, "root", None, c.span, None) {
+            Ok(()) => {
+                scopes.insert(c.name.as_str(), scope);
+            }
+            Err(error) => errors.push(error),
+        }
+    }
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    Ok(scopes)
+}
+
+fn specialize_filled_rows(
+    components: &mut Vec<ast::Component>,
+    records: &BTreeMap<&str, &ast::RecordDef>,
+) -> std::result::Result<BTreeMap<String, Vec<Member>>, Vec<Diagnostic>> {
+    use crate::row_slots;
+    if !components
+        .iter()
+        .any(|component| row_slots::has_specializations(&component.base, &component.members))
+    {
+        return Ok(BTreeMap::new());
+    }
+    let originals = components.clone();
+    let definitions: BTreeMap<_, _> = originals.iter().map(|c| (c.name.as_str(), c)).collect();
+    let preview =
+        crate::slots::place(originals.clone(), BTreeMap::new()).map_err(|error| vec![error])?;
+    let preview_definitions = preview
+        .iter()
+        .map(|entry| (entry.component.name.as_str(), &entry.component))
+        .collect();
+    let mut scopes = register_placed_scopes(&preview, &preview_definitions, records, None)?;
+    let callbacks = std::rc::Rc::new(resolve_callbacks(&scopes).map_err(|error| vec![error])?);
+    let mut generated = Vec::new();
+    let mut names: BTreeSet<_> = components.iter().map(|c| rust_name(&c.name)).collect();
+    names.extend(records.keys().map(|name| rust_name(name)));
+    for component in components.iter_mut() {
+        if !row_slots::has_specializations(&component.base, &component.members) {
+            continue;
+        }
+        let Some(mut scope) = scopes.remove(component.name.as_str()) else {
+            return Err(vec![Diagnostic {
+                span: component.span,
+                message: format!("missing row template scope for {}", component.name),
+            }]);
+        };
+        scope.callback_catalog = Some(callbacks.clone());
+        specialize_row_members(
+            &component.base,
+            &mut component.members,
+            &definitions,
+            &scope,
+            &mut names,
+            &mut generated,
+        )
+        .map_err(|error| vec![error])?;
+    }
+    let mut row_content = BTreeMap::new();
+    for (component, content) in generated {
+        row_content.insert(component.name.clone(), content);
+        components.push(component);
+    }
+    Ok(row_content)
+}
+
+fn specialize_row_members(
+    parent: &str,
+    members: &mut [Member],
+    definitions: &BTreeMap<&str, &ast::Component>,
+    scope: &Scope<'_>,
+    names: &mut BTreeSet<String>,
+    generated: &mut Vec<(ast::Component, Vec<Member>)>,
+) -> Result<()> {
+    for member in members {
+        let Member::Element(element) = member else {
+            continue;
+        };
+        if crate::row_slots::needs_specialization(parent, element) {
+            let definition = definitions
+                .get(element.ty.as_str())
+                .ok_or_else(|| Diagnostic {
+                    span: element.type_span,
+                    message: format!("unknown component {}", element.ty),
+                })?;
+            let caller = scope
+                .owners
+                .values()
+                .find_map(|owner| (owner.span == element.span).then_some(owner.placement?));
+            let caller = caller
+                .and_then(|placement| placement.caller.as_ref())
+                .map(|(_, parent)| parent.as_str())
+                .ok_or_else(|| Diagnostic {
+                    span: element.span,
+                    message: "missing scope for composed row".into(),
+                })?;
+            let repeat = element.repeat.clone().ok_or_else(|| Diagnostic {
+                span: element.span,
+                message: "missing row model for composed row".into(),
+            })?;
+            let row = expression(&repeat.model, scope, caller)?
+                .ty
+                .repeat_item(false)
+                .ok_or_else(|| Diagnostic {
+                    span: repeat.model.span,
+                    message: "repeat expects an integer or a list model".into(),
+                })?;
+            let mut row_scope = scope.clone();
+            row_scope.parameters.insert(repeat.item.clone(), row);
+            if let Some(index) = repeat.index {
+                row_scope.parameters.insert(index, Type::Int);
+            }
+            let value_type = |name: &str, span| {
+                expression(
+                    &ast::Expr {
+                        kind: ExprKind::Reference(name.into()),
+                        span,
+                    },
+                    &row_scope,
+                    caller,
+                )
+                .map(|value| value.ty)
+            };
+            let callback = |name: &str, span| {
+                let value = name.split_once('.').and_then(|(head, name)| {
+                    let owner = scope.receiver(caller, head)?;
+                    scope.callback_info(owner, name)
+                });
+                value
+                    .map(|callback| callback.signature.clone())
+                    .ok_or_else(|| Diagnostic {
+                        span,
+                        message: format!("unknown callback {name}"),
+                    })
+            };
+            let symbol = (generated.len()..)
+                .find_map(|index| {
+                    let symbol = format!("Xrack-Filled-Row-{index}");
+                    names.insert(rust_name(&symbol)).then_some(symbol)
+                })
+                .ok_or_else(|| Diagnostic {
+                    span: element.span,
+                    message: "cannot name composed row".into(),
+                })?;
+            generated.push(crate::row_slots::specialize(
+                element,
+                definition,
+                symbol,
+                value_type,
+                callback,
+                &|name| {
+                    scope
+                        .receiver(caller, name)
+                        .is_some_and(|owner| !owner.starts_with("__global_"))
+                },
+            )?);
+        } else {
+            specialize_row_members(
+                &element.ty,
+                &mut element.members,
+                definitions,
+                scope,
+                names,
+                generated,
+            )?;
+        }
     }
     Ok(())
 }
@@ -3722,191 +3931,7 @@ fn validate_scene_model(value: &ir::Expr, scope: &Scope<'_>) -> Result<()> {
     }
     let mut weighted_geometry = false;
     if let Some(ty) = record_field_type(&scope.records, record, "geometry") {
-        let schema = match ty {
-            Type::Record(ref geometry) => scope
-                .records
-                .get(geometry.as_ref())
-                .filter(|schema| schema.variants.is_empty()),
-            _ => None,
-        };
-        let Some(schema) = schema else {
-            return fail(value.span, "3D model requires geometry to be a record");
-        };
-        if let Some(weights) = schema
-            .fields
-            .iter()
-            .find(|field| field.name == "skin-weights")
-        {
-            if !schema.fields.iter().any(|field| field.name == "vertices") || joints.is_none() {
-                return fail(
-                    value.span,
-                    "3D skin-weights requires vertices and skin-joints",
-                );
-            }
-            validate_scene_record_list_type(
-                &weights.ty,
-                value.span,
-                scope,
-                "3D skin-weights",
-                builtins::SCENE_SKIN_WEIGHT_FIELDS,
-                &[],
-            )?;
-            weighted_geometry = true;
-        }
-        if let Some(topology) = schema.fields.iter().find(|field| field.name == "topology") {
-            if topology.ty != Type::String {
-                return fail(
-                    value.span,
-                    "3D geometry field `topology` requires type string",
-                );
-            }
-            if !schema.fields.iter().any(|field| field.name == "vertices") {
-                return fail(value.span, "3D geometry topology requires vertices");
-            }
-        }
-        let mut tangent_morph = false;
-        let mut binormal_morph = false;
-        if let Some(deltas) = schema
-            .fields
-            .iter()
-            .find(|field| field.name == "morph-deltas")
-        {
-            if !schema.fields.iter().any(|field| field.name == "vertices") {
-                return fail(value.span, "3D morph-deltas requires geometry.vertices");
-            }
-            validate_scene_record_list_type(
-                &deltas.ty,
-                value.span,
-                scope,
-                "3D morph-deltas",
-                builtins::SCENE_MORPH_DELTA_FIELDS,
-                builtins::SCENE_MORPH_DELTA_CHANNELS,
-            )?;
-            if let Type::RecordList(record) = &deltas.ty {
-                tangent_morph = record_field_type(&scope.records, record, "tangent").is_some();
-                binormal_morph = record_field_type(&scope.records, record, "binormal").is_some();
-            }
-        }
-        if let Some(vertices) = schema.fields.iter().find(|field| field.name == "vertices") {
-            if schema.fields.iter().any(|field| field.name == "shape") {
-                return fail(
-                    value.span,
-                    "3D geometry cannot declare both shape and vertices",
-                );
-            }
-            let Type::RecordList(vertices) = &vertices.ty else {
-                return fail(
-                    value.span,
-                    "3D geometry requires vertices to be a list of vertex records",
-                );
-            };
-            let Some(vertex_schema) = scope
-                .records
-                .get(vertices.as_ref())
-                .filter(|schema| schema.variants.is_empty())
-            else {
-                return fail(
-                    value.span,
-                    "3D geometry requires vertices to be a list of vertex records",
-                );
-            };
-            for (name, expected) in builtins::SCENE_MESH_VERTEX_FIELDS {
-                let field = vertex_schema
-                    .fields
-                    .iter()
-                    .find(|field| field.name == *name);
-                if field.map_or(*name == "position", |field| field.ty != *expected) {
-                    return fail(
-                        value.span,
-                        format!("3D vertex field `{name}` requires type {}", expected.name(),),
-                    );
-                }
-            }
-            if !vertex_schema
-                .fields
-                .iter()
-                .any(|field| field.name == "tangent")
-            {
-                if tangent_morph {
-                    return fail(
-                        value.span,
-                        "3D morph-deltas tangent requires a vertex tangent",
-                    );
-                }
-                if binormal_morph {
-                    return fail(
-                        value.span,
-                        "3D morph-deltas binormal requires a vertex tangent",
-                    );
-                }
-                if vertex_schema
-                    .fields
-                    .iter()
-                    .any(|field| field.name == "tangent-sign")
-                {
-                    return fail(value.span, "3D tangent-sign requires a vertex tangent");
-                }
-            }
-            if schema
-                .fields
-                .iter()
-                .any(|field| field.name == "indices" && field.ty != Type::IntList)
-            {
-                return fail(
-                    value.span,
-                    "3D geometry field `indices` requires type [int]",
-                );
-            }
-            if let Some(subsets) = schema.fields.iter().find(|field| field.name == "subsets") {
-                let Type::RecordList(subsets) = &subsets.ty else {
-                    return fail(
-                        value.span,
-                        "3D geometry requires subsets to be a list of subset records",
-                    );
-                };
-                let Some(subset_schema) = scope
-                    .records
-                    .get(subsets.as_ref())
-                    .filter(|schema| schema.variants.is_empty())
-                else {
-                    return fail(
-                        value.span,
-                        "3D geometry requires subsets to be a list of subset records",
-                    );
-                };
-                for (name, expected) in builtins::SCENE_MESH_SUBSET_FIELDS {
-                    let field = subset_schema
-                        .fields
-                        .iter()
-                        .find(|field| field.name == *name);
-                    if field.is_none_or(|field| field.ty != *expected) {
-                        return fail(
-                            value.span,
-                            format!("3D subset field `{name}` requires type {}", expected.name()),
-                        );
-                    }
-                }
-            }
-        } else {
-            if schema.fields.iter().any(|field| field.name == "subsets") {
-                return fail(
-                    value.span,
-                    "3D geometry requires vertices when declaring subsets",
-                );
-            }
-            for (name, expected) in builtins::SCENE_PARAMETRIC_FIELDS {
-                let field = schema.fields.iter().find(|field| field.name == *name);
-                if field.map_or(*name == "shape", |field| field.ty != *expected) {
-                    return fail(
-                        value.span,
-                        format!(
-                            "3D geometry field `{name}` requires type {}",
-                            expected.name(),
-                        ),
-                    );
-                }
-            }
-        }
+        weighted_geometry = validate_scene_geometry_record(&ty, value.span, scope, joints.is_some())?;
     } else if record_field_type(&scope.records, record, "mesh").is_none()
         && record_field_type(&scope.records, record, "mesh-asset").is_none()
         && collision_shapes.is_none()
@@ -3953,38 +3978,217 @@ fn validate_scene_model(value: &ir::Expr, scope: &Scope<'_>) -> Result<()> {
                 "3D model requires material-slots to be a record",
             );
         };
-        let Some(schema) = scope
+        validate_scene_material_slots(value, scope, &palette)?;
+    }
+    Ok(())
+}
+
+fn validate_scene_geometry_record(
+    ty: &Type,
+    span: Span,
+    scope: &Scope<'_>,
+    has_joints: bool,
+) -> Result<bool> {
+    let mut weighted_geometry = false;
+    let schema = match ty {
+        Type::Record(geometry) => scope
             .records
-            .get(palette.as_ref())
+            .get(geometry.as_ref())
+            .filter(|schema| schema.variants.is_empty()),
+        _ => None,
+    };
+    let Some(schema) = schema else {
+        return fail(span, "3D model requires geometry to be a record");
+    };
+    if let Some(weights) = schema
+        .fields
+        .iter()
+        .find(|field| field.name == "skin-weights")
+    {
+        if !schema.fields.iter().any(|field| field.name == "vertices") || !has_joints {
+            return fail(span, "3D skin-weights requires vertices and skin-joints");
+        }
+        validate_scene_record_list_type(
+            &weights.ty,
+            span,
+            scope,
+            "3D skin-weights",
+            builtins::SCENE_SKIN_WEIGHT_FIELDS,
+            &[],
+        )?;
+        weighted_geometry = true;
+    }
+    if let Some(topology) = schema.fields.iter().find(|field| field.name == "topology") {
+        if topology.ty != Type::String {
+            return fail(span, "3D geometry field `topology` requires type string");
+        }
+        if !schema.fields.iter().any(|field| field.name == "vertices") {
+            return fail(span, "3D geometry topology requires vertices");
+        }
+    }
+    let mut tangent_morph = false;
+    let mut binormal_morph = false;
+    if let Some(deltas) = schema
+        .fields
+        .iter()
+        .find(|field| field.name == "morph-deltas")
+    {
+        if !schema.fields.iter().any(|field| field.name == "vertices") {
+            return fail(span, "3D morph-deltas requires geometry.vertices");
+        }
+        validate_scene_record_list_type(
+            &deltas.ty,
+            span,
+            scope,
+            "3D morph-deltas",
+            builtins::SCENE_MORPH_DELTA_FIELDS,
+            builtins::SCENE_MORPH_DELTA_CHANNELS,
+        )?;
+        if let Type::RecordList(record) = &deltas.ty {
+            tangent_morph = record_field_type(&scope.records, record, "tangent").is_some();
+            binormal_morph = record_field_type(&scope.records, record, "binormal").is_some();
+        }
+    }
+    if let Some(vertices) = schema.fields.iter().find(|field| field.name == "vertices") {
+        if schema.fields.iter().any(|field| field.name == "shape") {
+            return fail(span, "3D geometry cannot declare both shape and vertices");
+        }
+        let Type::RecordList(vertices) = &vertices.ty else {
+            return fail(
+                span,
+                "3D geometry requires vertices to be a list of vertex records",
+            );
+        };
+        let Some(vertex_schema) = scope
+            .records
+            .get(vertices.as_ref())
             .filter(|schema| schema.variants.is_empty())
         else {
             return fail(
-                value.span,
-                "3D material-slots requires a record of material bindings",
+                span,
+                "3D geometry requires vertices to be a list of vertex records",
             );
         };
-        for field in &schema.fields {
-            let Type::Record(style) = &field.ty else {
+        for (name, expected) in builtins::SCENE_MESH_VERTEX_FIELDS {
+            let field = vertex_schema
+                .fields
+                .iter()
+                .find(|field| field.name == *name);
+            if field.map_or(*name == "position", |field| field.ty != *expected) {
                 return fail(
-                    value.span,
-                    format!(
-                        "3D material slot `{}` requires a material record",
-                        field.name
-                    ),
+                    span,
+                    format!("3D vertex field `{name}` requires type {}", expected.name(),),
+                );
+            }
+        }
+        if !vertex_schema
+            .fields
+            .iter()
+            .any(|field| field.name == "tangent")
+        {
+            if tangent_morph {
+                return fail(span, "3D morph-deltas tangent requires a vertex tangent");
+            }
+            if binormal_morph {
+                return fail(span, "3D morph-deltas binormal requires a vertex tangent");
+            }
+            if vertex_schema
+                .fields
+                .iter()
+                .any(|field| field.name == "tangent-sign")
+            {
+                return fail(span, "3D tangent-sign requires a vertex tangent");
+            }
+        }
+        if schema
+            .fields
+            .iter()
+            .any(|field| field.name == "indices" && field.ty != Type::IntList)
+        {
+            return fail(span, "3D geometry field `indices` requires type [int]");
+        }
+        if let Some(subsets) = schema.fields.iter().find(|field| field.name == "subsets") {
+            let Type::RecordList(subsets) = &subsets.ty else {
+                return fail(
+                    span,
+                    "3D geometry requires subsets to be a list of subset records",
                 );
             };
-            validate_scene_material(value, scope, style)?;
-            if let Some(ty) = record_field_type(&scope.records, style, "slot")
-                && ty != Type::String
-            {
+            let Some(subset_schema) = scope
+                .records
+                .get(subsets.as_ref())
+                .filter(|schema| schema.variants.is_empty())
+            else {
                 return fail(
-                    value.span,
+                    span,
+                    "3D geometry requires subsets to be a list of subset records",
+                );
+            };
+            for (name, expected) in builtins::SCENE_MESH_SUBSET_FIELDS {
+                let field = subset_schema
+                    .fields
+                    .iter()
+                    .find(|field| field.name == *name);
+                if field.is_none_or(|field| field.ty != *expected) {
+                    return fail(
+                        span,
+                        format!("3D subset field `{name}` requires type {}", expected.name()),
+                    );
+                }
+            }
+        }
+    } else {
+        if schema.fields.iter().any(|field| field.name == "subsets") {
+            return fail(span, "3D geometry requires vertices when declaring subsets");
+        }
+        for (name, expected) in builtins::SCENE_PARAMETRIC_FIELDS {
+            let field = schema.fields.iter().find(|field| field.name == *name);
+            if field.map_or(*name == "shape", |field| field.ty != *expected) {
+                return fail(
+                    span,
                     format!(
-                        "3D material slot `{}` requires a string field named `slot`",
-                        field.name
+                        "3D geometry field `{name}` requires type {}",
+                        expected.name(),
                     ),
                 );
             }
+        }
+    }
+    Ok(weighted_geometry)
+}
+
+fn validate_scene_material_slots(value: &ir::Expr, scope: &Scope<'_>, palette: &str) -> Result<()> {
+    let Some(schema) = scope
+        .records
+        .get(palette)
+        .filter(|schema| schema.variants.is_empty())
+    else {
+        return fail(
+            value.span,
+            "3D material-slots requires a record of material bindings",
+        );
+    };
+    for field in &schema.fields {
+        let Type::Record(style) = &field.ty else {
+            return fail(
+                value.span,
+                format!(
+                    "3D material slot `{}` requires a material record",
+                    field.name
+                ),
+            );
+        };
+        validate_scene_material(value, scope, style)?;
+        if let Some(ty) = record_field_type(&scope.records, style, "slot")
+            && ty != Type::String
+        {
+            return fail(
+                value.span,
+                format!(
+                    "3D material slot `{}` requires a string field named `slot`",
+                    field.name
+                ),
+            );
         }
     }
     Ok(())
@@ -4573,7 +4777,7 @@ struct Scope<'a> {
     component_name: &'a str,
     global: bool,
     placement_names: &'a [crate::slots::Names],
-    caller_scope: Option<(&'a ast::PlacementScope, String)>,
+    caller_scope: Option<(&'a ast::PlacementCaller, String)>,
     callback_catalog: Option<std::rc::Rc<CallbackCatalog>>,
     action_groups: std::rc::Rc<ActionGroups>,
     combo_type_stack: std::rc::Rc<std::cell::RefCell<BTreeSet<String>>>,
@@ -4942,6 +5146,9 @@ fn contains_element<'a>(
 
 fn validate_table(kind: &str, members: &[Member], span: Span) -> Result<()> {
     let standard = kind == "StandardTableView";
+    let column_model = standard
+        .then(|| named_binding(members, "columns-model"))
+        .flatten();
     let mut columns = 0;
     let mut row = None;
     for element in members.iter().filter_map(|member| match member {
@@ -4993,7 +5200,24 @@ fn validate_table(kind: &str, members: &[Member], span: Span) -> Result<()> {
         }
     }
     if standard {
-        if columns == 0
+        if let Some(model) = column_model {
+            if columns != 0 {
+                return fail(
+                    model.span,
+                    "columns-model cannot be combined with TableColumn children",
+                );
+            }
+            if model.two_way {
+                return fail(model.span, "columns-model takes a one-way model binding");
+            }
+            if let Some(binding) = named_binding(members, "movable-columns") {
+                return fail(
+                    binding.span,
+                    "reorder columns-model directly to change column order",
+                );
+            }
+        }
+        if (columns == 0 && column_model.is_none())
             || !members
                 .iter()
                 .any(|member| matches!(member, Member::Binding(binding) if binding.name == "model"))
@@ -5656,6 +5880,20 @@ impl<'a> Scope<'a> {
                             return fail(e.span, "MonthGrid accepts only one DayCell");
                         }
                     }
+                    if let Some(parent) = builtins::spatial_physics_parent(&e.ty)
+                        && kind != parent
+                    {
+                        return fail(
+                            e.span,
+                            format!("{} requires a direct {parent} parent", e.ty),
+                        );
+                    }
+                    if matches!(kind, "CollisionShape3D" | "PhysicsJoint3D")
+                        || (kind == "RigidBody3D"
+                            && ItemKind::from_name(&e.ty).is_none_or(|kind| !kind.is_spatial()))
+                    {
+                        return fail(e.span, format!("{} cannot contain {}", kind, e.ty));
+                    }
                     let parents = control_part_parents(&e.ty);
                     if !parents.is_empty() {
                         if !parents.contains(&delegate_base(kind).unwrap_or(kind))
@@ -5744,26 +5982,16 @@ impl<'a> Scope<'a> {
                         found
                     };
                     if !is_builtin(&e.ty) && (e.repeat.is_some() || row_delegate) {
-                        if e.repeat.is_some()
-                            && (!matches!(
-                                kind,
-                                "ListView" | "GridView" | "Loader" | "Loader3D" | "Repeater3D"
-                            ) || e.id.is_some())
-                        {
-                            return fail(
-                                e.span,
-                                "repeated component instances require an anonymous ListView, GridView, Loader or Repeater3D template",
-                            );
+                        if e.repeat.is_some() && e.id.is_some() {
+                            return fail(e.span, "repeated component instances must be anonymous");
                         }
-                        if (row_delegate || matches!(kind, "Loader" | "Loader3D" | "Repeater3D"))
-                            && contains_element(
-                                &e.ty,
-                                &e.members,
-                                definitions,
-                                &mut BTreeSet::new(),
-                                |kind| is_window(kind) || kind == "SecondaryWindow",
-                            )
-                        {
+                        if contains_element(
+                            &e.ty,
+                            &e.members,
+                            definitions,
+                            &mut BTreeSet::new(),
+                            |kind| is_window(kind) || kind == "SecondaryWindow",
+                        ) {
                             return fail(
                                 e.span,
                                 format!("{kind} delegates cannot contain a window"),
@@ -5896,13 +6124,19 @@ impl<'a> Scope<'a> {
     fn caller_lexical_scope(&self, current: &str) -> usize {
         self.caller_scope
             .as_ref()
-            .and_then(|(placement, _)| placement.caller.as_ref())
-            .map_or_else(|| self.lexical_scope(current), |(scope, _)| *scope)
+            .map_or_else(|| self.lexical_scope(current), |(caller, _)| caller.scope)
+    }
+
+    fn caller_owner<'b>(&'b self, owner: &'b str) -> &'b str {
+        match &self.caller_scope {
+            Some((caller, destination)) if destination == owner => &caller.owner,
+            _ => owner,
+        }
     }
 
     fn receiver<'b>(&'b self, current: &'b str, prefix: &'b str) -> Option<&'b str> {
         if prefix == "self" {
-            return Some(current);
+            return Some(self.caller_owner(current));
         }
         let (source, global_name) = prefix.split_once('@').unwrap_or((prefix, prefix));
         let prefix = source;
@@ -5937,11 +6171,10 @@ impl<'a> Scope<'a> {
 
     fn lexical_parent<'b>(&'b self, owner: &'b str) -> Option<&'b str> {
         let element = &self.owners[owner];
-        if let Some((placement, root)) = &self.caller_scope
-            && root == owner
-            && let Some((_, caller)) = &placement.caller
+        if let Some((caller, _)) = &self.caller_scope
+            && caller.owner == owner
         {
-            return Some(caller);
+            return Some(&caller.parent);
         }
         match element.placement {
             Some(placement) => placement.lexical_parent.as_deref(),
@@ -5951,11 +6184,9 @@ impl<'a> Scope<'a> {
 
     fn for_caller(&self, owner: &str, member: &str) -> Option<Self> {
         let placement = self.owners[owner].placement?;
-        if !placement.caller_members.contains(member) {
-            return None;
-        }
+        let caller = placement.caller_members.get(member)?;
         let mut scope = self.clone();
-        scope.caller_scope = Some((placement, owner.into()));
+        scope.caller_scope = Some((caller, owner.into()));
         Some(scope)
     }
 
@@ -5974,7 +6205,7 @@ impl<'a> Scope<'a> {
             })?;
             Ok((owner, name))
         } else {
-            let mut owner = current;
+            let mut owner = self.caller_owner(current);
             loop {
                 let scope = &self.owners[owner];
                 if contains(scope, reference) {
@@ -6963,6 +7194,67 @@ impl<'a> Scope<'a> {
             return Ok(None);
         };
         let owner = self.receiver(current, receiver).unwrap_or(receiver);
+        if method == "column-index-for-field"
+            && let Some(target) = self.owners.get(owner)
+            && !target.instance
+            && target.kind == "StandardTableView"
+            && !target.callbacks.contains_key(method)
+        {
+            self.require_static_viewport(owner, call.span)?;
+            let [field] = call.arguments.as_slice() else {
+                return fail(call.span, "column-index-for-field() takes one field path");
+            };
+            let ExprKind::Literal {
+                value,
+                ty: Type::String,
+            } = &field.kind
+            else {
+                return fail(
+                    field.span,
+                    "column-index-for-field() requires a constant string field path",
+                );
+            };
+            let name = serde_json::from_str::<String>(value).map_err(|error| Diagnostic {
+                span: field.span,
+                message: error.to_string(),
+            })?;
+            let mut fields = Vec::new();
+            if named_binding(target.members, "columns-model").is_some() {
+                let model = named_binding(target.members, "model").ok_or_else(|| Diagnostic {
+                    span: field.span,
+                    message: "column-index-for-field() requires a table model".into(),
+                })?;
+                let caller = self.for_caller(owner, "model");
+                if let Type::RecordList(row) =
+                    expression(&model.value, caller.as_ref().unwrap_or(self), owner)?.ty
+                {
+                    collect_table_column_fields(&self.records, &row, "", &mut fields);
+                }
+            } else {
+                for member in target.members {
+                    if let Member::Element(column) = member
+                        && column.ty == "TableColumn"
+                        && let Some(binding) = named_binding(&column.members, "field")
+                        && let ExprKind::Literal {
+                            value,
+                            ty: Type::String,
+                        } = &binding.value.kind
+                        && let Ok(path) = serde_json::from_str::<String>(value)
+                    {
+                        fields.push(path);
+                    }
+                }
+            }
+            let index = fields
+                .iter()
+                .position(|field| *field == name)
+                .map_or(-1, |index| index as i64);
+            return Ok(Some(ir::Expr::literal(
+                Type::Int,
+                index.to_string(),
+                call.span,
+            )));
+        }
         let membership = method == "is-row-selected";
         let business_key = method == "view-index-for-key";
         if !matches!(
@@ -8514,6 +8806,7 @@ fn property(p: &ast::Property, scope: &Scope<'_>, owner: &str) -> Result<ir::Pro
         visibility: p.visibility.clone(),
         init,
         alias: p.two_way,
+        composed_body: scope.caller_lexical_scope(owner) != 0,
         span: p.span,
     })
 }
@@ -8582,6 +8875,7 @@ fn lower_callable(
         }),
         alias: info.target.clone(),
         has_handler: handler.is_some(),
+        composed_body: false,
     };
     if let Some(handler) = handler {
         if !info.builtin {
@@ -8596,6 +8890,7 @@ fn lower_callable(
         let mut handler_scope = scope
             .for_caller(owner, &handler.name)
             .unwrap_or_else(|| scope.clone());
+        callback.composed_body = handler_scope.caller_lexical_scope(owner) != 0;
         handler_scope.effects_allowed = !callback.pure;
         handler_scope.record_handler_parameters(handler);
         handler_scope.parameters.extend(
@@ -8816,6 +9111,27 @@ fn custom_clipboard_paste(
     }))
 }
 
+const CANVAS_RESOURCE_DIRECTORY: &str = "resource-directory";
+
+fn canvas_source_directory(span: Span) -> ir::Expr {
+    ir::Expr {
+        // Distinct source files must remain distinct to CSE.
+        value: span.source.to_string(),
+        ..ir::Expr::operation("source_directory", Type::String, vec![], span)
+    }
+}
+
+fn has_canvas_resource_directory(component: &ast::Component) -> bool {
+    component.members.iter().any(|member| matches!(member, Member::Handler(handler)
+        if handler.name == "canvas-frame-result"))
+        && component.members.iter().filter_map(as_property).any(|property| {
+            property.name == CANVAS_RESOURCE_DIRECTORY && property.ty == Type::String
+                && property.visibility == "in" && property.value.as_ref().is_none_or(|expr| {
+                    matches!(&expr.kind, ExprKind::Literal { value, ty: Type::String } if value == "\"\"")
+                })
+        })
+}
+
 fn component<'a>(c: &'a ast::Component, scope: Scope<'a>) -> Result<Vec<LoweredMember<'a>>> {
     check_name(&c.name, c.span)?;
     if c.global {
@@ -8854,6 +9170,9 @@ fn component<'a>(c: &'a ast::Component, scope: Scope<'a>) -> Result<Vec<LoweredM
     }
     if swipe_slot(&c.base) {
         return fail(c.span, "swipe slots require a direct SwipeDelegate parent");
+    }
+    if let Some(parent) = builtins::spatial_physics_parent(&c.base) {
+        return fail(c.span, format!("{} requires a direct {parent} parent", c.base));
     }
     let parents = control_part_parents(&c.base);
     if !parents.is_empty() {
@@ -8927,7 +9246,11 @@ fn component<'a>(c: &'a ast::Component, scope: Scope<'a>) -> Result<Vec<LoweredM
     }
     let mut lowered = Vec::new();
     for p in c.members.iter().filter_map(as_property) {
-        lowered.push(LoweredMember::Property(property(p, &scope, "root")?));
+        let mut property = property(p, &scope, "root")?;
+        if p.name == CANVAS_RESOURCE_DIRECTORY && has_canvas_resource_directory(c) {
+            property.init = canvas_source_directory(c.span);
+        }
+        lowered.push(LoweredMember::Property(property));
     }
     for member in &c.members {
         if let Member::Handler(h) = member
@@ -9027,6 +9350,7 @@ fn capture_static_initializers(members: &mut Vec<LoweredMember<'_>>) {
             visibility: "private".into(),
             init: initializer,
             alias: false,
+            composed_body: false,
             span: binding.span,
         }));
     }
@@ -9155,6 +9479,17 @@ fn element<'a>(
         key: owner.into(),
         span,
     });
+    if instance && named_binding(members, CANVAS_RESOURCE_DIRECTORY).is_none()
+        && scope.definitions.and_then(|definitions| definitions.get(kind))
+            .is_some_and(|definition| has_canvas_resource_directory(definition))
+    {
+        lowered.push(LoweredMember::Binding(ir::Binding {
+            initial: true,
+            name: CANVAS_RESOURCE_DIRECTORY.into(),
+            value: canvas_source_directory(span),
+            span,
+        }));
+    }
     let action_group = scope.action_groups.members.get(owner);
     if let Some(membership) = action_group {
         lowered.push(LoweredMember::ActionGroupRef {
@@ -10287,6 +10622,67 @@ fn element<'a>(
                     }));
                     continue;
                 }
+                if kind == "Model3D" && matches!(b.name.as_str(), "geometry" | "morph-weights") {
+                    let value = expression(&b.value, scope, owner)?;
+                    if b.name == "geometry" {
+                        validate_scene_geometry_record(&value.ty, value.span, scope, false)?;
+                    } else if !matches!(&value.ty, Type::Record(weights) if scope.records.get(weights.as_ref()).is_some_and(|schema| {
+                        schema.variants.is_empty() && schema.fields.iter().all(|field| field.ty == Type::Float)
+                    })) {
+                        return fail(value.span, "Model3D morph-weights requires a record with float fields");
+                    }
+                    lowered.push(LoweredMember::Binding(ir::Binding {
+                        initial: b.initial,
+                        name: b.name.clone(),
+                        value,
+                        span: b.span,
+                    }));
+                    continue;
+                }
+                if kind == "SceneView3D" && b.name == "environment-settings" {
+                    let value = expression(&b.value, scope, owner)?;
+                    let Type::Record(record) = &value.ty else {
+                        return fail(value.span, "SceneView3D environment-settings requires a record");
+                    };
+                    let Some(schema) = scope.records.get(record.as_ref()).filter(|schema| schema.variants.is_empty()) else {
+                        return fail(value.span, "SceneView3D environment-settings requires a record");
+                    };
+                    for field in &schema.fields {
+                        let Some((_, expected)) = builtins::SCENE_ENVIRONMENT_FIELDS.iter()
+                            .find(|(name, _)| *name == field.name)
+                        else {
+                            return fail(value.span, format!("unknown 3D environment field `{}`", field.name));
+                        };
+                        if &field.ty != expected {
+                            return fail(value.span, format!("3D environment field `{}` requires type {}", field.name, expected.name()));
+                        }
+                    }
+                    lowered.push(LoweredMember::Binding(ir::Binding {
+                        initial: b.initial,
+                        name: b.name.clone(),
+                        value,
+                        span: b.span,
+                    }));
+                    continue;
+                }
+                if kind == "Model3D" && matches!(b.name.as_str(), "material" | "material-slots") {
+                    let value = expression(&b.value, scope, owner)?;
+                    let Type::Record(record) = &value.ty else {
+                        return fail(value.span, "Model3D material bindings require a record");
+                    };
+                    if b.name == "material" {
+                        validate_scene_material(&value, scope, record)?;
+                    } else {
+                        validate_scene_material_slots(&value, scope, record)?;
+                    }
+                    lowered.push(LoweredMember::Binding(ir::Binding {
+                        initial: b.initial,
+                        name: b.name.clone(),
+                        value,
+                        span: b.span,
+                    }));
+                    continue;
+                }
                 if kind == "SceneView3D"
                     && matches!(
                         b.name.as_str(),
@@ -10385,7 +10781,7 @@ fn element<'a>(
                                 );
                             };
                             for field in &layout.fields {
-                                if !builtins::SCENE_SKY_UNIFORM_TYPES.contains(&field.ty) {
+                                if !builtins::SHADER_UNIFORM_TYPES.contains(&field.ty) {
                                     return fail(
                                         value.span,
                                         format!(
@@ -10725,6 +11121,70 @@ fn element<'a>(
                     }));
                     continue;
                 }
+                if kind == "CustomRender" && b.name == "shader-uniforms" {
+                    if b.two_way {
+                        return fail(b.span, "shader-uniforms requires a one-way record binding");
+                    }
+                    let value = expression(&b.value, scope, owner)?;
+                    let Type::Record(record) = &value.ty else {
+                        return fail(b.span, "shader-uniforms requires a record");
+                    };
+                    let Some(layout) = scope.records.get(record.as_ref())
+                        .filter(|record| record.variants.is_empty())
+                    else {
+                        return fail(b.span, "shader-uniforms requires a struct record");
+                    };
+                    for uniform in &layout.fields {
+                        if !builtins::SHADER_UNIFORM_TYPES.contains(&uniform.ty) {
+                            return fail(value.span, format!(
+                                "shader uniform `{}` has unsupported type {}",
+                                uniform.name, uniform.ty.name(),
+                            ));
+                        }
+                    }
+                    lowered.push(LoweredMember::Binding(ir::Binding {
+                        initial: b.initial,
+                        name: b.name.clone(),
+                        value,
+                        span: b.span,
+                    }));
+                    continue;
+                }
+                if kind == "Rectangle" && matches!(b.name.as_str(),
+                    "canvas-commands" | "canvas-request-commands" | "canvas-request-sources"
+                    | "canvas-image-requests") {
+                    if b.two_way {
+                        return fail(b.span, format!("{} requires a one-way model binding", b.name));
+                    }
+                    let value = expression(&b.value, scope, owner)?;
+                    let Type::RecordList(outer) = &value.ty else {
+                        return fail(b.span, format!("{} requires a record model", b.name));
+                    };
+                    match b.name.as_str() {
+                        "canvas-image-requests" => {
+                            for (field, ty) in builtins::CANVAS_IMAGE_REQUEST_FIELDS {
+                                if record_field_type(&scope.records, outer, field).as_ref() != Some(ty) {
+                                    return fail(b.span, format!(
+                                        "Canvas image request requires a {} field named `{field}`", ty.name()
+                                    ));
+                                }
+                            }
+                        }
+                        "canvas-request-sources" => validate_canvas_snapshot_source(scope, outer, b.span)?,
+                        _ => validate_canvas_commands(scope, outer, b.span)?,
+                    }
+                    lowered.push(LoweredMember::Binding(ir::Binding {
+                        initial: b.initial,
+                        name: b.name.clone(),
+                        value,
+                        span: b.span,
+                    }));
+                    continue;
+                }
+                if kind == "StandardTableView" && b.name == "columns-model" {
+                    // Lowered together with the row schema from the model binding.
+                    continue;
+                }
                 if kind == "StandardTableView" && b.name == "model" {
                     let value = expression(&b.value, scope, owner)?;
                     let Type::RecordList(name) = &value.ty else {
@@ -10752,6 +11212,9 @@ fn element<'a>(
                         editable |= column.members.iter().any(|member| {
                             matches!(member, Member::Binding(binding) if binding.name == "editable")
                         });
+                    }
+                    if let Some(columns) = named_binding(members, "columns-model") {
+                        editable |= lower_model_columns(columns, name, scope, owner, lowered)?;
                     }
                     if editable {
                         let ExprKind::Reference(reference) = &b.value.kind else {
@@ -11096,6 +11559,7 @@ fn element<'a>(
                     pure: false,
                     alias: None,
                     has_handler: true,
+                    composed_body: handler_scope.caller_lexical_scope(owner) != 0,
                 }));
             }
             Member::Property(p) if !root => {
@@ -11965,6 +12429,205 @@ fn check_view_record_field(
         );
     }
     Ok(())
+}
+
+fn collect_table_column_fields(
+    records: &BTreeMap<&str, &ast::RecordDef>,
+    record: &str,
+    parent: &str,
+    fields: &mut Vec<String>,
+) {
+    let Some(schema) = records
+        .get(record)
+        .filter(|schema| schema.variants.is_empty())
+    else {
+        return;
+    };
+    for field in &schema.fields {
+        let path = format!("{parent}{}", field.name);
+        match &field.ty {
+            Type::Record(nested) => {
+                collect_table_column_fields(records, nested, &format!("{path}."), fields)
+            }
+            Type::String | Type::Int | Type::Float | Type::Bool | Type::Date | Type::Time => {
+                fields.push(path)
+            }
+            _ => {}
+        }
+    }
+}
+
+fn lower_model_columns<'a>(
+    binding: &ast::Binding,
+    row: &str,
+    scope: &Scope<'_>,
+    owner: &str,
+    lowered: &mut Vec<LoweredMember<'a>>,
+) -> Result<bool> {
+    let span = binding.span;
+    let model = expression(&binding.value, scope, owner)?;
+    let Type::RecordList(descriptor) = &model.ty else {
+        return fail(span, "columns-model requires a record list");
+    };
+    let Some(schema) = scope.records.get(descriptor.as_ref()) else {
+        return fail(span, "columns-model requires a record schema");
+    };
+    let has = |name: &str| schema.fields.iter().any(|field| field.name == name);
+    let required = [("field", Type::String), ("title", Type::String)];
+    let optional = [
+        ("width", Type::Length),
+        ("preferred-width", Type::Length),
+        ("min-width", Type::Length),
+        ("max-width", Type::Length),
+        ("visible", Type::Bool),
+        ("editable", Type::Bool),
+        ("sortable", Type::Bool),
+        ("resizable", Type::Bool),
+    ];
+    for (name, expected) in required
+        .iter()
+        .chain(optional.iter().filter(|(name, _)| has(name)))
+    {
+        if record_field_type(&scope.records, descriptor, name) != Some(expected.clone()) {
+            return fail(
+                span,
+                format!(
+                    "columns-model requires a {} field named `{name}`",
+                    expected.name()
+                ),
+            );
+        }
+    }
+
+    let mut fields = Vec::new();
+    collect_table_column_fields(&scope.records, row, "", &mut fields);
+    if fields.is_empty() {
+        return fail(
+            span,
+            "columns-model requires at least one displayable row field",
+        );
+    }
+    let literal =
+        |value: &str| ir::Expr::literal(Type::String, string_literal_spelling(value), span);
+    let entry_type = Type::Record(descriptor.clone());
+    let editable = has("editable");
+    let mut names: BTreeSet<_> = scope.owners[owner]
+        .properties
+        .keys()
+        .chain(scope.owners[owner].callbacks.keys())
+        .map(|name| rust_name(name))
+        .collect();
+    let mut unique = |mut name: String| {
+        while !names.insert(rust_name(&name)) {
+            name.push_str("-generated");
+        }
+        name
+    };
+    let cache = |name: &str, init: ir::Expr, lowered: &mut Vec<_>| {
+        let ty = init.ty.clone();
+        lowered.push(LoweredMember::Property(ir::Property {
+            mode: ast::PropertyMode::Formula,
+            name: name.into(),
+            ty: ty.clone(),
+            visibility: "private".into(),
+            init,
+            alias: false,
+            composed_body: false,
+            span,
+        }));
+        ty
+    };
+    let read_property = |owner: &str, name: &str, ty| {
+        ir::Expr::read(
+            ir::PropertyRef {
+                owner: owner.into(),
+                name: name.into(),
+            },
+            ty,
+            span,
+        )
+    };
+    let model_name = unique("xrack-columns-model".into());
+    let model = read_property(owner, &model_name, cache(&model_name, model, lowered));
+    for (index, field) in fields.into_iter().enumerate() {
+        let column = format!("__{owner}_model_column_{index}");
+        let rank = ir::Expr {
+            value: "field".into(),
+            ..ir::Expr::operation(
+                "model_index_of",
+                Type::Int,
+                vec![model.clone(), literal(&field)],
+                span,
+            )
+        };
+        let rank_name = unique(format!("xrack-column-{index}-rank"));
+        let rank = read_property(owner, &rank_name, cache(&rank_name, rank, lowered));
+        let entry = ir::Expr::operation(
+            "model_at",
+            entry_type.clone(),
+            vec![
+                model.clone(),
+                rank.clone(),
+                default(entry_type.clone(), span),
+            ],
+            span,
+        );
+        let entry_name = unique(format!("xrack-column-{index}-entry"));
+        let entry = read_property(owner, &entry_name, cache(&entry_name, entry, lowered));
+        let read = |name: &str, ty| ir::Expr {
+            value: name.into(),
+            ..ir::Expr::operation("get_field", ty, vec![entry.clone()], span)
+        };
+        let present = binary(
+            ">=",
+            rank.clone(),
+            ir::Expr::literal(Type::Int, "0", span),
+            span,
+        )?;
+        let visible = if has("visible") {
+            binary("&&", present.clone(), read("visible", Type::Bool), span)?
+        } else {
+            present.clone()
+        };
+        lowered.push(LoweredMember::BeginElement {
+            kind: LoweredElementKind::Builtin(ItemKind::TableColumn),
+            delegate: None,
+            id: None,
+            key: column.clone(),
+            span,
+        });
+        for (name, value) in [
+            ("field", literal(&field)),
+            ("title", read("title", Type::String)),
+            ("visible", visible.clone()),
+            ("__column-rank", rank),
+        ] {
+            lowered.push(LoweredMember::Binding(ir::Binding {
+                initial: false,
+                name: name.into(),
+                value,
+                span,
+            }));
+        }
+        for (name, ty) in optional
+            .iter()
+            .filter(|(name, _)| *name != "visible" && has(name))
+        {
+            let value = if matches!(*name, "editable" | "sortable" | "resizable") {
+                binary("&&", visible.clone(), read(name, ty.clone()), span)?
+            } else {
+                read(name, ty.clone())
+            };
+            lowered.push(LoweredMember::Binding(ir::Binding {
+                initial: false,
+                name: (*name).into(),
+                value,
+                span,
+            }));
+        }
+        lowered.push(LoweredMember::EndElement);
+    }
+    Ok(editable)
 }
 
 fn check_standard_column(
@@ -13492,7 +14155,38 @@ fn expression(e: &ast::Expr, scope: &Scope<'_>, owner: &str) -> Result<ir::Expr>
                     FunctionKind::Format => format_call(call, scope, owner),
                     FunctionKind::Math(kind) => math_call(call, scope, owner, function, kind),
                     FunctionKind::Geometry(kind) => {
+                        if matches!(kind, builtins::GeometryFunction::CanvasTextWidth | builtins::GeometryFunction::CanvasTextOutline)
+                            && !scope.effects_allowed
+                        {
+                            return fail(span, "Canvas text queries require an effectful callback");
+                        }
                         let args = builtin_arguments(call, scope, owner, function)?;
+                        if kind == builtins::GeometryFunction::CanvasImageData && !scope.effects_allowed {
+                            return fail(span, "Canvas image decoding requires an effectful callback");
+                        }
+                        if matches!(kind, builtins::GeometryFunction::CanvasFrameHandle
+                            | builtins::GeometryFunction::CanvasFrameTimestamp) && !scope.effects_allowed {
+                            return fail(span, "Canvas frame operations require an effectful callback");
+                        }
+                        let canvas_read = matches!(kind, builtins::GeometryFunction::CanvasReadPixels
+                            | builtins::GeometryFunction::CanvasReadViewportPixels);
+                        if canvas_read || matches!(kind, builtins::GeometryFunction::CanvasDataUrl | builtins::GeometryFunction::CanvasSave) {
+                            let action = if canvas_read {
+                                "Canvas pixel reads"
+                            } else {
+                                "Canvas exports"
+                            };
+                            if !scope.effects_allowed {
+                                return fail(span, format!("{action} require an effectful callback"));
+                            }
+                            let (Type::Record(drawing), Type::RecordList(sources)) = (&args[0].ty, &args[1].ty) else {
+                                return fail(span, format!("{action} require a snapshot source and a source model"));
+                            };
+                            if drawing != sources {
+                                return fail(span, format!("{action} must use the same record type for drawing and sources"));
+                            }
+                            validate_canvas_snapshot_source(scope, drawing, span)?;
+                        }
                         if kind.uses_mesh_asset()
                             && let Some(asset) = args.first()
                         {
@@ -13598,6 +14292,11 @@ fn expression(e: &ast::Expr, scope: &Scope<'_>, owner: &str) -> Result<ir::Expr>
                     FunctionKind::ModelCount
                     | FunctionKind::ModelIsEmpty
                     | FunctionKind::ModelAt
+                    | FunctionKind::ModelSumPrefix
+                    | FunctionKind::ModelMinField
+                    | FunctionKind::ModelMaxField
+                    | FunctionKind::ModelNearestIndex
+                    | FunctionKind::ModelIndexOf
                     | FunctionKind::ModelFilter
                     | FunctionKind::ModelLookup
                     | FunctionKind::ModelSortBy => model_call(call, scope, owner, function),
@@ -14173,6 +14872,77 @@ fn physics_call(
     })
 }
 
+fn validate_canvas_commands(scope: &Scope<'_>, record: &str, span: Span) -> Result<()> {
+    for (field, ty) in builtins::CANVAS_COMMAND_FIELDS
+        .iter()
+        .chain(builtins::CANVAS_NESTED_FIELDS)
+    {
+        if record_field_type(&scope.records, record, field) != Some(ty.clone()) {
+            return fail(
+                span,
+                format!(
+                    "canvas-commands requires a {} field named `{field}`",
+                    ty.name()
+                ),
+            );
+        }
+    }
+    for name in builtins::CANVAS_PAINT_PROPERTIES {
+        for (field, ty) in builtins::CANVAS_PAINT_FIELDS {
+            let field = format!("{name}.{field}");
+            if record_field_type(&scope.records, record, &field) != Some(ty.clone()) {
+                return fail(span, format!("canvas-commands requires a {} field named `{field}`", ty.name()));
+            }
+        }
+    }
+    if !matches!(record_field_type(&scope.records, record, "dash-lengths"), Some(Type::RecordList(dashes))
+        if record_field_type(&scope.records, &dashes, "length") == Some(Type::Length))
+    {
+        return fail(span, "canvas-commands requires dash-lengths with a length field");
+    }
+    for (field, variants) in builtins::CANVAS_ENUM_FIELDS.iter().copied()
+        .chain([
+            ("fill-paint.mode", builtins::CANVAS_PAINT_MODES),
+            ("stroke-paint.mode", builtins::CANVAS_PAINT_MODES),
+            ("fill-paint.hatch", builtins::CANVAS_HATCH_MODES),
+            ("stroke-paint.hatch", builtins::CANVAS_HATCH_MODES),
+        ])
+    {
+        let schema = if let Some(Type::Record(name)) =
+            record_field_type(&scope.records, record, field)
+        {
+            scope.records.get(name.as_ref()).copied()
+        } else {
+            None
+        };
+        if !schema.is_some_and(|schema| {
+            schema
+                .variants
+                .iter()
+                .map(|variant| (variant.name.as_str(), variant.fields.is_empty()))
+                .eq(variants.iter().map(|&name| (name, true)))
+        }) {
+            return fail(
+                span,
+                format!("invalid canvas-commands enum for field `{field}`"),
+            );
+        }
+    }
+    Ok(())
+}
+
+fn validate_canvas_snapshot_source(scope: &Scope<'_>, record: &str, span: Span) -> Result<()> {
+    for (field, ty) in builtins::CANVAS_SNAPSHOT_SOURCE_FIELDS {
+        if record_field_type(&scope.records, record, field).as_ref() != Some(ty) {
+            return fail(span, format!("Canvas snapshot source requires a {} field named `{field}`", ty.name()));
+        }
+    }
+    let Some(Type::RecordList(commands)) = record_field_type(&scope.records, record, "commands") else {
+        return fail(span, "Canvas snapshot source requires a command model");
+    };
+    validate_canvas_commands(scope, &commands, span)
+}
+
 fn builtin_arguments(
     call: &ast::Call,
     scope: &Scope<'_>,
@@ -14227,6 +14997,79 @@ fn model_call(
         );
     };
     let (op, result) = match function.kind {
+        FunctionKind::ModelSumPrefix
+        | FunctionKind::ModelMinField
+        | FunctionKind::ModelMaxField
+        | FunctionKind::ModelNearestIndex
+        | FunctionKind::ModelIndexOf => {
+            let Type::Record(record) = row else {
+                return fail(
+                    call.span,
+                    format!("{} requires a record model", call.callee),
+                );
+            };
+            let field = (args[1].op == "literal")
+                .then(|| serde_json::from_str::<String>(&args[1].value).ok())
+                .flatten()
+                .ok_or_else(|| Diagnostic {
+                    span: call.arguments[1].span,
+                    message: format!("{} field must be a constant string path", call.callee),
+                })?;
+            let bound = matches!(
+                function.kind,
+                FunctionKind::ModelMinField | FunctionKind::ModelMaxField
+            );
+            let field_type = if let Some(model) = field.strip_suffix("[]") {
+                (bound
+                    && matches!(
+                        record_field_type(&scope.records, &record, model),
+                        Some(Type::RecordList(_))
+                    ))
+                .then_some(Type::Int)
+            } else if let Some((model, path)) = field.split_once("[].") {
+                match record_field_type(&scope.records, &record, model) {
+                    Some(Type::RecordList(inner))
+                        if bound || matches!(function.kind, FunctionKind::ModelSumPrefix) =>
+                    {
+                        record_field_type(&scope.records, &inner, path)
+                    }
+                    _ => None,
+                }
+            } else {
+                record_field_type(&scope.records, &record, &field)
+            };
+            let is_text = matches!(function.kind, FunctionKind::ModelIndexOf);
+            if !(if is_text {
+                field_type == Some(Type::String)
+            } else {
+                matches!(field_type, Some(Type::Int | Type::Float))
+            }) {
+                let expected = if is_text {
+                    "a string field"
+                } else {
+                    "an int or float field"
+                };
+                return fail(
+                    call.arguments[1].span,
+                    format!("{} requires {expected}", call.callee),
+                );
+            }
+            args.remove(1);
+            let (op, ty) = match function.kind {
+                FunctionKind::ModelSumPrefix => ("model_sum_prefix", Type::Float),
+                FunctionKind::ModelNearestIndex => ("model_nearest_index", Type::Int),
+                FunctionKind::ModelIndexOf => ("model_index_of", Type::Int),
+                _ => {
+                    let upper = matches!(function.kind, FunctionKind::ModelMaxField);
+                    args.push(ir::Expr::literal(Type::Bool, upper.to_string(), call.span));
+                    ("model_numeric_bound", Type::Float)
+                }
+            };
+            return Ok(ir::Expr {
+                value: field,
+                ..ir::Expr::operation(op, ty, args, call.span)
+            });
+        }
         FunctionKind::ModelFilter | FunctionKind::ModelLookup | FunctionKind::ModelSortBy => {
             let Type::Record(record) = row else {
                 return fail(
@@ -14826,7 +15669,15 @@ fn geometry_safe_binding(kind: Option<ItemKind>, property: &str, fixed_label: bo
             | "opacity"
             | "cache-rendering-hint"
             | "z"
-    ) || kind.is_some_and(item_scroll_control)
+            // Canvas backing extents affect drawing, not Rectangle measurement.
+            | "canvas-viewport-w"
+            | "canvas-viewport-h"
+            | "canvas-view-w"
+            | "canvas-view-h"
+            | "canvas-content-w"
+            | "canvas-content-h"
+    ) || kind == Some(ItemKind::FrameAnimation) && property == "running"
+        || kind.is_some_and(item_scroll_control)
         && matches!(property, "position" | "size" | "minimum-size" | "policy")
         || matches!(kind, Some(ItemKind::ProgressIndicator | ItemKind::Spinner))
             && property == "progress"
@@ -15573,6 +16424,11 @@ fn collect_bindings(
             preview_ranges.insert(*owner);
         }
         let mut destination = path(owner, name);
+        if let LoweredMember::Property(property) = m
+            && property.mode == ast::PropertyMode::BoundInput
+        {
+            checks.ownership.inputs.insert(destination.clone(), property.init.span);
+        }
         if !instances.contains(owner)
             && matches!(m, LoweredMember::Binding(_) | LoweredMember::ControlLink(_))
             && !safe_binding(
@@ -15612,7 +16468,9 @@ fn collect_bindings(
             && value.op != "check_group_read"
             && let [target] = deps.as_slice()
         {
-            if prefix.is_empty() {
+            if prefix.is_empty()
+                && !matches!(m, LoweredMember::Property(property) if property.composed_body)
+            {
                 checks
                     .ownership
                     .links

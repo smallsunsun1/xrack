@@ -312,6 +312,9 @@ impl Builder<'_> {
         if callback.pure {
             attrs.extend(self.strings(&[("pure", "true")]));
         }
+        if callback.composed_body {
+            attrs.extend(self.strings(&[("composed_body", "true")]));
+        }
         if op == "callback" {
             if let Some(target) = &callback.alias {
                 attrs.extend(
@@ -654,6 +657,9 @@ impl Builder<'_> {
                     }
                     if p.alias {
                         attributes.push(("alias", "true"));
+                    }
+                    if p.composed_body {
+                        attributes.push(("composed_body", "true"));
                     }
                     self.consume("property", &p.name, &p.init, &attributes, p.span)?;
                 }

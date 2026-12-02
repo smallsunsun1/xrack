@@ -1,0 +1,465 @@
+diff --git a/src/geometry.rs b/src/geometry.rs
+--- a/src/geometry.rs
++++ b/src/geometry.rs
+@@ -298,25 +298,37 @@
+ 
+     /// Returns the inverse of the current transformation matrix.
+     pub fn inverse(&self) -> Self {
++        self.inverse_with_threshold(1e-6).unwrap_or_else(Self::identity)
++    }
++
++    /// Invert a finite nonzero image transform, including strong minification.
++    #[doc(hidden)]
++    pub fn sampling_inverse(&self) -> Option<Self> {
++        // A small nonzero determinant can be ordinary image minification.
++        self.inverse_with_threshold(0.0)
++    }
++
++    fn inverse_with_threshold(&self, threshold: f64) -> Option<Self> {
+         let &Self([a, b, c, d, x, y]) = self;
+         let [a, b, c, d, x, y] = [a as f64, b as f64, c as f64, d as f64, x as f64, y as f64];
+ 
+         let det = a * d - c * b;
+ 
+-        if det > -1e-6 && det < 1e-6 {
+-            return Self::identity();
++        if det == 0.0 || !det.is_finite() || det.abs() < threshold {
++            return None;
+         }
+ 
+         let invdet = 1.0 / det;
+ 
+-        Self([
++        let inv = [
+             (d * invdet) as f32,
+             (-b * invdet) as f32,
+             (-c * invdet) as f32,
+             (a * invdet) as f32,
+             ((c * y - d * x) * invdet) as f32,
+             ((b * x - a * y) * invdet) as f32,
+-        ])
++        ];
++        inv.iter().all(|entry| entry.is_finite()).then_some(Self(inv))
+     }
+ 
+     /// Transforms a point using the current transformation matrix.
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -87,6 +87,7 @@
+ use geometry::*;
+ 
+ mod paint;
++mod raster_pattern;
+ pub use paint::Paint;
+ pub use paint::TextDecoration;
+ use paint::{GlyphTexture, PaintFlavor, StrokeSettings, Transfer};
+@@ -1344,7 +1345,7 @@
+     }
+ 
+     fn image_local_viewport(&self) -> Bounds {
+-        let transform = self.state().transform.inverse();
++        let transform = self.state().transform.sampling_inverse().unwrap_or_else(Transform2D::identity);
+         let [right, bottom] = [self.width() as f32 + 2.0, self.height() as f32 + 2.0];
+         Bounds::from_points([(-2.0, -2.0), (right, -2.0), (-2.0, bottom), (right, bottom)]
+             .map(|(x, y)| transform.transform_point(x, y)))
+@@ -1414,7 +1415,7 @@
+     ) {
+         self.reconcile_current_clip_plane();
+         let mut paint_flavor = paint_flavor.clone();
+-        let paint_transform = self.state().transform;
++        let mut paint_transform = self.state().transform;
+         let transform = path_transform.map_or(paint_transform, |t| *t * paint_transform);
+ 
+         let canvas_width = self.width();
+@@ -1440,7 +1441,8 @@
+             if local.is_some() || self.shadow_could_be_visible(bounds) {
+                 let path = path.clone();
+                 let shadow_flavor = paint_flavor.clone();
+-                self.render_shadow_at(bounds, local, move |canvas| {
++                let pattern = matches!(shadow_flavor, PaintFlavor::RasterPattern { .. });
++                self.render_paint_shadow(bounds, local, pattern, move |canvas| {
+                     canvas.fill_path_internal(&path, path_transform, &shadow_flavor, anti_alias, fill_rule);
+                 });
+             }
+@@ -1462,6 +1464,10 @@
+             self.draw_canvas_blend(mode, Some(bounds), |canvas| {
+                 canvas.fill_path_internal(path, path_transform, &paint_flavor, anti_alias, fill_rule);
+             });
++            return;
++        }
++
++        if !self.resolve_raster_pattern(bounds, &mut paint_transform, &mut paint_flavor) {
+             return;
+         }
+ 
+@@ -1499,7 +1505,7 @@
+             paint_flavor.is_straight_tinted_image(anti_alias)
+                 && !matches!(&paint_flavor, PaintFlavor::Image { id, .. }
+                     if self.images.info(*id).is_some_and(|image| image.flags().intersects(
+-                        ImageFlags::PACKED_CANVAS_PATTERN | ImageFlags::CANVAS_SHADOW_MASK))),
++                        ImageFlags::PACKED_CANVAS_PATTERN | ImageFlags::CANVAS_SHADOW_MASK | ImageFlags::CANVAS_PATTERN))),
+             // The unclipped blit bypasses the stencil clip plane and the
+             // clip shape (the #292 rounded-scissor precedent): route clipped
+             // blits through the normal masked path.
+@@ -1825,7 +1831,7 @@
+     ) {
+         self.reconcile_current_clip_plane();
+         let mut paint_flavor = paint_flavor.clone();
+-        let paint_transform = self.state().transform;
++        let mut paint_transform = self.state().transform;
+         let transform = path_transform.map_or(paint_transform, |t| *t * paint_transform);
+ 
+         if !stroke.line_dash.is_empty() {
+@@ -1876,7 +1882,8 @@
+                 let path = path.clone();
+                 let stroke = stroke.clone();
+                 let shadow_flavor = paint_flavor.clone();
+-                self.render_shadow_at(bounds, local, move |canvas| {
++                let pattern = matches!(shadow_flavor, PaintFlavor::RasterPattern { .. });
++                self.render_paint_shadow(bounds, local, pattern, move |canvas| {
+                     canvas.stroke_path_internal(&path, path_transform, &shadow_flavor, anti_alias, &stroke);
+                 });
+             }
+@@ -1933,15 +1940,16 @@
+         paint_flavor.mul_alpha(self.state().alpha);
+ 
+         let reach = stroke.reach(line_width);
+-        let clip = self.draw_clip(
+-            || Bounds {
+-                minx: path_cache.bounds.minx - reach,
+-                miny: path_cache.bounds.miny - reach,
+-                maxx: path_cache.bounds.maxx + reach,
+-                maxy: path_cache.bounds.maxy + reach,
+-            },
+-            Some((&path_cache, reach)),
+-        );
++        let bounds = Bounds {
++            minx: path_cache.bounds.minx - reach,
++            miny: path_cache.bounds.miny - reach,
++            maxx: path_cache.bounds.maxx + reach,
++            maxy: path_cache.bounds.maxy + reach,
++        };
++        if !self.resolve_raster_pattern(bounds, &mut paint_transform, &mut paint_flavor) {
++            return;
++        }
++        let clip = self.draw_clip(|| bounds, Some((&path_cache, reach)));
+ 
+         // Calculate stroke vertices.
+         // expand_stroke will fill path_cache.contours[].stroke with vertex data for the GPU
+@@ -2319,6 +2327,15 @@
+     /// Dispatch an explicit set of `GlyphDrawCommands` to the renderer. Use this only if you are
+     /// using a custom font rasterizer/layout.
+     pub fn draw_glyph_commands(&mut self, draw_commands: GlyphDrawCommands, paint: &Paint) {
++        self.draw_glyph_commands_with_paint_transform(draw_commands, paint, self.state().transform);
++    }
++
++    fn draw_glyph_commands_with_paint_transform(
++        &mut self,
++        draw_commands: GlyphDrawCommands,
++        paint: &Paint,
++        paint_transform: Transform2D,
++    ) {
+         let transform = self.state().transform;
+ 
+         // Apply global alpha
+@@ -2351,7 +2368,7 @@
+                     let [a, b, c, d] = corners(quad);
+                     [a, c, b, a, d, c]
+                 })),
+-                &transform,
++                &paint_transform,
+                 &paint_flavor,
+                 texture,
+             );
+@@ -2496,7 +2513,8 @@
+                 // the glyphs' true coverage/alpha; render_shadow keeps that alpha
+                 // and colours it by the shadow color after the blur.
+                 let shadow_paint = paint.clone();
+-                self.render_shadow_at(device, local, move |canvas| {
++                let pattern = matches!(shadow_paint.flavor, PaintFlavor::RasterPattern { .. });
++                self.render_paint_shadow(device, local, pattern, move |canvas| {
+                     let _ = canvas.draw_text(x, y, &text, &shadow_paint, render_mode);
+                 });
+             }
+@@ -2738,7 +2756,8 @@
+ 
+             // Bounds without a glyph are empty and cannot be visible.
+             if local_shadow || self.shadow_could_be_visible(bounds) {
+-                self.render_shadow_at(bounds, local_shadow.then_some(bounds), |canvas| {
++                let pattern = matches!(paint.flavor, PaintFlavor::RasterPattern { .. });
++                self.render_paint_shadow(bounds, local_shadow.then_some(bounds), pattern, |canvas| {
+                     let glyphs = non_color_glyphs.iter().chain(&color_glyphs).cloned();
+                     let _ = canvas.draw_glyph_run(glyphs, paint, font_id, normalized_coords, render_mode);
+                 });
+@@ -2868,7 +2887,12 @@
+                 let residual = true_scale / scale;
+                 let saved = self.state().transform;
+                 self.state_mut().transform = Transform2D::new(residual, 0.0, 0.0, residual, tx, ty);
+-                self.draw_glyph_commands(draw_commands, paint);
++                let paint_transform = if matches!(paint.flavor, PaintFlavor::RasterPattern { .. }) {
++                    saved
++                } else {
++                    self.state().transform
++                };
++                self.draw_glyph_commands_with_paint_transform(draw_commands, paint, paint_transform);
+                 self.state_mut().transform = saved;
+             }
+             _ => self.draw_glyph_commands(draw_commands, paint),
+@@ -2904,6 +2928,26 @@
+     }
+ 
+     fn record_triangle_command(
++        &mut self,
++        vertex_count: usize,
++        bounds: impl FnOnce() -> Bounds,
++        transform: &Transform2D,
++        paint_flavor: &PaintFlavor,
++        glyph_texture: GlyphTexture,
++    ) {
++        if matches!(paint_flavor, PaintFlavor::RasterPattern { .. }) {
++            let bounds = bounds();
++            let mut transform = *transform;
++            let mut paint = paint_flavor.clone();
++            if self.resolve_raster_pattern(bounds, &mut transform, &mut paint) {
++                self.record_resolved_triangle_command(vertex_count, || bounds, &transform, &paint, glyph_texture);
++            }
++        } else {
++            self.record_resolved_triangle_command(vertex_count, bounds, transform, paint_flavor, glyph_texture);
++        }
++    }
++
++    fn record_resolved_triangle_command(
+         &mut self,
+         vertex_count: usize,
+         bounds: impl FnOnce() -> Bounds,
+diff --git a/src/paint.rs b/src/paint.rs
+--- a/src/paint.rs
++++ b/src/paint.rs
+@@ -409,6 +409,11 @@
+         angle: f32,
+         tint: Color,
+         transfer: Option<Transfer>,
++    },
++    #[cfg_attr(feature = "serde", serde(skip))]
++    RasterPattern {
++        pattern: crate::raster_pattern::RasterPattern,
++        tint: Color,
+     },
+     LinearGradient {
+         start: Position,
+@@ -507,7 +512,7 @@
+             Self::Color(color) => {
+                 color.a *= a;
+             }
+-            Self::Image { tint, .. } => {
++            Self::Image { tint, .. } | Self::RasterPattern { tint, .. } => {
+                 tint.a *= a;
+             }
+             Self::LinearGradient { colors, .. } => {
+@@ -730,7 +735,7 @@
+         Self::with_flavor(PaintFlavor::Color(color))
+     }
+ 
+-    fn with_flavor(flavor: PaintFlavor) -> Self {
++    pub(crate) fn with_flavor(flavor: PaintFlavor) -> Self {
+         Self {
+             flavor,
+             ..Default::default()
+@@ -1759,7 +1764,7 @@
+             | PaintFlavor::RadialGradient { transform: t, .. }
+             | PaintFlavor::ConicGradient { transform: t, .. }
+             | PaintFlavor::TwoPointRadialGradient { transform: t, .. } => *t = transform,
+-            PaintFlavor::Color(_) | PaintFlavor::Image { .. } => {}
++            PaintFlavor::Color(_) | PaintFlavor::Image { .. } | PaintFlavor::RasterPattern { .. } => {}
+         }
+     }
+ 
+diff --git a/src/raster_pattern.rs b/src/raster_pattern.rs
+new file mode 100644
+--- /dev/null
++++ b/src/raster_pattern.rs
+@@ -0,0 +1,107 @@
++//! Image patterns sampled at the centers of a particular render pass.
++
++use crate::{Canvas, Color, ImageFlags, Paint, PaintFlavor, Transform2D, geometry::Bounds, renderer::Renderer};
++use rgb::RGBA8;
++use std::{fmt, sync::Arc};
++
++type Sample = dyn Fn(Transform2D, [u32; 2], [u32; 2]) -> Option<Vec<RGBA8>> + Send + Sync;
++
++#[derive(Clone)]
++pub struct RasterPattern {
++    origin: [f32; 2],
++    sample: Arc<Sample>,
++}
++
++impl fmt::Debug for RasterPattern {
++    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
++        formatter
++            .debug_struct("RasterPattern")
++            .field("origin", &self.origin)
++            .finish_non_exhaustive()
++    }
++}
++
++impl Paint {
++    /// Sample an image paint in the active render target's coordinate system.
++    /// The callback receives the inverse pattern transform, the integer
++    /// target origin, and the extent of the pixels covered by the draw.
++    #[doc(hidden)]
++    pub fn raster_pattern(
++        origin: [f32; 2],
++        sample: impl Fn(Transform2D, [u32; 2], [u32; 2]) -> Option<Vec<RGBA8>> + Send + Sync + 'static,
++    ) -> Self {
++        Self::with_flavor(PaintFlavor::RasterPattern {
++            pattern: RasterPattern {
++                origin,
++                sample: Arc::new(sample),
++            },
++            tint: Color::white(),
++        })
++    }
++}
++
++impl<T: Renderer> Canvas<T> {
++    pub(crate) fn render_paint_shadow(
++        &mut self,
++        bounds: Bounds,
++        local: Option<Bounds>,
++        pattern: bool,
++        draw: impl Fn(&mut Self),
++    ) {
++        if let (true, Some(local)) = (pattern, local) {
++            self.render_tiled_canvas_shadow(local, self.image_local_viewport(), draw);
++        } else {
++            self.render_shadow_at(bounds, local, draw);
++        }
++    }
++
++    pub(crate) fn resolve_raster_pattern(
++        &mut self,
++        bounds: Bounds,
++        transform: &mut Transform2D,
++        flavor: &mut PaintFlavor,
++    ) -> bool {
++        let PaintFlavor::RasterPattern { pattern, tint } = flavor else {
++            return true;
++        };
++        // Keep the rasterization grid in target space. Geometry and stencil
++        // coverage still use the original canvas transform.
++        let left = (bounds.minx - 2.0).floor().max(0.0) as u32;
++        let top = (bounds.miny - 2.0).floor().max(0.0) as u32;
++        let right = (bounds.maxx + 2.0).ceil().min(self.width() as f32) as u32;
++        let bottom = (bounds.maxy + 2.0).ceil().min(self.height() as f32) as u32;
++        let size = [right.saturating_sub(left), bottom.saturating_sub(top)];
++        if size.contains(&0) {
++            return false;
++        }
++        let [x, y] = pattern.origin;
++        let Some(inverse) = (Transform2D::translation(x, y) * *transform).sampling_inverse() else {
++            return false;
++        };
++        let Some(pixels) = (pattern.sample)(inverse, [left, top], size) else {
++            return false;
++        };
++        if pixels.len() != size[0] as usize * size[1] as usize {
++            return false;
++        }
++        let Ok(image) = self.create_image(
++            imgref::Img::new(pixels.as_slice(), size[0] as usize, size[1] as usize),
++            ImageFlags::NEAREST | ImageFlags::CANVAS_PATTERN,
++        ) else {
++            return false;
++        };
++        *flavor = Paint::image_tint(
++            image,
++            left as f32,
++            top as f32,
++            size[0] as f32,
++            size[1] as f32,
++            0.0,
++            *tint,
++        )
++        .flavor;
++        *transform = Transform2D::identity();
++        self.delete_image(image);
++        true
++    }
++}
+diff --git a/src/renderer/params.rs b/src/renderer/params.rs
+--- a/src/renderer/params.rs
++++ b/src/renderer/params.rs
+@@ -179,6 +179,7 @@
+                 params.shader_type = ShaderType::FillColor;
+                 inv_transform = global_transform.inverse();
+             }
++            PaintFlavor::RasterPattern { .. } => return params,
+             &PaintFlavor::Image {
+                 id,
+                 center: Position { x: cx, y: cy },
+@@ -215,15 +216,21 @@
+                     let mut m1 = Transform2D::translation(0.0, -height * 0.5);
+                     m1 *= m2;
+ 
+-                    inv_transform = m1.inverse();
++                    inv_transform = m1.sampling_inverse().unwrap_or_else(Transform2D::identity);
+                 } else {
+-                    inv_transform = transform.inverse();
++                    inv_transform = transform.sampling_inverse().unwrap_or_else(Transform2D::identity);
+                 }
+ 
+                 params.shader_type = ShaderType::FillImage;
+ 
+                 let flags = image_info.flags();
+-                let manual_sampling = ImageFlags::PACKED_CANVAS_PATTERN | ImageFlags::CANVAS_SHADOW_MASK;
++                // The image shader uses feather to select fragment-center sampling
++                // and a consistent nearest-neighbor tie at logical texel boundaries.
++                if flags.contains(ImageFlags::CANVAS_PATTERN) {
++                    params.feather = if flags.contains(ImageFlags::NEAREST) { 2.0 } else { 1.0 };
++                }
++                let manual_sampling =
++                    ImageFlags::PACKED_CANVAS_PATTERN | ImageFlags::CANVAS_SHADOW_MASK | ImageFlags::CANVAS_PATTERN;
+                 params.tex_type = if flags.intersects(manual_sampling) {
+                     4.0 + f32::from(u8::from(flags.contains(ImageFlags::REPEAT_X)))
+                         + 2.0 * f32::from(u8::from(flags.contains(ImageFlags::REPEAT_Y)))
+diff --git a/src/image.rs b/src/image.rs
+--- a/src/image.rs
++++ b/src/image.rs
+@@ -57,6 +57,9 @@
+         /// Samples a logical Canvas shadow mask at exact target pixel centers.
+         #[doc(hidden)]
+         const CANVAS_SHADOW_MASK = 1 << 8;
++        /// Samples a Canvas image pattern at exact target pixel centers.
++        #[doc(hidden)]
++        const CANVAS_PATTERN = 1 << 9;
+     }
+ }
+ 
+diff --git a/src/renderer/wgpu/shader.wgsl b/src/renderer/wgpu/shader.wgsl
+--- a/src/renderer/wgpu/shader.wgsl
++++ b/src/renderer/wgpu/shader.wgsl
+@@ -742,12 +742,19 @@
+ 
+ fn renderImage(vertex: VertexOutput, params: Params) -> vec4<f32> {
+     // Rasterizer snapping can shift interpolated positions by multiple
+-    // mask texels when a logical Canvas shadow is strongly minified.
+-    // For a 2D shadow, use the actual fragment center on its target.
++    // texels under strong minification. Canvas patterns and logical shadows
++    // sample at the actual fragment center on a 2D target.
+     let y = select(vertex.position.y, viewSize.y - vertex.position.y, vertex.texture_target != 0u);
+-    let exact = params.tex_type >= 20.0 && viewSize.pad.x == 0.0;
++    let exact = (params.tex_type >= 20.0 || params.feather > 0.5) && viewSize.pad.x == 0.0;
+     let point = select(vertex.fpos, vec2f(vertex.position.x, y), exact);
+-    let position = (params.paint_mat * vec3<f32>(point, 1.0)).xy;
++    var position = (params.paint_mat * vec3<f32>(point, 1.0)).xy;
++    if (exact && params.feather > 1.5) {
++        let integral = round(position);
++        // CPU and GPU evaluate the same transform with different f32 rounding.
++        // Stabilize ties without shifting samples further inside a texel.
++        let tolerance = min(vec2f(0.03125), max(abs(position), vec2f(1.0)) * 4.7683716e-7);
++        position = select(position, integral, abs(position - integral) <= tolerance);
++    }
+     let pt = position / params.extent;
+ 
+     // Half a level toward the larger mip: browsers minify sharper than plain

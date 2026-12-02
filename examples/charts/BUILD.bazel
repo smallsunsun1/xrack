@@ -1,0 +1,238 @@
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
+load("//bazel:xrack.bzl", "xr_ui_library")
+
+_MODULES = [
+    "//crates/xrack:ui/canvas.xr",
+    "//crates/xrack:ui/charts.xr",
+]
+
+xr_ui_library(
+    name = "charts_ui",
+    src = "charts.xr",
+    sources = _MODULES,
+)
+
+xr_ui_library(
+    name = "dashboard_ui",
+    src = "dashboard.xr",
+    sources = _MODULES,
+)
+
+_CANVAS_ASSETS = ["//examples/media:assets/sprite-atlas.png"]
+_CANVAS_TEXT_FONTS = [
+    "//examples/puzzle3d:fonts/xrack-outline-example.ttf",
+    "//examples/layout:fonts/demo.ttc",
+]
+
+xr_ui_library(
+    name = "canvas_effects_ui",
+    src = "canvas_effects.xr",
+    assets = _CANVAS_ASSETS + ["canvas-color.wgsl"],
+    sources = ["//crates/xrack:ui/canvas.xr"],
+)
+
+xr_ui_library(
+    name = "canvas_text_ui",
+    src = "canvas_text.xr",
+    assets = _CANVAS_TEXT_FONTS,
+    sources = ["//crates/xrack:ui/canvas.xr"],
+)
+
+xr_ui_library(
+    name = "canvas_paths_ui",
+    src = "canvas_paths.xr",
+    sources = ["canvas_paths/library.xr", "//crates/xrack:ui/canvas.xr"],
+)
+
+rust_test(
+    name = "canvas_effects_test",
+    size = "small",
+    srcs = ["canvas_effects_test.rs"],
+    data = [
+        "canvas_effects.xr",
+        "canvas-color.wgsl",
+        "canvas_text.xr",
+        "canvas_paths.xr",
+        "canvas_paths/library.xr",
+        "canvas-path-color.xpm",
+        "canvas_paths/canvas-path-color.xpm",
+        "//crates/xrack:ui/canvas.xr",
+    ] + _CANVAS_TEXT_FONTS + _CANVAS_ASSETS,
+    edition = "2024",
+    env = {
+        "XRACK_CANVAS_EFFECTS_SOURCE": "$(rlocationpath canvas_effects.xr)",
+        "XRACK_CANVAS_TEXT_SOURCE": "$(rlocationpath canvas_text.xr)",
+        "XRACK_CANVAS_PATHS_SOURCE": "$(rlocationpath canvas_paths.xr)",
+        "XRACK_CANVAS_PATHS_LIBRARY": "$(rlocationpath canvas_paths/library.xr)",
+        "XRACK_CANVAS_PATHS_RED": "$(rlocationpath canvas-path-color.xpm)",
+        "XRACK_CANVAS_PATHS_GREEN": "$(rlocationpath canvas_paths/canvas-path-color.xpm)",
+        "XRACK_CANVAS_PATHS_MODULE": "$(rlocationpath //crates/xrack:ui/canvas.xr)",
+    },
+    tags = ["local", "manual", "no-sandbox", "requires-gpu"],
+    deps = [
+        ":canvas_effects_ui",
+        ":canvas_paths_ui",
+        ":canvas_text_ui",
+        "//crates/xrack-assets:xrack_assets",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-layout:xrack_layout",
+        "//crates/xrack-renderer-femtovg:xrack_renderer_femtovg",
+        "//crates/xrack-runtime:xrack_runtime",
+        "@crates//:pollster",
+        "@crates//:base64",
+        "@crates//:tempfile",
+        "@crates//:wgpu",
+        "@rules_rust//rust/runfiles",
+    ],
+)
+
+xr_ui_library(
+    name = "canvas_playground_ui",
+    src = "canvas_playground.xr",
+    assets = _CANVAS_ASSETS,
+    sources = ["//crates/xrack:ui/canvas.xr"],
+)
+
+rust_test(
+    name = "canvas_test",
+    size = "small",
+    srcs = ["canvas_test.rs"],
+    data = ["canvas_playground.xr", "//crates/xrack:ui/canvas.xr"] + _CANVAS_ASSETS,
+    edition = "2024",
+    env = {"XRACK_CANVAS_SOURCE": "$(rlocationpath canvas_playground.xr)"},
+    deps = [
+        ":canvas_playground_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-layout:xrack_layout",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+        "@rules_rust//rust/runfiles",
+    ],
+)
+
+rust_binary(
+    name = "charts",
+    srcs = ["main.rs"],
+    edition = "2024",
+    deps = [
+        ":canvas_playground_ui",
+        ":charts_ui",
+        ":dashboard_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+_CHARTS3D_MODULES = [
+    "//crates/xrack:ui/camera3d.xr",
+    "//crates/xrack:ui/charts3d.xr",
+]
+
+xr_ui_library(
+    name = "charts3d_ui",
+    src = "charts3d.xr",
+    sources = _CHARTS3D_MODULES,
+)
+
+rust_binary(
+    name = "charts3d",
+    srcs = ["charts3d_main.rs"],
+    edition = "2024",
+    deps = [
+        ":charts3d_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+rust_test(
+    name = "charts3d_test",
+    size = "small",
+    srcs = ["charts3d_test.rs"],
+    data = ["charts3d.xr"] + _CHARTS3D_MODULES,
+    edition = "2024",
+    env = {"XRACK_CHARTS3D_SOURCE": "$(rlocationpath charts3d.xr)"},
+    deps = [
+        ":charts3d_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-layout:xrack_layout",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+        "@rules_rust//rust/runfiles",
+    ],
+)
+
+rust_test(
+    name = "charts3d_gpu_test",
+    size = "small",
+    srcs = ["charts3d_test.rs"],
+    crate_features = ["gpu"],
+    data = ["charts3d.xr"] + _CHARTS3D_MODULES,
+    edition = "2024",
+    env = {"XRACK_CHARTS3D_SOURCE": "$(rlocationpath charts3d.xr)"},
+    tags = ["local", "manual", "no-sandbox", "requires-gpu"],
+    deps = [
+        ":charts3d_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-layout:xrack_layout",
+        "//crates/xrack-renderer-femtovg:xrack_renderer_femtovg",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+        "@crates//:pollster",
+        "@crates//:wgpu",
+        "@rules_rust//rust/runfiles",
+    ],
+)
+
+rust_test(
+    name = "charts_test",
+    size = "small",
+    srcs = ["charts_test.rs"],
+    data = ["charts.xr", "dashboard.xr"] + _MODULES,
+    edition = "2024",
+    env = {
+        "XRACK_CHARTS_SOURCE": "$(rlocationpath charts.xr)",
+        "XRACK_DASHBOARD_SOURCE": "$(rlocationpath dashboard.xr)",
+    },
+    deps = [
+        ":charts_ui",
+        ":dashboard_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-layout:xrack_layout",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+        "@rules_rust//rust/runfiles",
+    ],
+)
+
+xr_ui_library(
+    name = "canvas_benchmark_ui",
+    src = "benchmark/workload.xr",
+    sources = ["//crates/xrack:ui/canvas.xr"],
+)
+
+rust_test(
+    name = "canvas_benchmark",
+    srcs = ["benchmark/bench.rs"],
+    data = ["benchmark/workload.xr", "//crates/xrack:ui/canvas.xr"],
+    edition = "2024",
+    env = {"XRACK_CANVAS_WORKLOAD": "$(rlocationpath benchmark/workload.xr)"},
+    tags = ["local", "manual", "no-sandbox", "requires-gpu"],
+    deps = [
+        ":canvas_benchmark_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-layout:xrack_layout",
+        "//crates/xrack-renderer-femtovg:xrack_renderer_femtovg",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+        "//tests:gpu_readback",
+        "@crates//:pollster",
+        "@crates//:serde_json",
+        "@crates//:wgpu",
+        "@rules_rust//rust/runfiles",
+    ],
+)

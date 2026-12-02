@@ -1,0 +1,103 @@
+diff --git a/src/renderer/params.rs b/src/renderer/params.rs
+--- a/src/renderer/params.rs
++++ b/src/renderer/params.rs
+@@ -23,6 +23,7 @@
+     pub(crate) stroke_thr: f32,
+     pub(crate) tex_type: f32,
+     pub(crate) full_coverage_fan: bool,
++    pub(crate) large_coverage_fan: bool,
+     pub(crate) shader_type: ShaderType,
+     pub(crate) glyph_texture_type: u8, // 0 -> no glyph rendering, 1 -> alpha mask, 2 -> color texture
+     pub(crate) image_blur_filter_direction: [f32; 2],
+diff --git a/src/renderer/wgpu.rs b/src/renderer/wgpu.rs
+--- a/src/renderer/wgpu.rs
++++ b/src/renderer/wgpu.rs
+@@ -3455,6 +3455,16 @@
+     if let Some((start, count)) = command.triangles_verts {
+         render_pass_builder.draw(start as u32..(start + count) as u32);
+     }
++}
++
++const LARGE_RECT_FAN_MINIMUM_PIXELS: f32 = 1024.0 * 1024.0;
++
++// The fan positions are already in target pixels, including HiDPI.
++fn is_large_rect_fan(vertices: &[super::Vertex], minimum_pixels: f32) -> bool {
++    let [a, b, c, d] = vertices else { return false };
++    let upright = (a.x == b.x && b.y == c.y && c.x == d.x && d.y == a.y)
++        || (a.y == b.y && b.x == c.x && c.y == d.y && d.x == a.x);
++    upright && (a.x - c.x).abs() * (a.y - c.y).abs() >= minimum_pixels
+ }
+ 
+ fn convex_fill(
+@@ -3481,10 +3491,13 @@
+         if let Some((start, count)) = drawable.fill_verts {
+             // The path fan covers the interior with constant coverage
+             // coordinates. AA fringe vertices keep the general image shader.
+-            let filled = (can_skip_coverage
+-                && verts.get(start..start.saturating_add(count))
+-                    .is_some_and(|verts| verts.iter().all(|v| v.u == 0.5 && v.v == 1.0)))
+-                .then(|| Params { full_coverage_fan: true, ..*params });
++            let filled = verts.get(start..start.saturating_add(count))
++                .filter(|vertices| can_skip_coverage && vertices.iter().all(|v| v.u == 0.5 && v.v == 1.0))
++                .map(|vertices| Params {
++                    full_coverage_fan: true,
++                    large_coverage_fan: is_large_rect_fan(vertices, LARGE_RECT_FAN_MINIMUM_PIXELS),
++                    ..*params
++                });
+             pipeline_and_bindgroup_mapper.update_renderpass(
+                 render_pass_builder,
+                 blend_state,
+@@ -3638,6 +3651,7 @@
+     Generic,
+     PremultipliedImage,
+     PremultipliedImageCoveredClip,
++    PremultipliedImageCoveredShape,
+     SolidColor,
+     AlphaGlyph,
+     ClearColor,
+@@ -3877,6 +3891,8 @@
+                 (false, true) => "fs_solid_color_mask",
+                 (true, true) => "fs_solid_color_clip_mask",
+             }
++        } else if *fragment_paint == FragmentPaint::PremultipliedImageCoveredShape {
++            "fs_premult_image_covered_shape"
+         } else if *fragment_paint == FragmentPaint::PremultipliedImageCoveredClip {
+             "fs_premult_image_covered_clip"
+         } else if *fragment_paint == FragmentPaint::PremultipliedImage {
+@@ -5190,7 +5206,17 @@
+                         && params.image_transfer.is_none() =>
+                 {
+                     if params.full_coverage_fan && !has_spatial && coverage_composite.is_none() {
+-                        FragmentPaint::PremultipliedImageCoveredClip
++                        // The neutral scissor parameters give unit coverage at every pixel.
++                        if params.large_coverage_fan
++                            && params.scissor_mat == [0.0; 12]
++                            && params.scissor_ext == [1.0; 2]
++                            && params.scissor_scale == [1.0; 2]
++                            && params.scissor_radius == 0.0
++                        {
++                            FragmentPaint::PremultipliedImageCoveredShape
++                        } else {
++                            FragmentPaint::PremultipliedImageCoveredClip
++                        }
+                     } else {
+                         FragmentPaint::PremultipliedImage
+                     }
+diff --git a/src/renderer/wgpu/shader.wgsl b/src/renderer/wgpu/shader.wgsl
+--- a/src/renderer/wgpu/shader.wgsl
++++ b/src/renderer/wgpu/shader.wgsl
+@@ -190,6 +190,14 @@
+     let uv = (params.paint_mat * vec3f(vertex.fpos, 1.0)).xy / params.extent;
+     let color = textureSampleBias(image_texture, image_sampler, uv, -0.5) * params.inner_col;
+     return color * (scissorMask(vertex.fpos, params) * clipMask(vertex.fpos));
++}
++
++// There is no rectangular scissor to multiply into the analytic shape.
++@fragment
++fn fs_premult_image_covered_shape(vertex: VertexOutput) -> @location(0) vec4f {
++    let uv = (params.paint_mat * vec3f(vertex.fpos, 1.0)).xy / params.extent;
++    let color = textureSampleBias(image_texture, image_sampler, uv, -0.5) * params.inner_col;
++    return color * clipMask(vertex.fpos);
+ }
+ 
+ @fragment

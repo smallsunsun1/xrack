@@ -64,6 +64,8 @@ pub(crate) struct SceneTransform {
     pub reflected: bool,
 }
 
+pub(super) const MAX_AUTHORED_POSITION: f32 = 200.0;
+
 impl SceneTransform {
     fn identity() -> Self {
         Self {
@@ -95,7 +97,7 @@ impl SceneTransform {
         if !position
             .into_iter()
             .chain(pivot)
-            .all(|value| value.is_finite() && value.abs() <= 200.0)
+            .all(|value| value.is_finite() && value.abs() <= MAX_AUTHORED_POSITION)
             || !scale
                 .into_iter()
                 .all(|value| (0.0001..=200.0).contains(&value.abs()))
@@ -213,6 +215,38 @@ pub enum SceneGeometryInput<'a> {
     Parametric(SceneParametricGeometry<'a>),
     Authored(Option<Mesh3D>),
     Text(PreparedText),
+    Disabled,
+}
+
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq)]
+pub enum SpatialGeometry {
+    Mesh(Option<Mesh3D>),
+    Text(PreparedText),
+    Disabled,
+}
+
+impl SceneGeometryInput<'_> {
+    pub fn into_spatial(self) -> Option<SpatialGeometry> {
+        Some(match self {
+            Self::Authored(mesh) => SpatialGeometry::Mesh(mesh),
+            Self::Text(text) => SpatialGeometry::Text(text),
+            Self::Disabled => SpatialGeometry::Disabled,
+            Self::Parametric(geometry) if geometry.is_disabled_axis_grid() => SpatialGeometry::Disabled,
+            Self::Parametric(geometry) if geometry.shape.is_empty() => return None,
+            Self::Parametric(geometry) => SpatialGeometry::Mesh(geometry.mesh()),
+        })
+    }
+}
+
+impl SpatialGeometry {
+    pub(super) fn input(&self) -> SceneGeometryInput<'static> {
+        match self {
+            Self::Mesh(mesh) => SceneGeometryInput::Authored(mesh.clone()),
+            Self::Text(text) => SceneGeometryInput::Text(text.clone()),
+            Self::Disabled => SceneGeometryInput::Disabled,
+        }
+    }
 }
 
 #[doc(hidden)]
@@ -338,6 +372,7 @@ pub fn prepare_collision_shapes<T: 'static>(
 
 /// An authored row's local transform and renderable payload.
 #[doc(hidden)]
+#[derive(Default)]
 pub struct SceneNodeDefinition<'a> {
     pub id: String,
     pub parent: String,
@@ -532,6 +567,7 @@ impl SceneNodeDefinition<'_> {
         let mut geometry_status = GeometryStatus::Empty;
         let mesh = if self.instance_of.is_empty() {
             match self.geometry {
+                Some(SceneGeometryInput::Disabled) => None,
                 Some(SceneGeometryInput::Authored(mesh)) => {
                     let mesh = mesh?;
                     renderables.then_some(MeshAsset::Static(mesh))
@@ -1918,7 +1954,7 @@ impl ScenePreloadCursor {
     }
 
     fn lod_group<'a>(&self, model: &'a SceneModel) -> Option<&'a LodGroup> {
-        match &model.composition {
+        match model.composition() {
             Some(parts) => parts.lod_group(self.group),
             None => model.lod_groups.get(self.group),
         }
@@ -2334,7 +2370,7 @@ impl SceneLoaderCache {
 /// Renderables and named camera poses resolved from the same authored rows.
 #[derive(Debug)]
 pub struct SceneModel {
-    geometry: Arc<SceneGeometry>,
+    geometry: ModelGeometry,
     pub(super) scene_particle_surfaces: crate::scene3d::particles::surface::SceneSurfaceCache,
     collision_rows: Vec<CollisionRow>,
     collision_geometry: OnceLock<Arc<SceneGeometry>>,
@@ -2352,7 +2388,12 @@ pub struct SceneModel {
     fragment: Option<Arc<[SceneNode]>>,
     placement_source: Option<Box<PlacementSource>>,
     scope_span: u16,
-    composition: Option<Box<SceneComposition>>,
+}
+
+#[derive(Debug)]
+enum ModelGeometry {
+    Prepared(Arc<SceneGeometry>),
+    Composed(Box<SceneComposition>),
 }
 
 #[derive(Debug)]
@@ -2379,15 +2420,16 @@ impl PartialEq for SceneModel {
         if std::ptr::eq(self, other) {
             return true;
         }
-        if self.composition.is_some() || other.composition.is_some() {
-            return self.composition == other.composition;
+        match (self.composition(), other.composition()) {
+            (None, None) => {}
+            (left, right) => return left == right,
         }
         self.source_rows == other.source_rows
             && self.node_namespace == other.node_namespace
             && self.fragment == other.fragment
             && self.placement_source == other.placement_source
             && self.scope_span == other.scope_span
-            && self.geometry.objects() == other.geometry.objects()
+            && self.source_geometry().objects() == other.source_geometry().objects()
             && self.subtree_lods == other.subtree_lods
             && self.collision_rows == other.collision_rows
             && self.cameras == other.cameras
@@ -2479,8 +2521,11 @@ pub(crate) struct NodeFrame {
     inverse: Matrix3<f32>,
     rotation: Rotation3<f32>,
     rotation_parent: String,
+    translation_editable: bool,
     visible: bool,
     geometry_status: GeometryStatus,
+    inspection_parent: Option<u32>,
+    inspection_kind: &'static str,
     pub(super) subtree: [u16; 2],
     asset: Option<Box<AssetNodeFrame>>,
 }
@@ -2511,6 +2556,17 @@ impl SceneNodeAttachment {
         }
         SceneTransform::from_instance_rows(rows)
     }
+}
+
+/// A named row in the prepared scene, including groups and camera anchors.
+#[doc(hidden)]
+pub struct SceneInspectionNode {
+    pub row: u32,
+    pub id: String,
+    pub parent: Option<u32>,
+    pub kind: &'static str,
+    pub visible: bool,
+    pub world_position: [f32; 3],
 }
 
 type LocatedFrame<'a> = (&'a SceneModel, &'a NodeFrame, u16);
@@ -2588,7 +2644,7 @@ impl SceneModel {
     }
 
     fn capture_subtrees(&self, name: &str, offset: u16, ranges: &mut Vec<[u16; 2]>) {
-        if let Some(parts) = &self.composition {
+        if let Some(parts) = self.composition() {
             parts.capture_subtrees(name, offset, ranges);
         } else if let Some(frame) = self.frames.get(name)
             && frame.subtree[0] != 0
@@ -2603,7 +2659,7 @@ impl SceneModel {
     }
 
     fn with_physics(&self, world: &PhysicsWorld3D) -> Option<Arc<Self>> {
-        if let Some(composition) = &self.composition {
+        if let Some(composition) = self.composition() {
             return composition.with_physics(world);
         }
         let source = self.physics.as_ref()?;
@@ -2674,7 +2730,7 @@ impl SceneModel {
             return self.primary_geometry();
         }
         self.collision_geometry.get_or_init(|| {
-            if let Some(composition) = &self.composition {
+            if let Some(composition) = self.composition() {
                 return composition.collisions();
             }
             // Replace every rendered part of a row with its authored shapes.
@@ -2711,10 +2767,7 @@ impl SceneModel {
 
     pub(crate) fn has_collision_shapes(&self) -> bool {
         !self.collision_rows.is_empty()
-            || self
-                .composition
-                .as_ref()
-                .is_some_and(|parts| parts.has_colliders)
+            || self.composition().is_some_and(|parts| parts.has_colliders)
     }
 
     pub(crate) fn has_triggers(&self, layers: u64) -> bool {
@@ -2751,23 +2804,37 @@ impl SceneModel {
         }
     }
 
+    fn composition(&self) -> Option<&SceneComposition> {
+        match &self.geometry {
+            ModelGeometry::Prepared(_) => None,
+            ModelGeometry::Composed(composition) => Some(composition),
+        }
+    }
+
+    fn source_geometry(&self) -> &Arc<SceneGeometry> {
+        match &self.geometry {
+            ModelGeometry::Prepared(geometry) => geometry,
+            ModelGeometry::Composed(composition) => composition.primary_geometry(),
+        }
+    }
+
     pub(super) fn primary_geometry(&self) -> &Arc<SceneGeometry> {
+        let source = self.source_geometry();
         self.subtree_lods
             .as_ref()
-            .map_or(&self.geometry, |lod| lod.primary_geometry(&self.geometry))
+            .map_or(source, |lod| lod.primary_geometry(source))
     }
 
     fn preload_count(&self) -> usize {
-        self.composition
-            .as_ref()
-            .map_or(self.geometry.len(), |parts| parts.preload_count)
+        self.composition()
+            .map_or_else(|| self.source_geometry().len(), |parts| parts.preload_count)
     }
 
     fn preload_object(&self, index: usize) -> Option<&SceneObject> {
-        if let Some(composition) = &self.composition {
+        if let Some(composition) = self.composition() {
             composition.preload_object(index)
         } else {
-            self.geometry.objects().get(index)
+            self.source_geometry().objects().get(index)
         }
     }
 
@@ -2777,6 +2844,23 @@ impl SceneModel {
 
     pub fn objects(&self) -> &Arc<[SceneObject]> {
         self.primary_geometry().objects()
+    }
+
+    #[doc(hidden)]
+    pub fn inspection_material_slots(&self, row: u32) -> Vec<String> {
+        self.objects()
+            .iter()
+            .filter(|object| object.scene_row() == Some(row))
+            .flat_map(|object| object.mesh.material_slots())
+            .filter_map(|slot| {
+                slot.name
+                    .clone()
+                    .or_else(|| slot.source_index.map(|index| format!("Slot {index}")))
+            })
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .take(32)
+            .collect()
     }
 
     /// Bounds of the prepared scene pose, before camera-dependent LOD selection.
@@ -2835,8 +2919,7 @@ impl SceneModel {
     pub fn has_subtree_lods(&self) -> bool {
         self.subtree_lods.is_some()
             || self
-                .composition
-                .as_ref()
+                .composition()
                 .is_some_and(|parts| parts.has_subtree_lods)
     }
 
@@ -2845,7 +2928,7 @@ impl SceneModel {
     }
 
     pub(super) fn named_camera(&self, id: &str) -> Option<SelectedCamera<'_>> {
-        if let Some(parts) = &self.composition {
+        if let Some(parts) = self.composition() {
             return parts.camera(id);
         }
         let (name, entry) = self.cameras.get_key_value(id)?;
@@ -2897,8 +2980,8 @@ impl SceneModel {
         if camera.lod_bias == 0.0 && !self.has_subtree_lods() {
             return self.primary_geometry().clone();
         }
-        if let Some(composition) = &self.composition {
-            return composition.render_geometry(&self.geometry, camera, fade, allow_subtree_fade);
+        if let Some(composition) = self.composition() {
+            return composition.render_geometry(camera, fade, allow_subtree_fade);
         }
         match &self.lod_selection {
             SceneLodSelection::Primary => self.primary_geometry().clone(),
@@ -3019,7 +3102,7 @@ impl SceneModel {
     }
 
     fn geometry_with_lods(&self, choices: &[LodChoice]) -> Arc<SceneGeometry> {
-        let source = &self.geometry;
+        let source = self.source_geometry();
         let (levels, branch_levels) = choices.split_at(self.lod_groups.len());
         let coverage = self
             .subtree_lods
@@ -3127,7 +3210,7 @@ impl SceneModel {
     fn lod_slice<'a>(&'a self, group: &'a LodGroup, level: usize) -> &'a [SceneObject] {
         group
             .replacement(level)
-            .unwrap_or(&self.geometry[group.range.clone()])
+            .unwrap_or_else(|| &self.source_geometry()[group.range.clone()])
     }
 
     /// Read a primary instance by its source row, mesh node, and table index.
@@ -3163,7 +3246,7 @@ impl SceneModel {
         rotation: Rotation3<f32>,
         cache: &mut SceneMeshCache,
     ) -> Option<Arc<Self>> {
-        if let Some(composition) = &self.composition {
+        if let Some(composition) = self.composition() {
             return composition.place_loaded_parts(key, transform, rotation, cache);
         }
         let source = self
@@ -3309,7 +3392,7 @@ impl SceneModel {
     }
 
     fn node_key(&self, row: u32) -> Option<(crate::RowKey, &str)> {
-        if let Some(composition) = &self.composition {
+        if let Some(composition) = self.composition() {
             return composition.node_key(row);
         }
         Some(((*self.row_keys.get(row as usize)?)?, &self.node_namespace))
@@ -3355,7 +3438,7 @@ impl SceneModel {
         offset: u32,
         result: &mut Option<u32>,
     ) -> bool {
-        if let Some(composition) = &self.composition {
+        if let Some(composition) = self.composition() {
             return composition.match_node_key(key, namespace, offset, result);
         }
         if self.node_namespace.as_ref() == namespace
@@ -3370,7 +3453,7 @@ impl SceneModel {
     }
 
     pub(crate) fn same_node_sources(&self, other: &Self) -> bool {
-        match (&self.composition, &other.composition) {
+        match (self.composition(), other.composition()) {
             (Some(left), Some(right)) => left.same_node_sources(right),
             (None, None) => {
                 self.row_keys == other.row_keys && self.node_namespace == other.node_namespace
@@ -3430,6 +3513,23 @@ impl SceneModel {
             .unwrap_or_default()
     }
 
+    /// World origin and two axes of a declarative 2D item.
+    #[doc(hidden)]
+    pub fn spatial_plane(&self, name: &str, units_per_pixel: f32) -> Option<[[f32; 3]; 3]> {
+        let (_, frame, _) = self.find_frame(name)?;
+        if !frame.visible || !units_per_pixel.is_finite() || units_per_pixel <= 0.0 {
+            return None;
+        }
+        let scale_axis = |axis: [f32; 3], scale: f32| -> [f32; 3] {
+            (frame.linear * Vector3::from(axis) * scale).into()
+        };
+        Some([
+            frame.origin.into(),
+            scale_axis([1.0, 0.0, 0.0], units_per_pixel),
+            scale_axis([0.0, 1.0, 0.0], -units_per_pixel),
+        ])
+    }
+
     /// Convert a point between authored nodes. An empty endpoint means world space.
     pub fn map_position(&self, from: &str, to: &str, point: Point3D) -> Option<Point3D> {
         let (source, destination) = self.mapping_endpoints(from, to)?;
@@ -3481,20 +3581,74 @@ impl SceneModel {
         if id.starts_with(NODE_REFERENCE_PREFIX) {
             return self.frame_at_row(u32::try_from(self.resolve_node(id)).ok()?);
         }
-        match &self.composition {
+        match self.composition() {
             Some(parts) => parts.frame(id),
             None => self.frames.get(id).map(|frame| (self, frame, 0)),
         }
     }
 
+    #[doc(hidden)]
+    pub fn named_row(&self, name: &str) -> Option<i64> {
+        if name.starts_with(NODE_REFERENCE_PREFIX) {
+            let row = self.resolve_node(name);
+            return (row >= 0).then_some(row);
+        }
+        match self.composition() {
+            Some(parts) => parts.named_row(name),
+            None => self.frames.get(name).map(|frame| i64::from(frame.row)),
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn inspection_nodes(&self) -> Vec<SceneInspectionNode> {
+        let mut nodes = Vec::new();
+        self.append_inspection_nodes(0, &mut nodes);
+        nodes.sort_unstable_by_key(|node| node.row);
+        nodes
+    }
+
+    fn append_inspection_nodes(&self, offset: u32, result: &mut Vec<SceneInspectionNode>) {
+        if let Some(composition) = self.composition() {
+            composition.append_inspection_nodes(offset, result);
+            return;
+        }
+        result.extend(self.frames.iter().map(|(id, frame)| SceneInspectionNode {
+            row: frame.row + offset,
+            id: id.to_owned(),
+            parent: frame.inspection_parent.map(|row| row + offset),
+            kind: frame.inspection_kind,
+            visible: frame.visible,
+            world_position: frame.origin.into(),
+        }));
+    }
+
     fn frame_at_row(&self, row: u32) -> Option<LocatedFrame<'_>> {
-        if let Some(composition) = &self.composition {
+        if let Some(composition) = self.composition() {
             return composition.frame_at_row(row);
         }
         self.frames
             .values()
             .find(|frame| frame.row == row)
             .map(|frame| (self, frame, 0))
+    }
+
+    /// Changing x/y/z translates along the parent's basis before this node's
+    /// own rotation or scale. Physics, aiming and asset sockets need their
+    /// own editor semantics.
+    pub(super) fn translation_frame(
+        &self,
+        row: i64,
+    ) -> Option<(Vector3<f32>, Matrix3<f32>, Matrix3<f32>)> {
+        let (owner, frame, _) = self.frame_at_row(u32::try_from(row).ok()?)?;
+        if !frame.visible || !frame.translation_editable {
+            return None;
+        }
+        let basis = if frame.rotation_parent.is_empty() {
+            Matrix3::identity()
+        } else {
+            owner.frames.get(&frame.rotation_parent)?.linear
+        };
+        Some((frame.origin, basis, frame.linear))
     }
 
     fn node_rotation<'a>(&'a self, mut frame: &'a NodeFrame) -> UnitQuaternion<f64> {
@@ -3541,7 +3695,7 @@ impl SceneModel {
         let (scene, frame, offset) = self.node_frame(id)?;
         let [first, last] = frame.subtree;
         Some((
-            scene.geometry.objects(),
+            scene.source_geometry().objects(),
             SceneLightScope::subtree(first, last).shifted(offset),
             frame.transform(),
             offset,
@@ -3827,15 +3981,21 @@ fn skin_compatible(asset: &MeshAsset, joints: usize) -> bool {
     )
 }
 
+fn needs_scene_rotation(node: &SceneNode, renderables: bool) -> bool {
+    node.camera.is_some()
+        || node.mounts_asset_attachments()
+            && (node.mesh.as_ref().is_some_and(MeshAsset::has_cameras)
+                || renderables && node.mesh.as_ref().is_some_and(MeshAsset::has_lights))
+}
+
 fn rotation_ancestry(nodes: &[SceneNode], parents: &[Parent], renderables: bool) -> Vec<bool> {
     // Only view and imported light chains need a separate, scale-free orientation.
     let mut needed = vec![false; nodes.len()];
-    for (mut index, _) in nodes.iter().enumerate().filter(|(_, node)| {
-        node.camera.is_some()
-            || node.mounts_asset_attachments()
-                && (node.mesh.as_ref().is_some_and(MeshAsset::has_cameras)
-                    || renderables && node.mesh.as_ref().is_some_and(MeshAsset::has_lights))
-    }) {
+    for (mut index, _) in nodes
+        .iter()
+        .enumerate()
+        .filter(|(_, node)| needs_scene_rotation(node, renderables))
+    {
         while !needed[index] {
             needed[index] = true;
             let Parent::Node(parent) = parents[index] else {
@@ -4052,6 +4212,19 @@ pub(crate) fn prepare_model<T: Clone>(
     Arc::new(scene)
 }
 
+pub(super) fn prepare_spatial_nodes(mut nodes: Vec<SceneNode>) -> Arc<SceneModel> {
+    for (row, node) in nodes.iter_mut().enumerate() {
+        node.row = row as u32;
+    }
+    let count = nodes.len() as u32;
+    Arc::new(prepare_scene_with_physics(
+        nodes,
+        count,
+        true,
+        &mut SceneMeshCache::default(),
+    ))
+}
+
 fn prepare_scene_with_physics(
     nodes: Vec<SceneNode>,
     source_rows: u32,
@@ -4167,7 +4340,7 @@ fn prepare_nodes(
             }
         }
         return SceneModel {
-            geometry: SceneGeometry::new(objects, 0),
+            geometry: ModelGeometry::Prepared(SceneGeometry::new(objects, 0)),
             scene_particle_surfaces: Default::default(),
             collision_rows,
             collision_geometry: OnceLock::new(),
@@ -4185,34 +4358,60 @@ fn prepare_nodes(
             fragment: None,
             placement_source: None,
             scope_span,
-            composition: None,
         };
     }
     let ids = node_indices(&nodes);
-    let parents: Vec<_> = nodes
-        .iter()
-        .map(|node| {
-            if node.parent_node.is_some() && node.parent.is_empty() {
-                Parent::Invalid
-            } else {
-                scene_reference(node.transform_parent(), &ids)
-            }
-        })
-        .collect();
+    let has_aim = nodes.iter().any(|node| node.aim.is_some());
+    let needs_tree = has_sockets
+        || has_aim
+        || has_subtree_lods
+        || nodes.iter().any(|node| !node.transform_parent().is_empty());
+    let parents: Vec<_> = if needs_tree {
+        nodes
+            .iter()
+            .map(|node| {
+                if node.parent_node.is_some() && node.parent.is_empty() {
+                    Parent::Invalid
+                } else {
+                    scene_reference(node.transform_parent(), &ids)
+                }
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let sockets = if has_sockets {
         resolve_sockets(&nodes, &parents, &prototypes, cache)
     } else {
         HashMap::new()
     };
-    let subtrees = light_subtrees(&parents);
-    let mut poses = world_poses(
-        &nodes,
-        &parents,
-        &sockets,
-        track_cameras || track_imported || track_imported_cameras,
-        renderables,
-    );
-    if nodes.iter().any(|node| node.aim.is_some()) {
+    let track_rotation = track_cameras || track_imported || track_imported_cameras;
+    let (subtrees, mut poses) = if needs_tree {
+        (
+            light_subtrees(&parents),
+            world_poses(&nodes, &parents, &sockets, track_rotation, renderables),
+        )
+    } else {
+        // Each root occupies a single slot in row order. Named roots still
+        // produce frames for picking, references and scoped lights.
+        let poses = nodes
+            .iter()
+            .map(|node| {
+                Pose::Ready(WorldPose::root(
+                    node,
+                    track_rotation && needs_scene_rotation(node, renderables),
+                ))
+            })
+            .collect();
+        (Vec::new(), poses)
+    };
+    let subtree = |index: usize| {
+        subtrees
+            .get(index)
+            .copied()
+            .unwrap_or([(index + 1) as u16; 2])
+    };
+    if has_aim {
         aim::resolve(&nodes, &parents, &sockets, &ids, &mut poses);
     }
     let mut subtree_lods = if has_subtree_lods {
@@ -4235,48 +4434,62 @@ fn prepare_nodes(
     } else {
         Vec::new()
     };
-    let mut frames: HashMap<_, _> = ids
-        .iter()
-        .filter_map(|(&id, index)| {
-            let index = (*index)?;
-            let Pose::Ready(world) = poses[index] else {
-                return None;
-            };
-            let node = &nodes[index];
-            let aimed_rotation = world.rotation.filter(|_| world.aimed);
-            Some((
-                id.to_owned(),
-                NodeFrame {
-                    row: node.row,
-                    origin: world.transform.origin,
-                    geometry_status: node.geometry_status,
-                    linear: world.transform.linear,
-                    inverse: world.transform.inverse,
-                    rotation: aimed_rotation.map_or_else(
-                        || {
-                            sockets
-                                .get(&index)
-                                .copied()
-                                .flatten()
-                                .filter(|_| !node.world_locked)
-                                .map_or(node.rotation, |socket| {
-                                    socket.rotation.to_rotation_matrix() * node.rotation
-                                })
-                        },
-                        |rotation| rotation.to_rotation_matrix(),
-                    ),
-                    rotation_parent: if node.world_locked || world.aimed {
-                        String::new()
-                    } else {
-                        node.transform_parent().to_owned()
-                    },
-                    visible: world.visible,
-                    subtree: subtrees[index],
-                    asset: None,
+    let named_frames = ids.iter().filter_map(|(&id, index)| {
+        let index = (*index)?;
+        let Pose::Ready(world) = poses[index] else {
+            return None;
+        };
+        let node = &nodes[index];
+        let aimed_rotation = world.rotation.filter(|_| world.aimed);
+        Some((
+            id.to_owned(),
+            NodeFrame {
+                row: node.row,
+                origin: world.transform.origin,
+                geometry_status: node.geometry_status,
+                inspection_parent: match parents.get(index).copied() {
+                    Some(Parent::Node(parent)) => nodes.get(parent).map(|node| node.row),
+                    _ => None,
                 },
-            ))
-        })
-        .collect();
+                inspection_kind: if node.mesh.is_some() {
+                    "Model3D"
+                } else if node.camera.is_some() {
+                    "Camera3D"
+                } else {
+                    "Node3D"
+                },
+                linear: world.transform.linear,
+                inverse: world.transform.inverse,
+                rotation: aimed_rotation.map_or_else(
+                    || {
+                        sockets
+                            .get(&index)
+                            .copied()
+                            .flatten()
+                            .filter(|_| !node.world_locked)
+                            .map_or(node.rotation, |socket| {
+                                socket.rotation.to_rotation_matrix() * node.rotation
+                            })
+                    },
+                    |rotation| rotation.to_rotation_matrix(),
+                ),
+                rotation_parent: if node.world_locked || world.aimed {
+                    String::new()
+                } else {
+                    node.transform_parent().to_owned()
+                },
+                translation_editable: !node.world_locked
+                    && !world.aimed
+                    && node.physics.is_none()
+                    && node.parent_node.is_none(),
+                visible: world.visible,
+                subtree: subtree(index),
+                asset: None,
+            },
+        ))
+    });
+    let mut frames = HashMap::with_capacity(ids.len());
+    frames.extend(named_frames);
     let mut first_authored = None;
     let mut cameras = if track_cameras {
         nodes
@@ -4379,7 +4592,7 @@ fn prepare_nodes(
             if let Pose::Ready(world) = pose
                 && world.visible
             {
-                node.lighting_index = subtrees[index][0];
+                node.lighting_index = subtree(index)[0];
                 node.opacity = world.opacity;
                 if let Some(blend) = node
                     .model_blend
@@ -4541,7 +4754,7 @@ fn prepare_nodes(
         camera.name = None;
     }
     SceneModel {
-        geometry: SceneGeometry::new(objects, 0),
+        geometry: ModelGeometry::Prepared(SceneGeometry::new(objects, 0)),
         scene_particle_surfaces: Default::default(),
         collision_rows,
         collision_geometry: OnceLock::new(),
@@ -4559,7 +4772,6 @@ fn prepare_nodes(
         fragment: None,
         placement_source: None,
         scope_span,
-        composition: None,
     }
 }
 
@@ -4567,7 +4779,7 @@ impl Node {
     /// Resolve rigid-body poses and place particle emitters in the same scene snapshot.
     #[doc(hidden)]
     pub fn prepare_scene_view(&mut self, follow_authored_model: bool) {
-        if follow_authored_model
+        if (follow_authored_model || self.spatial_physics.is_some())
             && let (Some(Value::SceneObjects(model)), Some(Value::PhysicsWorld3D(world))) = (
                 self.properties.get("model"),
                 self.properties.get("physics-world"),
@@ -4594,7 +4806,7 @@ pub fn record_objects(
         (textures, |_| None, |_| None),
         (true, true, ScenePreparation::Mountable),
         &SceneMeshInputs::default(),
-        &CameraMatrixCache::new(),
+        (&CameraMatrixCache::new(), &SceneRecordColumns::new()),
         Default::default(),
     )
 }
@@ -4610,12 +4822,198 @@ pub fn record_cameras(
         (|_| None, |_| None, |_| None),
         (false, true, ScenePreparation::Geometry),
         &SceneMeshInputs::default(),
-        &CameraMatrixCache::new(),
+        (&CameraMatrixCache::new(), &SceneRecordColumns::new()),
         Default::default(),
     )
 }
 
-pub(crate) fn prepare_record_scene(
+// Scene object projection queries the same fields for many rows and
+// frames, even when the originating record lists are temporary.
+macro_rules! scene_node_fields {
+    ($($field:ident => $name:literal),* $(,)?) => {
+        #[derive(Clone, Copy)]
+        #[repr(usize)]
+        enum SceneNodeField { $($field),* }
+        const SCENE_NODE_FIELD_COUNT: usize = [$($name),*].len();
+        const SCENE_NODE_FIELDS: [&str; SCENE_NODE_FIELD_COUNT] = [$($name),*];
+    };
+}
+
+scene_node_fields! {
+    Animation => "animation",
+    AnimationBlend => "animation-blend",
+    AnimationLayers => "animation-layers",
+    AnimationLoop => "animation-loop",
+    AnimationNodeOverrides => "animation-node-overrides",
+    AnimationTime => "animation-time",
+    AnimationTo => "animation-to",
+    AnimationToLoop => "animation-to-loop",
+    AnimationToTime => "animation-to-time",
+    BakeRole => "bake-role",
+    CameraBottom => "camera-bottom",
+    CameraClipNormal => "camera-clip-normal",
+    CameraClipSpace => "camera-clip-space",
+    CameraFar => "camera-far",
+    CameraFov => "camera-fov",
+    CameraFovAxis => "camera-fov-axis",
+    CameraHeight => "camera-height",
+    CameraKind => "camera-kind",
+    CameraLeft => "camera-left",
+    CameraLodBias => "camera-lod-bias",
+    CameraLookAt => "camera-look-at",
+    CameraLookAtPoint => "camera-look-at-point",
+    CameraNear => "camera-near",
+    CameraProjection => "camera-projection",
+    CameraReverseDepth => "camera-reverse-depth",
+    CameraRight => "camera-right",
+    CameraTop => "camera-top",
+    CameraUp => "camera-up",
+    CameraWidth => "camera-width",
+    CastsReflections => "casts-reflections",
+    CastsShadow => "casts-shadow",
+    Collidable => "collidable",
+    CollisionShapes => "collision-shapes",
+    Color => "color",
+    DepthBias => "depth-bias",
+    Geometry => "geometry",
+    Id => "id",
+    ImportedCameraOverrides => "imported-camera-overrides",
+    ImportedLightOverrides => "imported-light-overrides",
+    InstanceCountOverride => "instance-count-override",
+    InstanceData => "instance-data",
+    InstanceDepthSorting => "instance-depth-sorting",
+    InstanceHasTransparency => "instance-has-transparency",
+    InstanceOf => "instance-of",
+    InstanceRoot => "instance-root",
+    InstanceShadowBoundsMax => "instance-shadow-bounds-max",
+    InstanceShadowBoundsMin => "instance-shadow-bounds-min",
+    InstanceStartIndex => "instance-start-index",
+    InstanceTable => "instance-table",
+    InstanceTemplate => "instance-template",
+    InstancingLodFactor => "instancing-lod-factor",
+    InstancingLodMax => "instancing-lod-max",
+    InstancingLodMin => "instancing-lod-min",
+    Layers => "layers",
+    Lightmap => "lightmap",
+    LightmapHeight => "lightmap-height",
+    LightmapIntensity => "lightmap-intensity",
+    LightmapMode => "lightmap-mode",
+    LightmapSize => "lightmap-size",
+    LightmapTexelsPerUnit => "lightmap-texels-per-unit",
+    LightmapU => "lightmap-u",
+    LightmapV => "lightmap-v",
+    LightmapWidth => "lightmap-width",
+    LodBias => "lod-bias",
+    LodCamera => "lod-camera",
+    LodFadeDistance => "lod-fade-distance",
+    LodMaxSize => "lod-max-size",
+    LodMinDistance => "lod-min-distance",
+    LodOf => "lod-of",
+    LodSwitch => "lod-switch",
+    LookAt => "look-at",
+    LookAtUp => "look-at-up",
+    Material => "material",
+    MaterialSlots => "material-slots",
+    MaterialVariant => "material-variant",
+    Mesh => "mesh",
+    MeshAsset => "mesh-asset",
+    MorphWeights => "morph-weights",
+    MotionVectorEnabled => "motion-vector-enabled",
+    MotionVectorScale => "motion-vector-scale",
+    Opacity => "opacity",
+    Orientation => "orientation",
+    Parent => "parent",
+    ParentNode => "parent-node",
+    PhysicsBody => "physics-body",
+    Pickable => "pickable",
+    Pitch => "pitch",
+    PivotX => "pivot-x",
+    PivotY => "pivot-y",
+    PivotZ => "pivot-z",
+    RandomInstances => "random-instances",
+    ReceivesReflections => "receives-reflections",
+    ReceivesShadow => "receives-shadow",
+    Roll => "roll",
+    ScaleX => "scale-x",
+    ScaleY => "scale-y",
+    ScaleZ => "scale-z",
+    SkinJoints => "skin-joints",
+    Trigger => "trigger",
+    Visible => "visible",
+    X => "x",
+    Y => "y",
+    Yaw => "yaw",
+    Z => "z",
+}
+
+pub(super) struct SceneRecordColumns(crate::record::RecordColumns<SCENE_NODE_FIELD_COUNT>);
+
+impl SceneRecordColumns {
+    pub(super) const fn new() -> Self {
+        Self(crate::record::RecordColumns::new(SCENE_NODE_FIELDS))
+    }
+}
+
+impl Default for SceneRecordColumns {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[doc(hidden)]
+pub fn record_scene_geometry<'a>(
+    geometry: &'a RecordValue,
+    mesh_inputs: &SceneMeshInputs,
+    renderables: bool,
+    text_fonts: crate::scene3d::SceneTextFonts<'a>,
+) -> Option<SceneGeometryInput<'a>> {
+    if let Some(Value::RecordList(vertices)) = geometry.field("vertices") {
+        let indices = match geometry.field("indices") {
+            Some(Value::IntModel(indices)) => SceneMeshIndices::Model(indices),
+            Some(Value::IntList(indices)) => SceneMeshIndices::Slice(indices),
+            _ => SceneMeshIndices::Sequential,
+        };
+        let subsets = match geometry.field("subsets") {
+            Some(Value::RecordList(subsets)) => {
+                mesh_inputs.subsets(subsets.model(), SceneMeshSubset::from_record)
+            }
+            _ => Some(Vec::new()),
+        };
+        let topology = match geometry.field("topology") {
+            Some(Value::String(name)) => name.as_str(),
+            None => "",
+            _ => return Some(SceneGeometryInput::Authored(None)),
+        };
+        let model = |name| match geometry.field(name) {
+            Some(Value::RecordList(rows)) => Some(rows.model()),
+            _ => None,
+        };
+        let weights = model("skin-weights");
+        let deltas = model("morph-deltas");
+        if weights.is_some() || deltas.is_some() {
+            mesh_inputs.deformed_geometry(
+                vertices.model(),
+                indices,
+                (topology, subsets),
+                SceneMeshVertex::from_record,
+                (weights, SceneSkinWeight::from_record),
+                (deltas, record_morph_delta),
+            )
+        } else {
+            mesh_inputs.geometry(
+                vertices.model(),
+                indices,
+                (topology, subsets),
+                SceneMeshVertex::from_record,
+            )
+        }
+    } else {
+        SceneParametricGeometry::from_record(geometry, text_fonts)
+            .map(|shape| mesh_inputs.parametric_geometry(shape, renderables))
+    }
+}
+
+pub(super) fn prepare_record_scene(
     list: &RecordList,
     imported: impl Fn(&str) -> Option<MeshAsset>,
     (textures, shaders, probes): (
@@ -4625,25 +5023,27 @@ pub(crate) fn prepare_record_scene(
     ),
     (renderables, observe_rows, preparation): (bool, bool, ScenePreparation),
     mesh_inputs: &SceneMeshInputs,
-    camera_matrices: &CameraMatrixCache,
+    (camera_matrices, fields): (&CameraMatrixCache, &SceneRecordColumns),
     text_fonts: crate::scene3d::SceneTextFonts<'_>,
 ) -> Arc<SceneModel> {
     prepare_model(
         list.model(),
         |row| {
-            let number = |name| match row.field(name)? {
+            let slots = fields.0.select(&row);
+            let field = |name: SceneNodeField| row.field_at(slots[name as usize]);
+            let number = |name| match field(name)? {
                 Value::Float(value) => Some(*value),
                 _ => None,
             };
-            let string = |name| match row.field(name)? {
+            let string = |name| match field(name)? {
                 Value::String(value) => Some(value.as_str()),
                 _ => None,
             };
-            let enabled = |name| row.field(name) != Some(&Value::Bool(false));
-            let Value::Color(color) = row.field("color")? else {
+            let enabled = |name| field(name) != Some(&Value::Bool(false));
+            let Value::Color(color) = field(SceneNodeField::Color)? else {
                 return None;
             };
-            let morph_weights: Vec<_> = match (renderables, row.field("morph-weights")) {
+            let morph_weights: Vec<_> = match (renderables, field(SceneNodeField::MorphWeights)) {
                 (true, Some(Value::Record(weights))) => weights
                     .fields()
                     .filter_map(|(name, value)| match value {
@@ -4653,72 +5053,33 @@ pub(crate) fn prepare_record_scene(
                     .collect(),
                 _ => Vec::new(),
             };
-            let instance_of = string("instance-of").unwrap_or_default();
+            let instance_of = string(SceneNodeField::InstanceOf).unwrap_or_default();
             let geometry = if instance_of.is_empty() {
-                row.field("geometry").and_then(|value| {
-                    let Value::Record(geometry) = value else {
-                        return None;
-                    };
-                    if let Some(Value::RecordList(vertices)) = geometry.field("vertices") {
-                        let indices = match geometry.field("indices") {
-                            Some(Value::IntModel(indices)) => SceneMeshIndices::Model(indices),
-                            Some(Value::IntList(indices)) => SceneMeshIndices::Slice(indices),
-                            _ => SceneMeshIndices::Sequential,
-                        };
-                        let subsets = match geometry.field("subsets") {
-                            Some(Value::RecordList(subsets)) => {
-                                mesh_inputs.subsets(subsets.model(), SceneMeshSubset::from_record)
-                            }
-                            _ => Some(Vec::new()),
-                        };
-                        let topology = match geometry.field("topology") {
-                            Some(Value::String(name)) => name.as_str(),
-                            None => "",
-                            _ => return Some(SceneGeometryInput::Authored(None)),
-                        };
-                        let model = |name| match geometry.field(name) {
-                            Some(Value::RecordList(rows)) => Some(rows.model()),
-                            _ => None,
-                        };
-                        let weights = model("skin-weights");
-                        let deltas = model("morph-deltas");
-                        if weights.is_some() || deltas.is_some() {
-                            mesh_inputs.deformed_geometry(
-                                vertices.model(),
-                                indices,
-                                (topology, subsets),
-                                SceneMeshVertex::from_record,
-                                (weights, SceneSkinWeight::from_record),
-                                (deltas, record_morph_delta),
-                            )
-                        } else {
-                            mesh_inputs.geometry(
-                                vertices.model(),
-                                indices,
-                                (topology, subsets),
-                                SceneMeshVertex::from_record,
-                            )
-                        }
-                    } else {
-                        SceneParametricGeometry::from_record(geometry, text_fonts)
-                            .map(|shape| mesh_inputs.parametric_geometry(shape, renderables))
+                match field(SceneNodeField::Geometry) {
+                    Some(Value::Record(geometry)) => {
+                        record_scene_geometry(geometry, mesh_inputs, renderables, text_fonts)
                     }
-                })
+                    _ => None,
+                }
             } else {
                 None
             };
             SceneNodeDefinition {
-                id: string("id")?.to_owned(),
-                parent: string("parent").unwrap_or_default().to_owned(),
-                parent_node: string("parent-node").unwrap_or_default().to_owned(),
-                physics_body: string("physics-body").unwrap_or_default(),
-                mesh: string("mesh").unwrap_or_default(),
-                mesh_asset: match row.field("mesh-asset") {
+                id: string(SceneNodeField::Id)?.to_owned(),
+                parent: string(SceneNodeField::Parent)
+                    .unwrap_or_default()
+                    .to_owned(),
+                parent_node: string(SceneNodeField::ParentNode)
+                    .unwrap_or_default()
+                    .to_owned(),
+                physics_body: string(SceneNodeField::PhysicsBody).unwrap_or_default(),
+                mesh: string(SceneNodeField::Mesh).unwrap_or_default(),
+                mesh_asset: match field(SceneNodeField::MeshAsset) {
                     Some(Value::MeshAsset3D(asset)) => Some(asset),
                     _ => None,
                 },
                 geometry,
-                skin_joints: match row.field("skin-joints") {
+                skin_joints: match field(SceneNodeField::SkinJoints) {
                     Some(Value::RecordList(joints)) => prepare_scene_skin_joints(
                         mesh_inputs,
                         joints.model(),
@@ -4726,7 +5087,7 @@ pub(crate) fn prepare_record_scene(
                     ),
                     _ => None,
                 },
-                collision_shapes: match (renderables, row.field("collision-shapes")) {
+                collision_shapes: match (renderables, field(SceneNodeField::CollisionShapes)) {
                     (true, Some(Value::RecordList(shapes))) => {
                         prepare_collision_shapes(mesh_inputs, shapes.model(), |shape| {
                             SceneCollisionShape::from_record(shape, &imported)
@@ -4734,10 +5095,12 @@ pub(crate) fn prepare_record_scene(
                     }
                     _ => None,
                 },
-                material_variant: string("material-variant").unwrap_or_default(),
+                material_variant: string(SceneNodeField::MaterialVariant).unwrap_or_default(),
                 instance_of: instance_of.to_owned(),
-                instance_root: string("instance-root").unwrap_or_default().to_owned(),
-                instance_data: match row.field("instance-data") {
+                instance_root: string(SceneNodeField::InstanceRoot)
+                    .unwrap_or_default()
+                    .to_owned(),
+                instance_data: match field(SceneNodeField::InstanceData) {
                     Some(Value::Record(data)) => {
                         Some(["x", "y", "z", "w"].map(|name| match data.field(name) {
                             Some(Value::Float(value)) => *value,
@@ -4746,37 +5109,38 @@ pub(crate) fn prepare_record_scene(
                     }
                     _ => None,
                 },
-                instance_template: row.field("instance-template") == Some(&Value::Bool(true)),
-                instance_table: match row.field("instance-table") {
+                instance_template: field(SceneNodeField::InstanceTemplate)
+                    == Some(&Value::Bool(true)),
+                instance_table: match field(SceneNodeField::InstanceTable) {
                     Some(Value::InstanceTable3D(table)) if renderables => table.clone(),
                     _ => InstanceTable3D::default(),
                 },
-                instance_start_index: match row.field("instance-start-index") {
+                instance_start_index: match field(SceneNodeField::InstanceStartIndex) {
                     Some(Value::Int(index)) => *index,
                     _ => 0,
                 },
-                instance_count_override: match row.field("instance-count-override") {
+                instance_count_override: match field(SceneNodeField::InstanceCountOverride) {
                     Some(Value::Int(count)) => *count,
                     _ => -1,
                 },
-                instance_has_transparency: row.field("instance-has-transparency")
+                instance_has_transparency: field(SceneNodeField::InstanceHasTransparency)
                     == Some(&Value::Bool(true)),
-                instance_depth_sorting: row.field("instance-depth-sorting")
+                instance_depth_sorting: field(SceneNodeField::InstanceDepthSorting)
                     == Some(&Value::Bool(true)),
                 instance_shadow_bounds: match (
-                    row.field("instance-shadow-bounds-min"),
-                    row.field("instance-shadow-bounds-max"),
+                    field(SceneNodeField::InstanceShadowBoundsMin),
+                    field(SceneNodeField::InstanceShadowBoundsMax),
                 ) {
                     (Some(Value::Vector3D(min)), Some(Value::Vector3D(max))) => Some([*min, *max]),
                     _ => None,
                 },
-                random_instances: match (renderables, row.field("random-instances")) {
+                random_instances: match (renderables, field(SceneNodeField::RandomInstances)) {
                     (true, Some(Value::Record(settings))) => {
                         Some(SceneRandomInstances::from_record(settings))
                     }
                     _ => None,
                 },
-                imported_camera_overrides: match row.field("imported-camera-overrides") {
+                imported_camera_overrides: match field(SceneNodeField::ImportedCameraOverrides) {
                     Some(Value::RecordList(rows)) => {
                         prepare_imported_node_overrides(mesh_inputs, rows.model(), |entry| {
                             let number = |name| match entry.field(name) {
@@ -4804,7 +5168,7 @@ pub(crate) fn prepare_record_scene(
                     }
                     _ => Vec::new(),
                 },
-                imported_light_overrides: match row.field("imported-light-overrides") {
+                imported_light_overrides: match field(SceneNodeField::ImportedLightOverrides) {
                     Some(Value::RecordList(rows)) => {
                         prepare_imported_node_overrides(mesh_inputs, rows.model(), |entry| {
                             ImportedLightOverride {
@@ -4832,17 +5196,21 @@ pub(crate) fn prepare_record_scene(
                 },
                 animation: MeshAnimationBlend {
                     from: MeshPlayback {
-                        clip: string("animation").unwrap_or_default().to_owned(),
-                        time: number("animation-time").unwrap_or(0.0),
-                        looping: row.field("animation-loop") == Some(&Value::Bool(true)),
+                        clip: string(SceneNodeField::Animation)
+                            .unwrap_or_default()
+                            .to_owned(),
+                        time: number(SceneNodeField::AnimationTime).unwrap_or(0.0),
+                        looping: field(SceneNodeField::AnimationLoop) == Some(&Value::Bool(true)),
                     },
                     to: MeshPlayback {
-                        clip: string("animation-to").unwrap_or_default().to_owned(),
-                        time: number("animation-to-time").unwrap_or(0.0),
-                        looping: row.field("animation-to-loop") == Some(&Value::Bool(true)),
+                        clip: string(SceneNodeField::AnimationTo)
+                            .unwrap_or_default()
+                            .to_owned(),
+                        time: number(SceneNodeField::AnimationToTime).unwrap_or(0.0),
+                        looping: field(SceneNodeField::AnimationToLoop) == Some(&Value::Bool(true)),
                     },
-                    weight: number("animation-blend").unwrap_or(0.0),
-                    layers: match row.field("animation-layers") {
+                    weight: number(SceneNodeField::AnimationBlend).unwrap_or(0.0),
+                    layers: match field(SceneNodeField::AnimationLayers) {
                         Some(Value::RecordList(layers)) => prepare_animation_layers(
                             mesh_inputs,
                             layers.model(),
@@ -4850,7 +5218,7 @@ pub(crate) fn prepare_record_scene(
                         ),
                         _ => Arc::from([]),
                     },
-                    node_overrides: match row.field("animation-node-overrides") {
+                    node_overrides: match field(SceneNodeField::AnimationNodeOverrides) {
                         Some(Value::RecordList(overrides)) => prepare_animation_node_overrides(
                             mesh_inputs,
                             overrides.model(),
@@ -4861,78 +5229,105 @@ pub(crate) fn prepare_record_scene(
                 },
                 morph_weights: &morph_weights,
                 model_blend: crate::scene3d::particles::model_blend::record_model_blend(&row),
-                position: [number("x")?, number("y")?, number("z")?],
-                scale: [number("scale-x")?, number("scale-y")?, number("scale-z")?],
-                angles: [number("yaw")?, number("pitch")?, number("roll")?],
-                orientation: match row.field("orientation") {
+                position: [
+                    number(SceneNodeField::X)?,
+                    number(SceneNodeField::Y)?,
+                    number(SceneNodeField::Z)?,
+                ],
+                scale: [
+                    number(SceneNodeField::ScaleX)?,
+                    number(SceneNodeField::ScaleY)?,
+                    number(SceneNodeField::ScaleZ)?,
+                ],
+                angles: [
+                    number(SceneNodeField::Yaw)?,
+                    number(SceneNodeField::Pitch)?,
+                    number(SceneNodeField::Roll)?,
+                ],
+                orientation: match field(SceneNodeField::Orientation) {
                     Some(Value::Quaternion3D(value)) => Some(*value),
                     _ => None,
                 },
-                pivot: ["pivot-x", "pivot-y", "pivot-z"].map(|name| number(name).unwrap_or(0.0)),
-                visible: enabled("visible"),
-                opacity: number("opacity").unwrap_or(1.0),
-                look_at: string("camera-look-at").unwrap_or_default().to_owned(),
-                look_at_point: match row.field("camera-look-at-point") {
+                pivot: [
+                    SceneNodeField::PivotX,
+                    SceneNodeField::PivotY,
+                    SceneNodeField::PivotZ,
+                ]
+                .map(|name| number(name).unwrap_or(0.0)),
+                visible: enabled(SceneNodeField::Visible),
+                opacity: number(SceneNodeField::Opacity).unwrap_or(1.0),
+                look_at: string(SceneNodeField::CameraLookAt)
+                    .unwrap_or_default()
+                    .to_owned(),
+                look_at_point: match field(SceneNodeField::CameraLookAtPoint) {
                     Some(Value::Point3D(point)) => Some(*point),
                     _ => None,
                 },
-                camera_up: match row.field("camera-up") {
+                camera_up: match field(SceneNodeField::CameraUp) {
                     Some(Value::Vector3D(up)) => Some(*up),
                     _ => None,
                 },
-                aim_target: string("look-at").unwrap_or_default(),
-                aim_up: match row.field("look-at-up") {
+                aim_target: string(SceneNodeField::LookAt).unwrap_or_default(),
+                aim_up: match field(SceneNodeField::LookAtUp) {
                     Some(Value::Vector3D(up)) => Some(*up),
                     _ => None,
                 },
-                camera: string("camera-kind")
+                camera: string(SceneNodeField::CameraKind)
                     .filter(|kind| !kind.is_empty())
                     .and_then(|kind| {
                         if kind == "custom" {
-                            let Value::Record(matrix) = row.field("camera-projection")? else {
+                            let Value::Record(matrix) = field(SceneNodeField::CameraProjection)?
+                            else {
                                 return None;
                             };
                             return SceneCameraSettings::custom_from_record(
                                 matrix,
-                                string("camera-clip-space").unwrap_or_default(),
+                                string(SceneNodeField::CameraClipSpace).unwrap_or_default(),
                                 camera_matrices,
                             );
                         }
                         SceneCameraSettings::from_record(
                             kind,
-                            number("camera-fov").unwrap_or(45.0),
-                            number("camera-height").unwrap_or(10.0),
-                            number("camera-near").unwrap_or(0.1),
-                            number("camera-far").unwrap_or(100.0),
-                            ["camera-left", "camera-right", "camera-bottom", "camera-top"]
-                                .map(number),
-                            number("camera-width"),
+                            number(SceneNodeField::CameraFov).unwrap_or(45.0),
+                            number(SceneNodeField::CameraHeight).unwrap_or(10.0),
+                            number(SceneNodeField::CameraNear).unwrap_or(0.1),
+                            number(SceneNodeField::CameraFar).unwrap_or(100.0),
+                            [
+                                SceneNodeField::CameraLeft,
+                                SceneNodeField::CameraRight,
+                                SceneNodeField::CameraBottom,
+                                SceneNodeField::CameraTop,
+                            ]
+                            .map(number),
+                            number(SceneNodeField::CameraWidth),
                         )
                         .and_then(|settings| {
-                            let normal = match row.field("camera-clip-normal") {
+                            let normal = match field(SceneNodeField::CameraClipNormal) {
                                 Some(Value::Vector3D(normal)) => Some(*normal),
                                 _ => None,
                             };
                             settings
-                                .with_fov_axis(string("camera-fov-axis").unwrap_or_default())?
+                                .with_fov_axis(
+                                    string(SceneNodeField::CameraFovAxis).unwrap_or_default(),
+                                )?
                                 .with_clip_normal(normal)
                         })
                     })
                     .map(|settings| {
                         settings.with_reverse_depth(
-                            row.field("camera-reverse-depth") == Some(&Value::Bool(true)),
+                            field(SceneNodeField::CameraReverseDepth) == Some(&Value::Bool(true)),
                         )
                     }),
                 color: *color,
-                depth_bias: number("depth-bias").unwrap_or_default(),
-                motion_vector_enabled: enabled("motion-vector-enabled"),
-                motion_vector_scale: number("motion-vector-scale").unwrap_or(1.0),
+                depth_bias: number(SceneNodeField::DepthBias).unwrap_or_default(),
+                motion_vector_enabled: enabled(SceneNodeField::MotionVectorEnabled),
+                motion_vector_scale: number(SceneNodeField::MotionVectorScale).unwrap_or(1.0),
                 instancing_lod_range: [
-                    number("instancing-lod-min").unwrap_or(0.0),
-                    number("instancing-lod-max").unwrap_or(-1.0),
+                    number(SceneNodeField::InstancingLodMin).unwrap_or(0.0),
+                    number(SceneNodeField::InstancingLodMax).unwrap_or(-1.0),
                 ],
-                instancing_lod_factor: number("instancing-lod-factor").unwrap_or(-1.0),
-                material: match (renderables, row.field("material")) {
+                instancing_lod_factor: number(SceneNodeField::InstancingLodFactor).unwrap_or(-1.0),
+                material: match (renderables, field(SceneNodeField::Material)) {
                     (true, Some(Value::Record(style))) => {
                         crate::scene3d::SceneMaterial::from_record(
                             style, &textures, &shaders, &probes,
@@ -4940,74 +5335,112 @@ pub(crate) fn prepare_record_scene(
                     }
                     _ => None,
                 },
-                material_slots: match (renderables, row.field("material-slots")) {
-                    (true, Some(Value::Record(palette))) => palette
-                        .fields()
-                        .filter_map(|(name, value)| {
-                            let Value::Record(record) = value else {
-                                return None;
-                            };
-                            let style = crate::scene3d::SceneMaterial::from_record(
-                                record, &textures, &shaders, &probes,
-                            )?;
-                            let slot = match record.field("slot") {
-                                Some(Value::String(slot)) => Some(slot.as_str()),
-                                _ => None,
-                            };
-                            crate::scene3d::SceneMaterialBinding::for_field(name, slot, style)
-                        })
-                        .collect(),
+                material_slots: match (renderables, field(SceneNodeField::MaterialSlots)) {
+                    (true, Some(Value::Record(palette))) => {
+                        crate::scene3d::SceneMaterialBinding::palette_from_record(
+                            palette, &textures, &shaders, &probes,
+                        )
+                    }
                     _ => Vec::new(),
                 },
-                lightmap: row.field("lightmap").and_then(|image| {
+                lightmap: field(SceneNodeField::Lightmap).and_then(|image| {
                     BakedLightmap::from_value(
                         image,
-                        string("lightmap-mode").unwrap_or_default(),
-                        number("lightmap-intensity").unwrap_or(1.0),
+                        string(SceneNodeField::LightmapMode).unwrap_or_default(),
+                        number(SceneNodeField::LightmapIntensity).unwrap_or(1.0),
                         [
-                            number("lightmap-u").unwrap_or(0.0),
-                            number("lightmap-v").unwrap_or(0.0),
-                            number("lightmap-width").unwrap_or(1.0),
-                            number("lightmap-height").unwrap_or(1.0),
+                            number(SceneNodeField::LightmapU).unwrap_or(0.0),
+                            number(SceneNodeField::LightmapV).unwrap_or(0.0),
+                            number(SceneNodeField::LightmapWidth).unwrap_or(1.0),
+                            number(SceneNodeField::LightmapHeight).unwrap_or(1.0),
                         ],
                     )
                 }),
-                bake_role: string("bake-role").unwrap_or_default(),
+                bake_role: string(SceneNodeField::BakeRole).unwrap_or_default(),
                 lightmap_resolution: LightmapResolution::from_settings(
-                    match row.field("lightmap-size") {
+                    match field(SceneNodeField::LightmapSize) {
                         Some(Value::Int(size)) => *size,
                         _ => 0,
                     },
-                    number("lightmap-texels-per-unit").unwrap_or(0.0),
+                    number(SceneNodeField::LightmapTexelsPerUnit).unwrap_or(0.0),
                 ),
-                casts_shadow: enabled("casts-shadow"),
-                receives_shadow: enabled("receives-shadow"),
-                receives_reflections: enabled("receives-reflections"),
-                casts_reflections: enabled("casts-reflections"),
-                layers: match row.field("layers") {
+                casts_shadow: enabled(SceneNodeField::CastsShadow),
+                receives_shadow: enabled(SceneNodeField::ReceivesShadow),
+                receives_reflections: enabled(SceneNodeField::ReceivesReflections),
+                casts_reflections: enabled(SceneNodeField::CastsReflections),
+                layers: match field(SceneNodeField::Layers) {
                     Some(Value::Int(layers)) => *layers as u64,
                     _ => MAIN_LAYER,
                 },
-                pickable: enabled("pickable"),
-                collidable: enabled("collidable"),
-                trigger: row.field("trigger") == Some(&Value::Bool(true)),
-                lod_switch: row.field("lod-switch") == Some(&Value::Bool(true)),
-                lod_camera: string("lod-camera").unwrap_or_default().to_owned(),
-                lod_fade_distance: number("lod-fade-distance"),
-                lod_of: string("lod-of").unwrap_or_default().to_owned(),
-                lod_max_size: match row.field("lod-max-size") {
+                pickable: enabled(SceneNodeField::Pickable),
+                collidable: enabled(SceneNodeField::Collidable),
+                trigger: field(SceneNodeField::Trigger) == Some(&Value::Bool(true)),
+                lod_switch: field(SceneNodeField::LodSwitch) == Some(&Value::Bool(true)),
+                lod_camera: string(SceneNodeField::LodCamera)
+                    .unwrap_or_default()
+                    .to_owned(),
+                lod_fade_distance: number(SceneNodeField::LodFadeDistance),
+                lod_of: string(SceneNodeField::LodOf).unwrap_or_default().to_owned(),
+                lod_max_size: match field(SceneNodeField::LodMaxSize) {
                     Some(Value::Length(length)) => length.0,
                     _ => 0.0,
                 },
-                lod_min_distance: number("lod-min-distance").unwrap_or_default(),
-                lod_bias: number("lod-bias").unwrap_or(1.0),
-                camera_lod_bias: number("camera-lod-bias").unwrap_or(1.0),
+                lod_min_distance: number(SceneNodeField::LodMinDistance).unwrap_or_default(),
+                lod_bias: number(SceneNodeField::LodBias).unwrap_or(1.0),
+                camera_lod_bias: number(SceneNodeField::CameraLodBias).unwrap_or(1.0),
             }
             .prepare(&imported, renderables)
         },
         renderables,
         (observe_rows, preparation),
     )
+}
+
+#[cfg(test)]
+mod preparation_tests {
+    use super::*;
+
+    #[test]
+    fn independent_roots_keep_the_same_frames_and_light_scopes_as_a_hierarchy() {
+        let prepare = |id: &str, parent: &str, visible, camera| {
+            SceneNodeDefinition {
+                id: id.into(),
+                parent: parent.into(),
+                visible,
+                camera,
+                mesh: "primitive:box",
+                scale: [1.0; 3],
+                opacity: 1.0,
+                angles: [0.0, 25.0, 0.0],
+                layers: MAIN_LAYER,
+                ..Default::default()
+            }
+            .prepare(|_| None, true)
+            .expect("valid scene node")
+        };
+        let mut nodes = vec![
+            prepare("first", "", true, None),
+            prepare("", "", true, None),
+            prepare("hidden", "", false, None),
+            prepare("duplicate", "", true, None),
+            prepare("duplicate", "", true, None),
+            prepare(
+                "camera",
+                "",
+                true,
+                SceneCameraSettings::perspective(0.75, None, 0.1, Some(100.0)),
+            ),
+        ];
+        let roots = prepare_spatial_nodes(nodes.clone());
+        // This unresolved child selects the general hierarchy path and contributes no scene data.
+        nodes.push(prepare("unresolved", "missing-parent", true, None));
+        let tree = prepare_spatial_nodes(nodes);
+        assert_eq!(roots.frames, tree.frames);
+        assert_eq!(roots.cameras, tree.cameras);
+        assert_eq!(roots.objects(), tree.objects());
+        assert_eq!(roots.frames["camera"].subtree, [6, 6]);
+        assert!(!roots.frames.contains_key("duplicate"));
+    }
 }
 
 #[cfg(test)]

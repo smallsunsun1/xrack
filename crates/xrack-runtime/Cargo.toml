@@ -9,12 +9,14 @@ description = "Runtime types, properties, models, and controls for generated XRa
 
 [dependencies]
 xrack-syntax.workspace = true
+url = "=2.5.8"
 astc-decode = "=0.3.1"
 basisu = "=0.1.0"
 bcdec_rs = "=0.2.0"
 flate2.workspace = true
 fontdb.workspace = true
 lyon_tessellation.workspace = true
+svgtypes.workspace = true
 rustybuzz.workspace = true
 ttf-parser.workspace = true
 texture2ddecoder = "=0.1.2"
@@ -32,4 +34,8 @@ pulldown-cmark.workspace = true
 regex-automata.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+web-time = "=1.1.0"
 unicode-segmentation.workspace = true
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+js-sys = "=0.3.107"

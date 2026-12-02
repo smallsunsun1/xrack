@@ -8,9 +8,18 @@ repository.workspace = true
 description = "FemtoVG and wgpu rendering for XRack UI"
 
 [dependencies]
+flate2.workspace = true
+icns = { version = "=0.5.0", default-features = false }
+moxcms = { version = "=0.7.11", default-features = false }
+openjp2 = { version = "=0.7.2", default-features = false }
+base64 = "0.22.1"
+image = { version = "=0.25.9", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "pnm", "tga", "tiff", "webp"] }
+percent-encoding = "2.3.2"
+tempfile = "3.27.0"
 xrack-runtime.workspace = true
 xrack-layout.workspace = true
 xrack-assets.workspace = true
+xrack-pdf.workspace = true
 femtovg.workspace = true
 parley = { version = "=0.12.0", features = ["complex-scripts"] }
 rustybuzz.workspace = true
@@ -25,18 +34,47 @@ tracing.workspace = true
 fontdb.workspace = true
 ttf-parser.workspace = true
 pollster.workspace = true
+web-time = "=1.1.0"
 png.workspace = true
 imgref.workspace = true
+resvg.workspace = true
 rgb.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+reqwest = { version = "=0.12.28", default-features = false, features = ["rustls-tls-webpki-roots"] }
+tokio = { version = "=1.54.1", features = ["rt-multi-thread", "net", "time"] }
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+js-sys = "=0.3.107"
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "=0.4.80"
+web-sys = { version = "=0.3.107", features = [
+    "AbortController",
+    "AbortSignal",
+    "ImageData",
+    "OffscreenCanvas",
+    "OffscreenCanvasRenderingContext2d",
+    "WebGl2RenderingContext",
+    "WebGlFramebuffer",
+    "ReadableStream",
+    "ReadableStreamDefaultReader",
+    "RequestInit",
+    "Response",
+    "Window",
+    "WorkerGlobalScope",
+] }
+wgpu = { workspace = true, features = ["webgl", "webgpu"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 unicode-properties = { version = "=0.1.5", default-features = false, features = ["emoji"] }
 
-[target.'cfg(target_os = "ios")'.dependencies]
-objc2-core-foundation = { version = "=0.3.2", default-features = false, features = ["CFString", "std"] }
-objc2-core-graphics = { version = "=0.3.2", default-features = false, features = ["CGBitmapContext", "CGColorSpace", "CGContext", "CGImage", "CGPath", "std"] }
-objc2-core-text = { version = "=0.3.2", default-features = false, features = ["CTFont", "CTFontDescriptor", "CTFontTraits", "objc2-core-graphics", "std"] }
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+objc2-core-foundation = { version = "=0.3.2", default-features = false, features = ["CFData", "CFDictionary", "CFNumber", "CFString", "std"] }
+objc2-core-graphics = { version = "=0.3.2", default-features = false, features = ["CGBitmapContext", "CGColorSpace", "CGContext", "CGDataProvider", "CGImage", "CGPath", "std"] }
+objc2-image-io = { version = "=0.3.2", default-features = false, features = ["CGImageDestination", "CGImageProperties", "CGImageSource", "objc2-core-graphics", "std"] }
 
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2-core-text = { version = "=0.3.2", default-features = false, features = ["CTFont", "CTFontDescriptor", "CTFontTraits", "objc2-core-graphics", "std"] }
 
 [[bin]]
 name = "xrack-gpu-trace"

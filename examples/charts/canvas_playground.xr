@@ -1,0 +1,113 @@
+import { Canvas, Canvas2D, CanvasLineCap, CanvasLineJoin } from "../../crates/xrack/ui/canvas.xr";
+
+export component CanvasPlayground inherits Window {
+    title: "XRack Canvas"; width: 590px; height: 330px;
+    color-scheme: light;
+    background: #edf2f8;
+    out property <int> paint-count: 0;
+    out property <length> paint-x: 0px;
+    out property <length> paint-width: 0px;
+    in property <length> pan-x: 0px;
+    out property <bool> hits-outline <- Canvas2D.is-point-in-path(root.ring-path(), 220px, 70px, true);
+    out property <bool> hits-hole <- Canvas2D.is-point-in-path(root.ring-path(), 250px, 70px, true);
+    out property <bool> hits-winding <- Canvas2D.is-point-in-path(root.ring-path(), 250px, 70px, false);
+    out property <int> command-count <- Model.count(drawing.commands);
+    private property <image> atlas: @image-url("../media/assets/sprite-atlas.png");
+
+    pure function ring-path() -> string {
+        Canvas2D.move-to(202px, 30px) + Canvas2D.line-to(294px, 30px)
+            + Canvas2D.quadratic-to(325px, 30px, 325px, 61px)
+            + Canvas2D.line-to(325px, 116px) + Canvas2D.line-to(202px, 116px) + Canvas2D.close-path()
+            + Canvas2D.move-to(232px, 54px) + Canvas2D.line-to(295px, 54px)
+            + Canvas2D.line-to(295px, 92px) + Canvas2D.line-to(232px, 92px) + Canvas2D.close-path()
+    }
+
+    callback stamp() => {
+        drawing.save();
+        drawing.translate(348px, 26px);
+        drawing.set-opacity(0.62);
+        drawing.clip-rect(350px, 26px, 150px, 64px);
+        drawing.draw(Canvas2D.rounded-rectangle(0px, 0px, 172px, 76px, 12px,
+            @linear-gradient(90deg, #f472b6 0%, #7c3aed 100%), #7c3aed, 2px));
+        drawing.restore();
+        drawing.draw(Canvas2D.text(348px, 104px, "状态已恢复", #334155, 15px));
+    }
+
+    callback request() => { drawing.request-paint(); }
+    callback request-tiles() => {
+        drawing.request-paint-region(-5px, 12px, 23px, 16px);
+        drawing.request-paint-region(20px, 15px, 12px, 19px);
+        drawing.request-paint-region(560px, 10px, 20px, 20px);
+    }
+
+    drawing := Canvas {
+        x: 16px; y: 45px; canvas-width: 558px; canvas-height: 220px;
+        content-width: 650px; view-x <- root.pan-x;
+        canvas-background: #ffffff; canvas-border-radius: 10px;
+        commands: [
+            Canvas2D.rounded-rectangle(18px, 26px, 147px, 91px, 12px,
+                @linear-gradient(90deg, #34d399 0%, #2563eb 100%), #e2e8f0, 1px),
+            Canvas2D.even-odd(Canvas2D.path(root.ring-path(), #6366f1, #3730a3, 3px)),
+            Canvas2D.dashed(Canvas2D.stroke-style(Canvas2D.path(Canvas2D.move-to(18px, 162px)
+                + Canvas2D.bezier-to(73px, 103px, 118px, 211px, 174px, 150px)
+                + Canvas2D.arc-to(25px, 26px, 0, false, true, 221px, 171px),
+                #00000000, #0d9488, 4px), CanvasLineCap::Round, CanvasLineJoin::Bevel, 4), [5, 9], 2px),
+            Canvas2D.clipped(Canvas2D.transformed(Canvas2D.image-sampling(
+                Canvas2D.image-region(Canvas2D.image(root.atlas, 351px, 140px, 96px, 64px), 4, 0, 4, 4),
+                pixelated), Transform2D.around(Transform2D.rotation(-10), Point2D.new(397px, 172px))),
+                346px, 132px, 105px, 76px),
+            Canvas2D.text(18px, 190px, "渐变、路径与虚线", #334155, 15px),
+        ];
+        paint-region(region, elapsed, delta) => {
+            root.paint-x = region.x;
+            root.paint-width = region.width;
+        }
+        paint(elapsed, delta) => {
+            root.paint-count += 1;
+            drawing.draw(Canvas2D.text(240px, 174px, Strings.format("paint #{}", root.paint-count), #2563eb, 14px));
+        }
+    }
+
+    Text { x: 16px; y: 12px; text: "Canvas 绘图"; color: #1e293b; font-size: 22px; font-weight: 650; }
+    stamp-button := Button {
+        x: 16px; y: 278px; width: 140px; height: 35px; text: "绘制并恢复状态";
+        clicked => { root.stamp(); }
+    }
+    paint-button := Button {
+        x: 170px; y: 278px; width: 130px; height: 35px; text: "请求绘制";
+        clicked => { root.request(); }
+    }
+}
+
+export component CanvasPaintLifecycle inherits Window {
+    width: 16px; height: 16px;
+    in property <length> origin-x: 6px;
+    in property <length> viewport-width: 16px;
+    in property <length> tile-width: 0px;
+    in property <length> tile-height: 0px;
+    out property <int> paint-count: 0;
+    out property <int> paint-x: 0;
+    out property <int> paint-y: 0;
+    out property <int> paint-width: 0;
+    out property <int> paint-height: 0;
+
+    callback request-region(x: length, y: length, width: length, height: length) => {
+        drawing.request-paint-region(x, y, width, height);
+    }
+
+    drawing := Canvas {
+        canvas-width <- root.viewport-width;
+        canvas-height: 16px;
+        content-width: 64px; content-height: 32px;
+        view-x <- root.origin-x;
+        view-y: 3px;
+        tile-size: 8px; tile-width <- root.tile-width; tile-height <- root.tile-height;
+        paint-region(region, elapsed, delta) => {
+            root.paint-x = Math.floor(region.x / 1px);
+            root.paint-y = Math.floor(region.y / 1px);
+            root.paint-width = Math.floor(region.width / 1px);
+            root.paint-height = Math.floor(region.height / 1px);
+        }
+        paint(elapsed, delta) => { root.paint-count += 1; }
+    }
+}

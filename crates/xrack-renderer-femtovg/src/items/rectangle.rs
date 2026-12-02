@@ -1,6 +1,6 @@
 use crate::{
     Canvas, Color, LayoutNode, Node, Paint, Path, Rect, Renderer, WGPURenderer, append_rect,
-    canvas_transform, color, pixel_phase,
+    border_path, canvas_transform, color, pixel_phase,
     retained_layers::{CachedLayerImage, WindowLayer, device_bounds, logical_bounds},
     transform::has_pixel_aligned_scale,
 };
@@ -141,6 +141,45 @@ pub(crate) fn fill_surface(
         append_rect(&mut path, bounds, radii);
     }
     canvas.fill_path(&path, &paint);
+}
+
+/// Reuse exact paths, including FemtoVG's flattened contours. Paint and
+/// clipping are supplied on every draw, independently of the shape.
+#[derive(Default)]
+pub(crate) struct SurfacePaths {
+    paths: HashMap<[u32; 9], Path>,
+}
+
+impl SurfacePaths {
+    pub(crate) fn get(&mut self, bounds: Rect, radii: [f32; 4], border: f32) -> &Path {
+        const MAX_PATHS: usize = 256;
+
+        let [tl, tr, br, bl] = radii;
+        let key = [
+            bounds.x,
+            bounds.y,
+            bounds.width,
+            bounds.height,
+            tl,
+            tr,
+            br,
+            bl,
+            border,
+        ]
+        .map(f32::to_bits);
+        if self.paths.len() >= MAX_PATHS && !self.paths.contains_key(&key) {
+            self.paths.clear();
+        }
+        self.paths.entry(key).or_insert_with(|| {
+            if border > 0.0 {
+                border_path(bounds, radii, border)
+            } else {
+                let mut path = Path::new();
+                append_rect(&mut path, bounds, radii);
+                path
+            }
+        })
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -585,7 +624,12 @@ struct RoundedAtlas {
 }
 
 impl RoundedAtlas {
-    fn new(instance: &wgpu::Instance, device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Self> {
+    fn new(
+        instance: &wgpu::Instance,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        backend: wgpu::Backend,
+    ) -> Option<Self> {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("XRack rounded rectangle atlas"),
             size: wgpu::Extent3d {
@@ -602,7 +646,7 @@ impl RoundedAtlas {
                 | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
-        let producer = Canvas::new(crate::canvas_renderer(instance, device, queue)).ok()?;
+        let producer = Canvas::new(crate::canvas_renderer(instance, device, queue, backend)).ok()?;
         Some(Self {
             main_image: None,
             capture_image: None,
@@ -1037,12 +1081,12 @@ pub(crate) struct RectangleBatches {
 impl RectangleBatches {
     fn window_atlas(
         &mut self,
-        gpu: (&wgpu::Instance, &wgpu::Device, &wgpu::Queue),
+        gpu: (&wgpu::Instance, &wgpu::Device, &wgpu::Queue, wgpu::Backend),
         scale: f32,
     ) -> Option<&mut RoundedAtlas> {
-        let (instance, device, queue) = gpu;
+        let (instance, device, queue, backend) = gpu;
         if self.rounded.is_none() {
-            self.rounded = RoundedAtlas::new(instance, device, queue);
+            self.rounded = RoundedAtlas::new(instance, device, queue, backend);
         }
         let atlas = self.rounded.as_mut()?;
         if atlas.pending_scale.is_some_and(|pending| pending != scale) {
@@ -1053,11 +1097,11 @@ impl RectangleBatches {
 
     pub(crate) fn window_panel(
         &mut self,
-        gpu: (&wgpu::Instance, &wgpu::Device, &wgpu::Queue),
+        gpu: (&wgpu::Instance, &wgpu::Device, &wgpu::Queue, wgpu::Backend),
         panel: RoundedPanel,
         scale: f32,
     ) -> Option<[WindowLayer; 9]> {
-        let (_, _, queue) = gpu;
+        let (_, _, queue, _) = gpu;
         let atlas = self.window_atlas(gpu, scale)?;
         let shape = panel.template;
         let rectangle = Solid {
@@ -1132,7 +1176,7 @@ impl RectangleBatches {
 
     pub(crate) fn window_capsule(
         &mut self,
-        gpu: (&wgpu::Instance, &wgpu::Device, &wgpu::Queue),
+        gpu: (&wgpu::Instance, &wgpu::Device, &wgpu::Queue, wgpu::Backend),
         bounds: Rect,
         tint: Color,
         scale: f32,
@@ -1153,7 +1197,7 @@ impl RectangleBatches {
         let middle = Rect::new(left, raster.y, right - left, raster.height);
         // Expanding or contracting a capsule only moves the caps. Keep the
         // cap's device-pixel phase and join each one inside the straight body.
-        let (_, _, queue) = gpu;
+        let (_, _, queue, _) = gpu;
         let atlas = self.window_atlas(gpu, scale)?;
         let texture = atlas.window_source();
         let mut cap = |x| {
@@ -1714,7 +1758,7 @@ impl Renderer {
         let capturing = self.using_capture_canvas();
         if self.rectangle_batches.rounded.is_none() {
             self.rectangle_batches.rounded =
-                RoundedAtlas::new(&self.instance, &self.device, &self.queue);
+                RoundedAtlas::new(&self.instance, &self.device, &self.queue, self.backend);
         }
         let image = self.rectangle_batches.rounded.as_mut().and_then(|atlas| {
             let image = atlas.image(&mut self.canvas, capturing)?;

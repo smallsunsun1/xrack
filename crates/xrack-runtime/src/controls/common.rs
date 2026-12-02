@@ -629,6 +629,21 @@ struct ColumnPermutation {
 }
 
 impl TableColumnOrder {
+    /// Convert source-model ranks into the table's visual-to-logical order.
+    #[doc(hidden)]
+    pub fn from_ranks(ranks: &[i64]) -> Self {
+        let mut columns: Vec<_> = (0..ranks.len()).collect();
+        columns.sort_by_key(|&column| (ranks[column] < 0, ranks[column], column));
+        if columns.iter().copied().eq(0..ranks.len()) {
+            return Self::default();
+        }
+        let mut positions = vec![0; columns.len()];
+        for (visual, &logical) in columns.iter().enumerate() {
+            positions[logical] = visual;
+        }
+        Self(Some(Arc::new(ColumnPermutation { columns, positions })))
+    }
+
     pub fn as_slice(&self, count: usize) -> Option<&[usize]> {
         self.0
             .as_deref()

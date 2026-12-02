@@ -1,0 +1,79 @@
+import { Canvas, Canvas2D } from "../../crates/xrack/ui/canvas.xr";
+import { LibraryCanvas, InheritedCanvas } from "canvas_paths/library.xr";
+
+export component CanvasPathProbe inherits Window {
+    width: 64px; height: 48px;
+    in property <string> override-directory: "";
+    out property <color> direct-color: #00000000;
+    out property <color> inherited-color <- inherited.sampled;
+    out property <color> nested-color <- library.sampled;
+    out property <color> override-color <- overridden.sampled;
+    out property <bool> saved: false;
+    out property <bool> queued-save: false;
+
+    callback load-all() => {
+        direct.load-image("canvas-path-color.xpm");
+        inherited.load-sample();
+        library.load-sample();
+        overridden.load-sample();
+    }
+    callback save-direct() => {
+        root.saved = direct.save-to-file("sync #%25.png");
+        direct.save-image(1, "queued #%25.png", 0, 0, 8, 8);
+    }
+    callback save-override() => {
+        root.saved = overridden.save-to-file-sized("override #%25.png", 4, 4);
+    }
+    direct := Canvas {
+        canvas-width: 8px; canvas-height: 8px;
+        commands: [Canvas2D.rectangle(0px, 0px, 8px, 8px, #ff0000)];
+        image-loaded(source) => {
+            root.direct-color = TextureData2D.pixel(direct.create-image-data-from-url(source), 0, 0);
+        }
+        image-saved(tag, error) => { root.queued-save = error == ""; }
+    }
+    inherited := InheritedCanvas { x: 8px; }
+    library := LibraryCanvas { x: 16px; width: 8px; height: 8px; }
+    overridden := InheritedCanvas {
+        x: 24px;
+        resource-directory <- root.override-directory;
+    }
+}
+
+export component CanvasUrlAliasProbe inherits Window {
+    width: 64px; height: 48px;
+    in property <string> directory: "";
+    in property <string> source: "sample image.xpm";
+    in property <string> alias: "./sub/../%73ample%20image.xpm";
+    out property <bool> loading <- drawing.is-image-loading(root.source) && drawing.is-image-loading(root.alias);
+    out property <bool> loaded <- drawing.is-image-loaded(root.source) && drawing.is-image-loaded(root.alias);
+    out property <bool> loaded-query <- drawing.is-image-loaded(root.source + "?variant=1");
+    out property <int> loads: 0;
+    out property <int> failures: 0;
+    out property <string> completed-source: "";
+
+    callback load-both() => {
+        drawing.load-image(root.source);
+        drawing.load-image(root.alias);
+    }
+    callback unload-alias() => { drawing.unload-image(root.alias); }
+    callback cancel-and-reload() => {
+        drawing.load-image(root.source);
+        drawing.unload-image(root.alias);
+        drawing.load-image(root.alias);
+    }
+    callback load-query() => { drawing.load-image(root.source + "?variant=1"); }
+    callback paint-alias() => {
+        drawing.draw-image(Canvas2D.image(drawing.loaded-image(root.alias), 0px, 0px, 8px, 8px));
+    }
+
+    drawing := Canvas {
+        canvas-width: 16px; canvas-height: 16px;
+        resource-directory <- root.directory;
+        image-loaded(source) => {
+            root.loads += 1;
+            root.completed-source = source;
+        }
+        image-load-failed(source, error) => { root.failures += 1; }
+    }
+}

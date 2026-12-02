@@ -16,6 +16,7 @@ use xrack_syntax::{builtins::ItemKind, texture_source::TextureMipmaps};
 pub(crate) use xrack_assets::files::{asset_path, local_path, read_asset};
 use xrack_scene_import::{MeshSource, generate_mesh_lod, prepare_scene_texture};
 
+use crate::scene_effect::EffectKind;
 use xrack_mlir::{Module, OperationRef};
 use xrack_runtime::{
     Image, ImageAsset,
@@ -73,6 +74,7 @@ pub fn resolve_assets(
     let mut chart_sources = BTreeMap::<(PathBuf, MeshSource), MeshAsset>::new();
     let mut lod_sources = BTreeMap::<((PathBuf, MeshSource), bool), MeshAsset>::new();
     let mut lut_images = Vec::new();
+    let mut effect_kinds = BTreeMap::new();
     let mut table_files = BTreeMap::<PathBuf, InstanceTable3D>::new();
     let mut point_files = BTreeMap::<PathBuf, ParticlePointCloud>::new();
     let mut texture_files = BTreeMap::<(PathBuf, TextureMipmaps), TextureAsset3D>::new();
@@ -326,27 +328,24 @@ pub fn resolve_assets(
                     entry.insert(shader);
                     assets.inputs.insert(path);
                 }
-            } else {
-                let (load, key, shaders): (fn(&Path) -> Result<Arc<str>, String>, _, _) =
-                    if op.name() == "xr.material_shader_url" {
-                        (
-                            crate::material_shader::load,
-                            xrack_runtime::material_shader::resource_key(url),
-                            &mut assets.scene.material_shaders,
-                        )
-                    } else {
-                        (
-                            crate::scene_effect::load,
-                            url.to_owned(),
-                            &mut assets.scene.effects,
-                        )
-                    };
-                if let std::collections::btree_map::Entry::Vacant(entry) = shaders.entry(key) {
+            } else if op.name() == "xr.material_shader_url" {
+                let key = xrack_runtime::material_shader::resource_key(url);
+                if let std::collections::btree_map::Entry::Vacant(entry) =
+                    assets.scene.material_shaders.entry(key)
+                {
                     let path = path().map_err(report)?;
-                    let shader = load(&path).map_err(report)?;
+                    let shader = crate::material_shader::load(&path).map_err(report)?;
                     entry.insert(shader);
                     assets.inputs.insert(path);
                 }
+            } else if let std::collections::btree_map::Entry::Vacant(entry) =
+                assets.scene.effects.entry(url.to_owned())
+            {
+                let path = path().map_err(report)?;
+                let (shader, kind) = crate::scene_effect::load(&path).map_err(report)?;
+                effect_kinds.insert(url.to_owned(), kind);
+                entry.insert(shader);
+                assets.inputs.insert(path);
             }
         } else if op.name() == "xr.environment_url" {
             let url = op.attr("value")?;
@@ -395,6 +394,7 @@ pub fn resolve_assets(
     for op in module.operations() {
         walk(op, &mut visit)?;
     }
+    validate_effect_bindings(module, &effect_kinds, &filename)?;
     for (url, size, location) in lut_images {
         match assets.images.get(url.as_str()) {
             Some(EmbeddedImage::Static {
@@ -419,6 +419,120 @@ pub fn resolve_assets(
         }
     }
     Ok(assets)
+}
+
+fn validate_effect_bindings(
+    module: &Module,
+    kinds: &BTreeMap<String, EffectKind>,
+    filename: &str,
+) -> Result<(), String> {
+    if kinds.is_empty() {
+        return Ok(());
+    }
+    let records: BTreeMap<_, _> = module
+        .operations()
+        .filter_map(|op| {
+            (op.name() == "xr.record_decl")
+                .then(|| Some((op.attribute("sym_name")?, op.attribute("fields")?)))
+                .flatten()
+        })
+        .collect();
+    for component in module.operations() {
+        // Colon initialization is lowered to an anonymous once property and
+        // a read of that value in the item's binding.
+        let initial_shaders: BTreeMap<_, _> = component
+            .children()
+            .filter_map(|property| {
+                let name = property.attribute("name")?;
+                if property.name() != "xr.property"
+                    || property.attribute("mode") != Some("once")
+                    || !name.starts_with("xrack-initial-value-")
+                {
+                    return None;
+                }
+                let value = property.operand(0)?.defining_operation()?;
+                if value.name() != "xr.shader_url" {
+                    return None;
+                }
+                Some((name, value.attribute("value")?))
+            })
+            .collect();
+        walk(component, &mut |element| {
+            if element.name() != "xr.element" {
+                return Ok(());
+            }
+            let binding = |name| {
+                element
+                    .children()
+                    .find(|op| op.name() == "xr.bind" && op.attribute("name") == Some(name))
+            };
+            let (shader, fragment, entry_point) = if let Some(shader) = binding("fragment-shader") {
+                (shader, true, "shade")
+            } else if let Some(shader) = binding("scene-effect") {
+                (shader, false, "scene_effect")
+            } else {
+                return Ok(());
+            };
+            let Some(value) = shader
+                .operand(0)
+                .and_then(|value| value.defining_operation())
+            else {
+                return Ok(());
+            };
+            let url = match value.name() {
+                "xr.shader_url" => value.attribute("value"),
+                "xr.read" if value.attribute("owner").unwrap_or("root") == "root" => value
+                    .attribute("value")
+                    .and_then(|name| initial_shaders.get(name).copied()),
+                _ => None,
+            };
+            let Some((url, kind)) = url.and_then(|url| kinds.get(url).map(|kind| (url, kind)))
+            else {
+                return Ok(());
+            };
+            if matches!(kind, EffectKind::Fragment2D(_)) != fragment {
+                let source = shader.source_file().unwrap_or(filename);
+                let span = shader.span();
+                let property = shader.attr("name")?;
+                return Err(format!(
+                    "{source}:{}:{}: {property} shader {url:?} requires {entry_point}",
+                    span.line, span.column,
+                ));
+            }
+            if let EffectKind::Fragment2D(fields) = kind
+                && let Some(uniforms) = binding("shader-uniforms")
+                && let Some(value) = uniforms.operand(0)
+                && let xrack_syntax::ast::Type::Record(name) = value.xr_type()?
+                && let Some(declaration) = records.get(name.as_ref())
+            {
+                #[derive(serde::Deserialize)]
+                struct Field {
+                    name: String,
+                    ty: String,
+                }
+                let record = serde_json::from_str::<Vec<Field>>(declaration)
+                    .map_err(|error| format!("invalid shader uniform record {name}: {error}"))?;
+                for field in record {
+                    if let Some(expected) = fields
+                        .iter()
+                        .find(|expected| field.name.replace('-', "_") == expected.name)
+                        && !xrack_syntax::builtins::SHADER_UNIFORM_TYPES
+                            .iter()
+                            .any(|ty| ty.name() == field.ty && expected.kind.accepts_type(ty))
+                    {
+                        let source = uniforms.source_file().unwrap_or(filename);
+                        let span = uniforms.span();
+                        return Err(format!(
+                            "{source}:{}:{}: 2D shader uniform {:?} expects {:?}, got {}",
+                            span.line, span.column, field.name, expected.kind, field.ty,
+                        ));
+                    }
+                }
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
 }
 
 fn static_lut_check<'m>(
@@ -496,7 +610,11 @@ fn load_sky_shader(path: &Path) -> Result<Arc<xrack_runtime::scene3d::SkyShader>
     kinds[1] = Some(SkyTextureKind::Cubemap);
     kinds[2] = Some(SkyTextureKind::Volume);
     let textures = sky_texture_interface(kinds);
-    let fields = sky_uniform_fields(&module)?;
+    let fields = xrack_assets::shader_uniforms::uniform_fields(
+        &module,
+        "SkyUniforms",
+        xrack_runtime::scene3d::MAX_SKY_UNIFORM_SLOTS,
+    )?;
     let shader = SkyShader::new(Arc::from(source), fields);
     let source = &shader.source;
     let uniforms = &shader.uniform_interface;
@@ -519,78 +637,6 @@ fn load_sky_shader(path: &Path) -> Result<Arc<xrack_runtime::scene3d::SkyShader>
         crate::scene_effect::validate(&validated, &wrapper)?;
     }
     Ok(Arc::new(shader))
-}
-
-fn sky_uniform_fields(
-    module: &naga::Module,
-) -> Result<Vec<xrack_runtime::scene3d::SkyUniformField>, String> {
-    use naga::{Scalar, ScalarKind, TypeInner, VectorSize};
-    use xrack_runtime::scene3d::{MAX_SKY_UNIFORM_SLOTS, SkyUniformField, SkyUniformType};
-
-    let Some((_, layout)) = module
-        .types
-        .iter()
-        .find(|(_, ty)| ty.name.as_deref() == Some("SkyUniforms"))
-    else {
-        return Ok(Vec::new());
-    };
-    let TypeInner::Struct { members, .. } = &layout.inner else {
-        return Err("SkyUniforms must be a WGSL struct".into());
-    };
-    const F32: Scalar = Scalar {
-        kind: ScalarKind::Float,
-        width: 4,
-    };
-    let mut fields = Vec::with_capacity(members.len());
-    for member in members {
-        let name = member
-            .name
-            .clone()
-            .ok_or("SkyUniforms members require names")?;
-        let kind = match module.types[member.ty].inner {
-            TypeInner::Scalar(Scalar {
-                kind: ScalarKind::Bool,
-                ..
-            }) => SkyUniformType::Bool,
-            TypeInner::Scalar(Scalar {
-                kind: ScalarKind::Sint,
-                width: 4,
-            }) => SkyUniformType::Int,
-            TypeInner::Scalar(Scalar {
-                kind: ScalarKind::Uint,
-                width: 4,
-            }) => SkyUniformType::Uint,
-            TypeInner::Scalar(F32) => SkyUniformType::Float,
-            TypeInner::Vector {
-                size: VectorSize::Bi,
-                scalar: F32,
-            } => SkyUniformType::Vec2,
-            TypeInner::Vector {
-                size: VectorSize::Tri,
-                scalar: F32,
-            } => SkyUniformType::Vec3,
-            TypeInner::Vector {
-                size: VectorSize::Quad,
-                scalar: F32,
-            } => SkyUniformType::Vec4,
-            TypeInner::Matrix {
-                columns: VectorSize::Tri,
-                rows: VectorSize::Tri,
-                scalar: F32,
-            } => SkyUniformType::Mat3,
-            _ => {
-                return Err(format!(
-                    "SkyUniforms field {name:?} requires bool, i32, u32, f32, an f32 vector, or mat3x3<f32>"
-                ));
-            }
-        };
-        fields.push(SkyUniformField { name, kind });
-    }
-    let slots: usize = fields.iter().map(|field| field.kind.slots()).sum();
-    if slots > MAX_SKY_UNIFORM_SLOTS {
-        return Err("SkyUniforms exceeds the 16 KiB portable uniform buffer size".into());
-    }
-    Ok(fields)
 }
 
 /// Check that the caller resolved all 3D assets referenced by the module.

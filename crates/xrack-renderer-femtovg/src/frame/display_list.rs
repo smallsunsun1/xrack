@@ -56,8 +56,9 @@ impl WindowImages {
         layout: &LayoutNode,
         depth: usize,
     ) -> Result<bool, String> {
-        let in_layout = xrack_layout::is_layout(node.kind);
-        for (_, node, layout) in layout.children_in_paint_order(node) {
+        for (path, child, layout) in layout.paint_entries(node) {
+            let in_layout = path.in_layout(node);
+            let node = child;
             let opacity = node.opacity();
             if !layout.visible || opacity == 0.0 || node.scene_texture_only() {
                 continue;
@@ -249,8 +250,7 @@ impl<'a> WindowLayers<'a> {
         frame: PaintFrame<'_>,
         clip: WindowClip,
     ) -> Option<()> {
-        let in_layout = xrack_layout::is_layout(node.kind);
-        for (index, child, item) in layout.children_in_paint_order(node) {
+        for (index, child, item) in layout.paint_entries(node) {
             if !item.visible
                 || child.opacity() == 0.0
                 || crate::is_window_overlay(child.kind)
@@ -266,9 +266,10 @@ impl<'a> WindowLayers<'a> {
             {
                 continue;
             }
-            self.path.push(index);
-            let collected = self.collect(renderer, child, item, frame, clip, in_layout);
-            self.path.pop();
+            let depth = self.path.len();
+            self.path.extend_from_slice(index.as_slice());
+            let collected = self.collect(renderer, child, item, frame, clip, index.in_layout(node));
+            self.path.truncate(depth);
             collected?;
         }
         Some(())
@@ -351,7 +352,7 @@ impl<'a> WindowLayers<'a> {
                 && let Some(panel) = RoundedPanel::from_node(node, layout, frame.scale)
                 && crate::pixel_aligned(visible, frame.scale)
                 && let Some(parts) = renderer.rectangle_batches.window_panel(
-                    (&renderer.instance, &renderer.device, &renderer.queue),
+                    (&renderer.instance, &renderer.device, &renderer.queue, renderer.backend),
                     panel,
                     frame.scale,
                 )
@@ -935,7 +936,7 @@ impl<'a> DisplayList<'a> {
                     mask,
                 } => {
                     let parts = renderer.rectangle_batches.window_capsule(
-                        (&renderer.instance, &renderer.device, &renderer.queue),
+                        (&renderer.instance, &renderer.device, &renderer.queue, renderer.backend),
                         bounds,
                         tint,
                         frame.scale,
@@ -1406,7 +1407,7 @@ fn collect_window_rectangles(
     max_instances: usize,
     layers: &mut Vec<WindowLayer>,
 ) -> Option<()> {
-    for (_, node, item) in layout.children_in_paint_order(parent) {
+    for (_, node, item) in layout.paint_entries(parent) {
         if !item.visible || node.scene_texture_only() {
             continue;
         }
@@ -2546,7 +2547,7 @@ impl Renderer {
                 &self.text,
                 crate::glyph_masks::MaskRun {
                     font,
-                    positions: crate::glyph_masks::MaskPositions::Transient(&positions),
+                    positions: &positions,
                     paint,
                     scale,
                     cache_short_run,
@@ -2877,34 +2878,10 @@ impl Renderer {
             let drawn = {
                 let mut cache = self.text.label_glyphs.borrow_mut();
                 if let Some(batch) = cache.positioned(&label, position) {
-                    let masked = if self.can_cache_on_main_canvas()
-                        && let [run] = batch.runs.as_slice()
-                        && run.glyphs == (0..batch.glyphs.len())
-                    {
-                        self.glyph_masks.draw(
-                            &mut self.canvas,
-                            &self.text,
-                            crate::glyph_masks::MaskRun {
-                                font: run.font,
-                                positions: crate::glyph_masks::MaskPositions::Retained(
-                                    &batch.glyphs,
-                                ),
-                                paint: &paint,
-                                scale,
-                                cache_short_run: false,
-                            },
-                        )
-                    } else {
-                        false
-                    };
-                    if !masked {
-                        Self::submit_label_runs(
-                            &mut self.canvas,
-                            &batch.runs,
-                            &batch.glyphs,
-                            &paint,
-                        )?;
-                    }
+                    // Replay positioned labels through the same native atlas
+                    // as a fresh draw. Baking coverage a second time can drop
+                    // faint edges, especially with a translucent text color.
+                    Self::submit_label_runs(&mut self.canvas, &batch.runs, &batch.glyphs, &paint)?;
                     Some(batch.lines)
                 } else {
                     None
@@ -2980,10 +2957,9 @@ impl Renderer {
 
         // The child layout already includes this group's rectangular clip.
         // Preserve child paint order and emit nothing unless the group fits.
-        let in_layout = xrack_layout::is_layout(node.kind);
         layout
-            .children_in_paint_order(node)
-            .all(|(_, child, item)| {
+            .paint_entries(node)
+            .all(|(path, child, item)| {
                 if !item.visible || child.scene_texture_only() {
                     return true;
                 }
@@ -2999,7 +2975,7 @@ impl Renderer {
                     ItemPaint::Image { animated: false } => self.display_image(
                         child,
                         item,
-                        in_layout,
+                        path.in_layout(node),
                         display.scale,
                         display.transform,
                         false,

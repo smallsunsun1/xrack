@@ -348,6 +348,13 @@ impl WindowState {
             .create_surface(window.clone())
             .map_err(|e| e.to_string())?;
         let renderer = graphics.renderer(&surface, initial_scene)?;
+        #[cfg(target_os = "macos")]
+        if metal_presentation::enabled() {
+            let adapter = renderer.adapter.get_info();
+            if adapter.backend == wgpu::Backend::Metal {
+                xrack_runtime::ui_trace::native_presentation_adapter(&adapter.name);
+            }
+        }
         #[cfg(target_os = "ios")]
         let appearance = ios::system_appearance(&window);
         #[cfg(target_os = "android")]
@@ -369,6 +376,20 @@ impl WindowState {
             .copied()
             .find(|f| !f.is_srgb())
             .unwrap_or(caps.formats[0]);
+        #[cfg(target_os = "macos")]
+        if metal_presentation::enabled()
+            && metal_presentation::gpu_probe_enabled()
+            && renderer.adapter.get_info().backend == wgpu::Backend::Metal
+            && caps.usages.contains(wgpu::TextureUsages::COPY_SRC)
+        {
+            config.usage |= wgpu::TextureUsages::COPY_SRC;
+        }
+        #[cfg(target_os = "macos")]
+        if renderer.adapter.get_info().backend == wgpu::Backend::Metal
+            && let Some(latency) = metal_presentation::configured_frame_latency()
+        {
+            config.desired_maximum_frame_latency = latency;
+        }
         config.present_mode = wgpu::PresentMode::AutoVsync;
         surface.configure(&renderer.device, &config);
         let owner = WindowOwner::new(&window, owner)?;
@@ -808,7 +829,14 @@ impl PointerClick {
     }
 }
 
-type ViewportHandler<C> = Box<dyn FnMut(&mut C, Size)>;
+/// Native window content size in logical pixels and physical pixels per logical pixel.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ViewportMetrics {
+    pub logical_size: Size,
+    pub scale_factor: f64,
+}
+
+type ViewportHandler<C> = Box<dyn FnMut(&mut C, ViewportMetrics)>;
 type SystemColorSchemeHandler<C> = Box<dyn FnMut(&mut C, ColorScheme)>;
 
 enum WindowFrame {
@@ -874,6 +902,8 @@ struct Application<C> {
     #[cfg(target_os = "android")]
     input_batch_started_at: Option<Instant>,
     profile_input_at: Option<Instant>,
+    #[cfg(target_os = "macos")]
+    timer_presentation: metal_presentation::TimerPresentation,
     selection_handle_drag: Option<SelectionHandleDrag>,
     additional_touch_captures: Vec<CapturedPointer>,
     next_touch_finger_id: i64,
@@ -942,6 +972,8 @@ impl<C: Component> Application<C> {
             #[cfg(target_os = "android")]
             input_batch_started_at: None,
             profile_input_at: None,
+            #[cfg(target_os = "macos")]
+            timer_presentation: metal_presentation::TimerPresentation::default(),
             selection_handle_drag: None,
             additional_touch_captures: Vec::new(),
             next_touch_finger_id: 1,
@@ -3134,6 +3166,15 @@ impl<C: Component> Application<C> {
     }
 
     fn refresh_after_update_with_caret(&mut self, redraw_input: bool, follow_caret: bool) {
+        self.prepare_after_update(redraw_input, follow_caret, Window::request_redraw);
+    }
+
+    fn prepare_after_update(
+        &mut self,
+        redraw_input: bool,
+        follow_caret: bool,
+        request_redraw: fn(&Window),
+    ) {
         let needs_update = redraw_input
             || self.component.scene_dirty()
             || self
@@ -3149,14 +3190,19 @@ impl<C: Component> Application<C> {
             .filter(|inspector| needs_update && inspector.profiling());
         if let Some(inspector) = inspector {
             inspector.measure_update(|| {
-                self.refresh_after_update_inner(redraw_input, follow_caret);
+                self.refresh_after_update_inner(redraw_input, follow_caret, request_redraw);
             });
         } else {
-            self.refresh_after_update_inner(redraw_input, follow_caret);
+            self.refresh_after_update_inner(redraw_input, follow_caret, request_redraw);
         }
     }
 
-    fn refresh_after_update_inner(&mut self, redraw_input: bool, follow_caret: bool) {
+    fn refresh_after_update_inner(
+        &mut self,
+        redraw_input: bool,
+        follow_caret: bool,
+        request_redraw: fn(&Window),
+    ) {
         self.flush_swipe_events(None);
         let scene_changed = self.sync_base_scene();
         if self.prepare_frame(self.transition_epoch.elapsed())
@@ -3173,7 +3219,7 @@ impl<C: Component> Application<C> {
                 (true, false) => CaretFollow::Editor,
                 (true, true) => CaretFollow::Viewports,
             };
-            self.refresh_editor_with_caret(reveal, Window::request_redraw);
+            self.refresh_editor_with_caret(reveal, request_redraw);
         }
     }
 
@@ -3193,7 +3239,13 @@ impl<C: Component> Application<C> {
         if size.width <= 0.0 || size.height <= 0.0 {
             return;
         }
-        handler(&mut self.component, size);
+        handler(
+            &mut self.component,
+            ViewportMetrics {
+                logical_size: size,
+                scale_factor: state.window.scale_factor(),
+            },
+        );
         self.sync_base_scene();
     }
 
@@ -7842,9 +7894,17 @@ impl<C: Component> Application<C> {
             let Some(delivery) = self.timers.next_due(now) else {
                 break;
             };
+            #[cfg(target_os = "macos")]
+            let timing =
+                metal_presentation::enabled().then(|| (Instant::now(), self.base_scene.clone()));
             if delivery.fire() {
                 // A callback may stop another due timer or remove its owning subtree.
                 self.refresh_after_update(false);
+                #[cfg(target_os = "macos")]
+                if let Some((started, previous)) = timing {
+                    self.timer_presentation
+                        .delivered(started, &previous, &self.base_scene);
+                }
             }
         }
     }
@@ -7944,7 +8004,22 @@ impl<C: Component> Application<C> {
         Ok(())
     }
 
+    fn prepare_canvases(&mut self) {
+        let canvas_available = {
+            let _scope = self.tasks.enter();
+            let _focus = self.focus_requests.enter();
+            let _scroll = self.scroll_requests.enter();
+            self.state
+                .as_mut()
+                .is_some_and(|state| state.renderer.prepare_canvas_frame(self.frame.scene()))
+        };
+        if canvas_available {
+            self.refresh_after_update(false);
+        }
+    }
+
     fn redraw(&mut self) -> Result<(), String> {
+        let _canvas = self.canvas_callback_scope();
         let loader_redraw = std::mem::take(&mut self.loader_redraw);
         if loader_redraw
             || self.component.scene_dirty()
@@ -8000,6 +8075,7 @@ impl<C: Component> Application<C> {
         {
             self.prepare_frame(elapsed);
         }
+        self.prepare_canvases();
         let Some(state) = &mut self.state else {
             return Ok(());
         };
@@ -8021,12 +8097,11 @@ impl<C: Component> Application<C> {
             .renderer
             .set_viewport_statistics_enabled(profile.is_some());
         #[cfg(target_os = "macos")]
-        let metal_frame =
-            if std::env::var_os("XRACK_PROFILE_PRESENT").is_some_and(|value| value == "1") {
-                metal_presentation::acquire(&state.surface, &state.renderer.device)
-            } else {
-                None
-            };
+        let metal_frame = if metal_presentation::enabled() {
+            metal_presentation::acquire(&state.surface, &state.renderer.device)
+        } else {
+            None
+        };
         #[cfg(target_os = "macos")]
         let native = metal_frame.is_some();
         #[cfg(not(target_os = "macos"))]
@@ -8034,7 +8109,14 @@ impl<C: Component> Application<C> {
         let (frame, suboptimal) = if native {
             (None, false)
         } else {
-            match state.surface.get_current_texture() {
+            #[cfg(target_os = "macos")]
+            let acquiring = metal_presentation::gpu_probe_enabled().then(Instant::now);
+            let texture = state.surface.get_current_texture();
+            #[cfg(target_os = "macos")]
+            if let Some(acquiring) = acquiring {
+                eprintln!("xrack_metal event=surface_acquire elapsed_us={}", acquiring.elapsed().as_micros());
+            }
+            match texture {
                 wgpu::CurrentSurfaceTexture::Success(frame) => (Some(frame), false),
                 wgpu::CurrentSurfaceTexture::Suboptimal(frame) => (Some(frame), true),
                 wgpu::CurrentSurfaceTexture::Timeout => {
@@ -8069,13 +8151,27 @@ impl<C: Component> Application<C> {
                 }
             }
         };
+        let mut ran_frame_callbacks = false;
         if self.timers.has_frame_animations() {
             for delivery in self.timers.frame_deliveries(Instant::now()) {
                 if self.timers.frame_delivery_is_current(&delivery) && delivery.fire() {
-                    self.refresh_after_update(false);
+                    ran_frame_callbacks = true;
+                    // A drawable is already acquired. Prepare the callback's
+                    // changes for this draw without scheduling its duplicate.
+                    self.prepare_after_update(false, true, |_| {});
                 }
             }
         }
+        let animating = if ran_frame_callbacks {
+            self.transition.running(Duration::ZERO)
+        } else {
+            animating
+        };
+        let elapsed = if ran_frame_callbacks {
+            self.transition_epoch.elapsed()
+        } else {
+            elapsed
+        };
         let Some(state) = &mut self.state else {
             return Ok(());
         };
@@ -8093,12 +8189,27 @@ impl<C: Component> Application<C> {
         if pointer_changed {
             self.input.reconcile(scene, layout);
         }
-        let outline = inspector
-            .as_ref()
-            .and_then(|inspector| inspector.selected_path())
-            .and_then(|path| layout.at_path(&path))
-            .filter(|item| item.visible)
-            .map(|item| item.visible_window_bounds(item.bounds));
+        let outline = inspector.as_ref().and_then(|inspector| {
+            if let Some((path, object)) = inspector.spatial_selection_path() {
+                let node = scene.at_path(&path)?;
+                let item = layout.at_path(&path).filter(|item| item.visible)?;
+                let Some(xrack_runtime::Value::SceneObjects(model)) = node.properties.get("model") else {
+                    return None;
+                };
+                let row = u32::try_from(model.named_row(&object)?).ok()?;
+                let gizmo = xrack_runtime::scene3d::inspect_scene_transform(
+                    node, [item.bounds.width.into(), item.bounds.height.into()], row,
+                )?;
+                let point = item.map_to_window(Point {
+                    x: item.bounds.x + gizmo.origin.x.0 as f32,
+                    y: item.bounds.y + gizmo.origin.y.0 as f32,
+                });
+                return Some(xrack_layout::Rect::new(point.x - 9.0, point.y - 9.0, 18.0, 18.0));
+            }
+            let path = inspector.selected_path()?;
+            let item = layout.at_path(&path).filter(|item| item.visible)?;
+            Some(item.visible_window_bounds(item.bounds))
+        });
         state.renderer.set_inspection_outline(outline);
         let mut draw = || {
             state
@@ -8158,6 +8269,7 @@ impl<C: Component> Application<C> {
                 &state.renderer.queue,
                 (feedback, cadence),
                 self.profile_input_at,
+                self.timer_presentation.stamp(&self.base_scene),
             )?;
             if profile.is_none() {
                 self.profile_input_at = None;
@@ -8196,9 +8308,17 @@ impl<C: Component> Application<C> {
         let completion = state.renderer.take_painted_combo_completion();
         self.input
             .set_painted_combo_completion(completion.filter(|_| state.window.has_focus()));
-        if state.renderer.needs_redraw()
+        let canvas_updated = state.renderer.finish_canvas_frame(scene, layout);
+        if canvas_updated
+            || state.renderer.needs_redraw()
             || self.stack_transitions.is_active()
             || self.timers.has_frame_animations()
+            || (ran_frame_callbacks
+                && (self.component.scene_dirty()
+                    || state.frame.is_dirty()
+                    || self.input.has_pending_swipe_events()
+                    || !self.focus_requests.is_empty()
+                    || !self.scroll_requests.is_empty()))
         {
             #[cfg(target_os = "ios")]
             self.animation_wake
@@ -8280,6 +8400,7 @@ impl<C: Component> HostedWindow for Application<C> {
     }
 
     fn user_event(&mut self, event: UserEvent) {
+        let _canvas = self.canvas_callback_scope();
         let _scope = self.tasks.enter();
         let _focus = self.focus_requests.enter();
         let _scroll = self.scroll_requests.enter();
@@ -8298,6 +8419,7 @@ impl<C: Component> HostedWindow for Application<C> {
     }
 
     fn request_close(&mut self) -> bool {
+        let _canvas = self.canvas_callback_scope();
         let _scope = self.tasks.enter();
         let _focus = self.focus_requests.enter();
         let _scroll = self.scroll_requests.enter();
@@ -8405,6 +8527,7 @@ impl<C: Component> HostedWindow for Application<C> {
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         let scheme = color_scheme(state.window.theme());
         self.state = Some(state);
+        let _canvas = self.canvas_callback_scope();
         #[cfg(not(target_os = "ios"))]
         self.update_system_appearance(scheme, None);
         #[cfg(target_os = "ios")]
@@ -8415,6 +8538,7 @@ impl<C: Component> HostedWindow for Application<C> {
         self.publish_viewport();
         self.sync_base_scene();
         self.relayout();
+        self.prepare_canvases();
         Ok(id)
     }
     fn suspend(&mut self) {
@@ -8561,6 +8685,7 @@ impl<C: Component> HostedWindow for Application<C> {
     }
 
     fn tick(&mut self, now: Instant) {
+        let _canvas = self.canvas_callback_scope();
         xrack_runtime::poll_mesh_loaders();
         let _scope = self.tasks.enter();
         let _focus = self.focus_requests.enter();
@@ -8748,7 +8873,19 @@ impl<C: Component> HostedWindow for Application<C> {
 }
 
 impl<C: Component> Application<C> {
+    fn canvas_callback_scope(&mut self) -> Option<xrack_renderer_femtovg::CanvasCallbackScope> {
+        self.state.as_mut().map(|state| {
+            state
+                .renderer
+                .set_canvas_device_scale(state.window.scale_factor() as f32);
+            state
+                .renderer
+                .canvas_callback_scope(self.base_scene.clone())
+        })
+    }
+
     fn window_event_at(&mut self, id: WindowId, event: WindowEvent, at: Instant) {
+        let _canvas = self.canvas_callback_scope();
         let _scope = self.tasks.enter();
         let _focus = self.focus_requests.enter();
         let _scroll = self.scroll_requests.enter();
@@ -8803,10 +8940,22 @@ impl<C: Component> Application<C> {
                 && let Some(inspector) = self.component.window_inspector(&self.base_scene)
                 && (inspector.picking() || self.modifiers.alt_key())
             {
-                let path = self
-                    .input
-                    .inspection_path(self.frame.scene(), layout, point);
-                inspector.pick(path.as_deref());
+                let scene = self.frame.scene();
+                let picked = xrack_layout::inspection_scene_view(scene, layout, point, &mut Vec::new())
+                    .is_some_and(|(view, item, local, path)| {
+                        let point = xrack_runtime::Point2D::new(
+                            xrack_runtime::Length((local.x - item.bounds.x).into()),
+                            xrack_runtime::Length((local.y - item.bounds.y).into()),
+                        );
+                        let (hit, _, _) = xrack_runtime::scene3d::inspect_scene_view(
+                            view, [item.bounds.width.into(), item.bounds.height.into()], point, false,
+                        );
+                        hit.valid && inspector.pick_spatial(&path, &hit.object_id)
+                    });
+                if !picked {
+                    let path = self.input.inspection_path(scene, layout, point);
+                    inspector.pick(path.as_deref());
+                }
                 self.inspection_press = true;
                 state.window.request_redraw();
                 return;
@@ -9589,7 +9738,17 @@ pub fn run<C: Component + 'static>(component: C) -> Result<(), String> {
 /// space when a docked keyboard appears or disappears.
 pub fn run_with_viewport<C: Component + 'static>(
     component: C,
-    handler: impl FnMut(&mut C, Size) + 'static,
+    mut handler: impl FnMut(&mut C, Size) + 'static,
+) -> Result<(), String> {
+    run_with_viewport_metrics(component, move |component, metrics| {
+        handler(component, metrics.logical_size)
+    })
+}
+
+/// Run a window and report its logical size and scale before layout and on native changes.
+pub fn run_with_viewport_metrics<C: Component + 'static>(
+    component: C,
+    handler: impl FnMut(&mut C, ViewportMetrics) + 'static,
 ) -> Result<(), String> {
     desktop::run_window(component, Some(Box::new(handler)), None)
 }
@@ -9606,12 +9765,14 @@ pub fn run_with_system_color_scheme<C: Component + 'static>(
 /// Run one window with both logical viewport and system appearance notifications.
 pub fn run_with_viewport_and_system_color_scheme<C: Component + 'static>(
     component: C,
-    viewport_handler: impl FnMut(&mut C, Size) + 'static,
+    mut viewport_handler: impl FnMut(&mut C, Size) + 'static,
     color_scheme_handler: impl FnMut(&mut C, ColorScheme) + 'static,
 ) -> Result<(), String> {
     desktop::run_window(
         component,
-        Some(Box::new(viewport_handler)),
+        Some(Box::new(move |component, metrics| {
+            viewport_handler(component, metrics.logical_size)
+        })),
         Some(Box::new(color_scheme_handler)),
     )
 }

@@ -34,6 +34,35 @@ use crate::{
 
 const MAX_VERTICES: usize = 60_000;
 const MAX_INDICES: usize = 180_000;
+
+/// Generates +Y-facing triangles for a row-major grid running along +X and +Z.
+#[doc(hidden)]
+pub fn grid_indices(columns: i64, vertex_count: i64) -> crate::VecModel<i64> {
+    fn dimensions(columns: i64, vertex_count: i64) -> Option<(i64, i64, usize)> {
+        if columns < 2 || !(4..=MAX_VERTICES as i64).contains(&vertex_count) {
+            return None;
+        }
+        let rows = vertex_count / columns;
+        if rows < 2 || vertex_count % columns != 0 {
+            return None;
+        }
+        let indices = ((columns - 1) * (rows - 1) * 6) as usize;
+        (indices <= MAX_INDICES).then_some((columns, rows, indices))
+    }
+
+    let Some((columns, rows, count)) = dimensions(columns, vertex_count) else {
+        return crate::VecModel::default();
+    };
+    let mut indices = Vec::with_capacity(count);
+    for row in 0..rows - 1 {
+        for column in 0..columns - 1 {
+            let top = row * columns + column;
+            let bottom = top + columns;
+            indices.extend([top, bottom, top + 1, top + 1, bottom, bottom + 1]);
+        }
+    }
+    indices.into()
+}
 const MAX_SUBSETS: usize = 256;
 const CACHED_LAYOUTS: usize = 4;
 const CACHE_ENTRIES: usize = 12;

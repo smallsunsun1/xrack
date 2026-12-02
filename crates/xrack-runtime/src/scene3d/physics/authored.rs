@@ -12,7 +12,7 @@ use super::{
     scene_pose, sensor_collider,
 };
 use crate::scene3d::hierarchy::CollisionShapeSpec;
-use crate::{Point3D, RecordList, RecordValue, Value, Vector3D, scene3d::MeshAsset};
+use crate::{MountedItemId, Point3D, RecordList, RecordValue, Value, Vector3D, scene3d::MeshAsset};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PhysicsShapeSpec {
@@ -50,6 +50,7 @@ pub struct PhysicsJointSpec {
 }
 
 pub(super) struct AuthoredJoint {
+    owner: Option<MountedItemId>,
     handle: i64,
     endpoints: [i64; 2],
     spec: PhysicsJointSpec,
@@ -76,6 +77,7 @@ struct JointChanges {
 }
 
 pub(super) struct AuthoredBody {
+    owner: Option<MountedItemId>,
     pub(super) handle: i64,
     spec: PhysicsBodySpec,
     meshes: BTreeMap<String, Option<MeshAsset>>,
@@ -248,9 +250,10 @@ impl PhysicsJointSpec {
 impl Simulation {
     fn prepare_authored_joints(
         &self,
-        specs: Vec<PhysicsJointSpec>,
-        body_ids: &BTreeSet<String>,
+        specs: &[PhysicsJointSpec],
+        body_ids: &BTreeSet<&str>,
         pending: &[PreparedBody],
+        owner: Option<MountedItemId>,
     ) -> Option<JointChanges> {
         let pending: BTreeMap<_, _> = pending
             .iter()
@@ -277,7 +280,7 @@ impl Simulation {
         let mut seen = BTreeSet::new();
         let mut changes = JointChanges::default();
         for spec in specs {
-            if spec.id.trim().is_empty() || !seen.insert(spec.id.clone()) {
+            if spec.id.trim().is_empty() || !seen.insert(spec.id.as_str()) {
                 return None;
             }
             let (first, first_kind, first_pose) = endpoint(&spec.first)?;
@@ -289,17 +292,19 @@ impl Simulation {
                 return None;
             }
             let endpoints = [first, second];
-            if let Some(current) = self.authored_joints.get(&spec.id)
-                && current.endpoints == endpoints
-                && current.spec == spec
-            {
-                retained.insert(current.handle);
-                continue;
+            if let Some(current) = self.authored_joints.get(&spec.id) {
+                if current.owner != owner {
+                    return None;
+                }
+                if current.endpoints == endpoints && &current.spec == spec {
+                    retained.insert(current.handle);
+                    continue;
+                }
             }
             let kind = JointKind::parse(&spec.kind)?;
             let data = spec.prepare(kind, [first_pose, second_pose])?;
             changes.add.push(PreparedJoint {
-                spec,
+                spec: spec.clone(),
                 endpoints,
                 kind,
                 data,
@@ -308,7 +313,7 @@ impl Simulation {
         for joint in self
             .authored_joints
             .values()
-            .filter(|joint| !retained.contains(&joint.handle))
+            .filter(|joint| joint.owner == owner && !retained.contains(&joint.handle))
         {
             let entry = self.joints.get(&joint.handle)?;
             self.world.impulse_joints.get(entry.handle)?;
@@ -318,6 +323,18 @@ impl Simulation {
     }
 }
 
+fn authored_by_id<'a, T>(entries: &'a BTreeMap<String, T>, id: &str) -> Option<&'a T> {
+    if let Some(entry) = entries.get(id) {
+        return Some(entry);
+    }
+    let mut matches = entries.iter().filter_map(|(key, entry)| {
+        let (_, name) = key.split_once('\0')?;
+        (name == id).then_some(entry)
+    });
+    let entry = matches.next()?;
+    matches.next().is_none().then_some(entry)
+}
+
 impl PhysicsWorld3D {
     /// Synchronize a world-owned set of authored bodies, retaining unchanged definitions.
     pub fn sync_bodies(
@@ -325,7 +342,7 @@ impl PhysicsWorld3D {
         specs: Vec<PhysicsBodySpec>,
         imported: impl Fn(&str) -> Option<MeshAsset>,
     ) -> bool {
-        self.sync_authored(specs, None, imported)
+        self.sync_authored(&specs, None, imported, None).is_some()
     }
 
     /// Reconcile named bodies and their local-frame constraints in a single update.
@@ -335,20 +352,32 @@ impl PhysicsWorld3D {
         joints: Vec<PhysicsJointSpec>,
         imported: impl Fn(&str) -> Option<MeshAsset>,
     ) -> bool {
-        self.sync_authored(bodies, Some(joints), imported)
+        self.sync_authored(&bodies, Some(&joints), imported, None)
+            .is_some()
+    }
+
+    pub(in crate::scene3d) fn sync_spatial(
+        &self,
+        owner: MountedItemId,
+        bodies: &[PhysicsBodySpec],
+        joints: &[PhysicsJointSpec],
+        imported: impl Fn(&str) -> Option<MeshAsset>,
+    ) -> Option<bool> {
+        self.sync_authored(bodies, Some(joints), imported, Some(owner))
     }
 
     fn sync_authored(
         &self,
-        specs: Vec<PhysicsBodySpec>,
-        joints: Option<Vec<PhysicsJointSpec>>,
+        specs: &[PhysicsBodySpec],
+        joints: Option<&[PhysicsJointSpec]>,
         imported: impl Fn(&str) -> Option<MeshAsset>,
-    ) -> bool {
+        owner: Option<MountedItemId>,
+    ) -> Option<bool> {
         self.update_selectively(|simulation| {
             let mut seen = BTreeSet::new();
             let mut prepared = Vec::new();
             for spec in specs {
-                if spec.id.trim().is_empty() || !seen.insert(spec.id.clone()) {
+                if spec.id.trim().is_empty() || !seen.insert(spec.id.as_str()) {
                     return None;
                 }
                 let meshes: BTreeMap<_, _> = spec
@@ -359,17 +388,18 @@ impl PhysicsWorld3D {
                     })
                     .map(|shape| (shape.mesh.clone(), imported(&shape.mesh)))
                     .collect();
-                if simulation
-                    .authored_bodies
-                    .get(&spec.id)
-                    .is_some_and(|body| body.spec == spec && body.meshes == meshes)
-                {
-                    continue;
+                if let Some(body) = simulation.authored_bodies.get(&spec.id) {
+                    if body.owner != owner {
+                        return None;
+                    }
+                    if &body.spec == spec && body.meshes == meshes {
+                        continue;
+                    }
                 }
                 let (builder, colliders) =
                     spec.prepare(&|key| meshes.get(key).and_then(Clone::clone))?;
                 prepared.push(PreparedBody {
-                    spec,
+                    spec: spec.clone(),
                     meshes,
                     builder,
                     colliders,
@@ -377,7 +407,9 @@ impl PhysicsWorld3D {
             }
 
             let joints = match joints {
-                Some(joints) => simulation.prepare_authored_joints(joints, &seen, &prepared)?,
+                Some(joints) => {
+                    simulation.prepare_authored_joints(joints, &seen, &prepared, owner)?
+                }
                 None => JointChanges::default(),
             };
             // Check allocations and removals before the first edit.
@@ -387,7 +419,7 @@ impl PhysicsWorld3D {
                 .checked_add(i64::try_from(additions).ok()?)?;
             let mut removed = Vec::new();
             for (id, existing) in &simulation.authored_bodies {
-                if !seen.contains(id) {
+                if existing.owner == owner && !seen.contains(id.as_str()) {
                     removed.push((id.clone(), existing.handle));
                 }
             }
@@ -429,6 +461,7 @@ impl PhysicsWorld3D {
                 simulation.authored_bodies.insert(
                     id,
                     AuthoredBody {
+                        owner,
                         handle,
                         spec,
                         meshes,
@@ -451,6 +484,7 @@ impl PhysicsWorld3D {
                 simulation.authored_joints.insert(
                     name,
                     AuthoredJoint {
+                        owner,
                         handle,
                         endpoints: joint.endpoints,
                         spec: joint.spec,
@@ -459,9 +493,9 @@ impl PhysicsWorld3D {
             }
             simulation.authored_changed |= bodies_changed;
             simulation.authored_joints_changed |= joints_changed;
-            Some((true, bodies_changed || joints_changed))
+            let changed = bodies_changed || joints_changed;
+            Some((changed, changed))
         })
-        .unwrap_or_default()
     }
 
     /// Resolve a declared body by its authoring ID. Zero denotes a missing body.
@@ -470,7 +504,7 @@ impl PhysicsWorld3D {
             let state = self.0.as_ref()?;
             state.authored_changed.track();
             let simulation = state.state.try_borrow().ok()?;
-            simulation.authored_bodies.get(id).map(|body| body.handle)
+            authored_by_id(&simulation.authored_bodies, id).map(|body| body.handle)
         };
         read().unwrap_or(0)
     }
@@ -481,7 +515,7 @@ impl PhysicsWorld3D {
             let state = self.0.as_ref()?;
             state.authored_joints_changed.track();
             let simulation = state.state.try_borrow().ok()?;
-            simulation.authored_joints.get(id).map(|joint| joint.handle)
+            authored_by_id(&simulation.authored_joints, id).map(|joint| joint.handle)
         };
         read().unwrap_or_default()
     }

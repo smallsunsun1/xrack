@@ -22,6 +22,12 @@ RENDERER = "xrack-renderer-femtovg"
 RUNTIME_PACKAGES = ("xrack-runtime", "xrack-assets", "xrack-layout", PACKAGE, RENDERER)
 
 
+def has_patches(root: Path) -> bool:
+    """Identify source tags published with the patched renderer."""
+    module = (root / "MODULE.bazel").read_text(encoding="utf-8")
+    return re.search(r'^\s*crate = "femtovg",\s*$', module, re.MULTILINE) is not None
+
+
 def patch_configuration() -> tuple[str, str, list[Path]]:
     module = (bundles.ROOT / "MODULE.bazel").read_text(encoding="utf-8")
     annotations = re.findall(

@@ -1,7 +1,7 @@
 mod gpu_readback;
 
 use std::rc::Rc;
-use window_damage_ui::{DamageDemo, FixedCaptionDemo, MixedDamageDemo};
+use window_damage_ui::{CanvasDamageDemo, DamageDemo, FixedCaptionDemo, MixedDamageDemo};
 use xrack_layout::{FrameCache, Interaction, Point, Size, StackTransitions, TextAreaMotion};
 use xrack_renderer_femtovg::{RenderDevice, Renderer, WindowDamage};
 use xrack_runtime::ItemKind;
@@ -1115,7 +1115,8 @@ fn background_updates_reuse_geometry_and_remain_dirty_across_a_rebuild() -> Test
 
 #[test]
 fn caption_changes_reuse_fixed_geometry_through_aot_and_interpreter() -> TestResult {
-    let compiled = xrack_compiler::compile(include_str!("window_damage.xr"), "window_damage.xr")?;
+    let compiled =
+        xrack_compiler::compile(include_str!("window_damage.xr"), "tests/window_damage.xr")?;
     let dynamic = xrack_interpreter::load_mlir(&compiled.mlir)?.create("FixedCaptionDemo")?;
     let mut aot = FixedCaptionDemo::new();
     let gpu = pollster::block_on(RenderDevice::request(
@@ -1204,7 +1205,8 @@ fn caption_changes_reuse_fixed_geometry_through_aot_and_interpreter() -> TestRes
 
 #[test]
 fn dirty_regions_match_full_frames_through_aot_and_interpreter() -> TestResult {
-    let compiled = xrack_compiler::compile(include_str!("window_damage.xr"), "window_damage.xr")?;
+    let compiled =
+        xrack_compiler::compile(include_str!("window_damage.xr"), "tests/window_damage.xr")?;
     let dynamic = xrack_interpreter::load_mlir(&compiled.mlir)?.create("DamageDemo")?;
     let mut aot = DamageDemo::new();
     let device = pollster::block_on(RenderDevice::request(
@@ -1524,7 +1526,8 @@ fn an_idle_scroll_view_repaints_after_programmatic_scroll_and_a_late_child_edit(
 
 #[test]
 fn prepared_geometry_reuse_keeps_disjoint_damage_out_of_idle_viewports() -> TestResult {
-    let compiled = xrack_compiler::compile(include_str!("window_damage.xr"), "window_damage.xr")?;
+    let compiled =
+        xrack_compiler::compile(include_str!("window_damage.xr"), "tests/window_damage.xr")?;
     let interpreted = xrack_interpreter::load_mlir(&compiled.mlir)?.create("MixedDamageDemo")?;
     let aot = MixedDamageDemo::new();
     let device = pollster::block_on(RenderDevice::request(
@@ -1780,6 +1783,51 @@ fn prepared_geometry_reuse_keeps_disjoint_damage_out_of_idle_viewports() -> Test
             );
             assert_eq!(harness.sample.window_image_transfers, 1);
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn canvas_damage_includes_path_ink_outside_its_transformed_frame() -> TestResult {
+    use xrack_interpreter::HostValue;
+    use xrack_runtime::Color;
+
+    let compiled =
+        xrack_compiler::compile(include_str!("window_damage.xr"), "tests/window_damage.xr")?;
+    let dynamic = xrack_interpreter::load_mlir(&compiled.mlir)?.create("CanvasDamageDemo")?;
+    let mut aot = CanvasDamageDemo::new();
+    let gpu = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let input = Interaction::default();
+    let point = (320 * 8 + 15) * 4;
+    for interpreter in [false, true] {
+        let mut harness = Harness {
+            incremental: Renderer::with_device(gpu.clone())?,
+            reference: Renderer::with_device(gpu.clone())?,
+            scale: 1.0,
+            width: 320,
+            height: 200,
+            format: wgpu::TextureFormat::Bgra8Unorm,
+            sample: Default::default(),
+        };
+        harness.incremental.set_window_damage_forced(true);
+        let mut draw = |ink| -> TestResult<Rc<Node>> {
+            if interpreter {
+                dynamic.invoke("draw-sample", &[HostValue::Color(ink)])?;
+                Ok(dynamic.render_shared())
+            } else {
+                aot.invoke_draw_sample(ink);
+                Ok(aot.render_shared())
+            }
+        };
+
+        let (_, before) = harness.compare(draw(Color(0xff0000ff))?.as_ref(), &input, true)?;
+        assert_eq!(&before[point..point + 4], &[255, 0, 0, 255]);
+        let (work, after) = harness.compare(draw(Color(0x00ff00ff))?.as_ref(), &input, true)?;
+        assert_small(work, [320, 200]);
+        assert_eq!(&after[point..point + 4], &[0, 255, 0, 255]);
     }
     Ok(())
 }

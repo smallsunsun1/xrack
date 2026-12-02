@@ -1,0 +1,282 @@
+struct PdfRenderRequest {
+    document: int,
+    page: int,
+    zoom: float,
+}
+
+struct PdfRenderedPage {
+    request: PdfRenderRequest,
+    width: length,
+    height: length,
+    image: image,
+    error: string,
+}
+
+export component PdfView inherits Rectangle {
+    in property <int> document-id: 0;
+    in property <int> page-count: 0;
+    in-out property <int> page-index: 0;
+    in-out property <float> zoom: 1;
+    in property <brush> page-background: #ffffff;
+    in property <length> page-margin: 12px;
+    out property <length> viewport-width <- view.visible-width;
+    out property <length> viewport-height <- view.visible-height;
+
+    out property <int> current-page <- root.page-count > 0
+        ? Math.clamp(root.page-index, 0, root.page-count - 1) : -1;
+    out property <float> effective-zoom <- Math.is-finite(root.zoom)
+        ? Math.clamp(root.zoom, 0.25, 4) : 1;
+    out property <bool> rendering <- root.current-page >= 0 && root.rendered.request != root.requested;
+    out property <string> render-error <- root.rendering || root.current-page < 0 ? "" : root.rendered.error;
+
+    private property <PdfRenderRequest> requested <- PdfRenderRequest {
+        document: root.document-id,
+        page: root.current-page,
+        zoom: root.effective-zoom,
+    };
+    private property <PdfRenderRequest> dispatched: PdfRenderRequest { document: 0, page: -1, zoom: 1 };
+    private property <PdfRenderedPage> empty-page;
+    private property <PdfRenderedPage> rendered;
+    private property <bool> has-image <- root.current-page >= 0
+        && root.rendered.request.document == root.document-id
+        && root.rendered.request.page == root.current-page
+        && root.rendered.error == "";
+    private property <length> page-width <- root.has-image ? root.rendered.width * root.effective-zoom : 0px;
+    private property <length> page-height <- root.has-image ? root.rendered.height * root.effective-zoom : 0px;
+    private property <length> margin <- Math.max(0px, root.page-margin);
+
+    callback page-requested(document: int, page: int, zoom: float);
+    callback accept-page(document: int, page: int, zoom: float, width: length, height: length, image: image, error: string) => {
+        let request = PdfRenderRequest { document: document, page: page, zoom: zoom };
+        if root.current-page >= 0 && request == root.requested {
+            root.rendered = PdfRenderedPage {
+                request: request, width: width, height: height, image: image, error: error,
+            };
+        }
+    }
+    callback go-to-page(page: int) => {
+        if root.page-count > 0 { root.page-index = Math.clamp(page, 0, root.page-count - 1); }
+    }
+    callback previous-page() => {
+        if root.current-page > 0 { root.page-index = root.current-page - 1; }
+    }
+    callback next-page() => {
+        if root.current-page >= 0 && root.current-page + 1 < root.page-count {
+            root.page-index = root.current-page + 1;
+        }
+    }
+
+    background: #e5e7eb;
+    clock := FrameAnimation {
+        running <- root.requested != root.dispatched;
+        triggered(delta, elapsed, frame) => {
+            let request = root.requested;
+            if request.document != root.dispatched.document || request.page != root.dispatched.page {
+                view.scroll-to(0px, 0px);
+                if request.document != root.rendered.request.document || request.page != root.rendered.request.page {
+                    root.rendered = root.empty-page;
+                }
+            }
+            root.dispatched = request;
+            if request.page >= 0 { root.page-requested(request.document, request.page, request.zoom); }
+        }
+    }
+
+    view := ScrollView {
+        anchor-fill: parent;
+        content-width <- root.has-image ? root.page-width + 2 * root.margin : 0px;
+        content-height <- root.has-image ? root.page-height + 2 * root.margin : 0px;
+        if root.has-image : Rectangle {
+            x <- Math.max(root.margin, (view.visible-width - root.page-width) / 2);
+            y <- root.margin;
+            width <- root.page-width; height <- root.page-height;
+            background <- root.page-background;
+            Image {
+                anchor-fill: parent;
+                source <- root.rendered.image;
+                image-fit: fill;
+            }
+        }
+    }
+}
+
+struct PdfPageImage {
+    key: string,
+    index: int,
+    x: length,
+    y: length,
+    width: length,
+    height: length,
+    image: image,
+}
+
+struct PdfImageTile {
+    key: string,
+    x: length,
+    y: length,
+    width: length,
+    height: length,
+    bitmap: image,
+}
+
+struct PdfSelectionBox {
+    key: string,
+    x: length,
+    y: length,
+    width: length,
+    height: length,
+}
+
+struct PdfViewport {
+    x: length,
+    y: length,
+    width: length,
+    height: length,
+}
+
+component PdfPageSurface inherits TouchArea {
+    in property <image> bitmap;
+    in property <brush> paper: #ffffff;
+    in property <bool> pointer-enabled: false;
+    callback input(event: PointerEvent);
+    enabled <- root.pointer-enabled;
+    cursor-shape: text;
+    pointer-event(event) => { root.input(event); }
+    Rectangle {
+        anchor-fill: parent;
+        background <- root.paper;
+        Image { anchor-fill: parent; source <- root.bitmap; image-fit: fill; }
+    }
+}
+
+export component PdfMultiPageView inherits Rectangle {
+    in property <brush> page-background: #ffffff;
+    in property <bool> interactive: false;
+    private property <[PdfSelectionBox]> selection: [];
+    private property <PdfSelectionBox> empty-selection;
+    private property <int> selection-id: 0;
+    out property <length> viewport-width <- view.visible-width;
+    out property <length> viewport-height <- view.visible-height;
+    private property <length> document-width;
+    private property <length> document-height;
+    private property <length> highlight-x;
+    private property <length> highlight-y;
+    private property <length> highlight-width;
+    private property <length> highlight-height;
+    private property <[PdfPageImage]> pages: [];
+    private property <PdfPageImage> empty-page-image;
+    private property <[PdfImageTile]> tiles: [];
+    private property <PdfImageTile> empty-tile;
+    private property <PdfViewport> last-viewport;
+    private property <PdfViewport> viewport <- PdfViewport {
+        x: Math.max(0px, -view.content-x), y: Math.max(0px, -view.content-y),
+        width: view.visible-width, height: view.visible-height,
+    };
+
+    callback page-pointer(page: int, event: PointerEvent);
+    callback clear-selection() => { root.selection = []; root.selection-id = 0; }
+    callback add-selection(x: length, y: length, width: length, height: length) => {
+        root.selection-id += 1;
+        root.set-selection-box("legacy:" + root.selection-id, x, y, width, height);
+    }
+    callback set-selection-box(key: string, x: length, y: length, width: length, height: length) => {
+        let box = PdfSelectionBox { key: key, x: x, y: y, width: width, height: height };
+        let row = Model.index-of(root.selection, "key", key);
+        if row < 0 {
+            Model.append(root.selection, box);
+        } else if Model.at(root.selection, row, root.empty-selection) != box {
+            Model.set(root.selection, row, box);
+        }
+    }
+    callback remove-selection-box(key: string) => {
+        let row = Model.index-of(root.selection, "key", key);
+        if row >= 0 { Model.remove(root.selection, row); }
+    }
+    callback viewport-changed(x: length, y: length, width: length, height: length);
+    callback scroll-to(x: length, y: length) => { view.scroll-to(x, y); }
+    callback set-highlight(x: length, y: length, width: length, height: length) => {
+        root.highlight-x = x;
+        root.highlight-y = y;
+        root.highlight-width = width;
+        root.highlight-height = height;
+    }
+    callback set-document-size(width: length, height: length) => {
+        root.document-width = width;
+        root.document-height = height;
+    }
+    callback refresh-viewport() => {
+        root.last-viewport = root.viewport;
+        root.viewport-changed(root.viewport.x, root.viewport.y, root.viewport.width, root.viewport.height);
+    }
+    callback reset() => {
+        root.pages = [];
+        root.tiles = [];
+        root.clear-selection();
+        root.set-highlight(0px, 0px, 0px, 0px);
+        root.set-document-size(0px, 0px);
+        root.scroll-to(0px, 0px);
+    }
+    callback set-page(index: int, x: length, y: length, width: length, height: length, image: image) => {
+        let item = PdfPageImage { key: "" + index, index: index, x: x, y: y, width: width, height: height, image: image };
+        let row = Model.index-of(root.pages, "key", "" + index);
+        if row < 0 {
+            Model.append(root.pages, item);
+        } else if Model.at(root.pages, row, root.empty-page-image) != item {
+            Model.set(root.pages, row, item);
+        }
+    }
+    callback remove-page(index: int) => {
+        let row = Model.index-of(root.pages, "key", "" + index);
+        if row >= 0 { Model.remove(root.pages, row); }
+    }
+
+    callback set-tile(key: string, x: length, y: length, width: length, height: length, bitmap: image) => {
+        let tile = PdfImageTile {
+            key: key, x: x, y: y, width: width, height: height, bitmap: bitmap,
+        };
+        let row = Model.index-of(root.tiles, "key", key);
+        if row < 0 {
+            Model.append(root.tiles, tile);
+        } else if Model.at(root.tiles, row, root.empty-tile) != tile {
+            Model.set(root.tiles, row, tile);
+        }
+    }
+    callback remove-tile(key: string) => {
+        let row = Model.index-of(root.tiles, "key", key);
+        if row >= 0 { Model.remove(root.tiles, row); }
+    }
+
+    background: #e5e7eb;
+    clock := FrameAnimation {
+        running <- root.viewport != root.last-viewport;
+        triggered(delta, elapsed, frame) => { root.refresh-viewport(); }
+    }
+    view := ScrollView {
+        anchor-fill: parent;
+        content-width <- root.document-width;
+        content-height <- root.document-height;
+        for page in root.pages : PdfPageSurface {
+            x <- page.x; y <- page.y;
+            width <- page.width; height <- page.height;
+            paper <- root.page-background;
+            bitmap <- page.image;
+            pointer-enabled <- root.interactive;
+            input(event) => { root.page-pointer(page.index, event); }
+        }
+        for tile in root.tiles : Image {
+            x <- tile.x; y <- tile.y; width <- tile.width; height <- tile.height;
+            source <- tile.bitmap;
+            image-fit: fill;
+        }
+        for box in root.selection : Rectangle {
+            x <- box.x; y <- box.y; width <- box.width; height <- box.height;
+            background: #60a5fa66;
+        }
+        Rectangle {
+            visible <- root.highlight-width > 0px && root.highlight-height > 0px;
+            x <- root.highlight-x; y <- root.highlight-y;
+            width <- root.highlight-width; height <- root.highlight-height;
+            background: #facc1566;
+        }
+    }
+}

@@ -1,0 +1,22 @@
+load("@crates//:defs.bzl", "aliases", "all_crate_deps")
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+
+exports_files(["LICENSE-PDF-ASSETS"])
+
+rust_library(
+    name = "xrack_pdf",
+    srcs = ["src/layout.rs", "src/lib.rs", "src/navigation.rs", "src/session.rs", "src/text.rs"],
+    aliases = aliases(),
+    edition = "2024",
+    version = "0.11.0",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//crates/xrack-assets:xrack_assets",
+        "//crates/xrack-runtime:xrack_runtime",
+    ] + all_crate_deps(normal = True),
+)
+
+rust_test(
+    name = "pdf_test",
+    crate = ":xrack_pdf",
+)

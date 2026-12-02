@@ -318,9 +318,14 @@ impl Desktop {
     pub fn open_with_viewport<C: Component + 'static>(
         &self,
         component: C,
-        handler: impl FnMut(&mut C, crate::Size) + 'static,
+        mut handler: impl FnMut(&mut C, crate::Size) + 'static,
     ) -> Result<DesktopWindow, String> {
-        self.open_window(component, Some(Box::new(handler)))
+        self.open_window(
+            component,
+            Some(Box::new(move |component, metrics| {
+                handler(component, metrics.logical_size)
+            })),
+        )
     }
 
     fn open_window<C: Component + 'static>(

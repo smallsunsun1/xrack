@@ -1,0 +1,1630 @@
+export enum CanvasShape { Rectangle, Ellipse, Line, Path, Text, Image, Pixels, Bitmap, StrokePath }
+export enum CanvasLineCap { Butt, Round, Square }
+export enum CanvasLineJoin { Miter, Round, Bevel }
+export enum CanvasFontStyle { Normal, Italic, Oblique }
+export enum CanvasTextAlign { Left, Center, Right, Start, End }
+export enum CanvasTextBaseline { Top, Middle, Alphabetic, Bottom, Hanging }
+export enum CanvasFillRule { NonZero, EvenOdd }
+export enum CanvasFillMode { Regular, Conic, NoRepeat, RepeatX, RepeatY, Repeat, Linear, Radial, Brush }
+export enum CanvasHatch { None, Solid, Horizontal, Vertical, Cross, ForwardDiagonal, BackwardDiagonal, DiagonalCross,
+    Dense1, Dense2, Dense3, Dense4, Dense5, Dense6, Dense7 }
+export struct CanvasPaint {
+    mode: CanvasFillMode, brush: brush, source: image, x: length, y: length,
+    end-x: length, end-y: length, inner-radius: length, outer-radius: length, angle: float,
+    pixels: texturedata2d, hatch: CanvasHatch,
+}
+export enum CanvasRenderStrategy { Immediate, Threaded, Cooperative }
+export enum CanvasImageStatus { Unloaded, Loading, Loaded, Error }
+export enum CanvasBlend {
+    Inherit, SourceOver, SourceIn, SourceOut, SourceAtop, DestinationOver, DestinationIn,
+    DestinationOut, DestinationAtop, Lighter, Copy, Xor, Multiply, Screen, Overlay, Darken,
+    Lighten, ColorDodge, ColorBurn, HardLight, SoftLight, Difference, Exclusion, Clear, Destination,
+}
+
+export struct CanvasClip { enabled: bool, x: length, y: length, width: length, height: length }
+export struct CanvasImageRegion { x: int, y: int, width: int, height: int }
+export struct CanvasSourceRegion { enabled: bool, x: float, y: float, width: float, height: float }
+export struct CanvasDash { length: length }
+export struct CanvasLineDash { factor: float }
+struct CanvasDrawing {
+    commands: [CanvasCommand], width: length, height: length, background: brush, border-radius: length, no-antialias: bool,
+}
+export struct CanvasSnapshotSource {
+    name: string, resource-directory: string, viewport-id: string, width: length, height: length, content-width: length, content-height: length,
+    view-x: length, view-y: length, background: brush, border-radius: length, no-antialias: bool, commands: [CanvasCommand],
+}
+struct CanvasJob {
+    id: int, tag: int, kind: int, region: CanvasImageRegion, text: string, font: font, small-caps: bool, oblique: bool, scale: float,
+    exact-size: bool, output-width: int, output-height: int, window-scale: bool,
+    drawing: CanvasDrawing,
+    sources: [CanvasSnapshotSource],
+}
+struct CanvasImageRequest { id: int, key: string, source: string, width: int, height: int }
+struct CanvasImageEntry {
+    source: string, url: string, status: CanvasImageStatus, image: image, error: string, width: int, height: int,
+}
+struct CanvasFrameRequest { handle: int, tag: int, key: string }
+export struct CanvasStyle {
+    fill: CanvasPaint, stroke: CanvasPaint, fill-rule: CanvasFillRule,
+    line-width: length, line-cap: CanvasLineCap, line-join: CanvasLineJoin,
+    miter-limit: float, line-dash-offset: float,
+    font: font, font-style: CanvasFontStyle, small-caps: bool, text-align: CanvasTextAlign, text-baseline: CanvasTextBaseline,
+    image-sampling: ImageRendering,
+    shadow-color: color, shadow-blur: length, shadow-x: length, shadow-y: length,
+}
+
+export struct CanvasState {
+    transform: transform2d, opacity: float, clip: CanvasClip, clip-paths: [string], blend: CanvasBlend,
+    style: CanvasStyle, line-dash: [CanvasLineDash],
+}
+
+export struct CanvasCommand {
+    shape: CanvasShape, x: length, y: length, width: length, height: length,
+    end-x: length, end-y: length, radius: length,
+    fill: brush, stroke: brush, stroke-width: length,
+    fill-paint: CanvasPaint, stroke-paint: CanvasPaint,
+    line-cap: CanvasLineCap, line-join: CanvasLineJoin, miter-limit: float,
+    dashes: [int], dash-lengths: [CanvasDash], dash-offset: length, even-odd: bool,
+    path: string, text: string, text-color: color, font-size: length,
+    font-family: string, font-weight: int, font-italic: bool, font-small-caps: bool, font-oblique: bool,
+    text-align: CanvasTextAlign, text-baseline: CanvasTextBaseline, text-outline-color: color,
+    source: image, texture-input: string, source-region: CanvasImageRegion,
+    sampling: ImageRendering, natural-image-size: bool,
+    source-sample: CanvasSourceRegion,
+    pixel-data: texturedata2d, pixel-region: bool,
+    transform: transform2d, opacity: float, clip: CanvasClip, clip-paths: [string], blend: CanvasBlend,
+    shadow-color: color, shadow-blur: length, shadow-x: length, shadow-y: length,
+    viewport-write-owner: string,
+}
+
+export global Canvas2D {
+    private property <CanvasCommand> defaults;
+    private property <CanvasPaint> default-paint;
+    private property <CanvasCommand> blank <- CanvasCommand {
+        fill: #00000000, stroke: #00000000, opacity: 1.0, miter-limit: 10.0,
+        transform: Transform2D.identity(), ..root.defaults
+    };
+
+    pure function rectangle(x: length, y: length, width: length, height: length, fill: brush) -> CanvasCommand {
+        CanvasCommand { shape: CanvasShape::Rectangle, x: x, y: y, width: width, height: height, fill: fill, ..root.blank }
+    }
+
+    pure function ellipse(x: length, y: length, width: length, height: length, fill: brush) -> CanvasCommand {
+        CanvasCommand { shape: CanvasShape::Ellipse, x: x, y: y, width: width, height: height, fill: fill, ..root.blank }
+    }
+
+    pure function line(x: length, y: length, end-x: length, end-y: length, stroke: brush, stroke-width: length) -> CanvasCommand {
+        CanvasCommand { shape: CanvasShape::Line, x: x, y: y, end-x: end-x, end-y: end-y, stroke: stroke, stroke-width: stroke-width, ..root.blank }
+    }
+
+    pure function path(commands: string, fill: brush, stroke: brush, stroke-width: length) -> CanvasCommand {
+        CanvasCommand { shape: CanvasShape::Path, path: commands, fill: fill, stroke: stroke, stroke-width: stroke-width, ..root.blank }
+    }
+
+    pure function stroke-path(commands: string, stroke: brush, stroke-width: length) -> CanvasCommand {
+        CanvasCommand { shape: CanvasShape::StrokePath, path: commands, stroke: stroke,
+            stroke-width: stroke-width, ..root.blank }
+    }
+
+    pure function text(x: length, y: length, text: string, color: color, size: length) -> CanvasCommand {
+        CanvasCommand { shape: CanvasShape::Text, x: x, y: y, text: text, text-color: color, font-size: size, ..root.blank }
+    }
+
+    pure function text-style(command: CanvasCommand, family: string, weight: int, italic: bool,
+        align: CanvasTextAlign, baseline: CanvasTextBaseline) -> CanvasCommand {
+        CanvasCommand { font-family: family, font-weight: weight, font-italic: italic, font-oblique: false,
+            text-align: align, text-baseline: baseline, ..command }
+    }
+
+    pure function with-font-style(command: CanvasCommand, style: CanvasFontStyle) -> CanvasCommand {
+        CanvasCommand { font-italic: style == CanvasFontStyle::Italic,
+            font-oblique: style == CanvasFontStyle::Oblique, ..command }
+    }
+
+    pure function small-caps(command: CanvasCommand) -> CanvasCommand {
+        CanvasCommand { font-small-caps: true, ..command }
+    }
+
+    pure function outlined-text(command: CanvasCommand, color: color, width: length) -> CanvasCommand {
+        CanvasCommand { text-outline-color: color, stroke-width: width, ..command }
+    }
+    pure function rounded-rectangle(x: length, y: length, width: length, height: length, radius: length,
+        fill: brush, stroke: brush, stroke-width: length) -> CanvasCommand {
+        CanvasCommand {
+            shape: CanvasShape::Rectangle, x: x, y: y, width: width, height: height,
+            radius: radius, fill: fill, stroke: stroke, stroke-width: stroke-width, ..root.blank
+        }
+    }
+
+    pure function image(source: image, x: length, y: length, width: length, height: length) -> CanvasCommand {
+        CanvasCommand {
+            shape: CanvasShape::Image, source: source, x: x, y: y, width: width, height: height,
+            source-region: CanvasImageRegion { x: 0, y: 0, width: 9223372036854775807, height: 9223372036854775807 },
+            ..root.blank
+        }
+    }
+
+    pure function image-at(source: image, x: length, y: length) -> CanvasCommand {
+        CanvasCommand { natural-image-size: true, ..root.image(source, x, y, 0px, 0px) }
+    }
+
+    pure function texture(source: string, x: length, y: length, width: length, height: length) -> CanvasCommand {
+        let command = root.image(root.blank.source, x, y, width, height);
+        CanvasCommand { texture-input: source, ..command }
+    }
+
+    pure function image-data(pixels: texturedata2d, x: length, y: length, width: length, height: length) -> CanvasCommand {
+        let command = root.image(root.blank.source, x, y, width, height);
+        CanvasCommand { shape: CanvasShape::Bitmap, pixel-data: pixels, ..command }
+    }
+
+    pure function image-data-at(pixels: texturedata2d, x: length, y: length) -> CanvasCommand {
+        root.image-data(pixels, x, y, pixels.width * 1px, pixels.height * 1px)
+    }
+
+    pure function image-region(command: CanvasCommand, x: float, y: float, width: float, height: float) -> CanvasCommand {
+        CanvasCommand {
+            source-region: CanvasImageRegion { x: Math.floor(x), y: Math.floor(y), width: Math.ceil(width), height: Math.ceil(height) },
+            source-sample: CanvasSourceRegion { enabled: true, x: x, y: y, width: width, height: height },
+            ..command
+        }
+    }
+
+    pure function image-sampling(command: CanvasCommand, sampling: ImageRendering) -> CanvasCommand {
+        CanvasCommand { sampling: sampling, ..command }
+    }
+
+    pure function replace-image-data(x: int, y: int, pixels: texturedata2d) -> CanvasCommand {
+        CanvasCommand { shape: CanvasShape::Pixels, x: x * 1px, y: y * 1px, pixel-data: pixels, ..root.blank }
+    }
+
+    pure function replace-image-region(x: int, y: int, pixels: texturedata2d, source-x: int, source-y: int, width: int, height: int) -> CanvasCommand {
+        let command = root.replace-image-data(x, y, pixels);
+        CanvasCommand { pixel-region: true,
+            source-region: CanvasImageRegion { x: source-x, y: source-y, width: width, height: height }, ..command }
+    }
+
+    pure function with-opacity(command: CanvasCommand, opacity: float) -> CanvasCommand {
+        CanvasCommand { opacity: opacity, ..command }
+    }
+
+    pure function with-blend(command: CanvasCommand, blend: CanvasBlend) -> CanvasCommand {
+        CanvasCommand { blend: blend, ..command }
+    }
+
+    pure function with-conic-fill(command: CanvasCommand, center-x: length, center-y: length, angle: float, stops: brush) -> CanvasCommand {
+        root.with-fill-paint(command, root.conic-paint(center-x, center-y, angle, stops))
+    }
+
+    pure function with-pattern(command: CanvasCommand, source: image, repeat: CanvasFillMode, x: length, y: length) -> CanvasCommand {
+        root.with-fill-paint(command, root.pattern-paint(source, repeat, x, y))
+    }
+
+    pure function brush-paint(value: brush) -> CanvasPaint {
+        CanvasPaint { mode: CanvasFillMode::Brush, brush: value, ..root.default-paint }
+    }
+
+    pure function linear-paint(x: length, y: length, end-x: length, end-y: length, stops: brush) -> CanvasPaint {
+        CanvasPaint { mode: CanvasFillMode::Linear, brush: stops, x: x, y: y, end-x: end-x, end-y: end-y, ..root.default-paint }
+    }
+    pure function radial-paint(x: length, y: length, inner-radius: length, end-x: length, end-y: length, outer-radius: length, stops: brush) -> CanvasPaint {
+        CanvasPaint { mode: CanvasFillMode::Radial, brush: stops, x: x, y: y, end-x: end-x, end-y: end-y,
+            inner-radius: inner-radius, outer-radius: outer-radius, ..root.default-paint }
+    }
+    pure function conic-paint(x: length, y: length, angle: float, stops: brush) -> CanvasPaint {
+        CanvasPaint { mode: CanvasFillMode::Conic, brush: stops, x: x, y: y, angle: angle, ..root.default-paint }
+    }
+    pure function create-linear-gradient(x: length, y: length, end-x: length, end-y: length) -> CanvasPaint {
+        root.linear-paint(x, y, end-x, end-y, CanvasGradient.empty())
+    }
+    pure function create-radial-gradient(x: length, y: length, inner-radius: length,
+        end-x: length, end-y: length, outer-radius: length) -> CanvasPaint {
+        root.radial-paint(x, y, inner-radius, end-x, end-y, outer-radius, CanvasGradient.empty())
+    }
+    pure function create-conic-gradient(x: length, y: length, angle: float) -> CanvasPaint {
+        root.conic-paint(x, y, angle, CanvasGradient.empty())
+    }
+    pure function add-color-stop(gradient: CanvasPaint, offset: float, color: color) -> CanvasPaint {
+        if gradient.mode == CanvasFillMode::Linear || gradient.mode == CanvasFillMode::Radial
+            || gradient.mode == CanvasFillMode::Conic {
+            CanvasPaint { brush: CanvasGradient.with-stop(gradient.brush, offset, color), ..gradient }
+        } else { gradient }
+    }
+    pure function pattern-paint(source: image, repeat: CanvasFillMode, x: length, y: length) -> CanvasPaint {
+        CanvasPaint { mode: repeat, source: source, x: x, y: y, ..root.default-paint }
+    }
+    pure function pixel-pattern-paint(pixels: texturedata2d, repeat: CanvasFillMode, x: length, y: length) -> CanvasPaint {
+        CanvasPaint { mode: repeat, pixels: pixels, x: x, y: y, ..root.default-paint }
+    }
+    pure function hatch-paint(tint: color, hatch: CanvasHatch, x: length, y: length) -> CanvasPaint {
+        CanvasPaint { mode: CanvasFillMode::Repeat, brush: tint, hatch: hatch, x: x, y: y, ..root.default-paint }
+    }
+    pure function with-fill-paint(command: CanvasCommand, paint: CanvasPaint) -> CanvasCommand {
+        CanvasCommand { fill-paint: paint,
+            shape: command.shape == CanvasShape::StrokePath ? CanvasShape::Path : command.shape, ..command }
+    }
+    pure function with-stroke-paint(command: CanvasCommand, paint: CanvasPaint) -> CanvasCommand {
+        CanvasCommand { stroke-paint: paint, ..command }
+    }
+
+    pure function with-shadow(command: CanvasCommand, color: color, blur: length, x: length, y: length) -> CanvasCommand {
+        CanvasCommand { shadow-color: color, shadow-blur: blur, shadow-x: x, shadow-y: y, ..command }
+    }
+
+    pure function clear-rect(x: length, y: length, width: length, height: length) -> CanvasCommand {
+        root.with-blend(root.rectangle(x, y, width, height, #ffffff), CanvasBlend::DestinationOut)
+    }
+
+    pure function transformed(command: CanvasCommand, transform: transform2d) -> CanvasCommand {
+        CanvasCommand { transform: Transform2D.compose(command.transform, transform), ..command }
+    }
+
+    pure function clipped(command: CanvasCommand, x: length, y: length, width: length, height: length) -> CanvasCommand {
+        CanvasCommand { clip: CanvasClip { enabled: true, x: x, y: y, width: width, height: height }, ..command }
+    }
+
+    pure function clipped-path(command: CanvasCommand, path: string, even-odd: bool) -> CanvasCommand {
+        CanvasCommand { clip-paths: [Strings.format("{}{}", even-odd ? "1" : "0", path)], ..command }
+    }
+
+    pure function stroke-style(command: CanvasCommand, cap: CanvasLineCap, join: CanvasLineJoin, miter-limit: float) -> CanvasCommand {
+        CanvasCommand { line-cap: cap, line-join: join, miter-limit: miter-limit, ..command }
+    }
+
+    pure function dashed(command: CanvasCommand, pattern: [int], offset: length) -> CanvasCommand {
+        CanvasCommand { dashes: pattern, dash-lengths: [], dash-offset: offset, ..command }
+    }
+
+    pure function dash(size: length) -> CanvasDash { CanvasDash { length: size } }
+    pure function dash-factor(value: float) -> CanvasLineDash { CanvasLineDash { factor: value } }
+
+    pure function dashed-lengths(command: CanvasCommand, pattern: [CanvasDash], offset: length) -> CanvasCommand {
+        CanvasCommand { dashes: [], dash-lengths: pattern, dash-offset: offset, ..command }
+    }
+
+    pure function even-odd(command: CanvasCommand) -> CanvasCommand {
+        CanvasCommand { even-odd: true, ..command }
+    }
+
+    pure function vector-outline(command: CanvasCommand) -> bool {
+        command.shape == CanvasShape::Ellipse || command.shape == CanvasShape::Line
+            || command.shape == CanvasShape::Path || command.shape == CanvasShape::StrokePath
+            || command.shape == CanvasShape::Rectangle
+                && (!Model.is-empty(command.dashes) || command.line-join != CanvasLineJoin::Miter || command.miter-limit != 10)
+    }
+
+    pure function rectangle-path(command: CanvasCommand) -> string {
+        let x = Math.min(command.x, command.x + command.width);
+        let y = Math.min(command.y, command.y + command.height);
+        let w = Math.abs(command.width); let h = Math.abs(command.height);
+        let right = x + w; let bottom = y + h;
+        let r = Math.clamp(command.radius, 0px, Math.min(w, h) / 2);
+        if r <= 0px {
+            root.move-to(x, y) + root.line-to(right, y) + root.line-to(right, bottom) + root.line-to(x, bottom) + root.close-path()
+        } else {
+            root.move-to(x + r, y) + root.line-to(right - r, y) + root.quadratic-to(right, y, right, y + r)
+                + root.line-to(right, bottom - r) + root.quadratic-to(right, bottom, right - r, bottom)
+                + root.line-to(x + r, bottom) + root.quadratic-to(x, bottom, x, bottom - r)
+                + root.line-to(x, y + r) + root.quadratic-to(x, y, x + r, y) + root.close-path()
+        }
+    }
+
+    pure function outline(command: CanvasCommand) -> string {
+        if command.shape == CanvasShape::Ellipse {
+            command.width > 0px && command.height > 0px
+                ? Strings.format("M {} {} a {} {} 0 1 0 {} 0 a {} {} 0 1 0 {} 0 Z",
+                    command.x / 1px, (command.y + command.height / 2) / 1px,
+                    command.width / 2px, command.height / 2px, command.width / 1px,
+                    command.width / 2px, command.height / 2px, -command.width / 1px) : ""
+        } else if command.shape == CanvasShape::Line {
+            Strings.format("M {} {} L {} {}", command.x / 1px, command.y / 1px,
+                command.end-x / 1px, command.end-y / 1px)
+        } else if command.shape == CanvasShape::Rectangle { root.rectangle-path(command) }
+        else { command.path }
+    }
+
+    pure function cap-name(cap: CanvasLineCap) -> string {
+        match cap { Butt => "butt", Round => "round", Square => "square" }
+    }
+
+    pure function join-name(join: CanvasLineJoin) -> string {
+        match join { Miter => "miter", Round => "round", Bevel => "bevel" }
+    }
+
+    pure function intersect-clip(first: CanvasClip, second: CanvasClip) -> CanvasClip {
+        let x = Math.max(first.x, second.x);
+        let y = Math.max(first.y, second.y);
+        let right = Math.min(first.x + first.width, second.x + second.width);
+        let bottom = Math.min(first.y + first.height, second.y + second.height);
+        if !first.enabled { second }
+        else if !second.enabled { first }
+        else { CanvasClip { enabled: true, x: x, y: y, width: Math.max(0px, right - x), height: Math.max(0px, bottom - y) } }
+    }
+
+    pure function union-clip(first: CanvasClip, second: CanvasClip) -> CanvasClip {
+        let x = Math.min(first.x, second.x);
+        let y = Math.min(first.y, second.y);
+        let right = Math.max(first.x + first.width, second.x + second.width);
+        let bottom = Math.max(first.y + first.height, second.y + second.height);
+        if !first.enabled { second }
+        else if !second.enabled { first }
+        else { CanvasClip { enabled: true, x: x, y: y, width: right - x, height: bottom - y } }
+    }
+
+    pure function move-to(x: length, y: length) -> string { Strings.format(" M {} {}", x / 1px, y / 1px) }
+    pure function line-to(x: length, y: length) -> string { Strings.format(" L {} {}", x / 1px, y / 1px) }
+
+    pure function quadratic-to(cx: length, cy: length, x: length, y: length) -> string {
+        Strings.format(" Q {} {} {} {}", cx / 1px, cy / 1px, x / 1px, y / 1px)
+    }
+
+    pure function bezier-to(ax: length, ay: length, bx: length, by: length, x: length, y: length) -> string {
+        Strings.format(" C {} {} {} {} {} {}", ax / 1px, ay / 1px, bx / 1px, by / 1px, x / 1px, y / 1px)
+    }
+
+    pure function arc-to(rx: length, ry: length, angle: float, large: bool, clockwise: bool, x: length, y: length) -> string {
+        Strings.format(" A {} {} {} {} {} {} {}", Math.abs(rx) / 1px, Math.abs(ry) / 1px, angle,
+            large ? 1 : 0, clockwise ? 1 : 0, x / 1px, y / 1px)
+    }
+
+    pure function arc(x: length, y: length, radius: length, start: float, end: float, clockwise: bool) -> string {
+        PathGeometry.arc(Point2D.new(x, y), radius, start, end, clockwise, false)
+    }
+
+    pure function append-arc(x: length, y: length, radius: length, start: float, end: float, clockwise: bool) -> string {
+        PathGeometry.arc(Point2D.new(x, y), radius, start, end, clockwise, true)
+    }
+
+    pure function tangent-arc-to(current: point2d, corner: point2d, end: point2d, radius: length) -> string {
+        PathGeometry.tangent-arc(current, corner, end, radius)
+    }
+
+    pure function rect-path(x: length, y: length, width: length, height: length) -> string {
+        let right = x + width;
+        let bottom = y + height;
+        root.move-to(x, y) + root.line-to(right, y) + root.line-to(right, bottom)
+            + root.line-to(x, bottom) + root.close-path()
+    }
+
+    pure function rounded-rect-path(x: length, y: length, width: length, height: length, radius-x: length, radius-y: length) -> string {
+        let left = Math.min(x, x + width);
+        let right = Math.max(x, x + width);
+        let top = Math.min(y, y + height);
+        let bottom = Math.max(y, y + height);
+        let rx = Math.clamp(radius-x, 0px, (right - left) / 2);
+        let ry = Math.clamp(radius-y, 0px, (bottom - top) / 2);
+        if rx == 0px || ry == 0px { root.rect-path(x, y, width, height) }
+        else {
+            root.move-to(left + rx, top) + root.line-to(right - rx, top)
+                + root.arc-to(rx, ry, 0, false, true, right, top + ry)
+                + root.line-to(right, bottom - ry)
+                + root.arc-to(rx, ry, 0, false, true, right - rx, bottom)
+                + root.line-to(left + rx, bottom)
+                + root.arc-to(rx, ry, 0, false, true, left, bottom - ry)
+                + root.line-to(left, top + ry)
+                + root.arc-to(rx, ry, 0, false, true, left + rx, top) + root.close-path()
+        }
+    }
+
+    pure function stroke-rect(x: length, y: length, width: length, height: length, stroke: brush, stroke-width: length) -> CanvasCommand {
+        root.stroke-path(root.rect-path(x, y, width, height), stroke, stroke-width)
+    }
+
+    pure function close-path() -> string { " Z" }
+
+    pure function is-point-in-path(path: string, x: length, y: length, even-odd: bool) -> bool {
+        PathGeometry.contains(path, Point2D.new(x, y), even-odd)
+    }
+
+}
+
+component CanvasFrameClock inherits Rectangle {
+    width: 0px;
+    height: 0px;
+    z: -1;
+    in property <bool> frame-pending: false;
+    in property <bool> offscreen-pending: false;
+    callback frame-tick(delta: float, elapsed: float);
+    callback offscreen-tick(delta: float, elapsed: float);
+
+    frame-clock := FrameAnimation {
+        running <- root.frame-pending;
+        triggered(delta, elapsed, frame) => { root.frame-tick(delta, elapsed); }
+    }
+
+    offscreen-clock := FrameAnimation {
+        canvas-offscreen: true;
+        running <- root.offscreen-pending;
+        triggered(delta, elapsed, frame) => { root.offscreen-tick(delta, elapsed); }
+    }
+}
+
+export component Canvas inherits Rectangle {
+    out property <bool> available: false;
+    private property <string> viewport-id: "";
+    callback available-changed();
+    in property <string> output-texture: "";
+    in property <bool> output-texture-only: false;
+    in property <[CanvasSnapshotSource]> snapshot-sources: [];
+    in property <length> canvas-width: 320px;
+    in property <length> canvas-height: 180px;
+    in property <length> content-width: 0px;
+    in property <length> content-height: 0px;
+    in property <length> view-x: 0px;
+    in property <length> view-y: 0px;
+    in property <length> view-width: -1px;
+    in property <length> view-height: -1px;
+    in property <length> tile-size: 0px;
+    in property <length> tile-width: 0px;
+    in property <length> tile-height: 0px;
+    in property <bool> antialiasing: true;
+    in property <bool> smooth: true;
+    in property <CanvasRenderStrategy> render-strategy: CanvasRenderStrategy::Immediate;
+    in property <bool> auto-activate-context: true;
+    out property <bool> context-active: false;
+    private property <bool> context-idle <- !root.auto-activate-context && !root.context-active;
+    private property <CanvasRenderStrategy> active-render-strategy: CanvasRenderStrategy::Immediate;
+    out property <CanvasRenderStrategy> context-render-strategy <- root.context-active
+        ? root.active-render-strategy : root.render-strategy;
+    out property <CanvasRenderStrategy> effective-render-strategy: CanvasRenderStrategy::Immediate;
+    callback effective-render-strategy-changed(strategy: CanvasRenderStrategy);
+    private property <length> item-width <- Math.max(0px, root.layout-ready ? root.layout-width : root.canvas-width);
+    private property <length> item-height <- Math.max(0px, root.layout-ready ? root.layout-height : root.canvas-height);
+    private property <length> explicit-view-width <- root.view-width >= 0px && Math.is-finite(root.view-width / 1px)
+        ? root.view-width : -1px;
+    private property <length> explicit-view-height <- root.view-height >= 0px && Math.is-finite(root.view-height / 1px)
+        ? root.view-height : -1px;
+    private property <length> viewport-width <- root.explicit-view-width >= 0px ? root.explicit-view-width : root.item-width;
+    private property <length> viewport-height <- root.explicit-view-height >= 0px ? root.explicit-view-height : root.item-height;
+    private property <length> logical-width <- root.content-width > 0px ? root.content-width : root.item-width;
+    private property <length> logical-height <- root.content-height > 0px ? root.content-height : root.item-height;
+    private property <length> origin-x <- Math.is-finite(root.view-x / 1px) ? root.view-x : 0px;
+    private property <length> origin-y <- Math.is-finite(root.view-y / 1px) ? root.view-y : 0px;
+    in property <string> resource-directory: "";
+    in property <brush> canvas-background: #00000000;
+    in property <length> canvas-border-radius: 0px;
+    in-out property <[CanvasCommand]> commands: [];
+    private property <[CanvasCommand]> empty-drawing: [];
+    private property <[CanvasCommand]> active-commands <- root.context-idle ? root.empty-drawing : root.commands;
+    out property <CanvasSnapshotSource> snapshot-source <- CanvasSnapshotSource {
+        name: root.output-texture, resource-directory: root.resource-directory, viewport-id: root.viewport-id,
+        width: root.viewport-width, height: root.viewport-height,
+        content-width: root.logical-width, content-height: root.logical-height,
+        view-x: root.origin-x, view-y: root.origin-y, background: root.canvas-background,
+        border-radius: root.canvas-border-radius, no-antialias: !root.antialiasing, commands: root.active-commands,
+    };
+    private property <CanvasClip> no-clip;
+    private property <CanvasStyle> unstyled;
+    private property <CanvasStyle> default-style <- CanvasStyle {
+        fill: Canvas2D.brush-paint(#000000), stroke: Canvas2D.brush-paint(#000000),
+        line-width: 1px, miter-limit: 10,
+        font: Font { family: "sans-serif", size: 10px, weight: 400, italic: false },
+        text-align: CanvasTextAlign::Start, text-baseline: CanvasTextBaseline::Alphabetic,
+        image-sampling: pixelated,
+        ..root.unstyled
+    };
+    private property <CanvasState> default-state <- CanvasState {
+        transform: Transform2D.identity(), opacity: 1.0, clip: root.no-clip, clip-paths: [], blend: CanvasBlend::SourceOver,
+        style: root.default-style, line-dash: [],
+    };
+    private property <CanvasState> state: root.default-state;
+    private property <[CanvasState]> saved: [];
+    private property <[string]> clip-build: [];
+    private property <string> path-data: "";
+    private property <transform2d> path-basis: Transform2D.identity();
+    private property <bool> path-transform-valid <- Transform2D.is-invertible(root.state.transform);
+    out property <CanvasStyle> drawing-style <- root.state.style;
+    private property <[CanvasLineDash]> dash-copy: [];
+    private property <[CanvasDash]> stroke-dashes: [];
+    private property <bool> valid-dash: true;
+    private property <CanvasPaint> no-paint;
+    private property <CanvasCommand> styled-command <- Canvas2D.with-shadow(
+        Canvas2D.rectangle(0px, 0px, 0px, 0px, #00000000),
+        root.drawing-style.shadow-color, root.drawing-style.shadow-blur,
+        root.drawing-style.shadow-x, root.drawing-style.shadow-y);
+    private property <CanvasCommand> styled-fill <- CanvasCommand {
+        fill: root.drawing-style.fill.brush,
+        fill-paint: root.drawing-style.fill.mode == CanvasFillMode::Brush ? root.no-paint : root.drawing-style.fill,
+        even-odd: root.drawing-style.fill-rule == CanvasFillRule::EvenOdd,
+        ..root.styled-command
+    };
+    private property <CanvasCommand> styled-text <- CanvasCommand {
+        shape: CanvasShape::Text, font-size: root.drawing-style.font.size,
+        font-family: root.drawing-style.font.family, font-weight: root.drawing-style.font.weight,
+        font-italic: root.drawing-style.font.italic, font-small-caps: root.drawing-style.small-caps,
+        font-oblique: root.drawing-style.font-style == CanvasFontStyle::Oblique,
+        text-align: root.drawing-style.text-align,
+        text-baseline: root.drawing-style.text-baseline,
+        ..root.styled-command
+    };
+    out property <string> current-path <- root.path-basis == Transform2D.identity() ? root.path-data
+        : PathGeometry.transform(root.path-data, root.path-basis);
+
+    callback activate-context() => {
+        if root.available && !root.context-active {
+            root.active-render-strategy = root.render-strategy;
+            root.context-active = true;
+        }
+    }
+
+    callback save() => { Model.append(root.saved, root.state); }
+    callback restore() => {
+        let last = Model.count(root.saved) - 1;
+        if last >= 0 {
+            let restored = Model.at(root.saved, last, root.default-state);
+            root.set-transform(restored.transform);
+            root.state = restored;
+            Model.remove(root.saved, last);
+        }
+    }
+    callback reset-state() => {
+        root.set-transform(Transform2D.identity());
+        root.state = root.default-state;
+        Model.clear(root.saved);
+    }
+    callback reset() => {
+        root.begin-path();
+        root.reset-state();
+        if root.viewport-width > 0px && root.viewport-height > 0px {
+            if root.virtual-canvas {
+                root.clear-rect(0px, 0px, root.viewport-width, root.viewport-height);
+            } else {
+                root.clear();
+            }
+        }
+    }
+    callback set-transform(value: transform2d) => {
+        // The path outlives the drawing-state stack. Keep its old geometry
+        // fixed in Canvas space while expressing it in the new local basis.
+        if value != root.path-basis && Transform2D.is-invertible(value) {
+            if root.path-data != "" {
+                let rebase = Transform2D.compose(root.path-basis, Transform2D.inverse-or-identity(value));
+                root.path-data = PathGeometry.transform(root.path-data, rebase);
+            }
+            root.path-basis = value;
+        }
+        root.state = CanvasState { transform: value, ..root.state };
+    }
+    callback transform-by(value: transform2d) => {
+        root.set-transform(Transform2D.compose(value, root.state.transform));
+    }
+    callback translate(x: length, y: length) => { root.transform-by(Transform2D.translation(x, y)); }
+    callback rotate(degrees: float) => { root.transform-by(Transform2D.rotation(degrees)); }
+    callback scale(x: float, y: float) => { root.transform-by(Transform2D.scale(x, y)); }
+    callback shear(horizontal: float, vertical: float) => {
+        if Math.is-finite(horizontal) && Math.is-finite(vertical) {
+            root.transform-by(Transform2D.matrix(1, vertical, horizontal, 1, 0px, 0px));
+        }
+    }
+    callback reset-transform() => { root.set-transform(Transform2D.identity()); }
+
+    pure function finite-point(x: length, y: length) -> bool {
+        Math.is-finite(x / 1px) && Math.is-finite(y / 1px)
+    }
+    callback begin-path() => { root.path-data = ""; }
+    callback move-to(x: length, y: length) => {
+        if root.path-transform-valid && root.finite-point(x, y) {
+            root.path-data += Canvas2D.move-to(x, y);
+        }
+    }
+    callback line-to(x: length, y: length) => {
+        if root.path-transform-valid && root.finite-point(x, y) {
+            if root.path-data == "" { root.move-to(x, y); }
+            else { root.path-data += Canvas2D.line-to(x, y); }
+        }
+    }
+    callback quadratic-to(cx: length, cy: length, x: length, y: length) => {
+        if root.path-transform-valid && root.finite-point(cx, cy) && root.finite-point(x, y) {
+            if root.path-data == "" { root.move-to(cx, cy); }
+            root.path-data += Canvas2D.quadratic-to(cx, cy, x, y);
+        }
+    }
+    callback bezier-to(ax: length, ay: length, bx: length, by: length, x: length, y: length) => {
+        if root.path-transform-valid && root.finite-point(ax, ay) && root.finite-point(bx, by)
+            && root.finite-point(x, y) {
+            if root.path-data == "" { root.move-to(ax, ay); }
+            root.path-data += Canvas2D.bezier-to(ax, ay, bx, by, x, y);
+        }
+    }
+    callback arc(x: length, y: length, radius: length, start: float, end: float, clockwise: bool) => {
+        if root.path-transform-valid {
+            root.path-data += PathGeometry.arc(Point2D.new(x, y), radius, start, end, clockwise, root.path-data != "");
+        }
+    }
+    callback arc-to(x1: length, y1: length, x2: length, y2: length, radius: length) => {
+        if root.path-transform-valid && radius >= 0px && Math.is-finite(radius / 1px)
+            && root.finite-point(x1, y1) && root.finite-point(x2, y2) {
+            if root.path-data == "" { root.move-to(x1, y1); }
+            else {
+                root.path-data += PathGeometry.tangent-arc(PathGeometry.last-point(root.path-data),
+                    Point2D.new(x1, y1), Point2D.new(x2, y2), radius);
+            }
+        }
+    }
+    callback rect(x: length, y: length, width: length, height: length) => {
+        if root.path-transform-valid && root.finite-point(x, y) && root.finite-point(x + width, y + height) {
+            root.path-data += Canvas2D.rect-path(x, y, width, height);
+        }
+    }
+    callback rounded-rect(x: length, y: length, width: length, height: length, radius-x: length, radius-y: length) => {
+        if root.path-transform-valid && root.finite-point(x, y) && root.finite-point(x + width, y + height)
+            && root.finite-point(radius-x, radius-y) {
+            root.path-data += Canvas2D.rounded-rect-path(x, y, width, height, radius-x, radius-y);
+        }
+    }
+    callback ellipse(x: length, y: length, width: length, height: length) => {
+        if root.path-transform-valid && root.finite-point(x, y) && root.finite-point(x + width, y + height) {
+            if width == 0px && height == 0px {
+                root.move-to(x, y);
+            } else {
+                let end-x = x + width;
+                let end-y = y + height;
+                let center-x = x + width / 2;
+                let center-y = y + height / 2;
+                root.path-data += Canvas2D.move-to(end-x, center-y);
+                if width == 0px || height == 0px {
+                    root.path-data += Canvas2D.line-to(center-x, end-y)
+                        + Canvas2D.line-to(x, center-y) + Canvas2D.line-to(center-x, y);
+                } else {
+                    let radius-x = Math.max(width, -width) / 2;
+                    let radius-y = Math.max(height, -height) / 2;
+                    let clockwise = (width > 0px) == (height > 0px);
+                    root.path-data += Canvas2D.arc-to(radius-x, radius-y, 0, true, clockwise, x, center-y)
+                        + Canvas2D.arc-to(radius-x, radius-y, 0, true, clockwise, end-x, center-y);
+                }
+                root.path-data += Canvas2D.close-path();
+            }
+        }
+    }
+    callback append-path(path: string) => {
+        if root.path-transform-valid { root.path-data += PathGeometry.transform(path, Transform2D.identity()); }
+    }
+    callback close-path() => {
+        if root.path-transform-valid && root.path-data != "" { root.path-data += Canvas2D.close-path(); }
+    }
+    callback fill() => {
+        if root.path-transform-valid && root.path-data != "" {
+            root.draw(CanvasCommand { shape: CanvasShape::Path, path: root.path-data, ..root.styled-fill });
+        }
+    }
+    callback stroke() => {
+        if root.path-transform-valid && root.path-data != "" {
+            root.draw-with-stroke(CanvasCommand { shape: CanvasShape::StrokePath,
+                path: root.path-data, ..root.styled-command });
+        }
+    }
+    callback fill-rect(x: length, y: length, width: length, height: length) => {
+        if root.path-transform-valid && root.finite-point(x, y) && root.finite-point(width, height)
+            && width != 0px && height != 0px {
+            root.draw(CanvasCommand { x: x, y: y, width: width, height: height, ..root.styled-fill });
+        }
+    }
+    callback stroke-rect(x: length, y: length, width: length, height: length) => {
+        if root.path-transform-valid && root.finite-point(x, y) && root.finite-point(width, height) {
+            root.draw-with-stroke(CanvasCommand { shape: CanvasShape::StrokePath,
+                path: Canvas2D.rect-path(x, y, width, height), ..root.styled-command });
+        }
+    }
+    callback text-width(text: string) -> length => {
+        root.activate-context();
+        Math.round(CanvasText.width(text, root.drawing-style.font, root.drawing-style.small-caps,
+            root.drawing-style.font-style == CanvasFontStyle::Oblique) / 1px) * 1px
+    }
+    callback text(text: string, x: length, y: length) => {
+        if root.path-transform-valid && root.finite-point(x, y) && text != "" {
+            let outlines = CanvasText.outline(text, root.drawing-style.font, root.drawing-style.small-caps,
+                root.drawing-style.font-style == CanvasFontStyle::Oblique);
+            root.path-data += PathGeometry.transform(outlines, Transform2D.translation(x, y));
+        }
+    }
+    callback fill-text(text: string, x: length, y: length) => {
+        if root.path-transform-valid && root.finite-point(x, y) && text != "" {
+            root.draw(CanvasCommand { text: text, x: x, y: y, fill-paint: root.drawing-style.fill, ..root.styled-text });
+        }
+    }
+    callback stroke-text(text: string, x: length, y: length) => {
+        if root.path-transform-valid && root.finite-point(x, y) && text != "" {
+            root.draw-with-stroke(CanvasCommand { text: text, x: x, y: y, ..root.styled-text });
+        }
+    }
+    callback draw-with-stroke(command: CanvasCommand) => {
+        if root.path-transform-valid {
+            let style = root.drawing-style;
+            for dash in root.state.line-dash {
+                Model.append(root.stroke-dashes, Canvas2D.dash(style.line-width * dash.factor));
+            }
+            let dashes = root.stroke-dashes;
+            root.stroke-dashes = [];
+            root.draw(CanvasCommand {
+                stroke: style.stroke.brush,
+                stroke-paint: command.shape != CanvasShape::Text && style.stroke.mode == CanvasFillMode::Brush
+                    ? root.no-paint : style.stroke,
+                stroke-width: style.line-width, line-cap: style.line-cap, line-join: style.line-join,
+                miter-limit: style.miter-limit, dashes: [], dash-lengths: dashes,
+                dash-offset: style.line-width * style.line-dash-offset,
+                shadow-color: style.shadow-color, shadow-blur: style.shadow-blur,
+                shadow-x: style.shadow-x, shadow-y: style.shadow-y, ..command
+            });
+        }
+    }
+    callback clip-current() => { root.clip-current-path(root.drawing-style.fill-rule == CanvasFillRule::EvenOdd); }
+    pure function contains-point(x: length, y: length) -> bool {
+        root.is-point-in-current-path(x, y, root.drawing-style.fill-rule == CanvasFillRule::EvenOdd)
+    }
+
+    callback fill-path(fill: brush, even-odd: bool) => {
+        if root.path-transform-valid && root.path-data != "" {
+            let command = Canvas2D.path(root.path-data, fill, #00000000, 0px);
+            root.draw(even-odd ? Canvas2D.even-odd(command) : command);
+        }
+    }
+    callback stroke-path(stroke: brush, stroke-width: length) => {
+        if root.path-transform-valid && root.path-data != "" {
+            root.draw(Canvas2D.stroke-path(root.path-data, stroke, stroke-width));
+        }
+    }
+    callback clip-current-path(even-odd: bool) => {
+        if root.path-transform-valid { root.clip-path(root.current-path, even-odd); }
+    }
+    pure function is-point-in-current-path(x: length, y: length, even-odd: bool) -> bool {
+        root.path-transform-valid && Canvas2D.is-point-in-path(root.current-path, x, y, even-odd)
+    }
+
+    callback set-fill-style(value: brush) => { root.set-fill-paint(Canvas2D.brush-paint(value)); }
+    callback set-stroke-style(value: brush) => { root.set-stroke-paint(Canvas2D.brush-paint(value)); }
+    callback set-fill-paint(value: CanvasPaint) => {
+        let paint = value.mode == CanvasFillMode::Regular ? Canvas2D.brush-paint(value.brush) : value;
+        root.state = CanvasState { style: CanvasStyle { fill: paint, ..root.drawing-style }, ..root.state };
+    }
+    callback set-stroke-paint(value: CanvasPaint) => {
+        let paint = value.mode == CanvasFillMode::Regular ? Canvas2D.brush-paint(value.brush) : value;
+        root.state = CanvasState { style: CanvasStyle { stroke: paint, ..root.drawing-style }, ..root.state };
+    }
+    callback set-fill-rule(value: CanvasFillRule) => {
+        root.state = CanvasState { style: CanvasStyle { fill-rule: value, ..root.drawing-style }, ..root.state };
+    }
+    callback set-line-width(value: length) => {
+        if value > 0px && Math.is-finite(value / 1px) {
+            root.state = CanvasState { style: CanvasStyle { line-width: value, ..root.drawing-style }, ..root.state };
+        }
+    }
+    callback set-line-cap(value: CanvasLineCap) => {
+        root.state = CanvasState { style: CanvasStyle { line-cap: value, ..root.drawing-style }, ..root.state };
+    }
+    callback set-line-join(value: CanvasLineJoin) => {
+        root.state = CanvasState { style: CanvasStyle { line-join: value, ..root.drawing-style }, ..root.state };
+    }
+    callback set-miter-limit(value: float) => {
+        if value > 0 && Math.is-finite(value) {
+            root.state = CanvasState { style: CanvasStyle { miter-limit: value, ..root.drawing-style }, ..root.state };
+        }
+    }
+    callback set-line-dash(pattern: [CanvasLineDash]) => {
+        root.valid-dash = true;
+        for dash in pattern {
+            if dash.factor < 0 || !Math.is-finite(dash.factor) { root.valid-dash = false; }
+            Model.append(root.dash-copy, dash);
+        }
+        if root.valid-dash {
+            if Model.count(pattern) % 2 == 1 {
+                for dash in pattern { Model.append(root.dash-copy, dash); }
+            }
+            root.state = CanvasState { line-dash: root.dash-copy, ..root.state };
+        }
+        root.dash-copy = [];
+    }
+    callback get-line-dash() -> [CanvasLineDash] => {
+        for dash in root.state.line-dash { Model.append(root.dash-copy, dash); }
+        let pattern = root.dash-copy;
+        root.dash-copy = [];
+        pattern
+    }
+    callback set-line-dash-offset(value: float) => {
+        if Math.is-finite(value) {
+            root.state = CanvasState { style: CanvasStyle { line-dash-offset: value, ..root.drawing-style }, ..root.state };
+        }
+    }
+    callback set-small-caps(value: bool) => {
+        root.state = CanvasState { style: CanvasStyle { small-caps: value, ..root.drawing-style }, ..root.state };
+    }
+    callback set-font(value: font) => {
+        if value.size > 0px && Math.is-finite(value.size / 1px) {
+            root.state = CanvasState { style: CanvasStyle { font: value,
+                font-style: value.italic ? CanvasFontStyle::Italic : CanvasFontStyle::Normal, ..root.drawing-style }, ..root.state };
+        }
+    }
+    callback set-font-style(value: CanvasFontStyle) => {
+        let current = root.drawing-style.font;
+        let font = Font { family: current.family, size: current.size, weight: current.weight,
+            italic: value == CanvasFontStyle::Italic };
+        root.state = CanvasState { style: CanvasStyle { font: font, font-style: value, ..root.drawing-style }, ..root.state };
+    }
+    callback set-text-align(value: CanvasTextAlign) => {
+        root.state = CanvasState { style: CanvasStyle { text-align: value, ..root.drawing-style }, ..root.state };
+    }
+    callback set-text-baseline(value: CanvasTextBaseline) => {
+        root.state = CanvasState { style: CanvasStyle { text-baseline: value, ..root.drawing-style }, ..root.state };
+    }
+    callback set-image-sampling(value: ImageRendering) => {
+        root.state = CanvasState { style: CanvasStyle { image-sampling: value, ..root.drawing-style }, ..root.state };
+    }
+    callback set-shadow(color: color, blur: length, x: length, y: length) => {
+        let previous = root.drawing-style;
+        root.state = CanvasState {
+            style: CanvasStyle {
+                shadow-color: color,
+                shadow-blur: blur >= 0px && Math.is-finite(blur / 1px) ? blur : previous.shadow-blur,
+                shadow-x: Math.is-finite(x / 1px) ? x : previous.shadow-x,
+                shadow-y: Math.is-finite(y / 1px) ? y : previous.shadow-y,
+                ..previous
+            },
+            ..root.state
+        };
+    }
+
+    callback set-opacity(value: float) => {
+        if value >= 0 && value <= 1 { root.state = CanvasState { opacity: value, ..root.state }; }
+    }
+    callback set-blend(value: CanvasBlend) => {
+        root.state = CanvasState { blend: value, ..root.state };
+    }
+    callback clip-rect(x: length, y: length, width: length, height: length) => {
+        let clip = CanvasClip { enabled: true, x: Math.min(x, x + width), y: Math.min(y, y + height),
+            width: Math.abs(width), height: Math.abs(height) };
+        root.state = CanvasState { clip: Canvas2D.intersect-clip(root.state.clip, clip), ..root.state };
+    }
+    callback clip-path(path: string, even-odd: bool) => {
+        root.clip-build = [Strings.format("{}{}", even-odd ? "1" : "0", path)];
+        for clip in root.state.clip-paths { Model.append(root.clip-build, clip); }
+        root.state = CanvasState { clip-paths: root.clip-build, ..root.state };
+        root.clip-build = [];
+    }
+    callback clip-local-path(path: string, even-odd: bool) => {
+        root.clip-path(PathGeometry.transform(path, root.state.transform), even-odd);
+    }
+    callback clip-local-rect(x: length, y: length, width: length, height: length) => {
+        let right = x + width;
+        let bottom = y + height;
+        root.clip-local-path(Canvas2D.move-to(x, y) + Canvas2D.line-to(right, y)
+            + Canvas2D.line-to(right, bottom) + Canvas2D.line-to(x, bottom) + Canvas2D.close-path(), false);
+    }
+
+    callback append-painted-command(command: CanvasCommand) => {
+        if !root.paint-write-restricted {
+            Model.append(root.commands, command);
+        } else {
+            for area in root.paint-write-areas {
+                let clip = Canvas2D.intersect-clip(command.clip, area);
+                if clip.width > 0px && clip.height > 0px {
+                    Model.append(root.commands, CanvasCommand {
+                        clip: clip, viewport-write-owner: root.viewport-id, ..command
+                    });
+                    root.has-viewport-writes = root.viewport-id != "";
+                }
+            }
+        }
+    }
+    callback draw(command: CanvasCommand) => {
+        root.activate-context();
+        let state = root.state;
+        if command.shape == CanvasShape::Pixels || (!state.clip.enabled && state.opacity == 1
+            && state.transform == Transform2D.identity() && Model.count(state.clip-paths) == 0
+            && state.blend == CanvasBlend::SourceOver) {
+            root.append-painted-command(command);
+        } else {
+            root.clip-build = [];
+            for clip in state.clip-paths { Model.append(root.clip-build, clip); }
+            for clip in command.clip-paths { Model.append(root.clip-build, clip); }
+            root.append-painted-command(CanvasCommand {
+                transform: Transform2D.compose(command.transform, state.transform),
+                opacity: command.opacity * state.opacity,
+                clip: Canvas2D.intersect-clip(command.clip, state.clip),
+                clip-paths: root.clip-build,
+                blend: command.blend == CanvasBlend::Inherit ? state.blend : command.blend,
+                ..command
+            });
+            root.clip-build = [];
+        }
+    }
+    callback draw-image(command: CanvasCommand) => {
+        let has-image = (command.shape == CanvasShape::Image
+            && (command.texture-input != "" || command.source != root.default-image.image))
+            || (command.shape == CanvasShape::Bitmap && command.pixel-data.valid);
+        if has-image
+            && root.path-transform-valid && root.finite-point(command.x, command.y)
+            && (command.natural-image-size || (root.finite-point(command.width, command.height)
+                && command.width > 0px && command.height > 0px)) {
+            let style = root.drawing-style;
+            root.draw(CanvasCommand {
+                sampling: style.image-sampling, shadow-color: style.shadow-color, shadow-blur: style.shadow-blur,
+                shadow-x: style.shadow-x, shadow-y: style.shadow-y, ..command
+            });
+        }
+    }
+    callback clear-rect(x: length, y: length, width: length, height: length) => {
+        let previous = root.state;
+        root.state = CanvasState { opacity: 1, ..previous };
+        root.draw(Canvas2D.clear-rect(x, y, width, height));
+        root.state = previous;
+    }
+    callback clear() => {
+        root.activate-context();
+        Model.clear(root.commands);
+    }
+    callback put-image-data(x: float, y: float, pixels: texturedata2d,
+        source-x: float, source-y: float, width: float, height: float) => {
+        if Math.is-finite(x) && Math.is-finite(y) {
+            let region = CanvasPixels.put-image-region(pixels, source-x, source-y, width, height);
+            if region.valid {
+                let style = root.drawing-style;
+                let shadow = style.shadow-color != Colors.with-alpha(style.shadow-color, 0)
+                    && (style.shadow-blur != 0px || style.shadow-x != 0px || style.shadow-y != 0px);
+                let target-x = shadow ? x : (x < 0 ? Math.ceil(x) : Math.floor(x));
+                let target-y = shadow ? y : (y < 0 ? Math.ceil(y) : Math.floor(y));
+                root.draw-image(Canvas2D.image-data-at(region, target-x * 1px, target-y * 1px));
+            }
+        }
+    }
+    callback replace-image-data(x: int, y: int, pixels: texturedata2d) => {
+        root.draw(Canvas2D.replace-image-data(x, y, pixels));
+    }
+    callback replace-image-region(x: int, y: int, pixels: texturedata2d, source-x: int, source-y: int, width: int, height: int) => {
+        root.draw(Canvas2D.replace-image-region(x, y, pixels, source-x, source-y, width, height));
+    }
+    callback replace(commands: [CanvasCommand]) => {
+        root.activate-context();
+        root.commands = commands;
+    }
+    in property <bool> animating: false;
+    private property <bool> paint-scheduled: false;
+    private property <CanvasClip> paint-bounds <- CanvasClip {
+        enabled: true, x: root.origin-x, y: root.origin-y,
+        width: Math.max(0px, root.viewport-width),
+        height: Math.max(0px, root.viewport-height)
+    };
+    private property <CanvasClip> polished-viewport;
+    private property <bool> paint-viewport-changed <- root.polished-viewport != root.paint-bounds;
+    private property <length> polished-item-width;
+    private property <length> polished-item-height;
+    private property <bool> paint-item-size-changed <- root.polished-item-width != root.item-width
+        || root.polished-item-height != root.item-height;
+    private property <bool> paint-area-positive <- root.paint-bounds.width > 0px && root.paint-bounds.height > 0px;
+    private property <length> paint-tile-width <- root.tile-width > 0px ? root.tile-width : root.tile-size;
+    private property <length> paint-tile-height <- root.tile-height > 0px ? root.tile-height : root.tile-size;
+    private property <bool> virtual-canvas <- root.logical-width != root.viewport-width
+        || root.logical-height != root.viewport-height;
+    private property <length> raster-tile-width <- Math.min(root.logical-width,
+        Math.round((root.paint-tile-width >= 1px && Math.is-finite(root.paint-tile-width / 1px)
+            ? root.paint-tile-width : root.viewport-width) / 1px) * 1px);
+    private property <length> raster-tile-height <- Math.min(root.logical-height,
+        Math.round((root.paint-tile-height >= 1px && Math.is-finite(root.paint-tile-height / 1px)
+            ? root.paint-tile-height : root.viewport-height) / 1px) * 1px);
+    private property <CanvasClip> raster-tiles <- root.covered-tiles(Canvas2D.intersect-clip(
+        root.rounded-paint-region(root.paint-bounds), root.rounded-paint-region(root.logical-paint-bounds)));
+    private property <CanvasClip> logical-paint-bounds <- CanvasClip {
+        enabled: true, x: 0px, y: 0px, width: root.logical-width, height: root.logical-height,
+    };
+    private property <CanvasClip> previous-raster-tiles: CanvasClip { enabled: true, x: 0px, y: 0px, width: 0px, height: 0px };
+    private property <length> previous-tile-width;
+    private property <length> previous-tile-height;
+    private property <bool> same-tile-size <- root.previous-tile-width == root.raster-tile-width
+        && root.previous-tile-height == root.raster-tile-height;
+    private property <bool> raster-tiles-changed <- root.virtual-canvas
+        && (!root.same-tile-size || root.previous-raster-tiles != root.raster-tiles);
+    private property <CanvasClip> reused-raster-tiles <- root.same-tile-size
+        ? Canvas2D.intersect-clip(root.previous-raster-tiles, root.raster-tiles)
+        : CanvasClip { enabled: true, ..root.no-clip };
+    private property <bool> has-viewport-writes: false;
+    private property <bool> paint-write-restricted: false;
+    private property <[CanvasClip]> paint-write-areas: [];
+    private property <CanvasClip> pending-region;
+    private property <bool> dirty-region-valid <- root.pending-region.enabled
+        && root.pending-region.width > 0px && root.pending-region.height > 0px;
+    private property <CanvasJob> default-job;
+    private property <[CanvasJob]> jobs: [];
+    private property <[CanvasImageEntry]> images: [];
+    private property <[CanvasImageRequest]> image-requests: [];
+    private property <CanvasImageRequest> default-image-request;
+    private property <CanvasImageEntry> default-image;
+    private property <int> next-job: 0;
+    private property <int> paint-serial: 0;
+    private property <[CanvasFrameRequest]> frame-requests: [];
+    private property <bool> animation-scheduled: false;
+    private property <CanvasJob> active-job <- Model.at(root.jobs, 0, root.default-job);
+    callback painted();
+    out property <int> animation-timestamp-millis: 0;
+    callback animation-frame(handle: int, tag: int, elapsed-seconds: float, delta-seconds: float);
+    callback request-animation-frame(tag: int) -> int => {
+        let handle = CanvasFrames.next-handle();
+        Model.append(root.frame-requests, CanvasFrameRequest { handle: handle, tag: tag, key: Strings.format("{}", handle) });
+        root.animation-scheduled = true;
+        handle
+    }
+    callback cancel-animation-frame(handle: int) => {
+        let key = Strings.format("{}", handle);
+        let queued = Model.index-of(root.frame-requests, "key", key);
+        if queued >= 0 { Model.remove(root.frame-requests, queued); }
+    }
+    callback image-data-ready(tag: int, pixels: texturedata2d, error: string);
+    callback png-ready(tag: int, data-url: string, error: string);
+    callback png-saved(tag: int, error: string);
+    callback text-measured(tag: int, width: length, error: string);
+    callback text-path-ready(tag: int, path: string, error: string);
+    callback image-loaded(source: string);
+    callback image-load-failed(source: string, error: string);
+    callback image-saved(tag: int, error: string);
+    callback image-exported(tag: int, data-url: string, error: string);
+    callback compacted(tag: int, error: string);
+
+    private property <[CanvasCommand]> drawing-build: [];
+    private property <[CanvasSnapshotSource]> sources-build: [];
+    private property <[int]> dash-build: [];
+    private property <[CanvasDash]> dash-length-build: [];
+    private property <[string]> clip-snapshot-build: [];
+    private property <CanvasCommand> default-command;
+    private property <bool> compaction-valid: false;
+
+    callback copy-drawing(commands: [CanvasCommand]) -> [CanvasCommand] => {
+        // A model reference remains live after it is copied into a record.
+        // Copy the rows and the nested drawing lists before returning.
+        for command in commands {
+            for dash in command.dashes { Model.append(root.dash-build, dash); }
+            for dash in command.dash-lengths { Model.append(root.dash-length-build, dash); }
+            for clip in command.clip-paths { Model.append(root.clip-snapshot-build, clip); }
+            Model.append(root.drawing-build, CanvasCommand {
+                dashes: root.dash-build, dash-lengths: root.dash-length-build,
+                clip-paths: root.clip-snapshot-build, ..command
+            });
+            root.dash-build = [];
+            root.dash-length-build = [];
+            root.clip-snapshot-build = [];
+        }
+        let commands-copy = root.drawing-build;
+        root.drawing-build = [];
+        commands-copy
+    }
+
+    callback enqueue-drawing(job: CanvasJob) => {
+        root.activate-context();
+        let drawing = CanvasDrawing {
+            commands: root.copy-drawing(root.commands), width: root.logical-width, height: root.logical-height,
+            background: job.kind == 9 ? #00000000 : root.canvas-background,
+            border-radius: job.kind == 9 ? 0px : root.canvas-border-radius, no-antialias: !root.antialiasing,
+        };
+        for source in root.snapshot-sources {
+            Model.append(root.sources-build, CanvasSnapshotSource {
+                commands: root.copy-drawing(source.commands), ..source
+            });
+        }
+        let sources = root.sources-build;
+        root.sources-build = [];
+        root.next-job += 1;
+        Model.append(root.jobs, CanvasJob { id: root.next-job, drawing: drawing, sources: sources, ..job });
+    }
+
+    callback compact(tag: int) => {
+        root.enqueue-drawing(CanvasJob { tag: tag, kind: 9, region: CanvasImageRegion {
+            x: 0, y: 0, width: Math.ceil(root.logical-width / 1px), height: Math.ceil(root.logical-height / 1px)
+        }, ..root.default-job });
+    }
+
+    callback finish-compaction(job: CanvasJob, pixels: texturedata2d, error: string) => {
+        if error != "" || Model.is-empty(job.drawing.commands) {
+            root.compacted(job.tag, error);
+        } else {
+            let before = job.drawing.commands;
+            let count = Model.count(before);
+            root.compaction-valid = count <= Model.count(root.commands)
+                && job.drawing.width == root.logical-width && job.drawing.height == root.logical-height
+                && job.drawing.no-antialias == !root.antialiasing;
+            for saved[index] in before {
+                let current = Model.at(root.commands, index, root.default-command);
+                root.compaction-valid = root.compaction-valid && current.dashes == saved.dashes
+                    && current.dash-lengths == saved.dash-lengths
+                    && current.clip-paths == saved.clip-paths
+                    && saved == CanvasCommand {
+                        dashes: saved.dashes, dash-lengths: saved.dash-lengths, clip-paths: saved.clip-paths, ..current
+                    };
+            }
+            if root.compaction-valid {
+                root.drawing-build = [Canvas2D.replace-image-data(0, 0, pixels)];
+                for command[index] in root.commands {
+                    if index >= count { Model.append(root.drawing-build, command); }
+                }
+                root.commands = root.drawing-build;
+                root.drawing-build = [];
+                root.compacted(job.tag, "");
+            } else {
+                root.compacted(job.tag, "Canvas changed before compaction completed");
+            }
+        }
+    }
+
+    pure function image-entry(source: string) -> CanvasImageEntry {
+        let url = CanvasPixels.image-url(root.resource-directory, source);
+        Model.at(root.images, Model.index-of(root.images, "url", url), root.default-image)
+    }
+    pure function image-status(source: string) -> CanvasImageStatus {
+        let entry = root.image-entry(source);
+        entry.status
+    }
+    pure function loaded-image(source: string) -> image {
+        let entry = root.image-entry(source);
+        entry.image
+    }
+    callback image-from-url(source: string) -> image => {
+        let entry = root.image-entry(source);
+        if entry.status == CanvasImageStatus::Unloaded && source != "" {
+            root.load-image(source);
+        }
+        entry.image
+    }
+    pure function image-error(source: string) -> string {
+        let entry = root.image-entry(source);
+        entry.error
+    }
+    pure function is-image-loaded(source: string) -> bool { root.image-status(source) == CanvasImageStatus::Loaded }
+    pure function is-image-loading(source: string) -> bool { root.image-status(source) == CanvasImageStatus::Loading }
+    pure function is-image-error(source: string) -> bool { root.image-status(source) == CanvasImageStatus::Error }
+
+    callback load-image(source: string) => { root.load-image-sized(source, 0, 0); }
+    callback load-image-sized(source: string, width: int, height: int) => {
+        let url = CanvasPixels.image-url(root.resource-directory, source);
+        let natural-size = width < 0 || height < 0;
+        let requested-width = natural-size ? 0 : width;
+        let requested-height = natural-size ? 0 : height;
+        let before = Model.at(root.images, Model.index-of(root.images, "url", url), root.default-image);
+        if before.width != requested-width || before.height != requested-height
+            || before.status == CanvasImageStatus::Unloaded || before.status == CanvasImageStatus::Error {
+            root.remove-image-url(url);
+            Model.append(root.images, CanvasImageEntry { source: source, url: url,
+                width: requested-width, height: requested-height,
+                status: CanvasImageStatus::Loading, ..root.default-image });
+            root.next-job += 1;
+            Model.append(root.image-requests, CanvasImageRequest {
+                id: root.next-job, key: Strings.format("{}", root.next-job), source: url,
+                width: requested-width, height: requested-height });
+        }
+    }
+    callback unload-image(source: string) => {
+        root.remove-image-url(CanvasPixels.image-url(root.resource-directory, source));
+    }
+    callback remove-image-url(url: string) => {
+        let image-index = Model.index-of(root.images, "url", url);
+        if image-index >= 0 { Model.remove(root.images, image-index); }
+        let job-index = Model.index-of(root.image-requests, "source", url);
+        if job-index >= 0 { Model.remove(root.image-requests, job-index); }
+    }
+
+    pure function create-image-data(width: float, height: float) -> texturedata2d {
+        if Math.is-finite(width) && Math.is-finite(height) && width > 0 && height > 0 {
+            TextureData2D.transparent(Math.round(width), Math.round(height))
+        } else {
+            TextureData2D.transparent(0, 0)
+        }
+    }
+    pure function create-image-data-like(data: texturedata2d) -> texturedata2d {
+        TextureData2D.transparent(data.width, data.height)
+    }
+    callback create-image-data-from-image(source: image) -> texturedata2d => {
+        CanvasPixels.from-image(source)
+    }
+    callback create-image-data-from-url(source: string) -> texturedata2d => {
+        root.create-image-data-from-image(root.image-from-url(source))
+    }
+    callback get-image-data(x: float, y: float, width: float, height: float) -> texturedata2d => {
+        root.activate-context();
+        let region = root.rounded-pixel-region(x, y, width, height);
+        if !Math.is-finite(x) || !Math.is-finite(y) || !Math.is-finite(width) || !Math.is-finite(height)
+            || width <= 0 || height <= 0 {
+            TextureData2D.transparent(0, 0)
+        } else if region.width == 0 && region.height == 0 {
+            CanvasPixels.read-viewport(root.snapshot-source, root.snapshot-sources, 0, 0, 0, 0)
+        } else if region.width <= 0 || region.height <= 0 {
+            root.create-image-data(width, height)
+        } else {
+            CanvasPixels.read-viewport(root.snapshot-source, root.snapshot-sources,
+                region.x, region.y, region.width, region.height)
+        }
+    }
+    callback get-content-image-data(x: float, y: float, width: float, height: float) -> texturedata2d => {
+        root.activate-context();
+        let region = root.rounded-pixel-region(x, y, width, height);
+        if !Math.is-finite(x) || !Math.is-finite(y) || !Math.is-finite(width) || !Math.is-finite(height)
+            || width <= 0 || height <= 0 {
+            TextureData2D.transparent(0, 0)
+        } else if region.width == 0 && region.height == 0 {
+            root.snapshot-image()
+        } else if region.width <= 0 || region.height <= 0 {
+            root.create-image-data(width, height)
+        } else {
+            CanvasPixels.read(root.snapshot-source, root.snapshot-sources,
+                region.x, region.y, region.width, region.height, true)
+        }
+    }
+    callback snapshot-image() -> texturedata2d => {
+        root.activate-context();
+        CanvasPixels.read(root.snapshot-source, root.snapshot-sources, 0, 0,
+            Math.ceil(root.viewport-width / 1px), Math.ceil(root.viewport-height / 1px), false)
+    }
+    callback to-data-url(mime-type: string) -> string => {
+        root.activate-context();
+        CanvasPixels.data-url(root.snapshot-source, root.snapshot-sources, mime-type)
+    }
+    callback save-to-file(path: string) -> bool => {
+        root.activate-context();
+        CanvasPixels.save(root.snapshot-source, root.snapshot-sources, path, 0, 0)
+    }
+    callback save-to-file-sized(path: string, width: int, height: int) -> bool => {
+        root.activate-context();
+        CanvasPixels.save(root.snapshot-source, root.snapshot-sources, path, width, height)
+    }
+    callback request-image-data(tag: int, x: int, y: int, width: int, height: int) => {
+        root.enqueue-drawing(CanvasJob { tag: tag, kind: 1,
+            region: CanvasImageRegion { x: x, y: y, width: width, height: height }, ..root.default-job });
+    }
+    callback export-png(tag: int, x: int, y: int, width: int, height: int) => {
+        root.enqueue-drawing(CanvasJob { tag: tag, kind: 2,
+            region: CanvasImageRegion { x: x, y: y, width: width, height: height }, ..root.default-job });
+    }
+    callback save-png(tag: int, path: string, x: int, y: int, width: int, height: int) => {
+        root.enqueue-drawing(CanvasJob { tag: tag, kind: 4, text: path,
+            region: CanvasImageRegion { x: x, y: y, width: width, height: height }, ..root.default-job });
+    }
+    callback save-image(tag: int, path: string, x: int, y: int, width: int, height: int) => {
+        root.enqueue-drawing(CanvasJob { tag: tag, kind: 6, text: path, window-scale: true,
+            region: CanvasImageRegion { x: x, y: y, width: width, height: height }, ..root.default-job });
+    }
+    callback save-image-scaled(tag: int, path: string, x: int, y: int, width: int, height: int, scale: float) => {
+        root.enqueue-drawing(CanvasJob { tag: tag, kind: 6, text: path, scale: scale,
+            region: CanvasImageRegion { x: x, y: y, width: width, height: height }, ..root.default-job });
+    }
+    callback save-image-sized(tag: int, path: string, x: int, y: int, width: int, height: int,
+            output-width: int, output-height: int) => {
+        root.enqueue-drawing(CanvasJob { tag: tag, kind: 6, text: path,
+            exact-size: true, output-width: output-width, output-height: output-height,
+            region: CanvasImageRegion { x: x, y: y, width: width, height: height }, ..root.default-job });
+    }
+    callback export-image(tag: int, mime-type: string, x: int, y: int, width: int, height: int) => {
+        root.enqueue-drawing(CanvasJob { tag: tag, kind: 7, text: mime-type, window-scale: true,
+            region: CanvasImageRegion { x: x, y: y, width: width, height: height }, ..root.default-job });
+    }
+    callback export-image-scaled(tag: int, mime-type: string, x: int, y: int, width: int, height: int, scale: float) => {
+        root.enqueue-drawing(CanvasJob { tag: tag, kind: 7, text: mime-type, scale: scale,
+            region: CanvasImageRegion { x: x, y: y, width: width, height: height }, ..root.default-job });
+    }
+    callback export-image-sized(tag: int, mime-type: string, x: int, y: int, width: int, height: int,
+            output-width: int, output-height: int) => {
+        root.enqueue-drawing(CanvasJob { tag: tag, kind: 7, text: mime-type,
+            exact-size: true, output-width: output-width, output-height: output-height,
+            region: CanvasImageRegion { x: x, y: y, width: width, height: height }, ..root.default-job });
+    }
+    callback measure-text(tag: int, text: string, font: font) => {
+        root.activate-context();
+        root.next-job += 1;
+        Model.append(root.jobs, CanvasJob { id: root.next-job, tag: tag, kind: 3,
+            text: text, font: font, small-caps: root.drawing-style.small-caps,
+            oblique: root.drawing-style.font-style == CanvasFontStyle::Oblique, ..root.default-job });
+    }
+    callback request-text-path(tag: int, text: string, font: font) => {
+        root.activate-context();
+        root.next-job += 1;
+        Model.append(root.jobs, CanvasJob { id: root.next-job, tag: tag, kind: 8,
+            text: text, font: font, small-caps: root.drawing-style.small-caps,
+            oblique: root.drawing-style.font-style == CanvasFontStyle::Oblique, ..root.default-job });
+    }
+
+    canvas-frame-result(id, pixels, data-url, width, error, image) => {
+        if id == -1 {
+            if !root.available {
+                root.viewport-id = data-url;
+                root.available = true;
+                root.available-changed();
+                if root.auto-activate-context { root.activate-context(); }
+            }
+        } else if id <= -2 && id >= -4 {
+            let strategy = id == -3 ? CanvasRenderStrategy::Threaded
+                : (id == -4 ? CanvasRenderStrategy::Cooperative : CanvasRenderStrategy::Immediate);
+            root.effective-render-strategy = strategy;
+            root.effective-render-strategy-changed(strategy);
+        } else if id == 0 {
+            root.painted();
+        } else if id == root.active-job.id {
+            let job = root.active-job;
+            Model.remove(root.jobs, 0);
+            if job.kind == 1 { root.image-data-ready(job.tag, pixels, error); }
+            else if job.kind == 2 { root.png-ready(job.tag, data-url, error); }
+            else if job.kind == 3 { root.text-measured(job.tag, width, error); }
+            else if job.kind == 4 { root.png-saved(job.tag, error); }
+            else if job.kind == 6 { root.image-saved(job.tag, error); }
+            else if job.kind == 7 { root.image-exported(job.tag, data-url, error); }
+            else if job.kind == 8 { root.text-path-ready(job.tag, data-url, error); }
+            else if job.kind == 9 { root.finish-compaction(job, pixels, error); }
+        } else {
+            let request-index = Model.index-of(root.image-requests, "key", Strings.format("{}", id));
+            if request-index >= 0 {
+                let request = Model.at(root.image-requests, request-index, root.default-image-request);
+                Model.remove(root.image-requests, request-index);
+                let index = Model.index-of(root.images, "url", request.source);
+                if index >= 0 {
+                    let previous = Model.at(root.images, index, root.default-image);
+                    Model.set(root.images, index, CanvasImageEntry {
+                        status: error == "" ? CanvasImageStatus::Loaded : CanvasImageStatus::Error,
+                        image: image, error: error, ..previous });
+                    if error == "" { root.image-loaded(previous.source); }
+                    else { root.image-load-failed(previous.source, error); }
+                }
+            }
+        }
+    }
+    callback paint(elapsed-seconds: float, delta-seconds: float);
+    callback paint-region(region: CanvasClip, elapsed-seconds: float, delta-seconds: float);
+
+    pure function union-dirty-regions(first: CanvasClip, second: CanvasClip) -> CanvasClip {
+        let first-right = first.x + first.width;
+        let first-bottom = first.y + first.height;
+        let second-right = second.x + second.width;
+        let second-bottom = second.y + second.height;
+        let x = Math.min(Math.min(first.x, first-right), Math.min(second.x, second-right));
+        let y = Math.min(Math.min(first.y, first-bottom), Math.min(second.y, second-bottom));
+        let right = Math.max(Math.max(first.x, first-right), Math.max(second.x, second-right));
+        let bottom = Math.max(Math.max(first.y, first-bottom), Math.max(second.y, second-bottom));
+        if !first.enabled || (first.width == 0px && first.height == 0px) { second }
+        else if !second.enabled || (second.width == 0px && second.height == 0px) { first }
+        else { CanvasClip { enabled: true, x: x, y: y, width: right - x, height: bottom - y } }
+    }
+
+    callback request-paint() => {
+        let viewport = root.paint-bounds;
+        root.request-paint-region(viewport.x, viewport.y, viewport.width, viewport.height);
+    }
+    callback request-paint-region(x: length, y: length, width: length, height: length) => {
+        if root.finite-point(x, y) && root.finite-point(width, height)
+            && root.finite-point(x + width, y + height) {
+            let region = CanvasClip { enabled: true, x: x, y: y, width: width, height: height };
+            root.pending-region = root.union-dirty-regions(root.pending-region, region);
+            root.paint-scheduled = true;
+        }
+    }
+    callback cancel-paint() => {
+        root.pending-region = root.no-clip;
+        root.paint-scheduled = false;
+    }
+
+    width <- root.canvas-width;
+    height <- root.canvas-height;
+    background <- root.canvas-background;
+    border-radius <- Math.max(0px, root.canvas-border-radius);
+    texture-source <- root.context-idle ? "" : root.output-texture;
+    texture-only <- root.output-texture-only;
+    clip <- (root.explicit-view-width < 0px && root.explicit-view-height < 0px)
+        || root.canvas-border-radius > 0px;
+
+    private property <bool> paint-requested <- root.paint-scheduled
+        || (root.paint-area-positive && (root.paint-viewport-changed || root.paint-item-size-changed
+            || root.raster-tiles-changed));
+    private property <bool> tiled-paint-regions <- (root.content-width > 0px || root.content-height > 0px
+        || root.explicit-view-width >= 0px || root.explicit-view-height >= 0px)
+        && root.paint-tile-width >= 1px && root.paint-tile-height >= 1px
+        && root.finite-point(root.paint-tile-width, root.paint-tile-height);
+
+    pure function round-pixel-coordinate(value: float) -> int {
+        Math.clamp(Math.round(value), -2147483648, 2147483647)
+    }
+    pure function rounded-pixel-region(x: float, y: float, width: float, height: float) -> CanvasImageRegion {
+        let left = root.round-pixel-coordinate(x);
+        let top = root.round-pixel-coordinate(y);
+        CanvasImageRegion { x: left, y: top,
+            width: root.round-pixel-coordinate(width + (x - left) / 2.0),
+            height: root.round-pixel-coordinate(height + (y - top) / 2.0) }
+    }
+    pure function rounded-paint-region(dirty: CanvasClip) -> CanvasClip {
+        let region = root.rounded-pixel-region(dirty.x / 1px, dirty.y / 1px, dirty.width / 1px, dirty.height / 1px);
+        CanvasClip { enabled: true, x: region.x * 1px, y: region.y * 1px,
+            width: region.width * 1px, height: region.height * 1px }
+    }
+    pure function tiled-paint-region(dirty: CanvasClip) -> CanvasClip {
+        let x0 = Math.floor(dirty.x / 1px) * 1px;
+        let y0 = Math.floor(dirty.y / 1px) * 1px;
+        let right = Math.ceil((dirty.x + dirty.width) / 1px) * 1px;
+        let bottom = Math.ceil((dirty.y + dirty.height) / 1px) * 1px;
+        let aligned = CanvasClip { enabled: true, x: x0, y: y0, width: right - x0, height: bottom - y0 };
+        let visible = Canvas2D.intersect-clip(aligned, root.paint-bounds);
+        let tw = root.paint-tile-width;
+        let th = root.paint-tile-height;
+        let x = (visible.x < 0px ? Math.ceil(visible.x / tw) : Math.floor(visible.x / tw)) * tw;
+        let y = (visible.y < 0px ? Math.ceil(visible.y / th) : Math.floor(visible.y / th)) * th;
+        let columns = Math.max(0, Math.floor((visible.x + visible.width - x + tw - 1px) / tw));
+        let rows = Math.max(0, Math.floor((visible.y + visible.height - y + th - 1px) / th));
+        if visible.width <= 0px || visible.height <= 0px {
+            CanvasClip { enabled: true, x: 0px, y: 0px, width: 0px, height: 0px }
+        } else {
+            CanvasClip { enabled: true, x: x, y: y, width: columns * tw, height: rows * th }
+        }
+    }
+
+    pure function covered-tiles(area: CanvasClip) -> CanvasClip {
+        let tile-width = Math.max(1px, root.raster-tile-width);
+        let tile-height = Math.max(1px, root.raster-tile-height);
+        let x0 = Math.floor(area.x / tile-width) * tile-width;
+        let y0 = Math.floor(area.y / tile-height) * tile-height;
+        let x1 = Math.ceil((area.x + area.width) / tile-width) * tile-width;
+        let y1 = Math.ceil((area.y + area.height) / tile-height) * tile-height;
+        if area.width <= 0px || area.height <= 0px || root.raster-tile-width <= 0px || root.raster-tile-height <= 0px {
+            CanvasClip { enabled: true, ..root.no-clip }
+        } else {
+            CanvasClip { enabled: true, x: x0, y: y0, width: x1 - x0, height: y1 - y0 }
+        }
+    }
+
+    callback set-paint-write-areas(dirty: CanvasClip) => {
+        root.paint-write-areas = [];
+        let tiles = root.raster-tiles;
+        let dirty-tiles = root.covered-tiles(Canvas2D.intersect-clip(root.rounded-paint-region(dirty), tiles));
+        let reused = root.reused-raster-tiles;
+        let reused-dirty = Canvas2D.intersect-clip(reused, dirty-tiles);
+        if tiles.width > 0px && tiles.height > 0px {
+            if reused.width <= 0px || reused.height <= 0px || dirty-tiles == tiles {
+                Model.append(root.paint-write-areas, tiles);
+            } else {
+                // New strips and dirty reused tiles are disjoint, so each
+                // pixel receives the command at most once even with blending.
+                let right = tiles.x + tiles.width;
+                let bottom = tiles.y + tiles.height;
+                let reused-right = reused.x + reused.width;
+                let reused-bottom = reused.y + reused.height;
+                for area in [
+                    CanvasClip { enabled: true, x: tiles.x, y: tiles.y, width: tiles.width, height: reused.y - tiles.y },
+                    CanvasClip { enabled: true, x: tiles.x, y: reused-bottom, width: tiles.width, height: bottom - reused-bottom },
+                    CanvasClip { enabled: true, x: tiles.x, y: reused.y, width: reused.x - tiles.x, height: reused.height },
+                    CanvasClip { enabled: true, x: reused-right, y: reused.y, width: right - reused-right, height: reused.height },
+                    reused-dirty,
+                ] {
+                    if area.width > 0px && area.height > 0px { Model.append(root.paint-write-areas, area); }
+                }
+            }
+        }
+    }
+
+    callback dispatch-paint(elapsed: float, delta: float, continuous: bool) => {
+        if root.auto-activate-context { root.activate-context(); }
+        let dirty = continuous ? root.paint-bounds : root.pending-region;
+        let region = root.tiled-paint-regions ? root.tiled-paint-region(dirty) : root.rounded-paint-region(dirty);
+        root.cancel-paint();
+        let previous-restriction = root.paint-write-restricted;
+        let previous-areas = root.paint-write-areas;
+        root.paint-write-restricted = root.virtual-canvas;
+        if root.paint-write-restricted { root.set-paint-write-areas(dirty); }
+        root.paint-region(region, elapsed, delta);
+        root.paint(elapsed, delta);
+        let affected = Canvas2D.intersect-clip(region, root.paint-bounds);
+        let completed = root.paint-write-restricted ? root.raster-tiles : affected;
+        if !root.context-idle && completed.width > 0px && completed.height > 0px {
+            root.paint-serial += 1;
+        }
+        root.paint-write-areas = previous-areas;
+        root.paint-write-restricted = previous-restriction;
+    }
+
+    callback retire-viewport-writes() => {
+        let retained = root.reused-raster-tiles;
+        if root.has-viewport-writes && retained != root.previous-raster-tiles {
+            // Walk backwards so removals preserve the remaining row positions
+            // and Model.set can update a partially retained command in place.
+            let count = Model.count(root.commands);
+            root.has-viewport-writes = false;
+            for offset in count {
+                let index = count - 1 - offset;
+                let command = Model.at(root.commands, index, root.default-command);
+                if command.viewport-write-owner == root.viewport-id {
+                    let clip = Canvas2D.intersect-clip(command.clip, retained);
+                    if clip.width <= 0px || clip.height <= 0px {
+                        Model.remove(root.commands, index);
+                    } else {
+                        root.has-viewport-writes = true;
+                        if clip != command.clip {
+                            Model.set(root.commands, index, CanvasCommand { clip: clip, ..command });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    callback dispatch-update(elapsed: float, delta: float, allow-animations: bool) => {
+        if root.raster-tiles-changed { root.retire-viewport-writes(); }
+        if root.paint-viewport-changed || root.paint-item-size-changed {
+            let previous = root.polished-viewport;
+            let viewport = root.paint-bounds;
+            if (allow-animations && root.paint-item-size-changed) || !previous.enabled
+                || previous.width != viewport.width || previous.height != viewport.height {
+                root.pending-region = root.union-dirty-regions(root.pending-region, viewport);
+            }
+            root.polished-viewport = viewport;
+            root.polished-item-width = root.item-width;
+            root.polished-item-height = root.item-height;
+        }
+        root.paint-scheduled = false;
+        if allow-animations && Model.count(root.frame-requests) > 0 {
+            let batch = root.frame-requests;
+            root.frame-requests = [];
+            root.animation-timestamp-millis = CanvasFrames.timestamp-millis();
+            for request in batch {
+                root.animation-frame(request.handle, request.tag, elapsed, delta);
+            }
+        } else if root.dirty-region-valid || (allow-animations && root.animating && root.paint-area-positive) {
+            root.dispatch-paint(elapsed, delta, allow-animations && root.animating);
+        }
+        if root.virtual-canvas {
+            root.previous-raster-tiles = root.raster-tiles;
+            root.previous-tile-width = root.raster-tile-width;
+            root.previous-tile-height = root.raster-tile-height;
+        }
+    }
+
+    callback dispatch-frame-updates(elapsed: float, delta: float, allow-animations: bool) => {
+        root.dispatch-update(elapsed, delta, allow-animations);
+        // An explicit repaint requested by a callback can run before submission.
+        // Bound reentrant updates so an endlessly rescheduled paint still yields.
+        if root.paint-requested {
+            for pass in 7 {
+                if root.paint-requested { root.dispatch-update(elapsed, delta, allow-animations); }
+            }
+        }
+    }
+
+    clock := CanvasFrameClock {
+        frame-pending <- root.paint-requested || (root.paint-area-positive && root.animating)
+            || Model.count(root.frame-requests) > 0
+            || (root.animation-scheduled && root.dirty-region-valid);
+        offscreen-pending <- root.paint-requested;
+        frame-tick(delta, elapsed) => {
+            // Only a new frame consumes posted animation work.
+            root.animation-scheduled = false;
+            root.dispatch-frame-updates(elapsed, delta, true);
+        }
+        offscreen-tick(delta, elapsed) => { root.dispatch-frame-updates(elapsed, delta, false); }
+    }
+
+    canvas-commands <- root.active-commands;
+    canvas-context-idle <- root.context-idle;
+    canvas-viewport-w <- root.viewport-width;
+    canvas-viewport-h <- root.viewport-height;
+    canvas-view-w <- root.explicit-view-width;
+    canvas-view-h <- root.explicit-view-height;
+    canvas-content-w <- root.logical-width;
+    canvas-content-h <- root.logical-height;
+    canvas-offset-x <- root.origin-x;
+    canvas-offset-y <- root.origin-y;
+    canvas-tile-width <- root.paint-tile-width;
+    canvas-tile-height <- root.paint-tile-height;
+    canvas-threaded <- !root.context-idle && root.context-render-strategy == CanvasRenderStrategy::Threaded;
+    canvas-cooperative <- !root.context-idle && root.context-render-strategy == CanvasRenderStrategy::Cooperative;
+    canvas-paint-serial <- root.paint-serial;
+    canvas-no-antialias <- !root.antialiasing;
+    canvas-smooth <- root.smooth;
+    canvas-image-requests <- root.image-requests;
+    canvas-resource-directory <- root.resource-directory;
+    canvas-request-id <- root.context-idle ? 0 : root.active-job.id;
+    canvas-request-kind <- root.active-job.kind;
+    canvas-request-x <- root.active-job.region.x;
+    canvas-request-y <- root.active-job.region.y;
+    canvas-request-w <- root.active-job.region.width;
+    canvas-request-h <- root.active-job.region.height;
+    canvas-request-text <- root.active-job.text;
+    canvas-request-font <- root.active-job.font;
+    canvas-request-small-caps <- root.active-job.small-caps;
+    canvas-request-oblique <- root.active-job.oblique;
+    canvas-request-scale <- root.active-job.scale;
+    canvas-request-exact-size <- root.active-job.exact-size;
+    canvas-request-window-scale <- root.active-job.window-scale;
+    canvas-request-output-w <- root.active-job.output-width;
+    canvas-request-output-h <- root.active-job.output-height;
+    canvas-request-commands <- root.active-job.drawing.commands;
+    canvas-request-sources <- root.active-job.sources;
+    canvas-request-content-w <- root.active-job.drawing.width;
+    canvas-request-content-h <- root.active-job.drawing.height;
+    canvas-request-background <- root.active-job.drawing.background;
+    canvas-request-radius <- root.active-job.drawing.border-radius;
+    canvas-request-no-antialias <- root.active-job.drawing.no-antialias;
+}

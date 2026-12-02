@@ -1,0 +1,44 @@
+import { Canvas, Canvas2D, CanvasCommand } from "../../../crates/xrack/ui/canvas.xr";
+
+export component CanvasBenchmark inherits Window {
+    width: 512px; height: 288px;
+    background: #ffffff;
+    private property <int> count: 0;
+    private property <bool> vectors: false;
+
+    pure function command(index: int, alternate: bool) -> CanvasCommand {
+        let x = 3px + index % 32 * 16px;
+        let y = 3px + Math.floor(index / 32.0) * 16px;
+        let ink = alternate ? #bd4c28 : #2873b4;
+        if root.vectors {
+            Canvas2D.path(Canvas2D.move-to(x, y + 8px)
+                + Canvas2D.bezier-to(x + 2px, y, x + 7px, y, x + 10px, y + 8px),
+                #00000000, ink, 2px)
+        } else {
+            Canvas2D.rectangle(x, y, 10px, 10px, ink)
+        }
+    }
+
+    callback configure(count: int, vectors: bool) => {
+        root.count = count;
+        root.vectors = vectors;
+        root.rebuild(false);
+    }
+
+    callback update-one(alternate: bool) => {
+        Model.set(drawing.commands, 0, root.command(0, alternate));
+    }
+
+    callback rebuild(alternate: bool) => {
+        drawing.clear();
+        for index in root.count {
+            drawing.draw(root.command(index, alternate));
+        }
+    }
+
+    drawing := Canvas {
+        canvas-width: 512px; canvas-height: 288px;
+        canvas-background: #ffffff;
+        commands: [];
+    }
+}

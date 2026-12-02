@@ -58,11 +58,15 @@ def verify_wheel(wheel: Path, release_version: str, platform: str) -> None:
             "values.py",
             "stubgen.py",
             "py.typed",
+            "ui/camera3d.xr",
+            "ui/canvas.xr",
+            "ui/charts.xr",
+            "ui/charts3d.xr",
             "_native.pyi",
             f"_native.{ext}",
         ]:
             archive.getinfo(f"xrack/{name}")
-        for license_name in ["LICENSE-APACHE", "LICENSE-MIT"]:
+        for license_name in ["LICENSE-APACHE", "LICENSE-MIT", "LICENSE-X11-RGB", "LICENSE-PDF-ASSETS"]:
             archive.getinfo(f"{dist_info}/licenses/{license_name}")
         stub = archive.read("xrack/_native.pyi").decode("utf-8")
         declarations = (

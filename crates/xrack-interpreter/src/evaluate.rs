@@ -16,6 +16,160 @@ use xrack_runtime::{
 
 use xrack_syntax::ast::PropertyMode;
 
+fn read_canvas_source(row: &RecordValue) -> Option<xrack_runtime::CanvasSnapshotSource<RecordValue>> {
+    let length = |name| match row.field(name)? {
+        Value::Length(value) => Some(*value),
+        _ => None,
+    };
+    let (Value::String(name), Value::Brush(background), Value::RecordList(commands)) =
+        (row.field("name")?, row.field("background")?, row.field("commands")?)
+    else {
+        return None;
+    };
+    Some(xrack_runtime::CanvasSnapshotSource {
+        name: name.clone(), width: length("width")?, height: length("height")?,
+        resource_directory: match row.field("resource-directory") {
+            Some(Value::String(value)) => value.clone(),
+            _ => String::new(),
+        },
+        viewport_id: match row.field("viewport-id") {
+            Some(Value::String(value)) => value.clone(),
+            _ => String::new(),
+        },
+        content_width: length("content-width")?, content_height: length("content-height")?,
+        view_x: length("view-x")?, view_y: length("view-y")?, background: background.clone(),
+        border_radius: length("border-radius")?,
+        no_antialias: matches!(row.field("no-antialias"), Some(Value::Bool(true))),
+        commands: commands.model().clone(),
+    })
+}
+
+fn read_canvas_command(row: &RecordValue) -> Option<xrack_runtime::CanvasCommandData> {
+    macro_rules! field {
+        ($row:expr, $name:literal, $variant:ident) => {
+            match $row.field($name)? {
+                Value::$variant(value) => value.clone(),
+                _ => return None,
+            }
+        };
+    }
+    let tag = |name| {
+        let Value::Record(value) = row.field(name)? else {
+            return None;
+        };
+        usize::try_from(crate::host::enum_index(value)?).ok()
+    };
+    let paint = |name| {
+        let Value::Record(paint) = row.field(name)? else { return None };
+        let tag = field!(paint, "mode", Record);
+        let mode = usize::try_from(crate::host::enum_index(&tag)?).ok()?;
+        if mode == 0 { return Some(None); }
+        let source = match paint.field("source")? {
+            Value::Image(source) => source.clone(),
+            Value::ImageAsset(source) => match source.frame(0) {
+                xrack_runtime::ImageAsset::Embedded(image) => image,
+                xrack_runtime::ImageAsset::Loaded(image) => xrack_runtime::Image::Loaded(image),
+                xrack_runtime::ImageAsset::Animated(_) => return None,
+            },
+            _ => return None,
+        };
+        Some(Some(Box::new(xrack_runtime::CanvasPaintData {
+            mode, brush: field!(paint, "brush", Brush), source,
+            pixels: field!(paint, "pixels", TextureData2D),
+            hatch: usize::try_from(crate::host::enum_index(&field!(paint, "hatch", Record))?).ok()?,
+            x: field!(paint, "x", Length), y: field!(paint, "y", Length),
+            end_x: field!(paint, "end-x", Length), end_y: field!(paint, "end-y", Length),
+            inner_radius: field!(paint, "inner-radius", Length), outer_radius: field!(paint, "outer-radius", Length),
+            angle: field!(paint, "angle", Float),
+        })))
+    };
+    let clip = field!(row, "clip", Record);
+    let source = field!(row, "source-region", Record);
+    let sample = field!(row, "source-sample", Record);
+    let source_sample = if field!(sample, "enabled", Bool) {
+        Some([field!(sample, "x", Float), field!(sample, "y", Float),
+            field!(sample, "width", Float), field!(sample, "height", Float)])
+    } else {
+        None
+    };
+    let dashes = match row.field("dashes")? {
+        Value::IntList(values) => xrack_runtime::VecModel::from(values.clone()),
+        Value::IntModel(model) => model.clone(),
+        _ => return None,
+    };
+    let clip_paths = match row.field("clip-paths")? {
+        Value::StringList(values) => values.clone().into(),
+        Value::StringModel(model) => model.clone(),
+        _ => return None,
+    };
+    let Value::RecordList(dash_lengths) = row.field("dash-lengths")? else { return None };
+    let dash_lengths = dash_lengths.model().snapshot().iter().map(|dash| match dash.field("length")? {
+        Value::Length(length) => Some(length.0 as f32),
+        _ => None,
+    }).collect::<Option<Vec<_>>>()?;
+    Some(xrack_runtime::CanvasCommandData {
+        shape: tag("shape")?,
+        source_sample,
+        x: field!(row, "x", Length),
+        y: field!(row, "y", Length),
+        width: field!(row, "width", Length),
+        height: field!(row, "height", Length),
+        end_x: field!(row, "end-x", Length),
+        end_y: field!(row, "end-y", Length),
+        radius: field!(row, "radius", Length),
+        fill: field!(row, "fill", Brush),
+        fill_paint: paint("fill-paint")?,
+        stroke_paint: paint("stroke-paint")?,
+        stroke: field!(row, "stroke", Brush),
+        stroke_width: field!(row, "stroke-width", Length),
+        line_cap: tag("line-cap")?,
+        line_join: tag("line-join")?,
+        blend: tag("blend")?,
+        miter_limit: field!(row, "miter-limit", Float),
+        dashes,
+        dash_lengths,
+        dash_offset: field!(row, "dash-offset", Length),
+        even_odd: field!(row, "even-odd", Bool),
+        path: field!(row, "path", String),
+        text: field!(row, "text", String),
+        text_color: field!(row, "text-color", Color),
+        font_size: field!(row, "font-size", Length),
+        font_family: field!(row, "font-family", String),
+        font_weight: field!(row, "font-weight", Int),
+        font_italic: field!(row, "font-italic", Bool),
+        font_small_caps: matches!(row.field("font-small-caps"), Some(Value::Bool(true))),
+        font_oblique: matches!(row.field("font-oblique"), Some(Value::Bool(true))),
+        text_outline_color: field!(row, "text-outline-color", Color),
+        text_align: tag("text-align")?,
+        text_baseline: tag("text-baseline")?,
+        source: scene_value(row.field("source")?.clone()),
+        natural_image_size: field!(row, "natural-image-size", Bool),
+        pixel_data: field!(row, "pixel-data", TextureData2D),
+        pixel_region: field!(row, "pixel-region", Bool),
+        texture_input: field!(row, "texture-input", String),
+        source_region: [
+            field!(source, "x", Int),
+            field!(source, "y", Int),
+            field!(source, "width", Int),
+            field!(source, "height", Int),
+        ],
+        sampling: field!(row, "sampling", ImageRendering),
+        transform: field!(row, "transform", Transform2D),
+        opacity: field!(row, "opacity", Float),
+        clip_paths,
+        shadow_color: field!(row, "shadow-color", Color),
+        shadow_blur: field!(row, "shadow-blur", Length),
+        shadow_x: field!(row, "shadow-x", Length),
+        shadow_y: field!(row, "shadow-y", Length),
+        clip: field!(clip, "enabled", Bool).then_some([
+            field!(clip, "x", Length),
+            field!(clip, "y", Length),
+            field!(clip, "width", Length),
+            field!(clip, "height", Length),
+        ]),
+    })
+}
+
 pub(crate) type Globals = RefCell<BTreeMap<String, Instance>>;
 
 pub(crate) enum GlobalContext {
@@ -73,11 +227,11 @@ pub(crate) struct State {
     calendars: RefCell<BTreeMap<String, Rc<calendar::State>>>,
     pickers: RefCell<BTreeMap<String, Rc<picker::State>>>,
     locale: xrack_runtime::LocaleBinding,
-    incoming: BTreeMap<Member, BoundInput>,
+    incoming: BTreeMap<Member, Rc<BoundInput>>,
     children: OnceCell<BTreeMap<String, Instance>>,
-    values: BTreeMap<Member, Property<Value>>,
+    values: PropertyBindings,
     selectors: Vec<SelectorState>,
-    visual_cache: RefCell<BTreeMap<VisualSlot, Rc<Property<Value>>>>,
+    visual_cache: RefCell<VisualCache>,
     action_flags: RefCell<ActionFlagCache>,
     callbacks: BTreeMap<Member, CallbackSlot<CallbackBinding>>,
     callback_defaults: BTreeMap<Member, Property<Option<Value>>>,
@@ -88,10 +242,71 @@ pub(crate) struct State {
     media: RefCell<BTreeMap<String, Rc<xrack_runtime::MediaSlot>>>,
     table_columns: OnceCell<Property<xrack_runtime::TableColumnWindow>>,
     scene: Property<Rc<Node>>,
+    placed_scene: RefCell<Option<PlacedScene>>,
     pub(crate) error: Rc<Cell<Option<Error>>>,
     pub(crate) check_groups: RefCell<BTreeMap<String, Rc<Property<xrack_runtime::CheckState>>>>,
     pub(crate) radio_choices: RefCell<BTreeMap<String, Rc<Property<Option<(usize, usize)>>>>>,
     pub(crate) navigation_choices: RefCell<BTreeMap<String, Rc<Property<Option<usize>>>>>,
+}
+
+struct PlacedScene {
+    source: Weak<Node>,
+    node: Node,
+}
+
+struct CachedVisual {
+    property: Rc<Property<Value>>,
+    #[cfg(test)]
+    group: Option<VisualCacheGroup>,
+}
+
+enum VisualCache {
+    Component(Vec<Option<CachedVisual>>),
+    // Each row can use a small subset of the definition's global indexes.
+    Row(BTreeMap<usize, CachedVisual>),
+}
+
+impl VisualCache {
+    fn new(row: bool) -> Self {
+        if row {
+            Self::Row(BTreeMap::new())
+        } else {
+            Self::Component(Vec::new())
+        }
+    }
+
+    fn property(&mut self, slot: VisualSlot) -> Rc<Property<Value>> {
+        let create = || CachedVisual {
+            property: Rc::new(Property::default()),
+            #[cfg(test)]
+            group: slot.group,
+        };
+        let cached = match self {
+            Self::Component(slots) => {
+                if slot.index >= slots.len() {
+                    slots.resize_with(slot.index + 1, || None);
+                }
+                slots[slot.index].get_or_insert_with(create)
+            }
+            Self::Row(slots) => slots.entry(slot.index).or_insert_with(create),
+        };
+        cached.property.clone()
+    }
+
+    #[cfg(test)]
+    fn state(&self) -> BTreeMap<VisualCacheGroup, bool> {
+        let mut state = BTreeMap::new();
+        let record = |cached: &CachedVisual| {
+            if let Some(group) = cached.group {
+                state.insert(group, cached.property.is_dirty());
+            }
+        };
+        match self {
+            Self::Component(slots) => slots.iter().flatten().for_each(record),
+            Self::Row(slots) => slots.values().for_each(record),
+        }
+        state
+    }
 }
 
 #[derive(Default)]
@@ -131,6 +346,42 @@ impl<'a> LocatedTarget<'a, '_> {
         self.remaining
             .is_empty()
             .then_some((self.owner, self.element))
+    }
+}
+
+// A declaration, its local value, and any connected input stay together
+// for the lifetime of a mounted scope. Reads share the same property cell
+// with named writes and with the live inspector.
+struct PropertyBinding {
+    definition: Rc<PropertyDef>,
+    value: Property<Value>,
+    input: Option<Rc<BoundInput>>,
+    shadowed_by_control: bool,
+}
+
+struct PropertyBindings {
+    entries: Vec<(Member, PropertyBinding)>,
+    root_offset: usize,
+}
+
+impl PropertyBindings {
+    fn get(&self, member: &Member) -> Option<&PropertyBinding> {
+        self.get_named(&member.owner, &member.name)
+    }
+
+    fn get_named(&self, owner: &str, name: &str) -> Option<&PropertyBinding> {
+        let index = self
+            .entries
+            .binary_search_by(|(key, _)| {
+                (key.owner.as_str(), key.name.as_str()).cmp(&(owner, name))
+            })
+            .ok()?;
+        self.entries.get(index).map(|(_, binding)| binding)
+    }
+
+    fn root_at(&self, index: usize, member: &Member) -> Option<&PropertyBinding> {
+        let (key, binding) = self.entries.get(self.root_offset + index)?;
+        (key == member).then_some(binding)
     }
 }
 
@@ -248,6 +499,7 @@ impl Program {
         }
         let definition = self.definition(name)?;
         let initialize_once = self.initialize_once && stack.is_empty();
+        let visual_cache = VisualCache::new(row.is_some());
         let mut keys = BTreeSet::new();
         root.scope_keys(&mut keys);
         if row.is_none() {
@@ -271,7 +523,7 @@ impl Program {
                     endpoint.owner, endpoint.name
                 )));
             }
-            local.insert(endpoint, input.protect_binding());
+            local.insert(endpoint, Rc::new(input.protect_binding()));
         }
         let owner = row
             .as_ref()
@@ -305,6 +557,27 @@ impl Program {
             .map_or_else(TraceSlot::default, |owner| owner.trace.clone());
         let error = owner.map_or_else(Rc::default, |owner| owner.error.clone());
         let layout = viewport::Handles::new(definition, &keys);
+        let entries: Vec<_> = definition
+            .properties
+            .iter()
+            .filter(|(member, _)| keys.contains(member.owner.as_str()))
+            .map(|(member, definition)| {
+                (
+                    member.clone(),
+                    PropertyBinding {
+                        definition: Rc::clone(definition),
+                        value: Property::default(),
+                        input: local.get(member).cloned(),
+                        shadowed_by_control: controls.contains_key(member),
+                    },
+                )
+            })
+            .collect();
+        let root_offset = entries.partition_point(|(member, _)| member.owner.as_str() < "root");
+        let values = PropertyBindings {
+            entries,
+            root_offset,
+        };
         let instance = Instance(
             Rc::new(State {
                 #[cfg(all(feature = "live-reload", unix))]
@@ -401,19 +674,13 @@ impl Program {
                 locale,
                 incoming: local,
                 children: OnceCell::new(),
-                values: definition
-                    .properties
-                    .keys()
-                    .filter(|member| keys.contains(member.owner.as_str()))
-                    .cloned()
-                    .map(|member| (member, Property::default()))
-                    .collect(),
+                values,
                 selectors: definition
                     .selectors
                     .iter()
                     .map(|_| SelectorState::default())
                     .collect(),
-                visual_cache: RefCell::default(),
+                visual_cache: RefCell::new(visual_cache),
                 action_flags: RefCell::default(),
                 callbacks: definition
                     .callbacks
@@ -437,6 +704,7 @@ impl Program {
                 media: RefCell::default(),
                 table_columns: OnceCell::new(),
                 scene: Property::default(),
+                placed_scene: RefCell::default(),
                 check_groups: RefCell::default(),
                 radio_choices: RefCell::default(),
                 navigation_choices: RefCell::default(),
@@ -700,7 +968,7 @@ impl Instance {
 
     #[cfg(all(feature = "live-reload", unix))]
     pub(crate) fn cached_property(&self, member: &Member) -> Option<Value> {
-        self.0.values.get(member)?.cached_value()
+        self.0.values.get(member)?.value.cached_value()
     }
 
     pub(super) fn program(&self) -> &Program {
@@ -1516,6 +1784,7 @@ impl Instance {
         self.definition()
             .properties
             .get(member)
+            .map(Rc::as_ref)
             .ok_or_else(|| evaluation(format!("unknown property {}.{}", member.owner, member.name)))
     }
 
@@ -1544,12 +1813,12 @@ impl Instance {
         for input in self.0.incoming.values() {
             input.freeze_initial_result()?;
         }
-        for (member, slot) in &self.0.values {
-            let property = &self.definition().properties[member];
+        for (_, binding) in &self.0.values.entries {
+            let property = &binding.definition;
             if property.mode == PropertyMode::Once
                 && let PropertySource::Initial(initial) = &property.source
             {
-                slot.try_get_once(|| self.evaluate(initial, &[]))?;
+                binding.value.try_get_once(|| self.evaluate(initial, &[]))?;
             }
         }
         for child in self.children().values() {
@@ -1563,9 +1832,7 @@ impl Instance {
             return self.shared_global(name)?.read(&Member::root(&member.name));
         }
         if let Some(child) = self.children().get(&member.owner) {
-            let member = Member::root(&member.name);
-            child.require_public(&member, false)?;
-            return child.read(&member);
+            return child.read_child_property(&member.name);
         }
         if self.is_check_group(member) {
             return self.check_group_state(&member.owner).map(Value::CheckState);
@@ -1575,26 +1842,56 @@ impl Instance {
                 .control_value(element, &member.name)?
                 .map_or_else(|| self.default_control_value(element, &member.name), Ok);
         }
-        if !self.0.values.contains_key(member)
-            && let Some(owner) = self.row_owner()
-        {
-            return owner.read(member);
+        if let Some(binding) = self.0.values.get(member) {
+            self.read_property(binding)
+        } else if let Some(owner) = self.row_owner() {
+            owner.read(member)
+        } else {
+            Err(evaluation(format!("unknown property {}.{}", member.owner, member.name)))
         }
-        let property = self.property(member)?;
+    }
+
+    fn read_child_property(&self, name: &str) -> Result<Value> {
+        if self.0.row.is_none()
+            && name != "check-state"
+            && let Some(binding) = self.0.values.get_named("root", name)
+            && binding.definition.public
+            && !binding.shadowed_by_control
+            && self.children().get("root").is_none()
+        {
+            return self.read_property(binding);
+        }
+        let member = Member::root(name);
+        self.require_public(&member, false)?;
+        self.read(&member)
+    }
+
+    fn read_root_at(&self, member: &Member, index: usize) -> Result<Value> {
+        if self.0.row.is_none()
+            && let Some(binding) = self.0.values.root_at(index, member)
+            && !binding.shadowed_by_control
+            && self.children().get("root").is_none()
+        {
+            return self.read_property(binding);
+        }
+        self.read(member)
+    }
+
+    fn read_property(&self, binding: &PropertyBinding) -> Result<Value> {
+        let property = &binding.definition;
         let initial = match &property.source {
             PropertySource::Initial(initial) => initial,
             PropertySource::Alias(target) => return self.read(target),
         };
         let initial = || self.evaluate(initial, &[]);
         let local = || {
-            let slot = &self.0.values[member];
             if property.mode == PropertyMode::Once {
-                slot.try_get_once(initial)
+                binding.value.try_get_once(initial)
             } else {
-                slot.try_get(initial)
+                binding.value.try_get(initial)
             }
         };
-        if let Some(input) = self.0.incoming.get(member) {
+        if let Some(input) = &binding.input {
             input.get_result(local)
         } else {
             local()
@@ -1739,12 +2036,16 @@ impl Instance {
             self.set_control_value(element, &member.name, value)?;
             return Ok(());
         }
-        if !self.0.values.contains_key(member)
-            && let Some(owner) = self.row_owner()
-        {
-            return owner.write(member, value);
-        }
-        let property = self.property(member)?;
+        let Some(binding) = self.0.values.get(member) else {
+            if let Some(owner) = self.row_owner() {
+                return owner.write(member, value);
+            }
+            return Err(evaluation(format!(
+                "unknown property {}.{}",
+                member.owner, member.name
+            )));
+        };
+        let property = &binding.definition;
         if property.mode == PropertyMode::Formula {
             return Err(evaluation(format!("property {} is read-only", member.name)));
         }
@@ -1754,15 +2055,18 @@ impl Instance {
                 member.owner, member.name, property.ty
             )));
         }
+        if property.mode == PropertyMode::BoundInput {
+            return Ok(());
+        }
         if let PropertySource::Alias(target) = &property.source {
             return self.write(target, value);
         }
-        if let Some(input) = self.0.incoming.get(member) {
+        if let Some(input) = &binding.input {
             input.set_if_changed_by(Ok(value), |left, right| {
                 matches!((left, right), (Ok(left), Ok(right)) if left.same_property_value(right))
             });
         } else {
-            self.0.values[member].set_if_changed_by(value, Value::same_property_value);
+            binding.value.set_if_changed_by(value, Value::same_property_value);
         }
         Ok(())
     }
@@ -1784,12 +2088,16 @@ impl Instance {
             }
             return Ok(());
         }
-        if !self.0.values.contains_key(member)
-            && let Some(owner) = self.row_owner()
-        {
-            return owner.reset_member(member);
-        }
-        let property = self.property(member)?;
+        let Some(binding) = self.0.values.get(member) else {
+            if let Some(owner) = self.row_owner() {
+                return owner.reset_member(member);
+            }
+            return Err(evaluation(format!(
+                "unknown property {}.{}",
+                member.owner, member.name
+            )));
+        };
+        let property = &binding.definition;
         if property.mode == PropertyMode::Formula {
             return Err(evaluation(format!("property {} is read-only", member.name)));
         }
@@ -1799,13 +2107,16 @@ impl Instance {
                 member.name
             )));
         }
+        if property.mode == PropertyMode::BoundInput {
+            return Ok(());
+        }
         if let PropertySource::Alias(target) = &property.source {
             return self.reset_member(target);
         }
-        if let Some(input) = self.0.incoming.get(member) {
+        if let Some(input) = &binding.input {
             input.reset();
         } else {
-            self.0.values[member].reset();
+            binding.value.reset();
         }
         Ok(())
     }
@@ -2110,11 +2421,13 @@ impl Instance {
                         debugger.before(located, args, || {
                             self.0
                                 .values
+                                .entries
                                 .iter()
                                 .filter(|(member, _)| member.owner == "root")
                                 .take(128)
                                 .map(|(member, property)| {
                                     let value = property
+                                        .value
                                         .cached_value()
                                         .as_ref()
                                         .map_or_else(|| "<not cached>".into(), debugger::describe);
@@ -2420,15 +2733,21 @@ impl Instance {
     }
 
     fn borrow_text_argument(&self, expression: &Expr) -> Result<Option<Rc<Value>>> {
-        if let Expression::Read(member) = expression.as_ref()
-            && member.owner == "root"
-            && !self.0.incoming.contains_key(member)
-            && let Some(storage) = self.0.values.get(member)
-            && let property = self.property(member)?
-            && property.ty == ValueType::String
-            && let PropertySource::Initial(initial) = &property.source
+        let binding = match expression.as_ref() {
+            Expression::Read(member) if member.owner == "root" => self.0.values.get(member),
+            Expression::ReadRoot(member, index) => self
+                .0
+                .values
+                .root_at(*index, member)
+                .or_else(|| self.0.values.get(member)),
+            _ => None,
+        };
+        if let Some(binding) = binding
+            && binding.input.is_none()
+            && binding.definition.ty == ValueType::String
+            && let PropertySource::Initial(initial) = &binding.definition.source
         {
-            storage
+            binding.value
                 .try_get_shared(|| self.evaluate(initial, &[]))
                 .map(Some)
         } else {
@@ -2474,13 +2793,7 @@ impl Instance {
                 owner = parent;
             }
         }
-        let cache = owner
-            .0
-            .visual_cache
-            .borrow_mut()
-            .entry(slot)
-            .or_default()
-            .clone();
+        let cache = owner.0.visual_cache.borrow_mut().property(slot);
         if initial {
             cache.try_get_once(|| owner.evaluate(value, &[]))
         } else {
@@ -2490,15 +2803,7 @@ impl Instance {
 
     #[cfg(test)]
     pub(crate) fn visual_cache_state(&self) -> BTreeMap<VisualCacheGroup, bool> {
-        self.0
-            .visual_cache
-            .borrow()
-            .iter()
-            .filter_map(|(&slot, value)| match slot {
-                VisualSlot::Planned(group) => Some((group, value.is_dirty())),
-                VisualSlot::Operand(_) | VisualSlot::Initializer(_) => None,
-            })
-            .collect()
+        self.0.visual_cache.borrow().state()
     }
 
     pub(crate) fn evaluate(&self, expression: &Expr, args: &[Value]) -> Result<Value> {
@@ -2508,6 +2813,7 @@ impl Instance {
             CachedVisual(group, value) => self.cached_visual(*group, value, false),
             CachedInitializer(group, value) => self.cached_visual(*group, value, true),
             Read(member) => self.read(member),
+            ReadRoot(member, index) => self.read_root_at(member, *index),
             GeometryRead(target, metric) => self.geometry_read(target, *metric),
             ScenePreloadReady(target) => {
                 self.geometry_value(target, |handle| handle.preload_ready().into())
@@ -2922,6 +3228,71 @@ impl Instance {
                     Value::Int(count as i64)
                 })
             }
+            ModelSumPrefix {
+                model,
+                field,
+                end,
+                sign,
+            } => {
+                let (Value::RecordList(rows), Value::Int(end), Value::Int(sign)) = (
+                    self.evaluate(model, args)?,
+                    self.evaluate(end, args)?,
+                    self.evaluate(sign, args)?,
+                ) else {
+                    return Err(evaluation("invalid model sum arguments"));
+                };
+                Ok(Value::Float(rows.model().sum_prefix(end, sign, |row| {
+                    field.read(row, |rows, path| {
+                        rows.model()
+                            .sum_prefix(i64::MAX, sign, |item| model_number(item, path))
+                    })
+                })))
+            }
+            ModelNumericBound {
+                model,
+                field,
+                fallback,
+                upper,
+            } => {
+                let (Value::RecordList(rows), Value::Float(fallback), Value::Bool(upper)) = (
+                    self.evaluate(model, args)?,
+                    self.evaluate(fallback, args)?,
+                    self.evaluate(upper, args)?,
+                ) else {
+                    return Err(evaluation("invalid model bound arguments"));
+                };
+                let bound = rows.model().numeric_bound(upper, |row| {
+                    field.read(row, |rows, path| {
+                        rows.model()
+                            .numeric_bound(upper, |item| model_number(item, path))
+                    })
+                });
+                Ok(Value::Float(if bound.is_finite() {
+                    bound
+                } else {
+                    fallback
+                }))
+            }
+            ModelNearestIndex(model, field, target) => {
+                let (Value::RecordList(rows), Value::Float(target)) =
+                    (self.evaluate(model, args)?, self.evaluate(target, args)?)
+                else {
+                    return Err(evaluation("invalid model nearest index arguments"));
+                };
+                Ok(Value::Int(rows.model().nearest_index(target, |row| {
+                    field.read(row, |_, _| f64::NAN)
+                })))
+            }
+            ModelIndexOf(model, field, key) => {
+                let (Value::RecordList(rows), Value::String(key)) =
+                    (self.evaluate(model, args)?, self.evaluate(key, args)?)
+                else {
+                    return Err(evaluation("invalid model index arguments"));
+                };
+                Ok(Value::Int(rows.model().first_index(|row| {
+                    matches!(row.field_path(field), Some(Value::String(text)) if text == &key)
+                })))
+            }
             ModelAt(model, index, fallback) => {
                 let model = self.evaluate(model, args)?;
                 let Value::Int(index) = self.evaluate(index, args)? else {
@@ -3078,34 +3449,37 @@ impl Instance {
                 Ok(Value::String(catalog.translate(&self.0.locale, id, &args)))
             }
             Record { name, fields, base } => {
-                let mut fields = fields
+                let values = fields
                     .iter()
-                    .map(|(name, value)| Ok((name.clone(), self.evaluate(value, args)?)))
-                    .collect::<Result<BTreeMap<_, _>>>()?;
+                    .map(|(field, value)| Ok((field.as_str(), self.evaluate(value, args)?)))
+                    .collect::<Result<Vec<_>>>()?;
                 if let Some(base) = base {
                     let Value::Record(base) = self.evaluate(base, args)? else {
                         return Err(evaluation("record update requires a record base"));
                     };
-                    if fields.is_empty() {
-                        return Ok(Value::Record(base));
-                    }
-                    for (name, value) in base.fields() {
-                        fields
-                            .entry(name.to_owned())
-                            .or_insert_with(|| value.clone());
-                    }
+                    return Ok(Value::Record(base.with_overrides(values)));
                 }
-                Ok(Value::Record(RecordValue::new(name.clone(), fields)))
+                Ok(Value::Record(RecordValue::new(
+                    name.clone(),
+                    values
+                        .into_iter()
+                        .map(|(field, value)| (field.to_owned(), value))
+                        .collect(),
+                )))
             }
             RecordArray(name, items) => {
-                let rows = self
-                    .arguments(items, args)?
-                    .into_iter()
-                    .map(|row| match row {
-                        Value::Record(record) if record.name() == name.as_ref() => Ok(record),
-                        _ => Err(evaluation("invalid record list item")),
-                    })
-                    .collect::<Result<_>>()?;
+                let mut rows = Vec::with_capacity(items.len());
+                let mut invalid_row = false;
+                for item in items {
+                    match self.evaluate(item, args)? {
+                        Value::Record(row) if row.name() == name.as_ref() => rows.push(row),
+                        _ => invalid_row = true,
+                    }
+                }
+                // Evaluate later operands even if an earlier item has the wrong type.
+                if invalid_row {
+                    return Err(evaluation("invalid record list item"));
+                }
                 Ok(Value::RecordList(xrack_runtime::RecordList::new(
                     name.clone(),
                     rows,
@@ -3835,7 +4209,7 @@ impl Instance {
                 member.owner == "root" && property.public && property.writable
             })
             .filter_map(|(member, property)| {
-                let binding = self.0.values.get(member)?;
+                let binding = &self.0.values.get(member)?.value;
                 let value = binding.explicit_value().or_else(|| {
                     // Model commands mutate the owned list without overriding its property.
                     // An edited literal is state. Computed lists and aliases retain their bindings.
@@ -4131,6 +4505,7 @@ impl Instance {
             }
             return Ok(Node::hidden());
         }
+        let mut placement_cache = None;
         let mut node = match element.visual {
             Visual::Builtin(kind) => {
                 let (kind, application_window) = xrack_resources::visual::scene_element(kind);
@@ -4140,7 +4515,24 @@ impl Instance {
             }
             Visual::Instance { .. } => {
                 let child = &self.children()[&element.key];
-                let mut node = child.render_scene()?.as_ref().clone();
+                // Observe the child's scene even when its placement can be reused.
+                let source = child.render_scene()?;
+                if element.fixed_instance_placement
+                    && include_children
+                    && deferred_selection.is_none()
+                    && self.0.row.is_none()
+                {
+                    let cache = &child.0.placed_scene;
+                    if let Some(placed) = cache
+                        .borrow()
+                        .as_ref()
+                        .filter(|placed| placed.source.as_ptr() == Rc::as_ptr(&source))
+                    {
+                        return Ok(placed.node.clone());
+                    }
+                    placement_cache = Some((cache, Rc::downgrade(&source)));
+                }
+                let mut node = source.as_ref().clone();
                 if element
                     .repeat
                     .as_ref()
@@ -4151,7 +4543,19 @@ impl Instance {
                 node
             }
         };
-        node.set_owned_id((!element.id.is_empty()).then(|| element.id.clone()));
+        if !element.id.is_empty() || node.element_id().is_some() {
+            node.set_owned_id((!element.id.is_empty()).then(|| element.id.clone()));
+        }
+        if (node.kind.is_spatial() || node.kind == ItemKind::SceneView3D)
+            && let Some((file, line, column)) = &element.spatial_editor_source
+        {
+            node.properties
+                .insert("__xr-editor-file", Value::from(file.as_ref().to_owned()));
+            node.properties
+                .insert("__xr-editor-line", Value::Int(*line as i64));
+            node.properties
+                .insert("__xr-editor-column", Value::Int(*column as i64));
+        }
         if self.0.row.as_ref().is_none_or(|row| row.mounted) {
             node.set_item_mount(self.0.binding_lifetime.item_mounts(), &element.key);
         }
@@ -4225,7 +4629,29 @@ impl Instance {
             .map(|action| self.present_action(action, &mut node))
             .transpose()?;
         let mut follow_authored_model = false;
+        let mut canvas_commands = None;
+        let mut canvas_request_commands = None;
+        let mut canvas_request_sources = None;
+        let mut canvas_image_requests = None;
+        if let Some(literals) = &element.literal_properties {
+            if node.properties.is_empty() {
+                node.properties.clone_from(&literals.values);
+            } else {
+                node.properties.extend(
+                    literals
+                        .values
+                        .iter()
+                        .map(|(&name, value)| (name, value.clone())),
+                );
+            }
+            for &name in &literals.paint_only {
+                node.mark_paint_only(name);
+            }
+        }
         for binding in &element.bindings {
+            if binding.prepared_literal {
+                continue;
+            }
             let name = binding.name;
             if xrack_syntax::builtins::item_text_submission_rule(node.kind, name)
                 || element.state_bindings.contains_key(name)
@@ -4241,13 +4667,62 @@ impl Instance {
             }
             xrack_runtime::update_profile::visual_binding(&element.id, name);
             let value = self.evaluate(&binding.expression, &[])?;
-            if is_instance {
+            if matches!(name, "canvas-commands" | "canvas-request-commands"
+                | "canvas-request-sources" | "canvas-image-requests") {
+                let Value::RecordList(commands) = value else {
+                    return Err(evaluation("expected Canvas command model"));
+                };
+                match name {
+                    "canvas-commands" => canvas_commands = Some(commands),
+                    "canvas-request-commands" => canvas_request_commands = Some(commands),
+                    "canvas-request-sources" => canvas_request_sources = Some(commands),
+                    _ => canvas_image_requests = Some(commands),
+                }
+            } else if is_instance {
                 node.set_instance_layout_property(name, scene_value(value));
             } else if node.kind == ItemKind::ComboBox && name == "model" {
                 let Value::StringModel(model) = value else {
                     return Err(evaluation("expected a string ComboBox model"));
                 };
                 node.set_string_combo_model(model);
+            } else if node.kind == ItemKind::Model3D && name == "geometry" {
+                let Value::Record(record) = value else {
+                    return Err(evaluation("expected Model3D geometry record"));
+                };
+                let fonts = self.program().fonts.as_ref().map_or(
+                    xrack_runtime::scene3d::SceneTextFonts::System,
+                    xrack_runtime::scene3d::SceneTextFonts::Loaded,
+                );
+                let geometry = xrack_runtime::scene3d::record_scene_geometry(
+                    &record, &xrack_runtime::scene3d::SceneMeshInputs::default(), true, fonts,
+                ).and_then(xrack_runtime::scene3d::SceneGeometryInput::into_spatial);
+                node.properties.insert(name, Value::SpatialGeometry(geometry));
+            } else if node.kind == ItemKind::Model3D
+                && matches!(name, "material" | "material-slots")
+            {
+                let Value::Record(record) = value else {
+                    return Err(evaluation("expected Model3D material record"));
+                };
+                let assets = &self.program().scene_assets;
+                let textures = |key: &str| assets.textures.get(key).cloned();
+                let shaders = |key: &str| assets.material_shaders.get(key).cloned();
+                let probes = |key: &str| assets.environments.get(key).cloned();
+                let style = if name == "material" {
+                    Value::SpatialMaterial(
+                        xrack_runtime::scene3d::SceneMaterial::from_record(
+                            &record, &textures, &shaders, &probes,
+                        )
+                        .map(Arc::new),
+                    )
+                } else {
+                    Value::SpatialMaterialSlots(
+                        xrack_runtime::scene3d::SceneMaterialBinding::palette_from_record(
+                            &record, &textures, &shaders, &probes,
+                        )
+                        .into(),
+                    )
+                };
+                node.properties.insert(name, style);
             } else if node.kind == ItemKind::SceneView3D && name == "model" {
                 let model = match value {
                     Value::RecordList(model) => {
@@ -4469,9 +4944,6 @@ impl Instance {
                 node.set_loaded_vector_path(path.clone());
             }
         }
-        if node.kind == ItemKind::SceneView3D {
-            node.prepare_scene_view(follow_authored_model);
-        }
         for (&name, field) in &element.row_links {
             let value = self
                 .read_row_field(field)?
@@ -4565,18 +5037,67 @@ impl Instance {
             );
         }
         if is_instance {
+            if let Some((cache, source)) = placement_cache {
+                *cache.borrow_mut() = Some(PlacedScene {
+                    source,
+                    node: node.clone(),
+                });
+            }
             return Ok(node);
         }
         if let Some(enabled) = action_enabled {
             let enabled = enabled && node.boolean("enabled", true);
             node.properties.insert("enabled", enabled.into());
         }
-        let has_window_registrations = element.media_source_file.is_some()
+        let canvas_notifications = element.handlers.contains_key("canvas-frame-result");
+        let has_window_registrations = canvas_notifications || element.media_source_file.is_some()
             || matches!(element.visual, Visual::Builtin(ItemKind::AnimatedImage))
             || !element.sound_effects.is_empty()
             || !element.timers.is_empty()
             || !element.native_dialogs.is_empty();
         let mut registrations = xrack_runtime::WindowRegistrations::default();
+        if canvas_notifications {
+            let state = Rc::downgrade(&self.0);
+            let key = element.key.clone();
+            registrations.canvas = xrack_runtime::CanvasFrameRegistration::new(&node, move |result| {
+                let Some(state) = state.upgrade() else { return false; };
+                let owner = Instance(state, None);
+                let Some(handler) = owner.definition().root.find_key(&key)
+                    .and_then(|element| element.handlers.get("canvas-frame-result")) else { return false; };
+                let args = [result.id.into(), result.pixels.into(), result.data_url.into(), result.width.into(), result.error.into(), result.image.into()];
+                owner.handle_result(owner.execute(handler, &args, None).map(|_| true))
+            });
+            if let Some(canvas) = &mut registrations.canvas
+                && let Some(requests) = canvas_image_requests
+            {
+                for row in requests.model().snapshot() {
+                    let (Some(Value::Int(id)), Some(Value::String(source)),
+                        Some(Value::Int(width)), Some(Value::Int(height))) =
+                        (row.field("id"), row.field("source"), row.field("width"), row.field("height"))
+                    else {
+                        return Err(evaluation("invalid Canvas image request"));
+                    };
+                    canvas.add_image_request(xrack_runtime::CanvasImageRequest {
+                        id: *id, source: source.clone(), size: [*width, *height],
+                    });
+                }
+            }
+            if xrack_runtime::CanvasFrameRegistration::needs_drawing(&node)
+                && let Some(canvas) = &mut registrations.canvas
+                && let Some(commands) = canvas_request_commands
+            {
+                canvas.set_drawing(&node, commands.model(), read_canvas_command);
+            }
+            if xrack_runtime::CanvasFrameRegistration::needs_drawing(&node)
+                && let Some(canvas) = &mut registrations.canvas
+                && let Some(sources) = canvas_request_sources
+            {
+                for row in sources.model().snapshot() {
+                    let source = read_canvas_source(&row).ok_or_else(|| evaluation("invalid Canvas snapshot source"))?;
+                    canvas.add_source(source, read_canvas_command);
+                }
+            }
+        }
         if let Some(file) = &element.media_source_file {
             registrations.media = Some(self.media_slot(&element.key).populate(&mut node, file));
         }
@@ -4738,6 +5259,21 @@ impl Instance {
         } else if matches!(element.visual, Visual::Builtin(ItemKind::RangeSlider)) {
             node.add_range_thumbs();
         }
+        if node.kind == ItemKind::SceneView3D {
+            let assets = &self.program().scene_assets;
+            node.apply_scene_environment_settings(
+                |key| assets.environments.get(key).cloned(),
+                |key| assets.textures.get(key).cloned(),
+            );
+            node.prepare_spatial_children(
+                |key| assets.meshes.get(key).cloned(),
+                (
+                    |key| assets.environments.get(key).cloned(),
+                    |key| assets.textures.get(key).cloned(),
+                ),
+            );
+            node.prepare_scene_view(follow_authored_model);
+        }
         if let Some(split) = &element.split {
             self.populate_split(element, split, &mut node)?;
         }
@@ -4745,6 +5281,9 @@ impl Instance {
             && node.is_visible()
         {
             self.populate_calendar_cells(element, template, &mut node)?;
+        }
+        if include_children && let Some(commands) = canvas_commands {
+            xrack_runtime::append_canvas_commands(&mut node, commands.model(), read_canvas_command);
         }
         if include_plan {
             if let Some(grid) = &element.grid_plan {
@@ -7614,7 +8153,7 @@ pub(crate) fn host_value(value: Value) -> Value {
     }
 }
 
-fn scene_value(value: Value) -> Value {
+pub(super) fn scene_value(value: Value) -> Value {
     match value {
         Value::Brush(brush) => Value::from(brush),
         value => host_value(value),
@@ -8610,6 +9149,9 @@ fn geometry_function(
         (RepeatRows3D, [Value::SceneObjects(fragment), Value::RecordList(rows)]) => {
             Value::SceneObjects(program.scene_projections.repeat_record_rows(fragment, rows))
         }
+        (GridIndices3D, [Value::Int(columns), Value::Int(count)]) => {
+            Value::IntModel(xrack_runtime::scene3d::grid_indices(*columns, *count))
+        }
         (Prepare3D, [Value::RecordList(records)]) => {
             Value::SceneObjects(program.prepare_scene_variant(
                 records,
@@ -8650,6 +9192,105 @@ fn geometry_function(
         (QuaternionSample, [Value::RotationTrack3D(track), Value::Float(time)]) => {
             track.sample(*time).into()
         }
+        (PathContains, [Value::String(path), Value::Point2D(point), Value::Bool(rule)]) => {
+            xrack_runtime::canvas_path_contains(path, *point, *rule).into()
+        }
+        (
+            kind @ (CanvasReadPixels | CanvasReadViewportPixels),
+            [Value::Record(drawing), Value::RecordList(sources), Value::Int(x), Value::Int(y),
+                Value::Int(width), Value::Int(height), extra @ ..],
+        ) => {
+            let drawing = read_canvas_source(drawing).ok_or_else(|| evaluation("invalid Canvas pixel source"))?;
+            let sources = sources.model().snapshot().iter().map(read_canvas_source)
+                .collect::<Option<Vec<_>>>().ok_or_else(|| evaluation("invalid Canvas pixel source model"))?;
+            let region = [*x, *y, *width, *height];
+            match (kind, extra) {
+                (CanvasReadPixels, [Value::Bool(content)]) => xrack_runtime::canvas_read_pixels(
+                    drawing, sources, region, *content, read_canvas_command,
+                ),
+                (CanvasReadViewportPixels, []) => xrack_runtime::canvas_read_viewport_pixels(
+                    drawing, sources, region, read_canvas_command,
+                ),
+                _ => return Err(evaluation("invalid Canvas pixel coordinates")),
+            }.into()
+        }
+        (kind @ (CanvasDataUrl | CanvasSave),
+            [Value::Record(drawing), Value::RecordList(sources), Value::String(destination), extra @ ..],
+        ) => {
+            let drawing = read_canvas_source(drawing)
+                .ok_or_else(|| evaluation("invalid Canvas export source"))?;
+            let sources = sources.model().snapshot().iter().map(read_canvas_source)
+                .collect::<Option<Vec<_>>>().ok_or_else(|| evaluation("invalid Canvas export source model"))?;
+            let target = match (kind, extra) {
+                (CanvasDataUrl, []) => xrack_runtime::CanvasExportTarget::DataUrl(destination),
+                (CanvasSave, [Value::Int(width), Value::Int(height)]) => xrack_runtime::CanvasExportTarget::File {
+                    path: destination, size: [*width, *height],
+                },
+                _ => return Err(evaluation("invalid Canvas export arguments")),
+            };
+            let result = xrack_runtime::canvas_export(drawing, sources, target, read_canvas_command);
+            if kind == CanvasSave {
+                result.is_some().into()
+            } else {
+                result.unwrap_or_else(|| "data:,".into()).into()
+            }
+        }
+        (CanvasGradientEmpty, []) => Brush::canvas_gradient().into(),
+        (CanvasGradientStop, [Value::Brush(gradient), Value::Float(offset), Value::Color(color)]) => {
+            gradient.clone().with_canvas_stop(*offset, *color).into()
+        }
+        (Matrix2D, [Value::Float(a), Value::Float(b), Value::Float(c), Value::Float(d),
+            Value::Length(x), Value::Length(y)]) => {
+            xrack_runtime::Transform2D::from_coefficients([*a, *b, *c, *d, x.0, y.0]).into()
+        }
+        (TextureTransparent, [Value::Int(width), Value::Int(height)]) => {
+            xrack_runtime::TextureData2D::transparent(*width, *height).into()
+        }
+        (CanvasPutImageRegion, [Value::TextureData2D(pixels), Value::Float(x), Value::Float(y),
+            Value::Float(width), Value::Float(height)]) => {
+            xrack_runtime::canvas_put_image_region(pixels, [*x, *y, *width, *height]).into()
+        }
+        (CanvasImageUrl, [Value::String(directory), Value::String(source)]) => {
+            xrack_runtime::canvas_image_url(directory, source).into()
+        }
+        (CanvasFrameHandle, []) => xrack_runtime::canvas_next_frame_handle().into(),
+        (CanvasFrameTimestamp, []) => xrack_runtime::canvas_frame_timestamp_millis().into(),
+        (CanvasImageData, [Value::Image(image)]) => {
+            xrack_runtime::canvas_image_data(image.clone().into()).into()
+        }
+        (CanvasImageData, [Value::ImageAsset(image)]) => {
+            xrack_runtime::canvas_image_data(image.clone()).into()
+        }
+        (CanvasTextWidth, [Value::String(text), Value::Font(font)]) => {
+            xrack_runtime::canvas_text_width(text, font).into()
+        }
+        (CanvasTextWidth, [Value::String(text), Value::Font(font), Value::Bool(small_caps)]) => {
+            xrack_runtime::canvas_text_width_with_small_caps(text, font, *small_caps).into()
+        }
+        (CanvasTextWidth, [Value::String(text), Value::Font(font), Value::Bool(small_caps), Value::Bool(oblique)]) => {
+            xrack_runtime::canvas_text_width_styled(text, font, *small_caps, *oblique).into()
+        }
+        (CanvasTextOutline, [Value::String(text), Value::Font(font)]) => {
+            xrack_runtime::canvas_text_outline(text, font).into()
+        }
+        (CanvasTextOutline, [Value::String(text), Value::Font(font), Value::Bool(small_caps)]) => {
+            xrack_runtime::canvas_text_outline_with_small_caps(text, font, *small_caps).into()
+        }
+        (CanvasTextOutline, [Value::String(text), Value::Font(font), Value::Bool(small_caps), Value::Bool(oblique)]) => {
+            xrack_runtime::canvas_text_outline_styled(text, font, *small_caps, *oblique).into()
+        }
+        (PathTransform, [Value::String(path), Value::Transform2D(transform)]) => {
+            xrack_runtime::canvas_transform_path(path, *transform).into()
+        }
+        (PathArc, [Value::Point2D(center), Value::Length(radius), Value::Float(start), Value::Float(end), Value::Bool(clockwise), Value::Bool(join)]) => {
+            xrack_runtime::canvas_arc(*center, *radius, *start, *end, *clockwise, *join).into()
+        }
+        (PathTangentArc, [Value::Point2D(current), Value::Point2D(corner), Value::Point2D(next), Value::Length(radius)]) => {
+            xrack_runtime::canvas_tangent_arc(*current, *corner, *next, *radius).into()
+        }
+        (PathLastPoint, [Value::String(path)]) => xrack_runtime::canvas_path_last_point(path).into(),
+        (TextureRgbaBytes, [Value::TextureData2D(data)]) => Value::IntModel(data.rgba_bytes()),
+        (TexturePixel, [Value::TextureData2D(data), Value::Int(x), Value::Int(y)]) => data.pixel(*x, *y).into(),
         (
             TextureRgba8,
             [
@@ -8711,6 +9352,8 @@ fn geometry_function(
         (MapPoint, [Value::Transform2D(transform), Value::Point2D(point)]) => {
             transform.map_point(*point).into()
         }
+        (Inverse2D, [Value::Transform2D(transform)]) => transform.inverse().unwrap_or_default().into(),
+        (IsInvertible2D, [Value::Transform2D(transform)]) => transform.inverse().is_some().into(),
         (MapVector, [Value::Transform2D(transform), Value::Vector2D(vector)]) => {
             transform.map_vector(*vector).into()
         }

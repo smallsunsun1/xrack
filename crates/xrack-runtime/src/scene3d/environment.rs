@@ -355,6 +355,11 @@ impl ReflectionProbe {
     }
 
     #[doc(hidden)]
+    pub(super) fn with_spatial_index(mut self, index: usize) -> Self {
+        self.index = index;
+        self
+    }
+
     pub fn index(&self) -> usize {
         self.index
     }

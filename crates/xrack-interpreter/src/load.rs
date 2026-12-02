@@ -308,6 +308,64 @@ fn value_kind(op: Op<'_>, value: ValueRef<'_>) -> Result<ValueType> {
     kind(op, &value_type(op, value)?)
 }
 
+fn prepare_literal_properties(
+    visual: &Visual,
+    bindings: &mut [Binding],
+) -> Option<Box<LiteralProperties>> {
+    let Visual::Builtin(
+        ItemKind::Window
+        | ItemKind::ApplicationWindow
+        | ItemKind::Rectangle
+        | ItemKind::Text
+        | ItemKind::Label
+        | ItemKind::HorizontalLayout
+        | ItemKind::VerticalLayout,
+    ) = visual
+    else {
+        return None;
+    };
+    let values: BTreeMap<_, _> = bindings
+        .iter()
+        .enumerate()
+        .filter_map(|(index, binding)| {
+            if binding.vector_path.is_some()
+                || !matches!(
+                    binding.name,
+                    "x" | "y" | "z" | "width" | "height" | "min-width" | "max-width"
+                        | "min-height" | "max-height" | "background" | "border-color"
+                        | "border-width" | "border-radius" | "opacity" | "clip" | "visible"
+                        | "color" | "text" | "font-size" | "font-family" | "font-weight"
+                        | "horizontal-alignment" | "vertical-alignment" | "wrap" | "spacing"
+                )
+                || bindings.iter().enumerate().any(|(other, candidate)| {
+                    other != index && candidate.name == binding.name
+                })
+            {
+                return None;
+            }
+            let value = binding.expression.fixed_literal()?;
+            Some((binding.name, crate::evaluate::scene_value(value.clone())))
+        })
+        .collect();
+    if values.len() < 2 {
+        return None;
+    }
+    // Keep the original bindings available for property reads and inspection.
+    let mut paint_only = Vec::new();
+    for binding in bindings {
+        if values.contains_key(binding.name) {
+            binding.prepared_literal = true;
+            if binding.paint_only {
+                paint_only.push(binding.name);
+            }
+        }
+    }
+    Some(Box::new(LiteralProperties {
+        values,
+        paint_only: paint_only.into_boxed_slice(),
+    }))
+}
+
 fn literal(op: Op<'_>, ty: &Type, spelling: &str) -> Result<Value> {
     xrack_resources::literal::decode(ty, spelling)
         .map(xrack_resources::literal::Literal::into_value)
@@ -358,6 +416,7 @@ struct Loader<'m> {
     debugger: Option<Rc<debugger::Debugger>>,
     local_source_names: HashMap<String, String>,
     properties: BTreeMap<Member, PropertyDef>,
+    root_reads: BTreeMap<String, usize>,
     callbacks: BTreeMap<Member, Function>,
     expressions: HashMap<(ValueRef<'m>, bool), Expr>,
     hoist_visual_subexpressions: bool,
@@ -408,10 +467,20 @@ impl<'m> Loader<'m> {
             .find(|child| child.name() == "xr.element")
             .map(|root| VisualBindings::new(root, use_visual_plan))
             .unwrap_or_default();
+        let root_reads = op
+            .children()
+            .filter(|child| child.name() == "xr.property")
+            .filter_map(|child| child.attribute("name"))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .enumerate()
+            .map(|(index, name)| (name.to_owned(), index))
+            .collect();
         let mut loader = Self {
             debugger,
             use_visual_plan,
             visual_bindings,
+            root_reads,
             analysis: ComponentAnalysis::from_component(
                 op,
                 &aliases.properties,
@@ -456,7 +525,11 @@ impl<'m> Loader<'m> {
         Ok(Definition {
             #[cfg(all(feature = "live-reload", unix))]
             source: crate::live_inspect::Source::from_operation(op),
-            properties: loader.properties,
+            properties: loader
+                .properties
+                .into_iter()
+                .map(|(member, property)| (member, Rc::new(property)))
+                .collect(),
             callbacks: loader.callbacks,
             callback_defaults: loader
                 .analysis
@@ -505,6 +578,7 @@ impl<'m> Loader<'m> {
             Some("stored") => PropertyMode::Stored,
             Some("formula") => PropertyMode::Formula,
             Some("once") => PropertyMode::Once,
+            Some("bound-input") => PropertyMode::BoundInput,
             _ => PropertyMode::Stored,
         };
         let property = PropertyDef {
@@ -516,7 +590,8 @@ impl<'m> Loader<'m> {
             ty: value_kind(op, input)?,
             source,
             public: owner == "root" && visibility != "private",
-            writable: mode != PropertyMode::Formula && matches!(visibility, "in" | "in-out"),
+            writable: !matches!(mode, PropertyMode::Formula | PropertyMode::BoundInput)
+                && matches!(visibility, "in" | "in-out"),
         };
         self.properties.insert(Member::new(owner, name), property);
         Ok(())
@@ -1458,6 +1533,7 @@ impl<'m> Loader<'m> {
                     bindings.push(Binding {
                         name,
                         expression,
+                        prepared_literal: false,
                         paint_only: self.use_visual_plan
                             && matches!(
                                 child.attribute("xr.update_effect"),
@@ -1556,9 +1632,37 @@ impl<'m> Loader<'m> {
             .transpose()
             .map_err(|error| invalid(op, error))?
             .unwrap_or_default();
-        let controls = controlled_properties(op)
+        let controls: Box<[Control]> = controlled_properties(op)
             .map(|(name, ty)| load_control(op, name, ty))
             .collect::<Result<_>>()?;
+        // Only literal placement is independent of the parent's input context.
+        let fixed_instance_placement = is_instance
+            && repeat.is_none()
+            && scroll_target.is_none()
+            && initial_focus.is_none()
+            && action.is_none()
+            && render_selector.is_none()
+            && record_combo.is_none()
+            && combo_option.is_none()
+            && row_links.is_empty()
+            && state_bindings.is_empty()
+            && state_timings.is_empty()
+            && animations.is_empty()
+            && controls.is_empty()
+            && bindings.iter().all(|binding| {
+                matches!(
+                    binding.name,
+                    "x" | "y" | "width" | "height" | "z" | "visible" | "opacity"
+                ) && binding.expression.fixed_literal().is_some()
+            });
+        let static_subtree =
+            self.use_visual_plan && op.attribute("xr.static_subtree") == Some("true");
+        let literal_properties =
+            if state_bindings.is_empty() && controls.is_empty() && !static_subtree {
+                prepare_literal_properties(&visual, &mut bindings)
+            } else {
+                None
+            };
         let has_scene_loaders = !scene_loaders.is_empty()
             || children.iter().any(|child| {
                 child.repeat.is_none()
@@ -1569,6 +1673,16 @@ impl<'m> Loader<'m> {
             key: key.into(),
             #[cfg(all(feature = "live-reload", unix))]
             source: crate::live_inspect::Source::from_operation(op),
+            spatial_editor_source: op
+                .source_file()
+                .filter(|file| {
+                    let path = std::path::Path::new(file);
+                    path.is_absolute() && path.extension().is_some_and(|ext| ext == "xr")
+                })
+                .map(|file| {
+                    let span = op.span();
+                    (Arc::from(file), span.line, span.column)
+                }),
             media_source_file: matches!(
                 visual,
                 Visual::Builtin(
@@ -1606,14 +1720,14 @@ impl<'m> Loader<'m> {
             visual,
             grid_plan: scene_plan.grid.map(Arc::from),
             paint_plan: scene_plan.paint_order.map(Arc::from),
-            static_subtree: (self.use_visual_plan
-                && op.attribute("xr.static_subtree") == Some("true"))
-            .then(|| {
+            static_subtree: static_subtree.then(|| {
                 static_cache(
                     op.integer_attribute("xr.static_subtree_group"),
                     &self.assets.subtrees,
                 )
             }),
+            fixed_instance_placement,
+            literal_properties,
             static_hidden,
             bindings,
             read_only_bindings,
@@ -1822,7 +1936,7 @@ impl<'m> Loader<'m> {
             let expression = self.expression(value, parameters);
             self.hoist_visual_subexpressions = true;
             let expression = Rc::new(Expression::CachedVisual(
-                VisualSlot::Planned(group),
+                self.visual_bindings.planned_slot(group),
                 expression?,
             ));
             self.expressions.insert(key, expression.clone());
@@ -1838,7 +1952,17 @@ impl<'m> Loader<'m> {
         let spelling = || attribute(op, "value");
         let expression = match op.name() {
             "xr.literal" => Expression::Literal(literal(op, &ty, spelling()?)?),
-            "xr.read" => Expression::Read(member(op, "value")?),
+            "xr.read" => {
+                let member = member(op, "value")?;
+                if member.owner == "root"
+                    && member.name != "check-state"
+                    && let Some(&index) = self.root_reads.get(&member.name)
+                {
+                    Expression::ReadRoot(member, index)
+                } else {
+                    Expression::Read(member)
+                }
+            }
             "xr.scene_view_query" => {
                 let target = attribute(op, "owner")?.to_owned();
                 self.geometry_targets.insert(target.clone());
@@ -2344,10 +2468,41 @@ impl<'m> Loader<'m> {
             "xr.model_at" => {
                 Expression::ModelAt(argument(self, 0)?, argument(self, 1)?, argument(self, 2)?)
             }
+            "xr.model_sum_prefix" => Expression::ModelSumPrefix {
+                model: argument(self, 0)?,
+                field: ModelNumberField::parse(spelling()?),
+                end: argument(self, 1)?,
+                sign: argument(self, 2)?,
+            },
+            "xr.model_numeric_bound" => Expression::ModelNumericBound {
+                model: argument(self, 0)?,
+                field: ModelNumberField::parse(spelling()?),
+                fallback: argument(self, 1)?,
+                upper: argument(self, 2)?,
+            },
+            "xr.model_nearest_index" => Expression::ModelNearestIndex(
+                argument(self, 0)?,
+                ModelNumberField::parse(spelling()?),
+                argument(self, 1)?,
+            ),
+            "xr.model_index_of" => Expression::ModelIndexOf(
+                argument(self, 0)?,
+                spelling()?.split('.').map(str::to_owned).collect(),
+                argument(self, 1)?,
+            ),
             "xr.color_function" => {
                 let kind = ColorFunction::parse(spelling()?)
                     .ok_or_else(|| invalid(op, "unknown color function"))?;
                 Expression::ColorFunction(kind, arguments(self)?)
+            }
+            "xr.source_directory" => {
+                let (source, absolute, web) = xrack_resources::visual::canvas_source_paths(op, &self.assets.entry_file);
+                let directory = if cfg!(all(target_arch = "wasm32", target_os = "unknown")) {
+                    web
+                } else {
+                    xrack_runtime::canvas_source_directory(&source, &absolute)
+                };
+                Expression::Literal(Value::String(directory))
             }
             "xr.locale" => Expression::Locale,
             "xr.format_number" => Expression::FormatNumber(argument(self, 0)?, argument(self, 1)?),
@@ -2731,6 +2886,7 @@ fn static_name(value: &str, names: &'static [&'static str]) -> Option<&'static s
 fn property_name(op: Op<'_>) -> Result<&'static str> {
     let name = attribute(op, "name")?;
     static_name(name, PROPERTIES)
+        .or_else(|| static_name(name, xrack_syntax::builtins::SPATIAL_PROPERTY_NAMES))
         .or_else(|| {
             xrack_syntax::builtins::MESH_LOADER_INPUTS
                 .iter()
@@ -2741,6 +2897,55 @@ fn property_name(op: Op<'_>) -> Result<&'static str> {
 }
 
 const PROPERTIES: &[&str] = &[
+    "canvas-commands",
+    "canvas-viewport-w",
+    "canvas-viewport-h",
+    "canvas-view-w",
+    "canvas-view-h",
+    "canvas-content-w",
+    "canvas-content-h",
+    "canvas-offset-x",
+    "canvas-offset-y",
+    "canvas-tile-size",
+    "canvas-tile-width",
+    "canvas-tile-height",
+    "canvas-threaded",
+    "canvas-cooperative",
+    "canvas-context-idle",
+    "canvas-paint-serial",
+    "canvas-no-antialias",
+    "canvas-smooth",
+    "canvas-image-requests",
+    "canvas-resource-directory",
+    "canvas-request-id",
+    "canvas-request-kind",
+    "canvas-request-x",
+    "canvas-request-y",
+    "canvas-request-w",
+    "canvas-request-h",
+    "canvas-request-text",
+    "canvas-request-font",
+    "canvas-request-small-caps",
+    "canvas-request-oblique",
+    "canvas-request-scale",
+    "canvas-request-exact-size",
+    "canvas-request-window-scale",
+    "canvas-request-output-w",
+    "canvas-request-output-h",
+    "canvas-request-commands",
+    "canvas-request-sources",
+    "canvas-request-content-w",
+    "canvas-request-content-h",
+    "canvas-request-background",
+    "canvas-request-radius",
+    "canvas-request-no-antialias",
+    "__column-rank",
+    "fill-even-odd",
+    "stroke-line-cap",
+    "stroke-line-join",
+    "stroke-dashes",
+    "stroke-dash-offset",
+    "stroke-miter-limit",
     "anchor-fill",
     "anchor-center-in",
     "implementation",
@@ -2782,6 +2987,7 @@ const PROPERTIES: &[&str] = &[
     "repeat",
     "running",
     "triggered-on-start",
+    "canvas-offscreen",
     "delay",
     "timeout",
     "tooltip",
@@ -3039,6 +3245,9 @@ const PROPERTIES: &[&str] = &[
     "open-side",
     "data",
     "renderer",
+    "fragment-shader",
+    "shader-uniforms",
+    "texture-inputs",
     "revision",
     "camera",
     "auto-camera",
@@ -3093,6 +3302,7 @@ const PROPERTIES: &[&str] = &[
     "shadow-cascade-blend",
     "shadow-split-balance",
     "environment",
+    "environment-settings",
     "environment-sky",
     "skybox-source",
     "skybox-texture",

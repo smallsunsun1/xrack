@@ -5,6 +5,7 @@ use std::{
     sync::{Arc, Weak},
 };
 
+use femtovg::{Canvas, ErrorKind, ImageId, ImageInfo, renderer::WGPURenderer};
 use xrack_runtime::{GeometryTarget, Node, RowKey, SharedNodeIdentity, Value};
 
 use crate::transient_textures::{bytes, create_render_texture, render_bytes};
@@ -240,15 +241,30 @@ pub(crate) struct ViewOutput {
     pub texture: wgpu::Texture,
     pub revision: u64,
     pub readers: Weak<()>,
+    attachment: wgpu::TextureView,
 }
 
 impl ViewOutput {
-    pub fn attachment(&self) -> wgpu::TextureView {
-        self.texture.create_view(&wgpu::TextureViewDescriptor {
-            format: Some(self.texture.format().add_srgb_suffix()),
-            ..Default::default()
-        })
+    pub fn transient(texture: wgpu::Texture) -> Self {
+        let attachment = color_attachment(&texture);
+        Self {
+            texture,
+            revision: 0,
+            readers: Weak::new(),
+            attachment,
+        }
     }
+
+    pub fn attachment(&self) -> &wgpu::TextureView {
+        &self.attachment
+    }
+}
+
+fn color_attachment(texture: &wgpu::Texture) -> wgpu::TextureView {
+    texture.create_view(&wgpu::TextureViewDescriptor {
+        format: Some(texture.format().add_srgb_suffix()),
+        ..Default::default()
+    })
 }
 
 /// The actual inputs of the final color pass. Source views are pinned until this
@@ -316,7 +332,7 @@ struct Entry {
     node: SharedNodeIdentity,
     settings: Vec<(&'static str, Value)>,
     inputs: ViewInputs,
-    texture: wgpu::Texture,
+    attachment: wgpu::TextureView,
     display: Option<Display>,
     display_frame: Option<Rc<DisplayFrame>>,
     readers: Arc<()>,
@@ -356,9 +372,10 @@ impl Entry {
 
     fn output(&self) -> ViewOutput {
         ViewOutput {
-            texture: self.texture.clone(),
+            texture: self.attachment.texture().clone(),
             revision: self.revision,
             readers: Arc::downgrade(&self.readers),
+            attachment: self.attachment.clone(),
         }
     }
 
@@ -408,7 +425,7 @@ impl Entry {
         // Sliced probes and retained inputs can still read the old output.
         if aliases_input || Arc::strong_count(&self.readers) > 1 {
             *allocations = allocations.saturating_add(1);
-            self.texture = viewport_texture(device, self.size);
+            self.attachment = viewport_attachment(device, self.size);
             self.readers = Arc::new(());
         }
         *revision = revision.wrapping_add(1).max(1);
@@ -516,6 +533,7 @@ impl Entry {
 #[derive(Default)]
 pub(crate) struct ViewportTextures {
     entries: VecDeque<Entry>,
+    canvas_images: Vec<(wgpu::Texture, ImageId)>,
     frame: u64,
     pub allocations: u64,
     revision: u64,
@@ -532,7 +550,7 @@ impl ViewportTextures {
             let mut visit = |texture: &wgpu::Texture| {
                 textures.insert(texture.clone());
             };
-            visit(&entry.texture);
+            visit(entry.attachment.texture());
             if let Some(display) = &entry.display {
                 visit(&display.texture);
             }
@@ -560,6 +578,46 @@ impl ViewportTextures {
         self.frame = self.frame.wrapping_add(1);
         self.entries
             .retain(|entry| self.frame.wrapping_sub(entry.frame) <= IDLE_FRAMES);
+    }
+
+    pub(crate) fn reset_canvas(&mut self) {
+        self.canvas_images.clear();
+    }
+
+    pub(crate) fn canvas_image(
+        &mut self,
+        canvas: &mut Canvas<WGPURenderer>,
+        texture: wgpu::Texture,
+        info: ImageInfo,
+    ) -> Result<ImageId, ErrorKind> {
+        if let Some((_, image)) = self
+            .canvas_images
+            .iter()
+            .find(|(source, _)| *source == texture)
+        {
+            return Ok(*image);
+        }
+        // Keep the image registered while its viewport is resident so FemtoVG
+        // can reuse the texture view and bind group across window frames.
+        let image = canvas.create_image_from_native_texture(texture.clone(), info)?;
+        self.canvas_images.push((texture, image));
+        Ok(image)
+    }
+
+    pub(crate) fn finish_canvas_frame(&mut self, canvas: &mut Canvas<WGPURenderer>) {
+        self.canvas_images.retain(|(source, image)| {
+            let retained = self.entries.iter().any(|entry| {
+                entry.attachment.texture() == source
+                    || entry
+                        .display
+                        .as_ref()
+                        .is_some_and(|display| &display.texture == source)
+            });
+            if !retained {
+                canvas.delete_image(*image);
+            }
+            retained
+        });
     }
 
     pub(crate) fn finish_frame(&mut self, submitted: bool) {
@@ -592,7 +650,7 @@ impl ViewportTextures {
         let entry = self
             .entries
             .iter_mut()
-            .find(|entry| entry.texture == *source)?;
+            .find(|entry| entry.attachment.texture() == source)?;
         let display = entry.display.get_or_insert_with(|| Display {
             texture: create_render_texture(
                 device,
@@ -613,11 +671,9 @@ impl ViewportTextures {
 
     pub(crate) fn keep_display_frame(&mut self, output: &ViewOutput, frame: Rc<DisplayFrame>) {
         let bytes = frame.bytes();
-        let Some(index) = self
-            .entries
-            .iter()
-            .position(|entry| entry.revision == output.revision && entry.texture == output.texture)
-        else {
+        let Some(index) = self.entries.iter().position(|entry| {
+            entry.revision == output.revision && entry.attachment.texture() == &output.texture
+        }) else {
             return;
         };
         if bytes > MAX_DISPLAY_INPUT_BYTES {
@@ -740,7 +796,7 @@ impl ViewportTextures {
             entry.settings = scene_settings(node)
                 .map(|(name, value)| (name, value.clone()))
                 .collect();
-            let aliases_input = frame.color.texture() == &entry.texture;
+            let aliases_input = frame.color.texture() == entry.attachment.texture();
             entry.begin_output(
                 device,
                 (&mut self.allocations, &mut self.revision),
@@ -784,11 +840,11 @@ impl ViewportTextures {
             let evicted = self.entries.remove(index)?;
             resident -= viewport_bytes(evicted.size.pixels, evicted.size.format);
         }
-        let (texture, display, readers, history, temporal) = if let Some(entry) = recycled {
+        let (attachment, display, readers, history, temporal) = if let Some(entry) = recycled {
             let keep_history = !extension_redraw
                 && entry.preserves_temporal_history(node, size, &inputs, sampling);
             (
-                entry.texture,
+                entry.attachment,
                 entry.display,
                 entry.readers,
                 entry
@@ -804,7 +860,7 @@ impl ViewportTextures {
         } else {
             self.allocations = self.allocations.saturating_add(1);
             (
-                viewport_texture(device, size),
+                viewport_attachment(device, size),
                 None,
                 Arc::new(()),
                 None,
@@ -820,7 +876,7 @@ impl ViewportTextures {
                 .map(|(name, value)| (name, value.clone()))
                 .collect(),
             inputs,
-            texture,
+            attachment,
             display,
             display_frame: None,
             readers,
@@ -846,13 +902,13 @@ impl ViewportTextures {
     }
 }
 
-fn viewport_texture(device: &wgpu::Device, size: ViewSize) -> wgpu::Texture {
-    create_render_texture(
+fn viewport_attachment(device: &wgpu::Device, size: ViewSize) -> wgpu::TextureView {
+    color_attachment(&create_render_texture(
         device,
         size.pixels,
         size.format,
         "XRack retained 3D viewport",
-    )
+    ))
 }
 
 fn scene_settings(node: &Node) -> impl Iterator<Item = (&'static str, &Value)> {

@@ -258,10 +258,187 @@ body.vscode-high-contrast .canvas, body.vscode-high-contrast-light .canvas {
     color: var(--vscode-list-activeSelectionForeground);
 }
 
+#scene-edit {
+    padding: 8px 12px 10px;
+}
+
+#scene-edit-status {
+    margin: 0 0 8px;
+}
+
+#scene-asset:not([hidden]) {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 8px;
+}
+
+#scene-asset-path {
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    color: var(--vscode-descriptionForeground);
+}
+
+#scene-transform, #scene-transform-fields {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 8px;
+}
+
+#scene-transform-fields label {
+    display: grid;
+    gap: 2px;
+}
+
+#scene-transform-fields input {
+    width: 72px;
+    padding: 4px;
+    color: var(--vscode-input-foreground);
+    background: var(--vscode-input-background);
+    border: 1px solid var(--vscode-input-border, var(--vscode-panel-border));
+}
+
+#snapshot.scene-picking {
+    cursor: crosshair;
+}
+
+#scene-pick-point {
+    position: absolute;
+    z-index: 3;
+    width: 14px;
+    height: 14px;
+    transform: translate(-50%, -50%);
+    pointer-events: none;
+    border: 2px solid var(--vscode-focusBorder);
+    box-shadow: 0 0 0 1px var(--vscode-editor-background);
+    border-radius: 50%;
+}
+
+#scene-translation {
+    position: absolute;
+    z-index: 4;
+    pointer-events: none;
+}
+
+.scene-axis-x { --scene-axis-color: #b6374d; }
+.scene-axis-y { --scene-axis-color: #187653; }
+.scene-axis-z { --scene-axis-color: #2969be; }
+
+.scene-axis, .scene-axis-stem {
+    position: absolute;
+    background: var(--scene-axis-color);
+}
+
+.scene-axis-stem {
+    height: 2px;
+    transform-origin: 0 50%;
+    box-shadow: 0 0 0 1px #0004;
+}
+
+.scene-axis {
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    transform: translate(-50%, -50%);
+    border: 1px solid #fff9;
+    border-radius: 6px;
+    box-shadow: 0 1px 4px #0008;
+    color: white;
+    font: 700 11px/1 var(--vscode-font-family);
+    cursor: grab;
+    pointer-events: auto;
+    touch-action: none;
+}
+
+.scene-axis:active { cursor: grabbing; }
+
 #inspect-highlight {
     position: absolute;
     z-index: 1;
     pointer-events: none;
     box-sizing: border-box;
     border: 2px solid var(--vscode-focusBorder, #007acc);
+}
+
+#scene-browser {
+    margin-bottom: 8px;
+}
+
+#scene-browser-views {
+    max-height: min(36vh, 300px);
+    overflow: auto;
+    margin-top: 4px;
+}
+
+#scene-browser-note {
+    color: var(--vscode-descriptionForeground);
+    margin: 4px 0;
+}
+
+.spatial-tree-children {
+    padding-inline-start: 13px;
+}
+
+.spatial-tree-line {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+}
+
+.spatial-tree-disclosure {
+    width: 18px;
+    padding: 0;
+    flex: none;
+}
+
+.spatial-tree-disclosure.empty {
+    visibility: hidden;
+}
+
+.spatial-tree-node {
+    display: flex;
+    min-width: 0;
+    flex: 1;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 2px 6px;
+    border: 0;
+    text-align: start;
+    background: transparent;
+    color: inherit;
+}
+
+.spatial-tree-node > span:first-child {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.spatial-tree-node.inactive, .spatial-tree-kind {
+    color: var(--vscode-descriptionForeground);
+}
+
+.spatial-tree-node[aria-pressed="true"] {
+    background: var(--vscode-list-activeSelectionBackground);
+    color: var(--vscode-list-activeSelectionForeground);
+}
+
+.spatial-tree-node[aria-pressed="true"] .spatial-tree-kind {
+    color: inherit;
+}
+
+#scene-node-properties:not([hidden]) {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: 3px 12px;
+    margin: 4px 0 10px;
+    font: 11px/1.5 var(--vscode-editor-font-family, monospace);
+}
+
+#scene-node-properties dd {
+    margin: 0;
+    overflow-wrap: anywhere;
 }

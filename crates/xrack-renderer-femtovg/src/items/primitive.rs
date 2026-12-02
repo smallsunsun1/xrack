@@ -109,6 +109,7 @@ enum Source {
     Geometry(Box<GeometrySource>),
     Gpu(Box<GpuSource>),
     Pass(Box<PassSource>),
+    Shader(String),
 }
 
 thread_local! {
@@ -161,6 +162,13 @@ pub fn register_gpu_pass(
     source: impl Fn(GpuPassContext<'_, '_>) -> Result<(), String> + 'static,
 ) -> Result<PaintRegistration, String> {
     register(name.into(), Source::Pass(Box::new(source)))
+}
+
+pub(super) fn register_shader_source(
+    name: String,
+    source: String,
+) -> Result<PaintRegistration, String> {
+    register(name, Source::Shader(source))
 }
 
 fn register(name: String, source: Source) -> Result<PaintRegistration, String> {
@@ -435,13 +443,6 @@ impl Renderer {
         scale: f32,
     ) -> Result<(), String> {
         let bounds = item.bounds;
-        let Some(name) = node.text("renderer") else {
-            return Ok(());
-        };
-        let source = SOURCES.with(|sources| sources.borrow().get(name).and_then(Weak::upgrade));
-        let Some(source) = source else {
-            return Ok(());
-        };
         if !usable_rect(bounds) {
             return Ok(());
         }
@@ -451,7 +452,18 @@ impl Renderer {
             data: node.text("data").unwrap_or_default(),
             revision: node.int("revision").unwrap_or_default(),
         };
+        if let Some(shader) = node.text("fragment-shader").filter(|source| !source.is_empty()) {
+            return self.paint_shader_effect(node, bounds, context, shader);
+        }
+        let Some(name) = node.text("renderer") else {
+            return Ok(());
+        };
+        let source = SOURCES.with(|sources| sources.borrow().get(name).and_then(Weak::upgrade));
+        let Some(source) = source else {
+            return Ok(());
+        };
         match source.as_ref() {
+            Source::Shader(shader) => self.paint_shader_effect(node, bounds, context, shader),
             Source::Geometry(source) => {
                 let geometry = source(context);
                 self.paint_group(bounds, 1.0, |renderer| {
@@ -473,6 +485,37 @@ impl Renderer {
             }
         }
         .map_err(|error| format!("custom renderer {name:?}: {error}"))
+    }
+
+    fn paint_shader_effect(
+        &mut self,
+        node: &Node,
+        bounds: Rect,
+        context: PaintContext<'_>,
+        source: &str,
+    ) -> Result<(), String> {
+        let limit = xrack_runtime::SHADER_EFFECT_TEXTURE_LIMIT;
+        if node.strings("texture-inputs").len() > limit {
+            return Err(format!("2D shader texture-inputs accepts at most {limit} slots"));
+        }
+        let inputs: Vec<_> = node.sampled_texture_slots().map(|name| {
+            self.scene3d.item_color_texture(name).map(|texture| {
+                self.viewport_display_texture(texture).create_view(&Default::default())
+            })
+        }).collect();
+        let program = self.shader_effects.program(&self.device, source, inputs.len().max(1))?;
+        let uniforms = match node.properties.get("shader-uniforms") {
+            Some(Value::Record(values)) => Some(values),
+            _ => None,
+        };
+        self.draw_native_at_size(
+            bounds,
+            context,
+            wgpu::TextureFormat::Rgba8Unorm,
+            self.native_texture_extent(bounds),
+            false,
+            &|ctx| program.paint(ctx, &inputs, uniforms),
+        )
     }
 
     pub(crate) fn paint_native_item(
@@ -621,13 +664,143 @@ impl Renderer {
         display.submit(self)
     }
 
+    pub(crate) fn compose_fullscreen_viewport(
+        &mut self,
+        root: &Node,
+        layout: &LayoutNode,
+        target: &wgpu::Texture,
+        frame: crate::PaintFrame<'_>,
+        bounds: Rect,
+    ) -> Result<bool, String> {
+        use crate::scene3d::retained_view::{ViewSize, viewport_format};
+
+        if !matches!(
+            target.format(),
+            wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Bgra8Unorm
+        ) || target.dimension() != wgpu::TextureDimension::D2
+            || target.mip_level_count() != 1
+            || target.sample_count() != 1
+            || target.depth_or_array_layers() != 1
+            || root.application_window
+            || root.is_item_delegate()
+            || layout.allows_overflow()
+            || !crate::DisplayList::plain_window(root)
+            || !crate::covers_frame(root, layout, bounds, frame.scale)
+        {
+            return Ok(false);
+        }
+        let mut children = layout.children_in_paint_order(root);
+        let Some((index, node, item)) = children.next() else {
+            return Ok(false);
+        };
+        let path = [index];
+        if children.next().is_some()
+            || node.kind != xrack_runtime::ItemKind::SceneView3D
+            || !node.children.is_empty()
+            || node.scene_texture_only()
+            || node.boolean("__xr-spatial-ui", false)
+            || node.scene_view_render_mode() != xrack_runtime::SceneViewRenderMode::Offscreen
+            || !crate::covers_frame(node, item, bounds, frame.scale)
+            || !crate::scene3d::is_opaque_viewport(node)
+            || self
+                .scene_item_textures
+                .viewport_output(node, &path)
+                .is_some()
+        {
+            return Ok(false);
+        }
+        let (camera, content, scissor) = scene_view_content(node, item.bounds);
+        let pixels = [target.width(), target.height()];
+        let format = viewport_format(&self.device, node);
+        if content != bounds
+            || scissor.is_some()
+            || format != crate::scene3d::COLOR_FORMAT
+            || crate::scene3d::texture_extent(
+                node,
+                pixels,
+                self.device.limits().max_texture_dimension_2d,
+            ) != pixels
+        {
+            return Ok(false);
+        }
+        let logical_size = [bounds.width, bounds.height];
+        let owner = crate::scene3d::effect_history::Owner {
+            path: &path,
+            generation: self.scene_generation,
+            scope: [self.geometry_row, self.effect_mount],
+            id: node.element_id(),
+            capture: None,
+            logical_size,
+            revision: node.int("scene-effect-history-revision").unwrap_or(0),
+        };
+        let context = PaintContext {
+            bounds,
+            scale: frame.scale,
+            data: "",
+            revision: 0,
+        };
+        let size = ViewSize {
+            pixels,
+            logical: logical_size,
+            scissor,
+            format,
+        };
+        let Some(output) = self.render_scene_output(
+            node,
+            context,
+            camera,
+            owner,
+            size,
+            frame.scale,
+            (item, frame),
+            SceneOutput::Paint,
+        )?
+        else {
+            return Ok(false);
+        };
+        self.scene_texture_sizes.record(node, pixels, false);
+        if self.allow_offscreen_alias
+            && output.texture.format() == target.format()
+            && output
+                .texture
+                .usage()
+                .contains(wgpu::TextureUsages::COPY_SRC)
+            && let Some(reader) = output.readers.upgrade()
+        {
+            self.viewport_blit.release_source();
+            self.offscreen_alias = Some(crate::OffscreenFrame {
+                texture: output.texture,
+                _reader: Some(reader),
+            });
+        } else {
+            self.blit_fullscreen_viewport(output.texture, target);
+        }
+        Ok(true)
+    }
+
+    pub(crate) fn blit_fullscreen_viewport(
+        &mut self,
+        source: wgpu::Texture,
+        target: &wgpu::Texture,
+    ) {
+        let encoder = native_encoder(&mut self.custom_encoder, &self.device);
+        let copied = self
+            .viewport_blit
+            .encode(&self.device, encoder, source, target);
+        self.scene3d.stats.viewport_copies += u64::from(copied);
+        self.scene3d.stats.viewport_texture_composites += 1;
+        self.scene3d.stats.viewport_blits += 1;
+    }
+
     pub(crate) fn paint_scene3d(
         &mut self,
         node: &Node,
         item: &LayoutNode,
         path: &[usize],
-        scale: f32,
+        frame: crate::PaintFrame<'_>,
     ) -> Result<(), String> {
+        let scale = frame.scale;
+        let spatial = cfg!(xrack_femtovg_glyph_samples) && node.boolean("__xr-spatial-ui", false);
         use crate::scene3d::retained_view::{Sampling, ViewSize, viewport_format};
 
         let bounds = item.bounds;
@@ -675,9 +848,9 @@ impl Renderer {
             self.scene_texture_sizes.record(node, [0; 2], false);
             return Ok(());
         }
-        if let Some(texture) = self.scene_item_textures.viewport_output(node, path) {
+        if !spatial && let Some(texture) = self.scene_item_textures.viewport_output(node, path) {
             let texture = self.viewport_display_texture(texture);
-            self.composite_native_texture(content, texture)?;
+            self.composite_native_texture(content, texture, None, false)?;
             self.scene3d.stats.viewport_texture_composites += 1;
             return Ok(());
         }
@@ -704,7 +877,8 @@ impl Renderer {
             revision: node.int("scene-effect-history-revision").unwrap_or(0),
         };
         let format = viewport_format(&self.device, node);
-        if format == crate::scene3d::COLOR_FORMAT
+        if !spatial
+            && format == crate::scene3d::COLOR_FORMAT
             && node.scene_view_render_mode() != xrack_runtime::SceneViewRenderMode::Offscreen
             && path.len() == 1
             && node.opacity() == 1.0
@@ -765,6 +939,21 @@ impl Renderer {
             scissor,
             format,
         };
+        let viewport_pixels = u64::from(texture_size[0]) * u64::from(texture_size[1]);
+        // A substantial offscreen viewport can render while the CPU records
+        // the remaining UI. Keep captures and interdependent passes queued
+        // together, and use at most one extra submission per frame.
+        let submit_early = self.overlap_viewports
+            && !self.viewport_submitted_early
+            && !spatial
+            && frame.damage.is_none()
+            && self.custom_encoder.is_none()
+            && !self.using_capture_canvas()
+            && self.scene_item_textures.is_idle()
+            && self.inline_target.as_ref().is_some_and(|target| {
+                let window_pixels = u64::from(target.width()) * u64::from(target.height());
+                viewport_pixels >= 256 * 1024 && viewport_pixels >= window_pixels.div_ceil(4)
+            });
         if let Some(output) = self.render_scene_output(
             node,
             context,
@@ -772,6 +961,7 @@ impl Renderer {
             effect_owner,
             size,
             pixel_scale,
+            (item, frame),
             SceneOutput::Paint,
         )? {
             self.scene_texture_sizes.record(
@@ -779,8 +969,36 @@ impl Renderer {
                 [output.texture.width(), output.texture.height()],
                 false,
             );
+            #[cfg(xrack_femtovg_glyph_samples)]
+            if spatial
+                && !crate::scene3d::spatial_capture::uses_scene_composition(node)
+                && !node.scene_internal_passes_disabled()
+                && let Some(camera) = camera
+            {
+                self.paint_spatial_ui(node, item, path, frame, &output, camera, scissor)?;
+            }
+            if submit_early && let Some(encoder) = self.custom_encoder.take() {
+                self.scene3d.finish_uploads(&encoder);
+                xrack_runtime::update_profile::submit_gpu();
+                self.queue.submit([encoder.finish()]);
+                self.viewport_submitted_early = true;
+            }
+            let minimum_opaque_pixels = if self.backend == wgpu::Backend::Metal {
+                512 * 1024
+            } else {
+                1024 * 1024
+            };
+            let opaque_composite = (cfg!(xrack_femtovg_glyph_samples)
+                && !spatial
+                && self.inline_target.is_some()
+                && !self.using_capture_canvas()
+                && format == crate::scene3d::COLOR_FORMAT
+                && viewport_pixels >= minimum_opaque_pixels
+                && crate::scene3d::is_opaque_viewport(node))
+            .then_some(minimum_opaque_pixels);
+            let retain_image = output.revision != 0 && !self.using_capture_canvas();
             let texture = self.viewport_display_texture(output.texture);
-            self.composite_native_texture(content, texture)?;
+            self.composite_native_texture(content, texture, opaque_composite, retain_image)?;
             self.scene3d.stats.viewport_texture_composites += 1;
         }
         Ok(())
@@ -794,6 +1012,7 @@ impl Renderer {
         effect_owner: crate::scene3d::effect_history::Owner<'_>,
         size: crate::scene3d::retained_view::ViewSize,
         pixel_scale: f32,
+        (layout, paint_frame): (&LayoutNode, crate::PaintFrame<'_>),
         output_mode: SceneOutput<'_>,
     ) -> Result<Option<crate::scene3d::retained_view::ViewOutput>, String> {
         use crate::scene3d::retained_view::{Sampling, ViewInputs, ViewOutput, ViewTexture};
@@ -805,6 +1024,7 @@ impl Renderer {
             pixel_scale,
             self.device.limits().max_texture_dimension_2d,
         )?;
+        let panels = self.prepare_spatial_snapshots(node, layout, effect_owner, paint_frame)?;
         let recording = self.scene3d.begin_viewport_recording(node);
         let _gpu_scope = recording.as_ref().map(|recording| {
             self.viewport_gpu_timing.enter(
@@ -847,10 +1067,13 @@ impl Renderer {
                 (effect_owner, size.pixels),
                 camera,
                 context,
-                match &output_mode {
-                    SceneOutput::Paint => &no_reads,
-                    SceneOutput::Export { reads, .. } => reads,
-                },
+                (
+                    match &output_mode {
+                        SceneOutput::Paint => &no_reads,
+                        SceneOutput::Export { reads, .. } => reads,
+                    },
+                    &panels,
+                ),
             )
         } else {
             crate::scene3d::ReflectionFrame::default()
@@ -870,7 +1093,7 @@ impl Renderer {
                         (&self.device, &self.queue, encoder),
                         (effect_owner, size.pixels, camera, context),
                         &mut reflections,
-                        reads,
+                        (reads, &panels),
                     );
                 }
                 if !color {
@@ -910,7 +1133,10 @@ impl Renderer {
         );
         self.viewport_textures
             .clear_disabled_temporal(owner, sampling);
-        let cached = if export || sampling.is_active() || node.boolean("cache-rendering", false) {
+        let spatial = cfg!(xrack_femtovg_glyph_samples) && node.boolean("__xr-spatial-ui", false);
+        let cached = if export
+            || !spatial && (sampling.is_active() || node.boolean("cache-rendering", false))
+        {
             self.scene3d.prepare_view_capture_extensions(
                 node,
                 &self.device,
@@ -986,7 +1212,7 @@ impl Renderer {
                         paint: context,
                         device: &self.device,
                         encoder,
-                        target: &view,
+                        target: view,
                         size: size.pixels,
                         format: size.format,
                     },
@@ -1019,14 +1245,7 @@ impl Renderer {
                     size.pixels,
                     size.format,
                 );
-                (
-                    ViewOutput {
-                        texture,
-                        revision: 0,
-                        readers: std::sync::Weak::new(),
-                    },
-                    None,
-                )
+                (ViewOutput::transient(texture), None)
             }
         };
         let view = output.attachment();
@@ -1037,7 +1256,7 @@ impl Renderer {
                 paint: context,
                 device: &self.device,
                 encoder,
-                target: &view,
+                target: view,
                 size: size.pixels,
                 format: size.format,
             },
@@ -1048,6 +1267,7 @@ impl Renderer {
             (
                 output.revision != 0 && sampling.retains_display(node),
                 size.scissor,
+                &panels,
             ),
         );
         if extension_redraw {
@@ -1177,13 +1397,15 @@ impl Renderer {
             size,
             format,
         })?;
-        self.composite_native_texture(bounds, texture)
+        self.composite_native_texture(bounds, texture, None, false)
     }
 
     fn composite_native_texture(
         &mut self,
         bounds: Rect,
         texture: wgpu::Texture,
+        opaque_composite: Option<u64>,
+        retain_image: bool,
     ) -> Result<(), String> {
         let info = ImageInfo::new(
             ImageFlags::PREMULTIPLIED,
@@ -1191,10 +1413,12 @@ impl Renderer {
             texture.height() as usize,
             PixelFormat::Rgba8,
         );
-        let image = self
-            .canvas
-            .create_image_from_native_texture(texture, info)
-            .map_err(|error| format!("could not import the custom texture: {error}"))?;
+        let image = if retain_image {
+            self.viewport_textures.canvas_image(&mut self.canvas, texture, info)
+        } else {
+            self.canvas.create_image_from_native_texture(texture, info)
+        }
+        .map_err(|error| format!("could not import the custom texture: {error}"))?;
         let paint = Paint::image(
             image,
             bounds.x,
@@ -1205,7 +1429,15 @@ impl Renderer {
             1.0,
         );
         fill_rect(&mut self.canvas, bounds, &paint);
-        self.canvas.delete_image(image);
+        #[cfg(xrack_femtovg_glyph_samples)]
+        if let Some(minimum_pixels) = opaque_composite {
+            self.canvas.mark_opaque_image(image, minimum_pixels);
+        }
+        #[cfg(not(xrack_femtovg_glyph_samples))]
+        let _ = opaque_composite;
+        if !retain_image {
+            self.canvas.delete_image(image);
+        }
         Ok(())
     }
 
@@ -1269,7 +1501,7 @@ impl Renderer {
     }
 }
 
-fn native_encoder<'a>(
+pub(crate) fn native_encoder<'a>(
     encoder: &'a mut Option<wgpu::CommandEncoder>,
     device: &wgpu::Device,
 ) -> &'a mut wgpu::CommandEncoder {

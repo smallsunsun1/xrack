@@ -275,6 +275,7 @@ mod residency_tests {
                     solid: false,
                 },
                 feeds: Vec::new(),
+                panel_stamps: Vec::new(),
                 items: ItemTextureVersions::default(),
                 cube,
             }),
@@ -894,6 +895,7 @@ struct CaptureImage {
     capture: ReflectionCapture,
     scene: ProbeScene,
     feeds: Vec<(CaptureRead, u64)>,
+    panel_stamps: Vec<super::spatial_capture::PanelStamp>,
     items: ItemTextureVersions,
     cube: CapturedCube,
 }
@@ -902,6 +904,7 @@ pub(super) struct ProbeInputs<'a> {
     pub scene: &'a ProbeScene,
     pub feeds: &'a CaptureViews,
     pub items: &'a ItemTextureViews,
+    pub panels: &'a super::spatial_capture::Panels,
 }
 
 impl CaptureImage {
@@ -925,12 +928,17 @@ impl CaptureImage {
                         .map(|(name, image)| (name, image.revision)))
                     && self.items == ItemTextureVersions::select(sources.items, |_| true)
                     && self.scene.solid == sources.scene.solid
+                    && self
+                        .panel_stamps
+                        .iter()
+                        .eq(sources.panels.iter().map(|panel| &panel.stamp))
                     && same_probe_scene(&self.scene.node, &sources.scene.node, position, layers)))
     }
 }
 
 struct CaptureJob {
     image: CaptureImage,
+    panels: super::spatial_capture::Panels,
     slicing: ReflectionSlicing,
     captured_faces: u32,
     filtered: u32,
@@ -950,6 +958,7 @@ pub(super) struct FrozenProbeInputs {
 pub(super) struct CaptureStep {
     pub cube: CapturedCube,
     pub scene: Node,
+    pub panels: super::spatial_capture::Panels,
     pub faces: Range<u32>,
     pub capture_texels: u64,
     filters: Range<u32>,
@@ -1046,6 +1055,7 @@ impl CaptureJob {
         Some(CaptureStep {
             cube: self.image.cube.clone(),
             scene: self.image.scene.node.clone(),
+            panels: self.panels.clone(),
             faces,
             capture_texels: u64::from(face_count * texels_per_face),
             filters,
@@ -1242,6 +1252,7 @@ impl Reflections {
                 }
             } else if job.captured_faces == FACES {
                 job.frozen_inputs = None;
+                job.panels = Default::default();
                 if job.at_mip_boundary() {
                     job.scratch = None;
                 }
@@ -1397,8 +1408,14 @@ impl Reflections {
                         .map(|(name, image)| (name.clone(), image.revision))
                         .collect(),
                     items: ItemTextureVersions::select(sources.items, |_| true),
+                    panel_stamps: sources
+                        .panels
+                        .iter()
+                        .map(|panel| panel.stamp.clone())
+                        .collect(),
                     cube,
                 },
+                panels: sources.panels.clone(),
                 slicing,
                 captured_faces: 0,
                 filtered: 0,
@@ -1658,7 +1675,12 @@ pub(super) struct ProbeScene {
     pub solid: bool,
 }
 
-pub(super) fn capture_node(view: &Node, layers: u64, probe: &ReflectionProbe) -> ProbeScene {
+pub(super) fn capture_node(
+    view: &Node,
+    layers: u64,
+    probe: &ReflectionProbe,
+    has_panels: bool,
+) -> ProbeScene {
     let mut scene = Node::new("SceneView3D", None);
     for name in [
         "model",
@@ -1787,7 +1809,8 @@ pub(super) fn capture_node(view: &Node, layers: u64, probe: &ReflectionProbe) ->
     }
     // Keep one texel per face when the explicit background supplies all
     // radiance. Roughness cannot change a constant, so no mip filter is needed.
-    let solid = probe.clear_color.is_some()
+    let solid = !has_panels
+        && probe.clear_color.is_some()
         && !scene.properties.contains_key("particle-emitters")
         && SkyboxInput::from_node(&scene, EnvironmentInput::from_node(&scene).as_ref()).is_none()
         && match (

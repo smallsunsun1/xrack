@@ -1219,7 +1219,7 @@ fn has_stable_scroll_children(previous: &Node, view: &Node) -> bool {
 #[derive(Default)]
 pub struct RowLayoutCache {
     pub(crate) defer_clipped_text: bool,
-    scene: Weak<Node>,
+    scene: Option<SharedNodeIdentity>,
     typography: Weak<()>,
     scene_changed: bool,
     changing_scene: bool,
@@ -1255,7 +1255,7 @@ impl RowLayoutCache {
         self.stats
     }
 
-    pub(crate) fn begin_frame(&mut self, scene: &Rc<Node>, typography: Option<Rc<()>>) {
+    pub(crate) fn begin_frame(&mut self, scene: &Node, typography: Option<Rc<()>>) {
         self.next_absolute_leaf = 0;
         self.local_frame = self.local_frame.wrapping_add(1);
         self.local_visited = 0;
@@ -1272,12 +1272,14 @@ impl RowLayoutCache {
             self.scroll_slots = 0;
             self.table_sizes.clear();
         }
-        let scene = Rc::downgrade(scene);
-        let changed = !self.scene.ptr_eq(&scene);
+        let changed = self
+            .scene
+            .as_ref()
+            .is_none_or(|previous| !previous.matches(scene));
         self.changing_scene = changed && self.scene_changed;
         self.scene_changed = changed;
         if self.scene_changed {
-            self.scene = scene;
+            self.scene = Some(scene.snapshot_identity());
             // Per-row entries validate the source key and actual layout inputs
             // on each lookup, so an unrelated scene edit need not drop them.
             if self.typography.strong_count() == 0 {

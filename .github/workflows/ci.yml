@@ -10,6 +10,10 @@ on:
         description: Build and smoke-test the five VSIX packages
         type: boolean
         default: false
+      spatial-gpu:
+        description: Run the spatial scene pixel and timing checks on hardware adapters
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       source-sha:
@@ -165,16 +169,33 @@ jobs:
           //tests:ui_scenario_test //tests:ui_interaction_test //tests:ui_replay_test
           //tests:ui_motion_timeline_test
           //tests:declarative_ui_cli_test //tests:declarative_ui_aot_test
+          //examples/charts:charts_test
           //crates/xrack-interpreter:interpreter_test
           //crates/xrack-preview:preview_test //crates/xrack-lsp:xrack_lsp_test
           //crates/xrack-parser:parser_test //crates/xrack-runtime:property_test
           //crates/xrack-layout:layout_test //crates/xrack-platform-winit:async_test
+      - name: Install software Vulkan for pixel regression tests
+        if: matrix.os == 'ubuntu-24.04'
+        run: bash tools/install_ci_linux_deps.sh libvulkan1 mesa-vulkan-drivers
+      - name: Compare offscreen Canvas and rich-text pixels
+        if: matrix.os == 'ubuntu-24.04'
+        run: >-
+          bazel test --lockfile_mode=update --nocache_test_results
+          --test_env=WGPU_BACKEND=vulkan --test_env=XRACK_PEER_VERIFY_ONLY=1
+          //tests:canvas_clear_test //tests:transcript_layout_benchmark
       - name: Measure headless table preparation on macOS
         if: runner.os == 'macOS'
         run: >-
           bazel test --lockfile_mode=update --nocache_test_results --test_output=all
           --test_arg=headless_table_preparation_work_stays_bounded --test_arg=--exact --test_arg=--nocapture
           //tests:ui_frame_benchmark
+      - name: Check spatial scenes on a hardware GPU
+        if: github.event_name == 'workflow_dispatch' && inputs.spatial-gpu
+        run: >-
+          bazel test --lockfile_mode=update --nocache_test_results --test_output=all
+          --test_arg=--nocapture
+          --test_env=XRACK_SPATIAL_REQUIRE_HARDWARE=1 --test_env=XRACK_SPATIAL_BENCHMARK=1
+          //tests:spatial_3d_test
       - name: Run Clippy through Bazel
         run: bazel build --config=lint --lockfile_mode=error //... //tests:gpu_test //tests:ui_frame_benchmark
       - name: Run Clippy on the media backend

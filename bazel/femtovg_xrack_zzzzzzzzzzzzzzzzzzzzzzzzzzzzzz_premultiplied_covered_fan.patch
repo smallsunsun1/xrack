@@ -1,0 +1,131 @@
+diff --git a/src/renderer/params.rs b/src/renderer/params.rs
+--- a/src/renderer/params.rs
++++ b/src/renderer/params.rs
+@@ -22,6 +22,7 @@
+     pub(crate) stroke_mult: f32,
+     pub(crate) stroke_thr: f32,
+     pub(crate) tex_type: f32,
++    pub(crate) full_coverage_fan: bool,
+     pub(crate) shader_type: ShaderType,
+     pub(crate) glyph_texture_type: u8, // 0 -> no glyph rendering, 1 -> alpha mask, 2 -> color texture
+     pub(crate) image_blur_filter_direction: [f32; 2],
+diff --git a/src/renderer/wgpu.rs b/src/renderer/wgpu.rs
+--- a/src/renderer/wgpu.rs
++++ b/src/renderer/wgpu.rs
+@@ -1995,6 +1995,7 @@
+                 super::CommandType::ConvexFill { ref params } => {
+                     convex_fill(
+                         &command,
++                        verts,
+                         fans,
+                         &mut pipeline_and_bindgroup_mapper,
+                         &mut render_pass_builder,
+@@ -2160,6 +2161,7 @@
+                             ),
+                             None => convex_fill(
+                                 &command,
++                                verts,
+                                 fans,
+                                 &mut pipeline_and_bindgroup_mapper,
+                                 &mut render_pass_builder,
+@@ -3457,6 +3459,7 @@
+ 
+ fn convex_fill(
+     command: &super::Command,
++    verts: &[super::Vertex],
+     fans: u32,
+     pipeline_and_bindgroup_mapper: &mut CommandToPipelineAndBindGroupMapper,
+     render_pass_builder: &mut RenderPassBuilder<'_>,
+@@ -3465,16 +3468,30 @@
+ ) {
+     let blend_state = blend_state(command).into();
+ 
++    let can_skip_coverage = params.shader_type == ShaderType::FillImage
++        && params.tex_type == 0.0
++        && params.image_transfer.is_none()
++        && params.glyph_texture_type == 0
++        && params.clip.is_some()
++        && params.clip_mask.is_none()
++        && params.stroke_mult >= 1.0
++        && params.stroke_thr <= 1.0;
+     let mut first = fans;
+     for drawable in &command.drawables {
+-        if let Some((_, count)) = drawable.fill_verts {
++        if let Some((start, count)) = drawable.fill_verts {
++            // The path fan covers the interior with constant coverage
++            // coordinates. AA fringe vertices keep the general image shader.
++            let filled = (can_skip_coverage
++                && verts.get(start..start.saturating_add(count))
++                    .is_some_and(|verts| verts.iter().all(|v| v.u == 0.5 && v.v == 1.0)))
++                .then(|| Params { full_coverage_fan: true, ..*params });
+             pipeline_and_bindgroup_mapper.update_renderpass(
+                 render_pass_builder,
+                 blend_state,
+                 wgpu::PrimitiveTopology::TriangleList,
+                 clip_guard(command.clip_active),
+                 Some(wgpu::Face::Back),
+-                params,
++                filled.as_ref().unwrap_or(params),
+                 images,
+                 command.image,
+                 command.glyph_texture,
+@@ -3620,6 +3637,7 @@
+ enum FragmentPaint {
+     Generic,
+     PremultipliedImage,
++    PremultipliedImageCoveredClip,
+     SolidColor,
+     AlphaGlyph,
+     ClearColor,
+@@ -3859,6 +3877,8 @@
+                 (false, true) => "fs_solid_color_mask",
+                 (true, true) => "fs_solid_color_clip_mask",
+             }
++        } else if *fragment_paint == FragmentPaint::PremultipliedImageCoveredClip {
++            "fs_premult_image_covered_clip"
+         } else if *fragment_paint == FragmentPaint::PremultipliedImage {
+             match (*clip_shape, *clip_mask) {
+                 (false, false) => "fs_premult_image",
+@@ -5113,8 +5133,9 @@
+             render_pass_builder.stencil_buffer.is_some() || stencil_test == StencilTest::Disabled,
+             "a draw tests or writes the stencil in a pass that attaches none: StencilUse::of misses its command"
+         );
+-        let flipped_spatial = render_pass_builder.spatial_screen()
+-            .is_some_and(|(layer, _)| layer.flip_winding);
++        let spatial = render_pass_builder.spatial_screen();
++        let has_spatial = spatial.is_some();
++        let flipped_spatial = spatial.is_some_and(|(layer, _)| layer.flip_winding);
+         let render_pass = render_pass_builder.rpass.as_mut().unwrap();
+ 
+         let stencil_reference = match &stencil_test {
+@@ -5168,7 +5189,11 @@
+                     if params.tex_type == 0.0
+                         && params.image_transfer.is_none() =>
+                 {
+-                    FragmentPaint::PremultipliedImage
++                    if params.full_coverage_fan && !has_spatial && coverage_composite.is_none() {
++                        FragmentPaint::PremultipliedImageCoveredClip
++                    } else {
++                        FragmentPaint::PremultipliedImage
++                    }
+                 }
+                 _ => FragmentPaint::Generic,
+             };
+diff --git a/src/renderer/wgpu/shader.wgsl b/src/renderer/wgpu/shader.wgsl
+--- a/src/renderer/wgpu/shader.wgsl
++++ b/src/renderer/wgpu/shader.wgsl
+@@ -182,6 +182,14 @@
+ fn fs_premult_image(vertex: VertexOutput) -> @location(0) vec4f {
+     occlude_spatial(vertex.position);
+     return shade_premult_image(vertex, 1.0);
++}
++
++// The fan carries constant coverage, with shape AA evaluated here.
++@fragment
++fn fs_premult_image_covered_clip(vertex: VertexOutput) -> @location(0) vec4f {
++    let uv = (params.paint_mat * vec3f(vertex.fpos, 1.0)).xy / params.extent;
++    let color = textureSampleBias(image_texture, image_sampler, uv, -0.5) * params.inner_col;
++    return color * (scissorMask(vertex.fpos, params) * clipMask(vertex.fpos));
+ }
+ 
+ @fragment

@@ -3,8 +3,10 @@ use std::{
     cell::{OnceCell, RefCell},
     collections::{BTreeMap, BTreeSet, VecDeque},
     rc::Rc,
-    time::{Duration, Instant},
+    time::Duration,
 };
+use web_time::Instant;
+use xrack_layout::PaintPath;
 use xrack_layout::item::{ButtonStyle, ContainerPaint, ItemPaint, paint as item_paint};
 use xrack_runtime::{CAPTURE_TEXTURE_PREFIX, ItemKind, SceneFeature};
 
@@ -630,8 +632,8 @@ impl Scene {
                 || children.len() != self.root.children.len()
                 || children.len() + 1 != geometry.items.len()
                 || !layout
-                    .child_paint_order()
-                    .eq(children.iter().flatten().map(|child| child.index)))
+                    .paint_paths()
+                    .eq(children.iter().flatten().map(|child| child.path)))
         {
             return None;
         }
@@ -664,10 +666,10 @@ impl Scene {
             }
             let item = child.item;
             let parent = &replay.groups[child.group].path;
-            let old_node = self.root.at_path(parent)?.child_at(child.index)?;
-            let new_node = scene.at_path(parent)?.child_at(child.index)?;
-            let prior = before.at_path(parent)?.child_at(child.index)?;
-            let placed = layout.at_path(parent)?.child_at(child.index)?;
+            let old_node = self.root.at_path(parent)?.at_path(child.path.as_slice())?;
+            let new_node = scene.at_path(parent)?.at_path(child.path.as_slice())?;
+            let prior = before.at_path(parent)?.at_path(child.path.as_slice())?;
+            let placed = layout.at_path(parent)?.at_path(child.path.as_slice())?;
             if prior.visible != placed.visible
                 || prior.clip != placed.clip
                 || prior.enabled != placed.enabled
@@ -810,6 +812,25 @@ impl Scene {
     }
 }
 
+// Canvas path nodes carry only their resolved drawing inputs. A brush change
+// cannot alter their coverage footprint or participation in a primitive run.
+fn same_canvas_path_geometry(before: &Node, after: &Node) -> bool {
+    let canvas_path = |node: &Node| {
+        matches!(item_paint(node), ItemPaint::Vector)
+            && node.boolean("__canvas-path", false)
+            && node.children.is_empty()
+    };
+    let geometry =
+        |(name, _): &(&&str, &xrack_runtime::Value)| !matches!(**name, "fill" | "stroke");
+    canvas_path(before)
+        && canvas_path(after)
+        && before
+            .properties
+            .iter()
+            .filter(geometry)
+            .eq(after.properties.iter().filter(geometry))
+}
+
 fn collect_background_changes(
     before: &Node,
     after: &Node,
@@ -825,6 +846,12 @@ fn collect_background_changes(
         return false;
     }
     if !before.same_own_paint_inputs(after) {
+        if same_canvas_path_geometry(before, after) {
+            let extent = paint_extent(after, layout, frame);
+            return damage.insert(
+                device_extent(after, layout, extent, frame.scale, None).intersect(viewport),
+            );
+        }
         if !matches!(item_paint(after), ItemPaint::Rectangle)
             || !after.children.is_empty()
             || !before.same_own_paint_except_background(after)
@@ -947,7 +974,7 @@ struct ReplayGroup {
 #[derive(Clone, Copy)]
 struct IndexedChild {
     group: usize,
-    index: usize,
+    path: PaintPath,
     item: usize,
     // A panel is selected by its whole bounds, then paints only inside the damage.
     clipped_surface: bool,
@@ -955,13 +982,17 @@ struct IndexedChild {
 
 impl PaintReplayIndex {
     fn entry_for_path(&self, path: &[usize]) -> Option<usize> {
-        let (&child, parent) = path.split_last()?;
-        let group = self.groups.iter().position(|group| group.path == parent)?;
+        // The longest matching group owns this item in the paint order.
+        // Transparent repeat wrappers stay in the scene path.
+        let (group, child) = self.groups.iter().enumerate().rev().find_map(|(index, group)| {
+            let child = PaintPath::from_indices(path.strip_prefix(group.path.as_slice())?)?;
+            Some((index, child))
+        })?;
         let first_entry = self.groups[group].first_entry;
         let matches = |entry: &Option<IndexedChild>| {
-            entry.is_some_and(|entry| entry.group == group && entry.index == child)
+            entry.is_some_and(|entry| entry.group == group && entry.path == child)
         };
-        let candidate = first_entry.checked_add(child)?;
+        let candidate = first_entry.checked_add(child.direct_index().unwrap_or(0))?;
         if self.children.get(candidate).is_some_and(matches) {
             return Some(candidate);
         }
@@ -1079,7 +1110,7 @@ impl Geometry {
             }
             let Some(node) = scene
                 .at_path(&replay.groups[entry.group].path)
-                .and_then(|node| node.child_at(entry.index))
+                .and_then(|node| node.at_path(entry.path.as_slice()))
             else {
                 return false;
             };
@@ -1122,14 +1153,14 @@ impl Geometry {
         };
         let opaque_source = |entry: IndexedChild| {
             let path = &replay.groups[entry.group].path;
-            let node = scene.at_path(path)?.child_at(entry.index)?;
+            let node = scene.at_path(path)?.at_path(entry.path.as_slice())?;
             if let Some(bounds) = self.items[entry.item].opaque_bounds {
                 let color = node
                     .color("background")
                     .filter(|color| color.0 & 0xff == 0xff)?;
                 return Some((bounds, color.0.to_be_bytes()));
             }
-            let layout = layout.at_path(path)?.child_at(entry.index)?;
+            let layout = layout.at_path(path)?.at_path(entry.path.as_slice())?;
             let (bounds, color) = if entry.clipped_surface
                 && crate::rectangle::plain_surface(node, layout)
                 && !node.is_item_delegate()
@@ -1256,7 +1287,7 @@ impl Geometry {
                 .entry(group.path.as_slice())
                 .or_default()
                 .push(crate::PaintChild {
-                    index: child.index,
+                    path: child.path,
                     flush_before,
                 });
         }
@@ -1355,6 +1386,9 @@ impl Geometry {
             || node.scene_texture_only()
         {
             return Some(Batchable::Primitives(None));
+        }
+        if crate::items::canvas::has_effects(node) {
+            return None;
         }
         let viewport = is_paint_viewport(paint);
         let island_work = if viewport {
@@ -1461,13 +1495,15 @@ impl Geometry {
         let opaque_fill = self.items[index].opaque_bounds.is_some();
         let mut child_group = group;
         if let Some(replay) = &mut self.replay_index
-            && let Some(&child) = path.last()
+            && !path.is_empty()
         {
             replay.groups[group].opaque &= opaque_fill;
             if indexed && shadow::nonempty(extent) {
                 replay.children.push(Some(IndexedChild {
                     group,
-                    index: child,
+                    path: PaintPath::from_indices(
+                        path.strip_prefix(replay.groups[group].path.as_slice())?,
+                    )?,
                     item: index,
                     clipped_surface,
                 }));
@@ -1505,8 +1541,8 @@ impl Geometry {
             self.islands.push(PaintViewport { item: index, work });
             return Some(Batchable::Barrier);
         }
-        let image_source = node.image_texture_input();
-        if image_source.is_some() {
+        let has_texture_input = node.sampled_texture_inputs().next().is_some();
+        if has_texture_input {
             index_capture_consumers(node, layout, index, &mut self.capture_images, false, false);
         }
         if tracks_input {
@@ -1517,10 +1553,11 @@ impl Geometry {
         }
         let mut run = None;
         let mut has_barrier = false;
-        for (index, child, item) in layout.children_in_paint_order(node) {
-            path.push(index);
+        let depth = path.len();
+        for (entry, child, item) in layout.paint_entries(node) {
+            path.extend_from_slice(entry.as_slice());
             let batchable = self.capture_item(child, item, path, child_group, frame, previous)?;
-            path.pop();
+            path.truncate(depth);
             match batchable {
                 Batchable::Primitives(Some(bounds)) => {
                     run = Some(run.map_or(bounds, |rect| shadow::union(rect, bounds)));
@@ -1544,7 +1581,7 @@ impl Geometry {
             && Renderer::is_unpainted_group(node, layout)
         {
             Batchable::Primitives(run)
-        } else if image_source.is_some() {
+        } else if has_texture_input {
             // Live images use the general painter and separate adjacent
             // primitive batches, including when they show a fallback asset.
             Batchable::Barrier
@@ -1578,8 +1615,8 @@ fn index_capture_consumers(
             consumers.push(item);
         }
     };
-    if let Some(name) = node
-        .image_texture_input()
+    for name in node
+        .sampled_texture_inputs()
         .filter(|name| name.starts_with(CAPTURE_TEXTURE_PREFIX))
     {
         record(name);
@@ -1599,7 +1636,7 @@ fn index_capture_consumers(
 
 fn can_replay_children(node: &Node, layout: &LayoutNode, frame: PaintFrame<'_>) -> bool {
     layout
-        .children_in_paint_order(node)
+        .paint_entries(node)
         .all(|(_, child, placed)| {
             let opacity = child.opacity();
             let paint = item_paint(child);
@@ -1675,6 +1712,7 @@ fn static_viewport_work(node: &Node, layout: &LayoutNode) -> Option<u32> {
     }
     let paint = item_paint(node);
     if matches!(paint, ItemPaint::DropArea)
+        || node.boolean("__canvas-threaded", false)
         || node.boolean("pull-to-refresh", false)
         || node.button_press_handle().is_some()
         || matches!(paint, ItemPaint::Entry { .. } | ItemPaint::SearchEntry)
@@ -2025,6 +2063,35 @@ mod paint_index_tests {
     use super::*;
 
     #[test]
+    fn replay_keeps_the_scene_path_and_stacking_order_of_repeat_painters() {
+        let bounds = Rect::new(0.0, 0.0, 64.0, 48.0);
+        let mut geometry = Geometry::new(bounds, 1.0, wgpu::TextureFormat::Rgba8Unorm, true);
+        let paths = [
+            PaintPath::Child([0]),
+            PaintPath::RepeatItem([1, 0]),
+            PaintPath::Child([2]),
+            PaintPath::RepeatItem([1, 1]),
+        ];
+        let replay = geometry.replay_index.as_mut().unwrap();
+        for (index, path) in paths.into_iter().enumerate() {
+            replay.children.push(Some(IndexedChild {
+                group: 0,
+                path,
+                item: index,
+                clipped_surface: false,
+            }));
+            geometry.index.add(Rect::new(index as f32 * 4.0, 0.0, 24.0, 24.0), 1);
+        }
+        assert_eq!(replay.entry_for_path(&[1, 1]), Some(3));
+        assert_eq!(replay.entry_for_path(&[2]), Some(2));
+        let mut damage = DamageRegions::default();
+        assert!(damage.insert(Rect::new(13.0, 3.0, 2.0, 2.0)));
+        let replay = geometry.damaged_children(&damage).unwrap();
+        let actual: Vec<_> = replay[&[][..]].iter().map(|entry| entry.path).collect();
+        assert_eq!(actual, paths);
+    }
+
+    #[test]
     fn skipping_earlier_rows_keeps_tall_overlapping_damage() {
         let mut regions = DamageRegions::default();
         assert!(regions.insert(Rect::new(0.0, 0.0, 2.0, 100.0)));
@@ -2306,6 +2373,9 @@ pub(crate) fn can_clip_surface(node: &Node, layout: &LayoutNode, frame: PaintFra
 }
 
 fn paint_extent(node: &Node, layout: &LayoutNode, frame: PaintFrame<'_>) -> Rect {
+    if let Some(ink) = crate::vector::canvas_path_extent(node, layout.bounds) {
+        return layout.window_bounds(layout.clip.intersect(ink));
+    }
     if layout.allows_overflow() {
         return layout.window_bounds(layout.clip);
     }
@@ -2431,6 +2501,57 @@ impl WindowSolidFill {
                 },
             ],
         })
+    }
+}
+
+/// Bind the retained viewport once while its physical texture is reused.
+#[derive(Default)]
+pub(crate) struct ViewportBlit {
+    pipeline: Option<WindowBlitter>,
+    input: Option<(wgpu::Texture, wgpu::BindGroup)>,
+}
+
+impl ViewportBlit {
+    pub(crate) fn release_source(&mut self) {
+        self.input = None;
+    }
+
+    pub(crate) fn encode(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        source: wgpu::Texture,
+        target: &wgpu::Texture,
+    ) -> bool {
+        let format = target.format();
+        if source.format() == format
+            && source.usage().contains(wgpu::TextureUsages::COPY_SRC)
+            && target.usage().contains(wgpu::TextureUsages::COPY_DST)
+        {
+            self.release_source();
+            encoder.copy_texture_to_texture(
+                source.as_image_copy(),
+                target.as_image_copy(),
+                target.size(),
+            );
+            return true;
+        }
+        if self.pipeline.as_ref().is_some_and(|p| p.format != format) {
+            self.pipeline = None;
+            self.input = None;
+        }
+        let pipeline = self
+            .pipeline
+            .get_or_insert_with(|| WindowBlitter::new(device, format));
+        if self.input.as_ref().is_some_and(|(old, _)| *old != source) {
+            self.input = None;
+        }
+        let (_, input) = self.input.get_or_insert_with(|| {
+            let input = pipeline.bind_source(device, &source);
+            (source, input)
+        });
+        pipeline.copy(encoder, input, target);
+        false
     }
 }
 

@@ -1,82 +1,3 @@
-override ANISOTROPIC_MATERIAL: bool = false;
-override DEBUG_MATERIAL: bool = false;
-override LOD_FADE: bool = false;
-override ENCODE_SRGB: bool = false;
-override CUSTOM_BASE_FRESNEL: bool = false;
-override CUSTOM_COAT_FRESNEL: bool = false;
-override CUSTOM_MATERIAL: bool = false;
-override CAPTURE_EFFECT_SURFACE: bool = false;
-override CAPTURE_LIT_SURFACE: bool = false;
-override CAPTURE_MATERIAL_DATA: u32 = 0u;
-override CAPTURE_FULL_PRECISION_DATA: u32 = 0u;
-override CAPTURE_AUGMENT: bool = false;
-override CAPTURE_MATERIAL_OCCLUSION: bool = false;
-override USE_VERTEX_COLORS: bool = true;
-override REPLACE_INSTANCE_RGB: bool = false;
-override APPLY_VERTEX_MASKS: bool = false;
-override REMAP_MATERIAL_CHANNELS: bool = false;
-override SEPARATE_SURFACE_MAPS: bool = false;
-override HEIGHT_MAPPED: bool = false;
-override TINTED_DIELECTRIC: bool = false;
-override IRIDESCENT_MATERIAL: bool = false;
-override SHEEN_MATERIAL: bool = false;
-override NO_DEPTH_EFFECTS: bool = false;
-override LIMIT_BLEND_TINT: bool = false;
-override TANGENT_VERTEX: bool = false;
-// Point and line rendering has no surface parameterization to derive a tangent frame.
-override NON_TRIANGLE_PRIMITIVE: bool = false;
-override UNLIT_PRIMITIVE: bool = false;
-override VOLUMETRIC_FOG: bool = false;
-override FOG_SCATTERING: bool = false;
-override FOG_HEIGHT_PROFILE: bool = false;
-override FOG_DENSITY_NOISE: bool = false;
-override VOLUME_MATERIAL: bool = false;
-override DISPERSION_MATERIAL: bool = false;
-override SCREEN_REFLECTIONS: bool = false;
-override SCREEN_INDIRECT_LIGHT: bool = false;
-override PACK_REFLECTION_ATTRIBUTES: bool = false;
-override BAKED_LIGHTMAP: bool = false;
-override MODEL_PARTICLES: bool = false;
-override REVERSE_DEVICE_DEPTH: bool = false;
-
-struct Globals {
-    clip0: vec4<f32>,
-    clip1: vec4<f32>,
-    clip2: vec4<f32>,
-    clip3: vec4<f32>,
-    eye: vec4<f32>,
-    view_depth: vec4<f32>,
-    // Linear fog RGB and overall density.
-    fog: vec4<f32>,
-    // Near depth, reciprocal depth span, depth curve, transmission curve (0 disables).
-    fog_depth: vec4<f32>,
-    // Clear world Y, reciprocal signed height span, height curve.
-    fog_height: vec4<f32>,
-    oit_depth_scale: f32,
-    specular_aa: f32,
-    background_alpha: f32,
-    // 0 for conventional depth, 1 for oblique planes, 2 for an authored matrix.
-    oblique_depth: f32,
-    // Strength, radius and full-resolution target size.
-    ao: vec4<f32>,
-    // Lateral clip scales and offsets.
-    lens: vec4<f32>,
-    // RGB clear color and skybox-enable flag.
-    volume_background: vec4<f32>,
-    // Near depth, far depth, number of visible volumes, density sample budget.
-    volume_clip_count: vec4<f32>,
-    // Scattering strength, Henyey-Greenstein asymmetry, and ray sample budget.
-    volume_lighting: vec4<f32>,
-    volumes: array<FogVolume, 8>,
-    camera_right: vec4<f32>,
-    camera_up: vec4<f32>,
-    custom_viewer: vec4<f32>,
-    custom_inverse_clip: array<vec4<f32>, 4>,
-    augment_parameters: vec3<f32>,
-    material_debug: u32,
-    augment_texture_flags: vec4<u32>,
-}
-
 struct Material {
     base: vec4<f32>,
     // alpha cutoff, imported material, has base texture, alpha mode
@@ -134,6 +55,79 @@ struct Material {
     sheen_color_sampling: vec4<u32>,
     sheen_roughness_sampling: vec4<u32>,
 }
+
+struct VertexInput {
+    @builtin(vertex_index) index: u32,
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) color: vec4<f32>,
+    @location(4) model0: vec4<f32>,
+    @location(5) model1: vec4<f32>,
+    @location(6) model2: vec4<f32>,
+    @location(7) tint: vec4<f32>,
+    @location(8) metadata: vec2<u32>,
+    @location(9) uv1: vec2<f32>,
+    @location(15) instance_data: vec4<f32>,
+}
+
+fn morphed_vertex(vertex: VertexInput, delta: MorphDisplacement) -> VertexInput {
+    var deformed = vertex;
+    deformed.position += delta.position;
+    deformed.normal = morph_normal(vertex.normal, delta.normal);
+    if morph_settings.geometry.y > 10u {
+        deformed.uv += delta.uvs.xy;
+        deformed.uv1 += delta.uvs.zw;
+        deformed.color = clamp(vertex.color + delta.color, vec4(0.0), vec4(1.0));
+    }
+    return deformed;
+}
+
+override ANISOTROPIC_MATERIAL: bool = false;
+override DEBUG_MATERIAL: bool = false;
+override LOD_FADE: bool = false;
+override ENCODE_SRGB: bool = false;
+override ALPHA_COVERAGE: bool = true;
+override DIRECT_LIGHTING: bool = false;
+override GLOBAL_DIRECTIONAL_COUNT: u32 = 255u;
+override LINEAR_INSTANCE_TINT: bool = false;
+override MATERIAL_TEXTURE_MAPS: bool = true;
+override CUSTOM_BASE_FRESNEL: bool = false;
+override CUSTOM_COAT_FRESNEL: bool = false;
+override CUSTOM_MATERIAL: bool = false;
+override CAPTURE_EFFECT_SURFACE: bool = false;
+override CAPTURE_LIT_SURFACE: bool = false;
+override CAPTURE_MATERIAL_DATA: u32 = 0u;
+override CAPTURE_FULL_PRECISION_DATA: u32 = 0u;
+override CAPTURE_AUGMENT: bool = false;
+override CAPTURE_MATERIAL_OCCLUSION: bool = false;
+override USE_VERTEX_COLORS: bool = true;
+override REPLACE_INSTANCE_RGB: bool = false;
+override APPLY_VERTEX_MASKS: bool = false;
+override REMAP_MATERIAL_CHANNELS: bool = false;
+override SEPARATE_SURFACE_MAPS: bool = false;
+override HEIGHT_MAPPED: bool = false;
+override TINTED_DIELECTRIC: bool = false;
+override IRIDESCENT_MATERIAL: bool = false;
+override SHEEN_MATERIAL: bool = false;
+override NO_DEPTH_EFFECTS: bool = false;
+override LIMIT_BLEND_TINT: bool = false;
+override TANGENT_VERTEX: bool = false;
+// Point and line rendering has no surface parameterization to derive a tangent frame.
+override NON_TRIANGLE_PRIMITIVE: bool = false;
+override UNLIT_PRIMITIVE: bool = false;
+override VOLUMETRIC_FOG: bool = false;
+override FOG_SCATTERING: bool = false;
+override FOG_HEIGHT_PROFILE: bool = false;
+override FOG_DENSITY_NOISE: bool = false;
+override VOLUME_MATERIAL: bool = false;
+override DISPERSION_MATERIAL: bool = false;
+override SCREEN_REFLECTIONS: bool = false;
+override SCREEN_INDIRECT_LIGHT: bool = false;
+override PACK_REFLECTION_ATTRIBUTES: bool = false;
+override BAKED_LIGHTMAP: bool = false;
+override MODEL_PARTICLES: bool = false;
+override REVERSE_DEVICE_DEPTH: bool = false;
 
 struct ClearcoatSettings {
     // Amount, roughness, normal strength.
@@ -250,21 +244,6 @@ struct VertexOut {
     // XRack linked sample varying
 }
 
-struct VertexInput {
-    @builtin(vertex_index) index: u32,
-    @location(0) position: vec3<f32>,
-    @location(1) normal: vec3<f32>,
-    @location(2) uv: vec2<f32>,
-    @location(3) color: vec4<f32>,
-    @location(4) model0: vec4<f32>,
-    @location(5) model1: vec4<f32>,
-    @location(6) model2: vec4<f32>,
-    @location(7) tint: vec4<f32>,
-    @location(8) metadata: vec2<u32>,
-    @location(9) uv1: vec2<f32>,
-    @location(15) instance_data: vec4<f32>,
-}
-
 @vertex
 fn vertex_main(vertex: VertexInput) -> VertexOut {
     return transform_vertex(vertex, vec4<f32>(0.0));
@@ -329,18 +308,6 @@ fn transform_skin_pose(vertex: VertexInput, skin: SkinRows, tangent: vec4<f32>) 
     return transform_vertex(deformed, vec4<f32>(linear * tangent.xyz, sign));
 }
 
-fn morphed_vertex(vertex: VertexInput, delta: MorphDisplacement) -> VertexInput {
-    var deformed = vertex;
-    deformed.position += delta.position;
-    deformed.normal = morph_normal(vertex.normal, delta.normal);
-    if morph_settings.geometry.y > 10u {
-        deformed.uv += delta.uvs.xy;
-        deformed.uv1 += delta.uvs.zw;
-        deformed.color = clamp(vertex.color + delta.color, vec4(0.0), vec4(1.0));
-    }
-    return deformed;
-}
-
 @vertex
 fn vertex_morph(vertex: VertexInput) -> VertexOut {
     let delta = morph_displacement(vertex.index, MORPH_FRAME | MORPH_SURFACE);
@@ -398,15 +365,6 @@ fn mesh_world(vertex: VertexInput, position: vec3<f32>) -> vec4<f32> {
     );
 }
 
-fn mesh_clip_from_world(world: vec4<f32>) -> vec4<f32> {
-    return  vec4<f32>(
-        dot(globals.clip0, world),
-        dot(globals.clip1, world),
-        dot(globals.clip2, world),
-        dot(globals.clip3, world),
-    );
-}
-
 fn mesh_clip(vertex: VertexInput, position: vec3<f32>) -> vec4<f32> {
     return mesh_clip_from_world(mesh_world(vertex, position));
 }
@@ -426,7 +384,11 @@ fn transform_vertex(vertex: VertexInput, tangent: vec4<f32>) -> VertexOut {
         + vertex.normal.y * cross(z, x)
         + vertex.normal.z * cross(x, y));
     let world_tangent = x * tangent.x + y * tangent.y + z * tangent.z;
-    let tint = select(vertex.tint, vec4(vec3(1.0), vertex.tint.a), REPLACE_INSTANCE_RGB);
+    var tint = select(vertex.tint, vec4(vec3(1.0), vertex.tint.a), REPLACE_INSTANCE_RGB);
+    // Instance tint is flat across a primitive. Convert it once per vertex.
+    if LINEAR_INSTANCE_TINT {
+        tint = vec4(srgb_to_linear(tint.rgb), tint.a);
+    }
     return VertexOut(
         clip, normal, tint,
         vec3(vertex.metadata.x, bitcast<u32>(tangent.w * orientation), vertex.metadata.y),
@@ -439,17 +401,6 @@ fn transform_vertex(vertex: VertexInput, tangent: vec4<f32>) -> VertexOut {
         // XRack wireframe corner
         // XRack linked clip depth
     );
-}
-
-fn linear_to_srgb(color: vec3<f32>) -> vec3<f32> {
-    return select(color * 12.92, 1.055 * pow(color, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055), color > vec3<f32>(0.0031308));
-}
-
-fn target_color(color: vec4<f32>) -> vec4<f32> {
-    if ENCODE_SRGB {
-        return vec4(linear_to_srgb(clamp(color.rgb, vec3<f32>(0.0), vec3<f32>(1.0))), color.a);
-    }
-    return color;
 }
 
 struct UvDerivatives {
@@ -538,7 +489,7 @@ fn mapped_normal(
     vertex: VertexOut, n: vec3<f32>, uv: UvDerivatives, frame: TangentFrame,
     map: texture_2d<f32>, filtering: sampler, slot: f32, scale: f32, transform: TextureTransform,
 ) -> vec3<f32> {
-    if slot < 0.0 || abs(frame.sign) < 0.5 || scale == 0.0 {
+    if !MATERIAL_TEXTURE_MAPS || slot < 0.0 || abs(frame.sign) < 0.5 || scale == 0.0 {
         return n;
     }
     let tangent = frame.tangent - n * dot(frame.tangent, n);
@@ -676,12 +627,12 @@ struct CoatSurface {
 
 fn coat_surface(vertex: VertexOut, uv: UvDerivatives, front_facing: bool) -> CoatSurface {
     var amount = clearcoat.factors.x * vertex_mask(vertex.color, VERTEX_CLEARCOAT);
-    if clearcoat.map_slots.x >= 0.0 {
+    if MATERIAL_TEXTURE_MAPS && clearcoat.map_slots.x >= 0.0 {
         let texel = sample_material_map(coat_amount_texture, coat_amount_sampler, vertex, uv, clearcoat.map_slots.x, clearcoat.transforms[0]);
         amount *= scalar_texel(texel, 9u, 0u);
     }
     var roughness = clearcoat.factors.y * vertex_mask(vertex.color, VERTEX_CLEARCOAT_ROUGHNESS);
-    if clearcoat.map_slots.y >= 0.0 {
+    if MATERIAL_TEXTURE_MAPS && clearcoat.map_slots.y >= 0.0 {
         let texel = sample_material_map(coat_roughness_texture, coat_roughness_sampler, vertex, uv, clearcoat.map_slots.y, clearcoat.transforms[1]);
         roughness *= scalar_texel(texel, 10u, 1u);
     }
@@ -691,22 +642,29 @@ fn coat_surface(vertex: VertexOut, uv: UvDerivatives, front_facing: bool) -> Coa
     let transform = clearcoat.transforms[2];
     let base_transform = material.transforms[3];
     // Offsets affect the lookup only. Different derivatives need their own frame.
-    if slot >= 0.0 && (!TANGENT_VERTEX || material.map_slots.w >= 0.0 &&
+    if MATERIAL_TEXTURE_MAPS && slot >= 0.0 && (!TANGENT_VERTEX || (material.map_slots.w >= 0.0 &&
         (slot != material.map_slots.w || any(transform.u.xy != base_transform.u.xy) ||
-            any(transform.v.xy != base_transform.v.xy))) {
+            any(transform.v.xy != base_transform.v.xy)))) {
         frame = alternate_tangent_frame(vertex, normal, uv, slot, transform);
     }
     let mapped = mapped_normal(vertex, normal, uv, frame, coat_normal_texture,
                                coat_normal_sampler, slot,
                                clearcoat.factors.z * vertex_mask(vertex.color, VERTEX_CLEARCOAT_NORMAL), transform);
-    if !NON_TRIANGLE_PRIMITIVE && globals.specular_aa > 0.5 && clearcoat.factors.x > 0.0 {
+    if !DIRECT_LIGHTING && !NON_TRIANGLE_PRIMITIVE && globals.specular_aa > 0.5 && clearcoat.factors.x > 0.0 {
         roughness = filtered_roughness(roughness, specular_kernel(mapped));
     }
     return CoatSurface(select(-mapped, mapped, front_facing), amount, roughness, clearcoat.fresnel);
 }
 
+fn scene_light_count() -> u32 {
+    if GLOBAL_DIRECTIONAL_COUNT != 255u {
+        return GLOBAL_DIRECTIONAL_COUNT;
+    }
+    return u32(lighting.settings.x);
+}
+
 fn light_reaches(light: Light, node: u32) -> bool {
-    return light.scope == 0u || (node >= (light.scope & 0xffffu) && node <= (light.scope >> 16u));
+    return GLOBAL_DIRECTIONAL_COUNT != 255u || light.scope == 0u || (node >= (light.scope & 0xffffu) && node <= (light.scope >> 16u));
 }
 
 // This is the same axis and sign order used by PointShadowProjection.
@@ -945,7 +903,7 @@ fn cascade_visibility(map: ShadowLight, sampling: vec4<f32>, world: vec3<f32>, c
 }
 
 fn world_shadow_visibility(light: Light, world: vec3<f32>) -> f32 {
-    if light.radiance.w < 0.5 {
+    if DIRECT_LIGHTING || light.radiance.w < 0.5 {
         return 1.0;
     }
     let slot = i32(light.radiance.w) - 1;
@@ -979,7 +937,7 @@ fn probe_dir(direction: vec3<f32>, basis: array<vec4<f32>, 3>) -> vec3<f32> {
 }
 
 fn environment_diffuse(normal: vec3<f32>) -> vec3<f32> {
-    if environment.settings.y < 0.0 {
+    if DIRECT_LIGHTING || environment.settings.y < 0.0 {
         return vec3<f32>(0.0);
     }
     let n = probe_dir(normal, environment.diffuse_basis);
@@ -1034,7 +992,7 @@ fn sample_probe(lookup: vec3<f32>, lod: f32) -> vec3<f32> {
 
 fn environment_specular(world: vec3<f32>, direction: vec3<f32>, f0: vec3<f32>, f90: vec3<f32>,
     nv: f32, roughness: f32, curve: vec4<f32>, custom: bool) -> vec3<f32> {
-    if !MATERIAL_REFLECTION_MAP && environment.specular.y < 0.0 {
+    if !MATERIAL_REFLECTION_MAP && (DIRECT_LIGHTING || environment.specular.y < 0.0) {
         return vec3<f32>(0.0);
     }
     if MATERIAL_REFLECTION_MAP {
@@ -1178,12 +1136,6 @@ fn sky_with_indirect(vertex: SkyVertex) -> IndirectColor {
     return IndirectColor(sky_color(vertex), zero, zero, vec4<f32>(0.0));
 }
 
-fn fresnel_edge(cosine: f32) -> f32 {
-    let edge = 1.0 - cosine;
-    let square = edge * edge;
-    return square * square * edge;
-}
-
 fn curve_edge(cosine: f32, standard: f32, curve: vec4<f32>, custom: bool) -> f32 {
     if custom && curve.x != 5.0 {
         return pow(1.0 - cosine, curve.x);
@@ -1207,16 +1159,8 @@ fn coat_fresnel(cosine: f32, standard: f32, curve: vec4<f32>) -> f32 {
     return value;
 }
 
-fn ggx_scale(nl: f32, nv: f32, nh: f32, alpha2: f32, smith_v: f32) -> f32 {
-    let d_denom = nh * nh * (alpha2 - 1.0) + 1.0;
-    let distribution = alpha2 / (3.14159265 * d_denom * d_denom);
-    let smith_l = sqrt(nl * nl * (1.0 - alpha2) + alpha2);
-    let visibility = 0.5 / max(nl * smith_v + nv * smith_l, 0.00001);
-    return distribution * visibility;
-}
-
 fn screen_ambient_visibility(vertex: VertexOut) -> f32 {
-    if NO_DEPTH_EFFECTS || globals.ao.x <= 0.0 || material.params.w > 0.5 {
+    if DIRECT_LIGHTING || NO_DEPTH_EFFECTS || globals.ao.x <= 0.0 || material.params.w > 0.5 {
         return 1.0;
     }
     let size = vec2<i32>(ambient_occlusion.size);
@@ -1254,7 +1198,7 @@ fn sample_dielectric(vertex: VertexOut, uv: UvDerivatives, metallic: f32) -> Die
     }
     var weight = material.specular.a * vertex_mask(vertex.color, VERTEX_SPECULAR);
     var tint = material.specular.rgb;
-    if weight > 0.0 {
+    if MATERIAL_TEXTURE_MAPS && weight > 0.0 {
         if material.dielectric.y >= 0.0 {
             let texel = sample_material_map(specular_texture, specular_sampler, vertex, uv,
                 material.dielectric.y, material.transforms[4]);
@@ -1422,7 +1366,7 @@ fn sheen_probe(world: vec3<f32>, direction: vec3<f32>, alpha: f32) -> vec3<f32> 
     if MATERIAL_REFLECTION_MAP {
         return sample_probe(direction, roughness * f32(textureNumLevels(probe) - 1u));
     }
-    if environment.specular.y < 0.0 {
+    if DIRECT_LIGHTING || environment.specular.y < 0.0 {
         return vec3(0.0);
     }
     let lookup = probe_dir(box_reflection(world, direction), environment.specular_basis);
@@ -1434,7 +1378,7 @@ fn transmission_strength(vertex: VertexOut, uv: UvDerivatives, metallic: f32) ->
     if metallic >= 1.0 || strength <= 0.0 {
         return 0.0;
     }
-    if material.transmission.y >= 0.0 {
+    if MATERIAL_TEXTURE_MAPS && material.transmission.y >= 0.0 {
         let texel = sample_material_map(transmission_texture, transmission_map_sampler,
             vertex, uv, material.transmission.y, material.transforms[6]);
         strength *= scalar_texel(texel, 7u, 0u);
@@ -1444,7 +1388,7 @@ fn transmission_strength(vertex: VertexOut, uv: UvDerivatives, metallic: f32) ->
 
 fn volume_thickness(vertex: VertexOut, uv: UvDerivatives) -> f32 {
     var thickness = material.volume.x * vertex_mask(vertex.color, VERTEX_THICKNESS);
-    if material.volume.y >= 0.0 {
+    if MATERIAL_TEXTURE_MAPS && material.volume.y >= 0.0 {
         let texel = sample_material_map(thickness_texture, thickness_sampler, vertex, uv,
             material.volume.y, material.transforms[7]);
         thickness *= scalar_texel(texel, 8u, 1u);
@@ -1687,7 +1631,7 @@ fn capture_surface(vertex: VertexOut, uv: UvDerivatives, front_facing: bool, sur
 }
 
 fn surface_occlusion(vertex: VertexOut, uv: UvDerivatives) -> f32 {
-    if material.map_slots.z < 0.0 {
+    if !MATERIAL_TEXTURE_MAPS || material.map_slots.z < 0.0 {
         return 1.0;
     }
     let texel = sample_material_map(occlusion_texture, occlusion_sampler, vertex, uv, material.map_slots.z, material.transforms[2]);
@@ -1746,14 +1690,21 @@ fn debug_property(surface: XrMaterialSurface, occlusion: f32) -> vec3<f32> {
     }
 }
 
+fn scene_incident_light(light: Light, world: vec3<f32>) -> IncidentLight {
+    if DIRECT_LIGHTING || GLOBAL_DIRECTIONAL_COUNT != 255u {
+        return IncidentLight(light.axis_inverse_range.xyz, light.radiance.xyz, 1.0);
+    }
+    return incident_light(light, world);
+}
+
 fn debug_shadow(vertex: VertexOut, normal: vec3<f32>) -> vec3<f32> {
     var visibility = 1.0;
-    for (var index = 0u; index < u32(lighting.settings.x); index += 1u) {
+    for (var index = 0u; index < scene_light_count(); index += 1u) {
         let light = lighting.lights[index];
         if light.radiance.w <= 0.0 || !light_reaches(light, vertex.instance_metadata.z) {
             continue;
         }
-        let incident = incident_light(light, vertex.world_and_lightmap_v.xyz);
+        let incident = scene_incident_light(light, vertex.world_and_lightmap_v.xyz);
         if incident.attenuation > 0.0 && dot(incident.axis, normal) > 0.0 {
             visibility = min(visibility, shadow_visibility(light, vertex));
         }
@@ -1767,7 +1718,7 @@ fn debug_lighting(color: vec3<f32>) -> SurfaceLight {
 
 fn material_emission(vertex: VertexOut, uv: UvDerivatives) -> vec3<f32> {
     var emissive = material.emissive.rgb;
-    if material.map_slots.y >= 0.0 {
+    if MATERIAL_TEXTURE_MAPS && material.map_slots.y >= 0.0 {
         let texel = sample_material_map(emissive_texture, emissive_sampler, vertex, uv, material.map_slots.y, material.transforms[1]);
         emissive *= color_texel(texel, 1u).rgb;
     }
@@ -1783,9 +1734,9 @@ fn shade_pbr(
     let roughness_mask = vertex_mask(vertex.color, VERTEX_ROUGHNESS);
     var metallic = material.pbr.x * vertex_mask(vertex.color, VERTEX_METALNESS);
     var roughness = material.pbr.y * roughness_mask;
-    let independent_metalness = SEPARATE_SURFACE_MAPS && material.metalness_sampling.w != 0u;
-    let independent_roughness = SEPARATE_SURFACE_MAPS && material.roughness_sampling.w != 0u;
-    if material.map_slots.x >= 0.0 {
+    let independent_metalness = MATERIAL_TEXTURE_MAPS && SEPARATE_SURFACE_MAPS && material.metalness_sampling.w != 0u;
+    let independent_roughness = MATERIAL_TEXTURE_MAPS && SEPARATE_SURFACE_MAPS && material.roughness_sampling.w != 0u;
+    if MATERIAL_TEXTURE_MAPS && material.map_slots.x >= 0.0 {
         let texel = sample_material_map(mr_texture, mr_sampler, vertex, uv, material.map_slots.x, material.transforms[0]);
         if glossy {
             roughness = (1.0 - (1.0 - material.pbr.y) * scalar_texel(texel, 11u, 3u))
@@ -1998,13 +1949,13 @@ fn shade_pbr(
     let mixed_bake = baked.a == 3.0;
     let diffuse_factor = select(diffuse_albedo / pi, vec3<f32>(0.0), full_diffuse_bake);
     var direct = vec3<f32>(0.0);
-    for (var index = 0u; index < u32(lighting.settings.x); index += 1u) {
+    for (var index = 0u; index < scene_light_count(); index += 1u) {
         let light = lighting.lights[index];
         if !light_reaches(light, vertex.instance_metadata.z)
             || (BAKED_LIGHTMAP && mixed_bake && light.cone.z > 0.5) {
             continue;
         }
-        let incident = incident_light(light, vertex.world_and_lightmap_v.xyz);
+        let incident = scene_incident_light(light, vertex.world_and_lightmap_v.xyz);
         let l = incident.axis;
         let nl = clamp(dot(n, l), 0.0, 1.0);
         let coat_nl = clamp(dot(coat.normal, l), 0.0, 1.0);
@@ -2114,12 +2065,12 @@ fn shade_builtin(vertex: VertexOut, normal: vec3<f32>) -> vec3<f32> {
     if SCREEN_INDIRECT_LIGHT {
         record_diffuse(normal, tint * ambient, tint * indirect);
     }
-    for (var index = 0u; index < u32(lighting.settings.x); index += 1u) {
+    for (var index = 0u; index < scene_light_count(); index += 1u) {
         let light = lighting.lights[index];
         if !light_reaches(light, vertex.instance_metadata.z) {
             continue;
         }
-        let incident = incident_light(light, vertex.world_and_lightmap_v.xyz);
+        let incident = scene_incident_light(light, vertex.world_and_lightmap_v.xyz);
         let cosine = max(dot(normal, incident.axis), 0.0);
         if cosine > 0.0 {
             let shadow = shadow_visibility(light, vertex);
@@ -2296,7 +2247,7 @@ fn plain_surface(vertex: VertexOut, front_facing: bool) -> vec4<f32> {
     if HEIGHT_MAPPED || IRIDESCENT_MATERIAL || mapped_sheen || SEPARATE_SURFACE_MAPS || xr_has_opacity_map(material.channels.w)
         || (DEBUG_MATERIAL && debug_tangent_mode()) || XRACK_MATERIAL_UV_GRADIENTS
         || (CAPTURE_AUGMENT && XRACK_AUGMENT_UV_GRADIENTS)
-        || (material.pbr.w > 0.5 && (any(material.map_slots >= vec4<f32>(0.0)) ||
+        || (MATERIAL_TEXTURE_MAPS && material.pbr.w > 0.5 && (any(material.map_slots >= vec4<f32>(0.0)) ||
             any(material.dielectric.yz >= vec2<f32>(0.0)) || material.transmission.y >= 0.0 ||
             (VOLUME_MATERIAL && material.volume.y >= 0.0))) {
         uv = uv_derivatives(vertex);
@@ -2422,7 +2373,7 @@ fn fog_curve(amount: f32, curve: f32) -> f32 {
 fn fragment_surface(vertex: VertexOut, coverage_uvs: vec4<f32>, front_facing: bool,
                     uv: UvDerivatives, coat: CoatSurface) -> vec4<f32> {
     let normal = normalize(vertex.normal);
-    let filter_specular = !NON_TRIANGLE_PRIMITIVE && material.pbr.w > 0.5 && globals.specular_aa > 0.5;
+    let filter_specular = !DIRECT_LIGHTING && !NON_TRIANGLE_PRIMITIVE && material.pbr.w > 0.5 && globals.specular_aa > 0.5;
     let geometric_normal = select(-normal, normal, front_facing);
     var tangent = tangent_frame(vertex);
     var brush = tangent;
@@ -2435,7 +2386,7 @@ fn fragment_surface(vertex: VertexOut, coverage_uvs: vec4<f32>, front_facing: bo
         }
     }
     let normal_strength = material.emissive.w * vertex_mask(vertex.color, VERTEX_NORMAL);
-    if !TANGENT_VERTEX && material.map_slots.w >= 0.0 && material.emissive.w != 0.0 {
+    if MATERIAL_TEXTURE_MAPS && !TANGENT_VERTEX && material.map_slots.w >= 0.0 && material.emissive.w != 0.0 {
         tangent = alternate_tangent_frame(vertex, normal, uv, material.map_slots.w, material.transforms[3]);
     }
     var debug_frame = vec3(0.0);
@@ -2457,15 +2408,19 @@ fn fragment_surface(vertex: VertexOut, coverage_uvs: vec4<f32>, front_facing: bo
     }
     var base: vec3<f32>;
     var alpha = 1.0;
-    let fades = xr_has_opacity_map(material.channels.w) || xr_scalar_opacity(material.channels.w) < 1.0;
-    let opacity = xr_material_opacity(material.channels.w, material.opacity_uv, material.opacity_sampling,
-        coverage_uvs, vec4(uv.dx0, uv.dx1), vec4(uv.dy0, uv.dy1));
+    var fades = false;
+    var opacity = 1.0;
+    if ALPHA_COVERAGE {
+        fades = xr_has_opacity_map(material.channels.w) || xr_scalar_opacity(material.channels.w) < 1.0;
+        opacity = xr_material_opacity(material.channels.w, material.opacity_uv, material.opacity_sampling,
+            coverage_uvs, vec4(uv.dx0, uv.dx1), vec4(uv.dy0, uv.dy1));
+    }
     var transmitted = vec3<f32>(0.0);
     var background_weight = vec3<f32>(0.0);
     var uncovered = 0.0;
-    if material.params.y > 0.5 {
+    if LINEAR_INSTANCE_TINT || material.params.y > 0.5 {
         var texel = vec4<f32>(1.0);
-        if material.params.z > 0.5 {
+        if MATERIAL_TEXTURE_MAPS && material.params.z > 0.5 {
             var base_sample: vec4<f32>;
             if HEIGHT_MAPPED {
                 base_sample = sample_material_map(base_texture, base_sampler, vertex, uv, 0.0, material.base_uv);
@@ -2482,7 +2437,7 @@ fn fragment_surface(vertex: VertexOut, coverage_uvs: vec4<f32>, front_facing: bo
                 base_sample = vec4<f32>(straight, base_sample.a);
             }
             texel = color_texel(base_sample, 0u);
-            if HEIGHT_MAPPED && material.height_sampling.x == 0u && base_texture_uses_alpha(material.channels)
+            if ALPHA_COVERAGE && HEIGHT_MAPPED && material.height_sampling.x == 0u && base_texture_uses_alpha(material.channels)
                 && (material.params.x >= 0.0 || (material.params.w > 0.5 && material.params.w < 1.5)) {
                 // Cutout and picking keep their geometric coverage, independent of the view ray.
                 texel.a = sample_base_texture(base_texture, base_sampler, material.base_uv, coverage_uvs.xy).a;
@@ -2490,20 +2445,26 @@ fn fragment_surface(vertex: VertexOut, coverage_uvs: vec4<f32>, front_facing: bo
         }
         let vertex_color = select(vec4<f32>(1.0), vertex.color, USE_VERTEX_COLORS);
         let surface = material.base * vertex_color * texel;
-        let coverage = material_coverage(material.params.w, surface.a, vertex.tint.a, opacity, fades);
-        let cutout = select(coverage.y, surface.a, MODEL_PARTICLES);
-        if material.params.x >= 0.0 && cutout < material.params.x {
-            discard;
+        if ALPHA_COVERAGE {
+            let coverage = material_coverage(material.params.w, surface.a, vertex.tint.a, opacity, fades);
+            let cutout = select(coverage.y, surface.a, MODEL_PARTICLES);
+            if material.params.x >= 0.0 && cutout < material.params.x {
+                discard;
+            }
+            if MODEL_PARTICLES && material.params.w < 0.5 {
+                alpha = vertex.tint.a * opacity;
+            } else if material.params.w > 0.5 || fades {
+                alpha = coverage.x;
+            }
+            if alpha <= 0.0 {
+                discard;
+            }
         }
-        if MODEL_PARTICLES && material.params.w < 0.5 {
-            alpha = vertex.tint.a * opacity;
-        } else if material.params.w > 0.5 || fades {
-            alpha = coverage.x;
+        var tint = vertex.tint.rgb;
+        if !LINEAR_INSTANCE_TINT {
+            tint = srgb_to_linear(tint);
         }
-        if alpha <= 0.0 {
-            discard;
-        }
-        let albedo = srgb_to_linear(vertex.tint.rgb) * surface.rgb;
+        let albedo = tint * surface.rgb;
         if DEBUG_MATERIAL && debug_tangent_mode() {
             return vec4(debug_frame * alpha, alpha);
         }
@@ -2588,7 +2549,7 @@ fn fragment_surface(vertex: VertexOut, coverage_uvs: vec4<f32>, front_facing: bo
         let highlighted = min(linear_to_srgb(base) * 0.75 + vec3<f32>(0.24), vec3<f32>(1.0));
         base = srgb_to_linear(highlighted);
     }
-    if globals.fog.a > 0.0 {
+    if !DIRECT_LIGHTING && globals.fog.a > 0.0 {
         var depth_mix = 0.0;
         var depth_amount = 0.0;
         if globals.fog_depth.y > 0.0 {

@@ -18,17 +18,33 @@ use std::{
     cell::OnceCell,
     collections::{HashMap, hash_map::Entry},
     rc::Rc,
+    sync::{Arc, Weak},
 };
-use xrack_assets::{MAX_IMAGE_DIMENSION, Raster, decode_png, rasterize_svg_region};
+use xrack_assets::{MAX_IMAGE_DIMENSION, Raster, decode_png, rasterize_svg_region, rgba8_pixels};
 use xrack_layout::{
     ImagePlacement, ImagePresentation, ImageRegion, LayoutNode, Point, Rect, RoundedClip, Size,
     Transform2D,
 };
 use xrack_runtime::ItemKind;
 use xrack_runtime::{
-    Color as UiColor, ImageAsset, ImageFit, ImageFormat, ImageHorizontalAlignment, ImageIdentity,
-    ImagePixels, ImageRendering, ImageVerticalAlignment, MediaFrame, Node, Value,
+    Color as UiColor, Image, ImageAsset, ImageFit, ImageFormat, ImageHorizontalAlignment,
+    ImageIdentity, ImagePixels, ImageRendering, ImageVerticalAlignment, MediaFrame, Node, Value,
 };
+
+struct CanvasBitmapPlacement {
+    region: ImageRegion,
+    placement: ImagePlacement,
+    flags: ImageFlags,
+    antialiasing: bool,
+}
+
+pub(super) fn has_sampling_window(value: &Value) -> bool {
+    match value {
+        Value::Image(Image::Loaded(image)) => image.sampling_region().is_some(),
+        Value::ImageAsset(asset) => asset.sampling_region().is_some(),
+        _ => false,
+    }
+}
 
 pub(super) struct PlainImage<'a> {
     source: Option<&'a Value>,
@@ -64,6 +80,7 @@ impl<'a> PlainImage<'a> {
         // in an ordinary quad. The full painter handles everything else.
         for (&name, value) in &node.properties {
             match (name, value) {
+                ("source", value) if has_sampling_window(value) => return None,
                 ("source", value) => image.source = Some(value),
                 ("image-fit", Value::ImageFit(fit)) => image.fit = Some(*fit),
                 ("image-rendering", Value::ImageRendering(rendering)) => {
@@ -260,6 +277,7 @@ struct Key {
     repeat: [bool; 2],
     nearest: bool,
     alpha_mask: bool,
+    keep_recent: bool,
 }
 
 fn batch_source(
@@ -269,7 +287,7 @@ fn batch_source(
 ) -> Option<(Key, &[u8], ImagePlacement)> {
     let ImagePixels {
         identity,
-        format: ImageFormat::Png,
+        format,
         bytes,
         size,
         edges: None,
@@ -277,6 +295,9 @@ fn batch_source(
     else {
         return None;
     };
+    if format == ImageFormat::Svg {
+        return None;
+    }
     let placement = presentation.placement(bounds);
     if presentation.region != ImageRegion::full(size)
         || placement.repeat != [false; 2]
@@ -289,7 +310,7 @@ fn batch_source(
         raster: RasterKey {
             identity,
             len: bytes.len(),
-            format: ImageFormat::Png,
+            format,
             size,
             svg_region: None,
         },
@@ -297,6 +318,7 @@ fn batch_source(
         repeat: [false; 2],
         nearest: presentation.rendering == ImageRendering::Pixelated,
         alpha_mask: false,
+        keep_recent: image.keeps_recent_texture(),
     };
     Some((key, bytes, placement))
 }
@@ -337,6 +359,7 @@ struct Texture {
     id: ImageId,
     size: [u32; 2],
     used: bool,
+    last_frame: u64,
     gradient: Option<GradientTexture>,
 }
 
@@ -546,11 +569,26 @@ impl BatchAtlas {
     }
 }
 
+struct CanvasBitmapTexture {
+    // Keep the allocation addressed by the cache key alive.
+    _pixels: Arc<xrack_runtime::scene3d::MeshImage>,
+    image: ImageId,
+    used: bool,
+}
+
+struct CanvasPatternTile {
+    source: Weak<xrack_runtime::scene3d::MeshImage>,
+    tile: Option<Arc<xrack_runtime::scene3d::MeshImage>>,
+}
+
 #[derive(Default)]
 pub(crate) struct Images {
     textures: HashMap<Key, Texture>,
+    image_frame: u64,
     atlases: AtlasCache,
     video: HashMap<usize, VideoTexture>,
+    canvas_bitmaps: HashMap<(usize, ImageRegion, u32), CanvasBitmapTexture>,
+    canvas_pattern_tile: Option<CanvasPatternTile>,
     batch_atlas: Option<BatchAtlas>,
     coverage_atlas: Option<CoverageAtlas>,
 }
@@ -613,6 +651,10 @@ impl Images {
     }
 
     pub(crate) fn begin_frame(&mut self) {
+        self.image_frame = self.image_frame.wrapping_add(1);
+        for bitmap in self.canvas_bitmaps.values_mut() {
+            bitmap.used = false;
+        }
         if let Some(atlas) = &mut self.coverage_atlas {
             atlas.begin_frame();
         }
@@ -634,6 +676,12 @@ impl Images {
     }
 
     pub(crate) fn end_frame(&mut self, canvas: &mut Canvas<WGPURenderer>) {
+        self.canvas_bitmaps.retain(|_, bitmap| {
+            if !bitmap.used {
+                canvas.delete_image(bitmap.image);
+            }
+            bitmap.used
+        });
         if let Some(atlas) = self.coverage_atlas.take_if(CoverageAtlas::idle) {
             canvas.delete_image(atlas.image);
         }
@@ -650,15 +698,40 @@ impl Images {
             }
             texture.used
         });
-        self.textures.retain(|_, texture| {
+        const RECENT_FRAMES: u64 = 24;
+        const RECENT_BYTES: u64 = 32 * 1024 * 1024;
+        let mut recent = Vec::new();
+        let mut recent_bytes = 0;
+        self.textures.retain(|&key, texture| {
             if let Some(gradient) = texture.gradient.take_if(|gradient| !gradient.used) {
                 canvas.delete_image(gradient.id);
             }
-            if !texture.used {
-                canvas.delete_image(texture.id);
+            if texture.used {
+                return true;
             }
-            texture.used
+            let age = self.image_frame.wrapping_sub(texture.last_frame);
+            if key.keep_recent && age <= RECENT_FRAMES {
+                let [width, height] = texture.size.map(u64::from);
+                let bytes = width * height * 4;
+                recent.push((key, age, bytes));
+                recent_bytes += bytes;
+                return true;
+            }
+            canvas.delete_image(texture.id);
+            false
         });
+        if recent_bytes > RECENT_BYTES {
+            recent.sort_unstable_by_key(|(_, age, _)| std::cmp::Reverse(*age));
+            for (key, _, bytes) in recent {
+                if let Some(texture) = self.textures.remove(&key) {
+                    canvas.delete_image(texture.id);
+                    recent_bytes -= bytes;
+                    if recent_bytes <= RECENT_BYTES {
+                        break;
+                    }
+                }
+            }
+        }
     }
 
     pub(crate) fn draw_video(
@@ -751,7 +824,7 @@ impl Images {
         ]);
         let nearest = presentation.rendering == ImageRendering::Pixelated;
         let raster_size = match format {
-            ImageFormat::Png => source,
+            ImageFormat::Png | ImageFormat::Rgba8 => source,
             ImageFormat::Svg => {
                 // Nine-slice SVGs keep their source density across resizes. The
                 // rest rasterize just the selected region at the pattern scale.
@@ -774,29 +847,34 @@ impl Images {
                 })
             }
         };
-        let is_png = format == ImageFormat::Png;
+        let is_bitmap = format != ImageFormat::Svg;
         let key = Key {
             raster: RasterKey {
                 identity,
                 len: bytes.len(),
                 format,
                 size: raster_size,
-                svg_region: if is_png { None } else { region },
+                svg_region: if is_bitmap { None } else { region },
             },
-            region: if is_png { region } else { None },
+            region: if is_bitmap { region } else { None },
             repeat: placement.repeat,
             nearest,
             alpha_mask: colorize.uses_alpha(),
+            keep_recent: image.keeps_recent_texture()
+                && !colorize.uses_alpha()
+                && edges.is_none()
+                && region.is_none()
+                && placement.repeat == [false; 2],
         };
         let mut scratch = None;
         if let Some(edges) = edges {
             let edges = clip.clipped_edges(source, edges);
-            let grid_size = if is_png { clip.size() } else { raster_size };
+            let grid_size = if is_bitmap { clip.size() } else { raster_size };
             for patch in
                 nine_slice::patches(bounds, clip.size(), grid_size, edges, presentation.modes)
             {
                 let [x, y, width, height] = patch.source;
-                let region = if is_png {
+                let region = if is_bitmap {
                     [clip.x + x, clip.y + y, width, height]
                 } else {
                     patch.source
@@ -822,7 +900,9 @@ impl Images {
             }
         } else {
             let texture = self.texture(canvas, key, bytes, &mut scratch, source, colorize)?;
-            let paint = colorize.paint(texture, placement.pattern);
+            let paint = colorize
+                .paint(texture, placement.pattern)
+                .with_anti_alias(presentation.antialiasing);
             fill(canvas, placement.visible, &paint);
         }
         Ok(())
@@ -967,13 +1047,15 @@ impl Images {
         decoded: &mut Option<Raster>,
     ) -> Result<Option<(ImageId, [usize; 2])>, String> {
         let size = key.raster.size;
-        if key.nearest
+        if key.keep_recent
+            || key.nearest
             || !size
                 .into_iter()
                 .all(|n| (1..=BATCH_TILE_LIMIT).contains(&n))
         {
             return Ok(None);
         }
+        let format = key.raster.format;
         let key = BatchTile::Raster(key.raster);
         let atlas = self.batch_atlas(device, canvas)?;
         if let Some(tile) = atlas.lookup(key) {
@@ -982,13 +1064,18 @@ impl Images {
         let Some((tile, replaced)) = atlas.reserve(size) else {
             return Ok(None);
         };
-        let raster = decoded.insert(decode_png(bytes)?);
-        if raster.size != size {
-            return Ok(None);
-        }
+        let rgba = if format == ImageFormat::Rgba8 {
+            rgba8_pixels(bytes, size)?
+        } else {
+            let raster = decoded.insert(decode_png(bytes)?);
+            if raster.size != size {
+                return Ok(None);
+            }
+            &raster.rgba
+        };
         let [width, height] = size.map(|n| n as usize);
         // A one-texel gutter reproduces the edge clamp of the original texture.
-        let pixels = raster.rgba.as_rgba();
+        let pixels = rgba.as_rgba();
         let mut padded = Vec::with_capacity((width + 2) * (height + 2));
         for row in 0..height + 2 {
             let from = row.saturating_sub(1).min(height - 1) * width;
@@ -1151,6 +1238,326 @@ impl Images {
             .encode(device, queue, &source.texture, &source.key)
     }
 
+    pub(crate) fn canvas_bitmap_texture(
+        &mut self,
+        canvas: &mut Canvas<WGPURenderer>,
+        pixels: Arc<xrack_runtime::scene3d::MeshImage>,
+        region: ImageRegion,
+        flags: ImageFlags,
+    ) -> Result<ImageId, String> {
+        let key = (Arc::as_ptr(&pixels) as usize, region, flags.bits());
+        let cached = match self.canvas_bitmaps.entry(key) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let [width, height] = pixels.size();
+                let data =
+                    imgref::Img::new(pixels.rgba().as_rgba(), width as usize, height as usize);
+                let clipped = data.sub_image(
+                    region.x as usize,
+                    region.y as usize,
+                    region.width as usize,
+                    region.height as usize,
+                );
+                let packed;
+                let clipped = if clipped.stride() == clipped.width() {
+                    clipped
+                } else {
+                    packed = clipped.pixels().collect::<Vec<_>>();
+                    imgref::Img::new(packed.as_slice(), clipped.width(), clipped.height())
+                };
+                let image = canvas
+                    .create_image(clipped, flags)
+                    .map_err(|error| error.to_string())?;
+                entry.insert(CanvasBitmapTexture {
+                    _pixels: pixels,
+                    image,
+                    used: true,
+                })
+            }
+        };
+        cached.used = true;
+        Ok(cached.image)
+    }
+
+    pub(crate) fn draw_canvas_bitmap(
+        &mut self,
+        canvas: &mut Canvas<WGPURenderer>,
+        pixels: Arc<xrack_runtime::scene3d::MeshImage>,
+        bounds: Rect,
+        presentation: ImagePresentation,
+        texture_limit: u32,
+        target: Rect,
+    ) -> Result<(), String> {
+        let region = presentation.region;
+        let placement = presentation.placement(bounds);
+        if region.width == 0
+            || region.height == 0
+            || placement.visible.width <= 0.0
+            || placement.visible.height <= 0.0
+        {
+            return Ok(());
+        }
+        let mut flags = ImageFlags::empty();
+        flags.set(
+            ImageFlags::NEAREST,
+            presentation.rendering == ImageRendering::Pixelated,
+        );
+        if region.size().into_iter().any(|edge| edge > texture_limit) {
+            return self.draw_tiled_canvas_bitmap(
+                canvas,
+                pixels,
+                CanvasBitmapPlacement {
+                    region,
+                    placement,
+                    flags,
+                    antialiasing: presentation.antialiasing,
+                },
+                texture_limit,
+                target,
+            );
+        }
+        flags.set(ImageFlags::REPEAT_X, placement.repeat[0]);
+        flags.set(ImageFlags::REPEAT_Y, placement.repeat[1]);
+        let image = self.canvas_bitmap_texture(canvas, pixels, region, flags)?;
+        let paint = Colorize::Original
+            .paint(image, placement.pattern)
+            .with_anti_alias(presentation.antialiasing);
+        fill(canvas, placement.visible, &paint);
+        Ok(())
+    }
+
+    fn draw_tiled_canvas_bitmap(
+        &mut self,
+        canvas: &mut Canvas<WGPURenderer>,
+        pixels: Arc<xrack_runtime::scene3d::MeshImage>,
+        bitmap: CanvasBitmapPlacement,
+        texture_limit: u32,
+        target: Rect,
+    ) -> Result<(), String> {
+        let CanvasBitmapPlacement {
+            region,
+            placement,
+            flags,
+            antialiasing,
+        } = bitmap;
+        // Reserve a neighboring texel on each side of a tile. The hardware
+        // sampler then sees the same neighbors as it would in a whole texture.
+        let step = texture_limit.min(4096).saturating_sub(2);
+        if step == 0 {
+            return Err("Canvas image tile cannot fit the device texture limit".into());
+        }
+        let source_bounds = canvas_source_bounds(canvas, target);
+        let visible = placement.visible.intersect(source_bounds);
+        if visible.width <= 0.0 || visible.height <= 0.0 {
+            return Ok(());
+        }
+        let pattern = placement.pattern;
+        let sx = f64::from(pattern.width) / f64::from(region.width);
+        let sy = f64::from(pattern.height) / f64::from(region.height);
+        if sx <= 0.0 || sy <= 0.0 || !sx.is_finite() || !sy.is_finite() {
+            return Ok(());
+        }
+        let first = |position: f32, origin: f32, scale: f64| {
+            ((f64::from(position) - f64::from(origin)) / scale).floor() as u32
+        };
+        let end = |position: f32, origin: f32, scale: f64, extent: u32| {
+            (((f64::from(position) - f64::from(origin)) / scale).ceil() as u32).min(extent)
+        };
+        let x0 = first(visible.x, pattern.x, sx);
+        let y0 = first(visible.y, pattern.y, sy);
+        let x1 = end(visible.x + visible.width, pattern.x, sx, region.width);
+        let y1 = end(visible.y + visible.height, pattern.y, sy, region.height);
+        let map_x = |x: u32| (f64::from(pattern.x) + f64::from(x) * sx) as f32;
+        let map_y = |y: u32| (f64::from(pattern.y) + f64::from(y) * sy) as f32;
+
+        // Choose tiles from the visible source rather than a fixed origin.
+        // Common transformed views fit one upload and keep the outer shape's AA.
+        let single_tile = x1.saturating_sub(x0) <= step && y1.saturating_sub(y0) <= step;
+        for y in (y0..y1).step_by(step as usize) {
+            let bottom_tile = (y + step).min(y1);
+            for x in (x0..x1).step_by(step as usize) {
+                let right_tile = (x + step).min(x1);
+                let upload_x = x.saturating_sub(1);
+                let upload_y = y.saturating_sub(1);
+                let upload = ImageRegion {
+                    x: region.x + upload_x,
+                    y: region.y + upload_y,
+                    width: (right_tile + 1).min(region.width) - upload_x,
+                    height: (bottom_tile + 1).min(region.height) - upload_y,
+                };
+                let image = self.canvas_bitmap_texture(canvas, pixels.clone(), upload, flags)?;
+                let sample = Rect::new(
+                    map_x(upload_x),
+                    map_y(upload_y),
+                    (f64::from(upload.width) * sx) as f32,
+                    (f64::from(upload.height) * sy) as f32,
+                );
+                let tile = Rect::new(
+                    map_x(x),
+                    map_y(y),
+                    map_x(right_tile) - map_x(x),
+                    map_y(bottom_tile) - map_y(y),
+                )
+                .intersect(visible);
+                let paint = Colorize::Original
+                    .paint(image, sample)
+                    .with_anti_alias(antialiasing && single_tile);
+                fill(canvas, tile, &paint);
+            }
+        }
+        Ok(())
+    }
+
+    /// A source that exceeds one GPU texture only needs the pattern visible
+    /// to this draw. Keep its logical origin so clipping and all paint passes
+    /// still use the same coordinate system.
+    pub(crate) fn canvas_pattern_window(
+        &mut self,
+        canvas: &mut Canvas<WGPURenderer>,
+        pixels: Arc<xrack_runtime::scene3d::MeshImage>,
+        origin: [f32; 2],
+        repeat: [bool; 2],
+        nearest: bool,
+    ) -> Result<Option<Paint>, String> {
+        if repeat == [true; 2] {
+            let source = Arc::downgrade(&pixels);
+            if !self
+                .canvas_pattern_tile
+                .as_ref()
+                .is_some_and(|entry| entry.source.ptr_eq(&source))
+            {
+                self.canvas_pattern_tile = Some(CanvasPatternTile {
+                    source,
+                    tile: exact_repeating_tile(&pixels),
+                });
+            }
+            if let Some(tile) = self
+                .canvas_pattern_tile
+                .as_ref()
+                .and_then(|entry| entry.tile.clone())
+            {
+                let size = tile.size();
+                let mut flags = ImageFlags::REPEAT_X | ImageFlags::REPEAT_Y;
+                flags.set(ImageFlags::NEAREST, nearest);
+                let texture =
+                    self.canvas_bitmap_texture(canvas, tile, ImageRegion::full(size), flags)?;
+                return Ok(Some(Paint::image(
+                    texture,
+                    origin[0],
+                    origin[1],
+                    size[0] as f32,
+                    size[1] as f32,
+                    0.0,
+                    1.0,
+                )));
+            }
+        }
+        let target = Rect::new(0.0, 0.0, canvas.width() as f32, canvas.height() as f32);
+        let bounds = canvas_source_bounds(canvas, target);
+        let start = [bounds.x, bounds.y];
+        let end = [bounds.x + bounds.width, bounds.y + bounds.height];
+        if bounds.width <= 0.0 || bounds.height <= 0.0 {
+            return Ok(None);
+        }
+        let source = pixels.size();
+        let ranges = [0, 1].map(|axis| {
+            let origin = f64::from(origin[axis]);
+            let first = f64::from(start[axis]) - origin;
+            let last = f64::from(end[axis]) - origin;
+            let extent = f64::from(source[axis]);
+            let (first, last) = if repeat[axis] {
+                (first, last)
+            } else {
+                (first.max(0.0), last.min(extent))
+            };
+            // Keep neighboring texels outside the window available for filtering.
+            (first.floor() - 1.0, last.ceil() + 1.0)
+        });
+        let span = ranges.map(|(start, end)| end - start);
+        if span.iter().any(|&span| !span.is_finite() || span <= 2.0) {
+            return Ok(None);
+        }
+        let limit = femtovg::renderer::Renderer::max_texture_size(canvas.renderer()) as f64;
+        let scale = 1.0_f64
+            .min(limit / span[0])
+            .min(limit / span[1])
+            .min((crate::MAX_RENDER_PIXELS as f64 / (span[0] * span[1])).sqrt());
+        let size = span.map(|side| (side * scale).floor().max(1.0) as u32);
+        let inverse = femtovg::Transform2D([
+            (span[0] / f64::from(size[0])) as f32,
+            0.0,
+            0.0,
+            (span[1] / f64::from(size[1])) as f32,
+            ranges[0].0 as f32,
+            ranges[1].0 as f32,
+        ]);
+        let Some(sampled) = sample_canvas_pattern(&pixels, inverse, [0, 0], size, repeat, nearest)
+        else {
+            return Err("cannot allocate Canvas pattern window".into());
+        };
+        let sampled = sampled
+            .into_iter()
+            .flat_map(|p| [p.r, p.g, p.b, p.a])
+            .collect();
+        let pixel_data = xrack_runtime::TextureData2D::from_rgba8(
+            i64::from(size[0]),
+            i64::from(size[1]),
+            sampled,
+        );
+        let Some(image) = pixel_data.pixel_image() else {
+            return Err("invalid Canvas pattern window".into());
+        };
+        let mut flags = ImageFlags::empty();
+        flags.set(ImageFlags::NEAREST, nearest);
+        let texture = self.canvas_bitmap_texture(canvas, image, ImageRegion::full(size), flags)?;
+        let [x, y] = [0, 1].map(|axis| (f64::from(origin[axis]) + ranges[axis].0) as f32);
+        Ok(Some(Paint::image(
+            texture,
+            x,
+            y,
+            span[0] as f32,
+            span[1] as f32,
+            0.0,
+            1.0,
+        )))
+    }
+
+    pub(crate) fn canvas_pattern(
+        &mut self,
+        canvas: &mut Canvas<WGPURenderer>,
+        image: &ImageAsset,
+        repeat: [bool; 2],
+        nearest: bool,
+    ) -> Result<Option<ImageId>, String> {
+        let frame = image.frame(0);
+        let Some(ImagePixels {
+            identity,
+            format,
+            bytes,
+            size,
+            ..
+        }) = frame.pixels()
+        else {
+            return Ok(None);
+        };
+        let key = Key {
+            raster: RasterKey {
+                identity,
+                len: bytes.len(),
+                format,
+                size,
+                svg_region: None,
+            },
+            region: None,
+            repeat,
+            nearest,
+            alpha_mask: false,
+            keep_recent: false,
+        };
+        self.texture(canvas, key, bytes, &mut None, size, Colorize::Original)
+            .map(Some)
+    }
+
     fn texture(
         &mut self,
         canvas: &mut Canvas<WGPURenderer>,
@@ -1169,20 +1576,24 @@ impl Images {
                     svg_region,
                     ..
                 } = key.raster;
-                let raster = if format == ImageFormat::Png && key.region.is_some() {
-                    self.atlases.raster(key.raster, bytes, scratch)?
+                let ([width, height], rgba) = if format == ImageFormat::Rgba8 {
+                    (size, rgba8_pixels(bytes, size)?)
                 } else {
-                    match scratch {
-                        Some(raster) => raster,
-                        empty => empty.insert(match format {
-                            ImageFormat::Png => decode_png(bytes)?,
-                            ImageFormat::Svg => rasterize_svg_region(bytes, size, svg_region)?,
-                        }),
-                    }
+                    let raster = if format == ImageFormat::Png && key.region.is_some() {
+                        self.atlases.raster(key.raster, bytes, scratch)?
+                    } else {
+                        match scratch {
+                            Some(raster) => raster,
+                            empty => empty.insert(if format == ImageFormat::Png {
+                                decode_png(bytes)?
+                            } else {
+                                rasterize_svg_region(bytes, size, svg_region)?
+                            }),
+                        }
+                    };
+                    (raster.size, raster.rgba.as_slice())
                 };
-                let [width, height] = raster.size;
-                let mut pixels =
-                    imgref::Img::new(raster.rgba.as_rgba(), width as usize, height as usize);
+                let mut pixels = imgref::Img::new(rgba.as_rgba(), width as usize, height as usize);
                 if let Some([x, y, w, h]) = key.region {
                     if x.saturating_add(w) > width || y.saturating_add(h) > height {
                         return Err("image clip is outside the decoded raster".into());
@@ -1191,6 +1602,10 @@ impl Images {
                 }
                 let size = [pixels.width() as u32, pixels.height() as u32];
                 let mut flags = key.sampling();
+                flags.set(
+                    ImageFlags::PREMULTIPLIED,
+                    !key.alpha_mask && format == ImageFormat::Svg,
+                );
                 let alpha;
                 let packed;
                 let image = if key.alpha_mask {
@@ -1205,7 +1620,6 @@ impl Images {
                         pixels.height(),
                     ))
                 } else {
-                    flags.set(ImageFlags::PREMULTIPLIED, format == ImageFormat::Svg);
                     if pixels.stride() != pixels.width() {
                         // WGPU's upload reads tightly packed rows.
                         packed = pixels.pixels().collect::<Vec<_>>();
@@ -1214,22 +1628,31 @@ impl Images {
                     }
                     ImageSource::Rgba(pixels)
                 };
-                let channels = if key.alpha_mask { 1 } else { 4 };
-                xrack_runtime::update_profile::texture_upload(
-                    size[0] as usize * size[1] as usize * channels,
-                );
+                let upload_start = (key.keep_recent && xrack_pdf::profile::enabled())
+                    .then(xrack_pdf::profile::micros);
                 let id = canvas
                     .create_image(image, flags)
                     .map_err(|error| format!("image texture upload failed: {error}"))?;
+                let channels = if key.alpha_mask { 1 } else { 4 };
+                let bytes = size[0] as usize * size[1] as usize * channels;
+                xrack_runtime::update_profile::texture_upload(bytes);
+                if let Some(started) = upload_start {
+                    xrack_pdf::profile::record(format_args!(
+                        "event=upload start_us={started} end_us={} bytes={bytes}",
+                        xrack_pdf::profile::micros(),
+                    ));
+                }
                 entry.insert(Texture {
                     id,
                     size,
                     used: true,
+                    last_frame: self.image_frame,
                     gradient: None,
                 })
             }
         };
         texture.used = true;
+        texture.last_frame = self.image_frame;
         if let Colorize::Gradient(brush) = colorize {
             let gradient = match &mut texture.gradient {
                 Some(gradient) => gradient,
@@ -1244,6 +1667,146 @@ impl Images {
             ));
         }
         Ok(texture.id)
+    }
+}
+
+/// Reduce an oversized, already periodic bitmap without resampling it.
+fn exact_repeating_tile(
+    pixels: &xrack_runtime::scene3d::MeshImage,
+) -> Option<Arc<xrack_runtime::scene3d::MeshImage>> {
+    const MAX_TILE_SIDE: usize = 256;
+    let [width, height] = pixels.size().map(|side| side as usize);
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let rgba = pixels.rgba();
+    let stride = width * 4;
+    let first = &rgba[..stride];
+    let tile_width = (1..=width.min(MAX_TILE_SIDE)).find(|&period| {
+        width.is_multiple_of(period) && first[..stride - 4 * period] == first[4 * period..]
+    })?;
+    let tile_height = (1..=height.min(MAX_TILE_SIDE)).find(|&period| {
+        height.is_multiple_of(period)
+            && (period == height || rgba[..stride] == rgba[stride * period..stride * (period + 1)])
+    })?;
+    let tile_bytes = stride * tile_height;
+    if rgba[..rgba.len() - tile_bytes] != rgba[tile_bytes..]
+        || rgba[..tile_bytes]
+            .chunks_exact(stride)
+            .any(|row| row[..stride - 4 * tile_width] != row[4 * tile_width..])
+    {
+        return None;
+    }
+    let tile = rgba[..tile_bytes]
+        .chunks_exact(stride)
+        .flat_map(|row| row[..4 * tile_width].iter().copied())
+        .collect();
+    xrack_runtime::TextureData2D::from_rgba8(tile_width as i64, tile_height as i64, tile)
+        .pixel_image()
+}
+
+fn sample_canvas_pattern(
+    pixels: &xrack_runtime::scene3d::MeshImage,
+    inverse: femtovg::Transform2D,
+    start: [u32; 2],
+    size: [u32; 2],
+    repeat: [bool; 2],
+    nearest: bool,
+) -> Option<Vec<RGBA8>> {
+    let [width, height] = pixels.size();
+    let rgba = pixels.rgba().as_rgba();
+    let coord = |value: f32, extent: u32, repeat: bool| {
+        let value = value as i64;
+        let extent = i64::from(extent);
+        if repeat {
+            value.rem_euclid(extent) as usize
+        } else {
+            value.clamp(0, extent - 1) as usize
+        }
+    };
+    let sample = |x, y| {
+        let x = coord(x, width, repeat[0]);
+        let y = coord(y, height, repeat[1]);
+        rgba[y * width as usize + x]
+    };
+    let nearest_texel = |position: f32| {
+        let integral = position.round();
+        // Use the image shader's texel-boundary tie rule.
+        let tolerance = (position.abs().max(1.0) * (4.0 * f32::EPSILON)).min(0.03125);
+        if (position - integral).abs() <= tolerance {
+            integral
+        } else {
+            position.floor()
+        }
+    };
+    let mut output = Vec::new();
+    output
+        .try_reserve_exact(size[0] as usize * size[1] as usize)
+        .ok()?;
+    for y in start[1]..start[1] + size[1] {
+        for x in start[0]..start[0] + size[0] {
+            let (x, y) = inverse.transform_point(x as f32 + 0.5, y as f32 + 0.5);
+            if nearest {
+                output.push(sample(nearest_texel(x), nearest_texel(y)));
+            } else {
+                let (x, y) = (x - 0.5, y - 0.5);
+                let (left, top) = (x.floor(), y.floor());
+                let [a, b, c, d] = [
+                    sample(left, top),
+                    sample(left + 1.0, top),
+                    sample(left, top + 1.0),
+                    sample(left + 1.0, top + 1.0),
+                ];
+                let mix = |a: u8, b: u8, c: u8, d: u8| {
+                    let upper = f32::from(a) + (f32::from(b) - f32::from(a)) * (x - left);
+                    let lower = f32::from(c) + (f32::from(d) - f32::from(c)) * (x - left);
+                    (upper + (lower - upper) * (y - top)).round() as u8
+                };
+                output.push(RGBA8::new(
+                    mix(a.r, b.r, c.r, d.r),
+                    mix(a.g, b.g, c.g, d.g),
+                    mix(a.b, b.b, c.b, d.b),
+                    mix(a.a, b.a, c.a, d.a),
+                ));
+            }
+        }
+    }
+    Some(output)
+}
+
+pub(crate) fn canvas_source_bounds(canvas: &Canvas<WGPURenderer>, target: Rect) -> Rect {
+    let [a, b, c, d, x, y] = canvas.transform().0.map(f64::from);
+    let determinant = a * d - b * c;
+    if determinant == 0.0 || !determinant.is_finite() {
+        return Rect::default();
+    }
+    // Canvas samples even under strong minification, below the ordinary
+    // layout inverse's determinant threshold.
+    let inverse =
+        [d, -b, -c, a, c * y - d * x, b * x - a * y].map(|value| (value / determinant) as f32);
+    if inverse.iter().any(|value| !value.is_finite()) {
+        return Rect::default();
+    }
+    xrack_layout::Transform2D::<crate::transform::TargetPixels, xrack_layout::LayoutSpace>
+        ::from_coefficients(inverse)
+        .map_rect(target)
+}
+
+pub(crate) fn draw_canvas_image_coverage(
+    canvas: &mut Canvas<WGPURenderer>,
+    bounds: Rect,
+    presentation: ImagePresentation,
+) {
+    if presentation.region.width == 0 || presentation.region.height == 0 {
+        return;
+    }
+    let visible = presentation.placement(bounds).visible;
+    if visible.width > 0.0 && visible.height > 0.0 {
+        fill(
+            canvas,
+            visible,
+            &Paint::color(Color::white()).with_anti_alias(presentation.antialiasing),
+        );
     }
 }
 
@@ -1293,12 +1856,16 @@ pub(super) fn draw_live_texture(
         .map_err(|error| error.to_string())?;
     let result = if render_region {
         raster_live_region(canvas, source, size, region, flags | repeat, colorize).map(|image| {
-            let paint = Colorize::Original.paint(image, placement.pattern);
+            let paint = Colorize::Original
+                .paint(image, placement.pattern)
+                .with_anti_alias(presentation.antialiasing);
             fill(canvas, placement.visible, &paint);
             canvas.delete_image(image);
         })
     } else {
-        let paint = Colorize::Original.paint(source, placement.pattern);
+        let paint = Colorize::Original
+            .paint(source, placement.pattern)
+            .with_anti_alias(presentation.antialiasing);
         fill(canvas, placement.visible, &paint);
         Ok(())
     };

@@ -1,0 +1,64 @@
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
+load("//bazel:xrack.bzl", "xr_ui_library")
+
+_CLIPBOARD = select({
+    "@platforms//os:osx": ["@crates//:arboard"],
+    "@platforms//os:windows": ["@crates//:arboard"],
+    "@platforms//os:linux": ["@crates//:arboard"],
+    "//conditions:default": [],
+})
+
+xr_ui_library(
+    name = "pdf_viewer_ui",
+    src = "viewer.xr",
+    sources = ["//crates/xrack:ui/pdf.xr"],
+)
+
+rust_binary(
+    name = "pdf_viewer",
+    srcs = ["interaction.rs", "main.rs"],
+    crate_root = "main.rs",
+    compile_data = ["sample.pdf"],
+    edition = "2024",
+    deps = [":pdf_viewer_ui", "//crates/xrack:xrack"] + _CLIPBOARD,
+)
+
+rust_test(
+    name = "parity_test",
+    size = "small",
+    srcs = ["parity_test.rs"],
+    compile_data = ["sample.pdf"],
+    data = ["viewer.xr", "//crates/xrack:ui/pdf.xr"],
+    edition = "2024",
+    env = {"XRACK_PDF_VIEWER_SOURCE": "$(rlocationpath viewer.xr)"},
+    tags = ["local", "manual", "no-sandbox", "requires-gpu"],
+    deps = [
+        ":pdf_viewer_ui",
+        "//crates/xrack-assets:xrack_assets",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-layout:xrack_layout",
+        "//crates/xrack-pdf:xrack_pdf",
+        "//crates/xrack-renderer-femtovg:xrack_renderer_femtovg",
+        "//crates/xrack-runtime:xrack_runtime",
+        "@crates//:pollster",
+        "@crates//:wgpu",
+        "@rules_rust//rust/runfiles",
+    ],
+)
+
+rust_test(
+    name = "native_session_test",
+    size = "small",
+    srcs = ["interaction.rs", "main.rs"],
+    crate_root = "main.rs",
+    compile_data = ["sample.pdf"],
+    data = ["password-test.pdf"],
+    edition = "2024",
+    env = {"XRACK_PDF_PASSWORD_FIXTURE": "$(rlocationpath password-test.pdf)"},
+    deps = [
+        ":pdf_viewer_ui",
+        "//crates/xrack:xrack",
+        "@rules_rust//rust/runfiles",
+    ] + _CLIPBOARD,
+)

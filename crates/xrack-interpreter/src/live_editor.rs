@@ -34,6 +34,7 @@ enum Update {
 enum Inspection {
     Attach,
     Select { key: String },
+    SelectSpatial { viewport: String, object: String },
     Pick { active: bool },
 }
 
@@ -145,6 +146,9 @@ fn receive(
                                             inspector.attach(true)
                                         }
                                         Inspection::Select { key } => inspector.select(&key),
+                                        Inspection::SelectSpatial { viewport, object } => {
+                                            inspector.select_spatial(&viewport, &object)
+                                        }
                                         Inspection::Pick { active } => {
                                             inspector.set_picking(active)
                                         }

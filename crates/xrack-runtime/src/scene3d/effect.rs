@@ -332,6 +332,19 @@ impl CaptureModels {
         })
     }
 
+    #[doc(hidden)]
+    pub fn includes_spatial_item(&self, path: &str) -> bool {
+        let (include, exclude, recursive) = self.roots();
+        let matches = |name: &String| {
+            path == name
+                || recursive
+                    && path
+                        .strip_prefix(name.as_str())
+                        .is_some_and(|tail| tail.starts_with('/'))
+        };
+        (include.is_empty() || include.iter().any(matches)) && !exclude.iter().any(matches)
+    }
+
     pub fn includes_particles(&self) -> bool {
         self.0
             .as_deref()
@@ -419,6 +432,19 @@ pub fn model_capture_subpasses<T: Clone>(
         .collect()
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CaptureRetention {
+    pub color: bool,
+    pub depth_stencil: bool,
+    pub reset_revision: i64,
+}
+
+impl CaptureRetention {
+    pub fn enabled(self) -> bool {
+        self.color || self.depth_stencil
+    }
+}
+
 /// A scene-linear color target rendered from a viewport's scene.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Capture {
@@ -430,6 +456,8 @@ pub struct Capture {
     pub mipmaps: bool,
     pub material_data_formats: [OutputFormat; MATERIAL_DATA_ATTACHMENTS.len()],
     pub combine_attachments: bool,
+    pub skybox: Option<bool>,
+    pub retention: CaptureRetention,
     pub depth_clear: f32,
     pub stencil_clear: u8,
     pub inputs: CaptureInputs,
@@ -456,6 +484,8 @@ pub struct CaptureDefinition<'a> {
     pub mipmaps: bool,
     pub material_data_formats: [OutputFormat; MATERIAL_DATA_ATTACHMENTS.len()],
     pub combine_attachments: bool,
+    pub skybox: Option<bool>,
+    pub retention: CaptureRetention,
     pub depth_clear: f64,
     pub stencil_clear: i64,
     pub enabled: bool,
@@ -491,6 +521,8 @@ impl CaptureDefinition<'_> {
                     mipmaps: self.mipmaps,
                     material_data_formats: self.material_data_formats,
                     combine_attachments: self.combine_attachments,
+                    skybox: self.skybox,
+                    retention: self.retention,
                     depth_clear: if self.depth_clear.is_finite() {
                         self.depth_clear.clamp(0.0, 1.0) as f32
                     } else {
@@ -1283,6 +1315,18 @@ pub fn record_captures(
             material_data_formats: MATERIAL_DATA_FORMAT_FIELDS
                 .map(|name| OutputFormat::parse(text(name))),
             combine_attachments: row.field("combine-attachments") == Some(&Value::Bool(true)),
+            skybox: match row.field("skybox") {
+                Some(Value::Bool(value)) => Some(*value),
+                _ => None,
+            },
+            retention: CaptureRetention {
+                color: row.field("preserve-color") == Some(&Value::Bool(true)),
+                depth_stencil: row.field("preserve-depth-stencil") == Some(&Value::Bool(true)),
+                reset_revision: match row.field("attachment-reset-revision") {
+                    Some(Value::Int(value)) => *value,
+                    _ => 0,
+                },
+            },
             depth_clear: match row.field("depth-clear") {
                 Some(Value::Float(value)) => *value,
                 _ => 1.0,

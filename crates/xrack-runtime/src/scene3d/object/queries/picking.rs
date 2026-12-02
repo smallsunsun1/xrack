@@ -31,6 +31,28 @@ impl SceneObject {
         max: f32,
         bake: bool,
     ) -> Option<SurfaceHit> {
+        self.surface_hit_filtered(ray, min, max, bake, |_| true)
+    }
+
+    pub(in crate::scene3d) fn spatial_occluder(
+        &self,
+        ray: Ray3D,
+        min: f32,
+        max: f32,
+    ) -> Option<SurfaceHit> {
+        self.surface_hit_filtered(ray, min, max, false, |material| {
+            !material.is_blended() && material.transmission_blur().is_none()
+        })
+    }
+
+    fn surface_hit_filtered(
+        &self,
+        ray: Ray3D,
+        min: f32,
+        max: f32,
+        bake: bool,
+        includes: impl Fn(&MeshMaterial) -> bool,
+    ) -> Option<SurfaceHit> {
         // Keep the ray parameter in world units under non-uniform scaling.
         let local_origin = self.transform.inverse * (ray.origin - self.transform.origin);
         let world_step = self.transform.inverse * ray.direction;
@@ -44,7 +66,9 @@ impl SceneObject {
         let moves_positions = pose.moves_positions();
         let mut best = None;
         let mut test = |vertex: usize, material: Option<&MeshMaterial>, closest| {
-            if bake && material.is_some_and(|material| !bake_opaque(material)) {
+            if material
+                .is_some_and(|material| !includes(material) || bake && !bake_opaque(material))
+            {
                 return closest;
             }
             let base = self.mesh.triangle_at(vertex);

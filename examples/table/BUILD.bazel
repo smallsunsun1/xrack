@@ -1,4 +1,4 @@
-load("@rules_rust//rust:defs.bzl", "rust_binary")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
 load("//bazel:xrack.bzl", "xr_ui_library")
 
 xr_ui_library(
@@ -26,11 +26,33 @@ xr_ui_library(
 
 exports_files(["records.xr", "table.xr"], visibility = ["//tests:__pkg__"])
 
+xr_ui_library(
+    name = "dynamic_columns_ui",
+    src = "dynamic_columns.xr",
+)
+
+rust_test(
+    name = "dynamic_columns_test",
+    size = "small",
+    srcs = ["dynamic_columns_test.rs"],
+    compile_data = ["dynamic_columns.xr"],
+    edition = "2024",
+    deps = [
+        ":dynamic_columns_ui",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-layout:xrack_layout",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+    ],
+)
+
 rust_binary(
     name = "table",
     srcs = ["main.rs"],
     edition = "2024",
     deps = [
+        ":dynamic_columns_ui",
         ":table_ui",
         "//crates/xrack-platform-winit:xrack_platform_winit",
         "//crates/xrack-runtime:xrack_runtime",

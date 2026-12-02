@@ -55,7 +55,7 @@ impl StencilBuffers {
         size: [u32; 2],
         exported: Option<&wgpu::TextureView>,
         source: Option<&wgpu::TextureView>,
-        (clear, pipeline): (u8, CapturePipelineState),
+        (clear, pipeline, retained): (u8, CapturePipelineState, bool),
         shared: bool,
     ) -> (StencilPass, bool) {
         let reference = pipeline.stencil.map_or(0, |stencil| stencil.reference);
@@ -105,18 +105,18 @@ impl StencilBuffers {
                 .view
                 .clone()
         });
-        let load = source.is_some_and(|source| {
+        let copied = source.is_some_and(|source| {
             self.copy(device, encoder, size, source.texture(), view.texture())
         });
         (
             StencilPass {
                 view,
                 clear,
-                load,
+                load: retained || copied,
                 reference,
                 read_only: false,
             },
-            load,
+            copied,
         )
     }
 

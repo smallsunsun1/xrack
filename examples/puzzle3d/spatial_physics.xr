@@ -1,0 +1,70 @@
+export component SpatialPhysicsDemo inherits Window {
+    title: "XRack · Spatial physics";
+    width: 360px;
+    height: 268px;
+
+    in-out property <bool> show-ball: true;
+    in-out property <bool> show-view: true;
+    out property <physicsworld3d> world <- Physics3D.new(Vector3D.new(0, -9.81, 0), 0.01);
+    out property <int> ball-handle <- Physics3D.body-by-id(root.world, "ball");
+    out property <int> tether-handle <- Physics3D.joint-by-id(root.world, "tether");
+
+    callback advance();
+    advance => { Physics3D.advance(root.world, 0.16, 16); }
+
+    if root.show-view: view := SceneView3D {
+        width: 360px; height: 224px;
+        physics-world: root.world;
+        camera-yaw: 18; camera-pitch: 26; camera-distance: 7;
+        scene-background: #182634;
+        ambient-intensity: 0.8;
+
+        floor := RigidBody3D {
+            body-kind: "fixed";
+            position: Point3D.new(0, -0.15, 0);
+            CollisionShape3D { size: Vector3D.new(5, 0.3, 3); }
+            Model3D {
+                mesh: "primitive:box"; color: #42657f;
+                scale: Vector3D.new(5, 0.3, 3);
+            }
+        }
+
+        if root.show-ball: ball := RigidBody3D {
+            position: Point3D.new(-1.15, 1.65, 0);
+            restitution: 0.4;
+            CollisionShape3D { shape: "sphere"; size: Vector3D.new(0.7, 0.7, 0.7); }
+            visual := Model3D {
+                mesh: "primitive:sphere"; color: #f3c26e;
+                scale: Vector3D.new(0.7, 0.7, 0.7);
+            }
+        }
+
+        anchor := RigidBody3D {
+            body-kind: "fixed";
+            position: Point3D.new(1.2, 1.9, 0);
+            CollisionShape3D { size: Vector3D.new(0.22, 0.22, 0.22); }
+            Model3D {
+                mesh: "primitive:box"; color: #95dfe9;
+                scale: Vector3D.new(0.22, 0.22, 0.22);
+            }
+        }
+
+        tether := PhysicsJoint3D {
+            joint-kind: "distance";
+            first: "anchor";
+            second: "ball";
+            max: 2.5;
+        }
+    }
+
+    advance-button := Button {
+        x: 12px; y: 228px; width: 160px; height: 32px;
+        text: "Advance simulation";
+        clicked => { root.advance(); }
+    }
+    toggle-ball-button := Button {
+        x: 188px; y: 228px; width: 160px; height: 32px;
+        text: "Toggle ball";
+        clicked => { root.show-ball = !root.show-ball; }
+    }
+}

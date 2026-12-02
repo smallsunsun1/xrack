@@ -195,11 +195,16 @@ impl Renderer {
         if self.vector_paths.disabled
             || self.retained_layers.vectors.disabled
             || self.retained_layers.vectors.opacity_passthrough
+            || geometry.has_custom_paint()
+            || geometry.node.boolean("__canvas-no-antialias", false)
             || !geometry.warrants_mask()
             || !self.can_retain_layer(scale)
             || layout.has_ancestor_clip_chain()
             || !mask_bounds(bounds, scale)
             || !pixel_aligned(bounds.intersect(layout.clip), scale)
+            || (geometry.node.boolean("__canvas-path", false)
+                && crate::vector::canvas_path_extent(geometry.node, bounds)
+                    .is_none_or(|ink| ink.intersect(bounds) != ink))
         {
             return Ok(false);
         }

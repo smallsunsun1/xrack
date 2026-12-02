@@ -1,0 +1,159 @@
+struct SpatialFeed { name: string, enabled: bool, layers: int }
+struct SpatialMirrorFinish { metalness: float, roughness: float }
+struct SpatialGlass { unlit: bool, alpha-mode: string, base-color: color, cull-mode: string }
+struct SpatialMirrorSlots { slot-0: SpatialMirrorFinish }
+
+export component SpatialItemsDemo inherits Window {
+    title: "XRack · Spatial controls";
+    width: 240px;
+    height: 160px;
+    background: #141d2a;
+    in-out property <bool> shifted: false;
+    in-out property <bool> tilted: false;
+    in-out property <bool> covered: true;
+    in-out property <int> mode: 0;
+    in-out property <bool> warm: false;
+    in-out property <bool> panel-present: true;
+    in-out property <int> capture-layers: 3;
+    in-out property <bool> sliced: false;
+    in-out property <int> glass: 0;
+    in-out property <bool> extra-panel: false;
+    in-out property <bool> lamp-on: false;
+    in-out property <bool> weighted: false;
+    in-out property <bool> camera-turned: false;
+    out property <int> top-presses: 0;
+    out property <int> presses: 0;
+    out property <string> selected-camera <- view.active-camera();
+
+    view := SceneView3D {
+        width: 240px;
+        height: 160px;
+        camera: "eye";
+        ambient-intensity: 0.8;
+        scene-background: #182636;
+        scene-tone-map: none;
+        texture-source: "spatial-view";
+        texture-only <- root.mode == 3;
+        scene-captures <- [SpatialFeed {
+            name: "panel-feed", enabled: root.mode == 1 || root.mode == 3, layers: root.capture-layers,
+        }];
+        render-overrides <- root.mode == 1 ? "disable-internal-passes" : "none";
+        scene-color-capture <- root.mode == 1 ? "panel-feed" : "";
+        oit-method <- root.weighted ? "weighted" : "sorted";
+        reflector := Model3D {
+            mesh: "primitive:rectangle";
+            scale: Vector3D.new(2.2, 1.4, 1);
+            material-slots: SpatialMirrorSlots {
+                slot-0: SpatialMirrorFinish { metalness: 1, roughness: 0 },
+            };
+            casts-reflections: false;
+            visible <- root.mode == 2;
+        }
+        probe-rig := Node3D {
+            local-probe := ReflectionProbe3D {
+                box-size: Vector3D.new(12, 8, 20);
+                capture-size: 64; layers: 3; clear-color: #13202e;
+                refresh-mode: "on-change";
+                time-slicing <- root.sliced ? "individual-faces" : "none";
+                visible <- root.mode == 2;
+            }
+        }
+
+        eye := Camera3D {
+            position: Point3D.new(0, 0, 6);
+            orthographic-height: 4;
+            orientation <- Quaternion3D.from-euler(Vector3D.new(0, root.camera-turned ? 3 : 0, 0));
+        }
+        assembly := Node3D {
+            position <- Point3D.new(root.shifted ? -0.4 : -1, 0.4, root.mode == 2 ? 8 : 0);
+            orientation <- Quaternion3D.from-euler(Vector3D.new(0, root.tilted ? 35 : 0, 0));
+            panel := Item2D {
+                width: 80px;
+                height: 38px;
+                units-per-pixel: 0.03;
+                layers: 2;
+                visible <- root.panel-present;
+                Rectangle {
+                    width: 80px;
+                    height: 38px;
+                    background <- root.warm ? #e23c38 : #3494e8;
+                    border-radius: 4px;
+                    go := Button {
+                        x: 8px; y: 7px; width: 55px; height: 24px;
+                        visible <- root.mode != 2;
+                        text <- root.presses == 0 ? "Go" : "Go " + root.presses;
+                        clicked => { root.presses += 1; }
+                    }
+                }
+            }
+            lamp := Light3D {
+                kind: "point"; position: Point3D.new(0, 0, 2);
+                range: 4; intensity: 2; color: #fff3dd;
+                visible <- root.lamp-on;
+            }
+            tinted-glass := Model3D {
+                mesh: "primitive:rectangle";
+                position <- Point3D.new(1, -0.4, root.mode == 2 ? -root.glass : root.glass);
+                scale: Vector3D.new(2.9, 1.7, 1);
+                material: SpatialGlass { unlit: true, alpha-mode: "blend", base-color: #18ee739c, cull-mode: "none" };
+                layers: 1;
+                visible <- root.glass != 0;
+            }
+            top-panel := Item2D {
+                position: Point3D.new(0.35, -0.18, 0.25);
+                width: 55px; height: 24px; units-per-pixel: 0.03; layers: 2;
+                visible <- root.extra-panel;
+                top-button := Button {
+                    width: 55px; height: 24px; text: "Top";
+                    clicked => { root.top-presses += 1; }
+                }
+            }
+            blocker := Model3D {
+                mesh: "primitive:box";
+                position <- root.mode == 2 ? Point3D.new(1, -0.4, -1) : Point3D.new(1.62, -0.55, 1);
+                layers: 1;
+                scale: Vector3D.new(0.56, 0.85, 0.2);
+                orientation: Quaternion3D.from-euler(Vector3D.new(0, 0, 0));
+                color: #d27845;
+                visible <- root.covered;
+            }
+        }
+    }
+
+    Image {
+        width: 240px; height: 160px;
+        visible <- root.mode == 3;
+        texture-input <- root.mode == 3 ? "capture:spatial-view/panel-feed/color" : "";
+    }
+    switch-mode := Button {
+        x: 6px; y: 7px; width: 83px; height: 25px;
+        text <- root.mode == 0 ? "Direct" : root.mode == 1 ? "Capture" : root.mode == 2 ? "Reflection" : "Published";
+        clicked => { root.mode = (root.mode + 1) % 4; }
+    }
+    switch-color := Button {
+        x: 94px; y: 7px; width: 67px; height: 25px;
+        text: "Color";
+        clicked => { root.warm = !root.warm; }
+    }
+    switch-cover := Button {
+        x: 166px; y: 7px; width: 68px; height: 25px;
+        text: "Blocker";
+        clicked => { root.covered = !root.covered; }
+    }
+
+    switch-glass := Button {
+        x: 6px; y: 129px; width: 83px; height: 25px;
+        text <- root.glass == 0 ? "Glass off" : root.glass > 0 ? "Glass front" : "Glass rear";
+        clicked => { root.glass = root.glass == 0 ? 1 : root.glass > 0 ? -1 : 0; }
+    }
+    switch-panel := Button {
+        x: 94px; y: 129px; width: 67px; height: 25px;
+        text: "Panels";
+        clicked => { root.extra-panel = !root.extra-panel; }
+    }
+    turn-camera := Button {
+        x: 166px; y: 129px; width: 68px; height: 25px;
+        text: "Camera";
+        clicked => { root.camera-turned = !root.camera-turned; }
+    }
+}

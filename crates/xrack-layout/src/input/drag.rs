@@ -276,13 +276,14 @@ impl Context<'_> {
             {
                 return None;
             }
-            for (index, child, item) in layout.children_in_paint_order(node).rev() {
+            for (index, child, item) in layout.paint_entries(node).rev() {
                 if is_window_overlay(child.kind) {
                     continue;
                 }
-                path.push(index);
+                let depth = path.len();
+                path.extend_from_slice(index.as_slice());
                 let found = pick(child, item, point, path, transitions, accept);
-                path.pop();
+                path.truncate(depth);
                 if found.is_some() {
                     return found;
                 }

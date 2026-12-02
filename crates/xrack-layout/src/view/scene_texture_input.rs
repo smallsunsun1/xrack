@@ -27,6 +27,7 @@ pub(crate) struct Capture {
     row: Option<u32>,
     placement: Option<(u32, Option<u32>)>,
     tile: [i64; 2],
+    spatial: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -35,12 +36,22 @@ pub(crate) struct Projection {
     pub point: Point,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum ViewportUiHit {
+    Texture(SceneTextureHit),
+    Spatial {
+        path: Vec<usize>,
+        position: [f32; 2],
+    },
+}
+
 pub(crate) fn viewport_hit(
     node: &Node,
     item: &LayoutNode,
     local: Point,
-) -> Option<Option<SceneTextureHit>> {
-    if node.kind != ItemKind::SceneView3D || !node.boolean("texture-input", false) {
+) -> Option<Option<ViewportUiHit>> {
+    let texture = node.boolean("texture-input", false);
+    if node.kind != ItemKind::SceneView3D || !texture && !node.boolean("__xr-spatial-ui", false) {
         return None;
     }
     let Some(Value::SceneObjects(model)) = node.properties.get("model") else {
@@ -55,16 +66,77 @@ pub(crate) fn viewport_hit(
     if SceneScissor::for_view(node).is_some_and(|clip| !clip.contains([point.x.0, point.y.0])) {
         return None;
     }
-    camera.item_texture_at(model, point)
+    let panels = crate::spatial_items(node, item, &camera);
+    if !panels.is_empty()
+        && let Some((index, position)) = camera.pick_spatial_item(
+            model,
+            point,
+            panels.iter().map(|panel| {
+                (
+                    panel.plane,
+                    [panel.layout.bounds.width, panel.layout.bounds.height],
+                )
+            }),
+        )
+        && let Some(panel) = panels.into_iter().nth(index)
+    {
+        return Some(panel.layout.enabled.then_some(ViewportUiHit::Spatial {
+            path: panel.path,
+            position,
+        }));
+    }
+    if texture {
+        camera
+            .item_texture_at(model, point)
+            .map(|hit| hit.map(ViewportUiHit::Texture))
+    } else {
+        None
+    }
 }
 
 pub(crate) fn project(
     scene: &Node,
     layout: &LayoutNode,
     view_path: Vec<usize>,
-    hit: SceneTextureHit,
+    hit: ViewportUiHit,
     scope: &[usize],
 ) -> Option<Projection> {
+    let hit = match hit {
+        ViewportUiHit::Texture(hit) => hit,
+        ViewportUiHit::Spatial {
+            path,
+            position: [x, y],
+        } => {
+            let view = view_target(scene, &view_path)?;
+            let source_path: Vec<_> = view_path.iter().copied().chain(path).collect();
+            if !source_path.starts_with(scope) {
+                return None;
+            }
+            let node = scene.at_path(&source_path)?;
+            let source = Target::from_node(
+                source_path.clone(),
+                node,
+                false,
+                scene.row_key_at(&source_path),
+            );
+            let name = node.text("__xr-spatial-name")?;
+            let item = layout.at_path(&source_path)?;
+            let point = source_point(item, [x / item.bounds.width, y / item.bounds.height])?;
+            return Some(Projection {
+                point,
+                capture: Capture {
+                    view,
+                    source,
+                    name: Arc::from(name),
+                    object: name.into(),
+                    row: None,
+                    placement: None,
+                    tile: [0; 2],
+                    spatial: true,
+                },
+            });
+        }
+    };
     if !scene.contains_scene_feature(SceneFeature::SceneTextureSource) {
         return None;
     }
@@ -84,6 +156,7 @@ pub(crate) fn project(
             row: hit.row,
             placement: hit.placement,
             tile: hit.tile,
+            spatial: false,
         },
     })
 }
@@ -193,12 +266,17 @@ pub fn scene_texture_source_active(
 }
 
 pub(crate) fn focus_allowed(scene: &Node, layout: &LayoutNode, path: &[usize]) -> bool {
-    if !scene.contains_scene_feature(SceneFeature::SceneTextureSource) {
+    if !scene.contains_scene_feature(SceneFeature::SceneTextureSource)
+        && !scene.contains_scene_feature(SceneFeature::SceneViewport)
+    {
         return true;
     }
     let mut node = scene;
     for depth in 0..=path.len() {
-        if node.scene_texture_only() {
+        if node.kind == ItemKind::Item2D {
+            return crate::spatial_item_active(scene, layout, &path[..depth]);
+        }
+        if !node.kind.is_spatial() && node.scene_texture_only() {
             return node.text("texture-source").is_some_and(|name| {
                 scene_texture_source_active(scene, layout, &path[..depth], name)
             });
@@ -280,10 +358,24 @@ impl Capture {
                 .is_some_and(|item| item.visible && item.enabled)
         };
         self.view.node_in(scene).is_some_and(|node| {
-            node.kind == ItemKind::SceneView3D && node.boolean("texture-input", false)
+            node.kind == ItemKind::SceneView3D
+                && node.boolean(
+                    if self.spatial {
+                        "__xr-spatial-ui"
+                    } else {
+                        "texture-input"
+                    },
+                    false,
+                )
         }) && visible(self.view_path())
             && self.source.node_in(scene).is_some_and(|node| {
-                node.kind == ItemKind::Rectangle && node.text("texture-source") == Some(&self.name)
+                if self.spatial {
+                    node.kind == ItemKind::Item2D
+                        && node.text("__xr-spatial-name") == Some(&self.name)
+                } else {
+                    node.kind == ItemKind::Rectangle
+                        && node.text("texture-source") == Some(&self.name)
+                }
             })
             && visible(self.source_path())
     }

@@ -263,7 +263,7 @@ impl Instance {
     ) -> Result<Option<ViewModel>> {
         if !self.visual_flag(view, flag, false)?
             || !self.element_allows_routed_input(view, input)?
-            || &self.repeat_state(view).table_state().column_order() != column_order
+            || &self.table_column_order(view)? != column_order
         {
             return Ok(None);
         }

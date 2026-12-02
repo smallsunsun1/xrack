@@ -28,6 +28,7 @@ impl MeshBuffers {
     fn gpu_buffers(&self) -> impl Iterator<Item = &wgpu::Buffer> {
         [
             Some(&self.vertices),
+            self.packed_vertices.as_ref(),
             self.index.as_ref().map(|(buffer, _)| buffer),
             self.tangents.as_ref(),
             self.binormals.as_ref(),
@@ -47,8 +48,8 @@ impl MeshBuffers {
 
 impl MeshCache {
     fn cached_gpu_buffers(&self) -> impl Iterator<Item = &wgpu::Buffer> {
-        [&self.box_mesh, &self.sphere_mesh]
-            .into_iter()
+        std::iter::once(&self.box_mesh)
+            .chain(self.sphere_mesh.as_ref())
             .chain(self.wire_sphere.as_ref())
             .chain(
                 self.imported

@@ -126,10 +126,49 @@ impl MaterialGroup {
 }
 
 #[derive(Clone)]
+enum BaseMaterial {
+    Ready(MaterialGroup),
+    Deferred(Rc<UntexturedMaterial>),
+}
+
+struct UntexturedMaterial {
+    uniform: Vec<u8>,
+    layout: wgpu::BindGroupLayout,
+    textures: [(wgpu::TextureView, wgpu::Sampler); MATERIAL_TEXTURES as usize],
+    empty_scalar_map: wgpu::Buffer,
+    group: OnceCell<MaterialGroup>,
+}
+
+impl UntexturedMaterial {
+    fn get(&self, device: &wgpu::Device) -> &MaterialGroup {
+        self.group.get_or_init(|| {
+            let uniform = material_uniform(device, &self.uniform);
+            let scalar_buffers = [None, None, None];
+            let mut entries =
+                material_buffer_entries(&uniform, &self.empty_scalar_map, &scalar_buffers);
+            texture_entries(&mut entries, 0, &self.textures);
+            MaterialGroup {
+                group: device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("XRack 3D material"),
+                    layout: &self.layout,
+                    entries: &entries,
+                }),
+                textures: None,
+            }
+        })
+    }
+}
+
+#[derive(Clone)]
 pub(super) struct MaterialBindings {
-    pub base: MaterialGroup,
+    base: BaseMaterial,
+    compact_words: [[f32; 4]; 5],
+    compact: std::sync::OnceLock<wgpu::BindGroup>,
     color: Option<MaterialGroup>,
     unprogrammed_coat: Option<MaterialGroup>,
+    pub texture_maps: bool,
+    pub imported_material: bool,
+    pub pbr_material: bool,
     pub coated: bool,
     pub height_mapped: bool,
     pub tinted_dielectric: bool,
@@ -168,11 +207,46 @@ impl MaterialBindings {
         })
     }
 
-    pub fn color(&self, slots: usize) -> &MaterialGroup {
-        if slots == 0 && self.shader.as_ref().is_some_and(|(_, slots)| *slots > 0) {
-            return self.unprogrammed_coat.as_ref().unwrap_or(&self.base);
+    pub fn bind_compact(
+        &self,
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        pass: &mut crate::viewport_gpu_timing::RecordedRenderPass<'_>,
+    ) {
+        let group = self.compact.get_or_init(|| {
+            let bytes = self.compact_words.map(|row| row.map(f32::to_ne_bytes));
+            let uniform = buffer(
+                device,
+                "XRack untextured 3D material factors",
+                bytes.as_flattened().as_flattened(),
+                wgpu::BufferUsages::UNIFORM,
+            );
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("XRack untextured 3D material"),
+                layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniform.as_entire_binding(),
+                }],
+            })
+        });
+        pass.set_bind_group(1, group, &[]);
+    }
+
+    pub fn base(&self, device: &wgpu::Device) -> &MaterialGroup {
+        match &self.base {
+            BaseMaterial::Ready(group) => group,
+            BaseMaterial::Deferred(material) => material.get(device),
         }
-        self.color.as_ref().unwrap_or(&self.base)
+    }
+
+    pub fn color(&self, device: &wgpu::Device, slots: usize) -> &MaterialGroup {
+        let color = if slots == 0 && self.shader.as_ref().is_some_and(|(_, slots)| *slots > 0) {
+            self.unprogrammed_coat.as_ref()
+        } else {
+            self.color.as_ref()
+        };
+        color.unwrap_or_else(|| self.base(device))
     }
 }
 
@@ -898,12 +972,11 @@ impl Materials {
         let mode = material.map_or(MeshAlphaMode::Opaque, MeshMaterial::effective_alpha_mode);
         let cutoff = mode.cutoff().unwrap_or(-1.0);
         let flag = |value| if value { 1.0 } else { 0.0 };
+        let imported_material = material.is_some()
+            && !matches!(mode, MeshAlphaMode::InstanceBlend { builtin: true, .. });
         let flags = [
             cutoff,
-            flag(
-                material.is_some()
-                    && !matches!(mode, MeshAlphaMode::InstanceBlend { builtin: true, .. }),
-            ),
+            flag(imported_material),
             item_kind.unwrap_or_else(|| flag(base_texture.is_some())),
             match mode {
                 MeshAlphaMode::InstanceBlend { .. } => 2.0,
@@ -1156,92 +1229,162 @@ impl Materials {
             .chain(sheen_roughness_sampling.map(f32::from_bits))
             .flat_map(f32::to_ne_bytes)
             .collect();
-        let uniform = buffer(
-            device,
-            "XRack 3D material factors",
-            &bytes,
-            wgpu::BufferUsages::UNIFORM,
-        );
-        let mut entries = vec![wgpu::BindGroupEntry {
-            binding: 0,
-            resource: uniform.as_entire_binding(),
-        }];
-        entries.extend(SCALAR_MAP_BINDINGS.into_iter().zip(&scalar_buffers).map(
-            |(binding, buffer)| {
-                wgpu::BindGroupEntry {
-                    binding,
-                    resource: buffer
-                        .as_ref()
-                        .unwrap_or(&empty_scalar_map)
-                        .as_entire_binding(),
-                }
-            },
-        ));
-        texture_entries(&mut entries, 0, &bindings);
-        let base = self.material_group(device, "XRack 3D material", &self.layouts[0], &entries);
-        let mut unprogrammed_coat = None;
-        let color = if let Some(coat) = coat {
-            let normal = coat.normal_map.as_ref();
-            let textures = [
-                coat.amount_texture.as_ref(),
-                coat.roughness_texture.as_ref(),
-                normal.map(|normal| &normal.texture),
-            ];
-            let bytes: Vec<_> = [
-                coat.amount,
-                coat.roughness,
-                normal.map_or(1.0, |normal| normal.scale),
-                0.0,
+        let texture_maps = item_kind.is_some()
+            || [
+                base_texture,
+                mr,
+                emissive_texture,
+                occlusion,
+                normal_texture,
+                specular_texture,
+                specular_color,
+                transmission_texture,
+                thickness_texture,
+                anisotropy_map,
+                sheen_color_map,
+                sheen_roughness_map,
+                film_factor,
+                film_thickness,
             ]
             .into_iter()
-            .chain(textures.map(slot))
-            .chain([0.0])
-            .chain(textures.into_iter().flat_map(map_transform))
-            .chain(coat.fresnel.gpu_factors())
-            .flat_map(f32::to_ne_bytes)
-            .collect();
-            let uniform = buffer(
-                device,
-                "XRack 3D clearcoat factors",
-                &bytes,
-                wgpu::BufferUsages::UNIFORM,
-            );
-            let bindings = textures.map(|texture| self.texture(device, queue, texture, false));
-            // The shadow pass uses the base binding and its existing alpha test.
-            let mut entries = entries;
-            texture_entries(&mut entries, MATERIAL_TEXTURES, &bindings);
-            entries.push(wgpu::BindGroupEntry {
-                binding: CLEARCOAT_SETTINGS_BINDING,
-                resource: uniform.as_entire_binding(),
+            .any(|map| map.is_some())
+            || scalar_maps.iter().any(|(map, _)| map.is_some())
+            || height_map.is_some()
+            || coat.is_some_and(|coat| {
+                coat.amount_texture.is_some()
+                    || coat.roughness_texture.is_some()
+                    || coat.normal_map.is_some()
             });
-            if slots > 0 && !hooks.uses_fragment(false) {
-                unprogrammed_coat =
-                    Some(self.color_binding(device, true, entries.clone(), &[], None, None, false));
-            }
-            Some(self.color_binding(
-                device,
-                true,
-                entries,
-                &shader_views,
-                projections.as_ref(),
-                program_layout.as_ref(),
-                kinds.nonplanar() != 0,
-            ))
-        } else if slots > 0 {
-            Some(self.color_binding(
-                device,
-                false,
-                entries,
-                &shader_views,
-                projections.as_ref(),
-                program_layout.as_ref(),
-                kinds.nonplanar() != 0,
-            ))
+        // The compact shader binds its own material factors. Keep the full
+        // material available for depth and ordinary color passes on demand.
+        let defer_base = super::SceneUploads::supported(device)
+            && imported_material
+            && !texture_maps
+            && !coated
+            && shader.is_none()
+            && reflection_map.is_none();
+        let (base, color, unprogrammed_coat) = if defer_base {
+            (
+                BaseMaterial::Deferred(Rc::new(UntexturedMaterial {
+                    uniform: bytes,
+                    layout: self.layouts[0].clone(),
+                    textures: bindings,
+                    empty_scalar_map,
+                    group: Default::default(),
+                })),
+                None,
+                None,
+            )
         } else {
-            None
+            let uniform = material_uniform(device, &bytes);
+            let mut entries = material_buffer_entries(&uniform, &empty_scalar_map, &scalar_buffers);
+            texture_entries(&mut entries, 0, &bindings);
+            let base = self.material_group(device, "XRack 3D material", &self.layouts[0], &entries);
+            let mut unprogrammed_coat = None;
+            let color = if let Some(coat) = coat {
+                let normal = coat.normal_map.as_ref();
+                let textures = [
+                    coat.amount_texture.as_ref(),
+                    coat.roughness_texture.as_ref(),
+                    normal.map(|normal| &normal.texture),
+                ];
+                let bytes: Vec<_> = [
+                    coat.amount,
+                    coat.roughness,
+                    normal.map_or(1.0, |normal| normal.scale),
+                    0.0,
+                ]
+                .into_iter()
+                .chain(textures.map(slot))
+                .chain([0.0])
+                .chain(textures.into_iter().flat_map(map_transform))
+                .chain(coat.fresnel.gpu_factors())
+                .flat_map(f32::to_ne_bytes)
+                .collect();
+                let uniform = buffer(
+                    device,
+                    "XRack 3D clearcoat factors",
+                    &bytes,
+                    wgpu::BufferUsages::UNIFORM,
+                );
+                let bindings = textures.map(|texture| self.texture(device, queue, texture, false));
+                // The shadow pass uses the base binding and its existing alpha test.
+                let mut entries = entries;
+                texture_entries(&mut entries, MATERIAL_TEXTURES, &bindings);
+                entries.push(wgpu::BindGroupEntry {
+                    binding: CLEARCOAT_SETTINGS_BINDING,
+                    resource: uniform.as_entire_binding(),
+                });
+                if slots > 0 && !hooks.uses_fragment(false) {
+                    unprogrammed_coat = Some(self.color_binding(
+                        device,
+                        true,
+                        entries.clone(),
+                        &[],
+                        None,
+                        None,
+                        false,
+                    ));
+                }
+                Some(self.color_binding(
+                    device,
+                    true,
+                    entries,
+                    &shader_views,
+                    projections.as_ref(),
+                    program_layout.as_ref(),
+                    kinds.nonplanar() != 0,
+                ))
+            } else if slots > 0 {
+                Some(self.color_binding(
+                    device,
+                    false,
+                    entries,
+                    &shader_views,
+                    projections.as_ref(),
+                    program_layout.as_ref(),
+                    kinds.nonplanar() != 0,
+                ))
+            } else {
+                None
+            };
+            (BaseMaterial::Ready(base), color, unprogrammed_coat)
         };
+        let metallic = factors[0];
+        let roughness = factors[1].max(0.08);
+        let roughness_squared = roughness * roughness;
+        let (df0, df90) = if metallic >= 1.0 {
+            ([0.0; 3], 1.0)
+        } else {
+            (
+                [sr, sg, sb].map(|channel| (channel * f0).min(1.0) * specular),
+                specular,
+            )
+        };
+        let compact_words = [
+            rgba,
+            [
+                cutoff,
+                f32::from_bits(channels[3] & 0x7fff_ffff),
+                flags[3],
+                0.0,
+            ],
+            [
+                metallic,
+                roughness_squared * roughness_squared,
+                df90,
+                df90 * (1.0 - metallic) + metallic,
+            ],
+            [df0[0], df0[1], df0[2], df0[0].max(df0[1]).max(df0[2])],
+            [r, g, b, 0.0],
+        ];
         MaterialBindings {
             base,
+            compact_words,
+            compact: Default::default(),
+            texture_maps,
+            imported_material,
+            pbr_material: pbr.is_some(),
             color,
             unprogrammed_coat,
             coated: coat.is_some(),
@@ -1537,6 +1680,39 @@ fn transform_words(transform: TextureTransform, portable_anisotropy: u8) -> [f32
     let linear = f32::from(u8::from([ux, uy, vx, vy] != [1.0, 0.0, 0.0, 1.0]));
     let gradient_flags = linear + 2.0 * f32::from(portable_anisotropy.saturating_sub(1));
     [ux, uy, u, active, vx, vy, v, gradient_flags]
+}
+
+fn material_uniform(device: &wgpu::Device, bytes: &[u8]) -> wgpu::Buffer {
+    buffer(
+        device,
+        "XRack 3D material factors",
+        bytes,
+        wgpu::BufferUsages::UNIFORM,
+    )
+}
+
+fn material_buffer_entries<'a>(
+    uniform: &'a wgpu::Buffer,
+    empty_scalar_map: &'a wgpu::Buffer,
+    scalar_buffers: &'a [Option<wgpu::Buffer>; 3],
+) -> Vec<wgpu::BindGroupEntry<'a>> {
+    let mut entries = vec![wgpu::BindGroupEntry {
+        binding: 0,
+        resource: uniform.as_entire_binding(),
+    }];
+    entries.extend(
+        SCALAR_MAP_BINDINGS
+            .into_iter()
+            .zip(scalar_buffers)
+            .map(|(binding, buffer)| wgpu::BindGroupEntry {
+                binding,
+                resource: buffer
+                    .as_ref()
+                    .unwrap_or(empty_scalar_map)
+                    .as_entire_binding(),
+            }),
+    );
+    entries
 }
 
 fn texture_entries<'a>(

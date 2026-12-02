@@ -6,9 +6,9 @@ use std::{
 };
 
 use super::{
-    ExternalLodCameras, LodGroup, LodSceneNodes, MAX_NODES, MAX_SCENE_LIGHTS, NodeFrame,
-    SceneCamera, SceneGeometry, SceneLodFade, SceneModel, SceneObject, SceneVisibility,
-    SelectedCamera,
+    ExternalLodCameras, LodGroup, LodSceneNodes, MAX_NODES, MAX_SCENE_LIGHTS, ModelGeometry,
+    NodeFrame, SceneCamera, SceneGeometry, SceneInspectionNode, SceneLodFade, SceneModel,
+    SceneObject, SceneVisibility, SelectedCamera,
 };
 use crate::PhysicsWorld3D;
 
@@ -52,6 +52,7 @@ struct ViewGeometry {
 #[derive(Debug)]
 pub(super) struct SceneComposition {
     parts: Box<[ScenePart]>,
+    primary: OnceLock<Arc<SceneGeometry>>,
     lod_group_count: usize,
     has_lods: bool,
     pub(super) has_subtree_lods: bool,
@@ -103,6 +104,19 @@ fn combined_geometry<'a>(
 }
 
 impl SceneComposition {
+    pub(super) fn primary_geometry(&self) -> &Arc<SceneGeometry> {
+        self.primary.get_or_init(|| {
+            // Combining another root can reuse the parts directly. Flatten
+            // object poses and scope offsets only for a geometry consumer.
+            combined_geometry(
+                self.parts
+                    .iter()
+                    .map(|part| (part, part.model.primary_geometry().as_ref())),
+                0,
+            )
+        })
+    }
+
     pub(super) fn capture_subtrees(&self, name: &str, offset: u16, ranges: &mut Vec<[u16; 2]>) {
         for part in &self.parts {
             part.model
@@ -166,6 +180,23 @@ impl SceneComposition {
         })
     }
 
+    pub(super) fn named_row(&self, name: &str) -> Option<i64> {
+        self.parts
+            .iter()
+            .find_map(|part| Some(part.model.named_row(name)? + i64::from(part.row_offset)))
+    }
+
+    pub(super) fn append_inspection_nodes(
+        &self,
+        offset: u32,
+        nodes: &mut Vec<SceneInspectionNode>,
+    ) {
+        for part in &self.parts {
+            part.model
+                .append_inspection_nodes(offset + part.row_offset, nodes);
+        }
+    }
+
     pub(super) fn frame_at_row(&self, row: u32) -> Option<(&SceneModel, &NodeFrame, u16)> {
         let part = self
             .parts
@@ -199,7 +230,7 @@ impl SceneComposition {
 
     pub(super) fn lod_group(&self, mut index: usize) -> Option<&LodGroup> {
         for part in &self.parts {
-            if let Some(composition) = &part.model.composition {
+            if let Some(composition) = part.model.composition() {
                 if index < composition.lod_group_count {
                     return composition.lod_group(index);
                 }
@@ -226,13 +257,12 @@ impl SceneComposition {
 
     pub(super) fn render_geometry(
         &self,
-        primary: &Arc<SceneGeometry>,
         camera: &SceneCamera,
         fade: SceneLodFade,
         allow_subtree_fade: bool,
     ) -> Arc<SceneGeometry> {
         if !self.has_lods {
-            return primary.clone();
+            return self.primary_geometry().clone();
         }
 
         let geometry_for = |part: &ScenePart, fade, allow_subtree_fade| {
@@ -273,7 +303,7 @@ impl SceneComposition {
             .zip(&geometries)
             .all(|(part, geometry)| Arc::ptr_eq(part.model.primary_geometry(), geometry))
         {
-            return primary.clone();
+            return self.primary_geometry().clone();
         }
 
         let mut views = self
@@ -338,7 +368,7 @@ impl SceneModel {
         match parts {
             [] => self.source_rows == 0,
             [part] => Arc::ptr_eq(self, part),
-            parts => self.composition.as_ref().is_some_and(|composition| {
+            parts => self.composition().is_some_and(|composition| {
                 composition.parts.len() == parts.len()
                     && composition
                         .parts
@@ -375,12 +405,6 @@ impl SceneModel {
         if let [part] = parts.as_slice() {
             return part.model.clone();
         }
-        let geometry = combined_geometry(
-            parts
-                .iter()
-                .map(|part| (part, part.model.primary_geometry().as_ref())),
-            0,
-        );
         let has_subtree_lods = parts.iter().any(|part| part.model.has_subtree_lods());
         let imported_lights: Vec<_> = parts
             .iter()
@@ -410,19 +434,14 @@ impl SceneModel {
             .iter()
             .map(|part| {
                 part.model
-                    .composition
-                    .as_ref()
+                    .composition()
                     .map_or(part.model.lod_groups.len(), |nested| nested.lod_group_count)
             })
             .sum();
         let has_lods = parts.iter().any(|part| {
             !part.model.lod_groups.is_empty()
                 || part.model.subtree_lods.is_some()
-                || part
-                    .model
-                    .composition
-                    .as_ref()
-                    .is_some_and(|parts| parts.has_lods)
+                || part.model.composition().is_some_and(|parts| parts.has_lods)
         });
         let preload_count = parts
             .iter()
@@ -453,7 +472,17 @@ impl SceneModel {
             scene_particle_surfaces.share(tables);
         }
         Arc::new(Self {
-            geometry,
+            geometry: ModelGeometry::Composed(Box::new(SceneComposition {
+                parts: parts.into_boxed_slice(),
+                primary: OnceLock::new(),
+                lod_group_count,
+                has_lods,
+                has_subtree_lods,
+                preload_count,
+                has_colliders,
+                views: Mutex::default(),
+                physics: Mutex::default(),
+            })),
             scene_particle_surfaces,
             collision_rows: Vec::new(),
             collision_geometry: OnceLock::new(),
@@ -471,16 +500,6 @@ impl SceneModel {
             fragment: None,
             placement_source: None,
             scope_span,
-            composition: Some(Box::new(SceneComposition {
-                parts: parts.into_boxed_slice(),
-                lod_group_count,
-                has_lods,
-                has_subtree_lods,
-                preload_count,
-                has_colliders,
-                views: Mutex::default(),
-                physics: Mutex::default(),
-            })),
         })
     }
 
@@ -493,12 +512,58 @@ impl SceneModel {
         }
         let mut roots = Vec::new();
         for model in [shared, local] {
-            if let Some(composition) = &model.composition {
+            if let Some(composition) = model.composition() {
                 roots.extend(composition.parts.iter().map(|part| part.model.clone()));
             } else {
                 roots.push(model.clone());
             }
         }
         Self::from_parts(roots)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scene3d::SceneNodeDefinition;
+
+    #[test]
+    fn nested_compositions_only_flatten_geometry_for_consumers() {
+        let model = |id: &str| {
+            let node = SceneNodeDefinition {
+                id: id.into(),
+                mesh: "primitive:box",
+                scale: [1.0; 3],
+                visible: true,
+                opacity: 1.0,
+                layers: crate::scene3d::MAIN_LAYER,
+                ..Default::default()
+            }
+            .prepare(|_| None, true)
+            .expect("valid cube node");
+            super::super::prepare_spatial_nodes(vec![node])
+        };
+        let first = model("first");
+        let second = model("second");
+        let third = model("third");
+        let partial = SceneModel::combine(&first, &second);
+        let full = SceneModel::combine(&partial, &third);
+        let partial = partial.composition().expect("intermediate composition");
+        let composition = full.composition().expect("final composition");
+        assert!(partial.primary.get().is_none());
+        assert!(composition.primary.get().is_none());
+
+        assert_eq!(composition.named_row("third"), Some(2));
+        assert!(composition.primary.get().is_none());
+
+        let objects = full.objects();
+        assert_eq!(objects.len(), 3);
+        for (row, (object, name)) in objects.iter().zip(["first", "second", "third"]).enumerate() {
+            assert_eq!(object.id, name);
+            assert_eq!(object.scene_row(), Some(row as u32));
+        }
+        assert!(composition.primary.get().is_some());
+        assert!(partial.primary.get().is_none());
+        assert!(Arc::ptr_eq(objects, full.objects()));
     }
 }

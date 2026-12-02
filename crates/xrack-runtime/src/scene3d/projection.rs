@@ -10,7 +10,7 @@ use crate::{
     scene3d::camera::{CameraMatrixCache, SceneCameraSettings},
     scene3d::hierarchy::{
         FragmentPlacementRow, RepeatProjectionCache, SceneModel, SceneNode, ScenePreparation,
-        prepare_model, prepare_record_scene, rest_mesh_objects,
+        SceneRecordColumns, prepare_model, prepare_record_scene, rest_mesh_objects,
     },
     scene3d::instance_table::{InstanceTable3D, InstanceTableRow},
     scene3d::mesh::animation::{AnimatedMesh, MeshAsset},
@@ -52,6 +52,7 @@ pub struct SceneProjectionCache {
     combinations: RefCell<VecDeque<SceneCombination>>,
     repeats: RepeatProjectionCache,
     camera_matrices: CameraMatrixCache,
+    record_columns: SceneRecordColumns,
     instance_tables: ModelProjectionCache<InstanceTable3D>,
     rotation_tracks: ModelProjectionCache<RotationTrack3D>,
     emission_tracks: ModelProjectionCache<Option<ParticleEmissionTrack>>,
@@ -143,6 +144,7 @@ impl SceneProjectionCache {
             combinations: RefCell::new(VecDeque::new()),
             repeats: RepeatProjectionCache::new(),
             camera_matrices: CameraMatrixCache::new(),
+            record_columns: SceneRecordColumns::new(),
             instance_tables: ModelProjectionCache::new(),
             rotation_tracks: ModelProjectionCache::new(),
             emission_tracks: ModelProjectionCache::new(),
@@ -556,7 +558,7 @@ impl SceneProjectionCache {
                     assets,
                     (true, observe_rows, preparation),
                     inputs,
-                    &self.camera_matrices,
+                    (&self.camera_matrices, &self.record_columns),
                     text_fonts,
                 )
             },
@@ -579,7 +581,7 @@ impl SceneProjectionCache {
                     (|_| None, |_| None, |_| None),
                     (false, observe_rows, ScenePreparation::Geometry),
                     inputs,
-                    &self.camera_matrices,
+                    (&self.camera_matrices, &self.record_columns),
                     Default::default(),
                 )
             },

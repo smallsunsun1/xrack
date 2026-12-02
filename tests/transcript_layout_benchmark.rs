@@ -49,8 +49,16 @@ fn styled(text: StyledText, y: f64, history: bool) -> Node {
 
 #[test]
 fn transcript_layout_benchmark() -> Result<(), Box<dyn std::error::Error>> {
-    let rows = std::env::var("XRACK_PEER_ROWS").map_or(Ok(4096_usize), |s| s.parse())?;
-    let paragraphs = std::env::var("XRACK_PEER_PARAGRAPHS").map_or(Ok(100_usize), |s| s.parse())?;
+    let verify_only = std::env::var_os("XRACK_PEER_VERIFY_ONLY").is_some();
+    let (rows, paragraphs, frame_count) = if verify_only {
+        (0, 100, 2)
+    } else {
+        (
+            std::env::var("XRACK_PEER_ROWS").map_or(Ok(4096_usize), |s| s.parse())?,
+            std::env::var("XRACK_PEER_PARAGRAPHS").map_or(Ok(100_usize), |s| s.parse())?,
+            70,
+        )
+    };
     let mut source = String::new();
     for index in 0..paragraphs {
         writeln!(
@@ -58,7 +66,7 @@ fn transcript_layout_benchmark() -> Result<(), Box<dyn std::error::Error>> {
             "**构建 {index:04}**  ·  编译布局和绘制  ·  `tests/gpu_test.rs:5`  ·  [日志](https://example.invalid/log/{index})\n"
         )?;
     }
-    let load_document = std::env::var_os("XRACK_PEER_LOAD_DOCUMENT").is_some();
+    let load_document = verify_only || std::env::var_os("XRACK_PEER_LOAD_DOCUMENT").is_some();
     let mut markdown = MarkdownStream::default();
     let mut viewport = Node::new("ScrollView", Some("transcript"));
     viewport
@@ -143,7 +151,7 @@ fn transcript_layout_benchmark() -> Result<(), Box<dyn std::error::Error>> {
     let live_start = load_document || std::env::var_os("XRACK_PEER_LIVE_START").is_some();
     let trace_frames = std::env::var_os("XRACK_PEER_TRACE_FRAMES").is_some();
     let prepare_pipelines = std::env::var_os("XRACK_PEER_LAZY_PIPELINES").is_none();
-    let mut reference = if std::env::var_os("XRACK_PEER_VERIFY_LAYOUT").is_some() {
+    let mut reference = if verify_only || std::env::var_os("XRACK_PEER_VERIFY_LAYOUT").is_some() {
         let mut reference = pollster::block_on(Renderer::new(
             wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
             None,
@@ -163,7 +171,7 @@ fn transcript_layout_benchmark() -> Result<(), Box<dyn std::error::Error>> {
             continue;
         }
         let mut times: [Vec<Duration>; 5] = std::array::from_fn(|_| Vec::new());
-        for index in 0..70 {
+        for index in 0..frame_count {
             let start = Instant::now();
             if prepare_pipelines && index == 0 {
                 renderer.prepare_window_text_pipelines(&scene, targets[0].format());
@@ -280,7 +288,7 @@ fn transcript_layout_benchmark() -> Result<(), Box<dyn std::error::Error>> {
                     println!("pixel hash {streaming}/{index}={:016x}", hash.finish());
                 }
             }
-            if index == 69 {
+            if index + 1 == frame_count {
                 let scroll = layout.children[0].scroll_on(Orientation::Vertical).unwrap();
                 if streaming {
                     assert_eq!(scroll.offset, scroll.max_offset);
@@ -304,6 +312,9 @@ fn transcript_layout_benchmark() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 last_pixels = Some(pixels);
             }
+        }
+        if verify_only {
+            continue;
         }
         for (stage, samples) in ["update", "prepare", "submit", "wait", "total"]
             .into_iter()

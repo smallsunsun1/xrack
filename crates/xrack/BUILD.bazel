@@ -1,13 +1,20 @@
 load("@rules_rust//rust:defs.bzl", "rust_library")
 
 exports_files(
-    ["ui/camera3d.xr"],
+    [
+        "ui/camera3d.xr",
+        "ui/canvas.xr",
+        "ui/charts.xr",
+        "ui/charts3d.xr",
+        "ui/pdf.xr",
+    ],
     visibility = ["//visibility:public"],
 )
 
 _RUNTIME_DEPS = [
     "//crates/xrack-assets:xrack_assets",
     "//crates/xrack-layout:xrack_layout",
+    "//crates/xrack-pdf:xrack_pdf",
     "//crates/xrack-platform-winit:xrack_platform_winit",
     "//crates/xrack-renderer-femtovg:xrack_renderer_femtovg",
     "//crates/xrack-runtime:xrack_runtime",

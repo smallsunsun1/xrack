@@ -1,0 +1,17 @@
+import { Canvas } from "../../../crates/xrack/ui/canvas.xr";
+
+export component InheritedCanvas inherits Canvas {
+    canvas-width: 8px;
+    canvas-height: 8px;
+    out property <color> sampled: #00000000;
+    callback load-sample() => { root.load-image("canvas-path-color.xpm"); }
+    image-loaded(source) => {
+        root.sampled = TextureData2D.pixel(root.create-image-data-from-url(source), 0, 0);
+    }
+}
+
+export component LibraryCanvas inherits Rectangle {
+    out property <color> sampled <- nested.sampled;
+    callback load-sample() => { nested.load-sample(); }
+    nested := InheritedCanvas {}
+}

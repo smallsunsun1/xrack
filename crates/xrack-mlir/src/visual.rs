@@ -173,6 +173,16 @@ pub(crate) fn verify_element_interfaces(module: &Module) -> Result<(), String> {
                             | ItemKind::SceneView3D
                     )
                     && matches!(actual, Type::RecordList(_))
+                || kind == ItemKind::Rectangle
+                    && matches!(name, "canvas-commands" | "canvas-request-commands"
+                        | "canvas-request-sources" | "canvas-image-requests")
+                    && matches!(actual, Type::RecordList(_))
+                || kind == ItemKind::CustomRender
+                    && name == "shader-uniforms"
+                    && matches!(actual, Type::Record(_))
+                || kind == ItemKind::Model3D
+                    && matches!(name, "geometry" | "morph-weights" | "material" | "material-slots")
+                    && matches!(actual, Type::Record(_))
                 || kind == ItemKind::SceneView3D
                     && name == "model"
                     && actual == Type::SceneModel3D
@@ -184,7 +194,7 @@ pub(crate) fn verify_element_interfaces(module: &Module) -> Result<(), String> {
                 || kind == ItemKind::SceneView3D
                     && matches!(
                         name,
-                        "environment-sky" | "skybox-sky" | "scissor-rect" | "render-models"
+                        "environment-settings" | "environment-sky" | "skybox-sky" | "scissor-rect" | "render-models"
                     )
                     && matches!(actual, Type::Record(_))
                 || kind == ItemKind::SceneView3D
@@ -538,9 +548,7 @@ fn verify_property_and_callback_dependencies(module: &Module) -> Result<(), Stri
                     |endpoint| endpoint,
                     |endpoint| {
                         bindings.edges.get(endpoint).and_then(|(binding, _)| {
-                            (binding.name() == "xr.bind"
-                                && binding.attribute("initial") != Some("true"))
-                            .then_some(*binding)
+                            is_one_way_input(*binding).then_some(*binding)
                         })
                     },
                 ) {
@@ -607,6 +615,14 @@ struct ComponentDependencies<'m> {
     aliases: AliasGraphs<'m>,
 }
 
+fn is_one_way_input(binding: OperationRef<'_>) -> bool {
+    match binding.name() {
+        "xr.bind" => binding.attribute("initial") != Some("true"),
+        "xr.property" => binding.attribute("mode") == Some("bound-input"),
+        _ => false,
+    }
+}
+
 #[derive(Default)]
 struct ComponentBindingEdges<'m> {
     edges: DependencyEdges<'m>,
@@ -652,9 +668,10 @@ impl<'m> ComponentDependencies<'m> {
         scope: OperationRef<'m>,
         bindings: &DependencyEdges<'m>,
     ) -> Result<(), String> {
-        let mut pending = vec![scope];
-        while let Some(op) = pending.pop() {
-            pending.extend(op.children());
+        let mut pending = vec![(scope, false)];
+        while let Some((op, composed_body)) = pending.pop() {
+            let composed_body = composed_body || op.attribute("composed_body") == Some("true");
+            pending.extend(op.children().map(|child| (child, composed_body)));
             let reference = match op.name() {
                 "xr.assign" => Some((op.attribute("owner").unwrap_or("root"), op.attr("name")?)),
                 "xr.instance_link" | "xr.control_link" | "xr.property" => {
@@ -679,8 +696,8 @@ impl<'m> ComponentDependencies<'m> {
             };
             let slot = self.effect_slot(component, "", reference, false)?;
             if let Some((binding, _)) = bindings.get(&slot)
-                && binding.name() == "xr.bind"
-                && binding.attribute("initial") != Some("true")
+                && is_one_way_input(*binding)
+                && !(composed_body && binding.name() == "xr.property")
             {
                 return Err(at(
                     op,
@@ -863,7 +880,7 @@ impl<'m> ComponentDependencies<'m> {
                 for statement in member.children() {
                     statement_accesses(statement, false, &resolve, &mut seen, &mut effects)?;
                 }
-                if prefix.is_empty() {
+                if prefix.is_empty() && member.attribute("composed_body") != Some("true") {
                     bindings.calls.extend(
                         effects
                             .iter()

@@ -238,6 +238,13 @@ fn native_image(
     let native = match format {
         ImageFormat::Png => NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(bytes))
             .ok_or("AppKit could not load the tray icon PNG")?,
+        ImageFormat::Rgba8 => {
+            let rgba = xrack_assets::rgba8_pixels(bytes, [width, height])?;
+            let mut png = Vec::new();
+            xrack_assets::write_rgba_png(&mut png, [width, height], rgba)?;
+            NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(&png))
+                .ok_or("AppKit could not load the tray icon RGBA8 bitmap")?
+        }
         ImageFormat::Svg => {
             let pixels = [
                 (size.width * 2.0).ceil().max(1.0) as u32,

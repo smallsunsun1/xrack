@@ -1,17 +1,89 @@
 use crate::brush_paint;
-use femtovg::{Canvas, Path, renderer::WGPURenderer};
+use femtovg::{Canvas, FillRule, LineCap, LineJoin, Paint, Path, renderer::WGPURenderer};
 use std::{
+    borrow::Cow,
+    cell::RefCell,
     collections::{HashMap, VecDeque, hash_map::RandomState},
     hash::BuildHasher,
 };
 use xrack_assets::{VectorPath, parse_path, vector_bounds, vector_segments};
 use xrack_layout::{Rect, Size, fitted_rect};
-use xrack_runtime::{ImageFit, Node, VectorSegment};
+use xrack_runtime::{ImageFit, Node, Value, VectorSegment};
 
 const MAX_RETAINED_PATHS: usize = 512;
 const MAX_RETAINED_BYTES: usize = 4 * 1024 * 1024;
 const MAX_FRAME_SOURCES: usize = 128;
 const MAX_FRAME_SOURCE_BYTES: usize = 512 * 1024;
+
+#[derive(Clone, Copy)]
+struct CanvasExtent {
+    bounds: Rect,
+    joins: bool,
+}
+
+thread_local! {
+    static CANVAS_EXTENTS: RefCell<HashMap<Box<str>, Option<CanvasExtent>>> = RefCell::default();
+}
+
+/// Canvas paths use absolute coordinates in a unit-scale viewbox. Use their
+/// conservative ink extent when choosing damage, even though the layout item
+/// intentionally spans the entire canvas.
+pub(crate) fn canvas_path_extent(node: &Node, bounds: Rect) -> Option<Rect> {
+    if !node.boolean("__canvas-path", false) {
+        return None;
+    }
+    let geometry = Geometry::for_node(node)?;
+    let viewbox = geometry.viewbox;
+    if viewbox.x != 0.0
+        || viewbox.y != 0.0
+        || viewbox.width != bounds.width
+        || viewbox.height != bounds.height
+        || geometry.commands.len() > 4096
+    {
+        return None;
+    }
+    let coverage = CANVAS_EXTENTS.with_borrow_mut(|cache| {
+        if let Some(cached) = cache.get(geometry.commands) {
+            return *cached;
+        }
+        let coverage = parse_path(geometry.commands).ok().flatten().map(|path| {
+            let [x, y, width, height] = vector_bounds(&path);
+            let mut open_segment = false;
+            let joins = vector_segments(&path).any(|segment| match segment {
+                VectorSegment::MoveTo(_) => {
+                    open_segment = false;
+                    false
+                }
+                VectorSegment::Close => open_segment,
+                _ => std::mem::replace(&mut open_segment, true),
+            });
+            CanvasExtent {
+                bounds: Rect::new(x, y, width, height),
+                joins,
+            }
+        });
+        if cache.len() >= 512 {
+            cache.clear();
+        }
+        cache.insert(geometry.commands.into(), coverage);
+        coverage
+    })?;
+    let miter = if coverage.joins && node.text("stroke-line-join").unwrap_or("miter") == "miter" {
+        node.float("stroke-miter-limit")
+            .filter(|limit| limit.is_finite() && *limit > 0.0)
+            .unwrap_or(10.0)
+    } else {
+        1.0
+    };
+    let cap = if node.text("stroke-line-cap") == Some("square") {
+        std::f32::consts::SQRT_2
+    } else {
+        1.0
+    };
+    let expansion = geometry.stroke * 0.5 * miter.max(cap);
+    let ink = coverage.bounds;
+    Some(Rect::new(bounds.x + ink.x, bounds.y + ink.y, ink.width, ink.height).inset(-expansion))
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct GeometryKey {
@@ -96,6 +168,29 @@ impl<'a> Geometry<'a> {
             self.source_geometry
                 .map_or(0, |(_, segments)| std::mem::size_of_val(segments)),
         )
+    }
+
+    pub(crate) fn has_custom_paint(&self) -> bool {
+        self.node.boolean("fill-even-odd", false)
+            || self.stroke > 0.0
+                && (self
+                    .node
+                    .text("stroke-line-cap")
+                    .is_some_and(|cap| cap != "butt")
+                    || self
+                        .node
+                        .text("stroke-line-join")
+                        .is_some_and(|join| join != "miter")
+                    || self
+                        .node
+                        .number("stroke-miter-limit")
+                        .is_some_and(|limit| limit != 10.0)
+                    || match self.node.properties.get("stroke-dashes") {
+                        Some(Value::IntList(values)) => !values.is_empty(),
+                        Some(Value::IntModel(values)) => !values.is_empty(),
+                        Some(Value::CanvasDashPattern(values)) => !values.is_empty(),
+                        _ => false,
+                    })
     }
 
     pub(crate) fn warrants_mask(&self) -> bool {
@@ -358,13 +453,88 @@ fn paint_path(
     stroke: f32,
     path: &Path,
 ) {
-    if let Some(fill) = brush_paint(node, "fill", bounds, 0.0) {
+    if let Some(mut fill) = brush_paint(node, "fill", bounds, 0.0) {
+        if node.boolean("fill-even-odd", false) {
+            fill.set_fill_rule(FillRule::EvenOdd);
+        }
+        fill.set_anti_alias(!node.boolean("__canvas-no-antialias", false));
         canvas.fill_path(path, &fill);
     }
+    paint_stroke(canvas, node, bounds, stroke, path);
+}
+
+pub(super) fn paint_stroke(
+    canvas: &mut Canvas<WGPURenderer>,
+    node: &Node,
+    bounds: Rect,
+    stroke: f32,
+    path: &Path,
+) {
     if stroke > 0.0
-        && let Some(mut paint) = brush_paint(node, "stroke", bounds, 0.0)
+        && let Some(paint) = brush_paint(node, "stroke", bounds, 0.0)
     {
-        paint.set_line_width(stroke);
-        canvas.stroke_path(path, &paint);
+        paint_stroke_with(canvas, node, stroke, path, paint);
     }
+}
+
+pub(super) fn paint_stroke_with(
+    canvas: &mut Canvas<WGPURenderer>,
+    node: &Node,
+    stroke: f32,
+    path: &Path,
+    paint: Paint,
+) {
+    canvas.stroke_path(path, &stroke_paint(node, stroke, paint));
+}
+
+pub(super) fn stroke_paint(node: &Node, stroke: f32, mut paint: Paint) -> Paint {
+    paint.set_anti_alias(!node.boolean("__canvas-no-antialias", false));
+    paint.set_line_width(stroke);
+    if let Some(cap) = node.text("stroke-line-cap") {
+        paint.set_line_cap(match cap {
+            "round" => LineCap::Round,
+            "square" => LineCap::Square,
+            _ => LineCap::Butt,
+        });
+    }
+    if let Some(join) = node.text("stroke-line-join") {
+        paint.set_line_join(match join {
+            "round" => LineJoin::Round,
+            "bevel" => LineJoin::Bevel,
+            _ => LineJoin::Miter,
+        });
+    }
+    if let Some(limit) = node
+        .float("stroke-miter-limit")
+        .filter(|limit| limit.is_finite() && *limit > 0.0)
+    {
+        paint.set_miter_limit(limit);
+    }
+    let dashes: Cow<'_, [f32]> = match node.properties.get("stroke-dashes") {
+        Some(Value::CanvasDashPattern(values)) => Cow::Borrowed(values),
+        Some(Value::IntList(values)) => {
+            Cow::Owned(values.iter().map(|&value| value as f32).collect())
+        }
+        Some(Value::IntModel(model)) => Cow::Owned(
+            model
+                .snapshot()
+                .into_iter()
+                .map(|value| value as f32)
+                .collect(),
+        ),
+        _ => Cow::Borrowed(&[]),
+    };
+    if dashes.iter().any(|&value| value > 0.0)
+        && dashes
+            .iter()
+            .all(|&value| value.is_finite() && value >= 0.0)
+    {
+        paint.set_line_dash(&dashes);
+        paint.set_line_dash_offset(
+            node.length("stroke-dash-offset")
+                .filter(|offset| offset.is_finite())
+                .unwrap_or(0.0),
+        );
+    }
+    paint
 }

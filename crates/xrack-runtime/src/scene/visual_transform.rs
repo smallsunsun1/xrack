@@ -100,6 +100,19 @@ impl Transform2D {
             .then(Self::translation(point.x, point.y))
     }
 
+    pub fn inverse(self) -> Option<Self> {
+        let linear = self.linear.try_inverse()?;
+        let inverse = Self {
+            linear,
+            offset: -(linear * self.offset),
+        };
+        inverse
+            .coefficients()
+            .iter()
+            .all(|value| value.is_finite())
+            .then_some(inverse)
+    }
+
     pub fn map_point(self, point: Point2D) -> Point2D {
         if self == Self::IDENTITY {
             return point;

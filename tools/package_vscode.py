@@ -124,6 +124,12 @@ def stage_servers(destination, archives, host, suffix):
         raise ValueError(f"{archive}: missing {compiler}")
     executable.chmod(0o755)
     media_bundles.install_library(archive, host, destination)
+    x11_notice: Path = ROOT / "crates/xrack-renderer-femtovg/src/items/LICENSE-X11-RGB"
+    pdf_notice: Path = ROOT / "crates/xrack-pdf/LICENSE-PDF-ASSETS"
+    license_directory: Path = destination / "licenses"
+    license_directory.mkdir(exist_ok=True)
+    for notice in (x11_notice, pdf_notice):
+        shutil.copyfile(notice, license_directory / notice.name)
     for source, relative in cargo_licenses(host, roots=("xrack-lsp", "xrack-preview", "xrack-media")):
         output = destination / relative
         if not output.exists():

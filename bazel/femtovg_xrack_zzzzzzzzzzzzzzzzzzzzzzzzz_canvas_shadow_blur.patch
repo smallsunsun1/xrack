@@ -1,0 +1,521 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -395,6 +395,7 @@
+     shadow_color: Color,
+     shadow_blur: f32,
+     shadow_offset: [f32; 2],
++    canvas_shadow: bool,
+ }
+ 
+ impl Default for State {
+@@ -409,6 +410,7 @@
+             shadow_color: Color::rgbaf(0.0, 0.0, 0.0, 0.0),
+             shadow_blur: 0.0,
+             shadow_offset: [0.0, 0.0],
++            canvas_shadow: false,
+             clip_depth: 0,
+         }
+     }
+@@ -942,6 +944,7 @@
+                 | CommandType::SetRenderTarget(_)
+                 | CommandType::ClearRect { .. }
+                 | CommandType::RenderFilteredImage { .. }
++                | CommandType::CanvasShadowBlur { .. }
+                 | CommandType::StartBlur { .. }
+         ) {
+             cmd.clip_active = self.clip_active();
+@@ -1371,10 +1374,14 @@
+             };
+             // Only skip when even the offset+blurred shadow cannot reach the
+             // target; an off-screen shape may still cast an on-screen shadow.
+-            if self.shadow_could_be_visible(bounds) {
++            let local = self.state().canvas_shadow.then(|| {
++                let transform = path_transform.copied().unwrap_or_else(Transform2D::identity);
++                path.cache(&transform, self.tess_tol, self.dist_tol).bounds
++            });
++            if local.is_some() || self.shadow_could_be_visible(bounds) {
+                 let path = path.clone();
+                 let shadow_flavor = paint_flavor.clone();
+-                self.render_shadow(bounds, move |canvas| {
++                self.render_shadow_at(bounds, local, move |canvas| {
+                     canvas.fill_path_internal(&path, path_transform, &shadow_flavor, anti_alias, fill_rule);
+                 });
+             }
+@@ -1786,11 +1793,21 @@
+             // render target. The offset and blur spread can pull a shadow back
+             // on-screen for a shape whose own bounds are off-screen, so we must
+             // not cull on the shape's bounds alone.
+-            if self.shadow_could_be_visible(bounds) {
++            let local = self.state().canvas_shadow.then(|| {
++                let transform = path_transform.copied().unwrap_or_else(Transform2D::identity);
++                let mut bounds = path.cache(&transform, self.tess_tol, self.dist_tol).bounds;
++                let margin = (stroke.line_width * transform.average_scale()).max(1.0);
++                bounds.minx -= margin;
++                bounds.miny -= margin;
++                bounds.maxx += margin;
++                bounds.maxy += margin;
++                bounds
++            });
++            if local.is_some() || self.shadow_could_be_visible(bounds) {
+                 let path = path.clone();
+                 let stroke = stroke.clone();
+                 let shadow_flavor = paint_flavor.clone();
+-                self.render_shadow(bounds, move |canvas| {
++                self.render_shadow_at(bounds, local, move |canvas| {
+                     canvas.stroke_path_internal(&path, path_transform, &shadow_flavor, anti_alias, &stroke);
+                 });
+             }
+@@ -2383,13 +2400,16 @@
+ 
+             // Skip only when the offset+blurred shadow cannot reach the target;
+             // text just off-screen may still cast an on-screen shadow.
+-            if self.shadow_could_be_visible(device) {
++            let local = self.state().canvas_shadow.then_some(Bounds {
++                minx: ux0, miny: uy0, maxx: ux1, maxy: uy1,
++            });
++            if local.is_some() || self.shadow_could_be_visible(device) {
+                 let text = text.to_owned();
+                 // Draw the text with its *real* paint so the shadow is built from
+                 // the glyphs' true coverage/alpha; render_shadow keeps that alpha
+                 // and colours it by the shadow color after the blur.
+                 let shadow_paint = paint.clone();
+-                self.render_shadow(device, move |canvas| {
++                self.render_shadow_at(device, local, move |canvas| {
+                     let _ = canvas.draw_text(x, y, &text, &shadow_paint, render_mode);
+                 });
+             }
+@@ -2602,8 +2622,9 @@
+             if render_mode == RenderMode::Stroke {
+                 margin += paint.stroke.line_width / 2.0;
+             }
+-            let transform = self.state().transform;
+-            let device = Bounds::from_points(
++            let local_shadow = self.state().canvas_shadow;
++            let transform = if local_shadow { Transform2D::identity() } else { self.state().transform };
++            let bounds = Bounds::from_points(
+                 non_color_glyphs
+                     .iter()
+                     .chain(&color_glyphs)
+@@ -2621,8 +2642,8 @@
+             );
+ 
+             // Bounds without a glyph are empty and cannot be visible.
+-            if self.shadow_could_be_visible(device) {
+-                self.render_shadow(device, |canvas| {
++            if local_shadow || self.shadow_could_be_visible(bounds) {
++                self.render_shadow_at(bounds, local_shadow.then_some(bounds), |canvas| {
+                     let glyphs = non_color_glyphs.iter().chain(&color_glyphs).cloned();
+                     let _ = canvas.draw_glyph_run(glyphs, paint, font_id, normalized_coords, render_mode);
+                 });
+diff --git a/src/layers.rs b/src/layers.rs
+--- a/src/layers.rs
++++ b/src/layers.rs
+@@ -818,6 +818,7 @@
+         state.shadow_color = Color::rgbaf(0.0, 0.0, 0.0, 0.0);
+         state.shadow_blur = 0.0;
+         state.shadow_offset = [0.0, 0.0];
++        state.canvas_shadow = false;
+     }
+ 
+     /// Fills a device-space rect with `paint` under the identity transform,
+diff --git a/src/image.rs b/src/image.rs
+--- a/src/image.rs
++++ b/src/image.rs
+@@ -47,6 +47,9 @@
+         const PREMULTIPLIED = 1 << 4;
+         /// Uses nearest-neighbor interpolation instead of linear interpolation when rendering the image.
+         const NEAREST = 1 << 5;
++        /// An effect image written by a compute shader.
++        #[doc(hidden)]
++        const STORAGE = 1 << 6;
+     }
+ }
+ 
+diff --git a/src/renderer.rs b/src/renderer.rs
+--- a/src/renderer.rs
++++ b/src/renderer.rs
+@@ -149,6 +149,13 @@
+         target_image: ImageId,
+         /// Image filter to apply.
+         filter: ImageFilter,
++    },
++    /// Filter the alpha mask of a logical-space Canvas shadow.
++    CanvasShadowBlur {
++        /// Image that receives the three-pass box blur.
++        target_image: ImageId,
++        /// Radius of each box, in mask pixels.
++        radius: u32,
+     },
+     /// First draw of a blur: the render target blurred along x by `sigma`
+     /// (zero resamples) into all of `target_image`, with
+@@ -424,6 +431,10 @@
+     /// pixels. Layers and shadows whose stores would exceed it degrade rather
+     /// than fail. The default matches current desktop GPUs; a VideoCore IV
+     /// (Raspberry Pi Zero through 3) reports 2048.
++    /// Largest logical Canvas shadow mask supported by this backend.
++    #[doc(hidden)]
++    fn max_canvas_shadow_pixels(&self) -> u64 { 0 }
++
+     fn max_texture_size(&self) -> usize {
+         8192
+     }
+diff --git a/src/renderer/opengl.rs b/src/renderer/opengl.rs
+--- a/src/renderer/opengl.rs
++++ b/src/renderer/opengl.rs
+@@ -1510,6 +1510,7 @@
+                 CommandType::RenderFilteredImage { target_image, filter } => {
+                     self.render_filtered_image(images, cmd, target_image, filter)
+                 }
++                CommandType::CanvasShadowBlur { .. } => {}
+                 CommandType::StartBlur {
+                     target_image,
+                     src,
+diff --git a/src/shadow.rs b/src/shadow.rs
+--- a/src/shadow.rs
++++ b/src/shadow.rs
+@@ -29,6 +29,15 @@
+     /// zero-overhead path.
+     pub fn set_shadow_color(&mut self, color: Color) {
+         self.state_mut().shadow_color = color;
++    }
++
++    /// Sets a shadow rasterized and filtered in logical coordinates before
++    /// applying the drawing transform. The blur uses three rounded box passes.
++    pub fn set_canvas_shadow(&mut self, color: Color, blur: f32, x: f32, y: f32) {
++        self.set_shadow_color(color);
++        self.set_shadow_blur(blur);
++        self.set_shadow_offset(x, y);
++        self.state_mut().canvas_shadow = self.renderer.max_canvas_shadow_pixels() != 0;
+     }
+ 
+     /// Sets the blur radius applied to drop shadows.
+@@ -137,6 +146,102 @@
+     /// `draw_coverage` is expected to issue the shape's normal draw command(s) with
+     /// its real paint; the canvas transform in effect during the call already maps
+     /// the shape's device-space coordinates into the offscreen image.
++    pub(crate) fn render_shadow_at(
++        &mut self,
++        device: Bounds,
++        logical: Option<Bounds>,
++        draw: impl FnOnce(&mut Self),
++    ) {
++        if let Some(bounds) = logical {
++            self.render_canvas_shadow(bounds, draw);
++        } else {
++            self.render_shadow(device, draw);
++        }
++    }
++
++    fn render_canvas_shadow(&mut self, bounds: Bounds, draw: impl FnOnce(&mut Self)) {
++        if self.commands_suppressed() || bounds.maxx <= bounds.minx || bounds.maxy <= bounds.miny {
++            return;
++        }
++        let state = *self.state();
++        let [dx, dy] = state.shadow_offset;
++        let margin = state.shadow_blur * 2.0;
++        // Integer logical-grid image of the offset shape and the blur's transparent margin.
++        let left = (bounds.minx + dx - margin).floor();
++        let top = (bounds.miny + dy - margin).floor();
++        let right = (bounds.maxx + dx + margin).ceil();
++        let bottom = (bounds.maxy + dy + margin).ceil();
++        let width = (right - left) as usize;
++        let height = (bottom - top) as usize;
++        let limit = self.renderer.max_texture_size();
++        if width == 0 || height == 0 || width > limit || height > limit {
++            return;
++        }
++        let device = Bounds::from_points([(left, top), (right, top), (left, bottom), (right, bottom)]
++            .map(|(x, y)| state.transform.transform_point(x, y)));
++        if device.maxx <= 0.0 || device.maxy <= 0.0
++            || device.minx >= self.width() as f32 || device.miny >= self.height() as f32
++        {
++            return;
++        }
++        let blurred = state.shadow_blur > 0.0;
++        let pixels = width as u64 * height as u64;
++        if blurred && pixels > self.renderer.max_canvas_shadow_pixels() {
++            return;
++        }
++        let work = if blurred { pixels * 18 } else { 0 };
++        if !self.reserve_filter_work(work) {
++            return;
++        }
++        let mut flags = ImageFlags::PREMULTIPLIED | ImageFlags::FLIP_Y;
++        if blurred {
++            flags |= ImageFlags::STORAGE;
++        }
++        let Ok(coverage) = self.acquire_transient_image(width, height, flags) else {
++            self.refund_filter_work(work);
++            return;
++        };
++        let target = if blurred {
++            match self.acquire_transient_image(width, height, flags) {
++                Ok(image) => image,
++                Err(_) => {
++                    self.rollback_transient_image(coverage);
++                    self.refund_filter_work(work);
++                    return;
++                }
++            }
++        } else {
++            coverage
++        };
++        self.offscreen_pass(RenderTarget::Image(coverage), Transform2D::translation(dx - left, dy - top), |canvas| {
++            canvas.clear_rect(0, 0, width as u32, height as u32, Color::rgbaf(0.0, 0.0, 0.0, 0.0));
++            draw(canvas);
++            if blurred {
++                let radius = (state.shadow_blur / 2.0).round().max(1.0) as u32;
++                let mut command = Command::new(CommandType::CanvasShadowBlur { target_image: target, radius });
++                command.image = Some(coverage);
++                canvas.append_cmd(command);
++            } else {
++                // Only alpha is needed for tinting a sharp shadow.
++                canvas.state_mut().composite_operation = CompositeOperationState::new(CompositeOperation::SourceIn);
++                canvas.fill_device_rect(0.0, 0.0, width as f32, height as f32, &PaintFlavor::Color(Color::white()));
++            }
++        });
++
++        let mut paint = Paint::image_tint(target, left, top, width as f32, height as f32, 0.0, state.shadow_color);
++        paint.set_anti_alias(false);
++        let mut rect = Path::new();
++        rect.rect(left, top, width as f32, height as f32);
++        // Apply the caller's transform, clip, alpha and composite on the image draw.
++        self.state_mut().shadow_color = Color::rgbaf(0.0, 0.0, 0.0, 0.0);
++        self.fill_path(&rect, &paint);
++        self.state_mut().shadow_color = state.shadow_color;
++        self.release_transient_image(coverage);
++        if blurred {
++            self.release_transient_image(target);
++        }
++    }
++
+     pub(crate) fn render_shadow(&mut self, shape_bounds: Bounds, draw_coverage: impl FnOnce(&mut Self)) {
+         // Degenerate / off-screen bounds: nothing to cast a shadow from.
+         if shape_bounds.maxx <= shape_bounds.minx || shape_bounds.maxy <= shape_bounds.miny {
+diff --git a/src/renderer/wgpu.rs b/src/renderer/wgpu.rs
+--- a/src/renderer/wgpu.rs
++++ b/src/renderer/wgpu.rs
+@@ -22,6 +22,7 @@
+ pub use wgpu;
+ 
+ mod atlas_fills;
++mod canvas_shadow;
+ mod direct_opacity;
+ pub use direct_opacity::DirectOpacityPath;
+ use direct_opacity::DIRECT_VERTEX_SLOTS;
+@@ -887,6 +888,7 @@
+     flush_count: u64,
+     render_target_reader: RenderTargetReader,
+     coverage_backdrop: Option<CoverageBackdrop>,
++    canvas_shadow: Option<canvas_shadow::BoxBlur>,
+ }
+ 
+ /// Rasterizes an image element into an offscreen canvas at the given size.
+@@ -1239,6 +1241,7 @@
+             flush_count: 0,
+             render_target_reader: RenderTargetReader::default(),
+             coverage_backdrop: None,
++            canvas_shadow: None,
+         }
+     }
+ 
+@@ -2072,6 +2075,15 @@
+                         single_pass_filter(&mut pass, command, shader_type, slots, target_image);
+                     }
+                 },
++                super::CommandType::CanvasShadowBlur { target_image, radius } => {
++                    let source = command.image.and_then(|image| images.get(image)).map(|image| &image.texture);
++                    let target = images.get(target_image).map(|image| &image.texture);
++                    if let (Some(Texture::Internal(source)), Some(Texture::Internal(target))) = (source, target) {
++                        self.canvas_shadow.get_or_insert_with(|| canvas_shadow::BoxBlur::new(&self.device)).record(
++                            &self.device, render_pass_builder.end_render_pass(), source, target, radius,
++                        );
++                    }
++                }
+                 super::CommandType::StartBlur {
+                     target_image,
+                     src,
+@@ -2151,6 +2163,9 @@
+         if !self.device.features().contains(wgpu::Features::DUAL_SOURCE_BLENDING) {
+             // Canvas layers are render targets backed by ordinary images.
+             usage |= wgpu::TextureUsages::COPY_SRC;
++        }
++        if info.flags().contains(crate::ImageFlags::STORAGE) {
++            usage |= wgpu::TextureUsages::STORAGE_BINDING;
+         }
+         Ok(Image {
+             texture: Texture::Internal(self.device.create_texture(&wgpu::TextureDescriptor {
+@@ -2343,6 +2358,14 @@
+             self.stencil_buffer_for_textures.remove(texture);
+         }
+         drop(image);
++    }
++
++    fn max_canvas_shadow_pixels(&self) -> u64 {
++        let limits = self.device.limits();
++        if limits.max_compute_workgroup_size_x < 64 || limits.max_storage_textures_per_shader_stage == 0 {
++            return 0;
++        }
++        (u64::from(limits.max_storage_buffer_binding_size) / 4).min(u64::from(u32::MAX) / 255)
+     }
+ 
+     fn max_texture_size(&self) -> usize {
+@@ -4271,7 +4294,8 @@
+         match command.cmd_type {
+             CommandType::SetRenderTarget(_)
+             | CommandType::RenderFilteredImage { .. }
+-            | CommandType::StartBlur { .. } => Self::PassEnd,
++            | CommandType::StartBlur { .. }
++            | CommandType::CanvasShadowBlur { .. } => Self::PassEnd,
+             // A blur's draw back is a fill: concave, or under the clip plane,
+             // it takes the stencil as any fill does.
+             CommandType::FinishBlur { stencil_params, .. } => {
+diff --git a/src/renderer/wgpu/canvas_shadow.rs b/src/renderer/wgpu/canvas_shadow.rs
+new file mode 100644
+--- /dev/null
++++ b/src/renderer/wgpu/canvas_shadow.rs
+@@ -0,0 +1,89 @@
++use wgpu::util::DeviceExt;
++
++pub(super) struct BoxBlur {
++    horizontal: wgpu::ComputePipeline,
++    vertical: wgpu::ComputePipeline,
++    sums: Option<wgpu::Buffer>,
++}
++
++impl std::fmt::Debug for BoxBlur {
++    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        formatter.debug_struct("CanvasShadowBoxBlur").finish_non_exhaustive()
++    }
++}
++
++impl BoxBlur {
++    pub(super) fn new(device: &wgpu::Device) -> Self {
++        let shader = device.create_shader_module(wgpu::include_wgsl!("canvas_shadow.wgsl"));
++        let pipeline = |entry| device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
++            label: Some("Canvas shadow box blur"),
++            layout: None,
++            module: &shader,
++            entry_point: Some(entry),
++            compilation_options: Default::default(),
++            cache: None,
++        });
++        Self { horizontal: pipeline("horizontal"), vertical: pipeline("vertical"), sums: None }
++    }
++
++    pub(super) fn record(
++        &mut self,
++        device: &wgpu::Device,
++        encoder: &mut wgpu::CommandEncoder,
++        source: &wgpu::Texture,
++        target: &wgpu::Texture,
++        radius: u32,
++    ) {
++        let width = source.width();
++        let height = source.height();
++        let bytes = u64::from(width) * u64::from(height) * 4;
++        if self.sums.as_ref().is_none_or(|sums| sums.size() < bytes) {
++            self.sums = Some(device.create_buffer(&wgpu::BufferDescriptor {
++                label: Some("Canvas shadow horizontal sums"),
++                size: bytes,
++                usage: wgpu::BufferUsages::STORAGE,
++                mapped_at_creation: false,
++            }));
++        }
++        let sums = self.sums.as_ref().expect("Canvas shadow buffer was prepared");
++        // Both axes use the original window area as their divisor. Round once,
++        // after the vertical sum, to match a complete 2D box convolution.
++        let diameter = 2 * radius + 1;
++        let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
++            label: Some("Canvas shadow parameters"),
++            contents: bytemuck::cast_slice(&[width, height, radius, diameter * diameter]),
++            usage: wgpu::BufferUsages::UNIFORM,
++        });
++        let views = [source, target].map(|image| image.create_view(&Default::default()));
++        let horizontal = views.each_ref().map(|view| device.create_bind_group(&wgpu::BindGroupDescriptor {
++            label: Some("Canvas shadow rows"),
++            layout: &self.horizontal.get_bind_group_layout(0),
++            entries: &[
++                wgpu::BindGroupEntry { binding: 0, resource: params.as_entire_binding() },
++                wgpu::BindGroupEntry { binding: 1, resource: sums.as_entire_binding() },
++                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(view) },
++            ],
++        }));
++        let vertical = views.each_ref().map(|view| device.create_bind_group(&wgpu::BindGroupDescriptor {
++            label: Some("Canvas shadow columns"),
++            layout: &self.vertical.get_bind_group_layout(0),
++            entries: &[
++                wgpu::BindGroupEntry { binding: 0, resource: params.as_entire_binding() },
++                wgpu::BindGroupEntry { binding: 1, resource: sums.as_entire_binding() },
++                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(view) },
++            ],
++        }));
++        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
++            label: Some("Canvas shadow box blur"),
++            timestamp_writes: None,
++        });
++        for source in [0, 1, 0] {
++            pass.set_pipeline(&self.horizontal);
++            pass.set_bind_group(0, &horizontal[source], &[]);
++            pass.dispatch_workgroups(height.div_ceil(64), 1, 1);
++            pass.set_pipeline(&self.vertical);
++            pass.set_bind_group(0, &vertical[1 - source], &[]);
++            pass.dispatch_workgroups(width.div_ceil(64), 1, 1);
++        }
++    }
++}
+diff --git a/src/renderer/wgpu/canvas_shadow.wgsl b/src/renderer/wgpu/canvas_shadow.wgsl
+new file mode 100644
+--- /dev/null
++++ b/src/renderer/wgpu/canvas_shadow.wgsl
+@@ -0,0 +1,49 @@
++struct BoxWindow {
++    width: u32,
++    height: u32,
++    radius: u32,
++    area: u32,
++}
++
++@group(0) @binding(0) var<uniform> window: BoxWindow;
++@group(0) @binding(1) var<storage, read_write> sums: array<u32>;
++@group(0) @binding(2) var alpha_source: texture_2d<f32>;
++@group(0) @binding(3) var alpha_output: texture_storage_2d<rgba8unorm, write>;
++
++fn alpha_at(x: u32, y: u32) -> u32 {
++    return u32(round(255.0 * textureLoad(alpha_source, vec2i(i32(x), i32(y)), 0).a));
++}
++
++@compute @workgroup_size(64)
++fn horizontal(@builtin(global_invocation_id) id: vec3u) {
++    let y = id.x;
++    if y >= window.height { return; }
++    let row = y * window.width;
++    var sum = 0u;
++    for (var x = 0u; x <= min(window.radius, window.width - 1u); x++) {
++        sum += alpha_at(x, y);
++    }
++    for (var x = 0u; x < window.width; x++) {
++        sums[row + x] = sum;
++        if x >= window.radius { sum -= alpha_at(x - window.radius, y); }
++        let entering = x + window.radius + 1u;
++        if entering < window.width { sum += alpha_at(entering, y); }
++    }
++}
++
++@compute @workgroup_size(64)
++fn vertical(@builtin(global_invocation_id) id: vec3u) {
++    let x = id.x;
++    if x >= window.width { return; }
++    var sum = 0u;
++    for (var y = 0u; y <= min(window.radius, window.height - 1u); y++) {
++        sum += sums[y * window.width + x];
++    }
++    for (var y = 0u; y < window.height; y++) {
++        let rounded = sum / window.area + u32(sum % window.area > window.area / 2u);
++        textureStore(alpha_output, vec2i(i32(x), i32(y)), vec4f(f32(rounded) / 255.0));
++        if y >= window.radius { sum -= sums[(y - window.radius) * window.width + x]; }
++        let entering = y + window.radius + 1u;
++        if entering < window.height { sum += sums[entering * window.width + x]; }
++    }
++}

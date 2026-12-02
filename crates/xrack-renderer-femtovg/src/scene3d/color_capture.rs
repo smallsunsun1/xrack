@@ -11,8 +11,8 @@ use xrack_runtime::{
     material_shader::MaterialHooks,
     scene_effect::{
         CaptureAttachment, CaptureAttachmentBlend, CaptureAugment, CaptureInputs, CaptureModels,
-        CapturePipelineState, CaptureRead, CaptureRenderables, CaptureStencilOp, CaptureSubpass,
-        Captures, Chain, MATERIAL_DATA_ATTACHMENTS, MAX_BUFFERS, viewport_models,
+        CapturePipelineState, CaptureRead, CaptureRenderables, CaptureRetention, CaptureStencilOp,
+        CaptureSubpass, Captures, Chain, MATERIAL_DATA_ATTACHMENTS, MAX_BUFFERS, viewport_models,
     },
     scene3d::{CaptureMaterial, Mesh3D, MeshDepthDraw, ReflectionSource, SceneCamera, SceneModel},
 };
@@ -180,6 +180,8 @@ struct Entry {
     rendered_frame: u64,
     input: CaptureInput,
     images: [Option<Arc<CaptureAllocation>>; CaptureAttachment::ALL.len()],
+    retained_depth: Option<Arc<CaptureAllocation>>,
+    retained_effect_input: Option<Arc<CaptureAllocation>>,
     projection: Option<Arc<CaptureProjection>>,
     revision: u64,
     valid: bool,
@@ -213,6 +215,7 @@ pub(super) struct CaptureInput {
     pub augment: Option<CaptureAugment>,
     pub effects: Option<Arc<Chain>>,
     pub effect_history_revision: Option<i64>,
+    pub panels: Vec<super::spatial_capture::PanelStamp>,
     pub extension_versions: ExtensionVersions,
     pub extension_revision: i64,
     pub renderables: CaptureRenderables,
@@ -221,6 +224,14 @@ pub(super) struct CaptureInput {
     pub depth_clear: f32,
     pub stencil_clear: u8,
     pub attachments: CaptureMask,
+    pub retention: CaptureRetention,
+    pub retained_depth_format: Option<wgpu::TextureFormat>,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct CaptureLoads {
+    pub color: bool,
+    pub depth_stencil: bool,
 }
 
 pub(super) struct CaptureWork {
@@ -228,6 +239,9 @@ pub(super) struct CaptureWork {
     pub views: [Option<CapturedTexture>; CaptureAttachment::ALL.len()],
     pub render: bool,
     pub allocated_bytes: u64,
+    pub retained_depth: Option<wgpu::TextureView>,
+    pub retained_effect_input: Option<wgpu::TextureView>,
+    pub loads: CaptureLoads,
 }
 
 impl ColorCaptures {
@@ -241,7 +255,14 @@ impl ColorCaptures {
             if std::mem::take(&mut entry.recorded) {
                 entry.valid = submitted;
             }
-            let storage: u64 = entry.images.iter().flatten().map(|image| image.bytes).sum();
+            let storage: u64 = entry
+                .images
+                .iter()
+                .flatten()
+                .chain(&entry.retained_depth)
+                .chain(&entry.retained_effect_input)
+                .map(|image| image.bytes)
+                .sum();
             let next_bytes = bytes.saturating_add(storage);
             if self.frame.wrapping_sub(entry.frame) > IDLE_FRAMES || next_bytes > BYTE_BUDGET {
                 return false;
@@ -278,7 +299,7 @@ impl ColorCaptures {
 
     pub fn prepare(
         &mut self,
-        device: &wgpu::Device,
+        (device, encoder): (&wgpu::Device, &mut wgpu::CommandEncoder),
         owner: Owner<'_>,
         name: &str,
         input: CaptureInput,
@@ -292,11 +313,13 @@ impl ColorCaptures {
                     && entry.name == name
                     && attachment_class(entry.input.attachments)
                         == attachment_class(input.attachments)
+                    && (!(input.retention.enabled() || entry.input.retention.enabled())
+                        || entry.input.attachments & input.attachments != 0)
             })
             .and_then(|index| self.entries.remove(index));
         let mut allocated_bytes = 0;
         let next_allocation = &mut self.next_allocation;
-        let mut create_image = |size: [u32; 2], format, levels| {
+        let mut create_image = |size: [u32; 2], format, levels, copyable| {
             *next_allocation = next_allocation.wrapping_add(1);
             let bytes: u64 = (0..levels)
                 .map(|level| texture_bytes(mip_extent(size, level as usize), format))
@@ -315,7 +338,7 @@ impl ColorCaptures {
                 format,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                     | wgpu::TextureUsages::TEXTURE_BINDING
-                    | if format == capture_stencil::FORMAT {
+                    | if copyable || format == capture_stencil::FORMAT {
                         wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST
                     } else {
                         wgpu::TextureUsages::empty()
@@ -355,11 +378,14 @@ impl ColorCaptures {
                     override_material: None,
                     augment: None,
                     items: ItemTextureVersions::default(),
+                    panels: Vec::new(),
                     effects: None,
                     extension_versions: ExtensionVersions::default(),
                     ..input
                 },
                 images: Default::default(),
+                retained_depth: None,
+                retained_effect_input: None,
                 projection: None,
                 revision: 0,
                 valid: false,
@@ -367,9 +393,30 @@ impl ColorCaptures {
             }
         });
         let input_mask = input.attachments;
+        let has_effect_input =
+            input.retention.color && input.effects.is_some() && input_mask & COLOR_ATTACHMENT != 0;
+        let compatible_history = input.retention.enabled()
+            && (entry.valid || entry.recorded)
+            && entry.input.retention == input.retention
+            && entry.input.size == input.size
+            && entry.input.color_format == input.color_format
+            && entry.input.mipmaps == input.mipmaps
+            && entry.input.material_data_formats == input.material_data_formats
+            && entry.input.attachments == input.attachments
+            && entry.input.region == input.region
+            && entry.input.retained_depth_format == input.retained_depth_format
+            && entry.input.camera.same_frustum(&input.camera)
+            && entry.retained_effect_input.is_some() == has_effect_input;
+        let loads = CaptureLoads {
+            color: compatible_history && input.retention.color,
+            depth_stencil: compatible_history && input.retention.depth_stencil,
+        };
         let render = !(entry.valid || entry.recorded)
             || advance && entry.rendered_frame != self.frame
             || entry.input.camera != input.camera
+            || entry.input.retention != input.retention
+            || entry.input.retained_depth_format != input.retained_depth_format
+            || input.retention.enabled() && !compatible_history
             || entry.input.cubes != input.cubes
             || entry.input.dependencies != input.dependencies
             || entry.input.composition != input.composition
@@ -378,6 +425,7 @@ impl ColorCaptures {
             || entry.input.attachment_blends != input.attachment_blends
             || entry.input.override_material != input.override_material
             || entry.input.items != input.items
+            || entry.input.panels != input.panels
             || input_mask & MATERIAL_DATA_MASK != 0 && entry.input.augment != input.augment
             || entry.input.pipeline_state != input.pipeline_state
             || entry.input.region != input.region
@@ -402,6 +450,27 @@ impl ColorCaptures {
             || input.attachments & !entry.input.attachments != 0
             || !same_inputs(&entry.input.scene, &input.scene);
         if render {
+            let mut update_private =
+                |slot: &mut Option<Arc<CaptureAllocation>>, format: Option<wgpu::TextureFormat>| {
+                    *slot = format.map(|format| {
+                        slot.take()
+                            .filter(|image| {
+                                image.attachment.size == input.size
+                                    && image.attachment.view.texture().format() == format
+                            })
+                            .unwrap_or_else(|| create_image(input.size, format, 1, false))
+                    });
+                };
+            update_private(
+                &mut entry.retained_depth,
+                input
+                    .retained_depth_format
+                    .filter(|_| input_mask & (1 << CaptureAttachment::Stencil.index()) == 0),
+            );
+            update_private(
+                &mut entry.retained_effect_input,
+                has_effect_input.then_some(input.color_format),
+            );
             for attachment in CaptureAttachment::ALL {
                 let slot = &mut entry.images[attachment.index()];
                 if input.attachments & (1 << attachment.index()) == 0 {
@@ -420,13 +489,38 @@ impl ColorCaptures {
                     } else {
                         1
                     };
+                    let (copyable, load) = match attachment {
+                        CaptureAttachment::Depth => {
+                            (input.retention.depth_stencil, loads.depth_stencil)
+                        }
+                        CaptureAttachment::Stencil => (true, loads.depth_stencil),
+                        CaptureAttachment::Color if has_effect_input => (false, false),
+                        _ => (input.retention.color, loads.color),
+                    };
                     if slot.as_ref().is_none_or(|image| {
                         Arc::strong_count(image) > 1
                             || image.attachment.size != input.size
                             || image.attachment.view.texture().format() != format
                             || image.attachment.view.texture().mip_level_count() != levels
+                            || copyable
+                                && !image
+                                    .attachment
+                                    .view
+                                    .texture()
+                                    .usage()
+                                    .contains(wgpu::TextureUsages::COPY_DST)
                     }) {
-                        *slot = Some(create_image(input.size, format, levels));
+                        let image = create_image(input.size, format, levels, copyable);
+                        if load && let Some(source) = slot.as_ref() {
+                            // Probe snapshots pin public outputs. Copy level zero
+                            // into the new target and regenerate mips after drawing.
+                            encoder.copy_texture_to_texture(
+                                source.attachment.view.texture().as_image_copy(),
+                                image.attachment.view.texture().as_image_copy(),
+                                image.attachment.view.texture().size(),
+                            );
+                        }
+                        *slot = Some(image);
                     }
                 }
             }
@@ -480,6 +574,15 @@ impl ColorCaptures {
             }),
             render,
             allocated_bytes,
+            retained_depth: entry
+                .retained_depth
+                .as_ref()
+                .map(|image| image.attachment.view.clone()),
+            retained_effect_input: entry
+                .retained_effect_input
+                .as_ref()
+                .map(|image| image.attachment.view.clone()),
+            loads,
         };
         self.entries.push_front(entry);
         work
@@ -527,12 +630,14 @@ pub(super) struct CaptureTarget {
     pub camera: SceneCamera,
     pub size: [u32; 2],
     pub background: Color,
+    pub skybox: bool,
     pub color_format: wgpu::TextureFormat,
     pub mipmaps: bool,
     pub material_data_formats: DataFormats,
     pub geometry: bool,
     material_data: bool,
     combine_attachments: bool,
+    pub retention: CaptureRetention,
     pub renderables: CaptureRenderables,
     pub pipeline_state: CapturePipelineState,
     pub region: CaptureRegion,
@@ -809,14 +914,21 @@ impl CapturePlan {
                 camera
             }
             .with_layer_mask(feed.layers);
+            let skybox = !geometry
+                && feed
+                    .skybox
+                    .unwrap_or_else(|| node.boolean("environment-skybox", false));
             Some(CaptureTarget {
                 camera,
                 size,
                 geometry,
                 material_data,
                 combine_attachments: feed.combine_attachments,
+                retention: feed.retention,
                 pipeline_state,
-                region: if !native_models
+                skybox,
+                region: if !skybox
+                    && !native_models
                     && renderables == CaptureRenderables::None
                     && feed.subpasses.is_empty()
                 {
@@ -1025,6 +1137,11 @@ impl CapturePlan {
                 {
                     stages.iter().position(|stage| {
                         stage.target == target
+                            && (!target.retention.enabled()
+                                || stage
+                                    .outputs
+                                    .first()
+                                    .is_some_and(|output| output.name == read.name))
                             && stage.subpasses == subpasses
                             && stage.models == definition.models
                             && stage.attachment_blends == definition.attachment_blends
@@ -1176,6 +1293,12 @@ impl CapturePlan {
                 && stage.extensions.is_empty()
                 && let Some(previous) = ordered.iter_mut().find(|previous| {
                     previous.target == stage.target
+                        && (!stage.target.retention.enabled()
+                            || previous
+                                .outputs
+                                .first()
+                                .zip(stage.outputs.first())
+                                .is_some_and(|(left, right)| left.name == right.name))
                         && previous.subpasses == stage.subpasses
                         && previous.models == stage.models
                         && previous.attachment_blends == stage.attachment_blends
@@ -1371,13 +1494,16 @@ fn can_combine(limits: &wgpu::Limits, color: &CaptureStage, geometry: &CaptureSt
         geometry: true,
         material_data: geometry.target.material_data,
         background: Color(0),
+        skybox: false,
         color_format: HDR_FORMAT,
         mipmaps: false,
         material_data_formats: geometry.target.material_data_formats,
         pipeline_state,
         ..color_target
     };
-    geometry_target == geometry.target
+    // The named geometry pipeline does not write environment backgrounds.
+    !color_target.skybox
+        && geometry_target == geometry.target
         && color.native_mrt == geometry.native_mrt
         && color.subpasses == geometry.subpasses
         && color.override_material == geometry.override_material
@@ -1832,7 +1958,7 @@ pub(super) fn geometry_scene(view: &Node) -> Node {
     scene
 }
 
-pub(super) fn capture_scene(view: &Node, background: Color, static_probes: bool) -> Node {
+pub(super) fn capture_scene(view: &Node, target: CaptureTarget, static_probes: bool) -> Node {
     let mut scene = Node::new("SceneView3D", None);
     // Use the same projected data and material passes as a viewport. Project
     // only inputs consumed by this offscreen stage so effect changes can reuse it.
@@ -1849,7 +1975,6 @@ pub(super) fn capture_scene(view: &Node, background: Color, static_probes: bool)
         "environment-roll",
         "environment-horizon",
         "environment-intensity",
-        "environment-skybox",
         "ambient-color",
         "ambient-intensity",
         "light-yaw",
@@ -1919,6 +2044,9 @@ pub(super) fn capture_scene(view: &Node, background: Color, static_probes: bool)
     }
     scene
         .properties
-        .insert("scene-background", Value::Color(background));
+        .insert("scene-background", Value::Color(target.background));
+    scene
+        .properties
+        .insert("environment-skybox", Value::Bool(target.skybox));
     scene
 }

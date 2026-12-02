@@ -90,6 +90,11 @@ impl Deref for Palette {
 }
 
 impl Palette {
+    pub(crate) fn with_window(mut self, color: Color) -> Self {
+        self.theme.window = color;
+        self
+    }
+
     pub(crate) fn resolve(
         fallback: Theme,
         scene: &Node,

@@ -1,18 +1,3 @@
-// The volume uniforms follow the camera and material fog settings.
-struct FogVolume {
-    center_density: vec4<f32>,
-    half_size_shape: vec4<f32>,
-    // Linear color and noise modulation amount.
-    color: vec4<f32>,
-    // World Y at clear and dense endpoints, inverse span, enabled.
-    height: vec4<f32>,
-    local_x: vec4<f32>,
-    local_y: vec4<f32>,
-    local_z: vec4<f32>,
-    // Periodic noise offset and reciprocal world period.
-    noise: vec4<f32>,
-}
-
 struct FogRay {
     origin: vec3<f32>,
     direction: vec3<f32>,

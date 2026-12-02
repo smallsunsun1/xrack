@@ -2067,6 +2067,8 @@ fn independent_skybox_uses_hardware_cube_mips_without_changing_surface_lighting(
         cube: bool,
         texture_mode: i64,
         capture: bool,
+        capture_skybox_mode: i64,
+        skybox_only: bool,
         local_probe: bool,
         capture_sky: bool,
         painted: bool,
@@ -2082,6 +2084,8 @@ fn independent_skybox_uses_hardware_cube_mips_without_changing_surface_lighting(
         cube: true,
         texture_mode: 0,
         capture: false,
+        capture_skybox_mode: 0,
+        skybox_only: false,
         local_probe: false,
         capture_sky: false,
         painted: false,
@@ -2098,6 +2102,8 @@ fn independent_skybox_uses_hardware_cube_mips_without_changing_surface_lighting(
         app.set_cube(state.cube);
         app.set_texture_mode(state.texture_mode);
         app.set_capture(state.capture);
+        app.set_capture_skybox_mode(state.capture_skybox_mode);
+        app.set_skybox_only(state.skybox_only);
         app.set_local_probe(state.local_probe);
         app.set_capture_sky(state.capture_sky);
         app.set_painted(state.painted);
@@ -2112,6 +2118,8 @@ fn independent_skybox_uses_hardware_cube_mips_without_changing_surface_lighting(
             ("cube", Value::Bool(state.cube)),
             ("texture-mode", Value::Int(state.texture_mode)),
             ("capture", Value::Bool(state.capture)),
+            ("capture-skybox-mode", Value::Int(state.capture_skybox_mode)),
+            ("skybox-only", Value::Bool(state.skybox_only)),
             ("local-probe", Value::Bool(state.local_probe)),
             ("capture-sky", Value::Bool(state.capture_sky)),
             ("painted", Value::Bool(state.painted)),
@@ -2268,6 +2276,23 @@ fn independent_skybox_uses_hardware_cube_mips_without_changing_surface_lighting(
     })?;
     assert!(sharp(named[center]), "{:?}", named[center]);
     assert_eq!(texture_work(stats), [1, 1]);
+
+    let sky_only = View {
+        capture: true,
+        visible: false,
+        capture_skybox_mode: 1,
+        skybox_only: true,
+        ..authored
+    };
+    let (sky_pass, _, stats) = draw(sky_only)?;
+    assert!(sharp(sky_pass[center]), "{:?}", sky_pass[center]);
+    assert_eq!(texture_work(stats), [1, 1]);
+    let (no_sky, _, _) = draw(View {
+        capture_skybox_mode: 2,
+        ..sky_only
+    })?;
+    assert!(!sharp(no_sky[center]));
+    assert_ne!(sky(&no_sky), sky(&sky_pass));
 
     let live = View {
         local_probe: true,
@@ -30847,9 +30872,13 @@ fn exercise_frustum_culling(
         tint(index, Color(0x5568fcff))?;
     }
     let (_, _, _, _, dense) = frame(true, 0.0)?;
+    let staged_uploads = renderer
+        .device
+        .features()
+        .contains(wgpu::Features::MAPPABLE_PRIMARY_BUFFERS);
     assert_eq!(
         dense.instance_buffer_allocations - hidden.instance_buffer_allocations,
-        2
+        if staged_uploads { 0 } else { 2 }
     );
     assert_eq!(
         dense.partial_instance_uploads,
@@ -38228,6 +38257,64 @@ fn scene_node_coordinate_mapping_matches_backends_and_layout() -> TestResult {
     let hidden = render(62.0, 2.5, false, "")?;
     assert!(scaled != hidden);
     let _ = render(62.0, 2.5, false, "absent")?;
+    Ok(())
+}
+
+#[test]
+fn large_rounded_view_keeps_the_underlay_when_its_output_becomes_transparent() -> TestResult {
+    use xrack_runtime::{Color, Length};
+
+    let mut gpu = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut window = Node::new(ItemKind::Window, None);
+    window
+        .properties
+        .insert("background".into(), Value::Color(Color(0x223344ff)));
+    let mut panel = Node::new(ItemKind::Rectangle, None);
+    for (name, value) in [
+        ("x", 20.0),
+        ("y", 20.0),
+        ("width", 1160.0),
+        ("height", 660.0),
+        ("border-radius", 24.0),
+        ("border-width", 1.0),
+    ] {
+        panel.properties.insert(name.into(), Length(value).into());
+    }
+    panel.properties.insert("clip".into(), Value::Bool(true));
+    panel
+        .properties
+        .insert("background".into(), Value::Color(Color(0xdb374fff)));
+    panel
+        .properties
+        .insert("border-color".into(), Value::Color(Color(0xe6c1c6ff)));
+    let mut view = Node::new(ItemKind::SceneView3D, None);
+    for (name, value) in [("x", 1.0), ("y", 1.0), ("width", 1158.0), ("height", 658.0)] {
+        view.properties.insert(name.into(), Length(value).into());
+    }
+    view.properties
+        .insert("render-mode".into(), Value::from("offscreen".to_owned()));
+    view.properties
+        .insert("cache-rendering".into(), Value::Bool(true));
+    panel.children.push(view);
+    window.children.push(panel);
+
+    for (clear, center) in [
+        (0x195b42ff, [25, 91, 66, 255]),
+        (0x195b4200, [219, 55, 79, 255]),
+        (0x195b42ff, [25, 91, 66, 255]),
+    ] {
+        window.children[0].children[0]
+            .properties
+            .insert("scene-background".into(), Value::Color(Color(clear)));
+        let frame = gpu.snapshot(&window, 2400, 1400, 2.0, &Default::default())?;
+        let pixels = frame.rgba.as_chunks::<4>().0;
+        let width = frame.width as usize;
+        assert_eq!(pixels[700 * width + 1200], center, "{clear:08x}");
+        assert_eq!(pixels[42 * width + 42], [34, 51, 68, 255]);
+    }
     Ok(())
 }
 
@@ -46272,6 +46359,94 @@ fn capture_subpasses_share_color_depth_and_stencil_in_order() -> TestResult {
         1
     );
 
+    Ok(())
+}
+
+#[test]
+fn named_capture_loads_selected_attachments_across_frames() -> TestResult {
+    use capture_subpasses_ui::CaptureSubpassesDemo;
+    use xrack_renderer_femtovg::RenderDevice;
+
+    const SOURCE: &str = "examples/puzzle3d/capture_subpasses.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let interpreted =
+        xrack_interpreter::Program::from_module(&preview.module)?.create("CaptureSubpassesDemo")?;
+    let native = CaptureSubpassesDemo::new();
+    let weak = native.as_weak();
+    let mut aot = PreviewScene::new(Box::new(native));
+    let mut app = weak.upgrade().ok_or("missing subpass demo")?;
+    let mut dynamic = PreviewScene::new(Box::new(interpreted.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut preview_gpu = Renderer::with_device(device)?;
+    let mut frame = || -> TestResult<([[u8; 4]; 3], u64, u64)> {
+        let png = aot.render(&mut gpu)?;
+        assert_eq!(png, dynamic.render(&mut preview_gpu)?);
+        let image = xrack_assets::decode_png(png)?;
+        let mut pixels = [[0; 4]; 3];
+        for (pixel, x) in pixels.iter_mut().zip([50, 82, 112]) {
+            let offset = (60 * image.size[0] as usize + x) * 4;
+            pixel.copy_from_slice(&image.rgba[offset..offset + 4]);
+        }
+        let stats = gpu.scene_draw_stats();
+        Ok((
+            pixels,
+            stats.scene_capture_passes,
+            stats.scene_capture_bytes_allocated,
+        ))
+    };
+
+    app.set_preserve_color(true);
+    interpreted.set("preserve-color", Value::Bool(true))?;
+    let ([red, _, background], first_passes, bytes) = frame()?;
+    app.set_move_near(true);
+    interpreted.set("move-near", Value::Bool(true))?;
+    let (trail, next_passes, next_bytes) = frame()?;
+    assert_eq!([trail[0], trail[2]], [red; 2], "{trail:?}");
+    assert_eq!(next_passes, first_passes + 1);
+    assert_eq!(next_bytes, bytes, "reuse the color allocation");
+    assert_eq!(frame()?, (trail, next_passes, next_bytes), "idle capture");
+    app.set_attachment_reset_revision(1);
+    interpreted.set("attachment-reset-revision", Value::Int(1))?;
+    let (reset, _, reset_bytes) = frame()?;
+    assert_eq!([reset[0], reset[2]], [background, red]);
+    assert_eq!(reset_bytes, bytes, "reset clears the existing allocation");
+
+    app.set_move_near(false);
+    interpreted.set("move-near", Value::Bool(false))?;
+    app.set_preserve_color(false);
+    interpreted.set("preserve-color", Value::Bool(false))?;
+    app.set_preserve_depth_stencil(true);
+    interpreted.set("preserve-depth-stencil", Value::Bool(true))?;
+    assert_eq!(frame()?.0, [red, red, background]);
+    app.set_draw_near(false);
+    interpreted.set("draw-near", Value::Bool(false))?;
+    assert_eq!(
+        frame()?.0,
+        [background; 3],
+        "retained depth occludes the far model"
+    );
+    app.set_ignore_depth(true);
+    interpreted.set("ignore-depth", Value::Bool(true))?;
+    let (masked, _, _) = frame()?;
+    assert!(
+        masked[1][2] > masked[1][0] && masked[1] != background,
+        "{masked:?}"
+    );
+    assert_eq!(
+        masked[2], background,
+        "retained stencil masks the far model"
+    );
+    app.set_attachment_reset_revision(2);
+    interpreted.set("attachment-reset-revision", Value::Int(2))?;
+    assert_eq!(frame()?.0, [background; 3], "reset clears retained stencil");
     Ok(())
 }
 

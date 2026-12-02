@@ -3021,7 +3021,11 @@ rust_binary(
     ],
 )
 
-exports_files(["text_geometry.xr", "fonts/xrack-outline-example.ttf"], visibility = ["//tests:__pkg__"])
+exports_files(["text_geometry.xr"], visibility = ["//tests:__pkg__"])
+exports_files(
+    ["fonts/xrack-outline-example.ttf"],
+    visibility = ["//tests:__pkg__", "//examples/charts:__pkg__"],
+)
 
 xr_ui_library(
     name = "text_geometry_ui",
@@ -4077,5 +4081,39 @@ rust_binary(
         "//crates/xrack-platform-winit:xrack_platform_winit",
         "//crates/xrack-renderer-femtovg:xrack_renderer_femtovg",
         "//crates/xrack-runtime:xrack_runtime",
+    ],
+)
+
+exports_files(
+    ["model3d_features.xr", "spatial_items.xr", "spatial_physics.xr"],
+    visibility = ["//tests:__pkg__"],
+)
+
+xr_ui_library(
+    name = "spatial_physics_ui",
+    src = "spatial_physics.xr",
+    visibility = ["//tests:__pkg__"],
+)
+
+xr_ui_library(
+    name = "model3d_features_ui",
+    src = "model3d_features.xr",
+    assets = ["models/animated-panel.glb", "models/morph-panel.glb", "models/studio.hdr"],
+    visibility = ["//tests:__pkg__"],
+)
+
+xr_ui_library(
+    name = "spatial_items_ui",
+    src = "spatial_items.xr",
+    visibility = ["//tests:__pkg__"],
+)
+
+rust_binary(
+    name = "play_spatial_items",
+    srcs = ["play_spatial_items.rs"],
+    edition = "2024",
+    deps = [
+        ":spatial_items_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
     ],
 )

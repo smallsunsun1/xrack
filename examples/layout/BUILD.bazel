@@ -26,8 +26,15 @@ xr_ui_library(
 )
 
 exports_files(
+    ["fonts/demo.ttc"],
+    visibility = [
+        "//examples/charts:__pkg__",
+        "//tests:__pkg__",
+    ],
+)
+
+exports_files(
     [
-        "fonts/demo.ttc",
         "fonts/sample.xr",
         "layout.xr",
     ],
