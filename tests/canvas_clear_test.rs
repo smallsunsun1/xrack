@@ -1,7 +1,11 @@
 use canvas_clear_ui::{
-    CanvasClearProbe, CanvasClippedCompositeProbe, CanvasCoverageProbe, CanvasPorterDuffProbe,
-    CanvasRasterizationProbe, CanvasSharpShadowProbe, CanvasSharpShadowReference,
-    CanvasVariableCoverageProbe,
+    CanvasClearProbe, CanvasClippedCompositeProbe, CanvasCompoundPathProbe, CanvasCoverageProbe,
+    CanvasDisplacedShadowProbe, CanvasImageTransformProbe, CanvasOversizedInkProbe,
+    CanvasPathRebaseProbe, CanvasPorterDuffProbe, CanvasProjectedPathProbe,
+    CanvasRasterizationProbe, CanvasRectangleTransformProbe, CanvasSharpShadowAuditProbe,
+    CanvasSharpShadowProbe, CanvasSharpShadowReference, CanvasTransformedArcProbe,
+    CanvasTransformedPaintProbe, CanvasVariableCoverageProbe, CanvasWideCurveProbe,
+    CanvasWideStrokeProbe,
 };
 use xrack_interpreter::{Instance, load_mlir};
 use xrack_layout::Interaction;
@@ -492,4 +496,683 @@ fn assert_pixel_close(actual: [u8; 4], expected: [u8; 4], label: &str, x: u32, y
             .all(|(a, b)| a.abs_diff(b) <= 3),
         "{label} at ({x}, {y}): {actual:?} vs {expected:?}",
     );
+}
+
+#[test]
+fn canvas_sharp_shadows_use_displaced_geometry_and_ignore_inactive_shadows()
+-> Result<(), Box<dyn std::error::Error>> {
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let interpreted = load_mlir(&compiled.mlir)?.create("CanvasSharpShadowAuditProbe")?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let scene = CanvasSharpShadowAuditProbe::new().render();
+    for scale in [1.0, 1.25] {
+        let frame = snapshot_canvas_raster(&mut renderer, &scene, &interpreted, [192, 448], scale)?;
+        let panel = (96.0 * scale) as u32;
+        for y in 0..frame.height {
+            for x in 0..panel {
+                let shadow = frame.pixel(x, y).ok_or("missing Canvas shadow")?;
+                let reference = frame
+                    .pixel(x + panel, y)
+                    .ok_or("missing shadow reference")?;
+                assert_pixel_close(shadow, reference, "sharp shadow", x, y);
+            }
+        }
+        // The first and third rows cast shadows from sources wholly outside
+        // their Canvas. Check that the reference actually contains their ink.
+        for y in [23.0, 151.0] {
+            let pixel = frame
+                .pixel(panel + (22.0 * scale) as u32, (y * scale) as u32)
+                .ok_or("missing visible shadow")?;
+            assert!(pixel[0] < 26, "offscreen caster at {scale}: {pixel:?}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn canvas_shadows_can_enter_the_viewport_when_ink_bounds_are_unknown()
+-> Result<(), Box<dyn std::error::Error>> {
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let interpreted = load_mlir(&compiled.mlir)?.create("CanvasDisplacedShadowProbe")?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let scene = CanvasDisplacedShadowProbe::new().render();
+    for scale in [1.0, 1.25] {
+        let frame = snapshot_canvas_raster(&mut renderer, &scene, &interpreted, [192, 256], scale)?;
+        let panel = (96.0 * scale) as u32;
+        let row = (64.0 * scale) as u32;
+        let mut filled_pixels = [0; 4];
+        for y in 0..frame.height {
+            for x in 0..panel {
+                let actual = frame.pixel(x, y).ok_or("missing shadow pixel")?;
+                let expected = frame
+                    .pixel(x + panel, y)
+                    .ok_or("missing shadow reference")?;
+                assert_pixel_close(actual, expected, "offscreen shadow", x, y);
+                if expected[0] < 26 {
+                    filled_pixels[(y / row) as usize] += 1;
+                }
+            }
+        }
+        assert!(
+            filled_pixels.iter().all(|count| *count >= 20),
+            "{filled_pixels:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn canvas_paths_survive_small_invertible_transforms() -> Result<(), Box<dyn std::error::Error>> {
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let interpreted = load_mlir(&compiled.mlir)?.create("CanvasPathRebaseProbe")?;
+    let mut aot = CanvasPathRebaseProbe::new();
+    aot.invoke_exercise();
+    interpreted.invoke("exercise", &[])?;
+    assert!(aot.get_hits_before_scale());
+    assert!(aot.get_hits_during_scale());
+    assert!(aot.get_hits_after_restore());
+    for property in [
+        "hits-before-scale",
+        "hits-during-scale",
+        "hits-after-restore",
+    ] {
+        assert_eq!(
+            interpreted.get(property)?,
+            xrack_interpreter::HostValue::Bool(true),
+            "{property}"
+        );
+    }
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let scene = aot.render();
+    let frame = snapshot_canvas_raster(&mut renderer, &scene, &interpreted, [96, 48], 1.0)?;
+    assert_eq!(
+        frame.pixel(24, 16),
+        Some([34, 170, 51, 255]),
+        "fill while scaled"
+    );
+    assert_eq!(
+        frame.pixel(64, 28),
+        Some([0, 0, 0, 255]),
+        "appended path after restore"
+    );
+    assert_eq!(
+        frame.pixel(52, 28),
+        Some([255; 4]),
+        "gap outside the path clip"
+    );
+    assert_eq!(
+        frame.pixel(17, 40),
+        Some([0, 0, 0, 255]),
+        "stroke while scaled"
+    );
+    assert_eq!(frame.pixel(21, 40), Some([255; 4]), "dash gap while scaled");
+    aot.invoke_draw_dense_stroke();
+    interpreted.invoke("draw-dense-stroke", &[])?;
+    let input = Interaction::default();
+    for scene in [&aot.render(), interpreted.try_render()?.as_ref()] {
+        let Err(error) = renderer.snapshot(scene, 96, 48, 1.0, &input) else {
+            panic!("unrepresentably dense dashes should report a drawing error");
+        };
+        assert!(error.contains("dash pattern is too dense"), "{error}");
+    }
+    Ok(())
+}
+
+#[test]
+fn canvas_extreme_transforms_preserve_geometry_and_gradient_pixels()
+-> Result<(), Box<dyn std::error::Error>> {
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut render = |scenario| {
+        let mut aot = CanvasTransformedPaintProbe::new();
+        aot.set_scenario(scenario);
+        aot.invoke_exercise();
+        let interpreted = program.create("CanvasTransformedPaintProbe")?;
+        interpreted.set("scenario", xrack_interpreter::HostValue::Int(scenario))?;
+        interpreted.invoke("exercise", &[])?;
+        snapshot_canvas_raster(&mut renderer, &aot.render(), &interpreted, [96, 64], 1.0)
+    };
+    let reference = render(0)?;
+    let first = reference
+        .pixel(20, 16)
+        .ok_or("missing red gradient sample")?;
+    let last = reference
+        .pixel(44, 16)
+        .ok_or("missing blue gradient sample")?;
+    assert!(first[0] > first[2] && last[0] < last[2]);
+    assert_eq!(reference.pixel(64, 16), Some([34, 170, 51, 255]));
+    let radial = reference
+        .pixel(32, 48)
+        .ok_or("missing radial gradient sample")?;
+    assert!(radial[1] > radial[2]);
+    assert_eq!(reference.pixel(56, 42), Some([255, 0, 0, 255]));
+    assert_eq!(reference.pixel(57, 42), Some([0, 0, 255, 255]));
+    for (scenario, label) in [
+        (1, "small-scale gradient"),
+        (2, "large-translation gradient and fill"),
+    ] {
+        assert_canvas_pixels(&render(scenario)?, &reference.rgba, label);
+    }
+    Ok(())
+}
+
+#[test]
+fn canvas_arcs_authored_under_extreme_transforms_match_reference()
+-> Result<(), Box<dyn std::error::Error>> {
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut render = |scenario| {
+        let mut aot = CanvasTransformedArcProbe::new();
+        aot.set_scenario(scenario);
+        aot.invoke_exercise();
+        assert!(aot.get_circle_hit(), "circle center in scenario {scenario}");
+        assert!(aot.get_tangent_hit(), "tangent arc in scenario {scenario}");
+        assert!(
+            aot.get_corner_rejected(),
+            "rounded corner in scenario {scenario}"
+        );
+
+        let interpreted = program.create("CanvasTransformedArcProbe")?;
+        interpreted.set("scenario", xrack_interpreter::HostValue::Int(scenario))?;
+        interpreted.invoke("exercise", &[])?;
+        for property in ["circle-hit", "tangent-hit", "corner-rejected"] {
+            assert_eq!(
+                interpreted.get(property)?,
+                xrack_interpreter::HostValue::Bool(true),
+                "{property} in scenario {scenario}"
+            );
+        }
+        snapshot_canvas_raster(&mut renderer, &aot.render(), &interpreted, [96, 48], 1.0)
+    };
+    let reference = render(0)?;
+    assert_eq!(reference.pixel(16, 20), Some([34, 170, 51, 255]));
+    assert_eq!(reference.pixel(67, 14), Some([34, 68, 221, 255]));
+    assert_eq!(reference.pixel(71, 9), Some([255; 4]));
+    for (scenario, label) in [(1, "small-scale arcs"), (2, "large-translation arcs")] {
+        assert_canvas_pixels(&render(scenario)?, &reference.rgba, label);
+    }
+    Ok(())
+}
+
+#[test]
+fn canvas_compound_paths_preserve_visible_winding_and_pixels()
+-> Result<(), Box<dyn std::error::Error>> {
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    for (clipped, hard_clip) in [(false, false), (true, false), (true, true)] {
+        for enclosing in [false, true] {
+            for even_odd in [false, true] {
+                let expected = [!enclosing || !even_odd, !even_odd, enclosing];
+                let mut render = |translated, distant| {
+                    let mut aot = CanvasCompoundPathProbe::new();
+                    aot.set_translated(translated);
+                    aot.set_enclosing(enclosing);
+                    aot.set_even_odd(even_odd);
+                    aot.set_clipped(clipped);
+                    aot.set_hard_clip(hard_clip);
+                    aot.set_distant(distant);
+                    aot.invoke_exercise();
+                    assert_eq!(
+                        [
+                            aot.get_strip_hit(),
+                            aot.get_overlap_hit(),
+                            aot.get_outside_hit()
+                        ],
+                        expected,
+                        "enclosing={enclosing} even_odd={even_odd} translated={translated}",
+                    );
+                    let interpreted = program.create("CanvasCompoundPathProbe")?;
+                    for (property, value) in [
+                        ("translated", translated),
+                        ("enclosing", enclosing),
+                        ("even-odd", even_odd),
+                        ("clipped", clipped),
+                        ("hard-clip", hard_clip),
+                        ("distant", distant),
+                    ] {
+                        interpreted.set(property, xrack_interpreter::HostValue::Bool(value))?;
+                    }
+                    interpreted.invoke("exercise", &[])?;
+                    for (property, expected) in ["strip-hit", "overlap-hit", "outside-hit"]
+                        .into_iter()
+                        .zip(expected)
+                    {
+                        assert_eq!(
+                            interpreted.get(property)?,
+                            xrack_interpreter::HostValue::Bool(expected),
+                            "{property} with enclosing={enclosing} even_odd={even_odd} translated={translated}",
+                        );
+                    }
+                    snapshot_canvas_raster(
+                        &mut renderer,
+                        &aot.render(),
+                        &interpreted,
+                        [96, 48],
+                        1.0,
+                    )
+                };
+                let reference = render(false, false)?;
+                let corner = if enclosing {
+                    [34, 170, 51, 255]
+                } else {
+                    [255; 4]
+                };
+                assert_eq!(reference.pixel(0, 0), Some(corner));
+                for (x, painted) in [20, 32, 8].into_iter().zip(expected) {
+                    let color = if painted {
+                        [34, 170, 51, 255]
+                    } else {
+                        [255; 4]
+                    };
+                    assert_eq!(reference.pixel(x, 16), Some(color));
+                }
+                assert_canvas_pixels(
+                    &render(true, false)?,
+                    &reference.rgba,
+                    &format!(
+                        "compound path with enclosing={enclosing} even_odd={even_odd} clipped={clipped} hard={hard_clip}"
+                    ),
+                );
+                for translated in [false, true] {
+                    assert_canvas_pixels(
+                        &render(translated, true)?,
+                        &reference.rgba,
+                        &format!(
+                            "compound path beyond range enclosing={enclosing} even_odd={even_odd} clipped={clipped} hard={hard_clip} translated={translated}"
+                        ),
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn canvas_winding_remains_finite_for_large_lines_and_curves() {
+    use xrack_runtime::{Length, Point2D, canvas_path_contains};
+    let point = |x, y| Point2D::new(Length(x), Length(y));
+    let diamond = "M 0 -1e200 L 1e200 0 L 0 1e200 L -1e200 0 Z";
+    assert!(canvas_path_contains(diamond, point(2e199, 2e199), false));
+    assert!(!canvas_path_contains(diamond, point(6e199, 6e199), true));
+
+    let enclosing = "M -1e200 -1e200 L 1e200 -1e200 Q 1e200 0 1e200 1e200 L -1e200 1e200 Z";
+    let with_hole = format!("{enclosing} M 8 8 L 8 24 L 24 24 L 24 8 Z");
+    for even_odd in [false, true] {
+        assert!(canvas_path_contains(&with_hole, point(0.0, 0.0), even_odd));
+        assert!(!canvas_path_contains(
+            &with_hole,
+            point(16.0, 16.0),
+            even_odd
+        ));
+    }
+}
+
+#[test]
+fn canvas_offscreen_contours_preserve_visible_strokes_and_shadow_casters()
+-> Result<(), Box<dyn std::error::Error>> {
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut render = |distant| {
+        let mut aot = CanvasOversizedInkProbe::new();
+        aot.set_distant(distant);
+        aot.invoke_exercise();
+        let interpreted = program.create("CanvasOversizedInkProbe")?;
+        interpreted.set("distant", xrack_interpreter::HostValue::Bool(distant))?;
+        interpreted.invoke("exercise", &[])?;
+        snapshot_canvas_raster(&mut renderer, &aot.render(), &interpreted, [96, 48], 1.0)
+    };
+    let reference = render(false)?;
+    assert_eq!(reference.pixel(14, 14), Some([34, 170, 51, 255]));
+    assert_eq!(reference.pixel(27, 14), Some([255; 4]));
+    assert_ne!(
+        reference.pixel(14, 0),
+        Some([255; 4]),
+        "offscreen centerline casts visible ink"
+    );
+    assert!(reference.pixel(18, 34).ok_or("missing shadow sample")?[0] < 70);
+    assert_canvas_pixels(
+        &render(true)?,
+        &reference.rgba,
+        "offscreen stroke and shadow",
+    );
+    Ok(())
+}
+
+#[test]
+fn canvas_wide_curved_boundary_preserves_visible_fill_and_clip()
+-> Result<(), Box<dyn std::error::Error>> {
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    for clipped in [false, true] {
+        let mut render = |wide| {
+            let mut aot = CanvasWideCurveProbe::new();
+            aot.set_wide(wide);
+            aot.set_clipped(clipped);
+            aot.invoke_exercise();
+            let interpreted = program.create("CanvasWideCurveProbe")?;
+            interpreted.set("wide", xrack_interpreter::HostValue::Bool(wide))?;
+            interpreted.set("clipped", xrack_interpreter::HostValue::Bool(clipped))?;
+            interpreted.invoke("exercise", &[])?;
+            snapshot_canvas_raster(&mut renderer, &aot.render(), &interpreted, [96, 48], 1.0)
+        };
+        let reference = render(false)?;
+        let wide = render(true)?;
+        for ([x, y], painted) in [
+            ([12, 12], true),
+            ([32, 16], false),
+            ([32, 23], true),
+            ([72, 12], true),
+            ([72, 41], false),
+        ] {
+            let expected = reference.pixel(x, y).ok_or("missing normal path pixel")?;
+            assert_eq!(
+                expected != [255; 4],
+                painted,
+                "invalid reference at ({x}, {y})"
+            );
+            let actual = wide.pixel(x, y).ok_or("missing wide path pixel")?;
+            assert_pixel_close(actual, expected, "wide curved fill and clip", x, y);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn canvas_wide_strokes_preserve_dash_phase_caps_and_joins() -> Result<(), Box<dyn std::error::Error>>
+{
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    for scaled in [false, true] {
+        let mut render = |wide, curved, long| {
+            let mut aot = CanvasWideStrokeProbe::new();
+            aot.set_wide(wide);
+            aot.set_scaled(scaled);
+            aot.set_curved(curved);
+            aot.set_long(long);
+            aot.invoke_exercise();
+            let interpreted = program.create("CanvasWideStrokeProbe")?;
+            interpreted.set("wide", xrack_interpreter::HostValue::Bool(wide))?;
+            interpreted.set("scaled", xrack_interpreter::HostValue::Bool(scaled))?;
+            interpreted.set("curved", xrack_interpreter::HostValue::Bool(curved))?;
+            interpreted.set("long", xrack_interpreter::HostValue::Bool(long))?;
+            interpreted.invoke("exercise", &[])?;
+            snapshot_canvas_raster(&mut renderer, &aot.render(), &interpreted, [96, 48], 1.0)
+        };
+        let reference = render(false, false, false)?;
+        if !scaled {
+            assert_eq!(reference.pixel(14, 12), Some([34, 170, 51, 255]));
+            assert_eq!(reference.pixel(24, 12), Some([255; 4]));
+            assert_eq!(reference.pixel(38, 21), Some([34, 68, 221, 255]));
+        }
+        assert_eq!(reference.pixel(24, 42), Some([136, 17, 51, 255]));
+        assert_eq!(reference.pixel(24, 45), Some([238, 153, 119, 255]));
+        assert_canvas_pixels(
+            &render(true, false, false)?,
+            &reference.rgba,
+            "wide Canvas stroke",
+        );
+        assert_canvas_pixels(
+            &render(false, false, true)?,
+            &reference.rgba,
+            "long on-screen dash phase within coordinate range",
+        );
+        if !scaled {
+            let reference = render(false, true, false)?;
+            let wide = render(true, true, false)?;
+            for ([x, y], color) in [([36, 28], [34, 68, 221, 255]), ([36, 34], [255; 4])] {
+                assert_eq!(reference.pixel(x, y), Some(color));
+                let pixel = wide
+                    .pixel(x, y)
+                    .ok_or("missing clipped curve stroke pixel")?;
+                assert_pixel_close(pixel, color, "wide curved Canvas stroke", x, y);
+            }
+        }
+    }
+    let mut aot = CanvasWideStrokeProbe::new();
+    aot.invoke_draw_dense();
+    let interpreted = program.create("CanvasWideStrokeProbe")?;
+    interpreted.invoke("draw-dense", &[])?;
+    let input = Interaction::default();
+    for scene in [&aot.render(), interpreted.try_render()?.as_ref()] {
+        let Err(error) = renderer.snapshot(scene, 96, 48, 1.0, &input) else {
+            panic!("unrepresentably dense visible Canvas dashes must report an error");
+        };
+        assert!(error.contains("dash pattern is too dense"), "{error}");
+    }
+    Ok(())
+}
+
+#[test]
+fn canvas_projected_paths_preserve_visible_geometry_and_paints()
+-> Result<(), Box<dyn std::error::Error>> {
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    for (ambient, paint_mode) in [
+        (false, 0),
+        (false, 1),
+        (false, 2),
+        (false, 3),
+        (false, 4),
+        (true, 0),
+    ] {
+        let mut render = |projected| {
+            let mut aot = CanvasProjectedPathProbe::new();
+            aot.set_projected(projected);
+            aot.set_ambient(ambient);
+            aot.set_paint_mode(paint_mode);
+            aot.invoke_exercise();
+            let interpreted = program.create("CanvasProjectedPathProbe")?;
+            interpreted.set("projected", xrack_interpreter::HostValue::Bool(projected))?;
+            interpreted.set("ambient", xrack_interpreter::HostValue::Bool(ambient))?;
+            interpreted.set("paint-mode", xrack_interpreter::HostValue::Int(paint_mode))?;
+            interpreted.invoke("exercise", &[])?;
+            snapshot_canvas_raster(&mut renderer, &aot.render(), &interpreted, [96, 48], 1.0)
+        };
+        let reference = render(false)?;
+        let projected = render(true)?;
+        if paint_mode != 3 {
+            let (outside, inside) = if ambient { (8, 24) } else { (24, 40) };
+            assert_eq!(
+                reference.pixel(outside, 16),
+                Some([255; 4]),
+                "reference outside ambient={ambient} paint={paint_mode}"
+            );
+            assert_ne!(
+                reference.pixel(inside, 16),
+                Some([255; 4]),
+                "reference inside ambient={ambient} paint={paint_mode}"
+            );
+        } else {
+            assert_eq!(reference.pixel(24, 20), Some([34, 170, 51, 255]));
+            assert_eq!(reference.pixel(30, 20), Some([255; 4]));
+        }
+        assert_canvas_pixels(
+            &projected,
+            &reference.rgba,
+            &format!("projected Canvas path with ambient={ambient} paint={paint_mode}"),
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn canvas_rectangles_preserve_geometry_brush_bounds_and_inset_borders()
+-> Result<(), Box<dyn std::error::Error>> {
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    for mode in 0..4 {
+        let mut render = |pose| {
+            let mut aot = CanvasRectangleTransformProbe::new();
+            aot.set_pose(pose);
+            aot.set_mode(mode);
+            aot.invoke_exercise();
+            let interpreted = program.create("CanvasRectangleTransformProbe")?;
+            interpreted.set("pose", xrack_interpreter::HostValue::Int(pose))?;
+            interpreted.set("mode", xrack_interpreter::HostValue::Int(mode))?;
+            interpreted.invoke("exercise", &[])?;
+            snapshot_canvas_raster(&mut renderer, &aot.render(), &interpreted, [96, 48], 1.0)
+        };
+        let reference = render(0)?;
+        assert_eq!(
+            reference.pixel(24, 20),
+            Some(if mode == 3 {
+                [255, 34, 0, 255]
+            } else {
+                [255; 4]
+            })
+        );
+        match mode {
+            0 | 2 => assert_eq!(reference.pixel(40, 21), Some([34, 170, 51, 255])),
+            1 => {
+                let left = reference
+                    .pixel(36, 22)
+                    .ok_or("missing left gradient pixel")?;
+                let right = reference
+                    .pixel(80, 22)
+                    .ok_or("missing right gradient pixel")?;
+                assert!(left[0] > right[0] && left[2] < right[2]);
+            }
+            _ => assert_eq!(reference.pixel(40, 21), Some([255; 4])),
+        }
+        for pose in [1, 2, 3] {
+            let transformed = render(pose)?;
+            if mode == 2 {
+                for [x, y] in [
+                    [32, 12],
+                    [33, 24],
+                    [34, 24],
+                    [36, 24],
+                    [40, 21],
+                    [80, 22],
+                    [88, 24],
+                ] {
+                    let actual = transformed
+                        .pixel(x, y)
+                        .ok_or("missing transformed rectangle pixel")?;
+                    let expected = reference
+                        .pixel(x, y)
+                        .ok_or("missing rounded rectangle reference")?;
+                    assert_pixel_close(actual, expected, "rounded fill and inset border", x, y);
+                }
+            } else {
+                assert_canvas_pixels(
+                    &transformed,
+                    &reference.rgba,
+                    &format!("rectangle mode={mode} pose={pose}"),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn canvas_images_keep_destination_and_sampling_under_extreme_transforms()
+-> Result<(), Box<dyn std::error::Error>> {
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    for mode in 0..5 {
+        let mut render = |pose| {
+            let mut aot = CanvasImageTransformProbe::new();
+            aot.set_pose(pose);
+            aot.set_mode(mode);
+            aot.invoke_exercise();
+            let interpreted = program.create("CanvasImageTransformProbe")?;
+            interpreted.set("pose", xrack_interpreter::HostValue::Int(pose))?;
+            interpreted.set("mode", xrack_interpreter::HostValue::Int(mode))?;
+            interpreted.invoke("exercise", &[])?;
+            snapshot_canvas_raster(&mut renderer, &aot.render(), &interpreted, [96, 48], 1.0)
+        };
+        let reference = render(0)?;
+        assert_eq!(
+            reference.pixel(24, 20),
+            Some(if mode == 4 {
+                [255, 34, 0, 255]
+            } else {
+                [255; 4]
+            }),
+            "outside mode={mode}"
+        );
+        let sample = reference
+            .pixel(44, 20)
+            .ok_or("missing reference image sample")?;
+        match mode {
+            0 => assert_eq!(sample, [34, 170, 51, 255]),
+            4 => assert_eq!(sample, [255; 4]),
+            _ => assert_ne!(sample, [255; 4], "image is missing in mode={mode}"),
+        }
+        if (1..=3).contains(&mode) {
+            assert_ne!(
+                reference.pixel(40, 16),
+                reference.pixel(80, 16),
+                "image has no source variation"
+            );
+        }
+        for pose in [1, 2, 3] {
+            assert_canvas_pixels(
+                &render(pose)?,
+                &reference.rgba,
+                &format!("Canvas image mode={mode} pose={pose}"),
+            );
+        }
+    }
+    Ok(())
 }

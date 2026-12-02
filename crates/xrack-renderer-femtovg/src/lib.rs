@@ -2197,8 +2197,14 @@ impl Renderer {
         self.canvas.save();
         let transform = canvas_transform(&self.canvas);
         if transform.axis_scales().is_some() {
+            // Intersect in device coordinates. The scissor helper would
+            // otherwise invert the active transform with a cutoff that
+            // drops valid, strongly minified Canvas paths.
+            let clip = transform.map_rect(clip);
+            self.canvas.reset_transform();
             self.canvas
                 .intersect_scissor(clip.x, clip.y, clip.width, clip.height);
+            self.canvas.set_transform(&transform::to_femtovg(transform));
         } else {
             if opacity < 1.0 {
                 // Bound the offscreen allocation in device space while keeping
@@ -2829,6 +2835,12 @@ impl Renderer {
             let texture = self.viewport_display_texture(texture);
             let size = [texture.width(), texture.height()];
             let presentation = ImagePresentation::for_node(node, size, in_layout);
+            let presentation = if node.properties.contains_key("__canvas-image-rect-w") {
+                let clip = image::canvas_source_bounds(&self.canvas, self.canvas_source_target());
+                presentation.with_visible_clip(clip)
+            } else {
+                presentation
+            };
             if node.boolean("__canvas-image-coverage", false) {
                 image::draw_canvas_image_coverage(&mut self.canvas, bounds, presentation);
             } else {
@@ -2850,6 +2862,12 @@ impl Renderer {
             };
             let size = image.size();
             let presentation = ImagePresentation::for_node(node, size, in_layout);
+            let presentation = if node.properties.contains_key("__canvas-image-rect-w") {
+                let clip = image::canvas_source_bounds(&self.canvas, self.canvas_source_target());
+                presentation.with_visible_clip(clip)
+            } else {
+                presentation
+            };
             let presentation = image.sampling_region().map_or(presentation, |window| {
                 presentation.with_sampling_window(size, window)
             });

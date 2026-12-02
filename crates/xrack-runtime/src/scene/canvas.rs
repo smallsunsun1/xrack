@@ -1070,6 +1070,12 @@ fn size(node: &mut Node, x: f64, y: f64, width: f64, height: f64) {
     }
 }
 
+struct CanvasPathSpace {
+    paint: Transform2D,
+    rectangle_brush: Option<[f64; 4]>,
+    inset_border: Option<(String, Brush)>,
+}
+
 impl CanvasCommandData {
     fn render(mut self, width: f64, height: f64, no_antialias: bool) -> Node {
         if self.shape == 5 && self.natural_image_size {
@@ -1163,13 +1169,13 @@ impl CanvasCommandData {
                 rectangle_path(x.0, y.0, w.0.max(0.0), h.0.max(0.0), 0.0)
             ));
         }
-        let shadow = (self.shadow_color.0 & 0xff != 0).then_some((
-            self.shadow_color,
-            self.shadow_blur,
-            self.shadow_x,
-            self.shadow_y,
-        ));
-        if blend <= 1 && clips.is_empty() && shadow.is_none() {
+        let shadow_offset = (self.shadow_color.0 & 0xff != 0)
+            .then(|| {
+                self.transform
+                    .map_vector(crate::Vector2D::new(self.shadow_x, self.shadow_y))
+            })
+            .filter(|offset| self.shadow_blur.0 != 0.0 || offset.x.0 != 0.0 || offset.y.0 != 0.0);
+        if blend <= 1 && clips.is_empty() && shadow_offset.is_none() {
             return self.render_with_state(width, height, false, no_antialias);
         }
         let local_blend = matches!(blend, 2 | 3 | 6 | 8 | 10 | 23);
@@ -1207,7 +1213,7 @@ impl CanvasCommandData {
                     .insert("__canvas-local-blend", true.into());
             }
         }
-        if local_blend || primitive_blend || shadow.is_some() {
+        if local_blend || primitive_blend || shadow_offset.is_some() {
             effect
                 .properties
                 .insert("__canvas-paint-alpha", self.opacity.into());
@@ -1218,13 +1224,13 @@ impl CanvasCommandData {
                 .properties
                 .insert("__canvas-clips", Value::StringList(clips));
         }
-        if let Some((color, blur, x, y)) = shadow {
-            let offset = self.transform.map_vector(crate::Vector2D::new(x, y));
+        if let Some(offset) = shadow_offset {
+            let blur = self.shadow_blur;
             let [a, b, c, d, _, _] = self.transform.coefficients();
             let blur_extent = blur.0.max(0.0) * (a.abs() + c.abs()).max(b.abs() + d.abs());
             effect
                 .properties
-                .insert("__canvas-shadow-color", color.into());
+                .insert("__canvas-shadow-color", self.shadow_color.into());
             effect
                 .properties
                 .insert("__canvas-shadow-blur", blur.into());
@@ -1233,10 +1239,10 @@ impl CanvasCommandData {
                 .insert("__canvas-shadow-padding", Length(blur_extent).into());
             effect
                 .properties
-                .insert("__canvas-shadow-local-x", x.into());
+                .insert("__canvas-shadow-local-x", self.shadow_x.into());
             effect
                 .properties
-                .insert("__canvas-shadow-local-y", y.into());
+                .insert("__canvas-shadow-local-y", self.shadow_y.into());
             effect
                 .properties
                 .insert("__canvas-shadow-x", offset.x.into());
@@ -1247,19 +1253,241 @@ impl CanvasCommandData {
         effect.children.push(self.render_with_state(
             width,
             height,
-            local_blend || primitive_blend || shadow.is_some(),
+            local_blend || primitive_blend || shadow_offset.is_some(),
             no_antialias,
         ));
         effect
     }
 
+    fn uses_native_rectangle(&self, no_antialias: bool) -> bool {
+        self.shape == 0
+            && !no_antialias
+            && self.dashes.is_empty()
+            && self.dash_lengths.is_empty()
+            && self.line_join == 0
+            && self.miter_limit == 10.0
+            && self.fill_paint.is_none()
+            && self.stroke_paint.is_none()
+    }
+
+    fn stabilize_path_space(&mut self, no_antialias: bool) -> Option<CanvasPathSpace> {
+        if !matches!(self.shape, 0 | 3 | 8) {
+            return None;
+        }
+        let [a, b, c, d, tx, ty] = self.transform.coefficients();
+        let determinant = (a * d - b * c).abs();
+        let largest_axis = a.abs().max(b.abs()).max(c.abs()).max(d.abs());
+        let paints = self.fill_paint.iter().chain(&self.stroke_paint);
+        let has_pattern = paints.clone().any(|paint| matches!(paint.mode, 2..=5));
+        let has_gradient = paints
+            .clone()
+            .any(|paint| !matches!(paint.brush, Brush::Solid(_)))
+            || !matches!(self.fill, Brush::Solid(_))
+            || !matches!(self.stroke, Brush::Solid(_));
+        let unit = if largest_axis > 1024.0 {
+            // Large scales amplify the rounding incurred when adding local
+            // path coordinates to the layout origin. Use larger local units.
+            if has_pattern || has_gradient {
+                // Leave the renderer an invertible paint matrix, including
+                // when only one axis is strongly magnified.
+                largest_axis.min(determinant.sqrt() * 256.0).max(1.0)
+            } else {
+                largest_axis
+            }
+        } else if has_gradient && !has_pattern && 0.0 < determinant && determinant < 1e-6 {
+            determinant.sqrt()
+        } else {
+            1.0
+        };
+        let rectangle = self.shape == 0;
+        let [x, y, w, h] = [self.x.0, self.y.0, self.width.0, self.height.0];
+        let far_translation = tx.abs().max(ty.abs()) >= 1_000_000.0;
+        let wide_rectangle = rectangle
+            && [x, y, x + w, y + h, w, h]
+                .into_iter()
+                .any(|value| value.abs() > 1_000_000.0);
+        if rectangle && (w <= 0.0 || h <= 0.0) {
+            return None;
+        }
+        if unit == 1.0 && !far_translation && !wide_rectangle {
+            return None;
+        }
+        let native_rectangle = self.uses_native_rectangle(no_antialias);
+        let radius = if self.radius.0.is_finite() {
+            self.radius.0.max(0.0).min(w.min(h) * 0.5)
+        } else {
+            0.0
+        };
+        let rect_path = rectangle.then(|| {
+            if native_rectangle {
+                rounded_rectangle_path(x, y, w, h, radius)
+            } else {
+                rectangle_path(x, y, w, h, self.radius.0)
+            }
+        });
+        let commands = rect_path.as_deref().unwrap_or(&self.path);
+        let origin = if far_translation {
+            super::canvas_path::canvas_path_origin(commands, self.transform).unwrap_or_default()
+        } else {
+            crate::Point2D::default()
+        };
+        if unit == 1.0 && origin == crate::Point2D::default() && !wide_rectangle {
+            return None;
+        }
+        let mapped = self.transform.map_point(origin);
+        let transform = Transform2D::from_coefficients([
+            a / unit,
+            b / unit,
+            c / unit,
+            d / unit,
+            mapped.x.0,
+            mapped.y.0,
+        ]);
+        if !transform
+            .coefficients()
+            .into_iter()
+            .all(|value| (value as f32).is_finite())
+        {
+            return None;
+        }
+        let paint_space = Transform2D::from_coefficients([
+            unit,
+            0.0,
+            0.0,
+            unit,
+            -origin.x.0 * unit,
+            -origin.y.0 * unit,
+        ]);
+        let path = crate::canvas_transform_path(commands, paint_space);
+        if path.is_empty() {
+            return None;
+        }
+        let inset_border =
+            if native_rectangle && self.stroke_width.0.is_finite() && self.stroke_width.0 > 0.0 {
+                let border = self.stroke_width.0.min(w.min(h));
+                let mut ring = rect_path.unwrap_or_default();
+                if w > 2.0 * border && h > 2.0 * border {
+                    ring.push(' ');
+                    ring.push_str(&rounded_rectangle_path(
+                        x + border,
+                        y + border,
+                        w - 2.0 * border,
+                        h - 2.0 * border,
+                        (radius - border).max(0.0),
+                    ));
+                }
+                let ring = crate::canvas_transform_path(&ring, paint_space);
+                if ring.is_empty() {
+                    return None;
+                }
+                Some((ring, self.stroke.clone()))
+            } else {
+                None
+            };
+        self.path = path;
+        self.transform = transform;
+        if rectangle {
+            self.shape = 3;
+        }
+        if native_rectangle {
+            self.stroke_width = Length(0.0);
+        }
+        if unit != 1.0 {
+            self.stroke_width.0 *= unit;
+            self.dash_offset.0 *= unit;
+            if self.dash_lengths.is_empty() {
+                self.dash_lengths = self
+                    .dashes
+                    .snapshot()
+                    .into_iter()
+                    .map(|value| (value as f64 * unit) as f32)
+                    .collect();
+            } else {
+                for dash in &mut self.dash_lengths {
+                    *dash = (f64::from(*dash) * unit) as f32;
+                }
+            }
+        }
+        Some(CanvasPathSpace {
+            paint: paint_space,
+            rectangle_brush: native_rectangle.then_some([x, y, w, h]),
+            inset_border,
+        })
+    }
+
+    fn stabilize_image_space(&mut self, width: f64, height: f64) -> Option<[f64; 4]> {
+        if !matches!(self.shape, 5 | 7) {
+            return None;
+        }
+        let [x, y, w, h] = [self.x.0, self.y.0, self.width.0, self.height.0];
+        if w <= 0.0 || h <= 0.0 || ![x, y, w, h].into_iter().all(f64::is_finite) {
+            return None;
+        }
+        let [a, b, c, d, tx, ty] = self.transform.coefficients();
+        let determinant = (a * d - b * c).abs();
+        let largest_axis = a.abs().max(b.abs()).max(c.abs()).max(d.abs());
+        // Keep the normalized paint matrix invertible for texture sampling.
+        let unit = if largest_axis > 1024.0 {
+            largest_axis.min(determinant.sqrt() * 256.0).max(1.0)
+        } else if 0.0 < determinant && determinant < 1e-6 {
+            determinant.sqrt()
+        } else {
+            1.0
+        };
+        if unit == 1.0
+            && tx.abs().max(ty.abs()) < 1_000_000.0
+            && [x, y, w, h, x + w, y + h]
+                .into_iter()
+                .all(|v| v.abs() <= 1_000_000.0)
+        {
+            return None;
+        }
+        let origin = self
+            .transform
+            .inverse()?
+            .map_point(crate::Point2D::default());
+        let mapped = self.transform.map_point(origin);
+        let rect = [
+            (x - origin.x.0) * unit,
+            (y - origin.y.0) * unit,
+            w * unit,
+            h * unit,
+        ];
+        let transform = Transform2D::from_coefficients([
+            a / unit,
+            b / unit,
+            c / unit,
+            d / unit,
+            mapped.x.0,
+            mapped.y.0,
+        ]);
+        if !transform
+            .coefficients()
+            .into_iter()
+            .chain(rect)
+            .all(|v| (v as f32).is_finite())
+        {
+            return None;
+        }
+        self.transform = transform;
+        // The layout is a carrier for the Canvas origin. Keep the actual
+        // destination separate from ordinary layout length limits.
+        self.x = Length(0.0);
+        self.y = Length(0.0);
+        self.width = Length(width.max(1.0));
+        self.height = Length(height.max(1.0));
+        Some(rect)
+    }
+
     fn render_with_state(
-        self,
+        mut self,
         width: f64,
         height: f64,
         local_blend: bool,
         no_antialias: bool,
     ) -> Node {
+        let image_rect = self.stabilize_image_space(width, height);
+        let paint_space = self.stabilize_path_space(no_antialias);
         let clip = self.clip;
         let transform = self.transform;
         let opacity = if self.opacity.is_finite() {
@@ -1268,6 +1496,43 @@ impl CanvasCommandData {
             0.0
         };
         let mut item = self.primitive(width, height, no_antialias);
+        if let Some(rect) = image_rect {
+            item.properties.insert("__canvas-effect", true.into());
+            for (name, value) in [
+                "__canvas-image-rect-x",
+                "__canvas-image-rect-y",
+                "__canvas-image-rect-w",
+                "__canvas-image-rect-h",
+            ]
+            .into_iter()
+            .zip(rect)
+            {
+                item.properties.insert(name, value.into());
+            }
+        }
+        if let Some(paint_space) = paint_space {
+            item.properties.insert("__canvas-effect", true.into());
+            item.properties
+                .insert("__canvas-path-paint-space", paint_space.paint.into());
+            if let Some(rectangle) = paint_space.rectangle_brush {
+                for (name, value) in [
+                    "__canvas-brush-rect-x",
+                    "__canvas-brush-rect-y",
+                    "__canvas-brush-rect-w",
+                    "__canvas-brush-rect-h",
+                ]
+                .into_iter()
+                .zip(rectangle)
+                {
+                    item.properties.insert(name, value.into());
+                }
+            }
+            if let Some((path, brush)) = paint_space.inset_border {
+                item.properties
+                    .insert("__canvas-rect-border-path", path.into());
+                item.properties.insert("__canvas-rect-border", brush.into());
+            }
+        }
         if no_antialias {
             item.properties.insert("__canvas-no-antialias", true.into());
         }
@@ -1316,17 +1581,8 @@ impl CanvasCommandData {
             height: Length(h),
             ..
         } = self;
-        let styled_rectangle = self.shape == 0
-            && (!self.dashes.is_empty()
-                || !self.dash_lengths.is_empty()
-                || self.line_join != 0
-                || self.miter_limit != 10.0);
         match self.shape {
-            0 if !no_antialias
-                && !styled_rectangle
-                && self.fill_paint.is_none()
-                && self.stroke_paint.is_none() =>
-            {
+            0 if self.uses_native_rectangle(no_antialias) => {
                 let mut node = Node::new(ItemKind::Rectangle, None);
                 size(&mut node, x, y, w.max(0.0), h.max(0.0));
                 node.properties.insert("background", self.fill.into());
@@ -1636,6 +1892,32 @@ fn rectangle_path(x: f64, y: f64, width: f64, height: f64, radius: f64) -> Strin
     let bottom_corner = bottom - r;
     format!(
         "M {left_corner} {y} L {right_corner} {y} Q {right} {y} {right} {top_corner} L {right} {bottom_corner} Q {right} {bottom} {right_corner} {bottom} L {left_corner} {bottom} Q {x} {bottom} {x} {bottom_corner} L {x} {top_corner} Q {x} {y} {left_corner} {y} Z"
+    )
+}
+
+// Match the cubic quarter circles used by the native rounded rectangle.
+fn rounded_rectangle_path(x: f64, y: f64, width: f64, height: f64, radius: f64) -> String {
+    if radius == 0.0 {
+        return rectangle_path(x, y, width, height, 0.0);
+    }
+    let r = radius.min(width.min(height) * 0.5);
+    let k = r * f64::from(0.552_284_8_f32);
+    let right = x + width;
+    let bottom = y + height;
+    let l = x + r;
+    let rr = right - r;
+    let t = y + r;
+    let b = bottom - r;
+    format!(
+        "M {l} {y} L {rr} {y} C {} {y} {right} {} {right} {t} L {right} {b} C {right} {} {} {bottom} {rr} {bottom} L {l} {bottom} C {} {bottom} {x} {} {x} {b} L {x} {t} C {x} {} {} {y} {l} {y} Z",
+        rr + k,
+        t - k,
+        b + k,
+        rr + k,
+        l - k,
+        b + k,
+        t - k,
+        l - k,
     )
 }
 

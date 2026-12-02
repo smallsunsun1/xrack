@@ -973,7 +973,7 @@ drawing.fill-rect(104px, 8px, 40px, 24px);
 
 `begin-path()` 开始一条新路径。用 `move-to`、`line-to`、`quadratic-to`、`bezier-to`、`arc`、`arc-to`、`rect`、`rounded-rect`、`ellipse` 和 `close-path` 构建。圆弧角度沿用 XRack 的度数。用 `append-path(svg)` 加入 SVG 子路径，也可以加入 `request-text-path` 返回的文字轮廓。 `ellipse()` 接受负宽高，路径绕向随轴反转。单轴尺寸为零时可描边成线段，两轴为零时将当前点移到指定原点。
 
-已加入的线段固定在画布坐标中。改变变换后，接着加入的线段使用新的坐标系，可以跨 `save()` 和 `restore()` 连续构建同一条路径。
+已加入的线段固定在画布坐标中。改变变换后，接着加入的线段使用新的坐标系，可以跨 `save()` 和 `restore()` 连续构建同一条路径。 局部坐标因缩放而放大时，Canvas 按变换后的绘制坐标检查路径范围。极端变换下，虚线细分超出几何处理预算时会报告绘制错误。
 
 ```xr
 drawing.begin-path();

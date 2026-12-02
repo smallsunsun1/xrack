@@ -179,8 +179,9 @@ impl Renderer {
         };
         if !self.paint_vector_masks(&geometry, layout, scale)? {
             self.retained_layers.vectors.stats.direct += 1;
+            let source_target = self.canvas_source_target();
             self.vector_paths
-                .draw(&mut self.canvas, &geometry, layout.bounds)?;
+                .draw(&mut self.canvas, &geometry, layout.bounds, source_target)?;
         }
         Ok(())
     }

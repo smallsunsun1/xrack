@@ -6,7 +6,7 @@ use femtovg::{
     renderer::{RenderTarget, WGPURenderer},
 };
 use xrack_layout::{LayoutNode, Rect};
-use xrack_runtime::Node;
+use xrack_runtime::{ItemKind, Node};
 
 type Surface = Canvas<WGPURenderer>;
 
@@ -73,14 +73,14 @@ impl Shadow {
 }
 
 #[derive(Clone, Copy)]
-struct CommandClip<'a> {
-    node: &'a Node,
-    bounds: Rect,
-    rectangle: Option<Rect>,
+pub(super) struct CommandClip<'a> {
+    pub(super) node: &'a Node,
+    pub(super) bounds: Rect,
+    pub(super) rectangle: Option<Rect>,
 }
 
 impl CommandClip<'_> {
-    fn paint(
+    pub(super) fn paint(
         self,
         renderer: &mut Renderer,
         draw: impl FnOnce(&mut Renderer) -> Result<(), String>,
@@ -173,16 +173,16 @@ impl Renderer {
             rectangle: clip_rectangle,
         };
         let geometry = canvas_coverage(node);
-        let mut paint = |renderer: &mut Renderer, coverage| {
-            renderer.paint_canvas_element(
-                if coverage { &geometry } else { node },
-                layout,
-                path,
-                frame,
-                in_layout,
-            )
+        let mut paint = |renderer: &mut Renderer, coverage, shadow| {
+            let source = if coverage { &geometry } else { node };
+            if shadow {
+                renderer.paint_canvas_shadow_caster(source, layout, path, frame, in_layout)
+            } else {
+                renderer.paint_canvas_element(source, layout, path, frame, in_layout)
+            }
         };
-        let extent = canvas_transform(&self.canvas).map_rect(ink_bounds(node, layout));
+        let transform = canvas_transform(&self.canvas);
+        let extent = ink_bounds(node, layout).map(|bounds| transform.map_rect(bounds));
         if let Some(shadow) = Shadow::for_node(node, self.canvas.transform())
             && opacity > 0.0
         {
@@ -193,23 +193,27 @@ impl Renderer {
 
     fn composite_canvas_ink(
         &mut self,
-        extent: Rect,
+        extent: Option<Rect>,
         opacity: f32,
         blend: i64,
         shadow: Option<Shadow>,
         clip: CommandClip<'_>,
-        paint: &mut impl FnMut(&mut Renderer, bool) -> Result<(), String>,
+        paint: &mut impl FnMut(&mut Renderer, bool, bool) -> Result<(), String>,
     ) -> Result<(), String> {
         let parent = rect([0.0, 0.0], [self.canvas.width(), self.canvas.height()]);
         let offset = shadow.map_or([0.0, 0.0], |shadow| shadow.offset);
         let reach = shadow.map_or(0.0, |shadow| (shadow.sigma * 3.0).ceil());
-        let extent = Rect::new(
-            extent.x + offset[0],
-            extent.y + offset[1],
-            extent.width,
-            extent.height,
-        )
-        .inset(-(reach + 2.0));
+        let extent = extent
+            .map(|bounds| {
+                Rect::new(
+                    bounds.x + offset[0],
+                    bounds.y + offset[1],
+                    bounds.width,
+                    bounds.height,
+                )
+            })
+            .unwrap_or(parent)
+            .inset(-(reach + 2.0));
         let visible = extent.intersect(parent);
         if visible.width <= 0.0 || visible.height <= 0.0 {
             return Ok(());
@@ -272,7 +276,7 @@ impl Renderer {
         blend: i64,
         shadow: Option<Shadow>,
         clip: CommandClip<'_>,
-        paint: &mut impl FnMut(&mut Renderer, bool) -> Result<(), String>,
+        paint: &mut impl FnMut(&mut Renderer, bool, bool) -> Result<(), String>,
     ) -> Result<(), String> {
         let [source, mask, spare] = target.scratch(&mut self.canvas, size)?;
         let local = rect([0.0, 0.0], size);
@@ -301,7 +305,7 @@ impl Renderer {
                     renderer.canvas.reset_transform();
                     renderer.canvas.set_transform(&ink_transform);
                 }
-                paint(renderer, coverage)
+                paint(renderer, coverage, shadow.is_some())
             };
             // Rasterize the primitive against its authored clip. Applying
             // that clip to the final image quad would lose shared-edge
@@ -403,13 +407,21 @@ impl CanvasCompositeTarget {
     }
 }
 
-pub(super) fn ink_bounds(node: &Node, layout: &LayoutNode) -> Rect {
+pub(super) fn ink_bounds(node: &Node, layout: &LayoutNode) -> Option<Rect> {
     if let [child] = node.children.as_slice()
         && let Some(item) = layout.child_at(0)
     {
-        return item.local_transform().map_rect(ink_bounds(child, item));
+        return ink_bounds(child, item).map(|bounds| item.local_transform().map_rect(bounds));
     }
-    super::super::vector::canvas_path_extent(node, layout.bounds).unwrap_or(layout.bounds)
+    // The layout supplies the Canvas coordinate system for text and paths.
+    // The glyphs or path can be outside it, with a shadow still reaching it.
+    if node.boolean("__canvas-text", false) || node.kind == ItemKind::Text {
+        return None;
+    }
+    if node.boolean("__canvas-path", false) {
+        return super::super::vector::canvas_path_extent(node, layout.bounds);
+    }
+    Some(super::canvas_image_bounds(node, layout.bounds).unwrap_or(layout.bounds))
 }
 
 fn render_image(canvas: &mut Surface, [width, height]: [u32; 2]) -> Result<ImageId, String> {

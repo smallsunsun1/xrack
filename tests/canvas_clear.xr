@@ -1,4 +1,4 @@
-import { Canvas, Canvas2D, CanvasBlend, CanvasCommand } from "../crates/xrack/ui/canvas.xr";
+import { Canvas, Canvas2D, CanvasBlend, CanvasCommand, CanvasFillMode, CanvasLineCap, CanvasLineJoin, CanvasTextAlign, CanvasTextBaseline } from "../crates/xrack/ui/canvas.xr";
 
 export component CanvasClearProbe inherits Window {
     width: 80px;
@@ -292,4 +292,575 @@ export component CanvasSharpShadowReference inherits Window {
     height: 64px;
     background: #ffffff;
     CanvasRasterInk { shadow-case: 2; }
+}
+
+component CanvasSharpShadowCell inherits Canvas {
+    canvas-width: 96px;
+    canvas-height: 64px;
+    in property <int> scenario;
+    in property <bool> reference;
+
+    pure function gradient(geometry: CanvasCommand, start: color, end: color, x: length, right: length) -> CanvasCommand {
+        let paint = Canvas2D.create-linear-gradient(x, 14.25px, right, 14.25px);
+        let ramp = Canvas2D.add-color-stop(Canvas2D.add-color-stop(paint, 0.0, start), 1.0, end);
+        Canvas2D.with-fill-paint(geometry, ramp)
+    }
+
+    pure function commands-for(scenario: int, reference: bool) -> [CanvasCommand] {
+        let outside = scenario == 0 || scenario == 2 || scenario == 6;
+        let bitmap = scenario == 2;
+        let shared-edge = scenario == 3;
+        let inactive = scenario == 4 || scenario == 5;
+        let blend = scenario == 1 ? CanvasBlend::Copy
+            : scenario == 4 || scenario == 6 ? CanvasBlend::Multiply
+            : scenario == 5 ? CanvasBlend::Screen : CanvasBlend::SourceOver;
+        let x = outside ? -38.25px : -10.25px;
+        let offset = outside ? 57.5px : 32.5px;
+        let image = TextureData2D.rgba8(3, 1, [0,170,68,255, 120,0,150,128, 25,0,230,24]);
+        let mask = TextureData2D.rgba8(3, 1, [17,17,17,255, 17,17,17,128, 17,17,17,24]);
+        let source = bitmap
+            ? Canvas2D.image-sampling(Canvas2D.image-data(image, x, 12.5px, 26px, 18px), pixelated)
+            : Canvas2D.rectangle(x, 12.5px, 26px, 18px, #33dbff);
+        let cast = bitmap
+            ? Canvas2D.image-sampling(Canvas2D.image-data(mask, x + offset, 17px, 26px, 18px), pixelated)
+            : Canvas2D.rectangle(x + offset, 17px, 26px, 18px, #111111);
+        let rectangle = Canvas2D.rectangle(20.25px, 14.25px, 37.5px, 24.5px, #0000ff);
+        let displaced = Canvas2D.rectangle(30.75px, 28.5px, 37.5px, 24.5px, #111111);
+        let clipped-source = root.gradient(rectangle, #00aa44, #3300ff, 20.25px, 57.75px);
+        let clipped-shadow = root.gradient(displaced, #111111, #111111, 30.75px, 68.25px);
+        let outline = Canvas2D.outline(displaced);
+        let translucent = root.gradient(
+            Canvas2D.ellipse(20.25px, 14.25px, 54.5px, 33.5px, #0000ff),
+            #00aa4480, #3300ff40, 20.25px, 74.75px);
+        let draw-source = if shared-edge {
+            Canvas2D.clipped-path(reference ? clipped-source
+                : Canvas2D.with-shadow(clipped-source, #111111, 0px, 10.5px, 14.25px),
+                outline, false)
+        } else if inactive {
+            reference ? translucent : Canvas2D.with-shadow(translucent, #111111, 0px, 0px, 0px)
+        } else {
+            reference ? source : Canvas2D.with-shadow(source, #111111, 0px, offset, 4.5px)
+        };
+        let draw-shadow = if reference && shared-edge {
+            Canvas2D.clipped-path(clipped-shadow, outline, false)
+        } else if reference && !inactive {
+            cast
+        } else {
+            Canvas2D.rectangle(0px, 0px, 0px, 0px, #00000000)
+        };
+        [
+            Canvas2D.rectangle(0px, 0px, 96px, 64px, #cb5123),
+            Canvas2D.with-blend(draw-shadow, blend),
+            Canvas2D.with-blend(draw-source, blend),
+        ]
+    }
+
+    commands: root.commands-for(root.scenario, root.reference);
+}
+
+export component CanvasSharpShadowAuditProbe inherits Window {
+    width: 192px;
+    height: 448px;
+    background: #ffffff;
+    for cell in 14: CanvasSharpShadowCell {
+        x: cell % 2 == 0 ? 0px : 96px;
+        y: cell < 2 ? 0px : cell < 4 ? 64px : cell < 6 ? 128px : cell < 8 ? 192px
+            : cell < 10 ? 256px : cell < 12 ? 320px : 384px;
+        scenario: cell < 2 ? 0 : cell < 4 ? 1 : cell < 6 ? 2 : cell < 8 ? 3
+            : cell < 10 ? 4 : cell < 12 ? 5 : 6;
+        reference: cell % 2 == 1;
+    }
+}
+
+component CanvasDisplacedShadowCell inherits Canvas {
+    width: 96px;
+    height: 64px;
+    in property <bool> reference;
+    in property <bool> copy;
+    in property <bool> long-path;
+
+    pure function long-rectangle(x: length, y: length, ink: color) -> CanvasCommand {
+        let rectangle = Canvas2D.rect-path(x, y - 24px, 24px, 24px);
+        let empty = Canvas2D.move-to(x, y) + Canvas2D.line-to(x, y) + Canvas2D.line-to(x, y);
+        let run = empty + empty + empty + empty;
+        let block = run + run + run + run;
+        let padding = block + block + block + block;
+        let outline = Canvas2D.path(rectangle + padding + padding + padding + padding, ink, #00000000, 0px);
+        let gradient = Canvas2D.create-linear-gradient(x, y, x + 24px, y);
+        let ramp = Canvas2D.add-color-stop(Canvas2D.add-color-stop(gradient, 0, ink), 1, ink);
+        Canvas2D.with-fill-paint(outline, ramp)
+    }
+
+    pure function caster(x: length, y: length, ink: color) -> CanvasCommand {
+        root.long-path ? root.long-rectangle(x, y, ink)
+            : Canvas2D.text-style(Canvas2D.text(x, y, "H", ink, 30px), "", 400, false,
+                CanvasTextAlign::Left, CanvasTextBaseline::Alphabetic)
+    }
+
+    commands: [
+        Canvas2D.rectangle(0px, 0px, 96px, 64px, #cc4422),
+        Canvas2D.with-blend(root.reference
+            ? root.caster(16px, 40px, #111111)
+            : Canvas2D.with-shadow(root.caster(-60px, 32px, #2222ff), #111111, 0px, 76px, 8px),
+            root.copy ? CanvasBlend::Copy : CanvasBlend::SourceOver),
+    ];
+}
+
+export component CanvasDisplacedShadowProbe inherits Window {
+    width: 192px;
+    height: 256px;
+    background: #ffffff;
+    for cell in 8: CanvasDisplacedShadowCell {
+        x: cell % 2 == 0 ? 0px : 96px;
+        y: cell < 2 ? 0px : cell < 4 ? 64px : cell < 6 ? 128px : 192px;
+        reference: cell % 2 == 1;
+        copy: cell % 4 >= 2;
+        long-path: cell >= 4;
+    }
+}
+
+export component CanvasPathRebaseProbe inherits Window {
+    width: 96px;
+    height: 48px;
+    background: #ffffff;
+    out property <bool> hits-before-scale: false;
+    out property <bool> hits-during-scale: false;
+    out property <bool> hits-after-restore: false;
+
+    drawing := Canvas { width: 96px; height: 48px; }
+
+    callback exercise() => {
+        drawing.begin-path();
+        drawing.rect(16px, 8px, 32px, 24px);
+        root.hits-before-scale = drawing.contains-point(24px, 16px);
+        drawing.save();
+        drawing.scale(0.0000001, 0.0000001);
+        root.hits-during-scale = drawing.contains-point(24px, 16px);
+        drawing.set-fill-style(#22aa33);
+        drawing.fill();
+        drawing.rect(560000000px, 80000000px, 240000000px, 240000000px);
+        drawing.restore();
+        root.hits-after-restore = drawing.contains-point(24px, 16px) && drawing.contains-point(64px, 16px);
+        drawing.save();
+        drawing.clip-current();
+        drawing.fill-rect(0px, 24px, 96px, 24px);
+        drawing.restore();
+        drawing.begin-path();
+        drawing.move-to(16px, 40px);
+        drawing.line-to(48px, 40px);
+        drawing.scale(0.0000001, 0.0000001);
+        drawing.set-line-width(20000000px);
+        drawing.set-line-dash([Canvas2D.dash-factor(2), Canvas2D.dash-factor(2)]);
+        drawing.stroke();
+    }
+
+    callback draw-dense-stroke() => {
+        drawing.reset();
+        drawing.move-to(16px, 40px);
+        drawing.line-to(48px, 40px);
+        drawing.scale(0.0000001, 0.0000001);
+        drawing.set-line-dash([Canvas2D.dash-factor(1), Canvas2D.dash-factor(1)]);
+        drawing.stroke();
+    }
+}
+
+export component CanvasTransformedPaintProbe inherits Window {
+    width: 96px;
+    height: 64px;
+    background: #ffffff;
+    in property <int> scenario;
+
+    drawing := Canvas { width: 96px; height: 64px; }
+
+    callback exercise() => {
+        drawing.begin-path();
+        drawing.rect(16px, 8px, 32px, 24px);
+        let dx = root.scenario == 2 ? 10000000013px : 0px;
+        let dy = root.scenario == 2 ? -10000000017px : 0px;
+        let ratio = root.scenario == 1 ? 10000000 : 1;
+        drawing.save();
+        if root.scenario == 1 { drawing.scale(0.0000001, 0.0000001); }
+        if root.scenario == 2 { drawing.translate(dx, dy); }
+        let gradient = Canvas2D.create-linear-gradient(16px * ratio - dx, 8px * ratio - dy,
+            48px * ratio - dx, 8px * ratio - dy);
+        let ramp = Canvas2D.add-color-stop(Canvas2D.add-color-stop(gradient, 0, #ff0000), 1, #0000ff);
+        drawing.set-fill-paint(ramp);
+        drawing.fill();
+        drawing.restore();
+
+        drawing.begin-path();
+        drawing.rect(16px, 36px, 32px, 24px);
+        drawing.save();
+        if root.scenario == 1 { drawing.scale(0.0000001, 0.0000001); }
+        if root.scenario == 2 { drawing.translate(dx, dy); }
+        let center-x = 32px * ratio - dx;
+        let center-y = 48px * ratio - dy;
+        let radial = Canvas2D.create-radial-gradient(center-x, center-y, 0px,
+            center-x, center-y, 12px * ratio);
+        drawing.set-fill-paint(Canvas2D.add-color-stop(Canvas2D.add-color-stop(radial, 0, #00ff00), 1, #0000ff));
+        drawing.fill();
+        drawing.restore();
+
+        drawing.begin-path();
+        drawing.rect(56px, 8px, 24px, 24px);
+        if root.scenario == 2 { drawing.translate(dx, dy); }
+        drawing.set-fill-style(#22aa33);
+        drawing.fill();
+        drawing.reset-transform();
+
+        drawing.begin-path();
+        drawing.rect(56px, 36px, 24px, 24px);
+        if root.scenario == 2 { drawing.translate(dx, dy); }
+        let tile = TextureData2D.rgba8(2, 1, [255, 0, 0, 255, 0, 0, 255, 255]);
+        drawing.set-image-sampling(pixelated);
+        drawing.set-fill-paint(Canvas2D.pixel-pattern-paint(tile, CanvasFillMode::Repeat, 56px - dx, 36px - dy));
+        drawing.fill();
+    }
+}
+
+export component CanvasTransformedArcProbe inherits Window {
+    width: 96px;
+    height: 48px;
+    background: #ffffff;
+    in property <int> scenario;
+    out property <bool> circle-hit: false;
+    out property <bool> tangent-hit: false;
+    out property <bool> corner-rejected: false;
+
+    drawing := Canvas { width: 96px; height: 48px; }
+
+    callback exercise() => {
+        let dx = root.scenario == 2 ? 10000000013px : 0px;
+        let dy = root.scenario == 2 ? -10000000017px : 0px;
+        let ratio = root.scenario == 1 ? 10000000 : 1;
+        if root.scenario == 1 { drawing.scale(0.0000001, 0.0000001); }
+        if root.scenario == 2 { drawing.translate(dx, dy); }
+
+        drawing.begin-path();
+        drawing.arc(16px * ratio - dx, 20px * ratio - dy, 8px * ratio, 0, 360, true);
+        root.circle-hit = drawing.contains-point(16px, 20px);
+        drawing.set-fill-style(#22aa33);
+        drawing.fill();
+
+        drawing.begin-path();
+        drawing.move-to(48px * ratio - dx, 8px * ratio - dy);
+        drawing.arc-to(72px * ratio - dx, 8px * ratio - dy,
+            72px * ratio - dx, 32px * ratio - dy, 10px * ratio);
+        drawing.line-to(72px * ratio - dx, 32px * ratio - dy);
+        drawing.line-to(48px * ratio - dx, 32px * ratio - dy);
+        drawing.close-path();
+        root.tangent-hit = drawing.contains-point(67px, 14px);
+        root.corner-rejected = !drawing.contains-point(71px, 9px);
+        drawing.set-fill-style(#2244dd);
+        drawing.fill();
+    }
+}
+
+export component CanvasCompoundPathProbe inherits Window {
+    width: 96px;
+    height: 48px;
+    background: #ffffff;
+    in property <bool> translated;
+    in property <bool> enclosing;
+    in property <bool> even-odd;
+    in property <bool> clipped;
+    in property <bool> hard-clip;
+    in property <bool> distant;
+    out property <bool> strip-hit: false;
+    out property <bool> overlap-hit: false;
+    out property <bool> outside-hit: false;
+
+    drawing := Canvas {
+        width: 96px;
+        height: 48px;
+        antialiasing: !root.hard-clip;
+    }
+
+    callback exercise() => {
+        drawing.begin-path();
+        let distance = root.distant ? 20000000px : 2000000px;
+        if root.enclosing { drawing.rect(-distance, -distance, distance * 2, distance * 2); }
+        else { drawing.rect(distance, 20px, 32px, 24px); }
+        drawing.rect(16px, 8px, 40px, 24px);
+        if !root.enclosing { drawing.rect(28px, 12px, 16px, 16px); }
+        if root.translated { drawing.translate(10000000013px, -10000000017px); }
+        root.strip-hit = drawing.is-point-in-current-path(20px, 16px, root.even-odd);
+        root.overlap-hit = drawing.is-point-in-current-path(32px, 16px, root.even-odd);
+        root.outside-hit = drawing.is-point-in-current-path(8px, 16px, root.even-odd);
+        if root.clipped {
+            drawing.clip-current-path(root.even-odd);
+            drawing.reset-transform();
+            drawing.set-fill-style(#22aa33);
+            drawing.fill-rect(0px, 0px, 96px, 48px);
+        } else {
+            drawing.fill-path(#22aa33, root.even-odd);
+        }
+    }
+}
+
+export component CanvasOversizedInkProbe inherits Window {
+    width: 96px;
+    height: 48px;
+    background: #ffffff;
+    in property <bool> distant;
+
+    drawing := Canvas { width: 96px; height: 48px; }
+
+    callback exercise() => {
+        drawing.begin-path();
+        if root.distant { drawing.rect(20000000px, 8px, 32px, 24px); }
+        drawing.move-to(12px, 14px);
+        drawing.line-to(64px, 14px);
+        drawing.move-to(12px, -3px);
+        drawing.line-to(64px, -3px);
+        drawing.set-line-width(8px);
+        drawing.set-line-dash([Canvas2D.dash-factor(1.5), Canvas2D.dash-factor(1)]);
+        drawing.set-stroke-style(#22aa33);
+        drawing.stroke();
+
+        drawing.begin-path();
+        if root.distant { drawing.rect(20000000px, 20px, 32px, 24px); }
+        drawing.rect(-28px, 24px, 12px, 16px);
+        drawing.set-fill-style(#ff2200);
+        drawing.set-shadow(#111111, 6px, 40px, 2px);
+        drawing.fill();
+    }
+}
+
+export component CanvasWideCurveProbe inherits Window {
+    width: 96px;
+    height: 48px;
+    background: #ffffff;
+    in property <bool> wide;
+    in property <bool> clipped;
+
+    drawing := Canvas { width: 96px; height: 48px; }
+
+    callback exercise() => {
+        let edge = root.wide ? 20000000px : 128px;
+        drawing.begin-path();
+        drawing.move-to(-edge, 8px);
+        drawing.line-to(16px, 8px);
+        drawing.bezier-to(26px, 24px, 38px, 24px, 48px, 8px);
+        drawing.line-to(edge, 8px);
+        drawing.line-to(edge, 40px);
+        drawing.line-to(-edge, 40px);
+        drawing.close-path();
+        let gradient = Canvas2D.create-linear-gradient(0px, 0px, 96px, 0px);
+        let ramp = Canvas2D.add-color-stop(Canvas2D.add-color-stop(gradient, 0, #ff2200), 1, #0044ff);
+        drawing.set-fill-paint(ramp);
+        if root.clipped {
+            drawing.clip-current();
+            drawing.fill-rect(0px, 0px, 96px, 48px);
+        } else {
+            drawing.fill();
+        }
+    }
+}
+
+export component CanvasWideStrokeProbe inherits Window {
+    width: 96px;
+    height: 48px;
+    background: #ffffff;
+    in property <bool> wide;
+    in property <bool> scaled;
+    in property <bool> curved;
+    in property <bool> long;
+
+    drawing := Canvas { width: 96px; height: 48px; }
+
+    callback exercise() => {
+        let edge = root.wide ? 20000000px : 128px;
+        let dash-edge = root.long ? 600000px : edge;
+        if root.scaled { drawing.scale(2, 1); }
+        drawing.begin-path();
+        drawing.move-to(-dash-edge, 12px);
+        drawing.quadratic-to(-dash-edge - 24px, 12px, -dash-edge, 12px);
+        drawing.line-to(dash-edge, 12px);
+        drawing.set-line-width(4px);
+        drawing.set-line-dash([Canvas2D.dash-factor(3), Canvas2D.dash-factor(1)]);
+        drawing.set-line-dash-offset(-0.5);
+        drawing.set-stroke-style(#22aa33);
+        drawing.stroke();
+
+        drawing.begin-path();
+        drawing.move-to(-edge, 34px);
+        if root.curved {
+            drawing.line-to(24px, 34px);
+            drawing.quadratic-to(36px, 22px, 48px, 34px);
+            drawing.line-to(edge, 34px);
+        } else {
+            drawing.line-to(38px, 34px);
+            drawing.line-to(38px, 22px);
+        }
+        drawing.set-line-dash([]);
+        drawing.set-line-cap(CanvasLineCap::Square);
+        drawing.set-line-join(CanvasLineJoin::Miter);
+        drawing.set-stroke-style(#2244dd);
+        drawing.stroke();
+
+        let path = Canvas2D.rect-path(-edge, 42px, edge * 2, 6px);
+        drawing.draw(Canvas2D.path(path, #ee9977, #881133, 2px));
+    }
+
+    callback draw-dense() => {
+        drawing.begin-path();
+        drawing.move-to(-600000px, 12px);
+        drawing.line-to(600000px, 12px);
+        drawing.set-line-width(4px);
+        drawing.set-line-dash([Canvas2D.dash-factor(0.0000625), Canvas2D.dash-factor(0.0000625)]);
+        drawing.stroke();
+    }
+
+}
+
+export component CanvasProjectedPathProbe inherits Window {
+    width: 96px;
+    height: 48px;
+    background: #ffffff;
+    in property <bool> projected;
+    in property <bool> ambient;
+    in property <int> paint-mode;
+
+    drawing := Canvas {
+        x <- root.ambient ? 0px : 16px;
+        y <- root.ambient ? 0px : 4px;
+        width <- root.ambient ? 96px : 80px;
+        height <- root.ambient ? 48px : 44px;
+        transform <- root.ambient && root.projected
+            ? Transform2D.scale(100000000, 100000000) : Transform2D.identity();
+    }
+
+    callback exercise() => {
+        let ratio = root.projected ? 100000000 : 1;
+        let edge = root.projected ? 1px : 128px;
+        if root.projected && !root.ambient { drawing.scale(ratio, ratio); }
+        drawing.begin-path();
+        if root.paint-mode == 3 {
+            drawing.move-to(-edge, 16px / ratio);
+            drawing.line-to(edge, 16px / ratio);
+            drawing.set-line-width(4px / ratio);
+            drawing.set-line-dash([Canvas2D.dash-factor(3), Canvas2D.dash-factor(1)]);
+            drawing.set-stroke-style(#22aa33);
+            drawing.stroke();
+        } else {
+            drawing.rect(16px / ratio, -edge, edge, edge * 2);
+            if root.paint-mode == 1 {
+                let gradient = Canvas2D.create-linear-gradient(16px / ratio, 0px, 72px / ratio, 0px);
+                let ramp = Canvas2D.add-color-stop(Canvas2D.add-color-stop(gradient, 0, #ff0000), 1, #0000ff);
+                drawing.set-fill-paint(ramp);
+            } else if root.paint-mode == 2 && root.projected {
+                let tile = TextureData2D.rgba8(1, 1, [34, 170, 51, 255]);
+                drawing.set-image-sampling(pixelated);
+                drawing.set-fill-paint(Canvas2D.pixel-pattern-paint(tile, CanvasFillMode::NoRepeat,
+                    16px / ratio, 0px));
+            } else if root.paint-mode == 4 {
+                drawing.clip-current();
+                drawing.reset-transform();
+                drawing.set-fill-style(#22aa33);
+                drawing.fill-rect(0px, 0px, 96px / (root.ambient ? ratio : 1),
+                    48px / (root.ambient ? ratio : 1));
+            } else {
+                drawing.set-fill-style(#22aa33);
+            }
+            if root.paint-mode != 4 { drawing.fill(); }
+        }
+    }
+}
+
+export component CanvasRectangleTransformProbe inherits Window {
+    width: 96px;
+    height: 48px;
+    background: #ffffff;
+    in property <int> pose;
+    in property <int> mode;
+
+    drawing := Canvas { x: 16px; y: 4px; width: 80px; height: 44px; }
+
+    callback exercise() => {
+        let ratio = root.pose == 1 ? 100000000.0 : root.pose == 3 ? 0.00000001 : 1.0;
+        let dx = root.pose == 2 ? 10000000013px : 0px;
+        let dy = root.pose == 2 ? -10000000017px : 0px;
+        let left = 16px / ratio - dx;
+        let top = 8px / ratio - dy;
+        let wide = root.pose == 1 ? 1px : 128px / ratio;
+        let tall = root.pose == 1 ? 1px : 64px / ratio;
+        if root.mode == 3 {
+            drawing.set-fill-style(#ff2200);
+            drawing.fill-rect(0px, 0px, 80px, 44px);
+        }
+        if root.pose == 1 || root.pose == 3 { drawing.scale(ratio, ratio); }
+        if root.pose == 2 { drawing.translate(dx, dy); }
+
+        if root.mode == 0 {
+            drawing.set-fill-style(#22aa33);
+            drawing.fill-rect(left + wide, top + tall, -wide, -tall);
+        } else if root.mode == 1 {
+            drawing.set-fill-style(@linear-gradient(90deg, #ff0000 0%, #0000ff 100%));
+            drawing.fill-rect(left, top, 56px / ratio, 24px / ratio);
+        } else if root.mode == 2 {
+            drawing.draw(Canvas2D.rounded-rectangle(left, top, 56px / ratio, 24px / ratio,
+                6px / ratio, #22aa33, #2244dd80, 3px / ratio));
+        } else {
+            drawing.clear-rect(left, top, wide, tall);
+        }
+    }
+}
+
+export component CanvasImageTransformProbe inherits Window {
+    width: 96px;
+    height: 48px;
+    background: #ffffff;
+    in property <int> pose;
+    in property <int> mode;
+
+    producer := Canvas {
+        width: 4px;
+        height: 2px;
+        canvas-width: 4px;
+        canvas-height: 2px;
+        output-texture: "transform-probe-texture";
+        output-texture-only: true;
+        commands: [
+            Canvas2D.rectangle(0px, 0px, 2px, 2px, #ff2200),
+            Canvas2D.rectangle(2px, 0px, 2px, 2px, #2244ee),
+        ];
+    }
+    drawing := Canvas { x: 16px; y: 4px; width: 80px; height: 44px; }
+
+    callback exercise() => {
+        let ratio = root.pose == 1 ? 100000000.0 : root.pose == 3 ? 0.00000001 : 1.0;
+        let dx = root.pose == 2 ? 10000000013px : 0px;
+        let dy = root.pose == 2 ? -10000000017px : 0px;
+        let left = 16px / ratio - dx;
+        let top = 8px / ratio - dy;
+        if root.mode == 4 {
+            drawing.set-fill-style(#ff2200);
+            drawing.fill-rect(0px, 0px, 80px, 44px);
+        }
+        if root.pose == 1 || root.pose == 3 { drawing.scale(ratio, ratio); }
+        if root.pose == 2 { drawing.translate(dx, dy); }
+
+        if root.mode == 0 {
+            let tile = TextureData2D.rgba8(1, 1, [34, 170, 51, 255]);
+            let edge = root.pose == 1 ? 1px : 128px / ratio;
+            drawing.draw-image(Canvas2D.image-data(tile, left, -edge - dy, edge, edge * 2));
+        } else if root.mode == 3 {
+            let source = Canvas2D.texture("transform-probe-texture", left, top, 56px / ratio, 24px / ratio);
+            drawing.set-image-sampling(pixelated);
+            drawing.draw-image(Canvas2D.image-region(source, 0.5, 0, 3, 2));
+        } else if root.mode == 4 {
+            let transparent = TextureData2D.rgba8(1, 1, [0, 0, 0, 0]);
+            let bitmap = Canvas2D.image-data(transparent, left, top, 56px / ratio, 24px / ratio);
+            drawing.draw-image(Canvas2D.with-blend(bitmap, CanvasBlend::Copy));
+        } else {
+            let tile = TextureData2D.rgba8(3, 2, [
+                255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255,
+                255, 255, 0, 255, 255, 0, 255, 255, 0, 255, 255, 255,
+            ]);
+            let bitmap = Canvas2D.image-data(tile, left, top, 56px / ratio, 24px / ratio);
+            if root.mode == 2 { drawing.set-image-sampling(pixelated); }
+            drawing.draw-image(Canvas2D.image-region(bitmap, 0.5, 0, 2, 2));
+        }
+    }
 }

@@ -694,7 +694,9 @@ fn canvas_tile_ink(node: &Node, layout: &LayoutNode) -> Option<Rect> {
             .filter_map(|(_, child, item)| canvas_tile_ink(child, item))
             .reduce(super::shadow::union);
     }
-    let own = super::vector::canvas_path_extent(node, layout.bounds).unwrap_or(layout.bounds);
+    let own = super::vector::canvas_path_extent(node, layout.bounds)
+        .or_else(|| super::canvas::canvas_image_bounds(node, layout.bounds))
+        .unwrap_or(layout.bounds);
     Some(layout.window_bounds(own))
 }
 

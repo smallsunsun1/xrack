@@ -896,7 +896,10 @@ impl Images {
                 );
                 // Independent anti-aliased edges would blend at shared cuts.
                 paint.set_anti_alias(false);
-                fill(canvas, patch.destination, &paint);
+                let visible = presentation.clip_visible(patch.destination);
+                if visible.width > 0.0 && visible.height > 0.0 {
+                    fill(canvas, visible, &paint);
+                }
             }
         } else {
             let texture = self.texture(canvas, key, bytes, &mut scratch, source, colorize)?;
@@ -1416,6 +1419,7 @@ impl Images {
         canvas: &mut Canvas<WGPURenderer>,
         pixels: Arc<xrack_runtime::scene3d::MeshImage>,
         origin: [f32; 2],
+        unit: f64,
         repeat: [bool; 2],
         nearest: bool,
     ) -> Result<Option<Paint>, String> {
@@ -1445,8 +1449,8 @@ impl Images {
                     texture,
                     origin[0],
                     origin[1],
-                    size[0] as f32,
-                    size[1] as f32,
+                    (f64::from(size[0]) * unit) as f32,
+                    (f64::from(size[1]) * unit) as f32,
                     0.0,
                     1.0,
                 )));
@@ -1462,8 +1466,8 @@ impl Images {
         let source = pixels.size();
         let ranges = [0, 1].map(|axis| {
             let origin = f64::from(origin[axis]);
-            let first = f64::from(start[axis]) - origin;
-            let last = f64::from(end[axis]) - origin;
+            let first = (f64::from(start[axis]) - origin) / unit;
+            let last = (f64::from(end[axis]) - origin) / unit;
             let extent = f64::from(source[axis]);
             let (first, last) = if repeat[axis] {
                 (first, last)
@@ -1510,13 +1514,14 @@ impl Images {
         let mut flags = ImageFlags::empty();
         flags.set(ImageFlags::NEAREST, nearest);
         let texture = self.canvas_bitmap_texture(canvas, image, ImageRegion::full(size), flags)?;
-        let [x, y] = [0, 1].map(|axis| (f64::from(origin[axis]) + ranges[axis].0) as f32);
+        let [x, y] =
+            [0, 1].map(|axis| ranges[axis].0.mul_add(unit, f64::from(origin[axis])) as f32);
         Ok(Some(Paint::image(
             texture,
             x,
             y,
-            span[0] as f32,
-            span[1] as f32,
+            (span[0] * unit) as f32,
+            (span[1] * unit) as f32,
             0.0,
             1.0,
         )))

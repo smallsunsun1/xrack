@@ -1,14 +1,22 @@
 use crate::brush_paint;
-use femtovg::{Canvas, FillRule, LineCap, LineJoin, Paint, Path, renderer::WGPURenderer};
+use femtovg::{
+    Canvas, FillRule, LineCap, LineJoin, Paint, Path, Transform2D, Verb, renderer::WGPURenderer,
+};
 use std::{
     borrow::Cow,
     cell::RefCell,
     collections::{HashMap, VecDeque, hash_map::RandomState},
     hash::BuildHasher,
 };
-use xrack_assets::{VectorPath, parse_path, vector_bounds, vector_segments};
+use xrack_assets::{
+    CanvasFillClip, VectorPath, clip_canvas_stroke, parse_canvas_path, parse_path, vector_bounds,
+    vector_segments,
+};
 use xrack_layout::{Rect, Size, fitted_rect};
 use xrack_runtime::{ImageFit, Node, Value, VectorSegment};
+
+pub(super) const DRAWABLE_COORDINATE_LIMIT: f32 = 16_000_000.0;
+const CANVAS_CLIP_THRESHOLD: f64 = 1_000_000.0;
 
 const MAX_RETAINED_PATHS: usize = 512;
 const MAX_RETAINED_BYTES: usize = 4 * 1024 * 1024;
@@ -68,7 +76,16 @@ pub(crate) fn canvas_path_extent(node: &Node, bounds: Rect) -> Option<Rect> {
         cache.insert(geometry.commands.into(), coverage);
         coverage
     })?;
-    let miter = if coverage.joins && node.text("stroke-line-join").unwrap_or("miter") == "miter" {
+    let expansion = canvas_stroke_reach(node, geometry.stroke, coverage.joins);
+    if !expansion.is_finite() {
+        return None;
+    }
+    let ink = coverage.bounds;
+    Some(Rect::new(bounds.x + ink.x, bounds.y + ink.y, ink.width, ink.height).inset(-expansion))
+}
+
+fn canvas_stroke_reach(node: &Node, stroke: f32, joins: bool) -> f32 {
+    let miter = if joins && node.text("stroke-line-join").unwrap_or("miter") == "miter" {
         node.float("stroke-miter-limit")
             .filter(|limit| limit.is_finite() && *limit > 0.0)
             .unwrap_or(10.0)
@@ -80,9 +97,7 @@ pub(crate) fn canvas_path_extent(node: &Node, bounds: Rect) -> Option<Rect> {
     } else {
         1.0
     };
-    let expansion = geometry.stroke * 0.5 * miter.max(cap);
-    let ink = coverage.bounds;
-    Some(Rect::new(bounds.x + ink.x, bounds.y + ink.y, ink.width, ink.height).inset(-expansion))
+    stroke * 0.5 * miter.max(cap)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -117,14 +132,48 @@ pub(crate) struct Geometry<'a> {
     pub(crate) stroke: f32,
 }
 
+pub(super) enum CanvasPathInk {
+    Shared(Option<Path>),
+    Clipped {
+        fill: Option<Path>,
+        stroke: Option<Path>,
+    },
+}
+
+impl CanvasPathInk {
+    pub(super) fn fill(&self) -> Option<&Path> {
+        match self {
+            Self::Shared(path) | Self::Clipped { fill: path, .. } => path.as_ref(),
+        }
+    }
+
+    pub(super) fn stroke(&self) -> Option<&Path> {
+        match self {
+            Self::Shared(path) | Self::Clipped { stroke: path, .. } => path.as_ref(),
+        }
+    }
+
+    pub(super) fn has_prepared_dashes(&self) -> bool {
+        matches!(self, Self::Clipped { .. })
+    }
+}
+
 impl<'a> Geometry<'a> {
     pub(crate) fn for_node(node: &'a Node) -> Option<Self> {
         let commands = node.text("commands")?;
+        let stroke = if node.boolean("__canvas-path", false)
+            && let Some(Value::Length(width)) = node.properties.get("stroke-width")
+            && (width.0 as f32).is_finite()
+        {
+            (width.0 as f32).max(0.0)
+        } else {
+            node.length("stroke-width").unwrap_or(0.0).max(0.0)
+        };
         Some(Self {
             node,
             commands,
             source_geometry: node.vector_path_geometry(commands),
-            stroke: node.length("stroke-width").unwrap_or(0.0).max(0.0),
+            stroke,
             viewbox: Rect::new(
                 node.float("viewbox-x").unwrap_or(0.0),
                 node.float("viewbox-y").unwrap_or(0.0),
@@ -202,12 +251,161 @@ impl<'a> Geometry<'a> {
     }
 
     pub(crate) fn build(&self, bounds: Rect) -> Result<Option<Path>, String> {
-        self.build_with(bounds, parse_path)
+        self.build_with(bounds, None, parse_path)
+    }
+
+    pub(super) fn checked_canvas_path(
+        &self,
+        path: Option<Path>,
+        transform: Transform2D,
+    ) -> Result<Option<Path>, String> {
+        if let Some(path) = &path {
+            self.check_canvas_path(path, transform)?;
+        }
+        Ok(path)
+    }
+
+    fn check_canvas_path(&self, path: &Path, transform: Transform2D) -> Result<(), String> {
+        if !self.node.boolean("__canvas-path", false) {
+            return Ok(());
+        }
+        if path.verbs().any(|verb| match verb {
+            Verb::MoveTo(x, y) | Verb::LineTo(x, y) => {
+                projected_canvas_coordinate_is_wide(transform, x, y)
+            }
+            Verb::BezierTo(ax, ay, bx, by, x, y) => [[ax, ay], [bx, by], [x, y]]
+                .into_iter()
+                .any(|[x, y]| projected_canvas_coordinate_is_wide(transform, x, y)),
+            Verb::Close | Verb::Solid | Verb::Hole => false,
+        }) {
+            return Err("Canvas path requires clipping in drawing space".to_owned());
+        }
+        if self.stroke > 0.0 && self.node.properties.contains_key("stroke-dashes") {
+            let paint = stroke_paint(self.node, self.stroke, Paint::default());
+            check_rebased_dash_length(path, paint.line_dash())?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn rebased_canvas_path(
+        &self,
+        bounds: Rect,
+        draw_transform: Transform2D,
+        source_target: Rect,
+        error: String,
+    ) -> Result<CanvasPathInk, String> {
+        if !self.node.boolean("__canvas-path", false) {
+            return Err(error);
+        }
+        let viewbox = self.viewbox;
+        let margin =
+            canvas_stroke_reach(self.node, self.stroke, true) * draw_transform.average_scale();
+        let target = source_target.inset(-margin);
+        let destination = fitted_rect(
+            bounds,
+            Size::new(viewbox.width, viewbox.height),
+            self.fit,
+            [0.5; 2],
+        );
+        let sx = f64::from(destination.width / viewbox.width);
+        let sy = f64::from(destination.height / viewbox.height);
+        let placement = xrack_runtime::Transform2D::from_coefficients([
+            sx,
+            0.0,
+            0.0,
+            sy,
+            f64::from(destination.x) - f64::from(viewbox.x) * sx,
+            f64::from(destination.y) - f64::from(viewbox.y) * sy,
+        ]);
+        let clip = (viewbox.width > 0.0 && viewbox.height > 0.0 && margin.is_finite())
+            .then(|| canvas_fill_clip(target, placement, draw_transform));
+        let build = |fill_clip| {
+            self.build_with(bounds, Some(draw_transform), |commands| {
+                parse_canvas_path(
+                    commands,
+                    |contour| {
+                        clip.is_none()
+                            || canvas_contour_may_touch(contour, target, draw_transform, |x, y| {
+                                [
+                                    f64::from(destination.x) + (x - f64::from(viewbox.x)) * sx,
+                                    f64::from(destination.y) + (y - f64::from(viewbox.y)) * sy,
+                                ]
+                            })
+                    },
+                    fill_clip,
+                )
+            })
+        };
+        if self.stroke <= 0.0 {
+            return build(clip).map(CanvasPathInk::Shared);
+        }
+
+        let paint = stroke_paint(self.node, self.stroke, Paint::default());
+        let ordinary = build(None).and_then(|path| self.checked_canvas_path(path, draw_transform));
+        let error = match ordinary {
+            Ok(path) => return Ok(CanvasPathInk::Shared(path)),
+            Err(error) => error,
+        };
+        let Some(clip) = clip else { return Err(error) };
+        let fill = if self.node.properties.contains_key("fill")
+            || self.node.properties.contains_key("__canvas-fill-paint")
+        {
+            build(Some(clip))?
+        } else {
+            None
+        };
+        let period = paint.line_dash().iter().sum::<f32>();
+        if !period.is_finite() {
+            return Err("Canvas stroke dash period is outside the floating-point range".to_owned());
+        }
+        let runs = clip_canvas_stroke(
+            self.commands,
+            clip.local_to_device,
+            clip.device_bounds,
+            placement,
+            f64::from(period),
+        )?;
+        let mut paths = Vec::with_capacity(runs.len());
+        let mut outline = Path::new();
+        for run in runs {
+            if let Some(path) = map_segments(
+                bounds,
+                self.fit,
+                viewbox,
+                self.stroke,
+                Some(draw_transform),
+                vector_segments(&run.path),
+                || vector_bounds(&run.path),
+            )? {
+                append_stroke_run(&mut outline, &path);
+                paths.push((path, run.phase));
+            }
+        }
+        if outline.is_empty() {
+            return Ok(CanvasPathInk::Clipped { fill, stroke: None });
+        }
+        check_rebased_dash_length(&outline, paint.line_dash())?;
+        let stroke = if paint.line_dash().is_empty() {
+            outline
+        } else {
+            let mut dashed = Path::new();
+            for (run, phase) in paths {
+                let offset = (f64::from(paint.line_dash_offset()) + phase)
+                    .rem_euclid(f64::from(period)) as f32;
+                append_stroke_run(&mut dashed, &run.dashed(paint.line_dash(), offset));
+            }
+            dashed
+        };
+        Ok(CanvasPathInk::Clipped {
+            fill,
+            stroke: (!stroke.is_empty()).then_some(stroke),
+        })
     }
 
     fn build_with(
         &self,
         bounds: Rect,
+        draw_transform: Option<Transform2D>,
         read_source: impl FnOnce(&str) -> Result<Option<VectorPath>, String>,
     ) -> Result<Option<Path>, String> {
         if let Some((extents, segments)) = self.source_geometry {
@@ -219,6 +417,7 @@ impl<'a> Geometry<'a> {
                 self.fit,
                 self.viewbox,
                 self.stroke,
+                draw_transform,
                 segments.iter().copied(),
                 || extents,
             );
@@ -237,6 +436,7 @@ impl<'a> Geometry<'a> {
             self.fit,
             self.viewbox,
             self.stroke,
+            draw_transform,
             vector_segments(&source),
             || vector_bounds(&source),
         )
@@ -281,10 +481,24 @@ impl Paths {
         canvas: &mut Canvas<WGPURenderer>,
         geometry: &Geometry<'_>,
         bounds: Rect,
+        source_target: Rect,
     ) -> Result<(), String> {
         if self.disabled {
-            if let Some(path) = geometry.build(bounds)? {
-                paint_path(canvas, geometry.node, bounds, geometry.stroke, &path);
+            match geometry
+                .build(bounds)
+                .and_then(|path| geometry.checked_canvas_path(path, canvas.transform()))
+            {
+                Ok(Some(path)) => paint_path(canvas, geometry.node, bounds, geometry.stroke, &path),
+                Ok(None) => {}
+                Err(error) => {
+                    let ink = geometry.rebased_canvas_path(
+                        bounds,
+                        canvas.transform(),
+                        source_target,
+                        error,
+                    )?;
+                    paint_rebased_path(canvas, geometry.node, bounds, geometry.stroke, &ink);
+                }
             }
             return Ok(());
         }
@@ -292,18 +506,44 @@ impl Paths {
         if let Some(retained) = self.entries.get(&key)
             && retained.source.matches(geometry)
         {
-            paint_path(
-                canvas,
-                geometry.node,
-                bounds,
-                geometry.stroke,
-                &retained.path,
-            );
+            match geometry.check_canvas_path(&retained.path, canvas.transform()) {
+                Ok(()) => paint_path(
+                    canvas,
+                    geometry.node,
+                    bounds,
+                    geometry.stroke,
+                    &retained.path,
+                ),
+                Err(error) => {
+                    let ink = geometry.rebased_canvas_path(
+                        bounds,
+                        canvas.transform(),
+                        source_target,
+                        error,
+                    )?;
+                    paint_rebased_path(canvas, geometry.node, bounds, geometry.stroke, &ink);
+                }
+            }
             return Ok(());
         }
-        if let Some(path) = self.build(geometry, bounds)? {
-            paint_path(canvas, geometry.node, bounds, geometry.stroke, &path);
-            self.retain(key, geometry, path);
+        match self
+            .build(geometry, bounds)
+            .and_then(|path| geometry.checked_canvas_path(path, canvas.transform()))
+        {
+            Ok(Some(path)) => {
+                paint_path(canvas, geometry.node, bounds, geometry.stroke, &path);
+                self.retain(key, geometry, path);
+            }
+            Ok(None) => {}
+            Err(error) => {
+                let ink = geometry.rebased_canvas_path(
+                    bounds,
+                    canvas.transform(),
+                    source_target,
+                    error,
+                )?;
+                paint_rebased_path(canvas, geometry.node, bounds, geometry.stroke, &ink);
+            }
         }
         Ok(())
     }
@@ -313,7 +553,7 @@ impl Paths {
         geometry: &Geometry<'_>,
         bounds: Rect,
     ) -> Result<Option<Path>, String> {
-        geometry.build_with(bounds, |commands| {
+        geometry.build_with(bounds, None, |commands| {
             if let Some(source) = self.frame_sources.get(commands) {
                 return Ok(source.clone());
             }
@@ -364,11 +604,67 @@ impl Paths {
     }
 }
 
+pub(super) fn projected_canvas_coordinate_is_wide(transform: Transform2D, x: f32, y: f32) -> bool {
+    let (x, y) = transform.transform_point(x, y);
+    !(f64::from(x.abs()) <= CANVAS_CLIP_THRESHOLD && f64::from(y.abs()) <= CANVAS_CLIP_THRESHOLD)
+}
+
+pub(super) fn canvas_fill_clip(
+    target: Rect,
+    placement: xrack_runtime::Transform2D,
+    draw_transform: Transform2D,
+) -> CanvasFillClip {
+    let [left, top, width, height] =
+        [target.x, target.y, target.width, target.height].map(f64::from);
+    CanvasFillClip {
+        local_to_device: placement.then(xrack_runtime::Transform2D::from_coefficients(
+            draw_transform.0.map(f64::from),
+        )),
+        device_bounds: [left, top, left + width, top + height],
+        // Keep large fill contours out of stencil and antialias arithmetic
+        // even when their coordinates would still fit in the GPU vertex buffer.
+        clip_threshold: CANVAS_CLIP_THRESHOLD,
+    }
+}
+
+pub(super) fn canvas_contour_may_touch(
+    [left, top, right, bottom]: [f64; 4],
+    target: Rect,
+    transform: Transform2D,
+    local: impl Fn(f64, f64) -> [f64; 2],
+) -> bool {
+    let [a, b, c, d, tx, ty] = transform.0.map(f64::from);
+    let mut min = [f64::INFINITY; 2];
+    let mut max = [f64::NEG_INFINITY; 2];
+    for x in [left, right] {
+        for y in [top, bottom] {
+            let [x, y] = local(x, y);
+            let projected = [
+                a.mul_add(x, c.mul_add(y, tx)),
+                b.mul_add(x, d.mul_add(y, ty)),
+            ];
+            for (axis, value) in projected.into_iter().enumerate() {
+                if !value.is_finite() {
+                    return true;
+                }
+                min[axis] = min[axis].min(value);
+                max[axis] = max[axis].max(value);
+            }
+        }
+    }
+    // A disjoint contour contributes zero winding everywhere on the target.
+    !(max[0] < f64::from(target.x)
+        || max[1] < f64::from(target.y)
+        || min[0] > f64::from(target.x) + f64::from(target.width)
+        || min[1] > f64::from(target.y) + f64::from(target.height))
+}
+
 fn map_segments(
     bounds: Rect,
     fit: ImageFit,
     explicit_viewbox: Rect,
     stroke: f32,
+    draw_transform: Option<Transform2D>,
     segments: impl Iterator<Item = VectorSegment>,
     extents: impl FnOnce() -> [f32; 4],
 ) -> Result<Option<Path>, String> {
@@ -411,7 +707,11 @@ fn map_segments(
     let map = |x: f32, y: f32| {
         let x = destination.x + (x - viewbox.x) * sx;
         let y = destination.y + (y - viewbox.y) * sy;
-        if x.abs() <= 16_000_000.0 && y.abs() <= 16_000_000.0 {
+        let (device_x, device_y) =
+            draw_transform.map_or((x, y), |transform| transform.transform_point(x, y));
+        if device_x.abs() <= DRAWABLE_COORDINATE_LIMIT
+            && device_y.abs() <= DRAWABLE_COORDINATE_LIMIT
+        {
             Ok((x, y))
         } else {
             Err("Path coordinates exceed the drawable range after applying the viewbox")
@@ -446,6 +746,95 @@ fn map_segments(
     Ok(Some(path))
 }
 
+pub(super) fn check_rebased_dash_length(path: &Path, dashes: &[f32]) -> Result<(), String> {
+    const TOO_DENSE: &str = "Canvas path dash pattern is too dense in the current transform";
+    if dashes.is_empty() {
+        return Ok(());
+    }
+    let shortest_dash = dashes
+        .iter()
+        .copied()
+        .filter(|&dash| dash > f32::EPSILON)
+        .reduce(f32::min)
+        .ok_or(TOO_DENSE)?;
+    // FemtoVG expands dashes before applying the drawing transform. Bound
+    // both the generated geometry and the relative error of its f32 cursor.
+    // Curve length is at most the length of its control polygon.
+    let mut remaining = f64::from(shortest_dash) * 262_144.0;
+    let mut current = [0.0_f64; 2];
+    let mut start = current;
+    let distance = |a: [f64; 2], b: [f64; 2]| {
+        let distance = (a[0] - b[0]).hypot(a[1] - b[1]);
+        // The backend squares segment deltas in f32.
+        if distance > f64::from(f32::MAX).sqrt() {
+            f64::INFINITY
+        } else {
+            distance
+        }
+    };
+    for verb in path.verbs() {
+        match verb {
+            Verb::MoveTo(x, y) => {
+                current = [f64::from(x), f64::from(y)];
+                start = current;
+            }
+            Verb::LineTo(x, y) => {
+                let end = [f64::from(x), f64::from(y)];
+                remaining -= distance(current, end);
+                current = end;
+            }
+            Verb::BezierTo(x1, y1, x2, y2, x, y) => {
+                let control1 = [f64::from(x1), f64::from(y1)];
+                let control2 = [f64::from(x2), f64::from(y2)];
+                let end = [f64::from(x), f64::from(y)];
+                remaining -= distance(current, control1)
+                    + distance(control1, control2)
+                    + distance(control2, end);
+                current = end;
+            }
+            Verb::Close => {
+                remaining -= distance(current, start);
+                current = start;
+            }
+            Verb::Solid | Verb::Hole => {}
+        }
+        if remaining < 0.0 {
+            return Err(TOO_DENSE.into());
+        }
+    }
+    Ok(())
+}
+
+fn append_stroke_run(output: &mut Path, path: &Path) {
+    for verb in path.verbs() {
+        match verb {
+            Verb::MoveTo(x, y) => output.move_to(x, y),
+            Verb::LineTo(x, y) => output.line_to(x, y),
+            Verb::BezierTo(x1, y1, x2, y2, x, y) => output.bezier_to(x1, y1, x2, y2, x, y),
+            Verb::Close => output.close(),
+            Verb::Solid | Verb::Hole => {}
+        }
+    }
+}
+
+fn paint_rebased_path(
+    canvas: &mut Canvas<WGPURenderer>,
+    node: &Node,
+    bounds: Rect,
+    width: f32,
+    ink: &CanvasPathInk,
+) {
+    if let Some(path) = ink.fill() {
+        paint_fill(canvas, node, bounds, path);
+    }
+    if width > 0.0
+        && let Some(path) = ink.stroke()
+        && let Some(paint) = brush_paint(node, "stroke", bounds, 0.0)
+    {
+        paint_stroke_with(canvas, node, width, path, paint, ink.has_prepared_dashes());
+    }
+}
+
 fn paint_path(
     canvas: &mut Canvas<WGPURenderer>,
     node: &Node,
@@ -453,6 +842,11 @@ fn paint_path(
     stroke: f32,
     path: &Path,
 ) {
+    paint_fill(canvas, node, bounds, path);
+    paint_stroke(canvas, node, bounds, stroke, path);
+}
+
+fn paint_fill(canvas: &mut Canvas<WGPURenderer>, node: &Node, bounds: Rect, path: &Path) {
     if let Some(mut fill) = brush_paint(node, "fill", bounds, 0.0) {
         if node.boolean("fill-even-odd", false) {
             fill.set_fill_rule(FillRule::EvenOdd);
@@ -460,7 +854,6 @@ fn paint_path(
         fill.set_anti_alias(!node.boolean("__canvas-no-antialias", false));
         canvas.fill_path(path, &fill);
     }
-    paint_stroke(canvas, node, bounds, stroke, path);
 }
 
 pub(super) fn paint_stroke(
@@ -473,7 +866,7 @@ pub(super) fn paint_stroke(
     if stroke > 0.0
         && let Some(paint) = brush_paint(node, "stroke", bounds, 0.0)
     {
-        paint_stroke_with(canvas, node, stroke, path, paint);
+        paint_stroke_with(canvas, node, stroke, path, paint, false);
     }
 }
 
@@ -483,8 +876,20 @@ pub(super) fn paint_stroke_with(
     stroke: f32,
     path: &Path,
     paint: Paint,
+    prepared_dashes: bool,
 ) {
-    canvas.stroke_path(path, &stroke_paint(node, stroke, paint));
+    // Large Canvas widths can become small onscreen. Apply the old
+    // length limit after accounting for the backend's stroke scale.
+    let stroke = if stroke > 1_000_000.0 {
+        stroke.min(1_000_000.0 / canvas.transform().average_scale())
+    } else {
+        stroke
+    };
+    let mut paint = stroke_paint(node, stroke, paint);
+    if prepared_dashes {
+        paint.set_line_dash(&[]);
+    }
+    canvas.stroke_path(path, &paint);
 }
 
 pub(super) fn stroke_paint(node: &Node, stroke: f32, mut paint: Paint) -> Paint {

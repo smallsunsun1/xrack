@@ -513,6 +513,7 @@ export component Canvas inherits Rectangle {
     private property <string> path-data: "";
     private property <transform2d> path-basis: Transform2D.identity();
     private property <bool> path-transform-valid <- Transform2D.is-invertible(root.state.transform);
+    private property <bool> path-editable <- root.path-transform-valid && root.state.transform == root.path-basis;
     out property <CanvasStyle> drawing-style <- root.state.style;
     private property <[CanvasLineDash]> dash-copy: [];
     private property <[CanvasDash]> stroke-dashes: [];
@@ -577,11 +578,17 @@ export component Canvas inherits Rectangle {
         // The path outlives the drawing-state stack. Keep its old geometry
         // fixed in Canvas space while expressing it in the new local basis.
         if value != root.path-basis && Transform2D.is-invertible(value) {
-            if root.path-data != "" {
+            if root.path-data == "" {
+                root.path-basis = value;
+            } else {
                 let rebase = Transform2D.compose(root.path-basis, Transform2D.inverse-or-identity(value));
-                root.path-data = PathGeometry.transform(root.path-data, rebase);
+                let rebased = PathGeometry.transform(root.path-data, rebase);
+                // An unrepresentable basis must leave the existing path intact.
+                if rebased != "" {
+                    root.path-data = rebased;
+                    root.path-basis = value;
+                }
             }
-            root.path-basis = value;
         }
         root.state = CanvasState { transform: value, ..root.state };
     }
@@ -601,38 +608,41 @@ export component Canvas inherits Rectangle {
     pure function finite-point(x: length, y: length) -> bool {
         Math.is-finite(x / 1px) && Math.is-finite(y / 1px)
     }
-    callback begin-path() => { root.path-data = ""; }
+    callback begin-path() => {
+        root.path-data = "";
+        if root.path-transform-valid { root.path-basis = root.state.transform; }
+    }
     callback move-to(x: length, y: length) => {
-        if root.path-transform-valid && root.finite-point(x, y) {
+        if root.path-editable && root.finite-point(x, y) {
             root.path-data += Canvas2D.move-to(x, y);
         }
     }
     callback line-to(x: length, y: length) => {
-        if root.path-transform-valid && root.finite-point(x, y) {
+        if root.path-editable && root.finite-point(x, y) {
             if root.path-data == "" { root.move-to(x, y); }
             else { root.path-data += Canvas2D.line-to(x, y); }
         }
     }
     callback quadratic-to(cx: length, cy: length, x: length, y: length) => {
-        if root.path-transform-valid && root.finite-point(cx, cy) && root.finite-point(x, y) {
+        if root.path-editable && root.finite-point(cx, cy) && root.finite-point(x, y) {
             if root.path-data == "" { root.move-to(cx, cy); }
             root.path-data += Canvas2D.quadratic-to(cx, cy, x, y);
         }
     }
     callback bezier-to(ax: length, ay: length, bx: length, by: length, x: length, y: length) => {
-        if root.path-transform-valid && root.finite-point(ax, ay) && root.finite-point(bx, by)
+        if root.path-editable && root.finite-point(ax, ay) && root.finite-point(bx, by)
             && root.finite-point(x, y) {
             if root.path-data == "" { root.move-to(ax, ay); }
             root.path-data += Canvas2D.bezier-to(ax, ay, bx, by, x, y);
         }
     }
     callback arc(x: length, y: length, radius: length, start: float, end: float, clockwise: bool) => {
-        if root.path-transform-valid {
+        if root.path-editable {
             root.path-data += PathGeometry.arc(Point2D.new(x, y), radius, start, end, clockwise, root.path-data != "");
         }
     }
     callback arc-to(x1: length, y1: length, x2: length, y2: length, radius: length) => {
-        if root.path-transform-valid && radius >= 0px && Math.is-finite(radius / 1px)
+        if root.path-editable && radius >= 0px && Math.is-finite(radius / 1px)
             && root.finite-point(x1, y1) && root.finite-point(x2, y2) {
             if root.path-data == "" { root.move-to(x1, y1); }
             else {
@@ -642,18 +652,18 @@ export component Canvas inherits Rectangle {
         }
     }
     callback rect(x: length, y: length, width: length, height: length) => {
-        if root.path-transform-valid && root.finite-point(x, y) && root.finite-point(x + width, y + height) {
+        if root.path-editable && root.finite-point(x, y) && root.finite-point(x + width, y + height) {
             root.path-data += Canvas2D.rect-path(x, y, width, height);
         }
     }
     callback rounded-rect(x: length, y: length, width: length, height: length, radius-x: length, radius-y: length) => {
-        if root.path-transform-valid && root.finite-point(x, y) && root.finite-point(x + width, y + height)
+        if root.path-editable && root.finite-point(x, y) && root.finite-point(x + width, y + height)
             && root.finite-point(radius-x, radius-y) {
             root.path-data += Canvas2D.rounded-rect-path(x, y, width, height, radius-x, radius-y);
         }
     }
     callback ellipse(x: length, y: length, width: length, height: length) => {
-        if root.path-transform-valid && root.finite-point(x, y) && root.finite-point(x + width, y + height) {
+        if root.path-editable && root.finite-point(x, y) && root.finite-point(x + width, y + height) {
             if width == 0px && height == 0px {
                 root.move-to(x, y);
             } else {
@@ -677,18 +687,18 @@ export component Canvas inherits Rectangle {
         }
     }
     callback append-path(path: string) => {
-        if root.path-transform-valid { root.path-data += PathGeometry.transform(path, Transform2D.identity()); }
+        if root.path-editable { root.path-data += PathGeometry.transform(path, Transform2D.identity()); }
     }
     callback close-path() => {
-        if root.path-transform-valid && root.path-data != "" { root.path-data += Canvas2D.close-path(); }
+        if root.path-editable && root.path-data != "" { root.path-data += Canvas2D.close-path(); }
     }
     callback fill() => {
-        if root.path-transform-valid && root.path-data != "" {
+        if root.path-editable && root.path-data != "" {
             root.draw(CanvasCommand { shape: CanvasShape::Path, path: root.path-data, ..root.styled-fill });
         }
     }
     callback stroke() => {
-        if root.path-transform-valid && root.path-data != "" {
+        if root.path-editable && root.path-data != "" {
             root.draw-with-stroke(CanvasCommand { shape: CanvasShape::StrokePath,
                 path: root.path-data, ..root.styled-command });
         }
@@ -711,7 +721,7 @@ export component Canvas inherits Rectangle {
             root.drawing-style.font-style == CanvasFontStyle::Oblique) / 1px) * 1px
     }
     callback text(text: string, x: length, y: length) => {
-        if root.path-transform-valid && root.finite-point(x, y) && text != "" {
+        if root.path-editable && root.finite-point(x, y) && text != "" {
             let outlines = CanvasText.outline(text, root.drawing-style.font, root.drawing-style.small-caps,
                 root.drawing-style.font-style == CanvasFontStyle::Oblique);
             root.path-data += PathGeometry.transform(outlines, Transform2D.translation(x, y));
@@ -753,13 +763,13 @@ export component Canvas inherits Rectangle {
     }
 
     callback fill-path(fill: brush, even-odd: bool) => {
-        if root.path-transform-valid && root.path-data != "" {
+        if root.path-editable && root.path-data != "" {
             let command = Canvas2D.path(root.path-data, fill, #00000000, 0px);
             root.draw(even-odd ? Canvas2D.even-odd(command) : command);
         }
     }
     callback stroke-path(stroke: brush, stroke-width: length) => {
-        if root.path-transform-valid && root.path-data != "" {
+        if root.path-editable && root.path-data != "" {
             root.draw(Canvas2D.stroke-path(root.path-data, stroke, stroke-width));
         }
     }

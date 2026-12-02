@@ -20,7 +20,7 @@ use std::{
     },
     task::Poll,
 };
-use xrack_assets::{parse_path, vector_segments};
+use xrack_assets::{parse_canvas_path, parse_path, vector_segments};
 use xrack_layout::{ImagePresentation, ImageRegion, Interaction, LayoutNode, Rect};
 use xrack_runtime::{
     Brush, CanvasExportTarget, CanvasFrameRegistration, CanvasFrameResult, CanvasPaintData,
@@ -35,7 +35,7 @@ pub(crate) struct CanvasShadowReach {
 }
 
 impl Renderer {
-    fn canvas_source_target(&self) -> Rect {
+    pub(crate) fn canvas_source_target(&self) -> Rect {
         let [width, height] = [self.canvas.width() as f32, self.canvas.height() as f32];
         let target = Rect::new(0.0, 0.0, width, height);
         let Some(CanvasShadowReach {
@@ -59,6 +59,22 @@ impl Renderer {
 pub struct CanvasCallbackScope {
     _text: xrack_runtime::CanvasTextScope,
     _pixels: xrack_runtime::CanvasPixelScope,
+}
+
+pub(super) fn canvas_image_bounds(node: &Node, bounds: Rect) -> Option<Rect> {
+    let [x, y, w, h] = [
+        "__canvas-image-rect-x",
+        "__canvas-image-rect-y",
+        "__canvas-image-rect-w",
+        "__canvas-image-rect-h",
+    ]
+    .map(|name| node.number(name));
+    Some(Rect::new(
+        (f64::from(bounds.x) + x?) as f32,
+        (f64::from(bounds.y) + y?) as f32,
+        w? as f32,
+        h? as f32,
+    ))
 }
 
 pub(crate) fn canvas_drawing_only(node: &Node) -> Cow<'_, Node> {
@@ -2076,8 +2092,10 @@ impl Renderer {
         }
         self.record_canvas_strategy(node, CanvasRenderStrategy::Immediate);
         let bounds = layout.bounds;
+        let image_bounds = canvas_image_bounds(node, bounds);
         let text = node.boolean("__canvas-text", false);
-        let mut content = if text || node.boolean("__canvas-path", false) {
+        let mut content = if text || image_bounds.is_some() || node.boolean("__canvas-path", false)
+        {
             // The GPU carries the Canvas and authored path clips. The
             // layout frame only supplies the coordinate origin for the ink.
             let target = Rect::new(
@@ -2100,11 +2118,11 @@ impl Renderer {
                 node.length("__canvas-clip-h").unwrap_or_default(),
             )
         });
+        let opacity = node
+            .float("__canvas-paint-alpha")
+            .unwrap_or(1.0)
+            .clamp(0.0, 1.0);
         if composite::needs_target(node) && self.canvas_composite_target.is_some() {
-            let opacity = node
-                .float("__canvas-paint-alpha")
-                .unwrap_or(1.0)
-                .clamp(0.0, 1.0);
             return self.paint_group(content, 1.0, |renderer| {
                 renderer.paint_canvas_local_composite(
                     node,
@@ -2118,6 +2136,33 @@ impl Renderer {
                 )
             });
         }
+        // The command's clip belongs to the displaced caster. For a tinted
+        // SourceOver shadow, capture it with the ink instead of applying it
+        // to the layer quad at composition time.
+        let shadow = if sharp_source_over {
+            if let Some(tint) = shadow {
+                self.paint_group(content, 1.0, |renderer| {
+                    renderer.paint_canvas_sharp_shadow(
+                        node,
+                        layout,
+                        path,
+                        frame,
+                        in_layout,
+                        tint,
+                        opacity,
+                        None,
+                        Some(composite::CommandClip {
+                            node,
+                            bounds,
+                            rectangle: command_clip,
+                        }),
+                    )
+                })?;
+            }
+            None
+        } else {
+            shadow
+        };
         if let Some(clip) = command_clip {
             content = content.intersect(clip);
         }
@@ -2125,7 +2170,14 @@ impl Renderer {
             if let Some(Value::TextureData2D(data)) = node.properties.get("__canvas-bitmap")
                 && let Some(pixels) = data.pixel_image()
             {
+                let target = renderer.canvas_source_target();
                 let presentation = ImagePresentation::for_node(node, pixels.size(), in_layout);
+                let (bounds, presentation) = if let Some(bounds) = image_bounds {
+                    let clip = crate::image::canvas_source_bounds(&renderer.canvas, target);
+                    (bounds, presentation.with_visible_clip(clip))
+                } else {
+                    (bounds, presentation)
+                };
                 if node.boolean("__canvas-image-coverage", false) {
                     crate::image::draw_canvas_image_coverage(
                         &mut renderer.canvas,
@@ -2135,7 +2187,6 @@ impl Renderer {
                     return Ok(());
                 }
                 let texture_limit = renderer.device.limits().max_texture_dimension_2d;
-                let target = renderer.canvas_source_target();
                 return renderer.images.draw_canvas_bitmap(
                     &mut renderer.canvas,
                     pixels,
@@ -2144,6 +2195,12 @@ impl Renderer {
                     texture_limit,
                     target,
                 );
+            }
+            if let Some(bounds) = image_bounds {
+                let mut image = layout.clone();
+                image.bounds = bounds;
+                image.clip = content;
+                return renderer.paint_canvas_element(node, &image, path, frame, in_layout);
             }
             if let Some(Value::TextureData2D(data)) = node.properties.get("__canvas-pixels")
                 && let Some(pixels) = data.pixel_image()
@@ -2157,6 +2214,7 @@ impl Renderer {
             }
             if node.properties.contains_key("__canvas-fill-paint")
                 || node.properties.contains_key("__canvas-stroke-paint")
+                || node.properties.contains_key("__canvas-path-paint-space")
             {
                 return renderer.paint_canvas_path(node, bounds, content);
             }
@@ -2171,10 +2229,6 @@ impl Renderer {
             }
             let local_blend = node.boolean("__canvas-local-blend", false);
             let advanced_blend = blend_mode(blend);
-            let opacity = node
-                .float("__canvas-paint-alpha")
-                .unwrap_or(1.0)
-                .clamp(0.0, 1.0);
             if local_blend
                 && shadow.is_none()
                 && let Some((bounds, fill)) = solid_canvas_rectangle(node, layout)
@@ -2234,21 +2288,34 @@ impl Renderer {
                             let shadow_node = canvas_geometry_paint(node, shadow);
                             renderer.canvas.save();
                             renderer.canvas.translate(x, y);
+                            let coverage = canvas_coverage(&shadow_node);
                             let result = renderer.paint_canvas_copy(
-                                &shadow_node,
-                                layout,
-                                path,
-                                frame,
-                                in_layout,
                                 opacity * alpha,
                                 opacity * alpha,
+                                |renderer, mask| {
+                                    renderer.paint_canvas_shadow_caster(
+                                        if mask { &coverage } else { &shadow_node },
+                                        layout,
+                                        path,
+                                        frame,
+                                        in_layout,
+                                    )
+                                },
                             );
                             renderer.canvas.restore();
                             result?;
                         }
                     }
-                    return renderer
-                        .paint_canvas_copy(node, layout, path, frame, in_layout, opacity, 1.0);
+                    let coverage = canvas_coverage(node);
+                    return renderer.paint_canvas_copy(opacity, 1.0, |renderer, mask| {
+                        renderer.paint_canvas_element(
+                            if mask { &coverage } else { node },
+                            layout,
+                            path,
+                            frame,
+                            in_layout,
+                        )
+                    });
                 }
             }
             if blend == 23 {
@@ -2263,7 +2330,7 @@ impl Renderer {
             });
             let shadow = if let Some(tint) = shadow
                 && node.length("__canvas-shadow-blur").unwrap_or_default() == 0.0
-                && (blend <= 1 || advanced_blend.is_some())
+                && advanced_blend.is_some()
             {
                 renderer.paint_canvas_sharp_shadow(
                     node,
@@ -2274,6 +2341,7 @@ impl Renderer {
                     tint,
                     opacity,
                     advanced_blend,
+                    None,
                 )?;
                 None
             } else {
@@ -2344,7 +2412,56 @@ impl Renderer {
             } else {
                 FillRule::NonZero
             };
-            let Some(source) = parse_path(clip.get(1..).unwrap_or_default())? else {
+            let commands = clip.get(1..).unwrap_or_default();
+            let transform = self.canvas.transform();
+            let source = parse_path(commands)
+                .and_then(|source| {
+                    if source.as_ref().is_some_and(|path| {
+                        path.points().iter().any(|p| {
+                            super::vector::projected_canvas_coordinate_is_wide(
+                                transform,
+                                bounds.x + p.x,
+                                bounds.y + p.y,
+                            )
+                        })
+                    }) {
+                        Err("Canvas clip requires clipping in drawing space".to_owned())
+                    } else {
+                        Ok(source)
+                    }
+                })
+                .or_else(|_| {
+                    let transform = self.canvas.transform();
+                    let target = self.canvas_source_target();
+                    let placement = xrack_runtime::Transform2D::translation(
+                        Length(f64::from(bounds.x)),
+                        Length(f64::from(bounds.y)),
+                    );
+                    let fill_clip = super::vector::canvas_fill_clip(target, placement, transform);
+                    let source = parse_canvas_path(
+                        commands,
+                        |contour| {
+                            super::vector::canvas_contour_may_touch(
+                                contour,
+                                target,
+                                transform,
+                                |x, y| [f64::from(bounds.x) + x, f64::from(bounds.y) + y],
+                            )
+                        },
+                        Some(fill_clip),
+                    )?;
+                    let limit = super::vector::DRAWABLE_COORDINATE_LIMIT;
+                    if source.as_ref().is_some_and(|path| {
+                        path.points().iter().any(|p| {
+                            let (x, y) = transform.transform_point(bounds.x + p.x, bounds.y + p.y);
+                            !(x.abs() <= limit && y.abs() <= limit)
+                        })
+                    }) {
+                        return Err("Canvas clip coordinates exceed the drawable range".to_owned());
+                    }
+                    Ok(source)
+                })?;
+            let Some(source) = source else {
                 return Ok(false);
             };
             if node.boolean("__canvas-no-antialias", false) {
@@ -2388,25 +2505,35 @@ impl Renderer {
         tint: xrack_runtime::Color,
         opacity: f32,
         blend: Option<BlendMode>,
+        clip: Option<composite::CommandClip<'_>>,
     ) -> Result<(), String> {
         let [x, y] = ["__canvas-shadow-x", "__canvas-shadow-y"]
             .map(|name| node.length(name).unwrap_or_default());
-        if blend.is_none() {
-            if (x == 0.0 && y == 0.0) || opacity == 0.0 {
+        if (x == 0.0 && y == 0.0) || opacity == 0.0 {
+            return Ok(());
+        }
+        let mut draw_at_offset = |renderer: &mut Renderer, source: &Node, alpha| {
+            renderer.canvas.save();
+            let mut draw = |renderer: &mut Renderer| {
+                renderer.canvas.translate(x, y);
+                renderer.canvas.set_global_alpha(alpha);
+                renderer.paint_canvas_shadow_caster(source, layout, path, frame, in_layout)
+            };
+            let result = if let Some(clip) = clip {
+                clip.paint(renderer, draw)
+            } else {
+                draw(renderer)
+            };
+            renderer.canvas.restore();
+            result
+        };
+        if blend.is_none()
+            && let Some(alpha) = canvas_solid_alpha(node)
+        {
+            if alpha == 0.0 {
                 return Ok(());
             }
-            if let Some(alpha) = canvas_solid_alpha(node) {
-                if alpha == 0.0 {
-                    return Ok(());
-                }
-                let shadow = canvas_geometry_paint(node, tint);
-                self.canvas.save();
-                self.canvas.translate(x, y);
-                self.canvas.set_global_alpha(opacity * alpha);
-                let result = self.paint_canvas_element(&shadow, layout, path, frame, in_layout);
-                self.canvas.restore();
-                return result;
-            }
+            return draw_at_offset(self, &canvas_geometry_paint(node, tint), opacity * alpha);
         }
 
         let tint = color(tint);
@@ -2421,21 +2548,23 @@ impl Renderer {
             effects = effects.with_blend(blend);
         }
         let mut draw = |renderer: &mut Renderer| {
+            // The layer's outer alpha is the command opacity. Its input is
+            // rasterized at the shadow's position, with authored clips.
+            renderer.canvas.set_global_alpha(opacity);
             if !renderer.canvas.begin_layer(&effects) {
                 renderer.canvas.end_layer();
                 return Err("Canvas shadow exceeds the offscreen layer budget".into());
             }
-            // Rasterize at the shadow's position. Translating an already
-            // rasterized mask would resample its antialiasing at fractional offsets.
-            renderer.canvas.translate(x, y);
-            let result = renderer.paint_canvas_element(node, layout, path, frame, in_layout);
+            let result = draw_at_offset(renderer, node, 1.0);
             renderer.canvas.end_layer();
             result
         };
         if blend.is_some() {
             return draw(self);
         }
-        let mut ink = composite::ink_bounds(node, layout);
+        let Some(mut ink) = composite::ink_bounds(node, layout) else {
+            return draw(self);
+        };
         ink.x += x;
         ink.y += y;
         let target = crate::canvas_transform(&self.canvas)
@@ -2445,25 +2574,56 @@ impl Renderer {
         self.paint_group(bounds, 1.0, draw)
     }
 
-    fn paint_canvas_copy(
+    fn paint_canvas_shadow_caster(
         &mut self,
         node: &Node,
         layout: &LayoutNode,
         path: &mut Vec<usize>,
         frame: PaintFrame<'_>,
         in_layout: bool,
+    ) -> Result<(), String> {
+        let Some((source, leaf, local_transform)) = canvas_shadow_primitive(node, layout) else {
+            return self.paint_canvas_element(node, layout, path, frame, in_layout);
+        };
+        self.canvas.save();
+        let transform = local_transform.then(crate::canvas_transform(&self.canvas));
+        crate::transform::set_canvas_transform(&mut self.canvas, transform);
+        // Use the prepared primitive's geometry with the displaced target's
+        // bounds. The source's layout clip can be empty even if its shadow
+        // lands on the canvas. The active GPU clip still caps actual writes.
+        let mut leaf = leaf.clone();
+        leaf.visible = true;
+        leaf.clip = crate::image::canvas_source_bounds(&self.canvas, self.canvas_source_target());
+        let depth = path.len();
+        path.push(0);
+        if node.children[0].boolean("__canvas-command-state", false) {
+            path.push(0);
+        }
+        let result = if has_effects(source) {
+            self.paint_canvas_effects(source, &leaf, path, frame, in_layout)
+        } else {
+            self.paint_canvas_element(source, &leaf, path, frame, in_layout)
+        };
+        path.truncate(depth);
+        self.canvas.restore();
+        result
+    }
+
+    fn paint_canvas_copy(
+        &mut self,
         opacity: f32,
         coverage_opacity: f32,
+        mut draw: impl FnMut(&mut Self, bool) -> Result<(), String>,
     ) -> Result<(), String> {
         // Copy computes D * (1 - coverage) + source * coverage.
         self.canvas.set_global_alpha(coverage_opacity);
         self.canvas
             .global_composite_operation(CompositeOperation::DestinationOut);
-        self.paint_canvas_element(&canvas_coverage(node), layout, path, frame, in_layout)?;
+        draw(self, true)?;
         self.canvas.set_global_alpha(opacity);
         self.canvas
             .global_composite_operation(CompositeOperation::Lighter);
-        self.paint_canvas_element(node, layout, path, frame, in_layout)
+        draw(self, false)
     }
 
     fn paint_canvas_element(
@@ -2548,7 +2708,8 @@ impl Renderer {
             .map(|name| effect.length(name).unwrap_or_default());
         let shadow = if let Some(fill) = solid_rectangle_color(primitive, layout) {
             super::canvas_shadow::box_shadow(layout.bounds, offset, blur, |_, _| fill.0 as u8)
-        } else if let Some(Value::TextureData2D(data)) = primitive.properties.get("__canvas-bitmap")
+        } else if !primitive.properties.contains_key("__canvas-image-rect-w")
+            && let Some(Value::TextureData2D(data)) = primitive.properties.get("__canvas-bitmap")
             && let Some(pixels) = data.pixel_image()
             && !pixels.size().contains(&0)
         {
@@ -2851,20 +3012,24 @@ impl Renderer {
         let Some(geometry) = super::vector::Geometry::for_node(node) else {
             return Ok(());
         };
-        let Some(path) = self.vector_paths.build(&geometry, bounds)? else {
-            return Ok(());
-        };
+        let ink = self.resolve_canvas_path(&geometry, bounds)?;
         for (channel, key) in [
             ("fill", "__canvas-fill-paint"),
             ("stroke", "__canvas-stroke-paint"),
         ] {
-            if channel == "stroke" && geometry.stroke <= 0.0 {
-                continue;
-            }
+            let path = if channel == "fill" {
+                ink.fill()
+            } else if geometry.stroke > 0.0 {
+                ink.stroke()
+            } else {
+                None
+            };
+            let Some(path) = path else { continue };
             let paint = if let Some(Value::CanvasPaint(spec)) = node.properties.get(key) {
                 self.canvas_brush(node, bounds, content, spec)?
             } else {
-                crate::brush_paint(node, channel, bounds, 0.0).map(|paint| (paint, content))
+                crate::brush_paint(node, channel, canvas_path_paint_bounds(node, bounds), 0.0)
+                    .map(|paint| (paint, content))
             };
             let Some((mut paint, clip)) = paint else {
                 continue;
@@ -2875,20 +3040,66 @@ impl Renderer {
                     if node.boolean("fill-even-odd", false) {
                         paint.set_fill_rule(FillRule::EvenOdd);
                     }
-                    renderer.canvas.fill_path(&path, &paint);
+                    renderer.canvas.fill_path(path, &paint);
                 } else {
                     super::vector::paint_stroke_with(
                         &mut renderer.canvas,
                         node,
                         geometry.stroke,
-                        &path,
+                        path,
                         paint,
+                        ink.has_prepared_dashes(),
                     );
                 }
                 Ok(())
             })?;
         }
+        if let Some(commands) = node.text("__canvas-rect-border-path")
+            && let Some(mut paint) = crate::brush_paint(
+                node,
+                "__canvas-rect-border",
+                canvas_path_paint_bounds(node, bounds),
+                0.0,
+            )
+        {
+            // The original rectangle paints the border as an inset ring,
+            // with the same brush bounds as its background.
+            let mut border = node.clone();
+            border
+                .properties
+                .insert("commands", commands.to_owned().into());
+            if let Some(geometry) = super::vector::Geometry::for_node(&border) {
+                let ink = self.resolve_canvas_path(&geometry, bounds)?;
+                if let Some(path) = ink.fill() {
+                    paint.set_fill_rule(FillRule::EvenOdd);
+                    paint.set_anti_alias(!node.boolean("__canvas-no-antialias", false));
+                    self.paint_group(content, 1.0, |renderer| {
+                        renderer.canvas.fill_path(path, &paint);
+                        Ok(())
+                    })?;
+                }
+            }
+        }
         Ok(())
+    }
+
+    fn resolve_canvas_path(
+        &mut self,
+        geometry: &super::vector::Geometry<'_>,
+        bounds: Rect,
+    ) -> Result<super::vector::CanvasPathInk, String> {
+        self.vector_paths
+            .build(geometry, bounds)
+            .and_then(|path| geometry.checked_canvas_path(path, self.canvas.transform()))
+            .map(super::vector::CanvasPathInk::Shared)
+            .or_else(|error| {
+                geometry.rebased_canvas_path(
+                    bounds,
+                    self.canvas.transform(),
+                    self.canvas_source_target(),
+                    error,
+                )
+            })
     }
 
     fn canvas_brush(
@@ -2900,14 +3111,16 @@ impl Renderer {
     ) -> Result<Option<(Paint, Rect)>, String> {
         if spec.mode == 8 {
             return Ok(Some((
-                crate::paint_brush(&spec.brush, bounds, 0.0).with_premultiplied_interpolation(true),
+                crate::paint_brush(&spec.brush, canvas_path_paint_bounds(node, bounds), 0.0)
+                    .with_premultiplied_interpolation(true),
                 content,
             )));
         }
-        let x = bounds.x + spec.x.0 as f32;
-        let y = bounds.y + spec.y.0 as f32;
-        let end_x = bounds.x + spec.end_x.0 as f32;
-        let end_y = bounds.y + spec.end_y.0 as f32;
+        let [unit, dx, dy] = canvas_path_paint_space(node);
+        let x = bounds.x + spec.x.0.mul_add(unit, dx) as f32;
+        let y = bounds.y + spec.y.0.mul_add(unit, dy) as f32;
+        let end_x = bounds.x + spec.end_x.0.mul_add(unit, dx) as f32;
+        let end_y = bounds.y + spec.end_y.0.mul_add(unit, dy) as f32;
         if matches!(spec.mode, 2..=5) {
             let repeat = [
                 spec.mode == 3 || spec.mode == 5,
@@ -2929,8 +3142,7 @@ impl Renderer {
             if size.contains(&0) {
                 return Ok(None);
             }
-            let [width, height] = size;
-            let (width, height) = (width as f32, height as f32);
+            let [width, height] = size.map(|edge| (f64::from(edge) * unit) as f32);
             let clip = Rect::new(
                 if repeat[0] { content.x } else { x },
                 if repeat[1] { content.y } else { y },
@@ -2954,7 +3166,7 @@ impl Renderer {
                 };
                 return self
                     .images
-                    .canvas_pattern_window(&mut self.canvas, pixels, [x, y], repeat, nearest)
+                    .canvas_pattern_window(&mut self.canvas, pixels, [x, y], unit, repeat, nearest)
                     .map(|paint| paint.map(|paint| (paint, clip)));
             }
             let image = if let Some(pixels) = bitmap {
@@ -3004,10 +3216,10 @@ impl Renderer {
             7 => Paint::two_point_radial_gradient_stops(
                 x,
                 y,
-                spec.inner_radius.0.max(0.0) as f32,
+                (spec.inner_radius.0.max(0.0) * unit) as f32,
                 end_x,
                 end_y,
-                spec.outer_radius.0.max(0.0) as f32,
+                (spec.outer_radius.0.max(0.0) * unit) as f32,
                 colors,
             ),
             _ => return Ok(None),
@@ -3017,6 +3229,33 @@ impl Renderer {
             content,
         )))
     }
+}
+
+fn canvas_path_paint_space(node: &Node) -> [f64; 3] {
+    if let Some(Value::Transform2D(transform)) = node.properties.get("__canvas-path-paint-space") {
+        let [unit, _, _, _, x, y] = transform.coefficients();
+        [unit, x, y]
+    } else {
+        [1.0, 0.0, 0.0]
+    }
+}
+
+fn canvas_path_paint_bounds(node: &Node, bounds: Rect) -> Rect {
+    let [unit, x, y] = canvas_path_paint_space(node);
+    let left = node.number("__canvas-brush-rect-x").unwrap_or(0.0);
+    let top = node.number("__canvas-brush-rect-y").unwrap_or(0.0);
+    let width = node
+        .number("__canvas-brush-rect-w")
+        .unwrap_or(f64::from(bounds.width));
+    let height = node
+        .number("__canvas-brush-rect-h")
+        .unwrap_or(f64::from(bounds.height));
+    Rect::new(
+        bounds.x + left.mul_add(unit, x) as f32,
+        bounds.y + top.mul_add(unit, y) as f32,
+        (width * unit) as f32,
+        (height * unit) as f32,
+    )
 }
 
 fn clip_canvas_without_antialiasing(
@@ -3104,6 +3343,7 @@ fn canvas_geometry_paint(node: &Node, tint: xrack_runtime::Color) -> Node {
         "fill",
         "stroke",
         "__canvas-text-outline",
+        "__canvas-rect-border",
     ] {
         if node.properties.contains_key(property) {
             coverage.properties.insert(property, tint.into());
@@ -3131,7 +3371,7 @@ fn canvas_geometry_paint(node: &Node, tint: xrack_runtime::Color) -> Node {
             coverage.properties.insert(solid, tint.into());
         }
     }
-    if node.kind == ItemKind::Path {
+    if node.kind == ItemKind::Path && !node.properties.contains_key("__canvas-rect-border-path") {
         // The paint data was the reason for the leaf effect. Let the solid
         // mask use the caller's blend instead of opening another effect.
         coverage.properties.remove("__canvas-effect");
@@ -3148,6 +3388,7 @@ fn canvas_solid_alpha(node: &Node) -> Option<f32> {
     }
     if node.properties.contains_key("__canvas-fill-paint")
         || node.properties.contains_key("__canvas-stroke-paint")
+        || node.properties.contains_key("__canvas-rect-border-path")
     {
         return None;
     }

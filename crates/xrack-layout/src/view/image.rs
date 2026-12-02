@@ -94,6 +94,7 @@ pub struct ImagePresentation {
     fit: ImageFit,
     alignment: [f32; 2],
     source_window: Option<Rect>,
+    visible_clip: Option<Rect>,
 }
 
 impl ImagePresentation {
@@ -106,6 +107,7 @@ impl ImagePresentation {
             fit,
             alignment: [0.5; 2],
             source_window: None,
+            visible_clip: None,
         }
     }
 
@@ -212,6 +214,7 @@ impl ImagePresentation {
             fit,
             alignment: [x, y],
             source_window: None,
+            visible_clip: None,
         }
     }
 
@@ -223,6 +226,18 @@ impl ImagePresentation {
         self.source_window = Some(Rect::new(x, y, width, height));
         self.antialiasing = false;
         self
+    }
+
+    #[doc(hidden)]
+    pub fn with_visible_clip(mut self, bounds: Rect) -> Self {
+        self.visible_clip = Some(bounds);
+        self
+    }
+
+    #[doc(hidden)]
+    pub fn clip_visible(self, visible: Rect) -> Rect {
+        self.visible_clip
+            .map_or(visible, |clip| visible.intersect(clip))
     }
 
     pub fn placement(self, bounds: Rect) -> ImagePlacement {
@@ -253,7 +268,7 @@ impl ImagePresentation {
             );
             return ImagePlacement {
                 pattern: map(pixels),
-                visible: map(source.intersect(pixels)).intersect(bounds),
+                visible: self.clip_visible(map(source.intersect(pixels)).intersect(bounds)),
                 repeat: [false; 2],
             };
         }
@@ -275,7 +290,7 @@ impl ImagePresentation {
         }
         ImagePlacement {
             pattern,
-            visible,
+            visible: self.clip_visible(visible),
             repeat,
         }
     }
