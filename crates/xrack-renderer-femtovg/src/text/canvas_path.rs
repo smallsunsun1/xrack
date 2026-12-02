@@ -2,14 +2,16 @@ use super::{
     CellPaint, FontContext, FontRequest, OutlineFace, Style, StyledFace, TextStyle, TextSystem,
     weight,
 };
-use femtovg::{Align, Baseline, Color, FontId, Paint, Path, TextMetrics};
+use femtovg::{
+    Align, Baseline, Canvas, Color, FontId, Paint, Path, PositionedGlyph, TextMetrics,
+    renderer::WGPURenderer,
+};
 use std::{borrow::Cow, fmt::Write, rc::Rc};
 use ttf_parser::{GlyphId, OutlineBuilder, Tag};
 use unicode_bidi::BidiInfo;
 use unicode_segmentation::UnicodeSegmentation;
-use xrack_layout::TextMeasurer;
 use xrack_runtime::{
-    CanvasTextProvider, CanvasTextScope, Font, Length, Node, canvas_text_single_line,
+    CanvasTextProvider, CanvasTextScope, Font, Length, Node, Value, canvas_text_single_line,
 };
 
 pub(super) const OBLIQUE_DEGREES: f32 = -12.0;
@@ -59,28 +61,51 @@ impl<T: OutlineBuilder> OutlineBuilder for PositionedOutline<'_, T> {
     }
 }
 
-struct SvgOutline(String);
+struct SvgOutline {
+    path: String,
+    scale: f64,
+}
+
+impl SvgOutline {
+    fn point(&mut self, x: f32, y: f32) {
+        if self.scale == 1.0 {
+            let _ = write!(self.path, " {x} {y}");
+        } else {
+            let [x, y] = [x, y].map(|coordinate| f64::from(coordinate) * self.scale);
+            let _ = write!(self.path, " {x} {y}");
+        }
+    }
+}
 
 impl OutlineBuilder for SvgOutline {
     fn move_to(&mut self, x: f32, y: f32) {
-        let _ = write!(self.0, " M {x} {y}");
+        self.path.push_str(" M");
+        self.point(x, y);
     }
     fn line_to(&mut self, x: f32, y: f32) {
-        let _ = write!(self.0, " L {x} {y}");
+        self.path.push_str(" L");
+        self.point(x, y);
     }
     fn quad_to(&mut self, cx: f32, cy: f32, x: f32, y: f32) {
-        let _ = write!(self.0, " Q {cx} {cy} {x} {y}");
+        self.path.push_str(" Q");
+        self.point(cx, cy);
+        self.point(x, y);
     }
     fn curve_to(&mut self, ax: f32, ay: f32, bx: f32, by: f32, x: f32, y: f32) {
-        let _ = write!(self.0, " C {ax} {ay} {bx} {by} {x} {y}");
+        self.path.push_str(" C");
+        self.point(ax, ay);
+        self.point(bx, by);
+        self.point(x, y);
     }
     fn close(&mut self) {
-        self.0.push_str(" Z");
+        self.path.push_str(" Z");
     }
 }
 
 pub(crate) struct CanvasTextPaint {
     pub(crate) paint: Paint,
+    pub(crate) geometry_scale: f64,
+    tab_width: f64,
     families: Vec<FontId>,
     style: Style,
     fallback: [Option<FontId>; 8],
@@ -98,6 +123,13 @@ pub(crate) struct CanvasTextRun<'a> {
     font: Option<FontId>,
     pub(crate) shear_angle: f32,
     metrics: TextMetrics,
+}
+
+struct RasterTextRun {
+    font: FontId,
+    size: f32,
+    origin: [f32; 2],
+    glyphs: Vec<PositionedGlyph>,
 }
 
 struct CanvasTabStops {
@@ -123,14 +155,12 @@ impl CanvasTabStops {
         self.advances[index] += advance;
     }
 
-    fn width(self) -> f32 {
-        const TAB_DISTANCE: f32 = 80.0;
+    fn width(self, tab: f64) -> f32 {
         self.advances
             .into_iter()
-            .reduce(|width, advance| {
-                ((width / TAB_DISTANCE).floor() + 1.0) * TAB_DISTANCE + advance
-            })
-            .unwrap_or_default()
+            .map(f64::from)
+            .reduce(|width, advance| ((width / tab).floor() + 1.0) * tab + advance)
+            .unwrap_or_default() as f32
     }
 }
 
@@ -178,10 +208,24 @@ impl FontContext {
     fn apply_canvas_paint(
         &self,
         request: Option<FontRequest>,
-        size: f32,
+        logical_size: f64,
+        device_scale: f32,
         paint: Paint,
         bold: bool,
     ) -> CanvasTextPaint {
+        let logical_size = if logical_size.is_finite() && logical_size > 0.0 {
+            logical_size
+        } else {
+            1.0
+        };
+        // Shape at a bounded size and keep the logical scale separately so
+        // glyph geometry and metrics still use the requested font size.
+        let (size, geometry_scale) = if (1.0..=512.0).contains(&logical_size) {
+            (logical_size as f32, 1.0)
+        } else {
+            let size = (logical_size * f64::from(device_scale)).clamp(1.0, 512.0) as f32;
+            (size, logical_size / f64::from(size))
+        };
         let style = request
             .as_ref()
             .map_or(Style::Normal, |request| request.style);
@@ -228,6 +272,8 @@ impl FontContext {
         } = self.apply_paint(face, size, paint, false, bold);
         CanvasTextPaint {
             paint,
+            geometry_scale,
+            tab_width: 80.0,
             families,
             style,
             fallback,
@@ -426,7 +472,7 @@ impl CanvasTextPaint {
         // Qt supplies tab advancement to measurement and alignment while its
         // outline drawing advances only through the shaped glyph runs.
         if let Some(tabs) = tabs {
-            line.width = tabs.width();
+            line.width = tabs.width(self.tab_width / self.geometry_scale);
         }
         Ok(Some(line))
     }
@@ -482,7 +528,12 @@ impl TextSystem {
             .text_outline(text, font, small_caps, oblique)
     }
 
-    pub(crate) fn canvas_text_paint(&self, node: &Node, paint: Paint) -> CanvasTextPaint {
+    pub(crate) fn canvas_text_paint(
+        &self,
+        node: &Node,
+        paint: Paint,
+        device_scale: f32,
+    ) -> CanvasTextPaint {
         let attributes = self.font_attributes(Some(node));
         let request = if node.boolean("__canvas-text-oblique", false) {
             Some(FontRequest {
@@ -493,12 +544,29 @@ impl TextSystem {
         } else {
             self.font_request(attributes, TextStyle::default())
         };
-        self.font_context().apply_canvas_paint(
+        let size = match node.properties.get("font-size") {
+            Some(Value::Length(Length(size))) => *size,
+            _ => f64::from(
+                node.font_size()
+                    .or(self.default_size)
+                    .unwrap_or(xrack_layout::DEFAULT_FONT_SIZE),
+            ),
+        };
+        let mut styled = self.font_context().apply_canvas_paint(
             request,
-            self.font_size(node),
+            size * f64::from(self.text_scale),
+            device_scale,
             paint,
             self.system_bold_text,
-        )
+        );
+        // Tab stops belong to authored Canvas coordinates, even when the
+        // renderer changes the local unit used to shape and paint text.
+        if let Some(Value::Transform2D(transform)) =
+            node.properties.get("__canvas-path-paint-space")
+        {
+            styled.tab_width *= transform.coefficients()[0];
+        }
+        styled
     }
 
     pub(crate) fn canvas_text_line<'a>(
@@ -519,9 +587,79 @@ impl TextSystem {
     ) -> Result<Path, String> {
         let mut path = Path::new();
         self.font_context()
-            .canvas_outlines(&mut path, paint, text, origin, line)?;
+            .canvas_outlines(&mut path, paint, text, origin, line, None)?;
         Ok(path)
     }
+
+    pub(crate) fn stroke_canvas_text(
+        &self,
+        canvas: &mut Canvas<WGPURenderer>,
+        text: &str,
+        paint: &Paint,
+        origin: [f32; 2],
+        line: Option<&CanvasTextLine<'_>>,
+    ) -> Result<(), String> {
+        let fonts = self.font_context();
+        if let Some(line) = line
+            && line.runs.iter().any(|run| run.shear_angle != 0.0)
+        {
+            let mut paint = paint.clone();
+            for run in &line.runs {
+                let mut path = Path::new();
+                let mut raster = Vec::new();
+                paint.set_font_size(run.size);
+                fonts.append_outlines(
+                    &mut path,
+                    &paint,
+                    &run.metrics,
+                    [0.0; 2],
+                    0.0,
+                    Some(&mut raster),
+                );
+                // A synthetic slant transforms the pen along with the
+                // glyph, like the equivalent authored Canvas shear.
+                canvas.save();
+                canvas.translate(origin[0] + run.offset, origin[1]);
+                if run.shear_angle != 0.0 {
+                    canvas.skew_x(run.shear_angle);
+                }
+                let result = stroke_canvas_outlines(canvas, &paint, &path, raster);
+                canvas.restore();
+                result?;
+            }
+            return Ok(());
+        }
+        let mut path = Path::new();
+        let mut raster = Vec::new();
+        fonts.canvas_outlines(&mut path, paint, text, origin, line, Some(&mut raster))?;
+        stroke_canvas_outlines(canvas, paint, &path, raster)
+    }
+}
+
+fn stroke_canvas_outlines(
+    canvas: &mut Canvas<WGPURenderer>,
+    paint: &Paint,
+    path: &Path,
+    raster: Vec<RasterTextRun>,
+) -> Result<(), String> {
+    // FemtoVG's stroke atlas bakes its default joins and miter limit
+    // into the mask. Stroking the outlines applies the Canvas style.
+    if !path.is_empty() {
+        canvas.stroke_path(path, paint);
+    }
+    if !raster.is_empty() {
+        // Keep bitmap strikes supplied by the native raster route.
+        let mut paint = paint.clone();
+        for run in raster {
+            paint.set_font_size(run.size);
+            canvas.save();
+            canvas.translate(run.origin[0], run.origin[1]);
+            let result = canvas.stroke_glyph_run(run.font, &[], run.glyphs, &paint);
+            canvas.restore();
+            result.map_err(|error| format!("cannot paint Canvas bitmap glyph: {error}"))?;
+        }
+    }
+    Ok(())
 }
 
 impl CanvasTextFonts {
@@ -554,14 +692,15 @@ impl CanvasTextFonts {
             weight,
             style,
         });
-        let size = font
-            .finite_size()
-            .or(self.default_size)
-            .unwrap_or(xrack_layout::DEFAULT_FONT_SIZE);
-        let size = (size * self.text_scale).clamp(1.0, 512.0);
+        let size = if font.size.0.is_finite() {
+            font.size.0
+        } else {
+            f64::from(self.default_size.unwrap_or(xrack_layout::DEFAULT_FONT_SIZE))
+        };
         self.context.apply_canvas_paint(
             request,
-            size,
+            size * f64::from(self.text_scale),
+            1.0,
             Paint::color(Color::white()),
             self.system_bold_text,
         )
@@ -579,13 +718,15 @@ impl CanvasTextProvider for CanvasTextFonts {
         let text = canvas_text_single_line(text);
         let paint = self.paint(font, oblique);
         let context = &self.context.context;
-        if let Some(line) = paint.shape(&self.context, &text, small_caps)? {
-            return Ok(Length(f64::from(line.width)));
-        }
-        context
-            .measure_text(0.0, 0.0, &text, &paint.paint)
-            .map(|metrics| Length(f64::from(metrics.width())))
-            .map_err(|error| format!("cannot measure Canvas text: {error}"))
+        let width = if let Some(line) = paint.shape(&self.context, &text, small_caps)? {
+            line.width
+        } else {
+            context
+                .measure_text(0.0, 0.0, &text, &paint.paint)
+                .map_err(|error| format!("cannot measure Canvas text: {error}"))?
+                .width()
+        };
+        Ok(Length(f64::from(width) * paint.geometry_scale))
     }
 
     fn text_outline(
@@ -605,10 +746,13 @@ impl CanvasTextProvider for CanvasTextFonts {
             .clone()
             .with_text_baseline(Baseline::Alphabetic);
         let line = styled.shape(&self.context, &text, small_caps)?;
-        let mut path = SvgOutline(String::new());
+        let mut path = SvgOutline {
+            path: String::new(),
+            scale: styled.geometry_scale,
+        };
         self.context
-            .canvas_outlines(&mut path, &paint, &text, [0.0; 2], line.as_ref())?;
-        Ok(path.0)
+            .canvas_outlines(&mut path, &paint, &text, [0.0; 2], line.as_ref(), None)?;
+        Ok(path.path)
     }
 }
 
@@ -620,6 +764,7 @@ impl FontContext {
         text: &str,
         [x, y]: [f32; 2],
         line: Option<&CanvasTextLine<'_>>,
+        mut raster: Option<&mut Vec<RasterTextRun>>,
     ) -> Result<(), String> {
         if let Some(line) = line {
             let mut paint = paint.clone();
@@ -630,7 +775,8 @@ impl FontContext {
                     &paint,
                     &run.metrics,
                     [x + run.offset, y],
-                    run.shear_angle.tan(),
+                    run.shear_angle,
+                    raster.as_deref_mut(),
                 );
             }
         } else {
@@ -638,7 +784,7 @@ impl FontContext {
                 .context
                 .measure_text(x, y, text, paint)
                 .map_err(|error| format!("cannot shape Canvas text: {error}"))?;
-            self.append_outlines(path, paint, &metrics, [0.0; 2], 0.0);
+            self.append_outlines(path, paint, &metrics, [0.0; 2], 0.0, raster);
         }
         Ok(())
     }
@@ -648,11 +794,22 @@ impl FontContext {
         path: &mut impl OutlineBuilder,
         paint: &Paint,
         metrics: &TextMetrics,
-        [x, baseline]: [f32; 2],
-        shear: f32,
+        origin: [f32; 2],
+        shear_angle: f32,
+        mut raster: Option<&mut Vec<RasterTextRun>>,
     ) {
+        let [x, baseline] = origin;
+        let shear = shear_angle.tan();
         for glyph in &metrics.glyphs {
             let mut append = |face: &OutlineFace<'_>| {
+                let id = GlyphId(glyph.glyph_id);
+                if raster.is_some()
+                    && face
+                        .glyph_raster_image(id, u16::MAX)
+                        .is_some_and(|image| image.format == ttf_parser::RasterImageFormat::PNG)
+                {
+                    return false;
+                }
                 let mut outline = PositionedOutline {
                     target: path,
                     x: x + glyph.x,
@@ -661,7 +818,6 @@ impl FontContext {
                     shear,
                     baseline,
                 };
-                let id = GlyphId(glyph.glyph_id);
                 if face.is_variable() {
                     let mut face = face.clone();
                     if let Some(weight) = paint.font_weight() {
@@ -677,8 +833,10 @@ impl FontContext {
                 } else {
                     face.outline_glyph(id, &mut outline);
                 }
+                true
             };
-            self.bundled
+            let outlined = self
+                .bundled
                 .as_ref()
                 .and_then(|catalog| {
                     catalog
@@ -689,7 +847,28 @@ impl FontContext {
                     self.catalog
                         .borrow()
                         .with_outline_face(glyph.font_id, append)
-                });
+                })
+                .unwrap_or(false);
+            if !outlined && let Some(raster) = &mut raster {
+                let position = PositionedGlyph {
+                    x: glyph.x,
+                    y: glyph.y,
+                    glyph_id: glyph.glyph_id,
+                };
+                let size = paint.font_size();
+                if let Some(run) = raster.last_mut().filter(|run| {
+                    run.font == glyph.font_id && run.size == size && run.origin == origin
+                }) {
+                    run.glyphs.push(position);
+                } else {
+                    raster.push(RasterTextRun {
+                        font: glyph.font_id,
+                        size,
+                        origin,
+                        glyphs: vec![position],
+                    });
+                }
+            }
         }
     }
 }

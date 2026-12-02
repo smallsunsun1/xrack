@@ -381,6 +381,8 @@ pub struct Renderer {
     canvas_texture_scene: Option<xrack_runtime::SharedNodeIdentity>,
     canvas_availability_scene: Option<xrack_runtime::SharedNodeIdentity>,
     canvas_frame_scale: f32,
+    // Device origin of the current target on the uncropped Canvas pixel grid.
+    canvas_text_origin: [f32; 2],
     canvas_shadow: Option<items::canvas::CanvasShadowReach>,
     canvas_composite_target: Option<items::canvas::CanvasCompositeTarget>,
     canvas_images: items::canvas_images::CanvasImageLoader,
@@ -785,6 +787,7 @@ impl Renderer {
             canvas_pixel_renderer: Default::default(),
             canvas_viewports: Default::default(),
             canvas_frame_scale: 1.0,
+            canvas_text_origin: [0.0; 2],
             canvas_shadow: None,
             canvas_composite_target: None,
             canvas_images: Default::default(),
@@ -2185,6 +2188,33 @@ impl Renderer {
         self.canvas.fill_path(&backdrop, &Paint::color(tint));
     }
 
+    fn with_canvas_text_offset<T>(
+        &mut self,
+        offset: [f32; 2],
+        draw: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let previous = self.canvas_text_origin;
+        self.canvas_text_origin = [previous[0] + offset[0], previous[1] + offset[1]];
+        let result = draw(self);
+        self.canvas_text_origin = previous;
+        result
+    }
+
+    fn with_paint_layer<T>(
+        &mut self,
+        effects: &LayerEffects,
+        draw: impl FnOnce(&mut Self, bool) -> T,
+    ) -> T {
+        let [_, _, _, _, x, y] = self.canvas.transform().0;
+        let captured = self.canvas.begin_layer(effects);
+        let [_, _, _, _, left, top] = self.canvas.transform().0;
+        // FemtoVG shifts the transform by the allocated layer's device origin.
+        let offset = [(x - left).round(), (y - top).round()];
+        let result = self.with_canvas_text_offset(offset, |renderer| draw(renderer, captured));
+        self.canvas.end_layer();
+        result
+    }
+
     fn paint_group(
         &mut self,
         clip: Rect,
@@ -2226,21 +2256,23 @@ impl Renderer {
         // only become ready after their coverage has actually been recorded.
         self.glyph_masks.defer_preparation |= layer;
         let previous_passthrough = self.retained_layers.vectors.opacity_passthrough;
-        if layer
-            && !self
-                .canvas
-                .begin_layer(&LayerEffects::new().with_opacity(opacity))
-        {
-            // In a pass-through layer FemtoVG multiplies alpha into each draw.
-            // A retained mask blends the coverage of several strokes at once.
-            self.retained_layers.vectors.opacity_passthrough = true;
-        }
-        let result = draw(self);
+        let result = if layer {
+            self.with_paint_layer(
+                &LayerEffects::new().with_opacity(opacity),
+                |renderer, captured| {
+                    if !captured {
+                        // In a pass-through layer FemtoVG multiplies alpha into each draw.
+                        // A retained mask blends the coverage of several strokes at once.
+                        renderer.retained_layers.vectors.opacity_passthrough = true;
+                    }
+                    draw(renderer)
+                },
+            )
+        } else {
+            draw(self)
+        };
         self.glyph_masks.defer_preparation = previous_mask_deferral;
         self.retained_layers.vectors.opacity_passthrough = previous_passthrough;
-        if layer {
-            self.canvas.end_layer();
-        }
         if let Some(target) = inline_target {
             self.inline_target = target;
         }
@@ -2835,12 +2867,6 @@ impl Renderer {
             let texture = self.viewport_display_texture(texture);
             let size = [texture.width(), texture.height()];
             let presentation = ImagePresentation::for_node(node, size, in_layout);
-            let presentation = if node.properties.contains_key("__canvas-image-rect-w") {
-                let clip = image::canvas_source_bounds(&self.canvas, self.canvas_source_target());
-                presentation.with_visible_clip(clip)
-            } else {
-                presentation
-            };
             if node.boolean("__canvas-image-coverage", false) {
                 image::draw_canvas_image_coverage(&mut self.canvas, bounds, presentation);
             } else {
@@ -2862,12 +2888,6 @@ impl Renderer {
             };
             let size = image.size();
             let presentation = ImagePresentation::for_node(node, size, in_layout);
-            let presentation = if node.properties.contains_key("__canvas-image-rect-w") {
-                let clip = image::canvas_source_bounds(&self.canvas, self.canvas_source_target());
-                presentation.with_visible_clip(clip)
-            } else {
-                presentation
-            };
             let presentation = image.sampling_region().map_or(presentation, |window| {
                 presentation.with_sampling_window(size, window)
             });

@@ -1,11 +1,13 @@
 use canvas_clear_ui::{
     CanvasClearProbe, CanvasClippedCompositeProbe, CanvasCompoundPathProbe, CanvasCoverageProbe,
-    CanvasDisplacedShadowProbe, CanvasImageTransformProbe, CanvasOversizedInkProbe,
-    CanvasPathRebaseProbe, CanvasPorterDuffProbe, CanvasProjectedPathProbe,
-    CanvasRasterizationProbe, CanvasRectangleTransformProbe, CanvasSharpShadowAuditProbe,
-    CanvasSharpShadowProbe, CanvasSharpShadowReference, CanvasTransformedArcProbe,
-    CanvasTransformedPaintProbe, CanvasVariableCoverageProbe, CanvasWideCurveProbe,
-    CanvasWideStrokeProbe,
+    CanvasDisplacedShadowProbe, CanvasImageTransformProbe, CanvasMinifiedPhaseProbe,
+    CanvasOversizedInkProbe, CanvasPathRebaseProbe, CanvasPatternTransformProbe,
+    CanvasPorterDuffProbe, CanvasProjectedPathProbe, CanvasRasterizationProbe,
+    CanvasRectangleTransformProbe, CanvasSharpShadowAuditProbe, CanvasSharpShadowProbe,
+    CanvasSharpShadowReference, CanvasSmoothAlphaProbe, CanvasTextJoinProbe, CanvasTextRasterProbe,
+    CanvasTextScaleProbe, CanvasTextTranslationProbe, CanvasTiledTextProbe,
+    CanvasTransformedArcProbe, CanvasTransformedPaintProbe, CanvasVariableCoverageProbe,
+    CanvasWideCurveProbe, CanvasWideStrokeProbe,
 };
 use xrack_interpreter::{Instance, load_mlir};
 use xrack_layout::Interaction;
@@ -1173,6 +1175,601 @@ fn canvas_images_keep_destination_and_sampling_under_extreme_transforms()
                 &format!("Canvas image mode={mode} pose={pose}"),
             );
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn canvas_nearest_image_sampling_keeps_texel_boundaries_at_large_zoom()
+-> Result<(), Box<dyn std::error::Error>> {
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let bitmap = xrack_runtime::LoadedImage::from_rgba8(
+        [2, 2],
+        vec![
+            255, 0, 0, 255, 0, 0, 255, 255, 0, 255, 0, 255, 255, 255, 0, 255,
+        ],
+    )
+    .ok_or("invalid test image")?;
+    let asset = xrack_runtime::Image::Loaded(bitmap);
+    for mode in 0..5 {
+        let mut render = |pose| {
+            let mut aot = CanvasImageTransformProbe::new();
+            aot.set_pose(pose);
+            aot.set_mode(mode);
+            aot.set_texel_asset(asset.clone());
+            aot.invoke_exercise_texels();
+            let interpreted = program.create("CanvasImageTransformProbe")?;
+            interpreted.set("pose", xrack_interpreter::HostValue::Int(pose))?;
+            interpreted.set("mode", xrack_interpreter::HostValue::Int(mode))?;
+            interpreted.set("texel-asset", asset.clone().into())?;
+            interpreted.invoke("exercise-texels", &[])?;
+            snapshot_canvas_raster(&mut renderer, &aot.render(), &interpreted, [96, 48], 1.0)
+        };
+        let reference = render(0)?;
+        let left = if matches!(mode, 1 | 2 | 4) {
+            [255, 34, 0, 255]
+        } else {
+            [255, 0, 0, 255]
+        };
+        let right = if matches!(mode, 1 | 2 | 4) {
+            [34, 68, 238, 255]
+        } else {
+            [0, 0, 255, 255]
+        };
+        let seam = if mode == 4 { 52 } else { 53 };
+        assert_eq!(
+            reference.pixel(seam - 1, 22),
+            Some(left),
+            "image mode={mode}"
+        );
+        assert_eq!(reference.pixel(seam, 22), Some(right), "image mode={mode}");
+        if matches!(mode, 0 | 3) {
+            assert_eq!(reference.pixel(52, 23), Some([0, 255, 0, 255]));
+            assert_eq!(reference.pixel(53, 23), Some([255, 255, 0, 255]));
+        }
+        assert_canvas_pixels(
+            &render(1)?,
+            &reference.rgba,
+            &format!("magnified nearest image mode={mode}"),
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn canvas_pattern_sampling_follows_state_and_preserves_visible_texels()
+-> Result<(), Box<dyn std::error::Error>> {
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let bitmap = xrack_runtime::LoadedImage::from_rgba8(
+        [2, 2],
+        vec![
+            255, 0, 0, 255, 0, 0, 255, 255, 0, 255, 0, 255, 255, 255, 0, 255,
+        ],
+    )
+    .ok_or("invalid pattern asset")?;
+    let asset = xrack_runtime::Image::Loaded(bitmap);
+    for mode in 0..5 {
+        let mut render = |projected| {
+            let mut aot = CanvasPatternTransformProbe::new();
+            aot.set_projected(projected);
+            aot.set_mode(mode);
+            aot.set_asset(asset.clone());
+            aot.invoke_exercise();
+            let interpreted = program.create("CanvasPatternTransformProbe")?;
+            interpreted.set("projected", xrack_interpreter::HostValue::Bool(projected))?;
+            interpreted.set("mode", xrack_interpreter::HostValue::Int(mode))?;
+            interpreted.set("asset", asset.clone().into())?;
+            interpreted.invoke("exercise", &[])?;
+            snapshot_canvas_raster(&mut renderer, &aot.render(), &interpreted, [96, 48], 1.0)
+        };
+        let reference = render(false)?;
+        let red = [255, 0, 0, 255];
+        let blue = [0, 0, 255, 255];
+        let (left, right) = if mode >= 3 { (blue, red) } else { (red, blue) };
+        assert_eq!(reference.pixel(52, 22), Some(left), "pattern mode={mode}");
+        assert_eq!(reference.pixel(53, 22), Some(right), "pattern mode={mode}");
+        assert_canvas_pixels(
+            &render(true)?,
+            &reference.rgba,
+            &format!("transformed nearest pattern mode={mode}"),
+        );
+    }
+    let mut aot = CanvasPatternTransformProbe::new();
+    aot.invoke_exercise_sampling();
+    let interpreted = program.create("CanvasPatternTransformProbe")?;
+    interpreted.invoke("exercise-sampling", &[])?;
+    assert!(aot.get_sampling_restored());
+    assert_eq!(
+        interpreted.get("sampling-restored")?,
+        xrack_interpreter::HostValue::Bool(true),
+    );
+    Ok(())
+}
+
+#[test]
+fn canvas_linear_sampling_ignores_rgb_in_transparent_texels()
+-> Result<(), Box<dyn std::error::Error>> {
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let oversized = renderer.device.limits().max_texture_dimension_2d + 1;
+    for mode in 0..6 {
+        let width = if mode >= 4 { oversized } else { 2 };
+        let mut render = |transparent_rgb: [u8; 3]| {
+            let mut bytes = [0, 0, 255, 255].repeat(width as usize);
+            bytes[..3].copy_from_slice(&transparent_rgb);
+            bytes[3] = 0;
+            let image = xrack_runtime::LoadedImage::from_rgba8([2, 1], bytes[..8].to_vec())
+                .ok_or("invalid alpha test asset")?;
+            let asset = xrack_runtime::Image::Loaded(image);
+            let pixels = xrack_runtime::TextureData2D::from_rgba8(i64::from(width), 1, bytes);
+            let mut aot = CanvasSmoothAlphaProbe::new();
+            aot.set_mode(mode);
+            aot.set_asset(asset.clone());
+            aot.set_pixels(pixels.clone());
+            aot.invoke_exercise();
+            let interpreted = program.create("CanvasSmoothAlphaProbe")?;
+            interpreted.set("mode", xrack_interpreter::HostValue::Int(mode))?;
+            interpreted.set("asset", asset.into())?;
+            interpreted.set(
+                "pixels",
+                xrack_interpreter::HostValue::TextureData2D(pixels),
+            )?;
+            interpreted.invoke("exercise", &[])?;
+            snapshot_canvas_raster(&mut renderer, &aot.render(), &interpreted, [96, 48], 1.0)
+        };
+        let reference = render([0, 0, 255])?;
+        let tinted = render([255, 0, 0])?;
+        assert_canvas_pixels(
+            &tinted,
+            &reference.rgba,
+            &format!("transparent source RGB in Canvas mode={mode}"),
+        );
+        let [red, green, blue, alpha] = tinted.pixel(55, 16).ok_or("missing alpha sample")?;
+        assert_eq!(red, green, "a transparent red texel colored mode={mode}");
+        assert_eq!([blue, alpha], [255, 255]);
+        assert!((64..224).contains(&red), "mode={mode} did not filter");
+    }
+    Ok(())
+}
+
+#[test]
+fn canvas_minified_patterns_keep_their_device_pixel_phase() -> Result<(), Box<dyn std::error::Error>>
+{
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    for mode in 0..6 {
+        let mut render = |minified| {
+            let mut aot = CanvasMinifiedPhaseProbe::new();
+            aot.set_mode(mode);
+            aot.set_minified(minified);
+            aot.invoke_exercise();
+            let interpreted = program.create("CanvasMinifiedPhaseProbe")?;
+            interpreted.set("mode", xrack_interpreter::HostValue::Int(mode))?;
+            interpreted.set("minified", xrack_interpreter::HostValue::Bool(minified))?;
+            interpreted.invoke("exercise", &[])?;
+            snapshot_canvas_raster(&mut renderer, &aot.render(), &interpreted, [96, 72], 1.0)
+        };
+        let reference = render(false)?;
+        if mode == 4 {
+            assert_eq!(reference.pixel(20, 16), Some([0, 0, 255, 255]));
+            assert_eq!(reference.pixel(21, 16), Some([0, 255, 0, 255]));
+        } else {
+            let sample = match mode {
+                2 => [55, 16],
+                3 => [20, 21],
+                _ => [36, 16],
+            };
+            let expected = if mode == 5 {
+                [64, 64, 255, 255]
+            } else {
+                [0, 0, 255, 255]
+            };
+            assert_eq!(
+                reference.pixel(sample[0], sample[1]),
+                Some(expected),
+                "mode={mode}"
+            );
+        }
+        assert_canvas_pixels(
+            &render(true)?,
+            &reference.rgba,
+            &format!("Canvas minification phase mode={mode}"),
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn canvas_text_keeps_the_logical_font_size_through_transforms()
+-> Result<(), Box<dyn std::error::Error>> {
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    for mode in 0..8 {
+        let mut render = |transformed| {
+            let mut aot = CanvasTextScaleProbe::new();
+            aot.set_mode(mode);
+            aot.set_transformed(transformed);
+            let interpreted = program.create("CanvasTextScaleProbe")?;
+            interpreted.set("mode", xrack_interpreter::HostValue::Int(mode))?;
+            interpreted.set(
+                "transformed",
+                xrack_interpreter::HostValue::Bool(transformed),
+            )?;
+            {
+                let _scope = renderer.text.canvas_text_scope(&aot.render());
+                aot.invoke_exercise();
+            }
+            {
+                let scene = interpreted.try_render()?;
+                let _scope = renderer.text.canvas_text_scope(scene.as_ref());
+                interpreted.invoke("exercise", &[])?;
+            }
+            let frame =
+                snapshot_canvas_raster(&mut renderer, &aot.render(), &interpreted, [96, 48], 1.0)?;
+            if mode == 6 {
+                let advance = aot.get_advance();
+                let outline = aot.get_outline();
+                assert!(advance.0 > 512.0 && !outline.is_empty());
+                for _ in 0..2 {
+                    renderer.finish_canvas_frame(&aot.render(), &frame.layout);
+                    renderer.finish_canvas_frame(interpreted.try_render()?.as_ref(), &frame.layout);
+                }
+                assert_eq!(aot.get_async_advance(), advance);
+                assert_eq!(aot.get_async_outline(), outline);
+                assert!(aot.get_text_error().is_empty());
+                assert_eq!(
+                    interpreted.get("async-advance")?,
+                    xrack_interpreter::HostValue::Length(advance),
+                );
+                assert_eq!(
+                    interpreted.get("async-outline")?,
+                    xrack_interpreter::HostValue::String(outline),
+                );
+            }
+            Ok::<_, Box<dyn std::error::Error>>((frame, aot.get_advance()))
+        };
+        let (reference, advance) = render(false)?;
+        assert!(
+            reference
+                .rgba
+                .chunks_exact(4)
+                .filter(|pixel| *pixel != [255; 4])
+                .count()
+                > 20
+        );
+        let (projected, large_advance) = render(true)?;
+        if mode == 6 {
+            assert_eq!(large_advance.0, advance.0 * 8.0);
+        }
+        assert_canvas_pixels(
+            &projected,
+            &reference.rgba,
+            &format!("Canvas text mode={mode}"),
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn canvas_antialiased_text_survives_minification() -> Result<(), Box<dyn std::error::Error>> {
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    for mode in 0..9 {
+        let mut render = |minified| {
+            renderer.set_text_scale(if minified && mode == 6 { 2.0 } else { 1.0 });
+            let mut aot = CanvasTextRasterProbe::new();
+            aot.set_mode(mode);
+            aot.set_minified(minified);
+            {
+                let _scope = renderer.text.canvas_text_scope(&aot.render());
+                aot.invoke_exercise();
+            }
+            let interpreted = program.create("CanvasTextRasterProbe")?;
+            interpreted.set("mode", xrack_interpreter::HostValue::Int(mode))?;
+            interpreted.set("minified", xrack_interpreter::HostValue::Bool(minified))?;
+            {
+                let scene = interpreted.try_render()?;
+                let _scope = renderer.text.canvas_text_scope(scene.as_ref());
+                interpreted.invoke("exercise", &[])?;
+            }
+            snapshot_canvas_raster(&mut renderer, &aot.render(), &interpreted, [96, 72], 1.0)
+        };
+        let reference = render(false)?;
+        assert!(
+            reference
+                .rgba
+                .chunks_exact(4)
+                .filter(|pixel| *pixel != [255; 4])
+                .count()
+                > 20,
+            "reference text is empty in mode={mode}"
+        );
+        if mode == 0 {
+            assert!(
+                reference.rgba.chunks_exact(4).any(|pixel| {
+                    (1..255).contains(&pixel[0]) && pixel[0] == pixel[1] && pixel[2] == 255
+                }),
+                "the reference has no antialiased edges"
+            );
+        }
+        let actual = render(true)?;
+        assert_canvas_pixels(
+            &actual,
+            &reference.rgba,
+            &format!("minified Canvas text mode={mode}"),
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn canvas_text_samples_equal_positions_on_the_same_device_grid()
+-> Result<(), Box<dyn std::error::Error>> {
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    for dpi in [1.0, 2.0] {
+        for mode in 0..10 {
+            let mut render = |translated| {
+                let mut aot = CanvasTextTranslationProbe::new();
+                aot.set_mode(mode);
+                aot.set_translated(translated);
+                aot.invoke_exercise();
+                let interpreted = program.create("CanvasTextTranslationProbe")?;
+                interpreted.set("mode", xrack_interpreter::HostValue::Int(mode))?;
+                interpreted.set("translated", xrack_interpreter::HostValue::Bool(translated))?;
+                interpreted.invoke("exercise", &[])?;
+                snapshot_canvas_raster(&mut renderer, &aot.render(), &interpreted, [96, 56], dpi)
+            };
+            let reference = render(false)?;
+            assert!(
+                reference
+                    .rgba
+                    .chunks_exact(4)
+                    .filter(|pixel| *pixel != [255; 4])
+                    .count()
+                    > 20,
+                "reference text is empty at {dpi}x in mode={mode}"
+            );
+            let translated = render(true)?;
+            assert_canvas_pixels(
+                &translated,
+                &reference.rgba,
+                &format!("Canvas text translation at {dpi}x in mode={mode}"),
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn canvas_text_uses_one_pixel_grid_across_tiles() -> Result<(), Box<dyn std::error::Error>> {
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    for dpi in [1.0, 1.25, 2.0] {
+        for mode in 0..6 {
+            for phase in [0.05, 0.25] {
+                let mut render = |tiled| {
+                    let mut aot = CanvasTiledTextProbe::new();
+                    aot.set_mode(mode);
+                    aot.set_phase(xrack_runtime::Length(phase));
+                    aot.set_tiled(tiled);
+                    aot.invoke_exercise();
+                    let interpreted = program.create("CanvasTiledTextProbe")?;
+                    interpreted.set("mode", xrack_interpreter::HostValue::Int(mode))?;
+                    interpreted.set(
+                        "phase",
+                        xrack_interpreter::HostValue::Length(xrack_runtime::Length(phase)),
+                    )?;
+                    interpreted.set("tiled", xrack_interpreter::HostValue::Bool(tiled))?;
+                    interpreted.invoke("exercise", &[])?;
+                    let before = renderer.canvas_tile_stats().rasterized;
+                    let scene = aot.render();
+                    let frame = snapshot_canvas_raster(
+                        &mut renderer,
+                        &scene,
+                        &interpreted,
+                        [128, 80],
+                        dpi,
+                    )?;
+                    if tiled {
+                        assert!(renderer.canvas_tile_stats().rasterized >= before + 24);
+                    } else if phase == 0.25 {
+                        let premultiply = |[r, g, b, alpha]: [u8; 4]| {
+                            let channel = |value: u8| {
+                                ((u16::from(value) * u16::from(alpha) + 127) / 255) as u8
+                            };
+                            [channel(r), channel(g), channel(b), alpha]
+                        };
+                        for scene in [&scene, interpreted.try_render()?.as_ref()] {
+                            let full = renderer.snapshot_canvas(
+                                scene,
+                                "drawing",
+                                [0, 0],
+                                [96, 64],
+                                dpi,
+                            )?;
+                            let crop = renderer.snapshot_canvas(
+                                scene,
+                                "drawing",
+                                [16, 0],
+                                [32, 64],
+                                dpi,
+                            )?;
+                            let offset = (16.0 * dpi) as u32;
+                            for y in 0..crop.height {
+                                for x in 0..crop.width {
+                                    assert_pixel_close(
+                                        premultiply(crop.pixel(x, y).ok_or("missing crop pixel")?),
+                                        premultiply(
+                                            full.pixel(x + offset, y)
+                                                .ok_or("missing full pixel")?,
+                                        ),
+                                        "Canvas text in a cropped snapshot",
+                                        x,
+                                        y,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    Ok::<_, Box<dyn std::error::Error>>(frame)
+                };
+                let direct = render(false)?;
+                assert!(
+                    direct
+                        .rgba
+                        .chunks_exact(4)
+                        .filter(|pixel| *pixel != [255; 4] && *pixel != [231, 217, 156, 255])
+                        .count()
+                        > 20
+                );
+                assert_canvas_pixels(
+                    &render(true)?,
+                    &direct.rgba,
+                    &format!("Canvas text tile seams at {dpi}x, mode={mode}, phase={phase}"),
+                );
+            }
+        }
+    }
+
+    let dpi = 1.25;
+    let mut reference = CanvasTiledTextProbe::new();
+    reference.set_phase(xrack_runtime::Length(0.25));
+    reference.invoke_exercise();
+    let [width, height] = [160, 100];
+    let input = Interaction::default();
+    let direct = renderer.snapshot(&reference.render(), width, height, dpi, &input)?;
+    let mut aot = CanvasTiledTextProbe::new();
+    aot.set_tiled(true);
+    aot.set_threaded(true);
+    aot.set_phase(xrack_runtime::Length(0.25));
+    aot.invoke_exercise();
+    let interpreted = program.create("CanvasTiledTextProbe")?;
+    interpreted.set("tiled", xrack_interpreter::HostValue::Bool(true))?;
+    interpreted.set("threaded", xrack_interpreter::HostValue::Bool(true))?;
+    interpreted.set(
+        "phase",
+        xrack_interpreter::HostValue::Length(xrack_runtime::Length(0.25)),
+    )?;
+    interpreted.invoke("exercise", &[])?;
+    for scene in [&aot.render(), interpreted.try_render()?.as_ref()] {
+        renderer.prepare_canvas_frame(scene);
+        let complete = renderer.canvas_tile_stats().background + 24;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let frame = renderer.snapshot(scene, width, height, dpi, &input)?;
+            if renderer.canvas_tile_stats().background >= complete && !renderer.needs_redraw() {
+                assert_canvas_pixels(&frame, &direct.rgba, "Canvas text in worker tiles");
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "Canvas text worker tiles did not finish"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn canvas_text_stroke_matches_the_styled_glyph_outline() -> Result<(), Box<dyn std::error::Error>> {
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    for dpi in [1.0, 2.0] {
+        let mut strokes = Vec::new();
+        for mode in 0..10 {
+            let mut render = |path_reference| {
+                let mut aot = CanvasTextJoinProbe::new();
+                aot.set_mode(mode);
+                aot.set_path_reference(path_reference);
+                {
+                    let _scope = renderer.text.canvas_text_scope(&aot.render());
+                    aot.invoke_exercise();
+                }
+                let interpreted = program.create("CanvasTextJoinProbe")?;
+                interpreted.set("mode", xrack_interpreter::HostValue::Int(mode))?;
+                interpreted.set(
+                    "path-reference",
+                    xrack_interpreter::HostValue::Bool(path_reference),
+                )?;
+                {
+                    let scene = interpreted.try_render()?;
+                    let _scope = renderer.text.canvas_text_scope(scene.as_ref());
+                    interpreted.invoke("exercise", &[])?;
+                }
+                snapshot_canvas_raster(&mut renderer, &aot.render(), &interpreted, [112, 64], dpi)
+            };
+            let reference = render(true)?;
+            assert!(
+                reference
+                    .rgba
+                    .chunks_exact(4)
+                    .filter(|pixel| *pixel != [255; 4])
+                    .count()
+                    > 20,
+                "glyph outline is empty in mode={mode}"
+            );
+            let stroke = render(false)?;
+            assert_canvas_pixels(
+                &stroke,
+                &reference.rgba,
+                &format!("Canvas styled text stroke mode={mode}, DPI={dpi}"),
+            );
+            strokes.push(stroke.rgba);
+        }
+        assert_ne!(strokes[0], strokes[1], "bevel join has miter coverage");
+        assert_ne!(strokes[1], strokes[2], "round join has bevel coverage");
+        assert_ne!(strokes[0], strokes[3], "the miter limit has no effect");
+        assert_ne!(strokes[4], strokes[5], "round caps have butt coverage");
+        assert_ne!(strokes[5], strokes[6], "square caps have round coverage");
     }
     Ok(())
 }

@@ -1,4 +1,4 @@
-import { Canvas, Canvas2D, CanvasBlend, CanvasCommand, CanvasFillMode, CanvasLineCap, CanvasLineJoin, CanvasTextAlign, CanvasTextBaseline } from "../crates/xrack/ui/canvas.xr";
+import { Canvas, Canvas2D, CanvasBlend, CanvasCommand, CanvasFillMode, CanvasFontStyle, CanvasLineCap, CanvasLineJoin, CanvasRenderStrategy, CanvasTextAlign, CanvasTextBaseline } from "../crates/xrack/ui/canvas.xr";
 
 export component CanvasClearProbe inherits Window {
     width: 80px;
@@ -813,6 +813,7 @@ export component CanvasImageTransformProbe inherits Window {
     background: #ffffff;
     in property <int> pose;
     in property <int> mode;
+    in property <image> texel-asset;
 
     producer := Canvas {
         width: 4px;
@@ -827,6 +828,31 @@ export component CanvasImageTransformProbe inherits Window {
         ];
     }
     drawing := Canvas { x: 16px; y: 4px; width: 80px; height: 44px; }
+
+    callback exercise-texels() => {
+        let ratio = root.pose == 1 ? 100000000.0 : 1.0;
+        let extent = root.pose == 1 ? 1px : 128px;
+        let crop-shift = root.mode == 4 && root.pose == 0 ? 2px / 3 : 0px;
+        let left = 37px / ratio - extent / 2 - crop-shift;
+        let top = 19px / ratio - extent / 2;
+        drawing.scale(ratio, ratio);
+        drawing.set-image-sampling(pixelated);
+        if root.mode == 1 {
+            drawing.draw-image(Canvas2D.texture("transform-probe-texture", left, top, extent, extent));
+        } else if root.mode == 2 || root.mode == 4 {
+            let source = Canvas2D.texture("transform-probe-texture", left, top, extent, extent);
+            let crop = root.mode == 4 && root.pose == 1 ? 0.50000002 : 0.5;
+            drawing.draw-image(Canvas2D.image-region(source, crop, 0, 3, 2));
+        } else if root.mode == 3 {
+            drawing.draw-image(Canvas2D.image(root.texel-asset, left, top, extent, extent));
+        } else {
+            let colors = TextureData2D.rgba8(2, 2, [
+                255, 0, 0, 255, 0, 0, 255, 255,
+                0, 255, 0, 255, 255, 255, 0, 255,
+            ]);
+            drawing.draw-image(Canvas2D.image-data(colors, left, top, extent, extent));
+        }
+    }
 
     callback exercise() => {
         let ratio = root.pose == 1 ? 100000000.0 : root.pose == 3 ? 0.00000001 : 1.0;
@@ -861,6 +887,435 @@ export component CanvasImageTransformProbe inherits Window {
             let bitmap = Canvas2D.image-data(tile, left, top, 56px / ratio, 24px / ratio);
             if root.mode == 2 { drawing.set-image-sampling(pixelated); }
             drawing.draw-image(Canvas2D.image-region(bitmap, 0.5, 0, 2, 2));
+        }
+    }
+}
+
+export component CanvasPatternTransformProbe inherits Window {
+    width: 96px;
+    height: 48px;
+    background: #ffffff;
+    in property <bool> projected;
+    in property <int> mode;
+    in property <image> asset;
+    private property <CanvasCommand> missing-command;
+    private property <ImageRendering> nearest: pixelated;
+    private property <ImageRendering> linear: smooth;
+
+    drawing := Canvas { x: 16px; y: 4px; width: 80px; height: 44px; }
+    pure function sampling-at(index: int) -> ImageRendering {
+        let command = Model.at(drawing.commands, index, root.missing-command);
+        command.sampling
+    }
+    out property <bool> sampling-restored <- Model.count(drawing.commands) == 5
+        && root.sampling-at(0) == root.nearest
+        && root.sampling-at(1) == root.linear
+        && root.sampling-at(2) == root.linear
+        && root.sampling-at(3) == root.linear
+        && root.sampling-at(4) == root.nearest;
+
+    callback exercise() => {
+        let ratio = root.projected && root.mode != 4 ? 100000000.0 : 64.0;
+        let far = root.mode == 4 && root.projected ? 20000000000px : 0px;
+        let repeat = root.mode == 3 || root.mode == 4;
+        let x = 37px / ratio - (repeat ? 0px : 1px) + far;
+        let y = 19px / ratio - 1px;
+        let colors = TextureData2D.rgba8(2, 2, [
+            255, 0, 0, 255, 0, 0, 255, 255,
+            0, 255, 0, 255, 255, 255, 0, 255,
+        ]);
+        let paint = root.mode == 2 ? Canvas2D.pattern-paint(root.asset, CanvasFillMode::NoRepeat, x, y)
+            : Canvas2D.pixel-pattern-paint(colors, repeat ? CanvasFillMode::RepeatX : CanvasFillMode::NoRepeat, x, y);
+        drawing.scale(ratio, ratio);
+        drawing.set-image-sampling(pixelated);
+        drawing.begin-path();
+        if root.mode == 1 {
+            drawing.set-line-width(16px / ratio);
+            drawing.set-stroke-paint(paint);
+            drawing.move-to(0px, 19px / ratio);
+            drawing.line-to(80px / ratio, 19px / ratio);
+            drawing.stroke();
+        } else {
+            drawing.set-fill-paint(paint);
+            drawing.rect(0px, 0px, 80px / ratio, 44px / ratio);
+            drawing.fill();
+        }
+    }
+
+    callback exercise-sampling() => {
+        let colors = TextureData2D.rgba8(2, 1, [255, 0, 0, 255, 0, 0, 255, 255]);
+        let paint = Canvas2D.pixel-pattern-paint(colors, CanvasFillMode::Repeat, 0px, 0px);
+        drawing.set-fill-paint(paint);
+        drawing.set-stroke-paint(paint);
+        drawing.fill-rect(0px, 0px, 8px, 8px);
+        drawing.save();
+        drawing.set-image-sampling(smooth);
+        drawing.fill-rect(8px, 0px, 8px, 8px);
+        drawing.stroke-rect(16px, 0px, 8px, 8px);
+        drawing.fill-text("M", 24px, 15px);
+        drawing.restore();
+        drawing.stroke-text("M", 40px, 15px);
+    }
+}
+
+export component CanvasSmoothAlphaProbe inherits Window {
+    width: 96px;
+    height: 48px;
+    background: #ffffff;
+    in property <int> mode;
+    in property <texturedata2d> pixels;
+    in property <image> asset;
+    drawing := Canvas { x: 16px; y: 4px; width: 80px; height: 44px; }
+
+    callback exercise() => {
+        drawing.set-image-sampling(smooth);
+        if root.mode == 2 {
+            drawing.draw-image(Canvas2D.image(root.asset, 0px, 0px, 80px, 40px));
+        } else if root.mode == 0 || root.mode == 4 {
+            drawing.draw-image(Canvas2D.image-data(root.pixels, 0px, 0px, root.pixels.width * 40px, 40px));
+        } else {
+            let paint = root.mode == 3
+                ? Canvas2D.pattern-paint(root.asset, CanvasFillMode::NoRepeat, 0px, 0px)
+                : Canvas2D.pixel-pattern-paint(root.pixels, CanvasFillMode::NoRepeat, 0px, 0px);
+            drawing.scale(40, 40);
+            drawing.set-fill-paint(paint);
+            drawing.fill-rect(0px, 0px, 2px, 1px);
+        }
+    }
+}
+
+export component CanvasMinifiedPhaseProbe inherits Window {
+    width: 96px;
+    height: 72px;
+    background: #ffffff;
+    in property <int> mode;
+    in property <bool> minified;
+    drawing := Canvas { x: 16px; y: 4px; width: 80px; height: 64px; }
+
+    callback exercise() => {
+        let ratio = root.minified ? 1.0 / 134217728 : 1.0;
+        let draws-pattern = root.minified || root.mode == 4;
+        let basis = root.mode == 1
+            ? Transform2D.matrix(ratio, 0, ratio / 2, ratio, 0px, 0px)
+            : root.mode == 2
+                ? Transform2D.matrix(0, ratio, -ratio, 0, 58px, 1px)
+                : Transform2D.scale(ratio, ratio);
+        let colors = root.mode == 4
+            ? root.minified
+                ? TextureData2D.rgba8(3, 1, [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255])
+                : TextureData2D.rgba8(3, 1, [255, 0, 0, 255, 0, 0, 255, 255, 0, 255, 0, 255])
+            : root.mode == 5
+                ? TextureData2D.rgba8(2, 1, [255, 0, 0, 0, 0, 0, 255, 255])
+                : TextureData2D.rgba8(2, 1, [255, 0, 0, 255, 0, 0, 255, 255]);
+        let paint = Canvas2D.pixel-pattern-paint(colors, CanvasFillMode::Repeat,
+            root.minified ? 0.25px : 0px, 0px);
+        drawing.set-transform(basis);
+        if root.mode == 5 { drawing.set-image-sampling(smooth); }
+        else { drawing.set-image-sampling(pixelated); }
+        if root.mode == 1 {
+            drawing.clip-local-rect(4px / ratio, 3px / ratio, 41px / ratio, 21px / ratio);
+        }
+        if root.mode == 3 {
+            drawing.set-stroke-style(#0000ff);
+            if draws-pattern { drawing.set-stroke-paint(paint); }
+            drawing.set-line-width(4px / ratio);
+            drawing.set-line-dash([Canvas2D.dash-factor(2), Canvas2D.dash-factor(1)]);
+            drawing.move-to(2px / ratio, 18px / ratio);
+            drawing.line-to(52px / ratio, 18px / ratio);
+            drawing.stroke();
+        } else {
+            drawing.set-fill-style(root.mode == 5 ? #4040ff : #0000ff);
+            if draws-pattern { drawing.set-fill-paint(paint); }
+            drawing.fill-rect(0px, 0px, 50px / ratio, 32px / ratio);
+        }
+    }
+}
+
+export component CanvasTextScaleProbe inherits Window {
+    width: 96px;
+    height: 48px;
+    background: #ffffff;
+    in property <int> mode;
+    in property <bool> transformed;
+    out property <length> advance;
+    out property <string> outline;
+    out property <length> async-advance;
+    out property <string> async-outline;
+    out property <string> text-error;
+
+    drawing := Canvas {
+        x: 16px; y: 4px; width: 80px; height: 44px;
+        antialiasing: false;
+        text-measured(tag, width, error) => {
+            root.async-advance = width;
+            root.text-error = error;
+        }
+        text-path-ready(tag, path, error) => {
+            root.async-outline = path;
+            root.text-error = error;
+        }
+    }
+
+    callback exercise() => {
+        let ratio = root.mode == 6 ? (root.transformed ? 1.0 / 512 : 1.0 / 64)
+            : !root.transformed ? 1.0
+            : root.mode == 4 ? 512.0
+            : root.mode == 5 ? 1.0 / 134217728
+            : root.mode == 7 ? 1.0
+            : 1.0 / 512;
+        let offset = root.mode == 7 && root.transformed ? 10000000000px : 0px;
+        let font = Font { family: "sans-serif", size: 8px / ratio, weight: 400, italic: false };
+        drawing.translate(offset, -offset);
+        drawing.scale(ratio, ratio);
+        drawing.set-font(font);
+        drawing.set-fill-style(#0000ff);
+        if root.mode == 5 {
+            let gradient = Canvas2D.create-linear-gradient(4px / ratio, 0px, 44px / ratio, 0px);
+            let ramp = Canvas2D.add-color-stop(Canvas2D.add-color-stop(gradient, 0, #aa0022), 1, #0000ff);
+            drawing.set-fill-paint(ramp);
+        }
+        if root.mode == 6 {
+            root.advance = CanvasText.width("MMMM", font);
+            root.outline = CanvasText.outline("MMMM", font);
+            drawing.measure-text(1, "MMMM", font);
+            drawing.request-text-path(2, "MMMM", font);
+            drawing.begin-path();
+            drawing.text("MMMM", 4px / ratio, 20px / ratio);
+            drawing.fill();
+        } else if root.mode == 2 {
+            drawing.set-stroke-style(#0000ff);
+            drawing.set-line-width(1.5px / ratio);
+            drawing.stroke-text("MMMM", 4px / ratio, 20px / ratio);
+        } else if root.mode == 1 {
+            drawing.set-text-align(CanvasTextAlign::Center);
+            drawing.set-text-baseline(CanvasTextBaseline::Middle);
+            drawing.fill-text("MMMM", 24px / ratio, 20px / ratio);
+        } else {
+            if root.mode == 3 && root.transformed {
+                let pixels = TextureData2D.rgba8(2, 1, [255, 0, 0, 255, 0, 0, 255, 255]);
+                drawing.set-fill-paint(Canvas2D.pixel-pattern-paint(pixels, CanvasFillMode::Repeat, 0.25px, 0px));
+            }
+            drawing.fill-text("MMMM", 4px / ratio - offset, 20px / ratio + offset);
+        }
+    }
+}
+
+export component CanvasTextRasterProbe inherits Window {
+    width: 96px;
+    height: 72px;
+    background: #ffffff;
+    in property <int> mode;
+    in property <bool> minified;
+    private property <float> ratio <- root.minified ? 1.0 / 32.0 : 1.0;
+
+    drawing := Canvas { x: 16px; y: 4px; width: 80px; height: 64px; visible <- root.mode != 2; }
+    group := Rectangle {
+        x: 16px; y: 4px;
+        width <- 80px / root.ratio;
+        height <- 64px / root.ratio;
+        visible <- root.mode == 2;
+        transform <- Transform2D.scale(root.ratio, root.ratio);
+        nested := Canvas { width <- 80px / root.ratio; height <- 64px / root.ratio; }
+    }
+
+    callback exercise() => {
+        let ratio = root.ratio;
+        let font-size = root.mode == 6
+            ? (root.minified ? 12.5px : 25px) / ratio : 12.5px / ratio;
+        let font = Font { family: "sans-serif", size: font-size, weight: 400, italic: false };
+        if root.mode == 2 {
+            nested.set-font(font);
+            nested.set-fill-style(#0000ff);
+            nested.fill-text("Minify", 4px / ratio, 24px / ratio);
+        } else {
+            if root.mode == 3 {
+                drawing.set-transform(Transform2D.matrix(0, ratio, -ratio, 0, 54px, 0px));
+            } else {
+                drawing.scale(ratio, ratio);
+            }
+            if root.mode == 0 || root.mode == 6 {
+                drawing.draw(Canvas2D.text(4px / ratio, 6px / ratio, "Minify", #0000ff, font-size));
+            } else {
+                drawing.set-font(font);
+                drawing.set-fill-style(#0000ff);
+                if root.mode == 4 {
+                    let base = Canvas2D.create-linear-gradient(0px, 0px, 60px / ratio, 0px);
+                    drawing.set-fill-paint(Canvas2D.add-color-stop(
+                        Canvas2D.add-color-stop(base, 0, #ee0033), 1, #0011ee));
+                }
+                if root.mode == 7 { drawing.set-opacity(0.6); }
+                if root.mode == 5 {
+                    drawing.set-stroke-style(#0000ff);
+                    drawing.set-line-width(1px / ratio);
+                    drawing.set-line-dash([Canvas2D.dash-factor(2), Canvas2D.dash-factor(1)]);
+                    drawing.stroke-text("Minify", 4px / ratio, 24px / ratio);
+                } else if root.mode == 8 {
+                    if root.minified {
+                        drawing.set-text-align(CanvasTextAlign::Center);
+                        drawing.fill-text("M\tM", 40px / ratio, 24px / ratio);
+                    } else {
+                        let advance = CanvasText.width("M", font);
+                        let width = (Math.floor(advance / 2.5px) + 1) * 2.5px + advance;
+                        drawing.fill-text("MM", 40px - width / 2, 24px);
+                    }
+                } else {
+                    drawing.fill-text("Minify", 4px / ratio, 24px / ratio);
+                }
+            }
+        }
+    }
+}
+
+export component CanvasTextTranslationProbe inherits Window {
+    width: 96px;
+    height: 56px;
+    background: #ffffff;
+    in property <int> mode;
+    in property <bool> translated;
+    private property <length> dx <- root.mode == 1 ? -0.5px : root.mode == 7 ? 6px : 0.5px;
+    private property <length> dy <- root.mode == 1 || root.mode == 4 ? 0.5px : 0.25px;
+
+    drawing := Canvas {
+        x: 16px; y: 4px; width: 80px; height: 52px;
+        visible <- root.mode != 5;
+        antialiasing <- root.mode != 6;
+    }
+    group := Rectangle {
+        x: 16px; y: 4px; width: 80px; height: 52px;
+        visible <- root.mode == 5;
+        transform <- root.translated ? Transform2D.translation(root.dx, root.dy) : Transform2D.identity();
+        nested := Canvas { width: 80px; height: 52px; }
+    }
+
+    callback exercise() => {
+        let text-x = root.translated ? 0px : root.dx;
+        let text-y = root.translated ? 0px : root.dy;
+        let font = Font { family: "sans-serif", size: 12.5px, weight: 400, italic: false };
+        if root.mode == 5 {
+            nested.set-font(font);
+            nested.set-fill-style(#0000ff);
+            nested.fill-text("Phase", 4px + text-x, 24px + text-y);
+        } else {
+            let ratio = root.mode == 4 ? 0.75 : root.mode == 7 ? 0.71875 : 1.0;
+            if root.mode == 8 {
+                drawing.set-transform(Transform2D.scale(1, 1.0005));
+            } else if root.mode == 9 {
+                drawing.set-transform(Transform2D.matrix(0.75, 0.00025, -0.0004, 0.7504, 0px, 0px));
+            } else {
+                drawing.scale(ratio, ratio);
+            }
+            if root.translated { drawing.translate(root.dx, root.dy); }
+            drawing.set-font(font);
+            drawing.set-fill-style(#0000ff);
+            if root.mode == 2 {
+                let base = Canvas2D.create-linear-gradient(2px + text-x, text-y, 44px + text-x, text-y);
+                drawing.set-fill-paint(Canvas2D.add-color-stop(
+                    Canvas2D.add-color-stop(base, 0, #ff2200), 1, #0011ee));
+            }
+            if root.mode == 3 {
+                let tile = TextureData2D.rgba8(2, 1, [255, 0, 0, 255, 0, 0, 255, 255]);
+                drawing.set-fill-paint(Canvas2D.pixel-pattern-paint(tile, CanvasFillMode::Repeat, text-x, text-y));
+            }
+            if root.mode == 1 {
+                drawing.set-stroke-style(#0000ff);
+                drawing.set-line-width(1.25px);
+                drawing.stroke-text("Phase", 4px + text-x, 24px + text-y);
+            } else {
+                drawing.fill-text("Phase", 4px + text-x, 24px + text-y);
+            }
+        }
+    }
+}
+
+export component CanvasTiledTextProbe inherits Window {
+    width: 128px; height: 80px; background: #ffffff;
+    in property <bool> tiled;
+    in property <bool> threaded;
+    in property <length> phase;
+    in property <int> mode;
+    drawing := Canvas {
+        x: 16px; y: 4px; width: 96px; height: 64px;
+        tile-size <- root.tiled ? 16px : 0px;
+        render-strategy <- root.threaded ? CanvasRenderStrategy::Threaded : CanvasRenderStrategy::Immediate;
+    }
+    callback exercise() => {
+        drawing.set-font(Font { family: "sans-serif", size: 23px, weight: 400, italic: false });
+        drawing.set-text-baseline(CanvasTextBaseline::Alphabetic);
+        drawing.set-fill-style(#0033bb);
+        if root.mode == 3 { drawing.set-opacity(0.6); }
+        if root.mode >= 4 {
+            drawing.set-fill-style(#e7d99c);
+            drawing.fill-rect(0px, 0px, 96px, 64px);
+            drawing.set-fill-style(#0033bb80);
+            drawing.set-blend(root.mode == 4 ? CanvasBlend::Multiply : CanvasBlend::Copy);
+        }
+        if root.mode == 1 {
+            let gradient = Canvas2D.create-linear-gradient(3px, 0px, 75px, 0px);
+            drawing.set-fill-paint(Canvas2D.add-color-stop(
+                Canvas2D.add-color-stop(gradient, 0, #ff4400), 1, #0022ff));
+        }
+        if root.mode == 2 {
+            drawing.set-stroke-style(#0033bb);
+            drawing.set-line-width(1.25px);
+            drawing.stroke-text("MMMMW", 11px + root.phase, 27px);
+        } else {
+            drawing.fill-text("MMMMW", 11px + root.phase, 27px);
+        }
+    }
+}
+
+export component CanvasTextJoinProbe inherits Window {
+    width: 112px; height: 64px; background: #ffffff;
+    in property <int> mode;
+    in property <bool> path-reference;
+    drawing := Canvas { x: 16px; y: 4px; width: 96px; height: 56px; }
+
+    callback exercise() => {
+        let font = Font { family: "sans-serif", size: 23px, weight: 400, italic: false };
+        drawing.set-font(font);
+        drawing.set-text-baseline(CanvasTextBaseline::Alphabetic);
+        drawing.set-stroke-style(#0000ff);
+        drawing.set-line-width(5px);
+        if root.mode == 1 {
+            drawing.set-line-join(CanvasLineJoin::Bevel);
+        } else if root.mode == 2 {
+            drawing.set-line-join(CanvasLineJoin::Round);
+        } else {
+            drawing.set-line-join(CanvasLineJoin::Miter);
+        }
+        if root.mode == 3 { drawing.set-miter-limit(1); }
+        if root.mode >= 4 && root.mode <= 6 {
+            drawing.set-line-dash([Canvas2D.dash-factor(0.9), Canvas2D.dash-factor(1.2)]);
+            drawing.set-line-dash-offset(0.4);
+            if root.mode == 5 {
+                drawing.set-line-cap(CanvasLineCap::Round);
+            } else if root.mode == 6 {
+                drawing.set-line-cap(CanvasLineCap::Square);
+            } else {
+                drawing.set-line-cap(CanvasLineCap::Butt);
+            }
+        }
+        if root.mode == 7 {
+            drawing.set-font-style(CanvasFontStyle::Oblique);
+            drawing.set-line-join(CanvasLineJoin::Round);
+            let base = Canvas2D.create-linear-gradient(8px, 0px, 61px, 0px);
+            drawing.set-stroke-paint(Canvas2D.add-color-stop(
+                Canvas2D.add-color-stop(base, 0, #ee1144), 1, #0044ee));
+        }
+        if root.mode == 8 { drawing.set-text-align(CanvasTextAlign::Right); }
+        if root.mode == 9 {
+            drawing.translate(0.5px, 0.25px);
+            drawing.scale(1.25, 1.25);
+            drawing.set-line-join(CanvasLineJoin::Bevel);
+        }
+        let anchor = root.mode == 8 ? 67px : 10.25px;
+        if root.path-reference {
+            let start = root.mode == 8 ? anchor - CanvasText.width("MM", font) : anchor;
+            drawing.begin-path();
+            drawing.text("MM", start, 35.5px);
+            drawing.stroke();
+        } else {
+            drawing.stroke-text("MM", anchor, 35.5px);
         }
     }
 }

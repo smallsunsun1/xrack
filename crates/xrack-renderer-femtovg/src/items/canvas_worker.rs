@@ -141,21 +141,27 @@ impl Work {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
-        renderer.paint_frame(
-            &window,
-            &layout,
-            &texture,
-            PaintFrame {
-                input: &input,
-                scale: self.scale,
-                theme: self.theme.with_window(Color(0)),
-                transitions: None,
-                indicator_phase: None,
-                cleared_background: None,
-                damage: None,
-                prepared_layout: None,
-            },
-        )?;
+        let origin = [
+            (self.area.x * self.scale).round(),
+            (self.area.y * self.scale).round(),
+        ];
+        renderer.with_canvas_text_offset(origin, |renderer| {
+            renderer.paint_frame(
+                &window,
+                &layout,
+                &texture,
+                PaintFrame {
+                    input: &input,
+                    scale: self.scale,
+                    theme: self.theme.with_window(Color(0)),
+                    transitions: None,
+                    indicator_phase: None,
+                    cleared_background: None,
+                    damage: None,
+                    prepared_layout: None,
+                },
+            )
+        })?;
         // The same device queue will sample the texture in a later UI frame.
         // Its submission is already ordered after this worker's painting.
         Ok(texture)

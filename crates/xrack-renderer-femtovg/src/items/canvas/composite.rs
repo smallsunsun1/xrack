@@ -120,36 +120,38 @@ impl Renderer {
             .global_composite_operation(CompositeOperation::SourceOver);
         let outside = self.canvas.transform().0;
         // The public image replaces the layer's empty backing store.
-        if !self
-            .canvas
-            .begin_layer(&LayerEffects::new().with_opacity(0.0))
-        {
-            self.canvas.end_layer();
-            return Err("Canvas composition exceeds the offscreen layer budget".into());
-        }
-        let inside = self.canvas.transform().0;
-        let size = [self.canvas.width(), self.canvas.height()];
-        let result = render_image(&mut self.canvas, size).and_then(|image| {
-            self.canvas.set_render_target(RenderTarget::Image(image));
-            clear(&mut self.canvas, size);
-            let prior = self.canvas_composite_target.replace(CanvasCompositeTarget {
-                image,
-                scratch: None,
-            });
-            let result = self.paint_canvas_element(node, layout, path, frame, in_layout);
-            let target = std::mem::replace(&mut self.canvas_composite_target, prior);
-            if let Some(scratch) = target.and_then(|target| target.scratch) {
-                for scratch in scratch.images {
-                    self.canvas.delete_image(scratch);
+        let (image, inside, size) = self.with_paint_layer(
+            &LayerEffects::new().with_opacity(0.0),
+            |renderer, captured| {
+                if !captured {
+                    return Err("Canvas composition exceeds the offscreen layer budget".into());
                 }
-            }
-            if result.is_err() {
-                self.canvas.delete_image(image);
-            }
-            result.map(|()| image)
-        });
-        self.canvas.end_layer();
-        let image = result?;
+                let inside = renderer.canvas.transform().0;
+                let size = [renderer.canvas.width(), renderer.canvas.height()];
+                let image = render_image(&mut renderer.canvas, size)?;
+                renderer
+                    .canvas
+                    .set_render_target(RenderTarget::Image(image));
+                clear(&mut renderer.canvas, size);
+                let prior = renderer
+                    .canvas_composite_target
+                    .replace(CanvasCompositeTarget {
+                        image,
+                        scratch: None,
+                    });
+                let result = renderer.paint_canvas_element(node, layout, path, frame, in_layout);
+                let target = std::mem::replace(&mut renderer.canvas_composite_target, prior);
+                if let Some(scratch) = target.and_then(|target| target.scratch) {
+                    for scratch in scratch.images {
+                        renderer.canvas.delete_image(scratch);
+                    }
+                }
+                if result.is_err() {
+                    renderer.canvas.delete_image(image);
+                }
+                result.map(|()| (image, inside, size))
+            },
+        )?;
         let bounds = rect([outside[4] - inside[4], outside[5] - inside[5]], size);
         blit(&mut self.canvas, image, bounds, bounds);
         self.canvas.delete_image(image);
@@ -310,11 +312,13 @@ impl Renderer {
             // Rasterize the primitive against its authored clip. Applying
             // that clip to the final image quad would lose shared-edge
             // coverage. A blurred shadow still needs its unclipped input.
-            let result = if blurred {
-                draw(self)
-            } else {
-                clip.paint(self, draw)
-            };
+            let result = self.with_canvas_text_offset([area.x, area.y], |renderer| {
+                if blurred {
+                    draw(renderer)
+                } else {
+                    clip.paint(renderer, draw)
+                }
+            });
             self.canvas.restore();
             self.canvas.set_render_target(parent_target);
             result

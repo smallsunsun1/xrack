@@ -91,10 +91,18 @@ pub struct ImagePresentation {
     pub modes: [ImageTileMode; 2],
     pub rendering: ImageRendering,
     pub antialiasing: bool,
+    #[doc(hidden)]
+    pub premultiply_alpha: bool,
     fit: ImageFit,
     alignment: [f32; 2],
-    source_window: Option<Rect>,
-    visible_clip: Option<Rect>,
+    source_window: Option<[f64; 4]>,
+    canvas_placement: Option<CanvasImagePlacement>,
+}
+
+#[derive(Clone, Copy)]
+enum CanvasImagePlacement {
+    Clipped(Rect),
+    Rebased { pattern: Rect, visible: Rect },
 }
 
 impl ImagePresentation {
@@ -104,16 +112,19 @@ impl ImagePresentation {
             modes: [ImageTileMode::Stretch; 2],
             rendering: ImageRendering::Smooth,
             antialiasing: true,
+            premultiply_alpha: false,
             fit,
             alignment: [0.5; 2],
             source_window: None,
-            visible_clip: None,
+            canvas_placement: None,
         }
     }
 
     pub fn for_node(node: &Node, size: [u32; 2], in_layout: bool) -> Self {
         let mut presentation = Self::for_whole_node(node, size, in_layout);
         presentation.antialiasing = !node.boolean("__canvas-no-antialias", false);
+        presentation.premultiply_alpha = presentation.rendering == ImageRendering::Smooth
+            && node.boolean("__canvas-image", false);
         if node.properties.contains_key("__canvas-source-x") {
             let [x, y, w, h] = [
                 "__canvas-source-x",
@@ -121,32 +132,26 @@ impl ImagePresentation {
                 "__canvas-source-w",
                 "__canvas-source-h",
             ]
-            .map(|name| node.float(name).unwrap_or(f32::NAN));
-            let source = Rect::new(x, y, w, h);
-            let limit = Rect::new(0.0, 0.0, size[0] as f32, size[1] as f32);
-            let clipped =
-                if [x, y, w, h].iter().all(|value| value.is_finite()) && w > 0.0 && h > 0.0 {
-                    source.intersect(limit)
+            .map(|name| node.number(name).unwrap_or(f64::NAN));
+            let clipped_axis = |start: f64, extent: f64, limit: u32| {
+                let left = start.max(0.0);
+                let right = (start + extent).min(f64::from(limit));
+                if start.is_finite() && extent.is_finite() && right > left {
+                    let first = left.floor() as u32;
+                    (first, right.ceil() as u32 - first)
                 } else {
-                    Rect::default()
-                };
-            presentation.region = if clipped.width > 0.0 && clipped.height > 0.0 {
-                let left = clipped.x.floor();
-                let top = clipped.y.floor();
-                ImageRegion {
-                    x: left as u32,
-                    y: top as u32,
-                    width: ((clipped.x + clipped.width).ceil() - left) as u32,
-                    height: ((clipped.y + clipped.height).ceil() - top) as u32,
-                }
-            } else {
-                ImageRegion {
-                    width: 0,
-                    height: 0,
-                    ..ImageRegion::full(size)
+                    (0, 0)
                 }
             };
-            presentation.source_window = Some(source);
+            let (x0, width) = clipped_axis(x, w, size[0]);
+            let (y0, height) = clipped_axis(y, h, size[1]);
+            presentation.region = ImageRegion {
+                x: x0,
+                y: y0,
+                width,
+                height,
+            };
+            presentation.source_window = Some([x, y, w, h]);
             return presentation;
         }
         presentation.region = ImageRegion::for_node(node, size);
@@ -211,37 +216,105 @@ impl ImagePresentation {
             modes: [ImageTileMode::Stretch; 2],
             rendering,
             antialiasing: true,
+            premultiply_alpha: false,
             fit,
             alignment: [x, y],
             source_window: None,
-            visible_clip: None,
+            canvas_placement: None,
         }
     }
 
     /// Map a subrectangle of the uploaded source to the drawing bounds.
     /// Use hard geometry so adjacent windows cover each pixel exactly once.
     #[doc(hidden)]
-    pub fn with_sampling_window(mut self, size: [u32; 2], [x, y, width, height]: [f32; 4]) -> Self {
+    pub fn with_sampling_window(mut self, size: [u32; 2], window: [f32; 4]) -> Self {
         self.region = ImageRegion::full(size);
-        self.source_window = Some(Rect::new(x, y, width, height));
+        self.source_window = Some(window.map(f64::from));
         self.antialiasing = false;
         self
     }
 
     #[doc(hidden)]
     pub fn with_visible_clip(mut self, bounds: Rect) -> Self {
-        self.visible_clip = Some(bounds);
+        self.canvas_placement = Some(CanvasImagePlacement::Clipped(bounds));
+        self
+    }
+
+    /// Preserve nearest-texel boundaries when only a fraction of one texel
+    /// spans the viewport. Keep the coverage and the sampling map separate.
+    #[doc(hidden)]
+    pub fn with_canvas_sampling(mut self, [x, y, w, h]: [f64; 4], clip: Rect) -> Self {
+        self.canvas_placement = Some(CanvasImagePlacement::Clipped(clip));
+        if self.rendering != ImageRendering::Pixelated
+            || self.fit != ImageFit::Fill
+            || self.modes != [ImageTileMode::Stretch; 2]
+            || self.region.size().contains(&0)
+        {
+            return self;
+        }
+        let region = self.region;
+        let [sx, sy, sw, sh] = self
+            .source_window
+            .unwrap_or_else(|| [region.x, region.y, region.width, region.height].map(f64::from));
+        let horizontal = CanvasImageAxis::new(
+            [x, w],
+            [sx, sw],
+            [region.x, region.width],
+            [clip.x, clip.width],
+        );
+        let vertical = CanvasImageAxis::new(
+            [y, h],
+            [sy, sh],
+            [region.y, region.height],
+            [clip.y, clip.height],
+        );
+        if let (Some(horizontal), Some(vertical)) = (horizontal, vertical)
+            && (horizontal.rebased || vertical.rebased)
+        {
+            self.region = ImageRegion {
+                x: horizontal.first,
+                y: vertical.first,
+                width: horizontal.count,
+                height: vertical.count,
+            };
+            self.canvas_placement = Some(CanvasImagePlacement::Rebased {
+                pattern: Rect::new(
+                    horizontal.origin as f32,
+                    vertical.origin as f32,
+                    horizontal.extent as f32,
+                    vertical.extent as f32,
+                ),
+                visible: Rect::new(
+                    horizontal.visible[0] as f32,
+                    vertical.visible[0] as f32,
+                    horizontal.visible[1] as f32,
+                    vertical.visible[1] as f32,
+                ),
+            });
+        }
         self
     }
 
     #[doc(hidden)]
     pub fn clip_visible(self, visible: Rect) -> Rect {
-        self.visible_clip
-            .map_or(visible, |clip| visible.intersect(clip))
+        match self.canvas_placement {
+            Some(
+                CanvasImagePlacement::Clipped(clip)
+                | CanvasImagePlacement::Rebased { visible: clip, .. },
+            ) => visible.intersect(clip),
+            None => visible,
+        }
     }
 
     pub fn placement(self, bounds: Rect) -> ImagePlacement {
-        if let Some(source) = self.source_window {
+        if let Some(CanvasImagePlacement::Rebased { pattern, visible }) = self.canvas_placement {
+            return ImagePlacement {
+                pattern,
+                visible,
+                repeat: [false; 2],
+            };
+        }
+        if let Some([sx, sy, sw, sh]) = self.source_window {
             if self.region.width == 0 || self.region.height == 0 {
                 return ImagePlacement {
                     pattern: bounds,
@@ -249,26 +322,26 @@ impl ImagePresentation {
                     repeat: [false; 2],
                 };
             }
-            let sx = bounds.width / source.width;
-            let sy = bounds.height / source.height;
-            let map = |rect: Rect| {
+            let region = self.region;
+            let fx = f64::from(bounds.width) / sw;
+            let fy = f64::from(bounds.height) / sh;
+            let map = |x: f64, y: f64, w: f64, h: f64| {
                 Rect::new(
-                    bounds.x + (rect.x - source.x) * sx,
-                    bounds.y + (rect.y - source.y) * sy,
-                    rect.width * sx,
-                    rect.height * sy,
+                    (x - sx).mul_add(fx, f64::from(bounds.x)) as f32,
+                    (y - sy).mul_add(fy, f64::from(bounds.y)) as f32,
+                    (w * fx) as f32,
+                    (h * fy) as f32,
                 )
             };
-            let region = self.region;
-            let pixels = Rect::new(
-                region.x as f32,
-                region.y as f32,
-                region.width as f32,
-                region.height as f32,
-            );
+            let [x, y, w, h] = [region.x, region.y, region.width, region.height].map(f64::from);
+            let (left, top) = (x.max(sx), y.max(sy));
+            let (right, bottom) = ((x + w).min(sx + sw), (y + h).min(sy + sh));
             return ImagePlacement {
-                pattern: map(pixels),
-                visible: self.clip_visible(map(source.intersect(pixels)).intersect(bounds)),
+                pattern: map(x, y, w, h),
+                visible: self.clip_visible(
+                    map(left, top, (right - left).max(0.0), (bottom - top).max(0.0))
+                        .intersect(bounds),
+                ),
                 repeat: [false; 2],
             };
         }
@@ -293,6 +366,67 @@ impl ImagePresentation {
             visible: self.clip_visible(visible),
             repeat,
         }
+    }
+}
+
+struct CanvasImageAxis {
+    first: u32,
+    count: u32,
+    origin: f64,
+    extent: f64,
+    visible: [f64; 2],
+    rebased: bool,
+}
+
+impl CanvasImageAxis {
+    fn new(
+        [position, length]: [f64; 2],
+        [source, source_length]: [f64; 2],
+        [first, count]: [u32; 2],
+        [clip_start, clip_length]: [f32; 2],
+    ) -> Option<Self> {
+        let texel = length / source_length;
+        if !(texel > 0.0 && texel.is_finite()) {
+            return None;
+        }
+        let first_offset = f64::from(first) - source;
+        let origin = first_offset.mul_add(texel, position);
+        let end = (first_offset + f64::from(count)).mul_add(texel, position);
+        let clip_length = f64::from(clip_length);
+        let clip_start = f64::from(clip_start);
+        let left = origin.max(position).max(clip_start);
+        let right = end.min(position + length).min(clip_start + clip_length);
+        if right <= left || !right.is_finite() || !left.is_finite() {
+            return None;
+        }
+        let visible = [left, right - left];
+        let mut axis = Self {
+            first,
+            count,
+            origin,
+            extent: f64::from(count) * texel,
+            visible,
+            rebased: false,
+        };
+        if texel > clip_length * 256.0 {
+            let index = |edge| (((edge - origin) / texel) as u32).min(count - 1);
+            let begin = index(left);
+            let last = index(right);
+            // There is at most one boundary in the viewport. Move the
+            // other boundaries away while preserving this boundary in f64.
+            let spacing = clip_length * 2.0;
+            let anchor = if begin == last {
+                left + visible[1] * 0.5 - spacing * 0.5
+            } else {
+                (first_offset + f64::from(last)).mul_add(texel, position) - spacing
+            };
+            axis.first += begin;
+            axis.count = last - begin + 1;
+            axis.origin = anchor;
+            axis.extent = spacing * f64::from(axis.count);
+            axis.rebased = true;
+        }
+        Some(axis)
     }
 }
 

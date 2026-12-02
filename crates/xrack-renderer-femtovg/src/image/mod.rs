@@ -38,6 +38,188 @@ struct CanvasBitmapPlacement {
     antialiasing: bool,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct CanvasPattern {
+    pub(crate) origin: [f64; 2],
+    pub(crate) unit: f64,
+    pub(crate) repeat: [bool; 2],
+    pub(crate) nearest: bool,
+}
+
+impl CanvasPattern {
+    pub(crate) fn align_repeats(&mut self, size: [u32; 2], view: Rect) {
+        let starts = [view.x, view.y].map(f64::from);
+        for (axis, origin) in self.origin.iter_mut().enumerate() {
+            let period = f64::from(size[axis]) * self.unit;
+            let start = starts[axis];
+            if self.repeat[axis]
+                && period.is_finite()
+                && period > 0.0
+                && (*origin - start).abs() > period * 8.0
+            {
+                let phase =
+                    (start.rem_euclid(period) - origin.rem_euclid(period)).rem_euclid(period);
+                *origin = start - phase;
+            }
+        }
+    }
+
+    pub(crate) fn clip(self, size: [u32; 2], bounds: Rect) -> Rect {
+        let starts = [bounds.x, bounds.y].map(f64::from);
+        let lengths = [bounds.width, bounds.height].map(f64::from);
+        let [[left, width], [top, height]] = [0, 1].map(|axis| {
+            if self.repeat[axis] {
+                return [starts[axis], lengths[axis]];
+            }
+            let start = self.origin[axis];
+            let end = f64::from(size[axis]).mul_add(self.unit, start);
+            let left = start.max(starts[axis]);
+            let right = end.min(starts[axis] + lengths[axis]);
+            [left, (right - left).max(0.0)]
+        });
+        Rect::new(left as f32, top as f32, width as f32, height as f32)
+    }
+
+    pub(crate) fn magnified(self, view: Rect) -> [bool; 2] {
+        [view.width, view.height]
+            .map(|span| self.nearest && span > 0.0 && self.unit > f64::from(span) * 256.0)
+    }
+
+    pub(crate) fn device_sampling(self, transform: femtovg::Transform2D) -> Option<DevicePattern> {
+        let [a, b, c, d, x, y] = transform.0.map(f64::from);
+        let determinant = a * d - b * c;
+        if !determinant.is_finite() || determinant == 0.0 {
+            return None;
+        }
+        let inverse = [d, -c, -b, a].map(|value| value / determinant / self.unit);
+        if !inverse.into_iter().all(f64::is_finite)
+            || determinant.abs() >= 1e-6 && inverse.into_iter().all(|value| value.abs() <= 256.0)
+        {
+            return None;
+        }
+        let [a, b, c, d] = inverse;
+        Some(DevicePattern {
+            rows: [[a, b], [c, d]],
+            translation: [x, y],
+            origin: self.origin.map(|coordinate| coordinate / self.unit),
+            repeat: self.repeat,
+            nearest: self.nearest,
+        })
+    }
+}
+
+pub(crate) struct DevicePattern {
+    rows: [[f64; 2]; 2],
+    translation: [f64; 2],
+    origin: [f64; 2],
+    repeat: [bool; 2],
+    nearest: bool,
+}
+
+impl DevicePattern {
+    fn source_at(&self, [x, y]: [f64; 2], size: [u32; 2]) -> [f64; 2] {
+        let x = x - self.translation[0];
+        let y = y - self.translation[1];
+        [0, 1].map(|axis| {
+            let [a, b] = self.rows[axis];
+            let origin = self.origin[axis];
+            if self.repeat[axis] {
+                let period = f64::from(size[axis]);
+                // Keep the fractional repeat phase when the linear terms
+                // span many periods, before adding the authored offset.
+                ((a * x).rem_euclid(period) + (b * y).rem_euclid(period)
+                    - origin.rem_euclid(period))
+                .rem_euclid(period)
+            } else {
+                a.mul_add(x, b.mul_add(y, -origin))
+            }
+        })
+    }
+}
+
+struct CanvasPatternAxis {
+    first: f64,
+    count: f64,
+    position: f64,
+    extent: f64,
+    repeat: bool,
+    magnified: bool,
+}
+
+impl CanvasPatternAxis {
+    fn window(
+        pattern: CanvasPattern,
+        axis: usize,
+        count: u32,
+        view: [f64; 2],
+        magnified: bool,
+        texture_limit: u32,
+    ) -> Self {
+        let [left, width] = view;
+        let origin = pattern.origin[axis];
+        let unit = pattern.unit;
+        let repeat = pattern.repeat[axis];
+        let source_count = f64::from(count);
+        let first = (left - origin) / unit;
+        let last = (left + width - origin) / unit;
+        if magnified {
+            let sample = |position: f64| {
+                let index = position.floor();
+                if repeat {
+                    index
+                } else {
+                    index.clamp(0.0, source_count - 1.0)
+                }
+            };
+            let first = sample(first);
+            let last = sample(last);
+            let count = last - first + 1.0;
+            let spacing = width * 2.0;
+            // The sample window contains at most one boundary. Reposition
+            // the two texels around it before rounding into the GPU paint.
+            let position = if count == 1.0 {
+                left + width * 0.5 - spacing * 0.5
+            } else {
+                last.mul_add(unit, origin) - spacing
+            };
+            return Self {
+                first,
+                count,
+                position,
+                extent: spacing * count,
+                repeat: false,
+                magnified: true,
+            };
+        }
+        let (first, last) = if repeat {
+            (first, last)
+        } else {
+            (first.max(0.0), last.min(source_count))
+        };
+        // Preserve neighboring texels for filtering the visible window.
+        let first = first.floor() - 1.0;
+        let window_count = last.ceil() + 1.0 - first;
+        if count <= texture_limit && source_count <= window_count {
+            return Self {
+                first: 0.0,
+                count: source_count,
+                position: origin,
+                extent: source_count * unit,
+                repeat,
+                magnified: false,
+            };
+        }
+        Self {
+            first,
+            count: window_count,
+            position: first.mul_add(unit, origin),
+            extent: window_count * unit,
+            repeat: false,
+            magnified: false,
+        }
+    }
+}
+
 pub(super) fn has_sampling_window(value: &Value) -> bool {
     match value {
         Value::Image(Image::Loaded(image)) => image.sampling_region().is_some(),
@@ -276,6 +458,7 @@ struct Key {
     region: Option<[u32; 4]>,
     repeat: [bool; 2],
     nearest: bool,
+    premultiply_alpha: bool,
     alpha_mask: bool,
     keep_recent: bool,
 }
@@ -295,7 +478,7 @@ fn batch_source(
     else {
         return None;
     };
-    if format == ImageFormat::Svg {
+    if format == ImageFormat::Svg || presentation.premultiply_alpha {
         return None;
     }
     let placement = presentation.placement(bounds);
@@ -317,6 +500,7 @@ fn batch_source(
         region: None,
         repeat: [false; 2],
         nearest: presentation.rendering == ImageRendering::Pixelated,
+        premultiply_alpha: false,
         alpha_mask: false,
         keep_recent: image.keeps_recent_texture(),
     };
@@ -859,6 +1043,7 @@ impl Images {
             region: if is_bitmap { region } else { None },
             repeat: placement.repeat,
             nearest,
+            premultiply_alpha: presentation.premultiply_alpha,
             alpha_mask: colorize.uses_alpha(),
             keep_recent: image.keeps_recent_texture()
                 && !colorize.uses_alpha()
@@ -1261,13 +1446,24 @@ impl Images {
                     region.width as usize,
                     region.height as usize,
                 );
+                // Hardware linear filtering interpolates stored channels.
+                // Associate RGB with alpha before filtering, including
+                // colors carried by completely transparent source texels.
+                let associate = !flags.intersects(ImageFlags::NEAREST | ImageFlags::PREMULTIPLIED);
                 let packed;
-                let clipped = if clipped.stride() == clipped.width() {
+                let clipped = if associate && clipped.pixels().any(|pixel| pixel.a != 255) {
+                    packed = clipped.pixels().map(premultiply_rgba8).collect::<Vec<_>>();
+                    imgref::Img::new(packed.as_slice(), clipped.width(), clipped.height())
+                } else if clipped.stride() == clipped.width() {
                     clipped
                 } else {
                     packed = clipped.pixels().collect::<Vec<_>>();
                     imgref::Img::new(packed.as_slice(), clipped.width(), clipped.height())
                 };
+                let mut flags = flags;
+                if associate {
+                    flags.insert(ImageFlags::PREMULTIPLIED);
+                }
                 let image = canvas
                     .create_image(clipped, flags)
                     .map_err(|error| error.to_string())?;
@@ -1411,19 +1607,24 @@ impl Images {
         Ok(())
     }
 
-    /// A source that exceeds one GPU texture only needs the pattern visible
-    /// to this draw. Keep its logical origin so clipping and all paint passes
-    /// still use the same coordinate system.
+    /// Prepare the source texels needed by the active viewport. This handles
+    /// both oversized bitmaps and nearest sampling at extreme magnification.
     pub(crate) fn canvas_pattern_window(
         &mut self,
         canvas: &mut Canvas<WGPURenderer>,
         pixels: Arc<xrack_runtime::scene3d::MeshImage>,
-        origin: [f32; 2],
-        unit: f64,
-        repeat: [bool; 2],
-        nearest: bool,
+        pattern: CanvasPattern,
+        view: Rect,
+        limit: u32,
     ) -> Result<Option<Paint>, String> {
-        if repeat == [true; 2] {
+        let CanvasPattern {
+            origin,
+            unit,
+            repeat,
+            nearest,
+        } = pattern;
+        let magnified = pattern.magnified(view);
+        if repeat == [true; 2] && !magnified.contains(&true) {
             let source = Arc::downgrade(&pixels);
             if !self
                 .canvas_pattern_tile
@@ -1447,8 +1648,8 @@ impl Images {
                     self.canvas_bitmap_texture(canvas, tile, ImageRegion::full(size), flags)?;
                 return Ok(Some(Paint::image(
                     texture,
-                    origin[0],
-                    origin[1],
+                    origin[0] as f32,
+                    origin[1] as f32,
                     (f64::from(size[0]) * unit) as f32,
                     (f64::from(size[1]) * unit) as f32,
                     0.0,
@@ -1456,47 +1657,47 @@ impl Images {
                 )));
             }
         }
-        let target = Rect::new(0.0, 0.0, canvas.width() as f32, canvas.height() as f32);
-        let bounds = canvas_source_bounds(canvas, target);
-        let start = [bounds.x, bounds.y];
-        let end = [bounds.x + bounds.width, bounds.y + bounds.height];
-        if bounds.width <= 0.0 || bounds.height <= 0.0 {
+        let size = pixels.size();
+        let view = pattern.clip(size, view);
+        if view.width <= 0.0 || view.height <= 0.0 {
             return Ok(None);
         }
-        let source = pixels.size();
-        let ranges = [0, 1].map(|axis| {
-            let origin = f64::from(origin[axis]);
-            let first = (f64::from(start[axis]) - origin) / unit;
-            let last = (f64::from(end[axis]) - origin) / unit;
-            let extent = f64::from(source[axis]);
-            let (first, last) = if repeat[axis] {
-                (first, last)
-            } else {
-                (first.max(0.0), last.min(extent))
-            };
-            // Keep neighboring texels outside the window available for filtering.
-            (first.floor() - 1.0, last.ceil() + 1.0)
+        let views = [[view.x, view.width], [view.y, view.height]];
+        let axes = [0, 1].map(|axis| {
+            CanvasPatternAxis::window(
+                pattern,
+                axis,
+                size[axis],
+                views[axis].map(f64::from),
+                magnified[axis],
+                limit,
+            )
         });
-        let span = ranges.map(|(start, end)| end - start);
-        if span.iter().any(|&span| !span.is_finite() || span <= 2.0) {
+        let span = axes.each_ref().map(|axis| axis.count);
+        if span.iter().any(|&span| !span.is_finite() || span < 1.0) {
             return Ok(None);
         }
-        let limit = femtovg::renderer::Renderer::max_texture_size(canvas.renderer()) as f64;
+        let limit = f64::from(limit);
         let scale = 1.0_f64
             .min(limit / span[0])
             .min(limit / span[1])
             .min((crate::MAX_RENDER_PIXELS as f64 / (span[0] * span[1])).sqrt());
-        let size = span.map(|side| (side * scale).floor().max(1.0) as u32);
-        let inverse = femtovg::Transform2D([
-            (span[0] / f64::from(size[0])) as f32,
-            0.0,
-            0.0,
-            (span[1] / f64::from(size[1])) as f32,
-            ranges[0].0 as f32,
-            ranges[1].0 as f32,
-        ]);
-        let Some(sampled) = sample_canvas_pattern(&pixels, inverse, [0, 0], size, repeat, nearest)
-        else {
+        let size = axes.each_ref().map(|axis| {
+            let count = if axis.magnified {
+                axis.count
+            } else {
+                axis.count * scale
+            };
+            count.floor().max(1.0) as u32
+        });
+        let map = |pixel: [u32; 2]| {
+            [0, 1].map(|index| {
+                let axis = &axes[index];
+                (f64::from(pixel[index]) + 0.5)
+                    .mul_add(axis.count / f64::from(size[index]), axis.first)
+            })
+        };
+        let Some(sampled) = sample_canvas_pattern(&pixels, size, repeat, nearest, map) else {
             return Err("cannot allocate Canvas pattern window".into());
         };
         let sampled = sampled
@@ -1513,18 +1714,65 @@ impl Images {
         };
         let mut flags = ImageFlags::empty();
         flags.set(ImageFlags::NEAREST, nearest);
+        flags.set(ImageFlags::PREMULTIPLIED, !nearest);
+        flags.set(ImageFlags::REPEAT_X, axes[0].repeat);
+        flags.set(ImageFlags::REPEAT_Y, axes[1].repeat);
         let texture = self.canvas_bitmap_texture(canvas, image, ImageRegion::full(size), flags)?;
-        let [x, y] =
-            [0, 1].map(|axis| ranges[axis].0.mul_add(unit, f64::from(origin[axis])) as f32);
         Ok(Some(Paint::image(
             texture,
-            x,
-            y,
-            (span[0] * unit) as f32,
-            (span[1] * unit) as f32,
+            axes[0].position as f32,
+            axes[1].position as f32,
+            axes[0].extent as f32,
+            axes[1].extent as f32,
             0.0,
             1.0,
         )))
+    }
+
+    pub(crate) fn device_pattern_paint(
+        &mut self,
+        canvas: &mut Canvas<WGPURenderer>,
+        pixels: &xrack_runtime::scene3d::MeshImage,
+        pattern: &DevicePattern,
+        bounds: Rect,
+        limit: u32,
+    ) -> Result<Option<(Paint, ImageId)>, String> {
+        let [left, top] = [bounds.x.floor(), bounds.y.floor()];
+        let width = ((bounds.x + bounds.width).ceil() - left) as u32;
+        let height = ((bounds.y + bounds.height).ceil() - top) as u32;
+        let size = [width, height];
+        if size.contains(&0) {
+            return Ok(None);
+        }
+        if width.max(height) > limit
+            || u64::from(width) * u64::from(height) > crate::MAX_RENDER_PIXELS
+        {
+            return Err("Canvas pattern exceeds the device raster budget".into());
+        }
+        let source_size = pixels.size();
+        let map = |[x, y]: [u32; 2]| {
+            pattern.source_at(
+                [
+                    f64::from(left) + f64::from(x) + 0.5,
+                    f64::from(top) + f64::from(y) + 0.5,
+                ],
+                source_size,
+            )
+        };
+        let rgba = sample_canvas_pattern(pixels, size, pattern.repeat, pattern.nearest, map)
+            .ok_or("cannot allocate Canvas device pattern")?;
+        // The proxy already contains the chosen samples, regardless of
+        // which filter was used to read the original source.
+        let mut flags = ImageFlags::NEAREST;
+        flags.set(ImageFlags::PREMULTIPLIED, !pattern.nearest);
+        let texture = canvas
+            .create_image(
+                imgref::Img::new(rgba.as_slice(), width as usize, height as usize),
+                flags,
+            )
+            .map_err(|error| error.to_string())?;
+        let paint = Paint::image(texture, left, top, width as f32, height as f32, 0.0, 1.0);
+        Ok(Some((paint, texture)))
     }
 
     pub(crate) fn canvas_pattern(
@@ -1556,6 +1804,7 @@ impl Images {
             region: None,
             repeat,
             nearest,
+            premultiply_alpha: !nearest,
             alpha_mask: false,
             keep_recent: false,
         };
@@ -1607,9 +1856,11 @@ impl Images {
                 }
                 let size = [pixels.width() as u32, pixels.height() as u32];
                 let mut flags = key.sampling();
+                let associate =
+                    !key.alpha_mask && format != ImageFormat::Svg && key.premultiply_alpha;
                 flags.set(
                     ImageFlags::PREMULTIPLIED,
-                    !key.alpha_mask && format == ImageFormat::Svg,
+                    associate || !key.alpha_mask && format == ImageFormat::Svg,
                 );
                 let alpha;
                 let packed;
@@ -1625,7 +1876,11 @@ impl Images {
                         pixels.height(),
                     ))
                 } else {
-                    if pixels.stride() != pixels.width() {
+                    if associate && pixels.pixels().any(|pixel| pixel.a != 255) {
+                        packed = pixels.pixels().map(premultiply_rgba8).collect::<Vec<_>>();
+                        pixels =
+                            imgref::Img::new(packed.as_slice(), pixels.width(), pixels.height());
+                    } else if pixels.stride() != pixels.width() {
                         // WGPU's upload reads tightly packed rows.
                         packed = pixels.pixels().collect::<Vec<_>>();
                         pixels =
@@ -1712,21 +1967,19 @@ fn exact_repeating_tile(
 
 fn sample_canvas_pattern(
     pixels: &xrack_runtime::scene3d::MeshImage,
-    inverse: femtovg::Transform2D,
-    start: [u32; 2],
     size: [u32; 2],
     repeat: [bool; 2],
     nearest: bool,
+    map: impl Fn([u32; 2]) -> [f64; 2],
 ) -> Option<Vec<RGBA8>> {
     let [width, height] = pixels.size();
     let rgba = pixels.rgba().as_rgba();
-    let coord = |value: f32, extent: u32, repeat: bool| {
-        let value = value as i64;
-        let extent = i64::from(extent);
+    let coord = |value: f64, extent: u32, repeat: bool| {
+        let extent = f64::from(extent);
         if repeat {
             value.rem_euclid(extent) as usize
         } else {
-            value.clamp(0, extent - 1) as usize
+            value.clamp(0.0, extent - 1.0) as usize
         }
     };
     let sample = |x, y| {
@@ -1734,25 +1987,15 @@ fn sample_canvas_pattern(
         let y = coord(y, height, repeat[1]);
         rgba[y * width as usize + x]
     };
-    let nearest_texel = |position: f32| {
-        let integral = position.round();
-        // Use the image shader's texel-boundary tie rule.
-        let tolerance = (position.abs().max(1.0) * (4.0 * f32::EPSILON)).min(0.03125);
-        if (position - integral).abs() <= tolerance {
-            integral
-        } else {
-            position.floor()
-        }
-    };
     let mut output = Vec::new();
     output
         .try_reserve_exact(size[0] as usize * size[1] as usize)
         .ok()?;
-    for y in start[1]..start[1] + size[1] {
-        for x in start[0]..start[0] + size[0] {
-            let (x, y) = inverse.transform_point(x as f32 + 0.5, y as f32 + 0.5);
+    for y in 0..size[1] {
+        for x in 0..size[0] {
+            let [x, y] = map([x, y]);
             if nearest {
-                output.push(sample(nearest_texel(x), nearest_texel(y)));
+                output.push(sample(x.floor(), y.floor()));
             } else {
                 let (x, y) = (x - 0.5, y - 0.5);
                 let (left, top) = (x.floor(), y.floor());
@@ -1761,10 +2004,11 @@ fn sample_canvas_pattern(
                     sample(left + 1.0, top),
                     sample(left, top + 1.0),
                     sample(left + 1.0, top + 1.0),
-                ];
+                ]
+                .map(premultiply_rgba8);
                 let mix = |a: u8, b: u8, c: u8, d: u8| {
-                    let upper = f32::from(a) + (f32::from(b) - f32::from(a)) * (x - left);
-                    let lower = f32::from(c) + (f32::from(d) - f32::from(c)) * (x - left);
+                    let upper = f64::from(a) + (f64::from(b) - f64::from(a)) * (x - left);
+                    let lower = f64::from(c) + (f64::from(d) - f64::from(c)) * (x - left);
                     (upper + (lower - upper) * (y - top)).round() as u8
                 };
                 output.push(RGBA8::new(
@@ -1777,6 +2021,17 @@ fn sample_canvas_pattern(
         }
     }
     Some(output)
+}
+
+fn premultiply_rgba8(pixel: RGBA8) -> RGBA8 {
+    let alpha = u16::from(pixel.a);
+    let channel = |value| ((u16::from(value) * alpha + 127) / 255) as u8;
+    RGBA8::new(
+        channel(pixel.r),
+        channel(pixel.g),
+        channel(pixel.b),
+        pixel.a,
+    )
 }
 
 pub(crate) fn canvas_source_bounds(canvas: &Canvas<WGPURenderer>, target: Rect) -> Rect {

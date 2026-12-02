@@ -519,10 +519,12 @@ export component Canvas inherits Rectangle {
     private property <[CanvasDash]> stroke-dashes: [];
     private property <bool> valid-dash: true;
     private property <CanvasPaint> no-paint;
-    private property <CanvasCommand> styled-command <- Canvas2D.with-shadow(
-        Canvas2D.rectangle(0px, 0px, 0px, 0px, #00000000),
-        root.drawing-style.shadow-color, root.drawing-style.shadow-blur,
-        root.drawing-style.shadow-x, root.drawing-style.shadow-y);
+    private property <CanvasCommand> styled-command <- CanvasCommand {
+        sampling: root.drawing-style.image-sampling,
+        shadow-color: root.drawing-style.shadow-color, shadow-blur: root.drawing-style.shadow-blur,
+        shadow-x: root.drawing-style.shadow-x, shadow-y: root.drawing-style.shadow-y,
+        ..Canvas2D.rectangle(0px, 0px, 0px, 0px, #00000000)
+    };
     private property <CanvasCommand> styled-fill <- CanvasCommand {
         fill: root.drawing-style.fill.brush,
         fill-paint: root.drawing-style.fill.mode == CanvasFillMode::Brush ? root.no-paint : root.drawing-style.fill,

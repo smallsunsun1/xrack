@@ -1294,7 +1294,7 @@ impl CanvasCommandData {
             } else {
                 largest_axis
             }
-        } else if has_gradient && !has_pattern && 0.0 < determinant && determinant < 1e-6 {
+        } else if (has_gradient || has_pattern) && 0.0 < determinant && determinant < 1e-6 {
             determinant.sqrt()
         } else {
             1.0
@@ -1392,26 +1392,94 @@ impl CanvasCommandData {
         if native_rectangle {
             self.stroke_width = Length(0.0);
         }
-        if unit != 1.0 {
-            self.stroke_width.0 *= unit;
-            self.dash_offset.0 *= unit;
-            if self.dash_lengths.is_empty() {
-                self.dash_lengths = self
-                    .dashes
-                    .snapshot()
-                    .into_iter()
-                    .map(|value| (value as f64 * unit) as f32)
-                    .collect();
-            } else {
-                for dash in &mut self.dash_lengths {
-                    *dash = (f64::from(*dash) * unit) as f32;
-                }
-            }
-        }
+        self.scale_stroke(unit);
         Some(CanvasPathSpace {
             paint: paint_space,
             rectangle_brush: native_rectangle.then_some([x, y, w, h]),
             inset_border,
+        })
+    }
+
+    fn scale_stroke(&mut self, unit: f64) {
+        if unit == 1.0 {
+            return;
+        }
+        self.stroke_width.0 *= unit;
+        self.dash_offset.0 *= unit;
+        if self.dash_lengths.is_empty() {
+            self.dash_lengths = self
+                .dashes
+                .snapshot()
+                .into_iter()
+                .map(|value| (value as f64 * unit) as f32)
+                .collect();
+        } else {
+            for dash in &mut self.dash_lengths {
+                *dash = (f64::from(*dash) * unit) as f32;
+            }
+        }
+    }
+
+    fn stabilize_text_space(&mut self) -> Option<CanvasPathSpace> {
+        if self.shape != 4 {
+            return None;
+        }
+        let [a, b, c, d, tx, ty] = self.transform.coefficients();
+        let unit = canvas_raster_unit([a, b, c, d]);
+        let far_anchor = self
+            .x
+            .0
+            .abs()
+            .max(self.y.0.abs())
+            .max(tx.abs())
+            .max(ty.abs())
+            > 1_000_000.0;
+        if unit == 1.0 && !far_anchor {
+            return None;
+        }
+        // Keep the paint in the same authored space while moving a large
+        // anchor and the font geometry into usable local coordinates.
+        let origin = if far_anchor {
+            crate::Point2D::new(self.x, self.y)
+        } else {
+            crate::Point2D::default()
+        };
+        let mapped = self.transform.map_point(origin);
+        let transform = Transform2D::from_coefficients([
+            a / unit,
+            b / unit,
+            c / unit,
+            d / unit,
+            mapped.x.0,
+            mapped.y.0,
+        ]);
+        let x = (self.x.0 - origin.x.0) * unit;
+        let y = (self.y.0 - origin.y.0) * unit;
+        let font_size = canvas_font_size(self.font_size.0) * unit;
+        if !transform
+            .coefficients()
+            .into_iter()
+            .chain([x, y, font_size])
+            .all(|value| (value as f32).is_finite())
+        {
+            return None;
+        }
+        self.x = Length(x);
+        self.y = Length(y);
+        self.font_size = Length(font_size);
+        self.scale_stroke(unit);
+        self.transform = transform;
+        Some(CanvasPathSpace {
+            paint: Transform2D::from_coefficients([
+                unit,
+                0.0,
+                0.0,
+                unit,
+                -origin.x.0 * unit,
+                -origin.y.0 * unit,
+            ]),
+            rectangle_brush: None,
+            inset_border: None,
         })
     }
 
@@ -1424,16 +1492,7 @@ impl CanvasCommandData {
             return None;
         }
         let [a, b, c, d, tx, ty] = self.transform.coefficients();
-        let determinant = (a * d - b * c).abs();
-        let largest_axis = a.abs().max(b.abs()).max(c.abs()).max(d.abs());
-        // Keep the normalized paint matrix invertible for texture sampling.
-        let unit = if largest_axis > 1024.0 {
-            largest_axis.min(determinant.sqrt() * 256.0).max(1.0)
-        } else if 0.0 < determinant && determinant < 1e-6 {
-            determinant.sqrt()
-        } else {
-            1.0
-        };
+        let unit = canvas_raster_unit([a, b, c, d]);
         if unit == 1.0
             && tx.abs().max(ty.abs()) < 1_000_000.0
             && [x, y, w, h, x + w, y + h]
@@ -1487,7 +1546,9 @@ impl CanvasCommandData {
         no_antialias: bool,
     ) -> Node {
         let image_rect = self.stabilize_image_space(width, height);
-        let paint_space = self.stabilize_path_space(no_antialias);
+        let paint_space = self
+            .stabilize_path_space(no_antialias)
+            .or_else(|| self.stabilize_text_space());
         let clip = self.clip;
         let transform = self.transform;
         let opacity = if self.opacity.is_finite() {
@@ -1597,65 +1658,43 @@ impl CanvasCommandData {
                 node
             }
             4 => {
+                let font_size = canvas_font_size(self.font_size.0);
                 let outlined = self.stroke_width.0 > 0.0
                     && (self.text_outline_color.0 & 0xff != 0 || self.stroke_paint.is_some());
-                let anchored = no_antialias
-                    || self.font_small_caps
-                    || self.font_italic
-                    || self.font_oblique
-                    || self.text.contains('\t')
-                    || self.font_family.contains(',')
-                    || self.font_family.trim_start().starts_with(['\'', '"'])
-                    || self.text_align != 0
-                    || self.text_baseline != 0
-                    || outlined
-                    || self.fill_paint.is_some();
-                let mut node = Node::new(
-                    if anchored {
-                        ItemKind::Rectangle
-                    } else {
-                        ItemKind::Text
-                    },
-                    None,
-                );
-                if anchored {
-                    size(&mut node, 0.0, 0.0, width, height);
-                    node.properties.insert("__canvas-effect", true.into());
-                    node.properties.insert("__canvas-text", true.into());
-                    if self.font_small_caps {
-                        node.properties
-                            .insert("__canvas-text-small-caps", true.into());
-                    }
-                    if self.font_oblique {
-                        node.properties.insert("__canvas-text-oblique", true.into());
-                    }
-                    node.properties.insert("__canvas-text-x", self.x.into());
-                    node.properties.insert("__canvas-text-y", self.y.into());
+                let mut node = Node::new(ItemKind::Rectangle, None);
+                size(&mut node, 0.0, 0.0, width, height);
+                node.properties.insert("__canvas-effect", true.into());
+                node.properties.insert("__canvas-text", true.into());
+                if self.font_small_caps {
                     node.properties
-                        .insert("__canvas-text-align", (self.text_align as i64).into());
-                    node.properties
-                        .insert("__canvas-text-baseline", (self.text_baseline as i64).into());
-                    if outlined {
-                        self.apply_stroke_style(&mut node);
-                        node.properties
-                            .insert("__canvas-text-outline", self.text_outline_color.into());
-                        node.properties
-                            .insert("__canvas-text-outline-width", self.stroke_width.into());
-                    }
-                    if let Some(fill) = self.fill_paint {
-                        node.properties
-                            .insert("__canvas-fill-paint", Value::CanvasPaint(fill));
-                    }
-                    if let Some(stroke) = self.stroke_paint.filter(|_| outlined) {
-                        node.properties
-                            .insert("__canvas-stroke-paint", Value::CanvasPaint(stroke));
-                    }
-                    node.properties
-                        .insert("image-rendering", self.sampling.into());
-                } else {
-                    node.properties.insert("x", self.x.into());
-                    node.properties.insert("y", self.y.into());
+                        .insert("__canvas-text-small-caps", true.into());
                 }
+                if self.font_oblique {
+                    node.properties.insert("__canvas-text-oblique", true.into());
+                }
+                node.properties.insert("__canvas-text-x", self.x.into());
+                node.properties.insert("__canvas-text-y", self.y.into());
+                node.properties
+                    .insert("__canvas-text-align", (self.text_align as i64).into());
+                node.properties
+                    .insert("__canvas-text-baseline", (self.text_baseline as i64).into());
+                if outlined {
+                    self.apply_stroke_style(&mut node);
+                    node.properties
+                        .insert("__canvas-text-outline", self.text_outline_color.into());
+                    node.properties
+                        .insert("__canvas-text-outline-width", self.stroke_width.into());
+                }
+                if let Some(paint) = self.fill_paint {
+                    node.properties
+                        .insert("__canvas-fill-paint", Value::CanvasPaint(paint));
+                }
+                if let Some(stroke) = self.stroke_paint.filter(|_| outlined) {
+                    node.properties
+                        .insert("__canvas-stroke-paint", Value::CanvasPaint(stroke));
+                }
+                node.properties
+                    .insert("image-rendering", self.sampling.into());
                 let text = match canvas_text_single_line(&self.text) {
                     Cow::Borrowed(_) => self.text,
                     Cow::Owned(text) => text,
@@ -1663,7 +1702,7 @@ impl CanvasCommandData {
                 node.properties.insert("text", text.into());
                 node.properties.insert("color", self.text_color.into());
                 node.properties
-                    .insert("font-size", Length(self.font_size.0.max(1.0)).into());
+                    .insert("font-size", Length(font_size).into());
                 if self.font_italic || self.font_weight > 0 || !self.font_family.is_empty() {
                     node.properties
                         .insert("font-italic", self.font_italic.into());
@@ -1681,6 +1720,7 @@ impl CanvasCommandData {
             5 | 7 => {
                 let mut node = Node::new(ItemKind::Image, None);
                 size(&mut node, x, y, w.max(0.0), h.max(0.0));
+                node.properties.insert("__canvas-image", true.into());
                 let bitmap = if self.shape == 7 {
                     Some(self.pixel_data)
                 } else {
@@ -1876,6 +1916,27 @@ impl CanvasPaintData {
             })
             .collect();
         self.pixels = crate::TextureData2D::from_rgba8(8, 8, bytes);
+    }
+}
+
+fn canvas_font_size(size: f64) -> f64 {
+    if size > 0.0 && size.is_finite() {
+        size
+    } else {
+        1.0
+    }
+}
+
+fn canvas_raster_unit([a, b, c, d]: [f64; 4]) -> f64 {
+    let determinant = (a * d - b * c).abs();
+    let axis = a.abs().max(b.abs()).max(c.abs()).max(d.abs());
+    // Keep the normalized transform invertible for raster paint.
+    if axis > 1024.0 {
+        axis.min(determinant.sqrt() * 256.0).max(1.0)
+    } else if 0.0 < determinant && determinant < 1e-6 {
+        determinant.sqrt()
+    } else {
+        1.0
     }
 }
 

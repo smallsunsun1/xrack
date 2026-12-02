@@ -4886,16 +4886,18 @@ impl Renderer {
         draw: impl FnOnce(&mut Self) -> Result<(), String>,
     ) -> Result<Option<()>, String> {
         let (width, height) = (texture.width(), texture.height());
+        let origin = [(bounds.x * scale).round(), (bounds.y * scale).round()];
         self.with_capture_canvas(|renderer| {
             renderer.canvas.set_size(width, height, scale);
             renderer.canvas.reset();
             renderer
                 .canvas
                 .clear_rect(0, 0, width, height, Color::rgba(0, 0, 0, 0));
-            renderer.canvas.scale(scale, scale);
-            renderer.canvas.translate(-bounds.x, -bounds.y);
+            renderer.canvas.set_transform(&femtovg::Transform2D([
+                scale, 0.0, 0.0, scale, -origin[0], -origin[1],
+            ]));
             renderer.images.begin_frame();
-            let result = draw(renderer);
+            let result = renderer.with_canvas_text_offset(origin, draw);
             renderer.submit_canvas(texture);
             renderer.images.end_frame(&mut renderer.canvas);
             result
