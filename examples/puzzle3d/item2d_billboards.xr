@@ -1,0 +1,90 @@
+struct PanelCapture { name: string, camera: string, enabled: bool, background: color }
+
+component RadioLabel inherits SceneView3D {
+    in property <bool> face-camera;
+    callback activated();
+    label-card := Item2D {
+        width: 80px; height: 38px; units-per-pixel: 0.03;
+        position: Point3D.new(-1.25, 0.25, 0);
+        orientation: Quaternion3D.from-euler(Vector3D.new(0, 90, 0));
+        billboard-mode <- root.face-camera ? "screen-aligned" : "none";
+        panel-origin: Point2D.new(40px, 19px);
+        Rectangle {
+            width: 80px; height: 38px; background: #257fdf;
+            select := Button {
+                x: 8px; y: 6px; width: 64px; height: 26px;
+                text: "Radio";
+                clicked => { root.activated(); }
+            }
+        }
+    }
+}
+
+export component Item2DBillboardsDemo inherits Window {
+    title: "XRack · Camera-facing panels";
+    width: 300px; height: 202px;
+    background: #172332;
+    in-out property <bool> billboard: true;
+    in-out property <bool> oblique: false;
+    in-out property <bool> capture: false;
+    out property <int> radio-presses: 0;
+    out property <int> route-presses: 0;
+
+    radio := Loader3D {
+        RadioLabel {
+            face-camera <- root.billboard;
+            activated => { root.radio-presses += 1; }
+        }
+    }
+    view := SceneView3D {
+        width: 300px; height: 160px;
+        camera <- root.oblique ? "oblique-eye" : "front-eye";
+        scene-background: #182732; scene-tone-map: none;
+        model <- radio.scene-model;
+        scene-captures <- [PanelCapture {
+            name: "side-feed", camera: "oblique-eye", enabled: root.capture,
+            background: #182732,
+        }];
+        render-overrides <- root.capture ? "disable-internal-passes" : "none";
+        scene-color-capture <- root.capture ? "side-feed" : "";
+        front-eye := Camera3D {
+            position: Point3D.new(0, 0, 6); orthographic-height: 4;
+        }
+        focus := Node3D {}
+        oblique-eye := Camera3D {
+            position: Point3D.new(4, 3, 4);
+            orthographic-height: 4;
+            look-at: "focus";
+        }
+        route-card := Item2D {
+            width: 80px; height: 38px; units-per-pixel: 0.03;
+            position: Point3D.new(1.25, 0.25, 0);
+            orientation: Quaternion3D.from-euler(Vector3D.new(0, 90, 0));
+            billboard-mode <- root.billboard ? "upright" : "none";
+            panel-origin: Point2D.new(40px, 19px);
+            Rectangle {
+                width: 80px; height: 38px; background: #e95c3a;
+                select-route := Button {
+                    x: 8px; y: 6px; width: 64px; height: 26px;
+                    text: "Route";
+                    clicked => { root.route-presses += 1; }
+                }
+            }
+        }
+    }
+    facing-switch := Button {
+        x: 10px; y: 167px; width: 84px; height: 26px;
+        text <- root.billboard ? "Billboard" : "Fixed";
+        clicked => { root.billboard = !root.billboard; }
+    }
+    eye-switch := Button {
+        x: 106px; y: 167px; width: 84px; height: 26px;
+        text: "Camera";
+        clicked => { root.oblique = !root.oblique; }
+    }
+    capture-switch := Button {
+        x: 202px; y: 167px; width: 84px; height: 26px;
+        text: "Capture";
+        clicked => { root.capture = !root.capture; }
+    }
+}

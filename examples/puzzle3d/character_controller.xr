@@ -1,0 +1,100 @@
+struct RiderGeometry { shape: string, radius: float, height: float }
+
+component Walkway inherits SceneView3D {
+    in property <float> platform-x: 0;
+    in property <float> platform-yaw: 0;
+    in property <bool> walking: false;
+    in property <bool> show-controller: true;
+
+    platform := RigidBody3D {
+        body-kind: "kinematic";
+        position: Point3D.new(0, -0.2, 0);
+        target-position <- Point3D.new(root.platform-x, -0.2, 0);
+        target-orientation <- Quaternion3D.from-axis-angle(Vector3D.new(0, 1, 0), root.platform-yaw);
+        CollisionShape3D { size: Vector3D.new(3.2, 0.4, 2.0); }
+        plank := Model3D {
+            mesh: "primitive:box"; scale: Vector3D.new(3.2, 0.4, 2.0);
+            color: #496f88;
+        }
+    }
+
+    if root.show-controller: rider := CharacterController3D {
+        position: Point3D.new(0, 0.78, 0);
+        radius: 0.25;
+        segment-height: 0.7;
+        movement <- Vector3D.new(root.walking ? 0.9 : 0, 0, 0);
+        step-height: 0.15;
+        snap-distance: 0.08;
+        report-hits: true;
+        suit := Model3D {
+            geometry: RiderGeometry { shape: "capsule", radius: 0.25, height: 1.2 };
+            color: #f9bb64;
+        }
+    }
+
+    cargo := RigidBody3D {
+        position: Point3D.new(-1.05, 0.26, 0);
+        CollisionShape3D { size: Vector3D.new(0.3, 0.3, 0.3); }
+        Model3D {
+            mesh: "primitive:box"; scale: Vector3D.new(0.3, 0.3, 0.3);
+            color: #9cddcc;
+        }
+    }
+    restraint := PhysicsJoint3D {
+        joint-kind: "fixed";
+        first: "platform";
+        second: "cargo";
+        first-anchor: Point3D.new(-1.05, 0.46, 0);
+    }
+}
+
+export component CharacterControllerDemo inherits Window {
+    title: "XRack · Character controller";
+    width: 440px; height: 290px;
+    in-out property <float> platform-x: 0;
+    in-out property <float> platform-yaw: 0;
+    in-out property <bool> walking: false;
+    in-out property <bool> show-controller: true;
+    out property <physicsworld3d> world <- Physics3D.new(Vector3D.new(0, -9.81, 0), 0.01);
+    out property <int> rider <- Physics3D.body-by-id(root.world, "rider");
+    out property <bool> grounded <- Physics3D.character-grounded(root.world, root.rider);
+
+    stage := Loader3D {
+        asynchronous: false;
+        Walkway {
+            platform-x <- root.platform-x;
+            platform-yaw <- root.platform-yaw;
+            walking <- root.walking;
+            show-controller <- root.show-controller;
+        }
+    }
+    view := SceneView3D {
+        width: 440px; height: 240px;
+        physics-world <- root.world;
+        model <- stage.scene-model;
+        camera-yaw: 11; camera-pitch: 22; camera-distance: 5.5;
+        scene-background: #192735;
+        ambient-intensity: 0.85;
+    }
+
+    advance := Button {
+        x: 12px; y: 248px; width: 112px; height: 32px;
+        text: "Step";
+        clicked => { Physics3D.advance(root.world, 0.16, 16); }
+    }
+    move := Button {
+        x: 136px; y: 248px; width: 112px; height: 32px;
+        text: "Move platform";
+        clicked => { root.platform-x = root.platform-x == 0 ? 0.42 : 0; }
+    }
+    walk := Button {
+        x: 260px; y: 248px; width: 86px; height: 32px;
+        text <- root.walking ? "Stop" : "Walk";
+        clicked => { root.walking = !root.walking; }
+    }
+    toggle := Button {
+        x: 358px; y: 248px; width: 70px; height: 32px;
+        text: "Rider";
+        clicked => { root.show-controller = !root.show-controller; }
+    }
+}

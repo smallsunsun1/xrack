@@ -22,6 +22,10 @@ pub struct PhysicsDebugVertex {
 pub struct PhysicsDebugLines(Arc<[PhysicsDebugVertex]>);
 
 impl PhysicsDebugLines {
+    pub(crate) fn from_vertices(vertices: Vec<PhysicsDebugVertex>) -> Self {
+        Self(vertices.into())
+    }
+
     pub fn vertices(&self) -> &Arc<[PhysicsDebugVertex]> {
         &self.0
     }
@@ -108,7 +112,7 @@ impl PhysicsWorld3D {
             .render_colliders(&mut collector, &world.bodies, &world.colliders);
         let lines = match previous {
             Some(item) if *item.lines.0 == collector.vertices => item.lines,
-            _ => PhysicsDebugLines(collector.vertices.into()),
+            _ => PhysicsDebugLines::from_vertices(collector.vertices),
         };
         cache.snapshots.push_front(Snapshot {
             body,

@@ -7,7 +7,7 @@ use std::{
 
 use super::{
     CameraEntry, LodChoice, LodSceneNodes, LodView, Parent, Pose, SceneGeometry, SceneNode,
-    SceneVisibility, select_lod,
+    select_lod,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -230,7 +230,11 @@ impl SubtreeLods {
                     .cloned()
                     .collect()
             };
-            SceneGeometry::with_lod_nodes(objects, 0, Some(dominant_nodes(&self.primary)))
+            SceneGeometry::with_lod_nodes(
+                objects,
+                0,
+                Some(LodSceneNodes::new(self.primary.clone())),
+            )
         })
     }
 
@@ -304,19 +308,6 @@ impl SubtreeLods {
         }
         coverage
     }
-}
-
-/// Non-fading attachments use the same dominant branch as picking.
-pub(super) fn dominant_nodes(coverage: &[Option<u8>]) -> Arc<LodSceneNodes> {
-    let excluded = coverage.iter().enumerate().filter_map(|(rank, value)| {
-        let included = value.is_some_and(|value| match value {
-            0 => true,
-            value if value & 128 != 0 => (value & 127) < 32,
-            value => value >= 32,
-        });
-        (!included).then_some(rank)
-    });
-    LodSceneNodes::new(SceneVisibility::excluding(coverage.len(), excluded))
 }
 
 #[cfg(test)]

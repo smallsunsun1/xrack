@@ -1,0 +1,96 @@
+struct FogFeed { name: string, camera: string, layers: int, renderables: string, background: color }
+
+component MistCell inherits SceneView3D {
+    in property <color> tint: #ff955b;
+    in property <int> mask: 1;
+    in property <string> shape: "box";
+    in property <float> roll: 0;
+    in property <float> density: 1.6;
+    in property <float> noise: 0;
+
+    rig := Node3D {
+        orientation <- Quaternion3D.from-axis-angle(Vector3D.new(0, 0, 1), root.roll);
+        mist := FogVolume3D {
+            size: Vector3D.new(1.0, 0.72, 1.3);
+            color <- root.tint;
+            density <- root.density;
+            fog-shape <- root.shape;
+            layers <- root.mask;
+            fog-height-enabled: true;
+            fog-height-start: 1.5; fog-height-end: -1;
+            fog-noise-amount <- root.noise;
+            fog-noise-scale: 0.36;
+            fog-noise-offset: Vector3D.new(0.4, 0, 0.2);
+        }
+    }
+}
+
+export component SpatialFogDemo inherits Window {
+    title: "XRack · Local fog from loaded scenes";
+    width: 368px; height: 192px;
+    background: #152339;
+    in-out property <bool> warm-active: true;
+    in-out property <float> cool-x: 0.9;
+    in-out property <float> cool-roll: 0;
+    in-out property <float> cool-density: 1.65;
+    in-out property <float> cool-noise: 0;
+    in-out property <int> view-layers: 3;
+
+    warm := Loader3D {
+        position: Point3D.new(-0.9, 0, 0);
+        active <- root.warm-active;
+        MistCell { tint: #fd844b; mask: 1; }
+    }
+    cool := Loader3D {
+        position <- Point3D.new(root.cool-x, 0, 0);
+        MistCell {
+            tint: #54b5fc; mask: 2; shape: "sphere";
+            roll <- root.cool-roll; density <- root.cool-density; noise <- root.cool-noise;
+        }
+    }
+    property <scenemodel3d> world <- Scene3D.combine(warm.scene-model, cool.scene-model);
+    main-view := SceneView3D {
+        width: 184px; height: 140px;
+        model <- root.world;
+        camera: "eye";
+        scene-background: #152339;
+        layer-mask <- root.view-layers;
+        cache-rendering: true;
+        eye := Camera3D { position: Point3D.new(0, 0, 5); orthographic-height: 2.4; }
+    }
+    capture-view := SceneView3D {
+        x: 184px; width: 184px; height: 140px;
+        model <- root.world;
+        camera: "capture-eye";
+        scene-background: #152339;
+        cache-rendering: true;
+        capture-eye := Camera3D { position: Point3D.new(0, 0, 5); orthographic-height: 2.4; }
+        scene-captures: [FogFeed {
+            name: "cool-fog", camera: "capture-eye", layers: 2,
+            renderables: "none", background: #152339,
+        }];
+        scene-color-capture: "cool-fog";
+        render-overrides: "disable-internal-passes";
+    }
+    Label { x: 12px; y: 141px; text: "Main view"; }
+    Label { x: 195px; y: 141px; text: "Layer 2 capture"; }
+    unload := Button {
+        x: 8px; y: 159px; width: 104px; height: 27px;
+        text <- root.warm-active ? "Unload warm" : "Load warm";
+        clicked => { root.warm-active = !root.warm-active; }
+    }
+    rotate := Button {
+        x: 120px; y: 159px; width: 120px; height: 27px;
+        text: "Move cool fog";
+        clicked => {
+            root.cool-x = root.cool-x == 0.9 ? 0.35 : 0.9;
+            root.cool-roll = root.cool-roll == 0 ? 42 : 0;
+            root.cool-noise = root.cool-noise == 0 ? 0.55 : 0;
+        }
+    }
+    filter := Button {
+        x: 248px; y: 159px; width: 112px; height: 27px;
+        text: "Filter main";
+        clicked => { root.view-layers = root.view-layers == 3 ? 1 : 3; }
+    }
+}

@@ -1,6 +1,6 @@
 //! Renderer-independent light data projected from SceneView3D record models.
 use crate::{
-    Color, Node, RecordList, Value, VecModel,
+    Color, Node, RecordList, RecordValue, Value, VecModel,
     scene3d::{
         MAIN_LAYER, SceneCamera, SceneGeometry, SceneModel, direction, hierarchy::MAX_NODES,
     },
@@ -259,6 +259,28 @@ pub struct ImportedLightOverride {
 }
 
 impl ImportedLightOverride {
+    pub(crate) fn from_record(entry: &RecordValue) -> Self {
+        Self {
+            node: match entry.field("node") {
+                Some(Value::String(node)) => node.as_str().to_owned(),
+                _ => String::new(),
+            },
+            enabled: entry.field("enabled") != Some(&Value::Bool(false)),
+            intensity_multiplier: match entry.field("intensity-multiplier") {
+                Some(Value::Float(multiplier)) => *multiplier,
+                _ => 1.0,
+            },
+            tint: match entry.field("tint") {
+                Some(Value::Color(color)) => *color,
+                _ => Color(0xffffffff),
+            },
+            casts_shadow: match entry.field("casts-shadow") {
+                Some(Value::Bool(casts)) => Some(*casts),
+                _ => None,
+            },
+        }
+    }
+
     pub(crate) fn apply(&self, mut light: SceneLight) -> Option<SceneLight> {
         if !self.enabled {
             return None;
@@ -549,22 +571,6 @@ pub struct SceneLightModel {
 }
 
 impl SceneLightModel {
-    pub(super) fn with_spatial(
-        previous: Option<&Self>,
-        spatial: Vec<(SceneLight, String)>,
-    ) -> Arc<Self> {
-        let mut lights = previous.map_or_else(Vec::new, |old| old.lights.to_vec());
-        let mut targets = previous.map_or_else(Vec::new, |old| old.targets.clone());
-        for (light, name) in spatial {
-            targets.push((lights.len(), name, String::new()));
-            lights.push(light);
-        }
-        Arc::new(Self {
-            lights: lights.into(),
-            targets,
-        })
-    }
-
     pub fn resolve(&self, model: Option<&SceneModel>) -> Arc<[SceneLight]> {
         self.resolve_view(model, None, u64::MAX)
     }
@@ -1077,6 +1083,75 @@ impl PointShadowProjection {
     }
 }
 
+/// An authored light resolved within the scene part that owns its node and scope.
+#[derive(Debug, PartialEq)]
+pub(super) struct SpatialLight {
+    pub light: SceneLight,
+    pub node: Box<str>,
+    pub scope: Box<str>,
+}
+
+impl SpatialLight {
+    fn resolve(&self, model: &SceneModel, offset: u16) -> Option<SceneLight> {
+        let mut light = self.light.mounted(model, &self.node, None)?;
+        light.node_rank += offset;
+        if !self.scope.is_empty() {
+            light.scope = model.light_scope(&self.scope)?.shifted(offset);
+        }
+        Some(light)
+    }
+}
+
+fn spatial_lights_for_geometry(
+    model: &SceneModel,
+    geometry: Option<&SceneGeometry>,
+    layers: u64,
+    limit: usize,
+) -> Option<Arc<[SceneLight]>> {
+    if limit == 0 || !model.has_spatial_lights() {
+        return None;
+    }
+    let mut result = Vec::new();
+    model.visit_spatial_lights(0, &mut |part, offset, lights| {
+        let remaining = limit - result.len();
+        result.extend(
+            lights
+                .iter()
+                .filter(|source| source.light.layers & layers != 0)
+                .filter_map(|source| source.resolve(part, offset))
+                .filter(|light| {
+                    geometry.is_none_or(|geometry| geometry.node_visible(light.node_rank))
+                })
+                .take(remaining),
+        );
+    });
+    Some(result.into())
+}
+
+fn combine_light_sources(
+    first: Option<Arc<[SceneLight]>>,
+    second: Option<Arc<[SceneLight]>>,
+) -> Option<Arc<[SceneLight]>> {
+    match (first, second) {
+        (Some(first), Some(second)) if !first.is_empty() && !second.is_empty() => {
+            if first.len() >= MAX_SCENE_LIGHTS {
+                Some(first)
+            } else {
+                Some(
+                    first
+                        .iter()
+                        .chain(second.iter())
+                        .copied()
+                        .take(MAX_SCENE_LIGHTS)
+                        .collect(),
+                )
+            }
+        }
+        (Some(first), second) if first.is_empty() => second.or(Some(first)),
+        (first, second) => first.or(second),
+    }
+}
+
 /// Resolve the viewport's explicit and imported lights using the render path's
 /// precedence, layer mask and defaults. Used by both drawing and offline baking.
 #[doc(hidden)]
@@ -1100,6 +1175,11 @@ pub fn viewport_lighting_for_geometry(
         Some(Value::SceneLights(lights)) => Some(lights.resolve_view(model, geometry, layers)),
         _ => None,
     };
+    let spatial = model.and_then(|model| {
+        let limit =
+            MAX_SCENE_LIGHTS.saturating_sub(explicit.as_deref().map_or(0, <[SceneLight]>::len));
+        spatial_lights_for_geometry(model, geometry, layers, limit)
+    });
     let imported = if node.boolean("imported-lights", true) {
         model
             .zip(geometry)
@@ -1107,25 +1187,7 @@ pub fn viewport_lighting_for_geometry(
     } else {
         None
     };
-    let lights = match (explicit, imported) {
-        (Some(explicit), Some(imported)) => {
-            if explicit.is_empty() {
-                Some(imported)
-            } else if imported.is_empty() || explicit.len() >= MAX_SCENE_LIGHTS {
-                Some(explicit)
-            } else {
-                Some(
-                    explicit
-                        .iter()
-                        .chain(imported.iter())
-                        .copied()
-                        .take(MAX_SCENE_LIGHTS)
-                        .collect(),
-                )
-            }
-        }
-        (explicit, imported) => explicit.or(imported),
-    };
+    let lights = combine_light_sources(combine_light_sources(explicit, spatial), imported);
     let fallback_direction = if lights.is_some() {
         [0.0; 3]
     } else {

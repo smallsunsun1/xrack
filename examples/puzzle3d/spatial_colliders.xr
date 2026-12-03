@@ -1,0 +1,104 @@
+struct WallMaterial { unlit: bool }
+
+component CollisionYard inherits SceneView3D {
+    in property <bool> proxy-visible: true;
+    in property <bool> solid: true;
+    in property <bool> rotated: false;
+    in property <bool> trigger-visible: true;
+
+    yard := Node3D {
+        barrier := Model3D {
+            mesh: "primitive:box";
+            material: WallMaterial { unlit: true };
+            color: #5babe9;
+            layers: 1;
+            collidable <- root.solid;
+            proxy := CollisionShape3D {
+                position: Point3D.new(1.15, 0, 0);
+                size: Vector3D.new(0.60, 1.2, 0.90);
+                orientation <- Quaternion3D.from-euler(Vector3D.new(0, root.rotated ? 90 : 0, 0));
+                visible <- root.proxy-visible;
+            }
+        }
+        sensor := Node3D {
+            position: Point3D.new(-1.20, 0, 0);
+            trigger: true;
+            layers: 1;
+            zone := CollisionShape3D {
+                shape: "sphere";
+                size: Vector3D.new(0.8, 0.8, 0.8);
+                visible <- root.trigger-visible;
+            }
+        }
+    }
+}
+
+export component SpatialCollidersDemo inherits Window {
+    title: "XRack · Declared collision proxies";
+    width: 442px; height: 265px;
+    background: #192638;
+    in-out property <bool> proxy-visible: true;
+    in-out property <bool> debug: false;
+    in-out property <float> camera-x: 0;
+    in-out property <bool> solid: true;
+    in-out property <bool> rotated: false;
+    in-out property <bool> trigger-visible: true;
+    in-out property <bool> viewport-visible: true;
+    in-out property <bool> camera-valid: true;
+    in-out property <float> shift: 0;
+    in-out property <float> probe-x: 1.15;
+    in-out property <int> mask: 1;
+    out property <scenemodel3d> snapshot <- view.prepared-model();
+    private property <point3d> origin <- Point3D.new(root.probe-x, 0, 4);
+    private property <vector3d> forward: Vector3D.new(0, 0, -1);
+    out property <hit3d> visual-hit <- view.ray-hit(root.origin, root.forward, 8);
+    out property <hit3d> sphere-hit <- Scene3D.sphere-cast(root.snapshot, root.origin, root.forward, 8, 0.15, root.mask);
+    out property <hit3d> capsule-hit <- Scene3D.capsule-cast(root.snapshot, root.origin, root.forward, 8, 0.15, 0.30, root.mask);
+    out property <int> sensor-overlaps <- Model.count(Scene3D.capsule-trigger-overlap(
+        root.snapshot, Point3D.new(root.shift - 1.20, 0, 0), 0.15, 0.30, root.mask));
+
+    site := Loader3D {
+        position <- Point3D.new(root.shift, 0, 0);
+        CollisionYard {
+            proxy-visible <- root.proxy-visible; solid <- root.solid;
+            rotated <- root.rotated; trigger-visible <- root.trigger-visible;
+        }
+    }
+    view := SceneView3D {
+        width: 442px; height: 183px;
+        visible <- root.viewport-visible;
+        model <- site.scene-model;
+        camera <- root.camera-valid ? "eye" : "missing";
+        scene-background: #192638; scene-tone-map: none;
+        collision-debug <- root.debug;
+        layer-mask <- root.mask;
+        eye := Camera3D { position <- Point3D.new(root.camera-x, 0, 5); orthographic-height: 2.45; }
+    }
+    report := Text {
+        x: 12px; y: 190px; width: 302px; height: 25px;
+        color: #d7e9fe;
+        text <- (root.sphere-hit.valid
+            ? root.sphere-hit.object-id + " at " + (Math.round(root.sphere-hit.distance * 100) / 100.0)
+            : "Clear path") + "  ·  Sensor overlaps " + root.sensor-overlaps;
+    }
+    debug-toggle := CheckBox {
+        x: 319px; y: 190px; width: 115px; height: 25px;
+        text: "Colliders";
+        checked <-> root.debug;
+    }
+    toggle := Button {
+        x: 10px; y: 225px; width: 120px; height: 30px;
+        text <- root.proxy-visible ? "Hide collider" : "Show collider";
+        clicked => { root.proxy-visible = !root.proxy-visible; }
+    }
+    rotate := Button {
+        x: 151px; y: 225px; width: 126px; height: 30px;
+        text: "Rotate collider";
+        clicked => { root.rotated = !root.rotated; }
+    }
+    move-yard := Button {
+        x: 302px; y: 225px; width: 126px; height: 30px;
+        text: "Move loaded yard";
+        clicked => { root.shift = root.shift == 0 ? 0.68 : 0; }
+    }
+}

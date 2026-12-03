@@ -1,0 +1,61 @@
+export component Model3DAttachments inherits Window {
+    title: "XRack · Animated attachments";
+    width: 340px; height: 252px;
+    in-out property <float> clip-time: 0;
+    in-out property <string> socket: "#2";
+    out property <int> presses: 0;
+
+    view := SceneView3D {
+        width: 340px; height: 210px;
+        camera: "overview";
+        scene-background: #223147;
+        ambient-intensity: 0.8;
+        overview := Camera3D {
+            position: Point3D.new(0, 0, 6);
+            orthographic-height: 3;
+        }
+        panel := Model3D {
+            position: Point3D.new(-1, 0, 0);
+            mesh: @mesh-url("models/skinned-panel.glb");
+            pickable: false;
+            animation: "Bend";
+            animation-time <- root.clip-time;
+
+            socket-frame := Node3D {
+                parent-node <- root.socket;
+                marker := Model3D {
+                    mesh: "primitive:sphere";
+                    position: Point3D.new(0, -0.55, 0.7);
+                    scale: Vector3D.new(0.27, 0.27, 0.27);
+                    color: #ffb26f;
+                }
+            }
+            badge := Item2D {
+                parent-node <- root.socket;
+                position: Point3D.new(-0.4, 0.6, 0.6);
+                width: 66px; height: 26px;
+                units-per-pixel: 0.012;
+                count := Button {
+                    width: 66px; height: 26px;
+                    text <- "Signal " + root.presses;
+                    clicked => { root.presses += 1; }
+                }
+            }
+            follow := Camera3D {
+                parent-node <- root.socket;
+                position: Point3D.new(0, 0, 6);
+                orthographic-height: 3;
+            }
+        }
+    }
+    step := Button {
+        x: 9px; y: 216px; width: 154px; height: 28px;
+        text: "Advance clip";
+        clicked => { root.clip-time = root.clip-time == 0 ? 0.5 : 0; }
+    }
+    detach := Button {
+        x: 177px; y: 216px; width: 154px; height: 28px;
+        text <- root.socket == "" ? "Use glTF node" : "Use model origin";
+        clicked => { root.socket = root.socket == "" ? "#2" : ""; }
+    }
+}

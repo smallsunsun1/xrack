@@ -269,18 +269,26 @@ impl Simulation {
 
     fn step_batch(&mut self, steps: u32) {
         self.triggers.begin_batch();
-        self.contact_events.begin_batch();
+        self.contact_events.begin_batch(&mut self.transitions);
         self.clear_character_reports();
         for _ in 0..steps {
             self.snapshot_pose_history();
             self.prepare_character_step();
             self.align_distance_joints();
             self.apply_queued_loads();
-            self.triggers
-                .step(&mut self.world, &self.contacts, &self.static_friction);
+            self.triggers.step(
+                &mut self.world,
+                &self.contacts,
+                &self.static_friction,
+                &mut self.transitions,
+            );
             self.finish_kinematic_step();
-            self.contact_events
-                .sample(&self.world, &self.bodies, &self.contacts);
+            self.contact_events.sample(
+                &self.world,
+                &self.bodies,
+                &self.contacts,
+                &mut self.transitions,
+            );
             self.contacts
                 .collect_kinematic_contacts(&self.world, &self.bodies);
             self.use_stepped_query_bvh();

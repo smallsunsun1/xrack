@@ -5,6 +5,298 @@ use xrack_runtime::Value;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 #[test]
+fn viewport_selection_keeps_pointer_texture_queries_and_contacts_in_sync() -> TestResult {
+    use filtered_viewport_input_ui::FilteredViewportInputDemo;
+    use xrack_renderer_femtovg::RenderDevice;
+
+    const SOURCE: &str = "examples/puzzle3d/filtered_viewport_input.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let dynamic = xrack_interpreter::Program::from_module(&preview.module)?
+        .create("FilteredViewportInputDemo")?;
+    let mut app = FilteredViewportInputDemo::new();
+    let mut aot = PreviewScene::new(Box::new(
+        app.as_weak().upgrade().ok_or("missing viewport demo")?,
+    ));
+    let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut preview_gpu = Renderer::with_device(device)?;
+    let mut render = |aot: &mut PreviewScene, interpreted: &mut PreviewScene| -> TestResult<_> {
+        let bytes = aot.render(&mut gpu)?;
+        assert_eq!(bytes, interpreted.render(&mut preview_gpu)?);
+        Ok(xrack_assets::decode_png(bytes)?)
+    };
+    let pixel = |image: &xrack_assets::Raster, x: usize, y: usize| {
+        let i = (y * image.size[0] as usize + x) * 4;
+        [image.rgba[i], image.rgba[i + 1], image.rgba[i + 2]]
+    };
+    let source_active = |preview: &PreviewScene| -> TestResult<bool> {
+        let (root, layout, _) = preview.inspect_frame().ok_or("missing frame")?;
+        let slot = root
+            .children
+            .iter()
+            .position(|node| node.element_id() == Some("console"))
+            .ok_or("missing console")?;
+        Ok(xrack_layout::scene_texture_source_active(
+            root,
+            layout,
+            &[slot],
+            "console",
+        ))
+    };
+    let left = Point { x: 76.0, y: 80.0 };
+    let right = Point { x: 204.0, y: 80.0 };
+    let blocked = render(&mut aot, &mut interpreted)?;
+    assert_eq!(pixel(&blocked, 44, 59), pixel(&blocked, 170, 59));
+    assert!(!app.get_screen_hit() && !app.get_world_hit());
+    assert_eq!(dynamic.get("screen-hit")?, Value::Bool(false));
+    assert_eq!(dynamic.get("world-hit")?, Value::Bool(false));
+    for point in [left, right] {
+        aot.click(point);
+        interpreted.click(point);
+    }
+    assert_eq!((app.get_planar_clicks(), app.get_texture_clicks()), (0, 0));
+    assert_eq!(dynamic.get("planar-clicks")?, Value::Int(0));
+    assert_eq!(dynamic.get("texture-clicks")?, Value::Int(0));
+
+    app.set_mode(1);
+    dynamic.set("mode", Value::Int(1))?;
+    let revealed = render(&mut aot, &mut interpreted)?;
+    let [r, _, b] = pixel(&revealed, 44, 59);
+    assert!(b > r.saturating_add(80));
+    let [r, g, _] = pixel(&revealed, 170, 59);
+    assert!(g > r.saturating_add(80));
+    assert!(app.get_screen_hit() && app.get_world_hit());
+    assert_eq!(dynamic.get("screen-hit")?, Value::Bool(true));
+    assert_eq!(dynamic.get("world-hit")?, Value::Bool(true));
+    assert_eq!(app.get_full_scene_hit(), "shields/right");
+    assert_eq!(
+        dynamic.get("full-scene-hit")?,
+        Value::from("shields/right".to_owned())
+    );
+    assert!(source_active(&aot)? && source_active(&interpreted)?);
+    for point in [left, right] {
+        aot.click(point);
+        interpreted.click(point);
+    }
+    assert_eq!((app.get_planar_clicks(), app.get_texture_clicks()), (1, 1));
+    assert_eq!(dynamic.get("planar-clicks")?, Value::Int(1));
+    assert_eq!(dynamic.get("texture-clicks")?, Value::Int(1));
+
+    let contact = Point { x: 186.0, y: 177.0 };
+    aot.click(contact);
+    interpreted.click(contact);
+    render(&mut aot, &mut interpreted)?;
+    assert_eq!(app.get_contact_downs(), 1);
+    assert_eq!(dynamic.get("contact-downs")?, Value::Int(1));
+    app.set_mode(2);
+    dynamic.set("mode", Value::Int(2))?;
+    let hidden = render(&mut aot, &mut interpreted)?;
+    assert_eq!(pixel(&hidden, 170, 59), pixel(&hidden, 154, 15));
+    assert!(!app.get_screen_hit() && !app.get_world_hit());
+    assert_eq!(dynamic.get("screen-hit")?, Value::Bool(false));
+    assert_eq!(dynamic.get("world-hit")?, Value::Bool(false));
+    assert!(!source_active(&aot)? && !source_active(&interpreted)?);
+    assert_eq!((app.get_contact_cancels(), app.get_contact_ups()), (1, 0));
+    assert_eq!(dynamic.get("contact-cancels")?, Value::Int(1));
+    assert_eq!(dynamic.get("contact-ups")?, Value::Int(0));
+    assert!(dynamic.take_error().is_none());
+    Ok(())
+}
+
+#[test]
+fn item2d_billboards_anchor_render_and_pick_with_each_camera() -> TestResult {
+    use item2d_billboards_ui::Item2DBillboardsDemo;
+    use xrack_renderer_femtovg::RenderDevice;
+
+    const SOURCE: &str = "examples/puzzle3d/item2d_billboards.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let dynamic =
+        xrack_interpreter::Program::from_module(&preview.module)?.create("Item2DBillboardsDemo")?;
+    let mut app = Item2DBillboardsDemo::new();
+    let mut aot = PreviewScene::new(Box::new(
+        app.as_weak().upgrade().ok_or("missing billboard demo")?,
+    ));
+    let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut preview_gpu = Renderer::with_device(device)?;
+    let mut render = |aot: &mut PreviewScene, interpreted: &mut PreviewScene| -> TestResult<_> {
+        let image = aot.render(&mut gpu)?;
+        assert_eq!(image, interpreted.render(&mut preview_gpu)?);
+        Ok(xrack_assets::decode_png(image)?)
+    };
+    let pixel = |image: &xrack_assets::Raster, x, y| {
+        let offset = (y * image.size[0] as usize + x) * 4;
+        [image.rgba[offset], image.rgba[offset + 2]]
+    };
+    let blue = |[r, b]: [u8; 2]| b > r.saturating_add(100);
+    let orange = |[r, b]: [u8; 2]| r > b.saturating_add(100);
+
+    let front = render(&mut aot, &mut interpreted)?;
+    assert!(blue(pixel(&front, 56, 50)));
+    assert!(orange(pixel(&front, 242, 50)));
+    for point in [Point { x: 106.0, y: 70.0 }, Point { x: 194.0, y: 70.0 }] {
+        aot.click(point);
+        interpreted.click(point);
+    }
+    assert_eq!((app.get_radio_presses(), app.get_route_presses()), (1, 1));
+    assert_eq!(dynamic.get("radio-presses")?, Value::Int(1));
+    assert_eq!(dynamic.get("route-presses")?, Value::Int(1));
+
+    app.set_oblique(true);
+    dynamic.set("oblique", Value::Bool(true))?;
+    let oblique = render(&mut aot, &mut interpreted)?;
+    assert!(blue(pixel(&oblique, 73, 37)));
+    assert!(orange(pixel(&oblique, 225, 72)));
+    for point in [Point { x: 115.0, y: 55.0 }, Point { x: 186.0, y: 88.0 }] {
+        aot.click(point);
+        interpreted.click(point);
+    }
+    assert_eq!((app.get_radio_presses(), app.get_route_presses()), (2, 2));
+    assert_eq!(dynamic.get("radio-presses")?, Value::Int(2));
+    assert_eq!(dynamic.get("route-presses")?, Value::Int(2));
+
+    app.set_oblique(false);
+    dynamic.set("oblique", Value::Bool(false))?;
+    app.set_capture(true);
+    dynamic.set("capture", Value::Bool(true))?;
+    let captured = render(&mut aot, &mut interpreted)?;
+    assert!(blue(pixel(&captured, 73, 37)));
+    assert!(orange(pixel(&captured, 225, 72)));
+    assert!(!blue(pixel(&captured, 56, 50)));
+
+    app.set_capture(false);
+    dynamic.set("capture", Value::Bool(false))?;
+    app.set_billboard(false);
+    dynamic.set("billboard", Value::Bool(false))?;
+    let edge = render(&mut aot, &mut interpreted)?;
+    assert!(!blue(pixel(&edge, 56, 50)));
+    assert!(!orange(pixel(&edge, 242, 50)));
+    let point = Point { x: 106.0, y: 70.0 };
+    aot.click(point);
+    interpreted.click(point);
+    assert_eq!(app.get_radio_presses(), 2);
+    assert_eq!(dynamic.get("radio-presses")?, Value::Int(2));
+    assert!(dynamic.take_error().is_none());
+    Ok(())
+}
+
+#[test]
+fn mounted_item2d_planes_share_live_controls_and_resolve_per_mount() -> TestResult {
+    use mounted_spatial_items_ui::MountedSpatialItemsDemo;
+    use xrack_renderer_femtovg::RenderDevice;
+
+    const SOURCE: &str = "examples/puzzle3d/mounted_spatial_items.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let dynamic = xrack_interpreter::Program::from_module(&preview.module)?
+        .create("MountedSpatialItemsDemo")?;
+    let mut app = MountedSpatialItemsDemo::new();
+    let mut aot = PreviewScene::new(Box::new(
+        app.as_weak().upgrade().ok_or("missing panel demo")?,
+    ));
+    let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut preview_gpu = Renderer::with_device(device)?;
+    let mut render = |aot: &mut PreviewScene, interpreted: &mut PreviewScene| -> TestResult<_> {
+        let image = aot.render(&mut gpu)?;
+        assert_eq!(image, interpreted.render(&mut preview_gpu)?);
+        Ok(xrack_assets::decode_png(image)?)
+    };
+    let pixel = |image: &xrack_assets::Raster, x, y| {
+        let index = (y * image.size[0] as usize + x) * 4;
+        [image.rgba[index], image.rgba[index + 2]]
+    };
+    let blue = |[r, b]: [u8; 2]| b > r.saturating_add(70);
+    let warm = |[r, b]: [u8; 2]| r > b.saturating_add(70);
+    let left = Point { x: 48.0, y: 67.0 };
+    let right = Point { x: 160.0, y: 67.0 };
+    let both = render(&mut aot, &mut interpreted)?;
+    assert!(
+        blue(pixel(&both, 26, 58)),
+        "left panel: {:?}",
+        pixel(&both, 26, 58)
+    );
+    assert_eq!(pixel(&both, 26, 58), pixel(&both, 138, 58));
+
+    aot.click(left);
+    interpreted.click(left);
+    assert_eq!(app.get_presses(), 1);
+    assert_eq!(dynamic.get("presses")?, Value::Int(1));
+    let changed = render(&mut aot, &mut interpreted)?;
+    assert!(warm(pixel(&changed, 26, 58)));
+    assert_eq!(pixel(&changed, 26, 58), pixel(&changed, 138, 58));
+
+    app.set_covered(true);
+    dynamic.set("covered", Value::Bool(true))?;
+    let covered = render(&mut aot, &mut interpreted)?;
+    assert_ne!(pixel(&covered, 138, 58), pixel(&changed, 138, 58));
+    aot.click(right);
+    interpreted.click(right);
+    assert_eq!(app.get_presses(), 1);
+    assert_eq!(dynamic.get("presses")?, Value::Int(1));
+
+    app.set_covered(false);
+    dynamic.set("covered", Value::Bool(false))?;
+    app.set_right_moving(true);
+    dynamic.set("right-moving", Value::Bool(true))?;
+    let moved = render(&mut aot, &mut interpreted)?;
+    assert!(!warm(pixel(&moved, 138, 58)));
+    assert_eq!(pixel(&moved, 26, 58), pixel(&moved, 184, 58));
+    let moved_right = Point { x: 206.0, y: 67.0 };
+    aot.click(moved_right);
+    interpreted.click(moved_right);
+    assert_eq!(app.get_presses(), 2);
+    assert_eq!(dynamic.get("presses")?, Value::Int(2));
+
+    app.set_capture(true);
+    dynamic.set("capture", Value::Bool(true))?;
+    let capture = render(&mut aot, &mut interpreted)?;
+    assert!(blue(pixel(&capture, 26, 58)), "selected left panel");
+    assert!(
+        !blue(pixel(&capture, 184, 58)),
+        "other mount excluded from capture"
+    );
+    app.set_capture(false);
+    dynamic.set("capture", Value::Bool(false))?;
+
+    aot.begin_pointer(moved_right);
+    interpreted.begin_pointer(moved_right);
+    app.set_loaded(false);
+    dynamic.set("loaded", Value::Bool(false))?;
+    let unloaded = render(&mut aot, &mut interpreted)?;
+    assert!(!blue(pixel(&unloaded, 26, 58)));
+    aot.release_pointer(moved_right, true);
+    interpreted.release_pointer(moved_right, true);
+    assert_eq!(app.get_presses(), 2);
+    assert_eq!(dynamic.get("presses")?, Value::Int(2));
+    assert!(dynamic.take_error().is_none());
+    Ok(())
+}
+
+#[test]
 fn spatial_nodes_draw_and_pick_live_2d_content() -> TestResult {
     use spatial_items_ui::SpatialItemsDemo;
     use xrack_renderer_femtovg::RenderDevice;
@@ -266,13 +558,12 @@ fn glass_composites_with_spatial_controls_in_both_backends() -> TestResult {
     let (behind, cold) = draw(&mut native_view, &mut preview)?;
     let (scene, _, _) = native_view.inspect_frame().ok_or("missing spatial frame")?;
     let view = &scene.children[0];
-    let Some(Value::SceneLights(lights)) = view.properties.get("lights") else {
-        return Err("missing typed light".into());
-    };
     let Some(Value::SceneObjects(model)) = view.properties.get("model") else {
         return Err("missing typed scene".into());
     };
-    let lights = lights.resolve(Some(model));
+    let lights = xrack_runtime::scene3d::viewport_lighting(view, Some(model), u64::MAX)
+        .0
+        .ok_or("missing typed light")?;
     assert!(matches!(
         lights.first().map(|light| light.source),
         Some(xrack_runtime::scene3d::SceneLightSource::Point { position, .. })
@@ -368,6 +659,2888 @@ fn glass_composites_with_spatial_controls_in_both_backends() -> TestResult {
         pixel(&reflection_front, 120, 80)[1] > pixel(&reflection_rear, 120, 80)[1],
         "front glass must tint the reflected panel"
     );
+    Ok(())
+}
+
+#[test]
+fn mounted_attachments_inherit_lod_fades_and_recursive_capture_selection() -> TestResult {
+    use attachment_lod_capture_ui::AttachmentLodCaptureDemo;
+    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_runtime::scene3d::{SceneCamera, SceneLodFade, effect::CaptureModels};
+
+    const SOURCE: &str = "examples/puzzle3d/attachment_lod_capture.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let instance = xrack_interpreter::Program::from_module(&preview.module)?
+        .create("AttachmentLodCaptureDemo")?;
+    let app = AttachmentLodCaptureDemo::new();
+    let weak = app.as_weak();
+    let mut aot = PreviewScene::new(Box::new(app));
+    let mut interpreted = PreviewScene::new(Box::new(instance.clone()));
+    let mut app = weak.upgrade().ok_or("missing attachment LOD demo")?;
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut preview_gpu = Renderer::with_device(device)?;
+    let mut draw = |aot: &mut PreviewScene, interpreted: &mut PreviewScene| -> TestResult<_> {
+        let png = aot.render(&mut gpu)?.to_vec();
+        assert!(
+            png == interpreted.render(&mut preview_gpu)?,
+            "attachment LOD frames differ"
+        );
+        Ok(xrack_assets::decode_png(&png)?)
+    };
+    fn pixel(frame: &xrack_assets::Raster, x: usize, y: usize) -> [u8; 3] {
+        let start = 4 * (400 * y + x);
+        [
+            frame.rgba[start],
+            frame.rgba[start + 1],
+            frame.rgba[start + 2],
+        ]
+    }
+    let warm = |[r, _, b]: [u8; 3]| r > b.saturating_add(40);
+    let cool = |[r, _, b]: [u8; 3]| b > r.saturating_add(40);
+    let green = |[r, g, b]: [u8; 3]| g > r.saturating_add(30) && g > b.saturating_add(30);
+    fn active(
+        view: &PreviewScene,
+    ) -> TestResult<(
+        &xrack_runtime::scene3d::SceneModel,
+        SceneCamera,
+        SceneLodFade,
+    )> {
+        let (root, _, _) = view.inspect_frame().ok_or("missing attachment LOD frame")?;
+        let node = root
+            .children
+            .iter()
+            .find(|child| child.element_id() == Some("front"))
+            .ok_or("missing main viewport")?;
+        let camera = SceneCamera::for_view(node, [200.0, 182.0]).ok_or("missing main camera")?;
+        let Some(Value::SceneObjects(scene)) = node.properties.get("model") else {
+            return Err("missing attached LOD scene".into());
+        };
+        Ok((scene, camera, SceneLodFade::from_node(node)))
+    }
+    let expect_pick = |app: &AttachmentLodCaptureDemo, expected: &str| -> TestResult {
+        assert_eq!(app.get_center_hit(), expected);
+        assert_eq!(
+            instance.get("center-hit")?,
+            Value::String(expected.to_owned())
+        );
+        Ok(())
+    };
+
+    let first = draw(&mut aot, &mut interpreted)?;
+    assert!(warm(pixel(&first, 100, 91)));
+    assert!(cool(pixel(&first, 300, 91)));
+    assert!(green(pixel(&first, 32, 91)));
+    let background = pixel(&first, 390, 15);
+    assert_eq!(
+        pixel(&first, 232, 91),
+        background,
+        "capture excludes an unrelated node"
+    );
+    expect_pick(&app, "near-signal")?;
+    let (scene, camera, _) = active(&aot)?;
+    for (id, expected) in [("near-signal", true), ("far-signal", false)] {
+        let nodes = scene.inspection_nodes_for_camera(&camera);
+        let node = nodes
+            .iter()
+            .find(|node| node.id == id)
+            .ok_or("missing attached LOD tree node")?;
+        assert_eq!(node.visible, expected, "{id}");
+    }
+    let detail = scene.named_row("detail").ok_or("missing capture parent")?;
+    let reference = scene.node_reference(detail);
+    assert!(!reference.is_empty());
+    let selection = CaptureModels::new(vec![reference], vec![], true, 1.0);
+    let includes = scene.capture_model_filter(&selection);
+    let geometry = scene.geometry(&camera);
+    let selected: Vec<_> = geometry
+        .objects()
+        .iter()
+        .filter(|object| includes(object))
+        .map(|object| object.id.as_str())
+        .collect();
+    assert_eq!(selected, ["near-signal"]);
+
+    app.set_distance(12.0);
+    instance.set("distance", Value::Float(12.0))?;
+    let far = draw(&mut aot, &mut interpreted)?;
+    assert!(cool(pixel(&far, 100, 91)));
+    assert_eq!(pixel(&far, 300, 91), pixel(&first, 300, 91));
+    expect_pick(&app, "far-signal")?;
+    let (scene, camera, _) = active(&aot)?;
+    let nodes = scene.inspection_nodes_for_camera(&camera);
+    assert!(
+        nodes
+            .iter()
+            .any(|node| node.id == "far-signal" && node.visible)
+    );
+    assert!(
+        nodes
+            .iter()
+            .any(|node| node.id == "near-signal" && !node.visible)
+    );
+
+    app.set_recursive(false);
+    instance.set("recursive", Value::Bool(false))?;
+    let exact = draw(&mut aot, &mut interpreted)?;
+    assert_eq!(pixel(&exact, 300, 91), background);
+    assert!(cool(pixel(&exact, 100, 91)));
+    app.set_recursive(true);
+    instance.set("recursive", Value::Bool(true))?;
+    app.set_exclude_detail(true);
+    instance.set("exclude-detail", Value::Bool(true))?;
+    let excluded = draw(&mut aot, &mut interpreted)?;
+    assert_eq!(pixel(&excluded, 300, 91), background);
+    assert!(
+        green(pixel(&excluded, 232, 91)),
+        "capture still draws the unrelated node"
+    );
+
+    app.set_exclude_detail(false);
+    instance.set("exclude-detail", Value::Bool(false))?;
+    app.set_fade(2.0);
+    instance.set("fade", Value::Float(2.0))?;
+    app.set_distance(8.15);
+    instance.set("distance", Value::Float(8.15))?;
+    let transition = draw(&mut aot, &mut interpreted)?;
+    let (scene, camera, fade) = active(&aot)?;
+    let geometry = scene.render_geometry(&camera, fade);
+    let find_coverage = |name| -> TestResult<u8> {
+        let object = geometry
+            .objects()
+            .iter()
+            .find(|object| object.id == name)
+            .ok_or("missing fading attachment")?;
+        Ok(object.lod_coverage())
+    };
+    let near = find_coverage("near-signal")?;
+    let far = find_coverage("far-signal")?;
+    assert_ne!(far, 0);
+    assert_eq!(near, far | 128);
+    let samples = (80..120).flat_map(|x| (73..109).map(move |y| (x, y)));
+    let near_pixels = samples
+        .clone()
+        .filter(|&(x, y)| warm(pixel(&transition, x, y)))
+        .count();
+    let far_pixels = samples
+        .filter(|&(x, y)| cool(pixel(&transition, x, y)))
+        .count();
+    assert!(
+        near_pixels > 50 && far_pixels > 50,
+        "{near_pixels}, {far_pixels}"
+    );
+    expect_pick(&app, "far-signal")?;
+    Ok(())
+}
+
+#[test]
+fn declarative_scene_bindings_follow_gltf_and_resolved_physics_frames() -> TestResult {
+    use node_scene_attachment_ui::NodeSceneAttachmentDemo;
+    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_runtime::{
+        Point3D, Vector3D,
+        scene3d::{SceneModel, sphere_cast},
+    };
+
+    const SOURCE: &str = "examples/puzzle3d/node_scene_attachment.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let (program, _) =
+        xrack_interpreter::Program::from_module_with_file_resources(&preview.module, SOURCE, None)?;
+    let instance = program.create("NodeSceneAttachmentDemo")?;
+    let app = NodeSceneAttachmentDemo::new();
+    let weak = app.as_weak();
+    let mut aot = PreviewScene::new(Box::new(app));
+    let mut interpreted = PreviewScene::new(Box::new(instance.clone()));
+    let mut app = weak
+        .upgrade()
+        .ok_or("missing declarative attachment demo")?;
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut preview_gpu = Renderer::with_device(device)?;
+    let mut draw = || -> TestResult<_> {
+        let frame = aot.render(&mut gpu)?.to_vec();
+        assert!(
+            frame == interpreted.render(&mut preview_gpu)?,
+            "attachment frames differ"
+        );
+        Ok((frame, gpu.scene_mesh_uploads()))
+    };
+    let read = |scene: &SceneModel, name: &str| -> TestResult<(String, [f32; 3])> {
+        let nodes = scene.inspection_nodes();
+        let parent = nodes
+            .iter()
+            .find(|node| {
+                node.id == name
+                    && nodes
+                        .iter()
+                        .any(|child| child.id == "beacon" && child.parent == Some(node.row))
+            })
+            .ok_or("missing scene binding parent")?;
+        let beacon = nodes
+            .iter()
+            .find(|node| node.id == "beacon" && node.parent == Some(parent.row))
+            .ok_or("missing bound beacon")?;
+        let parent_reference = scene.node_reference(i64::from(parent.row));
+        assert!(!parent_reference.is_empty());
+        let expected = scene
+            .map_position(&parent_reference, "", Point3D::new(0.25, 0.2, 0.4))
+            .ok_or("missing resolved binding pose")?;
+        for (got, expected) in beacon
+            .world_position
+            .into_iter()
+            .zip([expected.x, expected.y, expected.z])
+        {
+            assert!(
+                (f64::from(got) - expected).abs() < 1.0e-5,
+                "{name}: {got} vs {expected}"
+            );
+        }
+        let cast = sphere_cast(
+            scene,
+            Point3D::new(expected.x, expected.y, 4.0),
+            Vector3D::new(0.0, 0.0, -1.0),
+            10.0,
+            0.04,
+            None,
+        );
+        assert!(cast.valid && cast.object_id == "beacon", "{name}: {cast:?}");
+        assert_eq!(cast.row_index, i64::from(beacon.row));
+        let reference = scene.node_reference(i64::from(beacon.row));
+        assert!(!reference.is_empty());
+        Ok((reference, beacon.world_position))
+    };
+    let interpreted_scene = || -> TestResult<_> {
+        let Value::SceneObjects(model) = instance.get("snapshot")? else {
+            return Err("missing interpreted scene binding snapshot".into());
+        };
+        Ok(model)
+    };
+    let reads = |model: &SceneModel| -> TestResult<_> {
+        Ok((
+            read(model, "panel/socket-frame")?,
+            read(model, "runner/carrier")?,
+        ))
+    };
+    let initial = draw()?;
+    let (socket, carrier) = reads(&app.get_snapshot())?;
+    let first_dynamic = interpreted_scene()?;
+    let (socket_dynamic, carrier_dynamic) = reads(&first_dynamic)?;
+    assert_eq!(socket.1, socket_dynamic.1);
+    assert_eq!(carrier.1, carrier_dynamic.1);
+    assert_ne!(socket.0, carrier.0);
+    assert_ne!(socket_dynamic.0, carrier_dynamic.0);
+    assert_eq!(app.get_load_count(), 1);
+    assert_eq!(instance.get("load-count")?, Value::Int(1));
+
+    app.set_clip_time(0.5);
+    instance.set("clip-time", Value::Float(0.5))?;
+    let animated = draw()?;
+    assert!(animated.0 != initial.0);
+    let (animated_socket, static_carrier) = reads(&app.get_snapshot())?;
+    let (animated_dynamic, static_dynamic) = reads(interpreted_scene()?.as_ref())?;
+    assert_ne!(animated_socket.1, socket.1);
+    assert_eq!(animated_socket.0, socket.0);
+    assert_eq!(animated_dynamic.0, socket_dynamic.0);
+    assert_eq!(animated_socket.1, animated_dynamic.1);
+    assert_eq!(static_carrier, carrier);
+    assert_eq!(static_dynamic, carrier_dynamic);
+
+    app.invoke_drop_carrier();
+    instance.invoke("drop-carrier", &[])?;
+    let fallen = draw()?;
+    let (same_socket, fallen_carrier) = reads(&app.get_snapshot())?;
+    let (same_dynamic, fallen_dynamic) = reads(interpreted_scene()?.as_ref())?;
+    assert!(fallen.0 != animated.0 && fallen.1 == animated.1);
+    assert_eq!(same_socket, animated_socket);
+    assert_eq!(same_dynamic, animated_dynamic);
+    assert_eq!(fallen_carrier.0, carrier.0);
+    assert_eq!(fallen_dynamic.0, carrier_dynamic.0);
+    assert_eq!(fallen_carrier.1, fallen_dynamic.1);
+    assert!(fallen_carrier.1[1] < carrier.1[1] - 0.08);
+
+    app.set_socket("#invalid".into());
+    instance.set("socket", Value::String("#invalid".into()))?;
+    draw()?;
+    assert_eq!(app.get_snapshot().resolve_node(&socket.0), -1);
+    assert_eq!(
+        read(app.get_snapshot().as_ref(), "runner/carrier")?,
+        fallen_carrier
+    );
+    app.set_socket("#2".into());
+    instance.set("socket", Value::String("#2".into()))?;
+    draw()?;
+    assert_eq!(
+        read(app.get_snapshot().as_ref(), "panel/socket-frame")?,
+        same_socket
+    );
+    assert_eq!(app.get_load_count(), 1);
+
+    app.set_include_alias(true);
+    instance.set("include-alias", Value::Bool(true))?;
+    draw()?;
+    let with_alias = app.get_snapshot();
+    assert_eq!(
+        with_alias
+            .inspection_nodes()
+            .iter()
+            .filter(|node| node.id == "runner/carrier")
+            .count(),
+        2
+    );
+    assert_eq!(read(&with_alias, "runner/carrier")?, fallen_carrier);
+    assert_eq!(
+        read(interpreted_scene()?.as_ref(), "runner/carrier")?,
+        fallen_dynamic
+    );
+
+    app.set_loaded(false);
+    instance.set("loaded", Value::Bool(false))?;
+    draw()?;
+    assert!(
+        !app.get_snapshot()
+            .objects()
+            .iter()
+            .any(|object| object.id == "beacon")
+    );
+    assert!(
+        !interpreted_scene()?
+            .objects()
+            .iter()
+            .any(|object| object.id == "beacon")
+    );
+    Ok(())
+}
+
+#[test]
+fn live_scene_attachments_follow_the_parent_and_preserve_loader_identity() -> TestResult {
+    use dynamic_scene_attachment_ui::DynamicSceneAttachmentDemo;
+    use std::sync::Arc;
+    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_runtime::{
+        Point3D, Vector3D,
+        scene3d::{SceneModel, sphere_cast},
+    };
+
+    const SOURCE: &str = "examples/puzzle3d/dynamic_scene_attachment.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let instance = xrack_interpreter::Program::from_module(&preview.module)?
+        .create("DynamicSceneAttachmentDemo")?;
+    let app = DynamicSceneAttachmentDemo::new();
+    let weak = app.as_weak();
+    let mut aot = PreviewScene::new(Box::new(app));
+    let mut interpreted = PreviewScene::new(Box::new(instance.clone()));
+    let mut app = weak.upgrade().ok_or("missing attachment demo")?;
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut preview_gpu = Renderer::with_device(device)?;
+    let mut draw = || -> TestResult<_> {
+        let image = aot.render(&mut gpu)?.to_vec();
+        assert!(
+            image == interpreted.render(&mut preview_gpu)?,
+            "attachment images differ"
+        );
+        Ok((image, gpu.scene_mesh_uploads()))
+    };
+
+    let inspect = |scene: &SceneModel, parent: &str, origin: [f32; 3]| -> TestResult<String> {
+        let nodes = scene.inspection_nodes();
+        let parent = nodes
+            .iter()
+            .find(|node| node.id == parent)
+            .ok_or("missing attachment anchor")?;
+        let child = nodes
+            .iter()
+            .find(|node| node.id == "payload" && node.parent == Some(parent.row))
+            .ok_or("missing attached payload in the scene tree")?;
+        for (actual, expected) in child.world_position.into_iter().zip(origin) {
+            assert!((actual - expected).abs() < 1e-5, "{actual} vs {expected}");
+        }
+        let hit = sphere_cast(
+            scene,
+            Point3D::new(f64::from(origin[0]), f64::from(origin[1]), 4.0),
+            Vector3D::new(0.0, 0.0, -1.0),
+            10.0,
+            0.05,
+            None,
+        );
+        assert!(hit.valid && hit.object_id == "payload" && hit.row_index == i64::from(child.row));
+        let reference = scene.node_reference(i64::from(child.row));
+        assert!(!reference.is_empty());
+        assert_eq!(scene.resolve_node(&reference), i64::from(child.row));
+        Ok(reference)
+    };
+    let interpreted_scene = || -> TestResult<Arc<SceneModel>> {
+        match instance.get("assembled")? {
+            Value::SceneObjects(scene) => Ok(scene),
+            _ => Err("missing interpreted assembled scene".into()),
+        }
+    };
+    let state = |app: &DynamicSceneAttachmentDemo, tracked, marks, loads| -> TestResult {
+        assert_eq!(app.get_tracked(), tracked);
+        assert_eq!(app.get_marks(), marks);
+        assert_eq!(app.get_load_count(), loads);
+        assert_eq!(instance.get("tracked")?, Value::Bool(tracked));
+        assert_eq!(instance.get("marks")?, Value::Int(marks));
+        assert_eq!(instance.get("load-count")?, Value::Int(loads));
+        Ok(())
+    };
+
+    let initial = draw()?;
+    let first = app.get_assembled();
+    let reference = inspect(&first, "boom/tip", [0.15, 0.0, 0.0])?;
+    let first_interpreted = interpreted_scene()?;
+    let interpreted_reference = inspect(&first_interpreted, "boom/tip", [0.15, 0.0, 0.0])?;
+    state(&app, false, -1, 1)?;
+    draw()?;
+    assert!(Arc::ptr_eq(&first, &app.get_assembled()));
+    assert!(Arc::ptr_eq(&first_interpreted, &interpreted_scene()?));
+
+    app.invoke_mark();
+    instance.invoke("mark", &[])?;
+    assert!(draw()?.0 != initial.0);
+    state(&app, true, 1, 1)?;
+    app.invoke_move_boom(true);
+    instance.invoke("move-boom", &[Value::Bool(true)])?;
+    assert_eq!(draw()?.1, initial.1);
+    assert_eq!(
+        inspect(&app.get_assembled(), "boom/tip", [-1.2, 1.35, 0.0])?,
+        reference
+    );
+    assert_eq!(
+        inspect(interpreted_scene()?.as_ref(), "boom/tip", [-1.2, 1.35, 0.0])?,
+        interpreted_reference
+    );
+    state(&app, true, 1, 1)?;
+
+    app.set_duplicate(true);
+    instance.set("duplicate", Value::Bool(true))?;
+    assert_eq!(draw()?.1, initial.1);
+    let twins = app.get_assembled();
+    let spare = inspect(&twins, "stand", [2.4, 0.0, 0.0])?;
+    assert_ne!(spare, reference);
+    assert_eq!(inspect(&twins, "boom/tip", [-1.2, 1.35, 0.0])?, reference);
+    let twins = interpreted_scene()?;
+    assert_ne!(
+        inspect(&twins, "stand", [2.4, 0.0, 0.0])?,
+        interpreted_reference
+    );
+    assert_eq!(
+        inspect(&twins, "boom/tip", [-1.2, 1.35, 0.0])?,
+        interpreted_reference
+    );
+
+    app.invoke_set_tip(false);
+    instance.invoke("set-tip", &[Value::Bool(false)])?;
+    draw()?;
+    let only_spare = app.get_assembled();
+    assert_eq!(only_spare.objects().len(), 1);
+    assert_eq!(only_spare.resolve_node(&reference), -1);
+    assert_eq!(inspect(&only_spare, "stand", [2.4, 0.0, 0.0])?, spare);
+    state(&app, true, 1, 1)?;
+
+    app.invoke_set_tip(true);
+    instance.invoke("set-tip", &[Value::Bool(true)])?;
+    app.set_attached(false);
+    instance.set("attached", Value::Bool(false))?;
+    draw()?;
+    assert_eq!(app.get_assembled().objects().len(), 1);
+    app.set_attached(true);
+    instance.set("attached", Value::Bool(true))?;
+    draw()?;
+    assert_eq!(
+        inspect(&app.get_assembled(), "boom/tip", [-1.2, 1.35, 0.0])?,
+        reference
+    );
+    state(&app, true, 1, 1)?;
+
+    app.set_load_payload(false);
+    instance.set("load-payload", Value::Bool(false))?;
+    draw()?;
+    assert!(app.get_assembled().objects().is_empty());
+    assert!(interpreted_scene()?.objects().is_empty());
+    state(&app, false, -1, 1)?;
+    app.set_load_payload(true);
+    instance.set("load-payload", Value::Bool(true))?;
+    draw()?;
+    state(&app, false, -1, 2)?;
+    assert_ne!(
+        inspect(&app.get_assembled(), "boom/tip", [-1.2, 1.35, 0.0])?,
+        reference
+    );
+
+    app.set_use_repeater(true);
+    instance.set("use-repeater", Value::Bool(true))?;
+    draw()?;
+    for scene in [app.get_assembled(), interpreted_scene()?] {
+        let nodes = scene.inspection_nodes();
+        let stand = nodes
+            .iter()
+            .find(|node| node.id == "stand")
+            .ok_or("missing stand")?;
+        let child = nodes
+            .iter()
+            .find(|node| node.id == "delegate-payload")
+            .ok_or("missing attached delegate")?;
+        assert_eq!(child.parent, Some(stand.row));
+        assert!((child.world_position[0] - 2.25).abs() < 1.0e-5);
+        assert_eq!(scene.objects().len(), 2);
+    }
+    Ok(())
+}
+
+#[test]
+fn model3d_controls_sorted_transparency_and_motion_history_after_mounting() -> TestResult {
+    use spatial_render_controls_ui::SpatialRenderControlsDemo;
+    use xrack_renderer_femtovg::RenderDevice;
+
+    const SOURCE: &str = "examples/puzzle3d/spatial_render_controls.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let instance = xrack_interpreter::Program::from_module(&preview.module)?
+        .create("SpatialRenderControlsDemo")?;
+    let app = SpatialRenderControlsDemo::new();
+    let weak = app.as_weak();
+    let mut aot = PreviewScene::new(Box::new(app));
+    let mut interpreted = PreviewScene::new(Box::new(instance.clone()));
+    let mut app = weak.upgrade().ok_or("missing render control demo")?;
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut preview_gpu = Renderer::with_device(device)?;
+    let mut draw = |scope| -> TestResult<_> {
+        gpu.set_scene_observation(scope, false);
+        preview_gpu.set_scene_observation(scope, false);
+        let before = gpu.scene_draw_stats();
+        let image = aot.render_animated(&mut gpu)?.to_vec();
+        assert!(
+            image == interpreted.render_animated(&mut preview_gpu)?,
+            "scope {scope}"
+        );
+        let after = gpu.scene_draw_stats();
+        Ok((
+            xrack_assets::decode_png(&image)?,
+            [gpu.scene_mesh_uploads(), gpu.scene_instance_uploads()],
+            after.temporal_reprojections - before.temporal_reprojections,
+            after.motion_vector_draws - before.motion_vector_draws,
+        ))
+    };
+    fn pixel(image: &xrack_assets::Raster, x: usize, y: usize) -> [u8; 4] {
+        let start = 4 * (580 * y + x);
+        std::array::from_fn(|channel| image.rgba[start + channel])
+    }
+    let changed =
+        |a: &xrack_assets::Raster, b: &xrack_assets::Raster, columns: std::ops::Range<usize>| {
+            (8..186)
+                .flat_map(|y| columns.clone().map(move |x| (x, y)))
+                .filter(|&(x, y)| pixel(a, x, y) != pixel(b, x, y))
+                .count()
+        };
+
+    let mut draw_bias = |app: &mut SpatialRenderControlsDemo, bias, weighted| -> TestResult<_> {
+        app.set_red_bias(bias);
+        instance.set("red-bias", Value::Float(bias))?;
+        app.set_weighted(weighted);
+        instance.set("weighted", Value::Bool(weighted))?;
+        draw(1)
+    };
+    let (in_front, front_uploads, ..) = draw_bias(&mut app, 0.0, false)?;
+    let front_hit = app.get_front_hit();
+    assert!(
+        front_hit.valid && front_hit.object_id == "red",
+        "{front_hit:?}"
+    );
+    assert_eq!(instance.get("front-hit")?, Value::Hit3D(front_hit.clone()));
+    let (behind, behind_uploads, ..) = draw_bias(&mut app, 1.3, false)?;
+    assert_eq!(front_uploads, behind_uploads);
+    let [front_red, _, front_blue, _] = pixel(&in_front, 122, 97);
+    let [back_red, _, back_blue, _] = pixel(&behind, 122, 97);
+    assert!(
+        front_red > back_red && front_blue < back_blue,
+        "{front_red}, {front_blue} vs {back_red}, {back_blue}"
+    );
+    assert_eq!(app.get_front_hit(), front_hit);
+    assert_eq!(instance.get("front-hit")?, Value::Hit3D(front_hit));
+    let Value::SceneObjects(panes) = instance.get("pane-model")? else {
+        return Err("missing interpreted panes".into());
+    };
+    for model in [app.get_pane_model(), panes] {
+        let red = model
+            .objects()
+            .iter()
+            .find(|row| row.id == "red")
+            .ok_or("missing red pane")?;
+        assert_eq!(red.depth_bias(), 1.3);
+    }
+    let (weighted_behind, ..) = draw_bias(&mut app, 1.3, true)?;
+    let (weighted_front, ..) = draw_bias(&mut app, 0.0, true)?;
+    assert_eq!(changed(&weighted_behind, &weighted_front, 0..244), 0);
+
+    let set_motion = |app: &mut SpatialRenderControlsDemo, angle, vectors, scale| -> TestResult {
+        app.set_angle(angle);
+        instance.set("angle", Value::Float(angle))?;
+        app.set_vectors(vectors);
+        instance.set("vectors", Value::Bool(vectors))?;
+        app.set_vector_scale(scale);
+        instance.set("vector-scale", Value::Float(scale))?;
+        Ok(())
+    };
+    let mut replay =
+        |app: &mut SpatialRenderControlsDemo, scope, vectors, scale| -> TestResult<_> {
+            set_motion(app, 0.0, vectors, scale)?;
+            for index in 0..8 {
+                let (.., reprojections, draws) = draw(scope)?;
+                assert_eq!(reprojections, u64::from(index != 0));
+                assert!(draws > 0);
+            }
+            set_motion(app, 3.0, vectors, scale)?;
+            let (image, uploads, reprojections, draws) = draw(scope)?;
+            assert_eq!(reprojections, 1);
+            assert!(draws > 0);
+            Ok((image, uploads))
+        };
+    let (warm, _) = replay(&mut app, 10, true, 1.0)?;
+    let (masked, _) = replay(&mut app, 12, false, 1.0)?;
+    let (scaled, uploads) = replay(&mut app, 13, true, 0.0)?;
+    let Value::SceneObjects(interpreted_motion) = instance.get("motion-model")? else {
+        return Err("missing interpreted motion scene".into());
+    };
+    for model in [app.get_motion_model(), interpreted_motion] {
+        let bar = model
+            .objects()
+            .iter()
+            .find(|row| row.id == "cross/bar")
+            .ok_or("missing bar")?;
+        let wings = model
+            .objects()
+            .iter()
+            .find(|row| row.id == "wings")
+            .ok_or("missing wings")?;
+        assert!(bar.motion_vector_enabled());
+        assert_eq!(bar.motion_vector_scale(), 0.0);
+        assert!(wings.motion_vector_enabled());
+        assert_eq!(wings.motion_vector_scale(), 1.0);
+    }
+    set_motion(&mut app, 3.0, true, 0.5)?;
+    let (_, changed_scale, ..) = draw(13)?;
+    assert_eq!(
+        changed_scale, uploads,
+        "motion control reuses color buffers"
+    );
+    set_motion(&mut app, 3.0, true, 1.0)?;
+    let (cold, _, reprojections, _) = draw(11)?;
+    assert_eq!(reprojections, 0);
+    let left_bar = 259..402;
+    let wings = 448..573;
+    assert!(
+        changed(&warm, &cold, wings.clone()) > 5,
+        "history affects the wings"
+    );
+    assert!(
+        changed(&warm, &cold, left_bar.clone()) > 5,
+        "history affects the bar"
+    );
+    assert_eq!(
+        changed(&masked, &cold, left_bar.clone()),
+        0,
+        "disabled bar uses current color"
+    );
+    assert!(
+        changed(&scaled, &warm, left_bar) > 5,
+        "scale changes reprojection"
+    );
+    assert_eq!(
+        changed(&warm, &masked, wings.clone()),
+        0,
+        "unrelated surfaces keep their history"
+    );
+    assert_eq!(changed(&warm, &scaled, wings), 0);
+    Ok(())
+}
+
+#[test]
+fn collision_debug_draws_published_proxies_and_reuses_the_outline_on_camera_changes() -> TestResult
+{
+    use spatial_colliders_ui::SpatialCollidersDemo;
+    use xrack_renderer_femtovg::RenderDevice;
+
+    const SOURCE: &str = "examples/puzzle3d/spatial_colliders.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let instance =
+        xrack_interpreter::Program::from_module(&preview.module)?.create("SpatialCollidersDemo")?;
+    let app = SpatialCollidersDemo::new();
+    let weak = app.as_weak();
+    let mut aot = PreviewScene::new(Box::new(app));
+    let mut interpreted = PreviewScene::new(Box::new(instance.clone()));
+    let mut app = weak.upgrade().ok_or("missing collider demo")?;
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut preview_gpu = Renderer::with_device(device)?;
+
+    let mut draw = |aot: &mut PreviewScene, interpreted: &mut PreviewScene| -> TestResult<_> {
+        let before = gpu.scene_draw_stats();
+        let frame = aot.render(&mut gpu)?.to_vec();
+        assert_eq!(frame, interpreted.render(&mut preview_gpu)?);
+        let after = gpu.scene_draw_stats();
+        assert_eq!(after.physics_debug_draws, 0);
+        let pixels = xrack_assets::decode_png(&frame)?.rgba[..442 * 183 * 4].to_vec();
+        Ok((
+            pixels,
+            after.collision_debug_lines - before.collision_debug_lines,
+            after.collision_debug_uploads - before.collision_debug_uploads,
+        ))
+    };
+
+    let base = draw(&mut aot, &mut interpreted)?;
+    assert_eq!((base.1, base.2), (0, 0));
+    let baseline = app.get_sphere_hit();
+
+    app.set_debug(true);
+    instance.set("debug", Value::Bool(true))?;
+    let enabled = draw(&mut aot, &mut interpreted)?;
+    assert_ne!(enabled.0, base.0);
+    assert!(enabled.1 > 12);
+    assert_eq!(enabled.2, 1);
+    assert_eq!(app.get_sphere_hit(), baseline);
+
+    let model = app.get_snapshot();
+    let lines = model
+        .collision_debug_lines(1)
+        .ok_or("missing collision outline")?;
+    let solids = lines
+        .vertices()
+        .iter()
+        .filter(|vertex| vertex.color == [92, 232, 193, 230]);
+    assert_eq!(solids.clone().count(), 24);
+    let minimum_x = solids
+        .map(|vertex| vertex.position[0])
+        .fold(f32::INFINITY, f32::min);
+    assert!((minimum_x - 0.85).abs() < 1.0e-5);
+    assert!(
+        lines
+            .vertices()
+            .iter()
+            .any(|vertex| vertex.color == [200, 148, 255, 242])
+    );
+    assert!(model.collision_debug_lines(2).is_none());
+
+    app.set_camera_x(0.3);
+    instance.set("camera-x", Value::Float(0.3))?;
+    let camera = draw(&mut aot, &mut interpreted)?;
+    assert_ne!(camera.0, enabled.0);
+    assert_eq!((camera.1, camera.2), (enabled.1, 0));
+
+    app.set_proxy_visible(false);
+    instance.set("proxy-visible", Value::Bool(false))?;
+    let sensor_only = draw(&mut aot, &mut interpreted)?;
+    assert_eq!((sensor_only.1, sensor_only.2), (enabled.1 - 12, 1));
+    assert!(!app.get_sphere_hit().valid);
+
+    app.set_mask(2);
+    instance.set("mask", Value::Int(2))?;
+    let filtered = draw(&mut aot, &mut interpreted)?;
+    assert_eq!((filtered.1, filtered.2), (0, 0));
+    app.set_mask(1);
+    instance.set("mask", Value::Int(1))?;
+    let restored = draw(&mut aot, &mut interpreted)?;
+    assert_eq!((restored.1, restored.2), (sensor_only.1, 0));
+
+    app.set_debug(false);
+    instance.set("debug", Value::Bool(false))?;
+    let disabled = draw(&mut aot, &mut interpreted)?;
+    assert_eq!((disabled.1, disabled.2), (0, 0));
+    assert_ne!(restored.0, disabled.0);
+    app.set_camera_x(0.0);
+    instance.set("camera-x", Value::Float(0.0))?;
+    assert_eq!(draw(&mut aot, &mut interpreted)?.0, base.0);
+    Ok(())
+}
+
+#[test]
+fn spatial_collision_proxies_follow_loaded_transforms_and_published_views() -> TestResult {
+    use spatial_colliders_ui::SpatialCollidersDemo;
+    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_runtime::scene3d::SceneModel;
+
+    const SOURCE: &str = "examples/puzzle3d/spatial_colliders.xr";
+    let path = std::fs::canonicalize(SOURCE)?;
+    let filename = path.to_str().ok_or("invalid collider fixture path")?;
+    let source_text = std::fs::read_to_string(&path)?;
+    let preview = xrack_compiler::prepare_preview(&source_text, filename, Default::default())?;
+    let instance =
+        xrack_interpreter::Program::from_module(&preview.module)?.create("SpatialCollidersDemo")?;
+    let app = SpatialCollidersDemo::new();
+    assert!(app.get_snapshot().objects().is_empty());
+    let weak = app.as_weak();
+    let mut aot = PreviewScene::new(Box::new(app));
+    let mut interpreted = PreviewScene::new(Box::new(instance.clone()));
+    let mut app = weak.upgrade().ok_or("missing collider demo")?;
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut preview_gpu = Renderer::with_device(device)?;
+    let mut draw = |aot: &mut PreviewScene, interpreted: &mut PreviewScene| -> TestResult<_> {
+        let frame = aot.render(&mut gpu)?.to_vec();
+        assert_eq!(frame, interpreted.render(&mut preview_gpu)?);
+        let pixels = xrack_assets::decode_png(&frame)?.rgba[..442 * 183 * 4].to_vec();
+        Ok((pixels, gpu.scene_mesh_uploads()))
+    };
+    let check = |app: &SpatialCollidersDemo,
+                 sphere: Option<f64>,
+                 visual: bool,
+                 sensors: i64|
+     -> TestResult {
+        let shell_hit = app.get_sphere_hit();
+        let capsule_hit = app.get_capsule_hit();
+        let visual_hit = app.get_visual_hit();
+        assert_eq!(visual_hit.valid, visual);
+        assert_eq!(app.get_sensor_overlaps(), sensors);
+        assert_eq!(instance.get("sensor-overlaps")?, Value::Int(sensors));
+        for (name, hit) in [
+            ("sphere-hit", shell_hit.clone()),
+            ("capsule-hit", capsule_hit.clone()),
+            ("visual-hit", visual_hit),
+        ] {
+            assert_eq!(instance.get(name)?, Value::Hit3D(hit), "{name}");
+        }
+        for hit in [&shell_hit, &capsule_hit] {
+            assert_eq!(hit.valid, sphere.is_some(), "{hit:?}");
+            if let Some(distance) = sphere {
+                assert_eq!(hit.object_id, "yard/barrier");
+                assert!((hit.distance - distance).abs() < 1.0e-4, "{hit:?}");
+            }
+        }
+        Ok(())
+    };
+    fn has_model(scene: &SceneModel) -> bool {
+        scene
+            .objects()
+            .iter()
+            .any(|object| object.id == "yard/barrier")
+    }
+
+    let initial = draw(&mut aot, &mut interpreted)?;
+    check(&app, Some(3.4), false, 1)?;
+    assert!(has_model(&app.get_snapshot()));
+    assert_eq!(app.get_snapshot().objects().len(), 1);
+    let Value::SceneObjects(snapshot) = instance.get("snapshot")? else {
+        return Err("missing interpreted prepared scene".into());
+    };
+    assert!(has_model(&snapshot));
+
+    let inspect =
+        |model: &SceneModel, expected_source: Option<&str>, visible: bool| -> TestResult {
+            let owner = model
+                .inspection_nodes()
+                .into_iter()
+                .find(|row| row.id == "yard/barrier")
+                .ok_or("missing mounted barrier")?;
+            let details = owner.details.ok_or("missing collider inspection data")?;
+            assert_eq!(details.colliders.len(), 1);
+            let shape = &details.colliders[0];
+            assert_eq!(shape.name, "proxy");
+            assert_eq!(shape.shape, "box");
+            assert_eq!(shape.size, xrack_runtime::Vector3D::new(0.6, 1.2, 0.9));
+            assert_eq!(shape.visible, visible);
+            assert_eq!(
+                shape.source.as_ref().map(|source| source.file.as_ref()),
+                expected_source
+            );
+            if let Some(source) = &shape.source {
+                let declaration = source_text
+                    .lines()
+                    .nth(usize::try_from(source.line - 1)?)
+                    .ok_or("missing collider source line")?;
+                assert_eq!(
+                    declaration.trim_start().split_whitespace().next(),
+                    Some("proxy")
+                );
+                assert_eq!(
+                    usize::try_from(source.column)?,
+                    declaration.len() - declaration.trim_start().len() + 1
+                );
+            }
+            Ok(())
+        };
+    inspect(&app.get_snapshot(), None, true)?;
+    inspect(&snapshot, Some(filename), true)?;
+
+    app.set_rotated(true);
+    instance.set("rotated", Value::Bool(true))?;
+    assert!(
+        initial == draw(&mut aot, &mut interpreted)?,
+        "collider rotation must preserve pixels"
+    );
+    check(&app, Some(3.55), false, 1)?;
+
+    app.set_proxy_visible(false);
+    instance.set("proxy-visible", Value::Bool(false))?;
+    assert!(initial == draw(&mut aot, &mut interpreted)?);
+    check(&app, None, false, 1)?;
+    inspect(&app.get_snapshot(), None, false)?;
+    let Value::SceneObjects(snapshot) = instance.get("snapshot")? else {
+        return Err("missing interpreted scene with hidden collider".into());
+    };
+    inspect(&snapshot, Some(filename), false)?;
+    app.set_probe_x(0.0);
+    instance.set("probe-x", Value::Float(0.0))?;
+    check(&app, None, true, 1)?;
+    app.set_proxy_visible(true);
+    instance.set("proxy-visible", Value::Bool(true))?;
+    draw(&mut aot, &mut interpreted)?;
+    check(&app, None, true, 1)?;
+
+    app.set_shift(0.68);
+    instance.set("shift", Value::Float(0.68))?;
+    app.set_probe_x(1.83);
+    instance.set("probe-x", Value::Float(1.83))?;
+    let moved = draw(&mut aot, &mut interpreted)?;
+    assert!(moved.0 != initial.0 && moved.1 == initial.1);
+    check(&app, Some(3.55), false, 1)?;
+
+    app.set_mask(2);
+    instance.set("mask", Value::Int(2))?;
+    draw(&mut aot, &mut interpreted)?;
+    check(&app, None, false, 0)?;
+    app.set_mask(1);
+    instance.set("mask", Value::Int(1))?;
+    app.set_solid(false);
+    instance.set("solid", Value::Bool(false))?;
+    app.set_trigger_visible(false);
+    instance.set("trigger-visible", Value::Bool(false))?;
+    assert!(moved == draw(&mut aot, &mut interpreted)?);
+    check(&app, None, false, 0)?;
+
+    app.set_solid(true);
+    instance.set("solid", Value::Bool(true))?;
+    app.set_camera_valid(false);
+    instance.set("camera-valid", Value::Bool(false))?;
+    draw(&mut aot, &mut interpreted)?;
+    check(&app, Some(3.55), false, 0)?;
+    assert!(has_model(&app.get_snapshot()));
+
+    app.set_viewport_visible(false);
+    instance.set("viewport-visible", Value::Bool(false))?;
+    draw(&mut aot, &mut interpreted)?;
+    check(&app, None, false, 0)?;
+    assert!(app.get_snapshot().objects().is_empty());
+    Ok(())
+}
+
+#[test]
+fn declarative_lightmaps_survive_spatial_mounts_and_keep_atlas_uploads() -> TestResult {
+    use spatial_lightmaps_ui::SpatialLightmapsDemo;
+    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_runtime::scene3d::{BakeRole, LightmapResolution, SceneModel};
+
+    const SOURCE: &str = "examples/puzzle3d/spatial_lightmaps.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let (program, _) =
+        xrack_interpreter::Program::from_module_with_file_resources(&preview.module, SOURCE, None)?;
+    let instance = program.create("SpatialLightmapsDemo")?;
+    let app = SpatialLightmapsDemo::new();
+    let weak = app.as_weak();
+    let mut aot = PreviewScene::new(Box::new(app));
+    let mut interpreted = PreviewScene::new(Box::new(instance.clone()));
+    let mut app = weak.upgrade().ok_or("missing lightmap demo")?;
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut preview_gpu = Renderer::with_device(device)?;
+
+    fn model<'a>(scene: &'a PreviewScene, viewport: &str) -> TestResult<&'a SceneModel> {
+        let (root, _, _) = scene.inspect_frame().ok_or("missing lightmap frame")?;
+        let view = root
+            .children
+            .iter()
+            .find(|node| node.element_id() == Some(viewport))
+            .ok_or("missing lightmap viewport")?;
+        let Some(Value::SceneObjects(model)) = view.properties.get("model") else {
+            return Err("missing declared model".into());
+        };
+        Ok(model)
+    }
+    let pixel = |view: &[u8], x: usize| -> [u8; 3] {
+        let start = 4 * (98 * 398 + x);
+        [view[start], view[start + 1], view[start + 2]]
+    };
+    let check_model = |viewport: &str,
+                       aot: &PreviewScene,
+                       interpreted: &PreviewScene,
+                       swap: bool,
+                       mapped: Option<(f32, f32)>|
+     -> TestResult {
+        for scene in [aot, interpreted] {
+            let model = model(scene, viewport)?;
+            for (id, role, resolution, tile) in [
+                (
+                    "panels/left",
+                    BakeRole::Receiver,
+                    LightmapResolution::Size(16),
+                    Some(if swap { 0.5 } else { 0.0 }),
+                ),
+                (
+                    "panels/right",
+                    BakeRole::Receiver,
+                    LightmapResolution::TexelsPerUnit(12.0),
+                    Some(if swap { 0.0 } else { 0.5 }),
+                ),
+                (
+                    "reflector",
+                    BakeRole::Contributor,
+                    LightmapResolution::Inherit,
+                    None,
+                ),
+                (
+                    "moving",
+                    BakeRole::Excluded,
+                    LightmapResolution::Inherit,
+                    None,
+                ),
+            ] {
+                let object = model
+                    .objects()
+                    .iter()
+                    .find(|object| object.id == id)
+                    .ok_or_else(|| format!("missing declared model {id} in {viewport}"))?;
+                assert_eq!(object.bake_role, role);
+                assert_eq!(object.lightmap_resolution, resolution);
+                assert_eq!(
+                    object.lightmap.as_ref().map(|atlas| atlas.instance_words()),
+                    tile.zip(mapped)
+                        .map(|(u, (gain, mode))| [u, 0.0, 0.5, 1.0, gain, mode, 0.0, 0.0]),
+                    "{id}",
+                );
+            }
+        }
+        Ok(())
+    };
+    let mut render = |aot: &mut PreviewScene, interpreted: &mut PreviewScene| -> TestResult<_> {
+        let before = gpu.scene_draw_stats();
+        let image = aot.render(&mut gpu)?.to_vec();
+        assert_eq!(image, interpreted.render(&mut preview_gpu)?);
+        let stats = gpu.scene_draw_stats();
+        let pixels = xrack_assets::decode_png(&image)?.rgba[..398 * 196 * 4].to_vec();
+        Ok((
+            pixels,
+            (stats.lightmap_uploads, gpu.scene_mesh_uploads()),
+            stats.lightmapped_draws - before.lightmapped_draws,
+            stats.color_draws - before.color_draws,
+        ))
+    };
+    let initial = render(&mut aot, &mut interpreted)?;
+    assert_eq!(initial.1.0, 1);
+    assert_eq!(initial.2, 1, "the atlas regions share a batched draw");
+    check_model("direct", &aot, &interpreted, false, Some((2.6, 1.0)))?;
+    let warm = pixel(&initial.0, 114);
+    let cool = pixel(&initial.0, 284);
+    assert!(warm[0] > warm[2].saturating_add(25), "{warm:?}");
+    assert!(cool[2] > cool[0].saturating_add(25), "{cool:?}");
+
+    app.set_swap_tiles(true);
+    instance.set("swap-tiles", Value::Bool(true))?;
+    let swapped = render(&mut aot, &mut interpreted)?;
+    assert_eq!(swapped.1, initial.1);
+    assert_eq!(swapped.2, 1);
+    check_model("direct", &aot, &interpreted, true, Some((2.6, 1.0)))?;
+    let cool = pixel(&swapped.0, 114);
+    let warm = pixel(&swapped.0, 284);
+    assert!(warm[0] > warm[2].saturating_add(25), "{warm:?}");
+    assert!(cool[2] > cool[0].saturating_add(25), "{cool:?}");
+
+    app.set_use_mounted(true);
+    instance.set("use-mounted", Value::Bool(true))?;
+    let mounted = render(&mut aot, &mut interpreted)?;
+    assert_eq!(mounted.0, swapped.0, "the same rig appears after mounting");
+    assert_eq!(mounted.1, initial.1);
+    assert_eq!(mounted.2, 1);
+    check_model("mounted", &aot, &interpreted, true, Some((2.6, 1.0)))?;
+
+    app.set_gain(0.0);
+    instance.set("gain", Value::Float(0.0))?;
+    let live = render(&mut aot, &mut interpreted)?;
+    assert!((live.0 != mounted.0) && live.2 == 0 && live.3 > 0);
+    assert_eq!(live.1, initial.1);
+    check_model("mounted", &aot, &interpreted, true, None)?;
+
+    app.set_gain(2.6);
+    instance.set("gain", Value::Float(2.6))?;
+    app.set_mode("mixed".into());
+    instance.set("mode", Value::String("mixed".into()))?;
+    app.set_fill_strength(0.72);
+    instance.set("fill-strength", Value::Float(0.72))?;
+    let mixed = render(&mut aot, &mut interpreted)?;
+    assert_ne!(mixed.0, mounted.0);
+    assert_eq!(mixed.1, initial.1);
+    assert_eq!(mixed.2, 1);
+    check_model("mounted", &aot, &interpreted, true, Some((2.6, 2.0)))?;
+
+    app.set_baked(false);
+    instance.set("baked", Value::Bool(false))?;
+    let unbound = render(&mut aot, &mut interpreted)?;
+    assert_eq!(unbound.2, 0);
+    assert_ne!(unbound.0, mixed.0);
+    check_model("mounted", &aot, &interpreted, true, None)?;
+    Ok(())
+}
+
+#[test]
+fn sliced_instance_tables_retain_delegate_state_and_gpu_source_indices() -> TestResult {
+    use spatial_instance_windows_ui::SpatialInstanceWindowsDemo;
+    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_runtime::{
+        Point2D,
+        scene3d::{SceneCamera, SceneModel},
+    };
+
+    const SOURCE: &str = "examples/puzzle3d/spatial_instance_windows.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let instance = xrack_interpreter::Program::from_module(&preview.module)?
+        .create("SpatialInstanceWindowsDemo")?;
+    let app = SpatialInstanceWindowsDemo::new();
+    let weak = app.as_weak();
+    let mut aot = PreviewScene::new(Box::new(app));
+    let mut interpreted = PreviewScene::new(Box::new(instance.clone()));
+    let mut app = weak.upgrade().ok_or("missing instance window demo")?;
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut preview_gpu = Renderer::with_device(device)?;
+    let mut render = |aot: &mut PreviewScene, interpreted: &mut PreviewScene| -> TestResult<_> {
+        assert_eq!(aot.render(&mut gpu)?, interpreted.render(&mut preview_gpu)?);
+        Ok(gpu.scene_mesh_uploads())
+    };
+    let compare = |app: &SpatialInstanceWindowsDemo,
+                   count: i64,
+                   added: i64,
+                   removed: i64,
+                   selected: Option<(i64, i64)>|
+     -> TestResult {
+        let (source, pulses) = selected.unwrap_or((-1, -1));
+        for (name, actual, expected) in [
+            ("count", app.get_count(), count),
+            ("additions", app.get_additions(), added),
+            ("removals", app.get_removals(), removed),
+            ("tracked-source", app.get_tracked_source(), source),
+            ("tracked-pulses", app.get_tracked_pulses(), pulses),
+        ] {
+            assert_eq!(actual, expected, "{name}");
+            assert_eq!(instance.get(name)?, Value::Int(expected), "{name}");
+        }
+        assert_eq!(app.get_tracked_mounted(), selected.is_some());
+        assert_eq!(
+            instance.get("tracked-mounted")?,
+            Value::Bool(selected.is_some())
+        );
+        Ok(())
+    };
+    let uploads = render(&mut aot, &mut interpreted)?;
+    compare(&app, 3, 3, 0, None)?;
+    assert_eq!(app.get_first().instance_index, 1);
+    assert_eq!(instance.get("first")?, Value::Instance3D(app.get_first()));
+    let addresses = |model: &SceneModel| {
+        (0..model.objects().len())
+            .map(|row| model.node_reference(row as i64))
+            .collect::<Vec<_>>()
+    };
+    app.invoke_select(1);
+    instance.invoke("select", &[Value::Int(1)])?;
+    assert_eq!(render(&mut aot, &mut interpreted)?, uploads);
+    compare(&app, 3, 3, 0, Some((2, 1)))?;
+    // The pulse changes the delegate's own exported part list. Measure scene
+    // identity from this point to isolate changes to the instance window.
+    let original = addresses(&app.get_beacons());
+    assert_eq!(original.len(), 3);
+    assert!(original.iter().all(|key| !key.is_empty()));
+
+    app.set_visible_count(4);
+    instance.set("visible-count", Value::Int(4))?;
+    assert_eq!(render(&mut aot, &mut interpreted)?, uploads);
+    compare(&app, 4, 4, 0, Some((2, 1)))?;
+    let grown = addresses(&app.get_beacons());
+    assert_eq!(grown[..3], original);
+
+    app.set_first_index(2);
+    instance.set("first-index", Value::Int(2))?;
+    assert_eq!(render(&mut aot, &mut interpreted)?, uploads);
+    compare(&app, 4, 5, 1, Some((2, 1)))?;
+    let moved = app.get_beacons();
+    assert_eq!(moved.resolve_node(&original[1]), 0);
+    assert_eq!(moved.resolve_node(&original[0]), -1);
+    assert_eq!(app.get_removed_source(), 1);
+    assert_eq!(instance.get("removed-source")?, Value::Int(1));
+
+    app.set_use_hardware(true);
+    instance.set("use-hardware", Value::Bool(true))?;
+    let hardware_uploads = render(&mut aot, &mut interpreted)?;
+    let (frame, _, _) = aot.inspect_frame().ok_or("missing instance frame")?;
+    let view = frame
+        .children
+        .iter()
+        .find(|node| node.element_id() == Some("view"))
+        .ok_or("missing instance viewport")?;
+    let camera = SceneCamera::for_view(view, [436.0, 183.0]).ok_or("missing instance camera")?;
+    let first = app.get_first();
+    assert!(first.valid);
+    assert_eq!(first.instance_index, 2);
+    let point: Point2D = camera.project(first.origin).point;
+    app.set_probe(point);
+    instance.set("probe", Value::Point2D(point))?;
+    let hit = app.get_picked();
+    assert_eq!(hit.object_id, "hardware");
+    assert_eq!(hit.instance_index, 2);
+    assert_eq!(instance.get("picked")?, Value::Hit3D(hit));
+
+    app.set_first_index(3);
+    instance.set("first-index", Value::Int(3))?;
+    app.set_visible_count(3);
+    instance.set("visible-count", Value::Int(3))?;
+    assert_eq!(render(&mut aot, &mut interpreted)?, hardware_uploads);
+    compare(&app, 3, 5, 2, None)?;
+    assert_eq!(app.get_removed_source(), 2);
+    assert_eq!(app.get_removed_pulses(), 1);
+    assert_eq!(instance.get("removed-pulses")?, Value::Int(1));
+
+    app.set_visible_count(0);
+    instance.set("visible-count", Value::Int(0))?;
+    assert_eq!(render(&mut aot, &mut interpreted)?, hardware_uploads);
+    compare(&app, 0, 5, 5, None)?;
+    assert!(app.get_window().is_loaded() && app.get_window().is_empty());
+    assert!(!app.get_first().valid);
+    let center = camera.project(xrack_runtime::Point3D::default()).point;
+    app.set_probe(center);
+    instance.set("probe", Value::Point2D(center))?;
+    assert!(!app.get_picked().valid);
+    assert_eq!(instance.get("picked")?, Value::Hit3D(app.get_picked()));
+
+    app.set_first_index(2);
+    instance.set("first-index", Value::Int(2))?;
+    app.set_visible_count(1);
+    instance.set("visible-count", Value::Int(1))?;
+    assert_eq!(render(&mut aot, &mut interpreted)?, hardware_uploads);
+    compare(&app, 1, 6, 5, None)?;
+    app.invoke_select(0);
+    instance.invoke("select", &[Value::Int(0)])?;
+    compare(&app, 1, 6, 5, Some((2, 1)))?;
+    Ok(())
+}
+
+#[test]
+fn declared_random_instances_preserve_sample_indices_in_loaded_scenes() -> TestResult {
+    use spatial_random_instances_ui::SpatialRandomInstancesDemo;
+    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_runtime::{
+        Node, Point2D, Point3D,
+        scene3d::{SceneCamera, SceneModel},
+    };
+
+    const SOURCE: &str = "examples/puzzle3d/spatial_random_instances.xr";
+    const OBJECT: &str = "anchor/scatter";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let program = xrack_interpreter::Program::from_module(&preview.module)?;
+    let instance = program.create("SpatialRandomInstancesDemo")?;
+    let app = SpatialRandomInstancesDemo::new();
+    let weak = app.as_weak();
+    let mut aot = PreviewScene::new(Box::new(app));
+    let mut interpreted = PreviewScene::new(Box::new(instance.clone()));
+    let mut app = weak.upgrade().ok_or("missing random instances demo")?;
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut preview_gpu = Renderer::with_device(device)?;
+    fn view(scene: &PreviewScene) -> TestResult<&Node> {
+        let (root, _, _) = scene.inspect_frame().ok_or("missing render frame")?;
+        root.children
+            .iter()
+            .find(|node| node.element_id() == Some("view"))
+            .ok_or_else(|| "missing seeded viewport".into())
+    }
+    fn model(scene: &PreviewScene) -> TestResult<&SceneModel> {
+        let Some(Value::SceneObjects(model)) = view(scene)?.properties.get("model") else {
+            return Err("missing seeded scene".into());
+        };
+        Ok(model)
+    }
+    fn project(scene: &PreviewScene, world: Point3D) -> TestResult<Point2D> {
+        let camera =
+            SceneCamera::for_view(view(scene)?, [426.0, 191.0]).ok_or("missing seeded camera")?;
+        Ok(camera.project(world).point)
+    }
+    let mut render = |aot: &mut PreviewScene, interpreted: &mut PreviewScene| -> TestResult<_> {
+        let png = aot.render(&mut gpu)?.to_vec();
+        assert!(
+            png == interpreted.render(&mut preview_gpu)?,
+            "seeded frames differ"
+        );
+        let count = |scene: &PreviewScene| {
+            Ok::<_, Box<dyn std::error::Error>>(
+                model(scene)?
+                    .objects()
+                    .iter()
+                    .filter(|object| object.id == OBJECT)
+                    .count(),
+            )
+        };
+        let visible = count(aot)?;
+        assert_eq!(visible, count(interpreted)?);
+        Ok((visible, gpu.scene_mesh_uploads()))
+    };
+
+    let first_frame = render(&mut aot, &mut interpreted)?;
+    assert_eq!(first_frame.0, 4);
+    let table = app.get_reference_table();
+    assert_eq!(
+        instance.get("reference-table")?,
+        Value::InstanceTable3D(table.clone())
+    );
+    let sample = table.instance(0);
+    assert!(sample.valid);
+    let point = project(&aot, sample.origin)?;
+    app.set_probe(point);
+    instance.set("probe", Value::Point2D(point))?;
+    let picked = app.get_picked();
+    assert_eq!(picked.object_id, OBJECT);
+    assert_eq!(picked.instance_index, 0);
+    assert_eq!(instance.get("picked")?, Value::Hit3D(picked.clone()));
+    let row = picked.row_index;
+    let initial: Vec<_> = (0..4)
+        .map(|i| model(&aot).map(|model| model.instance([row, -1, i])))
+        .collect::<Result<_, _>>()?;
+    for (index, rendered) in initial.iter().enumerate() {
+        let sampled = table.instance(index as i64);
+        assert!(rendered.valid);
+        assert_eq!(rendered.origin, sampled.origin);
+        assert_eq!(rendered.color, sampled.color);
+        assert_eq!(
+            [
+                rendered.data_x,
+                rendered.data_y,
+                rendered.data_z,
+                rendered.data_w
+            ],
+            [
+                sampled.data_x,
+                sampled.data_y,
+                sampled.data_z,
+                sampled.data_w
+            ],
+        );
+        assert_eq!(
+            *rendered,
+            model(&interpreted)?.instance([row, -1, index as i64])
+        );
+    }
+
+    app.set_count(6);
+    instance.set("count", Value::Int(6))?;
+    let expanded = render(&mut aot, &mut interpreted)?;
+    assert_eq!(expanded.0, 6);
+    assert_eq!(expanded.1, first_frame.1);
+    for (index, saved) in initial.iter().enumerate() {
+        assert_eq!(*saved, model(&aot)?.instance([row, -1, index as i64]));
+    }
+
+    app.set_first_index(2);
+    instance.set("first-index", Value::Int(2))?;
+    app.set_draw_limit(2);
+    instance.set("draw-limit", Value::Int(2))?;
+    let windowed = render(&mut aot, &mut interpreted)?;
+    assert_eq!(windowed.0, 2);
+    let window = model(&aot)?;
+    assert!(!window.instance([row, -1, 0]).valid);
+    assert_eq!(window.instance([row, -1, 2]), initial[2]);
+    assert_eq!(window.instance([row, -1, 3]), initial[3]);
+    assert!(!window.instance([row, -1, 4]).valid);
+    let point = project(&aot, initial[2].origin)?;
+    app.set_probe(point);
+    instance.set("probe", Value::Point2D(point))?;
+    assert_eq!(app.get_picked().instance_index, 2);
+    assert_eq!(instance.get("picked")?, Value::Hit3D(app.get_picked()));
+
+    app.set_seed(19);
+    instance.set("seed", Value::Int(19))?;
+    assert_eq!(render(&mut aot, &mut interpreted)?.0, 2);
+    let new_sample = model(&aot)?.instance([row, -1, 2]);
+    assert_ne!(new_sample, initial[2]);
+    app.set_shift(0.46);
+    instance.set("shift", Value::Float(0.46))?;
+    render(&mut aot, &mut interpreted)?;
+    let shifted = model(&aot)?.instance([row, -1, 2]);
+    assert!((shifted.origin.x - new_sample.origin.x - 0.46).abs() < 1e-5);
+    assert_eq!(shifted.data_w, new_sample.data_w);
+
+    app.set_first_index(0);
+    instance.set("first-index", Value::Int(0))?;
+    app.set_draw_limit(-1);
+    instance.set("draw-limit", Value::Int(-1))?;
+    app.set_use_manual(true);
+    instance.set("use-manual", Value::Bool(true))?;
+    assert_eq!(render(&mut aot, &mut interpreted)?.0, 1);
+    let explicit = model(&aot)?.instance([row, -1, 0]);
+    assert!(explicit.valid && (explicit.origin.y - 0.72).abs() < 1e-5);
+
+    app.set_use_manual(false);
+    instance.set("use-manual", Value::Bool(false))?;
+    app.set_count(0);
+    instance.set("count", Value::Int(0))?;
+    assert_eq!(render(&mut aot, &mut interpreted)?.0, 0);
+
+    app.set_generated(false);
+    instance.set("generated", Value::Bool(false))?;
+    assert_eq!(render(&mut aot, &mut interpreted)?.0, 1);
+    let original = model(&aot)?.instance([row, -1, -1]);
+    assert!(original.valid && (original.origin.x - 0.46).abs() < 1e-5);
+    Ok(())
+}
+
+#[test]
+fn declared_random_instance_settings_validate_nested_channels() -> TestResult {
+    let source = r#"struct Channels { x: float, y: float, z: float }
+    struct Scatter { count: int, data-min: Channels }
+    export component Invalid inherits Window {
+        SceneView3D { Model3D { random-instances: Scatter {
+            count: 1, data-min: Channels { x: 0, y: 0, z: 0 },
+        }; } }
+    }"#;
+    let Err(error) = xrack_compiler::prepare_preview(source, "invalid.xr", Default::default())
+    else {
+        return Err("accepted random instance data without channel w".into());
+    };
+    let message = error.to_string();
+    assert!(
+        message.contains("data-min") && message.contains("field `w` requires type float"),
+        "{message}"
+    );
+    Ok(())
+}
+
+#[test]
+fn mounted_model3d_prototypes_share_meshes_and_keep_instance_data_and_picks() -> TestResult {
+    use spatial_instancing_ui::SpatialInstancingDemo;
+    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_runtime::{Length, Point2D, Point3D, scene3d::SceneModel};
+
+    const SOURCE: &str = "examples/puzzle3d/spatial_instancing.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let (program, _) =
+        xrack_interpreter::Program::from_module_with_file_resources(&preview.module, SOURCE, None)?;
+    let instance = program.create("SpatialInstancingDemo")?;
+    let app = SpatialInstancingDemo::new();
+    let weak = app.as_weak();
+    let mut aot = PreviewScene::new(Box::new(app));
+    let mut interpreted = PreviewScene::new(Box::new(instance.clone()));
+    let mut app = weak.upgrade().ok_or("missing instance demo")?;
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut preview_gpu = Renderer::with_device(device)?;
+    let mut render = |aot: &mut PreviewScene, interpreted: &mut PreviewScene| -> TestResult<_> {
+        let png = aot.render(&mut gpu)?.to_vec();
+        assert!(
+            png == interpreted.render(&mut preview_gpu)?,
+            "instance frames differ"
+        );
+        Ok((xrack_assets::decode_png(&png)?, gpu.scene_mesh_uploads()))
+    };
+    fn model(scene: &PreviewScene) -> TestResult<&SceneModel> {
+        let (root, _, _) = scene.inspect_frame().ok_or("missing frame")?;
+        let view = root
+            .children
+            .iter()
+            .find(|node| node.element_id() == Some("view"))
+            .ok_or("missing viewport")?;
+        let Some(Value::SceneObjects(model)) = view.properties.get("model") else {
+            return Err("missing mounted model".into());
+        };
+        Ok(model)
+    }
+    let pixel = |image: &xrack_assets::Raster, x: usize, y: usize| {
+        let offset = (y * image.size[0] as usize + x) * 4;
+        [
+            image.rgba[offset],
+            image.rgba[offset + 1],
+            image.rgba[offset + 2],
+        ]
+    };
+    let bounds = |model: &SceneModel| {
+        model
+            .objects()
+            .iter()
+            .find(|object| object.id == "anchor/batch")
+            .and_then(|object| object.instance_shadow_bounds().map(|bounds| **bounds))
+            .ok_or("missing explicit shadow bounds")
+    };
+
+    let initial = render(&mut aot, &mut interpreted)?;
+    let background = pixel(&initial.0, 210, 30);
+    assert_eq!(
+        pixel(&initial.0, 239, 95),
+        background,
+        "the prototype is a template"
+    );
+    let red = pixel(&initial.0, 146, 78);
+    let blue = pixel(&initial.0, 293, 78);
+    assert!(red[0] > red[1].saturating_add(100), "{red:?}");
+    assert!(blue[2] > blue[0].saturating_add(100), "{blue:?}");
+    let hit = app.get_picked();
+    assert_eq!(hit.object_id, "left-copy");
+    assert_eq!(instance.get("picked")?, Value::Hit3D(hit.clone()));
+    for scene in [&aot, &interpreted] {
+        let model = model(scene)?;
+        let copy = model.instance([hit.row_index, hit.mesh_node_index, hit.instance_index]);
+        assert!(copy.valid);
+        assert_eq!(copy.data_x, 1.0);
+        assert!((copy.origin.x + 1.0).abs() < 1e-5);
+        let row = model
+            .map_position("left-copy", "", Point3D::default())
+            .ok_or("missing copy transform")?;
+        assert!((row.x + 1.45).abs() < 1e-5);
+        let actual = bounds(model)?;
+        let nominal = [[-0.7, -1.0, -0.45], [0.7, -0.3, 0.45]];
+        for axis in 0..3 {
+            assert!(actual[0][axis] <= nominal[0][axis] && actual[1][axis] >= nominal[1][axis]);
+            assert!((actual[0][axis] - nominal[0][axis]).abs() < 1e-5);
+            assert!((actual[1][axis] - nominal[1][axis]).abs() < 1e-5);
+        }
+    }
+
+    let point = Point2D::new(Length(188.0), Length(139.0));
+    app.set_probe(point);
+    instance.set("probe", Value::Point2D(point))?;
+    let hit = app.get_picked();
+    assert_eq!(hit.object_id, "anchor/batch");
+    assert_eq!(hit.instance_index, 0);
+    assert_eq!(instance.get("picked")?, Value::Hit3D(hit.clone()));
+    let batch = model(&aot)?.instance([hit.row_index, hit.mesh_node_index, hit.instance_index]);
+    assert!(batch.valid && (batch.origin.x + 0.35).abs() < 1e-5);
+
+    app.set_green(true);
+    instance.set("green", Value::Bool(true))?;
+    let tinted = render(&mut aot, &mut interpreted)?;
+    let green = pixel(&tinted.0, 146, 78);
+    assert!(green[1] > green[0].saturating_add(100), "{green:?}");
+    assert_eq!(pixel(&tinted.0, 293, 78), blue);
+    assert_eq!(tinted.1, initial.1, "the shared mesh stays resident");
+
+    app.set_shift(0.7);
+    instance.set("shift", Value::Float(0.7))?;
+    let moved = render(&mut aot, &mut interpreted)?;
+    assert_eq!(pixel(&moved.0, 146, 78), background);
+    assert_eq!(pixel(&moved.0, 191, 78), green);
+    assert_eq!(pixel(&moved.0, 337, 78), blue);
+    for scene in [&aot, &interpreted] {
+        let bounds = bounds(model(scene)?)?;
+        assert!(bounds[0][0].abs() < 1e-5);
+        assert!((bounds[1][0] - 1.4).abs() < 1e-5);
+    }
+    let point = Point2D::new(Length(191.0), Length(78.0));
+    app.set_probe(point);
+    instance.set("probe", Value::Point2D(point))?;
+    assert_eq!(app.get_picked().object_id, "left-copy");
+
+    app.set_limited(true);
+    instance.set("limited", Value::Bool(true))?;
+    let limited = render(&mut aot, &mut interpreted)?;
+    assert_eq!(pixel(&limited.0, 191, 78), background);
+    assert_eq!(pixel(&limited.0, 337, 78), blue);
+    assert!(!app.get_picked().valid);
+    assert_eq!(instance.get("picked")?, Value::Hit3D(app.get_picked()));
+
+    app.set_anchor_visible(false);
+    instance.set("anchor-visible", Value::Bool(false))?;
+    let hidden = render(&mut aot, &mut interpreted)?;
+    assert_eq!(pixel(&hidden.0, 337, 78), background);
+    assert!(model(&aot)?.objects().is_empty());
+    Ok(())
+}
+
+#[test]
+fn declared_instance_data_requires_all_four_float_channels() -> TestResult {
+    let source = r#"struct Channels { x: float, y: float, z: float }
+    export component Invalid inherits Window {
+        SceneView3D { Model3D { instance-data: Channels { x: 0, y: 0, z: 0 }; } }
+    }"#;
+    let Err(error) = xrack_compiler::prepare_preview(source, "invalid.xr", Default::default())
+    else {
+        return Err("accepted a record without instance channel w".into());
+    };
+    assert!(
+        error.to_string().contains("field `w` requires type float"),
+        "{error}"
+    );
+    Ok(())
+}
+
+#[test]
+fn mounted_spatial_lod_applies_to_views_captures_picking_and_fog() -> TestResult {
+    use spatial_lod_ui::SpatialLodDemo;
+    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_runtime::scene3d::{SceneCamera, SceneLodFade};
+
+    const SOURCE: &str = "examples/puzzle3d/spatial_lod.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let program = xrack_interpreter::Program::from_module(&preview.module)?;
+    let instance = program.create("SpatialLodDemo")?;
+    let app = SpatialLodDemo::new();
+    let weak = app.as_weak();
+    let mut aot = PreviewScene::new(Box::new(app));
+    let mut interpreted = PreviewScene::new(Box::new(instance.clone()));
+    let mut app = weak.upgrade().ok_or("missing declared LOD demo")?;
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut preview_gpu = Renderer::with_device(device)?;
+    let mut render = |aot: &mut PreviewScene, interpreted: &mut PreviewScene| -> TestResult<_> {
+        let png = aot.render(&mut gpu)?.to_vec();
+        assert!(
+            png == interpreted.render(&mut preview_gpu)?,
+            "LOD frames differ between backends"
+        );
+        Ok(xrack_assets::decode_png(&png)?)
+    };
+    let pixel = |image: &xrack_assets::Raster, x: usize, y: usize| {
+        let offset = (y * image.size[0] as usize + x) * 4;
+        [
+            image.rgba[offset],
+            image.rgba[offset + 1],
+            image.rgba[offset + 2],
+        ]
+    };
+    const NEAR: &str = "detail/near/high-detail";
+    const FAR: &str = "detail/far/low-detail";
+
+    let first = render(&mut aot, &mut interpreted)?;
+    assert_eq!(app.get_detail_hit(), NEAR);
+    assert_eq!(instance.get("detail-hit")?, Value::from(NEAR.to_owned()));
+    assert_eq!(app.get_trim_hit(), "trim");
+    assert_eq!(instance.get("trim-hit")?, Value::from("trim".to_owned()));
+    let near_color = pixel(&first, 124, 72);
+    let far_color = pixel(&first, 184 + 124, 72);
+    assert!(
+        near_color[0] > near_color[2] && far_color[2] > far_color[0],
+        "{near_color:?} {far_color:?}"
+    );
+    let near_fog = pixel(&first, 124, 109);
+    let far_fog = pixel(&first, 184 + 124, 109);
+    assert!(
+        near_fog[0] > near_fog[2] && far_fog[2] > far_fog[0],
+        "{near_fog:?} {far_fog:?}"
+    );
+
+    app.set_display_z(12.0);
+    instance.set("display-z", Value::Float(12.0))?;
+    let distant = render(&mut aot, &mut interpreted)?;
+    assert_eq!(pixel(&distant, 124, 72), far_color);
+    // The HDR capture and the viewport can round the fog color differently.
+    let distant_fog = pixel(&distant, 124, 109);
+    assert!(
+        distant_fog
+            .into_iter()
+            .zip(far_fog)
+            .all(|(a, b)| a.abs_diff(b) <= 2),
+        "{distant_fog:?} {far_fog:?}",
+    );
+    assert_eq!(app.get_detail_hit(), FAR);
+    assert_eq!(instance.get("detail-hit")?, Value::from(FAR.to_owned()));
+    assert_eq!(app.get_trim_hit(), "");
+    assert_eq!(instance.get("trim-hit")?, Value::from(String::new()));
+
+    app.set_display_z(4.0);
+    instance.set("display-z", Value::Float(4.0))?;
+    app.set_reference("selector".to_owned());
+    instance.set("reference", Value::from("selector".to_owned()))?;
+    let reference = render(&mut aot, &mut interpreted)?;
+    assert_eq!(pixel(&reference, 124, 72), far_color);
+    assert_eq!(app.get_detail_hit(), FAR);
+    assert_eq!(app.get_trim_hit(), "trim");
+
+    app.set_selector_bias(0.0);
+    instance.set("selector-bias", Value::Float(0.0))?;
+    let biased = render(&mut aot, &mut interpreted)?;
+    assert_eq!(pixel(&biased, 124, 72), near_color);
+    assert_eq!(pixel(&biased, 184 + 124, 72), near_color);
+    assert_eq!(app.get_detail_hit(), NEAR);
+
+    app.set_projected_level(true);
+    instance.set("projected-level", Value::Bool(true))?;
+    render(&mut aot, &mut interpreted)?;
+    assert_eq!(app.get_trim_hit(), "");
+    assert_eq!(instance.get("trim-hit")?, Value::from(String::new()));
+
+    app.set_reference(String::new());
+    instance.set("reference", Value::from(String::new()))?;
+    app.set_display_z(8.0);
+    instance.set("display-z", Value::Float(8.0))?;
+    app.set_fade(4.0);
+    instance.set("fade", Value::Float(4.0))?;
+    let blended = render(&mut aot, &mut interpreted)?;
+    for scene in [&aot, &interpreted] {
+        let (root, _, _) = scene.inspect_frame().ok_or("missing fade frame")?;
+        let view = root
+            .children
+            .iter()
+            .find(|node| node.element_id() == Some("main-view"))
+            .ok_or("missing LOD viewport")?;
+        let Some(Value::SceneObjects(model)) = view.properties.get("model") else {
+            return Err("missing mounted LOD model".into());
+        };
+        let camera = SceneCamera::for_view(view, [184.0, 144.0]).ok_or("missing display camera")?;
+        let geometry = model.render_geometry(&camera, SceneLodFade::from_node(view));
+        assert!(geometry.objects().iter().any(|object| object.id == NEAR));
+        assert!(geometry.objects().iter().any(|object| object.id == FAR));
+    }
+    assert_eq!(pixel(&blended, 184 + 124, 72), far_color);
+    Ok(())
+}
+
+#[test]
+fn loaded_model3d_uses_gltf_variants_and_imported_node_overrides() -> TestResult {
+    use model3d_asset_controls_ui::Model3DAssetControls;
+    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_runtime::scene3d::{SceneCamera, SceneLightSource};
+
+    const SOURCE: &str = "examples/puzzle3d/model3d_asset_controls.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let (program, _) =
+        xrack_interpreter::Program::from_module_with_file_resources(&preview.module, SOURCE, None)?;
+    let instance = program.create("Model3DAssetControls")?;
+    let app = Model3DAssetControls::new();
+    let weak = app.as_weak();
+    let mut aot = PreviewScene::new(Box::new(app));
+    let mut interpreted = PreviewScene::new(Box::new(instance.clone()));
+    let mut app = weak.upgrade().ok_or("missing model asset demo")?;
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut preview_gpu = Renderer::with_device(device)?;
+    fn view(scene: &PreviewScene) -> TestResult<&xrack_runtime::Node> {
+        let (root, _, _) = scene.inspect_frame().ok_or("missing preview frame")?;
+        root.children
+            .iter()
+            .find(|child| child.element_id() == Some("view"))
+            .ok_or_else(|| "missing asset viewport".into())
+    }
+    fn lamp(scene: &PreviewScene) -> TestResult<Option<[f32; 3]>> {
+        let Some(Value::SceneObjects(model)) = view(scene)?.properties.get("model") else {
+            return Err("missing asset scene".into());
+        };
+        Ok(model.imported_lights().and_then(|lights| {
+            lights.iter().find_map(|light| {
+                matches!(light.source, SceneLightSource::Point { .. }).then_some(light.radiance)
+            })
+        }))
+    }
+    let mut render = |aot: &mut PreviewScene, interpreted: &mut PreviewScene| -> TestResult<_> {
+        let png = aot.render(&mut gpu)?.to_vec();
+        assert!(
+            png == interpreted.render(&mut preview_gpu)?,
+            "imported asset frames differ"
+        );
+        let light = lamp(aot)?;
+        assert_eq!(light, lamp(interpreted)?);
+        Ok((png, gpu.scene_mesh_uploads(), light))
+    };
+
+    let baseline = render(&mut aot, &mut interpreted)?;
+    assert_eq!(app.get_shell_hit(), "model-asset");
+    assert_eq!(
+        instance.get("shell-hit")?,
+        Value::from("model-asset".to_owned())
+    );
+    let radiance = baseline.2.ok_or("missing imported point light")?;
+
+    app.set_variant("Copper".to_owned());
+    instance.set("variant", Value::from("Copper".to_owned()))?;
+    let copper = render(&mut aot, &mut interpreted)?;
+    assert!(copper.0 != baseline.0);
+    assert_eq!(copper.1, baseline.1);
+    app.set_variant("#0".to_owned());
+    instance.set("variant", Value::from("#0".to_owned()))?;
+    assert!(render(&mut aot, &mut interpreted)?.0 == copper.0);
+    app.set_variant("Cutout".to_owned());
+    instance.set("variant", Value::from("Cutout".to_owned()))?;
+    assert!(render(&mut aot, &mut interpreted)?.0 != copper.0);
+    assert_eq!(app.get_shell_hit(), "wall");
+    assert_eq!(instance.get("shell-hit")?, Value::from("wall".to_owned()));
+
+    app.set_lamp_strength(0.22);
+    instance.set("lamp-strength", Value::Float(0.22))?;
+    let dimmed = render(&mut aot, &mut interpreted)?;
+    let dim_radiance = dimmed.2.ok_or("missing dimmed point light")?;
+    for (bright, dim) in radiance.into_iter().zip(dim_radiance) {
+        assert!((bright * 0.22 - dim).abs() < 0.0001);
+    }
+    app.set_lamp_enabled(false);
+    instance.set("lamp-enabled", Value::Bool(false))?;
+    assert_eq!(render(&mut aot, &mut interpreted)?.2, None);
+
+    app.set_use_imported_camera(true);
+    instance.set("use-imported-camera", Value::Bool(true))?;
+    let before_lens = render(&mut aot, &mut interpreted)?;
+    assert_eq!(app.get_active_camera(), "lens-rig/Hero");
+    assert_eq!(
+        instance.get("active-camera")?,
+        Value::from("lens-rig/Hero".to_owned())
+    );
+    let before_projection = app.get_guide();
+    assert!(before_projection.valid);
+
+    app.set_fov(82.0);
+    instance.set("fov", Value::Float(82.0))?;
+    app.set_reverse_depth(true);
+    instance.set("reverse-depth", Value::Bool(true))?;
+    assert!(render(&mut aot, &mut interpreted)?.0 != before_lens.0);
+    let after_projection = app.get_guide();
+    assert!(
+        (after_projection.point.x.0 - 317.0).abs() < (before_projection.point.x.0 - 317.0).abs()
+    );
+    assert_eq!(
+        instance.get("guide")?,
+        Value::ProjectedPoint3D(after_projection)
+    );
+    for scene in [&aot, &interpreted] {
+        assert!(
+            SceneCamera::for_view(view(scene)?, [634.0, 324.0])
+                .is_some_and(|camera| camera.reverse_depth())
+        );
+    }
+    app.set_camera_enabled(false);
+    instance.set("camera-enabled", Value::Bool(false))?;
+    render(&mut aot, &mut interpreted)?;
+    assert_eq!(app.get_active_camera(), "");
+    assert_eq!(instance.get("active-camera")?, Value::from(String::new()));
+    Ok(())
+}
+
+#[test]
+fn model3d_imported_overrides_validate_the_record_shape() -> TestResult {
+    let invalid = r#"struct Lamp { node: string, enabled: int }
+        export component Invalid inherits Window {
+            SceneView3D { Model3D {
+                imported-light-overrides: [Lamp { node: "Bulb", enabled: 1 }];
+            } }
+        }"#;
+    let Err(error) = xrack_compiler::prepare_preview(invalid, "invalid.xr", Default::default())
+    else {
+        return Err("accepted an imported light override with an invalid field type".into());
+    };
+    let message = error.to_string();
+    assert!(
+        message.contains("enabled") && message.contains("bool"),
+        "{message}"
+    );
+    Ok(())
+}
+
+#[test]
+fn loaded_fog_follows_transforms_and_each_pass_layer_mask() -> TestResult {
+    use spatial_fog_ui::SpatialFogDemo;
+    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_runtime::scene3d::{FogVolume3D, SceneCamera, viewport_fog_volumes};
+
+    const SOURCE: &str = "examples/puzzle3d/spatial_fog.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let program = xrack_interpreter::Program::from_module(&preview.module)?;
+    let instance = program.create("SpatialFogDemo")?;
+    let app = SpatialFogDemo::new();
+    let weak = app.as_weak();
+    let mut aot = PreviewScene::new(Box::new(app));
+    let mut interpreted = PreviewScene::new(Box::new(instance.clone()));
+    let mut app = weak.upgrade().ok_or("missing fog demo")?;
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut preview_gpu = Renderer::with_device(device)?;
+    fn main_fog(scene: &PreviewScene) -> TestResult<Vec<FogVolume3D>> {
+        let (root, _, _) = scene.inspect_frame().ok_or("missing frame")?;
+        let viewport = root
+            .children
+            .iter()
+            .find(|node| node.element_id() == Some("main-view"))
+            .ok_or("missing main viewport")?;
+        let Some(Value::SceneObjects(model)) = viewport.properties.get("model") else {
+            return Err("missing mounted fog scene".into());
+        };
+        let camera = SceneCamera::for_view(viewport, [184.0, 140.0]).ok_or("missing camera")?;
+        Ok(viewport_fog_volumes(viewport, &camera, Some(model), None)
+            .into_iter()
+            .map(std::borrow::Cow::into_owned)
+            .collect())
+    }
+    let mut render = |aot: &mut PreviewScene, interpreted: &mut PreviewScene| -> TestResult<_> {
+        let png = aot.render(&mut gpu)?.to_vec();
+        assert!(
+            png == interpreted.render(&mut preview_gpu)?,
+            "fog frames differ between backends"
+        );
+        let volumes = main_fog(aot)?;
+        assert_eq!(volumes, main_fog(interpreted)?);
+        Ok((xrack_assets::decode_png(&png)?, volumes))
+    };
+    let pixel = |image: &xrack_assets::Raster, x: usize| {
+        let offset = (70 * image.size[0] as usize + x) * 4;
+        [
+            image.rgba[offset],
+            image.rgba[offset + 1],
+            image.rgba[offset + 2],
+        ]
+    };
+    let first = render(&mut aot, &mut interpreted)?;
+    let [warm, cool] = first.1.as_slice() else {
+        return Err("expected two loaded fog volumes".into());
+    };
+    assert!(!warm.ellipsoid && cool.ellipsoid);
+    assert!(warm.center[0] < 0.0 && cool.center[0] > 0.0);
+    assert!(cool.height.is_some());
+    let right_fog = cool.clone();
+    let warm_pixel = pixel(&first.0, 40);
+    let direct_cool = pixel(&first.0, 144);
+    let capture_cool = pixel(&first.0, 184 + 144);
+    let capture_blank = pixel(&first.0, 184 + 40);
+    assert!(warm_pixel[0] > warm_pixel[2], "{warm_pixel:?}");
+    assert!(
+        direct_cool[2] > pixel(&first.0, 92)[2].saturating_add(25),
+        "{direct_cool:?}"
+    );
+    assert!(
+        capture_cool[2] > capture_blank[2].saturating_add(25),
+        "{capture_cool:?}, {capture_blank:?}"
+    );
+
+    app.set_warm_active(false);
+    instance.set("warm-active", Value::Bool(false))?;
+    let unloaded = render(&mut aot, &mut interpreted)?;
+    assert_eq!(unloaded.1, [right_fog]);
+    assert_ne!(pixel(&unloaded.0, 40), warm_pixel);
+    assert_eq!(pixel(&unloaded.0, 144), direct_cool);
+    assert_eq!(pixel(&unloaded.0, 184 + 144), capture_cool);
+
+    app.set_cool_x(0.35);
+    instance.set("cool-x", Value::Float(0.35))?;
+    app.set_cool_roll(42.0);
+    instance.set("cool-roll", Value::Float(42.0))?;
+    app.set_cool_noise(0.55);
+    instance.set("cool-noise", Value::Float(0.55))?;
+    let moved = render(&mut aot, &mut interpreted)?;
+    let [volume] = moved.1.as_slice() else {
+        return Err("missing moved fog volume".into());
+    };
+    assert!((volume.center[0] - 0.35).abs() < 1e-5);
+    assert!(volume.transformed && volume.noise.is_some());
+    let moved_direct = pixel(&moved.0, 112);
+    let moved_capture = pixel(&moved.0, 184 + 112);
+    assert_ne!(moved_direct, pixel(&unloaded.0, 112));
+    assert_ne!(moved_capture, pixel(&unloaded.0, 184 + 112));
+
+    app.set_view_layers(1);
+    instance.set("view-layers", Value::Int(1))?;
+    let filtered = render(&mut aot, &mut interpreted)?;
+    assert!(filtered.1.is_empty());
+    assert_ne!(pixel(&filtered.0, 112), moved_direct);
+    assert_eq!(pixel(&filtered.0, 184 + 112), moved_capture);
+
+    app.set_cool_density(0.0);
+    instance.set("cool-density", Value::Float(0.0))?;
+    let clear = render(&mut aot, &mut interpreted)?;
+    assert_eq!(pixel(&clear.0, 184 + 112), capture_blank);
+    Ok(())
+}
+
+#[test]
+fn mounted_reflection_probes_reuse_surviving_cubemaps_and_refresh_independently() -> TestResult {
+    use spatial_reflections_ui::SpatialReflectionsDemo;
+    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_runtime::{Color, scene3d::viewport_reflections};
+
+    const SOURCE: &str = "examples/puzzle3d/spatial_reflections.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let program = xrack_interpreter::Program::from_module(&preview.module)?;
+    let instance = program.create("SpatialReflectionsDemo")?;
+    let app = SpatialReflectionsDemo::new();
+    let weak = app.as_weak();
+    let mut aot = PreviewScene::new(Box::new(app));
+    let mut interpreted = PreviewScene::new(Box::new(instance.clone()));
+    let mut app = weak.upgrade().ok_or("missing reflection demo")?;
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut renderer = Renderer::with_device(device.clone())?;
+    let mut preview_renderer = Renderer::with_device(device)?;
+
+    fn probes(
+        scene: &PreviewScene,
+    ) -> TestResult<std::sync::Arc<[xrack_runtime::scene3d::ReflectionProbe]>> {
+        let (root, _, _) = scene.inspect_frame().ok_or("missing reflection frame")?;
+        let viewport = root
+            .children
+            .iter()
+            .find(|node| node.element_id() == Some("view"))
+            .ok_or("missing viewport")?;
+        let Some(Value::SceneObjects(model)) = viewport.properties.get("model") else {
+            return Err("missing reflection scene".into());
+        };
+        Ok(viewport_reflections(viewport, Some(model), None, u64::MAX, true).unwrap_or_default())
+    }
+    let mut render = |aot: &mut PreviewScene, interpreted: &mut PreviewScene| -> TestResult<_> {
+        let png = aot.render(&mut renderer)?.to_vec();
+        assert!(
+            png == interpreted.render(&mut preview_renderer)?,
+            "mounted probe frames differ"
+        );
+        let resolved = probes(aot)?;
+        let positions = |probes: &[xrack_runtime::scene3d::ReflectionProbe]| {
+            probes
+                .iter()
+                .map(|probe| probe.position)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(positions(&resolved), positions(&probes(interpreted)?));
+        let stats = renderer.scene_draw_stats();
+        Ok((
+            xrack_assets::decode_png(&png)?,
+            resolved,
+            stats.reflection_capture_faces,
+            stats.reflection_cubemap_updates,
+        ))
+    };
+    let pixel = |image: &xrack_assets::Raster, x: usize| {
+        let offset = (105 * image.size[0] as usize + x) * 4;
+        [
+            image.rgba[offset],
+            image.rgba[offset + 1],
+            image.rgba[offset + 2],
+        ]
+    };
+    let first = render(&mut aot, &mut interpreted)?;
+    let [left, right] = first.1.as_ref() else {
+        return Err("expected two instances of the same authored probe".into());
+    };
+    assert_ne!(left.capture_id(), right.capture_id());
+    assert!(first.2 >= 12 && first.3 >= 2);
+    assert!(left.position[0] < 0.0 && right.position[0] > 0.0);
+    let right_id = right.capture_id();
+    let left_pixel = pixel(&first.0, 102);
+    let right_pixel = pixel(&first.0, 290);
+    assert!(
+        left_pixel[0] > left_pixel[2] && right_pixel[2] > right_pixel[0],
+        "{left_pixel:?} {right_pixel:?}"
+    );
+
+    app.set_left_active(false);
+    instance.set("left-active", Value::Bool(false))?;
+    let unloaded = render(&mut aot, &mut interpreted)?;
+    let [right] = unloaded.1.as_ref() else {
+        return Err("expected just the surviving right probe".into());
+    };
+    assert_eq!(right.capture_id(), right_id);
+    assert_eq!((unloaded.2, unloaded.3), (first.2, first.3));
+    assert_eq!(pixel(&unloaded.0, 290), right_pixel);
+    assert_ne!(pixel(&unloaded.0, 102), left_pixel);
+
+    let green = Color(0x6fef9aff);
+    app.set_right_color(green);
+    instance.set("right-color", Value::Color(green))?;
+    app.set_right_revision(1);
+    instance.set("right-revision", Value::Int(1))?;
+    let refreshed = render(&mut aot, &mut interpreted)?;
+    assert_eq!(refreshed.1[0].capture_id(), right_id);
+    assert_eq!(refreshed.3, unloaded.3 + 1);
+    let green_pixel = pixel(&refreshed.0, 290);
+    assert!(green_pixel[1] > green_pixel[2], "{green_pixel:?}");
+
+    app.set_right_x(1.48);
+    instance.set("right-x", Value::Float(1.48))?;
+    let moved = render(&mut aot, &mut interpreted)?;
+    assert_eq!(moved.1[0].capture_id(), right_id);
+    assert_eq!(moved.3, refreshed.3 + 1);
+    assert_eq!(pixel(&moved.0, 317), green_pixel);
+    Ok(())
+}
+
+#[test]
+fn spatial_lights_keep_shadows_and_local_scopes_across_scene_mounts() -> TestResult {
+    use spatial_lights_ui::SpatialLightsDemo;
+    use std::sync::Arc;
+    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_runtime::scene3d::{
+        LightBakeMode, SceneLight, ShadowFilter, ShadowMapPrecision, ShadowRadius,
+        viewport_lighting,
+    };
+
+    const SOURCE: &str = "examples/puzzle3d/spatial_lights.xr";
+    let text = std::fs::read_to_string(SOURCE)?;
+    let preview = xrack_compiler::prepare_preview(&text, SOURCE, Default::default())?;
+    let program = xrack_interpreter::Program::from_module(&preview.module)?;
+    let instance = program.create("SpatialLightsDemo")?;
+    let app = SpatialLightsDemo::new();
+    let weak = app.as_weak();
+    let mut aot = PreviewScene::new(Box::new(app));
+    let mut interpreted = PreviewScene::new(Box::new(instance.clone()));
+    let mut app = weak.upgrade().ok_or("missing spatial lighting example")?;
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut renderer = Renderer::with_device(device.clone())?;
+    let mut preview_renderer = Renderer::with_device(device)?;
+
+    fn lights(scene: &PreviewScene) -> TestResult<Arc<[SceneLight]>> {
+        let (root, _, _) = scene.inspect_frame().ok_or("missing frame")?;
+        let view = root
+            .children
+            .iter()
+            .find(|child| child.element_id() == Some("view"))
+            .ok_or("missing viewport")?;
+        let Some(Value::SceneObjects(model)) = view.properties.get("model") else {
+            return Err("missing combined scene".into());
+        };
+        Ok(viewport_lighting(view, Some(model), u64::MAX)
+            .0
+            .unwrap_or_default())
+    }
+    let mut render = |aot: &mut PreviewScene, interpreted: &mut PreviewScene| -> TestResult<_> {
+        let png = aot.render(&mut renderer)?.to_vec();
+        assert!(
+            png == interpreted.render(&mut preview_renderer)?,
+            "mounted lights render differently"
+        );
+        let sources = lights(aot)?;
+        assert_eq!(sources, lights(interpreted)?);
+        Ok((
+            png,
+            sources,
+            renderer.scene_shadow_passes(),
+            renderer.scene_mesh_uploads(),
+        ))
+    };
+
+    let hard = render(&mut aot, &mut interpreted)?;
+    let [light] = hard.1.as_ref() else {
+        return Err("expected a light from the active loaded rig".into());
+    };
+    assert!(
+        hard.2 > 0,
+        "the mounted directional light must cast a shadow"
+    );
+    assert_eq!(light.scope.packed(), 0);
+    assert_eq!(light.shadow.filter, ShadowFilter::Hard);
+    assert_eq!(light.shadow.radius, ShadowRadius::World(0.08));
+    assert_eq!(light.shadow.bias, Some(0.001));
+    assert_eq!(light.bake_mode, LightBakeMode::Indirect);
+    let projection = light.shadow_projection;
+    assert_eq!(projection.far, Some(10.0));
+    assert_eq!(projection.resolution, Some(128));
+    assert_eq!(projection.precision, Some(ShadowMapPrecision::Depth16));
+    assert_eq!(projection.cascades, Some(2));
+    assert_eq!(projection.splits, [Some(0.5), None, None]);
+    assert_eq!(projection.lock_texels, Some(false));
+
+    app.set_soft(true);
+    instance.set("soft", Value::Bool(true))?;
+    app.set_strength(0.35);
+    instance.set("strength", Value::Float(0.35))?;
+    let softer = render(&mut aot, &mut interpreted)?;
+    assert!(
+        hard.0 != softer.0,
+        "receiver sampling must change the rendered shadow"
+    );
+    assert_eq!(softer.1[0].shadow.filter, ShadowFilter::Pcf16);
+    assert_eq!(softer.1[0].shadow.strength, 0.35);
+    assert_eq!(
+        softer.2, hard.2,
+        "receiver sampling must reuse the existing shadow depths"
+    );
+    assert_eq!(softer.3, hard.3);
+
+    app.set_map_size(256);
+    instance.set("map-size", Value::Int(256))?;
+    let resized = render(&mut aot, &mut interpreted)?;
+    assert_eq!(resized.1[0].shadow_projection.resolution, Some(256));
+    assert!(resized.2 > softer.2);
+    assert_eq!(resized.3, softer.3);
+
+    app.set_light_scope("ground".to_owned());
+    instance.set("light-scope", Value::from("ground".to_owned()))?;
+    let scoped = render(&mut aot, &mut interpreted)?;
+    assert_ne!(scoped.1[0].scope.packed(), 0);
+    assert!(scoped.0 != resized.0);
+
+    app.set_right_active(true);
+    instance.set("right-active", Value::Bool(true))?;
+    let two = render(&mut aot, &mut interpreted)?;
+    let [left, right] = two.1.as_ref() else {
+        return Err("expected independent lights from both mounts".into());
+    };
+    let right_start = right.scope.packed() as u16;
+    let left_end = (left.scope.packed() >> 16) as u16;
+    assert_ne!(right_start, 0);
+    assert!(
+        left_end < right_start,
+        "same-named scopes share a rank: {left:?}, {right:?}"
+    );
+    assert_ne!(left.node_rank, right.node_rank);
+
+    app.set_left_active(false);
+    instance.set("left-active", Value::Bool(false))?;
+    let remaining = render(&mut aot, &mut interpreted)?.1;
+    let [right] = remaining.as_ref() else {
+        return Err("unloading the left rig must leave the right light active".into());
+    };
+    assert!(!right.casts_shadow);
+    assert_ne!(right.scope.packed(), 0);
+    Ok(())
+}
+
+#[test]
+fn declarative_camera_lenses_share_render_projection_and_pick() -> TestResult {
+    use spatial_camera_lenses_ui::SpatialCameraLenses;
+    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_runtime::{Point2D, scene3d::SceneCamera};
+
+    const SOURCE: &str = "examples/puzzle3d/spatial_camera_lenses.xr";
+    const VIEWPORT: [f64; 2] = [360.0, 192.0];
+    let text = std::fs::read_to_string(SOURCE)?;
+    let preview = xrack_compiler::prepare_preview(&text, SOURCE, Default::default())?;
+    let program = xrack_interpreter::Program::from_module(&preview.module)?;
+    let instance = program.create("SpatialCameraLenses")?;
+    let app = SpatialCameraLenses::new();
+    let weak = app.as_weak();
+    let mut aot = PreviewScene::new(Box::new(app));
+    let mut interpreted = PreviewScene::new(Box::new(instance.clone()));
+    let mut app = weak.upgrade().ok_or("missing camera lens example")?;
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut preview_gpu = Renderer::with_device(device)?;
+    let mut render = |aot: &mut PreviewScene, interpreted: &mut PreviewScene| -> TestResult<_> {
+        let png = aot.render(&mut gpu)?.to_vec();
+        assert!(
+            png == interpreted.render(&mut preview_gpu)?,
+            "camera frames differ"
+        );
+        Ok((png, gpu.scene_mesh_uploads()))
+    };
+    fn camera(scene: &PreviewScene) -> TestResult<Option<SceneCamera>> {
+        let (root, _, _) = scene.inspect_frame().ok_or("missing frame")?;
+        let view = root
+            .children
+            .iter()
+            .find(|child| child.element_id() == Some("view"))
+            .ok_or("missing lens viewport")?;
+        Ok(SceneCamera::for_view(view, VIEWPORT))
+    }
+
+    let mut pictures = Vec::new();
+    let mut uploads = None;
+    let perspective_x = 180.0 * (1.0 + (60.0_f64.to_radians() * 0.5).tan().recip() / 4.0);
+    for (mode, expected_x) in [perspective_x, 225.0, 180.0, 180.0].into_iter().enumerate() {
+        let mode = mode as i64;
+        app.set_mode(mode);
+        instance.set("mode", Value::Int(mode))?;
+        let (png, current_uploads) = render(&mut aot, &mut interpreted)?;
+        assert!(
+            pictures.iter().all(|previous| previous != &png),
+            "lens {mode} did not change pixels"
+        );
+        pictures.push(png);
+        if let Some(previous) = uploads {
+            assert_eq!(
+                previous, current_uploads,
+                "changing lenses must reuse the scene meshes"
+            );
+        }
+        uploads = Some(current_uploads);
+
+        let projected = app.get_marker_point();
+        assert!(projected.inside, "lens {mode}");
+        assert!(
+            (projected.point.x.0 - expected_x).abs() < 0.002,
+            "{projected:?}"
+        );
+        assert!((projected.point.y.0 - 96.0).abs() < 0.002, "{projected:?}");
+        assert_eq!(
+            instance.get("marker-point")?,
+            Value::ProjectedPoint3D(projected)
+        );
+        app.set_sample(projected.point);
+        instance.set("sample", Value::Point2D(projected.point))?;
+        assert_eq!(app.get_selected(), "marker");
+        assert_eq!(instance.get("selected")?, Value::from("marker".to_owned()));
+    }
+    app.set_reversed(true);
+    instance.set("reversed", Value::Bool(true))?;
+    let (reverse, _) = render(&mut aot, &mut interpreted)?;
+    assert_eq!(pictures.last(), Some(&reverse));
+    for scene in [&aot, &interpreted] {
+        assert!(camera(scene)?.is_some_and(|camera| camera.reverse_depth()));
+    }
+    assert_eq!(app.get_selected(), "marker");
+
+    app.set_invalid(true);
+    instance.set("invalid", Value::Bool(true))?;
+    assert!(reverse != render(&mut aot, &mut interpreted)?.0);
+    assert!(camera(&aot)?.is_none() && camera(&interpreted)?.is_none());
+    assert!(!app.get_marker_point().inside);
+    assert_eq!(app.get_selected(), "");
+    assert_eq!(instance.get("selected")?, Value::from(String::new()));
+    app.set_invalid(false);
+    instance.set("invalid", Value::Bool(false))?;
+    assert!(reverse == render(&mut aot, &mut interpreted)?.0);
+
+    app.set_mode(0);
+    instance.set("mode", Value::Int(0))?;
+    app.set_reversed(false);
+    instance.set("reversed", Value::Bool(false))?;
+    let untilted = render(&mut aot, &mut interpreted)?.0;
+    let probe = app.get_probe_point();
+    assert!(probe.inside);
+    assert_eq!(instance.get("probe-point")?, Value::ProjectedPoint3D(probe));
+    let sample: Point2D = probe.point;
+    app.set_sample(sample);
+    instance.set("sample", Value::Point2D(sample))?;
+    assert_eq!(app.get_selected(), "clip-probe");
+    app.set_tilt(true);
+    instance.set("tilt", Value::Bool(true))?;
+    assert!(untilted != render(&mut aot, &mut interpreted)?.0);
+    for scene in [&aot, &interpreted] {
+        assert!(camera(scene)?.is_some_and(|camera| camera.has_oblique_depth()));
+    }
+    assert!(!app.get_probe_point().inside);
+    assert_eq!(
+        instance.get("probe-point")?,
+        Value::ProjectedPoint3D(app.get_probe_point())
+    );
+    assert_eq!(app.get_selected(), "");
+    assert_eq!(instance.get("selected")?, Value::from(String::new()));
+    Ok(())
+}
+
+#[test]
+fn declarative_camera_matrix_requires_all_sixteen_float_fields() -> TestResult {
+    let invalid = r#"struct Matrix { m11: float }
+        export component Invalid inherits Window {
+            SceneView3D { Camera3D {
+                camera-kind: "custom";
+                camera-projection: Matrix { m11: 1 };
+            } }
+        }"#;
+    let Err(error) = xrack_compiler::prepare_preview(invalid, "invalid.xr", Default::default())
+    else {
+        return Err("incomplete camera projection was accepted".into());
+    };
+    assert!(
+        error.to_string().contains("float field named `m12`"),
+        "{error}"
+    );
+    Ok(())
+}
+
+#[test]
+fn declared_look_at_tracks_an_animated_socket_for_cameras_lights_and_children() -> TestResult {
+    use spatial_look_at_ui::SpatialLookAtDemo;
+    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_runtime::{Node, Point3D, Vector3D, scene3d};
+
+    const SOURCE: &str = "examples/puzzle3d/spatial_look_at.xr";
+    const VIEWPORT: [f64; 2] = [390.0, 224.0];
+    const MARKER: &str = "pointer/tip";
+    const TARGET: &str = "rig/beacon";
+    const FORWARD: Vector3D = Vector3D::new(0.0, 0.0, -1.0);
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let (program, _) =
+        xrack_interpreter::Program::from_module_with_file_resources(&preview.module, SOURCE, None)?;
+    let instance = program.create("SpatialLookAtDemo")?;
+    let app = SpatialLookAtDemo::new();
+    let weak = app.as_weak();
+    let mut aot = PreviewScene::new(Box::new(app));
+    let mut interpreter = PreviewScene::new(Box::new(instance.clone()));
+    let mut app = weak.upgrade().ok_or("missing look-at demo")?;
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut render_aot = Renderer::with_device(device.clone())?;
+    let mut render_interpreter = Renderer::with_device(device)?;
+    let mut render = |aot: &mut PreviewScene, interpreter: &mut PreviewScene| -> TestResult<_> {
+        let png = aot.render(&mut render_aot)?.to_vec();
+        assert!(
+            png == interpreter.render(&mut render_interpreter)?,
+            "look-at frame differs"
+        );
+        Ok(png)
+    };
+    fn view(preview: &PreviewScene) -> TestResult<&Node> {
+        let (window, _, _) = preview.inspect_frame().ok_or("missing frame")?;
+        window
+            .children
+            .iter()
+            .find(|node| node.element_id() == Some("view"))
+            .ok_or("missing view".into())
+    }
+    fn model(preview: &PreviewScene) -> TestResult<&scene3d::SceneModel> {
+        match view(preview)?.properties.get("model") {
+            Some(Value::SceneObjects(model)) => Ok(model),
+            _ => Err("missing prepared scene".into()),
+        }
+    }
+    fn world(model: &scene3d::SceneModel, node: &str) -> TestResult<Point3D> {
+        model
+            .map_position(node, "", Point3D::default())
+            .ok_or_else(|| format!("missing {node}").into())
+    }
+    fn points_at(origin: Point3D, target: Point3D, forward: Vector3D) {
+        let [x, y, z] = [
+            target.x - origin.x,
+            target.y - origin.y,
+            target.z - origin.z,
+        ];
+        let length = (x * x + y * y + z * z).sqrt();
+        assert!(length > 0.0);
+        for (axis, expected) in [forward.x, forward.y, forward.z].into_iter().zip([x, y, z]) {
+            assert!(
+                (axis - expected / length).abs() < 0.0002,
+                "{forward:?}, {origin:?}, {target:?}"
+            );
+        }
+    }
+    fn aimed(preview: &PreviewScene) -> TestResult<Point3D> {
+        let model = model(preview)?;
+        let target = world(model, TARGET)?;
+        let eye = model
+            .camera("eye", VIEWPORT)
+            .ok_or("missing tracking camera")?;
+        let projected = eye.project(target);
+        assert!(projected.inside);
+        assert!((projected.point.x.0 - VIEWPORT[0] / 2.0).abs() < 0.002);
+        assert!((projected.point.y.0 - VIEWPORT[1] / 2.0).abs() < 0.002);
+        let forward = model
+            .map_direction("pointer", "", FORWARD)
+            .ok_or("missing pointer direction")?;
+        points_at(world(model, "pointer")?, target, forward);
+        let lights = scene3d::viewport_lighting(view(preview)?, Some(model), u64::MAX)
+            .0
+            .ok_or("missing prepared light")?;
+        let [
+            scene3d::SceneLight {
+                source: scene3d::SceneLightSource::Spot { toward_light, .. },
+                ..
+            },
+        ] = lights.as_ref()
+        else {
+            return Err("expected one scene spotlight".into());
+        };
+        let [x, y, z] = toward_light.map(|axis| -f64::from(axis));
+        points_at(world(model, "light")?, target, Vector3D::new(x, y, z));
+        let tip = world(model, MARKER)?;
+        let hit =
+            scene3d::ray_hit_model(model, Point3D::new(tip.x, tip.y, 5.0), FORWARD, 10.0, None);
+        assert_eq!(hit.object_id, MARKER);
+        Ok(tip)
+    }
+
+    let initial = render(&mut aot, &mut interpreter)?;
+    let first_tip = aimed(&aot)?;
+    assert_eq!(first_tip, aimed(&interpreter)?);
+    app.set_clip_time(0.5);
+    instance.set("clip-time", Value::Float(0.5))?;
+    let moved = render(&mut aot, &mut interpreter)?;
+    assert!(initial != moved);
+    let moved_tip = aimed(&aot)?;
+    assert_ne!(moved_tip, first_tip);
+    assert_eq!(moved_tip, aimed(&interpreter)?);
+
+    app.set_follow_view(true);
+    instance.set("follow-view", Value::Bool(true))?;
+    assert!(render(&mut aot, &mut interpreter)? != moved);
+    app.set_show_beacon(false);
+    instance.set("show-beacon", Value::Bool(false))?;
+    render(&mut aot, &mut interpreter)?;
+    for preview in [&aot, &interpreter] {
+        let model = model(preview)?;
+        assert_eq!(model.map_direction("pointer", "", FORWARD), Some(FORWARD));
+        assert_eq!(model.map_direction("eye", "", FORWARD), Some(FORWARD));
+    }
+    app.set_target(MARKER.to_owned());
+    instance.set("target", Value::from(MARKER.to_owned()))?;
+    render(&mut aot, &mut interpreter)?;
+    for preview in [&aot, &interpreter] {
+        let model = model(preview)?;
+        assert_eq!(model.map_direction("pointer", "", FORWARD), Some(FORWARD));
+        let target = world(model, MARKER)?;
+        let eye = model.camera("eye", VIEWPORT).ok_or("missing camera")?;
+        let projected = eye.project(target);
+        assert!(projected.inside);
+        assert!((projected.point.x.0 - VIEWPORT[0] / 2.0).abs() < 0.002);
+    }
+    Ok(())
+}
+
+#[test]
+fn model3d_attachments_follow_the_same_pose_for_drawing_and_input() -> TestResult {
+    use model3d_attachments_ui::Model3DAttachments;
+    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_runtime::{Point3D, Vector3D, scene3d};
+
+    const SOURCE: &str = "examples/puzzle3d/model3d_attachments.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let (program, _) =
+        xrack_interpreter::Program::from_module_with_file_resources(&preview.module, SOURCE, None)?;
+    let instance = program.create("Model3DAttachments")?;
+    let app = Model3DAttachments::new();
+    let weak = app.as_weak();
+    let mut aot = PreviewScene::new(Box::new(app));
+    let mut interpreted = PreviewScene::new(Box::new(instance.clone()));
+    let mut app = weak.upgrade().ok_or("missing attachment demo")?;
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut preview_gpu = Renderer::with_device(device)?;
+    let mut render = |native: &mut PreviewScene, interpreted: &mut PreviewScene| -> TestResult<_> {
+        let png = native.render(&mut gpu)?.to_vec();
+        assert!(
+            png == interpreted.render(&mut preview_gpu)?,
+            "attachment frame differs"
+        );
+        Ok(png)
+    };
+
+    fn model(scene: &PreviewScene) -> TestResult<&scene3d::SceneModel> {
+        let (window, _, _) = scene.inspect_frame().ok_or("missing frame")?;
+        let view = window
+            .children
+            .iter()
+            .find(|node| node.element_id() == Some("view"))
+            .ok_or("missing viewport")?;
+        match view.properties.get("model") {
+            Some(Value::SceneObjects(model)) => Ok(model),
+            _ => Err("missing attachment scene".into()),
+        }
+    }
+    fn location(model: &scene3d::SceneModel, name: &str) -> TestResult<Point3D> {
+        model
+            .map_position(name, "", Point3D::default())
+            .ok_or_else(|| format!("missing {name}").into())
+    }
+    fn pick(model: &scene3d::SceneModel, point: Point3D) -> String {
+        scene3d::ray_hit_model(
+            model,
+            Point3D::new(point.x, point.y, 4.0),
+            Vector3D::new(0.0, 0.0, -1.0),
+            8.0,
+            None,
+        )
+        .object_id
+        .clone()
+    }
+    fn badge_center(model: &scene3d::SceneModel) -> TestResult<Point> {
+        let camera = model
+            .camera("overview", [340.0, 210.0])
+            .ok_or("missing overview")?;
+        let world = model
+            .map_position(
+                "panel/badge",
+                "",
+                Point3D::new(33.0 * 0.012, -13.0 * 0.012, 0.0),
+            )
+            .ok_or("missing badge")?;
+        let point = camera.project(world).point;
+        Ok(Point {
+            x: point.x.0 as f32,
+            y: point.y.0 as f32,
+        })
+    }
+
+    const MARKER: &str = "panel/socket-frame/marker";
+    const FOLLOWER: &str = "panel/follow";
+    let initial = render(&mut aot, &mut interpreted)?;
+    let original = location(model(&aot)?, MARKER)?;
+    let first_badge = badge_center(model(&aot)?)?;
+    assert_eq!(pick(model(&aot)?, original), MARKER);
+
+    app.set_clip_time(0.5);
+    instance.set("clip-time", Value::Float(0.5))?;
+    let animated = render(&mut aot, &mut interpreted)?;
+    assert!(animated != initial, "clip must move visible geometry");
+    let moved = location(model(&aot)?, MARKER)?;
+    assert!(moved.x > original.x + 0.9);
+    for preview in [&aot, &interpreted] {
+        let model = model(preview)?;
+        assert_eq!(location(model, MARKER)?, moved);
+        assert_eq!(location(model, FOLLOWER)?.x, moved.x);
+        assert_eq!(pick(model, moved), MARKER);
+        assert_eq!(pick(model, original), "");
+    }
+    let moved_badge = badge_center(model(&aot)?)?;
+    assert!(moved_badge.x > first_badge.x + 60.0);
+    for preview in [&mut aot, &mut interpreted] {
+        preview.click(first_badge);
+        preview.click(moved_badge);
+    }
+    let pressed = render(&mut aot, &mut interpreted)?;
+    assert_eq!(app.get_presses(), 1);
+    assert_eq!(instance.get("presses")?, Value::Int(1));
+
+    app.set_socket("missing".to_owned());
+    instance.set("socket", Value::from("missing".to_owned()))?;
+    let hidden = render(&mut aot, &mut interpreted)?;
+    assert!(hidden != pressed, "an unresolved attachment must disappear");
+    for preview in [&mut aot, &mut interpreted] {
+        let model = model(preview)?;
+        assert_eq!(pick(model, moved), "");
+        assert!(model.camera(FOLLOWER, [340.0, 210.0]).is_none());
+        preview.click(moved_badge);
+    }
+    render(&mut aot, &mut interpreted)?;
+    assert_eq!(app.get_presses(), 1);
+    assert_eq!(instance.get("presses")?, Value::Int(1));
+
+    app.set_socket(String::new());
+    instance.set("socket", Value::from(String::new()))?;
+    render(&mut aot, &mut interpreted)?;
+    for preview in [&aot, &interpreted] {
+        let model = model(preview)?;
+        let attached = location(model, MARKER)?;
+        assert_eq!(attached.x, -1.0);
+        assert_eq!(pick(model, attached), MARKER);
+    }
+    Ok(())
+}
+
+#[test]
+fn spatial_mesh_attachment_requires_a_string_and_a_direct_model_parent() -> TestResult {
+    for (source, expected) in [
+        (
+            r##"export component Invalid inherits Window {
+                SceneView3D { Node3D { Item2D { parent-node: "#2"; } } }
+            }"##,
+            "parent-node requires a direct Model3D parent",
+        ),
+        (
+            "export component Invalid inherits Window {
+                SceneView3D { Model3D { Camera3D { parent-node: 2; } } }
+            }",
+            "string",
+        ),
+    ] {
+        let Err(error) = xrack_compiler::prepare_preview(source, "invalid.xr", Default::default())
+        else {
+            return Err(format!("expected {expected}").into());
+        };
+        assert!(error.to_string().contains(expected), "{error}");
+    }
+    Ok(())
+}
+
+#[test]
+fn model3d_deformation_uses_the_same_pose_for_rendering_and_picking() -> TestResult {
+    use model3d_deformation_ui::Model3DDeformation;
+    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_runtime::{Point3D, Vector3D, scene3d};
+
+    const SOURCE: &str = "examples/puzzle3d/model3d_deformation.xr";
+    let text = std::fs::read_to_string(SOURCE)?;
+    let preview = xrack_compiler::prepare_preview(&text, SOURCE, Default::default())?;
+    let (program, _) =
+        xrack_interpreter::Program::from_module_with_file_resources(&preview.module, SOURCE, None)?;
+    let instance = program.create("Model3DDeformation")?;
+    let app = Model3DDeformation::new();
+    let weak = app.as_weak();
+    let mut aot = PreviewScene::new(Box::new(app));
+    let mut interpreted = PreviewScene::new(Box::new(instance.clone()));
+    let mut app = weak.upgrade().ok_or("missing deformation example")?;
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut preview_gpu = Renderer::with_device(device)?;
+
+    let mut render = |aot: &mut PreviewScene, interpreted: &mut PreviewScene| -> TestResult<_> {
+        let png = aot.render(&mut gpu)?.to_vec();
+        assert_eq!(png, interpreted.render(&mut preview_gpu)?);
+        Ok(png)
+    };
+    fn model(scene: &PreviewScene) -> TestResult<&scene3d::SceneModel> {
+        let (node, _, _) = scene.inspect_frame().ok_or("missing frame")?;
+        let view = node
+            .children
+            .iter()
+            .find(|node| node.element_id() == Some("view"))
+            .ok_or("missing viewport")?;
+        match view.properties.get("model") {
+            Some(Value::SceneObjects(model)) => Ok(model),
+            _ => Err("missing prepared scene".into()),
+        }
+    }
+    fn ribbon_hit(scene: &PreviewScene, point: Point3D) -> TestResult<String> {
+        Ok(scene3d::ray_hit_model(
+            model(scene)?,
+            point,
+            Vector3D::new(0.0, 0.0, -1.0),
+            10.0,
+            None,
+        )
+        .object_id
+        .clone())
+    }
+
+    let initial = render(&mut aot, &mut interpreted)?;
+    let rest = model(&aot)?.scene_node("panel", "#2");
+    assert!(rest.valid());
+    let across = Point3D::new(1.9, 0.0, 4.0);
+    let above = Point3D::new(1.1, 0.8, 4.0);
+    let ribbon = ribbon_hit(&aot, across)?;
+    assert!(ribbon.ends_with("rig/ribbon"), "{ribbon:?}");
+    assert_eq!(ribbon_hit(&interpreted, across)?, ribbon);
+    assert_eq!(ribbon_hit(&aot, above)?, "");
+
+    app.set_layer_time(0.5);
+    instance.set("layer-time", Value::Float(0.5))?;
+    let sampled = render(&mut aot, &mut interpreted)?;
+    let layer_pose = model(&aot)?.scene_node("panel", "#2");
+    assert_ne!(layer_pose, rest);
+    assert_eq!(layer_pose, model(&interpreted)?.scene_node("panel", "#2"));
+    assert_ne!(sampled, initial);
+
+    app.set_joint_angle(75.0);
+    instance.set("joint-angle", Value::Float(75.0))?;
+    let overridden = render(&mut aot, &mut interpreted)?;
+    let override_pose = model(&aot)?.scene_node("panel", "#2");
+    assert_ne!(override_pose, layer_pose);
+    assert_eq!(
+        override_pose,
+        model(&interpreted)?.scene_node("panel", "#2")
+    );
+    assert_ne!(overridden, sampled);
+
+    app.set_rig_angle(90.0);
+    instance.set("rig-angle", Value::Float(90.0))?;
+    let bent = render(&mut aot, &mut interpreted)?;
+    assert_ne!(bent, overridden);
+    for scene in [&aot, &interpreted] {
+        assert_eq!(ribbon_hit(scene, across)?, "");
+        assert_eq!(ribbon_hit(scene, above)?, ribbon);
+    }
+    Ok(())
+}
+
+#[test]
+fn model3d_deformation_rejects_invalid_layer_and_joint_schemas() -> TestResult {
+    const SOURCE: &str = "examples/puzzle3d/model3d_deformation.xr";
+    let valid = std::fs::read_to_string(SOURCE)?;
+    for (source, expected) in [
+        (
+            valid.replace("clip:", "other:"),
+            "animation-layers field `clip`",
+        ),
+        (
+            valid.replace("skin-joints: [Joint { node: \"rig/hinge\" }];", ""),
+            "skin-weights requires vertices and skin-joints",
+        ),
+        (
+            valid.replace("skin-weights:", "other:"),
+            "skin-joints requires geometry.skin-weights",
+        ),
+    ] {
+        let Err(error) = xrack_compiler::prepare_preview(&source, SOURCE, Default::default())
+        else {
+            return Err(format!("expected a diagnostic containing {expected}").into());
+        };
+        assert!(error.to_string().contains(expected), "{error}");
+    }
     Ok(())
 }
 
@@ -612,5 +3785,705 @@ fn declared_physics_reconciles_displayed_bodies_and_joints_across_backends() -> 
         assert_eq!(world.joint_by_id("tether"), 0);
         assert_eq!(world.body_by_id("external-floor"), external);
     }
+    Ok(())
+}
+
+#[test]
+fn loader3d_moves_physics_with_each_mount_and_retires_only_the_removed_instance() -> TestResult {
+    use loader_physics_ui::LoaderPhysicsDemo;
+    use std::time::{Duration, Instant};
+    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_runtime::{PhysicsWorld3D, Point3D, Vector3D};
+
+    const SOURCE: &str = "examples/puzzle3d/loader_physics.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let dynamic =
+        xrack_interpreter::Program::from_module(&preview.module)?.create("LoaderPhysicsDemo")?;
+    let app = LoaderPhysicsDemo::new();
+    let weak = app.as_weak();
+    let mut native = PreviewScene::new(Box::new(app));
+    let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
+    let mut app = weak.upgrade().ok_or("missing Loader3D physics demo")?;
+    let native_world = app.get_world();
+    let Value::PhysicsWorld3D(preview_world) = dynamic.get("world")? else {
+        return Err("missing interpreted physics world".into());
+    };
+    let worlds = [&native_world, &preview_world];
+    let hit = |world: &PhysicsWorld3D, x| {
+        world
+            .ray_cast(
+                Point3D::new(x, 0.0, 4.0),
+                Vector3D::new(0.0, 0.0, -1.0),
+                8.0,
+                i64::from(u32::MAX),
+                0,
+                false,
+            )
+            .body
+    };
+
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut preview_gpu = Renderer::with_device(device)?;
+    let mut render = |native: &mut PreviewScene, interpreted: &mut PreviewScene| -> TestResult<_> {
+        Ok((
+            native.render_animated(&mut gpu)?.to_vec(),
+            interpreted.render_animated(&mut preview_gpu)?.to_vec(),
+        ))
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let initial = loop {
+        let (first, second) = render(&mut native, &mut interpreted)?;
+        if app.get_loads() == 2
+            && dynamic.get("loads")? == Value::Int(2)
+            && worlds
+                .iter()
+                .all(|world| hit(world, -1.6) != 0 && hit(world, 1.6) != 0)
+        {
+            assert!(
+                first == second,
+                "AOT and interpreted frames differ at first"
+            );
+            break first;
+        }
+        if Instant::now() >= deadline {
+            let visible = |preview: &PreviewScene| {
+                preview.inspect_frame().and_then(|(node, _, _)| {
+                    let viewport = node
+                        .children
+                        .iter()
+                        .find(|node| node.element_id() == Some("view"))?;
+                    let Value::SceneObjects(model) = viewport.properties.get("model")? else {
+                        return None;
+                    };
+                    Some(
+                        model
+                            .objects()
+                            .iter()
+                            .map(|row| (row.id.clone(), row.transform_rows().map(|axis| axis[3])))
+                            .collect::<Vec<_>>(),
+                    )
+                })
+            };
+            let handles = worlds.map(|world| [hit(world, -1.6), hit(world, 1.6)]);
+            panic!(
+                "mounts never published colliders: loads={:?}, ray hits={handles:?}, native={:?}, preview={:?}",
+                (app.get_loads(), dynamic.get("loads")?),
+                visible(&native),
+                visible(&interpreted)
+            );
+        }
+    };
+    let ids = worlds.map(|world| (hit(world, -1.6), hit(world, 1.6)));
+    for (world, (left, right)) in worlds.into_iter().zip(ids) {
+        assert_ne!(left, right);
+        assert_eq!(world.body_by_id("payload"), 0);
+        assert!(world.set_linear_velocity(left, Vector3D::new(1.25, 0.0, 0.0)));
+        assert_eq!(world.advance(0.08, 8), 8);
+    }
+    let (stepped, second) = render(&mut native, &mut interpreted)?;
+    assert!(
+        stepped == second,
+        "AOT and interpreted frames differ at stepped"
+    );
+    assert_ne!(stepped, initial);
+
+    let before = std::array::from_fn::<_, 2, _>(|i| {
+        let (left, right) = ids[i];
+        (
+            worlds[i].position(left),
+            worlds[i].position(right),
+            worlds[i].velocity(left),
+        )
+    });
+    app.set_left_x(-2.4);
+    app.set_left_yaw(90.0);
+    dynamic.set("left-x", Value::Float(-2.4))?;
+    dynamic.set("left-yaw", Value::Float(90.0))?;
+    let (moved, second) = render(&mut native, &mut interpreted)?;
+    assert!(
+        moved == second,
+        "AOT and interpreted frames differ at moved"
+    );
+    assert_ne!(moved, stepped);
+    for ((world, (left, right)), (old_left, old_right, old_velocity)) in
+        worlds.into_iter().zip(ids).zip(before)
+    {
+        assert_eq!(hit(world, -1.6), 0);
+        assert_eq!(hit(world, -2.4), left);
+        assert_eq!(hit(world, 1.6), right);
+        assert_eq!(world.position(right), old_right);
+        let position = world.position(left);
+        let velocity = world.velocity(left);
+        assert!((position.y - old_left.y).abs() < 0.0002);
+        assert!((position.z + old_left.x + 1.6).abs() < 0.0002);
+        assert!((velocity.z + old_velocity.x).abs() < 0.0002);
+        assert!((velocity.y - old_velocity.y).abs() < 0.0002);
+    }
+
+    app.set_right_x(2.4);
+    dynamic.set("right-x", Value::Float(2.4))?;
+    let (both_moved, second) = render(&mut native, &mut interpreted)?;
+    assert!(
+        both_moved == second,
+        "AOT and interpreted frames differ at both_moved"
+    );
+    assert_ne!(both_moved, moved);
+    for ((world, (left, right)), scene) in worlds.into_iter().zip(ids).zip([&native, &interpreted])
+    {
+        assert_eq!(hit(world, -2.4), left);
+        assert_eq!(hit(world, 1.6), 0);
+        assert_eq!(hit(world, 2.4), right);
+        let (root, _, _) = scene.inspect_frame().ok_or("missing staged scene")?;
+        let view = root
+            .children
+            .iter()
+            .find(|node| node.element_id() == Some("view"))
+            .ok_or("missing host viewport")?;
+        let Some(Value::SceneObjects(model)) = view.properties.get("model") else {
+            return Err("missing prepared model".into());
+        };
+        let centers: Vec<_> = model
+            .objects()
+            .iter()
+            .filter(|object| object.id == "payload/shell")
+            .map(|object| object.transform_rows().map(|row| f64::from(row[3])))
+            .collect();
+        assert_eq!(centers.len(), 2);
+        for handle in [left, right] {
+            let Point3D { x, y, z } = world.position(handle);
+            assert!(centers.iter().any(|center| (center[0] - x).abs() < 0.0002
+                && (center[1] - y).abs() < 0.0002
+                && (center[2] - z).abs() < 0.0002));
+        }
+    }
+
+    app.set_left_active(false);
+    dynamic.set("left-active", Value::Bool(false))?;
+    let (unloaded, second) = render(&mut native, &mut interpreted)?;
+    assert!(
+        unloaded == second,
+        "AOT and interpreted frames differ at unloaded"
+    );
+    assert_ne!(unloaded, both_moved);
+    let surviving_joints = worlds.map(|world| world.joint_by_id("leash"));
+    for ((world, (_, right)), joint) in worlds.into_iter().zip(ids).zip(surviving_joints) {
+        assert_eq!(hit(world, -2.4), 0);
+        assert_eq!(hit(world, 2.4), right);
+        assert_eq!(world.body_by_id("payload"), right);
+        assert_ne!(joint, 0);
+    }
+    assert_eq!(app.get_loads(), 2);
+    assert_eq!(dynamic.get("loads")?, Value::Int(2));
+    for (world, (_, right)) in worlds.into_iter().zip(ids) {
+        let previous = world.position(right).y;
+        assert!(world.step());
+        assert!(world.position(right).y < previous);
+    }
+    let (continued, second) = render(&mut native, &mut interpreted)?;
+    assert!(
+        continued == second && unloaded != continued,
+        "surviving mount stopped updating"
+    );
+    assert_eq!(
+        worlds.map(|world| world.joint_by_id("leash")),
+        surviving_joints
+    );
+    drop(native);
+    drop(interpreted);
+    for world in worlds {
+        assert_eq!(hit(world, 2.4), 0);
+        assert_eq!(world.joint_by_id("leash"), 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn spatial_particle_systems_keep_local_clocks_and_followers_when_loaded() -> TestResult {
+    use particle_systems_ui::ParticleSystemsDemo;
+    use std::time::{Duration, Instant};
+    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_runtime::scene3d::{ParticleAffector, ParticleEmitter};
+
+    fn inputs(preview: &PreviewScene) -> Option<(&[ParticleEmitter], &[ParticleAffector])> {
+        let (window, _, _) = preview.inspect_frame()?;
+        let view = window
+            .children
+            .iter()
+            .find(|node| node.element_id() == Some("view"))?;
+        let Value::SceneParticleEmitters(emitters) = view.properties.get("particle-emitters")?
+        else {
+            return None;
+        };
+        let Value::SceneParticleAffectors(affectors) = view.properties.get("particle-affectors")?
+        else {
+            return None;
+        };
+        Some((emitters, affectors))
+    }
+    fn check(preview: &PreviewScene, expected: &[(f32, f64)]) -> TestResult {
+        let (emitters, affectors) = inputs(preview).ok_or("missing particle system inputs")?;
+        assert_eq!(emitters.len(), 1 + expected.len() * 2);
+        assert_eq!(affectors.len(), expected.len());
+        let (root, _, _) = preview.inspect_frame().ok_or("missing inspected frame")?;
+        let view = root
+            .children
+            .iter()
+            .find(|node| node.element_id() == Some("view"))
+            .ok_or("missing particle viewport")?;
+        let Some(Value::SceneObjects(model)) = view.properties.get("model") else {
+            return Err("missing particle scene model".into());
+        };
+        assert_eq!(
+            model
+                .inspection_nodes()
+                .iter()
+                .filter(|node| node.kind == "ParticleEmitter3D")
+                .count(),
+            expected.len() * 2
+        );
+        let primary = emitters
+            .iter()
+            .filter(|emitter| emitter.emitter_id.ends_with("/source"));
+        let mut clocks: Vec<_> = primary
+            .map(|emitter| {
+                let x = emitter
+                    .motion
+                    .as_ref()
+                    .and_then(|motion| motion.placement)
+                    .map_or(f32::NAN, |rows| rows[0][3]);
+                (x, emitter.time_in_viewport(0.8))
+            })
+            .collect();
+        clocks.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert_eq!(clocks.len(), expected.len());
+        for ((x, time), &(expected_x, expected_time)) in clocks.into_iter().zip(expected) {
+            assert!((x - expected_x).abs() < 0.0001);
+            assert!((time - expected_time).abs() < 0.000001);
+        }
+        let legacy = emitters
+            .iter()
+            .find(|emitter| emitter.emitter_id.is_empty())
+            .ok_or("missing viewport emitter")?;
+        assert_eq!(legacy.time_in_viewport(0.8), 0.8);
+        assert!(
+            affectors
+                .iter()
+                .all(|affector| !affector.matches_emitter(legacy, u64::MAX))
+        );
+        for follower in emitters
+            .iter()
+            .filter(|emitter| !emitter.follow_emitter.is_empty())
+        {
+            let source = follower
+                .follow_source(emitters)
+                .ok_or("missing local source")?;
+            assert!(source.emitter_id.ends_with("/source"));
+            assert_eq!(source.time_in_viewport(0.8), follower.time_in_viewport(0.8));
+            assert_eq!(
+                affectors
+                    .iter()
+                    .filter(|affector| affector.matches_emitter(source, u64::MAX))
+                    .count(),
+                1
+            );
+        }
+        Ok(())
+    }
+
+    const SOURCE: &str = "examples/puzzle3d/particle_systems.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let dynamic =
+        xrack_interpreter::Program::from_module(&preview.module)?.create("ParticleSystemsDemo")?;
+    let app = ParticleSystemsDemo::new();
+    let weak = app.as_weak();
+    let mut native = PreviewScene::new(Box::new(app));
+    let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
+    let mut app = weak.upgrade().ok_or("missing particle systems demo")?;
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut preview_gpu = Renderer::with_device(device)?;
+    let mut render = |native: &mut PreviewScene, interpreted: &mut PreviewScene| -> TestResult<_> {
+        Ok((
+            native.render_animated(&mut gpu)?.to_vec(),
+            interpreted.render_animated(&mut preview_gpu)?.to_vec(),
+        ))
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let initial = loop {
+        let (first, second) = render(&mut native, &mut interpreted)?;
+        if [&native, &interpreted]
+            .into_iter()
+            .all(|frame| inputs(frame).is_some_and(|(emitters, _)| emitters.len() == 5))
+        {
+            assert!(
+                first == second,
+                "AOT and interpreted particle frames differ"
+            );
+            break first;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "mounted particle system did not appear"
+        );
+    };
+    for frame in [&native, &interpreted] {
+        check(frame, &[(-1.6, 1.0), (1.6, 0.5)])?;
+    }
+
+    app.set_left_time(1.35);
+    dynamic.set("left-time", Value::Float(1.35))?;
+    let (advanced, interpreted_pixels) = render(&mut native, &mut interpreted)?;
+    assert!(advanced == interpreted_pixels && advanced != initial);
+    for frame in [&native, &interpreted] {
+        check(frame, &[(-1.6, 1.35), (1.6, 0.5)])?;
+    }
+
+    app.set_right_x(2.1);
+    dynamic.set("right-x", Value::Float(2.1))?;
+    let (moved, interpreted_pixels) = render(&mut native, &mut interpreted)?;
+    assert!(moved == interpreted_pixels && moved != advanced);
+    for frame in [&native, &interpreted] {
+        check(frame, &[(-1.6, 1.35), (2.1, 0.5)])?;
+    }
+
+    app.set_right_active(false);
+    dynamic.set("right-active", Value::Bool(false))?;
+    let (unloaded, interpreted_pixels) = render(&mut native, &mut interpreted)?;
+    assert!(unloaded == interpreted_pixels && unloaded != moved);
+    for frame in [&native, &interpreted] {
+        check(frame, &[(-1.6, 1.35)])?;
+    }
+    Ok(())
+}
+
+#[test]
+fn declared_character_rides_a_kinematic_target_through_loader3d() -> TestResult {
+    use character_controller_ui::CharacterControllerDemo;
+    use std::time::{Duration, Instant};
+    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_runtime::Point3D;
+
+    const SOURCE: &str = "examples/puzzle3d/character_controller.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let dynamic = xrack_interpreter::Program::from_module(&preview.module)?
+        .create("CharacterControllerDemo")?;
+    let app = CharacterControllerDemo::new();
+    let weak = app.as_weak();
+    let mut native = PreviewScene::new(Box::new(app));
+    let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
+    let mut app = weak.upgrade().ok_or("missing character controller demo")?;
+    let native_world = app.get_world();
+    let Value::PhysicsWorld3D(interpreted_world) = dynamic.get("world")? else {
+        return Err("missing interpreted world".into());
+    };
+    let worlds = [&native_world, &interpreted_world];
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut preview_gpu = Renderer::with_device(device)?;
+    let mut render = |native: &mut PreviewScene, interpreted: &mut PreviewScene| -> TestResult<_> {
+        Ok((
+            native.render_animated(&mut gpu)?.to_vec(),
+            interpreted.render_animated(&mut preview_gpu)?.to_vec(),
+        ))
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let handles = loop {
+        let (first, second) = render(&mut native, &mut interpreted)?;
+        let handles = worlds.map(|world| {
+            [
+                world.body_by_id("platform"),
+                world.body_by_id("rider"),
+                world.joint_by_id("restraint"),
+            ]
+        });
+        if handles.iter().flatten().all(|&handle| handle != 0) {
+            assert!(first == second, "initial character images differ");
+            break handles;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "character entities never mounted: {handles:?}"
+        );
+    };
+    for (world, [platform, rider, _]) in worlds.into_iter().zip(handles) {
+        assert!(world.is_kinematic(platform));
+        assert_eq!(world.advance(0.4, 40), 40);
+        assert!(world.character_grounded(rider));
+        assert_eq!(world.character_support(rider), platform);
+    }
+    let (settled, second) = render(&mut native, &mut interpreted)?;
+    assert!(settled == second);
+    assert!(app.get_grounded());
+    assert_eq!(dynamic.get("grounded")?, Value::Bool(true));
+    let starts = std::array::from_fn::<_, 2, _>(|index| worlds[index].position(handles[index][1]));
+
+    app.set_platform_x(0.42);
+    app.set_platform_yaw(20.0);
+    dynamic.set("platform-x", Value::Float(0.42))?;
+    dynamic.set("platform-yaw", Value::Float(20.0))?;
+    let (queued, second) = render(&mut native, &mut interpreted)?;
+    assert!(
+        queued == second && queued == settled,
+        "target moved without a physics step"
+    );
+    for ((world, [platform, rider, joint]), beginning) in
+        worlds.into_iter().zip(handles).zip(starts)
+    {
+        assert_eq!(world.body_by_id("platform"), platform);
+        assert_eq!(world.joint_by_id("restraint"), joint);
+        assert_eq!(world.position(platform).x, 0.0);
+        assert!(world.step());
+        assert!((world.position(platform).x - 0.42).abs() < 0.0002);
+        assert!((world.rotation(platform).x - 20.0).abs() < 0.001);
+        assert!(world.velocity(platform).x > 40.0);
+        assert!((world.position(rider).x - beginning.x - 0.42).abs() < 0.03);
+        assert_eq!(world.character_support(rider), platform);
+    }
+    let (moved, second) = render(&mut native, &mut interpreted)?;
+    assert!(moved == second && moved != settled);
+
+    app.set_walking(true);
+    dynamic.set("walking", Value::Bool(true))?;
+    render(&mut native, &mut interpreted)?;
+    for (world, [platform, rider, joint]) in worlds.into_iter().zip(handles) {
+        let before = world.position(rider).x;
+        assert_eq!(world.advance(0.1, 10), 10);
+        assert!(world.position(rider).x > before + 0.065);
+        assert!(world.velocity(platform).x.abs() < 0.0001);
+        assert_eq!(world.body_by_id("rider"), rider);
+        assert_eq!(world.joint_by_id("restraint"), joint);
+    }
+    let (walked, second) = render(&mut native, &mut interpreted)?;
+    assert!(walked == second && walked != moved);
+    for (frame, (world, [_, rider, _])) in [&native, &interpreted]
+        .into_iter()
+        .zip(worlds.into_iter().zip(handles))
+    {
+        let (root, _, _) = frame.inspect_frame().ok_or("missing character frame")?;
+        let view = root
+            .children
+            .iter()
+            .find(|node| node.element_id() == Some("view"))
+            .ok_or("missing character viewport")?;
+        let Some(Value::SceneObjects(model)) = view.properties.get("model") else {
+            return Err("missing prepared character model".into());
+        };
+        let center = model
+            .map_position("rider/suit", "", Point3D::default())
+            .ok_or("missing rider mesh")?;
+        let actual = world.position(rider);
+        assert!((center.x - actual.x).abs() < 0.0002 && (center.y - actual.y).abs() < 0.0002);
+        assert!(
+            model
+                .inspection_nodes()
+                .iter()
+                .any(|node| node.kind == "CharacterController3D")
+        );
+    }
+
+    app.set_show_controller(false);
+    dynamic.set("show-controller", Value::Bool(false))?;
+    let (unloaded, second) = render(&mut native, &mut interpreted)?;
+    assert!(unloaded == second && unloaded != walked);
+    for (world, [platform, _, joint]) in worlds.into_iter().zip(handles) {
+        assert_eq!(world.body_by_id("rider"), 0);
+        assert_eq!(world.body_by_id("platform"), platform);
+        assert_eq!(world.joint_by_id("restraint"), joint);
+    }
+    Ok(())
+}
+
+#[test]
+fn declared_physics_transitions_keep_order_and_retire_with_loader_mounts() -> TestResult {
+    use physics_transitions_ui::PhysicsTransitionsDemo;
+    use std::time::{Duration, Instant};
+    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_runtime::{Point3D, Vector3D};
+
+    const SOURCE: &str = "examples/puzzle3d/physics_transitions.xr";
+    let prepared = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let dynamic = xrack_interpreter::Program::from_module(&prepared.module)?
+        .create("PhysicsTransitionsDemo")?;
+    let app = PhysicsTransitionsDemo::new();
+    let weak = app.as_weak();
+    let mut native = PreviewScene::new(Box::new(app));
+    let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
+    let mut app = weak.upgrade().ok_or("missing physics transition demo")?;
+    let native_world = app.get_world();
+    let Value::PhysicsWorld3D(interpreted_world) = dynamic.get("world")? else {
+        return Err("missing interpreted world".into());
+    };
+    let worlds = [&native_world, &interpreted_world];
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut preview_gpu = Renderer::with_device(device)?;
+    let mut render = |native: &mut PreviewScene, interpreted: &mut PreviewScene| -> TestResult<_> {
+        Ok((
+            native.render_animated(&mut gpu)?.to_vec(),
+            interpreted.render_animated(&mut preview_gpu)?.to_vec(),
+        ))
+    };
+    let sensors = |frame: &PreviewScene| {
+        let Some((window, _, _)) = frame.inspect_frame() else {
+            return 0;
+        };
+        let Some(view) = window
+            .children
+            .iter()
+            .find(|node| node.element_id() == Some("view"))
+        else {
+            return 0;
+        };
+        match view.properties.get("model") {
+            Some(Value::SceneObjects(model)) => model
+                .inspection_nodes()
+                .iter()
+                .filter(|node| node.kind == "Trigger3D")
+                .count(),
+            _ => 0,
+        }
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let initial = loop {
+        let (first, second) = render(&mut native, &mut interpreted)?;
+        if sensors(&native) == 2 && sensors(&interpreted) == 2 {
+            assert!(first == second);
+            break first;
+        }
+        assert!(Instant::now() < deadline, "portals never mounted");
+    };
+    let assert_trace = |app: &PhysicsTransitionsDemo, trace: &str| -> TestResult {
+        assert_eq!(app.get_trace(), trace);
+        assert_eq!(dynamic.get("trace")?, Value::String(trace.into()));
+        Ok(())
+    };
+    let assert_contacts = |app: &PhysicsTransitionsDemo, trace: &str| -> TestResult {
+        assert_eq!(app.get_contacts(), trace);
+        assert_eq!(dynamic.get("contacts")?, Value::String(trace.into()));
+        Ok(())
+    };
+    let launch = || {
+        for world in worlds {
+            let body = world.body_by_id("payload");
+            assert!(world.reset_body(body, Point3D::new(-1.6, 0.0, 0.0), Vector3D::default()));
+            assert!(world.set_linear_velocity(body, Vector3D::new(8.0, 0.0, 0.0)));
+        }
+    };
+    let advance = |seconds, steps| {
+        for world in worlds {
+            assert_eq!(world.advance(seconds, steps), steps);
+        }
+    };
+
+    launch();
+    advance(0.2, 20);
+    advance(0.2, 20);
+    assert_trace(&app, "")?;
+    let (passed, second) = render(&mut native, &mut interpreted)?;
+    assert!(passed == second && passed != initial);
+    assert_trace(&app, "LELXRERX")?;
+    assert_eq!(app.get_last_payload(), native_world.body_by_id("payload"));
+    assert_eq!(
+        dynamic.get("last-payload")?,
+        Value::Int(interpreted_world.body_by_id("payload"))
+    );
+    render(&mut native, &mut interpreted)?;
+    assert_trace(&app, "LELXRERX")?;
+
+    // Retire the left receiver while its entering event is still queued.
+    launch();
+    advance(0.14, 14);
+    app.set_left_active(false);
+    dynamic.set("left-active", Value::Bool(false))?;
+    render(&mut native, &mut interpreted)?;
+    assert_eq!(sensors(&native), 1);
+    assert_eq!(sensors(&interpreted), 1);
+    assert_trace(&app, "LELXRERX")?;
+    advance(0.26, 26);
+    render(&mut native, &mut interpreted)?;
+    assert_trace(&app, "LELXRERXRERX")?;
+
+    // A callback can invalidate the scene before the next transition is delivered.
+    app.set_left_active(true);
+    app.set_unload_on_enter(true);
+    dynamic.set("left-active", Value::Bool(true))?;
+    dynamic.set("unload-on-enter", Value::Bool(true))?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while sensors(&native) != 2 || sensors(&interpreted) != 2 {
+        assert!(Instant::now() < deadline, "left portal never remounted");
+        render(&mut native, &mut interpreted)?;
+    }
+    launch();
+    advance(0.4, 40);
+    render(&mut native, &mut interpreted)?;
+    assert_trace(&app, "LELXRERXRERXLERERX")?;
+    assert!(!app.get_left_active());
+    assert_eq!(dynamic.get("left-active")?, Value::Bool(false));
+    assert_eq!(sensors(&native), 1);
+    assert_eq!(sensors(&interpreted), 1);
+
+    for world in worlds {
+        let pad = world.body_by_id("pad");
+        let weight = world.body_by_id("weight");
+        assert!(world.set_contact_events(pad, true));
+        assert!(world.set_contact_events(pad, false));
+        assert!(world.set_linear_velocity(weight, Vector3D::new(0.0, -3.0, 0.0)));
+    }
+    advance(0.42, 42);
+    for world in worlds {
+        let pad = world.body_by_id("pad");
+        let weight = world.body_by_id("weight");
+        assert_eq!(
+            world.contact_entered(pad),
+            [weight],
+            "weight pose={:?}",
+            world.position(weight)
+        );
+    }
+    assert_contacts(&app, "")?;
+    render(&mut native, &mut interpreted)?;
+    assert_contacts(&app, "E")?;
+    assert_eq!(app.get_last_touch(), native_world.body_by_id("weight"));
+    assert_eq!(
+        dynamic.get("last-touch")?,
+        Value::Int(interpreted_world.body_by_id("weight"))
+    );
+    for world in worlds {
+        let weight = world.body_by_id("weight");
+        assert!(world.reset_body(weight, Point3D::new(2.25, 0.5, 1.0), Vector3D::default()));
+    }
+    advance(0.04, 4);
+    let (released, second) = render(&mut native, &mut interpreted)?;
+    assert!(released == second);
+    assert_contacts(&app, "EX")?;
     Ok(())
 }

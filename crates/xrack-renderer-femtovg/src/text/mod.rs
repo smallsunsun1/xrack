@@ -2834,6 +2834,10 @@ impl TextSystem {
         )
     }
 
+    pub(crate) fn canvas_text_settings(&self) -> (f32, bool) {
+        (self.text_scale, self.system_bold_text)
+    }
+
     pub(crate) fn canvas_fonts(&self) -> CanvasFonts {
         CanvasFonts {
             bundled: self.active_fonts.clone(),

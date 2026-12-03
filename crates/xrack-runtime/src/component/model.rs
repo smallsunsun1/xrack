@@ -1619,7 +1619,7 @@ mod tests {
         ModelEdit::Append("again").apply(&alias);
         assert_eq!(count.get(|| model.len()), 1);
         assert_ne!(model.row_key(0), Some(first));
-        assert!(!lifetime.is_live(first, identity, 1));
+        assert!(!lifetime.is_live(first, &model, identity));
     }
 
     #[test]
@@ -1638,7 +1638,7 @@ mod tests {
         assert!(model.move_row(1, 3));
         assert_eq!(model.snapshot(), ['a', 'c', 'd', 'b']);
         assert_eq!(model.row_key(3), Some(key));
-        assert!(lifetime.is_live(key, model.structure_stamp().0, 4));
+        assert!(lifetime.is_live(key, &model, model.structure_stamp().0));
         assert_eq!(second.get(|| model.row(1)), Some('c'));
         assert_eq!(last.get(|| model.row(3)), Some('b'));
         assert!(model.move_row(3, 1));
@@ -1682,7 +1682,7 @@ mod tests {
         assert_eq!(model.row_key(1), Some(keys[2]));
         assert_eq!(model.row_key(2), Some(keys[1]));
         assert_eq!(model.row_key(3), Some(keys[3]));
-        assert!(lifetime.is_live(keys[2], model.structure_stamp().0, 4));
+        assert!(lifetime.is_live(keys[2], &model, model.structure_stamp().0));
         assert!(!model.sort_by(|a, b| a.0.cmp(&b.0)));
     }
 

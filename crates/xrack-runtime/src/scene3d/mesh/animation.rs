@@ -1185,6 +1185,29 @@ pub struct ImportedCameraOverride {
 }
 
 impl ImportedCameraOverride {
+    pub(crate) fn from_record(entry: &RecordValue) -> Self {
+        let number = |name| match entry.field(name) {
+            Some(Value::Float(value)) => Some(*value),
+            _ => None,
+        };
+        let text = |name| match entry.field(name) {
+            Some(Value::String(value)) => value.as_str().to_owned(),
+            _ => String::new(),
+        };
+        Self {
+            node: text("node"),
+            enabled: entry.field("enabled") != Some(&Value::Bool(false)),
+            fov: number("camera-fov"),
+            fov_axis: text("camera-fov-axis"),
+            width: number("camera-width"),
+            height: number("camera-height"),
+            aspect_ratio: number("camera-aspect-ratio"),
+            near: number("camera-near"),
+            far: number("camera-far"),
+            reverse_depth: entry.field("camera-reverse-depth") == Some(&Value::Bool(true)),
+        }
+    }
+
     fn apply(
         &self,
         lens: MeshCameraProjection,

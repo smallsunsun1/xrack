@@ -172,7 +172,13 @@ impl Renderer {
         camera: SceneCamera,
         scissor: Option<[f64; 4]>,
     ) -> Result<(), String> {
-        let mut items = spatial_items(node, layout, &camera);
+        let mut items: Vec<_> = spatial_items(node, layout, &camera)
+            .into_iter()
+            .map(|item| {
+                let plane = item.plane.for_camera(&camera);
+                (item, plane)
+            })
+            .collect();
         let source = self.scene3d.spatial_depth.take();
         if items.is_empty() {
             return Ok(());
@@ -181,11 +187,7 @@ impl Renderer {
         let Some(scissor) = CaptureRegion::scissor(scissor, size).pixels(size) else {
             return Ok(());
         };
-        items.sort_by(|a, b| {
-            camera
-                .view_depth(b.plane[0])
-                .total_cmp(&camera.view_depth(a.plane[0]))
-        });
+        items.sort_by(|(_, a), (_, b)| camera.view_depth(b[0]).total_cmp(&camera.view_depth(a[0])));
         let encoder = crate::primitive::native_encoder(&mut self.custom_encoder, &self.device);
         let depth =
             self.scene3d
@@ -196,8 +198,7 @@ impl Renderer {
         self.with_capture_canvas(|renderer| {
             renderer.images.begin_frame();
             let rendered = (|| {
-                for item in items {
-                    let [origin, right, down] = item.plane;
+                for (item, [origin, right, down]) in items {
                     let [x, y, translation] = [right, down, origin].map(|axis| {
                         rows.map(|row| row[0] * axis[0] + row[1] * axis[1] + row[2] * axis[2])
                     });

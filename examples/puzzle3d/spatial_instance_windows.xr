@@ -1,0 +1,113 @@
+struct InstancePool {
+    count: int, seed: int,
+    position-min: vector3d, position-max: vector3d, grid-spacing: vector3d,
+    color-min: color, color-max: color,
+}
+struct BeaconPart {
+    id: string, mesh: string, color: color,
+    x: float, y: float, z: float, yaw: float, pitch: float, roll: float,
+    scale-x: float, scale-y: float, scale-z: float,
+}
+struct FlatBeacon { unlit: bool }
+
+component Beacon inherits Rectangle {
+    in property <int> source-index: -1;
+    in property <color> tint: #ffffff;
+    out property <int> pulses: 0;
+    callback pulse();
+    pulse => { root.pulses += 1; }
+    property <float> size <- root.pulses == 0 ? 0.42 : 0.64;
+    out property <scenemodel3d> scene <- Scene3D.fragment([
+        BeaconPart {
+            id: "beacon", mesh: "primitive:box", color: root.tint,
+            x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0,
+            scale-x: root.size, scale-y: root.size, scale-z: root.size,
+        },
+    ]);
+}
+
+export component SpatialInstanceWindowsDemo inherits Window {
+    title: "XRack · Instance windows";
+    width: 436px; height: 232px;
+    background: #17253a;
+    in-out property <int> first-index: 1;
+    in-out property <int> visible-count: 3;
+    in-out property <bool> use-hardware: false;
+    in-out property <point2d> probe: Point2D.new(218px, 91px);
+    out property <int> additions: 0;
+    out property <int> removals: 0;
+    out property <int> removed-source: -1;
+    out property <int> removed-pulses: -1;
+
+    property <instancetable3d> pool <- Scene3D.random-instance-table(InstancePool {
+        count: 7, seed: 134,
+        position-min: Vector3D.new(-3, 0, 0), position-max: Vector3D.new(3, 0, 0),
+        grid-spacing: Vector3D.new(1, 0, 0), color-min: #3da3dd, color-max: #a9edd1,
+    });
+    out property <instancetable3d> window <- Scene3D.slice-instance-table(root.pool, root.first-index, root.visible-count);
+    out property <instance3d> first <- Scene3D.table-instance(root.window, 0);
+    out property <scenemodel3d> beacons <- copies.scene-model;
+    out property <int> count <- copies.count;
+    out property <hit3d> picked <- view.hit(root.probe);
+
+    property <BeaconHandle> tracked;
+    out property <bool> tracked-mounted <- copies.is-mounted(root.tracked);
+    out property <int> tracked-source <- copies.get(root.tracked, "source-index", -1);
+    out property <int> tracked-pulses <- copies.get(root.tracked, "pulses", -1);
+    callback select(int);
+    select(index) => {
+        root.tracked = copies.object-at(index);
+        copies.call(root.tracked, "pulse");
+    }
+
+    copies := Repeater3D {
+        object-added(index, item) => { root.additions += 1; }
+        object-removed(index, item) => {
+            root.removals += 1;
+            root.removed-source = copies.get(item, "source-index", -1);
+            root.removed-pulses = copies.get(item, "pulses", -1);
+        }
+        for entry in root.window: Beacon {
+            source-index <- entry.instance-index;
+            tint <- entry.color;
+        }
+    }
+
+    view := SceneView3D {
+        width: 436px; height: 183px;
+        camera: "eye"; scene-background: #17253a;
+        scene-tone-map: none;
+        model <- root.beacons;
+        layer-mask <- root.use-hardware ? 2 : 1;
+        eye := Camera3D { position: Point3D.new(0, 0, 5); orthographic-height: 3.1; }
+        hardware-origin := Node3D {}
+        hardware := Model3D {
+            layers: 2;
+            mesh: "primitive:box";
+            scale: Vector3D.new(0.42, 0.42, 0.42);
+            instance-root: "hardware-origin";
+            instance-table <- root.window;
+            material: FlatBeacon { unlit: true };
+        }
+    }
+
+    pulse := Button {
+        x: 10px; y: 193px; width: 92px; height: 30px; text: "Pulse second";
+        clicked => { root.select(1); }
+    }
+    count-toggle := Button {
+        x: 112px; y: 193px; width: 96px; height: 30px;
+        text <- "Count " + root.visible-count;
+        clicked => { root.visible-count = root.visible-count == 3 ? 4 : 3; }
+    }
+    slide := Button {
+        x: 218px; y: 193px; width: 99px; height: 30px;
+        text <- "Start " + root.first-index;
+        clicked => { root.first-index = root.first-index >= 3 ? 1 : root.first-index + 1; }
+    }
+    hardware-toggle := Button {
+        x: 327px; y: 193px; width: 99px; height: 30px;
+        text <- root.use-hardware ? "GPU batch" : "Delegates";
+        clicked => { root.use-hardware = !root.use-hardware; }
+    }
+}

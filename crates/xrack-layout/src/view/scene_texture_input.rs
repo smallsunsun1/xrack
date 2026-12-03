@@ -6,7 +6,7 @@ use xrack_runtime::{
     Component, FIRST_SCENE_TOUCH_FINGER_ID, GeometryTarget, KeyModifiers, Length, Node, Point2D,
     PointerButton, PointerEvent, PointerEventKind, RangeAction, RangePositionHandle, SceneFeature,
     SceneTouchRequest, Value,
-    scene_effect::SceneScissor,
+    scene_effect::{SceneScissor, viewport_models},
     scene3d::{
         SceneCamera, SceneItemTexture, SceneTextureHit, SceneTextureMapping, SceneTextureSources,
     },
@@ -54,9 +54,6 @@ pub(crate) fn viewport_hit(
     if node.kind != ItemKind::SceneView3D || !texture && !node.boolean("__xr-spatial-ui", false) {
         return None;
     }
-    let Some(Value::SceneObjects(model)) = node.properties.get("model") else {
-        return None;
-    };
     let bounds = item.bounds;
     let camera = SceneCamera::for_view(node, [f64::from(bounds.width), f64::from(bounds.height)])?;
     let point = Point2D::new(
@@ -66,32 +63,15 @@ pub(crate) fn viewport_hit(
     if SceneScissor::for_view(node).is_some_and(|clip| !clip.contains([point.x.0, point.y.0])) {
         return None;
     }
-    let panels = crate::spatial_items(node, item, &camera);
-    if !panels.is_empty()
-        && let Some((index, position)) = camera.pick_spatial_item(
-            model,
-            point,
-            panels.iter().map(|panel| {
-                (
-                    panel.plane,
-                    [panel.layout.bounds.width, panel.layout.bounds.height],
-                )
-            }),
-        )
-        && let Some(panel) = panels.into_iter().nth(index)
-    {
-        return Some(panel.layout.enabled.then_some(ViewportUiHit::Spatial {
+    use crate::spatial_items::ViewportUi;
+    Some(match crate::spatial_items::pick_viewport_ui(node, item, &camera, point)? {
+        ViewportUi::Panel(panel, position) => panel.layout.enabled.then_some(ViewportUiHit::Spatial {
             path: panel.path,
             position,
-        }));
-    }
-    if texture {
-        camera
-            .item_texture_at(model, point)
-            .map(|hit| hit.map(ViewportUiHit::Texture))
-    } else {
-        None
-    }
+        }),
+        ViewportUi::Texture(hit) => Some(ViewportUiHit::Texture(hit)),
+        ViewportUi::Blocked => None,
+    })
 }
 
 pub(crate) fn project(
@@ -206,12 +186,20 @@ fn source_target(scene: &Node, layout: &LayoutNode, name: &str) -> Option<Target
     Some(Target::from_node(path, node, false, row))
 }
 
-fn geometry_uses_source(node: &Node, camera: &SceneCamera, name: &str, visible_only: bool) -> bool {
+fn geometry_uses_source(
+    node: &Node,
+    camera: &SceneCamera,
+    name: &str,
+    visible_only: bool,
+    capture: Option<&Capture>,
+) -> bool {
     let Some(Value::SceneObjects(model)) = node.properties.get("model") else {
         return false;
     };
     let geometry = model.geometry(camera);
     let visibility = visible_only.then(|| geometry.visibility(camera));
+    let selection =
+        viewport_models(node).and_then(|models| geometry.model_visibility(model, models));
     let eye = camera.eye_position();
     geometry.iter().enumerate().any(|(index, object)| {
         object.is_pickable()
@@ -220,6 +208,14 @@ fn geometry_uses_source(node: &Node, camera: &SceneCamera, name: &str, visible_o
             && visibility
                 .as_ref()
                 .is_none_or(|visible| visible.contains(index as u32))
+            && selection
+                .as_ref()
+                .is_none_or(|visible| visible.contains(index as u32))
+            && capture.is_none_or(|capture| {
+                object.id == capture.object
+                    && object.scene_row() == capture.row
+                    && object.imported_placement() == capture.placement
+            })
             && object.mesh.uses_base_items()
             && object.mesh.materials().iter().any(|material| {
                 material.base_item.as_deref().map(SceneItemTexture::source) == Some(name)
@@ -254,7 +250,7 @@ pub fn scene_texture_source_active(
             }) {
                 return false;
             }
-            if geometry_uses_source(node, &camera, name, true) {
+            if geometry_uses_source(node, &camera, name, true, None) {
                 return true;
             }
         }
@@ -352,32 +348,37 @@ impl Capture {
     }
 
     pub fn is_attached(&self, scene: &Node, layout: &LayoutNode) -> bool {
-        let visible = |path: &[usize]| {
+        let enabled = |path: &[usize]| {
             layout
                 .at_path(path)
-                .is_some_and(|item| item.visible && item.enabled)
+                .filter(|item| item.visible && item.enabled)
         };
-        self.view.node_in(scene).is_some_and(|node| {
-            node.kind == ItemKind::SceneView3D
-                && node.boolean(
-                    if self.spatial {
-                        "__xr-spatial-ui"
-                    } else {
-                        "texture-input"
-                    },
-                    false,
+        let Some((view, item)) = self.view.node_in(scene).zip(enabled(self.view_path())) else {
+            return false;
+        };
+        let Some((source, _)) = self.source.node_in(scene).zip(enabled(self.source_path())) else {
+            return false;
+        };
+        if view.kind != ItemKind::SceneView3D {
+            return false;
+        }
+        if self.spatial {
+            view.boolean("__xr-spatial-ui", false)
+                && source.kind == ItemKind::Item2D
+                && source.text("__xr-spatial-name") == Some(&self.name)
+                && crate::spatial_item_active(scene, layout, self.source_path())
+        } else {
+            view.boolean("texture-input", false)
+                && source.kind == ItemKind::Rectangle
+                && source.text("texture-source") == Some(&self.name)
+                && SceneCamera::for_view(
+                    view,
+                    [item.bounds.width.into(), item.bounds.height.into()],
                 )
-        }) && visible(self.view_path())
-            && self.source.node_in(scene).is_some_and(|node| {
-                if self.spatial {
-                    node.kind == ItemKind::Item2D
-                        && node.text("__xr-spatial-name") == Some(&self.name)
-                } else {
-                    node.kind == ItemKind::Rectangle
-                        && node.text("texture-source") == Some(&self.name)
-                }
-            })
-            && visible(self.source_path())
+                .is_some_and(|camera| {
+                    geometry_uses_source(view, &camera, &self.name, false, Some(self))
+                })
+        }
     }
 }
 
@@ -479,7 +480,7 @@ impl TouchContext<'_> {
         }
         let camera =
             SceneCamera::for_view(view, [item.bounds.width.into(), item.bounds.height.into()])?;
-        geometry_uses_source(view, &camera, name, false).then_some(source)
+        geometry_uses_source(view, &camera, name, false, None).then_some(source)
     }
 
     fn map(&self, source: &Target, local: Point2D, inside: bool) -> Option<Point> {

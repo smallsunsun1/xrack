@@ -9,7 +9,7 @@ use crate::{
     Quaternion3D, RecordList, RotationTrack3D, Value, VecModel,
     scene3d::camera::{CameraMatrixCache, SceneCameraSettings},
     scene3d::hierarchy::{
-        FragmentPlacementRow, RepeatProjectionCache, SceneModel, SceneNode, ScenePreparation,
+        FragmentPlacementRow, RepeatProjectionCache, SceneAttachmentCache, SceneModel, SceneNode, ScenePreparation,
         SceneRecordColumns, prepare_model, prepare_record_scene, rest_mesh_objects,
     },
     scene3d::instance_table::{InstanceTable3D, InstanceTableRow},
@@ -50,6 +50,7 @@ struct SceneCombination {
 pub struct SceneProjectionCache {
     projections: RefCell<VecDeque<Projection>>,
     combinations: RefCell<VecDeque<SceneCombination>>,
+    attachments: RefCell<SceneAttachmentCache>,
     repeats: RepeatProjectionCache,
     camera_matrices: CameraMatrixCache,
     record_columns: SceneRecordColumns,
@@ -142,6 +143,7 @@ impl SceneProjectionCache {
         Self {
             projections: RefCell::new(VecDeque::new()),
             combinations: RefCell::new(VecDeque::new()),
+            attachments: RefCell::new(SceneAttachmentCache::new()),
             repeats: RepeatProjectionCache::new(),
             camera_matrices: CameraMatrixCache::new(),
             record_columns: SceneRecordColumns::new(),
@@ -226,6 +228,22 @@ impl SceneProjectionCache {
 
     pub fn record_instance_table(&self, model: &RecordList) -> InstanceTable3D {
         self.instance_table(model.model(), InstanceTableRow::from_record)
+    }
+
+    pub fn attach_scene(
+        &self,
+        base: &Arc<SceneModel>,
+        parent: &str,
+        child: &Arc<SceneModel>,
+        key: &str,
+        active: bool,
+    ) -> Arc<SceneModel> {
+        let scene = self
+            .attachments
+            .borrow_mut()
+            .attach(base, parent, child, key, active);
+        self.share_particle_surface_tables(&scene);
+        scene
     }
 
     pub fn repeat_fragment_rows<T>(

@@ -245,7 +245,8 @@ static bool isPushButton(ItemKind kind) {
 static bool validButtonGeometryBinding(ItemKind kind, llvm::StringRef name,
                                        Type type) {
   if (name == "radius")
-    return kind == ItemKind::RoundButton && isa<LengthType>(type);
+    return (kind == ItemKind::RoundButton && isa<LengthType>(type)) ||
+           (kind == ItemKind::CharacterController3D && isa<FloatType>(type));
   if (kind != ItemKind::ToolSeparator)
     return true;
   if (name == "orientation")
@@ -291,7 +292,9 @@ LogicalResult SceneViewQueryOp::verify() {
   llvm::SmallVector<Type, 4> inputs;
   Type output;
   auto method = getValue();
-  if (method == "render-stats") {
+  if (method == "prepared-model") {
+    output = SceneModel3DType::get(context);
+  } else if (method == "render-stats") {
     output = RenderStats3DType::get(context);
   } else if (method == "has-active-camera") {
     output = BoolType::get(context);
@@ -975,11 +978,22 @@ LogicalResult ElementOp::verify() {
     return emitOpError("toggle storage must be true on a push button");
   auto parent = dyn_cast<ElementOp>((*this)->getParentOp());
   auto parentKind = parent ? parent.getItemKind() : ItemKind::Invalid;
-  if ((kind == ItemKind::RigidBody3D || kind == ItemKind::PhysicsJoint3D) &&
+  const bool spatialVisual =
+      kind == ItemKind::Node3D || kind == ItemKind::Model3D || kind == ItemKind::Item2D ||
+      kind == ItemKind::Camera3D || kind == ItemKind::Light3D ||
+      kind == ItemKind::ReflectionProbe3D || kind == ItemKind::ParticleSystem3D ||
+      kind == ItemKind::FogVolume3D;
+  if ((kind == ItemKind::RigidBody3D || kind == ItemKind::PhysicsJoint3D ||
+       kind == ItemKind::CharacterController3D || kind == ItemKind::Trigger3D) &&
       parentKind != ItemKind::SceneView3D)
     return emitOpError("declarative bodies and joints require a SceneView3D parent");
-  if (kind == ItemKind::CollisionShape3D && parentKind != ItemKind::RigidBody3D)
-    return emitOpError("CollisionShape3D requires a RigidBody3D parent");
+  if (kind == ItemKind::CollisionShape3D && parentKind != ItemKind::Node3D &&
+      parentKind != ItemKind::Model3D && parentKind != ItemKind::RigidBody3D &&
+      parentKind != ItemKind::Trigger3D)
+    return emitOpError("CollisionShape3D requires a Node3D, Model3D, RigidBody3D or Trigger3D parent");
+  if ((kind == ItemKind::ParticleEmitter3D || kind == ItemKind::ParticleAffector3D) &&
+      parent && parentKind != ItemKind::ParticleSystem3D)
+    return emitOpError("particle emitters and affectors require a ParticleSystem3D parent");
   auto &body = getBody().front();
   if (kind == ItemKind::StackLayout && !isStaticViewport(*this))
     return emitOpError("StackLayout in a repeated scope requires a component delegate");
@@ -1940,8 +1954,74 @@ LogicalResult ElementOp::verify() {
            ((name == "mass" || name == "friction" || name == "restitution" ||
              name == "min" || name == "max") && !isa<FloatType>(type))))
         return child.emitOpError("invalid declarative physics binding type");
+      if (spatialVisual && name == "parent-node" &&
+          (parentKind != ItemKind::Model3D || !isa<StringType>(type)))
+        return child.emitOpError("parent-node requires a string and a direct Model3D parent");
+      if (spatialVisual && name == "look-at" && !isa<StringType>(type))
+        return child.emitOpError("look-at requires a string scene path");
+      if (spatialVisual && name == "look-at-up" && !isa<Vector3DType>(type))
+        return child.emitOpError("look-at-up requires a vector3d");
+      if (kind == ItemKind::Item2D &&
+          ((name == "billboard-mode" && !isa<StringType>(type)) ||
+           (name == "panel-origin" && !isa<Point2DType>(type))))
+        return child.emitOpError("invalid Item2D billboard binding type");
+      if ((kind == ItemKind::Node3D || kind == ItemKind::Model3D) &&
+          (name == "collidable" || name == "trigger") && !isa<BoolType>(type))
+        return child.emitOpError("collidable and trigger require bool");
+      if ((kind == ItemKind::Node3D || kind == ItemKind::Model3D) &&
+          name == "scene-model" && !isa<SceneModel3DType>(type))
+        return child.emitOpError("Node3D and Model3D scene-model require scenemodel3d");
+      if (spatialVisual &&
+          (((name == "lod-camera" || name == "lod-of") && !isa<StringType>(type)) ||
+           (name == "lod-switch" && !isa<BoolType>(type)) ||
+           (name == "lod-max-size" && !isa<LengthType>(type)) ||
+           ((name == "lod-min-distance" || name == "lod-fade-distance" ||
+             name == "lod-bias" || name == "camera-lod-bias") && !isa<FloatType>(type))))
+        return child.emitOpError("invalid spatial LOD binding type");
+      if (kind == ItemKind::FogVolume3D &&
+          ((name == "fog-shape" && !isa<StringType>(type)) ||
+           ((name == "size" || name == "fog-noise-offset") && !isa<Vector3DType>(type)) ||
+           ((name == "density" || name == "fog-height-start" || name == "fog-height-end" ||
+             name == "fog-noise-amount" || name == "fog-noise-scale") && !isa<FloatType>(type)) ||
+           (name == "color" && !isa<ColorType>(type)) ||
+           (name == "fog-height-enabled" && !isa<BoolType>(type))))
+        return child.emitOpError("invalid FogVolume3D binding type");
+      if (kind == ItemKind::Light3D &&
+          (((name == "kind" || name == "scope" || name == "shadow-filter" ||
+             name == "shadow-map-precision" || name == "bake-mode") && !isa<StringType>(type)) ||
+           ((name == "intensity" || name == "range" || name == "inner-angle" ||
+             name == "outer-angle" || name == "shadow-strength" || name == "shadow-radius" ||
+             name == "shadow-world-radius" || name == "shadow-bias" || name == "shadow-map-far" ||
+             name == "shadow-split-1" || name == "shadow-split-2" || name == "shadow-split-3" ||
+             name == "shadow-split-balance" || name == "shadow-cascade-blend") && !isa<FloatType>(type)) ||
+           ((name == "shadow-map-size" || name == "shadow-cascades") && !isa<IntType>(type)) ||
+           ((name == "casts-shadow" || name == "shadow-lock-texels") && !isa<BoolType>(type)) ||
+           (name == "color" && !isa<ColorType>(type))))
+        return child.emitOpError("invalid Light3D lighting or shadow binding type");
+      if (kind == ItemKind::Camera3D &&
+          (((name == "camera-kind" || name == "camera-fov-axis" ||
+             name == "camera-clip-space") && !isa<StringType>(type)) ||
+           ((name == "field-of-view" || name == "near-clip" || name == "far-clip" ||
+             name == "orthographic-width" || name == "orthographic-height" ||
+             name == "camera-left" || name == "camera-right" ||
+             name == "camera-bottom" || name == "camera-top") && !isa<FloatType>(type)) ||
+           (name == "camera-clip-normal" && !isa<Vector3DType>(type)) ||
+           (name == "camera-reverse-depth" && !isa<BoolType>(type)) ||
+           (name == "camera-projection" && !isa<RecordType>(type))))
+        return child.emitOpError("invalid Camera3D lens binding type");
       if (kind == ItemKind::Model3D &&
-          (((name == "geometry" || name == "morph-weights") && !isa<RecordType>(type)) ||
+          (((name == "animation-layers" || name == "animation-node-overrides" ||
+             name == "skin-joints" || name == "imported-camera-overrides" ||
+             name == "imported-light-overrides") && !isa<RecordListType>(type)) ||
+           ((name == "material-variant" || name == "instance-of" || name == "instance-root") &&
+            !isa<StringType>(type)) ||
+           (name == "instance-template" && !isa<BoolType>(type)) ||
+           ((name == "instance-data" || name == "random-instances") && !isa<RecordType>(type)) ||
+           ((name == "instance-shadow-bounds-min" || name == "instance-shadow-bounds-max") &&
+            !isa<Vector3DType>(type)) ||
+           ((name == "instancing-lod-min" || name == "instancing-lod-max" ||
+             name == "instancing-lod-factor") && !isa<FloatType>(type)) ||
+           ((name == "geometry" || name == "morph-weights") && !isa<RecordType>(type)) ||
            (name == "instance-table" && !isa<InstanceTable3DType>(type)) ||
            ((name == "instance-start-index" || name == "instance-count-override") &&
             !isa<IntType>(type)) ||
@@ -1951,6 +2031,37 @@ LogicalResult ElementOp::verify() {
            ((name == "animation-time" || name == "animation-to-time" || name == "animation-blend") &&
             !isa<FloatType>(type))))
         return child.emitOpError("invalid Model3D geometry, instancing or animation binding type");
+      if (kind == ItemKind::Model3D &&
+          ((name == "lightmap" && !isa<ImageType>(type)) ||
+           ((name == "lightmap-mode" || name == "bake-role") && !isa<StringType>(type)) ||
+           (name == "lightmap-size" && !isa<IntType>(type)) ||
+           ((name == "lightmap-u" || name == "lightmap-v" || name == "lightmap-width" ||
+             name == "lightmap-height" || name == "lightmap-intensity" ||
+             name == "lightmap-texels-per-unit") && !isa<FloatType>(type))))
+        return child.emitOpError("invalid Model3D lightmap binding type");
+      if (kind == ItemKind::Model3D &&
+          (((name == "depth-bias" || name == "motion-vector-scale") && !isa<FloatType>(type)) ||
+           (name == "motion-vector-enabled" && !isa<BoolType>(type))))
+        return child.emitOpError("invalid Model3D render control binding type");
+      if (kind == ItemKind::RigidBody3D &&
+          ((name == "target-position" && !isa<Point3DType>(type)) ||
+           (name == "target-orientation" && !isa<Quaternion3DType>(type))))
+        return child.emitOpError("invalid RigidBody3D target type");
+      if (kind == ItemKind::CharacterController3D &&
+          (((name == "radius" || name == "segment-height" || name == "step-height" ||
+             name == "snap-distance" || name == "max-slope" || name == "push-mass") &&
+            !isa<FloatType>(type)) ||
+           ((name == "movement" || name == "gravity") && !isa<Vector3DType>(type)) ||
+           (name == "position" && !isa<Point3DType>(type)) ||
+           ((name == "visible" || name == "mid-air-control" || name == "report-hits") &&
+            !isa<BoolType>(type))))
+        return child.emitOpError("invalid CharacterController3D binding type");
+      if (kind == ItemKind::ParticleSystem3D &&
+          (((name == "particle-emitters" || name == "particle-affectors") && !isa<RecordListType>(type)) ||
+           (name == "time" && !isa<FloatType>(type)) ||
+           (name == "enabled" && !isa<BoolType>(type)) ||
+           (name == "seed" && !isa<IntType>(type))))
+        return child.emitOpError("invalid ParticleSystem3D binding type");
       if (kind == ItemKind::SceneView3D &&
           ((name == "model" && !isa<RecordListType, SceneModel3DType>(type)) ||
            (name == "render-extensions" && !isa<StringListType>(type)) ||
@@ -2019,7 +2130,7 @@ LogicalResult ElementOp::verify() {
              name == "bake-denoise-passes") &&
             !isa<IntType>(type)) ||
            (name == "physics-world" && !isa<PhysicsWorld3DType>(type)) ||
-           (name == "physics-debug" && !isa<BoolType>(type)) ||
+           ((name == "physics-debug" || name == "collision-debug") && !isa<BoolType>(type)) ||
            (name == "physics-debug-body" && !isa<IntType>(type)) ||
            ((name == "scene-lut" || name == "lens-flare-color-map" ||
              name == "lens-flare-dirt-map" ||
@@ -4418,6 +4529,16 @@ static LogicalResult verifyCallback(Operation *op, Region &body,
         (args->size() != 6 || !argIs(0, "int") || !argIs(1, "texturedata2d") ||
          !argIs(2, "string") || !argIs(3, "length") || !argIs(4, "string") || !argIs(5, "image")))
       return handler.emitOpError("Canvas frame result has an invalid signature");
+    const bool sensorTransition = handler.getName() == "trigger-entered" ||
+                                  handler.getName() == "trigger-exited";
+    const bool contactTransition = handler.getName() == "contact-entered" ||
+                                   handler.getName() == "contact-exited";
+    if ((sensorTransition || contactTransition) &&
+        (args->size() != 1 || !argIs(0, "int") || !results.empty() ||
+         (kind != ItemKind::RigidBody3D &&
+          !(sensorTransition && kind == ItemKind::Trigger3D) &&
+          !(contactTransition && kind == ItemKind::CharacterController3D))))
+      return handler.emitOpError("physics transition requires one body handle on a compatible physics node");
     if (kind == ItemKind::Timer &&
         (handler.getName() != "triggered" || !args->empty()))
       return handler.emitOpError("Timer requires triggered() without parameters");
@@ -5284,6 +5405,8 @@ LogicalResult GeometryFunctionOp::verify() {
     output = operation == "canvas-text-width" ? length : StringType::get(getContext());
   } else if (operation == "path-transform") {
     inputs = {StringType::get(getContext()), Transform2DType::get(getContext())};
+    if (getInputs().size() == 3)
+      inputs.push_back(BoolType::get(getContext()));
     output = StringType::get(getContext());
   } else if (operation == "path-arc") {
     inputs = {point, length, number, number, BoolType::get(getContext()), BoolType::get(getContext())};
@@ -5307,6 +5430,10 @@ LogicalResult GeometryFunctionOp::verify() {
     if (getInputs().size() != 1 || !isa<RecordListType>(getInputs().front().getType()))
       return emitOpError("instance table preparation requires a record list");
     inputs = {getInputs().front().getType()};
+    output = InstanceTable3DType::get(getContext());
+  } else if (operation == "slice-instance-table-3d") {
+    inputs = {InstanceTable3DType::get(getContext()), IntType::get(getContext()),
+              IntType::get(getContext())};
     output = InstanceTable3DType::get(getContext());
   } else if (operation == "table-instance-3d") {
     inputs = {InstanceTable3DType::get(getContext()), IntType::get(getContext())};
@@ -8489,6 +8616,47 @@ static LogicalResult verifyRandomInstanceSettings(Operation *op, llvm::StringRef
   return success();
 }
 
+static LogicalResult verifyCameraProjection(Operation *op, llvm::StringRef projection,
+                                            const Records &records, const EnumLayouts &enums) {
+  if (!records.contains(projection) || enums.contains(projection))
+    return op->emitOpError("3D camera-projection requires a matrix record");
+  char name[] = "m11";
+  for (char row = '1'; row <= '4'; ++row)
+    for (char column = '1'; column <= '4'; ++column) {
+      name[1] = row;
+      name[2] = column;
+      if (recordFieldType(records, enums, projection, name) != "float")
+        return op->emitOpError("3D camera-projection requires a float field named ") << name;
+    }
+  return success();
+}
+
+static LogicalResult verifyImportedNodeOverrides(Operation *op, llvm::StringRef property,
+                                                 llvm::StringRef entry, const Records &records,
+                                                 const EnumLayouts &enums) {
+  if (!records.contains(entry) || enums.contains(entry))
+    return op->emitOpError("3D ") << property << " requires a list of override records";
+  using Field = std::pair<llvm::StringRef, llvm::StringRef>;
+  const Field camera[] = {
+      {"node", "string"}, {"enabled", "bool"}, {"camera-fov", "float"},
+      {"camera-fov-axis", "string"}, {"camera-width", "float"}, {"camera-height", "float"},
+      {"camera-aspect-ratio", "float"}, {"camera-near", "float"}, {"camera-far", "float"},
+      {"camera-reverse-depth", "bool"},
+  };
+  const Field light[] = {
+      {"node", "string"}, {"enabled", "bool"}, {"intensity-multiplier", "float"},
+      {"tint", "color"}, {"casts-shadow", "bool"},
+  };
+  const auto fields = property == "imported-camera-overrides"
+      ? llvm::ArrayRef<Field>(camera) : llvm::ArrayRef<Field>(light);
+  for (const auto &[name, expected] : fields) {
+    auto field = recordFieldType(records, enums, entry, name);
+    if ((name == "node" || field) && field != expected)
+      return op->emitOpError("3D ") << property << " requires a " << expected << " field named " << name;
+  }
+  return success();
+}
+
 static LogicalResult verifySceneModel(Operation *op, Type type, const Records &records,
                                       const EnumLayouts &enums) {
   if (failed(verifySceneRecords(
@@ -8547,18 +8715,9 @@ static LogicalResult verifySceneModel(Operation *op, Type type, const Records &r
         return op->emitOpError("3D model requires a morph-weights record with float fields");
     }
   if (auto model = dyn_cast<RecordListType>(type)) {
-    if (auto projection = recordFieldType(records, enums, model.getName(), "camera-projection")) {
-      if (!records.contains(*projection) || enums.contains(*projection))
-        return op->emitOpError("3D camera-projection requires a matrix record");
-      char name[] = "m11";
-      for (char row = '1'; row <= '4'; ++row)
-        for (char column = '1'; column <= '4'; ++column) {
-          name[1] = row;
-          name[2] = column;
-          if (recordFieldType(records, enums, *projection, name) != "float")
-            return op->emitOpError("3D camera-projection requires a float field named ") << name;
-        }
-    }
+    if (auto projection = recordFieldType(records, enums, model.getName(), "camera-projection");
+        projection && failed(verifyCameraProjection(op, *projection, records, enums)))
+      return failure();
     if (auto data = recordFieldType(records, enums, model.getName(), "instance-data"))
       if (failed(verifyInstanceData(op, *data, "instance-data", records, enums)))
         return failure();
@@ -8591,34 +8750,11 @@ static LogicalResult verifySceneModel(Operation *op, Type type, const Records &r
           return op->emitOpError("3D animation-node-overrides requires a ") << expected << " field named " << name;
       }
     }
-    if (auto overrides = recordFieldType(records, enums, model.getName(), "imported-camera-overrides")) {
-      auto entry = recordListElement(*overrides);
-      if (!entry || !records.contains(*entry) || enums.contains(*entry))
-        return op->emitOpError("3D imported-camera-overrides requires a list of camera override records");
-      for (const auto &[name, expected] :
-           std::initializer_list<std::pair<llvm::StringRef, llvm::StringRef>>{
-               {"node", "string"}, {"enabled", "bool"}, {"camera-fov", "float"},
-               {"camera-fov-axis", "string"}, {"camera-width", "float"}, {"camera-height", "float"},
-               {"camera-aspect-ratio", "float"}, {"camera-near", "float"}, {"camera-far", "float"},
-               {"camera-reverse-depth", "bool"}}) {
-        auto field = recordFieldType(records, enums, *entry, name);
-        if ((name == "node" || field) && field != expected)
-          return op->emitOpError("3D imported-camera-overrides requires a ") << expected << " field named " << name;
-      }
-    }
-    if (auto overrides = recordFieldType(records, enums, model.getName(), "imported-light-overrides")) {
-      auto entry = recordListElement(*overrides);
-      if (!entry || !records.contains(*entry) || enums.contains(*entry))
-        return op->emitOpError("3D imported-light-overrides requires a list of light override records");
-      for (const auto &[name, expected] :
-           std::initializer_list<std::pair<llvm::StringRef, llvm::StringRef>>{
-               {"node", "string"}, {"enabled", "bool"}, {"intensity-multiplier", "float"},
-               {"tint", "color"}, {"casts-shadow", "bool"}}) {
-        auto field = recordFieldType(records, enums, *entry, name);
-        if ((name == "node" || field) && field != expected)
-          return op->emitOpError("3D imported-light-overrides requires a ") << expected << " field named " << name;
-      }
-    }
+    for (llvm::StringRef name : {"imported-camera-overrides", "imported-light-overrides"})
+      if (auto overrides = recordFieldType(records, enums, model.getName(), name);
+          overrides && failed(verifyImportedNodeOverrides(
+                           op, name, recordListElement(*overrides).value_or(""), records, enums)))
+        return failure();
     auto collisionShapes = recordFieldType(records, enums, model.getName(), "collision-shapes");
     if (collisionShapes) {
       auto shape = recordListElement(*collisionShapes);
@@ -9259,8 +9395,38 @@ static LogicalResult verifyRecords(ModuleOp module, const Records &records,
         if (binding.getName() == "preload-textures" &&
             failed(verifyPreloadTextures(binding, records, enums)))
           return WalkResult::interrupt();
+    if (auto camera = dyn_cast<ElementOp>(op); camera && camera.getItemKind() == ItemKind::Camera3D)
+      for (auto binding : camera.getBody().front().getOps<BindOp>()) {
+        if (binding.getName() != "camera-projection")
+          continue;
+        auto type = dyn_cast<RecordType>(binding.getInput().getType());
+        if (!type || failed(verifyCameraProjection(binding, type.getName(), records, enums)))
+          return WalkResult::interrupt();
+      }
     if (auto model = dyn_cast<ElementOp>(op); model && model.getItemKind() == ItemKind::Model3D)
       for (auto binding : model.getBody().front().getOps<BindOp>()) {
+        if (binding.getName() == "imported-camera-overrides" ||
+            binding.getName() == "imported-light-overrides") {
+          auto rows = dyn_cast<RecordListType>(binding.getInput().getType());
+          if (failed(verifyImportedNodeOverrides(binding, binding.getName(),
+                      rows ? rows.getName() : llvm::StringRef(), records, enums)))
+            return WalkResult::interrupt();
+          continue;
+        }
+        if (binding.getName() == "random-instances") {
+          auto settings = dyn_cast<RecordType>(binding.getInput().getType());
+          if (!settings || failed(verifyRandomInstanceSettings(
+                               binding, settings.getName(), records, enums)))
+            return WalkResult::interrupt();
+          continue;
+        }
+        if (binding.getName() == "instance-data") {
+          auto channels = dyn_cast<RecordType>(binding.getInput().getType());
+          if (!channels || failed(verifyInstanceData(binding, channels.getName(),
+                                                    "instance-data", records, enums)))
+            return WalkResult::interrupt();
+          continue;
+        }
         if (binding.getName() != "material" && binding.getName() != "material-slots")
           continue;
         auto type = dyn_cast<RecordType>(binding.getInput().getType());

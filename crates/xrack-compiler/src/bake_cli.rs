@@ -211,7 +211,7 @@ fn find_scenes<'a>(node: &'a Node, id: Option<&str>, result: &mut Vec<&'a Node>)
     if !node.boolean("visible", true) {
         return;
     }
-    if node.kind == "SceneView3D" && id.is_none_or(|id| node.id == Some(id)) {
+    if node.kind == "SceneView3D" && id.is_none_or(|id| node.element_id() == Some(id)) {
         result.push(node);
     }
     for child in &node.children {

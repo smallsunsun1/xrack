@@ -1553,6 +1553,10 @@ impl Renderer {
                     .properties
                     .insert(key, xrack_runtime::Length(f64::from(value)).into());
             }
+            frozen.properties.insert(
+                "layout-direction",
+                capture.layout.layout_direction_override().unwrap_or_default().into(),
+            );
             frozen.properties.insert("texture-only", true.into());
             sources.push(frozen);
         }

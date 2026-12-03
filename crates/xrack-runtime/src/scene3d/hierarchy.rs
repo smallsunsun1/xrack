@@ -3,14 +3,18 @@ mod aim;
 mod composition;
 pub(crate) mod delegate_events;
 pub(crate) mod delegates;
+mod loaded_physics;
 mod repeat;
 mod subtree_lod;
 
+use super::spatial::{PhysicsDeclarations, SpatialParticleSystem};
 use composition::SceneComposition;
+pub(in crate::scene3d) use loaded_physics::LoadedPhysics;
+use loaded_physics::LoadedPhysicsKey;
 pub use repeat::FragmentPlacementRow;
 pub(super) use repeat::RepeatProjectionCache;
 use std::{
-    collections::{BTreeMap, HashMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     ops::{Deref, Range},
     sync::{Arc, Mutex, OnceLock, Weak},
 };
@@ -20,15 +24,15 @@ use nalgebra::{Matrix3, Matrix4, Quaternion, Rotation3, UnitQuaternion, Vector3}
 use rapier3d::prelude::Pose as RigidPose;
 
 use crate::{
-    Color, Instance3D, MeshNode3D, Node, PhysicsWorld3D, Point2D, Point3D, Quaternion3D,
-    RecordList, RecordValue, Value, VecModel, Vector3D,
+    Color, Instance3D, MeshNode3D, MountedItemId, Node, PhysicsWorld3D, Point2D, Point3D,
+    Quaternion3D, RecordList, RecordValue, Value, VecModel, Vector3D,
     scene3d::bounds::Bounds3D,
     scene3d::camera::{
         CameraMatrixCache, CameraNode, LodProjection, SceneCamera, SceneCameraSettings,
     },
     scene3d::effect::{CaptureModels, CaptureRenderables},
     scene3d::instance_table::{InstancePlacements, InstanceRange, InstanceTable3D},
-    scene3d::lighting::{ImportedLightOverride, MAX_SCENE_LIGHTS, SceneLight, SceneLightScope},
+    scene3d::lighting::{ImportedLightOverride, MAX_SCENE_LIGHTS, SceneLight, SceneLightScope, SpatialLight},
     scene3d::lightmap::{BakeRole, BakedLightmap, LightmapResolution},
     scene3d::mesh::animation::{
         AnimatedMesh, ImportedCameraOverride, MeshAnimationBlend, MeshAnimationLayer,
@@ -48,7 +52,7 @@ use crate::{
     scene3d::visibility::{Frustum, INDEX_THRESHOLD, SceneVisibility, VisibilityIndex},
     scene3d::{
         CaptureMaterial, InstanceOrder, InstancingLodRange, MAIN_LAYER, Mesh3D, MeshAsset,
-        SceneObject, SceneParametricGeometry,
+        FogVolume3D, ReflectionProbe, SceneObject, SceneParametricGeometry,
     },
 };
 
@@ -131,6 +135,17 @@ impl SceneTransform {
             origin: self.linear * local.origin + self.origin,
             inverse: local.inverse * self.inverse,
             reflected: self.reflected ^ local.reflected,
+        }
+        .checked()
+    }
+
+    fn displacement_from(self, previous: Self) -> Option<Self> {
+        let linear = self.linear * previous.inverse;
+        Self {
+            linear,
+            origin: self.origin - linear * previous.origin,
+            inverse: previous.linear * self.inverse,
+            reflected: self.reflected ^ previous.reflected,
         }
         .checked()
     }
@@ -265,6 +280,28 @@ impl SceneCollisionShape {
         mesh: &str,
         imported: impl FnOnce(&str) -> Option<MeshAsset>,
     ) -> Option<Self> {
+        let angles = angles.map(|value| value as f32);
+        if !angles.into_iter().all(f32::is_finite) {
+            return None;
+        }
+        Self::with_rotation(
+            shape,
+            position,
+            size,
+            euler_rotation(angles),
+            mesh,
+            imported,
+        )
+    }
+
+    pub(super) fn with_rotation(
+        shape: &str,
+        position: Point3D,
+        size: Vector3D,
+        rotation: Rotation3<f32>,
+        mesh: &str,
+        imported: impl FnOnce(&str) -> Option<MeshAsset>,
+    ) -> Option<Self> {
         let extent = [size.x, size.y, size.z];
         let (asset, scale) = match shape {
             "box" => (MeshAsset::Static(Mesh3D::Box), extent),
@@ -295,11 +332,11 @@ impl SceneCollisionShape {
             "mesh" if !mesh.is_empty() => (MeshAsset::resolve(mesh, imported)?, extent),
             _ => return None,
         };
-        let (local, _) = SceneTransform::local(
+        let (local, _) = SceneTransform::local_with_rotation(
             [position.x, position.y, position.z].map(|value| value as f32),
             scale.map(|value| value as f32),
-            angles.map(|value| value as f32),
             [0.0; 3],
+            rotation,
         )?;
         Some(Self { asset, local })
     }
@@ -446,6 +483,9 @@ pub struct SceneNodeDefinition<'a> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SceneNode {
     id: String,
+    pub(super) inspection_kind: Option<&'static str>,
+    pub(super) inspection: Option<Arc<SceneInspectionDetails>>,
+    pub(super) spatial_row_key: Option<crate::RowKey>,
     parent: String,
     parent_node: Option<Box<str>>,
     local: SceneTransform,
@@ -662,6 +702,9 @@ impl SceneNodeDefinition<'_> {
         };
         Some(SceneNode {
             id: self.id,
+            inspection_kind: None,
+            inspection: None,
+            spatial_row_key: None,
             parent: self.parent,
             parent_node: (!self.parent_node.is_empty()).then(|| self.parent_node.into_boxed_str()),
             mesh,
@@ -1383,6 +1426,7 @@ pub struct SceneGeometry {
     shared_layers: u64,
     raster_size: f32,
     trigger_layers: OnceLock<u64>,
+    collision_debug: Mutex<VecDeque<(u64, crate::PhysicsDebugLines)>>,
     distance_lods: Vec<usize>,
     distance_selections: Mutex<DistanceSelections>,
     visibility_selections: Mutex<VecDeque<(VisibilityFilter, Arc<SceneVisibility>)>>,
@@ -1395,13 +1439,25 @@ pub struct SceneGeometry {
 
 #[derive(Debug)]
 struct LodSceneNodes {
+    coverage: Box<[Option<u8>]>,
     visible: SceneVisibility,
     imported: Mutex<VecDeque<(u64, Arc<[SceneLight]>)>>,
 }
 
 impl LodSceneNodes {
-    fn new(visible: SceneVisibility) -> Arc<Self> {
+    fn new(coverage: impl Into<Box<[Option<u8>]>>) -> Arc<Self> {
+        let coverage = coverage.into();
+        let excluded = coverage.iter().enumerate().filter_map(|(rank, value)| {
+            let included = value.is_some_and(|value| match value {
+                0 => true,
+                value if value & 128 != 0 => (value & 127) < 32,
+                value => value >= 32,
+            });
+            (!included).then_some(rank)
+        });
+        let visible = SceneVisibility::excluding(coverage.len(), excluded);
         Arc::new(Self {
+            coverage,
             visible,
             imported: Mutex::default(),
         })
@@ -1452,13 +1508,13 @@ struct CaptureRoots {
 
 impl CaptureRoots {
     fn contains(&self, object: &SceneObject) -> bool {
-        if object
-            .scene_row()
-            .is_some_and(|row| self.rows.binary_search(&row).is_ok())
-        {
+        self.contains_node(object.scene_row(), object.lighting_index)
+    }
+
+    fn contains_node(&self, row: Option<u32>, rank: u16) -> bool {
+        if row.is_some_and(|row| self.rows.binary_search(&row).is_ok()) {
             return true;
         }
-        let rank = object.lighting_index;
         let end = self.subtrees.partition_point(|range| range[0] <= rank);
         self.subtrees[..end]
             .last()
@@ -1508,6 +1564,7 @@ impl SceneGeometry {
             shared_layers,
             raster_size,
             trigger_layers: OnceLock::new(),
+            collision_debug: Mutex::default(),
             distance_lods,
             distance_selections: Mutex::default(),
             visibility_selections: Mutex::default(),
@@ -1530,6 +1587,15 @@ impl SceneGeometry {
                 .lod_nodes
                 .as_ref()
                 .is_none_or(|nodes| nodes.visible.contains(u32::from(rank)))
+    }
+
+    fn node_coverage(&self, rank: u16) -> Option<u8> {
+        if rank == 0 {
+            return Some(0);
+        }
+        self.lod_nodes.as_ref().map_or(Some(0), |nodes| {
+            nodes.coverage.get(usize::from(rank)).copied().flatten()
+        })
     }
 
     pub fn material_probe_rows(&self) -> &[u32] {
@@ -2284,6 +2350,7 @@ pub enum ScenePreparation {
 #[derive(Clone, Debug, PartialEq)]
 struct PlacementSource {
     nodes: Arc<[SceneNode]>,
+    physics: Option<Arc<PhysicsDeclarations>>,
     transform: SceneTransform,
     rotation: Rotation3<f32>,
 }
@@ -2292,6 +2359,7 @@ impl PlacementSource {
     fn authored(nodes: Arc<[SceneNode]>) -> Self {
         Self {
             nodes,
+            physics: None,
             transform: SceneTransform::identity(),
             rotation: Rotation3::identity(),
         }
@@ -2323,6 +2391,7 @@ impl Default for SceneLoaderTransform {
 pub(crate) struct SceneLoaderCache {
     source: Weak<SceneModel>,
     placement: Option<(SceneLoaderTransform, Arc<SceneModel>)>,
+    physics_owners: BTreeMap<LoadedPhysicsKey, MountedItemId>,
     meshes: SceneMeshCache,
 }
 
@@ -2354,16 +2423,169 @@ impl SceneLoaderCache {
                 placement.pivot.narrow()?,
                 placement.orientation.rotation_f32(),
             )?;
+            let namespace: Arc<str> = format!("loader-{mount:x}").into();
             scene.place_loaded_scene(
-                &format!("loader-{mount:x}"),
+                (&namespace, &namespace),
                 transform,
                 rotation,
                 &mut self.meshes,
+                Some(&mut self.physics_owners),
             )
         })()
         .unwrap_or_default();
+        if !self.physics_owners.is_empty() {
+            let mut active = BTreeSet::new();
+            projected.visit_loaded_physics(&mut |loaded| {
+                active.insert(loaded.owner);
+            });
+            self.physics_owners.retain(|_, owner| active.contains(owner));
+        }
         self.placement = Some((placement, projected.clone()));
         projected
+    }
+}
+
+struct SceneAttachment {
+    key: Arc<str>,
+    parent: String,
+    row: u32,
+    base: Weak<SceneModel>,
+    child: Weak<SceneModel>,
+    pose: Option<(SceneTransform, Rotation3<f32>)>,
+    placed: Option<Arc<SceneModel>>,
+    combined: Option<Arc<SceneModel>>,
+    meshes: SceneMeshCache,
+    physics_owners: BTreeMap<LoadedPhysicsKey, MountedItemId>,
+}
+
+#[derive(Default)]
+pub(crate) struct SceneAttachmentCache {
+    entries: VecDeque<SceneAttachment>,
+}
+
+impl SceneAttachmentCache {
+    pub(super) const fn new() -> Self {
+        Self {
+            entries: VecDeque::new(),
+        }
+    }
+
+    pub(super) fn attach(
+        &mut self,
+        base: &Arc<SceneModel>,
+        parent: &str,
+        child: &Arc<SceneModel>,
+        key: &str,
+        active: bool,
+    ) -> Arc<SceneModel> {
+        if !active {
+            return base.clone();
+        }
+        let Some(row) = base
+            .named_row(parent)
+            .and_then(|row| u32::try_from(row).ok())
+        else {
+            return base.clone();
+        };
+        self.attach_at_row(base, row, child, key)
+    }
+
+    pub(super) fn attach_at_row(
+        &mut self,
+        base: &Arc<SceneModel>,
+        row: u32,
+        child: &Arc<SceneModel>,
+        key: &str,
+    ) -> Arc<SceneModel> {
+        if key.is_empty() || key.len() > 256 || child.source_rows == 0 {
+            return base.clone();
+        }
+        let Some((scene, frame, _)) = base.frame_at_row(row).filter(|(_, frame, _)| frame.visible)
+        else {
+            return base.clone();
+        };
+        let parent = base.node_reference(i64::from(row));
+        let index = self.entries.iter().position(|entry| {
+            entry.key.as_ref() == key
+                && entry.parent == parent
+                && (!parent.is_empty()
+                    || (entry.row == row && entry.base.as_ptr() == Arc::as_ptr(base)))
+        });
+        let mut entry = index
+            .and_then(|index| self.entries.remove(index))
+            .unwrap_or_else(|| SceneAttachment {
+                key: key.into(),
+                parent,
+                row,
+                base: Weak::new(),
+                child: Weak::new(),
+                pose: None,
+                placed: None,
+                combined: None,
+                meshes: SceneMeshCache::default(),
+                physics_owners: BTreeMap::new(),
+            });
+        let source_changed = entry.child.as_ptr() != Arc::as_ptr(child);
+        let pose = (
+            frame.transform(),
+            scene
+                .node_rotation(frame)
+                .cast::<f32>()
+                .to_rotation_matrix(),
+        );
+        if source_changed || entry.pose != Some(pose) {
+            if source_changed {
+                entry.child = Arc::downgrade(child);
+                entry.meshes = SceneMeshCache::default();
+            }
+            entry.pose = Some(pose);
+            entry.placed = child.place_loaded_scene(
+                (&entry.key, &entry.key),
+                pose.0,
+                pose.1,
+                &mut entry.meshes,
+                Some(&mut entry.physics_owners),
+            );
+            let mut active = BTreeSet::new();
+            if let Some(placed) = &entry.placed {
+                placed.visit_loaded_physics(&mut |loaded| {
+                    active.insert(loaded.owner);
+                });
+            }
+            entry
+                .physics_owners
+                .retain(|_, owner| active.contains(owner));
+            entry.combined = None;
+        }
+        if entry.base.as_ptr() != Arc::as_ptr(base) || entry.row != row || entry.combined.is_none()
+        {
+            entry.row = row;
+            entry.base = Arc::downgrade(base);
+            entry.combined = entry.placed.as_ref().map(|placed| {
+                SceneModel::from_parts_with_parents([
+                    (base.clone(), None),
+                    (placed.clone(), Some(row)),
+                ])
+            });
+        }
+        let result = entry.combined.clone().unwrap_or_else(|| base.clone());
+        self.entries.push_front(entry);
+        // A published scene keeps its placement and solver owners. Bound the
+        // history of idle results separately from currently used attachments.
+        let mut idle = 0;
+        self.entries.retain(|entry| {
+            if entry
+                .combined
+                .as_ref()
+                .is_some_and(|scene| Arc::strong_count(scene) > 1)
+            {
+                true
+            } else {
+                idle += 1;
+                idle <= 6
+            }
+        });
+        result
     }
 }
 
@@ -2378,10 +2600,16 @@ pub struct SceneModel {
     first_camera: Option<AutomaticCamera>,
     imported_lights: Option<Arc<[SceneLight]>>,
     frames: HashMap<String, NodeFrame>,
+    spatial_panels: Box<[(u32, MountedItemId)]>,
     lod_groups: Vec<LodGroup>,
     subtree_lods: Option<Box<SubtreeLods>>,
     lod_selection: SceneLodSelection,
     physics: Option<Box<PhysicsScene>>,
+    loaded_physics: Option<Box<LoadedPhysics>>,
+    spatial_particles: Option<Arc<[SpatialParticleSystem]>>,
+    spatial_lights: Option<Arc<[SpatialLight]>>,
+    spatial_reflections: Option<Arc<[ReflectionProbe]>>,
+    spatial_fog: Option<Arc<[FogVolume3D]>>,
     source_rows: u32,
     row_keys: Arc<[Option<crate::RowKey>]>,
     node_namespace: Arc<str>,
@@ -2428,6 +2656,11 @@ impl PartialEq for SceneModel {
             && self.node_namespace == other.node_namespace
             && self.fragment == other.fragment
             && self.placement_source == other.placement_source
+            && self.loaded_physics == other.loaded_physics
+            && self.spatial_particles == other.spatial_particles
+            && self.spatial_lights == other.spatial_lights
+            && self.spatial_reflections == other.spatial_reflections
+            && self.spatial_fog == other.spatial_fog
             && self.scope_span == other.scope_span
             && self.source_geometry().objects() == other.source_geometry().objects()
             && self.subtree_lods == other.subtree_lods
@@ -2526,6 +2759,7 @@ pub(crate) struct NodeFrame {
     geometry_status: GeometryStatus,
     inspection_parent: Option<u32>,
     inspection_kind: &'static str,
+    inspection: Option<Arc<SceneInspectionDetails>>,
     pub(super) subtree: [u16; 2],
     asset: Option<Box<AssetNodeFrame>>,
 }
@@ -2549,13 +2783,57 @@ impl SceneNodeAttachment {
         &self,
         model: Option<&SceneModel>,
         selection: Option<&SceneGeometry>,
+        offset: u16,
     ) -> Option<SceneTransform> {
         let (rows, rank) = self.attachment(model?)?;
-        if selection.is_some_and(|geometry| !geometry.node_visible(rank)) {
+        if selection.is_some_and(|geometry| !geometry.node_visible(rank + offset)) {
             return None;
         }
         SceneTransform::from_instance_rows(rows)
     }
+}
+
+/// The source span recorded by the preview compiler for an authored node.
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SceneInspectionSource {
+    pub file: Arc<str>,
+    pub line: i64,
+    pub column: i64,
+}
+
+impl SceneInspectionSource {
+    pub fn from_node(node: &crate::Node) -> Option<Self> {
+        let file = node.text("__xr-editor-file")?;
+        let line = node.int("__xr-editor-line")?;
+        let column = node.int("__xr-editor-column")?;
+        (line > 0 && column > 0).then(|| Self {
+            file: file.into(),
+            line,
+            column,
+        })
+    }
+}
+
+/// Authored collider inputs retained for the editor without adding a geometry row.
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneInspectionCollider {
+    pub name: String,
+    pub shape: String,
+    pub mesh: String,
+    pub position: Point3D,
+    pub size: Vector3D,
+    pub orientation: Quaternion3D,
+    pub visible: bool,
+    pub source: Option<SceneInspectionSource>,
+}
+
+#[doc(hidden)]
+#[derive(Debug, PartialEq)]
+pub struct SceneInspectionDetails {
+    pub source: Option<SceneInspectionSource>,
+    pub colliders: Vec<SceneInspectionCollider>,
 }
 
 /// A named row in the prepared scene, including groups and camera anchors.
@@ -2567,6 +2845,7 @@ pub struct SceneInspectionNode {
     pub kind: &'static str,
     pub visible: bool,
     pub world_position: [f32; 3],
+    pub details: Option<Arc<SceneInspectionDetails>>,
 }
 
 type LocatedFrame<'a> = (&'a SceneModel, &'a NodeFrame, u16);
@@ -2589,6 +2868,147 @@ impl Default for SceneModel {
 }
 
 impl SceneModel {
+    pub(super) fn mounted_spatial_panels(&self) -> &[(u32, MountedItemId)] {
+        if self.composition().is_some() || !self.node_namespace.is_empty() {
+            &self.spatial_panels
+        } else {
+            &[]
+        }
+    }
+
+    pub(super) fn set_spatial_particles(
+        model: &mut Arc<Self>,
+        systems: Vec<SpatialParticleSystem>,
+    ) {
+        if !systems.is_empty()
+            && let Some(model) = Arc::get_mut(model)
+        {
+            model.spatial_particles = Some(systems.into());
+        }
+    }
+
+    pub(super) fn has_spatial_particles(&self) -> bool {
+        self.spatial_particles.is_some()
+            || self
+                .composition()
+                .is_some_and(|parts| parts.has_spatial_particles)
+    }
+
+    pub(super) fn visit_particle_systems(
+        &self,
+        offset: u16,
+        visit: &mut impl FnMut(&SceneModel, u16, &SpatialParticleSystem),
+    ) {
+        if let Some(systems) = &self.spatial_particles {
+            for system in systems.iter() {
+                visit(self, offset, system);
+            }
+        } else if let Some(parts) = self.composition()
+            && parts.has_spatial_particles
+        {
+            parts.visit_particle_systems(offset, visit);
+        }
+    }
+
+    pub(super) fn set_spatial_lights(model: &mut Arc<Self>, lights: Vec<SpatialLight>) {
+        if !lights.is_empty()
+            && let Some(model) = Arc::get_mut(model)
+        {
+            model.spatial_lights = Some(lights.into());
+        }
+    }
+
+    pub(super) fn has_spatial_lights(&self) -> bool {
+        self.spatial_lights.is_some()
+            || self
+                .composition()
+                .is_some_and(|parts| parts.has_spatial_lights)
+    }
+
+    pub(super) fn visit_spatial_lights(
+        &self,
+        offset: u16,
+        visit: &mut impl FnMut(&SceneModel, u16, &[SpatialLight]),
+    ) {
+        if let Some(lights) = &self.spatial_lights {
+            visit(self, offset, lights);
+        } else if let Some(parts) = self.composition()
+            && parts.has_spatial_lights
+        {
+            parts.visit_spatial_lights(offset, visit);
+        }
+    }
+
+    pub(super) fn set_spatial_reflections(model: &mut Arc<Self>, probes: Vec<ReflectionProbe>) {
+        if !probes.is_empty()
+            && let Some(model) = Arc::get_mut(model)
+        {
+            model.spatial_reflections = Some(probes.into());
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn has_spatial_reflections(&self) -> bool {
+        self.spatial_reflections.is_some()
+            || self
+                .composition()
+                .is_some_and(|parts| parts.has_spatial_reflections)
+    }
+
+    #[doc(hidden)]
+    pub fn has_spatial_live_reflections(&self) -> bool {
+        self.spatial_reflections.as_ref().is_some_and(|probes| {
+            probes
+                .iter()
+                .any(|probe| matches!(probe.source, super::ReflectionSource::Scene(_)))
+        }) || self
+            .composition()
+            .is_some_and(|parts| parts.has_spatial_live_reflections)
+    }
+
+    pub(super) fn visit_spatial_reflections(
+        &self,
+        offset: u16,
+        visit: &mut impl FnMut(&SceneModel, u16, &[ReflectionProbe]),
+    ) {
+        if let Some(probes) = &self.spatial_reflections {
+            visit(self, offset, probes);
+        } else if let Some(parts) = self.composition()
+            && parts.has_spatial_reflections
+        {
+            parts.visit_spatial_reflections(offset, visit);
+        }
+    }
+
+    pub(super) fn set_spatial_fog(model: &mut Arc<Self>, volumes: Vec<FogVolume3D>) {
+        if !volumes.is_empty()
+            && let Some(model) = Arc::get_mut(model)
+        {
+            model.spatial_fog = Some(volumes.into());
+        }
+    }
+
+    pub(super) fn has_spatial_fog(&self) -> bool {
+        self.spatial_fog.is_some()
+            || self
+                .composition()
+                .is_some_and(|parts| parts.has_spatial_fog)
+    }
+
+    pub(super) fn visit_spatial_fog(
+        &self,
+        offset: u16,
+        visit: &mut impl FnMut(&SceneModel, u16, &[FogVolume3D]),
+    ) {
+        if let Some(volumes) = &self.spatial_fog {
+            visit(self, offset, volumes);
+        } else if let Some(parts) = self.composition()
+            && parts.has_spatial_fog
+        {
+            parts.visit_spatial_fog(offset, visit);
+        }
+    }
+
     /// Resolve node references and recursive selection once for a capture's draw list.
     #[doc(hidden)]
     pub fn capture_model_filter<'a>(
@@ -2631,6 +3051,9 @@ impl SceneModel {
                 break;
             }
         }
+        if recursive {
+            self.include_attached_subtrees(0, &mut roots.subtrees);
+        }
         roots.rows.sort_unstable();
         roots.subtrees.sort_unstable();
         // The last interval starting before a rank also covers the end
@@ -2643,6 +3066,48 @@ impl SceneModel {
         roots
     }
 
+    /// Select Item2D planes using the same resolved subtrees and camera LOD
+    /// as a viewport or capture draw.
+    #[doc(hidden)]
+    pub fn spatial_item_filter<'a>(
+        &'a self,
+        camera: &SceneCamera,
+        models: Option<&'a CaptureModels>,
+    ) -> impl Fn(&str, &str) -> bool + use<'a> {
+        let geometry = self.has_subtree_lods().then(|| self.geometry(camera));
+        let models = models.filter(|models| !models.is_default()).map(|models| {
+            let (include, exclude, recursive) = models.roots();
+            (
+                models,
+                self.capture_roots(include, recursive),
+                self.capture_roots(exclude, recursive),
+            )
+        });
+        move |reference, name| {
+            if geometry.is_none() && models.is_none() {
+                return true;
+            }
+            let Some((_, frame, offset)) = self.find_frame(reference) else {
+                return false;
+            };
+            let rank = offset + frame.subtree[0];
+            frame.visible
+                && geometry
+                    .as_ref()
+                    .is_none_or(|geometry| geometry.node_visible(rank))
+                && models.as_ref().is_none_or(|(models, include, exclude)| {
+                    let row = self
+                        .named_row(reference)
+                        .and_then(|row| u32::try_from(row).ok());
+                    models.includes(
+                        Some(name),
+                        include.contains_node(row, rank),
+                        exclude.contains_node(row, rank),
+                    )
+                })
+        }
+    }
+
     fn capture_subtrees(&self, name: &str, offset: u16, ranges: &mut Vec<[u16; 2]>) {
         if let Some(parts) = self.composition() {
             parts.capture_subtrees(name, offset, ranges);
@@ -2650,6 +3115,12 @@ impl SceneModel {
             && frame.subtree[0] != 0
         {
             ranges.push(frame.subtree.map(|rank| rank + offset));
+        }
+    }
+
+    fn include_attached_subtrees(&self, offset: u16, ranges: &mut Vec<[u16; 2]>) {
+        if let Some(parts) = self.composition() {
+            parts.include_attached_subtrees(offset, ranges);
         }
     }
 
@@ -2705,12 +3176,18 @@ impl SceneModel {
                 node.world_locked = true;
             }
         }
-        let placement_source = self
-            .placement_source
-            .is_some()
-            .then(|| Box::new(PlacementSource::authored(nodes.clone().into())));
+        let placement_source = self.placement_source.as_ref().map(|source| {
+            if source.physics.is_some() {
+                return source.clone();
+            }
+            Box::new(PlacementSource::authored(nodes.clone().into()))
+        });
         let mut model = prepare_nodes(nodes, self.source_rows, true, &mut cache.meshes);
         model.placement_source = placement_source;
+        model.spatial_particles.clone_from(&self.spatial_particles);
+        model.spatial_lights.clone_from(&self.spatial_lights);
+        model.spatial_reflections.clone_from(&self.spatial_reflections);
+        model.spatial_fog.clone_from(&self.spatial_fog);
         model.row_keys = self.row_keys.clone();
         model.node_namespace = self.node_namespace.clone();
         model.fragment.clone_from(&self.fragment);
@@ -2763,6 +3240,48 @@ impl SceneModel {
             );
             SceneGeometry::new(colliders, 0)
         })
+    }
+
+    /// Draw the same posed collision geometry used by the sphere and capsule queries.
+    #[doc(hidden)]
+    pub fn collision_debug_lines(&self, layers: u64) -> Option<crate::PhysicsDebugLines> {
+        if layers == 0 {
+            return None;
+        }
+        // An authored camera may rebuild a view's composition while its
+        // mounted collision geometry is still shared.
+        let geometry = self.composition()
+            .and_then(SceneComposition::single_collision_source)
+            .unwrap_or_else(|| self.collision_geometry());
+        let mut cache = geometry
+            .collision_debug
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(index) = cache.iter().position(|(mask, _)| *mask == layers)
+            && let Some((mask, lines)) = cache.remove(index)
+        {
+            let result = (!lines.vertices().is_empty()).then(|| lines.clone());
+            cache.push_front((mask, lines));
+            return result;
+        }
+        const VERTEX_LIMIT: usize = 32_768;
+        let mut triangle_budget = 32_768;
+        let mut vertices = Vec::new();
+        for object in geometry
+            .objects
+            .iter()
+            .filter(|object| object.layers & layers != 0)
+        {
+            object.append_collision_debug(&mut vertices, VERTEX_LIMIT, &mut triangle_budget);
+            if vertices.len() >= VERTEX_LIMIT || triangle_budget == 0 {
+                break;
+            }
+        }
+        let lines = crate::PhysicsDebugLines::from_vertices(vertices);
+        let result = (!lines.vertices().is_empty()).then(|| lines.clone());
+        cache.truncate(3);
+        cache.push_front((layers, lines));
+        result
     }
 
     pub(crate) fn has_collision_shapes(&self) -> bool {
@@ -2842,8 +3361,19 @@ impl SceneModel {
         self.primary_geometry()
     }
 
+    pub(super) fn source_row_count(&self) -> u32 {
+        self.source_rows
+    }
+
     pub fn objects(&self) -> &Arc<[SceneObject]> {
         self.primary_geometry().objects()
+    }
+
+    #[doc(hidden)]
+    pub fn inspection_object(&self, row: u32) -> Option<&SceneObject> {
+        self.objects()
+            .iter()
+            .find(|object| object.scene_row() == Some(row))
     }
 
     #[doc(hidden)]
@@ -3203,7 +3733,7 @@ impl SceneModel {
             }
         }
         append(&source[cursor..], 0);
-        let nodes = coverage.as_deref().map(subtree_lod::dominant_nodes);
+        let nodes = coverage.map(LodSceneNodes::new);
         SceneGeometry::with_lod_nodes(objects.into(), lod_objects, nodes)
     }
 
@@ -3241,13 +3771,20 @@ impl SceneModel {
 
     fn place_loaded_scene(
         self: &Arc<Self>,
-        key: &str,
+        (key, probe_namespace): (&str, &Arc<str>),
         transform: SceneTransform,
         rotation: Rotation3<f32>,
         cache: &mut SceneMeshCache,
+        owners: Option<&mut BTreeMap<LoadedPhysicsKey, MountedItemId>>,
     ) -> Option<Arc<Self>> {
         if let Some(composition) = self.composition() {
-            return composition.place_loaded_parts(key, transform, rotation, cache);
+            return composition.place_loaded_parts(
+                (key, probe_namespace),
+                transform,
+                rotation,
+                cache,
+                owners,
+            );
         }
         let source = self
             .fragment
@@ -3255,10 +3792,59 @@ impl SceneModel {
             .map(|nodes| PlacementSource::authored(nodes.clone()))
             .or_else(|| self.placement_source.as_deref().cloned());
         if let Some(source) = source {
-            self.place_authored(source, key, transform, rotation, cache)
+            let owner = source
+                .physics
+                .as_ref()
+                .zip(owners)
+                .map(|(physics, owners)| {
+                    let origin = self
+                        .loaded_physics
+                        .as_ref()
+                        .map(|loaded| loaded.owner)
+                        .or(physics.source_item());
+                    let scope = origin.map_or_else(
+                        || LoadedPhysicsKey::ScenePart(key.to_owned()),
+                        LoadedPhysicsKey::Item,
+                    );
+                    *owners.entry(scope).or_insert_with(MountedItemId::allocate)
+                });
+            self.place_authored(
+                source,
+                (key, Some(probe_namespace)),
+                transform,
+                rotation,
+                cache,
+                owner,
+            )
         } else {
             (transform == SceneTransform::identity()).then(|| self.clone())
         }
+    }
+
+    // Apply a resolved parent-pose change to an already placed attachment.
+    // Its namespace and registered physics owners still describe the same mount.
+    fn relocate_attachment(
+        &self,
+        transform: SceneTransform,
+        rotation: Rotation3<f32>,
+        cache: &mut SceneMeshCache,
+    ) -> Option<Arc<Self>> {
+        if let Some(composition) = self.composition() {
+            return composition.relocate_attachments(transform, rotation, cache);
+        }
+        let source = self.placement_source.as_deref()?.clone();
+        let mut placed = self.place_authored(
+            source,
+            (&self.node_namespace, None),
+            transform,
+            rotation,
+            cache,
+            self.loaded_physics.as_ref().map(|physics| physics.owner),
+        )?;
+        Arc::get_mut(&mut placed)?
+            .spatial_reflections
+            .clone_from(&self.spatial_reflections);
+        Some(placed)
     }
 
     /// Mount a fragment in the local frame of a named node in this scene.
@@ -3331,16 +3917,17 @@ impl SceneModel {
         cache: &mut SceneMeshCache,
     ) -> Option<Arc<Self>> {
         let source = PlacementSource::authored(self.fragment.as_ref()?.clone());
-        self.place_authored(source, key, transform, rotation, cache)
+        self.place_authored(source, (key, None), transform, rotation, cache, None)
     }
 
     fn place_authored(
         &self,
         mut source: PlacementSource,
-        key: &str,
+        (key, probe_namespace): (&str, Option<&Arc<str>>),
         transform: SceneTransform,
         rotation: Rotation3<f32>,
         cache: &mut SceneMeshCache,
+        owner: Option<MountedItemId>,
     ) -> Option<Arc<Self>> {
         if key.is_empty() || key.len() > 256 {
             return None;
@@ -3350,6 +3937,16 @@ impl SceneModel {
         source.transform = transform;
         source.rotation = rotation;
         let mut nodes = source.nodes.to_vec();
+        let loaded_physics = if let Some((definitions, owner)) = source.physics.as_ref().zip(owner)
+        {
+            let loaded = LoadedPhysics::new(definitions, owner, transform, rotation)?;
+            for link in nodes.iter_mut().filter_map(|node| node.physics.as_mut()) {
+                loaded.scope_attachment(Arc::make_mut(link));
+            }
+            Some(Box::new(loaded))
+        } else {
+            None
+        };
         for node in nodes
             .iter_mut()
             .filter(|node| node.world_locked || node.transform_parent().is_empty())
@@ -3370,8 +3967,19 @@ impl SceneModel {
             prepare_nodes(nodes, self.source_rows, true, cache)
         };
         result.placement_source = Some(Box::new(source));
+        result.loaded_physics = loaded_physics;
+        result.spatial_particles.clone_from(&self.spatial_particles);
+        result.spatial_lights.clone_from(&self.spatial_lights);
+        result.spatial_fog.clone_from(&self.spatial_fog);
         result.row_keys = self.row_keys.clone();
         result.node_namespace = key.into();
+        result.spatial_reflections = self.spatial_reflections.as_ref().map(|probes| {
+            probes
+                .iter()
+                .cloned()
+                .map(|probe| probe.in_namespace(probe_namespace.unwrap_or(&result.node_namespace)))
+                .collect()
+        });
         result
             .scene_particle_surfaces
             .inherit(&self.scene_particle_surfaces);
@@ -3601,15 +4209,32 @@ impl SceneModel {
 
     #[doc(hidden)]
     pub fn inspection_nodes(&self) -> Vec<SceneInspectionNode> {
+        self.inspection_with_visibility(None)
+    }
+
+    #[doc(hidden)]
+    pub fn inspection_nodes_for_camera(&self, camera: &SceneCamera) -> Vec<SceneInspectionNode> {
+        self.inspection_with_visibility(Some((&self.geometry(camera), 0)))
+    }
+
+    fn inspection_with_visibility(
+        &self,
+        visibility: Option<(&SceneGeometry, u16)>,
+    ) -> Vec<SceneInspectionNode> {
         let mut nodes = Vec::new();
-        self.append_inspection_nodes(0, &mut nodes);
+        self.append_inspection_nodes(0, visibility, &mut nodes);
         nodes.sort_unstable_by_key(|node| node.row);
         nodes
     }
 
-    fn append_inspection_nodes(&self, offset: u32, result: &mut Vec<SceneInspectionNode>) {
+    fn append_inspection_nodes(
+        &self,
+        offset: u32,
+        visibility: Option<(&SceneGeometry, u16)>,
+        result: &mut Vec<SceneInspectionNode>,
+    ) {
         if let Some(composition) = self.composition() {
-            composition.append_inspection_nodes(offset, result);
+            composition.append_inspection_nodes(offset, visibility, result);
             return;
         }
         result.extend(self.frames.iter().map(|(id, frame)| SceneInspectionNode {
@@ -3617,9 +4242,19 @@ impl SceneModel {
             id: id.to_owned(),
             parent: frame.inspection_parent.map(|row| row + offset),
             kind: frame.inspection_kind,
-            visible: frame.visible,
+            visible: frame.visible
+                && visibility.is_none_or(|(geometry, scope)| {
+                    geometry.node_visible(scope + frame.subtree[0])
+                }),
             world_position: frame.origin.into(),
+            details: frame.inspection.clone(),
         }));
+    }
+
+    #[doc(hidden)]
+    pub fn inspection_source(&self, row: u32) -> Option<SceneInspectionSource> {
+        let (_, frame, _) = self.frame_at_row(row)?;
+        frame.inspection.as_ref()?.source.clone()
     }
 
     fn frame_at_row(&self, row: u32) -> Option<LocatedFrame<'_>> {
@@ -3885,6 +4520,18 @@ fn scene_reference(name: &str, ids: &HashMap<&str, Option<usize>>) -> Parent {
             .flatten()
             .map_or(Parent::Invalid, Parent::Node)
     }
+}
+
+pub(super) fn record_instance_data(value: Option<&Value>) -> Option<[f64; 4]> {
+    let Some(Value::Record(data)) = value else {
+        return None;
+    };
+    Some(
+        xrack_syntax::builtins::SCENE_INSTANCE_DATA_FIELDS.map(|name| match data.field(name) {
+            Some(Value::Float(value)) => *value,
+            _ => 0.0,
+        }),
+    )
 }
 
 fn node_indices(nodes: &[SceneNode]) -> HashMap<&str, Option<usize>> {
@@ -4212,17 +4859,21 @@ pub(crate) fn prepare_model<T: Clone>(
     Arc::new(scene)
 }
 
-pub(super) fn prepare_spatial_nodes(mut nodes: Vec<SceneNode>) -> Arc<SceneModel> {
+pub(super) fn prepare_spatial_nodes(
+    mut nodes: Vec<SceneNode>,
+    declarations: Option<Arc<PhysicsDeclarations>>,
+) -> Arc<SceneModel> {
     for (row, node) in nodes.iter_mut().enumerate() {
         node.row = row as u32;
     }
     let count = nodes.len() as u32;
-    Arc::new(prepare_scene_with_physics(
-        nodes,
-        count,
-        true,
-        &mut SceneMeshCache::default(),
-    ))
+    let keys = nodes.iter().map(|node| node.spatial_row_key).collect();
+    let mut source = PlacementSource::authored(nodes.clone().into());
+    source.physics = declarations;
+    let mut scene = prepare_scene_with_physics(nodes, count, true, &mut SceneMeshCache::default());
+    scene.placement_source = Some(Box::new(source));
+    scene.row_keys = keys;
+    Arc::new(scene)
 }
 
 fn prepare_scene_with_physics(
@@ -4348,10 +4999,16 @@ fn prepare_nodes(
             first_camera: None,
             imported_lights: imported_lights.map(Arc::from),
             frames: HashMap::new(),
+            spatial_panels: Box::default(),
             lod_groups: Vec::new(),
             subtree_lods: None,
             lod_selection: SceneLodSelection::Primary,
             physics: None,
+            loaded_physics: None,
+            spatial_particles: None,
+            spatial_lights: None,
+            spatial_reflections: None,
+            spatial_fog: None,
             source_rows,
             row_keys: Default::default(),
             node_namespace: Default::default(),
@@ -4434,6 +5091,16 @@ fn prepare_nodes(
     } else {
         Vec::new()
     };
+    let spatial_panels = nodes
+        .iter()
+        .filter(|node| node.inspection_kind == Some("Item2D"))
+        .filter_map(|node| {
+            Some((
+                node.row,
+                MountedItemId::from_spatial_row(node.spatial_row_key?)?,
+            ))
+        })
+        .collect();
     let named_frames = ids.iter().filter_map(|(&id, index)| {
         let index = (*index)?;
         let Pose::Ready(world) = poses[index] else {
@@ -4451,13 +5118,16 @@ fn prepare_nodes(
                     Some(Parent::Node(parent)) => nodes.get(parent).map(|node| node.row),
                     _ => None,
                 },
-                inspection_kind: if node.mesh.is_some() {
-                    "Model3D"
-                } else if node.camera.is_some() {
-                    "Camera3D"
-                } else {
-                    "Node3D"
-                },
+                inspection_kind: node.inspection_kind.unwrap_or_else(|| {
+                    if node.mesh.is_some() {
+                        "Model3D"
+                    } else if node.camera.is_some() {
+                        "Camera3D"
+                    } else {
+                        "Node3D"
+                    }
+                }),
+                inspection: node.inspection.clone(),
                 linear: world.transform.linear,
                 inverse: world.transform.inverse,
                 rotation: aimed_rotation.map_or_else(
@@ -4762,10 +5432,16 @@ fn prepare_nodes(
         first_camera,
         imported_lights: imported_lights.map(Arc::from),
         frames,
+        spatial_panels,
         lod_selection: SceneLodSelection::for_groups(&lod_groups, subtree_lods.is_some()),
         lod_groups,
         subtree_lods,
         physics: None,
+        loaded_physics: None,
+        spatial_particles: None,
+        spatial_lights: None,
+        spatial_reflections: None,
+        spatial_fog: None,
         source_rows,
         row_keys: Default::default(),
         node_namespace: Default::default(),
@@ -4779,7 +5455,20 @@ impl Node {
     /// Resolve rigid-body poses and place particle emitters in the same scene snapshot.
     #[doc(hidden)]
     pub fn prepare_scene_view(&mut self, follow_authored_model: bool) {
-        if (follow_authored_model || self.spatial_physics.is_some())
+        if self.mounted_physics_source.is_none()
+            && let Some(Value::SceneObjects(model)) = self.properties.get("model")
+            && model.has_loaded_physics()
+            && matches!(
+                self.properties.get("physics-world"),
+                Some(Value::PhysicsWorld3D(_))
+            )
+        {
+            let model = model.clone();
+            self.data_mut().mounted_physics_source = Some(model);
+        }
+        if (follow_authored_model
+            || self.spatial_physics.is_some()
+            || self.mounted_physics_source.is_some())
             && let (Some(Value::SceneObjects(model)), Some(Value::PhysicsWorld3D(world))) = (
                 self.properties.get("model"),
                 self.properties.get("physics-world"),
@@ -4790,6 +5479,7 @@ impl Node {
         }
         self.prepare_particle_attachments();
         self.prepare_affector_attachments();
+        self.prepare_particle_systems();
         self.prepare_physics_debug();
     }
 }
@@ -5100,15 +5790,7 @@ pub(super) fn prepare_record_scene(
                 instance_root: string(SceneNodeField::InstanceRoot)
                     .unwrap_or_default()
                     .to_owned(),
-                instance_data: match field(SceneNodeField::InstanceData) {
-                    Some(Value::Record(data)) => {
-                        Some(["x", "y", "z", "w"].map(|name| match data.field(name) {
-                            Some(Value::Float(value)) => *value,
-                            _ => 0.0,
-                        }))
-                    }
-                    _ => None,
-                },
+                instance_data: record_instance_data(field(SceneNodeField::InstanceData)),
                 instance_template: field(SceneNodeField::InstanceTemplate)
                     == Some(&Value::Bool(true)),
                 instance_table: match field(SceneNodeField::InstanceTable) {
@@ -5141,57 +5823,19 @@ pub(super) fn prepare_record_scene(
                     _ => None,
                 },
                 imported_camera_overrides: match field(SceneNodeField::ImportedCameraOverrides) {
-                    Some(Value::RecordList(rows)) => {
-                        prepare_imported_node_overrides(mesh_inputs, rows.model(), |entry| {
-                            let number = |name| match entry.field(name) {
-                                Some(Value::Float(value)) => Some(*value),
-                                _ => None,
-                            };
-                            let text = |name| match entry.field(name) {
-                                Some(Value::String(value)) => value.as_str().to_owned(),
-                                _ => String::new(),
-                            };
-                            ImportedCameraOverride {
-                                node: text("node"),
-                                enabled: entry.field("enabled") != Some(&Value::Bool(false)),
-                                fov: number("camera-fov"),
-                                fov_axis: text("camera-fov-axis"),
-                                width: number("camera-width"),
-                                height: number("camera-height"),
-                                aspect_ratio: number("camera-aspect-ratio"),
-                                near: number("camera-near"),
-                                far: number("camera-far"),
-                                reverse_depth: entry.field("camera-reverse-depth")
-                                    == Some(&Value::Bool(true)),
-                            }
-                        })
-                    }
+                    Some(Value::RecordList(rows)) => prepare_imported_node_overrides(
+                        mesh_inputs,
+                        rows.model(),
+                        ImportedCameraOverride::from_record,
+                    ),
                     _ => Vec::new(),
                 },
                 imported_light_overrides: match field(SceneNodeField::ImportedLightOverrides) {
-                    Some(Value::RecordList(rows)) => {
-                        prepare_imported_node_overrides(mesh_inputs, rows.model(), |entry| {
-                            ImportedLightOverride {
-                                node: match entry.field("node") {
-                                    Some(Value::String(node)) => node.as_str().to_owned(),
-                                    _ => String::new(),
-                                },
-                                enabled: entry.field("enabled") != Some(&Value::Bool(false)),
-                                intensity_multiplier: match entry.field("intensity-multiplier") {
-                                    Some(Value::Float(multiplier)) => *multiplier,
-                                    _ => 1.0,
-                                },
-                                tint: match entry.field("tint") {
-                                    Some(Value::Color(color)) => *color,
-                                    _ => Color(0xffffffff),
-                                },
-                                casts_shadow: match entry.field("casts-shadow") {
-                                    Some(Value::Bool(casts)) => Some(*casts),
-                                    _ => None,
-                                },
-                            }
-                        })
-                    }
+                    Some(Value::RecordList(rows)) => prepare_imported_node_overrides(
+                        mesh_inputs,
+                        rows.model(),
+                        ImportedLightOverride::from_record,
+                    ),
                     _ => Vec::new(),
                 },
                 animation: MeshAnimationBlend {
@@ -5431,10 +6075,10 @@ mod preparation_tests {
                 SceneCameraSettings::perspective(0.75, None, 0.1, Some(100.0)),
             ),
         ];
-        let roots = prepare_spatial_nodes(nodes.clone());
+        let roots = prepare_spatial_nodes(nodes.clone(), None);
         // This unresolved child selects the general hierarchy path and contributes no scene data.
         nodes.push(prepare("unresolved", "missing-parent", true, None));
-        let tree = prepare_spatial_nodes(nodes);
+        let tree = prepare_spatial_nodes(nodes, None);
         assert_eq!(roots.frames, tree.frames);
         assert_eq!(roots.cameras, tree.cameras);
         assert_eq!(roots.objects(), tree.objects());

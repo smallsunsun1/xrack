@@ -4085,7 +4085,60 @@ rust_binary(
 )
 
 exports_files(
-    ["model3d_features.xr", "spatial_items.xr", "spatial_physics.xr"],
+    [
+        "attachment_lod_capture.xr",
+        "character_controller.xr",
+        "dynamic_scene_attachment.xr",
+        "filtered_viewport_input.xr",
+        "item2d_billboards.xr",
+        "loader_physics.xr",
+        "model3d_asset_controls.xr",
+        "model3d_attachments.xr",
+        "model3d_deformation.xr",
+        "model3d_features.xr",
+        "mounted_spatial_items.xr",
+        "node_scene_attachment.xr",
+        "particle_systems.xr",
+        "physics_transitions.xr",
+        "spatial_camera_lenses.xr",
+        "spatial_colliders.xr",
+        "spatial_fog.xr",
+        "spatial_instance_windows.xr",
+        "spatial_instancing.xr",
+        "spatial_items.xr",
+        "spatial_lightmaps.xr",
+        "spatial_lights.xr",
+        "spatial_lod.xr",
+        "spatial_look_at.xr",
+        "spatial_random_instances.xr",
+        "spatial_reflections.xr",
+        "spatial_render_controls.xr",
+        "spatial_physics.xr",
+    ],
+    visibility = ["//tests:__pkg__"],
+)
+
+xr_ui_library(
+    name = "loader_physics_ui",
+    src = "loader_physics.xr",
+    visibility = ["//tests:__pkg__"],
+)
+
+xr_ui_library(
+    name = "character_controller_ui",
+    src = "character_controller.xr",
+    visibility = ["//tests:__pkg__"],
+)
+
+xr_ui_library(
+    name = "physics_transitions_ui",
+    src = "physics_transitions.xr",
+    visibility = ["//tests:__pkg__"],
+)
+
+xr_ui_library(
+    name = "particle_systems_ui",
+    src = "particle_systems.xr",
     visibility = ["//tests:__pkg__"],
 )
 
@@ -4096,9 +4149,145 @@ xr_ui_library(
 )
 
 xr_ui_library(
+    name = "model3d_asset_controls_ui",
+    src = "model3d_asset_controls.xr",
+    assets = ["models/camera-rig.gltf", "models/material-variants.gltf", "models/punctual-rig.gltf"],
+    visibility = ["//tests:__pkg__"],
+)
+
+xr_ui_library(
+    name = "model3d_attachments_ui",
+    src = "model3d_attachments.xr",
+    assets = ["models/skinned-panel.glb"],
+    visibility = ["//tests:__pkg__"],
+)
+
+xr_ui_library(
+    name = "model3d_deformation_ui",
+    src = "model3d_deformation.xr",
+    assets = ["models/skinned-panel.glb"],
+    visibility = ["//tests:__pkg__"],
+)
+
+xr_ui_library(
     name = "model3d_features_ui",
     src = "model3d_features.xr",
     assets = ["models/animated-panel.glb", "models/morph-panel.glb", "models/studio.hdr"],
+    visibility = ["//tests:__pkg__"],
+)
+
+xr_ui_library(
+    name = "attachment_lod_capture_ui",
+    src = "attachment_lod_capture.xr",
+    visibility = ["//tests:__pkg__"],
+)
+
+xr_ui_library(
+    name = "node_scene_attachment_ui",
+    src = "node_scene_attachment.xr",
+    assets = ["models/skinned-panel.glb"],
+    visibility = ["//tests:__pkg__"],
+)
+
+xr_ui_library(
+    name = "dynamic_scene_attachment_ui",
+    src = "dynamic_scene_attachment.xr",
+    visibility = ["//tests:__pkg__"],
+)
+
+xr_ui_library(
+    name = "spatial_camera_lenses_ui",
+    src = "spatial_camera_lenses.xr",
+    visibility = ["//tests:__pkg__"],
+)
+
+xr_ui_library(
+    name = "spatial_fog_ui",
+    src = "spatial_fog.xr",
+    visibility = ["//tests:__pkg__"],
+)
+
+xr_ui_library(
+    name = "spatial_instancing_ui",
+    src = "spatial_instancing.xr",
+    assets = ["effects/instance_data.wgsl"],
+    visibility = ["//tests:__pkg__"],
+)
+
+xr_ui_library(
+    name = "spatial_lights_ui",
+    src = "spatial_lights.xr",
+    visibility = ["//tests:__pkg__"],
+)
+
+xr_ui_library(
+    name = "spatial_lightmaps_ui",
+    src = "spatial_lightmaps.xr",
+    assets = [
+        "models/lightmap-atlas.png",
+        "models/lightmap-receiver.gltf",
+    ],
+    visibility = ["//tests:__pkg__"],
+)
+
+xr_ui_library(
+    name = "spatial_lod_ui",
+    src = "spatial_lod.xr",
+    visibility = ["//tests:__pkg__"],
+)
+
+xr_ui_library(
+    name = "spatial_look_at_ui",
+    src = "spatial_look_at.xr",
+    assets = ["models/skinned-panel.glb"],
+    visibility = ["//tests:__pkg__"],
+)
+
+xr_ui_library(
+    name = "spatial_colliders_ui",
+    src = "spatial_colliders.xr",
+    visibility = ["//tests:__pkg__"],
+)
+
+xr_ui_library(
+    name = "spatial_instance_windows_ui",
+    src = "spatial_instance_windows.xr",
+    visibility = ["//tests:__pkg__"],
+)
+
+xr_ui_library(
+    name = "spatial_random_instances_ui",
+    src = "spatial_random_instances.xr",
+    visibility = ["//tests:__pkg__"],
+)
+
+xr_ui_library(
+    name = "spatial_reflections_ui",
+    src = "spatial_reflections.xr",
+    visibility = ["//tests:__pkg__"],
+)
+
+xr_ui_library(
+    name = "spatial_render_controls_ui",
+    src = "spatial_render_controls.xr",
+    visibility = ["//tests:__pkg__"],
+)
+
+xr_ui_library(
+    name = "filtered_viewport_input_ui",
+    src = "filtered_viewport_input.xr",
+    visibility = ["//tests:__pkg__"],
+)
+
+xr_ui_library(
+    name = "item2d_billboards_ui",
+    src = "item2d_billboards.xr",
+    visibility = ["//tests:__pkg__"],
+)
+
+xr_ui_library(
+    name = "mounted_spatial_items_ui",
+    src = "mounted_spatial_items.xr",
     visibility = ["//tests:__pkg__"],
 )
 

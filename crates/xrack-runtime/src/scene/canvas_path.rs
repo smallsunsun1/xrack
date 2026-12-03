@@ -153,16 +153,32 @@ fn append_circle_curves(
 
 /// Freeze an SVG path in the coordinate space of the supplied transform.
 pub fn canvas_transform_path(commands: &str, transform: Transform2D) -> String {
+    transform_path_segments(SimplifyingPathParser::from(commands), transform)
+}
+
+/// Transform absolute segments that continue the caller's current subpath.
+#[doc(hidden)]
+pub fn canvas_transform_path_continuation(commands: &str, transform: Transform2D) -> String {
+    // The SVG parser expects a move. The caller owns the real starting
+    // point, so only emit the transformed continuation.
+    let path = format!("M 0 0 {commands}");
+    transform_path_segments(
+        SimplifyingPathParser::from(path.as_str()).skip(1),
+        transform,
+    )
+}
+
+fn transform_path_segments(
+    segments: impl Iterator<Item = Result<SimplePathSegment, svgtypes::Error>>,
+    transform: Transform2D,
+) -> String {
     let build = || {
         let mut output = String::new();
-        for segment in SimplifyingPathParser::from(commands) {
+        for segment in segments {
             let (opcode, points, count) = segment_coordinates(segment.ok()?);
             write!(output, " {opcode}").ok()?;
             for [x, y] in points.into_iter().take(count) {
                 let mapped = transform.map_point(Point2D::new(Length(x), Length(y)));
-                // Canvas rebases the path before storing it. Local
-                // coordinates can be large even when the path on the
-                // Canvas is small, so range-check when consuming it.
                 if !mapped.x.0.is_finite() || !mapped.y.0.is_finite() {
                     return None;
                 }

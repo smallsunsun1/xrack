@@ -6,7 +6,11 @@ use std::{
 };
 
 use xrack_layout::{LayoutNode, spatial_items_for_layers};
-use xrack_runtime::{Node, Value, scene_effect::CapturePipelineState, scene3d::SceneCamera};
+use xrack_runtime::{
+    Node, Value,
+    scene_effect::CapturePipelineState,
+    scene3d::{SceneCamera, SpatialPanelPlane},
+};
 
 use crate::{GpuPaintContext, PaintFrame, Palette, Renderer};
 
@@ -20,13 +24,14 @@ use super::{
 #[derive(Clone, PartialEq)]
 pub(super) struct PanelStamp {
     revision: u64,
-    plane: [[f32; 3]; 3],
+    plane: SpatialPanelPlane,
     extent: [f32; 2],
 }
 
 #[derive(Clone)]
 pub(crate) struct Panel {
     pub name: Arc<str>,
+    pub source_name: Arc<str>,
     pub layers: u64,
     pub(super) stamp: PanelStamp,
     image: Arc<wgpu::TextureView>,
@@ -140,6 +145,7 @@ impl Renderer {
             snapshot.frame = self.spatial_snapshots.frame;
             panels.push(Panel {
                 name: Arc::from(item.name),
+                source_name: Arc::from(item.source_name),
                 layers: item.node.int("layers").unwrap_or(-1) as u64,
                 stamp: PanelStamp {
                     revision: snapshot.revision,
@@ -235,16 +241,16 @@ impl PanelDraws {
                 ..key
             },
         );
-        let mut panels = panels.to_vec();
-        panels.sort_by(|a, b| {
-            camera
-                .view_depth(b.stamp.plane[0])
-                .total_cmp(&camera.view_depth(a.stamp.plane[0]))
-        });
+        let mut panels: Vec<_> = panels
+            .iter()
+            .map(|&panel| (panel, panel.stamp.plane.for_camera(&camera)))
+            .collect();
+        panels
+            .sort_by(|(_, a), (_, b)| camera.view_depth(b[0]).total_cmp(&camera.view_depth(a[0])));
         let rows = camera.clip_rows();
         let groups: Vec<_> = panels
             .into_iter()
-            .map(|panel| gpu.bind(ctx.device, panel, rows))
+            .map(|(panel, plane)| gpu.bind(ctx.device, panel, plane, rows))
             .collect();
         let mut pass = crate::viewport_gpu_timing::render_pass(
             ctx.encoder,
@@ -405,8 +411,13 @@ impl PanelGpu {
         pipeline
     }
 
-    fn bind(&self, device: &wgpu::Device, panel: &Panel, rows: [[f32; 4]; 4]) -> wgpu::BindGroup {
-        let [origin, x, y] = panel.stamp.plane;
+    fn bind(
+        &self,
+        device: &wgpu::Device,
+        panel: &Panel,
+        [origin, x, y]: [[f32; 3]; 3],
+        rows: [[f32; 4]; 4],
+    ) -> wgpu::BindGroup {
         let [width, height] = panel.stamp.extent;
         let mut bytes = Vec::with_capacity(48);
         for (axis, extent, point) in [(x, width, false), (y, height, false), (origin, 1.0, true)] {

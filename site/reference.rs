@@ -61,6 +61,7 @@ fn escape(value: &str) -> String {
 fn controls() -> Result<String, Box<dyn std::error::Error>> {
     let mut properties = candidates("PROPERTIES")?;
     properties.extend(layout_item_property_names());
+    properties.extend(xrack_syntax::builtins::spatial_property_names());
     properties.extend(MESH_LOADER_OUTPUTS.iter().map(|(name, _)| *name));
     let events = candidates("EVENTS")?;
     let mut rendered = String::from("<div class=\"control-list\">\n");

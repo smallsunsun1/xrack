@@ -397,11 +397,11 @@ impl fmt::Debug for ListRowRenderer {
 pub struct RowLifetime(pub(crate) Option<Weak<()>>);
 
 impl RowLifetime {
-    pub(crate) fn is_live(&self, key: RowKey, model: u64, count: usize) -> bool {
-        key.model == model
+    pub(crate) fn is_live(&self, key: RowKey, model: &impl ListModel, model_id: u64) -> bool {
+        key.model == model_id
             && match &self.0 {
                 Some(lifetime) => lifetime.strong_count() != 0,
-                None => key.row < count as u64,
+                None => model.index_of_key(key).is_some(),
             }
     }
 }

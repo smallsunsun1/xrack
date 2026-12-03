@@ -1,13 +1,16 @@
 use canvas_clear_ui::{
-    CanvasClearProbe, CanvasClippedCompositeProbe, CanvasCompoundPathProbe, CanvasCoverageProbe,
-    CanvasDisplacedShadowProbe, CanvasImageTransformProbe, CanvasMinifiedPhaseProbe,
-    CanvasOversizedInkProbe, CanvasPathRebaseProbe, CanvasPatternTransformProbe,
-    CanvasPorterDuffProbe, CanvasProjectedPathProbe, CanvasRasterizationProbe,
-    CanvasRectangleTransformProbe, CanvasSharpShadowAuditProbe, CanvasSharpShadowProbe,
-    CanvasSharpShadowReference, CanvasSmoothAlphaProbe, CanvasTextJoinProbe, CanvasTextRasterProbe,
+    CanvasBlurredShadowBlendProbe, CanvasClearProbe, CanvasClippedCompositeProbe,
+    CanvasCompoundPathProbe, CanvasCoverageProbe, CanvasDefaultFontProbe,
+    CanvasDisplacedShadowProbe, CanvasExportTypographyProbe, CanvasImageTransformProbe,
+    CanvasMinifiedPhaseProbe, CanvasMutableCommandInputsProbe, CanvasOversizedInkProbe,
+    CanvasPaintBlendProbe, CanvasPathEditProbe, CanvasPathRebaseProbe, CanvasPathStateProbe,
+    CanvasPatternTransformProbe, CanvasPorterDuffProbe, CanvasProjectedPathProbe,
+    CanvasRasterizationProbe, CanvasRectangleTransformProbe, CanvasShadowReadbackProbe,
+    CanvasSharpShadowAuditProbe, CanvasSharpShadowProbe, CanvasSharpShadowReference,
+    CanvasSmoothAlphaProbe, CanvasTextDirectionProbe, CanvasTextJoinProbe, CanvasTextRasterProbe,
     CanvasTextScaleProbe, CanvasTextTranslationProbe, CanvasTiledTextProbe,
     CanvasTransformedArcProbe, CanvasTransformedPaintProbe, CanvasVariableCoverageProbe,
-    CanvasWideCurveProbe, CanvasWideStrokeProbe,
+    CanvasViewportCompactionProbe, CanvasWideCurveProbe, CanvasWideStrokeProbe,
 };
 use xrack_interpreter::{Instance, load_mlir};
 use xrack_layout::Interaction;
@@ -536,6 +539,712 @@ fn canvas_sharp_shadows_use_displaced_geometry_and_ignore_inactive_shadows()
 }
 
 #[test]
+fn canvas_readbacks_and_retained_viewport_keep_inherited_text_direction()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_interpreter::HostValue;
+    use xrack_runtime::Length;
+
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let half = |frame: &Snapshot, x: usize| -> Vec<u8> {
+        frame
+            .rgba
+            .chunks_exact(160 * 4)
+            .flat_map(|row| row[x * 4..(x + 80) * 4].iter().copied())
+            .collect()
+    };
+    let sample = |renderer: &mut Renderer,
+                  aot: &mut CanvasTextDirectionProbe,
+                  interpreted: &Instance|
+     -> Result<(), Box<dyn std::error::Error>> {
+        {
+            let _scope = renderer.canvas_callback_scope(std::rc::Rc::new(aot.render()));
+            aot.invoke_sample();
+        }
+        {
+            let _scope = renderer.canvas_callback_scope(interpreted.try_render()?);
+            interpreted.invoke("sample", &[])?;
+        }
+        Ok(())
+    };
+    let check_direction = |pixels: &[u8], rtl: bool| {
+        for (top, bottom, on_left) in [(0, 23, rtl), (25, 50, !rtl)] {
+            let mut counts = [0; 2];
+            for row in pixels.chunks_exact(80 * 4).take(bottom).skip(top) {
+                for (x, pixel) in row.chunks_exact(4).enumerate() {
+                    if pixel != [255; 4] {
+                        counts[usize::from(x >= 40)] += 1;
+                    }
+                }
+            }
+            assert!(
+                counts[usize::from(!on_left)] > 20,
+                "Canvas text missing: {counts:?}"
+            );
+            assert_eq!(
+                counts[usize::from(on_left)],
+                0,
+                "wrong Canvas text side: {counts:?}"
+            );
+        }
+    };
+    let draw = |renderer: &mut Renderer, scene: &Node| {
+        renderer.snapshot(scene, 160, 50, 1.0, &Interaction::default())
+    };
+
+    for rtl in [false, true] {
+        let mut aot = CanvasTextDirectionProbe::new();
+        aot.set_rtl(rtl);
+        let interpreted = program.create("CanvasTextDirectionProbe")?;
+        interpreted.set("rtl", HostValue::Bool(rtl))?;
+        // Host callbacks can read before the mount ID is delivered.
+        sample(&mut renderer, &mut aot, &interpreted)?;
+        check_direction(aot.get_current().rgba(), rtl);
+        check_direction(aot.get_copied().rgba(), rtl);
+
+        renderer.prepare_canvas_frame(&aot.render());
+        renderer.prepare_canvas_frame(interpreted.try_render()?.as_ref());
+        let aot_scene = aot.render();
+        let dynamic_scene = interpreted.try_render()?;
+        let window = draw(&mut renderer, &aot_scene)?;
+        let dynamic_window = draw(&mut renderer, &dynamic_scene)?;
+        assert_canvas_pixels(
+            &dynamic_window,
+            &window.rgba,
+            "Canvas direction in the window",
+        );
+        let expected = half(&window, 0);
+        check_direction(&expected, rtl);
+        check_direction(&half(&window, 80), rtl);
+        for scene in [&aot_scene, dynamic_scene.as_ref()] {
+            let local = renderer.snapshot_canvas(scene, "drawing", [0, 0], [80, 50], 1.0)?;
+            assert_canvas_pixels(&local, &expected, "Canvas inherited direction in snapshot");
+        }
+        sample(&mut renderer, &mut aot, &interpreted)?;
+        for (name, value) in [("current", aot.get_current()), ("copied", aot.get_copied())] {
+            assert_eq!([value.width(), value.height()], [80, 50]);
+            check_direction(value.rgba(), rtl);
+            let HostValue::TextureData2D(dynamic) = interpreted.get(name)? else {
+                return Err("missing synchronous Canvas readback".into());
+            };
+            assert!(
+                value.rgba() == dynamic.rgba(),
+                "{name} differs in interpreter"
+            );
+        }
+
+        aot.set_hidden(true);
+        interpreted.set("hidden", HostValue::Bool(true))?;
+        aot.invoke_capture();
+        interpreted.invoke("capture", &[])?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            for scene in [&aot.render(), interpreted.try_render()?.as_ref()] {
+                let frame = draw(&mut renderer, scene)?;
+                renderer.finish_canvas_frame(scene, &frame.layout);
+            }
+            assert_eq!(aot.get_failure(), "");
+            assert_eq!(
+                interpreted.get("failure")?,
+                HostValue::String(String::new())
+            );
+            if let HostValue::TextureData2D(dynamic) = interpreted.get("queued")?
+                && dynamic.is_valid()
+                && aot.get_queued().is_valid()
+            {
+                check_direction(aot.get_queued().rgba(), rtl);
+                assert!(
+                    dynamic.rgba() == aot.get_queued().rgba(),
+                    "queued direction differs"
+                );
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "Canvas readback did not finish"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+
+        aot.set_hidden(false);
+        interpreted.set("hidden", HostValue::Bool(false))?;
+        aot.set_location(Length(180.0));
+        aot.set_rtl(!rtl);
+        interpreted.set("location", HostValue::Length(Length(180.0)))?;
+        interpreted.set("rtl", HostValue::Bool(!rtl))?;
+        for scene in [&aot.render(), interpreted.try_render()?.as_ref()] {
+            let frame = draw(&mut renderer, scene)?;
+            assert_eq!(
+                half(&frame, 0),
+                expected,
+                "retained Canvas changed direction"
+            );
+        }
+        sample(&mut renderer, &mut aot, &interpreted)?;
+        check_direction(aot.get_current().rgba(), rtl);
+        let HostValue::TextureData2D(dynamic) = interpreted.get("current")? else {
+            return Err("missing retained Canvas readback".into());
+        };
+        assert!(
+            aot.get_current().rgba() == dynamic.rgba(),
+            "retained readback differs"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn canvas_snapshots_inherit_the_window_font() -> Result<(), Box<dyn std::error::Error>> {
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let aot = CanvasDefaultFontProbe::new();
+    let interpreted = program.create("CanvasDefaultFontProbe")?;
+    let aot_scene = aot.render();
+    let dynamic_scene = interpreted.try_render()?;
+    let reference = snapshot_canvas_raster(&mut renderer, &aot_scene, &interpreted, [80, 44], 1.0)?;
+    assert!(
+        reference
+            .rgba
+            .chunks_exact(4)
+            .filter(|px| px[0] < 250)
+            .count()
+            > 20
+    );
+    for scene in [&aot_scene, dynamic_scene.as_ref()] {
+        let canvas = renderer.snapshot_canvas(scene, "drawing", [0, 0], [80, 44], 1.0)?;
+        assert_canvas_pixels(&canvas, &reference.rgba, "Canvas default-font snapshot");
+    }
+    Ok(())
+}
+
+#[test]
+fn canvas_tiled_readback_freezes_typography_and_texture_sources()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_interpreter::HostValue;
+    use xrack_runtime::{Color, TextureData2D};
+
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut aot = CanvasExportTypographyProbe::new();
+    let interpreted = program.create("CanvasExportTypographyProbe")?;
+    let submit = |renderer: &mut Renderer, scene: &Node| -> Result<(), String> {
+        let frame = renderer.snapshot(scene, 64, 56, 1.0, &Interaction::default())?;
+        renderer.finish_canvas_frame(scene, &frame.layout);
+        Ok(())
+    };
+
+    aot.invoke_capture();
+    interpreted.invoke("capture", &[])?;
+    submit(&mut renderer, &aot.render())?;
+    submit(&mut renderer, interpreted.try_render()?.as_ref())?;
+    assert_eq!(aot.get_completed(), 0);
+    assert_eq!(interpreted.get("completed")?, HostValue::Int(0));
+
+    // The first tile has been submitted with the old settings and texture.
+    renderer.set_text_scale(2.0);
+    renderer.set_system_bold_text(true);
+    let new_ink = Color(0x00cc_77ff);
+    aot.set_ink(new_ink);
+    aot.set_rtl(true);
+    interpreted.set("ink", HostValue::Color(new_ink))?;
+    interpreted.set("rtl", HostValue::Bool(true))?;
+
+    let glyphs = |pixels: &TextureData2D, offset: i64| {
+        (0..46)
+            .flat_map(|y| (0..62).map(move |x| pixels.pixel(offset + x, y)))
+            .collect::<Vec<_>>()
+    };
+    let mut first_size = 0;
+    for (completed, ink) in [(1, Color(0xcc42_11ff)), (2, new_ink)] {
+        if completed == 2 {
+            aot.invoke_capture();
+            interpreted.invoke("capture", &[])?;
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            submit(&mut renderer, &aot.render())?;
+            submit(&mut renderer, interpreted.try_render()?.as_ref())?;
+            assert_eq!(aot.get_failure(), "");
+            assert_eq!(
+                interpreted.get("failure")?,
+                HostValue::String(String::new())
+            );
+            if aot.get_completed() == completed
+                && interpreted.get("completed")? == HostValue::Int(completed)
+            {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "Canvas tile readback did not finish"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let pixels = aot.get_result();
+        let HostValue::TextureData2D(dynamic) = interpreted.get("result")? else {
+            return Err("missing Canvas tile readback".into());
+        };
+        assert_eq!([pixels.width(), pixels.height()], [8256, 56]);
+        assert!(
+            pixels.rgba() == dynamic.rgba(),
+            "AOT and interpreter readback differ"
+        );
+        let first = glyphs(&pixels, 0);
+        let ink_pixels = first.iter().filter(|pixel| pixel.0 & 255 != 0).count();
+        assert!(ink_pixels > 20);
+        let left_ink = first
+            .chunks_exact(62)
+            .flat_map(|row| &row[..40])
+            .filter(|pixel| pixel.0 & 255 != 0)
+            .count();
+        if completed == 1 {
+            assert!(
+                left_ink < ink_pixels / 4,
+                "the first request lost its LTR direction"
+            );
+        } else {
+            assert!(
+                left_ink > ink_pixels * 3 / 4,
+                "the next request did not use RTL"
+            );
+        }
+        for offset in [0, 4096, 8192] {
+            assert!(
+                glyphs(&pixels, offset) == first,
+                "typography changed at tile {offset}"
+            );
+            assert_eq!(
+                pixels.pixel(offset + 4, 49),
+                ink,
+                "texture changed at tile {offset}"
+            );
+        }
+        if completed == 1 {
+            first_size = ink_pixels;
+        } else {
+            assert!(
+                ink_pixels > first_size * 2,
+                "the next request did not use the live preferences"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn canvas_compaction_preserves_the_lifetime_and_order_of_viewport_writes()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_interpreter::HostValue;
+    use xrack_runtime::{Color, Length, TimerQueue};
+
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let tick = |renderer: &mut Renderer, scene: &Node, timers: &mut TimerQueue, now| {
+        renderer.prepare_canvas_frame(scene);
+        let layout = renderer.layout(scene, xrack_layout::Size::new(32.0, 16.0));
+        timers.sync(
+            now,
+            xrack_layout::WindowEffects::collect(scene, &layout).timers(),
+        );
+        for delivery in timers.frame_deliveries(now) {
+            delivery.fire();
+        }
+    };
+    let submit = |renderer: &mut Renderer, scene: &Node| -> Result<(), String> {
+        let frame = renderer.snapshot(scene, 32, 16, 1.0, &Interaction::default())?;
+        renderer.finish_canvas_frame(scene, &frame.layout);
+        Ok(())
+    };
+
+    for persistent in [false, true] {
+        let mut aot = CanvasViewportCompactionProbe::new();
+        aot.set_persistent(persistent);
+        aot.invoke_boot();
+        let interpreted = program.create("CanvasViewportCompactionProbe")?;
+        interpreted.set("persistent", HostValue::Bool(persistent))?;
+        interpreted.invoke("boot", &[])?;
+
+        let mut now = std::time::Instant::now();
+        let mut aot_timers = TimerQueue::default();
+        let mut dynamic_timers = TimerQueue::default();
+        for _ in 0..3 {
+            tick(&mut renderer, &aot.render(), &mut aot_timers, now);
+            tick(
+                &mut renderer,
+                interpreted.try_render()?.as_ref(),
+                &mut dynamic_timers,
+                now,
+            );
+            submit(&mut renderer, &aot.render())?;
+            submit(&mut renderer, interpreted.try_render()?.as_ref())?;
+            now += std::time::Duration::from_millis(17);
+        }
+        aot.invoke_add_tail();
+        interpreted.invoke("add-tail", &[])?;
+        let initial_count = if persistent { 4 } else { 2 };
+        assert_eq!(aot.get_count(), initial_count);
+        assert_eq!(interpreted.get("count")?, HostValue::Int(initial_count));
+
+        aot.invoke_queue();
+        interpreted.invoke("queue", &[])?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            submit(&mut renderer, &aot.render())?;
+            submit(&mut renderer, interpreted.try_render()?.as_ref())?;
+            if aot.get_completed() == 1 && interpreted.get("completed")? == HostValue::Int(1) {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "Canvas compaction did not finish"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(aot.get_failure(), "");
+        assert_eq!(
+            interpreted.get("failure")?,
+            HostValue::String(String::new())
+        );
+        let compacted_count = if persistent { 3 } else { 2 };
+        assert_eq!(aot.get_count(), compacted_count);
+        assert_eq!(interpreted.get("count")?, HostValue::Int(compacted_count));
+
+        for moved in [false, true] {
+            if moved {
+                aot.set_location(Length(64.0));
+                interpreted.set("location", HostValue::Length(Length(64.0)))?;
+                for _ in 0..3 {
+                    tick(&mut renderer, &aot.render(), &mut aot_timers, now);
+                    tick(
+                        &mut renderer,
+                        interpreted.try_render()?.as_ref(),
+                        &mut dynamic_timers,
+                        now,
+                    );
+                    submit(&mut renderer, &aot.render())?;
+                    submit(&mut renderer, interpreted.try_render()?.as_ref())?;
+                    now += std::time::Duration::from_millis(17);
+                }
+            }
+            {
+                let _scope = renderer.canvas_callback_scope(std::rc::Rc::new(aot.render()));
+                aot.invoke_sample();
+            }
+            {
+                let _scope = renderer.canvas_callback_scope(interpreted.try_render()?);
+                interpreted.invoke("sample", &[])?;
+            }
+            let blue = Color(0x141e_ffff);
+            for (property, actual, expected) in [
+                (
+                    "old-top",
+                    aot.get_old_top(),
+                    if persistent {
+                        Color(0xff35_20ff)
+                    } else {
+                        Color(0)
+                    },
+                ),
+                (
+                    "old-bottom",
+                    aot.get_old_bottom(),
+                    if moved { Color(0) } else { blue },
+                ),
+                (
+                    "old-underlay",
+                    aot.get_old_underlay(),
+                    if !moved {
+                        blue
+                    } else if persistent {
+                        Color(0x23d9_40ff)
+                    } else {
+                        Color(0)
+                    },
+                ),
+                ("old-tail", aot.get_old_tail(), Color(0xffbb_22ff)),
+            ] {
+                assert_eq!(
+                    actual, expected,
+                    "{property}, persistent={persistent}, moved={moved}"
+                );
+                assert_eq!(
+                    interpreted.get(property)?,
+                    HostValue::Color(expected),
+                    "{property}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn canvas_cached_commands_follow_nested_models_and_paint_order()
+-> Result<(), Box<dyn std::error::Error>> {
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+
+    let draw =
+        |renderer: &mut Renderer, scene: &Node| -> Result<Snapshot, Box<dyn std::error::Error>> {
+            renderer.prepare_canvas_frame(scene);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                let frame = renderer.snapshot(scene, 96, 48, 1.0, &Interaction::default())?;
+                let waiting = renderer.needs_redraw();
+                renderer.finish_canvas_frame(scene, &frame.layout);
+                if !waiting {
+                    return Ok(frame);
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "Canvas worker did not finish"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        };
+
+    // Edit before constructing the commands to get an uncached reference.
+    let mut reference = CanvasMutableCommandInputsProbe::new();
+    reference.invoke_edit_inputs();
+    reference.invoke_initialize();
+    let edited = draw(&mut renderer, &reference.render())?;
+    reference.invoke_reorder();
+    let reordered = draw(&mut renderer, &reference.render())?;
+    assert_eq!(edited.pixel(10, 5), Some([226, 179, 45, 255]));
+    assert_eq!(reordered.pixel(10, 5), Some([213, 0, 85, 255]));
+    reference.invoke_remove();
+    let removed = draw(&mut renderer, &reference.render())?;
+    assert_eq!(removed.pixel(71, 35), Some([255; 4]));
+
+    for (tiled, threaded) in [(false, false), (true, false), (true, true)] {
+        let mut aot = CanvasMutableCommandInputsProbe::new();
+        aot.set_tiled(tiled);
+        aot.set_threaded(threaded);
+        aot.invoke_initialize();
+        let interpreted = program.create("CanvasMutableCommandInputsProbe")?;
+        interpreted.set("tiled", xrack_interpreter::HostValue::Bool(tiled))?;
+        interpreted.set("threaded", xrack_interpreter::HostValue::Bool(threaded))?;
+        interpreted.invoke("initialize", &[])?;
+
+        let stats = renderer.canvas_tile_stats();
+        let before = draw(&mut renderer, &aot.render())?;
+        let dynamic = draw(&mut renderer, interpreted.try_render()?.as_ref())?;
+        assert_canvas_pixels(&dynamic, &before.rgba, "initial Canvas commands");
+        if threaded {
+            assert!(renderer.canvas_tile_stats().background > stats.background);
+        } else if tiled {
+            assert!(renderer.canvas_tile_stats().rasterized > stats.rasterized);
+        }
+        let before_paints = aot.get_paints();
+        for (step, callback, update, expected) in [
+            (
+                1,
+                "edit-inputs",
+                CanvasMutableCommandInputsProbe::invoke_edit_inputs
+                    as fn(&mut CanvasMutableCommandInputsProbe),
+                &edited,
+            ),
+            (
+                2,
+                "reorder",
+                CanvasMutableCommandInputsProbe::invoke_reorder,
+                &reordered,
+            ),
+            (
+                3,
+                "remove",
+                CanvasMutableCommandInputsProbe::invoke_remove,
+                &removed,
+            ),
+        ] {
+            update(&mut aot);
+            interpreted.invoke(callback, &[])?;
+            let frame = draw(&mut renderer, &aot.render())?;
+            let dynamic = draw(&mut renderer, interpreted.try_render()?.as_ref())?;
+            let label = format!("Canvas {callback}, tiled={tiled}, threaded={threaded}");
+            assert_canvas_pixels(&frame, &expected.rgba, &label);
+            assert_canvas_pixels(&dynamic, &frame.rgba, &label);
+            assert_eq!(aot.get_paints(), before_paints + step, "{label}");
+            assert_eq!(
+                interpreted.get("paints")?,
+                xrack_interpreter::HostValue::Int(aot.get_paints()),
+                "{label}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn canvas_blurred_shadows_blend_before_the_foreground() -> Result<(), Box<dyn std::error::Error>> {
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let all = std::array::from_fn::<_, 22, _>(|index| index as i64);
+    for dpi in [1.0, 1.25, 2.0] {
+        for scenario in 0..7 {
+            let modes: &[i64] = if scenario <= 3 {
+                &all
+            } else {
+                &[0, 5, 9, 11, 12, 21]
+            };
+            for &mode in modes {
+                let mut render = |reference| {
+                    let mut aot = CanvasBlurredShadowBlendProbe::new();
+                    aot.set_scenario(scenario);
+                    aot.set_mode(mode);
+                    aot.set_reference(reference);
+                    aot.invoke_exercise();
+
+                    let interpreted = program.create("CanvasBlurredShadowBlendProbe")?;
+                    interpreted.set("scenario", xrack_interpreter::HostValue::Int(scenario))?;
+                    interpreted.set("mode", xrack_interpreter::HostValue::Int(mode))?;
+                    interpreted.set("reference", xrack_interpreter::HostValue::Bool(reference))?;
+                    interpreted.invoke("exercise", &[])?;
+                    snapshot_canvas_raster(
+                        &mut renderer,
+                        &aot.render(),
+                        &interpreted,
+                        [112, 64],
+                        dpi,
+                    )
+                };
+                let reference = render(true)?;
+                let actual = render(false)?;
+                if scenario == 0 && mode == 11 {
+                    let at = |x: f32, y: f32| actual.pixel((x * dpi) as u32, (y * dpi) as u32);
+                    assert_ne!(
+                        at(78.0, 34.0),
+                        at(99.0, 34.0),
+                        "Multiply shadow was dropped"
+                    );
+                }
+                assert_canvas_pixels(
+                    &actual,
+                    &reference.rgba,
+                    &format!("Canvas blurred shadow scenario={scenario}, mode={mode}, DPI={dpi}"),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn canvas_shadow_outside_readback_crop_keeps_the_pixels_readable()
+-> Result<(), Box<dyn std::error::Error>> {
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let interpreted = program.create("CanvasShadowReadbackProbe")?;
+    let mut aot = CanvasShadowReadbackProbe::new();
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    const SIZE: [u32; 2] = [4128, 42];
+    for location in [0.0, 16.25] {
+        let location = xrack_runtime::Length(location);
+        aot.set_location(location);
+        interpreted.set("location", xrack_interpreter::HostValue::Length(location))?;
+        let scene = aot.render();
+        let dynamic = interpreted.try_render()?;
+        let left = renderer.snapshot_canvas(&scene, "drawing", [-3, 0], [32, SIZE[1]], 1.0)?;
+        assert_eq!(left.pixel(0, 15), Some([0; 4]), "outside the viewport");
+        assert_eq!(left.pixel(4, 15).map(|pixel| pixel[3]), Some(90));
+
+        let near = renderer.snapshot_canvas(&scene, "drawing", [4076, 0], [40, SIZE[1]], 1.0)?;
+        aot.set_shadow(false);
+        let no_shadow =
+            renderer.snapshot_canvas(&aot.render(), "drawing", [4076, 0], [40, SIZE[1]], 1.0)?;
+        assert!(near.rgba != no_shadow.rgba, "shadow never reached the crop");
+        aot.set_shadow(true);
+
+        let rust = renderer.read_canvas_pixels(&scene, "drawing", [-3, 0], SIZE)?;
+        for (offset, crop) in [(0, &left), (4079, &near)] {
+            for (y, (row, expected)) in rust
+                .rgba()
+                .chunks_exact(SIZE[0] as usize * 4)
+                .zip(crop.rgba.chunks_exact(crop.width as usize * 4))
+                .enumerate()
+            {
+                let start = offset * 4;
+                for (x, (pixel, reference)) in row[start..start + expected.len()]
+                    .chunks_exact(4)
+                    .zip(expected.chunks_exact(4))
+                    .enumerate()
+                {
+                    // Different crop origins can round edge coverage by
+                    // one step. Compare the colors that reach the backdrop.
+                    let premultiply =
+                        |color: u8, alpha: u8| (u16::from(color) * u16::from(alpha) + 127) / 255;
+                    assert!(
+                        pixel[3].abs_diff(reference[3]) <= 1
+                            && pixel[..3].iter().zip(&reference[..3]).all(|(a, b)| {
+                                premultiply(*a, pixel[3]).abs_diff(premultiply(*b, reference[3]))
+                                    <= 2
+                            }),
+                        "location={location:?} x={} y={y}: {pixel:?} vs {reference:?}",
+                        x + offset,
+                    );
+                }
+            }
+        }
+
+        {
+            let _scope = renderer.canvas_callback_scope(std::rc::Rc::new(scene));
+            aot.invoke_sample();
+        }
+        {
+            let _scope = renderer.canvas_callback_scope(dynamic);
+            interpreted.invoke("sample", &[])?;
+        }
+        let xrack_interpreter::HostValue::TextureData2D(dynamic) = interpreted.get("pixels")?
+        else {
+            return Err("missing Canvas viewport readback".into());
+        };
+        let aot = aot.get_pixels();
+        for pixels in [&aot, &dynamic] {
+            assert_eq!([pixels.width(), pixels.height()], SIZE.map(i64::from));
+            assert!(
+                pixels.rgba() == rust.rgba(),
+                "different tiled pixel readback"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn canvas_shadows_can_enter_the_viewport_when_ink_bounds_are_unknown()
 -> Result<(), Box<dyn std::error::Error>> {
     let compiled =
@@ -567,6 +1276,105 @@ fn canvas_shadows_can_enter_the_viewport_when_ink_bounds_are_unknown()
             filled_pixels.iter().all(|count| *count >= 20),
             "{filled_pixels:?}"
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn canvas_path_edits_keep_prior_segments_at_large_translations()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_interpreter::HostValue;
+
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    for mode in 0..7 {
+        let mut render = |shifted| -> Result<Snapshot, Box<dyn std::error::Error>> {
+            let mut aot = CanvasPathEditProbe::new();
+            aot.set_mode(mode);
+            aot.set_shifted(shifted);
+            aot.invoke_exercise();
+            let interpreted = program.create("CanvasPathEditProbe")?;
+            interpreted.set("mode", HostValue::Int(mode))?;
+            interpreted.set("shifted", HostValue::Bool(shifted))?;
+            interpreted.invoke("exercise", &[])?;
+            assert!(
+                aot.get_original_hit(),
+                "original path lost in mode={mode}, shifted={shifted}"
+            );
+            assert_eq!(interpreted.get("original-hit")?, HostValue::Bool(true));
+            let input = Interaction::default();
+            let frame = renderer.snapshot(&aot.render(), 96, 56, 1.0, &input)?;
+            let dynamic =
+                renderer.snapshot(interpreted.try_render()?.as_ref(), 96, 56, 1.0, &input)?;
+            assert_eq!(frame.rgba.len(), dynamic.rgba.len());
+            // Independent rasterizations can round a curve edge by one RGBA8 step.
+            let difference = frame
+                .rgba
+                .iter()
+                .zip(&dynamic.rgba)
+                .position(|(left, right)| left.abs_diff(*right) > 1);
+            assert_eq!(difference, None, "mode={mode}, shifted={shifted}");
+            Ok(frame)
+        };
+        let reference = render(false)?;
+        let actual = render(true)?;
+        assert_eq!(
+            actual.pixel(13, 12),
+            Some([34, 169, 104, 255]),
+            "mode={mode}"
+        );
+        let new_pixels = (0..30)
+            .flat_map(|y| (30..57).map(move |x| (x, y)))
+            .filter(|&(x, y)| actual.pixel(x, y) != Some([255; 4]))
+            .count();
+        assert!(new_pixels > 20, "missing new geometry in mode={mode}");
+        assert_canvas_pixels(
+            &actual,
+            &reference.rgba,
+            &format!("Canvas path edit mode={mode}"),
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn canvas_path_state_changes_preserve_existing_geometry() -> Result<(), Box<dyn std::error::Error>>
+{
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    for mode in 0..3 {
+        let mut aot = CanvasPathStateProbe::new();
+        aot.set_mode(mode);
+        aot.invoke_exercise();
+        let interpreted = program.create("CanvasPathStateProbe")?;
+        interpreted.set("mode", xrack_interpreter::HostValue::Int(mode))?;
+        interpreted.invoke("exercise", &[])?;
+        assert!(
+            aot.get_before() && aot.get_during() && aot.get_after(),
+            "mode={mode}"
+        );
+        assert_eq!(aot.get_saved(), aot.get_restored(), "mode={mode}");
+        for name in ["before", "during", "after"] {
+            assert_eq!(
+                interpreted.get(name)?,
+                xrack_interpreter::HostValue::Bool(true)
+            );
+        }
+        assert_eq!(interpreted.get("saved")?, interpreted.get("restored")?);
+        let frame =
+            snapshot_canvas_raster(&mut renderer, &aot.render(), &interpreted, [80, 50], 1.0)?;
+        assert_eq!(frame.pixel(13, 12), Some([0, 0, 0, 255]), "mode={mode}");
+        assert_eq!(frame.pixel(20, 12), Some([255; 4]), "mode={mode}");
     }
     Ok(())
 }
@@ -1770,6 +2578,102 @@ fn canvas_text_stroke_matches_the_styled_glyph_outline() -> Result<(), Box<dyn s
         assert_ne!(strokes[0], strokes[3], "the miter limit has no effect");
         assert_ne!(strokes[4], strokes[5], "round caps have butt coverage");
         assert_ne!(strokes[5], strokes[6], "square caps have round coverage");
+    }
+    Ok(())
+}
+
+#[test]
+fn canvas_blend_preserves_the_coverage_and_order_of_each_paint()
+-> Result<(), Box<dyn std::error::Error>> {
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let all_modes = std::array::from_fn::<_, 23, _>(|index| index as i64);
+    let cases: &[(i64, &[i64])] = &[
+        (0, &all_modes),
+        (1, &[0, 1, 2, 5, 7, 9, 11, 22]),
+        (2, &[1, 2, 5, 7, 9, 22]),
+        (3, &[1, 5, 9, 22]),
+        (4, &[3, 4, 6, 8, 10, 11, 12, 22]),
+        (5, &[0, 9, 11]),
+        (6, &[0, 9, 11]),
+        (7, &[0, 5, 9, 11]),
+        (8, &all_modes),
+        (9, &[0, 5, 9, 11]),
+        (10, &[0, 1, 2, 5, 9, 11, 22]),
+        (11, &[0, 9, 11]),
+        (12, &[0, 9, 11]),
+        (13, &[0, 11]),
+    ];
+    for dpi in [1.0, 2.0] {
+        for &(scenario, modes) in cases {
+            for &mode in modes {
+                let mut render = |reference| {
+                    let mut aot = CanvasPaintBlendProbe::new();
+                    aot.set_scenario(scenario);
+                    aot.set_mode(mode);
+                    aot.set_reference(reference);
+                    {
+                        let _scope = renderer.text.canvas_text_scope(&aot.render());
+                        aot.invoke_exercise();
+                    }
+                    let interpreted = program.create("CanvasPaintBlendProbe")?;
+                    interpreted.set("scenario", xrack_interpreter::HostValue::Int(scenario))?;
+                    interpreted.set("mode", xrack_interpreter::HostValue::Int(mode))?;
+                    interpreted.set("reference", xrack_interpreter::HostValue::Bool(reference))?;
+                    {
+                        let scene = interpreted.try_render()?;
+                        let _scope = renderer.text.canvas_text_scope(scene.as_ref());
+                        interpreted.invoke("exercise", &[])?;
+                    }
+                    snapshot_canvas_raster(
+                        &mut renderer,
+                        &aot.render(),
+                        &interpreted,
+                        [112, 64],
+                        dpi,
+                    )
+                };
+                let reference = render(true)?;
+                let actual = render(false)?;
+                if scenario == 12 {
+                    // Curved antialiasing may affect boundary pixels. Sample
+                    // above the straight border, within the border and within
+                    // the fill to check that the authored contour stays fixed.
+                    let [outside, border, fill] = [9.0, 12.0, 21.0].map(|y| {
+                        (
+                            actual.pixel((49.0 * dpi) as u32, (y * dpi) as u32),
+                            reference.pixel((49.0 * dpi) as u32, (y * dpi) as u32),
+                        )
+                    });
+                    assert_eq!(outside.0, outside.1, "rounded border spilled outside");
+                    assert_eq!(border.0, border.1, "rounded border moved inward");
+                    assert_eq!(fill.0, fill.1, "rounded border covered the fill");
+                    assert_ne!(outside.0, border.0, "rounded border is empty");
+                    assert_ne!(border.0, fill.0, "rounded border has the fill color");
+                    continue;
+                }
+                if scenario == 2 && matches!(mode, 9 | 22) {
+                    let [left, top, right, bottom] =
+                        [20.0, 10.0, 80.0, 45.0].map(|value| (value * dpi) as u32);
+                    assert!(
+                        (top..bottom).any(|y| {
+                            (left..right).any(|x| actual.pixel(x, y) == Some([255; 4]))
+                        }),
+                        "transparent text did not clear its glyph coverage"
+                    );
+                }
+                assert_canvas_pixels(
+                    &actual,
+                    &reference.rgba,
+                    &format!("Canvas blend mode={mode} scenario={scenario} DPI={dpi}"),
+                );
+            }
+        }
     }
     Ok(())
 }

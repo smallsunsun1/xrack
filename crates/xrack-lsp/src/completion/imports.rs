@@ -861,11 +861,72 @@ fn scene_row_mesh(tokens: &[Token<'_>], open: usize) -> Option<RowMesh> {
     None
 }
 
+fn spatial_instance_reference<'a>(
+    tokens: &'a [Token<'a>],
+    cursor: usize,
+) -> Option<(SceneRowReference<'a>, bool)> {
+    let (field, literal) = spatial_reference_literal(tokens, cursor, "instance-of")
+        .or_else(|| spatial_reference_literal(tokens, cursor, "instance-root"))?;
+    let origin = enclosing_block(tokens, field)?;
+    if tokens.get(origin.checked_sub(1)?)?.text != "Model3D" {
+        return None;
+    }
+    let view = enclosing_spatial_view(tokens, origin)?;
+    let coordinate_root = tokens[field].text == "instance-root";
+    let has_value = |row, property| {
+        literal_field_value(tokens, row, property)
+            .and_then(|value| tokens.get(value))
+            .is_some_and(|value| value.text != r#""""#)
+    };
+    let follows_prototype = |row| has_value(row, "instance-of");
+    let links = follows_prototype(origin);
+    let exclude = if coordinate_root && !links {
+        view
+    } else {
+        origin
+    };
+    let mut targets = spatial_node_targets(tokens, view, exclude, coordinate_root && links);
+    targets.retain(|_, target| {
+        let Some((row, kind)) = target.and_then(|id| spatial_declaration(tokens, id)) else {
+            return false;
+        };
+        if has_value(row, "lod-of") {
+            return false;
+        }
+        coordinate_root
+            || kind == "Model3D"
+                && !follows_prototype(row)
+                && ["mesh", "mesh-asset", "geometry"]
+                    .into_iter()
+                    .any(|name| has_value(row, name))
+    });
+    Some((SceneRowReference { literal, targets }, coordinate_root))
+}
+
+pub(super) fn spatial_instance_reference_definition(
+    source: &Source<'_>,
+    tokens: &[Token<'_>],
+    cursor: usize,
+    uri: &str,
+) -> Option<Value> {
+    spatial_instance_reference(tokens, cursor)?
+        .0
+        .definition(source, uri)
+}
+
 pub(super) fn scene_instance_reference_values(
     source: &Source<'_>,
     tokens: &[Token<'_>],
     cursor: usize,
 ) -> Option<Vec<Value>> {
+    if let Some((reference, coordinate_root)) = spatial_instance_reference(tokens, cursor) {
+        let detail = if coordinate_root {
+            "Scene instance coordinate root"
+        } else {
+            "Scene model prototype"
+        };
+        return Some(reference.values(source, cursor, detail));
+    }
     let (field, literal) = tokens.windows(3).enumerate().find_map(|(index, window)| {
         let [field, colon, literal] = window else {
             return None;
@@ -1338,6 +1399,12 @@ fn spatial_source_info(
             &[")"][..],
         ),
         (
+            "size",
+            &["Vector3D", ".", "new", "("][..],
+            ["size-x", "size-y", "size-z"],
+            &[")"][..],
+        ),
+        (
             "orientation",
             &[
                 "Quaternion3D",
@@ -1354,17 +1421,25 @@ fn spatial_source_info(
         ),
     ]
     .into_iter()
+    .filter(|(member, ..)| *member != "size" || tokens[node - 1].text == "CollisionShape3D")
     .flat_map(|(member, prefix, names, suffix)| {
         spatial_literal_fields(text, &source, tokens, node, member, prefix, names, suffix)
     })
     .collect::<Vec<_>>();
-    let bindings = ["position", "orientation", "scale", "mesh", "material", "material-slots"]
-        .into_iter()
-        .filter(|name| {
-            literal_field_value(tokens, node, name)
-                .is_some_and(|value| tokens[value - 1].text == "<-")
-        })
-        .collect::<Vec<_>>();
+    let bindings = [
+        "position",
+        "orientation",
+        "scale",
+        "size",
+        "mesh",
+        "material",
+        "material-slots",
+    ]
+    .into_iter()
+    .filter(|name| {
+        literal_field_value(tokens, node, name).is_some_and(|value| tokens[value - 1].text == "<-")
+    })
+    .collect::<Vec<_>>();
     json!({
         "range": source.range(id.range.start, id.range.end),
         "fields": fields,
@@ -1839,12 +1914,46 @@ fn scene_particle_emitter_scope<'a>(
             return None;
         };
         (matches!(field.text, "follow-emitter" | "emitter")
-            && colon.text == ":"
+            && matches!(colon.text, ":" | "<-")
             && literal.text.starts_with('"')
             && literal.blocks_completion(cursor))
         .then_some((index, literal, field.text == "follow-emitter"))
     })?;
     let row = enclosing_block(tokens, field)?;
+    if follow && tokens.get(row.checked_sub(1)?)?.text == "ParticleEmitter3D" {
+        let parent = enclosing_block(tokens, row)?;
+        let mut targets = BTreeMap::new();
+        for (index, [kind, open]) in tokens.array_windows().enumerate().skip(parent + 1) {
+            if kind.text != "ParticleEmitter3D"
+                || open.text != "{"
+                || enclosing_block(tokens, index) != Some(parent)
+            {
+                continue;
+            }
+            let candidate = index + 1;
+            let explicit = scene_row_field(tokens, candidate, "emitter-id").and_then(|token| {
+                let name = serde_json::from_str::<String>(token.text).ok()?;
+                (!name.is_empty()).then_some((name, token))
+            });
+            let named = || {
+                let [id, assign] = tokens.get(index.checked_sub(2)?..index)? else {
+                    return None;
+                };
+                (assign.text == ":=").then(|| (id.text.to_owned(), id))
+            };
+            if let Some((name, token)) = explicit.or_else(named) {
+                let source = (candidate != row
+                    && scene_row_string(tokens, candidate, "follow-emitter")
+                        .is_none_or(|name| name.is_empty()))
+                .then_some(token);
+                targets
+                    .entry(name)
+                    .and_modify(|target| *target = None)
+                    .or_insert(source);
+            }
+        }
+        return Some(SceneRowReference { literal, targets });
+    }
     let candidates = if follow {
         scene_array_rows(tokens, enclosing_array(tokens, row)?)
     } else {
@@ -1915,9 +2024,11 @@ impl SceneRowReference<'_> {
     fn definition(self, source: &Source<'_>, uri: &str) -> Option<Value> {
         let name = serde_json::from_str::<String>(self.literal.text).ok()?;
         let target = self.targets.get(&name).copied().flatten()?;
-        Some(
-            json!({"uri": uri, "range": source.range(target.range.start + 1, target.range.end - 1)}),
-        )
+        let quote = usize::from(target.quoted());
+        Some(json!({
+            "uri": uri,
+            "range": source.range(target.range.start + quote, target.range.end - quote)
+        }))
     }
 }
 
@@ -2015,13 +2126,29 @@ fn capture_model_reference<'a>(
         return None;
     }
     let array = enclosing_array(tokens, index)?;
-    let [field, colon] = tokens.get(array.checked_sub(2)?..array)? else {
-        return None;
-    };
-    if !matches!(field.text, "include" | "exclude") || !matches!(colon.text, ":" | "<-") {
+    let selection = enclosing_block(tokens, array)?;
+    // The list can appear on either side of a conditional in the selection record.
+    let mut member = selection + 1;
+    let mut at = member;
+    while at < array {
+        match tokens[at].text {
+            "," | ";" => {
+                member = at + 1;
+                at += 1;
+            }
+            "{" | "[" | "(" => at = delimited_expression_end(tokens, at)?,
+            _ => at += 1,
+        }
+    }
+    if at != array {
         return None;
     }
-    let selection = enclosing_block(tokens, array)?;
+    let mut binding = tokens[member..array].iter().filter(|token| token.code());
+    if !matches!(binding.next()?.text, "include" | "exclude")
+        || !matches!(binding.next()?.text, ":" | "<-")
+    {
+        return None;
+    }
     let [field, colon, _record] = tokens.get(selection.checked_sub(3)?..selection)? else {
         return None;
     };
@@ -2033,11 +2160,15 @@ fn capture_model_reference<'a>(
         if tokens.get(view.checked_sub(1)?)?.text != "SceneView3D" {
             return None;
         }
-        let rows = scene_view_rows(tokens, view, "model")?;
-        return Some(SceneRowReference {
-            literal,
-            targets: scene_row_targets(tokens, rows),
-        });
+        let rows = scene_view_rows(tokens, view, "model").unwrap_or_default();
+        let mut targets = scene_row_targets(tokens, rows);
+        for (name, declaration) in spatial_node_targets(tokens, view, view, false) {
+            targets
+                .entry(name)
+                .and_modify(|existing| *existing = None)
+                .or_insert(declaration);
+        }
+        return Some(SceneRowReference { literal, targets });
     }
     if field.text != "models" {
         return None;
@@ -2167,17 +2298,30 @@ pub(super) fn model_blend_node_definition(
 
 const MODEL_BLEND_NODE_FIELDS: &[&str] = &["model-blend-end-node", "model-blend-activation-node"];
 
+fn spatial_aim_reference<'a>(
+    tokens: &'a [Token<'a>],
+    cursor: usize,
+) -> Option<SceneRowReference<'a>> {
+    let (field, literal) = spatial_reference_literal(tokens, cursor, "look-at")?;
+    let node = enclosing_block(tokens, field)?;
+    let kind = xrack_parser::builtins::ItemKind::from_name(tokens.get(node.checked_sub(1)?)?.text)?;
+    if !kind.is_spatial_visual() {
+        return None;
+    }
+    let view = enclosing_spatial_view(tokens, node)?;
+    let targets = spatial_node_targets(tokens, view, node, true);
+    Some(SceneRowReference { literal, targets })
+}
+
 pub(super) fn look_at_node_values(
     source: &Source<'_>,
     tokens: &[Token<'_>],
     cursor: usize,
 ) -> Option<Vec<Value>> {
     Some(
-        scene_node_reference(tokens, cursor, &["look-at"], false, None)?.values(
-            source,
-            cursor,
-            "Scene look-at target",
-        ),
+        spatial_aim_reference(tokens, cursor)
+            .or_else(|| scene_node_reference(tokens, cursor, &["look-at"], false, None))?
+            .values(source, cursor, "Scene look-at target"),
     )
 }
 
@@ -2187,7 +2331,116 @@ pub(super) fn look_at_node_definition(
     cursor: usize,
     uri: &str,
 ) -> Option<Value> {
-    scene_node_reference(tokens, cursor, &["look-at"], false, None)?.definition(source, uri)
+    spatial_aim_reference(tokens, cursor)
+        .or_else(|| scene_node_reference(tokens, cursor, &["look-at"], false, None))?
+        .definition(source, uri)
+}
+
+fn spatial_skin_joint_reference<'a>(
+    tokens: &'a [Token<'a>],
+    cursor: usize,
+) -> Option<SceneRowReference<'a>> {
+    let (field, literal) = spatial_reference_literal(tokens, cursor, "node")?;
+    let row = enclosing_block(tokens, field)?;
+    let list = enclosing_array(tokens, row)?;
+    let [property, colon] = tokens.get(list.checked_sub(2)?..list)? else {
+        return None;
+    };
+    if property.text != "skin-joints" || !matches!(colon.text, ":" | "<-") {
+        return None;
+    }
+    let model = enclosing_block(tokens, list)?;
+    if tokens.get(model.checked_sub(1)?)?.text != "Model3D" {
+        return None;
+    }
+    let view = enclosing_spatial_view(tokens, model)?;
+    let targets = spatial_node_targets(tokens, view, model, false);
+    Some(SceneRowReference { literal, targets })
+}
+
+fn spatial_reference_literal<'a>(
+    tokens: &'a [Token<'a>],
+    cursor: usize,
+    property: &str,
+) -> Option<(usize, &'a Token<'a>)> {
+    tokens
+        .array_windows()
+        .enumerate()
+        .find_map(|(index, [field, colon, literal])| {
+            (field.text == property
+                && matches!(colon.text, ":" | "<-")
+                && literal.text.starts_with('"')
+                && literal.blocks_completion(cursor))
+            .then_some((index, literal))
+        })
+}
+
+fn enclosing_spatial_view(tokens: &[Token<'_>], mut scope: usize) -> Option<usize> {
+    loop {
+        scope = enclosing_block(tokens, scope)?;
+        if tokens.get(scope.checked_sub(1)?)?.text == "SceneView3D" {
+            return Some(scope);
+        }
+    }
+}
+
+fn spatial_node_targets<'a>(
+    tokens: &'a [Token<'a>],
+    view: usize,
+    origin: usize,
+    exclude_descendants: bool,
+) -> BTreeMap<String, Option<&'a Token<'a>>> {
+    use xrack_parser::builtins::ItemKind;
+    let mut ambiguous = BTreeSet::new();
+    let mut targets = BTreeMap::new();
+    let mut pending = vec![(view, String::new())];
+    while let Some((parent, path)) = pending.pop() {
+        let mut at = parent + 1;
+        while let Some(token) = tokens.get(at) {
+            if token.text == "}" {
+                break;
+            }
+            if let Some([id, separator, kind, open]) = tokens.get(at..at + 4)
+                && name(id.text)
+                && separator.text == ":="
+                && open.text == "{"
+                && ItemKind::from_name(kind.text).is_some_and(|kind| {
+                    kind.is_spatial()
+                        && !matches!(kind, ItemKind::CollisionShape3D | ItemKind::PhysicsJoint3D)
+                })
+            {
+                let key = if path.is_empty() {
+                    id.text.to_owned()
+                } else {
+                    format!("{path}/{}", id.text)
+                };
+                targets
+                    .entry(key.clone())
+                    .and_modify(|target| {
+                        *target = None;
+                        ambiguous.insert(key.clone());
+                    })
+                    .or_insert((at + 3 != origin).then_some(id));
+                if !exclude_descendants || at + 3 != origin {
+                    pending.push((at + 3, key));
+                }
+                at += 3;
+            }
+            if matches!(tokens[at].text, "{" | "[" | "(") {
+                let Some(end) = delimited_expression_end(tokens, at) else {
+                    break;
+                };
+                at = end;
+            } else {
+                at += 1;
+            }
+        }
+    }
+    targets.retain(|path, _| {
+        path.match_indices('/')
+            .all(|(end, _)| !ambiguous.contains(&path[..end]))
+    });
+    targets
 }
 
 pub(super) fn skin_joint_values(
@@ -2196,11 +2449,9 @@ pub(super) fn skin_joint_values(
     cursor: usize,
 ) -> Option<Vec<Value>> {
     Some(
-        scene_node_reference(tokens, cursor, &["node"], true, Some("skin-joints"))?.values(
-            source,
-            cursor,
-            "Scene skin joint",
-        ),
+        spatial_skin_joint_reference(tokens, cursor)
+            .or_else(|| scene_node_reference(tokens, cursor, &["node"], true, Some("skin-joints")))?
+            .values(source, cursor, "Scene skin joint"),
     )
 }
 
@@ -2210,7 +2461,8 @@ pub(super) fn skin_joint_definition(
     cursor: usize,
     uri: &str,
 ) -> Option<Value> {
-    scene_node_reference(tokens, cursor, &["node"], true, Some("skin-joints"))?
+    spatial_skin_joint_reference(tokens, cursor)
+        .or_else(|| scene_node_reference(tokens, cursor, &["node"], true, Some("skin-joints")))?
         .definition(source, uri)
 }
 
@@ -2231,6 +2483,14 @@ fn scene_light_scope<'a>(tokens: &'a [Token<'a>], cursor: usize) -> Option<Scene
         .then_some((index, literal))
     })?;
     let row = enclosing_block(tokens, field)?;
+    if tokens.get(row.checked_sub(1)?)?.text == "Light3D" {
+        let view = enclosing_spatial_view(tokens, row)?;
+        let nodes = spatial_node_targets(tokens, view, view, false)
+            .into_iter()
+            .map(|(name, id)| (name, id.map(|token| token.range.clone())))
+            .collect();
+        return Some(SceneLightScope { literal, nodes });
+    }
     let list = enclosing_array(tokens, row)?;
     let [property, colon] = tokens.get(list.checked_sub(2)?..list)? else {
         return None;
@@ -2940,6 +3200,56 @@ fn in_shader_texture_inputs(tokens: &[Token<'_>], field: usize) -> bool {
         })
 }
 
+fn spatial_declaration<'a>(tokens: &[Token<'a>], id: &Token<'_>) -> Option<(usize, &'a str)> {
+    let start = tokens.partition_point(|token| token.range.start < id.range.start);
+    Some((start + 3, tokens.get(start + 2)?.text))
+}
+
+fn spatial_lod_reference<'a>(
+    tokens: &'a [Token<'a>],
+    cursor: usize,
+    property: &str,
+) -> Option<SceneRowReference<'a>> {
+    let (field, literal) = spatial_reference_literal(tokens, cursor, property)?;
+    let origin = enclosing_block(tokens, field)?;
+    let kind = tokens.get(origin.checked_sub(1)?)?.text;
+    if !(kind == "Model3D" || kind == "Node3D" && property == "lod-camera") {
+        return None;
+    }
+    let view = enclosing_spatial_view(tokens, origin)?;
+    let mut targets = spatial_node_targets(tokens, view, origin, false);
+    targets.retain(|_, target| {
+        let Some(target) = target else { return false };
+        let Some((row, kind)) = spatial_declaration(tokens, target) else {
+            return false;
+        };
+        match (property, kind) {
+            ("lod-camera", "Camera3D") => true,
+            ("lod-camera", "Model3D") => scene_row_asset_with_bindings(tokens, row).is_some(),
+            ("lod-of", "Model3D") => literal_field_value(tokens, row, "lod-of").is_none(),
+            _ => false,
+        }
+    });
+    Some(SceneRowReference { literal, targets })
+}
+
+pub(super) fn lod_model_values(
+    source: &Source<'_>,
+    tokens: &[Token<'_>],
+    cursor: usize,
+) -> Option<Vec<Value>> {
+    Some(spatial_lod_reference(tokens, cursor, "lod-of")?.values(source, cursor, "Primary Model3D"))
+}
+
+pub(super) fn lod_model_definition(
+    source: &Source<'_>,
+    tokens: &[Token<'_>],
+    cursor: usize,
+    uri: &str,
+) -> Option<Value> {
+    spatial_lod_reference(tokens, cursor, "lod-of")?.definition(source, uri)
+}
+
 fn lod_camera_reference<'a>(
     tokens: &'a [Token<'a>],
     cursor: usize,
@@ -2983,6 +3293,19 @@ pub(super) fn lod_camera_definition(
     cursor: usize,
     uri: &str,
 ) -> Option<Value> {
+    if let Some(reference) = spatial_lod_reference(tokens, cursor, "lod-camera") {
+        let target: String = serde_json::from_str(reference.literal.text).ok()?;
+        let resolve = |path: &str| reference.targets.get(path).copied().flatten();
+        let kind = |token: &Token<'_>| spatial_declaration(tokens, token).map(|(_, kind)| kind);
+        let local = resolve(&target).filter(|token| kind(token) == Some("Camera3D"));
+        let imported = target
+            .rsplit_once('/')
+            .and_then(|(owner, _)| resolve(owner).filter(|token| kind(token) == Some("Model3D")));
+        let token = local.or(imported)?;
+        return Some(
+            json!({"uri": uri, "range": source.range(token.range.start, token.range.end)}),
+        );
+    }
     let (literal, rows) = lod_camera_reference(tokens, cursor)?;
     let target: String = serde_json::from_str(literal.text).ok()?;
     let (name, imported) = target
@@ -3038,6 +3361,30 @@ pub(super) fn scene_camera_values(
     cursor: usize,
     workspace: Option<&Workspace<'_>>,
 ) -> Option<Vec<Value>> {
+    if let Some(mut reference) = spatial_lod_reference(tokens, cursor, "lod-camera") {
+        let prefix = &reference.literal.text[1..cursor - reference.literal.range.start];
+        let asset = prefix.rsplit_once('/').and_then(|(owner, _)| {
+            let target = reference.targets.get(owner).copied().flatten()?;
+            let (row, kind) = spatial_declaration(tokens, target)?;
+            (kind == "Model3D")
+                .then(|| scene_row_asset_with_bindings(tokens, row))
+                .flatten()
+        });
+        reference.targets.retain(|_, target| {
+            target
+                .and_then(|token| spatial_declaration(tokens, token))
+                .is_some_and(|(_, kind)| kind == "Camera3D")
+        });
+        let literal = reference.literal;
+        let mut items = reference.values(source, cursor, "Scene camera");
+        if let (Some(asset), Some(workspace)) = (asset, workspace)
+            && let Some(imported) =
+                imported_camera_items(source, literal, cursor, &asset, workspace)
+        {
+            items.extend(imported);
+        }
+        return Some(items);
+    }
     if let Some((literal, rows)) = lod_camera_reference(tokens, cursor) {
         let prefix = &literal.text[1..cursor - literal.range.start];
         if let Some((owner, _)) = prefix.rsplit_once('/') {
@@ -3315,6 +3662,7 @@ pub(super) fn scene_string_options(
         "joint-kind" => xrack_parser::builtins::SCENE_PHYSICS_JOINT_KINDS,
         "camera-kind" => xrack_parser::builtins::SCENE_CAMERA_KINDS,
         "camera-fov-axis" => xrack_parser::builtins::SCENE_CAMERA_FOV_AXES,
+        "billboard-mode" => xrack_parser::builtins::ITEM_2D_BILLBOARD_MODES,
         "distance-model" => xrack_parser::builtins::SOUND_DISTANCE_MODELS,
         "camera-clip-space" => xrack_parser::builtins::SCENE_CAMERA_CLIP_SPACES,
         "skybox-mode" => xrack_parser::builtins::SCENE_SKYBOX_MODES,
@@ -3382,6 +3730,13 @@ pub(super) fn scene_string_options(
         "time-slicing" => xrack_parser::builtins::REFLECTION_TIME_SLICING,
         "kind"
             if enclosing_block(tokens, end - 3)
+                .and_then(|open| tokens.get(open.checked_sub(1)?))
+                .is_some_and(|kind| kind.text == "Light3D") =>
+        {
+            xrack_parser::builtins::SCENE_LIGHT_KINDS
+        }
+        "kind"
+            if enclosing_block(tokens, end - 3)
                 .and_then(|row| enclosing_array(tokens, row))
                 .and_then(|list| tokens.get(list.checked_sub(2)?..list))
                 .is_some_and(|prefix| {
@@ -3444,6 +3799,16 @@ pub(super) fn scene_string_options(
     let code: Vec<_> = tokens.iter().filter(|token| token.code()).collect();
     let index = Index::new(&code, text_len);
     let role = index.scopes[index.scope_at(cursor)].role;
+    let direct_light = matches!(
+        role,
+        Role::Element {
+            kind: "Light3D",
+            ..
+        } | Role::Component {
+            base: "Light3D",
+            ..
+        }
+    );
     if !(if field.text == xrack_parser::builtins::SCENE_REPEATER_MODEL_ACCESS {
         matches!(
             role,
@@ -3457,6 +3822,68 @@ pub(super) fn scene_string_options(
             role,
             Role::Element {
                 kind: "CollisionShape3D" | "RigidBody3D" | "PhysicsJoint3D",
+                ..
+            }
+        )
+    {
+        true
+    } else if matches!(
+        field.text,
+        "camera-kind" | "camera-fov-axis" | "camera-clip-space"
+    ) {
+        matches!(
+            role,
+            Role::RecordValue(_)
+                | Role::Element {
+                    kind: "Camera3D",
+                    ..
+                }
+                | Role::Component {
+                    base: "Camera3D",
+                    ..
+                }
+        )
+    } else if field.text == "billboard-mode" {
+        matches!(
+            role,
+            Role::Element { kind: "Item2D", .. } | Role::Component { base: "Item2D", .. }
+        )
+    } else if matches!(field.text, "lightmap-mode" | "bake-role") {
+        matches!(
+            role,
+            Role::RecordValue(_)
+                | Role::Element {
+                    kind: "Model3D",
+                    ..
+                }
+                | Role::Component {
+                    base: "Model3D",
+                    ..
+                }
+        )
+    } else if direct_light
+        && matches!(
+            field.text,
+            "kind" | "shadow-filter" | "shadow-map-precision" | "bake-mode"
+        )
+    {
+        true
+    } else if matches!(field.text, "refresh-mode" | "time-slicing")
+        && matches!(
+            role,
+            Role::Element { kind: "ReflectionProbe3D", .. }
+                | Role::Component { base: "ReflectionProbe3D", .. }
+        )
+    {
+        true
+    } else if field.text == "fog-shape"
+        && matches!(
+            role,
+            Role::Element {
+                kind: "FogVolume3D",
+                ..
+            } | Role::Component {
+                base: "FogVolume3D",
                 ..
             }
         )
@@ -3488,20 +3915,26 @@ pub(super) fn scene_string_options(
             }
         )
     } else {
-        matches!(role, Role::RecordValue(_))
-            || field.text == "shadow-map-precision"
-                && matches!(
-                    role,
-                    Role::Element {
-                        kind: "SceneView3D",
-                        ..
-                    }
-                )
+        matches!(
+            role,
+            Role::RecordValue(_)
+                | Role::Element {
+                    kind: "ParticleEmitter3D" | "ParticleAffector3D",
+                    ..
+                }
+        ) || field.text == "shadow-map-precision"
+            && matches!(
+                role,
+                Role::Element {
+                    kind: "SceneView3D",
+                    ..
+                }
+            )
     }) {
         return None;
     }
-    let inherit_precision =
-        field.text == "shadow-map-precision" && matches!(role, Role::RecordValue(_));
+    let inherit_precision = field.text == "shadow-map-precision"
+        && (direct_light || matches!(role, Role::RecordValue(_)));
     let prefix = &literal.text[1..cursor - literal.range.start];
     let range = source.range(
         literal.range.start + 1,
@@ -4121,6 +4554,24 @@ pub(super) fn scene_parent_node_values(
         .then_some((index, literal))
     })?;
     let row = enclosing_block(tokens, field)?;
+    let kind = tokens.get(row.checked_sub(1)?)?.text;
+    if xrack_parser::builtins::ItemKind::from_name(kind)
+        .is_some_and(xrack_parser::builtins::ItemKind::is_spatial_visual)
+    {
+        let model = enclosing_block(tokens, row)?;
+        if tokens.get(model.checked_sub(1)?)?.text != "Model3D" {
+            return None;
+        }
+        let path = scene_row_asset_with_bindings(tokens, model)?;
+        return mesh_node_selector_items(
+            source,
+            literal,
+            cursor,
+            &path,
+            workspace,
+            MeshNodeFilter::All,
+        );
+    }
     let parent = scene_row_string(tokens, row, "parent").filter(|name| !name.is_empty())?;
     let record = tokens.get(row.checked_sub(1)?)?.text;
     let list = enclosing_array(tokens, row)?;
@@ -4169,7 +4620,7 @@ fn scene_row_asset_with_bindings(tokens: &[Token<'_>], row: usize) -> Option<Str
         let [owner, dot, member, end] = tokens.get(start..start + 4)? else {
             return None;
         };
-        if dot.text != "." || !matches!(end.text, "," | "}") {
+        if dot.text != "." || !matches!(end.text, "," | "}" | ";") {
             return None;
         }
         scene_mesh_expression_path(tokens, row, &[owner, dot, member])

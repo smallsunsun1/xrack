@@ -2886,7 +2886,7 @@ fn static_name(value: &str, names: &'static [&'static str]) -> Option<&'static s
 fn property_name(op: Op<'_>) -> Result<&'static str> {
     let name = attribute(op, "name")?;
     static_name(name, PROPERTIES)
-        .or_else(|| static_name(name, xrack_syntax::builtins::SPATIAL_PROPERTY_NAMES))
+        .or_else(|| xrack_syntax::builtins::spatial_property_names().find(|field| *field == name))
         .or_else(|| {
             xrack_syntax::builtins::MESH_LOADER_INPUTS
                 .iter()
@@ -3288,6 +3288,7 @@ const PROPERTIES: &[&str] = &[
     "scissor-rect",
     "depth-prepass",
     "debug-wireframe",
+    "collision-debug",
     "shadow-debug-cascades",
     "shadow-debug-light-volumes",
     "shadow-debug-casters",

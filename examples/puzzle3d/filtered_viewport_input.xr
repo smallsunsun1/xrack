@@ -1,0 +1,94 @@
+struct ViewSelection { exclude: [string], recursive: bool }
+struct DisplayTexture { source: string }
+struct DisplayMaterial { base-item: DisplayTexture, unlit: bool }
+struct ShieldMaterial { unlit: bool }
+
+export component FilteredViewportInputDemo inherits Window {
+    title: "XRack · Viewport selection and input";
+    width: 280px; height: 196px;
+    background: #18232d;
+    in-out property <int> mode: 0;
+    out property <int> planar-clicks: 0;
+    out property <int> texture-clicks: 0;
+    out property <int> contact-downs: 0;
+    out property <int> contact-ups: 0;
+    out property <int> contact-cancels: 0;
+    property <hit3d> screen-contact <- view.hit-item(Point2D.new(204px, 80px));
+    property <hit3d> world-contact <- view.ray-hit-item(
+        Point3D.new(1.6, 0, 6), Vector3D.new(0, 0, -1), 10);
+    out property <bool> screen-hit <- root.screen-contact.valid;
+    out property <bool> world-hit <- root.world-contact.valid;
+    out property <string> full-scene-hit <- view.pick(Point2D.new(204px, 80px));
+
+    console := Rectangle {
+        width: 76px; height: 48px;
+        texture-source: "console"; texture-only: true;
+        background: #41b584;
+        console-touch := TouchArea {
+            width: 17px; height: 48px;
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down { root.contact-downs += 1; }
+                if event.kind == PointerEventKind.up { root.contact-ups += 1; }
+                if event.kind == PointerEventKind.cancel { root.contact-cancels += 1; }
+            }
+        }
+        console-button := Button {
+            x: 18px; y: 8px; width: 51px; height: 30px; text: "Power";
+            clicked => { root.texture-clicks += 1; }
+        }
+    }
+    view := SceneView3D {
+        width: 280px; height: 160px;
+        camera: "eye"; scene-background: #18232d; scene-tone-map: none;
+        texture-input: true;
+        render-models <- ViewSelection {
+            exclude: root.mode == 0 ? [] : root.mode == 1 ? ["shields"] : ["shields", "display"],
+            recursive: true,
+        };
+        eye := Camera3D { position: Point3D.new(0, 0, 6); orthographic-height: 4; }
+        card := Item2D {
+            position: Point3D.new(-2.55, 0.6, 0);
+            width: 74px; height: 48px; units-per-pixel: 0.026;
+            Rectangle {
+                width: 74px; height: 48px; background: #3495de;
+                card-button := Button {
+                    x: 8px; y: 8px; width: 58px; height: 30px; text: "Radio";
+                    clicked => { root.planar-clicks += 1; }
+                }
+            }
+        }
+        display := Model3D {
+            mesh: "primitive:rectangle";
+            position: Point3D.new(1.6, 0, 0);
+            scale: Vector3D.new(1.9, 1.2, 1);
+            material: DisplayMaterial { base-item: DisplayTexture { source: "console" }, unlit: true };
+        }
+        shields := Node3D {
+            left := Model3D {
+                mesh: "primitive:box";
+                position: Point3D.new(-1.6, 0, 0.8);
+                scale: Vector3D.new(2.0, 1.3, 0.16);
+                pickable: false; color: #b85d43;
+                material: ShieldMaterial { unlit: true };
+            }
+            right := Model3D {
+                mesh: "primitive:box";
+                position: Point3D.new(1.6, 0, 0.8);
+                scale: Vector3D.new(2.0, 1.3, 0.16);
+                color: #b85d43;
+                material: ShieldMaterial { unlit: true };
+            }
+        }
+    }
+    next := Button {
+        x: 10px; y: 165px; width: 108px; height: 26px;
+        text <- root.mode == 0 ? "Show panels" : root.mode == 1 ? "Hide display" : "Show shields";
+        clicked => { root.mode = (root.mode + 1) % 3; }
+    }
+    contact := Button {
+        x: 128px; y: 165px; width: 135px; height: 26px;
+        text: "Start contact";
+        enabled <- root.mode == 1;
+        clicked => { view.set-touchpoint("console", Point2D.new(8px, 15px), 1, true); }
+    }
+}

@@ -59,10 +59,7 @@ SAMPLE = """export component PreviewProbe inherits Window {
     Text { text <- "Count: " + root.doubled; }
 }
 """
-SERVER_TARGETS = {
-    "xrack-lsp": "crates/xrack-lsp",
-    "xrack-preview": "crates/xrack-preview",
-}
+SERVER_NAMES = ("xrack-lsp", "xrack-preview")
 
 
 def tool(name):
@@ -137,12 +134,14 @@ def stage_servers(destination, archives, host, suffix):
             shutil.copyfile(source, output)
 
     bazel = tool("bazel")
-    targets = [f"//{directory}:{name}" for name, directory in SERVER_TARGETS.items()]
-    subprocess.run((bazel, "build", *BAZEL_OPTIONS, "--config=media", *targets), cwd=ROOT, check=True)
-    bin_dir = subprocess.check_output((bazel, "info", *BAZEL_OPTIONS, "bazel-bin"), cwd=ROOT, text=True).strip()
-    for name, directory in SERVER_TARGETS.items():
+    server_options: tuple[str, ...] = (*BAZEL_OPTIONS, "--config=media")
+    subprocess.run((bazel, "build", *server_options, "//crates/xrack-lsp:vscode_servers"), cwd=ROOT, check=True)
+    bin_dir = subprocess.check_output(
+        (bazel, "info", *server_options, "bazel-bin"), cwd=ROOT, text=True,
+    ).strip()
+    for name in SERVER_NAMES:
         server = destination / (name + suffix)
-        shutil.copyfile(Path(bin_dir) / directory / server.name, server)
+        shutil.copyfile(Path(bin_dir) / "crates" / "xrack-lsp" / "vscode-servers" / f"{name}.bin", server)
         server.chmod(0o755)
 
 
@@ -168,7 +167,7 @@ def verify_vsix(package, extension, target):
         media = archive.getinfo("extension/server/" + media_bundles.library_name(host))
         if not media.file_size:
             raise ValueError(f"{package}: empty media library")
-        for name in ("xrackc", *SERVER_TARGETS):
+        for name in ("xrackc", *SERVER_NAMES):
             binary = archive.getinfo("extension/server/" + name + suffix)
             mode = binary.external_attr >> 16
             if binary.file_size == 0 or (not suffix and not (mode & stat.S_IXUSR)):
@@ -223,7 +222,7 @@ def smoke_test(package, directory, suffix):
     with zipfile.ZipFile(package) as archive:
         compiler, lsp, preview = (
             Path(archive.extract(f"extension/server/{name}{suffix}", directory))
-            for name in ("xrackc", *SERVER_TARGETS)
+            for name in ("xrackc", *SERVER_NAMES)
         )
         media = next(name for name in archive.namelist()
                      if name.startswith("extension/server/") and "xrack_media_ffmpeg." in name)

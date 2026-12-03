@@ -16,6 +16,14 @@ pub(super) struct KinematicMotion {
     velocity: RigidBodyVelocity<f32>,
 }
 
+impl KinematicMotion {
+    pub(super) fn reframe(&mut self, delta: Pose) {
+        self.start = self.start.map(|pose| delta * pose);
+        self.velocity.linvel = delta.rotation * self.velocity.linvel;
+        self.velocity.angvel = delta.rotation * self.velocity.angvel;
+    }
+}
+
 impl Default for KinematicMotion {
     fn default() -> Self {
         Self {
@@ -118,30 +126,32 @@ impl PhysicsWorld3D {
 
     fn queue_kinematic_pose(&self, body: i64, pose: Pose) -> bool {
         // Position, rotation and velocity bindings observe the committed step.
-        let queue = || {
-            let mut simulation = self.0.as_ref()?.state.try_borrow_mut().ok()?;
-            if simulation.characters.contains_key(&body) {
-                return None;
-            }
-            let rigid = simulation.body_mut(body)?;
-            if !rigid.is_kinematic() {
-                return None;
-            }
-            let start = *rigid.position();
-            rigid.set_next_kinematic_position(pose);
-            simulation
-                .kinematic_motion
-                .entry(body)
-                .or_default()
-                .start
-                .get_or_insert(start);
-            Some(())
-        };
-        queue().is_some()
+        self.0
+            .as_ref()
+            .and_then(|state| state.state.try_borrow_mut().ok())
+            .is_some_and(|mut simulation| simulation.queue_kinematic_pose(body, pose).is_some())
     }
 }
 
 impl Simulation {
+    pub(super) fn queue_kinematic_pose(&mut self, body: i64, pose: Pose) -> Option<()> {
+        if self.characters.contains_key(&body) {
+            return None;
+        }
+        let rigid = self.body_mut(body)?;
+        if !rigid.is_kinematic() {
+            return None;
+        }
+        let start = *rigid.position();
+        rigid.set_next_kinematic_position(pose);
+        self.kinematic_motion
+            .entry(body)
+            .or_default()
+            .start
+            .get_or_insert(start);
+        Some(())
+    }
+
     pub(super) fn finish_kinematic_step(&mut self) {
         if self.kinematic_motion.is_empty() {
             return;

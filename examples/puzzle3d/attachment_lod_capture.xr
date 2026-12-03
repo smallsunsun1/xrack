@@ -1,0 +1,86 @@
+struct FlatSignal { unlit: bool }
+struct CaptureSelection { include: [string], exclude: [string], recursive: bool }
+struct CaptureFeed { name: string, camera: string, background: color, models: CaptureSelection }
+
+component NearSignal inherits SceneView3D {
+    near-signal := Model3D {
+        mesh: "primitive:box";
+        scale: Vector3D.new(0.74, 0.75, 0.38);
+        color: #fa8253; material: FlatSignal { unlit: true };
+    }
+}
+
+component FarSignal inherits SceneView3D {
+    far-signal := Model3D {
+        mesh: "primitive:box";
+        scale: Vector3D.new(0.74, 0.75, 0.38);
+        color: #52a9f6; material: FlatSignal { unlit: true };
+    }
+}
+
+component AttachedDetailRig inherits SceneView3D {
+    in property <float> fade: 0;
+    near-loader := Loader3D { NearSignal {} }
+    far-loader := Loader3D { FarSignal {} }
+    detail := Node3D {
+        lod-switch: true;
+        lod-fade-distance <- root.fade;
+        near := Node3D { scene-model <- near-loader.scene-model; }
+        far := Node3D {
+            lod-min-distance: 8;
+            scene-model <- far-loader.scene-model;
+        }
+    }
+    witness := Model3D {
+        mesh: "primitive:box"; position: Point3D.new(-1.05, 0, 0);
+        scale: Vector3D.new(0.25, 0.50, 0.22);
+        color: #91e6a3; material: FlatSignal { unlit: true };
+    }
+}
+
+export component AttachmentLodCaptureDemo inherits Window {
+    title: "XRack · Attached branches in LOD and captures";
+    width: 400px; height: 230px;
+    background: #18263a;
+    in-out property <float> distance: 4;
+    in-out property <float> fade: 0;
+    in-out property <bool> recursive: true;
+    in-out property <bool> exclude-detail: false;
+    out property <string> center-hit <- front.pick(Point2D.new(100px, 91px));
+    out property <scenemodel3d> snapshot <- front.prepared-model();
+
+    mounted := Loader3D {
+        AttachedDetailRig { fade <- root.fade; }
+    }
+    front := SceneView3D {
+        width: 200px; height: 182px; model <- mounted.scene-model;
+        camera: "eye"; scene-background: #18263a; scene-tone-map: none;
+        eye := Camera3D { position <- Point3D.new(0, 0, root.distance); orthographic-height: 2.8; }
+    }
+    capture := SceneView3D {
+        x: 200px; width: 200px; height: 182px; model <- mounted.scene-model;
+        camera: "capture-eye"; scene-background: #18263a; scene-tone-map: none;
+        capture-eye := Camera3D { position: Point3D.new(0, 0, 12); orthographic-height: 2.8; }
+        scene-captures <- [CaptureFeed {
+            name: "selected", camera: "capture-eye", background: #18263a,
+            models: CaptureSelection {
+                include: root.exclude-detail ? [] : ["detail"],
+                exclude: root.exclude-detail ? ["detail"] : [],
+                recursive: root.recursive,
+            },
+        }];
+        scene-color-capture: "selected"; render-overrides: "disable-internal-passes";
+    }
+    camera-toggle := Button {
+        x: 8px; y: 195px; width: 116px; height: 28px; text: "Move main eye";
+        clicked => { root.distance = root.distance == 4 ? 12 : 4; }
+    }
+    recursive-toggle := CheckBox {
+        x: 135px; y: 195px; width: 120px; height: 28px; text: "Recursive";
+        checked <-> root.recursive;
+    }
+    exclude-toggle := CheckBox {
+        x: 266px; y: 195px; width: 126px; height: 28px; text: "Exclude detail";
+        checked <-> root.exclude-detail;
+    }
+}

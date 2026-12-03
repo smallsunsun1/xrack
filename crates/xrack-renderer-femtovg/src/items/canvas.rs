@@ -244,6 +244,7 @@ struct TiledCanvasReadback {
 struct FrozenCanvasCapture {
     textures: FrozenItemTextures,
     theme: Palette,
+    text_settings: (f32, bool),
 }
 
 #[derive(Clone, Copy)]
@@ -268,42 +269,29 @@ fn snapshot_tile_side(device: &wgpu::Device) -> u32 {
         .clamp(1, PIXEL_READ_TILE_SIDE)
 }
 
-fn pixel_tiles(
-    origin: [i32; 2],
-    size: [u32; 2],
-    side: u32,
-) -> impl Iterator<Item = ([i32; 2], [u32; 2], [u32; 2])> {
+fn pixel_tiles(size: [u32; 2], side: u32) -> impl Iterator<Item = CanvasSnapshotTile> {
     (0..size[1]).step_by(side as usize).flat_map(move |y| {
-        (0..size[0]).step_by(side as usize).map(move |x| {
-            (
-                [
-                    origin[0].saturating_add_unsigned(x),
-                    origin[1].saturating_add_unsigned(y),
-                ],
-                [(size[0] - x).min(side), (size[1] - y).min(side)],
-                [x, y],
-            )
-        })
+        (0..size[0])
+            .step_by(side as usize)
+            .map(move |x| CanvasSnapshotTile {
+                size: [(size[0] - x).min(side), (size[1] - y).min(side)],
+                offset: [x, y],
+            })
     })
 }
 
-fn copy_pixel_tile(
-    rgba: &mut [u8],
-    width: u32,
-    pixels: &[u8],
-    tile: CanvasSnapshotTile,
-    margin: u32,
-) {
+fn copy_pixel_tile(rgba: &mut [u8], width: u32, pixels: &[u8], tile: CanvasSnapshotTile) {
     let stride = width as usize * 4;
     let [x, y] = tile.offset;
     let left = x as usize * 4;
-    let inset = margin as usize * 4;
+    let margin = SNAPSHOT_TILE_MARGIN as usize;
+    let inset = margin * 4;
     let row_pixels = tile.size[0] as usize * 4;
     let tile_stride = row_pixels + 2 * inset;
     for (row, bytes) in rgba
         .chunks_exact_mut(stride)
         .skip(y as usize)
-        .zip(pixels.chunks_exact(tile_stride).skip(margin as usize))
+        .zip(pixels.chunks_exact(tile_stride).skip(margin))
         .take(tile.size[1] as usize)
     {
         row[left..left + row_pixels].copy_from_slice(&bytes[inset..inset + row_pixels]);
@@ -319,45 +307,21 @@ fn allocate_readback([width, height]: [u32; 2]) -> Result<Vec<u8>, String> {
     Ok(rgba)
 }
 
-fn read_pixel_tiles(
-    origin: [i32; 2],
-    size: [u32; 2],
-    side: u32,
-    margin: u32,
-    mut read: impl FnMut([i32; 2], [u32; 2]) -> Result<Vec<u8>, String>,
-) -> Result<Vec<u8>, String> {
-    if size.into_iter().all(|edge| edge <= side) {
-        return read(origin, size);
-    }
-    let mut rgba = allocate_readback(size)?;
-    for (origin, tile_size, offset) in pixel_tiles(origin, size, side) {
-        let pixels = read(origin, tile_size)?;
-        let tile = CanvasSnapshotTile {
-            offset,
-            size: tile_size,
-        };
-        copy_pixel_tile(&mut rgba, size[0], &pixels, tile, margin);
-    }
-    Ok(rgba)
-}
-
-#[cfg(any(not(target_arch = "wasm32"), target_os = "unknown"))]
 fn read_snapshot_tiles(
     region: CanvasSnapshotRegion,
     side: u32,
     mut read: impl FnMut(CanvasSnapshotRegion) -> Result<Vec<u8>, String>,
 ) -> Result<Vec<u8>, String> {
     let size = region.output_size();
-    read_pixel_tiles([0, 0], size, side, SNAPSHOT_TILE_MARGIN, |offset, tile| {
-        read(if tile == size {
-            region
-        } else {
-            region.for_tile(CanvasSnapshotTile {
-                offset: offset.map(|value| value as u32),
-                size: tile,
-            })
-        })
-    })
+    if size.into_iter().all(|edge| edge <= side) {
+        return read(region);
+    }
+    let mut rgba = allocate_readback(size)?;
+    for tile in pixel_tiles(size, side) {
+        let pixels = read(region.for_tile(tile))?;
+        copy_pixel_tile(&mut rgba, size[0], &pixels, tile);
+    }
+    Ok(rgba)
 }
 
 fn poll_pixel_readback(pixels: &PixelReadback) -> Result<Option<Vec<u8>>, String> {
@@ -519,13 +483,9 @@ impl TiledCanvasReadback {
             return Poll::Ready(Err("Canvas tile mapping is missing".into()));
         };
         match poll_pixel_readback(&readback)? {
-            Some(pixels) => copy_pixel_tile(
-                &mut self.rgba,
-                self.region.output_size()[0],
-                &pixels,
-                tile,
-                SNAPSHOT_TILE_MARGIN,
-            ),
+            Some(pixels) => {
+                copy_pixel_tile(&mut self.rgba, self.region.output_size()[0], &pixels, tile)
+            }
             None => {
                 self.pending = Some((tile, readback));
                 return Poll::Pending;
@@ -651,8 +611,58 @@ impl CanvasSnapshotRegion {
     }
 }
 
+fn canvas_capture_direction(scene: &Node, drawing: &Node) -> LayoutDirection {
+    fn find(
+        node: &Node,
+        inherited: LayoutDirection,
+        matches: &impl Fn(&Node, LayoutDirection) -> bool,
+    ) -> Option<LayoutDirection> {
+        let direction = node.layout_direction().unwrap_or(inherited);
+        if matches(node, direction) {
+            Some(direction)
+        } else {
+            node.children
+                .iter()
+                .find_map(|child| find(child, direction, matches))
+        }
+    }
+
+    if let Some(direction) = drawing.layout_direction() {
+        return direction;
+    }
+    let fallback = scene.layout_direction().unwrap_or_default();
+    let owner = drawing
+        .mounted_item()
+        .map(|owner| owner.id().raw())
+        .or_else(|| drawing.text("__canvas-viewport-id")?.parse().ok());
+    let exact = |node: &Node, _| {
+        node.shares_storage_with(drawing)
+            || owner.is_some() && node.mounted_item().map(|owner| owner.id().raw()) == owner
+    };
+    if let Some(direction) = find(scene, fallback, &exact) {
+        return direction;
+    }
+    // Before availability is delivered a detached source has no mount ID.
+    // Match its command model only when all matching canvases agree.
+    if owner.is_none()
+        && let Some(model) = drawing.int("__canvas-model")
+    {
+        let from_model = |node: &Node| node.int("__canvas-model") == Some(model);
+        if let Some(direction) = find(scene, fallback, &|node, _| from_model(node))
+            && find(scene, fallback, &|node, other| {
+                from_model(node) && other != direction
+            })
+            .is_none()
+        {
+            return direction;
+        }
+    }
+    fallback
+}
+
 fn inherit_canvas_fonts(scene: &Node, window: &mut Node) {
     for name in [
+        "default-font",
         "default-font-family",
         "default-font-weight",
         "default-font-size",
@@ -906,10 +916,6 @@ impl Renderer {
         size: [u32; 2],
         scale: f32,
     ) -> Result<Snapshot, String> {
-        let canvas = scene.find(id).ok_or("Canvas item was not found")?;
-        if !canvas.properties.contains_key("canvas-content-w") {
-            return Err(format!("item `{id}` is not a Canvas"));
-        }
         let region = CanvasSnapshotRegion {
             origin,
             size,
@@ -917,6 +923,19 @@ impl Renderer {
             content_coordinates: false,
             tile: None,
         };
+        self.snapshot_canvas_region(scene, id, region)
+    }
+
+    fn snapshot_canvas_region(
+        &mut self,
+        scene: &Node,
+        id: &str,
+        region: CanvasSnapshotRegion,
+    ) -> Result<Snapshot, String> {
+        let canvas = scene.find(id).ok_or("Canvas item was not found")?;
+        if !canvas.properties.contains_key("canvas-content-w") {
+            return Err(format!("item `{id}` is not a Canvas"));
+        }
         #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
         {
             self.text.set_window(scene);
@@ -1048,6 +1067,17 @@ impl Renderer {
         } else {
             sources
         };
+        let sources = sources
+            .iter()
+            .map(|source| {
+                let mut resolved = source.clone();
+                resolved.properties.insert(
+                    "layout-direction",
+                    canvas_capture_direction(scene, source).into(),
+                );
+                resolved
+            })
+            .collect::<Vec<_>>();
         let cached_scene = self
             .canvas_texture_scene
             .as_ref()
@@ -1079,11 +1109,12 @@ impl Renderer {
                 prepared_layout: None,
             };
             if isolate_sources {
-                self.prepare_sync_canvas_textures(scene, &layout, frame, canvas, sources)?;
+                self.prepare_sync_canvas_textures(scene, &layout, frame, canvas, &sources)?;
             } else {
                 self.prepare_scene_item_textures(scene, &layout, frame)?;
             }
         }
+        let direction = canvas_capture_direction(scene, canvas);
         let mut canvas = if let Some((viewport, texture)) = raster {
             let ([width, height], rendering) = match resolution {
                 CanvasResolution::DevicePixels(scale) => (
@@ -1106,6 +1137,9 @@ impl Renderer {
             .properties
             .retain(|name, _| !name.starts_with("anchor-"));
         canvas.properties.remove("transform");
+        canvas
+            .properties
+            .insert("layout-direction", direction.into());
         for (name, size) in [("width", width), ("height", height)] {
             canvas
                 .properties
@@ -1251,8 +1285,18 @@ impl Renderer {
             result
         };
         let snapshot = match frozen {
-            Some(frozen) => self.with_frozen_canvas_textures(&frozen.textures, capture),
-            None => self.with_canvas_snapshot_sources(&window, sources, capture),
+            Some(frozen) => {
+                // Window preferences can change while a tiled readback waits
+                // for the GPU. Use the same typography in every tile.
+                let (scale, bold) = self.text.canvas_text_settings();
+                self.set_text_scale(frozen.text_settings.0);
+                self.set_system_bold_text(frozen.text_settings.1);
+                let result = self.with_frozen_canvas_textures(&frozen.textures, capture);
+                self.set_text_scale(scale);
+                self.set_system_bold_text(bold);
+                result
+            }
+            None => self.with_canvas_snapshot_sources(&window, &sources, capture),
         };
         self.canvas_tiles.synchronous = synchronous;
         snapshot
@@ -1269,13 +1313,15 @@ impl Renderer {
         if !TextureData2D::accepts_size(size) {
             return Err("invalid Canvas pixel readback size".into());
         }
-        let side = self
-            .device
-            .limits()
-            .max_texture_dimension_2d
-            .min(PIXEL_READ_TILE_SIDE);
-        let rgba = read_pixel_tiles(origin, size, side, 0, |origin, size| {
-            self.snapshot_canvas(scene, id, origin, size, 1.0)
+        let region = CanvasSnapshotRegion {
+            origin,
+            size,
+            resolution: CanvasResolution::Scale(1.0),
+            content_coordinates: false,
+            tile: None,
+        };
+        let rgba = read_snapshot_tiles(region, snapshot_tile_side(&self.device), |part| {
+            self.snapshot_canvas_region(scene, id, part)
                 .map(|snapshot| snapshot.rgba)
         })?;
         Ok(TextureData2D::from_rgba8(
@@ -1376,7 +1422,13 @@ impl Renderer {
         {
             if let Some(id) = canvas.pending_request() {
                 if CanvasFrameRegistration::needs_drawing(node) {
-                    match self.poll_canvas_transfer(scene, node, id, poll_error) {
+                    match self.poll_canvas_transfer(
+                        scene,
+                        node,
+                        id,
+                        layout.layout_direction_override(),
+                        poll_error,
+                    ) {
                         Poll::Pending => notified = true,
                         Poll::Ready(transfer) => {
                             let result = transfer.unwrap_or_else(|error| {
@@ -1572,6 +1624,13 @@ impl Renderer {
                 }
             }
             drawing.properties.insert("clip", true.into());
+            drawing.properties.insert(
+                "layout-direction",
+                layout
+                    .layout_direction_override()
+                    .unwrap_or_default()
+                    .into(),
+            );
             let textures = renderer.canvas_texture_stamps(content);
             let id = owner.id().raw();
             if let Some(previous) = renderer.canvas_viewports.by_id(id)
@@ -1700,6 +1759,11 @@ impl Renderer {
             replay.properties.remove("background");
         } else {
             *layer = previous.drawing.children.first()?.clone();
+            if let Some(direction) = previous.drawing.layout_direction() {
+                layer
+                    .properties
+                    .insert("layout-direction", direction.into());
+            }
             if let Some(background) = previous.drawing.properties.get("background") {
                 replay.properties.insert("background", background.clone());
             }
@@ -1871,6 +1935,7 @@ impl Renderer {
         scene: &Node,
         node: &Node,
         id: i64,
+        direction: Option<LayoutDirection>,
         poll_error: Option<&str>,
     ) -> Poll<Result<CanvasFrameResult, String>> {
         let Some(owner) = node.mounted_item().filter(|owner| owner.is_live()) else {
@@ -1892,7 +1957,11 @@ impl Renderer {
             return Poll::Ready(Err(error.into()));
         }
         let kind = node.int("canvas-request-kind").unwrap_or_default();
-        let drawing = request_drawing(node)?;
+        let mut drawing = request_drawing(node)?;
+        let direction = direction.unwrap_or_else(|| canvas_capture_direction(scene, node));
+        drawing
+            .properties
+            .insert("layout-direction", direction.into());
         if kind == 9 && drawing.children.is_empty() {
             return Poll::Ready(Ok(CanvasFrameResult::new(id)));
         }
@@ -1918,10 +1987,7 @@ impl Renderer {
         let sources = snapshot_sources(node);
         let transfer = if size.into_iter().any(|edge| edge > side) {
             let rgba = allocate_readback(size)?;
-            let mut tiles = Box::new(
-                pixel_tiles([0, 0], size, side)
-                    .map(|(_, size, offset)| CanvasSnapshotTile { offset, size }),
-            );
+            let mut tiles = Box::new(pixel_tiles(size, side));
             let Some(tile) = tiles.next() else {
                 return Poll::Ready(Err("Canvas readback has no tiles".into()));
             };
@@ -1937,6 +2003,7 @@ impl Renderer {
                     let frozen = FrozenCanvasCapture {
                         textures: renderer.freeze_canvas_item_textures(window),
                         theme: frame.theme,
+                        text_settings: renderer.text.canvas_text_settings(),
                     };
                     let (readback, _) =
                         renderer.begin_snapshot_frame(window, size[0], size[1], None, frame)?;
@@ -2074,8 +2141,9 @@ impl Renderer {
         let sharp_source_over = blend <= 1
             && shadow.is_some()
             && node.length("__canvas-shadow-blur").unwrap_or_default() == 0.0;
-        if (sharp_source_over || blend_mode(blend).is_some() || matches!(blend, 2 | 3 | 6 | 8 | 10))
-            && let Some([fill, stroke]) = split_canvas_path_paints(node)
+        if ((2..23).contains(&blend)
+            || node.properties.contains_key("__canvas-paint-alpha") && blend <= 1)
+            && let Some([fill, stroke]) = split_canvas_paints(node)
         {
             self.paint_canvas_effects(&fill, layout, path, frame, in_layout)?;
             return self.paint_canvas_effects(&stroke, layout, path, frame, in_layout);
@@ -2168,7 +2236,7 @@ impl Renderer {
         let shadow = if sharp_source_over {
             if let Some(tint) = shadow {
                 self.paint_group(content, 1.0, |renderer| {
-                    renderer.paint_canvas_sharp_shadow(
+                    renderer.paint_canvas_blended_shadow(
                         node,
                         layout,
                         path,
@@ -2358,11 +2426,10 @@ impl Renderer {
             } else {
                 composite(blend)
             });
-            let shadow = if let Some(tint) = shadow
-                && node.length("__canvas-shadow-blur").unwrap_or_default() == 0.0
-                && advanced_blend.is_some()
-            {
-                renderer.paint_canvas_sharp_shadow(
+            let shadow = if let Some((tint, blend)) = shadow.zip(advanced_blend) {
+                // The shadow and the foreground each blend against the target.
+                // The foreground must see the destination after the shadow.
+                renderer.paint_canvas_blended_shadow(
                     node,
                     layout,
                     path,
@@ -2370,16 +2437,17 @@ impl Renderer {
                     in_layout,
                     tint,
                     opacity,
-                    advanced_blend,
+                    Some(blend),
                     None,
                 )?;
                 None
             } else {
                 shadow
             };
-            let isolated = advanced_blend.is_some()
-                || node.boolean("__canvas-layer", false)
-                || (blend > 1 && !local_blend && shadow.is_none());
+            // The direct Porter-Duff operators retain the destination
+            // when coverage is zero. Use the same coverage path with or
+            // without a shadow, including at fractional rectangular clips.
+            let isolated = advanced_blend.is_some() || node.boolean("__canvas-layer", false);
             let mut draw_source = |renderer: &mut Self| {
                 let previous_shadow = renderer.canvas_shadow;
                 if let Some(shadow) = shadow {
@@ -2589,7 +2657,7 @@ impl Renderer {
         Ok(true)
     }
 
-    fn paint_canvas_sharp_shadow(
+    fn paint_canvas_blended_shadow(
         &mut self,
         node: &Node,
         layout: &LayoutNode,
@@ -2603,13 +2671,32 @@ impl Renderer {
     ) -> Result<(), String> {
         let [x, y] = ["__canvas-shadow-x", "__canvas-shadow-y"]
             .map(|name| node.length(name).unwrap_or_default());
-        if (x == 0.0 && y == 0.0) || opacity == 0.0 {
+        let blur = node.length("__canvas-shadow-blur").unwrap_or_default();
+        if (blur == 0.0 && x == 0.0 && y == 0.0) || opacity == 0.0 {
             return Ok(());
         }
+        let [a, b, c, d, _, _] = self.canvas.transform().0;
+        let sigma = (blur * 0.5 * a.hypot(b).max(c.hypot(d))).min(512.0);
+        let device_shift = (sigma > 0.0).then(|| {
+            let offset = [a * x + c * y, b * x + d * y];
+            let pixels = offset.map(f32::floor);
+            let remainder = [offset[0] - pixels[0], offset[1] - pixels[1]];
+            (pixels, remainder)
+        });
         let mut draw_at_offset = |renderer: &mut Renderer, source: &Node, alpha| {
             renderer.canvas.save();
             let mut draw = |renderer: &mut Renderer| {
-                renderer.canvas.translate(x, y);
+                if let Some((pixels, _)) = device_shift {
+                    // Whole pixels can move the caster before blurring.
+                    // Resample for the subpixel offset after blurring.
+                    let mut transform = renderer.canvas.transform();
+                    transform.0[4] += pixels[0];
+                    transform.0[5] += pixels[1];
+                    renderer.canvas.reset_transform();
+                    renderer.canvas.set_transform(&transform);
+                } else {
+                    renderer.canvas.translate(x, y);
+                }
                 renderer.canvas.set_global_alpha(alpha);
                 renderer.paint_canvas_shadow_caster(source, layout, path, frame, in_layout)
             };
@@ -2621,7 +2708,8 @@ impl Renderer {
             renderer.canvas.restore();
             result
         };
-        if blend.is_none()
+        if blur == 0.0
+            && blend.is_none()
             && let Some(alpha) = canvas_solid_alpha(node)
         {
             if alpha == 0.0 {
@@ -2631,19 +2719,26 @@ impl Renderer {
         }
 
         let tint = color(tint);
-        let filters = [ImageFilter::ColorMatrix {
+        let mut filters = Vec::with_capacity(3);
+        if let Some((_, [dx, dy])) = device_shift {
+            filters.push(ImageFilter::gaussian_blur(sigma));
+            if dx != 0.0 || dy != 0.0 {
+                filters.push(ImageFilter::Offset { dx, dy });
+            }
+        }
+        filters.push(ImageFilter::ColorMatrix {
             matrix: [
                 0.0, 0.0, 0.0, 0.0, tint.r, 0.0, 0.0, 0.0, 0.0, tint.g, 0.0, 0.0, 0.0, 0.0, tint.b,
                 0.0, 0.0, 0.0, tint.a, 0.0,
             ],
-        }];
+        });
         let mut effects = LayerEffects::new().with_filters(&filters);
         if let Some(blend) = blend {
             effects = effects.with_blend(blend);
         }
         let mut draw = |renderer: &mut Renderer| {
-            // The layer's outer alpha is the command opacity. Its input is
-            // rasterized at the shadow's position, with authored clips.
+            // The layer uses the authored opacity. A blurred caster draws
+            // into the padded layer, so the clip applies after the filter.
             renderer.canvas.set_global_alpha(opacity);
             renderer.with_paint_layer(&effects, |renderer, captured| {
                 if captured {
@@ -2653,7 +2748,7 @@ impl Renderer {
                 }
             })
         };
-        if blend.is_some() {
+        if blend.is_some() && sigma == 0.0 {
             return draw(self);
         }
         let Some(mut ink) = composite::ink_bounds(node, layout) else {
@@ -2661,9 +2756,23 @@ impl Renderer {
         };
         ink.x += x;
         ink.y += y;
+        // Bound filtered stores by the displaced ink and enough margin for
+        // the blur pyramid, even on a large Canvas with no authored clip.
+        let reach = if sigma > 0.0 { 4.0 * sigma + 4.0 } else { 2.0 };
         let target = crate::canvas_transform(&self.canvas)
             .map_rect(ink)
-            .inset(-2.0);
+            .inset(-reach)
+            .intersect(Rect::new(
+                0.0,
+                0.0,
+                self.canvas.width() as f32,
+                self.canvas.height() as f32,
+            ));
+        // A crop or retained tile can miss the entire shadow. An empty
+        // filter store in that case does not require an allocation.
+        if target.width <= 0.0 || target.height <= 0.0 {
+            return Ok(());
+        }
         let bounds = crate::image::canvas_source_bounds(&self.canvas, target);
         self.paint_group(bounds, 1.0, draw)
     }
@@ -2914,7 +3023,11 @@ impl Renderer {
             .min(PIXEL_READ_TILE_SIDE);
         self.canvas
             .global_composite_operation(CompositeOperation::Copy);
-        for (_, [width, height], [x, y]) in pixel_tiles([0, 0], size, side) {
+        for CanvasSnapshotTile {
+            size: [width, height],
+            offset: [x, y],
+        } in pixel_tiles(size, side)
+        {
             let x = start[0] + x;
             let y = start[1] + y;
             let region = ImageRegion {
@@ -3748,6 +3861,7 @@ fn canvas_geometry_paint(node: &Node, tint: xrack_runtime::Color) -> Node {
     for property in [
         "background",
         "border-color",
+        "__canvas-rect-border",
         "color",
         "fill",
         "stroke",
@@ -3795,6 +3909,30 @@ fn canvas_solid_alpha(node: &Node) -> Option<f32> {
         }
         return canvas_solid_alpha(child);
     }
+    if node.boolean("__canvas-text", false) {
+        let (paint, color_name) = if node
+            .length("__canvas-text-outline-width")
+            .is_some_and(|width| width > 0.0)
+        {
+            if node.properties.contains_key("color")
+                || node.properties.contains_key("__canvas-fill-paint")
+            {
+                return None;
+            }
+            ("__canvas-stroke-paint", "__canvas-text-outline")
+        } else {
+            ("__canvas-fill-paint", "color")
+        };
+        let tint = match node.properties.get(paint) {
+            Some(Value::CanvasPaint(spec)) if spec.mode == 8 => match spec.brush {
+                Brush::Solid(tint) => tint,
+                _ => return None,
+            },
+            Some(_) => return None,
+            None => node.color(color_name)?,
+        };
+        return Some(color(tint).a);
+    }
     if node.properties.contains_key("__canvas-fill-paint")
         || node.properties.contains_key("__canvas-stroke-paint")
         || node.properties.contains_key("__canvas-rect-border-path")
@@ -3815,10 +3953,7 @@ fn canvas_solid_alpha(node: &Node) -> Option<f32> {
                 "fill"
             }
         }
-        ItemKind::Rectangle
-            if !node.boolean("__canvas-text", false)
-                && node.length("border-width").unwrap_or_default() == 0.0 =>
-        {
+        ItemKind::Rectangle if node.length("border-width").unwrap_or_default() == 0.0 => {
             "background"
         }
         _ => return None,
@@ -3834,28 +3969,44 @@ fn opaque_canvas_blend(blend: i64) -> (BlendFactor, BlendFactor) {
     }
 }
 
-// A Canvas path has two successive paint operations. An upstream layer
-// would otherwise blend the flattened fill and stroke against the backdrop.
-fn split_canvas_path_paints(node: &Node) -> Option<[Node; 2]> {
-    if node.kind == ItemKind::Path
-        && node.boolean("__canvas-path", false)
-        && (node.properties.contains_key("fill")
+// Fill and stroke are successive paint operations. Each pass blends with
+// the destination left by the preceding pass.
+fn split_canvas_paints(node: &Node) -> Option<[Node; 2]> {
+    let paints = if node.boolean("__canvas-text", false) {
+        Some((
+            "color",
+            "__canvas-text-outline",
+            "__canvas-text-outline-width",
+        ))
+    } else if node.kind == ItemKind::Path && node.boolean("__canvas-path", false) {
+        if node.properties.contains_key("__canvas-rect-border-path") {
+            Some(("fill", "__canvas-rect-border", "__canvas-rect-border-path"))
+        } else {
+            Some(("fill", "stroke", "stroke-width"))
+        }
+    } else if node.kind == ItemKind::Rectangle && node.children.is_empty() {
+        Some(("background", "border-color", "border-width"))
+    } else {
+        None
+    };
+    if let Some((fill_color, stroke_color, stroke_geometry)) = paints
+        && (node.properties.contains_key(fill_color)
             || node.properties.contains_key("__canvas-fill-paint"))
-        && node.length("stroke-width").is_some_and(|width| width > 0.0)
+        && node.properties.contains_key(stroke_geometry)
     {
         let mut fill = node.clone();
-        fill.properties.remove("stroke");
-        fill.properties.remove("stroke-width");
+        fill.properties.remove(stroke_color);
+        fill.properties.remove(stroke_geometry);
         fill.properties.remove("__canvas-stroke-paint");
         let mut stroke = node.clone();
-        stroke.properties.remove("fill");
+        stroke.properties.remove(fill_color);
         stroke.properties.remove("__canvas-fill-paint");
         return Some([fill, stroke]);
     }
     let [child] = node.children.as_slice() else {
         return None;
     };
-    let children = split_canvas_path_paints(child)?;
+    let children = split_canvas_paints(child)?;
     Some(children.map(|child| {
         let mut pass = node.clone();
         pass.children[0] = child;

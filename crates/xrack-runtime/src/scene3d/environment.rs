@@ -4,7 +4,7 @@ use std::{io::Read, sync::Arc};
 use nalgebra::{Matrix3, Vector3};
 
 use crate::{
-    Color, Node, RecordList, Value, VecModel,
+    Color, MountedItemId, Node, RecordList, Value, VecModel,
     scene3d::hierarchy::{
         MAX_NODES, SceneGeometry, SceneModel, SceneNodeAttachment, SceneTransform,
     },
@@ -279,6 +279,36 @@ impl ReflectionSource {
     }
 }
 
+/// Stable cache identity within a viewport's reflection captures.
+#[doc(hidden)]
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct ReflectionProbeId(ProbeIdentity);
+
+impl ReflectionProbeId {
+    #[doc(hidden)]
+    pub fn record(index: usize) -> Self {
+        Self(ProbeIdentity::Record(index))
+    }
+}
+
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+enum ProbeIdentity {
+    Record(usize),
+    Spatial(Arc<SpatialProbeIdentity>),
+}
+
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+struct SpatialProbeIdentity {
+    owner: SpatialProbeOwner,
+    namespace: Arc<str>,
+}
+
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+enum SpatialProbeOwner {
+    Item(MountedItemId),
+    Path(Arc<str>),
+}
+
 /// An authored HDR reflection source and its influence box.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReflectionProbe {
@@ -296,6 +326,7 @@ pub struct ReflectionProbe {
     parent: Option<Arc<SceneNodeAttachment>>,
     placement: Option<SceneTransform>,
     index: usize,
+    spatial_id: Option<Arc<SpatialProbeIdentity>>,
 }
 
 impl ReflectionProbe {
@@ -340,6 +371,7 @@ impl ReflectionProbe {
             parent: None,
             placement: None,
             index: 0,
+            spatial_id: None,
         })
     }
 
@@ -354,10 +386,35 @@ impl ReflectionProbe {
         self.parent.is_some()
     }
 
-    #[doc(hidden)]
-    pub(super) fn with_spatial_index(mut self, index: usize) -> Self {
-        self.index = index;
+    pub(super) fn with_spatial_owner(mut self, owner: Option<MountedItemId>, path: &str) -> Self {
+        self.spatial_id = Some(Arc::new(SpatialProbeIdentity {
+            owner: owner.map_or_else(
+                || SpatialProbeOwner::Path(path.into()),
+                SpatialProbeOwner::Item,
+            ),
+            namespace: Arc::default(),
+        }));
         self
+    }
+
+    pub(super) fn in_namespace(mut self, namespace: &Arc<str>) -> Self {
+        if let Some(id) = &mut self.spatial_id {
+            let id = Arc::make_mut(id);
+            id.namespace = if id.namespace.is_empty() {
+                namespace.clone()
+            } else {
+                format!("{namespace}/{}", id.namespace).into()
+            };
+        }
+        self
+    }
+
+    #[doc(hidden)]
+    pub fn capture_id(&self) -> ReflectionProbeId {
+        self.spatial_id.clone().map_or_else(
+            || ReflectionProbeId::record(self.index),
+            |id| ReflectionProbeId(ProbeIdentity::Spatial(id)),
+        )
     }
 
     pub fn index(&self) -> usize {
@@ -368,11 +425,12 @@ impl ReflectionProbe {
         &self,
         model: Option<&SceneModel>,
         selection: Option<&SceneGeometry>,
+        offset: u16,
     ) -> Option<Self> {
         let Some(parent) = &self.parent else {
             return Some(self.clone());
         };
-        let placement = parent.transform_for_view(model, selection)?;
+        let placement = parent.transform_for_view(model, selection, offset)?;
         let position = placement.origin + placement.linear * Vector3::from(self.position);
         if !position.iter().all(|value| value.is_finite()) {
             return None;
@@ -427,6 +485,7 @@ impl ReflectionProbe {
     #[doc(hidden)]
     pub fn same_influence(&self, other: &Self) -> bool {
         self.index == other.index
+            && self.spatial_id == other.spatial_id
             && self.position == other.position
             && self.min == other.min
             && self.max == other.max
@@ -517,9 +576,61 @@ pub fn reflections_for_view(
     probes
         .iter()
         .filter(|probe| probe.layers & layers != 0)
-        .filter_map(|probe| probe.placed(model, selection))
+        .filter_map(|probe| probe.placed(model, selection, 0))
         .take(MAX_REFLECTION_PROBES)
         .collect()
+}
+
+/// Select view records first, then resolve declared probes in their owning scene parts.
+#[doc(hidden)]
+pub fn viewport_reflections(
+    node: &Node,
+    model: Option<&SceneModel>,
+    selection: Option<&SceneGeometry>,
+    layers: u64,
+    include_live: bool,
+) -> Option<Arc<[ReflectionProbe]>> {
+    let visible_source = |probe: &ReflectionProbe| {
+        probe.layers & layers != 0
+            && (include_live || !matches!(probe.source, ReflectionSource::Scene(_)))
+    };
+    let records = match node.properties.get("reflection-probes") {
+        Some(Value::SceneReflections(probes)) if include_live => {
+            Some(reflections_for_view(probes, model, selection, layers))
+        }
+        Some(Value::SceneReflections(probes)) => Some(
+            probes
+                .iter()
+                .filter(|probe| visible_source(probe))
+                .filter_map(|probe| probe.placed(model, selection, 0))
+                .take(MAX_REFLECTION_PROBES)
+                .collect::<Arc<[_]>>(),
+        ),
+        _ => None,
+    };
+    let Some(model) = model.filter(|model| model.has_spatial_reflections()) else {
+        return records.filter(|probes| !probes.is_empty());
+    };
+    if records
+        .as_ref()
+        .is_some_and(|probes| probes.len() >= MAX_REFLECTION_PROBES)
+    {
+        return records.filter(|probes| !probes.is_empty());
+    }
+    let mut probes = records
+        .as_deref()
+        .map_or_else(Vec::new, <[ReflectionProbe]>::to_vec);
+    model.visit_spatial_reflections(0, &mut |part, offset, declared| {
+        let remaining = MAX_REFLECTION_PROBES - probes.len();
+        probes.extend(
+            declared
+                .iter()
+                .filter(|probe| visible_source(probe))
+                .filter_map(|probe| probe.placed(Some(part), selection, offset))
+                .take(remaining),
+        );
+    });
+    (!probes.is_empty()).then(|| probes.into())
 }
 
 #[doc(hidden)]

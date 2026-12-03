@@ -177,6 +177,42 @@ fn viewport_model_filter_completes_property_and_local_model_references() {
 }
 
 #[test]
+fn viewport_model_filter_completes_declarative_scene_paths() {
+    let source = r#"
+        component Demo inherits Window {
+            SceneView3D {
+                shields := Node3D { cover := Model3D {} }
+                card := Item2D {}
+                render-models: Selection { exclude: ["shields/co|"], recursive: true };
+            }
+            SceneView3D { shields := Node3D { unrelated := Model3D {} } }
+        }
+    "#;
+    let items = complete_at(source);
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(items[0]["label"], "shields/cover");
+    let reference = source.replace("/co|", "/co|ver");
+    assert_eq!(
+        request_at("textDocument/definition", URI, &reference, None),
+        location_at(
+            URI,
+            &reference
+                .replace("/co|ver", "/cover")
+                .replace("cover :=", "|cover :="),
+            "cover"
+        )
+    );
+    let card = complete_at(&source.replace("shields/co|", "ca|"));
+    assert!(card.iter().any(|item| item["label"] == "card"), "{card:?}");
+    let conditional = source.replace("exclude: [", "exclude: root.hidden ? [] : [");
+    let items = complete_at(&conditional);
+    assert!(
+        items.iter().any(|item| item["label"] == "shields/cover"),
+        "{items:?}"
+    );
+}
+
+#[test]
 fn capture_attachment_blends_complete_attachment_names_and_factors() {
     for (field, expected) in [
         (r#"attachment: "base-co|""#, "base-color-metalness"),
@@ -1545,7 +1581,7 @@ fn canvas_drawing_and_region_methods_complete_from_the_standard_module() {
         .uri(&root.join("app.xr"))
         .unwrap();
     let workspace = completion::Workspace::new(&uri, std::iter::empty()).unwrap();
-    let source = r#"import { Canvas, Canvas2D, CanvasBlend, CanvasHatch, CanvasFontStyle, CanvasRenderStrategy as RenderMode } from "canvas.xr";
+    let source = r#"import { Canvas, Canvas2D, CanvasBlend, CanvasHatch, CanvasFontStyle, CanvasShape, CanvasRenderStrategy as RenderMode } from "canvas.xr";
         component App inherits Window {
             drawing := Canvas {}
             callback exercise();
@@ -1655,6 +1691,7 @@ fn canvas_drawing_and_region_methods_complete_from_the_standard_module() {
         ("drawing.snapshot-sourc|", "snapshot-source"),
         ("CanvasBlend::Cl|", "Clear"),
         ("CanvasBlend::Destinatio|", "Destination"),
+        ("CanvasShape::StrokeTe|", "StrokeText"),
         ("Canvas2D.stroke-pa|", "stroke-path"),
         ("drawing.begin-pa|", "begin-path"),
         ("drawing.arc-t|", "arc-to"),
@@ -2447,6 +2484,149 @@ fn model_blend_completes_modes_and_checks_scene_fields() {
 }
 
 #[test]
+fn model3d_attachment_completes_selectors_from_the_enclosing_asset() {
+    let unrelated = complete_at("component Rig inherits SceneView3D { Node3D { par| } }");
+    assert!(!unrelated.iter().any(|item| item["label"] == "parent-node"));
+    let root = workspace_fixture("model3d-attachments");
+    let workspace = completion::Workspace::new(&fixture_uri("app.xr"), std::iter::empty()).unwrap();
+    let uri = workspace.uri(&root.join("app.xr")).unwrap();
+    let workspace = completion::Workspace::new(&uri, std::iter::empty()).unwrap();
+    for (path, node) in [("panel.gltf", "Hinge"), ("other.gltf", "Hidden")] {
+        let gltf = json!({
+            "asset": {"version": "2.0"},
+            "scenes": [{"nodes": [0]}],
+            "nodes": [{"name": node}],
+        });
+        std::fs::write(root.join(path), gltf.to_string()).unwrap();
+    }
+    let template = r#"component Rig inherits SceneView3D {
+        loader := MeshLoader3D { source: "panel.gltf"; }
+        previous := Model3D { mesh: @mesh-url("other.gltf"); }
+        panel := Model3D {
+            mesh-asset <- loader.asset;
+            CHILD { SELECTOR }
+        }
+    }"#;
+    for kind in [
+        "Node3D",
+        "Model3D",
+        "Item2D",
+        "Camera3D",
+        "Light3D",
+        "ReflectionProbe3D",
+        "ParticleSystem3D",
+    ] {
+        let source = template.replace("CHILD", kind);
+        let properties = source.replace("SELECTOR", "par|");
+        assert!(
+            complete_at(&properties)
+                .iter()
+                .any(|item| item["label"] == "parent-node"),
+            "{kind}"
+        );
+        for binding in [r#"parent-node: "Hi|";"#, r#"parent-node <- "Hi|";"#] {
+            let marked = source.replace("SELECTOR", binding);
+            let marker = marked.find('|').unwrap();
+            let text = marked.replace('|', "");
+            let (line, column) = analysis::Source::new(&text).coordinates(marker);
+            let items = completion::complete(&text, line, column, Some(&workspace));
+            assert!(
+                items
+                    .iter()
+                    .any(|item| item["textEdit"]["newText"] == "Hinge")
+                    && !items.iter().any(|item| item["label"] == "Hidden"),
+                "{kind} {binding}: {items:?}",
+            );
+        }
+    }
+}
+
+#[test]
+fn completes_model3d_deformation_properties_and_asset_selectors() {
+    let properties = complete_at("component App inherits SceneView3D { Model3D { | } }");
+    for name in [
+        "animation-layers",
+        "animation-node-overrides",
+        "skin-joints",
+    ] {
+        assert!(
+            properties.iter().any(|item| item["label"] == name),
+            "{name}"
+        );
+    }
+    let root = workspace_fixture("model3d-deformation");
+    let workspace = completion::Workspace::new(&fixture_uri("app.xr"), std::iter::empty()).unwrap();
+    let uri = workspace.uri(&root.join("app.xr")).unwrap();
+    let workspace = completion::Workspace::new(&uri, std::iter::empty()).unwrap();
+    std::fs::write(
+        root.join("rig.gltf"),
+        br#"{"asset":{"version":"2.0"},"scenes":[{"nodes":[0]}],"nodes":[{"name":"Hinge"}],"animations":[{"name":"Bend"}]}"#,
+    )
+    .unwrap();
+    for (binding, expected) in [
+        (r#"animation-layers <- [Layer { clip: "Be|" }];"#, "Bend"),
+        (
+            r#"animation-layers: [Layer { root-node: "Hi|" }];"#,
+            "Hinge",
+        ),
+        (r#"animation-layers: [Layer { mode: "ad|" }];"#, "additive"),
+        (
+            r#"animation-node-overrides <- [Pose { node: "Hi|" }];"#,
+            "Hinge",
+        ),
+    ] {
+        let source = format!(
+            r#"component App inherits SceneView3D {{
+                property <string> asset: @mesh-url("rig.gltf");
+                Model3D {{ mesh <- root.asset; {binding} }}
+            }}"#,
+        );
+        let marker = source.find('|').unwrap();
+        let source = source.replace('|', "");
+        let (line, column) = analysis::Source::new(&source).coordinates(marker);
+        let items = completion::complete(&source, line, column, Some(&workspace));
+        assert!(
+            items
+                .iter()
+                .any(|item| item["textEdit"]["newText"] == expected),
+            "{binding}: {items:?}",
+        );
+    }
+}
+
+#[test]
+fn declared_skin_joint_completes_and_jumps_within_its_own_viewport() {
+    let source = r#"struct Joint { node: string }
+    component Rig inherits SceneView3D {
+        rig := Node3D {
+            hinge := Node3D {}
+            ribbon := Model3D { skin-joints <- [Joint { node: "rig/hi|" }]; }
+        }
+    }
+    component Other inherits SceneView3D {
+        rig := Node3D { hidden := Node3D {} }
+    }"#;
+    let items = complete_at(source);
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(items[0]["textEdit"]["newText"], "rig/hinge");
+    assert_eq!(
+        request_at(
+            "textDocument/definition",
+            URI,
+            &source.replace("rig/hi|", "rig/hi|nge"),
+            None,
+        ),
+        location_at(
+            URI,
+            &source
+                .replace("rig/hi|", "rig/hinge")
+                .replace("hinge :=", "|hinge :="),
+            "hinge",
+        ),
+    );
+}
+
+#[test]
 fn authored_skin_joint_names_complete_and_jump_to_unique_rows() {
     let source = r#"struct Joint { node: string }
     struct Actor { id: string, skin-joints: [Joint] }
@@ -2472,6 +2652,743 @@ fn authored_skin_joint_names_complete_and_jump_to_unique_rows() {
             None
         ),
         location_at(URI, &definition, "hinge"),
+    );
+}
+
+#[test]
+fn node_scene_model_bindings_offer_typed_completions() {
+    for kind in ["Node3D", "Model3D"] {
+        let fragment = format!("component Rig inherits SceneView3D {{ {kind} {{ scene-mo| }} }}");
+        let items = complete_at(&fragment);
+        assert!(
+            items
+                .iter()
+                .any(|item| item["label"] == "scene-model" && item["detail"] == "scenemodel3d"),
+            "{fragment}: {items:?}"
+        );
+    }
+    let source = r#"
+        component Cargo inherits SceneView3D { Model3D { mesh: "primitive:box"; } }
+        export component App inherits Window {
+            tray := Loader3D { Cargo {} }
+            SceneView3D {
+                Node3D { scene-model <- tray.scene-model; }
+                Model3D { scene-model <- tray.scene-model; }
+            }
+        }
+    "#;
+    let valid = analysis::analyze(URI, source, None).diagnostics;
+    assert!(valid.values().flatten().next().is_none(), "{valid:?}");
+    let invalid = source.replace("scene-model <- tray.scene-model", "scene-model: true");
+    let issues = analysis::analyze(URI, &invalid, None).diagnostics;
+    assert!(
+        issues.values().flatten().any(|issue| {
+            issue["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("scenemodel3d"))
+        }),
+        "{issues:?}"
+    );
+}
+
+#[test]
+fn scene_attach_signatures_accept_live_child_scenes() {
+    let prefix = "component App inherits Window { property <scenemodel3d> scene: Scene3D.";
+    assert!(
+        complete_at(&(prefix.to_owned() + "atta|"))
+            .iter()
+            .any(|item| item["label"] == "attach")
+    );
+    let call = prefix.to_owned() + "attach(";
+    let help = completion::signature_help(&call, (0, call.len()), None);
+    assert_eq!(
+        help["signatures"][0]["label"],
+        "Scene3D.attach(scene: scenemodel3d, parent: string, child: scenemodel3d, key: string, active?: bool) -> scenemodel3d"
+    );
+
+    let source = r#"
+        component Payload inherits SceneView3D { Model3D { mesh: "primitive:box"; } }
+        export component App inherits Window {
+            cargo := Loader3D { Payload {} }
+            anchors := SceneView3D { rack := Node3D { socket := Node3D {} } }
+            out property <scenemodel3d> scene <- Scene3D.attach(
+                anchors.prepared-model(), "rack/socket", cargo.scene-model, "cargo", true);
+        }
+    "#;
+    let valid = analysis::analyze(URI, source, None).diagnostics;
+    assert!(valid.values().flatten().next().is_none(), "{valid:?}");
+    let invalid = source.replace("cargo.scene-model", "false");
+    assert!(
+        analysis::analyze(URI, &invalid, None)
+            .diagnostics
+            .values()
+            .flatten()
+            .any(|issue| {
+                issue["message"]
+                    .as_str()
+                    .is_some_and(|message| message.contains("scenemodel3d"))
+            })
+    );
+}
+
+#[test]
+fn model3d_render_controls_offer_typed_completions_and_diagnostics() {
+    let fields = complete_at("component Room inherits SceneView3D { Model3D { | } }");
+    for (name, ty) in [
+        ("depth-bias", "float"),
+        ("motion-vector-enabled", "bool"),
+        ("motion-vector-scale", "float"),
+    ] {
+        assert!(
+            fields
+                .iter()
+                .any(|item| item["label"] == name && item["detail"] == ty),
+            "{name}"
+        );
+    }
+    let source = r#"
+        export component Room inherits Window {
+            SceneView3D { Model3D {
+                mesh: "primitive:box";
+                depth-bias: -0.5;
+                motion-vector-enabled: true;
+                motion-vector-scale: 0.25;
+            } }
+        }
+    "#;
+    let diagnostics = analysis::analyze(URI, source, None).diagnostics;
+    assert!(
+        diagnostics.values().flatten().next().is_none(),
+        "{diagnostics:?}"
+    );
+    let invalid = source.replace("motion-vector-scale: 0.25", "motion-vector-scale: false");
+    let diagnostics = analysis::analyze(URI, &invalid, None).diagnostics;
+    assert!(
+        diagnostics.values().flatten().any(|issue| {
+            issue["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("float"))
+        }),
+        "{diagnostics:?}"
+    );
+}
+
+#[test]
+fn collision_debug_completes_and_named_shapes_expose_size_literals() {
+    let fields = complete_at("component Room inherits SceneView3D { collision-deb| }");
+    assert!(
+        fields
+            .iter()
+            .any(|item| item["label"] == "collision-debug" && item["detail"] == "bool")
+    );
+    let source = r#"
+    export component Demo inherits Window {
+        property <vector3d> proxy-size: Vector3D.new(0.5, 2, 1);
+        view := SceneView3D {
+            collision-debug: true;
+            barrier := Model3D {
+                proxy := CollisionShape3D { size: Vector3D.new(0.5, 2, 1); }
+            }
+        }
+    }"#;
+    let valid = analysis::analyze(URI, source, None).diagnostics;
+    assert!(valid.values().flatten().next().is_none(), "{valid:?}");
+    let bad = source.replace("collision-debug: true", "collision-debug: 1");
+    let invalid = analysis::analyze(URI, &bad, None).diagnostics;
+    assert!(invalid.values().flatten().any(|issue| {
+        issue["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("bool"))
+    }));
+    let selection = completion::scene_object_source(source, "Demo", Some("view"), "barrier/proxy")
+        .expect("named collision shape");
+    let fields = selection["fields"].as_array().expect("shape size fields");
+    assert_eq!(fields.len(), 3);
+    for (field, (name, value)) in
+        fields
+            .iter()
+            .zip([("size-x", 0.5), ("size-y", 2.0), ("size-z", 1.0)])
+    {
+        assert_eq!(field["name"], name);
+        assert_eq!(field["value"], value);
+    }
+    let offset = source.find("proxy :=").expect("collider declaration");
+    let before = &source[..offset];
+    let line = before.lines().count();
+    let column = before
+        .rsplit('\n')
+        .next()
+        .expect("declaration prefix")
+        .chars()
+        .count()
+        + 1;
+    let at_definition = completion::scene_object_source_at(source, line, column, "barrier/proxy")
+        .expect("mounted collider definition");
+    assert_eq!(at_definition["fields"], selection["fields"]);
+    assert!(
+        completion::scene_object_source_at(source, line, column + 1, "barrier/proxy").is_none()
+    );
+    let bound = source.replace("size: Vector3D.new(0.5, 2, 1);", "size <- root.proxy-size;");
+    let selection = completion::scene_object_source(&bound, "Demo", Some("view"), "barrier/proxy")
+        .expect("bound collision shape");
+    assert_eq!(selection["fields"], serde_json::json!([]));
+    assert_eq!(selection["bindings"], serde_json::json!(["size"]));
+}
+
+#[test]
+fn spatial_colliders_complete_in_nodes_and_expose_prepared_scene_queries() {
+    for kind in ["Node3D", "Model3D"] {
+        let source = format!("component Room inherits SceneView3D {{ {kind} {{ Collis| }} }}");
+        let fields = complete_at(&source);
+        assert!(
+            fields
+                .iter()
+                .any(|item| item["label"] == "CollisionShape3D"),
+            "{fields:?}"
+        );
+        let settings = complete_at(&source.replace("Collis|", "coll|"));
+        assert!(
+            settings
+                .iter()
+                .any(|item| item["label"] == "collidable" && item["detail"] == "bool")
+        );
+    }
+    let options = complete_at(
+        r#"component Room inherits SceneView3D {
+        wall := Model3D { CollisionShape3D { shape: "sp|here"; } }
+    }"#,
+    );
+    assert!(options.iter().any(|item| item["label"] == "sphere"));
+    let prefix = "component App inherits Window { view := SceneView3D {} property <scenemodel3d> scene: view.";
+    let methods = complete_at(&(prefix.to_owned() + "prepa|"));
+    assert!(methods.iter().any(|item| item["label"] == "prepared-model"));
+    let call = prefix.to_owned() + "prepared-model(";
+    let help = completion::signature_help(&call, (0, call.len()), None);
+    assert_eq!(
+        help["signatures"][0]["label"],
+        "prepared-model() -> scenemodel3d"
+    );
+
+    let source = r#"
+        export component App inherits Window {
+            view := SceneView3D {
+                Node3D { trigger: true; CollisionShape3D { shape: "sphere"; } }
+                Model3D { collidable: true; CollisionShape3D {} }
+            }
+            out property <scenemodel3d> scene <- view.prepared-model();
+        }
+    "#;
+    let diagnostics = analysis::analyze(URI, source, None).diagnostics;
+    assert!(
+        diagnostics.values().flatten().next().is_none(),
+        "{diagnostics:?}"
+    );
+    let invalid = source.replace("Model3D { collidable: true;", "Camera3D {");
+    let diagnostics = analysis::analyze(URI, &invalid, None).diagnostics;
+    assert!(
+        diagnostics.values().flatten().any(|issue| {
+            issue["message"].as_str().is_some_and(|message| {
+                message.contains("CollisionShape3D") && message.contains("parent")
+            })
+        }),
+        "{diagnostics:?}"
+    );
+}
+
+#[test]
+fn declared_lightmaps_complete_typed_fields_and_bake_values() {
+    let fields = complete_at("component Room inherits SceneView3D { Model3D { | } }");
+    for (name, ty) in [
+        ("lightmap", "image"),
+        ("lightmap-mode", "string"),
+        ("bake-role", "string"),
+        ("lightmap-size", "int"),
+        ("lightmap-texels-per-unit", "float"),
+        ("lightmap-u", "float"),
+        ("lightmap-v", "float"),
+        ("lightmap-width", "float"),
+        ("lightmap-height", "float"),
+        ("lightmap-intensity", "float"),
+    ] {
+        assert!(
+            fields
+                .iter()
+                .any(|item| item["label"] == name && item["detail"] == ty),
+            "{name}"
+        );
+    }
+    for (part, value) in [
+        (r#"lightmap-mode: "mi|xed";"#, "mixed"),
+        (r#"bake-role: "rece|iver";"#, "receiver"),
+        (r#"bake-role: "con|tributor";"#, "contributor"),
+    ] {
+        let items = complete_at(&format!(
+            "component Room inherits SceneView3D {{ Model3D {{ {part} }} }}"
+        ));
+        assert!(items.iter().any(|item| item["label"] == value), "{items:?}");
+    }
+    let source = r#"
+        export component Room inherits Window {
+            property <image> atlas;
+            SceneView3D { Model3D {
+                bake-role: "receiver"; lightmap-size: 24;
+                lightmap <- root.atlas; lightmap-mode: "mixed"; lightmap-width: 0.25;
+            } }
+        }
+    "#;
+    assert!(
+        analysis::analyze(URI, source, None)
+            .diagnostics
+            .values()
+            .flatten()
+            .next()
+            .is_none()
+    );
+    let invalid = source.replace("lightmap-size: 24", "lightmap-size: true");
+    let diagnostics = analysis::analyze(URI, &invalid, None).diagnostics;
+    assert!(
+        diagnostics.values().flatten().any(|issue| {
+            issue["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("int"))
+        }),
+        "{diagnostics:?}"
+    );
+}
+
+#[test]
+fn declared_random_instances_complete_settings_and_check_count() {
+    let props = complete_at("component Rig inherits SceneView3D { Model3D { random-inst| } }");
+    assert!(
+        props.iter().any(|item| item["label"] == "random-instances"),
+        "{props:?}"
+    );
+    let source = r#"
+        struct Scatter { count: int, color-model: string, grid-spacing: vector3d }
+        export component Rig inherits Window {
+            SceneView3D { Model3D { mesh: "primitive:box"; random-instances: Scatter {
+                count: 4, color-model: "hsv", grid-spacing: Vector3D.new(1, 0, 0),
+            }; } }
+        }
+    "#;
+    let results = analysis::analyze(URI, source, None);
+    assert!(
+        results.diagnostics.values().flatten().next().is_none(),
+        "{:?}",
+        results.diagnostics
+    );
+    let modes = complete_at(&source.replace(r#""hsv""#, r#""h|sv""#));
+    for mode in ["hsv", "hsl"] {
+        assert!(modes.iter().any(|item| item["label"] == mode), "{modes:?}");
+    }
+    let fields = complete_at(&source.replace("grid-spacing: Vector3D.new(1, 0, 0)", "grid-sp|"));
+    assert!(
+        fields
+            .iter()
+            .any(|item| item["label"] == "grid-spacing" && item["detail"] == "vector3d")
+    );
+    let invalid = source
+        .replace("count: int", "count: bool")
+        .replace("count: 4", "count: true");
+    assert!(
+        analysis::analyze(URI, &invalid, None)
+            .diagnostics
+            .values()
+            .flatten()
+            .any(|item| {
+                item["message"].as_str().is_some_and(|message| {
+                    message.contains("random-instances")
+                        && message.contains("`count`")
+                        && message.contains("int")
+                })
+            })
+    );
+}
+
+#[test]
+fn declared_instances_complete_prototypes_and_coordinate_roots() {
+    let prototype = r#"component Rig inherits SceneView3D {
+        rack := Node3D {
+            prototype := Model3D { mesh: "primitive:box"; instance-template: true; }
+            proxy := Model3D { mesh: "primitive:sphere"; instance-of: "rack/prototype"; }
+        }
+        copy := Model3D { instance-of: "rack/pro|"; }
+    }"#;
+    let root = r#"component Rig inherits SceneView3D {
+        rack := Node3D { anchor := Node3D {} }
+        copy := Model3D { instance-root <- "rack/an|"; }
+    }"#;
+    for (source, partial, full, name) in [
+        (prototype, "rack/pro|", "rack/prototype", "prototype"),
+        (root, "rack/an|", "rack/anchor", "anchor"),
+    ] {
+        let values = complete_at(source);
+        assert_eq!(values.len(), 1, "{source}: {values:?}");
+        assert_eq!(values[0]["textEdit"]["newText"], full);
+        let reference =
+            source.replace(partial, &format!("{partial}{}", &full[partial.len() - 1..]));
+        let id = source
+            .replace(partial, full)
+            .replace(&format!("{name} :="), &format!("|{name} :="));
+        assert_eq!(
+            request_at("textDocument/definition", URI, &reference, None),
+            location_at(URI, &id, name),
+        );
+    }
+    let props = complete_at("component Rig inherits SceneView3D { Model3D { | } }");
+    for (label, ty) in [
+        ("instance-template", "bool"),
+        ("instance-shadow-bounds-min", "vector3d"),
+        ("instancing-lod-factor", "float"),
+    ] {
+        assert!(
+            props
+                .iter()
+                .any(|item| item["label"] == label && item["detail"] == ty),
+            "{label}"
+        );
+    }
+    assert!(props.iter().any(|item| item["label"] == "instance-data"));
+}
+
+#[test]
+fn declared_lod_references_complete_scoped_cameras_and_primary_models() {
+    let camera = r#"component Rig inherits SceneView3D {
+        rig := Node3D { eye := Camera3D {} }
+        detail := Node3D { lod-camera <- "rig/ey|"; lod-switch: true; }
+    }"#;
+    let model = r#"component Rig inherits SceneView3D {
+        rig := Node3D {
+            trim := Model3D { mesh: "primitive:box"; }
+            trim-far := Model3D { lod-of: "rig/trim"; lod-max-size: 32px; }
+        }
+        replacement := Model3D { lod-of: "rig/tr|"; }
+    }"#;
+    for (source, partial, full, declaration) in [
+        (camera, "rig/ey|", "rig/eye", "eye"),
+        (model, "rig/tr|", "rig/trim", "trim"),
+    ] {
+        let items = complete_at(source);
+        assert_eq!(items.len(), 1, "{source}: {items:?}");
+        assert_eq!(items[0]["textEdit"]["newText"], full);
+        let reference =
+            source.replace(partial, &format!("{partial}{}", &full[partial.len() - 1..]));
+        let target = source
+            .replace(partial, full)
+            .replace(&format!("{declaration} :="), &format!("|{declaration} :="));
+        assert_eq!(
+            request_at("textDocument/definition", URI, &reference, None),
+            location_at(URI, &target, declaration),
+        );
+    }
+    for (kind, property, ty) in [
+        ("Node3D", "lod-switch", "bool"),
+        ("Model3D", "lod-max-size", "length"),
+        ("Camera3D", "camera-lod-bias", "float"),
+    ] {
+        let source = format!("component Rig inherits SceneView3D {{ {kind} {{ | }} }}");
+        let items = complete_at(&source);
+        assert!(
+            items
+                .iter()
+                .any(|item| item["label"] == property && item["detail"] == ty),
+            "{items:?}"
+        );
+    }
+}
+
+#[test]
+fn direct_model3d_completes_variants_camera_nodes_and_light_nodes() {
+    let root = workspace_fixture("model3d-imported-overrides");
+    let workspace = completion::Workspace::new(&fixture_uri("app.xr"), std::iter::empty()).unwrap();
+    let uri = workspace.uri(&root.join("app.xr")).unwrap();
+    let workspace = completion::Workspace::new(&uri, std::iter::empty()).unwrap();
+    std::fs::write(
+        root.join("rig.gltf"),
+        br#"{
+            "asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0,1]}],
+            "nodes":[
+                {"name":"RigLens","camera":0},
+                {"name":"RigLamp","extensions":{"KHR_lights_punctual":{"light":0}}}
+            ],
+            "cameras":[{"type":"perspective","perspective":{"yfov":0.8,"znear":0.1}}],
+            "extensions":{
+                "KHR_lights_punctual":{"lights":[{"type":"point"}]},
+                "KHR_materials_variants":{"variants":[{"name":"Copper"}]}
+            }
+        }"#,
+    )
+    .unwrap();
+    for (mesh_binding, member, expected) in [
+        (
+            r#"mesh: @mesh-url("rig.gltf");"#,
+            r#"material-variant <- "Cop|";"#,
+            "Copper",
+        ),
+        (
+            "mesh-asset <- provider.asset;",
+            r#"imported-camera-overrides <- [Edit { node: "Rig|" }];"#,
+            "RigLens",
+        ),
+        (
+            r#"mesh: @mesh-url("rig.gltf");"#,
+            r#"imported-light-overrides: [Edit { node: "Rig|" }];"#,
+            "RigLamp",
+        ),
+    ] {
+        let source = format!(
+            r#"component App inherits Window {{
+                provider := MeshLoader3D {{ source: "rig.gltf"; }}
+                SceneView3D {{ Model3D {{ {mesh_binding} {member} }} }}
+            }}"#,
+        );
+        let marker = source.find('|').unwrap();
+        let text = source.replace('|', "");
+        let (line, column) = analysis::Source::new(&text).coordinates(marker);
+        let items = completion::complete(&text, line, column, Some(&workspace));
+        assert_eq!(items.len(), 1, "{member}: {items:?}");
+        assert_eq!(items[0]["textEdit"]["newText"], expected);
+    }
+    let choices = complete_at("component App inherits SceneView3D { Model3D { | } }");
+    for key in [
+        "material-variant",
+        "imported-camera-overrides",
+        "imported-light-overrides",
+    ] {
+        assert!(choices.iter().any(|item| item["label"] == key), "{key}");
+    }
+}
+
+#[test]
+fn declared_fog_volume_completes_component_and_volume_settings() {
+    let items = complete_at("component Rig inherits SceneView3D { FogVol| }");
+    assert!(
+        items.iter().any(|item| item["label"] == "FogVolume3D"),
+        "{items:?}"
+    );
+    for source in [
+        r#"component Rig inherits SceneView3D { FogVolume3D { fog-shape: "sp|here"; } }"#,
+        r#"component Fog inherits FogVolume3D { fog-shape <- "sp|"#,
+    ] {
+        let items = complete_at(source);
+        assert!(
+            items
+                .iter()
+                .any(|item| item["textEdit"]["newText"] == "sphere"),
+            "{source}: {items:?}"
+        );
+    }
+    let items = complete_at("component Rig inherits SceneView3D { FogVolume3D { | } }");
+    for (name, ty) in [
+        ("size", "vector3d"),
+        ("density", "float"),
+        ("fog-height-enabled", "bool"),
+        ("fog-noise-offset", "vector3d"),
+    ] {
+        let exists = items
+            .iter()
+            .any(|item| item["label"] == name && item["detail"] == ty);
+        assert!(exists, "{name}: {items:?}");
+    }
+    assert!(!items.iter().any(|item| item["label"] == "parent-node"));
+    let attached =
+        complete_at("component Rig inherits SceneView3D { Model3D { FogVolume3D { par| } } }");
+    assert!(attached.iter().any(|item| item["label"] == "parent-node"));
+}
+
+#[test]
+fn reflection_probe3d_completes_capture_settings_on_direct_nodes() {
+    for (source, expected) in [
+        (
+            r#"component Rig inherits SceneView3D {
+            ReflectionProbe3D { refresh-mode: "first-f|rame"; }
+        }"#,
+            "first-frame",
+        ),
+        (
+            r#"component Rig inherits SceneView3D { ReflectionProbe3D { time-slicing <- "indi|"#,
+            "individual-faces",
+        ),
+        (
+            r#"component Probe inherits ReflectionProbe3D { time-slicing: "all-|"; }"#,
+            "all-faces-at-once",
+        ),
+    ] {
+        let items = complete_at(source);
+        assert!(
+            items
+                .iter()
+                .any(|item| item["textEdit"]["newText"] == expected),
+            "{items:?}"
+        );
+    }
+    let properties =
+        complete_at("component Rig inherits SceneView3D { ReflectionProbe3D { capture-| } }");
+    assert!(
+        properties
+            .iter()
+            .any(|item| item["label"] == "capture-revision" && item["detail"] == "int")
+    );
+}
+
+#[test]
+fn light3d_completes_lighting_settings_and_scoped_paths() {
+    for (member, expected) in [
+        (r#"kind: "sp|";"#, "spot"),
+        (r#"shadow-filter <- "pcf1|";"#, "pcf16"),
+        (r#"shadow-map-precision: "in|";"#, "inherit"),
+        (r#"bake-mode: "ind|"#, "indirect"),
+    ] {
+        let source = format!("component Scene inherits SceneView3D {{ Light3D {{ {member} }} }}");
+        let items = complete_at(&source);
+        assert!(
+            items.iter().any(|item| item["label"] == expected),
+            "{source}: {items:?}"
+        );
+    }
+    let properties = complete_at("component Scene inherits SceneView3D { Light3D { | } }");
+    for (property, ty) in [
+        ("scope", "string"),
+        ("shadow-strength", "float"),
+        ("shadow-map-size", "int"),
+        ("shadow-lock-texels", "bool"),
+        ("shadow-split-3", "float"),
+        ("bake-mode", "string"),
+    ] {
+        assert!(
+            properties
+                .iter()
+                .any(|item| item["label"] == property && item["detail"] == ty),
+            "{property}"
+        );
+    }
+    let source = r#"component Scene inherits Window {
+        SceneView3D {
+            rig := Node3D { ground := Model3D {} }
+            Light3D { scope <- "rig/gr|"; }
+        }
+        SceneView3D { rig := Node3D { group := Node3D {} } }
+    }"#;
+    let items = complete_at(source);
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(items[0]["textEdit"]["newText"], "rig/ground");
+    assert_eq!(
+        request_at(
+            "textDocument/definition",
+            URI,
+            &source.replace("gr|", "gr|ound"),
+            None
+        ),
+        location_at(
+            URI,
+            &source
+                .replace("gr|", "ground")
+                .replace("ground :=", "|ground :="),
+            "ground"
+        ),
+    );
+}
+
+#[test]
+fn camera3d_lenses_complete_properties_and_string_values() {
+    for (source, expected) in [
+        (
+            r#"component App inherits SceneView3D { Camera3D { camera-kind: "fr|ustum"; } }"#,
+            "frustum",
+        ),
+        (
+            r#"component App inherits SceneView3D { Camera3D { camera-fov-axis <- "hor|"#,
+            "horizontal",
+        ),
+        (
+            r#"component Lens inherits Camera3D { camera-clip-space: "open|"; }"#,
+            "opengl",
+        ),
+    ] {
+        let items = complete_at(source);
+        assert!(
+            items
+                .iter()
+                .any(|item| item["textEdit"]["newText"] == expected),
+            "{source}: {items:?}"
+        );
+    }
+    let properties = complete_at("component App inherits SceneView3D { Camera3D { | } }");
+    for (property, ty) in [
+        ("camera-kind", "string"),
+        ("camera-reverse-depth", "bool"),
+        ("orthographic-width", "float"),
+        ("camera-clip-normal", "vector3d"),
+    ] {
+        assert!(
+            properties
+                .iter()
+                .any(|item| item["label"] == property && item["detail"] == ty),
+            "{property}"
+        );
+    }
+    assert!(
+        properties
+            .iter()
+            .any(|item| item["label"] == "camera-projection")
+    );
+    let unrelated = r#"component App inherits Window { property <string> camera-kind: "fr|"; }"#;
+    assert!(complete_at(unrelated).is_empty());
+}
+
+#[test]
+fn declared_look_at_resolves_paths_only_in_the_local_spatial_tree() {
+    let source = r#"export component Demo inherits Window {
+        SceneView3D {
+            eye := Camera3D {
+                look-at <- "|";
+                inside := Node3D {}
+            }
+            rig := Model3D { beacon := Node3D {} }
+            dup := Node3D { front := Node3D {} }
+            dup := Node3D {}
+        }
+        SceneView3D { another := Node3D {} }
+    }"#;
+    let items = complete_at(source);
+    assert_eq!(
+        items
+            .iter()
+            .filter_map(|item| item["label"].as_str())
+            .collect::<Vec<_>>(),
+        ["rig", "rig/beacon"],
+    );
+    assert_eq!(
+        request_at(
+            "textDocument/definition",
+            URI,
+            &source.replace("\"|\"", "\"rig/bea|con\""),
+            None
+        ),
+        location_at(
+            URI,
+            &source
+                .replace("\"|\"", "\"rig/beacon\"")
+                .replace("beacon :=", "|beacon :="),
+            "beacon"
+        ),
+    );
+    let incomplete = "component A inherits SceneView3D { rig := Node3D {} Light3D { look-at: \"ri|";
+    assert!(
+        complete_at(incomplete)
+            .iter()
+            .any(|item| item["label"] == "rig")
+    );
+    let properties = complete_at("component A inherits SceneView3D { Camera3D { look| } }");
+    assert!(
+        properties
+            .iter()
+            .any(|item| item["label"] == "look-at" && item["detail"] == "string")
+    );
+    assert!(
+        properties
+            .iter()
+            .any(|item| item["label"] == "look-at-up" && item["detail"] == "vector3d")
     );
 }
 
@@ -4661,6 +5578,17 @@ fn content_slot_and_control_parts_offer_contextual_completion() {
             .as_str()
             .unwrap()
             .contains("only once")
+    );
+}
+
+#[test]
+fn canvas_path_transform_signature_exposes_continuation() {
+    let source = "component App inherits Window { property <string> path: PathGeometry.transform(\" L 2 3\", Transform2D.identity(), ";
+    let help = completion::signature_help(source, (0, source.len()), None);
+    assert_eq!(help["activeParameter"], 2);
+    assert_eq!(
+        help["signatures"][0]["label"],
+        "PathGeometry.transform(path: string, transform: transform2d, continuation?: bool) -> string"
     );
 }
 
@@ -11210,6 +12138,47 @@ fn prepared_scene_uses_a_builtin_type_and_typed_prepare_signature() {
 }
 
 #[test]
+fn instance_table_windows_complete_and_check_signature() {
+    let prefix = "component App inherits Window { property <instancetable3d> table: Scene3D.";
+    let items = complete_at(&(prefix.to_owned() + "slice-inst|"));
+    assert!(
+        items
+            .iter()
+            .any(|item| item["label"] == "slice-instance-table")
+    );
+    let call = prefix.to_owned() + "slice-instance-table(";
+    let help = completion::signature_help(&call, (0, call.len()), None);
+    assert_eq!(
+        help["signatures"][0]["label"],
+        "Scene3D.slice-instance-table(table: instancetable3d, start: int, count: int) -> instancetable3d"
+    );
+    let source = r#"
+        export component App inherits Window {
+            property <instancetable3d> pool;
+            out property <instancetable3d> window <- Scene3D.slice-instance-table(root.pool, 2, -1);
+        }
+    "#;
+    assert!(
+        analysis::analyze(URI, source, None)
+            .diagnostics
+            .values()
+            .flatten()
+            .next()
+            .is_none()
+    );
+    let invalid = source.replace("root.pool, 2", "root.pool, false");
+    let diagnostics = analysis::analyze(URI, &invalid, None).diagnostics;
+    assert!(
+        diagnostics.values().flatten().any(|issue| {
+            issue["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("int"))
+        }),
+        "{diagnostics:?}"
+    );
+}
+
+#[test]
 fn authored_instance_table_signature_and_schema_diagnostics() {
     let prefix = "component App inherits Window { property <instancetable3d> table: Scene3D.";
     let items = complete_at(&(prefix.to_owned() + "instance-ta|"));
@@ -14334,6 +15303,69 @@ fn spatial_nodes_complete_children_and_typed_properties() {
 }
 
 #[test]
+fn item2d_billboard_completes_properties_and_values() {
+    let items = complete_at("component App inherits SceneView3D { Item2D { | } }");
+    for (name, ty) in [("billboard-mode", "string"), ("panel-origin", "point2d")] {
+        assert!(
+            items
+                .iter()
+                .any(|item| item["label"] == name && item["detail"] == ty),
+            "{name}: {items:?}"
+        );
+    }
+    for (source, value) in [
+        (
+            r#"component App inherits SceneView3D { Item2D { billboard-mode: "scre|en-aligned"; } }"#,
+            "screen-aligned",
+        ),
+        (
+            r#"component App inherits SceneView3D { Item2D { billboard-mode <- "upr|"#,
+            "upright",
+        ),
+    ] {
+        let items = complete_at(source);
+        assert!(
+            items
+                .iter()
+                .any(|item| item["textEdit"]["newText"] == value),
+            "{items:?}"
+        );
+    }
+    let source = r#"component App inherits SceneView3D {
+        Item2D {
+            billboard-mode: "upright";
+            panel-origin: Point2D.new(20px, 10px);
+        }
+    }"#;
+    assert!(analysis::analyze(URI, source, None).diagnostics.is_empty());
+}
+
+#[test]
+fn mounted_spatial_controls_keep_scene_and_widget_completion() {
+    for (body, label, detail) in [
+        ("ControlPanel|", "ControlPanel", ""),
+        ("Node3D { scene-| }", "scene-model", "scenemodel3d"),
+        ("Item2D { units-| }", "units-per-pixel", "float"),
+        ("Item2D { Button { click| } }", "clicked", ""),
+    ] {
+        let source = if label == "ControlPanel" {
+            format!(
+                "component ControlPanel inherits SceneView3D {{ Item2D {{}} }} component Demo inherits Window {{ Loader3D {{ {body} }} }}"
+            )
+        } else {
+            format!("component ControlPanel inherits SceneView3D {{ {body} }}")
+        };
+        let items = complete_at(&source);
+        assert!(
+            items.iter().any(|item| {
+                item["label"] == label && (detail.is_empty() || item["detail"] == detail)
+            }),
+            "{source}: {items:?}"
+        );
+    }
+}
+
+#[test]
 fn spatial_source_targets_nested_literal_transform_components() {
     let source = r#"
       component Demo inherits Window {
@@ -14500,4 +15532,167 @@ fn spatial_physics_completes_parented_items_and_typed_bindings() {
     assert!(!items.iter().any(|item| item["label"] == "another-view"));
     let items = complete_at("component App inherits Window { Coll| }");
     assert!(!items.iter().any(|item| item["label"] == "CollisionShape3D"));
+}
+
+#[test]
+fn loader3d_accepts_and_completes_a_scene_view_component() {
+    let source = r#"
+        component Mechanism inherits SceneView3D {
+            RigidBody3D { CollisionShape3D {} }
+        }
+        export component App inherits Window {
+            mechanism := Loader3D { Mechanism {} }
+            SceneView3D { model <- mechanism.scene-model; }
+        }
+    "#;
+    let report = analysis::analyze(URI, source, None);
+    assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+
+    let partial = source.replace("Mechanism {}", "Mec|");
+    let items = complete_at(&partial);
+    assert!(items.iter().any(|item| item["label"] == "Mechanism"));
+}
+
+#[test]
+fn spatial_particle_members_complete_properties_and_local_follow_targets() {
+    for (body, label, detail) in [
+        ("ParticleSys|", "ParticleSystem3D", ""),
+        (
+            "ParticleSystem3D { ParticleEmit| }",
+            "ParticleEmitter3D",
+            "",
+        ),
+        (
+            "ParticleSystem3D { ParticleAff| }",
+            "ParticleAffector3D",
+            "",
+        ),
+        ("ParticleSystem3D { ti| }", "time", "float"),
+        (
+            "ParticleSystem3D { ParticleEmitter3D { velocity-sp| } }",
+            "velocity-spread",
+            "vector3d",
+        ),
+        (
+            r#"ParticleSystem3D { ParticleAffector3D { affector-kind: "grav|" } }"#,
+            "gravity",
+            "",
+        ),
+    ] {
+        let source = format!("component App inherits Window {{ SceneView3D {{ {body} }} }}");
+        let items = complete_at(&source);
+        assert!(
+            items
+                .iter()
+                .any(|item| item["label"] == label
+                    && (detail.is_empty() || item["detail"] == detail)),
+            "{body}: {items:?}"
+        );
+    }
+    let source = r#"
+       component Demo inherits Window {
+           SceneView3D {
+               ParticleSystem3D {
+                   plasma := ParticleEmitter3D { rate: 8; }
+                   trail := ParticleEmitter3D { follow-emitter <- "pla|sma"; }
+               }
+               ParticleSystem3D { plasma-other := ParticleEmitter3D { rate: 8; } }
+           }
+       }
+    "#;
+    let items = complete_at(source);
+    assert!(items.iter().any(|item| item["label"] == "plasma"));
+    assert!(!items.iter().any(|item| item["label"] == "plasma-other"));
+    let destination = location_at(
+        URI,
+        &source.replace('|', "").replace("plasma :=", "|plasma :="),
+        "plasma",
+    );
+    let definition = request_at("textDocument/definition", URI, source, None);
+    assert_eq!(definition, destination);
+}
+
+#[test]
+fn character_controls_and_kinematic_targets_complete_with_spatial_types() {
+    for (body, label, ty) in [
+        ("CharacterCon|", "CharacterController3D", ""),
+        ("CharacterController3D { move| }", "movement", "vector3d"),
+        (
+            "CharacterController3D { segment-| }",
+            "segment-height",
+            "float",
+        ),
+        (
+            "CharacterController3D { mid-air-| }",
+            "mid-air-control",
+            "bool",
+        ),
+        ("RigidBody3D { target-pos| }", "target-position", "point3d"),
+        (
+            "RigidBody3D { target-orien| }",
+            "target-orientation",
+            "quaternion3d",
+        ),
+    ] {
+        let source = format!("component App inherits Window {{ SceneView3D {{ {body} }} }}");
+        let items = complete_at(&source);
+        assert!(
+            items
+                .iter()
+                .any(|item| item["label"] == label && (ty.is_empty() || item["detail"] == ty)),
+            "{body}: {items:?}"
+        );
+    }
+    let invalid = "export component App inherits Window { CharacterController3D {} }";
+    let report = analysis::analyze(URI, invalid, None);
+    assert!(
+        report.diagnostics[URI][0]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("3D nodes require")
+                || message.contains("direct SceneView3D"))
+    );
+}
+
+#[test]
+fn physics_transition_handlers_complete_with_a_body_handle() {
+    for (body, label, detail) in [
+        ("Trig|", "Trigger3D", ""),
+        ("Trigger3D { Collis| }", "CollisionShape3D", ""),
+        (
+            "gate := Trigger3D { trigger-ent| }",
+            "trigger-entered",
+            "trigger-entered(body: int)",
+        ),
+        (
+            "pad := RigidBody3D { contact-ex| }",
+            "contact-exited",
+            "contact-exited(body: int)",
+        ),
+    ] {
+        let source = format!("component App inherits Window {{ SceneView3D {{ {body} }} }}");
+        let items = complete_at(&source);
+        assert!(
+            items
+                .iter()
+                .any(|item| item["label"] == label
+                    && (detail.is_empty() || item["detail"] == detail)),
+            "{body}: {items:?}"
+        );
+    }
+    let source = r#"
+      export component App inherits Window {
+          out property <int> seen: 0;
+          SceneView3D {
+              gate := Trigger3D {
+                  CollisionShape3D {}
+                  trigger-entered(body) => { root.seen = body; }
+                  trigger-exited(body) => { root.seen = 0; }
+              }
+          }
+      }
+    "#;
+    let report = analysis::analyze(URI, source, None);
+    assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+    let wrong = source.replace("trigger-entered(body)", "contact-entered(body)");
+    assert!(!analysis::analyze(URI, &wrong, None).diagnostics.is_empty());
 }

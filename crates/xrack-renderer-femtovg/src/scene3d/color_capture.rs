@@ -204,7 +204,7 @@ pub(super) struct CaptureInput {
     pub color_format: wgpu::TextureFormat,
     pub mipmaps: bool,
     pub material_data_formats: DataFormats,
-    pub cubes: Vec<((usize, u64), u64)>,
+    pub cubes: Vec<(super::reflection_capture::ProbeKey, u64)>,
     pub dependencies: Vec<(CaptureRead, u64)>,
     pub composition: CaptureInputs,
     pub subpasses: Arc<[CaptureSubpass]>,
@@ -1357,7 +1357,7 @@ fn combine_capture_stages(
 ) -> Vec<CaptureStage> {
     if !ordered.iter().any(|stage| stage.target.combine_attachments)
         || node.boolean("environment-skybox", false)
-        || matches!(node.properties.get("fog-volumes"), Some(Value::SceneFogVolumes(volumes)) if !volumes.is_empty())
+        || xrack_runtime::scene3d::has_viewport_fog_volumes(node)
     {
         return ordered;
     }

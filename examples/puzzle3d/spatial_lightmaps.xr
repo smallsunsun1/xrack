@@ -1,0 +1,108 @@
+component LightmapRig inherits SceneView3D {
+    in property <bool> baked: true;
+    in property <bool> swap-tiles: false;
+    in property <float> gain: 2.6;
+    in property <string> mode: "diffuse";
+    in property <float> fill-strength: 0;
+    property <image> baked-atlas: @image-url("models/lightmap-atlas.png");
+    property <image> empty-atlas;
+    property <image> atlas <- root.baked ? root.baked-atlas : root.empty-atlas;
+
+    camera: "eye";
+    scene-background: #172638;
+    scene-tone-map: none;
+    ambient-intensity: 0.28;
+    eye := Camera3D { position: Point3D.new(0, 0, 5); orthographic-height: 2.8; }
+    key := Light3D {
+        kind: "directional"; bake-mode: "all"; intensity: 1.2;
+        color: #ffe4c4;
+    }
+    fill := Light3D {
+        kind: "directional"; bake-mode: "disabled"; intensity <- root.fill-strength;
+        color: #badbff;
+    }
+    panels := Node3D {
+        left := Model3D {
+            mesh: @mesh-url("models/lightmap-receiver.gltf");
+            position: Point3D.new(-1.22, 0, 0);
+            scale: Vector3D.new(1.9, 1.9, 1);
+            bake-role: "receiver";
+            lightmap-size: 16;
+            lightmap <- root.atlas;
+            lightmap-intensity <- root.gain;
+            lightmap-mode <- root.mode;
+            lightmap-u <- root.swap-tiles ? 0.5 : 0.0;
+            lightmap-width: 0.5;
+        }
+        right := Model3D {
+            mesh: @mesh-url("models/lightmap-receiver.gltf");
+            position: Point3D.new(1.22, 0, 0);
+            scale: Vector3D.new(1.9, 1.9, 1);
+            bake-role: "receiver";
+            lightmap-texels-per-unit: 12;
+            lightmap <- root.atlas;
+            lightmap-intensity <- root.gain;
+            lightmap-mode <- root.mode;
+            lightmap-u <- root.swap-tiles ? 0.0 : 0.5;
+            lightmap-width: 0.5;
+        }
+    }
+    reflector := Model3D {
+        mesh: @mesh-url("models/lightmap-receiver.gltf");
+        position: Point3D.new(-6, 0, 0);
+        bake-role: "contributor";
+    }
+    moving := Model3D {
+        mesh: @mesh-url("models/lightmap-receiver.gltf");
+        position: Point3D.new(6, 0, 0);
+        bake-role: "excluded";
+    }
+}
+
+export component SpatialLightmapsDemo inherits Window {
+    title: "XRack · Declared lightmaps";
+    width: 398px; height: 244px;
+    background: #182434;
+    in-out property <bool> baked: true;
+    in-out property <bool> swap-tiles: false;
+    in-out property <bool> use-mounted: false;
+    in-out property <float> gain: 2.6;
+    in-out property <string> mode: "diffuse";
+    in-out property <float> fill-strength: 0;
+
+    direct := LightmapRig {
+        width: 398px; height: 196px;
+        visible <- !root.use-mounted;
+        baked <- root.baked; swap-tiles <- root.swap-tiles;
+        gain <- root.gain; mode <- root.mode; fill-strength <- root.fill-strength;
+    }
+    rig := Loader3D {
+        active <- root.use-mounted;
+        LightmapRig {
+            baked <- root.baked; swap-tiles <- root.swap-tiles;
+            gain <- root.gain; mode <- root.mode; fill-strength <- root.fill-strength;
+        }
+    }
+    mounted := SceneView3D {
+        visible <- root.use-mounted;
+        width: 398px; height: 196px;
+        model <- rig.scene-model;
+        camera: "eye";
+        scene-background: #172638; scene-tone-map: none; ambient-intensity: 0.28;
+    }
+    bake-switch := Button {
+        x: 10px; y: 204px; width: 115px; height: 30px;
+        text <- root.baked ? "Use live light" : "Use baked atlas";
+        clicked => { root.baked = !root.baked; }
+    }
+    atlas-switch := Button {
+        x: 140px; y: 204px; width: 118px; height: 30px;
+        text: "Swap atlas tiles";
+        clicked => { root.swap-tiles = !root.swap-tiles; }
+    }
+    mount-switch := Button {
+        x: 273px; y: 204px; width: 115px; height: 30px;
+        text <- root.use-mounted ? "Use direct rig" : "Load rig";
+        clicked => { root.use-mounted = !root.use-mounted; }
+    }
+}

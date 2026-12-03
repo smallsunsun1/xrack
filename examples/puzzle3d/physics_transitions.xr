@@ -1,0 +1,123 @@
+component Portal inherits SceneView3D {
+    in property <color> tint: #69cee1;
+    callback transition(string, int);
+
+    gate := Trigger3D {
+        CollisionShape3D { size: Vector3D.new(0.36, 1.0, 0.72); }
+        marker := Model3D {
+            mesh: "primitive:box";
+            scale: Vector3D.new(0.36, 1.0, 0.72);
+            color <- root.tint;
+            opacity: 0.37;
+        }
+        trigger-entered(body) => { root.transition("E", body); }
+        trigger-exited(body) => { root.transition("X", body); }
+    }
+}
+
+export component PhysicsTransitionsDemo inherits Window {
+    title: "XRack · Physics transitions";
+    width: 456px; height: 302px;
+    in-out property <bool> left-active: true;
+    in-out property <bool> unload-on-enter: false;
+    out property <string> trace: "";
+    out property <int> last-payload: 0;
+    out property <string> contacts: "";
+    out property <int> last-touch: 0;
+    out property <physicsworld3d> world <- Physics3D.new(Vector3D.new(0, 0, 0), 0.01);
+
+    left := Loader3D {
+        active <- root.left-active;
+        asynchronous: false;
+        position: Point3D.new(-0.6, 0, 0);
+        Portal {
+            transition(phase, body) => {
+                root.trace = root.trace + "L" + phase;
+                root.last-payload = body;
+                if root.unload-on-enter && phase == "E" {
+                    root.left-active = false;
+                }
+            }
+        }
+    }
+    right := Loader3D {
+        asynchronous: false;
+        position: Point3D.new(0.8, 0, 0);
+        Portal {
+            tint: #c38cff;
+            transition(phase, body) => {
+                root.trace = root.trace + "R" + phase;
+                root.last-payload = body;
+            }
+        }
+    }
+    view := SceneView3D {
+        width: 456px; height: 231px;
+        physics-world <- root.world;
+        model <- Scene3D.combine(left.scene-model, right.scene-model);
+        camera-yaw: 12; camera-pitch: 22; camera-distance: 7;
+        scene-background: #192735;
+        ambient-intensity: 0.85;
+
+        payload := RigidBody3D {
+            position: Point3D.new(-1.6, 0, 0);
+            CollisionShape3D { shape: "sphere"; size: Vector3D.new(0.22, 0.22, 0.22); }
+            Model3D {
+                mesh: "primitive:sphere"; scale: Vector3D.new(0.11, 0.11, 0.11);
+                color: #ffbc68;
+            }
+        }
+
+        pad := RigidBody3D {
+            body-kind: "fixed";
+            position: Point3D.new(2.25, -0.6, 1);
+            CollisionShape3D { size: Vector3D.new(0.7, 0.25, 0.8); }
+            Model3D {
+                mesh: "primitive:box"; scale: Vector3D.new(0.7, 0.25, 0.8);
+                color: #678396;
+            }
+            contact-entered(body) => { root.contacts = root.contacts + "E"; root.last-touch = body; }
+            contact-exited(body) => { root.contacts = root.contacts + "X"; root.last-touch = body; }
+        }
+        weight := RigidBody3D {
+            position: Point3D.new(2.25, 0.5, 1);
+            CollisionShape3D { shape: "sphere"; size: Vector3D.new(0.28, 0.28, 0.28); }
+            Model3D {
+                mesh: "primitive:sphere"; scale: Vector3D.new(0.14, 0.14, 0.14);
+                color: #ffffff;
+            }
+        }
+    }
+
+    report := Text {
+        x: 12px; y: 235px; color: #eaf6fd;
+        text <- "Sensor " + root.trace + "  ·  Contact " + root.contacts;
+    }
+    send-payload := Button {
+        x: 12px; y: 266px; width: 136px; height: 28px;
+        text: "Send through portals";
+        clicked => {
+            let body = Physics3D.body-by-id(root.world, "payload");
+            root.trace = "";
+            Physics3D.reset-body(root.world, body, Point3D.new(-1.6, 0, 0), Vector3D.new(0, 0, 0));
+            Physics3D.set-linear-velocity(root.world, body, Vector3D.new(8, 0, 0));
+            Physics3D.advance(root.world, 0.2, 20);
+            Physics3D.advance(root.world, 0.2, 20);
+        }
+    }
+    drop-weight := Button {
+        x: 160px; y: 266px; width: 132px; height: 28px;
+        text: "Drop weight";
+        clicked => {
+            let body = Physics3D.body-by-id(root.world, "weight");
+            Physics3D.reset-body(root.world, body, Point3D.new(2.25, 0.5, 1), Vector3D.new(0, 0, 0));
+            Physics3D.set-linear-velocity(root.world, body, Vector3D.new(0, -3, 0));
+            Physics3D.advance(root.world, 0.42, 42);
+        }
+    }
+    toggle := Button {
+        x: 304px; y: 266px; width: 140px; height: 28px;
+        text <- root.left-active ? "Unload left portal" : "Load left portal";
+        clicked => { root.left-active = !root.left-active; }
+    }
+}

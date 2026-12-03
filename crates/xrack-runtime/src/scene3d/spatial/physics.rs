@@ -5,20 +5,32 @@ use std::{
 };
 
 use nalgebra::{Quaternion, UnitQuaternion};
+use rapier3d::prelude::Pose;
 
 use crate::{ItemKind, MountedItemId, Node, Point3D, SceneFeature, Value, Vector3D};
 
 use super::super::{
     MeshAsset, SceneModel,
-    physics::{PhysicsBodySpec, PhysicsJointSpec, PhysicsShapeSpec, PhysicsWorld3D},
+    physics::{
+        BodyControl, CharacterControl, PhysicsBodyBindings, PhysicsBodySpec, PhysicsJointSpec,
+        PhysicsShapeSpec, PhysicsWorld3D, SpatialPhysicsLease, TransitionListener,
+    },
 };
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct SpatialPhysicsPlan {
     world: PhysicsWorld3D,
     owner: MountedItemId,
-    source: Arc<SceneModel>,
+    pub(super) source: Arc<SceneModel>,
+    declarations: PhysicsDeclarations,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PhysicsDeclarations {
+    source_item: Option<MountedItemId>,
     bodies: Vec<PhysicsBodySpec>,
+    controls: BTreeMap<String, BodyControl>,
+    listeners: BTreeMap<String, TransitionListener>,
     joints: Vec<PhysicsJointSpec>,
     meshes: BTreeMap<String, MeshAsset>,
 }
@@ -27,7 +39,7 @@ fn named(child: &Node) -> Option<&str> {
     child.text("__xr-spatial-name")
 }
 
-pub(super) fn scoped_id(owner: MountedItemId, name: &str) -> String {
+pub(in crate::scene3d) fn scoped_id(owner: MountedItemId, name: &str) -> String {
     format!("{}\0{name}", owner.raw())
 }
 
@@ -45,32 +57,54 @@ fn vector(node: &Node, field: &str, default: Vector3D) -> Vector3D {
     }
 }
 
-fn angles(node: &Node) -> [f64; 3] {
-    let Some(Value::Quaternion3D(value)) = node.properties.get("orientation") else {
-        return [0.0; 3];
+fn orientation(node: &Node, property: &str) -> Option<Vector3D> {
+    let Some(Value::Quaternion3D(value)) = node.properties.get(property) else {
+        return None;
     };
     let [x, y, z, w] = value.components();
     let rotation = UnitQuaternion::from_quaternion(Quaternion::new(w, x, y, z));
     let (pitch, yaw, roll) = rotation.euler_angles();
-    [yaw.to_degrees(), pitch.to_degrees(), roll.to_degrees()]
+    Some(Vector3D::new(
+        yaw.to_degrees(),
+        pitch.to_degrees(),
+        roll.to_degrees(),
+    ))
 }
 
-impl SpatialPhysicsPlan {
+fn character_control(node: &Node) -> CharacterControl {
+    CharacterControl {
+        radius: node.number("radius").unwrap_or(0.3),
+        segment_height: node.number("segment-height").unwrap_or(0.8),
+        movement: vector(node, "movement", Vector3D::default()),
+        gravity: match node.properties.get("gravity") {
+            Some(Value::Vector3D(gravity)) => Some(*gravity),
+            _ => None,
+        },
+        mid_air_control: node.boolean("mid-air-control", true),
+        step_height: node.number("step-height"),
+        snap_distance: node.number("snap-distance"),
+        max_slope: node.number("max-slope"),
+        push_mass: node.number("push-mass").unwrap_or(1.0),
+        report_hits: node.boolean("report-hits", false),
+    }
+}
+
+impl PhysicsDeclarations {
     pub(super) fn collect(
         view: &Node,
-        owner: MountedItemId,
-        world: PhysicsWorld3D,
-        source: Arc<SceneModel>,
         imported: &impl Fn(&str) -> Option<MeshAsset>,
-    ) -> Option<Rc<Self>> {
+    ) -> Option<Arc<Self>> {
         let mut meshes = BTreeMap::new();
         let mut bodies = Vec::new();
+        let mut controls = BTreeMap::new();
+        let mut listeners = BTreeMap::new();
         let mut names = BTreeSet::new();
-        for body in view
-            .children
-            .iter()
-            .filter(|node| node.kind == ItemKind::RigidBody3D)
-        {
+        for body in view.children.iter().filter(|node| {
+            matches!(
+                node.kind,
+                ItemKind::RigidBody3D | ItemKind::CharacterController3D | ItemKind::Trigger3D
+            )
+        }) {
             let Some(name) = named(body) else { continue };
             let shapes: Vec<_> = body
                 .children
@@ -88,21 +122,56 @@ impl SpatialPhysicsPlan {
                         shape: shape.text("shape").unwrap_or("box").to_owned(),
                         position: position(shape, "position"),
                         size: vector(shape, "size", Vector3D::new(1.0, 1.0, 1.0)),
-                        angles: angles(shape),
+                        angles: {
+                            let rotation = orientation(shape, "orientation").unwrap_or_default();
+                            [rotation.x, rotation.y, rotation.z]
+                        },
                         mesh: mesh.to_owned(),
                     }
                 })
                 .collect();
-            if shapes.is_empty() {
+            let character = body.kind == ItemKind::CharacterController3D;
+            if !character && shapes.is_empty() {
                 continue;
             }
+            let kind = if character {
+                controls.insert(
+                    name.to_owned(),
+                    BodyControl::Character(character_control(body)),
+                );
+                "character"
+            } else if body.kind == ItemKind::Trigger3D {
+                "trigger"
+            } else {
+                body.text("body-kind").unwrap_or("dynamic")
+            };
             names.insert(name);
-            let [yaw, pitch, roll] = angles(body);
+            if let Some(listener) = body.physics_transition_listener() {
+                listeners.insert(name.to_owned(), listener);
+            }
+            let initial = position(body, "position");
+            let rotation = orientation(body, "orientation").unwrap_or_default();
+            if kind == "kinematic" {
+                let target = match body.properties.get("target-position") {
+                    Some(Value::Point3D(target)) => Some(*target),
+                    _ => None,
+                };
+                let target_rotation = orientation(body, "target-orientation");
+                if target.is_some() || target_rotation.is_some() {
+                    controls.insert(
+                        name.to_owned(),
+                        BodyControl::Kinematic {
+                            position: target.unwrap_or(initial),
+                            orientation: target_rotation.unwrap_or(rotation),
+                        },
+                    );
+                }
+            }
             bodies.push(PhysicsBodySpec {
-                id: scoped_id(owner, name),
-                kind: body.text("body-kind").unwrap_or("dynamic").to_owned(),
-                position: position(body, "position"),
-                rotation: Vector3D::new(yaw, pitch, roll),
+                id: name.to_owned(),
+                kind: kind.to_owned(),
+                position: initial,
+                rotation,
                 shapes,
                 mass: body.number("mass").unwrap_or(1.0),
                 friction: body.number("friction").unwrap_or(0.5),
@@ -125,10 +194,10 @@ impl SpatialPhysicsPlan {
                     return None;
                 }
                 Some(PhysicsJointSpec {
-                    id: scoped_id(owner, name),
+                    id: name.to_owned(),
                     kind: joint.text("joint-kind").unwrap_or("fixed").to_owned(),
-                    first: scoped_id(owner, first),
-                    second: scoped_id(owner, second),
+                    first: first.to_owned(),
+                    second: second.to_owned(),
                     first_anchor: position(joint, "first-anchor"),
                     second_anchor: position(joint, "second-anchor"),
                     first_rotation: vector(joint, "first-rotation", Vector3D::default()),
@@ -138,21 +207,82 @@ impl SpatialPhysicsPlan {
                 })
             })
             .collect();
-        Some(Rc::new(Self {
-            world,
-            owner,
-            source,
+        Some(Arc::new(Self {
+            source_item: view.mounted_item().map(crate::MountedItem::id),
             bodies,
+            controls,
+            listeners,
             joints,
             meshes,
         }))
     }
 
-    fn reconcile(&self) -> Option<bool> {
-        self.world
-            .sync_spatial(self.owner, &self.bodies, &self.joints, |key| {
-                self.meshes.get(key).cloned()
-            })
+    pub(in crate::scene3d) fn source_item(&self) -> Option<MountedItemId> {
+        self.source_item
+    }
+
+    pub(in crate::scene3d) fn scoped(&self, owner: MountedItemId) -> Self {
+        let mut scoped = self.clone();
+        for body in &mut scoped.bodies {
+            body.id = scoped_id(owner, &body.id);
+        }
+        scoped.controls = std::mem::take(&mut scoped.controls)
+            .into_iter()
+            .map(|(id, control)| (scoped_id(owner, &id), control))
+            .collect();
+        scoped.listeners = std::mem::take(&mut scoped.listeners)
+            .into_iter()
+            .map(|(id, listener)| (scoped_id(owner, &id), listener))
+            .collect();
+        for joint in &mut scoped.joints {
+            joint.id = scoped_id(owner, &joint.id);
+            joint.first = scoped_id(owner, &joint.first);
+            joint.second = scoped_id(owner, &joint.second);
+        }
+        scoped
+    }
+
+    pub(in crate::scene3d) fn has_character(&self) -> bool {
+        self.controls
+            .values()
+            .any(|control| matches!(control, BodyControl::Character(_)))
+    }
+
+    pub(in crate::scene3d) fn reconcile(
+        &self,
+        world: &PhysicsWorld3D,
+        owner: MountedItemId,
+        placement: Option<Pose>,
+    ) -> bool {
+        world
+            .sync_spatial(
+                owner,
+                &self.bodies,
+                &self.joints,
+                Some(PhysicsBodyBindings {
+                    controls: &self.controls,
+                    listeners: &self.listeners,
+                }),
+                placement,
+                |key| self.meshes.get(key).cloned(),
+            )
+            .is_some()
+    }
+}
+
+impl SpatialPhysicsPlan {
+    pub(super) fn new(
+        owner: MountedItemId,
+        world: PhysicsWorld3D,
+        source: Arc<SceneModel>,
+        declarations: &PhysicsDeclarations,
+    ) -> Self {
+        Self {
+            owner,
+            world,
+            source,
+            declarations: declarations.scoped(owner),
+        }
     }
 }
 
@@ -162,7 +292,7 @@ impl SpatialPhysicsPlan {
 pub struct SpatialPhysicsFrame {
     input: Weak<Node>,
     output: Option<Rc<Node>>,
-    worlds: BTreeMap<MountedItemId, PhysicsWorld3D>,
+    scopes: Vec<Rc<SpatialPhysicsLease>>,
 }
 
 impl SpatialPhysicsFrame {
@@ -172,39 +302,58 @@ impl SpatialPhysicsFrame {
             return self.output.clone().unwrap_or(input);
         }
         self.input = Rc::downgrade(&input);
-        let mut worlds = BTreeMap::new();
-        visit_plans(&input, &mut |plan| {
-            worlds.insert(plan.owner, plan.world.clone());
-        });
-        for (owner, world) in &self.worlds {
-            if worlds.get(owner) != Some(world) {
-                let _ = world.sync_spatial(*owner, &[], &[], |_| None);
+        let mut scopes = Vec::new();
+        reconcile(&input, &mut scopes);
+        // Releasing a lease removes only that scope, including joints.
+        self.scopes = scopes;
+        let (mut prepared, mut changed) = project(&input);
+        let mut worlds = Vec::new();
+        for lease in &self.scopes {
+            let world = lease.world();
+            if worlds.contains(&world) {
+                continue;
+            }
+            worlds.push(world);
+            if let Some(commit) = world.transition_commit() {
+                prepared.push_scene_delegate_commit(commit);
+                changed = true;
             }
         }
-        self.worlds = worlds;
-        let (prepared, changed) = project(&input);
         self.output = changed.then(|| Rc::new(prepared));
         self.output.clone().unwrap_or(input)
     }
 }
 
-impl Drop for SpatialPhysicsFrame {
-    fn drop(&mut self) {
-        for (owner, world) in &self.worlds {
-            let _ = world.sync_spatial(*owner, &[], &[], |_| None);
-        }
-    }
-}
-
-fn visit_plans(node: &Node, visit: &mut impl FnMut(&SpatialPhysicsPlan)) {
+fn reconcile(node: &Node, scopes: &mut Vec<Rc<SpatialPhysicsLease>>) {
     if !node.contains_scene_feature(SceneFeature::SpatialPhysics) {
         return;
     }
+    let mut commit = |world: &PhysicsWorld3D, owner, apply: &mut dyn FnMut() -> bool| {
+        if scopes.iter().any(|scope| scope.matches(world, owner)) {
+            return;
+        }
+        if let Some(scope) = world.spatial_lease(owner) {
+            scopes.push(scope);
+            if !apply() {
+                tracing::warn!(target: "xrack.scene3d", view = ?node.element_id(), "could not synchronize declarative physics");
+            }
+        }
+    };
     if let Some(plan) = &node.spatial_physics {
-        visit(plan);
+        commit(&plan.world, plan.owner, &mut || {
+            plan.declarations.reconcile(&plan.world, plan.owner, None)
+        });
+    }
+    if let (Some(model), Some(Value::PhysicsWorld3D(world))) = (
+        &node.mounted_physics_source,
+        node.properties.get("physics-world"),
+    ) {
+        model.visit_loaded_physics(&mut |loaded| {
+            commit(world, loaded.owner, &mut || loaded.reconcile(world));
+        });
     }
     for child in &node.children {
-        visit_plans(child, visit);
+        reconcile(child, scopes);
     }
 }
 
@@ -214,20 +363,21 @@ fn project(node: &Node) -> (Node, bool) {
     if !node.contains_scene_feature(SceneFeature::SpatialPhysics) {
         return (result, false);
     }
-    if let Some(plan) = &node.spatial_physics {
-        let updated = plan.reconcile();
-        if updated == Some(true) {
-            let model = plan.source.resolve_physics(&plan.world);
-            if !matches!(node.properties.get("model"), Some(Value::SceneObjects(old)) if Arc::ptr_eq(old, &model))
-            {
-                result
-                    .properties
-                    .insert("model", Value::SceneObjects(model));
-                result.prepare_scene_view(false);
-                changed = true;
-            }
-        } else if updated.is_none() {
-            tracing::warn!(target: "xrack.scene3d", view = ?node.element_id(), "could not synchronize declarative physics");
+    let source = node
+        .mounted_physics_source
+        .as_ref()
+        .or_else(|| node.spatial_physics.as_ref().map(|plan| &plan.source));
+    if let (Some(source), Some(Value::PhysicsWorld3D(world))) =
+        (source, node.properties.get("physics-world"))
+    {
+        let model = source.resolve_physics(world);
+        if !matches!(node.properties.get("model"), Some(Value::SceneObjects(old)) if Arc::ptr_eq(old, &model))
+        {
+            result
+                .properties
+                .insert("model", Value::SceneObjects(model));
+            result.prepare_scene_view(false);
+            changed = true;
         }
     }
     for (index, child) in node.children.iter().enumerate() {
@@ -244,6 +394,38 @@ fn project(node: &Node) -> (Node, bool) {
 mod tests {
     use super::*;
     use crate::ItemMounts;
+
+    #[test]
+    fn changing_the_composition_keeps_the_mounted_source_scope() {
+        let mounts = ItemMounts::default();
+        let mut candidate = Node::new(ItemKind::SceneView3D, None);
+        candidate.set_item_mount(&mounts, "candidate");
+        let mut body = Node::new(ItemKind::RigidBody3D, Some("payload"));
+        body.children
+            .push(Node::new(ItemKind::CollisionShape3D, None));
+        candidate.children.push(body);
+        candidate.prepare_spatial_children(|_| None, (|_| None, |_| None));
+        let source = candidate.export_spatial_scene().unwrap();
+        let mount = crate::LoaderMount::default();
+        let mounted = mount.prepare_scene(source.clone());
+        let scope = |model: &SceneModel| {
+            let mut owner = None;
+            model.visit_loaded_physics(&mut |loaded| {
+                assert!(owner.replace(loaded.owner).is_none());
+            });
+            owner.unwrap()
+        };
+        let owner = scope(&mounted);
+
+        let mut decoration = Node::new(ItemKind::SceneView3D, None);
+        decoration
+            .children
+            .push(Node::new(ItemKind::Node3D, Some("decoration")));
+        decoration.prepare_spatial_children(|_| None, (|_| None, |_| None));
+        let decoration = decoration.export_spatial_scene().unwrap();
+        let composed = SceneModel::combine(&decoration, &source);
+        assert_eq!(scope(&mount.prepare_scene(composed)), owner);
+    }
 
     #[test]
     fn viewports_reconcile_their_own_bodies_in_a_shared_world() {

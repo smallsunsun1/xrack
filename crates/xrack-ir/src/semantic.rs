@@ -1884,6 +1884,7 @@ pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
         "shadows"
         | "depth-prepass"
         | "debug-wireframe"
+        | "collision-debug"
         | "shadow-debug-cascades"
         | "shadow-debug-light-volumes"
         | "shadow-debug-casters"
@@ -3028,6 +3029,7 @@ pub fn item_builtin_event(kind: ItemKind, event: &str) -> bool {
         ItemKind::StandardButton | ItemKind::TouchArea | ItemKind::CustomItem
     ) && event == "clicked")
         || item_control_event(kind, event)
+        || builtins::spatial_physics_event(kind, event)
 }
 
 fn scene_repeater_delegate(members: &[Member]) -> Option<&str> {
@@ -3062,6 +3064,7 @@ pub fn item_event_parameters<'a>(
     let key_handler =
         matches!(kind, ItemKind::FocusScope | ItemKind::CustomItem) && key_handler(event);
     Ok(match kind {
+        kind if builtins::spatial_physics_event(kind, event) => &[Type::Int],
         ItemKind::Rectangle if event == "canvas-frame-result" => {
             &[Type::Int, Type::TextureData2D, Type::String, Type::Length, Type::String, Type::Image]
         }
@@ -3801,6 +3804,80 @@ fn validate_random_instance_settings(ty: Type, span: Span, scope: &Scope<'_>) ->
     Ok(())
 }
 
+fn validate_animation_layers(ty: &Type, span: Span, scope: &Scope<'_>) -> Result<()> {
+    let schema = match ty {
+        Type::RecordList(name) => scope
+            .records
+            .get(name.as_ref())
+            .filter(|schema| schema.variants.is_empty()),
+        _ => None,
+    };
+    let Some(schema) = schema else {
+        return fail(span, "3D animation-layers requires a list of layer records");
+    };
+    for (name, expected) in builtins::SCENE_ANIMATION_LAYER_FIELDS {
+        let field = schema.fields.iter().find(|field| field.name == *name);
+        if (*name == "clip" || field.is_some()) && field.map(|field| &field.ty) != Some(expected) {
+            return fail(
+                span,
+                format!(
+                    "3D animation-layers field `{name}` requires type {}",
+                    expected.name()
+                ),
+            );
+        }
+    }
+    Ok(())
+}
+
+fn validate_skin_joints(joints: &Type, span: Span, scope: &Scope<'_>) -> Result<()> {
+    validate_scene_record_list_type(
+        joints,
+        span,
+        scope,
+        "3D skin-joints",
+        &[("node", Type::String)],
+        &[],
+    )?;
+    if let Type::RecordList(joint) = joints
+        && let Some(bind) = record_field_type(&scope.records, joint, "inverse-bind")
+    {
+        let Type::Record(bind) = bind else {
+            return fail(span, "3D inverse-bind requires a matrix record");
+        };
+        for row in 1..=4 {
+            for column in 1..=4 {
+                let name = format!("m{row}{column}");
+                if record_field_type(&scope.records, &bind, &name) != Some(Type::Float) {
+                    return fail(
+                        span,
+                        format!("3D inverse-bind requires a float field named `{name}`"),
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_camera_projection(ty: &Type, span: Span, scope: &Scope<'_>) -> Result<()> {
+    let Type::Record(matrix) = ty else {
+        return fail(span, "3D camera-projection requires a matrix record");
+    };
+    for row in 1..=4 {
+        for column in 1..=4 {
+            let name = format!("m{row}{column}");
+            if record_field_type(&scope.records, matrix, &name) != Some(Type::Float) {
+                return fail(
+                    span,
+                    format!("3D camera-projection requires a float field named `{name}`"),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 fn validate_scene_model(value: &ir::Expr, scope: &Scope<'_>) -> Result<()> {
     if value.ty == Type::SceneModel3D {
         return Ok(());
@@ -3816,20 +3893,7 @@ fn validate_scene_model(value: &ir::Expr, scope: &Scope<'_>) -> Result<()> {
         return Ok(());
     };
     if let Some(ty) = record_field_type(&scope.records, record, "camera-projection") {
-        let Type::Record(matrix) = ty else {
-            return fail(value.span, "3D camera-projection requires a matrix record");
-        };
-        for row in 1..=4 {
-            for column in 1..=4 {
-                let name = format!("m{row}{column}");
-                if record_field_type(&scope.records, &matrix, &name) != Some(Type::Float) {
-                    return fail(
-                        value.span,
-                        format!("3D camera-projection requires a float field named `{name}`"),
-                    );
-                }
-            }
-        }
+        validate_camera_projection(&ty, value.span, scope)?;
     }
     if let Some(ty) = record_field_type(&scope.records, record, "instance-data") {
         validate_instance_channels(ty, scope, value.span, "instance-data")?;
@@ -3838,33 +3902,7 @@ fn validate_scene_model(value: &ir::Expr, scope: &Scope<'_>) -> Result<()> {
         validate_random_instance_settings(ty, value.span, scope)?;
     }
     if let Some(ty) = record_field_type(&scope.records, record, "animation-layers") {
-        let schema = match ty {
-            Type::RecordList(name) => scope
-                .records
-                .get(name.as_ref())
-                .filter(|schema| schema.variants.is_empty()),
-            _ => None,
-        };
-        let Some(schema) = schema else {
-            return fail(
-                value.span,
-                "3D animation-layers requires a list of layer records",
-            );
-        };
-        for (name, expected) in builtins::SCENE_ANIMATION_LAYER_FIELDS {
-            let field = schema.fields.iter().find(|field| field.name == *name);
-            if (*name == "clip" || field.is_some())
-                && field.map(|field| &field.ty) != Some(expected)
-            {
-                return fail(
-                    value.span,
-                    format!(
-                        "3D animation-layers field `{name}` requires type {}",
-                        expected.name()
-                    ),
-                );
-            }
-        }
+        validate_animation_layers(&ty, value.span, scope)?;
     }
     if let Some(ty) = record_field_type(&scope.records, record, "animation-node-overrides") {
         validate_scene_record_list_type(
@@ -3902,32 +3940,7 @@ fn validate_scene_model(value: &ir::Expr, scope: &Scope<'_>) -> Result<()> {
     }
     let joints = record_field_type(&scope.records, record, "skin-joints");
     if let Some(joints) = &joints {
-        validate_scene_record_list_type(
-            joints,
-            value.span,
-            scope,
-            "3D skin-joints",
-            &[("node", Type::String)],
-            &[],
-        )?;
-        if let Type::RecordList(joint) = joints
-            && let Some(bind) = record_field_type(&scope.records, joint, "inverse-bind")
-        {
-            let Type::Record(bind) = bind else {
-                return fail(value.span, "3D inverse-bind requires a matrix record");
-            };
-            for row in 1..=4 {
-                for column in 1..=4 {
-                    let name = format!("m{row}{column}");
-                    if record_field_type(&scope.records, &bind, &name) != Some(Type::Float) {
-                        return fail(
-                            value.span,
-                            format!("3D inverse-bind requires a float field named `{name}`"),
-                        );
-                    }
-                }
-            }
-        }
+        validate_skin_joints(joints, value.span, scope)?;
     }
     let mut weighted_geometry = false;
     if let Some(ty) = record_field_type(&scope.records, record, "geometry") {
@@ -5880,13 +5893,11 @@ impl<'a> Scope<'a> {
                             return fail(e.span, "MonthGrid accepts only one DayCell");
                         }
                     }
-                    if let Some(parent) = builtins::spatial_physics_parent(&e.ty)
-                        && kind != parent
-                    {
-                        return fail(
-                            e.span,
-                            format!("{} requires a direct {parent} parent", e.ty),
-                        );
+                    let physics_parents = builtins::spatial_physics_parents(&e.ty);
+                    if !physics_parents.is_empty() && !physics_parents.contains(&kind) {
+                        return fail(e.span, format!(
+                            "{} requires a direct {} parent", e.ty, physics_parents.join(" or ")
+                        ));
                     }
                     if matches!(kind, "CollisionShape3D" | "PhysicsJoint3D")
                         || (kind == "RigidBody3D"
@@ -9171,8 +9182,9 @@ fn component<'a>(c: &'a ast::Component, scope: Scope<'a>) -> Result<Vec<LoweredM
     if swipe_slot(&c.base) {
         return fail(c.span, "swipe slots require a direct SwipeDelegate parent");
     }
-    if let Some(parent) = builtins::spatial_physics_parent(&c.base) {
-        return fail(c.span, format!("{} requires a direct {parent} parent", c.base));
+    let physics_parents = builtins::spatial_physics_parents(&c.base);
+    if !physics_parents.is_empty() {
+        return fail(c.span, format!("{} requires a direct {} parent", c.base, physics_parents.join(" or ")));
     }
     let parents = control_part_parents(&c.base);
     if !parents.is_empty() {
@@ -10622,15 +10634,120 @@ fn element<'a>(
                     }));
                     continue;
                 }
+                if kind == "Model3D"
+                    && matches!(
+                        b.name.as_str(),
+                        "animation-layers" | "animation-node-overrides" | "skin-joints"
+                            | "imported-camera-overrides" | "imported-light-overrides"
+                    )
+                {
+                    let value = expression(&b.value, scope, owner)?;
+                    match b.name.as_str() {
+                        "animation-layers" => {
+                            validate_animation_layers(&value.ty, value.span, scope)?
+                        }
+                        "animation-node-overrides" => validate_scene_record_list_type(
+                            &value.ty,
+                            value.span,
+                            scope,
+                            "Model3D animation-node-overrides",
+                            &[("node", Type::String)],
+                            builtins::SCENE_ANIMATION_NODE_OVERRIDE_OPTIONAL_FIELDS,
+                        )?,
+                        "imported-camera-overrides" => validate_scene_record_list_type(
+                            &value.ty,
+                            value.span,
+                            scope,
+                            "Model3D imported-camera-overrides",
+                            &[("node", Type::String)],
+                            builtins::SCENE_IMPORTED_CAMERA_OVERRIDE_OPTIONAL_FIELDS,
+                        )?,
+                        "imported-light-overrides" => validate_scene_record_list_type(
+                            &value.ty,
+                            value.span,
+                            scope,
+                            "Model3D imported-light-overrides",
+                            &[("node", Type::String)],
+                            builtins::SCENE_IMPORTED_LIGHT_OVERRIDE_OPTIONAL_FIELDS,
+                        )?,
+                        _ => {
+                            validate_skin_joints(&value.ty, value.span, scope)?;
+                            if !members.iter().any(|member| matches!(member, Member::Binding(binding) if binding.name == "geometry")) {
+                                return fail(value.span, "Model3D skin-joints requires geometry.skin-weights");
+                            }
+                        }
+                    }
+                    lowered.push(LoweredMember::Binding(ir::Binding {
+                        initial: b.initial,
+                        name: b.name.clone(),
+                        value,
+                        span: b.span,
+                    }));
+                    continue;
+                }
                 if kind == "Model3D" && matches!(b.name.as_str(), "geometry" | "morph-weights") {
                     let value = expression(&b.value, scope, owner)?;
                     if b.name == "geometry" {
-                        validate_scene_geometry_record(&value.ty, value.span, scope, false)?;
+                        let has_joints = members.iter().any(|member| {
+                            matches!(
+                                member, Member::Binding(binding) if binding.name == "skin-joints"
+                            )
+                        });
+                        let weighted = validate_scene_geometry_record(
+                            &value.ty, value.span, scope, has_joints,
+                        )?;
+                        if has_joints && !weighted {
+                            return fail(
+                                value.span,
+                                "Model3D skin-joints requires geometry.skin-weights",
+                            );
+                        }
                     } else if !matches!(&value.ty, Type::Record(weights) if scope.records.get(weights.as_ref()).is_some_and(|schema| {
                         schema.variants.is_empty() && schema.fields.iter().all(|field| field.ty == Type::Float)
                     })) {
-                        return fail(value.span, "Model3D morph-weights requires a record with float fields");
+                        return fail(
+                            value.span,
+                            "Model3D morph-weights requires a record with float fields",
+                        );
                     }
+                    lowered.push(LoweredMember::Binding(ir::Binding {
+                        initial: b.initial,
+                        name: b.name.clone(),
+                        value,
+                        span: b.span,
+                    }));
+                    continue;
+                }
+                if kind == "Model3D" && b.name == "random-instances" {
+                    let value = expression(&b.value, scope, owner)?;
+                    validate_random_instance_settings(value.ty.clone(), value.span, scope)?;
+                    lowered.push(LoweredMember::Binding(ir::Binding {
+                        initial: b.initial,
+                        name: b.name.clone(),
+                        value,
+                        span: b.span,
+                    }));
+                    continue;
+                }
+                if kind == "Model3D" && b.name == "instance-data" {
+                    let value = expression(&b.value, scope, owner)?;
+                    validate_instance_channels(
+                        value.ty.clone(),
+                        scope,
+                        value.span,
+                        "instance-data",
+                    )?;
+                    lowered.push(LoweredMember::Binding(ir::Binding {
+                        initial: b.initial,
+                        name: b.name.clone(),
+                        value,
+                        span: b.span,
+                    }));
+                    continue;
+                }
+                if kind == "Camera3D" && b.name == "camera-projection" {
+                    let value = expression(&b.value, scope, owner)?;
+                    validate_camera_projection(&value.ty, value.span, scope)?;
                     lowered.push(LoweredMember::Binding(ir::Binding {
                         initial: b.initial,
                         name: b.name.clone(),

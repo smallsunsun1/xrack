@@ -1,0 +1,73 @@
+export component SpatialLookAtDemo inherits Window {
+    title: "XRack · Animated look-at";
+    width: 390px; height: 265px;
+    in-out property <float> clip-time: 0;
+    in-out property <bool> show-beacon: true;
+    in-out property <bool> follow-view: false;
+    in-out property <string> target: "rig/beacon";
+
+    view := SceneView3D {
+        width: 390px; height: 224px;
+        camera <- root.follow-view ? "eye" : "overview";
+        scene-background: #1d2c43;
+        ambient-intensity: 0.45;
+        overview := Camera3D {
+            position: Point3D.new(0, 0, 6);
+            orthographic-height: 3.6;
+        }
+        eye := Camera3D {
+            position: Point3D.new(0, 1, 5);
+            look-at <- root.target;
+            look-at-up: Vector3D.new(0, 1, 0);
+        }
+        rig := Model3D {
+            position: Point3D.new(-0.6, 0, 0);
+            mesh: @mesh-url("models/skinned-panel.glb");
+            pickable: false;
+            animation: "Bend";
+            animation-time <- root.clip-time;
+            beacon := Model3D {
+                parent-node: "#2";
+                mesh: "primitive:sphere";
+                position: Point3D.new(0, 0.25, 0.45);
+                scale: Vector3D.new(0.26, 0.26, 0.26);
+                color: #7ceac9;
+                pickable: false;
+                visible <- root.show-beacon;
+            }
+        }
+        pointer := Node3D {
+            position: Point3D.new(-1.35, -0.7, 1.1);
+            look-at <- root.target;
+            tip := Model3D {
+                position: Point3D.new(0, 0, -0.52);
+                mesh: "primitive:sphere";
+                scale: Vector3D.new(0.35, 0.22, 0.3);
+                color: #ffb97d;
+            }
+        }
+        light := Light3D {
+            kind: "spot";
+            position: Point3D.new(-0.65, 1.5, 2.0);
+            look-at <- root.target;
+            intensity: 4; range: 6;
+            inner-angle: 7; outer-angle: 18;
+            color: #ffe2bc;
+        }
+    }
+    step := Button {
+        x: 8px; y: 230px; width: 119px; height: 28px;
+        text: "Advance clip";
+        clicked => { root.clip-time = root.clip-time == 0 ? 0.5 : 0; }
+    }
+    camera-switch := Button {
+        x: 135px; y: 230px; width: 119px; height: 28px;
+        text <- root.follow-view ? "Overview" : "Tracking camera";
+        clicked => { root.follow-view = !root.follow-view; }
+    }
+    beacon-switch := Button {
+        x: 262px; y: 230px; width: 120px; height: 28px;
+        text <- root.show-beacon ? "Hide beacon" : "Show beacon";
+        clicked => { root.show-beacon = !root.show-beacon; }
+    }
+}

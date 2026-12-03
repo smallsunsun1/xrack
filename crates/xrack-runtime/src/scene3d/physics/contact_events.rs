@@ -7,7 +7,7 @@ use rapier3d::{
     prelude::{PhysicsWorld, QueryFilter, RigidBodyHandle},
 };
 
-use super::{PhysicsWorld3D, contacts::ContactReports};
+use super::{PhysicsWorld3D, Transition, TransitionEvents, contacts::ContactReports};
 
 #[derive(Default)]
 pub(super) struct ContactEvents {
@@ -17,6 +17,7 @@ pub(super) struct ContactEvents {
 
 #[derive(Default)]
 struct BodyContacts {
+    declarative: bool,
     touching: Vec<i64>,
     scratch: Vec<i64>,
     entered: Vec<i64>,
@@ -36,8 +37,13 @@ impl PhysicsWorld3D {
             let events = &mut simulation.contact_events;
             if enabled {
                 events.receivers.entry(body).or_default();
-            } else {
-                events.changed |= events.receivers.remove(&body).is_some();
+            } else if events
+                .receivers
+                .get(&body)
+                .is_some_and(|receiver| !receiver.declarative)
+            {
+                events.receivers.remove(&body);
+                events.changed = true;
             }
             Some((true, false))
         })
@@ -76,12 +82,21 @@ impl PhysicsWorld3D {
 }
 
 impl ContactEvents {
-    pub(super) fn begin_batch(&mut self) {
-        for state in self.receivers.values_mut() {
+    pub(super) fn observe_declaratively(&mut self, body: i64) {
+        self.receivers.entry(body).or_default().declarative = true;
+    }
+
+    pub(super) fn begin_batch(&mut self, transitions: &mut TransitionEvents) {
+        for (&body, state) in &mut self.receivers {
             self.changed |=
                 !state.entered.is_empty() || !state.exited.is_empty() || !state.removed.is_empty();
             state.entered.clear();
             state.exited.clear();
+            if state.declarative {
+                for &other in &state.removed {
+                    transitions.report(body, other, Transition::ContactExited);
+                }
+            }
             state.exited.append(&mut state.removed);
         }
     }
@@ -91,6 +106,7 @@ impl ContactEvents {
         world: &PhysicsWorld,
         bodies: &BTreeMap<i64, RigidBodyHandle>,
         reports: &ContactReports,
+        transitions: &mut TransitionEvents,
     ) {
         if self.receivers.is_empty() {
             return;
@@ -197,6 +213,8 @@ impl ContactEvents {
             state.scratch.sort_unstable();
             state.scratch.dedup();
             if state.touching != state.scratch {
+                let entered = state.entered.len();
+                let exited = state.exited.len();
                 state.entered.extend(
                     state
                         .scratch
@@ -211,6 +229,14 @@ impl ContactEvents {
                         .copied()
                         .filter(|body| state.scratch.binary_search(body).is_err()),
                 );
+                if state.declarative {
+                    for &other in &state.entered[entered..] {
+                        transitions.report(id, other, Transition::ContactEntered);
+                    }
+                    for &other in &state.exited[exited..] {
+                        transitions.report(id, other, Transition::ContactExited);
+                    }
+                }
                 std::mem::swap(&mut state.touching, &mut state.scratch);
                 self.changed = true;
             }

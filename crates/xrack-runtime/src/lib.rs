@@ -26,10 +26,12 @@ pub use scene::canvas::canvas_viewport_override;
 pub use scene::canvas::{canvas_frame_timestamp_millis, canvas_next_frame_handle};
 #[doc(hidden)]
 pub use scene::canvas::{
-    CanvasCommandData, CanvasExportTarget, CanvasFrameRegistration, CanvasFrameResult, CanvasImageRequest, CanvasPaintData,
+    CanvasCommandData, CanvasCommandInputs, CanvasExportTarget, CanvasFrameRegistration, CanvasFrameResult, CanvasImageRequest, CanvasPaintData,
     CanvasPixelCoordinates, CanvasPixelScope, CanvasRenderStrategy, CanvasSnapshotSource, CanvasTextProvider, CanvasTextScope,
     append_canvas_commands, canvas_export, canvas_image_data, canvas_image_url, canvas_put_image_region, canvas_read_pixels, canvas_read_viewport_pixels, canvas_source_directory, canvas_text_outline, canvas_text_outline_with_small_caps, canvas_text_outline_styled, canvas_text_width, canvas_text_width_with_small_caps, canvas_text_width_styled, canvas_viewport_size,
 };
+#[doc(hidden)]
+pub use scene::canvas_path::canvas_transform_path_continuation;
 pub use scene::canvas_path::{canvas_arc, canvas_path_contains, canvas_path_last_point, canvas_tangent_arc, canvas_transform_path};
 #[doc(hidden)]
 pub mod scene3d;
@@ -1075,6 +1077,11 @@ impl RoutedEvent<'_> {
                 let Some(child) = node.child_at(index) else {
                     return false;
                 };
+                if child.kind == ItemKind::Item2D
+                    && let Some(delivered) = child.deliver_mounted_spatial_input(self, tail)
+                {
+                    return delivered;
+                }
                 if let Some(component) = &child.external_component {
                     return component
                         .with_mut(|ui| self.deliver_input(ui, child, tail))
@@ -1802,6 +1809,16 @@ pub enum Value {
     #[doc(hidden)]
     SpatialGeometry(Option<scene3d::SpatialGeometry>),
     #[doc(hidden)]
+    SpatialAnimationLayers(Arc<[scene3d::MeshAnimationLayer]>),
+    #[doc(hidden)]
+    SpatialAnimationOverrides(Arc<[scene3d::MeshAnimationNodeOverride]>),
+    #[doc(hidden)]
+    SpatialSkinJoints(Option<Arc<[scene3d::SceneSkinJoint]>>),
+    #[doc(hidden)]
+    SpatialImportedCameras(Arc<[scene3d::ImportedCameraOverride]>),
+    #[doc(hidden)]
+    SpatialImportedLights(Arc<[scene3d::ImportedLightOverride]>),
+    #[doc(hidden)]
     SpatialMaterialSlots(Arc<[scene3d::SceneMaterialBinding]>),
     SceneEnvironment(Option<Arc<scene3d::EnvironmentProbe>>),
     #[doc(hidden)]
@@ -2157,6 +2174,7 @@ pub struct NodeData {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NodeMetadata {
     spatial_physics: Option<Rc<scene3d::SpatialPhysicsPlan>>,
+    mounted_physics_source: Option<Arc<scene3d::SceneModel>>,
     #[doc(hidden)]
     pub fonts: Option<&'static EmbeddedFonts>,
     #[doc(hidden)]
@@ -2453,6 +2471,9 @@ pub fn is_toggle(kind: ItemKind) -> bool {
 /// Whether a handler can be invoked through dispatch without an event payload.
 #[doc(hidden)]
 pub fn supports_untyped_dispatch(kind: ItemKind, event: &str) -> bool {
+    if xrack_syntax::builtins::spatial_physics_event(kind, event) {
+        return false;
+    }
     if kind == ItemKind::CustomItem {
         return matches!(
             event,
@@ -2790,7 +2811,7 @@ impl Node {
         if self.kind == ItemKind::SceneView3D {
             features |= SceneViewport as u32;
         }
-        if self.spatial_physics.is_some() {
+        if self.spatial_physics.is_some() || self.mounted_physics_source.is_some() {
             features |= SpatialPhysics as u32;
         }
         if self.kind == ItemKind::CustomItem {

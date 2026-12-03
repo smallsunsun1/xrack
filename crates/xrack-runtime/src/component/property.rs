@@ -495,9 +495,18 @@ impl ChangeSignal {
 pub struct MountedItemId(u64);
 
 impl MountedItemId {
+    pub(crate) fn allocate() -> Self {
+        static NEXT_ITEM: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT_ITEM.fetch_add(1, Ordering::Relaxed))
+    }
+
     #[doc(hidden)]
     pub fn raw(self) -> u64 {
         self.0
+    }
+
+    pub(crate) fn from_spatial_row(key: crate::RowKey) -> Option<Self> {
+        (key.model == 0).then_some(Self(key.row))
     }
 }
 
@@ -525,7 +534,19 @@ pub(crate) struct ItemOwner {
     id: MountedItemId,
     pub(crate) services: OnceCell<Box<RefCell<ItemLayoutServices>>>,
     pub(crate) input: OnceCell<Box<RefCell<crate::ItemInputBindings>>>,
+    pub(crate) physics_transitions: OnceCell<Rc<crate::scene3d::PhysicsTransitionRoute>>,
+    pub(crate) scene_attachment:
+        OnceCell<Box<RefCell<crate::scene3d::hierarchy::SceneAttachmentCache>>>,
+    pub(crate) spatial_panel: OnceCell<Box<RefCell<crate::scene3d::SpatialPanelSource>>>,
     pub(crate) window: OnceCell<Box<RefCell<Option<Rc<crate::WindowRegistrations>>>>>,
+}
+
+impl Drop for ItemOwner {
+    fn drop(&mut self) {
+        if self.spatial_panel.get().is_some() {
+            crate::scene3d::unregister_spatial_panel(self.id);
+        }
+    }
 }
 
 impl MountedItem {
@@ -566,11 +587,13 @@ impl ItemMounts {
         if let Some(owner) = self.0.borrow().get(slot) {
             return entry(owner);
         }
-        static NEXT_ITEM: AtomicU64 = AtomicU64::new(1);
         let owner = Rc::new(ItemOwner {
-            id: MountedItemId(NEXT_ITEM.fetch_add(1, Ordering::Relaxed)),
+            id: MountedItemId::allocate(),
             services: OnceCell::new(),
             input: OnceCell::new(),
+            physics_transitions: OnceCell::new(),
+            scene_attachment: OnceCell::new(),
+            spatial_panel: OnceCell::new(),
             window: OnceCell::new(),
         });
         let item = entry(&owner);

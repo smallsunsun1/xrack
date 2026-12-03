@@ -180,9 +180,27 @@ pub(crate) fn verify_element_interfaces(module: &Module) -> Result<(), String> {
                 || kind == ItemKind::CustomRender
                     && name == "shader-uniforms"
                     && matches!(actual, Type::Record(_))
-                || kind == ItemKind::Model3D
-                    && matches!(name, "geometry" | "morph-weights" | "material" | "material-slots")
+                || kind == ItemKind::Camera3D
+                    && name == "camera-projection"
                     && matches!(actual, Type::Record(_))
+                || kind == ItemKind::Model3D
+                    && matches!(
+                        name,
+                        "geometry"
+                            | "morph-weights"
+                            | "material"
+                            | "material-slots"
+                            | "instance-data"
+                            | "random-instances"
+                    )
+                    && matches!(actual, Type::Record(_))
+                || kind == ItemKind::Model3D
+                    && matches!(
+                        name,
+                        "animation-layers" | "animation-node-overrides" | "skin-joints"
+                            | "imported-camera-overrides" | "imported-light-overrides"
+                    )
+                    && matches!(actual, Type::RecordList(_))
                 || kind == ItemKind::SceneView3D
                     && name == "model"
                     && actual == Type::SceneModel3D

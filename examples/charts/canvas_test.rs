@@ -83,6 +83,11 @@ fn canvas_styles_images_and_saved_state_match_in_aot_and_interpreter() {
                 "transform",
                 "clip",
                 "opacity",
+                "__canvas-clip-x",
+                "__canvas-clip-y",
+                "__canvas-clip-w",
+                "__canvas-clip-h",
+                "__canvas-paint-alpha",
                 "source-clip-x",
                 "source-clip-width",
             ] {
@@ -117,26 +122,17 @@ fn canvas_styles_images_and_saved_state_match_in_aot_and_interpreter() {
     assert_eq!(compiled.get_command_count(), 7);
     assert_eq!(interpreted.get("command-count").unwrap(), HostValue::Int(7));
     let updated = compiled.render();
-    let updated_shapes = shapes(canvas_node(&updated));
     assert!(
-        updated_shapes
-            .iter()
-            .any(|node| node.length("x") == Some(350.0) && node.boolean("clip", false)),
-        "rectangular clip was absent: {:?}",
-        updated_shapes
-            .iter()
-            .map(|node| (node.kind, node.length("x"), node.boolean("clip", false)))
-            .collect::<Vec<_>>()
-    );
-    assert!(
-        updated_shapes
-            .iter()
-            .any(|node| (node.opacity() - 0.62).abs() < 0.0001),
-        "opacity was absent: {:?}",
-        updated_shapes
-            .iter()
-            .map(|node| (node.kind, node.opacity()))
-            .collect::<Vec<_>>()
+        shapes(canvas_node(&updated)).iter().any(|node| {
+            node.length("__canvas-clip-x") == Some(350.0)
+                && node.length("__canvas-clip-y") == Some(26.0)
+                && node.length("__canvas-clip-w") == Some(150.0)
+                && node.length("__canvas-clip-h") == Some(64.0)
+                && node
+                    .number("__canvas-paint-alpha")
+                    .is_some_and(|opacity| (opacity - 0.62).abs() < 0.0001)
+        }),
+        "the stamp lost its clip or per-paint opacity"
     );
     compare(&updated, &interpreted.try_render().unwrap());
 

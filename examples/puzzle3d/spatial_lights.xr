@@ -1,0 +1,101 @@
+component ShadowRig inherits SceneView3D {
+    in property <float> strength: 1;
+    in property <int> map-size: 128;
+    in property <bool> soft: false;
+    in property <bool> cast: true;
+    in property <string> light-scope: "";
+
+    ground := Node3D {
+        plane := Model3D {
+            mesh: "primitive:rectangle";
+            scale: Vector3D.new(1.9, 1.35, 1);
+            color: #b8c7dc;
+        }
+        blocker := Model3D {
+            mesh: "primitive:box";
+            position: Point3D.new(0.08, 0.04, 0.58);
+            scale: Vector3D.new(0.39, 0.42, 0.27);
+            color: #efab6f;
+        }
+    }
+    outside := Model3D {
+        mesh: "primitive:rectangle";
+        position: Point3D.new(0, -0.97, 0);
+        scale: Vector3D.new(1.9, 0.32, 1);
+        color: #7bcbd3;
+    }
+    sun := Light3D {
+        kind: "directional";
+        orientation: Quaternion3D.from-euler(Vector3D.new(0, 34, 0));
+        intensity: 2.6;
+        color: #fff1db;
+        casts-shadow <- root.cast;
+        shadow-strength <- root.strength;
+        shadow-filter <- root.soft ? "pcf16" : "hard";
+        shadow-radius: 3;
+        shadow-world-radius: 0.08;
+        shadow-bias: 0.001;
+        shadow-map-far: 10;
+        shadow-map-size <- root.map-size;
+        shadow-map-precision: "depth16";
+        shadow-cascades: 2;
+        shadow-split-1: 0.5;
+        shadow-split-balance: 0.4;
+        shadow-cascade-blend: 0.12;
+        shadow-lock-texels: false;
+        bake-mode: "indirect";
+        scope <- root.light-scope;
+    }
+}
+
+export component SpatialLightsDemo inherits Window {
+    title: "XRack · Lights in loaded scenes";
+    width: 420px; height: 258px;
+    in-out property <float> strength: 1;
+    in-out property <int> map-size: 128;
+    in-out property <bool> soft: false;
+    in-out property <bool> left-active: true;
+    in-out property <bool> right-active: false;
+    in-out property <string> light-scope: "";
+
+    left := Loader3D {
+        position: Point3D.new(-1.2, 0, 0);
+        active <- root.left-active;
+        ShadowRig {
+            strength <- root.strength;
+            soft <- root.soft;
+            map-size <- root.map-size;
+            light-scope <- root.light-scope;
+        }
+    }
+    right := Loader3D {
+        position: Point3D.new(1.2, 0, 0);
+        active <- root.right-active;
+        ShadowRig { light-scope: "ground"; cast: false; }
+    }
+    view := SceneView3D {
+        width: 420px; height: 214px;
+        model <- Scene3D.combine(left.scene-model, right.scene-model);
+        camera: "eye";
+        imported-lights: false;
+        scene-background: #18273b;
+        ambient-intensity: 0.22;
+        shadows: true;
+        eye := Camera3D { position: Point3D.new(0, 0, 6); orthographic-height: 2.9; }
+    }
+    soften := Button {
+        x: 8px; y: 222px; width: 127px; height: 29px;
+        text: "Soften shadow";
+        clicked => { root.soft = !root.soft; root.strength = root.soft ? 0.35 : 1; }
+    }
+    change-scope := Button {
+        x: 146px; y: 222px; width: 127px; height: 29px;
+        text: "Toggle scope";
+        clicked => { root.light-scope = root.light-scope == "" ? "ground" : ""; }
+    }
+    mount-right := Button {
+        x: 284px; y: 222px; width: 127px; height: 29px;
+        text <- root.right-active ? "Unload right rig" : "Load right rig";
+        clicked => { root.right-active = !root.right-active; }
+    }
+}

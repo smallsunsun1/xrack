@@ -888,7 +888,7 @@ impl<Model: ListModel, State: Default, Ui> ComponentRepeater<Model, State, Ui> {
         let stamp = model.structure_stamp();
         if self.stamp.replace(Some(stamp)) != Some(stamp) {
             let mut rows = self.rows.borrow_mut();
-            rows.retain(|key, row| row.lifetime.is_live(*key, stamp.0, count));
+            rows.retain(|key, row| row.lifetime.is_live(*key, model, stamp.0));
             self.scenes
                 .borrow_mut()
                 .retain(|key, _| rows.contains_key(key));

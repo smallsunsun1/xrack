@@ -1,0 +1,94 @@
+struct LensMatrix {
+    m11: float, m12: float, m13: float, m14: float,
+    m21: float, m22: float, m23: float, m24: float,
+    m31: float, m32: float, m33: float, m34: float,
+    m41: float, m42: float, m43: float, m44: float,
+}
+struct Flat { unlit: bool, base-color: color }
+
+export component SpatialCameraLenses inherits Window {
+    title: "XRack · Camera lenses";
+    width: 360px; height: 234px;
+    in-out property <int> mode: 0;
+    in-out property <bool> tilt: false;
+    in-out property <bool> reversed: false;
+    in-out property <bool> invalid: false;
+    in-out property <point2d> sample: Point2D.new(180px, 96px);
+    out property <string> selected <- view.pick(root.sample);
+    out property <projectedpoint3d> marker-point <- view.project(Point3D.new(1, 0, 1));
+    out property <projectedpoint3d> probe-point <- view.project(Point3D.new(0.6, -0.25, 3.7));
+
+    view := SceneView3D {
+        width: 360px; height: 192px;
+        scene-background: #1d2c43;
+        camera <- root.mode == 0 ? "eyes/wide" : root.mode == 1 ? "eyes/parallel"
+            : root.mode == 2 ? "eyes/shifted" : "eyes/matrix";
+
+        eyes := Node3D {
+            position: Point3D.new(0, 0, 5);
+            wide := Camera3D {
+                camera-kind: "perspective";
+                field-of-view: 60; camera-fov-axis: "horizontal";
+                near-clip: 1; far-clip: 11;
+                camera-clip-normal <- Vector3D.new(root.tilt ? -0.8 : 0, 0, -1);
+                camera-reverse-depth <- root.reversed;
+            }
+            parallel := Camera3D {
+                camera-kind: "orthographic";
+                orthographic-width: 5; orthographic-height: 3;
+                camera-left: -1.5;
+                near-clip: 1; far-clip: 11;
+            }
+            shifted := Camera3D {
+                camera-kind: "frustum";
+                camera-left: -0.1; camera-right: 0.6; camera-bottom: -0.4; camera-top: 0.4;
+                near-clip: 1; far-clip: 11;
+                camera-reverse-depth <- root.reversed;
+            }
+            matrix := Camera3D {
+                camera-kind: "custom"; camera-clip-space: "opengl";
+                camera-projection <- LensMatrix {
+                    m11: 0.5, m12: 0, m13: 0, m14: -0.5,
+                    m21: 0, m22: 0.667, m23: 0, m24: 0,
+                    m31: 0, m32: 0, m33: -0.2, m34: -1.2,
+                    m41: 0, m42: 0, m43: 0, m44: root.invalid ? 0 : 1,
+                };
+                camera-reverse-depth <- root.reversed;
+            }
+        }
+        marker := Model3D {
+            mesh: "primitive:sphere";
+            position: Point3D.new(1, 0, 1);
+            scale: Vector3D.new(0.36, 0.36, 0.36);
+            material: Flat { unlit: true, base-color: #fbb66f };
+        }
+        background-marker := Model3D {
+            mesh: "primitive:sphere";
+            position: Point3D.new(1, 0, -0.9);
+            scale: Vector3D.new(0.26, 0.26, 0.26);
+            material: Flat { unlit: true, base-color: #eaec83 };
+        }
+        clip-probe := Model3D {
+            mesh: "primitive:sphere";
+            position: Point3D.new(0.6, -0.25, 3.7);
+            scale: Vector3D.new(0.11, 0.11, 0.11);
+            material: Flat { unlit: true, base-color: #73e8ee };
+        }
+    }
+    next := Button {
+        x: 8px; y: 198px; width: 140px; height: 29px;
+        text <- root.mode == 0 ? "Perspective" : root.mode == 1 ? "Orthographic"
+            : root.mode == 2 ? "Off-axis" : "Custom matrix";
+        clicked => { root.mode = (root.mode + 1) % 4; }
+    }
+    tilt-clip := Button {
+        x: 156px; y: 198px; width: 92px; height: 29px;
+        text: "Tilt clip";
+        clicked => { root.tilt = !root.tilt; }
+    }
+    reverse := Button {
+        x: 256px; y: 198px; width: 96px; height: 29px;
+        text: "Reverse Z";
+        clicked => { root.reversed = !root.reversed; }
+    }
+}

@@ -1,0 +1,91 @@
+struct LensEdit {
+    node: string, enabled: bool, camera-fov: float, camera-fov-axis: string,
+    camera-reverse-depth: bool,
+}
+
+struct LampEdit {
+    node: string, enabled: bool, intensity-multiplier: float, tint: color, casts-shadow: bool,
+}
+
+component ImportedAssets inherits SceneView3D {
+    in property <string> variant: "";
+    in property <float> fov: 45;
+    in property <bool> camera-enabled: true;
+    in property <bool> reverse-depth: false;
+    in property <float> lamp-strength: 1;
+    in property <bool> lamp-enabled: true;
+
+    model-asset := Model3D {
+        mesh: @mesh-url("models/material-variants.gltf");
+        material-variant <- root.variant;
+    }
+    lens-rig := Model3D {
+        mesh: @mesh-url("models/camera-rig.gltf");
+        imported-camera-overrides <- [LensEdit {
+            node: "Hero", enabled: root.camera-enabled, camera-fov: root.fov,
+            camera-fov-axis: "vertical", camera-reverse-depth: root.reverse-depth,
+        }];
+    }
+    lamp-rig := Model3D {
+        mesh: @mesh-url("models/punctual-rig.gltf");
+        imported-light-overrides <- [LampEdit {
+            node: "Moving light", enabled: root.lamp-enabled,
+            intensity-multiplier: root.lamp-strength, tint: #ffd4ae, casts-shadow: false,
+        }];
+    }
+}
+
+export component Model3DAssetControls inherits Window {
+    title: "XRack · Model asset controls";
+    width: 634px; height: 372px;
+    in-out property <string> variant: "";
+    in-out property <float> fov: 45;
+    in-out property <bool> use-imported-camera: false;
+    in-out property <bool> camera-enabled: true;
+    in-out property <bool> reverse-depth: false;
+    in-out property <float> lamp-strength: 1;
+    in-out property <bool> lamp-enabled: true;
+    out property <string> shell-hit <- view.pick(Point2D.new(183px, 162px));
+    out property <string> active-camera <- view.active-camera();
+    out property <projectedpoint3d> guide <- view.project(Point3D.new(0.65, 0, 0));
+
+    assets := Loader3D {
+        ImportedAssets {
+            variant <- root.variant; fov <- root.fov;
+            camera-enabled <- root.camera-enabled; reverse-depth <- root.reverse-depth;
+            lamp-strength <- root.lamp-strength; lamp-enabled <- root.lamp-enabled;
+        }
+    }
+    view := SceneView3D {
+        width: 634px; height: 324px;
+        model <- assets.scene-model;
+        camera <- root.use-imported-camera ? "lens-rig/Hero" : "eye";
+        scene-background: #263b54;
+        ambient-intensity: 0.44;
+        cache-rendering: true;
+        eye := Camera3D { position: Point3D.new(0, 0, 8); orthographic-height: 5.4; }
+        wall := Model3D {
+            mesh: "primitive:box";
+            position: Point3D.new(0, 0, -1.7);
+            scale: Vector3D.new(16, 8, 0.1);
+            color: #48627d;
+        }
+    }
+
+    copper := Button {
+        x: 8px; y: 333px; width: 140px; height: 30px; text: "Toggle copper";
+        clicked => { root.variant = root.variant == "Copper" ? "" : "Copper"; }
+    }
+    cutout := Button {
+        x: 165px; y: 333px; width: 140px; height: 30px; text: "Toggle cutout";
+        clicked => { root.variant = root.variant == "Cutout" ? "" : "Cutout"; }
+    }
+    camera-switch := Button {
+        x: 322px; y: 333px; width: 140px; height: 30px; text: "Switch camera";
+        clicked => { root.use-imported-camera = !root.use-imported-camera; }
+    }
+    dim := Button {
+        x: 479px; y: 333px; width: 147px; height: 30px; text: "Dim imported lamp";
+        clicked => { root.lamp-strength = root.lamp-strength == 1 ? 0.22 : 1; }
+    }
+}

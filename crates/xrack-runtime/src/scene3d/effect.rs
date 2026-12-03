@@ -332,19 +332,6 @@ impl CaptureModels {
         })
     }
 
-    #[doc(hidden)]
-    pub fn includes_spatial_item(&self, path: &str) -> bool {
-        let (include, exclude, recursive) = self.roots();
-        let matches = |name: &String| {
-            path == name
-                || recursive
-                    && path
-                        .strip_prefix(name.as_str())
-                        .is_some_and(|tail| tail.starts_with('/'))
-        };
-        (include.is_empty() || include.iter().any(matches)) && !exclude.iter().any(matches)
-    }
-
     pub fn includes_particles(&self) -> bool {
         self.0
             .as_deref()

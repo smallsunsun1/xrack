@@ -258,6 +258,10 @@ pub(crate) fn query(
             super::imports::scene_light_scope_definition(&source, &tokens, cursor, uri)
                 .or_else(|| super::imports::capture_model_definition(&source, &tokens, cursor, uri))
                 .or_else(|| super::imports::lod_camera_definition(&source, &tokens, cursor, uri))
+                .or_else(|| super::imports::lod_model_definition(&source, &tokens, cursor, uri))
+                .or_else(|| {
+                    super::imports::spatial_instance_reference_definition(&source, &tokens, cursor, uri)
+                })
                 .or_else(|| {
                     super::imports::scene_attachment_definition(&source, &tokens, cursor, uri)
                 })

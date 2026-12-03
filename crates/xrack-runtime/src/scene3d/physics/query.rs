@@ -388,16 +388,29 @@ impl Simulation {
             world
                 .bodies
                 .propagate_modified_body_positions_to_colliders(&mut world.colliders);
-            self.query_bvh = Some(Bvh::from_iter(
-                BvhBuildStrategy::Binned,
+            let colliders = || {
                 world
                     .colliders
                     .iter()
                     .filter(|(_, collider)| collider.is_enabled())
-                    .map(|(handle, collider)| {
+            };
+            let tree = if colliders().take(3).count() < 3 {
+                // Parry's bulk builder assumes dense leaf IDs in its one- and
+                // two-leaf cases. Collider slots can be sparse after removal.
+                let mut tree = Bvh::new();
+                for (handle, collider) in colliders() {
+                    tree.insert(collider.compute_aabb(), handle.into_raw_parts().0);
+                }
+                tree
+            } else {
+                Bvh::from_iter(
+                    BvhBuildStrategy::Binned,
+                    colliders().map(|(handle, collider)| {
                         (handle.into_raw_parts().0 as usize, collider.compute_aabb())
                     }),
-            ));
+                )
+            };
+            self.query_bvh = Some(tree);
         }
     }
 }
@@ -548,6 +561,39 @@ mod tests {
         assert!(world.set_collision_filter(body, 1, 0));
         assert!(bound.is_dirty());
         assert_eq!(bound.get(read).body, 0);
+    }
+
+    #[test]
+    fn queries_rebuild_with_sparse_collider_handles_after_removal() {
+        let world = PhysicsWorld3D::new(Vector3D::default(), 0.01);
+        let make_box = |x| {
+            world.add_box(
+                Point3D::new(x, 0.0, 0.0),
+                Vector3D::new(1.0, 1.0, 1.0),
+                0.0,
+                0.0,
+                0.0,
+            )
+        };
+        let bodies = [make_box(2.0), make_box(4.0), make_box(6.0)];
+        let query = || {
+            world
+                .ray_cast(
+                    Point3D::default(),
+                    Vector3D::new(1.0, 0.0, 0.0),
+                    8.0,
+                    1,
+                    0,
+                    false,
+                )
+                .body
+        };
+        for body in bodies {
+            assert_ne!(body, 0);
+            assert_eq!(query(), body);
+            assert!(world.remove(body));
+        }
+        assert_eq!(query(), 0);
     }
 
     #[test]

@@ -569,7 +569,7 @@
         },
         {
           "name": "support.type.xrack",
-          "match": "(?<![A-Za-z_0-9.-])(?:TumblerOption|PathView|PathViewOption|SelectionStartHandle|SelectionEndHandle|StackLayout|StackItem|CustomRender|SceneView3D|Node3D|Model3D|Camera3D|Item2D|Light3D|ReflectionProbe3D|RigidBody3D|CollisionShape3D|PhysicsJoint3D|MeshLoader3D|Loader3D|Repeater3D|FrameAnimation)(?=\\s*\\{)"
+          "match": "(?<![A-Za-z_0-9.-])(?:TumblerOption|PathView|PathViewOption|SelectionStartHandle|SelectionEndHandle|StackLayout|StackItem|CustomRender|SceneView3D|Node3D|Model3D|Camera3D|Item2D|Light3D|ReflectionProbe3D|RigidBody3D|CollisionShape3D|PhysicsJoint3D|CharacterController3D|Trigger3D|FogVolume3D|ParticleSystem3D|ParticleEmitter3D|ParticleAffector3D|MeshLoader3D|Loader3D|Repeater3D|FrameAnimation)(?=\\s*\\{)"
         },
         {
           "name": "entity.name.type.xrack",

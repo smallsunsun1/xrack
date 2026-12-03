@@ -136,7 +136,7 @@ use xrack_runtime::{
     scene3d::{
         CaptureMaterial, Mesh3D, MeshCullMode, MeshData, MeshDepthCoverage, MeshDepthDraw,
         MeshLighting, MeshMaterial, MeshTopology, MeshVertex, MeshVertexStreams, ReflectionSource,
-        SceneCamera, SceneGeometry, SceneObject, SceneVisibility, reflections_for_view,
+        SceneCamera, SceneGeometry, SceneObject, SceneVisibility, viewport_reflections,
     },
 };
 
@@ -176,6 +176,12 @@ pub struct SceneDrawStats {
     pub physics_debug_lines: u64,
     /// Vertex buffers created for changed physics debug snapshots.
     pub physics_debug_uploads: u64,
+    /// Viewport passes outlining the static scene collision geometry.
+    pub collision_debug_draws: u64,
+    /// Line segments submitted by the scene collision overlay.
+    pub collision_debug_lines: u64,
+    /// Vertex buffers created for changed scene collision overlays.
+    pub collision_debug_uploads: u64,
     /// Viewport passes submitting shadow guides.
     pub shadow_debug_draws: u64,
     /// Line segments submitted by the shadow guides.
@@ -800,6 +806,8 @@ pub(super) fn contains_animated_capture_history(node: &Node) -> bool {
 pub(super) fn has_scene_reflections(node: &Node) -> bool {
     matches!(node.properties.get("reflection-probes"), Some(Value::SceneReflections(probes))
         if probes.iter().any(|probe| matches!(probe.source, ReflectionSource::Scene(_))))
+        || matches!(node.properties.get("model"), Some(Value::SceneObjects(model))
+            if model.has_spatial_live_reflections())
 }
 
 #[derive(Clone)]
@@ -2261,13 +2269,20 @@ impl SceneRenderer {
             }
         });
         let viewport_panels: Vec<_> = if spatial_capture::uses_scene_composition(node) {
+            let filter = match (node.properties.get("model"), camera) {
+                (Some(Value::SceneObjects(model)), Some(camera)) => {
+                    Some(model.spatial_item_filter(&camera, viewport_models(node)))
+                }
+                _ => None,
+            };
             panels
                 .iter()
                 .filter(|panel| {
                     camera.is_some_and(|camera| {
                         panel.layers & camera.layer_mask() != 0
-                            && viewport_models(node)
-                                .is_none_or(|models| models.includes_spatial_item(&panel.name))
+                            && filter
+                                .as_ref()
+                                .is_none_or(|filter| filter(&panel.name, &panel.source_name))
                     })
                 })
                 .collect()
@@ -2290,6 +2305,7 @@ impl SceneRenderer {
                 captures: &captures.ready,
                 inline: None,
                 retain_display: retain_display
+                    && !node.boolean("collision-debug", false)
                     && !node.properties.contains_key("__xr-physics-debug-lines"),
                 scissor,
                 extension_redraw: Some(&extension_redraw),
@@ -2297,11 +2313,23 @@ impl SceneRenderer {
             },
         );
         let region = CaptureRegion::scissor(scissor, ctx.size);
+        if node.boolean("collision-debug", false)
+            && let (Some(camera), Some(Value::SceneObjects(model))) =
+                (camera, node.properties.get("model"))
+            && let Some(lines) = model.collision_debug_lines(camera.layer_mask())
+            && let Some((lines, uploaded)) =
+                self.debug_lines
+                    .draw(&mut ctx, camera, lines.vertices(), region, true)
+        {
+            self.stats.collision_debug_draws += 1;
+            self.stats.collision_debug_lines += u64::from(lines);
+            self.stats.collision_debug_uploads += u64::from(uploaded);
+        }
         if let (Some(camera), Some(Value::PhysicsDebugLines(lines))) =
             (camera, node.properties.get("__xr-physics-debug-lines"))
             && let Some((lines, uploaded)) =
                 self.debug_lines
-                    .draw(&mut ctx, camera, lines.vertices(), region)
+                    .draw(&mut ctx, camera, lines.vertices(), region, false)
         {
             self.stats.physics_debug_draws += 1;
             self.stats.physics_debug_lines += u64::from(lines);
@@ -2449,17 +2477,32 @@ impl SceneRenderer {
             };
             let attachments = stage.attachments();
             let has_color = attachments & (1 << CaptureAttachment::Color.index()) != 0;
-            let select = |panel: &spatial_capture::Panel,
-                          draw: &color_capture::CaptureDrawStage<'_>| {
-                has_color
-                    && draw.renderables.includes(true)
-                    && draw.pipeline_state.color_write_mask != 0
-                    && panel.layers & draw.camera.layer_mask() != 0
-                    && draw.models.includes_spatial_item(&panel.name)
-            };
+            let panel_filters: Vec<_> = stage
+                .renderable_stages()
+                .filter(|_| !panels.is_empty())
+                .map(|draw| {
+                    let mask = draw.camera.layer_mask();
+                    let enabled = has_color
+                        && draw.renderables.includes(true)
+                        && draw.pipeline_state.color_write_mask != 0;
+                    let filter = match node.properties.get("model") {
+                        Some(Value::SceneObjects(model)) if enabled => {
+                            Some(model.spatial_item_filter(&draw.camera, Some(draw.models)))
+                        }
+                        _ => None,
+                    };
+                    move |panel: &spatial_capture::Panel| {
+                        enabled
+                            && panel.layers & mask != 0
+                            && filter
+                                .as_ref()
+                                .is_none_or(|filter| filter(&panel.name, &panel.source_name))
+                    }
+                })
+                .collect();
             let panel_stamps = panels
                 .iter()
-                .filter(|panel| stage.renderable_stages().any(|draw| select(panel, &draw)))
+                .filter(|panel| panel_filters.iter().any(|filter| filter(panel)))
                 .map(|panel| panel.stamp.clone())
                 .collect();
             let color_format = if !has_color {
@@ -2647,8 +2690,10 @@ impl SceneRenderer {
                                 || first
                                 || draw.pipeline_state.depth_write != Some(false)
                         });
-                        let stage_panels: Vec<_> =
-                            panels.iter().filter(|panel| select(panel, &draw)).collect();
+                        let stage_panels =
+                            panel_filters.get(index).map_or_else(Vec::new, |select| {
+                                panels.iter().filter(|panel| select(panel)).collect()
+                            });
                         let shared = shared_depth.as_ref().map(|depth| SharedCaptureStage {
                             depth,
                             load: !first,
@@ -2772,6 +2817,7 @@ impl SceneRenderer {
             let outputs = work.views.iter().flatten().count();
             self.stats.scene_capture_reuses +=
                 (stage.outputs.len() - outputs * usize::from(work.render)) as u64;
+            drop(panel_filters);
             for output in stage.outputs {
                 if let Some(view) = &work.views[output.attachment.index()] {
                     views.insert(output, view.clone());
@@ -2843,12 +2889,12 @@ impl SceneRenderer {
         (additional, panels): (&BTreeSet<CaptureRead>, &[spatial_capture::Panel]),
     ) -> ReflectionFrame {
         let path = owner.path;
-        let (Some(Value::SceneObjects(model)), Some(Value::SceneReflections(probes))) = (
-            node.properties.get("model"),
-            node.properties.get("reflection-probes"),
-        ) else {
+        let Some(Value::SceneObjects(model)) = node.properties.get("model") else {
             return ReflectionFrame::default();
         };
+        if !model.has_spatial_reflections() && !has_scene_reflections(node) {
+            return ReflectionFrame::default();
+        }
         let plan_for = |requested| {
             CapturePlan::for_view(
                 node,
@@ -2882,7 +2928,10 @@ impl SceneRenderer {
         let mut collect = |camera: SceneCamera, material, renderables, models: &CaptureModels| {
             let layers = camera.layer_mask();
             let geometry = model.render_geometry(&camera, fade);
-            let probes = reflections_for_view(probes, Some(model), Some(&geometry), layers);
+            let Some(probes) = viewport_reflections(node, Some(model), Some(&geometry), layers, true)
+            else {
+                return;
+            };
             if !probes
                 .iter()
                 .any(|probe| matches!(probe.source, ReflectionSource::Scene(_)))
@@ -2910,7 +2959,7 @@ impl SceneRenderer {
                 if used & (1 << (index + 1)) != 0
                     && let ReflectionSource::Scene(capture) = probe.source
                 {
-                    jobs.entry((probe.index(), probe.layers & layers))
+                    jobs.entry((probe.capture_id(), probe.layers & layers))
                         .or_insert_with(|| (probe.clone(), capture));
                 }
             }
@@ -2953,10 +3002,23 @@ impl SceneRenderer {
         let mut panel_inputs = Vec::with_capacity(jobs.len());
         let mut sources = Vec::with_capacity(jobs.len());
         let jobs: Vec<_> = jobs.into_iter().collect();
-        for &((index, layers), (ref probe, capture)) in &jobs {
+        for ((index, layers), (probe, capture)) in &jobs {
+            let (layers, capture) = (*layers, *capture);
+            let filter = match node.properties.get("model") {
+                Some(Value::SceneObjects(model)) if !panels.is_empty() => {
+                    SceneCamera::reflection_face(probe.position, 0, layers)
+                        .map(|camera| model.spatial_item_filter(&camera, None))
+                }
+                _ => None,
+            };
             let probe_panels: spatial_capture::Panels = panels
                 .iter()
-                .filter(|panel| panel.layers & layers != 0)
+                .filter(|panel| {
+                    panel.layers & layers != 0
+                        && filter
+                            .as_ref()
+                            .is_none_or(|filter| filter(&panel.name, &panel.source_name))
+                })
                 .cloned()
                 .collect();
             let source = capture_node(node, layers, probe, !probe_panels.is_empty());
@@ -3023,8 +3085,8 @@ impl SceneRenderer {
         let mut order: Vec<_> = (0..jobs.len()).collect();
         if budget.limited() {
             order.sort_by_key(|&job| {
-                let ((index, layers), _) = jobs[job];
-                (reflections.last_work((owner, index, layers)), job)
+                let ((index, layers), _) = &jobs[job];
+                (reflections.last_work((owner, index, *layers)), job)
             });
         }
         let mut needs_redraw = false;
@@ -3032,7 +3094,7 @@ impl SceneRenderer {
         let mut cubes = Vec::with_capacity(jobs.len());
         for job in order {
             let ((index, layers), (probe, capture)) = &jobs[job];
-            let (index, layers) = (*index, *layers);
+            let layers = *layers;
             let feeds: CaptureViews = feed_names[job]
                 .iter()
                 .filter_map(|name| Some((name.clone(), captures.ready.get(name)?.clone())))
@@ -3199,12 +3261,12 @@ impl SceneRenderer {
             }
             if let Some(cube) = prepared.output {
                 cubes.push(ProbeCube {
-                    key: (index, layers),
+                    key: (index.clone(), layers),
                     cube,
                 });
             }
         }
-        cubes.sort_unstable_by_key(|entry| entry.key);
+        cubes.sort_unstable_by(|left, right| left.key.cmp(&right.key));
         reflections.store_budget(owner, budget, &pending);
         self.reflections = reflections;
         ReflectionFrame {
@@ -3605,25 +3667,24 @@ impl SceneRenderer {
             .then(|| SkyboxInput::from_node(node, environment.as_ref()))
             .flatten();
         let skybox = sky.is_some();
-        let fog_volumes = if debug_material {
+        let fog_volumes = if debug_material || reflection {
             Vec::new()
         } else {
             volumetric_fog::prepare(node, camera.as_ref(), model.map(Arc::as_ref), selection)
         };
         let fog_background = !fog_volumes.is_empty();
 
-        let view_probes = match (node.properties.get("reflection-probes"), camera) {
-            (Some(Value::SceneReflections(probes)), Some(camera)) if !probes.is_empty() => {
-                Some(reflections_for_view(
-                    probes,
-                    model.map(Arc::as_ref),
-                    selection,
-                    camera.layer_mask(),
-                ))
-            }
-            _ => None,
-        };
-        let probes = view_probes.as_ref().filter(|probes| !probes.is_empty());
+        let include_live_probes = !matches!(kind, DrawTarget::ColorCapture { cubes, .. } if cubes.is_empty());
+        let view_probes = camera.filter(|_| !reflection).and_then(|camera| {
+            viewport_reflections(
+                node,
+                model.map(Arc::as_ref),
+                selection,
+                camera.layer_mask(),
+                include_live_probes,
+            )
+        });
+        let probes = view_probes.as_ref();
         let debug_probes = !offscreen
             && camera.is_some_and(|camera| {
                 probes.is_some_and(|probes| {
@@ -5945,7 +6006,7 @@ impl SceneRenderer {
         if let Some(guides) = guides
             && let Some((lines, uploaded)) =
                 self.debug_lines
-                    .draw(&mut ctx, camera, &guides, display_region)
+                    .draw(&mut ctx, camera, &guides, display_region, false)
         {
             self.stats.shadow_debug_draws += 1;
             self.stats.shadow_debug_lines += u64::from(lines);
@@ -7361,17 +7422,19 @@ pub(super) fn prepare_inline_geometry(
         || retained_view::Sampling::from_node(node).is_active()
         || node.float("supersampling").is_some_and(|scale| scale > 1.0)
         || node.properties.contains_key("__xr-physics-debug-lines")
+        || node.boolean("collision-debug", false)
         || shadow_debug::Settings::from_node(node).active()
         || matches!(node.properties.get("scene-captures"), Some(Value::SceneCaptures(captures)) if !captures.is_empty())
         || particles::has_active_emitters(node)
-        || matches!(node.properties.get("fog-volumes"), Some(Value::SceneFogVolumes(volumes)) if !volumes.is_empty())
+        || xrack_runtime::scene3d::has_viewport_fog_volumes(node)
     {
         return None;
     }
     let environment = EnvironmentInput::from_node(node);
     let hdr_environment = environment.is_some()
         || SkyboxInput::from_node(node, environment.as_ref()).is_some()
-        || matches!(node.properties.get("reflection-probes"), Some(Value::SceneReflections(probes)) if !probes.is_empty());
+        || matches!(node.properties.get("reflection-probes"), Some(Value::SceneReflections(probes)) if !probes.is_empty())
+        || matches!(node.properties.get("model"), Some(Value::SceneObjects(model)) if model.has_spatial_reflections());
     if PostSettings::from_node(node, hdr_environment, true, false).needs_target() {
         return None;
     }

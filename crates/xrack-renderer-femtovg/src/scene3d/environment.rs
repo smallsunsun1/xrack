@@ -1121,7 +1121,7 @@ impl EnvironmentGpu {
                 let capture = match &probe.source {
                     ReflectionSource::Panorama(_) | ReflectionSource::Cubemap(_) => None,
                     ReflectionSource::Scene(_) => {
-                        let key = (probe.index(), probe.layers & layers);
+                        let key = (probe.capture_id(), probe.layers & layers);
                         Some(&captures.iter().find(|entry| entry.key == key)?.cube)
                     }
                 };

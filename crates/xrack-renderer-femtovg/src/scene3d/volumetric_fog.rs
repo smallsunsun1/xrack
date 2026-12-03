@@ -3,11 +3,8 @@ use std::borrow::Cow;
 
 use super::append_floats;
 use crate::Node;
-use xrack_runtime::{
-    Value,
-    scene3d::{
-        FogVolume3D, MAX_FOG_VOLUMES, SceneCamera, SceneGeometry, SceneModel, visible_fog_volumes,
-    },
+use xrack_runtime::scene3d::{
+    FogVolume3D, MAX_FOG_VOLUMES, SceneCamera, SceneGeometry, SceneModel, viewport_fog_volumes,
 };
 
 pub(super) const VOLUME_UNIFORM_BYTES: usize = 48 + 128 * MAX_FOG_VOLUMES;
@@ -114,12 +111,9 @@ pub(super) fn prepare<'a>(
     model: Option<&'a SceneModel>,
     selection: Option<&'a SceneGeometry>,
 ) -> Vec<Cow<'a, FogVolume3D>> {
-    match (node.properties.get("fog-volumes"), camera) {
-        (Some(Value::SceneFogVolumes(volumes)), Some(camera)) if !volumes.is_empty() => {
-            visible_fog_volumes(volumes, camera, model, selection).collect()
-        }
-        _ => Vec::new(),
-    }
+    camera.map_or_else(Vec::new, |camera| {
+        viewport_fog_volumes(node, camera, model, selection)
+    })
 }
 
 pub(super) fn write(

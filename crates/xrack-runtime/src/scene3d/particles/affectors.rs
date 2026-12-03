@@ -121,6 +121,7 @@ impl Default for ParticleAffectorDefinition {
 #[doc(hidden)]
 #[derive(Clone, Debug, PartialEq)]
 pub struct ParticleAffector {
+    pub(in crate::scene3d) system: Option<Arc<str>>,
     pub layers: u64,
     pub position_age: [f32; 4],
     pub vector_value: [f32; 4],
@@ -182,7 +183,8 @@ enum Kind {
 
 impl ParticleAffector {
     pub fn matches_emitter(&self, emitter: &ParticleEmitter, layers: u64) -> bool {
-        self.active_for_layers(emitter.layers & layers)
+        self.system == emitter.system
+            && self.active_for_layers(emitter.layers & layers)
             && self
                 .group
                 .as_ref()
@@ -363,6 +365,7 @@ impl ParticleAffectorDefinition {
             return None;
         }
         let mut result = ParticleAffector {
+            system: None,
             layers: self.layers as u64,
             position_age: [0.0, 0.0, 0.0, self.start_age as f32],
             vector_value: [0.0; 4],
@@ -642,6 +645,49 @@ fn valid(value: f64) -> bool {
     (-MAX_PARAMETER..=MAX_PARAMETER).contains(&value)
 }
 
+impl ParticleAffector {
+    fn attach_to_scene(mut self, scene: Option<&super::super::SceneModel>) -> Option<Self> {
+        if let Some(shape) = self.scene_shape.as_ref() {
+            let projected = scene?.particle_scene_surface(shape)?;
+            self.shape_mesh = Some(projected.mesh);
+            if self.parent.is_none()
+                && let Some(rows) = projected.placement
+            {
+                self.frame = Some(ParticleAffectorFrame::new(rows)?);
+            }
+        }
+        if let Some(parent) = &self.parent {
+            let (rows, rank) = parent.attachment(scene?)?;
+            self.frame = Some(ParticleAffectorFrame::new(rows)?);
+            self.node_rank = rank;
+        }
+        Some(self)
+    }
+
+    pub(in crate::scene3d) fn in_system(
+        mut self,
+        scene: &super::super::SceneModel,
+        attachment: &str,
+        scope: &Arc<str>,
+        layers: u64,
+        offset: u16,
+    ) -> Option<Self> {
+        self.system = Some(scope.clone());
+        self.layers &= layers;
+        if self.layers == 0 {
+            return None;
+        }
+        if self.parent.is_none() && self.scene_shape.is_none() {
+            self.parent = SceneNodeAttachment::new(attachment.into(), String::new());
+        }
+        let mut placed = self.attach_to_scene(Some(scene))?;
+        if placed.node_rank != 0 {
+            placed.node_rank += offset;
+        }
+        Some(placed)
+    }
+}
+
 impl Node {
     pub(crate) fn prepare_affector_attachments(&mut self) {
         let Some(Value::SceneParticleAffectors(affectors)) =
@@ -662,22 +708,12 @@ impl Node {
         let placed = affectors
             .iter()
             .filter_map(|affector| {
-                let mut affector = affector.clone();
-                if let Some(shape) = affector.scene_shape.as_ref() {
-                    let projected = scene?.particle_scene_surface(shape)?;
-                    affector.shape_mesh = Some(projected.mesh);
-                    if affector.parent.is_none()
-                        && let Some(rows) = projected.placement
-                    {
-                        affector.frame = Some(ParticleAffectorFrame::new(rows)?);
-                    }
+                let affector = affector.clone();
+                if affector.system.is_some() {
+                    Some(affector)
+                } else {
+                    affector.attach_to_scene(scene)
                 }
-                if let Some(parent) = &affector.parent {
-                    let (rows, rank) = parent.attachment(scene?)?;
-                    affector.frame = Some(ParticleAffectorFrame::new(rows)?);
-                    affector.node_rank = rank;
-                }
-                Some(affector)
             })
             .collect();
         self.properties
@@ -702,99 +738,103 @@ pub fn record_particle_affectors(
     resolve_points: impl Fn(&str, [f32; 3], Option<u32>) -> Option<Arc<ParticleMeshSurface>>,
 ) -> Arc<[ParticleAffector]> {
     model_particle_affectors(list.model(), |row| {
-        let Value::String(kind) = row.field("affector-kind")? else {
-            return None;
-        };
-        let vector = |name| match row.field(name) {
-            Some(Value::Vector3D(value)) => Some(*value),
-            _ => None,
-        };
-        let float = |name, default| match row.field(name) {
-            Some(Value::Float(value)) => *value,
-            _ => default,
-        };
-        let defaults = ParticleAffectorDefinition::default();
-        let name = |field| match row.field(field) {
-            Some(Value::String(value)) => value.clone(),
-            _ => String::new(),
-        };
-        ParticleAffectorDefinition {
-            affector_kind: kind.to_string(),
-            parent: name("parent"),
-            parent_node: name("parent-node"),
-            particle_group: name("particle-group"),
-            position: match row.field("position") {
-                Some(Value::Point3D(point)) => *point,
-                _ => defaults.position,
-            },
-            position_variation: vector("position-variation").unwrap_or_default(),
-            attractor_shape: name("attractor-shape"),
-            attractor_extents: vector("attractor-extents").unwrap_or(defaults.attractor_extents),
-            attractor_fill: row.field("attractor-fill") != Some(&Value::Bool(false)),
-            attractor_yaw: float("attractor-yaw", 0.0),
-            attractor_pitch: float("attractor-pitch", 0.0),
-            attractor_roll: float("attractor-roll", 0.0),
-            attractor_mesh: name("attractor-mesh"),
-            attractor_point_source: name("attractor-point-source"),
-            attractor_point_randomize: row.field("attractor-point-randomize")
-                == Some(&Value::Bool(true)),
-            attractor_point_scale: match row.field("attractor-point-scale") {
-                Some(Value::Vector3D(scale)) => *scale,
-                _ => defaults.attractor_point_scale,
-            },
-            attractor_scene_root: name("attractor-scene-root"),
-            attractor_scene_exclude: ParticleSceneShape::record_exclusions(
-                row.field("attractor-scene-exclude"),
-            ),
-            attractor_scene_center: match row.field("attractor-scene-center") {
-                Some(Value::Point3D(center)) => *center,
-                _ => Point3D::default(),
-            },
-            attractor_scene_extents: match row.field("attractor-scene-extents") {
-                Some(Value::Vector3D(extents)) => *extents,
-                _ => Vector3D::default(),
-            },
-            attractor_mesh_scale: vector("attractor-mesh-scale")
-                .unwrap_or(defaults.attractor_mesh_scale),
-            attractor_samples: match row.field("attractor-samples") {
-                Some(Value::Int(value)) => *value,
-                _ => 0,
-            },
-            direction: vector("direction"),
-            duration: float("duration", defaults.duration),
-            duration_variation: float("duration-variation", defaults.duration_variation),
-            start_age: float("start-age", defaults.start_age),
-            hide_at_end: row.field("hide-at-end") == Some(&Value::Bool(true)),
-            radius: float("radius", defaults.radius),
-            outer_radius: float("outer-radius", defaults.outer_radius),
-            strength: float("strength", defaults.strength),
-            angular_speed: float("angular-speed", defaults.angular_speed),
-            global_amount: vector("global-amount").unwrap_or_default(),
-            global_pace: vector("global-pace").unwrap_or_default(),
-            global_pace_start: vector("global-pace-start").unwrap_or_default(),
-            unique_amount: vector("unique-amount").unwrap_or_default(),
-            unique_pace: vector("unique-pace").unwrap_or_default(),
-            unique_amount_variation: float(
-                "unique-amount-variation",
-                defaults.unique_amount_variation,
-            ),
-            unique_pace_variation: float("unique-pace-variation", defaults.unique_pace_variation),
-            fade_in_duration: float("fade-in-duration", defaults.fade_in_duration),
-            fade_out_duration: float("fade-out-duration", defaults.fade_out_duration),
-            min_size: float("min-size", defaults.min_size),
-            max_size: float("max-size", defaults.max_size),
-            scale_mode: name("scale-mode"),
-            scale_easing: name("scale-easing"),
-            seed: match row.field("seed") {
-                Some(Value::Int(value)) => *value,
-                _ => defaults.seed,
-            },
-            layers: match row.field("layers") {
-                Some(Value::Int(value)) => *value,
-                _ => defaults.layers,
-            },
-            enabled: row.field("enabled") != Some(&Value::Bool(false)),
-        }
-        .prepare(&resolve_surface, &resolve_points)
+        prepare_affector_fields(|name| row.field(name), &resolve_surface, &resolve_points)
     })
+}
+
+pub(super) fn prepare_affector_fields<'a>(
+    field: impl Fn(&str) -> Option<&'a Value>,
+    resolve_surface: impl Fn(&str, [f32; 3]) -> Option<Arc<ParticleMeshSurface>>,
+    resolve_points: impl Fn(&str, [f32; 3], Option<u32>) -> Option<Arc<ParticleMeshSurface>>,
+) -> Option<ParticleAffector> {
+    let Value::String(kind) = field("affector-kind")? else {
+        return None;
+    };
+    let vector = |name| match field(name) {
+        Some(Value::Vector3D(value)) => Some(*value),
+        _ => None,
+    };
+    let float = |name, default| match field(name) {
+        Some(Value::Float(value)) => *value,
+        _ => default,
+    };
+    let defaults = ParticleAffectorDefinition::default();
+    let name = |key| match field(key) {
+        Some(Value::String(value)) => value.clone(),
+        _ => String::new(),
+    };
+    ParticleAffectorDefinition {
+        affector_kind: kind.to_string(),
+        parent: name("parent"),
+        parent_node: name("parent-node"),
+        particle_group: name("particle-group"),
+        position: match field("position") {
+            Some(Value::Point3D(point)) => *point,
+            _ => defaults.position,
+        },
+        position_variation: vector("position-variation").unwrap_or_default(),
+        attractor_shape: name("attractor-shape"),
+        attractor_extents: vector("attractor-extents").unwrap_or(defaults.attractor_extents),
+        attractor_fill: field("attractor-fill") != Some(&Value::Bool(false)),
+        attractor_yaw: float("attractor-yaw", 0.0),
+        attractor_pitch: float("attractor-pitch", 0.0),
+        attractor_roll: float("attractor-roll", 0.0),
+        attractor_mesh: name("attractor-mesh"),
+        attractor_point_source: name("attractor-point-source"),
+        attractor_point_randomize: field("attractor-point-randomize") == Some(&Value::Bool(true)),
+        attractor_point_scale: match field("attractor-point-scale") {
+            Some(Value::Vector3D(scale)) => *scale,
+            _ => defaults.attractor_point_scale,
+        },
+        attractor_scene_root: name("attractor-scene-root"),
+        attractor_scene_exclude: ParticleSceneShape::record_exclusions(field(
+            "attractor-scene-exclude",
+        )),
+        attractor_scene_center: match field("attractor-scene-center") {
+            Some(Value::Point3D(center)) => *center,
+            _ => Point3D::default(),
+        },
+        attractor_scene_extents: match field("attractor-scene-extents") {
+            Some(Value::Vector3D(extents)) => *extents,
+            _ => Vector3D::default(),
+        },
+        attractor_mesh_scale: vector("attractor-mesh-scale")
+            .unwrap_or(defaults.attractor_mesh_scale),
+        attractor_samples: match field("attractor-samples") {
+            Some(Value::Int(value)) => *value,
+            _ => 0,
+        },
+        direction: vector("direction"),
+        duration: float("duration", defaults.duration),
+        duration_variation: float("duration-variation", defaults.duration_variation),
+        start_age: float("start-age", defaults.start_age),
+        hide_at_end: field("hide-at-end") == Some(&Value::Bool(true)),
+        radius: float("radius", defaults.radius),
+        outer_radius: float("outer-radius", defaults.outer_radius),
+        strength: float("strength", defaults.strength),
+        angular_speed: float("angular-speed", defaults.angular_speed),
+        global_amount: vector("global-amount").unwrap_or_default(),
+        global_pace: vector("global-pace").unwrap_or_default(),
+        global_pace_start: vector("global-pace-start").unwrap_or_default(),
+        unique_amount: vector("unique-amount").unwrap_or_default(),
+        unique_pace: vector("unique-pace").unwrap_or_default(),
+        unique_amount_variation: float("unique-amount-variation", defaults.unique_amount_variation),
+        unique_pace_variation: float("unique-pace-variation", defaults.unique_pace_variation),
+        fade_in_duration: float("fade-in-duration", defaults.fade_in_duration),
+        fade_out_duration: float("fade-out-duration", defaults.fade_out_duration),
+        min_size: float("min-size", defaults.min_size),
+        max_size: float("max-size", defaults.max_size),
+        scale_mode: name("scale-mode"),
+        scale_easing: name("scale-easing"),
+        seed: match field("seed") {
+            Some(Value::Int(value)) => *value,
+            _ => defaults.seed,
+        },
+        layers: match field("layers") {
+            Some(Value::Int(value)) => *value,
+            _ => defaults.layers,
+        },
+        enabled: field("enabled") != Some(&Value::Bool(false)),
+    }
+    .prepare(&resolve_surface, &resolve_points)
 }

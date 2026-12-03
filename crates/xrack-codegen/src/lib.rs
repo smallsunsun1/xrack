@@ -491,6 +491,132 @@ fn project_random_instances(
     })
 }
 
+fn scene_list_schema<'a>(
+    fields: &[Parameter],
+    records: &'a BTreeMap<&str, Vec<Parameter>>,
+    name: &str,
+) -> Option<&'a [Parameter]> {
+    let field = fields.iter().find(|field| field.name == name)?;
+    let Type::RecordList(record) = &field.ty else {
+        return None;
+    };
+    records.get(record.as_ref()).map(Vec::as_slice)
+}
+
+fn project_skin_joints(model: &TokenStream, schema: &[Parameter]) -> TokenStream {
+    let inverse_bind = if schema.iter().any(|field| field.name == "inverse-bind") {
+        let rows = xrack_runtime::scene3d::CAMERA_MATRIX_FIELDS.map(|row| {
+            let fields = row.map(ident);
+            quote!([#(joint.inverse_bind.#fields),*])
+        });
+        quote!(::core::option::Option::Some([#(#rows),*]))
+    } else {
+        quote!(::core::option::Option::None)
+    };
+    quote!(::xrack_runtime::scene3d::prepare_scene_skin_joints(
+        mesh_inputs, &(#model), |joint| {
+            ::xrack_runtime::scene3d::SceneSkinJoint::new(&joint.node, #inverse_bind)
+        }
+    ))
+}
+
+fn project_animation_layers(model: &TokenStream, schema: &[Parameter]) -> TokenStream {
+    let time = scene_field(schema, "time", "layer", quote!(0.0));
+    let looping = scene_field(schema, "looping", "layer", quote!(false));
+    let weight = scene_field(schema, "weight", "layer", quote!(1.0));
+    let root = if schema.iter().any(|field| field.name == "root-node") {
+        quote!(layer.root_node.clone())
+    } else {
+        quote!(::std::string::String::new())
+    };
+    let mode = if schema.iter().any(|field| field.name == "mode") {
+        quote!(&layer.mode)
+    } else {
+        quote!("override")
+    };
+    quote!(::xrack_runtime::scene3d::prepare_animation_layers(mesh_inputs, &(#model), |layer| {
+        ::xrack_runtime::scene3d::MeshAnimationLayer::new(
+            ::xrack_runtime::scene3d::MeshPlayback { clip: layer.clip.clone(), time: #time, looping: #looping },
+            #root, #weight, #mode,
+        )
+    }))
+}
+
+fn project_animation_node_overrides(model: &TokenStream, schema: &[Parameter]) -> TokenStream {
+    let [translation, rotation, scale] = ["translation", "rotation", "scale"].map(|name| {
+        if schema.iter().any(|field| field.name == name) {
+            let field = ident(name);
+            quote!(::core::option::Option::Some(entry.#field))
+        } else {
+            quote!(::core::option::Option::None)
+        }
+    });
+    let weight = scene_field(schema, "weight", "entry", quote!(1.0));
+    quote!(::xrack_runtime::scene3d::prepare_animation_node_overrides(
+        mesh_inputs, &(#model), |entry| {
+            ::xrack_runtime::scene3d::MeshAnimationNodeOverride::new(
+                &entry.node, #translation, #rotation, #scale, #weight,
+            )
+        }
+    ))
+}
+
+fn project_imported_camera_overrides(model: &TokenStream, schema: &[Parameter]) -> TokenStream {
+    let [fov, width, height, aspect, near, far] = [
+        "camera-fov",
+        "camera-width",
+        "camera-height",
+        "camera-aspect-ratio",
+        "camera-near",
+        "camera-far",
+    ]
+    .map(|name| {
+        if schema.iter().any(|field| field.name == name) {
+            let field = ident(name);
+            quote!(::core::option::Option::Some(entry.#field))
+        } else {
+            quote!(::core::option::Option::None)
+        }
+    });
+    let enabled = scene_field(schema, "enabled", "entry", quote!(true));
+    let axis = scene_field(schema, "camera-fov-axis", "entry", quote!(""));
+    let reverse_depth = scene_field(schema, "camera-reverse-depth", "entry", quote!(false));
+    quote!(::xrack_runtime::scene3d::prepare_imported_node_overrides(
+        mesh_inputs, &(#model), |entry| {
+            ::xrack_runtime::scene3d::ImportedCameraOverride {
+                node: entry.node.clone(), enabled: #enabled,
+                fov: #fov, fov_axis: (#axis).to_owned(),
+                width: #width, height: #height, aspect_ratio: #aspect,
+                near: #near, far: #far, reverse_depth: #reverse_depth,
+            }
+        }
+    ))
+}
+
+fn project_imported_light_overrides(model: &TokenStream, schema: &[Parameter]) -> TokenStream {
+    let enabled = scene_field(schema, "enabled", "entry", quote!(true));
+    let intensity = scene_field(schema, "intensity-multiplier", "entry", quote!(1.0));
+    let tint = scene_field(
+        schema,
+        "tint",
+        "entry",
+        quote!(::xrack_runtime::Color(0xffffffff)),
+    );
+    let casts = if schema.iter().any(|field| field.name == "casts-shadow") {
+        quote!(::core::option::Option::Some(entry.casts_shadow))
+    } else {
+        quote!(::core::option::Option::None)
+    };
+    quote!(::xrack_runtime::scene3d::prepare_imported_node_overrides(
+        mesh_inputs, &(#model), |entry| {
+            ::xrack_runtime::scene3d::ImportedLightOverride {
+                node: entry.node.clone(), enabled: #enabled,
+                intensity_multiplier: #intensity, tint: #tint, casts_shadow: #casts,
+            }
+        }
+    ))
+}
+
 fn project_scene_objects(
     model: &TokenStream,
     ty: &Type,
@@ -613,35 +739,10 @@ fn project_scene_objects(
             quote!(if (#instance_of).is_empty() { #geometry } else { ::core::option::Option::None })
         },
     );
-    let skin_joints = fields
-        .iter()
-        .find_map(|field| {
-            let Type::RecordList(name) = &field.ty else {
-                return None;
-            };
-            (field.name == "skin-joints")
-                .then(|| records.get(name.as_ref()))
-                .flatten()
-        })
-        .map_or_else(
-            || quote!(::core::option::Option::None),
-            |schema| {
-                let inverse_bind = if schema.iter().any(|field| field.name == "inverse-bind") {
-                    let rows = xrack_runtime::scene3d::CAMERA_MATRIX_FIELDS.map(|row| {
-                        let fields = row.map(ident);
-                        quote!([#(joint.inverse_bind.#fields),*])
-                    });
-                    quote!(::core::option::Option::Some([#(#rows),*]))
-                } else {
-                    quote!(::core::option::Option::None)
-                };
-                quote!(::xrack_runtime::scene3d::prepare_scene_skin_joints(
-                    mesh_inputs, &object.skin_joints, |joint| {
-                        ::xrack_runtime::scene3d::SceneSkinJoint::new(&joint.node, #inverse_bind)
-                    }
-                ))
-            },
-        );
+    let skin_joints = scene_list_schema(fields, records, "skin-joints").map_or_else(
+        || quote!(::core::option::Option::None),
+        |schema| project_skin_joints(&quote!(object.skin_joints), schema),
+    );
     let collision_shapes = fields.iter().find_map(|field| {
         if cameras_only || field.name != "collision-shapes" {
             return None;
@@ -672,139 +773,29 @@ fn project_scene_objects(
     let from = playback("animation", "animation-time", "animation-loop");
     let to = playback("animation-to", "animation-to-time", "animation-to-loop");
     let weight = field("animation-blend", quote!(0.0));
-    let animation_layers = fields.iter().find_map(|field| {
-        if field.name != "animation-layers" {
-            return None;
-        }
-        let Type::RecordList(name) = &field.ty else { return None };
-        records.get(name.as_ref())
-    }).map_or_else(|| quote!(::core::default::Default::default()), |schema| {
-        let time = scene_field(schema, "time", "layer", quote!(0.0));
-        let looping = scene_field(schema, "looping", "layer", quote!(false));
-        let weight = scene_field(schema, "weight", "layer", quote!(1.0));
-        let root = if schema.iter().any(|field| field.name == "root-node") {
-            quote!(layer.root_node.clone())
-        } else {
-            quote!(::std::string::String::new())
-        };
-        let mode = if schema.iter().any(|field| field.name == "mode") {
-            quote!(&layer.mode)
-        } else {
-            quote!("override")
-        };
-        quote!(::xrack_runtime::scene3d::prepare_animation_layers(mesh_inputs, &object.animation_layers, |layer| {
-            ::xrack_runtime::scene3d::MeshAnimationLayer::new(
-                ::xrack_runtime::scene3d::MeshPlayback { clip: layer.clip.clone(), time: #time, looping: #looping },
-                #root, #weight, #mode,
-            )
-        }))
-    });
-    let node_overrides = fields
-        .iter()
-        .find(|field| field.name == "animation-node-overrides")
-        .and_then(|field| {
-            let Type::RecordList(name) = &field.ty else {
-                return None;
-            };
-            records.get(name.as_ref())
-        })
+    let animation_layers = scene_list_schema(fields, records, "animation-layers").map_or_else(
+        || quote!(::core::default::Default::default()),
+        |schema| project_animation_layers(&quote!(object.animation_layers), schema),
+    );
+    let node_overrides = scene_list_schema(fields, records, "animation-node-overrides")
         .map_or_else(
             || quote!(::core::default::Default::default()),
             |schema| {
-                let [translation, rotation, scale] =
-                    ["translation", "rotation", "scale"].map(|name| {
-                        if schema.iter().any(|field| field.name == name) {
-                            let field = ident(name);
-                            quote!(::core::option::Option::Some(entry.#field))
-                        } else {
-                            quote!(::core::option::Option::None)
-                        }
-                    });
-                let weight = scene_field(schema, "weight", "entry", quote!(1.0));
-                quote!(
-                    ::xrack_runtime::scene3d::prepare_animation_node_overrides(
-                        mesh_inputs, &object.animation_node_overrides, |entry| {
-                            ::xrack_runtime::scene3d::MeshAnimationNodeOverride::new(
-                                &entry.node, #translation, #rotation, #scale, #weight,
-                            )
-                        }
-                    )
-                )
+                project_animation_node_overrides(&quote!(object.animation_node_overrides), schema)
             },
         );
-    let imported_camera_overrides = fields
-        .iter()
-        .find(|field| field.name == "imported-camera-overrides")
-        .and_then(|field| match &field.ty {
-            Type::RecordList(name) => records.get(name.as_ref()),
-            _ => None,
-        })
+    let imported_camera_overrides = scene_list_schema(fields, records, "imported-camera-overrides")
         .map_or_else(
             || quote!(::std::vec::Vec::new()),
             |schema| {
-                let [fov, width, height, aspect, near, far] = [
-                    "camera-fov",
-                    "camera-width",
-                    "camera-height",
-                    "camera-aspect-ratio",
-                    "camera-near",
-                    "camera-far",
-                ]
-                .map(|name| {
-                    if schema.iter().any(|field| field.name == name) {
-                        let field = ident(name);
-                        quote!(::core::option::Option::Some(entry.#field))
-                    } else {
-                        quote!(::core::option::Option::None)
-                    }
-                });
-                let enabled = scene_field(schema, "enabled", "entry", quote!(true));
-                let axis = scene_field(schema, "camera-fov-axis", "entry", quote!(""));
-                let reverse_depth =
-                    scene_field(schema, "camera-reverse-depth", "entry", quote!(false));
-                quote!(::xrack_runtime::scene3d::prepare_imported_node_overrides(
-                    mesh_inputs, &object.imported_camera_overrides, |entry| {
-                        ::xrack_runtime::scene3d::ImportedCameraOverride {
-                            node: entry.node.clone(), enabled: #enabled,
-                            fov: #fov, fov_axis: (#axis).to_owned(),
-                            width: #width, height: #height, aspect_ratio: #aspect,
-                            near: #near, far: #far, reverse_depth: #reverse_depth,
-                        }
-                    }
-                ))
+                project_imported_camera_overrides(&quote!(object.imported_camera_overrides), schema)
             },
         );
-    let imported_light_overrides = fields
-        .iter()
-        .find(|field| field.name == "imported-light-overrides")
-        .and_then(|field| match &field.ty {
-            Type::RecordList(name) => records.get(name.as_ref()),
-            _ => None,
-        })
+    let imported_light_overrides = scene_list_schema(fields, records, "imported-light-overrides")
         .map_or_else(
             || quote!(::std::vec::Vec::new()),
             |schema| {
-                let enabled = scene_field(schema, "enabled", "entry", quote!(true));
-                let intensity = scene_field(schema, "intensity-multiplier", "entry", quote!(1.0));
-                let tint = scene_field(
-                    schema,
-                    "tint",
-                    "entry",
-                    quote!(::xrack_runtime::Color(0xffffffff)),
-                );
-                let casts = if schema.iter().any(|field| field.name == "casts-shadow") {
-                    quote!(::core::option::Option::Some(entry.casts_shadow))
-                } else {
-                    quote!(::core::option::Option::None)
-                };
-                quote!(::xrack_runtime::scene3d::prepare_imported_node_overrides(
-                    mesh_inputs, &object.imported_light_overrides, |entry| {
-                        ::xrack_runtime::scene3d::ImportedLightOverride {
-                            node: entry.node.clone(), enabled: #enabled,
-                            intensity_multiplier: #intensity, tint: #tint, casts_shadow: #casts,
-                        }
-                    }
-                ))
+                project_imported_light_overrides(&quote!(object.imported_light_overrides), schema)
             },
         );
     let weight_fields = fields
@@ -5633,9 +5624,11 @@ impl<'a> Generator<'a> {
                         });
                         quote!((#fragment).mount_fragment(&(#key), #position, #orientation, #scale, #active))
                     }
-                    (Attach3D, [scene, parent, fragment, key, options @ ..]) => {
+                    (Attach3D, [scene, parent, child, key, options @ ..]) => {
                         let active = options.first().cloned().unwrap_or_else(|| quote!(true));
-                        quote!((#scene).attach_fragment(&(#parent), &(#fragment), &(#key), #active))
+                        quote!(__XR_SCENE_PROJECTIONS.with(|cache| cache.attach_scene(
+                            &(#scene), &(#parent), &(#child), &(#key), #active,
+                        )))
                     }
                     (Repeat3D, [fragment, keys, placements]) => {
                         quote!((#fragment).repeat_fragment(&(#keys).snapshot(), &(#placements)))
@@ -5670,6 +5663,9 @@ impl<'a> Generator<'a> {
                     (Prepare3D, [model, world]) => {
                         let scene = query_model(model, false)?;
                         quote!((#scene).resolve_physics(&(#world)))
+                    }
+                    (SliceInstanceTable3D, [table, start, count]) => {
+                        quote!((#table).slice(#start, #count))
                     }
                     (TableInstance3D, [table, index]) => quote!((#table).instance(#index)),
                     (RandomInstanceTable3D, [settings]) => {
@@ -5790,6 +5786,17 @@ impl<'a> Generator<'a> {
                     }
                     (PathTransform, [path, transform]) => {
                         quote!(::xrack_runtime::canvas_transform_path(&(#path), #transform))
+                    }
+                    (PathTransform, [path, transform, continuation]) => {
+                        quote!({
+                            let path = #path;
+                            let transform = #transform;
+                            if #continuation {
+                                ::xrack_runtime::canvas_transform_path_continuation(&path, transform)
+                            } else {
+                                ::xrack_runtime::canvas_transform_path(&path, transform)
+                            }
+                        })
                     }
                     (PathArc, [center, radius, start, end, clockwise, join]) => {
                         quote!(::xrack_runtime::canvas_arc(#center, #radius, #start, #end, #clockwise, #join))
@@ -11714,19 +11721,26 @@ impl<'a> Generator<'a> {
         };
         let row_ty = ty(&Type::Record(record));
         Ok(
-            quote!(|row: &#row_ty| ::core::option::Option::Some(::xrack_runtime::CanvasCommandData {
-                #(#read)*
-                #(#enums)*
-                #(#paints)*
-                font_small_caps: #small_caps,
-                font_oblique: #oblique,
-                dash_lengths: row.dash_lengths.snapshot().iter().map(|dash| dash.length.0 as f32).collect(),
-                source_region: [row.source_region.x, row.source_region.y, row.source_region.width, row.source_region.height],
-                source_sample: row.source_sample.enabled.then_some([
-                    row.source_sample.x, row.source_sample.y, row.source_sample.width, row.source_sample.height,
-                ]),
-                clip: row.clip.enabled.then_some([row.clip.x, row.clip.y, row.clip.width, row.clip.height]),
-            })),
+            quote!(|row: &#row_ty| {
+                let mut inputs = ::xrack_runtime::CanvasCommandInputs::default();
+                inputs.track(&row.dashes);
+                inputs.track(&row.dash_lengths);
+                inputs.track(&row.clip_paths);
+                ::core::option::Option::Some(::xrack_runtime::CanvasCommandData {
+                    inputs,
+                    #(#read)*
+                    #(#enums)*
+                    #(#paints)*
+                    font_small_caps: #small_caps,
+                    font_oblique: #oblique,
+                    dash_lengths: row.dash_lengths.snapshot().iter().map(|dash| dash.length.0 as f32).collect(),
+                    source_region: [row.source_region.x, row.source_region.y, row.source_region.width, row.source_region.height],
+                    source_sample: row.source_sample.enabled.then_some([
+                        row.source_sample.x, row.source_sample.y, row.source_sample.width, row.source_sample.height,
+                    ]),
+                    clip: row.clip.enabled.then_some([row.clip.x, row.clip.y, row.clip.width, row.clip.height]),
+                })
+            }),
         )
     }
 
@@ -12003,9 +12017,12 @@ impl<'a> Generator<'a> {
                     let Some(Type::Record(record)) = operand_type(binding) else {
                         return Err("missing Model3D geometry record".into());
                     };
-                    let schema = self.records.get(record.as_ref())
+                    let schema = self
+                        .records
+                        .get(record.as_ref())
                         .ok_or("unknown Model3D geometry record")?;
-                    let geometry = project_scene_geometry(schema, self.records, true, quote!(__geometry));
+                    let geometry =
+                        project_scene_geometry(schema, self.records, true, quote!(__geometry));
                     quote!({
                         let __geometry = #value;
                         let mesh_inputs = &::xrack_runtime::scene3d::SceneMeshInputs::default();
@@ -12014,14 +12031,76 @@ impl<'a> Generator<'a> {
                         )
                     })
                 }
-                (Ok(ItemKind::Model3D), "morph-weights")
-                | (Ok(ItemKind::SceneView3D), "environment-settings") => {
+                (
+                    Ok(ItemKind::Model3D),
+                    "animation-layers" | "animation-node-overrides" | "skin-joints"
+                        | "imported-camera-overrides" | "imported-light-overrides",
+                ) => {
+                    let ty = operand_type(binding)
+                        .ok_or_else(|| format!("missing {key} record list"))?;
+                    let schema = self.scene_record_fields(&ty);
+                    let (variant, prepared) = match key {
+                        "animation-layers" => (
+                            quote!(SpatialAnimationLayers),
+                            project_animation_layers(&value, schema),
+                        ),
+                        "animation-node-overrides" => (
+                            quote!(SpatialAnimationOverrides),
+                            project_animation_node_overrides(&value, schema),
+                        ),
+                        "imported-camera-overrides" => {
+                            let rows = project_imported_camera_overrides(&value, schema);
+                            (quote!(SpatialImportedCameras), quote!((#rows).into()))
+                        }
+                        "imported-light-overrides" => {
+                            let rows = project_imported_light_overrides(&value, schema);
+                            (quote!(SpatialImportedLights), quote!((#rows).into()))
+                        }
+                        _ => (
+                            quote!(SpatialSkinJoints),
+                            project_skin_joints(&value, schema),
+                        ),
+                    };
+                    quote!({
+                        let mesh_inputs = &::xrack_runtime::scene3d::SceneMeshInputs::default();
+                        ::xrack_runtime::Value::#variant(#prepared)
+                    })
+                }
+                (Ok(ItemKind::Model3D), "random-instances") => {
+                    let Some(Type::Record(record)) = operand_type(binding) else {
+                        return Err("missing Model3D random instance settings".into());
+                    };
+                    let schema = self
+                        .records
+                        .get(record.as_ref())
+                        .ok_or("unknown Model3D random instance settings")?;
+                    let random = project_random_instances(value, schema, self.records);
+                    quote!(::xrack_runtime::Value::InstanceTable3D(
+                        ::xrack_runtime::InstanceTable3D::from_random(#random)
+                    ))
+                }
+                (Ok(ItemKind::Model3D), "morph-weights" | "instance-data")
+                | (Ok(ItemKind::SceneView3D), "environment-settings")
+                | (Ok(ItemKind::Camera3D), "camera-projection") => {
                     let Some(Type::Record(record)) = operand_type(binding) else {
                         return Err(format!("missing {key} record"));
                     };
-                    let schema = self.records.get(record.as_ref())
+                    let schema = self
+                        .records
+                        .get(record.as_ref())
                         .ok_or_else(|| format!("unknown {key} record"))?;
-                    let fields = schema.iter().map(|field| {
+                    let included_fields: Option<&[&str]> = match key {
+                        "camera-projection" => {
+                            Some(xrack_runtime::scene3d::CAMERA_MATRIX_FIELDS.as_flattened())
+                        }
+                        "instance-data" => {
+                            Some(&xrack_syntax::builtins::SCENE_INSTANCE_DATA_FIELDS)
+                        }
+                        _ => None,
+                    };
+                    let fields = schema.iter().filter(|field| {
+                        included_fields.is_none_or(|names| names.contains(&field.name.as_str()))
+                    }).map(|field| {
                         let name = field.name.as_str();
                         let member = ident(name);
                         quote!((::std::string::String::from(#name), ::xrack_runtime::Value::from(__record.#member)))
@@ -12181,7 +12260,7 @@ impl<'a> Generator<'a> {
                     let lights = project_scene_lights(&value, self.scene_record_fields(&ty));
                     quote!(::xrack_runtime::Value::SceneLights(#lights))
                 }
-                (Ok(ItemKind::SceneView3D), "particle-emitters") => {
+                (Ok(ItemKind::SceneView3D | ItemKind::ParticleSystem3D), "particle-emitters") => {
                     let ty = operand_type(binding).ok_or("missing particle emitter model type")?;
                     let emitters =
                         project_particles(&value, self.scene_record_fields(&ty), self.records);
@@ -12195,7 +12274,7 @@ impl<'a> Generator<'a> {
                         )),
                     )
                 }),
-                (Ok(ItemKind::SceneView3D), "particle-affectors") => {
+                (Ok(ItemKind::SceneView3D | ItemKind::ParticleSystem3D), "particle-affectors") => {
                     let ty = operand_type(binding).ok_or("missing particle affector model type")?;
                     let affectors =
                         project_particle_affectors(&value, self.scene_record_fields(&ty));
@@ -12945,11 +13024,48 @@ impl<'a> Generator<'a> {
                 ::xrack_runtime::append_canvas_commands(&mut #name, &(#source), #read);
             });
         }
+        let mut physics_handlers = TokenStream::new();
+        let mut physics_events = Vec::new();
+        let physics_receiver = quote!(__xr_listener);
+        for handler in children(element, "xr.handler") {
+            let event = handler.attr("name")?;
+            if !kind.is_some_and(|kind| xrack_syntax::builtins::spatial_physics_event(kind, event))
+            {
+                continue;
+            }
+            let parameters = handler.parameters()?;
+            let [body] = parameters.as_slice() else {
+                return Err("physics handler requires a body handle".into());
+            };
+            let body = parameter_ident(&body.name);
+            let statements =
+                self.statements_in(handler, ExpressionContext::new(&physics_receiver))?;
+            physics_events.push(event);
+            physics_handlers.extend(quote!(#event => { let #body = __xr_other; #statements },));
+        }
+        if !physics_events.is_empty() {
+            out.extend(quote! {
+                let __xr_physics_owner = self.as_weak();
+                #name.listen_for_physics_transitions(&[#(#physics_events),*], move |__xr_signal, __xr_other| {
+                    if let Some(__xr_listener) = __xr_physics_owner.upgrade() {
+                        match __xr_signal { #physics_handlers _ => {} }
+                    }
+                });
+            });
+        }
+        if kind.is_some_and(ItemKind::is_particle_system_member) {
+            out.extend(quote! {
+                __XR_SCENE_PROJECTIONS.with(|cache| {
+                    #name.prepare_particle_item(cache, __xr_scene_mesh, __xr_particle_points);
+                });
+            });
+        }
         if kind == Some(ItemKind::SceneView3D) {
             out.extend(quote! {
                 #name.apply_scene_environment_settings(__xr_environment, __xr_texture);
                 #name.prepare_spatial_children(__xr_scene_mesh, (__xr_environment, __xr_texture));
                 #name.prepare_scene_view(#follow_authored_model);
+                #name.append_mounted_spatial_panels();
             });
         }
         if kind == Some(ItemKind::RadioGroup) {
@@ -18116,7 +18232,12 @@ impl<'a> Generator<'a> {
                 fn exported_scene3d(&self) -> ::core::option::Option<::std::sync::Arc<::xrack_runtime::scene3d::SceneModel>> {
                     ::core::option::Option::Some(self.get_scene())
                 }
-            });
+            })
+            .or_else(|| (root.item_kind() == Some(ItemKind::SceneView3D)).then(|| quote! {
+                fn exported_scene3d(&self) -> ::core::option::Option<::std::sync::Arc<::xrack_runtime::scene3d::SceneModel>> {
+                    ::xrack_runtime::Component::render_shared(self).export_live_spatial_scene(self.as_weak())
+                }
+            }));
         let exclusive_button_paths: Vec<_> = groups
             .values()
             .flatten()

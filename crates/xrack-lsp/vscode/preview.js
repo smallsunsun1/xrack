@@ -1269,7 +1269,7 @@ function registerPreview(context, sceneObjectSource) {
                     source = await sceneObjectSource?.({
                         textDocument: { uri: target.uri.toString() },
                         version: targetVersion, component: active.component, viewport: hit.viewport, object: hit.id,
-                        ...(foreign && { sourceLocation: { line: navigation.line, column: navigation.column } }),
+                        ...(navigation && { sourceLocation: { line: navigation.line, column: navigation.column } }),
                     });
                 } catch (error) {
                     appendLog('3D source lookup: ' + error.message + '\n');

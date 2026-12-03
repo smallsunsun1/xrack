@@ -40,3 +40,21 @@ rust_test(
 )
 
 exports_files(["src/catalog.rs"], visibility = ["//site:__pkg__"])
+
+# Package distinct copies so a concurrent non-media build can replace the normal outputs.
+genrule(
+    name = "vscode_servers",
+    srcs = [
+        ":xrack-lsp",
+        "//crates/xrack-preview:xrack-preview",
+    ],
+    outs = [
+        "vscode-servers/xrack-lsp.bin",
+        "vscode-servers/xrack-preview.bin",
+    ],
+    cmd = 'cp "$(location :xrack-lsp)" "$(location :vscode-servers/xrack-lsp.bin)" && ' +
+          'cp "$(location //crates/xrack-preview:xrack-preview)" "$(location :vscode-servers/xrack-preview.bin)"',
+    cmd_bat = 'copy /Y "$(location :xrack-lsp)" "$(location :vscode-servers/xrack-lsp.bin)" >NUL && ' +
+              'copy /Y "$(location //crates/xrack-preview:xrack-preview)" "$(location :vscode-servers/xrack-preview.bin)" >NUL',
+    tags = ["manual"],
+)

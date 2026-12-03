@@ -267,7 +267,7 @@ impl<'a> ParticleDraw<'a> {
         else {
             return None;
         };
-        let time = node.number("particle-time").unwrap_or(0.0);
+        let viewport_time = node.number("particle-time").unwrap_or(0.0);
         let mut active = Vec::new();
         let mut followers = Vec::new();
         let mut remaining = budget;
@@ -281,6 +281,7 @@ impl<'a> ParticleDraw<'a> {
             {
                 continue;
             }
+            let time = emitter.time_in_viewport(viewport_time);
             let follow = if emitter.follow_emitter.is_empty() {
                 None
             } else {

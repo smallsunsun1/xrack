@@ -1,0 +1,85 @@
+struct MirrorFinish { metalness: float, roughness: float }
+
+component MirrorPod inherits SceneView3D {
+    in property <color> backdrop: #e3aa53;
+    in property <int> revision: 0;
+
+    mirror := Model3D {
+        mesh: "primitive:rectangle";
+        scale: Vector3D.new(1.24, 1.3, 1);
+        color: #ffffff;
+        material: MirrorFinish { metalness: 1, roughness: 0 };
+        casts-reflections: false;
+    }
+    probe := ReflectionProbe3D {
+        position: Point3D.new(0, 0, 0.45);
+        box-size: Vector3D.new(1.65, 2, 2);
+        capture-size: 32;
+        capture-skybox: false;
+        clear-color <- root.backdrop;
+        refresh-mode: "first-frame";
+        capture-revision <- root.revision;
+        parallax-correction: true;
+    }
+}
+
+component MirrorPair inherits SceneView3D {
+    in property <bool> left-active: true;
+    in property <float> right-x: 1.15;
+    in property <color> right-color: #35b5fb;
+    in property <int> right-revision: 0;
+    model <- Scene3D.combine(left.scene-model, right.scene-model);
+    left := Loader3D {
+        position: Point3D.new(-1.15, 0, 0);
+        active <- root.left-active;
+        MirrorPod { backdrop: #f2743d; }
+    }
+    right := Loader3D {
+        position <- Point3D.new(root.right-x, 0, 0);
+        MirrorPod { backdrop <- root.right-color; revision <- root.right-revision; }
+    }
+}
+
+export component SpatialReflectionsDemo inherits Window {
+    title: "XRack · Mounted reflection probes";
+    width: 392px; height: 252px;
+    in-out property <bool> left-active: true;
+    in-out property <float> right-x: 1.15;
+    in-out property <color> right-color: #35b5fb;
+    in-out property <int> right-revision: 0;
+
+    rack := Loader3D {
+        MirrorPair {
+            left-active <- root.left-active;
+            right-x <- root.right-x;
+            right-color <- root.right-color;
+            right-revision <- root.right-revision;
+        }
+    }
+    view := SceneView3D {
+        width: 392px; height: 210px;
+        scene-background: #152339;
+        ambient-intensity: 0;
+        model <- rack.scene-model;
+        camera: "eye";
+        eye := Camera3D { position: Point3D.new(0, 0, 5); orthographic-height: 2.55; }
+    }
+    toggle := Button {
+        x: 8px; y: 217px; width: 119px; height: 28px;
+        text <- root.left-active ? "Unload left" : "Load left";
+        clicked => { root.left-active = !root.left-active; }
+    }
+    refresh := Button {
+        x: 136px; y: 217px; width: 119px; height: 28px;
+        text: "Refresh right";
+        clicked => {
+            root.right-color = root.right-revision % 2 == 0 ? #6fef9a : #35b5fb;
+            root.right-revision += 1;
+        }
+    }
+    move := Button {
+        x: 265px; y: 217px; width: 119px; height: 28px;
+        text: "Move right";
+        clicked => { root.right-x = root.right-x == 1.15 ? 1.48 : 1.15; }
+    }
+}

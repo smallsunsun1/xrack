@@ -611,7 +611,7 @@ def XR_ControlReadOp : XR_ExpressionOp<"control_read", (ins StrAttr:$owner), XR_
 def XR_SceneViewQueryOp : XR_ExpressionOp<"scene_view_query",
     (ins Variadic<AnyTypeOf<[XR_Point2D, XR_Point3D, XR_Vector3D, XR_Float, XR_Int, XR_IntList]>>:$inputs,
          StrAttr:$owner),
-    AnyTypeOf<[XR_ProjectedPoint3D, XR_RenderStats3D, XR_Point3D, XR_String, XR_Hit3D, XR_Hit3DList, XR_IntList, XR_Bool, XR_Int]>,
+    AnyTypeOf<[XR_SceneModel3D, XR_ProjectedPoint3D, XR_RenderStats3D, XR_Point3D, XR_String, XR_Hit3D, XR_Hit3DList, XR_IntList, XR_Bool, XR_Int]>,
     [MemoryEffects<[MemRead]>]> {
   let hasVerifier = 1;
 }

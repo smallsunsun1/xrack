@@ -106,7 +106,11 @@ impl InstanceTableRow {
 
 /// An immutable table of decoded or procedurally generated placements.
 #[derive(Clone, Debug, Default)]
-pub struct InstanceTable3D(Option<InstanceSource>, u64);
+pub struct InstanceTable3D {
+    source: Option<InstanceSource>,
+    id: u64,
+    rows: Range<usize>,
+}
 
 /// Affine placement for a delegate spawned from an instance table.
 #[derive(Clone, Copy, PartialEq)]
@@ -121,22 +125,31 @@ enum InstanceSource {
 
 impl PartialEq for InstanceTable3D {
     fn eq(&self, other: &Self) -> bool {
-        match (&self.0, &other.0) {
-            (Some(InstanceSource::Rows(a)), Some(InstanceSource::Rows(b))) => {
-                Arc::ptr_eq(a, b) || a == b
+        self.rows == other.rows
+            && match (&self.source, &other.source) {
+                (Some(InstanceSource::Rows(a)), Some(InstanceSource::Rows(b))) => {
+                    Arc::ptr_eq(a, b) || a == b
+                }
+                (Some(InstanceSource::Random(a)), Some(InstanceSource::Random(b))) => {
+                    Arc::ptr_eq(a, b) || a == b
+                }
+                (None, None) => true,
+                _ => false,
             }
-            (Some(InstanceSource::Random(a)), Some(InstanceSource::Random(b))) => {
-                Arc::ptr_eq(a, b) || a == b
-            }
-            (None, None) => true,
-            _ => false,
-        }
     }
 }
 
 impl InstanceTable3D {
     fn new(source: InstanceSource) -> Self {
-        Self(Some(source), crate::model::next_model_id())
+        let count = match &source {
+            InstanceSource::Rows(rows) => rows.len(),
+            InstanceSource::Random(random) => random.len(),
+        };
+        Self {
+            source: Some(source),
+            id: crate::model::next_model_id(),
+            rows: 0..count,
+        }
     }
 
     /// Prepare a seeded table. Placements are generated only when requested.
@@ -151,15 +164,30 @@ impl InstanceTable3D {
         )))
     }
 
-    /// Read a source row in table coordinates using its zero-based index.
-    /// An unloaded table or an index outside the table returns an invalid value.
+    /// Take a window of this table while sharing its placements and source row identities.
+    /// A negative start is clamped to zero. A negative count takes the remaining rows.
+    pub fn slice(&self, start: i64, count: i64) -> Self {
+        Self {
+            rows: self.source_indices(InstanceRange::new(start, count)),
+            ..self.clone()
+        }
+    }
+
+    /// Read a row by its zero-based index in this window. The returned instance
+    /// keeps its original source index. Out-of-range reads return an invalid value.
     pub fn instance(&self, index: i64) -> Instance3D {
-        let Some(row) = usize::try_from(index).ok().and_then(|i| self.sample(i)) else {
+        let Some(index) = usize::try_from(index)
+            .ok()
+            .and_then(|index| self.source_index(index))
+        else {
+            return Instance3D::default();
+        };
+        let Some(row) = self.sample_source(index) else {
             return Instance3D::default();
         };
         Instance3D::from_placement(
             String::new(),
-            [-1, -1, index],
+            [-1, -1, index as i64],
             row.tint.apply(Color(0xffffffff)),
             row.transform,
             row.data.unwrap_or_default(),
@@ -228,8 +256,9 @@ impl InstanceTable3D {
 
     #[doc(hidden)]
     pub fn packed_words(&self) -> impl Iterator<Item = f32> + '_ {
-        (0..self.len())
-            .filter_map(|index| self.sample(index))
+        self.rows
+            .clone()
+            .filter_map(|index| self.sample_source(index))
             .flat_map(|entry| {
                 entry
                     .transform
@@ -241,11 +270,7 @@ impl InstanceTable3D {
     }
 
     pub fn len(&self) -> usize {
-        match &self.0 {
-            Some(InstanceSource::Rows(rows)) => rows.len(),
-            Some(InstanceSource::Random(random)) => random.len(),
-            None => 0,
-        }
+        self.rows.len()
     }
 
     #[doc(hidden)]
@@ -258,11 +283,20 @@ impl InstanceTable3D {
     }
 
     pub fn is_loaded(&self) -> bool {
-        self.0.is_some()
+        self.source.is_some()
     }
 
-    fn sample(&self, index: usize) -> Option<InstancePlacement> {
-        match self.0.as_ref()? {
+    fn source_indices(&self, range: InstanceRange) -> Range<usize> {
+        let local = range.indices(self.rows.len());
+        self.rows.start + local.start..self.rows.start + local.end
+    }
+
+    fn source_index(&self, index: usize) -> Option<usize> {
+        (index < self.rows.len()).then(|| self.rows.start + index)
+    }
+
+    fn sample_source(&self, index: usize) -> Option<InstancePlacement> {
+        match self.source.as_ref()? {
             InstanceSource::Rows(rows) => rows.get(index).copied(),
             InstanceSource::Random(random) if index < random.len() => random.sample(index),
             _ => None,
@@ -270,7 +304,11 @@ impl InstanceTable3D {
     }
 
     pub(crate) fn transform(&self, index: usize) -> Option<SceneTransform> {
-        match self.0.as_ref()? {
+        self.transform_source(self.source_index(index)?)
+    }
+
+    fn transform_source(&self, index: usize) -> Option<SceneTransform> {
+        match self.source.as_ref()? {
             InstanceSource::Rows(rows) => Some(rows.get(index)?.transform),
             InstanceSource::Random(random) if index < random.len() => random.transform(index),
             _ => None,
@@ -293,15 +331,15 @@ impl ListModel for InstanceTable3D {
 
     fn row_key(&self, row: usize) -> RowKey {
         RowKey {
-            model: self.1,
-            row: row as u64,
+            model: self.id,
+            row: (self.rows.start + row) as u64,
             scope: 0,
         }
     }
 
     fn index_of_key(&self, key: RowKey) -> Option<usize> {
         let index = usize::try_from(key.row).ok()?;
-        (key.model == self.1 && index < self.len()).then_some(index)
+        (key.model == self.id && self.rows.contains(&index)).then(|| index - self.rows.start)
     }
 
     fn row_lifetime(&self, _: RowKey) -> RowLifetime {
@@ -309,7 +347,12 @@ impl ListModel for InstanceTable3D {
     }
 
     fn structure_stamp(&self) -> (u64, u64) {
-        (self.1, 0)
+        // Source tables have at most MAX_MESH_INSTANCES rows, so both bounds
+        // fit independently in this stamp.
+        (
+            self.id,
+            (self.rows.start as u64) << 32 | self.rows.end as u64,
+        )
     }
 
     fn scene_instance_placement(&self, row: usize) -> Option<SceneInstancePlacement> {
@@ -362,7 +405,7 @@ impl InstancePlacements {
         } else {
             InstanceTable3D::from_random(random?)
         };
-        let mut rows = range.indices(table.len());
+        let mut rows = table.source_indices(range);
         rows.end = rows.end.min(rows.start.saturating_add(scene_limit));
         table.is_loaded().then_some(Self { table, rows })
     }
@@ -376,11 +419,11 @@ impl InstancePlacements {
     }
 
     pub fn sample(&self, index: usize) -> Option<InstancePlacement> {
-        self.table.sample(index)
+        self.table.sample_source(index)
     }
 
     pub fn transform(&self, index: usize) -> Option<SceneTransform> {
-        self.table.transform(index)
+        self.table.transform_source(index)
     }
 }
 
@@ -388,6 +431,41 @@ impl InstancePlacements {
 mod tests {
     use super::*;
     use crate::scene3d::projection::SceneProjectionCache;
+
+    #[test]
+    fn slices_share_samples_and_match_rows_by_source_index() {
+        let pool = InstanceTable3D::from_random(SceneRandomInstances {
+            count: 6,
+            ..SceneRandomInstances::default()
+        });
+        let nested = pool.slice(1, 4).slice(1, -1);
+        let direct = pool.slice(2, 3);
+        assert_eq!(nested, direct);
+        let Some(InstanceSource::Random(a)) = &pool.source else {
+            panic!("missing base instances");
+        };
+        let Some(InstanceSource::Random(b)) = &nested.source else {
+            panic!("missing shared instances");
+        };
+        assert!(Arc::ptr_eq(a, b));
+        let placements = InstancePlacements::new(nested.clone(), None, InstanceRange::new(1, 2), 1)
+            .expect("sliced placements");
+        assert_eq!(placements.indices(), 3..4);
+        assert_eq!(placements.transform(3), pool.transform(3));
+        assert_eq!(nested.instance(0), pool.instance(2));
+        assert_eq!(nested.instance(2), pool.instance(4));
+        assert!(!nested.instance(-1).valid);
+        assert!(!nested.instance(3).valid);
+        assert_eq!(nested.row_key(1), pool.row_key(3));
+        assert_eq!(nested.index_of_key(pool.row_key(3)), Some(1));
+        assert_eq!(nested.index_of_key(pool.row_key(1)), None);
+        assert_eq!(nested.structure_stamp(), direct.structure_stamp());
+        assert_ne!(nested.structure_stamp(), pool.slice(1, 3).structure_stamp());
+        assert_eq!(pool.slice(i64::MIN, i64::MAX), pool);
+        let empty = pool.slice(i64::MAX, 1);
+        assert!(empty.is_loaded() && empty.is_empty());
+        assert!(!InstanceTable3D::default().slice(4, -1).is_loaded());
+    }
 
     #[test]
     fn model_projection_reuses_one_revision_and_keeps_older_tables_immutable() {

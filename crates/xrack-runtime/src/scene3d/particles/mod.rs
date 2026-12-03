@@ -260,6 +260,8 @@ impl ParticleFadeEffect {
 #[doc(hidden)]
 #[derive(Clone, Debug, PartialEq)]
 pub struct ParticleEmitter {
+    pub(super) system: Option<Arc<str>>,
+    system_time: Option<f64>,
     pub position: [f32; 3],
     pub emitter_id: Arc<str>,
     pub follow_emitter: Arc<str>,
@@ -701,6 +703,8 @@ impl ParticleEmitterDefinition {
             motion.as_mut()?.shape.weights = points;
         }
         Some(ParticleEmitter {
+            system: None,
+            system_time: None,
             node_rank: 0,
             position: position.map(|value| value as f32),
             emitter_id: self.emitter_id.as_str().into(),
@@ -854,6 +858,43 @@ impl ParticleEmitter {
                 .motion
                 .as_ref()
                 .is_some_and(ParticleMotion::uses_surface_velocity)
+    }
+
+    /// Resolve the clock for this emitter from its owning system or the viewport.
+    pub fn time_in_viewport(&self, viewport_time: f64) -> f64 {
+        self.system_time.unwrap_or(viewport_time)
+    }
+
+    pub(super) fn in_system(
+        mut self,
+        scene: &super::SceneModel,
+        attachment: &str,
+        scope: &Arc<str>,
+        time: f64,
+        seed: u32,
+        (layers, offset): (u64, u16),
+    ) -> Option<Self> {
+        self.system = Some(scope.clone());
+        self.system_time = Some(time);
+        self.layers &= layers;
+        if self.layers == 0 {
+            return None;
+        }
+        self.seed ^= seed;
+        if !self.emitter_id.is_empty() {
+            self.emitter_id = format!("{scope}/{}", self.emitter_id).into();
+        }
+        if !self.follow_emitter.is_empty() {
+            self.follow_emitter = format!("{scope}/{}", self.follow_emitter).into();
+        }
+        if self.parent.is_none() && self.emission_track.is_empty() && self.scene_shape.is_none() {
+            self.parent = SceneNodeAttachment::new(attachment.into(), String::new());
+        }
+        let mut placed = self.attach_to_scene(Some(scene))?;
+        if placed.node_rank != 0 {
+            placed.node_rank += offset;
+        }
+        Some(placed)
     }
 
     pub fn follow_source<'a>(&self, emitters: &'a [Self]) -> Option<&'a Self> {
@@ -1394,6 +1435,90 @@ impl ParticleEmitter {
     }
 }
 
+impl ParticleEmitter {
+    fn attach_to_scene(mut self, scene: Option<&super::SceneModel>) -> Option<Self> {
+        if let Some(shape) = self.scene_shape.as_ref() {
+            let projected = scene?.particle_scene_surface(shape)?;
+            self.mesh = Some(projected.mesh);
+            if self.parent.is_none() && self.emission_track.is_empty() {
+                self.motion
+                    .get_or_insert_with(ParticleMotion::default)
+                    .placement = projected.placement;
+            }
+        }
+        let Some(parent) = &self.parent else {
+            return Some(self);
+        };
+        let Some((rows, rank)) = scene.and_then(|scene| parent.attachment(scene)) else {
+            return self.bursts.has_fixed_placement().then_some(self);
+        };
+        self.node_rank = rank;
+        self.motion
+            .get_or_insert_with(ParticleMotion::default)
+            .placement = Some(rows);
+        Some(self)
+    }
+}
+
+impl Node {
+    /// Prepare a typed member using the same field reader and resources as particle records.
+    #[doc(hidden)]
+    pub fn prepare_particle_item(
+        &mut self,
+        cache: &SceneProjectionCache,
+        resolve_asset: impl Fn(&str) -> Option<MeshAsset>,
+        resolve_points: impl Fn(&str) -> Option<points::ParticlePointCloud>,
+    ) {
+        let use_local_transform = self.text("parent").is_none_or(str::is_empty);
+        let field = |name: &str| {
+            if use_local_transform && name == "position" {
+                None
+            } else {
+                self.properties.get(name)
+            }
+        };
+        let surface = |key: &str, scale| cache.particle_surface(key, scale, &resolve_asset);
+        let points =
+            |key: &str, scale, shuffle| cache.particle_points(key, scale, shuffle, &resolve_points);
+        let (name, value) = match self.kind {
+            crate::ItemKind::ParticleEmitter3D => {
+                let Some(mut emitter) =
+                    prepare_particle_fields(field, cache, &resolve_asset, surface, points, |key| {
+                        cache.particle_model(key, &resolve_asset)
+                    })
+                else {
+                    return;
+                };
+                if emitter.emitter_id.is_empty()
+                    && let Some(id) = self.element_id()
+                {
+                    emitter.emitter_id = id.into();
+                }
+                (
+                    "particle-emitters",
+                    Value::SceneParticleEmitters(Arc::from([emitter])),
+                )
+            }
+            crate::ItemKind::ParticleAffector3D => {
+                let default_kind = Value::from("gravity".to_owned());
+                let field = |name: &str| {
+                    field(name).or_else(|| (name == "affector-kind").then_some(&default_kind))
+                };
+                let Some(affector) = affectors::prepare_affector_fields(field, surface, points)
+                else {
+                    return;
+                };
+                (
+                    "particle-affectors",
+                    Value::SceneParticleAffectors(Arc::from([affector])),
+                )
+            }
+            _ => return,
+        };
+        self.properties.insert(name, value);
+    }
+}
+
 impl Node {
     pub(crate) fn prepare_particle_attachments(&mut self) {
         let instance_models = match self.properties.remove("particle-instance-models") {
@@ -1445,28 +1570,11 @@ impl Node {
                     emitter.attach_instance_models(meshes.iter().map(|meshes| (*meshes).clone()));
                 }
 
-                if let Some(shape) = emitter.scene_shape.as_ref() {
-                    let projected = scene?.particle_scene_surface(shape)?;
-                    emitter.mesh = Some(projected.mesh);
-                    if emitter.parent.is_none() && emitter.emission_track.is_empty() {
-                        emitter
-                            .motion
-                            .get_or_insert_with(ParticleMotion::default)
-                            .placement = projected.placement;
-                    }
+                if emitter.system.is_some() {
+                    Some(emitter)
+                } else {
+                    emitter.attach_to_scene(scene)
                 }
-                let Some(parent) = &emitter.parent else {
-                    return Some(emitter);
-                };
-                let Some((rows, rank)) = scene.and_then(|scene| parent.attachment(scene)) else {
-                    return emitter.bursts.has_fixed_placement().then_some(emitter);
-                };
-                emitter.node_rank = rank;
-                emitter
-                    .motion
-                    .get_or_insert_with(ParticleMotion::default)
-                    .placement = Some(rows);
-                Some(emitter)
             })
             .collect();
         self.properties
@@ -1494,206 +1602,223 @@ pub fn record_particles(
     resolve_model: impl Fn(ParticleModelSource<'_>) -> Option<Arc<[Mesh3D]>>,
 ) -> Arc<[ParticleEmitter]> {
     model_particles(list.model(), |row| {
-        let Value::Point3D(position) = row.field("position")? else {
-            return None;
-        };
-        let Value::Color(color) = row.field("color")? else {
-            return None;
-        };
-        let float = |name| match row.field(name) {
-            Some(Value::Float(value)) => Some(*value),
-            _ => None,
-        };
-        let integer = |name| match row.field(name) {
-            Some(Value::Int(value)) => Some(*value),
-            _ => None,
-        };
-        let vector = |name| match row.field(name) {
-            Some(Value::Vector3D(value)) => *value,
-            _ => Vector3D::default(),
-        };
-        let image = |name| match row.field(name) {
-            Some(Value::Image(image) | Value::ImageAsset(ImageAsset::Embedded(image))) => {
-                image.clone()
-            }
-            Some(Value::ImageAsset(ImageAsset::Loaded(image))) => Image::Loaded(image.clone()),
-            _ => Image::default(),
-        };
-        let defaults = ParticleEmitterDefinition::default();
-        let name = |field| match row.field(field) {
-            Some(Value::String(value)) => value.to_string(),
-            _ => String::new(),
-        };
-        let mut emission_track = match row.field("emission-track") {
-            Some(Value::RecordList(keys)) => cache.record_emission_track(keys)?,
-            None => ParticleEmissionTrack::default(),
-            _ => return None,
-        };
-        if emission_track.is_empty()
-            && let Some(Value::Record(animation)) = row.field("emission-animation")
+        if !matches!(row.field("position"), Some(Value::Point3D(_)))
+            || !matches!(row.field("color"), Some(Value::Color(_)))
+            || !matches!(row.field("size"), Some(Value::Float(_)))
+            || !matches!(row.field("lifetime"), Some(Value::Float(_)))
         {
-            let asset = match animation.field("mesh-asset") {
-                Some(Value::MeshAsset3D(asset)) => asset.asset().cloned(),
-                _ => None,
-            }
-            .or_else(|| match animation.field("mesh") {
-                Some(Value::String(key)) => resolve_asset(key),
-                _ => None,
-            })?;
-            emission_track = cache.particle_animation_track(
-                &asset,
-                ParticleEmissionAnimation::from_record(animation)?,
-            )?;
+            return None;
         }
-        let rgba = match row.field("color-variation") {
-            Some(Value::Record(variation)) => {
-                ["red", "green", "blue", "alpha"].map(|channel| match variation.field(channel) {
-                    Some(Value::Float(value)) => *value,
-                    _ => 0.0,
-                })
-            }
-            _ => [0.0; 4],
-        };
-        ParticleEmitterDefinition {
-            parent: name("parent"),
-            parent_node: name("parent-node"),
-            emitter_id: name("emitter-id"),
-            follow_emitter: name("follow-emitter"),
-            follow_burst_at: name("follow-burst-at"),
-            particle_group: name("particle-group"),
-            emission_track,
-            emission_loop: row.field("emission-loop") == Some(&Value::Bool(true)),
-            position: *position,
-            color: *color,
-            color_variation: rgba,
-            unified_color_variation: row.field("unified-color-variation")
-                == Some(&Value::Bool(true)),
-            size: float("size")?,
-            lifetime: float("lifetime")?,
-            lifetime_variation: float("lifetime-variation").unwrap_or_default(),
-            reversed: row.field("reversed") == Some(&Value::Bool(true)),
-            size_variation: float("size-variation").unwrap_or_default(),
-            end_size: float("end-size"),
-            end_size_variation: float("end-size-variation"),
-            start_time: float("start-time").unwrap_or(defaults.start_time),
-            rate: float("rate").unwrap_or(defaults.rate),
-            max_particles: integer("max-particles").unwrap_or(defaults.max_particles),
-            bursts: match row.field("bursts") {
-                Some(Value::RecordList(events)) => cache.record_particle_bursts(events)?,
-                None => ParticleBurstSchedule::default(),
-                _ => return None,
-            },
-            velocity: vector("velocity"),
-            velocity_spread: vector("velocity-spread"),
-            gravity: vector("gravity"),
-            fade_in: float("fade-in").unwrap_or(defaults.fade_in),
-            fade_out: float("fade-out").unwrap_or(defaults.fade_out),
-            fade_in_effect: name("fade-in-effect"),
-            fade_out_effect: name("fade-out-effect"),
-            intensity: float("intensity").unwrap_or(defaults.intensity),
-            seed: integer("seed").unwrap_or(defaults.seed),
-            layers: integer("layers").unwrap_or(defaults.layers),
-            enabled: row.field("enabled") != Some(&Value::Bool(false)),
-            sprite: image("sprite"),
-            sprite_frames: integer("sprite-frames").unwrap_or(defaults.sprite_frames),
-            sprite_frame: integer("sprite-frame"),
-            sprite_duration: float("sprite-duration").unwrap_or(defaults.sprite_duration),
-            sprite_duration_variation: float("sprite-duration-variation")
-                .unwrap_or(defaults.sprite_duration_variation),
-            sprite_playback: name("sprite-playback"),
-            sprite_interpolate: row.field("sprite-interpolate") != Some(&Value::Bool(false)),
-            sprite_random_start: row.field("sprite-random-start") == Some(&Value::Bool(true)),
-            sprite_billboard: row.field("sprite-billboard") != Some(&Value::Bool(false)),
-            sprite_offset_x: float("sprite-offset-x").unwrap_or_default(),
-            sprite_offset_y: float("sprite-offset-y").unwrap_or_default(),
-            color_table: image("color-table"),
-            particle_blend_mode: name("particle-blend-mode"),
-            particle_sort_mode: name("particle-sort-mode"),
-            depth_bias: float("depth-bias").unwrap_or_default(),
-            depth_fade_distance: float("depth-fade-distance").unwrap_or_default(),
-            emitter_shape: name("emitter-shape"),
-            emitter_mesh: name("emitter-mesh"),
-            emitter_point_source: name("emitter-point-source"),
-            emitter_point_randomize: row.field("emitter-point-randomize")
-                == Some(&Value::Bool(true)),
-            emitter_point_scale: match row.field("emitter-point-scale") {
-                Some(Value::Vector3D(scale)) => *scale,
-                _ => defaults.emitter_point_scale,
-            },
-            emitter_scene_root: name("emitter-scene-root"),
-            emitter_scene_exclude: ParticleSceneShape::record_exclusions(
-                row.field("emitter-scene-exclude"),
-            ),
-            emitter_scene_center: match row.field("emitter-scene-center") {
-                Some(Value::Point3D(center)) => *center,
-                _ => Point3D::default(),
-            },
-            emitter_scene_extents: match row.field("emitter-scene-extents") {
-                Some(Value::Vector3D(extents)) => *extents,
-                _ => Vector3D::default(),
-            },
-            emitter_mesh_scale: match row.field("emitter-mesh-scale") {
-                Some(Value::Vector3D(scale)) => *scale,
-                _ => defaults.emitter_mesh_scale,
-            },
-            emitter_extents: vector("emitter-extents"),
-            emitter_fill: row.field("emitter-fill") != Some(&Value::Bool(false)),
-            emitter_yaw: float("emitter-yaw").unwrap_or(defaults.emitter_yaw),
-            emitter_pitch: float("emitter-pitch").unwrap_or(defaults.emitter_pitch),
-            emitter_roll: float("emitter-roll").unwrap_or(defaults.emitter_roll),
-            velocity_mode: name("velocity-mode"),
-            velocity_cone_angle: float("velocity-cone-angle")
-                .unwrap_or(defaults.velocity_cone_angle),
-            velocity_target: match row.field("velocity-target") {
-                Some(Value::Point3D(value)) => *value,
-                _ => defaults.velocity_target,
-            },
-            velocity_target_spread: vector("velocity-target-spread"),
-            velocity_target_normalized: row.field("velocity-target-normalized")
-                != Some(&Value::Bool(false)),
-            velocity_target_magnitude: float("velocity-target-magnitude"),
-            velocity_speed_variation: float("velocity-speed-variation")
-                .unwrap_or(defaults.velocity_speed_variation),
-            trail_segments: integer("trail-segments").unwrap_or(defaults.trail_segments),
-            trail_duration: float("trail-duration").unwrap_or(defaults.trail_duration),
-            trail_end_scale: float("trail-end-scale").unwrap_or(defaults.trail_end_scale),
-            trail_fade: float("trail-fade").unwrap_or(defaults.trail_fade),
-            trail_eol_fade: float("trail-eol-fade").unwrap_or(defaults.trail_eol_fade),
-            trail_length: float("trail-length").unwrap_or(defaults.trail_length),
-            trail_length_variation: float("trail-length-variation").unwrap_or_default(),
-            trail_length_delta_min: float("trail-length-delta-min").unwrap_or_default(),
-            trail_scale_multiplier: float("trail-scale-multiplier").unwrap_or(1.0),
-            trail_alpha_fade: float("trail-alpha-fade").unwrap_or_default(),
-            trail_texcoord_mode: name("trail-texcoord-mode"),
-            trail_texcoord_multiplier: float("trail-texcoord-multiplier").unwrap_or(1.0),
-            particle_instances_only: row.field("particle-instances-only")
-                == Some(&Value::Bool(true)),
-            particle_model: name("particle-model"),
-            particle_model_scene: match row.field("particle-model-scene") {
-                Some(Value::SceneObjects(scene)) => Some(scene.clone()),
-                _ => None,
-            },
-            particle_rotation: vector("particle-rotation"),
-            particle_align_mode: name("particle-align-mode"),
-            particle_align_target: match row.field("particle-align-target") {
-                Some(Value::Point3D(target)) => *target,
-                _ => Point3D::default(),
-            },
-            particle_rotation_variation: vector("particle-rotation-variation"),
-            particle_angular_velocity: vector("particle-angular-velocity"),
-            particle_angular_velocity_variation: vector("particle-angular-velocity-variation"),
-            particle_casts_shadow: row.field("particle-casts-shadow") == Some(&Value::Bool(true)),
-            particle_receives_shadow: row.field("particle-receives-shadow")
-                != Some(&Value::Bool(false)),
-            particle_casts_reflections: row.field("particle-casts-reflections")
-                == Some(&Value::Bool(true)),
-            particle_lights: match row.field("particle-lights") {
-                Some(Value::RecordList(lights)) if !lights.model().is_empty() => {
-                    Some(record_lights(lights))
-                }
-                _ => None,
-            },
-        }
-        .prepare(&resolve_surface, &resolve_points, &resolve_model)
+        prepare_particle_fields(
+            |name| row.field(name),
+            cache,
+            &resolve_asset,
+            &resolve_surface,
+            &resolve_points,
+            &resolve_model,
+        )
     })
+}
+
+fn prepare_particle_fields<'a>(
+    field: impl Fn(&str) -> Option<&'a Value>,
+    cache: &SceneProjectionCache,
+    resolve_asset: impl Fn(&str) -> Option<MeshAsset>,
+    resolve_surface: impl Fn(&str, [f32; 3]) -> Option<Arc<ParticleMeshSurface>>,
+    resolve_points: impl Fn(&str, [f32; 3], Option<u32>) -> Option<Arc<ParticleMeshSurface>>,
+    resolve_model: impl Fn(ParticleModelSource<'_>) -> Option<Arc<[Mesh3D]>>,
+) -> Option<ParticleEmitter> {
+    let defaults = ParticleEmitterDefinition::default();
+    let position = match field("position") {
+        Some(Value::Point3D(position)) => *position,
+        _ => defaults.position,
+    };
+    let color = match field("color") {
+        Some(Value::Color(color)) => *color,
+        _ => defaults.color,
+    };
+    let float = |name| match field(name) {
+        Some(Value::Float(value)) => Some(*value),
+        _ => None,
+    };
+    let integer = |name| match field(name) {
+        Some(Value::Int(value)) => Some(*value),
+        _ => None,
+    };
+    let vector = |name| match field(name) {
+        Some(Value::Vector3D(value)) => *value,
+        _ => Vector3D::default(),
+    };
+    let image = |name| match field(name) {
+        Some(Value::Image(image) | Value::ImageAsset(ImageAsset::Embedded(image))) => image.clone(),
+        Some(Value::ImageAsset(ImageAsset::Loaded(image))) => Image::Loaded(image.clone()),
+        _ => Image::default(),
+    };
+    let name = |key| match field(key) {
+        Some(Value::String(value)) => value.to_string(),
+        _ => String::new(),
+    };
+    let mut emission_track = match field("emission-track") {
+        Some(Value::RecordList(keys)) => cache.record_emission_track(keys)?,
+        None => ParticleEmissionTrack::default(),
+        _ => return None,
+    };
+    if emission_track.is_empty()
+        && let Some(Value::Record(animation)) = field("emission-animation")
+    {
+        let asset = match animation.field("mesh-asset") {
+            Some(Value::MeshAsset3D(asset)) => asset.asset().cloned(),
+            _ => None,
+        }
+        .or_else(|| match animation.field("mesh") {
+            Some(Value::String(key)) => resolve_asset(key),
+            _ => None,
+        })?;
+        emission_track = cache
+            .particle_animation_track(&asset, ParticleEmissionAnimation::from_record(animation)?)?;
+    }
+    let rgba = match field("color-variation") {
+        Some(Value::Record(variation)) => {
+            ["red", "green", "blue", "alpha"].map(|channel| match variation.field(channel) {
+                Some(Value::Float(value)) => *value,
+                _ => 0.0,
+            })
+        }
+        _ => [0.0; 4],
+    };
+    ParticleEmitterDefinition {
+        parent: name("parent"),
+        parent_node: name("parent-node"),
+        emitter_id: name("emitter-id"),
+        follow_emitter: name("follow-emitter"),
+        follow_burst_at: name("follow-burst-at"),
+        particle_group: name("particle-group"),
+        emission_track,
+        emission_loop: field("emission-loop") == Some(&Value::Bool(true)),
+        position,
+        color,
+        color_variation: rgba,
+        unified_color_variation: field("unified-color-variation") == Some(&Value::Bool(true)),
+        size: float("size").unwrap_or(defaults.size),
+        lifetime: float("lifetime").unwrap_or(defaults.lifetime),
+        lifetime_variation: float("lifetime-variation").unwrap_or_default(),
+        reversed: field("reversed") == Some(&Value::Bool(true)),
+        size_variation: float("size-variation").unwrap_or_default(),
+        end_size: float("end-size"),
+        end_size_variation: float("end-size-variation"),
+        start_time: float("start-time").unwrap_or(defaults.start_time),
+        rate: float("rate").unwrap_or(defaults.rate),
+        max_particles: integer("max-particles").unwrap_or(defaults.max_particles),
+        bursts: match field("bursts") {
+            Some(Value::RecordList(events)) => cache.record_particle_bursts(events)?,
+            None => ParticleBurstSchedule::default(),
+            _ => return None,
+        },
+        velocity: vector("velocity"),
+        velocity_spread: vector("velocity-spread"),
+        gravity: vector("gravity"),
+        fade_in: float("fade-in").unwrap_or(defaults.fade_in),
+        fade_out: float("fade-out").unwrap_or(defaults.fade_out),
+        fade_in_effect: name("fade-in-effect"),
+        fade_out_effect: name("fade-out-effect"),
+        intensity: float("intensity").unwrap_or(defaults.intensity),
+        seed: integer("seed").unwrap_or(defaults.seed),
+        layers: integer("layers").unwrap_or(defaults.layers),
+        enabled: field("enabled") != Some(&Value::Bool(false)),
+        sprite: image("sprite"),
+        sprite_frames: integer("sprite-frames").unwrap_or(defaults.sprite_frames),
+        sprite_frame: integer("sprite-frame"),
+        sprite_duration: float("sprite-duration").unwrap_or(defaults.sprite_duration),
+        sprite_duration_variation: float("sprite-duration-variation")
+            .unwrap_or(defaults.sprite_duration_variation),
+        sprite_playback: name("sprite-playback"),
+        sprite_interpolate: field("sprite-interpolate") != Some(&Value::Bool(false)),
+        sprite_random_start: field("sprite-random-start") == Some(&Value::Bool(true)),
+        sprite_billboard: field("sprite-billboard") != Some(&Value::Bool(false)),
+        sprite_offset_x: float("sprite-offset-x").unwrap_or_default(),
+        sprite_offset_y: float("sprite-offset-y").unwrap_or_default(),
+        color_table: image("color-table"),
+        particle_blend_mode: name("particle-blend-mode"),
+        particle_sort_mode: name("particle-sort-mode"),
+        depth_bias: float("depth-bias").unwrap_or_default(),
+        depth_fade_distance: float("depth-fade-distance").unwrap_or_default(),
+        emitter_shape: name("emitter-shape"),
+        emitter_mesh: name("emitter-mesh"),
+        emitter_point_source: name("emitter-point-source"),
+        emitter_point_randomize: field("emitter-point-randomize") == Some(&Value::Bool(true)),
+        emitter_point_scale: match field("emitter-point-scale") {
+            Some(Value::Vector3D(scale)) => *scale,
+            _ => defaults.emitter_point_scale,
+        },
+        emitter_scene_root: name("emitter-scene-root"),
+        emitter_scene_exclude: ParticleSceneShape::record_exclusions(field(
+            "emitter-scene-exclude",
+        )),
+        emitter_scene_center: match field("emitter-scene-center") {
+            Some(Value::Point3D(center)) => *center,
+            _ => Point3D::default(),
+        },
+        emitter_scene_extents: match field("emitter-scene-extents") {
+            Some(Value::Vector3D(extents)) => *extents,
+            _ => Vector3D::default(),
+        },
+        emitter_mesh_scale: match field("emitter-mesh-scale") {
+            Some(Value::Vector3D(scale)) => *scale,
+            _ => defaults.emitter_mesh_scale,
+        },
+        emitter_extents: vector("emitter-extents"),
+        emitter_fill: field("emitter-fill") != Some(&Value::Bool(false)),
+        emitter_yaw: float("emitter-yaw").unwrap_or(defaults.emitter_yaw),
+        emitter_pitch: float("emitter-pitch").unwrap_or(defaults.emitter_pitch),
+        emitter_roll: float("emitter-roll").unwrap_or(defaults.emitter_roll),
+        velocity_mode: name("velocity-mode"),
+        velocity_cone_angle: float("velocity-cone-angle").unwrap_or(defaults.velocity_cone_angle),
+        velocity_target: match field("velocity-target") {
+            Some(Value::Point3D(value)) => *value,
+            _ => defaults.velocity_target,
+        },
+        velocity_target_spread: vector("velocity-target-spread"),
+        velocity_target_normalized: field("velocity-target-normalized")
+            != Some(&Value::Bool(false)),
+        velocity_target_magnitude: float("velocity-target-magnitude"),
+        velocity_speed_variation: float("velocity-speed-variation")
+            .unwrap_or(defaults.velocity_speed_variation),
+        trail_segments: integer("trail-segments").unwrap_or(defaults.trail_segments),
+        trail_duration: float("trail-duration").unwrap_or(defaults.trail_duration),
+        trail_end_scale: float("trail-end-scale").unwrap_or(defaults.trail_end_scale),
+        trail_fade: float("trail-fade").unwrap_or(defaults.trail_fade),
+        trail_eol_fade: float("trail-eol-fade").unwrap_or(defaults.trail_eol_fade),
+        trail_length: float("trail-length").unwrap_or(defaults.trail_length),
+        trail_length_variation: float("trail-length-variation").unwrap_or_default(),
+        trail_length_delta_min: float("trail-length-delta-min").unwrap_or_default(),
+        trail_scale_multiplier: float("trail-scale-multiplier").unwrap_or(1.0),
+        trail_alpha_fade: float("trail-alpha-fade").unwrap_or_default(),
+        trail_texcoord_mode: name("trail-texcoord-mode"),
+        trail_texcoord_multiplier: float("trail-texcoord-multiplier").unwrap_or(1.0),
+        particle_instances_only: field("particle-instances-only") == Some(&Value::Bool(true)),
+        particle_model: name("particle-model"),
+        particle_model_scene: match field("particle-model-scene") {
+            Some(Value::SceneObjects(scene)) => Some(scene.clone()),
+            _ => None,
+        },
+        particle_rotation: vector("particle-rotation"),
+        particle_align_mode: name("particle-align-mode"),
+        particle_align_target: match field("particle-align-target") {
+            Some(Value::Point3D(target)) => *target,
+            _ => Point3D::default(),
+        },
+        particle_rotation_variation: vector("particle-rotation-variation"),
+        particle_angular_velocity: vector("particle-angular-velocity"),
+        particle_angular_velocity_variation: vector("particle-angular-velocity-variation"),
+        particle_casts_shadow: field("particle-casts-shadow") == Some(&Value::Bool(true)),
+        particle_receives_shadow: field("particle-receives-shadow") != Some(&Value::Bool(false)),
+        particle_casts_reflections: field("particle-casts-reflections") == Some(&Value::Bool(true)),
+        particle_lights: match field("particle-lights") {
+            Some(Value::RecordList(lights)) if !lights.model().is_empty() => {
+                Some(record_lights(lights))
+            }
+            _ => None,
+        },
+    }
+    .prepare(&resolve_surface, &resolve_points, &resolve_model)
 }

@@ -1701,7 +1701,7 @@ pub fn child_reading_order(node: &Node) -> impl Iterator<Item = usize> {
 /// Root dimensions come from the actual viewport; DSL dimensions size the initial window.
 mod spatial_items;
 pub use spatial_items::{
-    SpatialItem, spatial_item_active, spatial_items, spatial_items_for_layers,
+    SpatialItem, pick_spatial_item, spatial_item_active, spatial_items, spatial_items_for_layers,
 };
 
 pub fn layout(scene: &Node, viewport: Size, text: &mut impl TextMeasurer) -> LayoutNode {

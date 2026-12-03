@@ -12,6 +12,7 @@ use crate::GpuPaintContext;
 
 struct CachedVertices {
     source: Weak<[PhysicsDebugVertex]>,
+    collision_snapshot: Option<Arc<[PhysicsDebugVertex]>>,
     buffer: wgpu::Buffer,
 }
 
@@ -29,6 +30,7 @@ impl DebugLineRenderer {
         camera: SceneCamera,
         lines: &Arc<[PhysicsDebugVertex]>,
         region: super::CaptureRegion,
+        reuse_equal_collision_snapshots: bool,
     ) -> Option<(u32, bool)> {
         let count = u32::try_from(lines.len()).ok()?;
         const STRIDE: u64 = 16;
@@ -43,17 +45,27 @@ impl DebugLineRenderer {
             .vertices
             .iter()
             .position(|item| item.source.ptr_eq(&source))
+            .or_else(|| {
+                if reuse_equal_collision_snapshots {
+                    self.vertices
+                        .iter()
+                        .position(|item| item.collision_snapshot.as_deref() == Some(lines.as_ref()))
+                } else {
+                    None
+                }
+            })
             .and_then(|index| self.vertices.remove(index));
         let uploaded = cached.is_none();
         self.vertices.retain(|item| item.source.strong_count() != 0);
-        self.vertices.push_front(cached.unwrap_or_else(|| {
+        let mut cached = cached.unwrap_or_else(|| {
             let mut bytes = Vec::with_capacity(lines.len() * STRIDE as usize);
             for vertex in lines.iter() {
                 append_floats(&mut bytes, vertex.position);
                 bytes.extend_from_slice(&vertex.color);
             }
             CachedVertices {
-                source,
+                source: source.clone(),
+                collision_snapshot: None,
                 buffer: buffer(
                     ctx.device,
                     "XRack 3D debug vertices",
@@ -61,7 +73,10 @@ impl DebugLineRenderer {
                     wgpu::BufferUsages::VERTEX,
                 ),
             }
-        }));
+        });
+        cached.source = source;
+        cached.collision_snapshot = reuse_equal_collision_snapshots.then(|| lines.clone());
+        self.vertices.push_front(cached);
         self.vertices.truncate(8);
         let vertices = &self.vertices.front()?.buffer;
 

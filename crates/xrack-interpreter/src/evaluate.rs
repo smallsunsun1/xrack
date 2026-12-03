@@ -92,22 +92,31 @@ fn read_canvas_command(row: &RecordValue) -> Option<xrack_runtime::CanvasCommand
     } else {
         None
     };
+    let mut inputs = xrack_runtime::CanvasCommandInputs::default();
     let dashes = match row.field("dashes")? {
         Value::IntList(values) => xrack_runtime::VecModel::from(values.clone()),
-        Value::IntModel(model) => model.clone(),
+        Value::IntModel(model) => {
+            inputs.track(model);
+            model.clone()
+        }
         _ => return None,
     };
     let clip_paths = match row.field("clip-paths")? {
         Value::StringList(values) => values.clone().into(),
-        Value::StringModel(model) => model.clone(),
+        Value::StringModel(model) => {
+            inputs.track(model);
+            model.clone()
+        }
         _ => return None,
     };
     let Value::RecordList(dash_lengths) = row.field("dash-lengths")? else { return None };
+    inputs.track(dash_lengths.model());
     let dash_lengths = dash_lengths.model().snapshot().iter().map(|dash| match dash.field("length")? {
         Value::Length(length) => Some(length.0 as f32),
         _ => None,
     }).collect::<Option<Vec<_>>>()?;
     Some(xrack_runtime::CanvasCommandData {
+        inputs,
         shape: tag("shape")?,
         source_sample,
         x: field!(row, "x", Length),
@@ -4685,6 +4694,30 @@ impl Instance {
                     return Err(evaluation("expected a string ComboBox model"));
                 };
                 node.set_string_combo_model(model);
+            } else if node.kind == ItemKind::Model3D
+                && matches!(
+                    name,
+                    "animation-layers"
+                        | "animation-node-overrides"
+                        | "skin-joints"
+                        | "imported-camera-overrides"
+                        | "imported-light-overrides"
+                )
+            {
+                let Value::RecordList(records) = value else {
+                    return Err(evaluation("expected Model3D record list"));
+                };
+                let prepared = xrack_runtime::scene3d::prepare_spatial_model_list(name, &records)
+                    .ok_or_else(|| evaluation("unknown Model3D record-list property"))?;
+                node.properties.insert(name, prepared);
+            } else if node.kind == ItemKind::Model3D && name == "random-instances" {
+                let Value::Record(settings) = value else {
+                    return Err(evaluation("expected Model3D random instance settings"));
+                };
+                let table = xrack_runtime::InstanceTable3D::from_random(
+                    xrack_runtime::scene3d::SceneRandomInstances::from_record(&settings),
+                );
+                node.properties.insert(name, Value::InstanceTable3D(table));
             } else if node.kind == ItemKind::Model3D && name == "geometry" {
                 let Value::Record(record) = value else {
                     return Err(evaluation("expected Model3D geometry record"));
@@ -4745,7 +4778,7 @@ impl Instance {
                     name,
                     Value::SceneLights(xrack_runtime::scene3d::record_lights(&model)),
                 );
-            } else if node.kind == ItemKind::SceneView3D && name == "particle-emitters" {
+            } else if matches!(node.kind, ItemKind::SceneView3D | ItemKind::ParticleSystem3D) && name == "particle-emitters" {
                 let Value::RecordList(model) = value else {
                     return Err(evaluation("expected a particle emitter record list"));
                 };
@@ -4791,7 +4824,7 @@ impl Instance {
                             .record_particle_instance_models(&model),
                     ),
                 );
-            } else if node.kind == ItemKind::SceneView3D && name == "particle-affectors" {
+            } else if matches!(node.kind, ItemKind::SceneView3D | ItemKind::ParticleSystem3D) && name == "particle-affectors" {
                 let Value::RecordList(model) = value else {
                     return Err(evaluation("expected a particle affector record list"));
                 };
@@ -5259,6 +5292,36 @@ impl Instance {
         } else if matches!(element.visual, Visual::Builtin(ItemKind::RangeSlider)) {
             node.add_range_thumbs();
         }
+        if xrack_syntax::builtins::PHYSICS_TRANSITION_EVENTS
+            .iter()
+            .any(|event| {
+                xrack_syntax::builtins::spatial_physics_event(node.kind, event)
+                    && element.handlers.contains_key(*event)
+            })
+        {
+            let events: Vec<_> = xrack_syntax::builtins::PHYSICS_TRANSITION_EVENTS
+                .iter()
+                .copied()
+                .filter(|event| element.handlers.contains_key(*event))
+                .collect();
+            let owner = self.as_weak();
+            let key = element.key.clone();
+            node.listen_for_physics_transitions(&events, move |signal, body| {
+                if let Some(owner) = owner.upgrade()
+                    && let Some(element) = owner.definition().root.find_key(&key)
+                {
+                    owner.capture_result(owner.handler(element, signal, &[Value::Int(body)]));
+                }
+            });
+        }
+        if node.kind.is_particle_system_member() {
+            let program = self.program();
+            node.prepare_particle_item(
+                &program.scene_projections,
+                |key| program.scene_assets.meshes.get(key).cloned(),
+                |key| program.scene_assets.point_clouds.get(key).cloned(),
+            );
+        }
         if node.kind == ItemKind::SceneView3D {
             let assets = &self.program().scene_assets;
             node.apply_scene_environment_settings(
@@ -5273,6 +5336,7 @@ impl Instance {
                 ),
             );
             node.prepare_scene_view(follow_authored_model);
+            node.append_mounted_spatial_panels();
         }
         if let Some(split) = &element.split {
             self.populate_split(element, split, &mut node)?;
@@ -6985,13 +7049,25 @@ impl Element {
 impl Component for Instance {
     fn exported_scene3d(&self) -> Option<Arc<SceneModel>> {
         let member = Member::root("scene");
-        let property = self.definition().properties.get(&member)?;
-        if !property.public || property.ty != ValueType::SceneModel3D {
-            return None;
+        if self
+            .definition()
+            .properties
+            .get(&member)
+            .is_some_and(|property| property.public && property.ty == ValueType::SceneModel3D)
+        {
+            return match self.capture_result(self.read(&member))? {
+                Value::SceneObjects(scene) => Some(scene),
+                _ => None,
+            };
         }
-        match self.capture_result(self.read(&member))? {
-            Value::SceneObjects(scene) => Some(scene),
-            _ => None,
+        if matches!(
+            self.definition().root.visual,
+            Visual::Builtin(ItemKind::SceneView3D)
+        ) {
+            self.capture_result(self.try_render())?
+                .export_live_spatial_scene(self.as_weak())
+        } else {
+            None
         }
     }
 
@@ -9123,13 +9199,17 @@ fn geometry_function(
             [
                 Value::SceneObjects(scene),
                 Value::String(parent),
-                Value::SceneObjects(fragment),
+                Value::SceneObjects(child),
                 Value::String(key),
                 options @ ..,
             ],
         ) => {
             let active = matches!(options.first(), None | Some(Value::Bool(true)));
-            Value::SceneObjects(scene.attach_fragment(parent, fragment, key, active))
+            Value::SceneObjects(
+                program
+                    .scene_projections
+                    .attach_scene(scene, parent, child, key, active),
+            )
         }
         (
             Repeat3D,
@@ -9279,8 +9359,12 @@ fn geometry_function(
         (CanvasTextOutline, [Value::String(text), Value::Font(font), Value::Bool(small_caps), Value::Bool(oblique)]) => {
             xrack_runtime::canvas_text_outline_styled(text, font, *small_caps, *oblique).into()
         }
-        (PathTransform, [Value::String(path), Value::Transform2D(transform)]) => {
+        (PathTransform, [Value::String(path), Value::Transform2D(transform)])
+        | (PathTransform, [Value::String(path), Value::Transform2D(transform), Value::Bool(false)]) => {
             xrack_runtime::canvas_transform_path(path, *transform).into()
+        }
+        (PathTransform, [Value::String(path), Value::Transform2D(transform), Value::Bool(true)]) => {
+            xrack_runtime::canvas_transform_path_continuation(path, *transform).into()
         }
         (PathArc, [Value::Point2D(center), Value::Length(radius), Value::Float(start), Value::Float(end), Value::Bool(clockwise), Value::Bool(join)]) => {
             xrack_runtime::canvas_arc(*center, *radius, *start, *end, *clockwise, *join).into()
@@ -9328,6 +9412,14 @@ fn geometry_function(
         (PrepareInstanceTable3D, [Value::RecordList(rows)]) => {
             program.scene_projections.record_instance_table(rows).into()
         }
+        (
+            SliceInstanceTable3D,
+            [
+                Value::InstanceTable3D(table),
+                Value::Int(start),
+                Value::Int(count),
+            ],
+        ) => table.slice(*start, *count).into(),
         (TableInstance3D, [Value::InstanceTable3D(table), Value::Int(index)]) => {
             table.instance(*index).into()
         }

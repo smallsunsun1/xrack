@@ -1,0 +1,78 @@
+struct ClipLayer { clip: string, time: float }
+struct PoseOverride { node: string, rotation: quaternion3d, weight: float }
+struct Vertex { position: point3d }
+struct Weight { vertex: int, joint: int, weight: float }
+struct WeightedMesh { vertices: [Vertex], indices: [int], skin-weights: [Weight] }
+struct Joint { node: string }
+
+component RibbonRig inherits SceneView3D {
+    in property <float> bend: 0;
+
+    rig := Node3D {
+        hinge := Node3D {
+            orientation <- Quaternion3D.from-axis-angle(Vector3D.new(0, 0, 1), root.bend);
+        }
+        ribbon := Model3D {
+            color: #efaf72;
+            geometry: WeightedMesh {
+                vertices: [
+                    Vertex { position: Point3D.new(0, -0.28, 0) },
+                    Vertex { position: Point3D.new(1.25, -0.28, 0) },
+                    Vertex { position: Point3D.new(0, 0.28, 0) },
+                    Vertex { position: Point3D.new(1.25, 0.28, 0) },
+                ],
+                indices: [0, 1, 2, 2, 1, 3],
+                skin-weights: [
+                    Weight { vertex: 0, joint: 0, weight: 1 },
+                    Weight { vertex: 1, joint: 0, weight: 1 },
+                    Weight { vertex: 2, joint: 0, weight: 1 },
+                    Weight { vertex: 3, joint: 0, weight: 1 },
+                ],
+            };
+            skin-joints: [Joint { node: "rig/hinge" }];
+        }
+    }
+}
+
+export component Model3DDeformation inherits Window {
+    title: "XRack · Model3D deformation";
+    width: 420px; height: 260px;
+    in-out property <float> layer-time: 0;
+    in-out property <float> joint-angle: 0;
+    in-out property <float> rig-angle: 0;
+
+    loaded-rig := Loader3D {
+        position: Point3D.new(1.1, 0, 0);
+        RibbonRig { bend <- root.rig-angle; }
+    }
+    view := SceneView3D {
+        model <- loaded-rig.scene-model;
+        width: 420px; height: 216px; scene-background: #223147;
+        camera: "eye"; ambient-intensity: 0.8;
+        eye := Camera3D { position: Point3D.new(0, 0, 6); orthographic-height: 3; }
+        panel := Model3D {
+            position: Point3D.new(-1.55, 0, 0);
+            mesh: @mesh-url("models/skinned-panel.glb");
+            animation-layers <- [ClipLayer { clip: "Bend", time: root.layer-time }];
+            animation-node-overrides <- [
+                PoseOverride {
+                    node: "#2",
+                    rotation: Quaternion3D.from-axis-angle(Vector3D.new(0, 0, 1), root.joint-angle),
+                    weight: root.joint-angle == 0 ? 0 : 1,
+                },
+            ];
+        }
+    }
+    step := Button {
+        x: 8px; y: 222px; width: 126px; height: 32px; text: "Advance clip";
+        clicked => { root.layer-time = root.layer-time == 0 ? 0.5 : 0; }
+    }
+    override-pose := Button {
+        x: 146px; y: 222px; width: 126px; height: 32px; text: "Override pose";
+        clicked => { root.joint-angle = root.joint-angle == 0 ? 75 : 0; }
+    }
+    bend-rig := Button {
+        x: 284px; y: 222px; width: 128px; height: 32px; text: "Bend ribbon";
+        clicked => { root.rig-angle = root.rig-angle == 0 ? 90 : 0; }
+    }
+}

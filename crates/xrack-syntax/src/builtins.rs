@@ -238,6 +238,12 @@ item_kinds! {
         RigidBody3D = 163,
         CollisionShape3D = 164,
         PhysicsJoint3D = 165,
+        ParticleSystem3D = 166,
+        ParticleEmitter3D = 167,
+        ParticleAffector3D = 168,
+        CharacterController3D = 169,
+        Trigger3D = 170,
+        FogVolume3D = 171,
     ],
     internal [
         CalendarCells,
@@ -268,10 +274,34 @@ impl ItemKind {
                 | Self::Item2D
                 | Self::Light3D
                 | Self::ReflectionProbe3D
+                | Self::FogVolume3D
                 | Self::RigidBody3D
+                | Self::CharacterController3D
+                | Self::Trigger3D
                 | Self::CollisionShape3D
                 | Self::PhysicsJoint3D
+                | Self::ParticleSystem3D
+                | Self::ParticleEmitter3D
+                | Self::ParticleAffector3D
         )
+    }
+
+    pub const fn is_spatial_visual(self) -> bool {
+        matches!(
+            self,
+            Self::Node3D
+                | Self::Model3D
+                | Self::Camera3D
+                | Self::Item2D
+                | Self::Light3D
+                | Self::ReflectionProbe3D
+                | Self::FogVolume3D
+                | Self::ParticleSystem3D
+        )
+    }
+
+    pub const fn is_particle_system_member(self) -> bool {
+        matches!(self, Self::ParticleEmitter3D | Self::ParticleAffector3D)
     }
 
     pub const fn is_component_loader(self) -> bool {
@@ -387,6 +417,14 @@ pub fn scene_view_reads_item_sources(method: &str) -> bool {
 }
 
 pub const SCENE_VIEW_METHODS: &[SceneViewMethod] = &[
+    scene_view_method(
+        "prepared-model",
+        &[],
+        &[],
+        "scenemodel3d",
+        Type::SceneModel3D,
+        "Returns the scene published by the latest viewport layout, including mounted subtrees and collision shapes. Before layout or while hidden, returns an empty scene.",
+    ),
     scene_view_method(
         "render-stats",
         &[],
@@ -799,7 +837,18 @@ pub const CANVAS_SNAPSHOT_SOURCE_FIELDS: &[(&str, Type)] = &[
 pub const CANVAS_ENUM_FIELDS: &[(&str, &[&str])] = &[
     (
         "shape",
-        &["Rectangle", "Ellipse", "Line", "Path", "Text", "Image", "Pixels", "Bitmap", "StrokePath"],
+        &[
+            "Rectangle",
+            "Ellipse",
+            "Line",
+            "Path",
+            "Text",
+            "Image",
+            "Pixels",
+            "Bitmap",
+            "StrokePath",
+            "StrokeText",
+        ],
     ),
     ("line-cap", &["Butt", "Round", "Square"]),
     ("line-join", &["Miter", "Round", "Bevel"]),
@@ -1377,6 +1426,7 @@ operations!(GeometryFunction {
     TextureRgbaBytes => "texture-rgba-bytes",
     VolumeRgba8 => "volume-rgba8",
     RandomInstanceTable3D => "random-instance-table-3d",
+    SliceInstanceTable3D => "slice-instance-table-3d",
     TableInstance3D => "table-instance-3d",
     Pick3D => "pick-3d",
     PickCamera3D => "pick-camera-3d",
@@ -1462,9 +1512,15 @@ impl GeometryFunction {
             | Self::MeshMaterialVariants3D
             | Self::MeshAnimationClips3D => Type::StringList,
             Self::MeshAnimationDuration3D => Type::Float,
-            Self::PrepareInstanceTable3D | Self::RandomInstanceTable3D => Type::InstanceTable3D,
-            Self::TextureRgba8 | Self::CanvasReadPixels | Self::CanvasReadViewportPixels
-            | Self::CanvasImageData | Self::TextureTransparent | Self::CanvasPutImageRegion => Type::TextureData2D,
+            Self::PrepareInstanceTable3D
+            | Self::RandomInstanceTable3D
+            | Self::SliceInstanceTable3D => Type::InstanceTable3D,
+            Self::TextureRgba8
+            | Self::CanvasReadPixels
+            | Self::CanvasReadViewportPixels
+            | Self::CanvasImageData
+            | Self::TextureTransparent
+            | Self::CanvasPutImageRegion => Type::TextureData2D,
             Self::TexturePixel => Type::Color,
             Self::TextureRgbaBytes => Type::IntList,
             Self::VolumeRgba8 => Type::TextureData3D,
@@ -3460,16 +3516,78 @@ const REPEATER_3D_OUTPUTS: &[(&str, Type)] =
     &[("scene-model", Type::SceneModel3D), ("count", Type::Int)];
 
 /// Parent of each declarative physics item.
-pub fn spatial_physics_parent(kind: &str) -> Option<&'static str> {
+pub fn spatial_physics_parents(kind: &str) -> &'static [&'static str] {
     match kind {
-        "RigidBody3D" | "PhysicsJoint3D" => Some("SceneView3D"),
-        "CollisionShape3D" => Some("RigidBody3D"),
-        _ => None,
+        "RigidBody3D" | "PhysicsJoint3D" | "CharacterController3D" | "Trigger3D" => {
+            &["SceneView3D"]
+        }
+        "CollisionShape3D" => &["Node3D", "Model3D", "RigidBody3D", "Trigger3D"],
+        _ => &[],
+    }
+}
+
+pub const PHYSICS_TRANSITION_EVENTS: &[&str] = &[
+    "trigger-entered",
+    "trigger-exited",
+    "contact-entered",
+    "contact-exited",
+];
+
+pub fn spatial_physics_event(kind: ItemKind, event: &str) -> bool {
+    match event {
+        "trigger-entered" | "trigger-exited" => {
+            matches!(kind, ItemKind::RigidBody3D | ItemKind::Trigger3D)
+        }
+        "contact-entered" | "contact-exited" => matches!(
+            kind,
+            ItemKind::RigidBody3D | ItemKind::CharacterController3D
+        ),
+        _ => false,
     }
 }
 
 pub const SPATIAL_PROPERTY_NAMES: &[&str] = &[
+    "lod-switch",
+    "lod-camera",
+    "lod-fade-distance",
+    "lod-min-distance",
+    "lod-max-size",
+    "lod-of",
+    "lod-bias",
+    "camera-lod-bias",
+    "material-variant",
+    "imported-camera-overrides",
+    "imported-light-overrides",
+    "animation-layers",
+    "animation-node-overrides",
+    "skin-joints",
+    "parent-node",
+    "look-at",
+    "look-at-up",
+    "camera-kind",
+    "camera-fov-axis",
+    "orthographic-width",
+    "camera-left",
+    "camera-right",
+    "camera-bottom",
+    "camera-top",
+    "camera-clip-normal",
+    "camera-projection",
+    "camera-clip-space",
+    "camera-reverse-depth",
+    "time",
     "body-kind",
+    "target-position",
+    "target-orientation",
+    "segment-height",
+    "movement",
+    "gravity",
+    "mid-air-control",
+    "step-height",
+    "snap-distance",
+    "max-slope",
+    "push-mass",
+    "report-hits",
     "mass",
     "friction",
     "restitution",
@@ -3493,15 +3611,20 @@ pub const SPATIAL_PROPERTY_NAMES: &[&str] = &[
     "layers",
     "mesh",
     "mesh-asset",
+    "scene-model",
     "color",
     "pickable",
     "casts-shadow",
     "receives-shadow",
+    "collidable",
+    "trigger",
     "field-of-view",
     "near-clip",
     "far-clip",
     "orthographic-height",
     "units-per-pixel",
+    "billboard-mode",
+    "panel-origin",
     "material",
     "material-slots",
     "kind",
@@ -3514,6 +3637,7 @@ pub const SPATIAL_PROPERTY_NAMES: &[&str] = &[
     "clear-color",
     "capture-skybox",
     "capture-size",
+    "density",
     "capture-revision",
     "time-slicing",
     "refresh-mode",
@@ -3526,6 +3650,16 @@ pub const SPATIAL_PROPERTY_NAMES: &[&str] = &[
     "geometry",
     "instance-table",
     "instance-start-index",
+    "random-instances",
+    "instance-of",
+    "instance-root",
+    "instance-template",
+    "instance-data",
+    "instance-shadow-bounds-min",
+    "instance-shadow-bounds-max",
+    "instancing-lod-min",
+    "instancing-lod-max",
+    "instancing-lod-factor",
     "instance-count-override",
     "instance-depth-sorting",
     "instance-has-transparency",
@@ -3568,15 +3702,107 @@ pub const SCENE_ENVIRONMENT_FIELDS: &[(&str, Type)] = &[
     ("scene-tone-map", Type::SceneToneMap),
 ];
 
+fn spatial_model_render_property(name: &str) -> bool {
+    matches!(
+        name,
+        "lightmap" | "bake-role" | "depth-bias" | "motion-vector-enabled" | "motion-vector-scale"
+    ) || name.starts_with("lightmap-")
+}
+
+pub fn spatial_property_names() -> impl Iterator<Item = &'static str> {
+    SPATIAL_PROPERTY_NAMES.iter().copied().chain(
+        SCENE_PARTICLE_FIELDS
+            .iter()
+            .chain(SCENE_PARTICLE_OPTIONAL_FIELDS)
+            .chain(SCENE_PARTICLE_AFFECTOR_FIELDS)
+            .chain(SCENE_PARTICLE_AFFECTOR_OPTIONAL_FIELDS)
+            .chain(
+                SCENE_OBJECT_OPTIONAL_FIELDS
+                    .iter()
+                    .filter(|(name, _)| spatial_model_render_property(name)),
+            )
+            .chain(
+                SCENE_LIGHT_OPTIONAL_FIELDS
+                    .iter()
+                    .filter(|(name, _)| *name != "parent"),
+            )
+            .chain(
+                SCENE_FOG_VOLUME_OPTIONAL_FIELDS
+                    .iter()
+                    .filter(|(name, _)| name.starts_with("fog-")),
+            )
+            .map(|(name, _)| *name),
+    )
+}
+
 pub fn spatial_property(kind: ItemKind, name: &str) -> Option<Type> {
+    if kind.is_spatial_visual() {
+        match name {
+            "parent-node" | "look-at" => return Some(Type::String),
+            "lod-min-distance" => return Some(Type::Float),
+            "look-at-up" => return Some(Type::Vector3D),
+            _ => {}
+        }
+    }
+    let transform = || match name {
+        "position" | "pivot" => Some(Type::Point3D),
+        "orientation" => Some(Type::Quaternion3D),
+        "scale" => Some(Type::Vector3D),
+        "visible" => Some(Type::Bool),
+        "layers" => Some(Type::Int),
+        _ => None,
+    };
     match kind {
+        ItemKind::ParticleSystem3D => {
+            return match name {
+                "time" => Some(Type::Float),
+                "enabled" => Some(Type::Bool),
+                "seed" => Some(Type::Int),
+                "particle-emitters" => Some(Type::RecordList("ParticleEmitter3D".into())),
+                "particle-affectors" => Some(Type::RecordList("ParticleAffector3D".into())),
+                _ => transform(),
+            };
+        }
+        ItemKind::ParticleEmitter3D | ItemKind::ParticleAffector3D => {
+            let (required, optional) = if kind == ItemKind::ParticleEmitter3D {
+                (SCENE_PARTICLE_FIELDS, SCENE_PARTICLE_OPTIONAL_FIELDS)
+            } else {
+                (
+                    SCENE_PARTICLE_AFFECTOR_FIELDS,
+                    SCENE_PARTICLE_AFFECTOR_OPTIONAL_FIELDS,
+                )
+            };
+            return transform().or_else(|| {
+                required
+                    .iter()
+                    .chain(optional)
+                    .find_map(|(property, ty)| (*property == name).then(|| ty.clone()))
+            });
+        }
         ItemKind::RigidBody3D => {
             return Some(match name {
                 "body-kind" => Type::String,
+                "position" | "target-position" => Type::Point3D,
+                "orientation" | "target-orientation" => Type::Quaternion3D,
+                "visible" => Type::Bool,
+                "mass" | "friction" | "restitution" => Type::Float,
+                _ => return None,
+            });
+        }
+        ItemKind::Trigger3D => {
+            return Some(match name {
                 "position" => Type::Point3D,
                 "orientation" => Type::Quaternion3D,
                 "visible" => Type::Bool,
-                "mass" | "friction" | "restitution" => Type::Float,
+                _ => return None,
+            });
+        }
+        ItemKind::CharacterController3D => {
+            return Some(match name {
+                "position" => Type::Point3D,
+                "movement" | "gravity" => Type::Vector3D,
+                "visible" | "mid-air-control" | "report-hits" => Type::Bool,
+                "radius" | "segment-height" | "step-height" | "snap-distance" | "max-slope" | "push-mass" => Type::Float,
                 _ => return None,
             });
         }
@@ -3610,10 +3836,60 @@ pub fn spatial_property(kind: ItemKind, name: &str) -> Option<Type> {
         "visible" => Type::Bool,
         "opacity" => Type::Float,
         "layers" => Type::Int,
+        "lod-switch" | "collidable" | "trigger"
+            if matches!(kind, ItemKind::Node3D | ItemKind::Model3D) =>
+        {
+            Type::Bool
+        }
+        "lod-camera" if matches!(kind, ItemKind::Node3D | ItemKind::Model3D) => Type::String,
+        "lod-fade-distance" | "lod-bias"
+            if matches!(kind, ItemKind::Node3D | ItemKind::Model3D) =>
+        {
+            Type::Float
+        }
+        "lod-of" if kind == ItemKind::Model3D => Type::String,
+        "lod-max-size" if kind == ItemKind::Model3D => Type::Length,
+        "camera-lod-bias" if matches!(kind, ItemKind::Camera3D | ItemKind::Model3D) => Type::Float,
+        name if kind == ItemKind::Model3D && spatial_model_render_property(name) => {
+            return SCENE_OBJECT_OPTIONAL_FIELDS
+                .iter()
+                .find_map(|(field, ty)| (*field == name).then(|| ty.clone()));
+        }
+        "scene-model" if matches!(kind, ItemKind::Node3D | ItemKind::Model3D) => Type::SceneModel3D,
         "mesh" if kind == ItemKind::Model3D => Type::String,
         "mesh-asset" if kind == ItemKind::Model3D => Type::MeshAsset3D,
+        "material-variant" if kind == ItemKind::Model3D => Type::String,
+        "imported-camera-overrides" if kind == ItemKind::Model3D => {
+            Type::RecordList("ImportedCameraOverride3D".into())
+        }
+        "imported-light-overrides" if kind == ItemKind::Model3D => {
+            Type::RecordList("ImportedLightOverride3D".into())
+        }
         "geometry" if kind == ItemKind::Model3D => Type::Record("SceneGeometry3D".into()),
+        "animation-layers" if kind == ItemKind::Model3D => {
+            Type::RecordList("SceneAnimationLayer3D".into())
+        }
+        "animation-node-overrides" if kind == ItemKind::Model3D => {
+            Type::RecordList("SceneAnimationNodeOverride3D".into())
+        }
+        "skin-joints" if kind == ItemKind::Model3D => Type::RecordList("SceneSkinJoint3D".into()),
         "morph-weights" if kind == ItemKind::Model3D => Type::Record("SceneMorphWeights3D".into()),
+        "instance-of" | "instance-root" if kind == ItemKind::Model3D => Type::String,
+        "instance-template" if kind == ItemKind::Model3D => Type::Bool,
+        "instance-data" if kind == ItemKind::Model3D => Type::Record("SceneInstanceData3D".into()),
+        "instance-shadow-bounds-min" | "instance-shadow-bounds-max"
+            if kind == ItemKind::Model3D =>
+        {
+            Type::Vector3D
+        }
+        "instancing-lod-min" | "instancing-lod-max" | "instancing-lod-factor"
+            if kind == ItemKind::Model3D =>
+        {
+            Type::Float
+        }
+        "random-instances" if kind == ItemKind::Model3D => {
+            Type::Record("SceneRandomInstanceSettings3D".into())
+        }
         "instance-table" if kind == ItemKind::Model3D => Type::InstanceTable3D,
         "instance-start-index" | "instance-count-override" if kind == ItemKind::Model3D => {
             Type::Int
@@ -3658,12 +3934,43 @@ pub fn spatial_property(kind: ItemKind, name: &str) -> Option<Type> {
         {
             Type::String
         }
-        "field-of-view" | "near-clip" | "far-clip" | "orthographic-height"
+        "field-of-view"
+        | "near-clip"
+        | "far-clip"
+        | "orthographic-height"
+        | "orthographic-width"
+        | "camera-left"
+        | "camera-right"
+        | "camera-bottom"
+        | "camera-top"
             if kind == ItemKind::Camera3D =>
         {
             Type::Float
         }
+        "camera-kind" | "camera-fov-axis" | "camera-clip-space" if kind == ItemKind::Camera3D => {
+            Type::String
+        }
+        "camera-clip-normal" if kind == ItemKind::Camera3D => Type::Vector3D,
+        "camera-reverse-depth" if kind == ItemKind::Camera3D => Type::Bool,
+        "camera-projection" if kind == ItemKind::Camera3D => {
+            Type::Record("CameraProjection3D".into())
+        }
+        "size" if kind == ItemKind::FogVolume3D => Type::Vector3D,
+        "density" if kind == ItemKind::FogVolume3D => Type::Float,
+        "color" if kind == ItemKind::FogVolume3D => Type::Color,
+        name if kind == ItemKind::FogVolume3D && name.starts_with("fog-") => {
+            return SCENE_FOG_VOLUME_OPTIONAL_FIELDS
+                .iter()
+                .find_map(|(field, ty)| (*field == name).then(|| ty.clone()));
+        }
         "units-per-pixel" if kind == ItemKind::Item2D => Type::Float,
+        "billboard-mode" if kind == ItemKind::Item2D => Type::String,
+        "panel-origin" if kind == ItemKind::Item2D => Type::Point2D,
+        name if kind == ItemKind::Light3D && name != "parent" => {
+            return SCENE_LIGHT_OPTIONAL_FIELDS
+                .iter()
+                .find_map(|(field, ty)| (*field == name).then(|| ty.clone()));
+        }
         _ => return None,
     })
 }
@@ -4001,6 +4308,12 @@ pub fn scene_primitive_slots(key: &str) -> Option<&'static [&'static str]> {
     }
 }
 
+pub const ITEM_2D_BILLBOARD_MODES: &[(&str, &str)] = &[
+    ("none", "Use the authored 3D orientation"),
+    ("screen-aligned", "Face the drawing or picking camera and follow its roll"),
+    ("upright", "Face the camera around world Y and remain vertical"),
+];
+
 pub const SCENE_CAMERA_KINDS: &[(&str, &str)] = &[
     ("custom", "Use the camera-projection matrix"),
     (
@@ -4147,6 +4460,9 @@ const fn geometry(
         }
         GeometryFunction::RandomInstanceTable3D => {
             ("Scene3D", "random-instance-table", "instancetable3d")
+        }
+        GeometryFunction::SliceInstanceTable3D => {
+            ("Scene3D", "slice-instance-table", "instancetable3d")
         }
         GeometryFunction::TableInstance3D => ("Scene3D", "table-instance", "instance3d"),
         GeometryFunction::Point => ("Point2D", "new", "point2d"),
@@ -5640,11 +5956,11 @@ pub const FUNCTIONS: &[Function] = &[
         &[
             Parameter::with_type("scene: scenemodel3d", &Type::SceneModel3D),
             Parameter::with_type("parent: string", &Type::String),
-            Parameter::with_type("fragment: scenemodel3d", &Type::SceneModel3D),
+            Parameter::with_type("child: scenemodel3d", &Type::SceneModel3D),
             Parameter::with_type("key: string", &Type::String),
             Parameter::optional("active?: bool", &Type::Bool),
         ],
-        "Mounts a fragment at an authored parent node and combines it with the base scene.",
+        "Places a fragment or a live Loader3D or Repeater3D scene in a visible parent node's local frame and combines it with the base scene. Use distinct keys for copies of the same child scene in one output.",
     ),
     geometry(
         GeometryFunction::Repeat3D,
@@ -5820,8 +6136,9 @@ pub const FUNCTIONS: &[Function] = &[
         &[
             Parameter::with_type("path: string", &Type::String),
             Parameter::with_type("transform: transform2d", &Type::Transform2D),
+            Parameter::optional("continuation?: bool", &Type::Bool),
         ],
-        "Returns an SVG path with the affine transform applied to its geometry.",
+        "Applies an affine transform to an SVG path. With continuation enabled, transforms absolute segments without adding a move to the start of the fragment.",
     ),
     geometry(
         GeometryFunction::PathArc,
@@ -6102,12 +6419,21 @@ pub const FUNCTIONS: &[Function] = &[
         "Converts a direction between scene node IDs using inherited rotations and preserving length. An empty ID denotes world space. Invalid inputs return fallback.",
     ),
     geometry(
+        GeometryFunction::SliceInstanceTable3D,
+        &[
+            Parameter::with_type("table: instancetable3d", &Type::InstanceTable3D),
+            Parameter::with_type("start: int", &Type::Int),
+            Parameter::with_type("count: int", &Type::Int),
+        ],
+        "Takes a window of an instance table without copying placements. Start is a zero-based index in the input table and is clamped to its bounds. A negative count takes all remaining rows. Overlapping windows preserve source instance indices and Repeater3D delegate identities.",
+    ),
+    geometry(
         GeometryFunction::TableInstance3D,
         &[
             Parameter::with_type("table: instancetable3d", &Type::InstanceTable3D),
             Parameter::with_type("index: int", &Type::Int),
         ],
-        "Reads a zero-based source row in table coordinates. Returns origin, affine axes, color and data-x through data-w. An unloaded table or an index outside the table returns valid: false.",
+        "Reads a zero-based row in the current table window, keeping its original source instance-index. Returns origin, affine axes, color and data-x through data-w. An unloaded table or an index outside the table returns valid: false.",
     ),
     geometry(
         GeometryFunction::SceneInstance3D,

@@ -1,0 +1,80 @@
+export component Mechanism3D inherits SceneView3D {
+    anchor := RigidBody3D {
+        body-kind: "fixed";
+        position: Point3D.new(0, 1, 0);
+        CollisionShape3D { size: Vector3D.new(0.28, 0.28, 0.28); }
+        Model3D {
+            mesh: "primitive:box"; scale: Vector3D.new(0.28, 0.28, 0.28);
+            color: #7fdbec;
+        }
+    }
+    payload := RigidBody3D {
+        CollisionShape3D { size: Vector3D.new(0.6, 0.6, 0.6); }
+        shell := Model3D {
+            mesh: "primitive:box"; scale: Vector3D.new(0.6, 0.6, 0.6);
+            color: #f7bf70;
+        }
+    }
+    leash := PhysicsJoint3D {
+        joint-kind: "distance";
+        first: "anchor";
+        second: "payload";
+        max: 2;
+    }
+}
+
+export component LoaderPhysicsDemo inherits Window {
+    title: "XRack · Mounted 3D physics";
+    width: 400px; height: 286px;
+    in-out property <float> left-x: -1.6;
+    in-out property <float> left-yaw: 0;
+    in-out property <float> right-x: 1.6;
+    in-out property <bool> left-active: true;
+    out property <physicsworld3d> world <- Physics3D.new(Vector3D.new(0, -9.81, 0), 0.01);
+    out property <int> loads: 0;
+
+    left := Loader3D {
+        active <- root.left-active;
+        position <- Point3D.new(root.left-x, 0, 0);
+        orientation <- Quaternion3D.from-axis-angle(Vector3D.new(0, 1, 0), root.left-yaw);
+        loaded => { root.loads += 1; }
+        Mechanism3D {}
+    }
+    right := Loader3D {
+        position <- Point3D.new(root.right-x, 0, 0);
+        loaded => { root.loads += 1; }
+        Mechanism3D {}
+    }
+    view := SceneView3D {
+        width: 400px; height: 240px;
+        physics-world <- root.world;
+        model <- Scene3D.combine(left.scene-model, right.scene-model);
+        camera-yaw: 12; camera-pitch: 18; camera-distance: 7;
+        ambient-intensity: 0.8;
+        scene-background: #182634;
+    }
+
+    advance := Button {
+        x: 10px; y: 246px; width: 88px; height: 32px;
+        text: "Advance";
+        clicked => { Physics3D.advance(root.world, 0.1, 10); }
+    }
+    move := Button {
+        x: 107px; y: 246px; width: 88px; height: 32px;
+        text: "Move left";
+        clicked => {
+            root.left-x = root.left-x == -1.6 ? -2.4 : -1.6;
+            root.left-yaw = root.left-yaw == 0 ? 90 : 0;
+        }
+    }
+    move-right := Button {
+        x: 204px; y: 246px; width: 88px; height: 32px;
+        text: "Move right";
+        clicked => { root.right-x = root.right-x == 1.6 ? 2.4 : 1.6; }
+    }
+    toggle := Button {
+        x: 301px; y: 246px; width: 88px; height: 32px;
+        text: "Toggle left";
+        clicked => { root.left-active = !root.left-active; }
+    }
+}

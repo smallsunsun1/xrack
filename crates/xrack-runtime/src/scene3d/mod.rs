@@ -21,6 +21,7 @@ pub(crate) mod mesh;
 mod object;
 pub(crate) mod particles;
 pub(super) mod physics;
+pub(crate) use physics::PhysicsTransitionRoute;
 pub(crate) mod pick;
 pub(crate) mod projection;
 pub(crate) mod random_instances;
@@ -31,7 +32,9 @@ pub(crate) mod sky;
 mod sky_textures;
 mod sky_uniforms;
 mod spatial;
-pub(crate) use spatial::SpatialPhysicsPlan;
+#[doc(hidden)]
+pub use spatial::{SpatialPanelPlane, prepare_spatial_model_list};
+pub(crate) use spatial::{SpatialPanelSource, SpatialPhysicsPlan, unregister_spatial_panel};
 #[doc(hidden)]
 pub use spatial::SpatialPhysicsFrame;
 pub(crate) mod surface;
@@ -52,17 +55,18 @@ pub use crate::scene3d::cast::{
 };
 pub use crate::scene3d::environment::{
     EnvironmentOrientation, EnvironmentProbe, EnvironmentSource, ReflectionCapture,
-    ReflectionProbe, ReflectionRefresh, ReflectionSlicing, ReflectionSource, ViewportEnvironment,
-    environment_resource_key, model_reflections, record_reflections, reflections_for_view,
+    ReflectionProbe, ReflectionProbeId, ReflectionRefresh, ReflectionSlicing, ReflectionSource, ViewportEnvironment,
+    environment_resource_key, model_reflections, record_reflections, reflections_for_view, viewport_reflections,
 };
 pub use crate::scene3d::fog::{
     FogNoise, FogVolume3D, FogVolumeDefinition, MAX_FOG_VOLUMES, model_fog_volumes,
-    record_fog_volumes, visible_fog_volumes,
+    has_viewport_fog_volumes, record_fog_volumes, viewport_fog_volumes, visible_fog_volumes,
 };
 pub use crate::scene3d::hierarchy::{
-    FragmentPlacementRow, SceneCollisionShape, SceneGeometry, SceneGeometryInput, SceneLodFade,
-    SceneModel, SceneNodeDefinition, ScenePreloadCursor, ScenePreloadStep, model_cameras,
-    SpatialGeometry, model_nodes, prepare_collision_shapes, record_cameras, record_objects, record_scene_geometry,
+    FragmentPlacementRow, SceneCollisionShape, SceneGeometry, SceneGeometryInput,
+    SceneInspectionCollider, SceneInspectionSource, SceneLodFade, SceneModel, SceneNodeDefinition,
+    ScenePreloadCursor, ScenePreloadStep, SpatialGeometry, model_cameras, model_nodes,
+    prepare_collision_shapes, record_cameras, record_objects, record_scene_geometry,
 };
 use crate::scene3d::hierarchy::{NO_MESH_NODE, SceneTransform};
 pub use crate::scene3d::instance_table::{
@@ -705,6 +709,7 @@ pub(crate) struct SceneRay<'a> {
     layers: u64,
     eye: Option<[f32; 3]>,
     raster: Option<(screen_pick::RasterView<'a>, crate::Point2D)>,
+    visibility: Option<&'a SceneVisibility>,
 }
 
 pub(crate) enum RayRows {
@@ -766,6 +771,21 @@ pub struct SceneTextureHit {
     pub tile: [i64; 2],
 }
 
+/// A prepared Item2D rectangle in the viewport camera's world space.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScenePanelBounds {
+    pub plane: [[f32; 3]; 3],
+    pub size: [f32; 2],
+}
+
+#[doc(hidden)]
+pub enum SceneUiHit {
+    Panel { index: usize, position: [f32; 2] },
+    Texture(SceneTextureHit),
+    Blocked,
+}
+
 /// The mapping of a captured texture to the source's untransformed layout pixels.
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -805,6 +825,19 @@ struct ItemSurfaceHit<'a> {
     tile: [i64; 2],
 }
 
+impl ItemSurfaceHit<'_> {
+    fn texture_hit(self) -> SceneTextureHit {
+        SceneTextureHit {
+            source: self.item.source_key(),
+            row: self.object.scene_row(),
+            id: self.object.id.clone(),
+            placement: self.object.imported_placement,
+            uv: self.uv,
+            tile: self.tile,
+        }
+    }
+}
+
 impl<'a> SceneRay<'a> {
     pub(crate) fn new(ray: Ray3D, min: f32, max: f32, layers: u64) -> Self {
         Self {
@@ -814,11 +847,17 @@ impl<'a> SceneRay<'a> {
             layers,
             eye: None,
             raster: None,
+            visibility: None,
         }
     }
 
     pub(crate) fn with_camera(mut self, eye: [f32; 3]) -> Self {
         self.eye = Some(eye);
+        self
+    }
+
+    pub(crate) fn with_visibility(mut self, visibility: Option<&'a SceneVisibility>) -> Self {
+        self.visibility = visibility;
         self
     }
 
@@ -856,9 +895,12 @@ impl<'a> SceneRay<'a> {
         }
     }
 
-    fn includes(&self, object: &SceneObject) -> bool {
+    fn includes(&self, index: usize, object: &SceneObject) -> bool {
         object.layers & self.layers != 0
             && self.eye.is_none_or(|eye| object.visible_at_distance(eye))
+            && self
+                .visibility
+                .is_none_or(|visible| visible.contains(index as u32))
     }
 
     fn visit(
@@ -881,7 +923,7 @@ impl<'a> SceneRay<'a> {
         };
         geometry.visit_ray(span, |index, limit| {
             let object = &geometry[index];
-            if self.includes(object)
+            if self.includes(index, object)
                 && rows.contains(object)
                 && let Some(hit) = intersect(object, limit as f32)
             {
@@ -897,7 +939,7 @@ impl<'a> SceneRay<'a> {
             geometry.visit_selection(&region, |index, _| {
                 let object = &geometry[index];
                 if (allow_unpickable || object.is_pickable())
-                    && self.includes(object)
+                    && self.includes(index, object)
                     && rows.contains(object)
                     && let Some(hit) = self.raster_hit(object)
                 {
@@ -915,7 +957,7 @@ impl<'a> SceneRay<'a> {
             let index = geometry.instance_index(*address)?;
             let object = &geometry[index];
             return self
-                .includes(object)
+                .includes(index, object)
                 .then(|| self.hit_object(object, self.max))
                 .flatten()
                 .map(|hit| (index, hit));
@@ -944,16 +986,57 @@ impl<'a> SceneRay<'a> {
         nearest
     }
 
-    pub(crate) fn item_texture(self, geometry: &SceneGeometry) -> Option<Option<SceneTextureHit>> {
-        self.item_surface(geometry).map(|surface| {
-            surface.map(|surface| SceneTextureHit {
-                source: surface.item.source_key(),
-                row: surface.object.scene_row(),
-                id: surface.object.id.clone(),
-                placement: surface.object.imported_placement,
-                uv: surface.uv,
-                tile: surface.tile,
-            })
+    fn nearest_panel(
+        self,
+        panels: impl Iterator<Item = ScenePanelBounds>,
+        mut limit: f32,
+    ) -> Option<(usize, [f32; 2], f32)> {
+        let mut result = None;
+        if self.layers == 0 {
+            return None;
+        }
+        for (index, panel) in panels.enumerate() {
+            let [origin, right, down] = panel.plane.map(Vector3::from);
+            let normal = right.cross(&down);
+            let distance = (origin - self.ray.origin).dot(&normal)
+                / self.ray.direction.dot(&normal);
+            if !distance.is_finite() || distance < self.min || distance > limit {
+                continue;
+            }
+            let delta = self.ray.origin + self.ray.direction * distance - origin;
+            let normal_length = normal.norm_squared();
+            let x = delta.cross(&down).dot(&normal) / normal_length;
+            let y = right.cross(&delta).dot(&normal) / normal_length;
+            if (0.0..panel.size[0]).contains(&x) && (0.0..panel.size[1]).contains(&y) {
+                limit = distance;
+                result = Some((index, [x, y], distance));
+            }
+        }
+        result
+    }
+
+    fn nearest_ui(
+        self,
+        geometry: &SceneGeometry,
+        panels: impl Iterator<Item = ScenePanelBounds>,
+        texture_input: bool,
+    ) -> Option<SceneUiHit> {
+        let texture = texture_input.then(|| self.item_surface(geometry)).flatten();
+        let limit = texture
+            .as_ref()
+            .and_then(Option::as_ref)
+            .map_or(self.max, |texture| texture.hit.distance);
+        if let Some((index, position, distance)) = self.nearest_panel(panels, limit) {
+            let ray = Self { max: distance, ..self };
+            let opaque = ray.nearest_matching(geometry, &RayRows::All, true, |object, max| {
+                object.spatial_occluder(ray.ray, ray.min, max)
+            });
+            if opaque.is_none_or(|(_, hit)| hit.distance >= distance) {
+                return Some(SceneUiHit::Panel { index, position });
+            }
+        }
+        texture.map(|surface| {
+            surface.map_or(SceneUiHit::Blocked, |surface| SceneUiHit::Texture(surface.texture_hit()))
         })
     }
 
@@ -961,8 +1044,12 @@ impl<'a> SceneRay<'a> {
         self,
         geometry: &SceneGeometry,
         sources: &SceneTextureSources,
+        panels: &[ScenePanelBounds],
     ) -> Option<Hit3D> {
         let surface = self.item_surface(geometry)??;
+        if self.nearest_panel(panels.iter().copied(), surface.hit.distance).is_some() {
+            return None;
+        }
         let source = surface.item.source();
         let mapping = sources.get(source)?.as_ref()?;
         Some(Hit3D::from_surface(
@@ -1106,8 +1193,8 @@ fn nearest_surface<'a>(
 ) -> Option<(&'a SceneObject, SurfaceHit)> {
     let mut best: Option<(&SceneObject, SurfaceHit)> = None;
     let mut closest = query.max;
-    for item in objects {
-        if query.includes(item)
+    for (index, item) in objects.iter().enumerate() {
+        if query.includes(index, item)
             && let Some(hit) = if query.raster.is_some() {
                 query.hit_object(item, closest)
             } else {

@@ -225,6 +225,7 @@ impl Instance {
         }
         let view = self.geometry_value(key, GeometryHandle::scene_view)?;
         Ok(match (method, inputs) {
+            ("prepared-model", []) => Value::SceneObjects(view.prepared_model()),
             ("has-active-camera", []) => view.has_active_camera().into(),
             ("active-camera", []) => view.active_camera().into(),
             ("active-camera-row", []) => view.active_camera_row().into(),

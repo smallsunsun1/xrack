@@ -1,0 +1,89 @@
+struct ColorChannels { x: float, y: float, z: float, w: float }
+struct PrototypePaint { material-shader: string, shader-displacement: float, unlit: bool }
+struct TableEntry { position: point3d, color: color }
+
+component InstanceSection inherits SceneView3D {
+    in property <float> shift: 0;
+    in property <bool> green: false;
+    in property <bool> limited: false;
+    in property <bool> anchor-visible: true;
+
+    anchor := Node3D {
+        position <- Point3D.new(root.shift, 0, 0);
+        visible <- root.anchor-visible;
+        prototype := Model3D {
+            position: Point3D.new(0.45, 0, 0);
+            scale: Vector3D.new(0.54, 0.54, 0.54);
+            mesh: "primitive:box";
+            instance-template: true;
+            instance-root: "anchor";
+            material: PrototypePaint {
+                material-shader: @material-shader-url("effects/instance_data.wgsl"),
+                shader-displacement: 0.2, unlit: true,
+            };
+        }
+        batch := Model3D {
+            position: Point3D.new(0, -0.68, 0);
+            scale: Vector3D.new(0.24, 0.24, 0.24);
+            mesh: "primitive:box";
+            instance-root: "anchor";
+            instance-table <- Scene3D.instance-table([
+                TableEntry { position: Point3D.new(-0.35, 0, 0), color: #fccb62 },
+                TableEntry { position: Point3D.new(0.35, 0, 0), color: #77c9ff },
+            ]);
+            instance-shadow-bounds-min: Vector3D.new(-0.7, -1.0, -0.45);
+            instance-shadow-bounds-max: Vector3D.new(0.7, -0.3, 0.45);
+            instancing-lod-factor: 0;
+        }
+    }
+    left-copy := Model3D {
+        position: Point3D.new(-1.45, 0.28, 0);
+        instance-of: "anchor/prototype";
+        instance-data <- ColorChannels {
+            x: root.green ? 0 : 1, y: root.green ? 1 : 0, z: 0, w: 0,
+        };
+        instancing-lod-max <- root.limited ? 2 : -1;
+    }
+    right-copy := Model3D {
+        position: Point3D.new(0.85, 0.28, 0);
+        instance-of: "anchor/prototype";
+        instance-root: "anchor";
+        instance-data: ColorChannels { x: 0, y: 0, z: 1, w: 0 };
+    }
+}
+
+export component SpatialInstancingDemo inherits Window {
+    title: "XRack · Declared prototypes and instance roots";
+    width: 420px; height: 236px;
+    in-out property <float> shift: 0;
+    in-out property <bool> green: false;
+    in-out property <bool> limited: false;
+    in-out property <bool> anchor-visible: true;
+    in-out property <point2d> probe: Point2D.new(146px, 78px);
+    out property <hit3d> picked <- view.hit(root.probe);
+
+    mounted := Loader3D {
+        InstanceSection {
+            shift <- root.shift; green <- root.green;
+            limited <- root.limited; anchor-visible <- root.anchor-visible;
+        }
+    }
+    view := SceneView3D {
+        width: 420px; height: 191px;
+        camera: "eye"; model <- mounted.scene-model;
+        scene-background: #172538; scene-tone-map: none;
+        eye := Camera3D { position: Point3D.new(0, 0, 5); orthographic-height: 3; }
+    }
+    shift-button := Button {
+        x: 8px; y: 198px; width: 128px; height: 29px; text: "Move instance root";
+        clicked => { root.shift = root.shift == 0 ? 0.7 : 0; }
+    }
+    tint-button := Button {
+        x: 147px; y: 198px; width: 125px; height: 29px; text: "Change channels";
+        clicked => { root.green = !root.green; }
+    }
+    limit-button := Button {
+        x: 282px; y: 198px; width: 130px; height: 29px; text: "Toggle range limit";
+        clicked => { root.limited = !root.limited; }
+    }
+}

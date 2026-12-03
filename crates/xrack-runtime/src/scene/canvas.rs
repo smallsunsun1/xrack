@@ -9,6 +9,7 @@ use std::{
     borrow::Cow,
     cell::RefCell,
     collections::{BTreeSet, VecDeque},
+    hash::{DefaultHasher, Hash, Hasher},
     rc::{Rc, Weak},
 };
 
@@ -819,6 +820,7 @@ const RETAINED_ROWS: usize = 4096;
 struct CachedRow {
     key: crate::RowKey,
     snapshot: Weak<dyn Any>,
+    inputs: CanvasCommandInputs,
     node: Node,
 }
 
@@ -831,9 +833,43 @@ thread_local! {
     static CANVAS_ROWS: RefCell<VecDeque<CachedCanvas>> = const { RefCell::new(VecDeque::new()) };
 }
 
+struct CanvasModelRead {
+    stamp: (u64, u64),
+    current: Box<dyn Fn() -> bool>,
+}
+
+/// The nested lists read to construct an immutable Canvas command.
+#[doc(hidden)]
+#[derive(Default)]
+pub struct CanvasCommandInputs(Vec<CanvasModelRead>);
+
+impl CanvasCommandInputs {
+    pub fn track<T: 'static>(&mut self, model: &VecModel<T>) {
+        let stamp = model.contents_stamp();
+        self.0.push(CanvasModelRead {
+            stamp,
+            current: model.remember_revision(stamp.1),
+        });
+    }
+
+    fn current(&self) -> bool {
+        self.0.iter().all(|input| (input.current)())
+    }
+
+    fn add_edits_to(&self, version: &mut DefaultHasher) {
+        for input in &self.0 {
+            // An unedited nested list is already covered by the row snapshot.
+            if input.stamp.1 != 0 {
+                input.stamp.hash(version);
+            }
+        }
+    }
+}
+
 /// A fully styled command from a verified Canvas model.
 #[doc(hidden)]
 pub struct CanvasCommandData {
+    pub inputs: CanvasCommandInputs,
     pub shape: usize,
     pub x: Length,
     pub y: Length,
@@ -922,9 +958,8 @@ pub fn append_canvas_commands<T: Clone + 'static>(
     destination
         .properties
         .insert("__canvas-model", (model as i64).into());
-    destination
-        .properties
-        .insert("__canvas-version", (revision as i64).into());
+    let mut paint_version = DefaultHasher::new();
+    revision.hash(&mut paint_version);
     let [viewport_width, viewport_height] = canvas_viewport_size(destination);
     let width = destination
         .length("canvas-content-w")
@@ -954,14 +989,19 @@ pub fn append_canvas_commands<T: Clone + 'static>(
     let no_antialias = destination.boolean("canvas-no-antialias", false);
     let count = commands.len();
     let mut children = Vec::with_capacity(count);
-    let build = |key, command: &T| {
-        let mut node = read(command)?.render(width, height, no_antialias);
+    let build = |key, row: &T| {
+        let mut command = read(row)?;
+        let inputs = std::mem::take(&mut command.inputs);
+        let mut node = command.render(width, height, no_antialias);
         node.row_key = Some(key);
-        Some(node.into_shared())
+        Some((node.into_shared(), inputs))
     };
     if count > RETAINED_ROWS {
-        commands.visit_row_data(count, |_, key, command| {
-            children.extend(build(key, command))
+        commands.visit_row_data(count, |_, key, row| {
+            if let Some((node, inputs)) = build(key, row) {
+                inputs.add_edits_to(&mut paint_version);
+                children.push(node);
+            }
         });
     } else {
         let key = (
@@ -986,15 +1026,19 @@ pub fn append_canvas_commands<T: Clone + 'static>(
                 if let Some(previous) = slot
                     && previous.key == key
                     && previous.snapshot.ptr_eq(&snapshot_ref)
+                    && previous.inputs.current()
                 {
+                    previous.inputs.add_edits_to(&mut paint_version);
                     children.push(previous.node.clone());
                     return;
                 }
-                *slot = build(key, &snapshot).map(|node| {
+                *slot = build(key, &snapshot).map(|(node, inputs)| {
+                    inputs.add_edits_to(&mut paint_version);
                     children.push(node.clone());
                     CachedRow {
                         key,
                         snapshot: snapshot_ref,
+                        inputs,
                         node,
                     }
                 });
@@ -1003,6 +1047,9 @@ pub fn append_canvas_commands<T: Clone + 'static>(
             cache.push_front(canvas);
         });
     }
+    destination
+        .properties
+        .insert("__canvas-version", (paint_version.finish() as i64).into());
     let isolate = children.iter().any(|node| {
         node.int("__canvas-blend").is_some() || node.properties.contains_key("__canvas-pixels")
     });
@@ -1175,7 +1222,10 @@ impl CanvasCommandData {
                     .map_vector(crate::Vector2D::new(self.shadow_x, self.shadow_y))
             })
             .filter(|offset| self.shadow_blur.0 != 0.0 || offset.x.0 != 0.0 || offset.y.0 != 0.0);
-        if blend <= 1 && clips.is_empty() && shadow_offset.is_none() {
+        // Apply global opacity on each paint pass, including in a
+        // combined command whose fill and stroke overlap.
+        let paint_opacity = blend <= 1 && matches!(self.shape, 0..=4 | 8 | 9) && self.opacity < 1.0;
+        if blend <= 1 && clips.is_empty() && shadow_offset.is_none() && !paint_opacity {
             return self.render_with_state(width, height, false, no_antialias);
         }
         let local_blend = matches!(blend, 2 | 3 | 6 | 8 | 10 | 23);
@@ -1213,7 +1263,7 @@ impl CanvasCommandData {
                     .insert("__canvas-local-blend", true.into());
             }
         }
-        if local_blend || primitive_blend || shadow_offset.is_some() {
+        if local_blend || primitive_blend || shadow_offset.is_some() || paint_opacity {
             effect
                 .properties
                 .insert("__canvas-paint-alpha", self.opacity.into());
@@ -1259,9 +1309,8 @@ impl CanvasCommandData {
         effect
     }
 
-    fn uses_native_rectangle(&self, no_antialias: bool) -> bool {
+    fn uses_inset_rectangle(&self) -> bool {
         self.shape == 0
-            && !no_antialias
             && self.dashes.is_empty()
             && self.dash_lengths.is_empty()
             && self.line_join == 0
@@ -1309,17 +1358,21 @@ impl CanvasCommandData {
         if rectangle && (w <= 0.0 || h <= 0.0) {
             return None;
         }
-        if unit == 1.0 && !far_translation && !wide_rectangle {
+        let inset_rectangle = self.uses_inset_rectangle();
+        // Hard coverage uses paths. Preserve the native rectangle's inset
+        // border and corners when changing the rasterization mode.
+        let hard_rectangle =
+            no_antialias && inset_rectangle && (self.stroke_width.0 > 0.0 || self.radius.0 > 0.0);
+        if unit == 1.0 && !far_translation && !wide_rectangle && !hard_rectangle {
             return None;
         }
-        let native_rectangle = self.uses_native_rectangle(no_antialias);
         let radius = if self.radius.0.is_finite() {
             self.radius.0.max(0.0).min(w.min(h) * 0.5)
         } else {
             0.0
         };
         let rect_path = rectangle.then(|| {
-            if native_rectangle {
+            if inset_rectangle {
                 rounded_rectangle_path(x, y, w, h, radius)
             } else {
                 rectangle_path(x, y, w, h, self.radius.0)
@@ -1331,7 +1384,8 @@ impl CanvasCommandData {
         } else {
             crate::Point2D::default()
         };
-        if unit == 1.0 && origin == crate::Point2D::default() && !wide_rectangle {
+        if unit == 1.0 && origin == crate::Point2D::default() && !wide_rectangle && !hard_rectangle
+        {
             return None;
         }
         let mapped = self.transform.map_point(origin);
@@ -1363,7 +1417,7 @@ impl CanvasCommandData {
             return None;
         }
         let inset_border =
-            if native_rectangle && self.stroke_width.0.is_finite() && self.stroke_width.0 > 0.0 {
+            if inset_rectangle && self.stroke_width.0.is_finite() && self.stroke_width.0 > 0.0 {
                 let border = self.stroke_width.0.min(w.min(h));
                 let mut ring = rect_path.unwrap_or_default();
                 if w > 2.0 * border && h > 2.0 * border {
@@ -1389,13 +1443,13 @@ impl CanvasCommandData {
         if rectangle {
             self.shape = 3;
         }
-        if native_rectangle {
+        if inset_rectangle {
             self.stroke_width = Length(0.0);
         }
         self.scale_stroke(unit);
         Some(CanvasPathSpace {
             paint: paint_space,
-            rectangle_brush: native_rectangle.then_some([x, y, w, h]),
+            rectangle_brush: inset_rectangle.then_some([x, y, w, h]),
             inset_border,
         })
     }
@@ -1421,7 +1475,7 @@ impl CanvasCommandData {
     }
 
     fn stabilize_text_space(&mut self) -> Option<CanvasPathSpace> {
-        if self.shape != 4 {
+        if !matches!(self.shape, 4 | 9) {
             return None;
         }
         let [a, b, c, d, tx, ty] = self.transform.coefficients();
@@ -1643,7 +1697,7 @@ impl CanvasCommandData {
             ..
         } = self;
         match self.shape {
-            0 if self.uses_native_rectangle(no_antialias) => {
+            0 if !no_antialias && self.uses_inset_rectangle() => {
                 let mut node = Node::new(ItemKind::Rectangle, None);
                 size(&mut node, x, y, w.max(0.0), h.max(0.0));
                 node.properties.insert("background", self.fill.into());
@@ -1657,10 +1711,10 @@ impl CanvasCommandData {
                 }
                 node
             }
-            4 => {
+            4 | 9 => {
+                let fill = self.shape == 4;
                 let font_size = canvas_font_size(self.font_size.0);
-                let outlined = self.stroke_width.0 > 0.0
-                    && (self.text_outline_color.0 & 0xff != 0 || self.stroke_paint.is_some());
+                let outlined = self.stroke_width.0 > 0.0;
                 let mut node = Node::new(ItemKind::Rectangle, None);
                 size(&mut node, 0.0, 0.0, width, height);
                 node.properties.insert("__canvas-effect", true.into());
@@ -1685,9 +1739,12 @@ impl CanvasCommandData {
                     node.properties
                         .insert("__canvas-text-outline-width", self.stroke_width.into());
                 }
-                if let Some(paint) = self.fill_paint {
-                    node.properties
-                        .insert("__canvas-fill-paint", Value::CanvasPaint(paint));
+                if fill {
+                    node.properties.insert("color", self.text_color.into());
+                    if let Some(paint) = self.fill_paint {
+                        node.properties
+                            .insert("__canvas-fill-paint", Value::CanvasPaint(paint));
+                    }
                 }
                 if let Some(stroke) = self.stroke_paint.filter(|_| outlined) {
                     node.properties
@@ -1700,7 +1757,6 @@ impl CanvasCommandData {
                     Cow::Owned(text) => text,
                 };
                 node.properties.insert("text", text.into());
-                node.properties.insert("color", self.text_color.into());
                 node.properties
                     .insert("font-size", Length(font_size).into());
                 if self.font_italic || self.font_weight > 0 || !self.font_family.is_empty() {
@@ -1851,7 +1907,7 @@ impl CanvasCommandData {
         }
         if !self.dash_lengths.is_empty() || !self.dashes.is_empty() {
             let dashes = if self.dash_lengths.is_empty() {
-                Value::IntModel(std::mem::take(&mut self.dashes))
+                Value::IntList(self.dashes.snapshot())
             } else {
                 Value::CanvasDashPattern(std::mem::take(&mut self.dash_lengths).into_boxed_slice())
             };

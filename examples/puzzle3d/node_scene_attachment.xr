@@ -1,0 +1,93 @@
+struct BeaconFinish { unlit: bool }
+struct AliasRow {
+    id: string, mesh: string, color: color,
+    x: float, y: float, z: float, yaw: float, pitch: float, roll: float,
+    scale-x: float, scale-y: float, scale-z: float,
+}
+
+component BeaconScene inherits SceneView3D {
+    beacon := Model3D {
+        mesh: "primitive:box";
+        position: Point3D.new(0.15, 0.20, 0.40);
+        scale: Vector3D.new(0.37, 0.40, 0.27);
+        color: #ffbc74;
+        material: BeaconFinish { unlit: true };
+        collidable: true;
+    }
+}
+
+export component NodeSceneAttachmentDemo inherits Window {
+    title: "XRack · Declarative scene attachments";
+    width: 420px; height: 246px;
+    background: #182638;
+    in-out property <float> clip-time: 0;
+    in-out property <string> socket: "#2";
+    in-out property <bool> loaded: true;
+    in-out property <bool> include-alias: false;
+    property <scenemodel3d> empty;
+    property <[AliasRow]> aliases: [
+        AliasRow {
+            id: "runner/carrier", mesh: "", color: #ffffff,
+            x: -20, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0,
+            scale-x: 1, scale-y: 1, scale-z: 1,
+        },
+    ];
+    out property <int> load-count: 0;
+    out property <physicsworld3d> world <- Physics3D.new(Vector3D.new(0, -9.81, 0), 0.01);
+    out property <scenemodel3d> snapshot <- view.prepared-model();
+    callback drop-carrier();
+    drop-carrier => { Physics3D.advance(root.world, 0.20, 20); }
+
+    cargo := Loader3D {
+        active <- root.loaded;
+        position: Point3D.new(0.10, 0, 0);
+        BeaconScene {}
+        loaded => { root.load-count += 1; }
+    }
+    view := SceneView3D {
+        width: 420px; height: 190px;
+        camera: "eye"; scene-background: #192841; scene-tone-map: none;
+        physics-world <- root.world;
+        model <- root.include-alias ? Scene3D.prepare(root.aliases) : root.empty;
+        eye := Camera3D {
+            position: Point3D.new(0, 0, 6);
+            orthographic-height: 3.4;
+        }
+        panel := Model3D {
+            mesh: @mesh-url("models/skinned-panel.glb");
+            animation: "Bend";
+            animation-time <- root.clip-time;
+            position: Point3D.new(-1.35, 0, 0);
+            socket-frame := Node3D {
+                parent-node <- root.socket;
+                position: Point3D.new(0, -0.4, 0.25);
+                scene-model <- cargo.scene-model;
+            }
+        }
+        runner := RigidBody3D {
+            position: Point3D.new(1.27, 0.65, 0);
+            CollisionShape3D { size: Vector3D.new(0.76, 0.59, 0.48); }
+            carrier := Model3D {
+                mesh: "primitive:box";
+                position: Point3D.new(0, 0.19, 0);
+                scale: Vector3D.new(0.76, 0.59, 0.48);
+                color: #67aff1;
+                material: BeaconFinish { unlit: true };
+                scene-model <- cargo.scene-model;
+            }
+        }
+    }
+    advance-clip := Button {
+        x: 10px; y: 207px; width: 127px; height: 30px; text: "Advance clip";
+        clicked => { root.clip-time = root.clip-time == 0 ? 0.5 : 0; }
+    }
+    drop-button := Button {
+        x: 146px; y: 207px; width: 118px; height: 30px; text: "Drop carrier";
+        clicked => { root.drop-carrier(); }
+    }
+    load-toggle := Button {
+        x: 274px; y: 207px; width: 136px; height: 30px;
+        text <- root.loaded ? "Unload beacons" : "Load beacons";
+        clicked => { root.loaded = !root.loaded; }
+    }
+}

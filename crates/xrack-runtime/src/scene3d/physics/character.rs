@@ -14,6 +14,7 @@ use rapier3d::{
     },
 };
 
+use super::authored_controls::CharacterInput;
 use super::{PhysicsContact3D, PhysicsWorld3D, Simulation, contacts::as_vector, vector};
 use crate::{Point3D, Vector3D};
 
@@ -45,42 +46,13 @@ impl PhysicsWorld3D {
         let Some(center) = vector([center.x, center.y, center.z]) else {
             return 0;
         };
-        let (radius, segment) = (radius as f32, segment_height as f32);
-        let height = segment + 2.0 * radius;
-        if !(height.is_finite() && radius > 0.0 && segment >= 0.0) {
+        let Some((shape, character)) = Character::capsule(radius, segment_height) else {
             return 0;
-        }
-        let shape = if segment == 0.0 {
-            ColliderBuilder::ball(radius)
-        } else {
-            ColliderBuilder::capsule_y(segment * 0.5, radius)
         };
-        let skin = (radius * 0.02).max(f32::EPSILON);
-        let min_step_width = radius;
         self.insert_colliders(
             RigidBodyBuilder::kinematic_position_based().translation(center),
             [shape],
-            Some(Character {
-                controller: KinematicCharacterController {
-                    offset: CharacterLength::Absolute(skin),
-                    autostep: autostep(height * 0.25, min_step_width),
-                    ..Default::default()
-                },
-                gravity: Vector::ZERO,
-                follows_world_gravity: true,
-                movement: Vector::ZERO,
-                airborne_movement: Vector::ZERO,
-                gravity_velocity: Vector::ZERO,
-                mid_air_control: true,
-                skin,
-                min_step_width,
-                push_mass: 1.0,
-                flags: 0,
-                support: 0,
-                hits: Vec::new(),
-                report_hits: false,
-                reports: Vec::new(),
-            }),
+            Some(character),
         )
     }
 
@@ -346,6 +318,77 @@ impl Simulation {
 }
 
 impl Character {
+    pub(super) fn capsule(radius: f64, segment_height: f64) -> Option<(ColliderBuilder, Self)> {
+        let (radius, segment) = (radius as f32, segment_height as f32);
+        let height = segment + 2.0 * radius;
+        if !(height.is_finite() && radius > 0.0 && segment >= 0.0) {
+            return None;
+        }
+        let shape = if segment == 0.0 {
+            ColliderBuilder::ball(radius)
+        } else {
+            ColliderBuilder::capsule_y(segment * 0.5, radius)
+        };
+        let skin = (radius * 0.02).max(f32::EPSILON);
+        let min_step_width = radius;
+        Some((
+            shape,
+            Self {
+                controller: KinematicCharacterController {
+                    offset: CharacterLength::Absolute(skin),
+                    autostep: autostep(height * 0.25, min_step_width),
+                    ..Default::default()
+                },
+                gravity: Vector::ZERO,
+                follows_world_gravity: true,
+                movement: Vector::ZERO,
+                airborne_movement: Vector::ZERO,
+                gravity_velocity: Vector::ZERO,
+                mid_air_control: true,
+                skin,
+                min_step_width,
+                push_mass: 1.0,
+                flags: 0,
+                support: 0,
+                hits: Vec::new(),
+                report_hits: false,
+                reports: Vec::new(),
+            },
+        ))
+    }
+
+    pub(super) fn apply_input(&mut self, input: CharacterInput, world_gravity: Vector) -> bool {
+        self.movement = input.movement;
+        self.mid_air_control = input.mid_air_control;
+        self.follows_world_gravity = input.gravity.is_none();
+        self.update_gravity(input.gravity.unwrap_or(world_gravity));
+        let defaults = KinematicCharacterController::default();
+        self.controller.autostep = autostep(input.step_height, self.min_step_width);
+        self.controller.snap_to_ground = input
+            .snap_distance
+            .map_or(defaults.snap_to_ground, |distance| {
+                (distance > 0.0).then_some(CharacterLength::Absolute(distance))
+            });
+        self.controller.max_slope_climb_angle =
+            input.slope.unwrap_or(defaults.max_slope_climb_angle);
+        self.controller.min_slope_slide_angle =
+            input.slope.unwrap_or(defaults.min_slope_slide_angle);
+        self.push_mass = input.push_mass;
+        self.report_hits = input.report_hits;
+        if !input.report_hits && !self.reports.is_empty() {
+            self.reports.clear();
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn reframe(&mut self, delta: Pose) {
+        self.movement = delta.rotation * self.movement;
+        self.airborne_movement = delta.rotation * self.airborne_movement;
+        self.gravity_velocity = delta.rotation * self.gravity_velocity;
+        self.hits.clear();
+    }
+
     pub(super) fn update_gravity(&mut self, gravity: Vector) {
         self.gravity = gravity;
         if gravity == Vector::ZERO {
@@ -383,6 +426,34 @@ impl Character {
                 .move_shape(0.0, &queries, shape, &pose, desired, |hit| {
                     self.hits.push(hit);
                 });
+            let tangent = Vector::new(desired.x, 0.0, desired.z);
+            let horizontal = Vector::new(moved.translation.x, 0.0, moved.translation.z);
+            let floor = self.controller.max_slope_climb_angle.cos();
+            let moved = if was_grounded
+                && desired.y <= 0.0
+                && tangent.length_squared() > 1.0e-10
+                && horizontal.length_squared() <= 1.0e-10
+                && !self.hits.is_empty()
+                && self
+                    .hits
+                    .iter()
+                    .all(|contact| contact.hit.normal1.y >= floor)
+            {
+                // A capsule resting just inside the skin distance can repeat a
+                // zero-time floor hit. Retry the tangent sweep with a smaller
+                // positive gap while keeping every collider in the query.
+                self.hits.clear();
+                KinematicCharacterController {
+                    offset: CharacterLength::Absolute(self.skin * 0.5),
+                    snap_to_ground: None,
+                    ..self.controller
+                }
+                .move_shape(0.0, &queries, shape, &pose, tangent, |hit| {
+                    self.hits.push(hit);
+                })
+            } else {
+                moved
+            };
             let mut next = pose.append_translation(moved.translation);
             if was_grounded
                 && desired.y <= 0.0
@@ -695,6 +766,39 @@ mod tests {
             0.0,
             0.0,
         )
+    }
+
+    #[test]
+    fn resting_capsule_can_walk_without_passing_through_a_wall() {
+        let world = PhysicsWorld3D::new(Vector3D::new(0.0, -9.81, 0.0), 0.01);
+        let platform = world.add_box(
+            Point3D::new(0.0, -0.2, 0.0),
+            Vector3D::new(3.2, 0.4, 2.0),
+            1.0,
+            0.5,
+            0.0,
+        );
+        assert!(world.set_kinematic(platform, true));
+        let wall = world.add_box(
+            Point3D::new(0.55, 0.8, 0.0),
+            Vector3D::new(0.2, 1.6, 1.8),
+            0.0,
+            0.5,
+            0.0,
+        );
+        assert_ne!(wall, 0);
+        let rider = world.add_character(Point3D::new(0.0, 0.78, 0.0), 0.25, 0.7);
+        assert!(world.set_character_options(rider, 0.15, 0.08, 45.0, 1.0));
+        assert_eq!(world.advance(0.4, 40), 40);
+        assert_eq!(world.character_support(rider), platform);
+        assert!(world.set_character_movement(rider, Vector3D::new(0.9, 0.0, 0.0)));
+        assert_eq!(world.advance(0.1, 10), 10);
+        assert!(world.position(rider).x > 0.065);
+        assert_eq!(world.advance(0.3, 30), 30);
+        let stopped = world.position(rider);
+        assert!(stopped.x > 0.13 && stopped.x < 0.202, "{stopped:?}");
+        assert!(world.character_hit_wall(rider));
+        assert!(world.character_grounded(rider));
     }
 
     #[test]

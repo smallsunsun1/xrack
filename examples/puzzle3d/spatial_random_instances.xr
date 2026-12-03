@@ -1,0 +1,96 @@
+struct SampleChannels { x: float, y: float, z: float, w: float }
+struct ScatterSettings {
+    count: int, seed: int, enabled: bool,
+    position-min: vector3d, position-max: vector3d, grid-spacing: vector3d,
+    rotation-min: vector3d, rotation-max: vector3d,
+    scale-min: vector3d, scale-max: vector3d, proportional-scale: bool,
+    color-min: color, color-max: color, color-model: string, proportional-color: bool,
+    hue-min: float, hue-max: float, data-min: SampleChannels, data-max: SampleChannels,
+}
+struct ManualRow { position: point3d, color: color }
+struct FlatScatter { unlit: bool }
+
+component SeededSection inherits SceneView3D {
+    in property <ScatterSettings> settings;
+    in property <instancetable3d> manual;
+    in property <int> first-index: 0;
+    in property <int> draw-limit: -1;
+    in property <float> shift: 0;
+
+    anchor := Node3D {
+        position <- Point3D.new(root.shift, 0, 0);
+        scatter := Model3D {
+            mesh: "primitive:box";
+            scale: Vector3D.new(0.32, 0.32, 0.32);
+            instance-root: "anchor";
+            random-instances <- root.settings;
+            instance-table <- root.manual;
+            instance-start-index <- root.first-index;
+            instance-count-override <- root.draw-limit;
+            material: FlatScatter { unlit: true };
+        }
+    }
+}
+
+export component SpatialRandomInstancesDemo inherits Window {
+    title: "XRack · Declared random instances";
+    width: 426px; height: 237px;
+    in-out property <int> count: 4;
+    in-out property <int> seed: 7;
+    in-out property <bool> generated: true;
+    in-out property <bool> use-manual: false;
+    in-out property <int> first-index: 0;
+    in-out property <int> draw-limit: -1;
+    in-out property <float> shift: 0;
+    in-out property <point2d> probe: Point2D.new(213px, 95px);
+    out property <hit3d> picked <- view.hit(root.probe);
+    property <instancetable3d> unloaded;
+    property <instancetable3d> manual <- Scene3D.instance-table([
+        ManualRow { position: Point3D.new(0, 0.72, 0), color: #ffd285 },
+    ]);
+
+    property <ScatterSettings> settings <- ScatterSettings {
+        count: root.count, seed: root.seed, enabled: root.generated,
+        position-min: Vector3D.new(-1.65, 0, 0), position-max: Vector3D.new(1.65, 0, 0),
+        grid-spacing: Vector3D.new(0.55, 0, 0),
+        rotation-min: Vector3D.new(0, 0, -20), rotation-max: Vector3D.new(0, 0, 20),
+        scale-min: Vector3D.new(0.76, 0.76, 0.76), scale-max: Vector3D.new(1.15, 1.15, 1.15),
+        proportional-scale: true,
+        color-min: #4e98fa, color-max: #72eaaa, color-model: "hsv",
+        proportional-color: false, hue-min: 0.36, hue-max: 0.62,
+        data-min: SampleChannels { x: 0, y: 0.2, z: 0.4, w: 0.6 },
+        data-max: SampleChannels { x: 1, y: 0.8, z: 0.9, w: 1 },
+    };
+    out property <instancetable3d> reference-table <- Scene3D.random-instance-table(root.settings);
+    mounted := Loader3D {
+        SeededSection {
+            settings <- root.settings; manual <- root.use-manual ? root.manual : root.unloaded;
+            first-index <- root.first-index; draw-limit <- root.draw-limit; shift <- root.shift;
+        }
+    }
+    view := SceneView3D {
+        width: 426px; height: 191px; model <- mounted.scene-model;
+        camera: "eye"; scene-background: #16253a; scene-tone-map: none;
+        eye := Camera3D { position: Point3D.new(0, 0, 5); orthographic-height: 2.8; }
+    }
+    size-button := Button {
+        x: 8px; y: 198px; width: 128px; height: 30px;
+        text <- "Instances " + root.count;
+        clicked => { root.count = root.count == 4 ? 6 : 4; }
+    }
+    window-button := Button {
+        x: 149px; y: 198px; width: 128px; height: 30px; text: "Toggle slice";
+        clicked => {
+            root.first-index = root.first-index == 0 ? 2 : 0;
+            root.draw-limit = root.first-index == 0 ? -1 : 2;
+        }
+    }
+    table-button := Button {
+        x: 290px; y: 198px; width: 128px; height: 30px; text: "Swap instance source";
+        clicked => {
+            root.use-manual = !root.use-manual;
+            root.first-index = 0;
+            root.draw-limit = -1;
+        }
+    }
+}

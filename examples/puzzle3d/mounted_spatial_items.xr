@@ -1,0 +1,70 @@
+struct PanelSelection { include: [string], recursive: bool }
+struct PanelCapture { name: string, enabled: bool, layers: int, models: PanelSelection }
+struct CoverFinish { unlit: bool }
+
+component ControlPanelScene inherits SceneView3D {
+    property <int> presses: 0;
+    callback changed(int);
+    panel := Item2D {
+        width: 60px; height: 32px; units-per-pixel: 0.02; layers: 2;
+        Rectangle {
+            width: 60px; height: 32px;
+            background <- root.presses % 2 == 0 ? #3494e8 : #d85439;
+            button := Button {
+                x: 7px; y: 5px; width: 46px; height: 22px;
+                text <- "Tap " + root.presses;
+                clicked => { root.presses += 1; root.changed(root.presses); }
+            }
+        }
+    }
+}
+
+export component MountedSpatialItemsDemo inherits Window {
+    title: "XRack · Mounted spatial controls";
+    width: 240px; height: 160px;
+    in-out property <bool> loaded: true;
+    in-out property <bool> covered: false;
+    in-out property <bool> capture: false;
+    in-out property <bool> right-moving: false;
+    out property <int> presses: 0;
+
+    cargo := Loader3D {
+        active <- root.loaded;
+        ControlPanelScene { changed(total) => { root.presses = total; } }
+    }
+    view := SceneView3D {
+        width: 240px; height: 160px;
+        camera: "eye"; scene-background: #182636; scene-tone-map: none;
+        scene-captures <- [PanelCapture {
+            name: "left-panel", enabled: root.capture, layers: 2,
+            models: PanelSelection { include: ["left"], recursive: true },
+        }];
+        render-overrides <- root.capture ? "disable-internal-passes" : "none";
+        scene-color-capture <- root.capture ? "left-panel" : "";
+        eye := Camera3D { position: Point3D.new(0, 0, 6); orthographic-height: 4; }
+        left := Node3D {
+            position: Point3D.new(-2.4, 0.6, 0);
+            scene-model <- cargo.scene-model;
+        }
+        right := Model3D {
+            position <- Point3D.new(root.right-moving ? 1.55 : 0.4, 0.6, 0);
+            scene-model <- cargo.scene-model;
+        }
+        cover := Model3D {
+            mesh: "primitive:box"; position: Point3D.new(0.99, 0.28, 0.5);
+            scale: Vector3D.new(1.2, 0.64, 0.18);
+            color: #365342; material: CoverFinish { unlit: true };
+            layers: 1; visible <- root.covered;
+        }
+    }
+    unload := Button {
+        x: 16px; y: 118px; width: 100px; height: 27px;
+        text <- root.loaded ? "Unload" : "Load";
+        clicked => { root.loaded = !root.loaded; }
+    }
+    move-panel := Button {
+        x: 128px; y: 118px; width: 96px; height: 27px;
+        text: "Move panel";
+        clicked => { root.right-moving = !root.right-moving; }
+    }
+}

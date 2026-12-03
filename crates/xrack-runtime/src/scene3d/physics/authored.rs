@@ -1,13 +1,19 @@
 //! Reconcile authored body declarations with a running simulation.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    rc::{Rc, Weak},
+};
 
 use rapier3d::prelude::{
     ColliderBuilder, GenericJoint, GenericJointBuilder, Pose, RigidBodyBuilder, Vector,
 };
 
 use super::{
-    PhysicsCollider3D, PhysicsShape3D, PhysicsWorld3D, Simulation, collider_material,
+    BodyControl, PhysicsCollider3D, PhysicsShape3D, PhysicsWorld3D, Simulation, TransitionListener,
+    authored_controls::PreparedBodyControl,
+    character::Character,
+    collider_material,
     joints::{JointKind, distance_coupling, set_distance_axis},
     scene_pose, sensor_collider,
 };
@@ -59,8 +65,12 @@ pub(super) struct AuthoredJoint {
 struct PreparedBody {
     spec: PhysicsBodySpec,
     meshes: BTreeMap<String, Option<MeshAsset>>,
+    pose: Pose,
     builder: RigidBodyBuilder,
     colliders: Vec<ColliderBuilder>,
+    character: Option<Character>,
+    control: Option<BodyControl>,
+    input: Option<PreparedBodyControl>,
 }
 
 struct PreparedJoint {
@@ -76,9 +86,16 @@ struct JointChanges {
     add: Vec<PreparedJoint>,
 }
 
+pub(in crate::scene3d) struct PhysicsBodyBindings<'a> {
+    pub controls: &'a BTreeMap<String, BodyControl>,
+    pub listeners: &'a BTreeMap<String, TransitionListener>,
+}
+
 pub(super) struct AuthoredBody {
     owner: Option<MountedItemId>,
+    placement: Pose,
     pub(super) handle: i64,
+    control: Option<BodyControl>,
     spec: PhysicsBodySpec,
     meshes: BTreeMap<String, Option<MeshAsset>>,
 }
@@ -133,7 +150,6 @@ impl PhysicsBodySpec {
         &self,
         imported: &impl Fn(&str) -> Option<MeshAsset>,
     ) -> Option<(RigidBodyBuilder, Vec<ColliderBuilder>)> {
-        let pose = scene_pose(self.position, self.rotation)?;
         let parts = self
             .shapes
             .iter()
@@ -175,7 +191,7 @@ impl PhysicsBodySpec {
             ),
             _ => return None,
         };
-        (!colliders.is_empty()).then_some((body.pose(pose), colliders))
+        (!colliders.is_empty()).then_some((body, colliders))
     }
 }
 
@@ -254,19 +270,22 @@ impl Simulation {
         body_ids: &BTreeSet<&str>,
         pending: &[PreparedBody],
         owner: Option<MountedItemId>,
+        placement: Pose,
     ) -> Option<JointChanges> {
         let pending: BTreeMap<_, _> = pending
             .iter()
             .enumerate()
             .map(|(index, body)| {
                 let id = self.next_id.checked_add(i64::try_from(index).ok()?)?;
-                Some((body.spec.id.as_str(), (id, &body.spec)))
+                Some((
+                    body.spec.id.as_str(),
+                    (id, body.spec.kind.as_str(), body.pose),
+                ))
             })
             .collect::<Option<_>>()?;
         let endpoint = |name: &str| {
-            if let Some(&(id, spec)) = pending.get(name) {
-                let pose = scene_pose(spec.position, spec.rotation)?;
-                return Some((id, spec.kind.as_str(), pose));
+            if let Some(&endpoint) = pending.get(name) {
+                return Some(endpoint);
             }
             if !body_ids.contains(name) {
                 return None;
@@ -274,6 +293,11 @@ impl Simulation {
             let body = self.authored_bodies.get(name)?;
             let handle = *self.bodies.get(&body.handle)?;
             let pose = *self.world.bodies.get(handle)?.position();
+            let pose = if body.placement == placement {
+                pose
+            } else {
+                placement * body.placement.inverse() * pose
+            };
             Some((body.handle, body.spec.kind.as_str(), pose))
         };
         let mut retained = BTreeSet::new();
@@ -335,14 +359,59 @@ fn authored_by_id<'a, T>(entries: &'a BTreeMap<String, T>, id: &str) -> Option<&
     matches.next().is_none().then_some(entry)
 }
 
+/// A scope remains registered while an accepted frame uses it.
+pub(in crate::scene3d) struct SpatialPhysicsLease {
+    world: PhysicsWorld3D,
+    owner: MountedItemId,
+}
+
+impl SpatialPhysicsLease {
+    pub(in crate::scene3d) fn world(&self) -> &PhysicsWorld3D {
+        &self.world
+    }
+
+    pub(in crate::scene3d) fn matches(&self, world: &PhysicsWorld3D, owner: MountedItemId) -> bool {
+        self.owner == owner && &self.world == world
+    }
+}
+
+impl Drop for SpatialPhysicsLease {
+    fn drop(&mut self) {
+        if let Some(state) = &self.world.0 {
+            state.spatial_scopes.borrow_mut().remove(&self.owner);
+        }
+        let _ = self
+            .world
+            .sync_spatial(self.owner, &[], &[], None, None, |_| None);
+    }
+}
+
 impl PhysicsWorld3D {
+    pub(in crate::scene3d) fn spatial_lease(
+        &self,
+        owner: MountedItemId,
+    ) -> Option<Rc<SpatialPhysicsLease>> {
+        let state = self.0.as_ref()?;
+        let mut scopes = state.spatial_scopes.borrow_mut();
+        if let Some(scope) = scopes.get(&owner).and_then(Weak::upgrade) {
+            return Some(scope);
+        }
+        let scope = Rc::new(SpatialPhysicsLease {
+            owner,
+            world: self.clone(),
+        });
+        scopes.insert(owner, Rc::downgrade(&scope));
+        Some(scope)
+    }
+
     /// Synchronize a world-owned set of authored bodies, retaining unchanged definitions.
     pub fn sync_bodies(
         &self,
         specs: Vec<PhysicsBodySpec>,
         imported: impl Fn(&str) -> Option<MeshAsset>,
     ) -> bool {
-        self.sync_authored(&specs, None, imported, None).is_some()
+        self.sync_authored(&specs, None, None, imported, None, None)
+            .is_some()
     }
 
     /// Reconcile named bodies and their local-frame constraints in a single update.
@@ -352,7 +421,7 @@ impl PhysicsWorld3D {
         joints: Vec<PhysicsJointSpec>,
         imported: impl Fn(&str) -> Option<MeshAsset>,
     ) -> bool {
-        self.sync_authored(&bodies, Some(&joints), imported, None)
+        self.sync_authored(&bodies, Some(&joints), None, imported, None, None)
             .is_some()
     }
 
@@ -361,25 +430,52 @@ impl PhysicsWorld3D {
         owner: MountedItemId,
         bodies: &[PhysicsBodySpec],
         joints: &[PhysicsJointSpec],
+        bindings: Option<PhysicsBodyBindings<'_>>,
+        placement: Option<Pose>,
         imported: impl Fn(&str) -> Option<MeshAsset>,
     ) -> Option<bool> {
-        self.sync_authored(bodies, Some(joints), imported, Some(owner))
+        self.sync_authored(
+            bodies,
+            Some(joints),
+            bindings,
+            imported,
+            Some(owner),
+            placement,
+        )
     }
 
     fn sync_authored(
         &self,
         specs: &[PhysicsBodySpec],
         joints: Option<&[PhysicsJointSpec]>,
+        bindings: Option<PhysicsBodyBindings<'_>>,
         imported: impl Fn(&str) -> Option<MeshAsset>,
         owner: Option<MountedItemId>,
+        placement: Option<Pose>,
     ) -> Option<bool> {
+        let placement = placement.unwrap_or(Pose::IDENTITY);
         self.update_selectively(|simulation| {
             let mut seen = BTreeSet::new();
             let mut prepared = Vec::new();
+            let mut relocated = Vec::new();
+            let mut updated_inputs = Vec::new();
             for spec in specs {
                 if spec.id.trim().is_empty() || !seen.insert(spec.id.as_str()) {
                     return None;
                 }
+                let control = bindings
+                    .as_ref()
+                    .and_then(|bindings| bindings.controls.get(&spec.id));
+                let input = match control {
+                    Some(control @ BodyControl::Kinematic { .. }) if spec.kind == "kinematic" => {
+                        Some(control.prepare(placement)?)
+                    }
+                    Some(control @ BodyControl::Character(_)) if spec.kind == "character" => {
+                        Some(control.prepare(placement)?)
+                    }
+                    Some(_) => return None,
+                    None => None,
+                };
                 let meshes: BTreeMap<_, _> = spec
                     .shapes
                     .iter()
@@ -392,24 +488,66 @@ impl PhysicsWorld3D {
                     if body.owner != owner {
                         return None;
                     }
-                    if &body.spec == spec && body.meshes == meshes {
+                    if &body.spec == spec
+                        && body.meshes == meshes
+                        && body.control.as_ref().and_then(BodyControl::dimensions)
+                            == control.and_then(BodyControl::dimensions)
+                    {
+                        if body.control.as_ref() != control {
+                            updated_inputs.push((
+                                spec.id.as_str(),
+                                body.handle,
+                                control.cloned(),
+                                input,
+                            ));
+                        }
+                        if body.placement != placement {
+                            let delta = placement * body.placement.inverse();
+                            let handle = *simulation.bodies.get(&body.handle)?;
+                            let rigid = simulation.world.bodies.get(handle)?;
+                            let pose = delta * *rigid.position();
+                            if !pose.translation.is_finite() {
+                                return None;
+                            }
+                            relocated.push((spec.id.as_str(), body.handle, handle, delta, pose));
+                        }
                         continue;
                     }
                 }
-                let (builder, colliders) =
-                    spec.prepare(&|key| meshes.get(key).and_then(Clone::clone))?;
+                let (builder, colliders, character) = match control {
+                    Some(BodyControl::Character(control)) => {
+                        let (shape, character) = control.capsule()?;
+                        (
+                            RigidBodyBuilder::kinematic_position_based(),
+                            vec![shape],
+                            Some(character),
+                        )
+                    }
+                    _ => {
+                        let (builder, shapes) =
+                            spec.prepare(&|key| meshes.get(key).and_then(Clone::clone))?;
+                        (builder, shapes, None)
+                    }
+                };
+                let pose = placement * scene_pose(spec.position, spec.rotation)?;
+                if !pose.translation.is_finite() {
+                    return None;
+                }
                 prepared.push(PreparedBody {
                     spec: spec.clone(),
                     meshes,
-                    builder,
+                    pose,
+                    builder: builder.pose(pose),
                     colliders,
+                    character,
+                    control: control.cloned(),
+                    input,
                 });
             }
 
             let joints = match joints {
-                Some(joints) => {
-                    simulation.prepare_authored_joints(joints, &seen, &prepared, owner)?
-                }
+                Some(joints) => simulation
+                    .prepare_authored_joints(joints, &seen, &prepared, owner, placement)?,
                 None => JointChanges::default(),
             };
             // Check allocations and removals before the first edit.
@@ -439,6 +577,37 @@ impl PhysicsWorld3D {
             }
             let bodies_changed = !prepared.is_empty() || !removed.is_empty();
             let joints_changed = !joints.add.is_empty() || !joints.remove.is_empty();
+            let poses_changed = !relocated.is_empty();
+            for (id, body, handle, delta, pose) in relocated {
+                let rigid = simulation.world.bodies.get_mut(handle)?;
+                let next = delta * *rigid.next_position();
+                let velocity = *rigid.vels();
+                rigid.set_position(pose, true);
+                if rigid.is_dynamic() {
+                    rigid.set_linvel(delta.rotation * velocity.linvel, true);
+                    rigid.set_angvel(delta.rotation * velocity.angvel, true);
+                }
+                if rigid.is_kinematic() {
+                    rigid.set_next_kinematic_position(next);
+                }
+                if let Some(motion) = simulation.kinematic_motion.get_mut(&body) {
+                    motion.reframe(delta);
+                }
+                if let Some(character) = simulation.characters.get_mut(&body) {
+                    character.reframe(delta);
+                }
+                simulation.snap_pose_history(body, pose);
+                simulation.authored_bodies.get_mut(id)?.placement = placement;
+            }
+            if poses_changed {
+                simulation.invalidate_query_bvh();
+            }
+            for (id, handle, control, input) in updated_inputs {
+                if let Some(input) = input {
+                    input.apply(simulation, handle);
+                }
+                simulation.authored_bodies.get_mut(id)?.control = control;
+            }
             for joint in joints.remove {
                 simulation.remove_joint(joint)?;
             }
@@ -451,18 +620,27 @@ impl PhysicsWorld3D {
                 meshes,
                 builder,
                 colliders,
+                character,
+                control,
+                input,
+                ..
             } in prepared
             {
                 if let Some(existing) = simulation.authored_bodies.remove(&spec.id) {
                     simulation.remove_physics_body(existing.handle)?;
                 }
-                let handle = simulation.insert_physics_body(builder, colliders, None)?;
+                let handle = simulation.insert_physics_body(builder, colliders, character)?;
+                if let Some(input) = input {
+                    input.apply(simulation, handle);
+                }
                 let id = spec.id.clone();
                 simulation.authored_bodies.insert(
                     id,
                     AuthoredBody {
                         owner,
+                        placement,
                         handle,
+                        control,
                         spec,
                         meshes,
                     },
@@ -491,9 +669,19 @@ impl PhysicsWorld3D {
                     },
                 );
             }
+            if let Some(bindings) = bindings {
+                for (id, listener) in bindings.listeners {
+                    if let Some(body) = simulation.authored_bodies.get(id) {
+                        if listener.observes_contacts() && body.spec.kind != "trigger" {
+                            simulation.contact_events.observe_declaratively(body.handle);
+                        }
+                        simulation.transitions.listen(body.handle, *listener);
+                    }
+                }
+            }
             simulation.authored_changed |= bodies_changed;
             simulation.authored_joints_changed |= joints_changed;
-            let changed = bodies_changed || joints_changed;
+            let changed = bodies_changed || joints_changed || poses_changed;
             Some((changed, changed))
         })
     }
@@ -601,6 +789,119 @@ mod tests {
             friction: 0.3,
             restitution: 0.0,
         }
+    }
+
+    #[test]
+    fn invalid_character_input_does_not_publish_a_new_kinematic_target() {
+        use super::super::CharacterControl;
+        let world = PhysicsWorld3D::new(Vector3D::default(), 0.01);
+        let owner = MountedItemId::allocate();
+        let mut rider = body("rider", "character", 20.0);
+        rider.shapes.clear();
+        let bodies = [body("platform", "kinematic", 0.0), rider];
+
+        let controls = |x, speed| {
+            BTreeMap::from([
+                (
+                    "platform".into(),
+                    BodyControl::Kinematic {
+                        position: Point3D::new(x, 0.0, 0.0),
+                        orientation: Vector3D::default(),
+                    },
+                ),
+                (
+                    "rider".into(),
+                    BodyControl::Character(CharacterControl {
+                        radius: 0.25,
+                        segment_height: 0.7,
+                        movement: Vector3D::new(speed, 0.0, 0.0),
+                        gravity: None,
+                        mid_air_control: true,
+                        step_height: None,
+                        snap_distance: None,
+                        max_slope: None,
+                        push_mass: 1.0,
+                        report_hits: false,
+                    }),
+                ),
+            ])
+        };
+        let sync = |x, speed| {
+            world.sync_spatial(
+                owner,
+                &bodies,
+                &[],
+                Some(PhysicsBodyBindings {
+                    controls: &controls(x, speed),
+                    listeners: &BTreeMap::new(),
+                }),
+                None,
+                |_| None,
+            )
+        };
+        assert_eq!(sync(1.0, 0.0), Some(true));
+        let platform = world.body_by_id("platform");
+        let rider = world.body_by_id("rider");
+        assert_ne!(platform, 0);
+        assert_ne!(rider, 0);
+        assert_eq!(sync(2.0, f64::NAN), None);
+        assert!(world.step());
+        assert_eq!(world.position(platform).x, 1.0);
+
+        assert!(sync(2.0, 0.8).is_some());
+        assert!(world.step());
+        assert_eq!(world.position(platform).x, 2.0);
+        assert!(world.position(rider).x > 20.0);
+        assert_eq!(world.body_by_id("rider"), rider);
+        assert_eq!(world.body_by_id("platform"), platform);
+    }
+
+    #[test]
+    fn mounted_scope_keeps_constraints_and_releases_with_its_last_frame() {
+        let world = PhysicsWorld3D::new(Vector3D::default(), 0.01);
+        let owner = MountedItemId::allocate();
+        let first_frame = world.spatial_lease(owner).unwrap();
+        let second_frame = world.spatial_lease(owner).unwrap();
+        assert!(Rc::ptr_eq(&first_frame, &second_frame));
+        let specs = [
+            body("mount", "fixed", 0.0),
+            body("platform", "dynamic", 1.0),
+        ];
+        let joints = [PhysicsJointSpec {
+            id: "constraint".into(),
+            kind: "fixed".into(),
+            first: "mount".into(),
+            second: "platform".into(),
+            first_anchor: Point3D::default(),
+            second_anchor: Point3D::new(-1.0, 0.0, 0.0),
+            first_rotation: Vector3D::default(),
+            second_rotation: Vector3D::default(),
+            min: None,
+            max: None,
+        }];
+        assert_eq!(
+            world.sync_spatial(owner, &specs, &joints, None, None, |_| None),
+            Some(true)
+        );
+        let platform = world.body_by_id("platform");
+        let constraint = world.joint_by_id("constraint");
+        assert_ne!(platform, 0);
+        assert_ne!(constraint, 0);
+
+        let translated = scene_pose(Point3D::new(4.0, 0.0, 0.0), Vector3D::default());
+        assert_eq!(
+            world.sync_spatial(owner, &specs, &joints, None, translated, |_| { None }),
+            Some(true)
+        );
+        assert_eq!(world.position(platform), Point3D::new(5.0, 0.0, 0.0));
+        assert_eq!(world.body_by_id("platform"), platform);
+        assert_eq!(world.joint_by_id("constraint"), constraint);
+
+        drop(first_frame);
+        assert_eq!(world.joint_by_id("constraint"), constraint);
+        drop(second_frame);
+        assert_eq!(world.body_by_id("platform"), 0);
+        assert_eq!(world.joint_by_id("constraint"), 0);
     }
 
     #[test]

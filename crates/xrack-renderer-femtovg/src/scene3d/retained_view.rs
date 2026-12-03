@@ -147,7 +147,7 @@ pub(crate) fn viewport_format(device: &wgpu::Device, node: &Node) -> wgpu::Textu
 
 #[derive(PartialEq)]
 pub(crate) struct ViewInputs {
-    pub reflections: Vec<((usize, u64), u64)>,
+    pub reflections: Vec<(super::reflection_capture::ProbeKey, u64)>,
     pub items: ItemTextureVersions,
     pub extensions: ExtensionVersions,
     /// A change of automatic camera is a cut, even when the camera string stays empty.

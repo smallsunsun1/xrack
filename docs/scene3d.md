@@ -68,6 +68,9 @@ export component BoxDemo inherits Window {
 | 随场景节点移动的坐标轴与三面网格 | [axis_grid.xr](../examples/puzzle3d/axis_grid.xr) | `play_axis_grid` |
 | 本地模型加载与点击拾取 | [declarative_mesh.xr](../examples/puzzle3d/declarative_mesh.xr) | `play_declarative_mesh` |
 | 按需加载完整 3D 子场景并查看单个挂载实例 | [loader3d.xr](../examples/puzzle3d/loader3d.xr) | `play_loader3d` |
+| 两个独立的 3D 物理子场景，移动和卸载其中一个 | [loader_physics.xr](../examples/puzzle3d/loader_physics.xr) | VS Code 预览 |
+| 声明式角色、运动学目标和移动平台 | [character_controller.xr](../examples/puzzle3d/character_controller.xr) | VS Code 预览 |
+| 双感应区的进入、离开与实体接触回调 | [physics_transitions.xr](../examples/puzzle3d/physics_transitions.xr) | VS Code 预览 |
 | 从 GPU 实例表派生可独立交互的 3D 委托 | [instance_repeater.xr](../examples/puzzle3d/instance_repeater.xr) | `play_instance_repeater` |
 | 实例化、重排和按稳定节点引用选取 3D 委托 | [repeater3d.xr](../examples/puzzle3d/repeater3d.xr) | `play_repeater3d` |
 | 按相机距离切换整棵子树 | [subtree_lod.xr](../examples/puzzle3d/subtree_lod.xr) | `play_subtree_lod` |
@@ -84,6 +87,8 @@ export component BoxDemo inherits Window {
 | 每个材质独立的 HDR 环境探针 | [material_probe.xr](../examples/puzzle3d/material_probe.xr) | `play_material_probe` |
 | 自定义 WGSL 材质 | [material_shader.xr](../examples/puzzle3d/material_shader.xr) | `play_material_shader` |
 | 声明式 3D 层级与交互式 Item2D | [spatial_items.xr](../examples/puzzle3d/spatial_items.xr) | `play_spatial_items` |
+| 朝向相机的 Item2D、中心锚点和副相机捕获 | [item2d_billboards.xr](../examples/puzzle3d/item2d_billboards.xr) | VS Code 预览 |
+| 筛选前景模型后点击 Item2D 与交互贴图 | [filtered_viewport_input.xr](../examples/puzzle3d/filtered_viewport_input.xr) | VS Code 预览 |
 | 同一捕获中的有序绘制阶段 | [capture_subpasses.xr](../examples/puzzle3d/capture_subpasses.xr) | `play_capture_subpasses` |
 | 递归选取场景分支并复用几何绘制模板描边 | [capture_model_outline.xr](../examples/puzzle3d/capture_model_outline.xr) | `play_capture_model_outline` |
 | 按稳定引用分流主视口模型并共享捕获深度 | [capture_model_outline.xr](../examples/puzzle3d/capture_model_outline.xr) | `play_capture_model_outline -- --route` |
@@ -99,7 +104,44 @@ export component BoxDemo inherits Window {
 | 刚体关节 | [physics_joints.xr](../examples/puzzle3d/physics_joints.xr) | `play_physics_joints` |
 | 随场景节点变化的立体声音效 | [sound_effect.xr](../examples/sound_effect/sound_effect.xr) | `bazel run --config=media //examples/sound_effect -- --spatial` |
 | 粒子拖尾 | [particle_trails.xr](../examples/puzzle3d/particle_trails.xr) | `play_particle_trails` |
+| 独立粒子时钟、局部影响器与 Loader3D 装载 | [particle_systems.xr](../examples/puzzle3d/particle_systems.xr) | VS Code 预览 |
 
 在 VS Code 打开 [Model3D 与共享环境示例](../examples/puzzle3d/model3d_features.xr)，可观察两组视口共用 HDR 环境，以及直接声明的自定义几何、GPU 实例、动画片段和形变权重。视口仍可独立覆盖背景与曝光。
+
+在 VS Code 打开 [Model3D 动画与蒙皮示例](../examples/puzzle3d/model3d_deformation.xr)，可分别推进 glTF 动画层、覆盖导入的关节姿态，以及转动由 `Loader3D` 加载的自定义网格骨架。
+
+[声明式动画挂点示例](../examples/puzzle3d/model3d_attachments.xr) 把一个可点击的面板、一个标记和一个备用相机挂到 glTF 关节。在 VS Code 预览中点击 **Advance clip** 移动挂点，再点击移动后的面板。**Use model origin** 把同一组节点切回模型坐标系。
+
+[声明式朝向跟踪示例](../examples/puzzle3d/spatial_look_at.xr) 用相机、聚光灯和带子节点的指示器跟踪同一个 glTF 动画挂点。**Tracking camera** 切到跟踪镜头，**Hide beacon** 隐藏目标并恢复各节点的声明姿态。
+
+[声明式镜头示例](../examples/puzzle3d/spatial_camera_lenses.xr) 在同一场景切换水平视场角、固定宽高的正交镜头、偏轴视锥和 OpenGL 投影矩阵。**Tilt clip** 倾斜透视镜头的裁剪平面，**Reverse Z** 切换深度方向。
+
+[声明式灯光示例](../examples/puzzle3d/spatial_lights.xr) 在 `Loader3D` 装载的场景中配置方向光和独立阴影。**Soften shadow** 修改接收端采样，**Toggle scope** 把灯限制到地面组，**Load right rig** 装载另一个使用相同节点名的灯光实例。
+
+[装载反射探针示例](../examples/puzzle3d/spatial_reflections.xr) 在嵌套装载的场景里使用同名探针，两个镜面各自采样反射。**Unload left** 卸载左侧场景，**Refresh right** 单独刷新右侧贴图，**Move right** 同时移动右侧模型和探针。
+
+[声明式雾体示例](../examples/puzzle3d/spatial_fog.xr) 在两个加载实例中分别放置暖色盒状雾和冷色椭球雾。左侧主视口和右侧具名捕获读取同一场景，右侧捕获使用图层 2。下方按钮可以卸载暖色雾、移动和旋转冷色雾，以及单独切换主视口图层。
+
+[声明式资产控制示例](../examples/puzzle3d/model3d_asset_controls.xr) 在同一个 `Loader3D` 子场景里切换 glTF 涂装和镂空变体，选择导入相机并调暗导入灯。
+
+[声明式 LOD 示例](../examples/puzzle3d/spatial_lod.xr) 在同一个 `Loader3D` 子场景里切换整组网格与局部雾体，并用 `lod-of` 替换独立模型的网格。左侧是可移动的主相机，右侧是固定相机的具名捕获。两侧可以同时显示不同级别，也可以用同一个参考相机统一选择。
+
+[声明式实例示例](../examples/puzzle3d/spatial_instancing.xr) 在同一个加载场景里共享隐藏原型，并用实例数据控制两份模型的 Shader 颜色。下方还有一组绑定到同一坐标根的 GPU 实例表。可移动坐标根、改变实例通道，或用距离范围隐藏左侧实例。
+
+[声明式随机实例示例](../examples/puzzle3d/spatial_random_instances.xr) 在 `Loader3D` 内直接给 `Model3D` 绑定生成参数。**Instances** 切换实例数量，**Toggle slice** 只显示中间两个实例，**Swap instance source** 切换到业务提供的实例表。
+
+[实例窗口示例](../examples/puzzle3d/spatial_instance_windows.xr) 共享一张种子实例表，分别用 `Repeater3D` 和 `Model3D` 绘制同一窗口。点 **Pulse second** 修改第二个委托的内部状态，再用 **Count** 或 **Start** 改变范围，可以看到窗口重叠部分如何保留状态。
+
+[声明式光照贴图示例](../examples/puzzle3d/spatial_lightmaps.xr) 用两个 `Model3D` 共享一张图集。**Swap atlas tiles** 交换图块，**Use live light** 切回实时光照，**Load rig** 把同一组模型通过 `Loader3D` 挂载。使用 `xrackc --emit lightmaps --bake-viewport direct` 可以从示例的初始场景烘焙新图集。
+
+[声明式碰撞形状示例](../examples/puzzle3d/spatial_colliders.xr) 用 `view.prepared-model()` 查询独立的碰撞几何。右侧路径上的碰撞体随装载场景移动，左侧还有一个非阻挡感应区。勾选 **Colliders** 显示实际查询使用的线框，再隐藏、旋转碰撞体或移动整个场景，观察下方查询结果。
+
+[声明式渲染控制示例](../examples/puzzle3d/spatial_render_controls.xr) 的左侧可以切换红色透明片的绘制顺序，也可以切换到加权透明。右侧每次 **Step motion** 旋转少量角度，**Bar vectors** 和 **Scale** 调整交叉杆的历史重投影。两组模型都通过 `Loader3D` 挂载。
+
+[动态挂接示例](../examples/puzzle3d/dynamic_scene_attachment.xr) 将 `Loader3D` 的输出挂到 `boom/tip`。**Move boom** 旋转父级，**Detach** 移除挂接，**Spare copy** 把同一个加载场景再挂到支架。**Mark payload** 更新加载组件的状态。可在预览场景树里查看挂接关系。
+
+[节点属性挂接示例](../examples/puzzle3d/node_scene_attachment.xr) 用 `scene-model` 将同一加载结果绑定到两个节点。**Advance clip** 移动 glTF 动画挂点，**Drop carrier** 推进右侧刚体，**Unload beacons** 卸载两处挂接。预览场景树会在各自的父节点下显示信标。
+
+[挂接分支的 LOD 与捕获](../examples/puzzle3d/attachment_lod_capture.xr) 左侧按主相机距离切换挂接的近景和远景，右侧的固定相机从同一场景递归捕获 `detail`。切换 **Recursive** 或 **Exclude detail** 可以查看捕获范围，场景树则按各视口的相机标记当前分支。
 
 [完整视口属性与材质参考](controls.md#sceneview3d) · [视口查询方法用法](controls.md#直接查询-sceneview3d) · [全部 3D 示例](../examples/puzzle3d/)

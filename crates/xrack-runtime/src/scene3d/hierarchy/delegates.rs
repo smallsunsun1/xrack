@@ -115,8 +115,15 @@ impl DelegateScenes {
                             24,
                             Rotation3::identity(),
                         );
+                        let namespace: Arc<str> = name().into();
                         source
-                            .place_loaded_scene(&name(), transform, rotation, &mut meshes)
+                            .place_loaded_scene(
+                                (&namespace, &namespace),
+                                transform,
+                                rotation,
+                                &mut meshes,
+                                None,
+                            )
                             .unwrap_or_default()
                     } else if source.fragment.is_some() {
                         source.mount_fragment(

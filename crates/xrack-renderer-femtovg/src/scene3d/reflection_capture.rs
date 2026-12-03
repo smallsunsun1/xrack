@@ -9,7 +9,7 @@ use xrack_runtime::{
     Node, RowKey, Value,
     scene_effect::CaptureRead,
     scene3d::{
-        ReflectionCapture, ReflectionProbe, ReflectionRefresh, ReflectionSlicing, SceneCamera,
+        ReflectionCapture, ReflectionProbe, ReflectionProbeId, ReflectionRefresh, ReflectionSlicing, SceneCamera,
         SceneLodFade,
     },
 };
@@ -41,15 +41,17 @@ pub(crate) struct CapturedCube {
     pub position: [f32; 3],
 }
 
+pub(crate) type ProbeKey = (ReflectionProbeId, u64);
+
 pub(crate) struct ProbeCube {
-    pub key: (usize, u64),
+    pub key: ProbeKey,
     pub cube: CapturedCube,
 }
 
-pub(crate) fn cube_revisions(cubes: &[ProbeCube]) -> Vec<((usize, u64), u64)> {
+pub(crate) fn cube_revisions(cubes: &[ProbeCube]) -> Vec<(ProbeKey, u64)> {
     cubes
         .iter()
-        .map(|probe| (probe.key, probe.cube.revision))
+        .map(|probe| (probe.key.clone(), probe.cube.revision))
         .collect()
 }
 
@@ -261,7 +263,7 @@ mod residency_tests {
                 scope: [None; 2],
                 id: None,
             },
-            slot,
+            slot: ReflectionProbeId::record(slot),
             layers: 1,
             published: published.map(|cube| CaptureImage {
                 capture: ReflectionCapture {
@@ -834,7 +836,7 @@ mod window_budget_tests {
 
 struct Entry {
     viewport: ViewportKey,
-    slot: usize,
+    slot: ReflectionProbeId,
     layers: u64,
     published: Option<CaptureImage>,
     pending: Option<CaptureJob>,
@@ -844,9 +846,9 @@ struct Entry {
 }
 
 impl Entry {
-    fn owns_probe(&self, key: (Owner<'_>, usize, u64)) -> bool {
+    fn owns_probe(&self, key: (Owner<'_>, &ReflectionProbeId, u64)) -> bool {
         let (owner, slot, layers) = key;
-        self.slot == slot && self.layers == layers && self.viewport.matches(owner)
+        &self.slot == slot && self.layers == layers && self.viewport.matches(owner)
     }
 
     fn cube_bytes(&self) -> u64 {
@@ -1204,7 +1206,7 @@ impl Reflections {
             .filter
             .visit(owner, self.frame, false, false);
     }
-    pub fn last_work(&self, key: (Owner<'_>, usize, u64)) -> Option<u64> {
+    pub fn last_work(&self, key: (Owner<'_>, &ReflectionProbeId, u64)) -> Option<u64> {
         self.entries
             .iter()
             .find(|entry| entry.owns_probe(key))?
@@ -1262,7 +1264,7 @@ impl Reflections {
 
     pub fn first_frame_ready(
         &self,
-        key: (Owner<'_>, usize, u64),
+        key: (Owner<'_>, &ReflectionProbeId, u64),
         probe: &ReflectionProbe,
         capture: ReflectionCapture,
     ) -> bool {
@@ -1280,7 +1282,7 @@ impl Reflections {
         &mut self,
         (device, mut discard_binding): (&wgpu::Device, impl FnMut(&wgpu::TextureView)),
         sources: ProbeInputs<'_>,
-        key: (Owner<'_>, usize, u64),
+        key: (Owner<'_>, &ReflectionProbeId, u64),
         probe: &ReflectionProbe,
         capture: ReflectionCapture,
         budget: &mut ViewBudget,
@@ -1351,7 +1353,7 @@ impl Reflections {
             }
             Entry {
                 viewport: ViewportKey::new(viewport),
-                slot,
+                slot: slot.clone(),
                 layers,
                 published: None,
                 pending: None,

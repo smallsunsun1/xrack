@@ -4,7 +4,7 @@ use std::{borrow::Cow, sync::Arc};
 use nalgebra::{Matrix3, Vector3};
 
 use crate::{
-    Color, RecordList, Value, VecModel, Vector3D,
+    Color, Node, RecordList, Value, VecModel, Vector3D,
     scene3d::MAIN_LAYER,
     scene3d::bounds::Bounds3D,
     scene3d::camera::{Point3D, SceneCamera},
@@ -188,11 +188,12 @@ impl FogVolume3D {
         &self,
         model: Option<&SceneModel>,
         selection: Option<&SceneGeometry>,
+        offset: u16,
     ) -> Option<Cow<'_, Self>> {
         let Some(parent) = &self.parent else {
             return Some(Cow::Borrowed(self));
         };
-        let parent = parent.transform_for_view(model, selection)?;
+        let parent = parent.transform_for_view(model, selection, offset)?;
         let inverse = Matrix3::from_fn(|row, col| self.local_from_world[row][col]);
         let center = (parent.origin + parent.linear * Vector3::from(self.center)).into();
         let linear = parent.linear * inverse.transpose();
@@ -226,9 +227,49 @@ pub fn visible_fog_volumes<'a>(
     volumes
         .iter()
         .filter(move |volume| volume.layers & layers != 0)
-        .filter_map(move |volume| volume.for_view(model, selection))
+        .filter_map(move |volume| volume.for_view(model, selection, 0))
         .filter(move |volume| clip.intersects(volume.bounds))
         .take(MAX_FOG_VOLUMES)
+}
+
+#[doc(hidden)]
+pub fn has_viewport_fog_volumes(node: &Node) -> bool {
+    matches!(node.properties.get("fog-volumes"), Some(Value::SceneFogVolumes(volumes)) if !volumes.is_empty())
+        || matches!(node.properties.get("model"), Some(Value::SceneObjects(model)) if model.has_spatial_fog())
+}
+
+/// Resolve record fog and declared fog with the current pass's camera and scene ranks.
+#[doc(hidden)]
+pub fn viewport_fog_volumes<'a>(
+    node: &'a Node,
+    camera: &SceneCamera,
+    model: Option<&'a SceneModel>,
+    selection: Option<&'a SceneGeometry>,
+) -> Vec<Cow<'a, FogVolume3D>> {
+    let mut resolved: Vec<_> = match node.properties.get("fog-volumes") {
+        Some(Value::SceneFogVolumes(volumes)) => {
+            visible_fog_volumes(volumes, camera, model, selection).collect()
+        }
+        _ => Vec::new(),
+    };
+    let Some(model) = model.filter(|model| model.has_spatial_fog()) else {
+        return resolved;
+    };
+    let layers = camera.layer_mask();
+    let clip = Frustum::new(camera);
+    model.visit_spatial_fog(0, &mut |part, offset, volumes| {
+        let remaining = MAX_FOG_VOLUMES - resolved.len();
+        resolved.extend(
+            volumes
+                .iter()
+                .filter(|volume| volume.layers & layers != 0)
+                .filter_map(|volume| volume.for_view(Some(part), selection, offset))
+                .filter(|volume| clip.intersects(volume.bounds))
+                .take(remaining)
+                .map(|volume| Cow::Owned(volume.into_owned())),
+        );
+    });
+    resolved
 }
 
 #[doc(hidden)]

@@ -1,0 +1,112 @@
+struct FlatPayload { unlit: bool }
+struct AnchorRow {
+    id: string, parent: string, mesh: string, color: color, visible: bool,
+    x: float, y: float, z: float, yaw: float, pitch: float, roll: float,
+    scale-x: float, scale-y: float, scale-z: float,
+}
+
+component PayloadRig inherits SceneView3D {
+    out property <int> marks: 0;
+    callback mark();
+    mark => { root.marks += 1; }
+
+    payload := Model3D {
+        mesh: "primitive:box";
+        position: Point3D.new(0.25, 0, 0);
+        scale: Vector3D.new(0.46, 0.62, 0.40);
+        color <- root.marks == 0 ? #5abdf0 : #ffad61;
+        material: FlatPayload { unlit: true };
+        collidable: true;
+    }
+}
+
+component SparePayload inherits Rectangle {
+    out property <scenemodel3d> scene <- Scene3D.fragment([
+        AnchorRow {
+            id: "delegate-payload", parent: "", mesh: "primitive:box",
+            color: #b895ff, visible: true, x: 0.35, y: 0, z: 0,
+            scale-x: 0.46, scale-y: 0.62, scale-z: 0.40, yaw: 0, pitch: 0, roll: 0,
+        },
+    ]);
+}
+
+export component DynamicSceneAttachmentDemo inherits Window {
+    title: "XRack · Dynamic scene attachments";
+    width: 432px; height: 244px;
+    background: #18253a;
+    in-out property <bool> attached: true;
+    in-out property <bool> show-tip: true;
+    in-out property <bool> raised: false;
+    in-out property <bool> duplicate: false;
+    in-out property <bool> use-repeater: false;
+    in-out property <bool> load-payload: true;
+    private property <AnchorRow> origin: AnchorRow {
+        id: "", parent: "", mesh: "", color: #ffffff, visible: true,
+        x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0, scale-x: 1, scale-y: 1, scale-z: 1,
+    };
+    private property <[AnchorRow]> anchors: [
+        AnchorRow { id: "boom", x: -1.2, scale-x: 1.5, scale-y: 0.6, ..root.origin },
+        AnchorRow { id: "boom/tip", parent: "boom", x: 0.4, ..root.origin },
+        AnchorRow { id: "stand", x: 1.9, ..root.origin },
+    ];
+    private property <scenemodel3d> base <- Scene3D.prepare(root.anchors);
+    callback move-boom(bool);
+    move-boom(raised) => {
+        root.raised = raised;
+        Model.set(root.anchors, 0, AnchorRow {
+            id: "boom", x: -1.2, roll: raised ? 90 : 0,
+            scale-x: 1.5, scale-y: 0.6, ..root.origin
+        });
+    }
+    callback set-tip(bool);
+    set-tip(visible) => {
+        root.show-tip = visible;
+        Model.set(root.anchors, 1, AnchorRow {
+            id: "boom/tip", parent: "boom", x: 0.4, visible: visible, ..root.origin
+        });
+    }
+    out property <int> load-count: 0;
+    property <PayloadRigHandle> selection;
+    out property <bool> tracked <- payload-loader.is-mounted(root.selection);
+    out property <int> marks <- payload-loader.get(root.selection, "marks", -1);
+    property <scenemodel3d> spare <- root.use-repeater ? repeated.scene-model : payload-loader.scene-model;
+    out property <scenemodel3d> assembled <- Scene3D.attach(
+        Scene3D.attach(root.base, "boom/tip", payload-loader.scene-model, "primary", root.attached),
+        "stand", root.spare, "spare", root.duplicate);
+    callback mark();
+    mark => {
+        root.selection = payload-loader.item();
+        payload-loader.call(root.selection, "mark");
+    }
+
+    payload-loader := Loader3D {
+        active <- root.load-payload;
+        position: Point3D.new(0.25, 0, 0);
+        PayloadRig {}
+        loaded => { root.load-count += 1; }
+    }
+    repeated := Repeater3D { for copy in 1: SparePayload {} }
+    view := SceneView3D {
+        width: 432px; height: 188px;
+        model <- root.assembled;
+        camera: "eye"; scene-background: #18253a; scene-tone-map: none;
+        eye := Camera3D { position: Point3D.new(0, 0, 6); orthographic-height: 3.6; }
+    }
+    boom-toggle := Button {
+        x: 10px; y: 204px; width: 99px; height: 29px; text: "Move boom";
+        clicked => { root.move-boom(!root.raised); }
+    }
+    mount-toggle := Button {
+        x: 118px; y: 204px; width: 99px; height: 29px;
+        text <- root.attached ? "Detach" : "Attach";
+        clicked => { root.attached = !root.attached; }
+    }
+    duplicate-toggle := Button {
+        x: 226px; y: 204px; width: 92px; height: 29px; text: "Spare copy";
+        clicked => { root.duplicate = !root.duplicate; }
+    }
+    mark-button := Button {
+        x: 327px; y: 204px; width: 95px; height: 29px; text: "Mark payload";
+        clicked => { root.mark(); }
+    }
+}

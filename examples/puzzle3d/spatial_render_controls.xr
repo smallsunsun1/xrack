@@ -1,0 +1,115 @@
+struct Glass { unlit: bool, alpha-mode: string }
+
+component Panes inherits SceneView3D {
+    in property <float> bias: 0;
+
+    red := Model3D {
+        mesh: "primitive:box";
+        position: Point3D.new(-0.23, 0, 0.22);
+        scale: Vector3D.new(1.8, 1.6, 0.03);
+        material: Glass { unlit: true, alpha-mode: "blend" };
+        color: #f64c498c;
+        depth-bias <- root.bias;
+    }
+    blue := Model3D {
+        mesh: "primitive:box";
+        position: Point3D.new(0.23, 0, -0.22);
+        scale: Vector3D.new(1.8, 1.6, 0.03);
+        material: Glass { unlit: true, alpha-mode: "blend" };
+        color: #5388fd8c;
+    }
+}
+
+component MotionRig inherits SceneView3D {
+    in property <float> angle: 0;
+    in property <bool> vectors: true;
+    in property <float> vector-scale: 1;
+
+    cross := Node3D {
+        position: Point3D.new(-1, 0.45, 0);
+        orientation <- Quaternion3D.from-euler(Vector3D.new(0, 0, root.angle + 27));
+        bar := Model3D {
+            mesh: "primitive:box";
+            scale: Vector3D.new(3.2, 0.16, 0.16);
+            color: #f9b663;
+            motion-vector-enabled <- root.vectors;
+            motion-vector-scale <- root.vector-scale;
+        }
+        staff := Model3D {
+            mesh: "primitive:box";
+            scale: Vector3D.new(0.16, 3.2, 0.16);
+            color: #eebb86;
+            motion-vector-enabled <- root.vectors;
+            motion-vector-scale <- root.vector-scale;
+        }
+    }
+    wings := Model3D {
+        mesh: "primitive:box";
+        position: Point3D.new(1.4, 0, -1);
+        scale: Vector3D.new(1.4, 1.4, 1.4);
+        orientation <- Quaternion3D.from-euler(Vector3D.new(0, root.angle, 35));
+        color: #85baff;
+    }
+}
+
+export component SpatialRenderControlsDemo inherits Window {
+    title: "XRack · Model3D render controls";
+    width: 580px; height: 242px;
+    background: #162233;
+    in-out property <float> red-bias: 0;
+    in-out property <bool> weighted: false;
+    in-out property <float> angle: 0;
+    in-out property <bool> vectors: true;
+    in-out property <float> vector-scale: 1;
+    out property <hit3d> front-hit <- panes.ray-hit(Point3D.new(0, 0, 5), Vector3D.new(0, 0, -1), 10);
+    out property <scenemodel3d> pane-model <- panes.prepared-model();
+    out property <scenemodel3d> motion-model <- motion.prepared-model();
+
+    pane-loader := Loader3D {
+        Panes { bias <- root.red-bias; }
+    }
+    motion-loader := Loader3D {
+        MotionRig {
+            angle <- root.angle; vectors <- root.vectors; vector-scale <- root.vector-scale;
+        }
+    }
+    panes := SceneView3D {
+        width: 244px; height: 196px;
+        model <- pane-loader.scene-model;
+        camera: "eye"; scene-background: #19263a; scene-tone-map: none;
+        oit-method <- root.weighted ? "weighted" : "sorted";
+        eye := Camera3D { position: Point3D.new(0, 0, 5); orthographic-height: 2.8; }
+    }
+    motion := SceneView3D {
+        x: 248px; width: 332px; height: 196px;
+        model <- motion-loader.scene-model;
+        scene-background: #222d44;
+        camera-yaw <- root.angle / 6;
+        temporal-aa: true; temporal-aa-mode: "motion-vectors"; temporal-aa-strength: 0.3;
+    }
+    bias-toggle := Button {
+        x: 8px; y: 204px; width: 106px; height: 29px;
+        text <- root.red-bias > 0 ? "Red behind" : "Red in front";
+        clicked => { root.red-bias = root.red-bias == 0 ? 1.3 : 0; }
+    }
+    weighted-toggle := CheckBox {
+        x: 123px; y: 204px; width: 112px; height: 29px;
+        text: "Weighted";
+        checked <-> root.weighted;
+    }
+    motion-step := Button {
+        x: 258px; y: 204px; width: 96px; height: 29px;
+        text: "Step motion";
+        clicked => { root.angle += 3; }
+    }
+    vector-toggle := CheckBox {
+        x: 364px; y: 204px; width: 94px; height: 29px;
+        text: "Bar vectors";
+        checked <-> root.vectors;
+    }
+    scale-toggle := Button {
+        x: 465px; y: 204px; width: 106px; height: 29px;
+        text <- "Scale " + root.vector-scale;
+        clicked => { root.vector-scale = root.vector-scale == 0 ? 1 : 0; }
+    }
+}

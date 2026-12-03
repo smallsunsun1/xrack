@@ -134,12 +134,13 @@ pub(crate) fn verify_scene_components(
                 }
                 for member in &element.members {
                     match member {
-                        Member::Element(candidate) if exports_scene(definitions, &candidate.ty) => {
-                        }
+                        Member::Element(candidate)
+                            if exports_scene(definitions, &candidate.ty)
+                                || has_scene_view_root(definitions, &candidate.ty) => {}
                         Member::Element(candidate) => {
                             return Err(error(
                                 candidate.span,
-                                "Loader3D candidates must expose a public scenemodel3d property named scene",
+                                "Loader3D candidates must expose a public scenemodel3d property named scene or inherit SceneView3D",
                             ));
                         }
                         Member::Binding(binding)
@@ -224,6 +225,19 @@ pub(crate) fn verify_scene_components(
         Ok(())
     }
     visit(&component.members, definitions, false)
+}
+
+fn has_scene_view_root<'a>(definitions: &BTreeMap<&str, &'a Component>, mut name: &'a str) -> bool {
+    for _ in 0..definitions.len() {
+        let Some(component) = definitions.get(name) else {
+            return false;
+        };
+        if component.base == "SceneView3D" {
+            return true;
+        }
+        name = &component.base;
+    }
+    false
 }
 
 fn exports_scene(definitions: &BTreeMap<&str, &Component>, name: &str) -> bool {

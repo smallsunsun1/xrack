@@ -4,7 +4,7 @@ use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     fmt,
-    rc::Rc,
+    rc::{Rc, Weak},
     sync::{Mutex, PoisonError},
 };
 
@@ -22,6 +22,12 @@ use rapier3d::{
 use crate::{ChangeSignal, Point3D, Vector3D};
 
 mod authored;
+mod authored_controls;
+mod transitions;
+pub(crate) use transitions::PhysicsTransitionRoute;
+pub(in crate::scene3d) use transitions::TransitionListener;
+use transitions::{Transition, TransitionEvents};
+pub(in crate::scene3d) use authored_controls::{BodyControl, CharacterControl};
 mod character;
 mod clock;
 mod contact_events;
@@ -36,6 +42,7 @@ mod mesh_shapes;
 mod query;
 mod settings;
 mod shapes;
+pub(in crate::scene3d) use authored::{PhysicsBodyBindings, SpatialPhysicsLease};
 use authored::{AuthoredBody, AuthoredJoint};
 pub use authored::{PhysicsBodySpec, PhysicsJointSpec, PhysicsShapeSpec};
 use character::Character;
@@ -57,6 +64,7 @@ pub struct PhysicsWorld3D(Option<Rc<WorldState>>);
 
 struct WorldState {
     state: RefCell<Simulation>,
+    spatial_scopes: RefCell<BTreeMap<crate::MountedItemId, Weak<SpatialPhysicsLease>>>,
     changed: ChangeSignal,
     clock_changed: ChangeSignal,
     settings_changed: ChangeSignal,
@@ -86,6 +94,7 @@ struct Simulation {
     triggers: Triggers,
     contacts: ContactReports,
     contact_events: contact_events::ContactEvents,
+    transitions: TransitionEvents,
     static_friction: BTreeMap<i64, f32>,
     materials_changed: bool,
     default_density: f32,
@@ -180,6 +189,7 @@ impl PhysicsWorld3D {
                 triggers: Triggers::default(),
                 contacts: ContactReports::default(),
                 contact_events: contact_events::ContactEvents::default(),
+                transitions: TransitionEvents::default(),
                 static_friction: BTreeMap::new(),
                 materials_changed: false,
                 default_density: 1.0,
@@ -195,6 +205,7 @@ impl PhysicsWorld3D {
                 character_hits_changed: false,
                 next_id: 1,
             }),
+            spatial_scopes: RefCell::default(),
             changed: ChangeSignal::default(),
             clock_changed: ChangeSignal::default(),
             settings_changed: ChangeSignal::default(),
@@ -440,6 +451,7 @@ impl PhysicsWorld3D {
             };
             simulation.contacts.clear();
             simulation.contact_events.clear();
+            simulation.transitions = TransitionEvents::default();
             Some(())
         })
         .is_some()
@@ -633,6 +645,7 @@ impl Simulation {
         self.triggers.remove(body);
         self.contacts.remove(body);
         self.contact_events.remove(body);
+        self.transitions.remove(body);
         Some(())
     }
 }
@@ -661,6 +674,7 @@ impl Triggers {
         world: &mut PhysicsWorld,
         contacts: &ContactReports,
         static_friction: &BTreeMap<i64, f32>,
+        transitions: &mut TransitionEvents,
     ) {
         if self.states.is_empty() && !contacts.enabled() && static_friction.is_empty() {
             world.step();
@@ -670,6 +684,7 @@ impl Triggers {
         for (trigger, body) in self.removed_overlaps.drain(..) {
             if let Some(state) = self.states.get_mut(&trigger) {
                 state.report(trigger, body, false, &mut self.reported);
+                transitions.report(trigger, body, Transition::TriggerExited);
             }
         }
         world.step_with_events(
@@ -699,6 +714,7 @@ impl Triggers {
             if let Some(state) = self.states.get_mut(&trigger) {
                 if state.update_overlap(body, entered) {
                     state.report(trigger, body, entered, &mut self.reported);
+                    transitions.report(trigger, body, if entered { Transition::TriggerEntered } else { Transition::TriggerExited });
                 }
             }
         }

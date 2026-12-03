@@ -1,7 +1,7 @@
 use super::custom_item::CustomItemInstances;
 use crate::{
     Hit3D, Length, Point2D, Point3D, Property, RenderStats3D, Vector3D, ViewportGpuStats,
-    scene3d::{SceneModel, SceneTextureSources, camera::SceneViewQuery, effect::PreloadTextures},
+    scene3d::{SceneModel, ScenePanelBounds, SceneTextureSources, camera::SceneViewQuery, effect::PreloadTextures},
 };
 use std::{
     cell::{Cell, OnceCell, RefCell},
@@ -343,12 +343,15 @@ impl GeometryHandle {
         node: &crate::Node,
         viewport: [f64; 2],
         texture_sources: impl FnOnce() -> Option<Arc<SceneTextureSources>>,
+        spatial_panels: impl FnOnce() -> Vec<ScenePanelBounds>,
     ) {
         if let Some(view) = &self.0.scene_view {
-            view.query
-                .set_if_changed(SceneViewQuery::for_view(node, viewport));
+            let query = SceneViewQuery::for_view(node, viewport);
             if let Some(sources) = &view.texture_sources {
                 sources.set_if_changed(texture_sources());
+                view.query.set_if_changed(query.with_panels(spatial_panels()));
+            } else {
+                view.query.set_if_changed(query);
             }
         }
     }

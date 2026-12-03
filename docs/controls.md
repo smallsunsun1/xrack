@@ -967,13 +967,13 @@ drawing.fill-rect(104px, 8px, 40px, 24px);
 
 `save()` 和 `restore()` 保存与恢复样式及变换、裁剪、透明度和混合模式。每次绘制时，样式随命令一起记录。用 `draw-with-stroke(command)` 可以把当前描边应用到自建命令。直接调用 `draw(command)` 时，命令使用自己的画刷、线型、字体和阴影。用 `reset-state()` 可恢复默认样式并清空状态栈。
 
-`antialiasing` 默认开启。设置 `antialiasing: false` 可以用整像素覆盖绘制图形、文字轮廓和路径裁剪。切换时重新栅格化保留的绘图命令。同步读回使用当前设置，异步像素读取和导出沿用请求时的设置。位图内部的采样方式仍由 `set-image-sampling()` 控制。
+`antialiasing` 默认开启。设置 `antialiasing: false` 可以用整像素覆盖绘制图形、文字轮廓和路径裁剪。切换时重新栅格化保留的绘图命令，矩形的圆角和默认内描边保持原有几何。同步读回使用当前设置，异步像素读取和导出沿用请求时的设置。位图内部的采样方式仍由 `set-image-sampling()` 控制。
 
 #### 当前路径
 
 `begin-path()` 开始一条新路径。用 `move-to`、`line-to`、`quadratic-to`、`bezier-to`、`arc`、`arc-to`、`rect`、`rounded-rect`、`ellipse` 和 `close-path` 构建。圆弧角度沿用 XRack 的度数。用 `append-path(svg)` 加入 SVG 子路径，也可以加入 `request-text-path` 返回的文字轮廓。 `ellipse()` 接受负宽高，路径绕向随轴反转。单轴尺寸为零时可描边成线段，两轴为零时将当前点移到指定原点。
 
-已加入的线段固定在画布坐标中。改变变换后，接着加入的线段使用新的坐标系，可以跨 `save()` 和 `restore()` 连续构建同一条路径。 局部坐标因缩放而放大时，Canvas 按变换后的绘制坐标检查路径范围。极端变换下，虚线细分超出几何处理预算时会报告绘制错误。
+已加入的线段固定在画布坐标中。`save()` 和 `restore()` 可以跨不同坐标系连续构建同一条路径。变换切换、命中查询和当前路径裁剪沿用已有几何。追加路径时，以当前变换转换新几何，并保持已有线段的画布坐标。`PathGeometry.transform(path, transform, true)` 可以转换延续当前子路径的绝对坐标线段或曲线片段。 局部坐标因缩放而放大时，Canvas 按变换后的绘制坐标检查路径范围。极端变换下，虚线细分超出几何处理预算时会报告绘制错误。
 
 ```xr
 drawing.begin-path();
@@ -992,8 +992,8 @@ drawing.fill-path(#ff0000, false);
 #### 擦除、混合和虚拟视口
 
 - `Canvas2D.with-blend(command, CanvasBlend::Multiply)` 为单条命令设置混合模式。`set-blend()` 设置后续 `draw()` 的默认模式，由 `save()` 和 `restore()` 一起保存和恢复。混合发生在 Canvas 自己的透明图层。`Copy`、`SourceIn`、`SourceOut`、`DestinationIn` 和 `DestinationAtop` 按图形覆盖区域合成，阴影在自己的绘制区域合成。抗锯齿边缘按覆盖率保留底色。常见纯色绘制直接使用 GPU 混合。复杂画刷使用局部纹理分别保存图形覆盖率和源颜色，并在需要时采样绘制前的目标。`clear-rect()` 把指定区域擦成透明，受当前变换和裁剪影响。矩形的负宽高从给定起点向左或向上延伸，可直接用于反向拖拽。
-- `Canvas2D.clipped-path(command, path, even-odd)` 和 `clip-path(path, even-odd)` 使用画布坐标中的 SVG 路径进行裁剪。多次设置状态裁剪取交集。`Canvas2D.is-point-in-path(path, x, y, even-odd)` 可以测试路径填充区，包括偶奇规则或非零绕数规则形成的孔。`Canvas2D.with-shadow(command, color, blur, x, y)` 设置绘图命令的阴影。阴影根据画刷或图像的源 Alpha 生成。偏移和模糊随绘图变换和设备倍率计算。
-- `content-width`、`content-height` 设置逻辑内容尺寸，默认跟随组件布局尺寸。虚拟画布通过 `view-x`、`view-y` 移动可见窗口，支持负坐标和超过内容尺寸的原点。视口部分超出内容时，外侧可见 Canvas 背景或下方内容。视口完全移出内容后，窗口和同步视口读回沿用上一次有效绘制，越界期间的绘制请求不触发 `painted()`。在越界时调整视口尺寸，屏幕会缩放保留的位图。`smooth` 默认开启线性采样，设为 `false` 可切换到最近邻采样。`get-image-data()` 按原位图的设备像素读取。使用实时纹理绘制的画面保留上一次有效绘制取到的像素。按内容坐标进行的读回仍读取当前命令。内容与视口等尺寸时，绘制仍从画布原点开始，视口原点参与区域回调。`snapshot-image()` 按 1 倍倍率读视口，`get-image-data()` 读取视口的设备像素，`get-content-image-data()` 读取完整内容。命令列表仍按模型顺序保存。
+- `Canvas2D.clipped-path(command, path, even-odd)` 和 `clip-path(path, even-odd)` 使用画布坐标中的 SVG 路径进行裁剪。多次设置状态裁剪取交集。`Canvas2D.is-point-in-path(path, x, y, even-odd)` 可以测试路径填充区，包括偶奇规则或非零绕数规则形成的孔。`Canvas2D.with-shadow(command, color, blur, x, y)` 设置绘图命令的阴影。阴影根据画刷或图像的源 Alpha 生成。偏移和模糊随绘图变换和设备倍率计算。 模糊阴影先与画布合成，前景再使用更新后的底色。裁剪约束模糊后的阴影范围。
+- `content-width`、`content-height` 设置逻辑内容尺寸，默认跟随组件布局尺寸。虚拟画布通过 `view-x`、`view-y` 移动可见窗口，支持负坐标和超过内容尺寸的原点。视口部分超出内容时，外侧可见 Canvas 背景或下方内容。视口完全移出内容后，窗口和同步视口读回沿用上一次有效绘制，越界期间的绘制请求不触发 `painted()`。在越界时调整视口尺寸，屏幕会缩放保留的位图。`smooth` 默认开启线性采样，设为 `false` 可切换到最近邻采样。`get-image-data()` 按原位图的设备像素读取。使用实时纹理绘制的画面保留上一次有效绘制取到的像素。按内容坐标进行的读回仍读取当前命令。内容与视口等尺寸时，绘制仍从画布原点开始，视口原点参与区域回调。`snapshot-image()` 按 1 倍倍率读视口，`get-image-data()` 读取视口的设备像素，`get-content-image-data()` 读取完整内容。命令列表仍按模型顺序保存。 如果在 `CanvasCommand` 记录里直接引用虚线列表或裁剪路径列表，编辑该列表会更新对应画面和瓦片。`Canvas2D.dashed(...)` 和 `Canvas2D.dashed-lengths(...)` 使用调用时的列表内容。
 - `view-width`、`view-height` 可以独立设置视口宽高。默认的 `-1px` 让该轴跟随布局，`0px` 表示空视口。比如为一个布局尺寸 `40px × 20px` 的 Canvas 设置 `view-width: 20px` 和 `view-height: 10px`，绘图会裁剪到左上角的 `20px × 10px` 区域。视口快照和导出也使用这个尺寸。显式视口可以伸出组件的布局区域，父元素的裁剪和 Canvas 的圆角裁剪依然生效。
 - 空视口暂停 `painted()` 通知，恢复非空尺寸并完成绘制后重新交付通知。按内容坐标进行的读回仍可以读取当前命令。
 - `Canvas2D.replace-image-data(x, y, pixels)` 将 `TextureData2D.rgba8` 构造的 RGBA 数据写到整数坐标，透明像素也会替换目标像素。该操作沿用画布边界。Rust 宿主可用 `Renderer::read_canvas_pixels` 读取当前可见画布区域，也可用 `Renderer::snapshot_canvas` 指定采样倍率。这两个接口在浏览器沿用 Canvas 的同步读回路径。原生宿主可用 `Snapshot::save_png` 导出。
@@ -1004,9 +1004,9 @@ drawing.fill-path(#ff0000, false);
 
 `CanvasBlend::Clear` 清除图形覆盖的像素，包含源颜色为透明的情况。`CanvasBlend::Destination` 保留目标像素。这两个模式对应 Qt Quick 的 `qt-clear` 和 `qt-destination`。
 
-`Multiply`、`Screen`、`Overlay` 等高级混合模式对每次绘制分别应用。阴影先混合进画布，随后图形使用更新后的底色。含填充和描边的命令会依次绘制填充阴影、填充、描边阴影和描边。
+`Multiply`、`Screen`、`Overlay` 等高级混合模式对每次绘制分别应用。阴影先混合进画布，随后图形使用更新后的底色。含填充和描边的命令会依次绘制填充阴影、填充、描边阴影和描边。 全局透明度分别作用于每次绘制。
 
-`Canvas2D.stroke-path(commands, stroke, stroke-width)` 和 `Canvas2D.stroke-rect(...)` 只描边，相当于 Qt Quick 的 `stroke()` 与 `strokeRect()`。用 `Canvas2D.path` 可以同时指定填充和描边。
+`Canvas2D.stroke-path(commands, stroke, stroke-width)` 和 `Canvas2D.stroke-rect(...)` 只描边，相当于 Qt Quick 的 `stroke()` 与 `strokeRect()`。用 `Canvas2D.path` 可以同时指定填充和描边。`stroke-text()` 提交 `CanvasShape::StrokeText` 命令，合成范围只包含字形描边。`Canvas2D.text(..., #00000000, ...)` 保留透明的字形填充，其覆盖范围参与 `Copy` 和 `Clear`。
 
 - `Canvas2D.with-conic-fill(command, center-x, center-y, angle, stops)` 给形状设置锥形渐变。角度以向右的射线为零度，逆时针增加。可以用已有的线性或径向渐变语法提供颜色停靠点。
 - `Canvas2D.with-pattern(command, source, mode, x, y)` 以图片作为填充画刷。`CanvasFillMode` 提供 `NoRepeat`、`RepeatX`、`RepeatY` 和 `Repeat`。`x`、`y` 指定图案在画布中的起点，图片保持原始尺寸。
@@ -1017,9 +1017,9 @@ drawing.fill-path(#ff0000, false);
 - 窗口回调可以用 `get-image-data(x, y, width, height)` 同步读取当前视口的设备像素，包括本次回调刚提交的绘制。原点是视口左上角。设备倍率为 2 时，1 个逻辑像素对应 2 个设备像素。四个参数接受小数。起点先四舍五入，宽高再按起点偏移调整后取整。视口范围外返回透明像素，结果为直通 RGBA。两个正尺寸都取整为 0 时读取整个设备像素视口。
 - 用 `get-content-image-data(x, y, width, height)` 按逻辑坐标和 1 倍倍率读取完整画布，包括可见视口外的内容。`snapshot-image()` 同步读取整个视口的 1 倍倍率图像。
 - 可以用 `destination.draw-image(Canvas2D.image-data-at(source.snapshot-image(), 8px, 8px))` 冻结源 Canvas 当时的像素。用 `Canvas2D.image-data` 或 `Canvas2D.image-region` 可缩放或裁剪副本。单次像素读回及像素数据缓冲要求 RGBA8 字节总数能用有符号 32 位整数表示。实际容量取决于宿主可用内存。宽度或高度可超过单张 GPU 纹理的限制，像素读回和 `replace-image-data` 会分块处理。位图绘制也会分块上传超过设备纹理尺寸的源数据。线性采样跨块时会读取相邻像素，混合和阴影按一次绘制计算。超长或超高的图案画刷会按行重排像素，填充、描边和文字仍按原尺寸与重复方式采样，超过单张纹理总容量时，按当前视口和阴影的覆盖范围生成一块画刷纹理，保留原图的重复周期和坐标。如果缩放后可见区域覆盖了大量源像素，画刷会在当前渲染目标的像素中心直接取样。阴影按自己的渲染坐标取样。同步读取使用当前绘制状态。WebGPU 浏览器宿主复用当前设备，在首次读回时创建离屏表面。同步读回可以采样三维视口和同一设备上由宿主提供的纹理。WebGL 2 路径覆盖普通 2D 绘制。缺少所需渲染上下文或区域无效时，结果为 `valid == false`。支持 GPU 异步读回的宿主也可使用 `request-image-data`。
-- `request-image-data(tag, x, y, width, height)` 按画布内容坐标读取直通 alpha 的 RGBA 数据，包括当前视口之外的区域。GPU 读回映射在后续帧完成，结果通过 `image-data-ready(tag, pixels, error)` 返回。大图每个请求同时保留一个瓦片的 GPU 读回缓冲，完成后再提交下一块。各瓦片共享首次执行时确定的源纹理版本。用 `TextureData2D.pixel(pixels, x, y)` 取单点颜色，或用 `TextureData2D.rgba-bytes(pixels)` 复制为可编辑的字节模型。`replace-image-region(x, y, pixels, source-x, source-y, width, height)` 只写指定源矩形，写入位置为 `(x + source-x, y + source-y)`。
+- `request-image-data(tag, x, y, width, height)` 按画布内容坐标读取直通 alpha 的 RGBA 数据，包括当前视口之外的区域。GPU 读回映射在后续帧完成，结果通过 `image-data-ready(tag, pixels, error)` 返回。大图每个请求同时保留一个瓦片的 GPU 读回缓冲，完成后再提交下一块。各瓦片共享首次执行时确定的源纹理版本、布局方向、字体缩放和系统粗体设置。用 `TextureData2D.pixel(pixels, x, y)` 取单点颜色，或用 `TextureData2D.rgba-bytes(pixels)` 复制为可编辑的字节模型。`replace-image-region(x, y, pixels, source-x, source-y, width, height)` 只写指定源矩形，写入位置为 `(x + source-x, y + source-y)`。
 - 读回、保存和导出在提交请求时保存 Canvas 自己的命令列表、内容尺寸和背景。同一回调里的后续绘制会出现在随后提交的请求中。用 `snapshot-sources <- [source.snapshot-source]` 把另一个提供 `output-texture` 的 Canvas 一起冻结。引用有多层时，把需要冻结的各级源都列出来。其余实时纹理在请求执行时从窗口采样。屏幕上的绘制仍随实时源更新。
-- `compact(tag)` 把当前绘图命令合成透明 RGBA 底图，用一条像素命令替换这段历史，并保留请求后追加的命令。通过 `compacted(tag, error)` 接收结果。如果等待期间被合成的命令序列或画布内容尺寸改变，回调返回错误并保留当前绘图。底图按 1 倍倍率栅格化，遵循像素数据缓冲的容量限制。画布背景仍可独立变化。已合成的矢量和实时纹理随后以底图像素显示。
+- `compact(tag)` 把当前绘图历史合成透明 RGBA 底图，用一条像素命令替换这段历史，并保留请求后追加的命令。虚拟画布只压缩第一条由视口管理的临时绘制之前的连续历史，后续命令保留原有顺序，临时绘制随视口滚动清理。通过 `compacted(tag, error)` 接收结果。如果等待期间被合成的命令序列或画布内容尺寸改变，回调返回错误并保留当前绘图。底图按 1 倍倍率栅格化，遵循像素数据缓冲的容量限制。画布背景仍可独立变化。已合成的矢量和实时纹理随后以底图像素显示。
 - `export-png(tag, x, y, width, height)` 通过 `png-ready(tag, data-url, error)` 返回 PNG 数据 URL。`save-png(tag, path, x, y, width, height)` 写入指定文件，并通过 `png-saved(tag, error)` 返回结果。
 - 在窗口的绘制或交互回调里，`text-width(text)` 立即返回当前字体的文字宽度，四舍五入到整逻辑像素。需要小数宽度时，可在回调里调用 `CanvasText.width(text, font)`。`text(text, x, y)` 将字形轮廓追加到当前路径，位置以左侧字母基线为原点。追加后可立即填充、描边、裁剪或命中测试。这两项使用窗口内嵌字体、系统字体和文字缩放，由 CPU 完成。
 - Canvas 文字按单行排版。测量、绘制和转路径会跳过换行，因此 `"A\nB"` 和 `"AB"` 会得到同一行字。`stroke-text()` 按当前线宽、虚线和偏移描边。`Italic` 和 `Oblique` 优先用字体提供的字形或变体轴，只有直立字形可用时沿基线合成倾斜，保留文字宽度。渐变和图案仍按原来的画刷坐标采样。
@@ -1462,7 +1462,7 @@ glTF 材质使用金属度与粗糙度模型。导入器读取 `metallicFactor`�
 
 `OPAQUE` 以不透明表面绘制。对 `MASK`，绘制和拾取都应用 alpha 阈值，射线可以穿过被裁剪的区域。`BLEND` 在不透明和裁剪子网格之后绘制。透明子网格按包围盒中心的相机深度从远到近排序，测试已有深度，在同一个视口附件中以线性颜色混合。相交的透明面采用子网格排序。拾取选择最近的可见表面，跳过零 alpha 的混合表面，纹理 alpha 以基础层的放大滤波方式采样。
 
-模型记录可设置 `depth-bias: float`。默认 0，单位与场景坐标相同。正值将透明子网格的排序键推远，使它较早绘制。负值使它较晚绘制。偏移用于按深度排序的透明合成，几何深度、着色、阴影和拾取仍使用真实位置。只改变偏移时，渲染器会重新排序并继续复用 GPU 网格和实例缓冲。加权透明继续按片元的真实深度计算权重。
+模型记录和声明式 `Model3D` 可设置 `depth-bias: float`。默认 0，单位与场景坐标相同。正值将透明子网格的排序键推远，使它较早绘制。负值使它较晚绘制。偏移用于按深度排序的透明合成，几何深度、着色、阴影和拾取仍使用真实位置。只改变偏移时，渲染器会重新排序并继续复用 GPU 网格和实例缓冲。加权透明继续按片元的真实深度计算权重。
 
 设置 `order-independent-transparency: true;` 可以让视口使用加权顺序无关透明。它按每个片元的相机深度和不透明度加权，在相交处也能反映两边不同的前后关系。加权结果是透明叠色的近似，适合重叠的半透明模型。默认仍使用子网格排序。
 
@@ -1499,16 +1499,50 @@ Rust 应用可用 `xrack_scene_import::load_mesh_file(path, options)` 加载本�
 可以在 `SceneView3D` 内嵌套 `Node3D`、`Model3D`、`Camera3D`、`Light3D`、`ReflectionProbe3D` 和 `Item2D`。子节点使用父节点的局部坐标系。公共变换是 `position: point3d`、`orientation: quaternion3d`、`scale: vector3d` 和 `pivot: point3d`，默认使用原点和单位变换。给节点声明 ID 后可用它选相机或识别拾取结果。嵌套节点使用父子路径，例如 `rig/eye`。视口已有的 `model` 仍可提供额外的记录或场景对象。
 
 - `Node3D` 提供分组和局部变换。父节点不可见时，整个分支隐藏。
+- `Node3D.scene-model` 和 `Model3D.scene-model` 接收 `scenemodel3d`。可以在节点上直接绑定 `Loader3D.scene-model` 或 `Repeater3D.scene-model`。挂载内容继承节点的局部坐标、动画挂点和已解析的物理位姿，随父节点的可见状态装卸。模型自己的几何和已有子节点可同时绘制。重复绑定同一场景时各节点有独立的挂接身份。挂接几何继承父分支的 LOD 显隐和渐变，拾取和附属灯光等非渐变对象按主导分支选择。预览树按当前视口的相机标记活动分支。 [声明式挂接示例](../examples/puzzle3d/node_scene_attachment.xr)
 - `Model3D` 用 `mesh: string` 绑定图元或 `@mesh-url`，也可绑定 `mesh-asset: meshasset3d`。支持 `color`、`pickable`、`casts-shadow` 和 `receives-shadow`。
 - `Model3D.material` 接收现有 PBR 材质记录，`material-slots` 可按网格材质槽覆盖，例如 `default-slot` 或带 `slot: string` 的材质记录。
-- `Model3D.geometry` 直接接收参数化形状或自定义顶点、索引和材质分段记录。有效几何优先于 `mesh-asset` 和 `mesh`。空形状名或空顶点列表沿用既有网格回退；自定义骨骼权重及关节仍使用场景模型记录。
+- `Model3D.geometry` 直接接收参数化形状或自定义顶点、索引和材质分段记录。有效几何优先于 `mesh-asset` 和 `mesh`。空形状名或空顶点列表沿用既有网格回退。
 - `instance-table: instancetable3d` 可以绑定 `Scene3D.instance-table`、随机实例表或文件表。它支持 `instance-start-index`、`instance-count-override`、`instance-depth-sorting` 和 `instance-has-transparency`，点击查询沿用准备后的实例。
 - 在 `Model3D` 中直接绑定 `animation`、`animation-time` 和 `animation-loop` 播放 glTF 片段。用 `animation-to`、`animation-to-time`、`animation-to-loop` 和 `animation-blend` 配置混合。`morph-weights` 接收以形变目标为字段的浮点记录。 [声明式 Model3D 示例](../examples/puzzle3d/model3d_features.xr)
+- `Model3D.animation-layers` 接收动画层记录列表。每条记录必填 `clip: string`，可用 `time`、`looping`、`weight`、`root-node` 和 `mode` 控制采样、权重和作用范围。基础动画混合后按列表顺序应用各层，支持 `override` 和 `additive`。
+- `Model3D.animation-node-overrides` 在动画层之后覆盖 glTF 节点的局部姿态。每条记录必填 `node: string`，可选 `translation: vector3d`、`rotation: quaternion3d`、`scale: vector3d` 和 `weight: float`。节点可用唯一名称、路径或 `"#源索引"`。
+- `Model3D.skin-joints` 为含 `skin-weights` 的自定义几何绑定骨架，两项需要同时声明。关节记录的 `node: string` 使用所在 `SceneView3D` 内的节点路径，例如 `"rig/hinge"`。可选 `inverse-bind` 是含 `m11` 到 `m44` 浮点字段的矩阵记录，省略时用单位矩阵。蒙皮权重中的 `joint` 是关节列表的从零开始索引。用 `Loader3D` 复用场景时，关节路径仍从被加载的场景解析。 [动画层和蒙皮示例](../examples/puzzle3d/model3d_deformation.xr)
+
+- `Model3D.material-variant` 可绑定 glTF 材质变体名称或 `"#索引"`。变体的透明遮罩同时作用于绘制和拾取。空选择器或找不到的变体沿用原材质。
+- `Model3D.imported-camera-overrides` 和 `Model3D.imported-light-overrides` 接收记录列表，每条记录以 `node: string` 选择资产内的相机或灯光节点。镜头可以调整视场角、宽高、裁剪面和反向深度，灯光可以调整启用状态、强度倍率、色调和投影开关。这些绑定也可在 `Loader3D` 装载的场景内使用。VS Code 从模型引用的 glTF 补全变体及对应类型的节点。 [声明式资产控制示例](../examples/puzzle3d/model3d_asset_controls.xr)
+
+- 在 `Node3D` 或 `Model3D` 上设置 `lod-switch: true`，让直属子节点按 `lod-min-distance` 切换整棵分支。用 `lod-camera` 选择具名参考相机，或留空使用当前绘制相机。`lod-fade-distance` 可独立设置切换渐变。分支内的雾体等场景附件随级别切换。
+- 需要保持原节点身份并只换网格时，用另一个 `Model3D` 的 `lod-of` 指向主模型路径，配合 `lod-min-distance` 或 `lod-max-size` 设置距离或像素阈值。替换使用主模型的姿态和拾取身份。`lod-bias` 和 `camera-lod-bias` 的默认值为 1，设为 0 时使用主网格或最近的分支。VS Code 可补全同一声明式视口里的参考相机和主模型，并跳到定义。 [声明式 LOD 示例](../examples/puzzle3d/spatial_lod.xr)
+
+- `Model3D.instance-of` 可引用同一场景的原型路径。原型设为 `instance-template: true` 时，只提供网格和材质。用 `instance-root` 指定实例坐标系，实例可以继承原型的坐标根，也可以指定各自的根。
+- `instance-data` 接收含 `x`、`y`、`z`、`w` 四个浮点字段的记录。Shader 与实例查询都可以读取这些通道。`instancing-lod-min` 和 `instancing-lod-max` 限制实例的可见距离，`instancing-lod-factor` 固定网格级别。配对的 `instance-shadow-bounds-min` 和 `instance-shadow-bounds-max` 在实例坐标系中定义阴影拟合范围。VS Code 可补全原型和坐标根路径，并跳转到定义。 [声明式实例示例](../examples/puzzle3d/spatial_instancing.xr)
+
+- `Model3D.random-instances` 用带 `count: int` 的记录生成实例，可配置种子、位置网格、旋转、缩放、颜色和四个自定义数据通道。配置相同时，增减数量会保留原有索引的样本。`instance-start-index` 和 `instance-count-override` 可截取实例窗口，拾取仍报告原始索引。已装载的 `instance-table` 优先。数量为 0 时显示空批次，`enabled: false` 且没有已装载的实例表时显示单个模型。 [声明式随机实例示例](../examples/puzzle3d/spatial_random_instances.xr)
+
+- `Model3D.depth-bias: float` 调整常规透明混合的排序键，默认 0。正值让模型较早绘制，世界位姿、拾取和阴影沿用实际几何。加权透明直接按片元深度合成。`motion-vector-enabled: bool` 和 `motion-vector-scale: float` 分别控制时域重投影的参与状态和位移倍率，默认 `true` 和 1。VS Code 场景树可以查看挂载模型的实际设置。 [声明式渲染控制示例](../examples/puzzle3d/spatial_render_controls.xr)
+
+- `Model3D.lightmap: image` 可直接绑定烘焙图集。`lightmap-u`、`lightmap-v`、`lightmap-width`、`lightmap-height` 指定归一化图块，`lightmap-mode` 和 `lightmap-intensity` 控制运行时采样。用 `bake-role`、`lightmap-size` 或 `lightmap-texels-per-unit` 将同一批声明式节点用于离线烘焙。挂载到 `Loader3D` 的可见场景也会继承图集绑定。 [声明式光照贴图示例](../examples/puzzle3d/spatial_lightmaps.xr)
 
 - `Light3D` 用 `kind` 选择 `point`、`directional` 或 `spot`，通过节点的位姿定位灯光。可配置颜色、强度、范围、锥角和阴影。
+- `Light3D` 的阴影采样可逐灯设置 `shadow-filter`、`shadow-strength`、`shadow-radius`、`shadow-world-radius` 和 `shadow-bias`。深度图可逐灯设置分辨率、精度、覆盖距离、级联数量和分割点。指定 `bake-mode` 时，离线烘焙与实时渲染读取同一份灯光定义。
+- `Light3D.scope` 使用所属场景内的具名路径，例如 `"rig/floor"`。灯只照亮这个节点及其后代。空路径照亮整个视口，无法解析的路径让灯停用。带作用域的灯参与直接照明和符合 `bake-mode` 的离线烘焙。实时阴影与体积雾散射由全局灯提供。两个 `Loader3D` 实例可以复用同样的节点名，每盏灯仍在自己的子场景里解析作用域。卸载时一起移除灯光。 [声明式灯光示例](../examples/puzzle3d/spatial_lights.xr)
 - `ReflectionProbe3D` 用 `box-size` 定义影响范围。可以绑定立方贴图、环境图或捕获实时场景。探针的位置和范围跟随父节点，也可设置清屏颜色、图层、刷新模式和逐面捕获。
-- `Camera3D` 默认使用 45 度透视视角。可设置 `field-of-view`、`near-clip`、`far-clip`。正值 `orthographic-height` 切换到指定可见高度的正交投影。
+- 声明式反射探针随 `Loader3D` 子场景装卸，捕获位置和影响盒跟随挂载变换。同名探针按各自的挂载身份保留实时立方体贴图，卸载一个场景后可以继续复用其他探针的捕获。用 `capture-revision` 单独刷新目标探针。 [装载反射探针示例](../examples/puzzle3d/spatial_reflections.xr)
+- `FogVolume3D` 声明局部体积雾。`size: vector3d` 指定盒或椭球的完整尺寸，默认各轴为 1。`fog-shape` 接受 `box` 或 `sphere`，默认 `box`。`density: float` 默认为 0.25，设为 0 会停用雾体。可绑定 `color`、世界高度渐变及 `fog-noise-amount`、`fog-noise-scale`、`fog-noise-offset`。雾体随父节点变换和 `Loader3D` 实例装卸，主视口与具名颜色捕获各自按相机和图层筛选雾体。 [声明式雾体示例](../examples/puzzle3d/spatial_fog.xr)
+- `Camera3D` 默认使用 45 度透视视角。可设置 `field-of-view`、`near-clip`、`far-clip`。省略 `camera-kind` 时，正值 `orthographic-height` 仍可切换到指定可见高度的正交投影。
+- `camera-kind` 可显式选择 `perspective`、`orthographic`、`frustum` 或 `custom`。透视镜头用 `camera-fov-axis` 选择 `vertical` 或 `horizontal`。正交镜头可用 `orthographic-width` 和 `orthographic-height` 独立控制覆盖范围。省略宽度时，默认横向范围按纵向范围和视口比例计算。
+- 偏轴透视和正交镜头支持 `camera-left`、`camera-right`、`camera-bottom`、`camera-top`。偏轴透视的边界位于近裁剪平面，正交镜头的边界直接使用相机局部世界单位。显式边界覆盖各侧的默认范围。
+- `custom` 使用 `camera-projection` 的 4×4 矩阵记录。字段 `m11` 到 `m44` 均为 `float`，按行、列编号。用 `camera-clip-space` 选择 `webgpu` 或 `opengl` 深度约定，默认 `webgpu`。自定义投影的裁剪面由矩阵决定。
+- `camera-reverse-depth: bool` 控制反向深度。内建镜头还可用 `camera-clip-normal: vector3d` 在相机局部空间倾斜裁剪平面。绘制、投影和拾取使用同一份镜头设置。显式镜头无效时，选择它的视口显示背景，拾取返回空字符串。 [声明式镜头示例](../examples/puzzle3d/spatial_camera_lenses.xr)
 - `Item2D` 接受常规 2D 控件，需指定正的 `width` 和 `height`。局部原点是左上角，`units-per-pixel` 默认 0.01。绘制继承父节点的变换，视口中的 3D 深度控制遮挡，鼠标位置映射回控件自己的像素坐标。
+- `Item2D.billboard-mode: string` 默认是 `"none"`，使用组件声明的 3D 朝向。`"screen-aligned"` 使面板平行于当前相机的成像平面，并跟随相机的滚转。`"upright"` 只绕场景的 Y 轴转动，让面板保持竖直。两种模式都沿用挂点位置和横纵缩放的大小。主视口和具名捕获各自按其相机确定朝向，反射探针的六个面共用朝向探针的平面。
+- `Item2D.panel-origin: point2d` 指定落在 3D 挂点上的面板局部像素，默认是 `Point2D.new(0px, 0px)`。例如在 80 × 38 像素的面板上设置 `Point2D.new(40px, 19px)`，会围绕中心转动，面板内控件的坐标仍从左上角算起。鼠标与 3D 场景树的点选都使用绘制平面。 [相机朝向面板示例](../examples/puzzle3d/item2d_billboards.xr)
+- `Loader3D` 加载以 `SceneView3D` 为根的组件时，`scene-model` 会带上其中的 `Item2D`。可以直接交给视口，也可以挂在 `Node3D` 或 `Model3D` 下。同一个加载实例挂到多个位置时，每处独立计算变换、深度和捕获范围，控件状态和回调归属同一个源组件。 [挂接面板示例](../examples/puzzle3d/mounted_spatial_items.xr)
+
+`Model3D` 的直属 `Node3D`、`Model3D`、`Item2D`、`Camera3D`、`Light3D`、`ReflectionProbe3D`、`FogVolume3D` 和 `ParticleSystem3D` 可以设置 `parent-node: string`。用 glTF 节点唯一名称、路径或 `"#源索引"` 指定挂点。子节点的变换在挂点坐标系中计算，随基础片段、交叉混合、动画层和姿态覆盖更新。绘制、投影与拾取使用同一份更新后的变换。默认空字符串使用模型自身的坐标系。非空选择器无法解析时，挂载分支暂停显示和命中。VS Code 可补全父模型引用的资产节点。 [声明式动画挂点示例](../examples/puzzle3d/model3d_attachments.xr)
+
+`look-at: string` 可让上述视觉节点的局部 −Z 指向同一声明式视口里的目标枢轴，例如 `look-at: "rig/beacon"`。相机、聚光灯和附属子节点跟随约束后的姿态。可选的 `look-at-up: vector3d` 指定世界向上方向，省略时使用原姿态的 +Y。目标可以挂在 glTF 动画节点上。目标为空、隐藏、缺失、重名、重合或形成朝向依赖环时，相关约束保留节点声明的姿态。VS Code 支持补全场景路径和跳转到具名节点。 [声明式朝向跟踪示例](../examples/puzzle3d/spatial_look_at.xr)
 
 `Item2D` 在常规视口中把 2D 顶点投影到 3D 场景，文字和控件直接写入该视口的颜色目标。它使用不透明几何的深度进行遮挡，普通单采样视口直接读取已有深度。多个平面按距离排序后绘制。该通道用于主视口和 VS Code 预览，使用 Bazel 和发布版随附的 FemtoVG 实现。
 
@@ -1517,6 +1551,12 @@ Rust 应用可用 `xrack_scene_import::load_mesh_file(path, options)` 加载本�
 视口有透明或透射网格时，面板使用与具名捕获、反射探针相同的场景合成。面板的实心像素参与深度测试，前方玻璃在其上合成，后方玻璃受实心像素遮挡。鼠标命中按面板距离分发，透明和透射材质让点击继续到面板。
 
 打开示例可以点击 3D 平面上的按钮，前方模型挡住的区域保留 3D 遮挡。 [声明式空间控件示例](../examples/puzzle3d/spatial_items.xr)
+
+`Model3D` 和 `Node3D` 可直接包含一个或多个 `CollisionShape3D`。形状使用父节点的局部坐标，随父级和 `Loader3D` 的变换更新。默认形状是盒体，`orientation: quaternion3d` 控制局部旋转。有形状子节点时默认参与球体和胶囊碰撞。隐藏所有形状时该节点没有碰撞几何。声明 `collidable: true` 且没有形状子节点时，球体和胶囊查询使用模型的主网格。设为 `false` 可停用阻挡。用 `trigger: true` 和闭合形状可声明非阻挡感应区。视觉射线查询仍命中渲染网格。
+
+具名视口可用 `view.prepared-model()` 取得布局发布的 `scenemodel3d`，传给 `Scene3D.sphere-cast`、`Scene3D.capsule-walk` 或其他场景查询。快照包括声明式节点、加载场景和已解析的物理位姿。布局完成前或视口隐藏时，返回空场景。相机选择无效时仍可使用快照做世界坐标碰撞查询。球体和胶囊查询各自接收可选的图层掩码。 [声明式碰撞形状示例](../examples/puzzle3d/spatial_colliders.xr)
+
+开启 `SceneView3D.collision-debug: bool` 可在视口叠加球体和胶囊查询使用的碰撞线框。绿色表示阻挡几何，紫色表示非阻挡感应区。调试默认关闭，线框遵循视口图层掩码。网格和变形模型使用查询所用的当前姿态，密集场景最多提交 16,384 段线。现有 `physics-debug` 可同时显示物理求解器的形状。VS Code 场景树可定位直接声明或由 `Loader3D` 挂载的具名碰撞体，并编辑 `size: Vector3D.new(...)` 的三个数值字面量。 [示例](../examples/puzzle3d/spatial_colliders.xr)
 
 #### 声明式 3D 物理节点
 
@@ -1537,6 +1577,31 @@ ball := RigidBody3D {
 ```
 
 使用 `Physics3D.advance` 推进模拟。可以用 `Physics3D.body-by-id(world, "ball")` 或 `Physics3D.joint-by-id` 查询已装载的句柄。同一个世界里只有一个声明与该 ID 匹配时可通过名称取得它，已有记录声明的同名句柄优先。定义未变时，重复绘制保留句柄和模拟状态。条件分支卸载刚体时会移除关联关节，移除整个视口会清理它声明的物理对象。因此可以同时用同一个世界运行记录声明和视口声明。 [声明式物理示例](../examples/puzzle3d/spatial_physics.xr)
+
+##### 运动学目标与角色控制器
+
+`RigidBody3D` 的 `body-kind` 为 `"kinematic"` 时，可用 `target-position: point3d` 和 `target-orientation: quaternion3d` 分别指定平移和旋转目标。如果只指定一个目标，另一项沿用声明的初始位姿。宿主在接受新的场景帧时提交目标，物理世界在下一次步进时移动同一个刚体。句柄、碰撞形状和关节会保留。通过 `Loader3D` 装载时，目标使用子场景坐标。
+
+`CharacterController3D` 直接放在 `SceneView3D` 下，用 `position` 设置初始中心，用 `radius: float` 和 `segment-height: float` 定义直立胶囊体。默认半径是 0.3，两半球中心的距离是 0.8。子 `Model3D` 跟随控制器的模拟位姿。
+
+```xr
+struct RiderGeometry { shape: string, radius: float, height: float }
+
+// 在 SceneView3D 内
+rider := CharacterController3D {
+    position: Point3D.new(0, 0.8, 0);
+    radius: 0.25;
+    segment-height: 0.7;
+    movement <- Vector3D.new(root.speed, 0, 0);
+    step-height: 0.15;
+    snap-distance: 0.08;
+    Model3D { geometry: RiderGeometry { shape: "capsule", radius: 0.25, height: 1.2 }; }
+}
+```
+
+`movement: vector3d` 是局部坐标下的期望速度，单位为世界单位每秒。可用 `gravity: vector3d` 覆盖世界重力，`mid-air-control: bool` 控制空中转向。可选的 `step-height`、`snap-distance`、`max-slope` 和 `push-mass` 调整台阶、贴地、坡度和推动动态刚体的行为。开启 `report-hits` 后可用 `Physics3D.character-hits` 读取碰撞报告。
+
+用 `Physics3D.body-by-id` 读取已装载角色的句柄，接地查询和跳跃沿用 `Physics3D.character-grounded` 与 `Physics3D.jump-character`。移动中的运动学平台可带动其上的角色。含角色的子场景支持平移和绕竖直 Y 轴旋转。修改控制绑定后，下一次接受场景帧会应用新输入。 [角色与移动平台示例](../examples/puzzle3d/character_controller.xr)
 
 #### 声明式 MeshLoader3D
 
@@ -1844,6 +1909,8 @@ glTF 的 `COLOR_0` 默认与材质底色相乘，顶点 alpha 也参与 `"mask"`
 模型行的 `random-instances` 接收一条描述记录。必填的 `count: int` 控制数量，`seed: int` 默认 0。可选的 `enabled: bool` 默认开启，设为 `false` 时按普通模型绘制。可以给同一模型列表中的其他行关闭生成。
 
 `Scene3D.random-instance-table(settings: record) -> instancetable3d` 接收相同的描述记录，返回可在多个模型之间共享的表。通过 `Scene3D.table-instance` 可以在建立场景前读取任意一行。表保存种子和归一化配置，绘制、碰撞和行查询按索引采样，构造时无需分配全部实例行。各个模型可独立用 `instance-count-override` 截取前缀。`enabled: false` 返回未加载的表，`count: 0` 返回已加载的空表。 [共享种子表和旧字段对照](../examples/puzzle3d/random_instances.xr)
+
+`Scene3D.slice-instance-table(table, start, count)` 返回共享同一源实例表的窗口。零基 `start` 相对于传入的表，负数从 0 开始，超出范围得到空表。负数 `count` 取余下全部，0 返回空窗口。窗口可以继续切片。`Scene3D.table-instance(window, 0)` 读取窗口里的第一行，结果的 `instance-index` 仍指向原始行。将窗口绑定到 `Model3D.instance-table` 时，绘制、碰撞和拾取也保留原索引。
 
 用 `position-min/max`、`rotation-min/max`、`scale-min/max` 指定三个 `vector3d` 范围。旋转分量按 X、Y、Z 表示角度。`proportional-scale: true` 让三个缩放轴使用同一个插值比例。`data-min/max` 接受与 `instance-data` 同形的四浮点记录。每对范围可只写一个端点以指定固定值。
 
@@ -2305,7 +2372,7 @@ property <scenemodel3d> placed <- Scene3D.mount(root.door, "entrance",
     Point3D.new(3, 0, -2), root.enabled);
 ```
 
-`Scene3D.fragment(rows)` 保存模型定义和父子关系，挂载时才创建可渲染的子树。记录里的尺寸、材质和状态可以绑定到组件属性。`Scene3D.mount(fragment, key, position, active?, orientation?, scale?)` 放置整棵子树。把 `active` 设为假会卸载实例。同一份源模型与实例键可以在重新挂载后恢复引用。`Scene3D.attach(scene, parent, fragment, key, active?)` 将子树挂到基础场景里指定的可见父节点，并把它的局部坐标转到父节点空间。
+`Scene3D.fragment(rows)` 保存模型定义和父子关系，挂载时才创建可渲染的子树。记录里的尺寸、材质和状态可以绑定到组件属性。`Scene3D.mount(fragment, key, position, active?, orientation?, scale?)` 放置整棵子树。把 `active` 设为假会卸载实例。同一份源模型与实例键可以在重新挂载后恢复引用。`Scene3D.attach(scene, parent, child, key, active?)` 将片段、`Loader3D.scene-model` 或 `Repeater3D.scene-model` 挂到基础场景中的可见节点。子场景现有的位姿作为局部坐标，与父节点的仿射变换合成。可以传具名路径或稳定引用，同一输出场景中重复挂载同一子场景时使用不同的键。停用挂接或隐藏父节点会移除该子场景，加载器可以继续保留组件状态。具名捕获的递归包含和排除都会沿挂接关系扩展到子场景。预览场景树在父节点下显示挂接的根，拾取和碰撞使用转换后的位姿。 [动态挂接示例](../examples/puzzle3d/dynamic_scene_attachment.xr)
 
 `Scene3D.repeat(fragment, keys, placements)` 使用一个实例表重复整个子树，键与实例表的行一一对应。每份子树内部保留自己的父级和挂点，同名节点通过实例键区分。空键和重复键会跳过。重排时一起移动键和摆放数据，节点引用就可以在重复场景的下一份快照中继续解析。
 
@@ -2326,7 +2393,7 @@ property <scenemodel3d> placed-doors <- Scene3D.repeat-rows(root.door, root.door
 
 #### Loader3D 子场景加载
 
-`Loader3D` 在宿主帧中构造和卸载组件，其子组件的 2D 根节点不占用布局。声明式候选需要公开的 `scenemodel3d` 属性 `scene`。加载器默认把子场景挂在原点，并按本次挂载隔离节点引用。`position`（`point3d`）、`orientation`（`quaternion3d`）、`scale`（`vector3d`）和 `pivot`（`point3d`）可移动、旋转或缩放子场景。变换可用于片段以及从场景记录准备的快照。修改变换会更新当前挂载，保留子组件实例。把只读的 `scene-model` 绑定到视口和空间查询即可共享同一个结果。
+`Loader3D` 在宿主帧中构造和卸载组件，其子组件的 2D 根节点不占用布局。候选可以继承 `SceneView3D` 来导出其模型和空间节点，也可以提供公开的 `scenemodel3d` 属性 `scene`。显式的 `scene` 属性优先。加载器默认把子场景挂在原点，并按本次挂载隔离节点引用。`position`（`point3d`）、`orientation`（`quaternion3d`）、`scale`（`vector3d`）和 `pivot`（`point3d`）可移动、旋转或缩放子场景。变换可用于片段以及从场景记录准备的快照。修改变换会更新当前挂载，保留子组件实例。把只读的 `scene-model` 绑定到视口和空间查询即可共享同一个结果。
 
 ```xr
 room := Loader3D {
@@ -2342,6 +2409,30 @@ SceneView3D { model <- room.scene-model; }
 `room.item()` 返回当前挂载候选的类型化句柄。声明了不同组件类型时，在 `item("Room")` 中写明候选的组件类型名。候选仍在构造、已停用或当前组件类型不符时，返回空句柄。可用 `is-mounted(handle)` 检查句柄，`get(handle, "property", fallback)` 读取公开属性，`set(handle, "property", value)` 写入公开输入，`call(handle, "callback", ...)` 调用回调。带返回值的回调在实参前传同类型默认值。`set` 和 `call` 只能在允许副作用的回调中执行。
 
 句柄属于一次具体挂载。切换来源会立即禁用对旧候选的访问，重新挂载同类型组件也会得到新句柄。移动当前场景或更新它的绑定时继续使用原句柄。外部 URL 组件的 Rust 或解释器宿主可沿用 `loader_item` 访问实例。
+
+##### 装载带物理声明的子场景
+
+让候选组件继承 `SceneView3D`，在其中声明 `RigidBody3D`、`CollisionShape3D` 和 `PhysicsJoint3D`。宿主将 `Loader3D.scene-model` 绑定到自己的视口，并通过宿主视口的 `physics-world` 指定模拟世界。
+
+```xr
+component GateModule inherits SceneView3D {
+    gate := RigidBody3D {
+        CollisionShape3D { size: Vector3D.new(1, 2, 0.2); }
+        Model3D { mesh: "primitive:box"; scale: Vector3D.new(1, 2, 0.2); }
+    }
+}
+
+// 在宿主组件中
+gate-loader := Loader3D { GateModule {} }
+SceneView3D {
+    model <- gate-loader.scene-model;
+    physics-world <- root.world;
+}
+```
+
+同一个组件可通过多个加载器分别实例化。每次挂载拥有独立的刚体和关节。宿主准备帧时才注册物理实体，可以继续用 `Physics3D` 查询碰撞或推进模拟。两个实例有同名刚体时，用空间查询区分对应句柄。移动或旋转挂载会把当前模拟位姿、速度和运动学目标变换到新的坐标系，并保留句柄和关节。停用加载器或把子场景移出视口后，对应刚体和关节会随帧释放。
+
+带物理声明的挂载使用刚性变换，`scale` 需保持单位缩放。修改碰撞尺寸可绑定 `CollisionShape3D.size`。 [双 Loader3D 物理示例](../examples/puzzle3d/loader_physics.xr)
 
 #### Repeater3D 组件委托
 
@@ -2370,6 +2461,8 @@ SceneView3D { model <- exhibits-3d.scene-model; }
 `delegate-model-access` 可设为 `"read-write"`（默认）或 `"read-only"`，也可以绑定一个会变化的字符串。委托在 `in-out` 输入上用 `size-factor <-> exhibit.size-factor` 显式连接模型字段。模型可写时，读写模式允许宿主用 `set` 或委托回调修改这个输入，再按行身份写回模型。只读模式继续更新委托的读取值，并阻止写回。通过句柄写入关联模型的输入时，`set` 返回 `false`。运行时传入其他字符串也会阻止写回。`<-` 单向绑定和委托自身的独立属性沿用原有规则。
 
 `object-added(index, item)` 在新委托的场景提交后触发，传入当前索引和类型化句柄。`object-removed(index, item)` 使用委托上次提交时的索引；回调期间可以读取原委托的属性和最近一次同步的模型字段值。移除的委托停止写回模型，回调结束后句柄失效。仅重排行时，索引跟随模型更新，两个信号都不会触发。如果回调改变模型，宿主会先提交更新后的场景，再继续派发。已经移除且尚未收到新增通知的委托会跳过。
+
+对固定的种子表、资源表或记录快照切片时，`Repeater3D` 按源表身份和原始索引保留重叠委托。移动窗口或改变长度只派发进入和离开窗口的事件。循环索引和 `object-at(index)` 使用窗口内的索引，委托行的 `instance-index` 使用原始索引。离开窗口的委托会释放，再进入会创建新委托。 [实例窗口示例](../examples/puzzle3d/spatial_instance_windows.xr)
 
 #### 视口图层与采样
 
@@ -2486,7 +2579,7 @@ Rust 宿主可以用 `MaterialHooks::prepare` 准备片元代码。着色器读�
 
 使用 `temporal-aa-mode: "motion-vectors";` 可启用运动向量重投影，默认模式为 `"blend"`。运动通道用相机、实例的世界变换以及骨骼和 morph 的前后两帧姿态求出历史坐标。重投影检查物体身份和深度，并用当前邻域限制历史颜色，减少遮挡变化和快速运动时的拖影。天空、透明和透射覆盖区域使用当前帧颜色。
 
-模型记录可单独设置 `motion-vector-enabled: bool` 和 `motion-vector-scale: float`。默认启用，倍率为 1。设为 `false` 时，该模型覆盖的像素使用当前帧颜色，被它遮住的模型也不会为这些像素提供历史。倍率调整相机和物体一起产生的屏幕空间位移，设为 0 时在当前像素位置查找历史，仍检查模型身份和深度。仅运动向量模式读取这两个字段，更新时复用已有网格和颜色实例缓冲。
+模型记录和声明式 `Model3D` 可单独设置 `motion-vector-enabled: bool` 和 `motion-vector-scale: float`。默认启用，倍率为 1。设为 `false` 时，该模型覆盖的像素使用当前帧颜色，被它遮住的模型也不会为这些像素提供历史。倍率调整相机和物体一起产生的屏幕空间位移，设为 0 时在当前像素位置查找历史，仍检查模型身份和深度。仅运动向量模式读取这两个字段，更新时复用已有网格和颜色实例缓冲。
 
 运动向量模式在静止时独立收敛八个亚像素样本，不进入渐进 AA 序列。运动通道仅在该模式启用且视口需要更新时执行，使用视口输出纹理尺寸，并保留两张身份贴图。可通过 `Renderer::scene_draw_stats()` 的 `motion_vector_draws` 和 `temporal_reprojections` 查看绘制及历史重投影次数。 [运动对照示例](../examples/puzzle3d/temporal_aa.xr)
 
@@ -2506,7 +2599,7 @@ HDR、景深及色调映射继续在反射和透明合成之后处理。可以�
 
 `ssgi-rays` 默认 8，可设 2 到 32。 `ssgi-steps` 默认 24，可设 4 到 64。 `ssgi-scale` 默认为 0.5，可设 0.25 到 1，控制追踪和降噪纹理的长宽。合成按深度和法线保护材质边缘。屏幕反射和全局光照共用一次不透明材质绘制，4× MSAA 时逐样本合成。静态缓存继续适用，`Renderer::scene_draw_stats()` 可查询 `screen_indirect_resolves` 和 `screen_indirect_pixels`。 [间接光示例](../examples/puzzle3d/screen_indirect.xr)
 
-静态模型记录可以用 `lightmap: image` 绑定预烘焙光照贴图，例如 `lightmap: @image-url("room-bake.png");`。贴图使用 sRGB PNG，RGB 表示经归一化的漫反射光照乘数，`lightmap-intensity: float` 在线性空间缩放，默认 1。网格用 glTF 的 `TEXCOORD_1` 做光照 UV，材质贴图继续使用它们各自的 UV 集。
+静态模型记录和声明式 `Model3D` 都可以用 `lightmap: image` 绑定预烘焙光照贴图，例如 `lightmap: @image-url("room-bake.png");`。贴图使用 sRGB PNG，RGB 表示经归一化的漫反射光照乘数，`lightmap-intensity: float` 在线性空间缩放，默认 1。网格用 glTF 的 `TEXCOORD_1` 做光照 UV，材质贴图继续使用它们各自的 UV 集。
 
 `lightmap-mode: "indirect"` 用贴图替换运行时环境漫反射，仍计算实时灯的漫反射、阴影和镜面高光。`"diffuse"` 用贴图提供完整漫反射，实时灯仍提供视角相关的镜面高光。适用于不透明或带遮罩的静态 PBR 表面。缺少光照 UV 的三角形继续使用动态光照。启用 SSGI 时，烘焙表面可作为其他表面的光源，其自身继续使用已烘焙的漫反射。
 
@@ -2518,7 +2611,7 @@ HDR、景深及色调映射继续在反射和透明合成之后处理。可以�
 
 图集记录烘焙时的灯光、几何和材质。修改已写入图集的部分后需要重新烘焙。使用 `"disabled"` 的动态灯可直接改变位置、强度和颜色，实时补光继续使用视口的阴影设置。
 
-模型记录用 `bake-role: string` 选择自己参与离线烘焙的方式。
+模型记录和 `Model3D` 用 `bake-role: string` 选择自己参与离线烘焙的方式。
 
 - `"auto"` 是默认值。模型参与烘焙，具有合格光照图表的静态 PBR 表面会获得图集区域。
 - `"receiver"` 要求为模型生成图集区域。模型需要 ID 和合格的静态光照图表。
@@ -2527,7 +2620,7 @@ HDR、景深及色调映射继续在反射和透明合成之后处理。可以�
 
 使用 `--bake-receiver` 可以缩小接收贴图的模型范围，参与烘焙的其他静态模型仍会遮挡和反弹光线。显式请求 `"contributor"` 或 `"excluded"` 模型的图集区域会得到包含模型 ID 的诊断。
 
-模型记录可用 `lightmap-size: int` 指定正方形贴图的边长，范围为 8 到 512 像素。设为 0 时，烘焙器使用模型的 `lightmap-texels-per-unit: float`，再依次回退到命令行的 `--bake-texels-per-unit` 和 `--bake-size`。密度使用每世界单位的像素数，烘焙器根据世界空间三角形面积和 UV 覆盖率估算边长。密度估算会保留自动展开所需的最小尺寸。固定尺寸低于该下限时会报告模型 ID 和所需分辨率。
+模型记录和 `Model3D` 可用 `lightmap-size: int` 指定正方形贴图的边长，范围为 8 到 512 像素。设为 0 时，烘焙器使用模型的 `lightmap-texels-per-unit: float`，再依次回退到命令行的 `--bake-texels-per-unit` 和 `--bake-size`。密度使用每世界单位的像素数，烘焙器根据世界空间三角形面积和 UV 覆盖率估算边长。密度估算会保留自动展开所需的最小尺寸。固定尺寸低于该下限时会报告模型 ID 和所需分辨率。
 
 不同分辨率的接收体共享一张图集，每个区域四周保留两个像素的边距。生成的 `lightmaps.json` 中，`atlas_size` 记录图集长宽，`regions[].resolution` 记录模型的实际边长。
 
@@ -2842,7 +2935,7 @@ SceneView3D {
 
 设置 `render-overrides: "disable-internal-passes";` 后，可用命名捕获和 WGSL 效果生成完整的视口画面。默认值 `"none"` 使用普通视口管线。自定义模式根据 `scene-color-capture` 和效果输入调度捕获及其依赖，直接以选中的颜色纹理作为效果链的初始输入。有名称的捕获可以按各自的相机、图层、附件、管线状态和材质绘制。没有选中的颜色捕获时，效果读取透明输入。没有颜色输入和效果时视口透明。
 
-`SceneView3D.render-models` 可在普通视口管线中筛选绘制的模型。记录可声明 `include: [string]`、`exclude: [string]` 和 `recursive: bool`，沿用捕获的名称、稳定节点引用和子树选择语义。筛选会应用到主通道的模型绘制、深度预处理和阴影。命名捕获、独立反射探针、粒子和空间查询继续使用各自的场景输入。
+`SceneView3D.render-models` 可在普通视口管线中筛选绘制的模型。记录可声明 `include: [string]`、`exclude: [string]` 和 `recursive: bool`，沿用捕获的名称、稳定节点引用和子树选择语义。主通道的绘制、深度预处理、阴影、`Item2D` 遮挡和交互贴图输入共用筛选结果。移除交互贴图的最后一个面片后，该来源会失去视口输入，进行中的程序触点会取消。VS Code 可补全本视口的声明式节点路径，并从字符串跳到节点定义。命名捕获、独立反射探针、粒子和 `hit`、`ray-hit` 等普通几何查询各自使用对应的场景输入。 [可见模型与输入示例](../examples/puzzle3d/filtered_viewport_input.xr)
 
 将一个模型从主通道排除后，可以在命名捕获中用自定义材质绘制它，再通过 `scene-color-capture` 和 `scene-depth-capture` 合成进原视口。在相机投影匹配时，原场景和自定义几何可以互相遮挡。主通道复用原有的实例顺序和缓冲区，筛选变化只更新可见性掩码。运行 `bazel run //examples/puzzle3d:play_capture_model_outline -- --route`，可以切换前方模型的绘制通道和深度共享。 [模型分流示例](../examples/puzzle3d/capture_model_outline.xr)
 
@@ -3672,6 +3765,23 @@ KTX 与 HDR 走相同的环境资源入口，可绑定到 `environment`、`skybo
 
 接触变化在固定子步结束时采样。同一个子步内完成的短时撞击可用冲量报告观察。 [反弹与批量步进示例](../examples/puzzle3d/body_contacts.xr)
 
+##### 声明式感应区与接触回调
+
+在 `SceneView3D` 下放置 `Trigger3D`。它通过 `position`、`orientation` 和子 `CollisionShape3D` 定义非阻挡感应区。两个回调都接收对方刚体的 `int` 句柄。
+
+```xr
+gate := Trigger3D {
+    position: Point3D.new(0, 1, 0);
+    CollisionShape3D { size: Vector3D.new(0.4, 2, 1); }
+    trigger-entered(body) => { root.last-body = body; }
+    trigger-exited(body) => { root.last-body = 0; }
+}
+```
+
+`RigidBody3D` 和 `CharacterController3D` 可用 `contact-entered(body)`、`contact-exited(body)` 观察实体接触。声明任一回调即启用该刚体的接触跟踪。对同一刚体手动开启或关闭 `Physics3D.set-contact-events` 时，声明式回调继续生效。既有的 `body-kind: "trigger"` 刚体也支持两个感应区回调。
+
+回调在宿主提交场景后派发。连续步进、一次步进中的多个子步，以及在两帧之间进入又离开的情况都会保留顺序。复合形状按对方刚体去重，同一实体跨越同一感应区的形状接缝时，重叠持续有效。加载器的每次挂载分别接收回调。卸载会丢弃该实例尚未派发的事件，存活实例继续收到自己的事件。回调改变挂载状态时，宿主先提交新场景，再继续派发。查询接口仍可读取最近一次步进批次。 [双感应区和接触事件示例](../examples/puzzle3d/physics_transitions.xr)
+
 #### 3D 复合碰撞形状
 
 `Physics3D.add-body(world, center, rotation, shapes, mass, friction, restitution)` 在指定的世界位姿创建刚体。质量 0 表示固定，正数表示动态刚体的总质量。`Physics3D.add-kinematic-body(world, center, rotation, shapes, friction, restitution)` 创建用 `Physics3D.set-kinematic-target` 驱动的刚体。`Physics3D.add-trigger(world, center, rotation, shapes)` 创建可穿过的固定感应区。三种接口都返回一个句柄。
@@ -3717,6 +3827,42 @@ glTF 碰撞体读取静止姿态的主几何，包含资源内部的节点变换
 `Physics3D.joint-position(world, joint)` 可绑定界面，读取旋转角度、滑动行程或锚点距离。其他类型或失效句柄返回 0。用 `Physics3D.remove-joint(world, joint)` 单独解除约束。删除任一端刚体或清空世界也会清理相应关节。 [刚体关节示例](../examples/puzzle3d/physics_joints.xr)
 
 #### 3D 粒子
+
+##### 声明式粒子组件
+
+在 `SceneView3D` 或其他空间节点下放置 `ParticleSystem3D`，可把效果封装成一个组件重复使用。每个系统有独立的 `time: float`（单位秒，默认 0）、`seed: int` 和 `enabled: bool`。通过绑定、动画或帧回调推进 `time`，也可以固定、倒放或跳转到任意时刻。
+
+```xr
+sparks := ParticleSystem3D {
+    position: Point3D.new(1, 0, 0);
+    time <- root.elapsed;
+
+    source := ParticleEmitter3D {
+        rate: 16;
+        size: 0.18;
+        lifetime: 1.4;
+        color: #f6a855;
+        velocity: Vector3D.new(0, 0.85, 0);
+    }
+    trail := ParticleEmitter3D {
+        follow-emitter: "source";
+        rate: 4;
+        lifetime: 0.6;
+    }
+    ParticleAffector3D {
+        affector-kind: "gravity";
+        strength: 0.5;
+        direction: Vector3D.new(0, 1, 0);
+    }
+}
+```
+
+发射器和影响器使用自身的局部变换，继承所在系统的变换。可以用发射器的元素 ID 或显式 `emitter-id` 在同一系统内建立跟随关系。影响器也只作用于其所属系统。系统的 `particle-emitters` 和 `particle-affectors` 接受下文的记录格式，可与直接声明的成员组合。带显式 `parent` 的记录按子场景内部的名字解析挂点。
+
+以 `SceneView3D` 为根的组件经 `Loader3D` 装载时，其粒子系统跟随挂载变换和组件生命周期。系统和视口使用同一套粒子预算、捕获、反射和模型粒子阴影。视口记录式发射器继续使用 `particle-time`。 [粒子系统与 Loader3D 示例](../examples/puzzle3d/particle_systems.xr)
+
+##### 视口粒子记录
+
 
 `particle-emitters` 接受使用自定义记录名的发射器列表。`particle-time` 是秒为单位的播放位置，默认 0，可以绑定 `Timer`、滑块或业务状态。发射器参数、种子和时间一致时会得到同一帧粒子，可以暂停、倒回和直接跳到目标时间。重设某个发射器的 `start-time` 会重启它的时间线。
 

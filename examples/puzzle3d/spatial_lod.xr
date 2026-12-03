@@ -1,0 +1,120 @@
+struct FlatLodMaterial { unlit: bool }
+struct LodVertex { position: point3d }
+struct LodTriangle { vertices: [LodVertex], indices: [int] }
+struct LodFeed { name: string, camera: string, background: color }
+
+component LodSection inherits SceneView3D {
+    in property <string> reference: "";
+    in property <float> fade: 0;
+    in property <bool> projected-level: false;
+
+    in property <float> selector-z: 12;
+    in property <float> selector-bias: 1;
+    selector := Camera3D {
+        position <- Point3D.new(0, 0, root.selector-z);
+        orthographic-height: 2.45;
+        camera-lod-bias <- root.selector-bias;
+    }
+    detail := Node3D {
+        position: Point3D.new(0.55, 0, 0);
+        lod-switch: true;
+        lod-camera <- root.reference;
+        lod-fade-distance <- root.fade;
+        near := Node3D {
+            high-detail := Model3D {
+                mesh: "primitive:sphere";
+                scale: Vector3D.new(0.35, 0.28, 0.18);
+                color: #fc8750; material: FlatLodMaterial { unlit: true };
+            }
+            near-mist := FogVolume3D {
+                position: Point3D.new(0, -0.63, 0);
+                size: Vector3D.new(0.72, 0.35, 0.9);
+                density: 2.3; color: #f99c65;
+            }
+        }
+        far := Node3D {
+            lod-min-distance: 8;
+            low-detail := Model3D {
+                mesh: "primitive:box";
+                scale: Vector3D.new(0.7, 0.56, 0.36);
+                color: #55a9f8; material: FlatLodMaterial { unlit: true };
+            }
+            far-mist := FogVolume3D {
+                position: Point3D.new(0, -0.63, 0);
+                size: Vector3D.new(0.72, 0.35, 0.9);
+                density: 2.3; color: #67cbfd;
+            }
+        }
+    }
+    trim := Model3D {
+        position: Point3D.new(-0.86, 0, 0);
+        scale: Vector3D.new(0.58, 0.42, 0.30);
+        mesh: "primitive:box";
+        color: #d0e279; material: FlatLodMaterial { unlit: true };
+    }
+    simple-trim := Model3D {
+        geometry: LodTriangle {
+            vertices: [
+                LodVertex { position: Point3D.new(-0.5, -0.5, 0) },
+                LodVertex { position: Point3D.new(0.5, -0.5, 0) },
+                LodVertex { position: Point3D.new(0, 0.5, 0) },
+            ],
+            indices: [0, 1, 2],
+        };
+        lod-of: "trim";
+        lod-min-distance <- root.projected-level ? 0 : 8;
+        lod-max-size: 80px;
+    }
+}
+
+export component SpatialLodDemo inherits Window {
+    title: "XRack · Declared level of detail";
+    width: 368px; height: 197px; background: #152339;
+    in-out property <float> display-z: 4;
+    in-out property <string> reference: "";
+    in-out property <float> selector-z: 12;
+    in-out property <float> selector-bias: 1;
+    in-out property <float> fade: 0;
+    in-out property <bool> projected-level: false;
+    out property <string> detail-hit <- main-view.pick(Point2D.new(124px, 72px));
+    out property <string> trim-hit <- main-view.pick(Point2D.new(56px, 62px));
+
+    mounted := Loader3D {
+        LodSection {
+            reference <- root.reference; fade <- root.fade;
+            projected-level <- root.projected-level;
+            selector-z <- root.selector-z; selector-bias <- root.selector-bias;
+        }
+    }
+    main-view := SceneView3D {
+        width: 184px; height: 144px; model <- mounted.scene-model;
+        scene-background: #152339;
+        camera: "eye"; cache-rendering: true;
+        eye := Camera3D {
+            position <- Point3D.new(0, 0, root.display-z);
+            orthographic-height: 2.45;
+        }
+    }
+    capture-view := SceneView3D {
+        x: 184px; width: 184px; height: 144px; model <- mounted.scene-model;
+        scene-background: #152339;
+        fixed-eye := Camera3D { position: Point3D.new(0, 0, 12); orthographic-height: 2.45; }
+        scene-captures: [LodFeed { name: "fixed", camera: "fixed-eye", background: #152339 }];
+        scene-color-capture: "fixed"; render-overrides: "disable-internal-passes";
+        cache-rendering: true;
+    }
+    Label { x: 8px; y: 146px; text: "Main view"; }
+    Label { x: 193px; y: 146px; text: "Fixed camera capture"; }
+    distance := Button {
+        x: 8px; y: 165px; width: 109px; height: 26px; text: "Move main eye";
+        clicked => { root.display-z = root.display-z == 4 ? 12 : 4; }
+    }
+    use-ref := Button {
+        x: 129px; y: 165px; width: 110px; height: 26px; text: "Reference eye";
+        clicked => { root.reference = root.reference == "" ? "selector" : ""; }
+    }
+    projected := Button {
+        x: 251px; y: 165px; width: 109px; height: 26px; text: "Pixel threshold";
+        clicked => { root.projected-level = !root.projected-level; }
+    }
+}

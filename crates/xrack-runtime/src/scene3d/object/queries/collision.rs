@@ -1,6 +1,9 @@
 //! Shape sweeps and trigger contacts against posed geometry.
 
 use nalgebra::Vector3;
+use std::collections::BTreeSet;
+
+use crate::PhysicsDebugVertex;
 
 use super::super::SceneObject;
 use crate::scene3d::{
@@ -48,6 +51,74 @@ impl SceneObject {
             return None;
         }
         self.shape_contact(sweep, max)
+    }
+
+    pub(in crate::scene3d) fn append_collision_debug(
+        &self,
+        output: &mut Vec<PhysicsDebugVertex>,
+        vertex_limit: usize,
+        triangle_budget: &mut usize,
+    ) {
+        if !self.collidable && !self.trigger {
+            return;
+        }
+        let color = if self.trigger {
+            [200, 148, 255, 242]
+        } else {
+            [92, 232, 193, 230]
+        };
+        let to_world = |local: [f32; 3]| -> [f32; 3] {
+            (self.transform.linear * Vector3::from(local) + self.transform.origin).into()
+        };
+        let mut append = |points: [[f32; 3]; 2]| {
+            output.extend(points.map(|position| PhysicsDebugVertex { position, color }));
+            output.len() >= vertex_limit
+        };
+        if matches!(self.mesh, crate::scene3d::Mesh3D::Box) {
+            let corners: [[f32; 3]; 8] = std::array::from_fn(|corner| {
+                to_world(std::array::from_fn(|axis| {
+                    if corner & (1 << axis) == 0 { -0.5 } else { 0.5 }
+                }))
+            });
+            for (corner, &point) in corners.iter().enumerate() {
+                for axis in 0..3 {
+                    if corner & (1 << axis) == 0 && append([point, corners[corner | (1 << axis)]]) {
+                        return;
+                    }
+                }
+            }
+            return;
+        }
+        let pose = self.vertex_deformation();
+        let mut edges = BTreeSet::new();
+        for vertex in self
+            .mesh
+            .triangle_sections()
+            .flat_map(|(range, _)| range.step_by(3))
+        {
+            if *triangle_budget == 0 {
+                break;
+            }
+            *triangle_budget -= 1;
+            let world = pose
+                .deform::<false>(vertex, *self.mesh.triangle_at(vertex))
+                .map(|point| to_world(point.position));
+            if !world.into_iter().flatten().all(f32::is_finite) {
+                continue;
+            }
+            for points in [
+                [world[0], world[1]],
+                [world[1], world[2]],
+                [world[2], world[0]],
+            ] {
+                let mut key = points
+                    .map(|point| point.map(|value| if value == 0.0 { 0 } else { value.to_bits() }));
+                key.sort_unstable();
+                if key[0] != key[1] && edges.insert(key) && append(points) {
+                    return;
+                }
+            }
+        }
     }
 
     fn shape_contact(&self, sweep: ShapeSweep, max: f64) -> Option<MeshContact> {

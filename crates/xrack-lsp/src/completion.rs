@@ -1176,7 +1176,9 @@ impl<'a> Items<'a> {
             kind.starts_with(prefix)
                 && is_builtin(kind)
                 && xrack_ir::semantic::control_part_parents(kind).is_empty()
-                && builtins::spatial_physics_parent(kind).is_none()
+                && builtins::spatial_physics_parents(kind).is_empty()
+                && !builtins::ItemKind::from_name(kind)
+                    .is_some_and(builtins::ItemKind::is_particle_system_member)
                 && (!nonvisual_element(kind) || allow_nonvisual(kind))
         }) {
             self.add(kind, CLASS, "built-in element");
@@ -1184,10 +1186,15 @@ impl<'a> Items<'a> {
         self.components(index);
     }
 
-    fn spatial_physics_items(&mut self, parent: &str) {
+    fn spatial_child_items(&mut self, parent: &str) {
         for kind in catalog::ELEMENTS.split_ascii_whitespace() {
-            if builtins::spatial_physics_parent(kind) == Some(parent) {
+            if builtins::spatial_physics_parents(kind).contains(&parent) {
                 self.add(kind, CLASS, "declarative physics item");
+            } else if parent == "ParticleSystem3D"
+                && builtins::ItemKind::from_name(kind)
+                    .is_some_and(builtins::ItemKind::is_particle_system_member)
+            {
+                self.add(kind, CLASS, "particle system member");
             }
         }
     }
@@ -1624,6 +1631,9 @@ pub(crate) fn complete_with_imports(
     }
     if let Some(clips) = imports::scene_asset_selector_values(&source, &tokens, cursor, workspace) {
         return clips;
+    }
+    if let Some(models) = imports::lod_model_values(&source, &tokens, cursor) {
+        return models;
     }
     if let Some(cameras) = imports::scene_camera_values(&source, &tokens, cursor, workspace) {
         return cameras;
@@ -2200,7 +2210,7 @@ fn suggest<'a>(index: &Index<'a>, scope: usize, head: &[&Token<'a>], items: &mut
             }
         );
         if let Role::Element { kind, .. } | Role::Component { base: kind, .. } = role {
-            items.spatial_physics_items(kind);
+            items.spatial_child_items(kind);
         }
         items.elements(index, |kind| match kind {
             "SecondaryWindow" => root && window,
@@ -2398,9 +2408,28 @@ fn suggest<'a>(index: &Index<'a>, scope: usize, head: &[&Token<'a>], items: &mut
     if !kind.is_empty() {
         let animation = first == "animate";
         let has_action = index.action_links.contains(&scope);
+        let mesh_attachment_allowed = matches!(role, Role::Element { .. })
+            && index
+                .element(index.scopes[scope].parent)
+                .is_some_and(|parent| {
+                    matches!(
+                        index.scopes[parent].role,
+                        Role::Element {
+                            kind: "Model3D",
+                            ..
+                        } | Role::Component {
+                            base: "Model3D",
+                            ..
+                        }
+                    )
+                });
         let prefix = items.prefix;
         for property in catalog::property_names().filter(|property| property.starts_with(prefix)) {
             if !anchor_completion_allowed(index, scope, property)
+                || property == "parent-node"
+                    && !mesh_attachment_allowed
+                    && builtins::ItemKind::from_name(kind)
+                        .is_some_and(builtins::ItemKind::is_spatial_visual)
                 || has_action && linked_action_owns_property(property)
                 || xrack_ir::semantic::media_object_read_type(kind, property).is_some()
                 || (builtins::text_submission_editor(kind)
@@ -2610,6 +2639,17 @@ fn suggest<'a>(index: &Index<'a>, scope: usize, head: &[&Token<'a>], items: &mut
             for event in catalog::EVENTS.split_ascii_whitespace().filter(|event| {
                 builtin_event(kind, event) && (!has_action || !linked_action_owns_handler(event))
             }) {
+                if builtins::PHYSICS_TRANSITION_EVENTS.contains(&event) {
+                    let labels = ["body: int".to_owned()];
+                    items.handler(
+                        event,
+                        &format!("{event}(body: int)"),
+                        Some(&[Type::Int]),
+                        &labels,
+                        None,
+                    );
+                    continue;
+                }
                 if kind == "Repeater3D" {
                     if let Some(types) = index.scene_repeater_event_types(scope) {
                         let labels = [
@@ -2659,7 +2699,7 @@ fn suggest<'a>(index: &Index<'a>, scope: usize, head: &[&Token<'a>], items: &mut
             if radio_group {
                 items.add("RadioButton", CLASS, "RadioGroup option");
             } else {
-                items.spatial_physics_items(kind);
+                items.spatial_child_items(kind);
                 items.elements(index, |_| false);
             }
             items.words(

@@ -358,6 +358,7 @@ impl LayoutObservers {
                                 None
                             }
                         },
+                        || crate::spatial_items::viewport_panel_bounds(node, item),
                     );
                     handle.publish_baseline(item.baseline_offset());
                     handle.publish_with_content(

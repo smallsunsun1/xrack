@@ -59,7 +59,8 @@ impl SceneObject {
         self.imported_placement
     }
 
-    pub(crate) fn scene_row(&self) -> Option<u32> {
+    #[doc(hidden)]
+    pub fn scene_row(&self) -> Option<u32> {
         self.source_row.map(|row| row.get() - 1)
     }
 

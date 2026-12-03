@@ -7,11 +7,11 @@ use nalgebra::{Matrix4, UnitQuaternion, Vector3, Vector4};
 use crate::{
     Length, Node, Point2D, RecordValue, Value, VecModel, Vector3D,
     scene3d::bounds::Bounds3D,
-    scene3d::effect::SceneScissor,
+    scene3d::effect::{CaptureModels, SceneScissor, viewport_models},
     scene3d::hierarchy::{SceneGeometry, SceneModel, SelectedCamera},
     scene3d::rotation::look_at_basis,
     scene3d::{
-        Hit3D, Ray3D, RayRows, SceneObject, SceneRay, SceneTextureHit, SceneTextureSources,
+        Hit3D, Ray3D, RayRows, SceneObject, ScenePanelBounds, SceneRay, SceneTextureSources, SceneUiHit,
         direction, nearest_point_in, trace_id, trace_surfaces, world_query,
     },
 };
@@ -688,47 +688,19 @@ impl SceneCamera {
     }
 
     #[doc(hidden)]
-    pub fn item_texture_at(
+    pub fn viewport_ui_at(
         &self,
         model: &SceneModel,
+        models: Option<&CaptureModels>,
         point: Point2D,
-    ) -> Option<Option<SceneTextureHit>> {
-        self.scene_ray(point)?.item_texture(&model.geometry(self))
-    }
-
-    /// Find the closest visible planar item and return its logical-pixel coordinates.
-    #[doc(hidden)]
-    pub fn pick_spatial_item(
-        &self,
-        model: &SceneModel,
-        point: Point2D,
-        panels: impl Iterator<Item = ([[f32; 3]; 3], [f32; 2])>,
-    ) -> Option<(usize, [f32; 2])> {
-        let ray = self.scene_ray(point)?;
+        panels: impl Iterator<Item = ScenePanelBounds>,
+        texture_input: bool,
+    ) -> Option<SceneUiHit> {
         let geometry = model.geometry(self);
-        let mut limit = ray
-            .nearest_matching(&geometry, &super::RayRows::All, true, |object, max| {
-                object.spatial_occluder(ray.ray, ray.min, max)
-            })
-            .map_or(ray.max, |(_, surface)| surface.distance);
-        let mut result = None;
-        for (index, (axes, size)) in panels.enumerate() {
-            let [origin, right, down] = axes.map(Vector3::from);
-            let normal = right.cross(&down);
-            let distance = (origin - ray.ray.origin).dot(&normal) / ray.ray.direction.dot(&normal);
-            if !distance.is_finite() || distance < ray.min || distance > limit {
-                continue;
-            }
-            let delta = ray.ray.origin + ray.ray.direction * distance - origin;
-            let normal_length = normal.norm_squared();
-            let x = delta.cross(&down).dot(&normal) / normal_length;
-            let y = right.cross(&delta).dot(&normal) / normal_length;
-            if (0.0..size[0]).contains(&x) && (0.0..size[1]).contains(&y) {
-                limit = distance;
-                result = Some((index, [x, y]));
-            }
-        }
-        result
+        let selection = models.and_then(|models| geometry.model_visibility(model, models));
+        self.scene_ray(point)?
+            .with_visibility(selection.as_deref())
+            .nearest_ui(&geometry, panels, texture_input)
     }
 
     /// A cube face follows the GPU's cubemap orientation. It reverses raster winding.
@@ -1228,6 +1200,43 @@ impl SceneCamera {
         self.eye.into()
     }
 
+    pub(super) fn panel_billboard_axes(
+        &self,
+        anchor: Vector3<f32>,
+        upright: bool,
+    ) -> [Vector3<f32>; 2] {
+        // A cube has a reflected camera basis. A panel faces the probe as a
+        // whole so neighbouring faces use the same world-space orientation.
+        let cube = self.right.cross(&self.up).dot(&self.forward) > 0.0;
+        if !upright && !cube {
+            return [self.right, self.up];
+        }
+        let toward = if self.is_orthographic() {
+            -self.forward
+        } else {
+            self.eye - anchor
+        };
+        let world_up = Vector3::y();
+        let right = world_up
+            .cross(&toward)
+            .try_normalize(1.0e-6)
+            .or_else(|| {
+                (!cube)
+                    .then(|| Vector3::new(self.right.x, 0.0, self.right.z).try_normalize(1.0e-6))
+                    .flatten()
+            })
+            .unwrap_or_else(Vector3::x);
+        let up = if upright {
+            world_up
+        } else {
+            toward
+                .cross(&right)
+                .try_normalize(1.0e-6)
+                .unwrap_or(world_up)
+        };
+        [right, up]
+    }
+
     pub(crate) fn lod_projection(&self) -> LodProjection {
         let [_, _, width, height] = self.content;
         if self.has_custom_projection() {
@@ -1497,6 +1506,8 @@ pub struct SceneViewQuery {
     camera: Option<SceneCamera>,
     active_camera: Option<ActiveCamera>,
     model: Option<Arc<SceneModel>>,
+    render_models: Option<CaptureModels>,
+    panels: Arc<[ScenePanelBounds]>,
     scissor: Option<SceneScissor>,
     viewport: [f64; 2],
     raster: Option<[u32; 2]>,
@@ -1513,6 +1524,8 @@ impl PartialEq for SceneViewQuery {
     fn eq(&self, other: &Self) -> bool {
         self.camera == other.camera
             && self.active_camera == other.active_camera
+            && self.render_models == other.render_models
+            && self.panels == other.panels
             && self.scissor == other.scissor
             && self.viewport == other.viewport
             && self.raster == other.raster
@@ -1526,12 +1539,15 @@ impl PartialEq for SceneViewQuery {
 
 impl SceneViewQuery {
     pub(crate) fn for_view(node: &Node, viewport: [f64; 2]) -> Self {
-        let Some((camera, selection)) = SceneCamera::resolve_view(node, viewport) else {
-            return Self::default();
-        };
         let model = match node.properties.get("model") {
             Some(Value::SceneObjects(model)) => Some(model.clone()),
             _ => None,
+        };
+        let Some((camera, selection)) = SceneCamera::resolve_view(node, viewport) else {
+            return Self {
+                model,
+                ..Self::default()
+            };
         };
         Self {
             camera: Some(camera),
@@ -1541,6 +1557,8 @@ impl SceneViewQuery {
                 node: selected.entry.imported_node,
             }),
             model,
+            render_models: viewport_models(node).cloned(),
+            panels: Arc::default(),
             scissor: SceneScissor::for_view(node),
             viewport,
             raster: None,
@@ -1552,12 +1570,21 @@ impl SceneViewQuery {
         self
     }
 
+    pub(crate) fn with_panels(mut self, panels: Vec<ScenePanelBounds>) -> Self {
+        self.panels = panels.into();
+        self
+    }
+
     fn raster_scale(&self) -> [f64; 2] {
         self.raster
             .filter(|size| !size.contains(&0))
             .map_or([1.0; 2], |size| {
                 std::array::from_fn(|axis| f64::from(size[axis]) / self.viewport[axis])
             })
+    }
+
+    pub fn prepared_model(&self) -> Arc<SceneModel> {
+        self.model.clone().unwrap_or_default()
     }
 
     pub fn has_active_camera(&self) -> bool {
@@ -1601,7 +1628,7 @@ impl SceneViewQuery {
     }
 
     pub fn pick(&self, point: Point2D) -> String {
-        self.trace(point, |ray, geometry| ray.id(geometry))
+        self.trace(point, None, |ray, geometry| ray.id(geometry))
             .unwrap_or_default()
     }
 
@@ -1616,9 +1643,11 @@ impl SceneViewQuery {
     }
 
     pub(crate) fn hit_item(&self, point: Point2D, sources: &SceneTextureSources) -> Hit3D {
-        self.trace(point, |ray, geometry| ray.hit_item(geometry, sources))
-            .flatten()
-            .unwrap_or_default()
+        self.trace(point, self.render_models.as_ref(), |ray, geometry| {
+            ray.hit_item(geometry, sources, &self.panels)
+        })
+        .flatten()
+        .unwrap_or_default()
     }
 
     pub fn hit_all(&self, point: Point2D) -> VecModel<Hit3D> {
@@ -1639,7 +1668,7 @@ impl SceneViewQuery {
     }
 
     pub fn ray_hit(&self, origin: Point3D, direction: Vector3D, max: f64) -> Hit3D {
-        self.trace_world(origin, direction, max, |ray, geometry| {
+        self.trace_world(origin, direction, max, None, |ray, geometry| {
             ray.first(geometry, &RayRows::All)
         })
         .unwrap_or_default()
@@ -1652,22 +1681,26 @@ impl SceneViewQuery {
         max: f64,
         sources: &SceneTextureSources,
     ) -> Hit3D {
-        self.trace_world(origin, direction, max, |ray, geometry| {
-            ray.hit_item(geometry, sources)
-        })
+        self.trace_world(
+            origin,
+            direction,
+            max,
+            self.render_models.as_ref(),
+            |ray, geometry| ray.hit_item(geometry, sources, &self.panels),
+        )
         .flatten()
         .unwrap_or_default()
     }
 
     pub fn ray_hit_all(&self, origin: Point3D, direction: Vector3D, max: f64) -> VecModel<Hit3D> {
-        self.trace_world(origin, direction, max, |ray, geometry| {
+        self.trace_world(origin, direction, max, None, |ray, geometry| {
             ray.all(geometry, &RayRows::All)
         })
         .unwrap_or_default()
     }
 
     pub fn ray_hit_row(&self, origin: Point3D, direction: Vector3D, max: f64, row: i64) -> Hit3D {
-        self.trace_world(origin, direction, max, |ray, geometry| {
+        self.trace_world(origin, direction, max, None, |ray, geometry| {
             ray.first(geometry, &RayRows::Row(row))
         })
         .unwrap_or_default()
@@ -1680,7 +1713,7 @@ impl SceneViewQuery {
         max: f64,
         rows: &[i64],
     ) -> VecModel<Hit3D> {
-        self.trace_world(origin, direction, max, |ray, geometry| {
+        self.trace_world(origin, direction, max, None, |ray, geometry| {
             ray.all(geometry, &RayRows::subset(rows))
         })
         .unwrap_or_default()
@@ -1698,7 +1731,7 @@ impl SceneViewQuery {
         let Some(rows) = RayRows::instance([row, node, instance]) else {
             return Hit3D::default();
         };
-        self.trace_world(origin, direction, max, |ray, geometry| {
+        self.trace_world(origin, direction, max, None, |ray, geometry| {
             ray.first(geometry, &rows)
         })
         .unwrap_or_default()
@@ -1719,12 +1752,17 @@ impl SceneViewQuery {
         origin: Point3D,
         direction: Vector3D,
         max: f64,
+        models: Option<&CaptureModels>,
         query: impl FnOnce(SceneRay<'_>, &SceneGeometry) -> T,
     ) -> Option<T> {
         let camera = self.camera.filter(|camera| camera.layer_mask() != 0)?;
+        let model = self.model.as_ref()?;
+        let geometry = model.geometry(&camera);
+        let selection = models.and_then(|models| geometry.model_visibility(model, models));
         let ray = world_query(origin, direction, max, Some(camera.layer_mask() as i64))?
-            .with_camera(camera.eye_position());
-        Some(query(ray, &self.model.as_ref()?.geometry(&camera)))
+            .with_camera(camera.eye_position())
+            .with_visibility(selection.as_deref());
+        Some(query(ray, &geometry))
     }
 
     fn nearest(&self, origin: Point3D, radius: f64, row: Option<u32>) -> Hit3D {
@@ -1767,20 +1805,26 @@ impl SceneViewQuery {
     fn trace<T>(
         &self,
         point: Point2D,
+        models: Option<&CaptureModels>,
         query: impl FnOnce(SceneRay<'_>, &SceneGeometry) -> T,
     ) -> Option<T> {
         let camera = self.camera.as_ref().filter(|_| self.contains(point))?;
-        let ray = camera.scene_ray_with_scale(point, self.raster_scale())?;
-        Some(query(ray, &self.model.as_ref()?.geometry(&camera)))
+        let model = self.model.as_ref()?;
+        let geometry = model.geometry(camera);
+        let selection = models.and_then(|models| geometry.model_visibility(model, models));
+        let ray = camera
+            .scene_ray_with_scale(point, self.raster_scale())?
+            .with_visibility(selection.as_deref());
+        Some(query(ray, &geometry))
     }
 
     fn first(&self, point: Point2D, rows: &RayRows) -> Hit3D {
-        self.trace(point, |ray, geometry| ray.first(geometry, rows))
+        self.trace(point, None, |ray, geometry| ray.first(geometry, rows))
             .unwrap_or_default()
     }
 
     fn all(&self, point: Point2D, rows: &RayRows) -> VecModel<Hit3D> {
-        self.trace(point, |ray, geometry| ray.all(geometry, rows))
+        self.trace(point, None, |ray, geometry| ray.all(geometry, rows))
             .unwrap_or_default()
     }
 }
@@ -1930,7 +1974,11 @@ pub fn inspect_scene_view(
     select_parent: bool,
 ) -> (Hit3D, Option<String>, Option<SceneTranslationGizmo>) {
     let query = inspect_view_query(node, viewport);
-    let hit = query.hit(point);
+    let hit = query
+        .trace(point, query.render_models.as_ref(), |ray, geometry| {
+            ray.first(geometry, &RayRows::All)
+        })
+        .unwrap_or_default();
     let parent = (select_parent && hit.valid && hit.instance_index < 0)
         .then(|| {
             let (name, _) = hit.object_id.rsplit_once('/')?;
