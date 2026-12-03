@@ -1593,6 +1593,20 @@ fn canvas_drawing_and_region_methods_complete_from_the_standard_module() {
         let character = before.rsplit('\n').next().unwrap().encode_utf16().count();
         completion::complete(&format!("{before}{after}"), line, character, Some(&workspace))
     };
+    let path_space = complete(
+        &source
+            .replace("Canvas, Canvas2D", "Canvas, CanvasCommand as DrawCommand, Canvas2D")
+            .replace(
+                "drawing := Canvas {}",
+                "drawing := Canvas { commands: [DrawCommand { path-in-canvas-s| }]; }",
+            ),
+    );
+    assert!(
+        path_space
+            .iter()
+            .any(|item| item["label"] == "path-in-canvas-space" && item["detail"] == "bool"),
+        "{path_space:?}"
+    );
     let pixels = complete(&source.replace("COMMAND", "drawing.get-image-d|"));
     assert!(pixels.iter().any(|item| item["label"] == "get-image-data"
         && item["detail"].as_str().is_some_and(|text| text.contains("width: float"))), "{pixels:?}");

@@ -140,6 +140,7 @@ fn read_canvas_command(row: &RecordValue) -> Option<xrack_runtime::CanvasCommand
         dash_offset: field!(row, "dash-offset", Length),
         even_odd: field!(row, "even-odd", Bool),
         path: field!(row, "path", String),
+        path_in_canvas_space: matches!(row.field("path-in-canvas-space"), Some(Value::Bool(true))),
         text: field!(row, "text", String),
         text_color: field!(row, "text-color", Color),
         font_size: field!(row, "font-size", Length),

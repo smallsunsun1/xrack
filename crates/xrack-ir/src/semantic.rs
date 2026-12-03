@@ -14990,6 +14990,11 @@ fn physics_call(
 }
 
 fn validate_canvas_commands(scope: &Scope<'_>, record: &str, span: Span) -> Result<()> {
+    if let Some(ty) = record_field_type(&scope.records, record, "path-in-canvas-space")
+        && ty != Type::Bool
+    {
+        return fail(span, "`path-in-canvas-space` must be a bool");
+    }
     for (field, ty) in builtins::CANVAS_COMMAND_FIELDS
         .iter()
         .chain(builtins::CANVAS_NESTED_FIELDS)

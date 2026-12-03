@@ -125,6 +125,7 @@ struct Index<'a> {
     choice_roles: BTreeMap<(usize, &'a str), String>,
     imported_members: BTreeMap<String, Vec<Member>>,
     imported_globals: BTreeSet<String>,
+    imported_record: Option<(&'a str, Vec<Member>)>,
 }
 
 enum ComboModelHint<'a> {
@@ -417,6 +418,7 @@ impl<'a> Index<'a> {
             choice_roles: BTreeMap::new(),
             imported_members: BTreeMap::new(),
             imported_globals: BTreeSet::new(),
+            imported_record: None,
         }
     }
 
@@ -630,7 +632,12 @@ impl<'a> Index<'a> {
         self.scopes
             .iter()
             .find(|s| matches!(s.role, Role::Record { name: n, .. } if n == name))
-            .map_or(&[], |s| &s.members)
+            .map(|s| s.members.as_slice())
+            .or_else(|| {
+                let (alias, fields) = self.imported_record.as_ref()?;
+                (*alias == name).then_some(fields.as_slice())
+            })
+            .unwrap_or_default()
     }
 
     fn infer_repeat_items(&mut self, loops: bool) {
@@ -1728,7 +1735,14 @@ pub(crate) fn complete_with_imports(
         if let Some(workspace) = workspace
             && !index.imports.is_empty()
         {
-            (index.imported_members, index.imported_globals) = workspace.imported_members(&tokens);
+            let record = match index.scopes[scope].role {
+                Role::RecordValue(alias) => Some(alias),
+                _ => None,
+            };
+            let (members, globals, fields) = workspace.imported_members(&tokens, record);
+            index.imported_members = members;
+            index.imported_globals = globals;
+            index.imported_record = record.zip(fields);
         }
         index.infer_repeat_items(false);
         index.infer_choice_roles(&tokens);

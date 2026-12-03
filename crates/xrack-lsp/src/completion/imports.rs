@@ -72,7 +72,8 @@ impl<'a> Workspace<'a> {
     pub(super) fn imported_members(
         &self,
         tokens: &[Token<'_>],
-    ) -> (BTreeMap<String, Vec<Member>>, BTreeSet<String>) {
+        record: Option<&str>,
+    ) -> (BTreeMap<String, Vec<Member>>, BTreeSet<String>, Option<Vec<Member>>) {
         let imports = import_targets(&self.entry, tokens);
         let mut modules = BTreeMap::new();
         let members = self.interfaces(&imports, &mut modules);
@@ -84,7 +85,13 @@ impl<'a> Workspace<'a> {
                 (component.exported && component.base == "global").then(|| alias.clone())
             })
             .collect();
-        (members, globals)
+        let fields = record.and_then(|alias| {
+            let target = imports.get(alias)?;
+            let module = self.module(&target.file, &mut modules);
+            let declaration = module.records.get(&target.name)?;
+            declaration.exported.then(|| declaration.fields.clone())
+        });
+        (members, globals, fields)
     }
 
     pub(super) fn interfaces(

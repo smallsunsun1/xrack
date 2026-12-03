@@ -2,7 +2,7 @@
 
 /// Compatibility level expected by the Rust code emitted by xrackc.
 #[doc(hidden)]
-pub const CODEGEN_ABI_VERSION: u32 = 93;
+pub const CODEGEN_ABI_VERSION: u32 = 94;
 
 #[doc(hidden)]
 pub use xrack_syntax::builtins::{CAPTURE_TEXTURE_PREFIX, NATIVE_TEXTURE_PREFIX, SHADER_EFFECT_TEXTURE_LIMIT};

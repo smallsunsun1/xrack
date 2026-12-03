@@ -11719,6 +11719,12 @@ impl<'a> Generator<'a> {
         } else {
             quote!(false)
         };
+        let path_in_canvas_space =
+            if self.record_field_type(record.clone(), "path-in-canvas-space") == Ok(Type::Bool) {
+                quote!(row.path_in_canvas_space)
+            } else {
+                quote!(false)
+            };
         let row_ty = ty(&Type::Record(record));
         Ok(
             quote!(|row: &#row_ty| {
@@ -11733,6 +11739,7 @@ impl<'a> Generator<'a> {
                     #(#paints)*
                     font_small_caps: #small_caps,
                     font_oblique: #oblique,
+                    path_in_canvas_space: #path_in_canvas_space,
                     dash_lengths: row.dash_lengths.snapshot().iter().map(|dash| dash.length.0 as f32).collect(),
                     source_region: [row.source_region.x, row.source_region.y, row.source_region.width, row.source_region.height],
                     source_sample: row.source_sample.enabled.then_some([
@@ -20400,7 +20407,7 @@ fn generate_with_resources(
     let with_locale = translations.is_some() || module.operations().any(uses_locale);
     let mut out = quote! {
         const _: () = assert!(
-            ::xrack_runtime::CODEGEN_ABI_VERSION == 93,
+            ::xrack_runtime::CODEGEN_ABI_VERSION == 94,
             "xrackc and xrack-runtime have incompatible code generation interfaces"
         );
     };
