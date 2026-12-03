@@ -28,15 +28,18 @@ pub use scene::canvas::canvas_viewport_override;
 pub use scene::canvas::{
     CanvasCommandData, CanvasCommandInputs, CanvasExportTarget, CanvasFrameRegistration,
     CanvasFrameResult, CanvasImageRequest, CanvasPaintData, CanvasPixelCoordinates,
-    CanvasPixelScope, CanvasRenderStrategy, CanvasSnapshotSource, CanvasTextProvider,
-    CanvasTextScope, append_canvas_commands, canvas_export, canvas_image_data, canvas_image_url,
-    canvas_put_image_region, canvas_read_pixels, canvas_read_viewport_pixels,
-    canvas_source_directory, canvas_text_outline, canvas_text_outline_styled,
-    canvas_text_outline_with_small_caps, canvas_text_width, canvas_text_width_styled,
-    canvas_text_width_with_small_caps, canvas_viewport_size,
+    CanvasPixelScope, CanvasPresentation, CanvasRenderStrategy, CanvasSnapshotSource,
+    CanvasTextProvider, CanvasTextScope, append_canvas_commands, canvas_export, canvas_image_data,
+    canvas_image_url, canvas_logical_length, canvas_logical_viewport_size, canvas_put_image_region,
+    canvas_read_pixels, canvas_read_viewport_pixels, canvas_source_directory, canvas_text_outline,
+    canvas_text_outline_styled, canvas_text_outline_with_small_caps, canvas_text_width,
+    canvas_text_width_styled, canvas_text_width_with_small_caps, canvas_viewport_size,
+    rebase_canvas_content,
 };
 #[doc(hidden)]
-pub use scene::canvas::{canvas_frame_timestamp_millis, canvas_next_frame_handle};
+pub use scene::canvas::{
+    canvas_frame_delivery_cutoff, canvas_frame_timestamp_millis, canvas_next_frame_handle,
+};
 #[doc(hidden)]
 pub use scene::canvas_path::{
     ProjectedCanvasDash, canvas_clip_intersection, canvas_clip_line, canvas_curve_length_mod,
@@ -267,8 +270,8 @@ pub use native_dialog::{
 #[doc(hidden)]
 pub use pointer::FIRST_SCENE_TOUCH_FINGER_ID;
 pub use pointer::{
-    PointerButton, PointerButtons, PointerEvent, PointerEventKind, PointerHandle, TouchPoint,
-    TouchPoints,
+    PointerButton, PointerButtons, PointerEvent, PointerEventKind, PointerHandle, PointerHitTest,
+    TouchPoint, TouchPoints,
 };
 pub use property::ComponentLifetime;
 pub use property::{ChangeSignal, InputProperty, Property};
@@ -2231,6 +2234,7 @@ pub struct NodeMetadata {
     pub table_column_order: TableColumnOrder,
     pub table_selection: Option<Box<TableSelectionSnapshot>>,
     table_selection_parts: Option<Rc<[Option<Node>; 2]>>,
+    canvas_replay: Option<scene::canvas::CanvasReplay>,
     #[doc(hidden)]
     pub table_cell_editor: Option<TableCellEditor>,
     pub tree: Option<Arc<TreeSnapshot>>,
@@ -2268,6 +2272,7 @@ pub struct NodeMetadata {
     swipe_handle: Option<ItemBinding<SwipeHandle>>,
     hover_handle: Option<ItemBinding<HoverHandle>>,
     pointer_handle: Option<ItemBinding<PointerHandle>>,
+    pointer_hit_test: Option<PointerHitTest>,
     table_selection_drag: Option<ItemBinding<TableSelectionDragHandle>>,
     split_resize_handle: Option<ItemBinding<SplitResizeHandle>>,
     tumbler_items: Option<ItemBinding<TumblerItems>>,
@@ -3093,6 +3098,7 @@ impl Node {
                 | "section-cap-color"
                 | "camera-fit-margin"
                 | "selected-object"
+                | "selected-nodes"
                 | "environment"
                 | "environment-sky"
                 | "skybox-source"
@@ -3913,9 +3919,24 @@ impl Node {
     pub fn length(&self, name: &str) -> Option<f32> {
         match self.properties.get(name) {
             Some(Value::Length(Length(value))) if value.is_finite() => {
-                Some(value.clamp(-1_000_000.0, 1_000_000.0) as f32)
+                self.layout_length(name, *value)
             }
             _ => None,
+        }
+    }
+
+    fn layout_length(&self, name: &str, value: f64) -> Option<f32> {
+        if value.abs() > 1_000_000.0
+            && (matches!(
+                name,
+                "canvas-content-w" | "canvas-content-h" | "canvas-offset-x" | "canvas-offset-y"
+            ) || matches!(name, "x" | "y" | "width" | "height")
+                && self.boolean("__canvas-layout", false))
+        {
+            let value = value as f32;
+            value.is_finite().then_some(value)
+        } else {
+            Some(value.clamp(-1_000_000.0, 1_000_000.0) as f32)
         }
     }
 
@@ -3925,7 +3946,7 @@ impl Node {
                 Some((factor * f64::from(reference)).clamp(-1_000_000.0, 1_000_000.0) as f32)
             }
             Some(Value::Length(Length(value))) if value.is_finite() => {
-                Some(value.clamp(-1_000_000.0, 1_000_000.0) as f32)
+                self.layout_length(name, *value)
             }
             _ => None,
         }
@@ -4268,6 +4289,18 @@ impl Node {
             Some(Value::PointerButtons(buttons)) => buttons.contains(button),
             _ => true,
         }
+    }
+
+    #[doc(hidden)]
+    pub fn set_pointer_hit_test(&mut self, test: PointerHitTest) {
+        self.data_mut().pointer_hit_test = Some(test);
+    }
+
+    #[doc(hidden)]
+    pub fn accepts_pointer_point(&self, point: Point2D) -> bool {
+        self.pointer_hit_test
+            .as_ref()
+            .is_none_or(|test| test.accepts(point))
     }
 
     pub fn cursor_shape(&self) -> CursorShape {

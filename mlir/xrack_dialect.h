@@ -36,9 +36,10 @@ using RotationTrackKeys = llvm::SmallVector<double, 10>;
 /// Flattened keys in (seconds, x, y, z, w) order.
 std::optional<RotationTrackKeys> parseRotationTrackLiteral(llvm::StringRef spelling);
 
-inline constexpr unsigned MaxTextureDataDimension = 2048;
-inline constexpr unsigned MaxVolumeDataDimension = 256;
 inline constexpr unsigned MaxProceduralTextureBytes = 16 * 1024 * 1024;
+// A packed 2D texture can use its entire byte budget for a single row.
+inline constexpr unsigned MaxTextureDataDimension = MaxProceduralTextureBytes / 4;
+inline constexpr unsigned MaxVolumeDataDimension = 256;
 
 /// Check the XR compiler's top-level contract, beyond the per-operation ODS
 /// checks.

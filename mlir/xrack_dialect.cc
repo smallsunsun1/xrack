@@ -311,6 +311,10 @@ LogicalResult SceneViewQueryOp::verify() {
   } else if (method == "screen-ray" || method == "input-ray") {
     inputs = {point};
     output = ViewRay3DType::get(context);
+  } else if (method == "world-units-per-pixel" ||
+             method == "input-world-units-per-pixel") {
+    inputs = {world};
+    output = number;
   } else if (method == "point-visible") {
     inputs = {world, number};
     output = BoolType::get(context);
@@ -348,9 +352,9 @@ LogicalResult SceneViewQueryOp::verify() {
     if (method == "closest-point-row")
       inputs.push_back(integer);
     output = hit;
-  } else if (method == "pick-in-rect") {
+  } else if (method == "pick-in-rect" || method == "pick-nodes-in-rect") {
     inputs = {point, point};
-    output = integers;
+    output = method == "pick-in-rect" ? Type(integers) : Type(StringListType::get(context));
   } else {
     return emitOpError("unknown SceneView3D query");
   }
@@ -2113,7 +2117,8 @@ LogicalResult ElementOp::verify() {
         return child.emitOpError("invalid ParticleSystem3D binding type");
       if (kind == ItemKind::SceneView3D &&
           ((name == "model" && !isa<RecordListType, SceneModel3DType>(type)) ||
-           (name == "render-extensions" && !isa<StringListType>(type)) ||
+           ((name == "render-extensions" || name == "selected-nodes") &&
+            !isa<StringListType>(type)) ||
            (name == "preload-model" && !isa<SceneModel3DType>(type)) ||
            (name == "camera-fit" && !isa<Bounds3DType>(type)) ||
            (name == "section-normal" && !isa<Vector3DType>(type)) ||
@@ -4517,6 +4522,13 @@ static LogicalResult verifyCallback(Operation *op, Region &body,
           !arg || arg->getString("ty") != "PointerEvent" ||
           !arg->getString("name") || !results.empty())
         return handler.emitOpError("TouchArea requires pointer-event(PointerEvent)");
+    } else if (handler.getName() == "hit-test") {
+      auto *arg = args->size() == 1 ? args->front().getAsObject() : nullptr;
+      if (kind != ItemKind::TouchArea || !arg ||
+          arg->getString("ty") != "point2d" || !arg->getString("name") ||
+          !llvm::hasSingleElement(results) ||
+          !isa<BoolType>((*results.begin()).getInput().getType()))
+        return handler.emitOpError("TouchArea requires hit-test(point2d) -> bool");
     } else if (isPushButton(kind) && (handler.getName() == "pressed" ||
                                       handler.getName() == "released" ||
                                       handler.getName() == "canceled" ||
@@ -4936,7 +4948,7 @@ void GeometryFunctionOp::getEffects(
     effects.emplace_back(MemoryEffects::Allocate::get(), cast<OpResult>(getResult()));
   if (getValue() == "canvas-text-width" || getValue() == "canvas-text-outline" ||
       getValue() == "canvas-image-data" || getValue() == "canvas-image-url" ||
-      getValue() == "canvas-frame-timestamp")
+      getValue() == "canvas-frame-timestamp" || getValue() == "canvas-frame-cutoff")
     effects.emplace_back(MemoryEffects::Read::get());
   if (getValue() == "canvas-save" || getValue() == "canvas-frame-handle")
     effects.emplace_back(MemoryEffects::Write::get());
@@ -5407,7 +5419,8 @@ LogicalResult GeometryFunctionOp::verify() {
     auto integer = IntType::get(getContext());
     inputs = {integer, integer};
     output = TextureData2DType::get(getContext());
-  } else if (operation == "canvas-frame-handle" || operation == "canvas-frame-timestamp") {
+  } else if (operation == "canvas-frame-handle" || operation == "canvas-frame-timestamp" ||
+             operation == "canvas-frame-cutoff") {
     auto callback = (*this)->getParentOfType<CallbackOp>();
     if ((callback && callback.getPure().value_or("false") == "true") ||
         (!callback && !(*this)->getParentOfType<HandlerOp>()))
@@ -6002,7 +6015,8 @@ LogicalResult LiteralOp::verify() {
     const auto limit = volume ? MaxVolumeDataDimension : MaxTextureDataDimension;
     valid = fields.size() == (volume ? 3 : 2) && llvm::all_of(fields, [&](llvm::StringRef field) {
       unsigned side;
-      if (field.getAsInteger(10, side) || side == 0 || side > limit)
+      if (field.getAsInteger(10, side) || side == 0 || side > limit ||
+          bytes > MaxProceduralTextureBytes / side)
         return false;
       bytes *= side;
       return true;

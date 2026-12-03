@@ -1696,6 +1696,14 @@ fn hit_subtree(
     if !layout.enabled {
         return Hit::Blocked(path.clone());
     }
+    if behavior == HitBehavior::TouchArea
+        && !node.accepts_pointer_point(xrack_runtime::Point2D::new(
+            xrack_runtime::Length(f64::from(local.x)),
+            xrack_runtime::Length(f64::from(local.y)),
+        ))
+    {
+        return Hit::None;
+    }
     let target = Target::from_node(path.clone(), node, focusable, None);
     if let Some(ItemAction::Control(action)) = item.event(placed, ItemEvent::HitTarget(local)) {
         return Hit::ControlPart(target, action);

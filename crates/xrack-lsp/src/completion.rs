@@ -1841,7 +1841,13 @@ pub(crate) fn complete_with_imports(
     {
         items.add("from", KEYWORD, "import path");
     } else {
-        suggest(&index, scope, head, &mut items);
+        suggest(
+            &index,
+            scope,
+            head,
+            &mut items,
+            workspace.map(|workspace| (workspace, tokens.as_slice())),
+        );
     }
     if let Some(kind) = items
         .import_kind
@@ -2105,7 +2111,13 @@ fn anchor_completion_allowed(index: &Index<'_>, scope: usize, property: &str) ->
     }
 }
 
-fn suggest<'a>(index: &Index<'a>, scope: usize, head: &[&Token<'a>], items: &mut Items<'a>) {
+fn suggest<'a>(
+    index: &Index<'a>,
+    scope: usize,
+    head: &[&Token<'a>],
+    items: &mut Items<'a>,
+    workspace: Option<(&Workspace<'_>, &[Token<'_>])>,
+) {
     let role = index.scopes[scope].role;
     let radio_group = matches!(
         role,
@@ -2207,7 +2219,7 @@ fn suggest<'a>(index: &Index<'a>, scope: usize, head: &[&Token<'a>], items: &mut
         }
     }
     if last == "." {
-        qualified(index, scope, head, items);
+        qualified(index, scope, head, items, workspace);
         return;
     }
     let full_width = matches!(role, Role::Component { .. } | Role::Element { .. })
@@ -2799,7 +2811,13 @@ fn add_state_properties(index: &Index<'_>, owner: usize, timing: bool, items: &m
     }
 }
 
-fn qualified<'a>(index: &Index<'a>, scope: usize, head: &[&Token<'a>], items: &mut Items<'a>) {
+fn qualified<'a>(
+    index: &Index<'a>,
+    scope: usize,
+    head: &[&Token<'a>],
+    items: &mut Items<'a>,
+    workspace: Option<(&Workspace<'_>, &[Token<'_>])>,
+) {
     let mut receiver = Vec::new();
     for pair in head.rchunks_exact(2) {
         if pair[1].text != "." || !name(pair[0].text) {
@@ -3441,50 +3459,73 @@ fn qualified<'a>(index: &Index<'a>, scope: usize, head: &[&Token<'a>], items: &m
         items.add("active", PROPERTY, "read-only bool");
         items.add("stack-index", PROPERTY, "read-only int");
     }
-    let mut members = if let Some(owner) = owner {
-        index.members(owner, false)
-    } else {
-        let ty = if first == "option-data" {
-            index.combo_option_data(scope).and_then(|(ty, _)| ty)
-        } else {
-            index.ancestors(scope).find_map(|i| {
-                index
-                    .members(i, false)
-                    .into_iter()
-                    .find(|m| m.name == first)?
-                    .ty
-                    .clone()
-            })
-        };
-        let Some(Type::Record(record)) = ty else {
+    let mut fields = receiver.into_iter().rev().peekable();
+    let receiver_type = if let Some(owner) = owner {
+        let Some(field) = fields.next() else {
+            for member in index.members(owner, false) {
+                items.member(member);
+            }
             return;
         };
-        index.record(&record).iter().collect()
+        index.typed_member(owner, field)
+    } else if first == "option-data" {
+        index
+            .combo_option_data(scope)
+            .and_then(|(ty, file)| Some((ty?, file)))
+    } else {
+        index.ancestors(scope).find_map(|scope| {
+            let member = index
+                .members(scope, false)
+                .into_iter()
+                .find(|member| member.name == first)?;
+            Some((member.ty.clone()?, member.type_file.clone()))
+        })
     };
-    let mut fields = receiver.into_iter().rev().peekable();
-    let mut element = owner;
-    while let Some(field) = fields.next() {
-        let owner = element.take();
-        let ty = members
-            .iter()
-            .find(|member| member.name == field)
-            .and_then(|member| member.ty.clone())
-            .or_else(|| index.typed_member(owner?, field).map(|(ty, _)| ty));
+    let Some((mut ty, mut file)) = receiver_type else {
+        return;
+    };
+    let mut imports = None;
+    let mut modules = BTreeMap::new();
+    loop {
         match ty {
-            Some(Type::Record(record)) => members = index.record(&record).iter().collect(),
-            Some(Type::Image) if fields.peek().is_none() => {
+            Type::Record(record) => {
+                let local = index.record(&record);
+                let members = if file.is_none() && !local.is_empty() {
+                    local
+                } else if let Some((workspace, tokens)) = workspace {
+                    let imports = imports
+                        .get_or_insert_with(|| imports::import_targets(&workspace.entry, tokens));
+                    workspace
+                        .record_fields(&record, file.as_deref(), imports, &mut modules)
+                        .unwrap_or_default()
+                } else {
+                    return;
+                };
+                let Some(field) = fields.next() else {
+                    for member in members {
+                        items.member(member);
+                    }
+                    return;
+                };
+                let Some(member) = members.iter().find(|member| member.name == field) else {
+                    return;
+                };
+                let Some(next) = member.ty.clone() else {
+                    return;
+                };
+                ty = next;
+                file.clone_from(&member.type_file);
+            }
+            Type::Image if fields.peek().is_none() => {
                 items.words("width height", FIELD, "read-only int");
                 return;
             }
-            Some(ty) if !ty.builtin_fields().is_empty() => {
+            ty if !ty.builtin_fields().is_empty() => {
                 complete_builtin_fields(ty, fields, items);
                 return;
             }
             _ => return,
         }
-    }
-    for member in members {
-        items.member(member);
     }
 }
 

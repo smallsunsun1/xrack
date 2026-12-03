@@ -114,6 +114,12 @@ copy_file(
     out = "xrack/ui/minimap3d.xr",
 )
 
+copy_file(
+    name = "transform_gizmo3d_module",
+    src = "//crates/xrack:ui/transform_gizmo3d.xr",
+    out = "xrack/ui/transform_gizmo3d.xr",
+)
+
 filegroup(
     name = "ui_modules",
     srcs = [
@@ -124,6 +130,7 @@ filegroup(
         ":charts3d_module",
         ":drag3d_module",
         ":minimap3d_module",
+        ":transform_gizmo3d_module",
     ],
 )
 

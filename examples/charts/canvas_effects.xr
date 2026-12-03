@@ -40,6 +40,39 @@ export component CanvasEffects inherits Window {
     }
 }
 
+export component CanvasLargeViewportProbe inherits Window {
+    width: 64px; height: 48px; background: #ffffff;
+    in property <length> location: 0px;
+    in property <length> tiles: 0px;
+    in property <bool> threaded: false;
+    out property <color> content-sample;
+    out property <color> viewport-sample;
+
+    callback sample(x: int) => {
+        root.content-sample = TextureData2D.pixel(drawing.get-content-image-data(x, 5, 1, 1), 0, 0);
+        root.viewport-sample = TextureData2D.pixel(drawing.snapshot-image(), 7, 5);
+    }
+
+    drawing := Canvas {
+        x: 4px; y: 4px;
+        canvas-width: 56px; canvas-height: 40px;
+        content-width: 150001024px;
+        view-x <- root.location;
+        tile-size <- root.tiles;
+        render-strategy <- root.threaded ? CanvasRenderStrategy::Threaded : CanvasRenderStrategy::Immediate;
+        commands <- [
+            Canvas2D.clipped(Canvas2D.rectangle(root.location + 3px, 2px, 12px, 18px, #ff0000),
+                root.location + 5px, 1px, 10px, 20px),
+            CanvasCommand { path-in-canvas-space: true,
+                ..Canvas2D.path(Strings.format("M {} 4 h 13 v 18 h -13 Z", root.location / 1px + 20),
+                    #0080c0, #00000000, 0px) },
+            Canvas2D.transformed(Canvas2D.rectangle(41px, 6px, 11px, 17px, #008033),
+                Transform2D.translation(root.location, 0px)),
+            Canvas2D.rectangle(150000007px, 2px, 2px, 8px, #bf20c0),
+        ];
+    }
+}
+
 export component CanvasViewport inherits Window {
     width: 64px; height: 48px;
     background: #ffffff;
@@ -183,6 +216,48 @@ export component CanvasTiledExportSnapshot inherits Window {
         resource-directory <- root.directory;
         png-saved(tag, error) => { root.complete(error); }
         image-saved(tag, error) => { root.complete(error); }
+    }
+}
+
+export component CanvasFarTiledExportProbe inherits Window {
+    width: 64px; height: 64px;
+    in property <int> origin;
+    out property <int> saved;
+    out property <string> failure;
+    private property <length> offset <- root.origin * 1px;
+    private property <bool> edited;
+
+    callback queue(prefix: string) => {
+        drawing.save-image-scaled(1, prefix + "-scaled.png", root.origin, 0, 8196, 64, 1.25);
+        drawing.save-image-sized(2, prefix + "-sized.png", root.origin, 0, 8196, 64, 10245, 91);
+    }
+
+    callback mutate() => { root.edited = true; }
+
+    drawing := Canvas {
+        visible: false;
+        canvas-width: 64px; canvas-height: 64px; content-height: 64px;
+        content-width <- root.offset + 16000px;
+        view-x <- root.offset + 99px;
+        commands <- [
+            Canvas2D.rectangle(root.offset, 0px, 8196px, 64px, #d6e6a1),
+            Canvas2D.with-shadow(Canvas2D.clipped-path(
+                Canvas2D.ellipse(root.offset + 3273.5px, 24px, 15px, 12px, #2800ff),
+                Strings.format("M {} 16 l 32 -4 v 30 l -32 -2 Z", root.origin + 3267), false),
+                #cc002299, 21px, 3px, -2px),
+            Canvas2D.stroke-style(Canvas2D.stroke-path(Strings.format("M {} 5 L {} 43",
+                root.offset / 1px + 3274.25, root.offset / 1px + 3277.75), #102943, 0.75px),
+                CanvasLineCap::Round, CanvasLineJoin::Round, 4.0),
+            Canvas2D.with-fill-paint(
+                Canvas2D.rectangle(root.offset + 3260px, 46px, 35px, 10px, #ffffff),
+                Canvas2D.linear-paint(root.offset + 3260px, 46px, root.offset + 3295px, 46px,
+                    @linear-gradient(90deg, #ff0080 0%, #0050ff 100%))),
+            Canvas2D.rectangle(root.offset + 7900px, 5px, 65px, 12px, root.edited ? #00ff00 : #2800ff),
+        ];
+        image-saved(tag, error) => {
+            if error != "" { root.failure = error; }
+            root.saved += 1;
+        }
     }
 }
 
@@ -1640,6 +1715,7 @@ export component CanvasOffscreenPaintProbe inherits Window {
                 root.paints += 1;
                 drawing.set-fill-style(root.paints == 1 ? #ff0000 : #00ff00);
                 drawing.fill-rect(0px, 0px, 4px, 4px);
+                drawing.draw(Canvas2D.text(1px, 6px, "Hi", #224466, 8px));
                 root.sampled = TextureData2D.pixel(drawing.get-image-data(1, 1, 1, 1), 0, 0);
             }
             painted => { root.paint-completions += 1; }
@@ -1880,6 +1956,7 @@ export component CanvasFrameScheduleProbe inherits Window {
     out property <length> region-x: 0px;
     out property <length> region-width: 0px;
     private property <bool> repeat-from-paint: false;
+    private property <bool> animate-from-paint: false;
 
     callback clear-trace() => { root.trace = 0; }
     callback start(tag: int) => {
@@ -1891,8 +1968,9 @@ export component CanvasFrameScheduleProbe inherits Window {
         let handle = drawing.request-animation-frame(8);
         drawing.cancel-animation-frame(handle);
     }
-    callback repeat-paint() => {
+    callback repeat-paint(schedule-next: bool) => {
         root.repeat-from-paint = true;
+        root.animate-from-paint = schedule-next;
         drawing.request-paint-region(1px, 1px, 2px, 2px);
     }
 
@@ -1912,7 +1990,38 @@ export component CanvasFrameScheduleProbe inherits Window {
             if root.repeat-from-paint {
                 root.repeat-from-paint = false;
                 root.mark-next();
+                if root.animate-from-paint { drawing.request-animation-frame(9); }
             }
+        }
+    }
+}
+
+export component CanvasFrameRelayProbe inherits Window {
+    width: 32px; height: 16px;
+    out property <int> trace;
+    private property <bool> started;
+
+    callback queue(include-existing: bool) => {
+        root.started = true;
+        first.request-animation-frame(2);
+        if include-existing { second.request-animation-frame(4); }
+        else { second.request-paint(); }
+    }
+
+    first := Canvas {
+        canvas-width: 8px; canvas-height: 8px;
+        animation-frame(handle, tag, elapsed, delta) => {
+            root.trace = root.trace * 10 + tag;
+            second.request-animation-frame(3);
+        }
+    }
+    second := Canvas {
+        x: 12px; canvas-width: 8px; canvas-height: 8px;
+        animation-frame(handle, tag, elapsed, delta) => {
+            root.trace = root.trace * 10 + tag;
+        }
+        paint-region(region, elapsed, delta) => {
+            if root.started { root.trace = root.trace * 10 + 1; }
         }
     }
 }

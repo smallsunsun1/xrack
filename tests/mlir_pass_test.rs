@@ -59,6 +59,45 @@ fn verified_bytecode_handoff_preserves_optimized_visual_plan_and_locations() {
 }
 
 #[test]
+fn packed_texture_literal_preserves_a_wide_rgba_row() {
+    const WIDTH: usize = 4160;
+    let pixels = ["9, 47, 120, 255"; WIDTH].join(", ");
+    let source = format!(
+        r#"export component WideTexture inherits Window {{
+            out property <texturedata2d> pixels: TextureData2D.rgba8({WIDTH}, 1, [{pixels}]);
+        }}"#,
+    );
+    let optimized = raw(&source, "wide-texture.xr").optimize().unwrap();
+    optimized.verify().unwrap();
+    let component = optimized.operations().next().unwrap();
+    let value = definition(member(component, "xr.property", "pixels"), 0);
+    assert_eq!(value.name(), "xr.literal");
+    let (dimensions, bytes) = value.attribute("value").unwrap().split_once(':').unwrap();
+    assert_eq!(dimensions, "4160x1");
+    assert_eq!(bytes.to_ascii_lowercase(), "092f78ff".repeat(WIDTH));
+    codegen::generate(&optimized).unwrap();
+}
+
+#[test]
+fn invalid_texture_dimensions_do_not_erase_a_runtime_argument() {
+    let source = r#"
+        export component TextureArgument inherits Window {
+            out property <texturedata2d> pixels;
+            private property <int> count;
+            callback next-height() -> int => {
+                root.count += 1;
+                root.count
+            }
+            callback load() => {
+                root.pixels = TextureData2D.rgba8(0, root.next-height(), [0, 0, 0, 255]);
+            }
+        }
+    "#;
+    let optimized = raw(source, "texture-argument.xr").optimize().unwrap();
+    assert!(optimized.to_mlir().contains("texture-rgba8"));
+}
+
+#[test]
 fn compiled_rotation_tracks_fold_metadata_and_reject_malformed_keys() {
     let source = r#"
         module {

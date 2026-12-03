@@ -939,11 +939,11 @@ clicked => {
 
 Canvas 首次进入绘制帧时会为有效视口调用绘制回调，视口尺寸变化也会触发。显式固定视口宽高时，改变可见 Canvas 控件的布局尺寸仍会请求重绘当前视口。移动视口会处理已经登记的脏区域，只有偏移变化时会沿用画布里已有的绘制内容。`request-paint()` 将当前视口加入待重绘区域。`request-paint-region(x, y, width, height)` 在内容坐标中登记区域，交付前的请求合并成一个包围矩形。普通 Canvas 的回调接收按 Qt 规则取整后的矩形，包括超出视口的部分。零尺寸 Canvas 也能交付显式请求。绘制帧先调用 `paint-region(region, elapsed-seconds, delta-seconds)`，再调用 `paint(elapsed-seconds, delta-seconds)`。`cancel-paint()` 清掉待处理的显式请求。Canvas 或其祖先隐藏时，初次绘制和显式重绘请求仍能更新画布内容，可在回调中同步读取结果。开启 `animating` 可以每帧更新可见区域，显式请求的脏区域也会合并处理。隐藏期间暂停连续重绘。动画可用 `replace` 或更新既有命令来维持固定的命令数量。
 
-用 `tile-width` 和 `tile-height` 分别设置瓦片的逻辑宽高。任意一轴省略或设为 0 时，该轴取 `tile-size` 的值，两个方向都至少为 1px 时启用瓦片。指定内容尺寸的瓦片 Canvas 在交付时按当前视口裁剪区域，再对齐到内容坐标中的整块瓦片。边缘瓦片可能延伸到视口之外，完全越界会交付空矩形。屏幕输出始终按可见视口裁剪。 虚拟 Canvas 在 `paint-region` 或 `paint` 中追加的绘制命令只更新命中的瓦片和本次进入视口的新瓦片。即使一条命令跨过瓦片边界，其他瓦片仍保留原内容。瓦片完全滚出时，画布释放绘制回调写入该瓦片的内容。滚回时，这些内容等到下一次绘制才会重新出现。未显式指定瓦片时，绘制按视口尺寸划分瓦片。绘制回调中变更视口或瓦片大小时，本次绘制仍使用回调开始时的瓦片范围。回调里请求的下一次重绘会使用更新后的视口和瓦片设置。直接设置 `commands` 或调用 `replace()` 仍用于替换整张画布的命令列表。
+用 `tile-width` 和 `tile-height` 分别设置瓦片的逻辑宽高。任意一轴省略或设为 0 时，该轴取 `tile-size` 的值，两个方向都至少为 1px 时启用瓦片。指定内容尺寸的瓦片 Canvas 在交付时按当前视口裁剪区域，再对齐到内容坐标中的整块瓦片。瓦片和视口保留小数边界，即使只与瓦片相交一小部分，也会交付整块瓦片。边缘瓦片可能延伸到视口之外，完全越界会交付空矩形。屏幕输出始终按可见视口裁剪。 虚拟 Canvas 在 `paint-region` 或 `paint` 中追加的绘制命令只更新命中的瓦片和本次进入视口的新瓦片。即使一条命令跨过瓦片边界，其他瓦片仍保留原内容。瓦片完全滚出时，画布释放绘制回调写入该瓦片的内容。缩小画布内容尺寸也会裁掉超出新边界的瓦片写入。这些区域重新进入有效范围后，等到下一次绘制才会有新的瓦片内容。未显式指定瓦片时，绘制按视口尺寸划分瓦片。绘制回调中变更视口或瓦片大小时，本次绘制仍使用回调开始时的瓦片范围。回调里请求的下一次重绘会使用更新后的视口和瓦片设置。直接设置 `commands` 或调用 `replace()` 仍用于替换整张画布的命令列表。
 
 `request-animation-frame(tag)` 返回进程内唯一的句柄，动画回调通过 `animation-frame(handle, tag, elapsed-seconds, delta-seconds)` 交付。隐藏期间保留待执行的请求。`cancel-animation-frame(handle)` 可以取消当前 Canvas 队列中的回调。已经进入当前批次的回调按原顺序执行。只读的 `animation-timestamp-millis` 是当前批次开始时距 Unix 纪元的毫秒数。同批次的回调读到相同时间戳，首次交付前值为 0。
 
-动画回调优先于同一批次的绘制回调，待重绘区域会保留到 Canvas 再次获得调度。新的重绘请求会合并已有区域。动画回调内部请求重绘时，框架可以在当前窗口提交前继续处理这次绘制。仅登记下一个动画回调时，会安排后续帧。命令变化、实时纹理源更新和显式重绘的画面提交后都会触发 `painted()`。 隐藏 Canvas 的绘制回调提交的内容在离屏 GPU 栅格化完成后也会触发 `painted()`，不参与窗口合成。
+动画回调优先于同一批次的绘制回调，待重绘区域会保留到 Canvas 再次获得调度。新的重绘请求会合并已有区域。动画回调内部请求重绘时，框架可以在当前窗口提交前继续处理这次绘制。绘制或动画回调中新登记的动画回调在后续帧执行，跨 Canvas 登记也遵循这一规则。命令变化、实时纹理源更新和显式重绘的画面提交后都会触发 `painted()`。视口因缩放倍率、圆角或继承的字体设置重新绘制时，也会在提交后触发通知。 隐藏 Canvas 的绘制回调提交的内容在离屏 GPU 栅格化完成后也会触发 `painted()`，不参与窗口合成。等待期间如果设备缩放倍率或文字设置变化，通知会等到按当前设置完成离屏绘制后再交付。
 
 #### 持续绘图样式
 
@@ -1834,6 +1834,8 @@ GPU 时间异步补入同一快照，使用 `gpu-supported`、`gpu-valid`、`gpu
 
 `view.screen-ray(point: point2d) -> viewray3d` 根据主视口相机生成世界射线。`view.input-ray(point: point2d)` 沿用 `input-capture` 的相机和裁剪区域，适合在带具名捕获的画面中处理输入。参数是相对于视口左上角的逻辑像素。结果提供 `origin`、单位向量 `direction`、`near-distance`、`far-distance` 和 `valid`。裁剪距离从射线原点起算，支持无限远裁剪面。画面外或被视口裁剪的点返回无效射线。
 
+`view.world-units-per-pixel(world: point3d) -> float` 返回该世界点所在投影平面上一个水平逻辑像素对应的世界距离。`view.input-world-units-per-pixel(world)` 使用 `input-capture` 的相机和有效视口尺寸。两者沿用固定像素尺寸 `Item2D` 的相机计算，在相机或深度无效时返回 0。结果可以用于保持 3D 手柄、标记或线段的显示尺度。
+
 `Scene3D.plane-hit(ray, plane-point, normal) -> hit3d` 计算射线与世界平面的交点。平行射线、零法向量和超出相机裁剪深度的交点返回无效命中。有效结果包含 `position`、单位法向量和 `distance`，对象 ID 为空，行号为 `-1`。它可以在没有网格的区域上拾取地面，也可以作为拖拽平面。 [地面拖拽示例](../examples/puzzle3d/plane_drag.xr)
 
 `Vector3D.dot(a, b) -> float` 计算点积，`Vector3D.cross(a, b) -> vector3d` 计算叉积。用 `Vector3D.normalized(v)` 获取单位方向。零向量或包含非有限分量的向量归一化后返回零向量。
@@ -1856,6 +1858,72 @@ GPU 时间异步补入同一快照，使用 `gpu-supported`、`gpu-valid`、`gpu
 组件在按下时记录抓取点和世界平面，因此对象保持抓取偏移。吸附将相对位移沿平面内的两条垂直网格轴取整。显式的轴提示会先投影到平面上，与法向平行时自动选择备用轴。
 
 `drag-started(position)` 提供初始位置，`drag-moved(position, delta)` 提供变化的位置和相对初始位置的位移。释放时调用 `drag-ended(position)`，由应用决定是否提交。指针取消或调用 `cancel-drag()` 时，`drag-canceled(original)` 提供初始位置。如果应用已把中间位置写到自己的模型，可用该位置恢复。 [组件源码](../crates/xrack/ui/drag3d.xr) · [地面拖拽示例](../examples/puzzle3d/plane_drag.xr)
+
+### AxisDrag3D
+
+从同一个 `drag3d.xr` 导入 `AxisDrag3D`。组件沿 `axis: vector3d` 指定的世界方向移动对象，默认方向为 +X。它在开始时保存对象位置、轴和步长，根据按下时的视线选择经过对象的拖拽平面。对象保持相对于抓取点的偏移。
+
+`min-offset` 和 `max-offset` 是相对于本次按下位置、沿单位轴的有符号距离。下限取非正值，上限取非负值，默认两边都足够覆盖通常的场景范围。设为 `0` 可以禁止该方向的移动。`grid-step` 先吸附沿轴的位移，再应用上下限，因此可以精确停在行程终点。零轴、无效射线或接近沿轴观察时跳过该次采样。
+
+`ray-at`、`position`、`dragging` 和拖拽回调与 `PlaneDrag3D` 相同。把模型位置绑定到 `position` 可以预览移动，再在 `drag-ended` 中更新业务模型。在示例中点击 **Plane**，可依次切到 X、Y 和 XY 斜轴，也可以切换镜头、捕获相机和吸附开关。 [示例](../examples/puzzle3d/plane_drag.xr)
+
+### RotationDrag3D
+
+从 `drag3d.xr` 导入 `RotationDrag3D`，覆盖到视口上，并把 `ray-at(point)` 接到 `view.input-ray(point)`。用 `pivot: point3d` 和 `axis: vector3d` 确定世界坐标中的旋转平面。用 `target-orientation: quaternion3d` 提供当前姿态，绑定模型的朝向到组件输出的 `orientation` 来预览。
+
+`angular-step: float` 用度设置吸附间隔，默认 `0` 表示连续旋转。手势按右手方向累计相邻采样的角度，因此 `delta-degrees` 可以超过一整圈。按下时会固定旋转轴、枢轴、吸附间隔和初始姿态。`minimum-radius` 默认是 0.08 世界单位，避免中心附近的方向受细小指针移动影响。指针进入这一区域、离开有效视口或遇到接近平行的射线时，会保留当前角度。重新获得有效采样后从新方向继续累计。
+
+`drag-moved(orientation, degrees)` 报告吸附后的姿态和本次拖动的总角度。`drag-ended(orientation, degrees)` 可用于保存姿态，`drag-canceled(original)` 提供按下时的姿态。释放或取消后，`orientation` 回到应用提供的 `target-orientation`，`delta-degrees` 回到 0。 [旋转拖拽示例](../examples/puzzle3d/rotation_drag.xr)
+
+### ScaleDrag3D
+
+从 `drag3d.xr` 导入 `ScaleDrag3D` 和 `ScaleDragMode3D`。将 `ray-at(point)` 接到 `view.input-ray(point)`，将模型当前尺寸和朝向分别绑定到 `target-scale: vector3d` 和 `target-orientation: quaternion3d`。用世界坐标中的 `pivot` 指定缩放中心。
+
+`mode` 默认是 `Uniform`，按拖拽平面上到枢轴的距离比例同时改变三个轴。`X`、`Y` 和 `Z` 选择模型的一个局部轴，再用 `target-orientation` 确定该轴在世界空间中的方向。单轴模式保留另外两个分量。倍率始终为正，已有的镜像轴保持原来的符号。
+
+`factor-step` 指定以倍率 1 为基准的吸附间隔，默认 0 表示连续变化。`min-factor` 和 `max-factor` 默认是 0.1 和 10，按下时会将范围调整到包含 1。吸附后再应用上下限。`minimum-distance` 默认 0.05 世界单位，用于跳过离枢轴太近的起点。沿选择轴观察时无法稳定计算位移，组件会跳过该采样。
+
+将模型 `scale` 绑定到输出的 `scale-value` 即可预览，`factor` 提供当前手势倍率。用 `drag-ended(scale, factor)` 保存尺寸，或用 `drag-canceled(original)` 处理取消。释放或取消后，`scale-value` 回到 `target-scale`，`factor` 回到 1。 [缩放拖拽示例](../examples/puzzle3d/scale_drag.xr)
+
+### TransformGizmo3D
+
+从 `transform_gizmo3d.xr` 导入 `TransformGizmo3D`、`TransformGizmoMode3D` 和 `GizmoPose3D`。将组件的 `scene` 接到视口的 `model`，或用 `Scene3D.combine` 加入应用已有的模型。让组件覆盖同一个视口区域，并分别把只读的 `hit-at(point)` 和 `ray-at(point)` 接到 `view.hit(point)` 和 `view.input-ray(point)`。拾取按实际几何和场景遮挡选择手柄。点在手柄之外时，视口下层的选择或相机控件仍可接收输入。同一视口使用多个手柄组件时，为每个组件设置不同的 `id-prefix`。
+
+| 模式 | 点选方式 |
+| --- | --- |
+| `Translate` | 拖动箭头或轴线沿该轴平移 |
+| `Rotate` | 拖动圆环绕该轴旋转 |
+| `Scale` | 拖动一个轴端方块缩放该局部轴，拖动斜向的浅色方块等比缩放 |
+
+通过 `target` 传入包含 `position`、`orientation` 和 `scale` 的 `GizmoPose3D`，将模型属性绑定到实时的 `pose`。在 `drag-ended(pose)` 中保存姿态。`drag-canceled(original)` 提供原姿态。`local-axes` 切换平移和旋转的坐标系，缩放使用模型局部轴。模式和坐标系以按下时为准。`size` 以世界单位指定手柄大小。用 `translation-step`、`angular-step` 和 `scale-step` 启用吸附，三个默认值都为 0。 [变换手柄示例](../examples/puzzle3d/gizmo3d.xr)
+
+需要固定显示尺度时，设置 `screen-size: 64px`，并绑定 `units-per-pixel <- view.input-world-units-per-pixel(gizmo.pose.position)`。手柄几何会根据当前镜头将 64 个逻辑像素换算成世界尺度，轴仍按视角自然缩短。换算值变化后，组件在后续帧更新模型，拾取使用同一份缩放后的几何。换算值无效时会隐藏手柄。`screen-size` 默认是 `0px`，使用原有的世界单位 `size`。示例中的 **World size** 和 **Near camera** 可切换两种尺寸策略并对比远近镜头。
+
+### GroupTransformGizmo3D
+
+从 `transform_gizmo3d.xr` 导入 `GroupTransformGizmo3D` 和 `GizmoGroupMember3D`。将选中对象的稳定节点引用和世界位姿放进 `members`，并用 `pivot: point3d` 指定共同枢轴。手柄与 `TransformGizmo3D` 一样使用 `scene`、`hit-at` 和 `ray-at` 接入视口。组级缩放使用等比手柄，保留每个对象原有的尺寸比例和镜像方向。
+
+按下时组件会快照成员和组位姿。拖动时可读取 `preview-members` 和 `preview-pivot`，或在 `drag-moved(members, pivot)` 中更新应用的场景。通过 `drag-ended(members, pivot, orientation)` 保存结果，用 `drag-canceled(original)` 恢复原始成员。将每个结果的 `reference` 解析到当前模型后再更新行，模型重排后仍会更新原来的对象。示例将该组件与 `SceneSelection3D` 组合，并以所选对象枢轴的平均位置作为组枢轴。 [组变换示例](../examples/puzzle3d/group_gizmo3d.xr)
+
+### TransformHistory3D
+
+从 `transform_gizmo3d.xr` 导入 `TransformHistory3D` 和 `GizmoEditState3D`。每次有效的变换提交调用 `record-edit(before, after)`，传入编辑前后的成员、枢轴和朝向。组件会保存成员快照，并按稳定节点引用比较位姿，所以只重排成员或点按后原地松手不会产生一条新编辑。
+
+通过 `can-undo` 和 `can-redo` 绑定操作状态，调用 `undo()`、`redo()` 或 `clear()`。实现 `apply(state) -> bool`，把快照中的引用解析到当前模型，再写回有效节点。返回 `true` 后历史游标推进，返回 `false` 时保留当前游标。撤销后记录新编辑会丢弃旧的重做分支。`limit` 默认为 64，记录时裁掉超出的最早编辑，设为 0 会在下一次记录时清空历史。
+
+组变换示例接上了按钮、`Primary+Z` 撤销、`Primary+Shift+Z` 或 `Primary+Y` 重做。回放时会恢复涉及的选择和组枢轴。 [示例](../examples/puzzle3d/group_gizmo3d.xr)
+
+### SceneSelection3D
+
+从 `drag3d.xr` 导入 `SceneSelection3D` 和 `SelectionOperation3D`。将它覆盖在视口区域，分别把 `pick-at(point)` 和 `pick-in(start, end)` 接到 `view.pick-node(point)` 和 `view.pick-nodes-in-rect(start, end)`。前者选中最近的节点，后者选中所有与框相交的可拾取节点，包括被其他几何挡住的节点。两者返回稳定节点引用，模型重排后可以用 `Scene3D.resolve-node` 查询它们的当前行号。
+
+将应用保存的 `[string]` 列表绑定到 `selection`，可通过 `preview-selection` 预览框中的命中结果。松手后在 `selection-committed(nodes)` 中保存列表，取消时会恢复应用原有的选择。拖动超过 `drag-threshold` 后显示选框，默认阈值为 5 个逻辑像素。`marquee-fill` 和 `marquee-border` 可自定义选框样式。
+
+`accept-node(reference) -> bool` 可以过滤本次拾取的结果，例如只接收应用数据模型中的节点。默认接受所有有效引用。与 3D 手柄同用时，可以用这个回调排除手柄自身的几何。
+
+把视口的 `selected-nodes` 绑定到 `preview-selection`，即可同时高亮多个节点。渲染器按当前场景快照解析引用，无名节点也可以高亮。已删除或存在歧义的引用会被忽略。
+
+`operation` 默认为 `Replace`。另外可选 `Add`、`Toggle` 和 `Subtract`，分别追加、反选和减选。操作在按下时确定。默认支持 Shift 追加、Ctrl 或 Command 反选、Alt 或 Option 减选。按键优先级依次为减选、反选、追加。关闭 `use-modifiers` 时，应用只使用显式指定的 `operation`。 [3D 选择示例](../examples/puzzle3d/scene_selection.xr)
 
 `view.point-visible(world: point3d, bias: float) -> bool` 可用于控制 2D 标注的显示。查询使用主视口当前的相机、裁剪矩形、剖切面、图层和 `render-models`。视口外、被裁剪或被不透明几何挡住的点返回 `false`。设为 `pickable: false` 的墙面仍会遮挡，透明混合和透射材质按可透视处理。以世界单位传入非负的 `bias`，可忽略贴近标记的少量深度差。查询使用场景几何的 CPU 相交测试，GPU 自定义着色、面板和后处理的像素结果有独立的绘制规则。 [标注示例](../examples/puzzle3d/scene_point_visibility.xr)
 
@@ -2534,6 +2602,7 @@ map := SceneMinimap3D {
 | `ground-height` | `float` | `0`，地图交互对应平面的世界 Y 坐标 |
 | `scene-background` | `color` | `#172638`，视口背景 |
 | `selected-object` | `string` | 空字符串，绑定要高亮的对象 ID |
+| `selected-nodes` | `[string]` | 空列表，绑定要同时高亮的稳定节点引用。可与 `selected-object` 一起使用 |
 | `interactive` | `bool` | `true`，启用地图点击 |
 
 `map-clicked(position: point3d, hit: hit3d)` 同时提供地图平面坐标和实际射线命中。点击空白时仍有平面坐标，`hit.valid` 为 false。也可以调用 `ground-at(point: point2d)`、`hit-at(point: point2d)` 和 `project(position: point3d)` 做导航和标记叠层。视口坐标相对于组件左上角，单位为逻辑像素。
@@ -2573,6 +2642,8 @@ VS Code 可补全同一记录列表里的目标 ID，并跳到声明。选择 `L
 #### 稳定节点引用和场景子树
 
 `view.pick-node(point)` 在当前视口快照中拾取一个节点并返回不透明的字符串引用。`Scene3D.node-reference(scene, row)` 从同一快照的行号取得引用。使用 `Scene3D.resolve-node(new-scene, reference)` 在下一份快照中获取当前行号，可以继续传给 `Scene3D.instance` 或视口的按行拾取。`Scene3D.map-position`、`Scene3D.map-direction` 和 `Scene3D.attach` 也接受指向具名节点的引用。存储模型的插入、排序和坐标修改会保留行身份。目标被删除或在组合中有歧义时返回 `-1`。无稳定源行的临时场景返回空引用。
+
+`view.pick-nodes-in-rect(start: point2d, end: point2d) -> [string]` 将矩形命中的行从同一视口快照转换为稳定节点引用。结果沿用 `view.pick-in-rect` 的顺序，无稳定引用的行会被跳过。
 
 ```xr
 property <scenemodel3d> door <- Scene3D.fragment(root.door-rows);

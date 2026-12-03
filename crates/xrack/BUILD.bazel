@@ -10,6 +10,7 @@ exports_files(
         "ui/drag3d.xr",
         "ui/minimap3d.xr",
         "ui/pdf.xr",
+        "ui/transform_gizmo3d.xr",
     ],
     visibility = ["//visibility:public"],
 )

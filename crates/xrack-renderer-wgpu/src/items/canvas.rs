@@ -230,19 +230,24 @@ fn canvas_contains_text(node: &Node) -> bool {
     node.boolean("__canvas-text", false) || node.children.iter().any(canvas_contains_text)
 }
 
+fn canvas_drawing_has_text(node: &Node) -> bool {
+    xrack_runtime::canvas_drawing_start(node)
+        .is_some_and(|start| node.children[start..].iter().any(canvas_contains_text))
+}
+
 fn canvas_viewport_outside(node: &Node) -> bool {
-    let Some(width) = node.length("canvas-content-w") else {
+    let [w, h] = xrack_runtime::canvas_logical_viewport_size(node);
+    let Some(width) = xrack_runtime::canvas_logical_length(node, "canvas-content-w") else {
         return false;
     };
-    let Some(height) = node.length("canvas-content-h") else {
+    let Some(height) = xrack_runtime::canvas_logical_length(node, "canvas-content-h") else {
         return false;
     };
-    let [w, h] = xrack_runtime::canvas_viewport_size(node);
     if w <= 0.0 || h <= 0.0 || (w == width && h == height) {
         return false;
     }
-    let x = node.length("canvas-offset-x").unwrap_or_default();
-    let y = node.length("canvas-offset-y").unwrap_or_default();
+    let [x, y] = ["canvas-offset-x", "canvas-offset-y"]
+        .map(|name| xrack_runtime::canvas_logical_length(node, name).unwrap_or_default());
     x >= width || y >= height || x + w <= 0.0 || y + h <= 0.0
 }
 
@@ -276,6 +281,8 @@ pub(crate) struct CanvasReadback {
 pub(crate) struct HiddenCanvasPaint {
     owner: xrack_runtime::MountedItem,
     drawing: SharedNodeIdentity,
+    scale: f32,
+    typography: Option<(CanvasFonts, LayoutDirection)>,
     textures: Vec<Option<(u64, u64)>>,
     finished: Arc<AtomicBool>,
 }
@@ -514,9 +521,9 @@ fn synchronous_canvas_export(
         // Canvas the crop origin is canvasWindow.topLeft(), including when
         // that origin causes part of the crop to fall outside the buffer.
         let [x, y] = ["canvas-offset-x", "canvas-offset-y"]
-            .map(|name| drawing.length(name).unwrap_or_default());
-        let [width, height] = xrack_runtime::canvas_viewport_size(drawing);
-        let to_device = |value: f32| (value * scale).round() as i32;
+            .map(|name| xrack_runtime::canvas_logical_length(drawing, name).unwrap_or_default());
+        let [width, height] = xrack_runtime::canvas_viewport_size(drawing).map(f64::from);
+        let to_device = |value: f64| (value * f64::from(scale)).round() as i32;
         let origin = [to_device(x), to_device(y)];
         let size = std::array::from_fn(|axis| {
             let end = [x + width, y + height][axis];
@@ -1303,28 +1310,6 @@ impl Renderer {
         canvas.properties.remove("canvas-viewport-h");
         canvas.properties.insert("visible", true.into());
         canvas.properties.insert("texture-only", false.into());
-        if content_coordinates {
-            canvas.properties.remove("canvas-view-w");
-            canvas.properties.remove("canvas-view-h");
-            for (property, extent) in [
-                ("width", "canvas-content-w"),
-                ("height", "canvas-content-h"),
-            ] {
-                if let Some(size) = canvas.length(extent) {
-                    canvas
-                        .properties
-                        .insert(property, Length(f64::from(size)).into());
-                }
-            }
-            if let Some(content) = canvas
-                .children
-                .iter_mut()
-                .find(|child| child.boolean("__canvas-content", false))
-            {
-                content.properties.insert("x", Length(0.0).into());
-                content.properties.insert("y", Length(0.0).into());
-            }
-        }
         let full = region.output_size();
         let scale = match resolution {
             CanvasResolution::Scale(scale) | CanvasResolution::DevicePixels(scale) => scale,
@@ -1371,23 +1356,61 @@ impl Renderer {
             inherit_canvas_fonts(scene, &mut window);
         }
         let exact = matches!(resolution, CanvasResolution::Exact(_));
+        let crop = origin.map(|axis| f64::from(axis) / divisor);
+        let device_scale = if exact {
+            [
+                f64::from(full[0]) / f64::from(size[0]),
+                f64::from(full[1]) / f64::from(size[1]),
+            ]
+        } else {
+            [f64::from(scale); 2]
+        };
+        let tile_crop = [
+            crop[0] + offset[0] / device_scale[0],
+            crop[1] + offset[1] / device_scale[1],
+        ];
+        let mut base = [0.0; 2];
+        if content_coordinates {
+            canvas.properties.insert("__canvas-layout", true.into());
+            canvas.properties.remove("canvas-view-w");
+            canvas.properties.remove("canvas-view-h");
+            if let Some((origin, extent)) =
+                xrack_runtime::rebase_canvas_content(&mut canvas, tile_crop)
+            {
+                base = origin;
+                for (name, length) in [("width", extent[0]), ("height", extent[1])] {
+                    canvas.properties.insert(name, Length(length).into());
+                }
+            } else {
+                for (property, extent) in [
+                    ("width", "canvas-content-w"),
+                    ("height", "canvas-content-h"),
+                ] {
+                    if let Some(size) = xrack_runtime::canvas_logical_length(&canvas, extent) {
+                        canvas.properties.insert(property, Length(size).into());
+                    }
+                }
+                if let Some(content) = canvas
+                    .children
+                    .iter_mut()
+                    .find(|child| child.boolean("__canvas-content", false))
+                {
+                    content.properties.insert("x", Length(0.0).into());
+                    content.properties.insert("y", Length(0.0).into());
+                }
+            }
+        }
         let mut text_origin = [0.0; 2];
         for (axis, name) in ["x", "y"].into_iter().enumerate() {
-            let crop = f64::from(origin[axis]) / divisor;
-            let device_scale = if exact {
-                f64::from(full[axis]) / f64::from(size[axis])
-            } else {
-                f64::from(scale)
-            };
-            let shift = if exact {
-                0.0
-            } else {
-                offset[axis] / device_scale
-            };
             // Keep integer crops on the full image's glyph grid. A
             // fractional crop still changes the sampled pixel phase.
-            text_origin[axis] = ((crop * device_scale).round() + offset[axis]) as f32;
-            canvas.properties.insert(name, Length(-crop - shift).into());
+            let base_pixels = (base[axis] * device_scale[axis]).round();
+            text_origin[axis] =
+                ((crop[axis] * device_scale[axis]).round() - base_pixels + offset[axis]) as f32;
+            let position = if exact { crop[axis] } else { tile_crop[axis] };
+            canvas
+                .properties
+                .insert(name, Length(-(position - base[axis])).into());
         }
         if exact {
             let mut scaled = Node::new(ItemKind::Rectangle, None);
@@ -1667,7 +1690,11 @@ impl Renderer {
                         .children
                         .iter()
                         .any(|child| waiting.iter().any(|pending| pending.matches(child)))
-                    && canvas.take_painted(node, self.canvas_texture_stamps(node))
+                    && canvas.take_painted(
+                        node,
+                        self.canvas_texture_stamps(node),
+                        Some(self.canvas_presentation(node, layout)),
+                    )
             } else {
                 match self.poll_hidden_canvas_paint(scene, node, canvas, poll_error) {
                     Ok(Poll::Ready(painted)) => painted,
@@ -2017,6 +2044,22 @@ impl Renderer {
         }))
     }
 
+    fn canvas_presentation(
+        &self,
+        node: &Node,
+        layout: &LayoutNode,
+    ) -> xrack_runtime::CanvasPresentation {
+        xrack_runtime::CanvasPresentation {
+            scale: self.canvas_frame_scale,
+            text: canvas_drawing_has_text(node).then(|| {
+                (
+                    self.text.canvas_typography(),
+                    layout.layout_direction_override().unwrap_or_default(),
+                )
+            }),
+        }
+    }
+
     fn canvas_texture_stamps(&self, node: &Node) -> Vec<Option<(u64, u64)>> {
         let mut names = BTreeSet::new();
         if let Some(start) = xrack_runtime::canvas_drawing_start(node) {
@@ -2054,10 +2097,24 @@ impl Renderer {
         {
             return Ok(Poll::Pending);
         }
+        let scale = self.canvas_frame_scale;
+        let typography = canvas_drawing_has_text(node).then(|| {
+            self.text.set_window(scene);
+            (
+                self.text.canvas_fonts(),
+                canvas_capture_direction(scene, node),
+            )
+        });
         if let Some(pending) = self.hidden_canvas_paints.remove(&id)
             && pending.drawing.matches(node)
+            && pending.scale == scale
+            && pending.typography == typography
         {
-            return Ok(Poll::Ready(canvas.take_painted(node, pending.textures)));
+            return Ok(Poll::Ready(canvas.take_painted(
+                node,
+                pending.textures,
+                None,
+            )));
         }
         if self
             .hidden_canvas_paints
@@ -2076,7 +2133,7 @@ impl Renderer {
         let region = CanvasSnapshotRegion {
             origin: [0, 0],
             size,
-            resolution: CanvasResolution::Scale(self.canvas_frame_scale),
+            resolution: CanvasResolution::Scale(scale),
             content_coordinates: false,
             tile: None,
         };
@@ -2121,6 +2178,8 @@ impl Renderer {
             HiddenCanvasPaint {
                 owner: owner.clone(),
                 drawing: node.snapshot_identity(),
+                scale,
+                typography,
                 textures: self.canvas_texture_stamps(node),
                 finished,
             },
@@ -2366,16 +2425,20 @@ impl Renderer {
         frame: PaintFrame<'_>,
         in_layout: bool,
     ) -> Result<(), String> {
-        let blend = node.int("__canvas-blend").unwrap_or_default();
+        let pixel_replacement = node.properties.contains_key("__canvas-pixels");
+        let blend = if pixel_replacement {
+            10
+        } else {
+            node.int("__canvas-blend").unwrap_or_default()
+        };
         let shadow = node.color("__canvas-shadow-color");
         let shadow_reach =
             shadow.and_then(|_| CanvasShadowReach::for_node(node, self.canvas.transform()));
         let shadow = shadow_reach.and(shadow);
         let sharp_shadow = shadow_reach.is_some_and(|reach| reach.blur == 0.0);
         let sharp_source_over = blend <= 1 && sharp_shadow;
-        let viewport_blend = blend <= 11
-            && !node.properties.contains_key("__canvas-pixels")
-            && self.canvas_source_touches_fractional_edge(node, layout);
+        let viewport_blend =
+            blend <= 11 && self.canvas_source_touches_fractional_edge(node, layout);
         if ((2..23).contains(&blend)
             || blend <= 1
                 && (viewport_blend || node.properties.contains_key("__canvas-paint-alpha")))
@@ -2469,9 +2532,11 @@ impl Renderer {
             .unwrap_or(1.0)
             .clamp(0.0, 1.0);
         if self.canvas_composite_target.as_ref().is_some_and(|target| {
-            composite::needs_target(node)
-                || target.has_fractional_viewport() && composite::blend_cuts_destination(blend)
-                || viewport_blend
+            viewport_blend
+                || !pixel_replacement
+                    && (composite::needs_target(node)
+                        || target.has_fractional_viewport()
+                            && composite::blend_cuts_destination(blend))
         }) {
             return self.paint_group(content, 1.0, |renderer| {
                 renderer.paint_canvas_local_composite(
@@ -2765,12 +2830,8 @@ impl Renderer {
                 frame.scale * layout.world_transform().max_scale(),
             ));
         }
-        if let Some(Value::TextureData2D(data)) = node.properties.get("__canvas-pixels")
-            && let Some(pixels) = data.pixel_image()
-        {
-            let source = ["__canvas-pixels-x", "__canvas-pixels-y"]
-                .map(|name| node.int(name).unwrap_or_default() as u32);
-            return Some(self.replace_canvas_pixels(pixels, source, bounds, content));
+        if let Some((pixels, source)) = canvas_pixel_source(node) {
+            return Some(self.replace_canvas_pixels(pixels, source, bounds, content, false));
         }
         if node.boolean("__canvas-text", false) {
             return Some(self.paint_canvas_text(node, layout, content));
@@ -3273,6 +3334,7 @@ impl Renderer {
         source: [u32; 2],
         bounds: Rect,
         visible: Rect,
+        extend_edge_texels: bool,
     ) -> Result<(), String> {
         let area = bounds.intersect(visible);
         if area.width <= 0.0 || area.height <= 0.0 {
@@ -3287,19 +3349,27 @@ impl Renderer {
             ((area.x - bounds.x) + area.width).ceil() as u32,
             ((area.y - bounds.y) + area.height).ceil() as u32,
         ];
-        let size = [
-            end[0]
-                .min(width.saturating_sub(source[0]))
-                .saturating_sub(start[0]),
-            end[1]
-                .min(height.saturating_sub(source[1]))
-                .saturating_sub(start[1]),
+        let available = [
+            width.saturating_sub(source[0]).min(bounds.width as u32),
+            height.saturating_sub(source[1]).min(bounds.height as u32),
         ];
-        let side = self
-            .device
-            .limits()
-            .max_texture_dimension_2d
-            .min(PIXEL_READ_TILE_SIDE);
+        let size = [
+            end[0].min(available[0]).saturating_sub(start[0]),
+            end[1].min(available[1]).saturating_sub(start[1]),
+        ];
+        let limit = self.device.limits().max_texture_dimension_2d;
+        let side = limit.min(PIXEL_READ_TILE_SIDE);
+        let split = size.into_iter().any(|edge| edge > side);
+        let padding = u32::from(split && limit > 2);
+        let side = limit.saturating_sub(2 * padding).min(side);
+        // The separate coverage mask will trim this extension. Sampling
+        // beyond just the outside edges keeps their texels available even
+        // where the device pixel's center is outside the replaced rectangle.
+        let footprint = if extend_edge_texels {
+            crate::image::canvas_source_bounds(&self.canvas, Rect::new(0.0, 0.0, 2.0, 2.0))
+        } else {
+            Rect::default()
+        };
         self.canvas
             .global_composite_operation(CompositeOperation::Copy);
         for CanvasSnapshotTile {
@@ -3309,11 +3379,15 @@ impl Renderer {
         {
             let x = start[0] + x;
             let y = start[1] + y;
+            // A pixel center can land exactly on a tile edge after a
+            // reflection. Let either tile sample both neighbors there.
+            let upload_x = x.saturating_sub(padding);
+            let upload_y = y.saturating_sub(padding);
             let region = ImageRegion {
-                x: source[0] + x,
-                y: source[1] + y,
-                width,
-                height,
+                x: source[0] + upload_x,
+                y: source[1] + upload_y,
+                width: (x + width + padding).min(available[0]) - upload_x,
+                height: (y + height + padding).min(available[1]) - upload_y,
             };
             let image = self.images.canvas_bitmap_texture(
                 &mut self.canvas,
@@ -3321,11 +3395,36 @@ impl Renderer {
                 region,
                 ImageFlags::NEAREST,
             )?;
+            let left = if x == 0 { footprint.width } else { 0.0 };
+            let top = if y == 0 { footprint.height } else { 0.0 };
+            let right = if x + width == available[0] {
+                footprint.width
+            } else {
+                0.0
+            };
+            let bottom = if y + height == available[1] {
+                footprint.height
+            } else {
+                0.0
+            };
             let [x, y] = [bounds.x + x as f32, bounds.y + y as f32];
-            let paint = Paint::image(image, x, y, width as f32, height as f32, 0.0, 1.0)
-                .with_anti_alias(false);
+            let paint = Paint::image(
+                image,
+                bounds.x + upload_x as f32,
+                bounds.y + upload_y as f32,
+                region.width as f32,
+                region.height as f32,
+                0.0,
+                1.0,
+            )
+            .with_anti_alias(false);
             let mut path = Path::new();
-            path.rect(x, y, width as f32, height as f32);
+            path.rect(
+                x - left,
+                y - top,
+                width as f32 + left + right,
+                height as f32 + top + bottom,
+            );
             self.canvas.fill_path(&path, &paint);
         }
         Ok(())
@@ -4794,6 +4893,15 @@ fn clip_canvas_without_antialiasing(
         canvas.set_transform(&transform);
     }
     Ok(nonempty)
+}
+
+fn canvas_pixel_source(node: &Node) -> Option<(Arc<xrack_runtime::scene3d::MeshImage>, [u32; 2])> {
+    let Value::TextureData2D(data) = node.properties.get("__canvas-pixels")? else {
+        return None;
+    };
+    let source = ["__canvas-pixels-x", "__canvas-pixels-y"]
+        .map(|name| node.int(name).unwrap_or_default() as u32);
+    Some((data.pixel_image()?, source))
 }
 
 // Keep the command's geometry and layout, replacing only its source paint.

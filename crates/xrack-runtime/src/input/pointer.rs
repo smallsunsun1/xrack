@@ -153,6 +153,32 @@ impl ListModel for TouchPoints {
     }
 }
 
+/// A read-only hit shape supplied by a rendered TouchArea.
+#[derive(Clone)]
+pub struct PointerHitTest(Rc<dyn Fn(crate::Point2D) -> bool>);
+
+impl PointerHitTest {
+    pub fn new(test: impl Fn(crate::Point2D) -> bool + 'static) -> Self {
+        Self(Rc::new(test))
+    }
+
+    pub(crate) fn accepts(&self, point: crate::Point2D) -> bool {
+        (self.0)(point)
+    }
+}
+
+impl fmt::Debug for PointerHitTest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PointerHitTest").finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for PointerHitTest {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 #[derive(Default)]
 struct PointerState {
     pressed: Property<bool>,

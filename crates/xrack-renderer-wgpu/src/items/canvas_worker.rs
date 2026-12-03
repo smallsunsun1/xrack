@@ -115,12 +115,25 @@ impl Work {
         }
         self.fonts.apply(renderer, &mut window);
         let mut content = self.content.thaw();
-        content
-            .properties
-            .insert("x", Length(f64::from(self.origin[0] - self.area.x)).into());
-        content
-            .properties
-            .insert("y", Length(f64::from(self.origin[1] - self.area.y)).into());
+        let local = [
+            f64::from(self.origin[0]) - f64::from(self.area.x),
+            f64::from(self.origin[1]) - f64::from(self.area.y),
+        ];
+        let [x, y] = local.map(|value| f64::from(value as f32));
+        content.properties.insert("x", Length(x).into());
+        content.properties.insert("y", Length(y).into());
+        // Keep the device-pixel phase when layout narrows a large tile origin.
+        let [dx, dy] = [local[0] - x, local[1] - y];
+        if dx != 0.0 || dy != 0.0 {
+            let transform = match content.properties.get("transform") {
+                Some(Value::Transform2D(transform)) => *transform,
+                _ => Transform2D::IDENTITY,
+            };
+            let phase = Transform2D::translation(Length(dx), Length(dy));
+            content
+                .properties
+                .insert("transform", transform.then(phase).into());
+        }
         window.children.push(content);
         let input = Interaction::default();
         renderer.text.set_window(&window);

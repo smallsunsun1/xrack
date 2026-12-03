@@ -1,0 +1,106 @@
+import { ScaleDrag3D, ScaleDragMode3D } from "../../crates/xrack/ui/drag3d.xr";
+
+struct GuideFinish { unlit: bool }
+
+export component ScaleDragDemo inherits Window {
+    title: "XRack · Scale drag";
+    width: 452px; height: 324px; background: #142332;
+
+    in-out property <bool> front: false;
+    in-out property <int> mode-index: 0;
+    in-out property <float> factor-step: 0;
+    in-out property <float> min-factor: 0.25;
+    in-out property <float> max-factor: 2.25;
+    in-out property <quaternion3d> shape-orientation: Quaternion3D.from-axis-angle(Vector3D.new(0, 0, 1), 30);
+    in-out property <vector3d> committed-scale: Vector3D.new(1.2, 0.9, 0.8);
+    out property <vector3d> scale-value <- stretch.scale-value;
+    out property <float> factor <- stretch.factor;
+    out property <float> last-factor: 1;
+    out property <bool> dragging <- stretch.dragging;
+    out property <int> starts: 0;
+    out property <int> changes: 0;
+    out property <int> commits: 0;
+    out property <int> cancels: 0;
+
+    view := SceneView3D {
+        x: 16px; y: 16px; width: 420px; height: 230px;
+        scene-background: #203649;
+        scene-tone-map: none;
+        camera: "eye";
+        aim := Node3D {}
+        eye := Camera3D {
+            position <- root.front ? Point3D.new(0, 0, 6) : Point3D.new(4, 3, 6.2);
+            look-at: "aim";
+            orthographic-height <- root.front ? 4.8 : 0;
+            field-of-view: 42;
+        }
+        body := Model3D {
+            mesh: "primitive:box";
+            orientation <- root.shape-orientation;
+            scale <- root.scale-value;
+            color: #ffbe72;
+        }
+        guides := Node3D {
+            orientation <- root.shape-orientation;
+            x-guide := Model3D {
+                visible <- root.mode-index == 1;
+                mesh: "primitive:box"; pickable: false;
+                scale: Vector3D.new(4.3, 0.025, 0.025);
+                color: #ff776e; material: GuideFinish { unlit: true };
+            }
+            y-guide := Model3D {
+                visible <- root.mode-index == 2;
+                mesh: "primitive:box"; pickable: false;
+                scale: Vector3D.new(0.025, 4.3, 0.025);
+                color: #79ded2; material: GuideFinish { unlit: true };
+            }
+            z-guide := Model3D {
+                visible <- root.mode-index == 3;
+                mesh: "primitive:box"; pickable: false;
+                scale: Vector3D.new(0.025, 0.025, 4.3);
+                color: #85a5ff; material: GuideFinish { unlit: true };
+            }
+        }
+    }
+
+    stretch := ScaleDrag3D {
+        x: 16px; y: 16px; width: 420px; height: 230px;
+        mode <- root.mode-index == 1 ? ScaleDragMode3D::X : root.mode-index == 2
+            ? ScaleDragMode3D::Y : root.mode-index == 3 ? ScaleDragMode3D::Z : ScaleDragMode3D::Uniform;
+        target-orientation <- root.shape-orientation;
+        target-scale <- root.committed-scale;
+        min-factor <- root.min-factor;
+        max-factor <- root.max-factor;
+        factor-step <- root.factor-step;
+        ray-at(point) => { view.input-ray(point) }
+        drag-started(scale) => { root.starts += 1; }
+        drag-moved(scale, factor) => { root.changes += 1; }
+        drag-ended(scale, factor) => {
+            root.committed-scale = scale;
+            root.last-factor = factor;
+            root.commits += 1;
+        }
+        drag-canceled(original) => { root.cancels += 1; }
+    }
+
+    lens-switch := Button {
+        x: 16px; y: 266px; width: 100px; height: 42px;
+        text <- root.front ? "Front" : "Perspective";
+        clicked => { root.front = !root.front; }
+    }
+    mode-switch := Button {
+        x: 124px; y: 266px; width: 92px; height: 42px;
+        text <- root.mode-index == 1 ? "Local X" : root.mode-index == 2 ? "Local Y" : root.mode-index == 3 ? "Local Z" : "Uniform";
+        clicked => { root.mode-index = (root.mode-index + 1) % 4; }
+    }
+    step-switch := Button {
+        x: 224px; y: 266px; width: 108px; height: 42px;
+        text <- root.factor-step == 0 ? "Free scale" : "Snap 0.25";
+        clicked => { root.factor-step = root.factor-step == 0 ? 0.25 : 0; }
+    }
+    Text {
+        x: 344px; y: 266px; width: 92px; height: 42px;
+        color: #bacbd8; vertical-alignment: center;
+        text <- Strings.format("{}×", Math.round(100 * (root.dragging ? root.factor : root.last-factor)) / 100.0);
+    }
+}

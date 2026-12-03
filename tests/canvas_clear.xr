@@ -64,6 +64,51 @@ export component CanvasFractionalCompositeViewportProbe inherits Window {
     }
 }
 
+export component CanvasPixelReplaceEdgeProbe inherits Window {
+    width: 30px; height: 24px; background: #ffffff;
+    in property <int> placement;
+    in property <bool> replacing;
+    in property <color> ink;
+    in property <texturedata2d> pixels;
+
+    Rectangle {
+        x: 4px; y: 4px; width: 17px; height: 15px;
+        clip <- root.placement == 2;
+        border-radius <- root.placement == 2 ? 4px : 0px;
+        drawing := Canvas {
+            x <- root.placement == 0 ? 0.25px : root.placement == 2 ? 1px : 0px;
+            y <- root.placement == 0 ? 0.25px : root.placement == 2 ? 1px : 0px;
+            canvas-width: 16px; canvas-height: 16px;
+            canvas-border-radius <- root.placement == 1 ? 4.3px : 0px;
+            tile-size <- root.placement == 1 ? 8px : 0px;
+            render-strategy <- root.placement == 1 ? CanvasRenderStrategy::Cooperative
+                : CanvasRenderStrategy::Immediate;
+            commands <- if root.replacing {
+                [Canvas2D.rectangle(0px, 0px, 16px, 16px, #ff0000),
+                    Canvas2D.replace-image-data(0, 0, root.pixels)]
+            } else {
+                [Canvas2D.rectangle(0px, 0px, 16px, 16px, root.ink)]
+            };
+        }
+    }
+}
+
+export component CanvasMirroredPixelTilesProbe inherits Window {
+    width: 590px; height: 32px; background: #ffffff;
+    in property <texturedata2d> pixels;
+    in property <int> offset;
+
+    Canvas {
+        x: 550.75px; y: 10.25px;
+        canvas-width: 4160px; canvas-height: 3px;
+        transform: Transform2D.scale(-0.12506103515625, 4);
+        commands <- [
+            Canvas2D.rectangle(0px, 0px, 4160px, 3px, #ff0000),
+            Canvas2D.replace-image-data(root.offset, 0, root.pixels),
+        ];
+    }
+}
+
 export component CanvasTransformedViewportProbe inherits Window {
     width: 26px; height: 22px; background: #ffffff;
     in property <int> pose;
@@ -881,6 +926,29 @@ export component CanvasTextDirectionProbe inherits Window {
     }
 }
 
+export component CanvasPaintedPresentationProbe inherits Window {
+    width: 64px; height: 28px; background: #ffffff;
+    in property <bool> rounded;
+    in property <bool> tiled;
+    out property <int> rectangle-paints;
+    out property <int> text-paints;
+
+    fill := Canvas {
+        canvas-width: 16px; canvas-height: 16px;
+        content-width <- root.tiled ? 32px : 0px;
+        content-height <- root.tiled ? 32px : 0px;
+        tile-size <- root.tiled ? 8px : 0px;
+        canvas-border-radius <- root.rounded ? 7px : 0px;
+        commands: [Canvas2D.rectangle(0px, 0px, 16px, 16px, #ff0000)];
+        painted => { root.rectangle-paints += 1; }
+    }
+    glyphs := Canvas {
+        x: 20px; canvas-width: 44px; canvas-height: 28px;
+        commands: [Canvas2D.text(2px, 2px, "Paint", #000000, 12px)];
+        painted => { root.text-paints += 1; }
+    }
+}
+
 export component CanvasViewportFontProbe inherits Window {
     width: 80px; height: 50px; background: #ffffff;
     in property <bool> alternate;
@@ -946,6 +1014,72 @@ export component CanvasExportTypographyProbe inherits Window {
             root.failure = error;
             root.result = pixels;
             root.completed += 1;
+        }
+    }
+}
+
+export component CanvasFractionalTilePaintProbe inherits Window {
+    width: 12px; height: 10px; background: #ffffff;
+    in property <bool> fractional;
+    out property <length> dirty-width;
+    out property <length> dirty-height;
+    private property <int> phase;
+
+    callback repaint-edge() => {
+        root.phase = 1;
+        drawing.request-paint-region(8.125px, 6.125px, 0.125px, 0.125px);
+    }
+    callback repaint-outside() => {
+        root.phase = 2;
+        drawing.request-paint-region(8.3px, 6.125px, 0.1px, 0.125px);
+    }
+
+    drawing := Canvas {
+        canvas-width: 8.25px; canvas-height: 6.25px;
+        content-width: 40px; content-height: 40px;
+        tile-width <- root.fractional ? 7.75px : 8px;
+        tile-height <- root.fractional ? 5.75px : 6px;
+        paint-region(region, elapsed, delta) => {
+            root.dirty-width = region.width;
+            root.dirty-height = region.height;
+            if root.phase == 0 {
+                drawing.set-fill-style(#ff0000);
+                drawing.fill-rect(region.x, region.y, region.width, region.height);
+            } else {
+                drawing.set-fill-style(root.phase == 1 ? #0000ff : #00ff00);
+                drawing.fill-rect(0px, 0px, 40px, 40px);
+            }
+        }
+    }
+}
+
+export component CanvasResizeTileProbe inherits Window {
+    width: 16px; height: 16px; background: #ffffff;
+    in property <length> extent: 48px;
+    in property <length> tile-edge: 8px;
+    out property <color> sampled;
+    private property <bool> initial: true;
+    private property <bool> repaint-edge: false;
+
+    callback repaint() => {
+        root.repaint-edge = true;
+        drawing.request-paint-region(18px, 1px, 1px, 1px);
+    }
+    callback sample() => {
+        root.sampled = TextureData2D.pixel(drawing.get-content-image-data(18, 1, 1, 1), 0, 0);
+    }
+
+    drawing := Canvas {
+        canvas-width: 16px; canvas-height: 16px;
+        content-width <- root.extent; content-height: 16px;
+        view-x: 8px; tile-size <- root.tile-edge;
+        commands: [Canvas2D.rectangle(18px, 10px, 1px, 1px, #00ff00)];
+        paint(elapsed, delta) => {
+            if root.initial || root.repaint-edge {
+                drawing.draw(Canvas2D.rectangle(0px, 0px, 48px, 8px, root.initial ? #ff0000 : #0000ff));
+                root.initial = false;
+                root.repaint-edge = false;
+            }
         }
     }
 }

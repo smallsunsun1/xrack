@@ -159,6 +159,29 @@ impl<'a> Workspace<'a> {
         declaration.exported.then(|| declaration.variants.clone())
     }
 
+    pub(super) fn record_fields<'m>(
+        &'m self,
+        record: &str,
+        file: Option<&Path>,
+        imports: &BTreeMap<String, Target>,
+        modules: &'m mut BTreeMap<PathBuf, Module>,
+    ) -> Option<&'m [Member]> {
+        let (path, name, require_export) = if let Some(file) = file {
+            let module = self.module(file, modules);
+            if module.records.contains_key(record) {
+                (file.to_owned(), record.to_owned(), false)
+            } else {
+                let target = module.imports.get(record)?;
+                (target.file.clone(), target.name.clone(), true)
+            }
+        } else {
+            let target = imports.get(record)?;
+            (target.file.clone(), target.name.clone(), true)
+        };
+        let declaration = self.module(&path, modules).records.get(&name)?;
+        (!require_export || declaration.exported).then_some(declaration.fields.as_slice())
+    }
+
     pub(crate) fn load(&self, path: &Path) -> Option<Cow<'_, str>> {
         if let Some(&(_, text)) = self.open.get(path) {
             return Some(Cow::Borrowed(text));

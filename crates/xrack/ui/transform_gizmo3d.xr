@@ -1,0 +1,481 @@
+import { AxisDrag3D, RotationDrag3D, ScaleDrag3D, ScaleDragMode3D } from "drag3d.xr";
+
+export enum TransformGizmoMode3D { Translate, Rotate, Scale }
+
+export struct GizmoPose3D {
+    position: point3d,
+    orientation: quaternion3d,
+    scale: vector3d,
+}
+
+struct GizmoMaterial { unlit: bool }
+struct GizmoGeometry { shape: string, radius: float, tube-radius: float, segments: int, rings: int }
+struct GizmoPart {
+    id: string,
+    mesh: string,
+    geometry: GizmoGeometry,
+    x: float, y: float, z: float,
+    orientation: quaternion3d,
+    yaw: float, pitch: float, roll: float,
+    scale-x: float, scale-y: float, scale-z: float,
+    color: color,
+    material: GizmoMaterial,
+    casts-shadow: bool,
+}
+
+export component TransformGizmo3D inherits TouchArea {
+    in property <bool> active: true;
+    in property <string> id-prefix: "gizmo";
+    in property <TransformGizmoMode3D> mode: TransformGizmoMode3D::Translate;
+    in property <bool> local-axes: false;
+    in property <float> size: 1.4;
+    in property <length> screen-size: 0px;
+    in property <float> units-per-pixel: 0;
+    in property <float> translation-step: 0;
+    in property <float> angular-step: 0;
+    in property <float> scale-step: 0;
+    in property <float> min-scale-factor: 0.1;
+    in property <float> max-scale-factor: 10;
+    in property <bool> uniform-scale-only: false;
+    in property <GizmoPose3D> target: GizmoPose3D {
+        position: Point3D.new(0, 0, 0), orientation: Quaternion3D.identity(), scale: Vector3D.new(1, 1, 1),
+    };
+
+    out property <bool> dragging <- translation.dragging || rotation.dragging || scaling.dragging;
+    out property <string> active-handle <- root.dragging ? root.captured-id : "";
+    out property <GizmoPose3D> pose <- translation.dragging ? GizmoPose3D { position: translation.position, ..root.original }
+        : rotation.dragging ? GizmoPose3D { orientation: rotation.orientation, ..root.original }
+        : scaling.dragging ? GizmoPose3D { scale: scaling.scale-value, ..root.original } : root.target;
+    out property <scenemodel3d> scene <- Scene3D.mount(
+        root.fragment(root.dragging ? root.captured-mode : root.mode,
+            root.dragging ? root.captured-uniform : root.uniform-scale-only),
+        root.id-prefix, root.pose.position, root.active && root.extent > 0,
+        root.dragging ? root.captured-basis : root.basis,
+        Vector3D.new(root.extent, root.extent, root.extent));
+
+    pure callback hit-at(point: point2d) -> hit3d;
+    callback ray-at(point: point2d) -> viewray3d;
+    callback drag-started(pose: GizmoPose3D, handle: string);
+    callback drag-moved(pose: GizmoPose3D);
+    callback drag-ended(pose: GizmoPose3D);
+    callback drag-canceled(original: GizmoPose3D);
+    callback cancel-drag();
+
+    private property <GizmoPose3D> original;
+    private property <string> captured-id: "";
+    private property <TransformGizmoMode3D> captured-mode;
+    private property <bool> captured-uniform: false;
+    private property <ScaleDragMode3D> captured-axis;
+    private property <quaternion3d> captured-basis;
+    private property <vector3d> world-axis <- Quaternion3D.rotate(root.captured-basis, root.axis_vector(root.captured-axis));
+    private property <quaternion3d> basis <- root.local-axes || root.mode == TransformGizmoMode3D::Scale
+        ? root.target.orientation : Quaternion3D.identity();
+    private property <float> requested-extent <- root.screen-size / 1px * root.units-per-pixel;
+    private property <float> pending-extent <- Math.is-finite(root.requested-extent) ? Math.max(0, root.requested-extent) : 0;
+    private property <float> screen-extent: 0;
+    private property <float> extent <- root.screen-size > 0px
+        ? root.screen-extent
+        : (Math.is-finite(root.size) ? Math.max(0.05, root.size) : 1.4);
+    private property <GizmoPart> part-default;
+
+    private property <scenemodel3d> translation-model <- Scene3D.fragment([
+        root.shaft(ScaleDragMode3D::X), root.shaft(ScaleDragMode3D::Y), root.shaft(ScaleDragMode3D::Z),
+        root.handle(ScaleDragMode3D::X, "primitive:cone", Vector3D.new(0.18, 0.24, 0.18)),
+        root.handle(ScaleDragMode3D::Y, "primitive:cone", Vector3D.new(0.18, 0.24, 0.18)),
+        root.handle(ScaleDragMode3D::Z, "primitive:cone", Vector3D.new(0.18, 0.24, 0.18)),
+    ]);
+    private property <scenemodel3d> rotation-model <- Scene3D.fragment([
+        root.ring(ScaleDragMode3D::X), root.ring(ScaleDragMode3D::Y), root.ring(ScaleDragMode3D::Z),
+    ]);
+    private property <scenemodel3d> scale-model <- Scene3D.fragment([
+        root.shaft(ScaleDragMode3D::X), root.shaft(ScaleDragMode3D::Y), root.shaft(ScaleDragMode3D::Z),
+        root.handle(ScaleDragMode3D::X, "primitive:box", Vector3D.new(0.16, 0.16, 0.16)),
+        root.handle(ScaleDragMode3D::Y, "primitive:box", Vector3D.new(0.16, 0.16, 0.16)),
+        root.handle(ScaleDragMode3D::Z, "primitive:box", Vector3D.new(0.16, 0.16, 0.16)),
+        root.uniform_handle(),
+    ]);
+    private property <scenemodel3d> uniform-model <- Scene3D.fragment([root.uniform_handle()]);
+
+    pure function fragment(mode: TransformGizmoMode3D, uniform: bool) -> scenemodel3d {
+        match mode {
+            Translate => root.translation-model,
+            Rotate => root.rotation-model,
+            Scale => uniform ? root.uniform-model : root.scale-model,
+        }
+    }
+
+    pure function uniform_handle() -> GizmoPart {
+        GizmoPart {
+            id: root.id-prefix + "/uniform", mesh: "primitive:box", x: 0.61, y: 0.61, z: 0.61,
+            scale-x: 0.17, scale-y: 0.17, scale-z: 0.17, color: #f9df9e, material: GizmoMaterial { unlit: true },
+            ..root.part-default
+        }
+    }
+
+    pure function axis_vector(axis: ScaleDragMode3D) -> vector3d {
+        match axis {
+            Uniform => Vector3D.new(0, 0, 0),
+            X => Vector3D.new(1, 0, 0),
+            Y => Vector3D.new(0, 1, 0),
+            Z => Vector3D.new(0, 0, 1),
+        }
+    }
+
+    pure function axis_name(axis: ScaleDragMode3D) -> string {
+        match axis { Uniform => "uniform", X => "x", Y => "y", Z => "z" }
+    }
+
+    pure function axis_color(axis: ScaleDragMode3D) -> color {
+        match axis { Uniform => #f9df9e, X => #ff747c, Y => #73dcaa, Z => #80a7ff }
+    }
+
+    pure function axis_point(axis: ScaleDragMode3D, distance: float) -> point3d {
+        let v = root.axis_vector(axis);
+        Point3D.new(v.x * distance, v.y * distance, v.z * distance)
+    }
+
+    pure function along_axis(axis: ScaleDragMode3D) -> quaternion3d {
+        axis == ScaleDragMode3D::X ? Quaternion3D.from-axis-angle(Vector3D.new(0, 0, 1), -90)
+            : axis == ScaleDragMode3D::Z ? Quaternion3D.from-axis-angle(Vector3D.new(1, 0, 0), 90)
+            : Quaternion3D.identity()
+    }
+
+    pure function handle(axis: ScaleDragMode3D, mesh: string, size: vector3d) -> GizmoPart {
+        let point = root.axis_point(axis, 1.0);
+        GizmoPart {
+            id: root.id-prefix + "/" + root.axis_name(axis), mesh: mesh, x: point.x, y: point.y, z: point.z,
+            orientation: root.along_axis(axis), scale-x: size.x, scale-y: size.y, scale-z: size.z, color: root.axis_color(axis),
+            material: GizmoMaterial { unlit: true },
+            ..root.part-default
+        }
+    }
+
+    pure function shaft(axis: ScaleDragMode3D) -> GizmoPart {
+        let point = root.axis_point(axis, 0.54);
+        GizmoPart {
+            id: root.id-prefix + "/" + root.axis_name(axis) + "-shaft", x: point.x, y: point.y, z: point.z,
+            ..root.handle(axis, "primitive:box", Vector3D.new(0.038, 0.88, 0.038))
+        }
+    }
+
+    pure function ring(axis: ScaleDragMode3D) -> GizmoPart {
+        GizmoPart {
+            id: root.id-prefix + "/" + root.axis_name(axis),
+            geometry: GizmoGeometry { shape: "torus", radius: 0.95, tube-radius: 0.04, segments: 48, rings: 8 },
+            orientation: axis == ScaleDragMode3D::X ? Quaternion3D.from-axis-angle(Vector3D.new(0, 1, 0), 90)
+                : axis == ScaleDragMode3D::Y ? Quaternion3D.from-axis-angle(Vector3D.new(1, 0, 0), -90)
+                : Quaternion3D.identity(),
+            scale-x: 1, scale-y: 1, scale-z: 1, color: root.axis_color(axis), material: GizmoMaterial { unlit: true },
+            ..root.part-default
+        }
+    }
+
+    pure function hit_is_axis(id: string, axis: ScaleDragMode3D) -> bool {
+        let name = root.id-prefix + "/" + root.axis_name(axis);
+        id == name || id == name + "-shaft"
+    }
+
+    pure function selected_axis(id: string) -> ScaleDragMode3D {
+        root.hit_is_axis(id, ScaleDragMode3D::X) ? ScaleDragMode3D::X
+            : root.hit_is_axis(id, ScaleDragMode3D::Y) ? ScaleDragMode3D::Y
+            : root.hit_is_axis(id, ScaleDragMode3D::Z) ? ScaleDragMode3D::Z
+            : ScaleDragMode3D::Uniform
+    }
+
+    pure function hits_handle(hit: hit3d) -> bool {
+        let scaling = root.mode == TransformGizmoMode3D::Scale;
+        hit.valid && ((scaling && hit.object-id == root.id-prefix + "/uniform")
+            || ((!scaling || !root.uniform-scale-only) && root.selected_axis(hit.object-id) != ScaleDragMode3D::Uniform))
+    }
+
+    scale-refresh := FrameAnimation {
+        running <- root.active && root.screen-size > 0px && root.pending-extent != root.screen-extent;
+        triggered(delta, elapsed, frame) => { root.screen-extent = root.pending-extent; }
+    }
+
+    translation := AxisDrag3D {
+        visible: false;
+        active <- root.active;
+        target-position <- root.original.position;
+        axis <- root.world-axis;
+        grid-step <- root.translation-step;
+        ray-at(point) => { root.ray-at(point) }
+        drag-started(position) => { root.drag-started(root.original, root.captured-id); }
+        drag-moved(position, delta) => { root.drag-moved(GizmoPose3D { position: position, ..root.original }); }
+        drag-ended(position) => { root.drag-ended(GizmoPose3D { position: position, ..root.original }); }
+        drag-canceled(original) => { root.drag-canceled(root.original); }
+    }
+    rotation := RotationDrag3D {
+        visible: false;
+        active <- root.active;
+        pivot <- root.original.position;
+        axis <- root.world-axis;
+        target-orientation <- root.original.orientation;
+        angular-step <- root.angular-step;
+        minimum-radius <- root.extent * 0.04;
+        ray-at(point) => { root.ray-at(point) }
+        drag-started(orientation) => { root.drag-started(root.original, root.captured-id); }
+        drag-moved(orientation, degrees) => { root.drag-moved(GizmoPose3D { orientation: orientation, ..root.original }); }
+        drag-ended(orientation, degrees) => { root.drag-ended(GizmoPose3D { orientation: orientation, ..root.original }); }
+        drag-canceled(original) => { root.drag-canceled(root.original); }
+    }
+    scaling := ScaleDrag3D {
+        visible: false;
+        active <- root.active;
+        mode <- root.captured-axis;
+        pivot <- root.original.position;
+        target-scale <- root.original.scale;
+        target-orientation <- root.captured-basis;
+        factor-step <- root.scale-step;
+        min-factor <- root.min-scale-factor;
+        max-factor <- root.max-scale-factor;
+        minimum-distance <- root.extent * 0.04;
+        ray-at(point) => { root.ray-at(point) }
+        drag-started(scale) => { root.drag-started(root.original, root.captured-id); }
+        drag-moved(scale, factor) => { root.drag-moved(GizmoPose3D { scale: scale, ..root.original }); }
+        drag-ended(scale, factor) => { root.drag-ended(GizmoPose3D { scale: scale, ..root.original }); }
+        drag-canceled(original) => { root.drag-canceled(root.original); }
+    }
+
+    accepted-buttons: [primary];
+    cursor-shape: crosshair;
+    enabled <- root.active && root.extent > 0;
+    hit-test(point) => { root.hits_handle(root.hit-at(point)) }
+    cancel-drag => {
+        if root.dragging {
+            if root.captured-mode == TransformGizmoMode3D::Translate {
+                translation.cancel-drag();
+            } else if root.captured-mode == TransformGizmoMode3D::Rotate {
+                rotation.cancel-drag();
+            } else {
+                scaling.cancel-drag();
+            }
+        }
+        root.captured-id = "";
+    }
+    pointer-event(event) => {
+        if root.active && !root.dragging && event.kind == PointerEventKind.down {
+            let hit = root.hit-at(Point2D.new(event.x, event.y));
+            if root.active && root.hits_handle(hit) {
+                root.captured-id = hit.object-id;
+                root.captured-mode = root.mode;
+                root.captured-uniform = root.uniform-scale-only;
+                root.captured-axis = root.selected_axis(hit.object-id);
+                root.captured-basis = root.basis;
+                root.original = root.target;
+            }
+        }
+        if root.captured-id != "" {
+            if root.captured-mode == TransformGizmoMode3D::Translate {
+                translation.handle-pointer(event);
+            } else if root.captured-mode == TransformGizmoMode3D::Rotate {
+                rotation.handle-pointer(event);
+            } else {
+                scaling.handle-pointer(event);
+            }
+            if !root.dragging {
+                root.captured-id = "";
+            }
+        }
+    }
+}
+
+export struct GizmoGroupMember3D {
+    reference: string,
+    pose: GizmoPose3D,
+}
+
+export component GroupTransformGizmo3D inherits Rectangle {
+    in property <[GizmoGroupMember3D]> members: [];
+    in property <point3d> pivot: Point3D.new(0, 0, 0);
+    in property <quaternion3d> orientation: Quaternion3D.identity();
+    in property <bool> active: true;
+    in property <string> id-prefix: "group-gizmo";
+    in property <TransformGizmoMode3D> mode: TransformGizmoMode3D::Translate;
+    in property <bool> local-axes: false;
+    in property <float> size: 1.4;
+    in property <length> screen-size: 0px;
+    in property <float> units-per-pixel: 0;
+    in property <float> translation-step: 0;
+    in property <float> angular-step: 0;
+    in property <float> scale-step: 0;
+    in property <float> min-scale-factor: 0.1;
+    in property <float> max-scale-factor: 10;
+
+    out property <scenemodel3d> scene <- gizmo.scene;
+    out property <bool> dragging <- gizmo.dragging;
+    out property <string> active-handle <- gizmo.active-handle;
+    out property <point3d> preview-pivot <- gizmo.pose.position;
+    out property <[GizmoGroupMember3D]> preview-members <- gizmo.dragging ? root.current : root.members;
+
+    pure callback hit-at(point: point2d) -> hit3d;
+    callback ray-at(point: point2d) -> viewray3d;
+    callback drag-started(members: [GizmoGroupMember3D], handle: string);
+    callback drag-moved(members: [GizmoGroupMember3D], pivot: point3d);
+    callback drag-ended(members: [GizmoGroupMember3D], pivot: point3d, orientation: quaternion3d);
+    callback drag-canceled(original: [GizmoGroupMember3D]);
+    callback cancel-drag();
+
+    private property <GizmoPose3D> original-pose;
+    private property <[GizmoGroupMember3D]> original: [];
+    private property <[GizmoGroupMember3D]> current: [];
+    private property <[GizmoGroupMember3D]> staging: [];
+
+    pure function transformed(member: GizmoGroupMember3D, translation: point3d, rotation: quaternion3d, factor: float)
+        -> GizmoGroupMember3D {
+        let offset = Vector3D.new(
+            (member.pose.position.x - root.original-pose.position.x) * factor,
+            (member.pose.position.y - root.original-pose.position.y) * factor,
+            (member.pose.position.z - root.original-pose.position.z) * factor);
+        let rotated = Quaternion3D.rotate(rotation, offset);
+        GizmoGroupMember3D {
+            reference: member.reference,
+            pose: GizmoPose3D {
+                position: Point3D.new(translation.x + rotated.x, translation.y + rotated.y, translation.z + rotated.z),
+                orientation: Quaternion3D.compose(member.pose.orientation, rotation),
+                scale: Vector3D.new(member.pose.scale.x * factor, member.pose.scale.y * factor, member.pose.scale.z * factor),
+            },
+        }
+    }
+
+    cancel-drag => { gizmo.cancel-drag(); }
+
+    gizmo := TransformGizmo3D {
+        width: 100%; height: 100%;
+        active <- root.active && Model.count(root.members) != 0;
+        id-prefix <- root.id-prefix;
+        mode <- root.mode;
+        local-axes <- root.local-axes;
+        size <- root.size;
+        screen-size <- root.screen-size;
+        units-per-pixel <- root.units-per-pixel;
+        translation-step <- root.translation-step;
+        angular-step <- root.angular-step;
+        scale-step <- root.scale-step;
+        min-scale-factor <- root.min-scale-factor;
+        max-scale-factor <- root.max-scale-factor;
+        uniform-scale-only: true;
+        target <- GizmoPose3D {
+            position: root.pivot, orientation: root.orientation, scale: Vector3D.new(1, 1, 1),
+        };
+        hit-at(point) => { root.hit-at(point) }
+        ray-at(point) => { root.ray-at(point) }
+        drag-started(pose, handle) => {
+            root.original-pose = pose;
+            root.original = [];
+            for member in root.members { Model.append(root.original, member); }
+            root.current = root.original;
+            root.drag-started(root.original, handle);
+        }
+        drag-moved(pose) => {
+            let rotation = Quaternion3D.compose(Quaternion3D.inverse(root.original-pose.orientation), pose.orientation);
+            root.staging = [];
+            for member in root.original {
+                Model.append(root.staging, root.transformed(member, pose.position, rotation, pose.scale.x));
+            }
+            root.current = root.staging;
+            root.drag-moved(root.current, pose.position);
+        }
+        drag-ended(pose) => { root.drag-ended(root.current, pose.position, pose.orientation); }
+        drag-canceled(original) => { root.drag-canceled(root.original); }
+    }
+}
+
+export struct GizmoEditState3D {
+    members: [GizmoGroupMember3D],
+    pivot: point3d,
+    orientation: quaternion3d,
+}
+
+struct GizmoEdit3D {
+    before: GizmoEditState3D,
+    after: GizmoEditState3D,
+}
+
+export component TransformHistory3D inherits Rectangle {
+    in property <int> limit: 64;
+    out property <bool> can-undo <- !root.replaying && root.cursor > 0;
+    out property <bool> can-redo <- !root.replaying && root.cursor < Model.count(root.edits);
+
+    callback record-edit(before: GizmoEditState3D, after: GizmoEditState3D);
+    callback apply(state: GizmoEditState3D) -> bool;
+    callback undo();
+    callback redo();
+    callback clear();
+    apply(state) => { false }
+
+    private property <[GizmoEdit3D]> edits: [];
+    private property <GizmoEdit3D> empty-edit;
+    private property <int> cursor: 0;
+    private property <bool> replaying: false;
+    private property <bool> valid-edit: false;
+    private property <bool> changed: false;
+    private property <[GizmoGroupMember3D]> before-copy: [];
+    private property <[GizmoGroupMember3D]> after-copy: [];
+
+    visible: false;
+
+    record-edit(before, after) => {
+        if !root.replaying {
+            if root.limit <= 0 {
+                root.clear();
+            } else if Model.count(before.members) > 0 && Model.count(before.members) == Model.count(after.members) {
+                root.valid-edit = true;
+                root.changed = before.pivot != after.pivot || before.orientation != after.orientation;
+                root.before-copy = [];
+                root.after-copy = [];
+                for member in before.members {
+                    let index = Model.index-of(after.members, "reference", member.reference);
+                    if member.reference == "" || index < 0
+                        || Model.index-of(root.before-copy, "reference", member.reference) >= 0 {
+                        root.valid-edit = false;
+                    } else {
+                        let next = Model.at(after.members, index, member);
+                        if member.pose.position != next.pose.position || member.pose.orientation != next.pose.orientation
+                            || member.pose.scale != next.pose.scale {
+                            root.changed = true;
+                        }
+                        Model.append(root.before-copy, member);
+                        Model.append(root.after-copy, next);
+                    }
+                }
+                if root.valid-edit && root.changed {
+                    let ahead = Model.count(root.edits) - root.cursor;
+                    for index in ahead { Model.remove(root.edits, root.cursor); }
+                    Model.append(root.edits, GizmoEdit3D {
+                        before: GizmoEditState3D { members: root.before-copy, ..before },
+                        after: GizmoEditState3D { members: root.after-copy, ..after },
+                    });
+                    let excess = Math.max(0, Model.count(root.edits) - root.limit);
+                    for index in excess { Model.remove(root.edits, 0); }
+                    root.cursor = Model.count(root.edits);
+                }
+                root.before-copy = [];
+                root.after-copy = [];
+            }
+        }
+    }
+
+    callback step(forward: bool);
+    step(forward) => {
+        if forward ? root.can-redo : root.can-undo {
+            let index = forward ? root.cursor : root.cursor - 1;
+            let edit = Model.at(root.edits, index, root.empty-edit);
+            root.replaying = true;
+            let applied = root.apply(forward ? edit.after : edit.before);
+            if applied {
+                root.cursor = forward ? index + 1 : index;
+            }
+            root.replaying = false;
+        }
+    }
+
+    undo => { root.step(false); }
+    redo => { root.step(true); }
+    clear => {
+        if !root.replaying {
+            root.edits = [];
+            root.cursor = 0;
+        }
+    }
+}

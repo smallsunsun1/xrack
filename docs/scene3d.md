@@ -84,7 +84,12 @@ export component BoxDemo inherits Window {
 | KTX2 与六张独立面图驱动的反射探针 | [reflection_cubemap.xr](../examples/puzzle3d/reflection_cubemap.xr) | `play_reflection_cubemap` |
 | 2D / 3D 叠层 | [window_layers.xr](../examples/puzzle3d/window_layers.xr) | `play_window_layers` |
 | 视口输出作为纹理 | [viewport_texture.xr](../examples/puzzle3d/viewport_texture.xr) | `play_viewport_texture` |
-| 世界平面拖拽、网格吸附和手势取消 | [plane_drag.xr](../examples/puzzle3d/plane_drag.xr) | `play_plane_drag` |
+| 世界平面与任意轴拖拽、行程限制、网格吸附和取消 | [plane_drag.xr](../examples/puzzle3d/plane_drag.xr) | `play_plane_drag` |
+| 绕世界轴旋转、多圈累计、角度吸附和取消 | [rotation_drag.xr](../examples/puzzle3d/rotation_drag.xr) | `play_rotation_drag` |
+| 等比缩放、沿模型局部轴缩放、倍率吸附和限位 | [scale_drag.xr](../examples/puzzle3d/scale_drag.xr) | `play_scale_drag` |
+| 点选 3D 手柄进行平移、旋转和缩放，支持固定像素尺寸与手柄外点选 | [gizmo3d.xr](../examples/puzzle3d/gizmo3d.xr) | `play_gizmo3d` |
+| 3D 点选、框选和多对象高亮，模型重排后保持选择 | [scene_selection.xr](../examples/puzzle3d/scene_selection.xr) | `play_scene_selection` |
+| 框选后的组变换、取消、撤销与重做 | [group_gizmo3d.xr](../examples/puzzle3d/group_gizmo3d.xr) | `play_group_gizmo3d` |
 | 用具名、自动和自定义镜头对准目标 | [named_camera_fit.xr](../examples/puzzle3d/named_camera_fit.xr) | `play_named_camera_fit` |
 | 查询指定子树的世界包围盒并自动构图 | [subtree_bounds.xr](../examples/puzzle3d/subtree_bounds.xr) | `play_subtree_bounds` |
 | 按视锥、视口和剖切面裁剪 3D 包围盒，再绘制 2D 选框 | [project_bounds.xr](../examples/puzzle3d/project_bounds.xr) | `play_project_bounds` |

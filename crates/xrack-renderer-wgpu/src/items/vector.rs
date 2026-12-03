@@ -172,16 +172,26 @@ impl<'a> Geometry<'a> {
         } else {
             node.length("stroke-width").unwrap_or(0.0).max(0.0)
         };
+        let viewbox = |name| {
+            if node.boolean("__canvas-path", false) {
+                node.number(name)
+                    .map(|value| value as f32)
+                    .filter(|value| value.is_finite())
+            } else {
+                node.float(name)
+            }
+            .unwrap_or_default()
+        };
         Some(Self {
             node,
             commands,
             source_geometry: node.vector_path_geometry(commands),
             stroke,
             viewbox: Rect::new(
-                node.float("viewbox-x").unwrap_or(0.0),
-                node.float("viewbox-y").unwrap_or(0.0),
-                node.float("viewbox-width").unwrap_or(0.0),
-                node.float("viewbox-height").unwrap_or(0.0),
+                viewbox("viewbox-x"),
+                viewbox("viewbox-y"),
+                viewbox("viewbox-width"),
+                viewbox("viewbox-height"),
             ),
             fit: node.image_fit("fit").unwrap_or_default(),
         })

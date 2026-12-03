@@ -561,23 +561,34 @@ struct FoldGeometryFunction : OpRewritePattern<GeometryFunctionOp> {
       };
       if (!pixels || !inputs.back().hasOneUse() || !staticGeometryArgument(inputs.back()))
         return failure();
-      const auto limit = volume ? MaxVolumeDataDimension : MaxTextureDataDimension;
-      bool valid = true;
-      size_t byteCount = 4;
-      std::string packed;
+      llvm::SmallVector<int64_t, 3> dimensions;
       for (Value input : inputs.drop_back()) {
         const auto side = integer(input);
         if (!side)
           return failure();
-        if (*side < 1 || *side > limit)
-          valid = false;
-        else
-          byteCount *= *side;
+        dimensions.push_back(*side);
+      }
+      const auto limit = volume ? MaxVolumeDataDimension : MaxTextureDataDimension;
+      size_t byteCount = 4;
+      std::string packed;
+      for (int64_t side : dimensions) {
+        if (side < 1 || (volume && side > limit)) {
+          replaceLiteral(rewriter, op, "");
+          return success();
+        }
+        if (side > limit || byteCount > MaxProceduralTextureBytes / static_cast<size_t>(side)) {
+          // The runtime accepts 2D buffers larger than the packed IR budget.
+          if (!volume)
+            return failure();
+          replaceLiteral(rewriter, op, "");
+          return success();
+        }
+        byteCount *= side;
         if (!packed.empty())
           packed += 'x';
-        packed += std::to_string(*side);
+        packed += std::to_string(side);
       }
-      if (!valid || byteCount > MaxProceduralTextureBytes || byteCount != pixels.getItems().size()) {
+      if (byteCount != pixels.getItems().size()) {
         replaceLiteral(rewriter, op, "");
         return success();
       }

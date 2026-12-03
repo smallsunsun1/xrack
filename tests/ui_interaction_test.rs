@@ -383,6 +383,43 @@ fn overlapping_touch_areas_route_middle_and_secondary_to_different_targets() {
 }
 
 #[test]
+fn hit_test_uses_each_touch_areas_local_coordinates_even_with_a_shared_handle() {
+    use xrack_runtime::{Length, Node, PointerButton, PointerEvent, PointerHandle, PointerHitTest};
+
+    let mut scene = Node::new("Window", None);
+    let shared = PointerHandle::default();
+    for (id, x) in [("lower", 0.0), ("upper", 20.0)] {
+        let mut area = Node::new("TouchArea", Some(id));
+        area.properties.insert("x", Length(x).into());
+        area.properties.insert("width", Length(120.0).into());
+        area.properties.insert("height", Length(40.0).into());
+        area.set_pointer_handle(Some(shared.clone()));
+        area.set_pointer_hit_test(PointerHitTest::new(move |point| {
+            if id == "upper" {
+                point.x.0 < 40.0
+            } else {
+                point.x.0 >= 20.0
+            }
+        }));
+        scene.children.push(area);
+    }
+    let input = Interaction::default();
+    let layout =
+        xrack_layout::layout_with_input(&scene, Size::new(160.0, 80.0), &mut FixedText, &input);
+    let event = PointerEvent {
+        button: PointerButton::Primary,
+        ..Default::default()
+    };
+    for (x, expected) in [(10.0, None), (50.0, Some("upper")), (75.0, Some("lower"))] {
+        let point = Point { x, y: 20.0 };
+        let target = input
+            .begin_pointer_sequence(&scene, &layout, point, event, Instant::now())
+            .and_then(|(sequence, _)| sequence.target().id);
+        assert_eq!(target, expected);
+    }
+}
+
+#[test]
 fn disabled_touch_area_passes_input_to_siblings_and_keeps_children_active() {
     use layout_ui::PointerPassThroughDemo;
     use xrack_layout::HoverObservers;

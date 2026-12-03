@@ -3964,6 +3964,33 @@ fn touch_area_multitouch_fields_are_verified() {
 }
 
 #[test]
+fn touch_area_hit_test_requires_a_read_only_typed_result() {
+    let source = r#"
+        component Demo inherits Window {
+            in-out property <int> count: 0;
+            area := TouchArea {
+                hit-test(point) => { point.x < 20px }
+                clicked => { root.count += 1; }
+            }
+        }
+    "#;
+    let compiled = compile(source, "hit_test.xr").unwrap();
+    assert!(compiled.rust.to_string().contains("set_pointer_hit_test"));
+    for (from, to, expected) in [
+        ("hit-test(point)", "hit-test()", "expects one point2d"),
+        ("point.x < 20px", "point.x", "type mismatch"),
+        (
+            "point.x < 20px",
+            "root.count += 1; point.x < 20px",
+            "assignment is not allowed in a pure callback",
+        ),
+    ] {
+        let error = analyze(&source.replace(from, to)).unwrap_err();
+        assert!(error.contains(expected), "{error}");
+    }
+}
+
+#[test]
 fn touch_area_accepted_buttons_is_a_typed_set() {
     let source = r#"
         component Demo inherits Window {

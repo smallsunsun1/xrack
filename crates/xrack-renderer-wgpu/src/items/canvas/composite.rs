@@ -307,7 +307,27 @@ impl Renderer {
             rectangle: clip_rectangle,
         };
         let geometry = canvas_coverage(node);
+        let pixels = super::canvas_pixel_source(node);
         let mut paint = |renderer: &mut Renderer, coverage, shadow| {
+            if let Some((pixels, source)) = &pixels {
+                if coverage {
+                    let bounds = layout.bounds;
+                    let mut path = Path::new();
+                    path.rect(bounds.x, bounds.y, bounds.width, bounds.height);
+                    renderer
+                        .canvas
+                        .fill_path(&path, &Paint::color(Color::white()));
+                    return Ok(());
+                }
+                let visible = renderer.canvas_target_bounds();
+                return renderer.replace_canvas_pixels(
+                    pixels.clone(),
+                    *source,
+                    layout.bounds,
+                    visible,
+                    true,
+                );
+            }
             let source = if coverage { &geometry } else { node };
             if shadow {
                 renderer.paint_canvas_shadow_caster(source, layout, path, frame, in_layout)
@@ -439,15 +459,18 @@ impl Renderer {
         let local_offset = [-area.x, -area.y];
         let local_viewport = viewport.cloned().map(|clip| clip.translated(local_offset));
         let viewport_mask = viewport.and(target.viewport_mask);
+        let unmasked_pixel_source = clip.node.properties.contains_key("__canvas-pixels");
 
-        let mut rasterize = |image, opacity, coverage| {
+        let mut rasterize = |image, opacity, coverage: bool| {
             self.canvas.save();
             self.canvas.set_render_target(RenderTarget::Image(image));
             clear(&mut self.canvas, size);
             self.canvas.reset_scissor();
             self.canvas.reset_transform();
+            let unmasked_source = unmasked_pixel_source && !coverage;
             let viewport_clip = local_viewport
                 .as_ref()
+                .filter(|_| !unmasked_source)
                 .map_or(Ok(()), |viewport| viewport.apply(&mut self.canvas));
             self.canvas.set_transform(&clip_transform);
             self.canvas.set_global_alpha(opacity);
@@ -468,7 +491,7 @@ impl Renderer {
             // coverage. A blurred shadow still needs its unclipped input.
             let result = viewport_clip.and_then(|()| {
                 self.with_canvas_text_offset([area.x, area.y], |renderer| {
-                    if blurred {
+                    if blurred || unmasked_source {
                         draw(renderer)
                     } else {
                         clip.paint(renderer, draw)
@@ -499,6 +522,17 @@ impl Renderer {
             (spare, coverage, contribution)
         } else if blend_cuts_destination(blend) {
             rasterize(mask, 1.0, true)?;
+            if unmasked_pixel_source {
+                self.canvas.save();
+                self.canvas.reset_scissor();
+                self.canvas.set_global_alpha(1.0);
+                self.canvas
+                    .with_render_target(RenderTarget::Image(source), |canvas| {
+                        canvas.global_composite_operation(CompositeOperation::DestinationIn);
+                        blit(canvas, mask, local, local);
+                    });
+                self.canvas.restore();
+            }
             (source, mask, spare)
         } else {
             (source, mask, spare)

@@ -7,14 +7,14 @@ use super::canvas_path::{
     projected_inset_border,
 };
 use crate::{
-    Brush, Color, ImageFit, ImageRendering, ItemKind, Length, Node, Point2D, Transform2D, Value,
-    VecModel,
+    Brush, Color, ImageFit, ImageRendering, ItemKind, LayoutDirection, Length, Node, Point2D,
+    Transform2D, Value, VecModel,
 };
 
 use std::{
     any::Any,
     borrow::Cow,
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{BTreeSet, VecDeque},
     hash::{DefaultHasher, Hash, Hasher},
     rc::{Rc, Weak},
@@ -23,6 +23,29 @@ use std::{
 #[doc(hidden)]
 pub fn canvas_next_frame_handle() -> i64 {
     crate::component::dynamic_children::new_component_handle()
+}
+
+thread_local! {
+    static CANVAS_FRAME_CUTOFF: Cell<i64> = const { Cell::new(i64::MAX) };
+}
+
+#[doc(hidden)]
+pub fn canvas_frame_delivery_cutoff() -> i64 {
+    CANVAS_FRAME_CUTOFF.get()
+}
+
+pub(crate) struct CanvasFrameDeliveryScope(i64);
+
+impl CanvasFrameDeliveryScope {
+    pub(crate) fn enter(cutoff: i64) -> Self {
+        Self(CANVAS_FRAME_CUTOFF.replace(cutoff))
+    }
+}
+
+impl Drop for CanvasFrameDeliveryScope {
+    fn drop(&mut self) {
+        CANVAS_FRAME_CUTOFF.set(self.0);
+    }
 }
 
 #[doc(hidden)]
@@ -541,11 +564,32 @@ pub struct CanvasImageRequest {
     pub size: [i64; 2],
 }
 
+#[doc(hidden)]
+#[derive(Clone)]
+pub struct CanvasPresentation {
+    pub scale: f32,
+    pub text: Option<(Rc<()>, LayoutDirection)>,
+}
+
+impl PartialEq for CanvasPresentation {
+    fn eq(&self, other: &Self) -> bool {
+        self.scale == other.scale
+            && match (&self.text, &other.text) {
+                (Some((font, direction)), Some((other_font, other_direction))) => {
+                    Rc::ptr_eq(font, other_font) && direction == other_direction
+                }
+                (None, None) => true,
+                _ => false,
+            }
+    }
+}
+
 #[derive(Clone, PartialEq)]
 struct CanvasPaintStamp {
+    presentation: Option<CanvasPresentation>,
     model: i64,
     revision: i64,
-    viewport: [u64; 6],
+    viewport: [u64; 7],
     no_antialias: bool,
     background: Option<Value>,
     textures: Vec<Option<(u64, u64)>>,
@@ -631,11 +675,17 @@ impl CanvasFrameRegistration {
         self.last_paint.replace(None);
     }
 
-    pub fn take_painted(&self, node: &Node, textures: Vec<Option<(u64, u64)>>) -> bool {
+    pub fn take_painted(
+        &self,
+        node: &Node,
+        textures: Vec<Option<(u64, u64)>>,
+        presentation: Option<CanvasPresentation>,
+    ) -> bool {
         let explicit = self.painted != 0 && !self.consumed_paint.replace(true);
-        let [width, height] = canvas_viewport_size(node);
-        let length = |key| node.length(key).unwrap_or_default();
+        let [width, height] = canvas_logical_viewport_size(node);
+        let length = |key| canvas_logical_length(node, key).unwrap_or_default();
         let stamp = CanvasPaintStamp {
+            presentation,
             model: node.int("__canvas-model").unwrap_or_default(),
             revision: node.int("__canvas-version").unwrap_or_default(),
             viewport: [
@@ -645,8 +695,9 @@ impl CanvasFrameRegistration {
                 length("canvas-content-h"),
                 length("canvas-offset-x"),
                 length("canvas-offset-y"),
+                length("border-radius"),
             ]
-            .map(|value| f64::from(value).to_bits()),
+            .map(f64::to_bits),
             no_antialias: node.boolean("canvas-no-antialias", false),
             background: node.properties.get("background").cloned(),
             textures,
@@ -699,9 +750,15 @@ impl CanvasFrameRegistration {
         read: impl Fn(&T) -> Option<CanvasCommandData>,
     ) {
         let mut drawing = Node::new(ItemKind::Rectangle, None);
-        let width = node.length("canvas-request-content-w").unwrap_or_default();
-        let height = node.length("canvas-request-content-h").unwrap_or_default();
-        size(&mut drawing, 0.0, 0.0, f64::from(width), f64::from(height));
+        let [width, height] = ["canvas-request-content-w", "canvas-request-content-h"]
+            .map(|name| canvas_logical_length(node, name).unwrap_or_default());
+        size(&mut drawing, 0.0, 0.0, width, height);
+        drawing
+            .properties
+            .insert("canvas-content-w", Length(width).into());
+        drawing
+            .properties
+            .insert("canvas-content-h", Length(height).into());
         drawing.properties.insert("clip", true.into());
         for (source, target) in [
             ("canvas-request-background", "background"),
@@ -829,10 +886,11 @@ struct CachedRow {
     snapshot: Weak<dyn Any>,
     inputs: CanvasCommandInputs,
     node: Node,
+    command: Option<Rc<CanvasCommandData>>,
 }
 
 struct CachedCanvas {
-    key: ((u64, Option<u64>), [u64; 2], bool),
+    key: ((u64, Option<u64>), [u64; 2], [u64; 2], bool),
     rows: Vec<Option<CachedRow>>,
 }
 
@@ -840,14 +898,15 @@ thread_local! {
     static CANVAS_ROWS: RefCell<VecDeque<CachedCanvas>> = const { RefCell::new(VecDeque::new()) };
 }
 
+#[derive(Clone)]
 struct CanvasModelRead {
     stamp: (u64, u64),
-    current: Box<dyn Fn() -> bool>,
+    current: Rc<dyn Fn() -> bool>,
 }
 
 /// The nested lists read to construct an immutable Canvas command.
 #[doc(hidden)]
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct CanvasCommandInputs(Vec<CanvasModelRead>);
 
 impl CanvasCommandInputs {
@@ -855,7 +914,7 @@ impl CanvasCommandInputs {
         let stamp = model.contents_stamp();
         self.0.push(CanvasModelRead {
             stamp,
-            current: model.remember_revision(stamp.1),
+            current: Rc::from(model.remember_revision(stamp.1)),
         });
     }
 
@@ -875,6 +934,7 @@ impl CanvasCommandInputs {
 
 /// A fully styled command from a verified Canvas model.
 #[doc(hidden)]
+#[derive(Clone)]
 pub struct CanvasCommandData {
     pub inputs: CanvasCommandInputs,
     pub shape: usize,
@@ -956,6 +1016,160 @@ pub fn canvas_drawing_start(node: &Node) -> Option<usize> {
     Some(index.min(node.children.len()))
 }
 
+/// Canvas content lengths are intentionally read before they enter layout's f32 coordinates.
+#[doc(hidden)]
+pub fn canvas_logical_length(node: &Node, name: &str) -> Option<f64> {
+    match node.properties.get(name) {
+        Some(Value::Length(Length(value))) if value.is_finite() => Some(*value),
+        _ => None,
+    }
+}
+
+/// The requested viewport size in logical coordinates, before layout narrowing.
+#[doc(hidden)]
+pub fn canvas_logical_viewport_size(node: &Node) -> [f64; 2] {
+    [
+        ("canvas-viewport-w", "width"),
+        ("canvas-viewport-h", "height"),
+    ]
+    .map(|(resolved, requested)| {
+        canvas_logical_length(node, resolved)
+            .or_else(|| canvas_logical_length(node, requested))
+            .unwrap_or_default()
+    })
+}
+
+const CANVAS_REBASE_THRESHOLD: f64 = 1_000_000.0;
+const CANVAS_ORIGIN_STEP: f64 = 65_536.0;
+
+fn canvas_raster_origin(view: [f64; 2]) -> [f64; 2] {
+    view.map(|axis| {
+        if axis > CANVAS_REBASE_THRESHOLD {
+            (axis / CANVAS_ORIGIN_STEP).floor() * CANVAS_ORIGIN_STEP
+        } else {
+            0.0
+        }
+    })
+}
+
+#[derive(Clone, Copy)]
+struct CanvasPlacement {
+    viewport: [f64; 2],
+    content: [f64; 2],
+    view: [f64; 2],
+    origin: [f64; 2],
+}
+
+impl CanvasPlacement {
+    fn for_node(node: &Node) -> Self {
+        let viewport = canvas_logical_viewport_size(node);
+        let [width, height] = viewport;
+        let content = [
+            canvas_logical_length(node, "canvas-content-w")
+                .unwrap_or(width)
+                .max(0.0),
+            canvas_logical_length(node, "canvas-content-h")
+                .unwrap_or(height)
+                .max(0.0),
+        ];
+        let view = if content != viewport {
+            ["canvas-offset-x", "canvas-offset-y"]
+                .map(|name| canvas_logical_length(node, name).unwrap_or_default())
+        } else {
+            [0.0; 2]
+        };
+        Self {
+            viewport,
+            content,
+            view,
+            origin: canvas_raster_origin(view),
+        }
+    }
+
+    fn extent(self) -> [f64; 2] {
+        [
+            (self.content[0] - self.origin[0]).max(0.0),
+            (self.content[1] - self.origin[1]).max(0.0),
+        ]
+    }
+
+    fn render(
+        self,
+        key: crate::RowKey,
+        mut command: CanvasCommandData,
+        no_antialias: bool,
+    ) -> Node {
+        let rebased = self.origin != [0.0; 2];
+        if rebased {
+            command.rebase(self.origin);
+        }
+        // Relative brushes still use the full authored content size.
+        let [width, height] = self.content;
+        let mut node = command.render(width, height, no_antialias, rebased);
+        node.row_key = Some(key);
+        node.into_shared()
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct CanvasReplay(Rc<[(crate::RowKey, Rc<CanvasCommandData>)]>);
+
+impl std::fmt::Debug for CanvasReplay {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("CanvasReplay")
+            .field("commands", &self.0.len())
+            .finish()
+    }
+}
+
+impl PartialEq for CanvasReplay {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+            || self.0.len() == other.0.len()
+                && self
+                    .0
+                    .iter()
+                    .zip(other.0.iter())
+                    .all(|((key, command), (other_key, other))| {
+                        key == other_key && Rc::ptr_eq(command, other)
+                    })
+    }
+}
+
+/// Rebuild a detached content crop near the requested logical position.
+/// The recorded rows are immutable even if live Canvas models have changed.
+#[doc(hidden)]
+pub fn rebase_canvas_content(node: &mut Node, crop: [f64; 2]) -> Option<([f64; 2], [f64; 2])> {
+    let replay = node.metadata.canvas_replay.clone()?;
+    let mut placement = CanvasPlacement::for_node(node);
+    let origin = canvas_raster_origin(crop);
+    let extent = [
+        (placement.content[0] - origin[0]).max(0.0),
+        (placement.content[1] - origin[1]).max(0.0),
+    ];
+    let start = canvas_drawing_start(node)?;
+    if placement.origin == origin
+        && let [content] = &mut node.children[start..]
+        && content.boolean("__canvas-content", false)
+    {
+        content.properties.insert("x", Length(0.0).into());
+        content.properties.insert("y", Length(0.0).into());
+        return Some((origin, extent));
+    }
+    placement.origin = origin;
+    placement.view = origin;
+    let no_antialias = node.boolean("canvas-no-antialias", false);
+    let children = replay
+        .0
+        .iter()
+        .map(|(key, command)| placement.render(*key, command.as_ref().clone(), no_antialias))
+        .collect();
+    node.children.truncate(start);
+    append_canvas_drawing(node, placement, children);
+    Some((origin, extent))
+}
+
 #[doc(hidden)]
 pub fn append_canvas_commands<T: Clone + 'static>(
     destination: &mut Node,
@@ -968,53 +1182,42 @@ pub fn append_canvas_commands<T: Clone + 'static>(
         .insert("__canvas-model", (model as i64).into());
     let mut paint_version = DefaultHasher::new();
     revision.hash(&mut paint_version);
-    let [viewport_width, viewport_height] = canvas_viewport_size(destination);
-    let width = destination
-        .length("canvas-content-w")
-        .unwrap_or(viewport_width)
-        .max(0.0) as f64;
-    let height = destination
-        .length("canvas-content-h")
-        .unwrap_or(viewport_height)
-        .max(0.0) as f64;
-    let virtual_canvas = width != f64::from(viewport_width) || height != f64::from(viewport_height);
-    let [x, y] = if virtual_canvas {
-        ["canvas-offset-x", "canvas-offset-y"]
-            .map(|name| f64::from(destination.length(name).unwrap_or_default()))
-    } else {
-        [0.0; 2]
-    };
-    let viewport_extends_outside_content = x < 0.0
-        || y < 0.0
-        || x + f64::from(viewport_width) > width
-        || y + f64::from(viewport_height) > height;
-    let square_tile = destination.length("canvas-tile-size").unwrap_or_default();
-    let tile = ["canvas-tile-width", "canvas-tile-height"]
-        .map(|axis| destination.length(axis).unwrap_or(square_tile));
-    let tiled = tile.iter().all(|edge| edge.is_finite() && *edge >= 1.0);
-    let threaded = destination.boolean("canvas-threaded", false);
-    let cooperative = destination.boolean("canvas-cooperative", false);
+    let placement = CanvasPlacement::for_node(destination);
+    let keep_replay = placement
+        .content
+        .iter()
+        .any(|size| *size > CANVAS_REBASE_THRESHOLD);
     let no_antialias = destination.boolean("canvas-no-antialias", false);
     let count = commands.len();
     let mut children = Vec::with_capacity(count);
+    let mut replay = keep_replay.then(|| Vec::with_capacity(count));
     let build = |key, row: &T| {
         let mut command = read(row)?;
         let inputs = std::mem::take(&mut command.inputs);
-        let mut node = command.render(width, height, no_antialias);
-        node.row_key = Some(key);
-        Some((node.into_shared(), inputs))
+        let replay = keep_replay.then(|| {
+            // Retain sampled lists, rather than live handles into the component.
+            command.dashes = VecModel::from(command.dashes.snapshot());
+            command.clip_paths = VecModel::from(command.clip_paths.snapshot());
+            Rc::new(command.clone())
+        });
+        let node = placement.render(key, command, no_antialias);
+        Some((node, inputs, replay))
     };
     if count > RETAINED_ROWS {
         commands.visit_row_data(count, |_, key, row| {
-            if let Some((node, inputs)) = build(key, row) {
+            if let Some((node, inputs, command)) = build(key, row) {
                 inputs.add_edits_to(&mut paint_version);
                 children.push(node);
+                if let Some((replay, command)) = replay.as_mut().zip(command) {
+                    replay.push((key, command));
+                }
             }
         });
     } else {
         let key = (
             commands.row_cache_identity(),
-            [width.to_bits(), height.to_bits()],
+            placement.content.map(f64::to_bits),
+            placement.origin.map(f64::to_bits),
             no_antialias,
         );
         CANVAS_ROWS.with_borrow_mut(|cache| {
@@ -1038,16 +1241,24 @@ pub fn append_canvas_commands<T: Clone + 'static>(
                 {
                     previous.inputs.add_edits_to(&mut paint_version);
                     children.push(previous.node.clone());
+                    if let Some((replay, command)) = replay.as_mut().zip(previous.command.as_ref())
+                    {
+                        replay.push((key, command.clone()));
+                    }
                     return;
                 }
-                *slot = build(key, &snapshot).map(|(node, inputs)| {
+                *slot = build(key, &snapshot).map(|(node, inputs, command)| {
                     inputs.add_edits_to(&mut paint_version);
                     children.push(node.clone());
+                    if let Some((replay, command)) = replay.as_mut().zip(command.as_ref()) {
+                        replay.push((key, command.clone()));
+                    }
                     CachedRow {
                         key,
                         snapshot: snapshot_ref,
                         inputs,
                         node,
+                        command,
                     }
                 });
             });
@@ -1058,6 +1269,26 @@ pub fn append_canvas_commands<T: Clone + 'static>(
     destination
         .properties
         .insert("__canvas-version", (paint_version.finish() as i64).into());
+    if keep_replay || destination.metadata.canvas_replay.is_some() {
+        Rc::make_mut(&mut destination.data_mut().metadata).canvas_replay =
+            replay.map(|commands| CanvasReplay(commands.into()));
+    }
+    append_canvas_drawing(destination, placement, children);
+}
+
+fn append_canvas_drawing(destination: &mut Node, placement: CanvasPlacement, children: Vec<Node>) {
+    let [x, y] = placement.view;
+    let [origin_x, origin_y] = placement.origin;
+    let [width, height] = placement.content;
+    let [viewport_width, viewport_height] = placement.viewport;
+    let viewport_extends_outside_content =
+        x < 0.0 || y < 0.0 || x + viewport_width > width || y + viewport_height > height;
+    let square_tile = destination.length("canvas-tile-size").unwrap_or_default();
+    let tile = ["canvas-tile-width", "canvas-tile-height"]
+        .map(|axis| destination.length(axis).unwrap_or(square_tile));
+    let tiled = tile.iter().all(|edge| edge.is_finite() && *edge >= 1.0);
+    let threaded = destination.boolean("canvas-threaded", false);
+    let cooperative = destination.boolean("canvas-cooperative", false);
     let isolate = children.iter().any(|node| {
         node.int("__canvas-blend").is_some() || node.properties.contains_key("__canvas-pixels")
     });
@@ -1069,14 +1300,23 @@ pub fn append_canvas_commands<T: Clone + 'static>(
         || tiled
         || x != 0.0
         || y != 0.0
-        || virtual_canvas
+        || placement.content != placement.viewport
         || canvas_viewport_override(destination)
             .iter()
             .any(Option::is_some)
     {
         let mut layer = Node::new(ItemKind::Rectangle, None);
-        size(&mut layer, -x, -y, width, height);
+        let [width, height] = placement.extent();
+        size(&mut layer, origin_x - x, origin_y - y, width, height);
         layer.properties.insert("__canvas-content", true.into());
+        if placement.origin != [0.0; 2] {
+            layer
+                .properties
+                .insert("__canvas-origin-x", Length(origin_x).into());
+            layer
+                .properties
+                .insert("__canvas-origin-y", Length(origin_y).into());
+        }
         if viewport_extends_outside_content {
             layer.properties.insert("clip", true.into());
         }
@@ -1120,6 +1360,12 @@ pub fn append_canvas_commands<T: Clone + 'static>(
 }
 
 fn size(node: &mut Node, x: f64, y: f64, width: f64, height: f64) {
+    if [x, y, width, height]
+        .into_iter()
+        .any(|value| value.abs() > 1_000_000.0)
+    {
+        node.properties.insert("__canvas-layout", true.into());
+    }
     for (property, value) in [("x", x), ("y", y), ("width", width), ("height", height)] {
         node.properties.insert(property, Length(value).into());
     }
@@ -1175,7 +1421,38 @@ enum CanvasStrokeProjection {
 }
 
 impl CanvasCommandData {
-    fn render(mut self, width: f64, height: f64, no_antialias: bool) -> Node {
+    fn rebase(&mut self, [x, y]: [f64; 2]) {
+        let shift = Transform2D::translation(Length(-x), Length(-y));
+        if self.shape == 6 {
+            // Pixel writes ignore the current transform.
+            self.x.0 -= x;
+            self.y.0 -= y;
+        } else {
+            self.transform = self.transform.then(shift);
+            if self.path_in_canvas_space {
+                self.path = crate::canvas_transform_path(&self.path, shift);
+            }
+        }
+        if let Some(clip) = &mut self.clip {
+            clip[0].0 -= x;
+            clip[1].0 -= y;
+        }
+        if !self.clip_paths.is_empty() {
+            self.clip_paths = VecModel::from(
+                self.clip_paths
+                    .snapshot()
+                    .into_iter()
+                    .filter_map(|path| {
+                        let flag = path.get(..1)?;
+                        let commands = crate::canvas_transform_path(path.get(1..)?, shift);
+                        Some(format!("{flag}{commands}"))
+                    })
+                    .collect::<Vec<_>>(),
+            );
+        }
+    }
+
+    fn render(mut self, width: f64, height: f64, no_antialias: bool, rebased: bool) -> Node {
         if self.shape == 5 && self.natural_image_size {
             let [width, height] = match &self.source {
                 Value::Image(image) => image.size(),
@@ -1271,7 +1548,7 @@ impl CanvasCommandData {
         // combined command whose fill and stroke overlap.
         let paint_opacity = blend <= 1 && matches!(self.shape, 0..=4 | 8 | 9) && self.opacity < 1.0;
         if blend <= 1 && clips.is_empty() && shadow_offset.is_none() && !paint_opacity {
-            return self.render_with_state(width, height, false, no_antialias);
+            return self.render_with_state(width, height, false, no_antialias, rebased);
         }
         let local_blend = matches!(blend, 2 | 3 | 6 | 8 | 10 | 23);
         let primitive_blend = (12..=22).contains(&blend);
@@ -1359,6 +1636,7 @@ impl CanvasCommandData {
             height,
             local_blend || primitive_blend || shadow_offset.is_some(),
             no_antialias,
+            rebased,
         ));
         effect
     }
@@ -1653,7 +1931,11 @@ impl CanvasCommandData {
         })
     }
 
-    fn stabilize_path_space(&mut self, no_antialias: bool) -> Option<CanvasPathSpace> {
+    fn stabilize_path_space(
+        &mut self,
+        no_antialias: bool,
+        rebased: bool,
+    ) -> Option<CanvasPathSpace> {
         if !matches!(self.shape, 0..=3 | 8) {
             return None;
         }
@@ -1661,7 +1943,7 @@ impl CanvasCommandData {
         let [a, b, c, d, tx, ty] = self.transform.coefficients();
         let outline = self.command_outline();
         let [x, y, w, h] = [self.x.0, self.y.0, self.width.0, self.height.0];
-        let far_translation = tx.abs().max(ty.abs()) >= 1_000_000.0;
+        let far_translation = rebased || tx.abs().max(ty.abs()) >= 1_000_000.0;
         let wide_outline = match outline {
             Some(CanvasCommandOutline::Rectangle(_) | CanvasCommandOutline::Ellipse(_)) => {
                 [x, y, x + w, y + h, w, h]
@@ -1931,6 +2213,7 @@ impl CanvasCommandData {
         height: f64,
         local_blend: bool,
         no_antialias: bool,
+        rebased: bool,
     ) -> Node {
         let image_rect = self.stabilize_image_space(width, height);
         let authored_transform = self.transform;
@@ -1983,7 +2266,7 @@ impl CanvasCommandData {
                 .then_some(space)
             }
         } else {
-            self.stabilize_path_space(no_antialias)
+            self.stabilize_path_space(no_antialias, rebased)
                 .or_else(|| self.stabilize_text_space())
         };
         let clip = self.clip;

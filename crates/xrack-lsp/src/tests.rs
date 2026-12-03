@@ -1470,10 +1470,10 @@ fn request_at(
 }
 
 fn location_at(uri: &str, marker: &str, name: &str) -> Value {
-    let (before, after) = marker.split_once('|').unwrap();
-    assert!(after.starts_with(name));
-    let text = format!("{before}{after}");
-    let range = analysis::Source::new(&text).range(before.len(), before.len() + name.len());
+    let start = marker.find(&format!("|{name}")).unwrap();
+    let mut text = marker.to_owned();
+    text.remove(start);
+    let range = analysis::Source::new(&text).range(start, start + name.len());
     json!({ "uri": uri, "range": range })
 }
 
@@ -1745,6 +1745,7 @@ fn canvas_drawing_and_region_methods_complete_from_the_standard_module() {
         ),
         ("CanvasFrames.timestamp-m|", "timestamp-millis"),
         ("CanvasFrames.next-ha|", "next-handle"),
+        ("CanvasFrames.delivery-cut|", "delivery-cutoff"),
         ("Canvas2D.with-bl|", "with-blend"),
         ("Canvas2D.with-stroke-p|", "with-stroke-paint"),
         ("Canvas2D.tangent-arc-t|", "tangent-arc-to"),
@@ -2117,6 +2118,512 @@ fn plane_drag_editor_completes_aliased_components_and_vector_operations() {
         ));
         assert!(items.iter().any(|item| item["label"] == name), "{items:?}");
     }
+}
+
+#[test]
+fn axis_drag_completes_inherited_properties_and_callbacks_after_an_aliased_import() {
+    const MODULE: &str = include_str!("../../xrack/ui/drag3d.xr");
+    let uri = fixture_uri("axis_app.xr");
+    let module = fixture_uri("drag3d.xr");
+    let workspace =
+        completion::Workspace::new(&uri, [(module.as_str(), MODULE)].into_iter()).unwrap();
+    let import = "import { AxisDrag3D as RailDrag } from \"drag3d.xr\";\n";
+    for (line, expected) in [
+        (
+            "component App inherits Window { RailDrag { max-of| } }",
+            "max-offset",
+        ),
+        (
+            "component App inherits Window { RailDrag { drag-end| } }",
+            "drag-ended",
+        ),
+        (
+            "component App inherits Window { drag := RailDrag {} out property <bool> moving <- drag.drag|; }",
+            "dragging",
+        ),
+    ] {
+        let (before, after) = line.split_once('|').unwrap();
+        let items = completion::complete(
+            &format!("{import}{before}{after}"),
+            1,
+            before.encode_utf16().count(),
+            Some(&workspace),
+        );
+        assert!(
+            items.iter().any(|item| item["label"] == expected),
+            "{items:?}"
+        );
+    }
+    let source = format!("{import}component App inherits Window {{ Rai|lDrag {{}} }}");
+    assert_eq!(
+        request_at("textDocument/definition", &uri, &source, Some(&workspace)),
+        location_at(
+            &module,
+            &MODULE.replace("component AxisDrag3D", "component |AxisDrag3D"),
+            "AxisDrag3D"
+        )
+    );
+    let complete = format!(
+        "{import}component App inherits Window {{
+            view := SceneView3D {{}}
+            RailDrag {{
+                axis: Vector3D.new(1, 1, 0);
+                min-offset: -0.5;
+                max-offset: 2;
+                ray-at(point) => {{ view.input-ray(point) }}
+                drag-ended(position) => {{}}
+            }}
+        }}"
+    );
+    let checked = analysis::analyze(&uri, &complete, Some(&workspace));
+    assert!(
+        checked.diagnostics.values().all(Vec::is_empty),
+        "{:?}",
+        checked.diagnostics
+    );
+}
+
+#[test]
+fn rotation_drag_editor_resolves_the_orientation_and_degree_interface() {
+    const MODULE: &str = include_str!("../../xrack/ui/drag3d.xr");
+    let uri = fixture_uri("rotation_app.xr");
+    let module = fixture_uri("drag3d.xr");
+    let workspace =
+        completion::Workspace::new(&uri, [(module.as_str(), MODULE)].into_iter()).unwrap();
+    let import = "import { RotationDrag3D as Rotor } from \"drag3d.xr\";\n";
+    for (line, expected) in [
+        (
+            "component App inherits Window { Rotor { angular-st| } }",
+            "angular-step",
+        ),
+        (
+            "component App inherits Window { Rotor { drag-end| } }",
+            "drag-ended",
+        ),
+        (
+            "component App inherits Window { spin := Rotor {} out property <quaternion3d> rot <- spin.orie|; }",
+            "orientation",
+        ),
+    ] {
+        let (before, after) = line.split_once('|').unwrap();
+        let items = completion::complete(
+            &format!("{import}{before}{after}"),
+            1,
+            before.encode_utf16().count(),
+            Some(&workspace),
+        );
+        assert!(
+            items.iter().any(|item| item["label"] == expected),
+            "{items:?}"
+        );
+    }
+
+    let source = format!("{import}component App inherits Window {{ Ro|tor {{}} }}");
+    assert_eq!(
+        request_at("textDocument/definition", &uri, &source, Some(&workspace)),
+        location_at(
+            &module,
+            &MODULE.replace("component RotationDrag3D", "component |RotationDrag3D"),
+            "RotationDrag3D"
+        )
+    );
+    let complete = format!(
+        "{import}component App inherits Window {{
+            view := SceneView3D {{}}
+            in-out property <quaternion3d> saved: Quaternion3D.identity();
+            Rotor {{
+                target-orientation <- root.saved;
+                angular-step: 15;
+                ray-at(point) => {{ view.input-ray(point) }}
+                drag-ended(orientation, degrees) => {{ root.saved = orientation; }}
+            }}
+        }}"
+    );
+    let checked = analysis::analyze(&uri, &complete, Some(&workspace));
+    assert!(
+        checked.diagnostics.values().all(Vec::is_empty),
+        "{:?}",
+        checked.diagnostics
+    );
+}
+
+#[test]
+fn scale_drag_editor_completes_the_scale_and_imported_mode_enum() {
+    const MODULE: &str = include_str!("../../xrack/ui/drag3d.xr");
+    let uri = fixture_uri("scale_app.xr");
+    let module = fixture_uri("drag3d.xr");
+    let workspace =
+        completion::Workspace::new(&uri, [(module.as_str(), MODULE)].into_iter()).unwrap();
+    let import = "import { ScaleDrag3D as Stretch, ScaleDragMode3D } from \"drag3d.xr\";\n";
+    for (line, expected) in [
+        (
+            "component App inherits Window { Stretch { factor-st| } }",
+            "factor-step",
+        ),
+        (
+            "component App inherits Window { Stretch { mode: ScaleDragMode3D::|; } }",
+            "Uniform",
+        ),
+        (
+            "component App inherits Window { Stretch { mode: ScaleDragMode3D::|; } }",
+            "X",
+        ),
+        (
+            "component App inherits Window { grip := Stretch {} out property <vector3d> size <- grip.scale-v|; }",
+            "scale-value",
+        ),
+    ] {
+        let (before, after) = line.split_once('|').unwrap();
+        let items = completion::complete(
+            &format!("{import}{before}{after}"),
+            1,
+            before.encode_utf16().count(),
+            Some(&workspace),
+        );
+        assert!(
+            items.iter().any(|item| item["label"] == expected),
+            "{items:?}"
+        );
+    }
+    let source = format!("{import}component App inherits Window {{ Stre|tch {{}} }}");
+    assert_eq!(
+        request_at("textDocument/definition", &uri, &source, Some(&workspace)),
+        location_at(
+            &module,
+            &MODULE.replace("component ScaleDrag3D", "component |ScaleDrag3D"),
+            "ScaleDrag3D"
+        )
+    );
+
+    let complete = format!(
+        "{import}component App inherits Window {{
+            view := SceneView3D {{}}
+            in-out property <vector3d> saved: Vector3D.new(1, 1, 1);
+            Stretch {{
+                mode: ScaleDragMode3D::Y;
+                target-scale <- root.saved;
+                factor-step: 0.25;
+                ray-at(point) => {{ view.input-ray(point) }}
+                drag-ended(scale, factor) => {{ root.saved = scale; }}
+            }}
+        }}"
+    );
+    let checked = analysis::analyze(&uri, &complete, Some(&workspace));
+    assert!(
+        checked.diagnostics.values().all(Vec::is_empty),
+        "{:?}",
+        checked.diagnostics
+    );
+}
+
+#[test]
+fn touch_area_hit_test_completes_with_its_point2d_and_bool_result() {
+    let items = complete_at("component App inherits Window { area := TouchArea { hit-te| } }");
+    assert!(items.iter().any(|item| item["label"] == "hit-test"));
+    let items = complete_at(
+        "component App inherits Window { area := TouchArea { hit-test(point) => { point.| < 20px } } }",
+    );
+    assert!(
+        items
+            .iter()
+            .any(|item| item["label"] == "x" && item["detail"] == "length")
+    );
+    let uri = fixture_uri("hit_test.xr");
+    let source = "component App inherits Window { area := TouchArea { hit-test(point) => { point.x < 20px } } }";
+    assert!(analysis::analyze(&uri, source, None).diagnostics.is_empty());
+    let bad = source.replace("point.x < 20px", "point.x");
+    assert!(!analysis::analyze(&uri, &bad, None).diagnostics.is_empty());
+}
+
+#[test]
+fn transform_gizmo_editor_resolves_nested_sdk_imports_and_pose_fields() {
+    const GIZMO: &str = include_str!("../../xrack/ui/transform_gizmo3d.xr");
+    const DRAG: &str = include_str!("../../xrack/ui/drag3d.xr");
+    let uri = fixture_uri("gizmo_app.xr");
+    let module = fixture_uri("transform_gizmo3d.xr");
+    let drag = fixture_uri("drag3d.xr");
+    let workspace = completion::Workspace::new(
+        &uri,
+        [(module.as_str(), GIZMO), (drag.as_str(), DRAG)].into_iter(),
+    )
+    .unwrap();
+    let import = "import { TransformGizmo3D as Handles, TransformGizmoMode3D, GizmoPose3D } from \"transform_gizmo3d.xr\";\n";
+    for (line, expected) in [
+        (
+            "component App inherits Window { Handles { angular-st| } }",
+            "angular-step",
+        ),
+        (
+            "component App inherits Window { Handles { screen-si| } }",
+            "screen-size",
+        ),
+        (
+            "component App inherits Window { Handles { units-per| } }",
+            "units-per-pixel",
+        ),
+        (
+            "component App inherits Window { Handles { mode: TransformGizmoMode3D::|; } }",
+            "Rotate",
+        ),
+        (
+            "component App inherits Window { Handles { hit-a| } }",
+            "hit-at",
+        ),
+        (
+            "component App inherits Window { tool := Handles {} out property <point3d> p <- tool.pose.pos|; }",
+            "position",
+        ),
+    ] {
+        let (before, after) = line.split_once('|').unwrap();
+        let items = completion::complete(
+            &format!("{}{before}{after}", import.replace(", GizmoPose3D", "")),
+            1,
+            before.encode_utf16().count(),
+            Some(&workspace),
+        );
+        assert!(
+            items.iter().any(|item| item["label"] == expected),
+            "{items:?}"
+        );
+    }
+    let source = format!("{import}component App inherits Window {{ Han|dles {{}} }}");
+    assert_eq!(
+        request_at("textDocument/definition", &uri, &source, Some(&workspace)),
+        location_at(
+            &module,
+            &GIZMO.replace("component TransformGizmo3D", "component |TransformGizmo3D"),
+            "TransformGizmo3D"
+        )
+    );
+    let complete = format!(
+        "{import}component App inherits Window {{
+            in-out property <GizmoPose3D> saved;
+            view := SceneView3D {{ model <- tool.scene; }}
+            tool := Handles {{
+                mode: TransformGizmoMode3D::Scale;
+                target <- root.saved;
+                screen-size: 64px;
+                units-per-pixel <- view.input-world-units-per-pixel(tool.pose.position);
+                ray-at(point) => {{ view.input-ray(point) }}
+                hit-at(point) => {{ view.hit(point) }}
+                drag-ended(pose) => {{ root.saved = pose; }}
+            }}
+        }}"
+    );
+    let checked = analysis::analyze(&uri, &complete, Some(&workspace));
+    assert!(
+        checked.diagnostics.values().all(Vec::is_empty),
+        "{:?}",
+        checked.diagnostics
+    );
+}
+
+#[test]
+fn scene_selection_editor_completes_operations_stable_references_and_handlers() {
+    const MODULE: &str = include_str!("../../xrack/ui/drag3d.xr");
+    let uri = fixture_uri("selection_app.xr");
+    let module = fixture_uri("drag3d.xr");
+    let workspace =
+        completion::Workspace::new(&uri, [(module.as_str(), MODULE)].into_iter()).unwrap();
+    let import =
+        "import { SceneSelection3D as Selector, SelectionOperation3D } from \"drag3d.xr\";\n";
+    for (line, expected) in [
+        (
+            "component App inherits Window { Selector { operation: SelectionOperation3D::|; } }",
+            "Toggle",
+        ),
+        (
+            "component App inherits Window { Selector { selection-com| } }",
+            "selection-committed",
+        ),
+        (
+            "component App inherits Window { select := Selector {} out property <[string]> current <- select.preview-se|; }",
+            "preview-selection",
+        ),
+        (
+            "component App inherits Window { SceneView3D { selected-n| } }",
+            "selected-nodes",
+        ),
+    ] {
+        let (before, after) = line.split_once('|').unwrap();
+        let items = completion::complete(
+            &format!("{import}{before}{after}"),
+            1,
+            before.encode_utf16().count(),
+            Some(&workspace),
+        );
+        assert!(
+            items.iter().any(|item| item["label"] == expected),
+            "{items:?}"
+        );
+    }
+    let source = format!("{import}component App inherits Window {{ Sel|ector {{}} }}");
+    assert_eq!(
+        request_at("textDocument/definition", &uri, &source, Some(&workspace)),
+        location_at(
+            &module,
+            &MODULE.replace("component SceneSelection3D", "component |SceneSelection3D"),
+            "SceneSelection3D"
+        )
+    );
+    let complete = format!(
+        "{import}component App inherits Window {{
+            in-out property <[string]> chosen: [];
+            view := SceneView3D {{ selected-nodes <- select.preview-selection; }}
+            select := Selector {{
+                selection <- root.chosen;
+                operation: SelectionOperation3D::Add;
+                pick-at(point) => {{ view.pick-node(point) }}
+                pick-in(start, end) => {{ view.pick-nodes-in-rect(start, end) }}
+                selection-committed(nodes) => {{ root.chosen = nodes; }}
+            }}
+        }}"
+    );
+    let checked = analysis::analyze(&uri, &complete, Some(&workspace));
+    assert!(
+        checked.diagnostics.values().all(Vec::is_empty),
+        "{:?}",
+        checked.diagnostics
+    );
+}
+
+#[test]
+fn group_transform_gizmo_completes_pose_lists_and_commit_handler() {
+    const GIZMO: &str = include_str!("../../xrack/ui/transform_gizmo3d.xr");
+    const DRAG: &str = include_str!("../../xrack/ui/drag3d.xr");
+    let uri = fixture_uri("group_app.xr");
+    let module = fixture_uri("transform_gizmo3d.xr");
+    let drag = fixture_uri("drag3d.xr");
+    let workspace = completion::Workspace::new(
+        &uri,
+        [(module.as_str(), GIZMO), (drag.as_str(), DRAG)].into_iter(),
+    )
+    .unwrap();
+    let import = "import { GroupTransformGizmo3D as Group, GizmoGroupMember3D } from \"transform_gizmo3d.xr\";\n";
+    for (line, expected) in [
+        (
+            "component App inherits Window { Group { memb| } }",
+            "members",
+        ),
+        (
+            "component App inherits Window { Group { drag-end| } }",
+            "drag-ended",
+        ),
+        (
+            "component App inherits Window { tool := Group {} out property <point3d> p <- tool.preview-piv|; }",
+            "preview-pivot",
+        ),
+    ] {
+        let (before, after) = line.split_once('|').unwrap();
+        let items = completion::complete(
+            &format!("{import}{before}{after}"),
+            1,
+            before.encode_utf16().count(),
+            Some(&workspace),
+        );
+        assert!(
+            items.iter().any(|item| item["label"] == expected),
+            "{items:?}"
+        );
+    }
+    let source = format!("{import}component App inherits Window {{ Gro|up {{}} }}");
+    assert_eq!(
+        request_at("textDocument/definition", &uri, &source, Some(&workspace)),
+        location_at(
+            &module,
+            &GIZMO.replace(
+                "component GroupTransformGizmo3D",
+                "component |GroupTransformGizmo3D"
+            ),
+            "GroupTransformGizmo3D",
+        ),
+    );
+    let complete = format!(
+        "{import}component App inherits Window {{
+            in-out property <[GizmoGroupMember3D]> saved: [];
+            view := SceneView3D {{ model <- tool.scene; }}
+            tool := Group {{
+                members <- root.saved;
+                ray-at(point) => {{ view.input-ray(point) }}
+                hit-at(point) => {{ view.hit(point) }}
+                drag-ended(members, pivot, orientation) => {{ root.saved = members; }}
+            }}
+        }}"
+    );
+    let checked = analysis::analyze(&uri, &complete, Some(&workspace));
+    assert!(
+        checked.diagnostics.values().all(Vec::is_empty),
+        "{:?}",
+        checked.diagnostics
+    );
+}
+
+#[test]
+fn transform_history_editor_completes_commands_and_replay_state() {
+    const GIZMO: &str = include_str!("../../xrack/ui/transform_gizmo3d.xr");
+    const DRAG: &str = include_str!("../../xrack/ui/drag3d.xr");
+    let uri = fixture_uri("history_app.xr");
+    let module = fixture_uri("transform_gizmo3d.xr");
+    let drag = fixture_uri("drag3d.xr");
+    let workspace = completion::Workspace::new(
+        &uri,
+        [(module.as_str(), GIZMO), (drag.as_str(), DRAG)].into_iter(),
+    )
+    .unwrap();
+    let import = "import { TransformHistory3D as History } from \"transform_gizmo3d.xr\";\n";
+    for (line, expected) in [
+        (
+            "component App inherits Window { History { record-ed| } }",
+            "record-edit",
+        ),
+        (
+            "component App inherits Window { history := History {} out property <bool> ready <- history.can-re|; }",
+            "can-redo",
+        ),
+        (
+            "component App inherits Window { History { apply(state) => { state.piv| } } }",
+            "pivot",
+        ),
+    ] {
+        let (before, after) = line.split_once('|').unwrap();
+        let items = completion::complete(
+            &format!("{import}{before}{after}"),
+            1,
+            before.encode_utf16().count(),
+            Some(&workspace),
+        );
+        assert!(
+            items.iter().any(|item| item["label"] == expected),
+            "{items:?}"
+        );
+    }
+    let source = format!("{import}component App inherits Window {{ Hist|ory {{}} }}");
+    assert_eq!(
+        request_at("textDocument/definition", &uri, &source, Some(&workspace)),
+        location_at(
+            &module,
+            &GIZMO.replace(
+                "component TransformHistory3D",
+                "component |TransformHistory3D"
+            ),
+            "TransformHistory3D",
+        ),
+    );
+    let complete = format!(
+        "{import}component App inherits Window {{
+            history := History {{
+                limit: 8;
+                apply(state) => {{ Model.count(state.members) > 0 }}
+            }}
+            undo-button := Button {{ enabled <- history.can-undo; clicked => {{ history.undo(); }} }}
+        }}"
+    );
+    let checked = analysis::analyze(&uri, &complete, Some(&workspace));
+    assert!(
+        checked.diagnostics.values().all(Vec::is_empty),
+        "{:?}",
+        checked.diagnostics
+    );
 }
 
 #[test]
@@ -14926,6 +15433,28 @@ export component App inherits Window {
 }
 
 #[test]
+fn scene_camera_pixel_scale_exposes_typed_signatures() {
+    for method in ["world-units-per-pixel", "input-world-units-per-pixel"] {
+        let source = format!(
+            "component App inherits Window {{ view := SceneView3D {{}} out property <float> units <- view.{method}(Point3D.new(0,0,0)); }}"
+        );
+        assert!(analysis::analyze(URI, &source, None).diagnostics.is_empty());
+        let at = source.find("Point3D.new").unwrap();
+        let signature = completion::signature_help(&source, (0, at), None);
+        assert_eq!(
+            signature["signatures"][0]["label"],
+            format!("{method}(world: point3d) -> float")
+        );
+        let invalid = source.replace("Point3D.new(0,0,0)", "Point2D.new(0px, 0px)");
+        assert!(
+            !analysis::analyze(URI, &invalid, None)
+                .diagnostics
+                .is_empty()
+        );
+    }
+}
+
+#[test]
 fn scene_view_queries_complete_and_report_argument_types() {
     let items = complete_at(
         "component App inherits Window { view := SceneView3D {} out property <hit3d> result: view.|; }",
@@ -14936,6 +15465,8 @@ fn scene_view_queries_complete_and_report_argument_types() {
         "point-visible",
         "screen-ray",
         "input-ray",
+        "world-units-per-pixel",
+        "input-world-units-per-pixel",
         "unproject",
         "pick",
         "hit",
@@ -14951,6 +15482,7 @@ fn scene_view_queries_complete_and_report_argument_types() {
         "closest-point",
         "closest-point-row",
         "pick-in-rect",
+        "pick-nodes-in-rect",
     ] {
         assert!(
             items.iter().any(|item| item["label"] == method),

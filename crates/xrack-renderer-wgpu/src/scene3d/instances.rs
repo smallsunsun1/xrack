@@ -432,7 +432,7 @@ impl InstanceBuffers {
         &mut self,
         (device, queue, encoder, uploads): InstanceGpu<'_>,
         objects: &Arc<[SceneObject]>,
-        selected: &str,
+        selected: &InstanceSelection,
     ) -> Arc<InstanceSet> {
         let index = self
             .sets
@@ -548,7 +548,11 @@ impl InstanceBuffers {
         set
     }
 
-    fn retained_rows(&self, objects: &[SceneObject], selected: &str) -> Option<InstanceView> {
+    fn retained_rows(
+        &self,
+        objects: &[SceneObject],
+        selected: &InstanceSelection,
+    ) -> Option<InstanceView> {
         if objects.is_empty() {
             return None;
         }
@@ -755,9 +759,28 @@ fn lightmap_runs(
     })
 }
 
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(super) struct InstanceSelection {
+    pub id: String,
+    pub rows: Vec<u32>,
+}
+
+impl InstanceSelection {
+    pub fn is_empty(&self) -> bool {
+        self.id.is_empty() && self.rows.is_empty()
+    }
+
+    fn contains(&self, object: &SceneObject) -> bool {
+        (!self.id.is_empty() && self.id == object.id)
+            || object
+                .scene_row()
+                .is_some_and(|row| self.rows.binary_search(&row).is_ok())
+    }
+}
+
 pub(super) struct InstanceSet {
     source: Weak<[SceneObject]>,
-    selected: String,
+    selected: InstanceSelection,
     vertices: Vec<InstanceVertex>,
     view: Option<InstanceView>,
     plan: Arc<InstanceDrawPlan>,
@@ -879,7 +902,7 @@ fn lightmap_words(lightmap: Option<InstanceLightmap>) -> [f32; 8] {
 }
 
 impl InstanceVertex {
-    fn from_object(object: &SceneObject, selected: &str) -> Self {
+    fn from_object(object: &SceneObject, selected: &InstanceSelection) -> Self {
         Self {
             transform: object.transform_rows(),
             color: object.color,
@@ -905,8 +928,8 @@ impl InstanceStreamRow for InstanceVertex {
     }
 }
 
-fn flags(object: &SceneObject, selected: &str) -> u32 {
-    u32::from(!selected.is_empty() && selected == object.id)
+fn flags(object: &SceneObject, selected: &InstanceSelection) -> u32 {
+    u32::from(selected.contains(object))
         | (u32::from(object.receives_shadow) << 1)
         | (u32::from(object.is_reflected()) << 2)
 }
@@ -1062,7 +1085,7 @@ impl InstanceSet {
             .chain(plan.into_iter().flat_map(|plan| plan.draws.iter().cloned()))
     }
 
-    fn matches_vertex_data(&self, objects: &[SceneObject], selected: &str) -> bool {
+    fn matches_vertex_data(&self, objects: &[SceneObject], selected: &InstanceSelection) -> bool {
         self.vertices.len() == objects.len()
             && self
                 .plan
@@ -1079,8 +1102,8 @@ impl InstanceSet {
                 })
     }
 
-    fn matches(&self, objects: &Arc<[SceneObject]>, selected: &str) -> bool {
-        self.selected == selected
+    fn matches(&self, objects: &Arc<[SceneObject]>, selected: &InstanceSelection) -> bool {
+        &self.selected == selected
             && (std::ptr::addr_eq(self.source.as_ptr(), Arc::as_ptr(objects))
                 || self.matches_vertex_data(objects, selected)
                     && self.plan.matches(objects)
@@ -1093,7 +1116,7 @@ impl InstanceSet {
     fn new(
         device: &wgpu::Device,
         objects: &Arc<[SceneObject]>,
-        selected: &str,
+        selected: &InstanceSelection,
         (retained, plan): (Option<&Self>, Option<Arc<InstanceDrawPlan>>),
         data: Option<InstanceData>,
         view: Option<InstanceView>,
@@ -1136,7 +1159,7 @@ impl InstanceSet {
         };
         Self {
             source: Arc::downgrade(objects),
-            selected: selected.to_owned(),
+            selected: selected.clone(),
             vertices,
             view,
             plan,

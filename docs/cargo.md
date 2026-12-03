@@ -93,7 +93,15 @@ import { Canvas, Canvas2D } from "canvas.xr";
 
 播放 glTF 动画时，复制 `ui/animation3d.xr`，再导入 `AnimationPlayer3D`。 [动画播放器用法](controls.md#animationplayer3d)
 
-沿世界平面拖拽模型时，复制 `ui/drag3d.xr`，再导入 `PlaneDrag3D`。 [拖拽组件用法](controls.md#planedrag3d)
+复制 `ui/drag3d.xr` 后，可以导入 `PlaneDrag3D`、`AxisDrag3D`、`RotationDrag3D` 或 `ScaleDrag3D`，用于平面移动、沿轴移动、绕轴旋转和缩放。 [拖拽组件用法](controls.md#planedrag3d)
+
+同一个模块也提供 `SceneSelection3D` 和 `SelectionOperation3D`，可用于点选、框选及修饰键多选。 [场景选择用法](controls.md#sceneselection3d)
+
+应用内显示可点选的变换手柄时，把 `ui/transform_gizmo3d.xr` 和 `ui/drag3d.xr` 复制到一起，再导入 `TransformGizmo3D`。 [变换手柄用法](controls.md#transformgizmo3d)
+
+同一个模块提供 `GroupTransformGizmo3D`，用一个手柄操作多个带稳定引用的节点。 [组变换用法](controls.md#grouptransformgizmo3d)
+
+用 `TransformHistory3D` 记录变换前后的状态，提供撤销和重做。 [变换历史用法](controls.md#transformhistory3d)
 
 ### 在 Cargo 项目中使用 PDF
 

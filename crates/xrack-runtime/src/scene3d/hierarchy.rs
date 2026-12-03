@@ -60,6 +60,20 @@ use crate::{
 
 pub(super) const MAX_NODES: usize = 4096;
 const NODE_REFERENCE_PREFIX: &str = "@xrack-node/";
+
+fn parse_node_reference(reference: &str) -> Option<(crate::RowKey, &str)> {
+    let reference = reference.strip_prefix(NODE_REFERENCE_PREFIX)?;
+    let (model, rest) = reference.split_once('/')?;
+    let (row, namespace) = rest.split_once('/')?;
+    Some((
+        crate::RowKey {
+            model: u64::from_str_radix(model, 16).ok()?,
+            row: u64::from_str_radix(row, 16).ok()?,
+            scope: 0,
+        },
+        namespace,
+    ))
+}
 pub(crate) const NO_MESH_NODE: u32 = u32::MAX;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -4373,34 +4387,47 @@ impl SceneModel {
     /// Resolves an opaque node reference to its current source row. Removed or
     /// ambiguous targets have no row in this snapshot.
     pub fn resolve_node(&self, reference: &str) -> i64 {
-        let Some(reference) = reference.strip_prefix(NODE_REFERENCE_PREFIX) else {
-            return -1;
-        };
-        let Some((model, rest)) = reference.split_once('/') else {
-            return -1;
-        };
-        let Some((row, namespace)) = rest.split_once('/') else {
-            return -1;
-        };
-        let (Ok(model), Ok(row)) = (u64::from_str_radix(model, 16), u64::from_str_radix(row, 16))
-        else {
+        let Some((key, namespace)) = parse_node_reference(reference) else {
             return -1;
         };
         let mut result = None;
-        if self.match_node_key(
-            crate::RowKey {
-                model,
-                row,
-                scope: 0,
-            },
-            namespace,
-            0,
-            &mut result,
-        ) {
+        if self.match_node_key(key, namespace, 0, &mut result) {
             result.map_or(-1, i64::from)
         } else {
             -1
         }
+    }
+
+    /// Resolve a set of opaque references in one pass over this scene snapshot.
+    /// Missing and ambiguous references are omitted.
+    #[doc(hidden)]
+    pub fn resolve_nodes(&self, references: &[String]) -> Vec<u32> {
+        if let [reference] = references {
+            return u32::try_from(self.resolve_node(reference))
+                .into_iter()
+                .collect();
+        }
+        let mut matches = references
+            .iter()
+            .filter_map(|reference| parse_node_reference(reference))
+            .map(|key| (key, (None, false)))
+            .collect::<BTreeMap<_, _>>();
+        if matches.is_empty() {
+            return Vec::new();
+        }
+        for row in 0..self.source_rows {
+            if let Some((key, namespace)) = self.node_key(row)
+                && let Some((found, ambiguous)) = matches.get_mut(&(key, namespace.as_ref()))
+            {
+                *ambiguous |= found.replace(row).is_some();
+            }
+        }
+        let mut rows = matches
+            .into_values()
+            .filter_map(|(row, ambiguous)| if ambiguous { None } else { row })
+            .collect::<Vec<_>>();
+        rows.sort_unstable();
+        rows
     }
 
     fn match_node_key(

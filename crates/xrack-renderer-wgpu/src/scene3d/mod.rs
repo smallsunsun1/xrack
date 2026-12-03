@@ -91,7 +91,7 @@ use environment::{
     SkyboxInput,
 };
 use fog::Fog;
-use instances::{ColorPlan, InstanceBuffers, InstanceSet};
+use instances::{ColorPlan, InstanceBuffers, InstanceSelection, InstanceSet};
 use item_textures::{
     FrozenItemTextures, ItemTextureVersions, ItemTextureViews, ViewportTextureNames,
 };
@@ -3877,14 +3877,19 @@ impl SceneRenderer {
             (flags, views, projections)
         });
         let raster = RasterMode::select(ctx.device, pipeline_state.wireframe);
-        let selected = node.text("selected-object").unwrap_or_default();
+        let selected = InstanceSelection {
+            id: node.text("selected-object").unwrap_or_default().to_owned(),
+            rows: model.map_or_else(Vec::new, |model| {
+                model.resolve_nodes(node.strings("selected-nodes"))
+            }),
+        };
         let instances = objects
             .filter(|_| has_geometry || has_requested_mesh_draws)
             .map(|objects| {
                 scene.instances.get(
                     (ctx.device, queue, ctx.encoder, &mut scene.uploads),
                     objects,
-                    selected,
+                    &selected,
                 )
             });
         let culling_filter = if has_requested_mesh_draws {
@@ -4193,7 +4198,8 @@ impl SceneRenderer {
             // Keep a ready highlight variant for perspective views with an authored selection.
             selection_highlight: !selected.is_empty()
                 || (!raster_camera.is_orthographic()
-                    && node.properties.contains_key("selected-object")),
+                    && (node.properties.contains_key("selected-object")
+                        || node.properties.contains_key("selected-nodes"))),
             global_directional_count: None,
             fog: scattering.mode(&fog_volumes),
         };

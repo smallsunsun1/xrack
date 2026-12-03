@@ -128,9 +128,14 @@ impl Child {
     }
 }
 
+static NEXT_HANDLE: AtomicI64 = AtomicI64::new(1);
+
 pub(crate) fn new_component_handle() -> i64 {
-    static NEXT_ID: AtomicI64 = AtomicI64::new(1);
-    NEXT_ID.fetch_add(1, Ordering::Relaxed)
+    NEXT_HANDLE.fetch_add(1, Ordering::Relaxed)
+}
+
+pub(crate) fn component_handle_cutoff() -> i64 {
+    NEXT_HANDLE.load(Ordering::Relaxed)
 }
 
 /// Owns the mounted children of a DynamicContainer.

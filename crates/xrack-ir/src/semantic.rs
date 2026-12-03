@@ -1870,7 +1870,7 @@ pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
             Type::Record("ProceduralSky3D".into())
         }
         "lens-flare-camera-direction" if kind == ItemKind::SceneView3D => Type::Vector3D,
-        "render-extensions" if kind == ItemKind::SceneView3D => Type::StringList,
+        "render-extensions" | "selected-nodes" if kind == ItemKind::SceneView3D => Type::StringList,
         "selected-object"
         | "environment"
         | "skybox-source"
@@ -3025,6 +3025,7 @@ fn item_control_event(kind: ItemKind, event: &str) -> bool {
         || matches!(kind, ItemKind::FocusScope | ItemKind::CustomItem)
             && (key_handler(event) || focus_handler(event))
         || kind == ItemKind::WheelHandler && event == "wheel"
+        || kind == ItemKind::TouchArea && event == "hit-test"
         || matches!(kind, ItemKind::TouchArea | ItemKind::CustomItem)
             && matches!(
                 event,
@@ -3131,6 +3132,7 @@ pub fn item_event_parameters<'a>(
         _ if event == "row-moved" => &[Type::Int, Type::Int, Type::Int],
         ItemKind::FocusScope | ItemKind::CustomItem if key_handler => &[Type::KeyEvent],
         ItemKind::WheelHandler if event == "wheel" => &[Type::WheelEvent],
+        ItemKind::TouchArea if event == "hit-test" => &[Type::Point2D],
         ItemKind::TouchArea | ItemKind::CustomItem if event == "scroll-event" => {
             &[Type::WheelEvent]
         }
@@ -3219,6 +3221,7 @@ pub fn item_event_return_type(kind: ItemKind, event: &str) -> Option<Type> {
             ItemKind::Window | ItemKind::ApplicationWindow,
             "close-requested"
         ) | (ItemKind::StackPage, "leave-requested")
+            | (ItemKind::TouchArea, "hit-test")
     ) {
         Some(Type::Bool)
     } else if matches!(kind, ItemKind::FocusScope | ItemKind::CustomItem) && key_handler(event)
@@ -11793,7 +11796,8 @@ fn element<'a>(
                     return fail(h.span, "duplicate event handler");
                 }
                 let mut handler_scope = scope.clone();
-                handler_scope.effects_allowed = true;
+                let hit_test = kind == "TouchArea" && h.name == "hit-test";
+                handler_scope.effects_allowed = !hit_test;
                 let row_button_event =
                     builtins::push_button(kind) && matches!(h.name.as_str(), "clicked" | "toggled");
                 if !virtual_delegate && !row_button_event && !row_link_event {
@@ -14453,6 +14457,7 @@ fn expression(e: &ast::Expr, scope: &Scope<'_>, owner: &str) -> Result<ir::Expr>
                             kind,
                             builtins::GeometryFunction::CanvasFrameHandle
                                 | builtins::GeometryFunction::CanvasFrameTimestamp
+                                | builtins::GeometryFunction::CanvasFrameCutoff
                         ) && !scope.effects_allowed
                         {
                             return fail(

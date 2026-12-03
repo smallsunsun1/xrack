@@ -50,6 +50,14 @@ fn world_plane_drag_follows_primary_and_capture_rays_in_both_backends() -> TestR
         assert_eq!(live.get("input")?, Value::ViewRay3D(app.get_input()));
         assert_eq!(live.get("ground")?, Value::Hit3D(app.get_ground()));
         assert_eq!(
+            live.get("primary-units")?,
+            Value::Float(app.get_primary_units())
+        );
+        assert_eq!(
+            live.get("input-units")?,
+            Value::Float(app.get_input_units())
+        );
+        assert_eq!(
             live.get("marker-position")?,
             Value::Point3D(app.get_marker_position())
         );
@@ -67,6 +75,8 @@ fn world_plane_drag_follows_primary_and_capture_rays_in_both_backends() -> TestR
     draw(&app, &mut aot, &mut interpreted)?;
     assert!(app.get_input().valid && app.get_ground().valid);
     assert_eq!(app.get_primary(), app.get_input());
+    assert!(app.get_primary_units() > 0.0);
+    assert_eq!(app.get_primary_units(), app.get_input_units());
     let initial = app.get_ground().position;
 
     for lens in [1, 2] {
@@ -75,12 +85,19 @@ fn world_plane_drag_follows_primary_and_capture_rays_in_both_backends() -> TestR
         draw(&app, &mut aot, &mut interpreted)?;
         assert!(app.get_input().valid && app.get_ground().valid);
         assert!((app.get_ground().position.y).abs() < 1e-6);
+        assert!(app.get_primary_units() > 0.0);
+        assert_eq!(app.get_primary_units(), app.get_input_units());
     }
     app.set_relay(true);
     live.set("relay", Value::Bool(true))?;
     draw(&app, &mut aot, &mut interpreted)?;
     assert!(app.get_input().valid && app.get_ground().valid);
     assert_ne!(app.get_input().origin, app.get_primary().origin);
+    assert!(app.get_input_units() > 0.0);
+    assert_ne!(app.get_input_units(), app.get_primary_units());
+    let relay_distance = 5.0_f64.hypot(5.3_f64.hypot(4.0));
+    let relay_pixel = 2.0 * relay_distance * 25.0_f64.to_radians().tan() / 222.0;
+    assert!((app.get_input_units() - relay_pixel).abs() < 1e-6);
     assert_ne!(app.get_ground().position, initial);
 
     let pointer = PointerContact {
@@ -157,6 +174,1214 @@ fn world_plane_drag_follows_primary_and_capture_rays_in_both_backends() -> TestR
     live.set("probe", Value::Point2D(outside))?;
     draw(&app, &mut aot, &mut interpreted)?;
     assert!(!app.get_primary().valid && !app.get_input().valid && !app.get_ground().valid);
+
+    app.set_crop(false);
+    live.set("crop", Value::Bool(false))?;
+    app.set_axis_mode(1);
+    live.set("axis-mode", Value::Int(1))?;
+    app.set_max_offset(0.75);
+    live.set("max-offset", Value::Float(0.75))?;
+    let x_axis = Vector3D::new(5.0, 0.0, 0.0);
+    app.set_axis_direction(x_axis);
+    live.set("axis-direction", Value::Vector3D(x_axis))?;
+    let axis_end = Point {
+        x: 370.0,
+        y: start.y,
+    };
+    draw(&app, &mut aot, &mut interpreted)?;
+    for scene in [&mut aot, &mut interpreted] {
+        scene.press_contact(pointer, start, false);
+    }
+    draw(&app, &mut aot, &mut interpreted)?;
+    assert!(app.get_dragging());
+    assert_eq!(app.get_marker_position(), moved);
+    for scene in [&mut aot, &mut interpreted] {
+        scene.move_contact(pointer, axis_end);
+    }
+    draw(&app, &mut aot, &mut interpreted)?;
+    let limited = app.get_marker_position();
+    assert_eq!(limited.x, moved.x + 0.75);
+    assert_eq!((limited.y, limited.z), (moved.y, moved.z));
+
+    let diagonal = Vector3D::new(4.0, 4.0, 0.0);
+    app.set_axis_direction(diagonal);
+    live.set("axis-direction", Value::Vector3D(diagonal))?;
+    app.set_max_offset(4.0);
+    live.set("max-offset", Value::Float(4.0))?;
+    draw(&app, &mut aot, &mut interpreted)?;
+    for scene in [&mut aot, &mut interpreted] {
+        scene.finish_contact(pointer, axis_end, false, false);
+    }
+    draw(&app, &mut aot, &mut interpreted)?;
+    assert!(!app.get_dragging());
+    assert_eq!(app.get_marker_position(), limited);
+    assert_eq!(
+        (app.get_starts(), app.get_ends(), app.get_cancels()),
+        (3, 2, 1)
+    );
+
+    let touch = PointerContact {
+        id: 42,
+        event: PointerEvent {
+            is_touch: true,
+            ..pointer.event
+        },
+        ..pointer
+    };
+    let diagonal_end = Point { x: 282.0, y: 91.0 };
+    for scene in [&mut aot, &mut interpreted] {
+        scene.press_contact(touch, start, false);
+        scene.move_contact(touch, diagonal_end);
+    }
+    draw(&app, &mut aot, &mut interpreted)?;
+    assert!(app.get_dragging());
+    let stepped = app.get_marker_position();
+    assert_ne!(stepped, limited);
+    assert_eq!(stepped.z, limited.z);
+    let dx = stepped.x - limited.x;
+    let dy = stepped.y - limited.y;
+    assert!((dx - dy).abs() < 1e-6);
+    let steps = dx * std::f64::consts::SQRT_2 * 2.0;
+    assert!(steps.abs() < 8.0 && (steps - steps.round()).abs() < 1e-6);
+    for scene in [&mut aot, &mut interpreted] {
+        scene.finish_contact(touch, diagonal_end, false, true);
+    }
+    draw(&app, &mut aot, &mut interpreted)?;
+    assert!(!app.get_dragging());
+    assert_eq!(app.get_marker_position(), limited);
+    assert_eq!(
+        (app.get_starts(), app.get_ends(), app.get_cancels()),
+        (4, 2, 2)
+    );
+
+    let sample = Point2D::new(
+        Length(f64::from(start.x) - 16.0),
+        Length(f64::from(start.y) - 16.0),
+    );
+    app.set_probe(sample);
+    live.set("probe", Value::Point2D(sample))?;
+    draw(&app, &mut aot, &mut interpreted)?;
+    let end_on = app.get_input().direction;
+    for axis in [Vector3D::default(), end_on] {
+        app.set_axis_direction(axis);
+        live.set("axis-direction", Value::Vector3D(axis))?;
+        draw(&app, &mut aot, &mut interpreted)?;
+        for scene in [&mut aot, &mut interpreted] {
+            scene.press_contact(pointer, start, false);
+            scene.finish_contact(pointer, start, false, false);
+        }
+        draw(&app, &mut aot, &mut interpreted)?;
+        assert!(!app.get_dragging());
+        assert_eq!(app.get_starts(), 4);
+        assert_eq!(app.get_marker_position(), limited);
+    }
+    Ok(())
+}
+
+#[test]
+fn rotation_drag_unwraps_snaps_and_recovers_around_the_pivot_in_both_backends() -> TestResult {
+    use rotation_drag_ui::RotationDragDemo;
+    use xrack_renderer_wgpu::preview::PointerContact;
+    use xrack_runtime::{Point3D, PointerButton, PointerEvent, Quaternion3D, Vector3D};
+
+    const SOURCE: &str = "examples/puzzle3d/rotation_drag.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let live =
+        xrack_interpreter::Program::from_module(&preview.module)?.create("RotationDragDemo")?;
+    let mut app = RotationDragDemo::new();
+    let original = Quaternion3D::from_axis_angle(Vector3D::new(1.0, 0.0, 0.0), 20.0);
+    app.set_committed_orientation(original);
+    live.set("committed-orientation", Value::Quaternion3D(original))?;
+    app.set_angular_step(15.0);
+    live.set("angular-step", Value::Float(15.0))?;
+    let mut aot = PreviewScene::new(Box::new(app.as_weak().upgrade().ok_or("missing demo")?));
+    let mut interpreted = PreviewScene::new(Box::new(live.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    if std::env::var_os("XRACK_SPATIAL_REQUIRE_HARDWARE").is_some() {
+        assert!(matches!(
+            device.adapter_info().device_type,
+            wgpu::DeviceType::IntegratedGpu | wgpu::DeviceType::DiscreteGpu
+        ));
+    }
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut live_gpu = Renderer::with_device(device)?;
+    let mut draw = |app: &RotationDragDemo,
+                    aot: &mut PreviewScene,
+                    interpreted: &mut PreviewScene|
+     -> TestResult<_> {
+        let generated = aot.render(&mut gpu)?.to_vec();
+        assert!(generated == interpreted.render(&mut live_gpu)?);
+        for (name, value) in [
+            ("orientation", Value::Quaternion3D(app.get_orientation())),
+            ("delta-degrees", Value::Float(app.get_delta_degrees())),
+            ("last-turn", Value::Float(app.get_last_turn())),
+            ("dragging", Value::Bool(app.get_dragging())),
+            ("starts", Value::Int(app.get_starts())),
+            ("changes", Value::Int(app.get_changes())),
+            ("commits", Value::Int(app.get_commits())),
+            ("cancels", Value::Int(app.get_cancels())),
+        ] {
+            assert_eq!(live.get(name)?, value, "{name}");
+        }
+        Ok(generated)
+    };
+
+    fn path(scene: &PreviewScene) -> TestResult<(Point, [Point; 4], Point)> {
+        let (root, _, _) = scene.inspect_frame().ok_or("missing render frame")?;
+        let view = root
+            .children
+            .iter()
+            .find(|node| node.element_id() == Some("view"))
+            .ok_or("missing rotation viewport")?;
+        let camera = xrack_runtime::scene3d::SceneInputView::for_view(view, [420.0, 230.0])
+            .ok_or("missing rotation camera")?
+            .camera;
+        let project = |point| {
+            let projected = camera.project(point);
+            assert!(projected.inside);
+            Point {
+                x: projected.point.x.0 as f32 + 16.0,
+                y: projected.point.y.0 as f32 + 16.0,
+            }
+        };
+        let points = [
+            Point3D::new(1.3, 0.0, 0.0),
+            Point3D::new(0.0, 0.0, -1.3),
+            Point3D::new(-1.3, 0.0, 0.0),
+            Point3D::new(0.0, 0.0, 1.3),
+        ];
+        let slight = 4.0_f64.to_radians();
+        Ok((
+            project(Point3D::default()),
+            points.map(project),
+            project(Point3D::new(1.3 * slight.cos(), 0.0, -1.3 * slight.sin())),
+        ))
+    }
+
+    let pointer = PointerContact {
+        id: 0,
+        primary: true,
+        event: PointerEvent {
+            button: PointerButton::Primary,
+            ..Default::default()
+        },
+    };
+    let initial_frame = draw(&app, &mut aot, &mut interpreted)?;
+    let (center, [east, north, west, south], slight) = path(&aot)?;
+    for scene in [&mut aot, &mut interpreted] {
+        scene.press_contact(pointer, center, false);
+        scene.finish_contact(pointer, center, false, false);
+        scene.press_contact(pointer, east, false);
+        scene.move_contact(pointer, slight);
+    }
+    draw(&app, &mut aot, &mut interpreted)?;
+    assert_eq!(app.get_starts(), 1);
+    assert!(app.get_dragging());
+    assert_eq!(app.get_orientation(), original);
+    assert_eq!(app.get_delta_degrees(), 0.0);
+    assert_eq!(app.get_changes(), 0);
+
+    for (point, degrees) in [
+        (north, 90.0),
+        (west, 180.0),
+        (south, 270.0),
+        (east, 360.0),
+        (north, 450.0),
+    ] {
+        for scene in [&mut aot, &mut interpreted] {
+            scene.move_contact(pointer, point);
+        }
+        draw(&app, &mut aot, &mut interpreted)?;
+        assert_eq!(app.get_delta_degrees(), degrees);
+        assert_eq!(app.get_committed_orientation(), original);
+    }
+    for scene in [&mut aot, &mut interpreted] {
+        scene.finish_contact(pointer, north, false, false);
+    }
+    assert_ne!(draw(&app, &mut aot, &mut interpreted)?, initial_frame);
+    let committed = original.then(Quaternion3D::from_axis_angle(
+        Vector3D::new(0.0, 1.0, 0.0),
+        450.0,
+    ));
+    assert_eq!(app.get_committed_orientation(), committed);
+    assert!(!app.get_dragging());
+    assert_eq!(app.get_last_turn(), 450.0);
+    assert_eq!((app.get_changes(), app.get_commits()), (5, 1));
+
+    app.set_orthographic(true);
+    live.set("orthographic", Value::Bool(true))?;
+    draw(&app, &mut aot, &mut interpreted)?;
+    let (center, [east, north, west, south], _) = path(&aot)?;
+    let touch = PointerContact {
+        id: 11,
+        event: PointerEvent {
+            is_touch: true,
+            ..pointer.event
+        },
+        ..pointer
+    };
+    for scene in [&mut aot, &mut interpreted] {
+        scene.press_contact(touch, east, false);
+    }
+    for (point, degrees) in [(north, 90.0), (center, 90.0), (west, 90.0), (south, 180.0)] {
+        for scene in [&mut aot, &mut interpreted] {
+            scene.move_contact(touch, point);
+        }
+        draw(&app, &mut aot, &mut interpreted)?;
+        assert_eq!(app.get_delta_degrees(), degrees);
+    }
+    for scene in [&mut aot, &mut interpreted] {
+        scene.finish_contact(touch, south, false, true);
+    }
+    draw(&app, &mut aot, &mut interpreted)?;
+    assert_eq!(app.get_orientation(), committed);
+    assert_eq!(app.get_delta_degrees(), 0.0);
+    assert_eq!(
+        (app.get_starts(), app.get_commits(), app.get_cancels()),
+        (2, 1, 1)
+    );
+    Ok(())
+}
+
+#[test]
+fn scale_drag_limits_uniform_and_rotated_local_axis_motion_in_both_backends() -> TestResult {
+    use scale_drag_ui::ScaleDragDemo;
+    use xrack_renderer_wgpu::preview::PointerContact;
+    use xrack_runtime::{Point3D, PointerButton, PointerEvent, Quaternion3D, Vector3D};
+
+    const SOURCE: &str = "examples/puzzle3d/scale_drag.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let live = xrack_interpreter::Program::from_module(&preview.module)?.create("ScaleDragDemo")?;
+    let mut app = ScaleDragDemo::new();
+    app.set_front(true);
+    live.set("front", Value::Bool(true))?;
+    app.set_factor_step(0.25);
+    live.set("factor-step", Value::Float(0.25))?;
+    app.set_max_factor(1.65);
+    live.set("max-factor", Value::Float(1.65))?;
+    let mut aot = PreviewScene::new(Box::new(app.as_weak().upgrade().ok_or("missing demo")?));
+    let mut interpreted = PreviewScene::new(Box::new(live.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    if std::env::var_os("XRACK_SPATIAL_REQUIRE_HARDWARE").is_some() {
+        assert!(matches!(
+            device.adapter_info().device_type,
+            wgpu::DeviceType::IntegratedGpu | wgpu::DeviceType::DiscreteGpu
+        ));
+    }
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut live_gpu = Renderer::with_device(device)?;
+    let mut draw = |app: &ScaleDragDemo,
+                    aot: &mut PreviewScene,
+                    interpreted: &mut PreviewScene|
+     -> TestResult<_> {
+        let generated = aot.render(&mut gpu)?.to_vec();
+        assert!(generated == interpreted.render(&mut live_gpu)?);
+        for (name, value) in [
+            ("scale-value", Value::Vector3D(app.get_scale_value())),
+            ("factor", Value::Float(app.get_factor())),
+            ("last-factor", Value::Float(app.get_last_factor())),
+            ("dragging", Value::Bool(app.get_dragging())),
+            ("starts", Value::Int(app.get_starts())),
+            ("changes", Value::Int(app.get_changes())),
+            ("commits", Value::Int(app.get_commits())),
+            ("cancels", Value::Int(app.get_cancels())),
+        ] {
+            assert_eq!(live.get(name)?, value, "{name}");
+        }
+        Ok(generated)
+    };
+
+    let pointer = PointerContact {
+        id: 0,
+        primary: true,
+        event: PointerEvent {
+            button: PointerButton::Primary,
+            ..Default::default()
+        },
+    };
+    let initial_frame = draw(&app, &mut aot, &mut interpreted)?;
+    let camera = {
+        let (root, _, _) = aot.inspect_frame().ok_or("missing render frame")?;
+        let view = root
+            .children
+            .iter()
+            .find(|node| node.element_id() == Some("view"))
+            .ok_or("missing scale viewport")?;
+        xrack_runtime::scene3d::SceneInputView::for_view(view, [420.0, 230.0])
+            .ok_or("missing scale camera")?
+            .camera
+    };
+    let point = |x, y| {
+        let projected = camera.project(Point3D::new(x, y, 0.0));
+        assert!(projected.inside);
+        Point {
+            x: projected.point.x.0 as f32 + 16.0,
+            y: projected.point.y.0 as f32 + 16.0,
+        }
+    };
+    let pivot = point(0.0, 0.0);
+    let start = point(1.0, 0.0);
+    let original = app.get_committed_scale();
+    for scene in [&mut aot, &mut interpreted] {
+        scene.press_contact(pointer, pivot, false);
+        scene.finish_contact(pointer, pivot, false, false);
+        scene.press_contact(pointer, start, false);
+        scene.move_contact(pointer, point(1.08, 0.0));
+    }
+    draw(&app, &mut aot, &mut interpreted)?;
+    assert!(app.get_dragging());
+    assert_eq!(app.get_starts(), 1);
+    assert_eq!(app.get_changes(), 0);
+    assert_eq!(app.get_scale_value(), original);
+
+    for scene in [&mut aot, &mut interpreted] {
+        scene.move_contact(pointer, point(1.54, 0.0));
+    }
+    assert_ne!(draw(&app, &mut aot, &mut interpreted)?, initial_frame);
+    assert_eq!(app.get_factor(), 1.5);
+    assert_eq!(app.get_committed_scale(), original);
+    assert_eq!(
+        app.get_scale_value(),
+        Vector3D::new(original.x * 1.5, original.y * 1.5, original.z * 1.5)
+    );
+
+    app.set_mode_index(1);
+    live.set("mode-index", Value::Int(1))?;
+    app.set_max_factor(2.25);
+    live.set("max-factor", Value::Float(2.25))?;
+    draw(&app, &mut aot, &mut interpreted)?;
+    for scene in [&mut aot, &mut interpreted] {
+        scene.move_contact(pointer, point(2.0, 0.0));
+        scene.finish_contact(pointer, point(2.0, 0.0), false, false);
+    }
+    draw(&app, &mut aot, &mut interpreted)?;
+    let committed = Vector3D::new(original.x * 1.65, original.y * 1.65, original.z * 1.65);
+    assert_eq!(app.get_committed_scale(), committed);
+    assert_eq!(app.get_last_factor(), 1.65);
+    assert_eq!((app.get_changes(), app.get_commits()), (2, 1));
+
+    let mirrored = Vector3D::new(-committed.x, committed.y, committed.z);
+    let turned = Quaternion3D::from_axis_angle(Vector3D::new(0.0, 0.0, 1.0), 90.0);
+    app.set_committed_scale(mirrored);
+    live.set("committed-scale", Value::Vector3D(mirrored))?;
+    app.set_shape_orientation(turned);
+    live.set("shape-orientation", Value::Quaternion3D(turned))?;
+    draw(&app, &mut aot, &mut interpreted)?;
+    let touch = PointerContact {
+        id: 21,
+        event: PointerEvent {
+            is_touch: true,
+            ..pointer.event
+        },
+        ..pointer
+    };
+    for scene in [&mut aot, &mut interpreted] {
+        scene.press_contact(touch, point(0.0, -1.0), false);
+    }
+    for (point, factor) in [(point(0.2, -1.55), 1.5), (point(0.0, 0.4), 0.25)] {
+        for scene in [&mut aot, &mut interpreted] {
+            scene.move_contact(touch, point);
+        }
+        draw(&app, &mut aot, &mut interpreted)?;
+        assert_eq!(app.get_factor(), factor);
+        assert_eq!(
+            app.get_scale_value(),
+            Vector3D::new(mirrored.x * factor, mirrored.y, mirrored.z)
+        );
+    }
+    for scene in [&mut aot, &mut interpreted] {
+        scene.finish_contact(touch, pivot, false, true);
+    }
+    draw(&app, &mut aot, &mut interpreted)?;
+    assert_eq!(app.get_scale_value(), mirrored);
+    assert_eq!(app.get_factor(), 1.0);
+    assert_eq!(
+        (app.get_starts(), app.get_commits(), app.get_cancels()),
+        (2, 1, 1)
+    );
+
+    app.set_mode_index(3);
+    live.set("mode-index", Value::Int(3))?;
+    draw(&app, &mut aot, &mut interpreted)?;
+    for scene in [&mut aot, &mut interpreted] {
+        scene.press_contact(pointer, start, false);
+        scene.move_contact(pointer, point(2.0, 0.0));
+        scene.finish_contact(pointer, start, false, false);
+    }
+    draw(&app, &mut aot, &mut interpreted)?;
+    assert_eq!(app.get_starts(), 2);
+    assert_eq!(app.get_scale_value(), mirrored);
+    Ok(())
+}
+
+#[test]
+fn gizmo_picks_handles_and_preserves_a_shared_pose_in_both_backends() -> TestResult {
+    use gizmo3d_ui::GizmoDemo;
+    use xrack_renderer_wgpu::preview::PointerContact;
+    use xrack_runtime::{Point3D, PointerButton, PointerEvent, Quaternion3D, Vector3D};
+
+    const SOURCE: &str = "examples/puzzle3d/gizmo3d.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let live = xrack_interpreter::Program::from_module(&preview.module)?.create("GizmoDemo")?;
+    let mut app = GizmoDemo::new();
+    app.set_front(true);
+    live.set("front", Value::Bool(true))?;
+    let mut aot = PreviewScene::new(Box::new(app.as_weak().upgrade().ok_or("missing demo")?));
+    let mut interpreted = PreviewScene::new(Box::new(live.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    if std::env::var_os("XRACK_SPATIAL_REQUIRE_HARDWARE").is_some() {
+        assert!(matches!(
+            device.adapter_info().device_type,
+            wgpu::DeviceType::IntegratedGpu | wgpu::DeviceType::DiscreteGpu
+        ));
+    }
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut live_gpu = Renderer::with_device(device)?;
+    let mut draw = |app: &GizmoDemo,
+                    aot: &mut PreviewScene,
+                    interpreted: &mut PreviewScene|
+     -> TestResult<_> {
+        let generated = aot.render(&mut gpu)?.to_vec();
+        assert!(generated == interpreted.render(&mut live_gpu)?);
+        for (name, value) in [
+            ("object-position", Value::Point3D(app.get_object_position())),
+            (
+                "object-orientation",
+                Value::Quaternion3D(app.get_object_orientation()),
+            ),
+            ("object-scale", Value::Vector3D(app.get_object_scale())),
+            ("dragging", Value::Bool(app.get_dragging())),
+            ("handle", Value::String(app.get_handle().into())),
+            ("starts", Value::Int(app.get_starts())),
+            ("commits", Value::Int(app.get_commits())),
+            ("cancels", Value::Int(app.get_cancels())),
+            ("scene-clicks", Value::Int(app.get_scene_clicks())),
+            ("selected", Value::String(app.get_selected().into())),
+        ] {
+            assert_eq!(live.get(name)?, value, "{name}");
+        }
+        Ok(generated)
+    };
+    let initial_frame = draw(&app, &mut aot, &mut interpreted)?;
+    let camera = {
+        let (root, _, _) = aot.inspect_frame().ok_or("missing render frame")?;
+        let view = root
+            .children
+            .iter()
+            .find(|node| node.element_id() == Some("view"))
+            .ok_or("missing gizmo viewport")?;
+        xrack_runtime::scene3d::SceneInputView::for_view(view, [468.0, 264.0])
+            .ok_or("missing gizmo camera")?
+            .camera
+    };
+    let point = |x, y, z| {
+        let sample = camera.project(Point3D::new(x, y, z));
+        assert!(sample.inside);
+        Point {
+            x: sample.point.x.0 as f32 + 16.0,
+            y: sample.point.y.0 as f32 + 16.0,
+        }
+    };
+    let pointer = PointerContact {
+        id: 0,
+        primary: true,
+        event: PointerEvent {
+            button: PointerButton::Primary,
+            ..Default::default()
+        },
+    };
+    let original_scale = app.get_object_scale();
+
+    let miss = point(-2.0, 1.5, 0.0);
+    for scene in [&mut aot, &mut interpreted] {
+        scene.press_contact(pointer, miss, false);
+        scene.finish_contact(pointer, miss, true, false);
+        scene.press_contact(pointer, point(1.4, 0.0, 0.0), false);
+    }
+    draw(&app, &mut aot, &mut interpreted)?;
+    assert_eq!(app.get_starts(), 1);
+    assert_eq!(app.get_selected(), "reference");
+    assert_eq!(app.get_scene_clicks(), 1);
+    assert!(app.get_dragging());
+    assert_eq!(app.get_handle(), "gizmo/x");
+    let translated = point(1.9, -1.3, 0.0);
+
+    app.set_tool(1);
+    live.set("tool", Value::Int(1))?;
+    draw(&app, &mut aot, &mut interpreted)?;
+    for scene in [&mut aot, &mut interpreted] {
+        scene.move_contact(pointer, translated);
+        scene.finish_contact(pointer, translated, false, false);
+    }
+    assert_ne!(draw(&app, &mut aot, &mut interpreted)?, initial_frame);
+    assert_eq!(app.get_object_position(), Point3D::new(0.5, 0.0, 0.0));
+    assert_eq!(app.get_object_orientation(), Quaternion3D::IDENTITY);
+    assert_eq!(app.get_object_scale(), original_scale);
+    assert_eq!(app.get_commits(), 1);
+
+    let ring = 1.4 * 0.95 * std::f64::consts::FRAC_1_SQRT_2;
+    let start = point(0.5 + ring, ring, 0.0);
+    let end = point(0.5 - ring, ring, 0.0);
+    for scene in [&mut aot, &mut interpreted] {
+        scene.press_contact(pointer, start, false);
+        scene.move_contact(pointer, end);
+        scene.finish_contact(pointer, end, false, false);
+    }
+    draw(&app, &mut aot, &mut interpreted)?;
+    let turned = Quaternion3D::from_axis_angle(Vector3D::new(0.0, 0.0, 1.0), 90.0);
+    assert_eq!(app.get_handle(), "gizmo/z");
+    assert_eq!(app.get_object_orientation(), turned);
+    assert_eq!(app.get_commits(), 2);
+
+    app.set_tool(2);
+    live.set("tool", Value::Int(2))?;
+    draw(&app, &mut aot, &mut interpreted)?;
+    let touch = PointerContact {
+        id: 16,
+        event: PointerEvent {
+            is_touch: true,
+            ..pointer.event
+        },
+        ..pointer
+    };
+    let bigger = point(0.5, 2.1, 0.0);
+    for scene in [&mut aot, &mut interpreted] {
+        scene.press_contact(touch, point(0.5, 1.4, 0.0), false);
+        scene.move_contact(touch, bigger);
+    }
+    draw(&app, &mut aot, &mut interpreted)?;
+    assert!(app.get_dragging());
+    assert_eq!(app.get_handle(), "gizmo/x");
+    assert_eq!(
+        app.get_object_scale(),
+        Vector3D::new(original_scale.x * 1.5, original_scale.y, original_scale.z)
+    );
+    for scene in [&mut aot, &mut interpreted] {
+        scene.finish_contact(touch, bigger, false, true);
+    }
+    draw(&app, &mut aot, &mut interpreted)?;
+    assert_eq!(app.get_object_scale(), original_scale);
+    assert_eq!(app.get_cancels(), 1);
+
+    let diagonal = 0.61 * 1.4;
+    let uniform_start = point(0.5 - diagonal, diagonal, diagonal);
+    let uniform_end = point(0.5 - diagonal * 1.25, diagonal * 1.25, diagonal);
+    for scene in [&mut aot, &mut interpreted] {
+        scene.press_contact(pointer, uniform_start, false);
+        scene.move_contact(pointer, uniform_end);
+        scene.finish_contact(pointer, uniform_end, false, false);
+    }
+    draw(&app, &mut aot, &mut interpreted)?;
+    assert_eq!(app.get_handle(), "gizmo/uniform");
+    assert_eq!(
+        app.get_object_scale(),
+        Vector3D::new(
+            original_scale.x * 1.25,
+            original_scale.y * 1.25,
+            original_scale.z * 1.25
+        )
+    );
+    assert_eq!(app.get_object_position(), Point3D::new(0.5, 0.0, 0.0));
+    assert_eq!(app.get_object_orientation(), turned);
+    assert_eq!(
+        (app.get_starts(), app.get_commits(), app.get_cancels()),
+        (4, 3, 1)
+    );
+    assert_eq!(app.get_scene_clicks(), 1);
+    for scene in [&mut aot, &mut interpreted] {
+        scene.wheel(miss, Point { x: 0.0, y: 40.0 }, false);
+    }
+    draw(&app, &mut aot, &mut interpreted)?;
+    assert!(app.get_far_camera());
+    assert_eq!(live.get("far-camera")?, Value::Bool(true));
+    Ok(())
+}
+
+#[test]
+fn pixel_sized_gizmo_retains_size_and_pickability_when_the_camera_zooms() -> TestResult {
+    use gizmo3d_ui::GizmoDemo;
+    use xrack_renderer_wgpu::preview::PointerContact;
+    use xrack_runtime::{Point3D, PointerButton, PointerEvent, scene3d::SceneInputView};
+
+    const SOURCE: &str = "examples/puzzle3d/gizmo3d.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let live = xrack_interpreter::Program::from_module(&preview.module)?.create("GizmoDemo")?;
+    let mut app = GizmoDemo::new();
+    app.set_screen_sized(true);
+    live.set("screen-sized", Value::Bool(true))?;
+    let mut aot = PreviewScene::new(Box::new(app.as_weak().upgrade().ok_or("missing demo")?));
+    let mut interpreted = PreviewScene::new(Box::new(live.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    if std::env::var_os("XRACK_SPATIAL_REQUIRE_HARDWARE").is_some() {
+        assert!(matches!(
+            device.adapter_info().device_type,
+            wgpu::DeviceType::IntegratedGpu | wgpu::DeviceType::DiscreteGpu
+        ));
+    }
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut live_gpu = Renderer::with_device(device)?;
+    let mut draw = |aot: &mut PreviewScene, interpreted: &mut PreviewScene| -> TestResult {
+        // A published viewport camera supplies the scale for the next scene.
+        aot.render_animated(&mut gpu)?;
+        interpreted.render_animated(&mut live_gpu)?;
+        assert!(aot.render_animated(&mut gpu)? == interpreted.render_animated(&mut live_gpu)?);
+        Ok(())
+    };
+    let projected_tip = |scene: &PreviewScene| -> TestResult<(f64, Point)> {
+        let (root, _, _) = scene.inspect_frame().ok_or("missing frame")?;
+        let view = root
+            .children
+            .iter()
+            .find(|node| node.element_id() == Some("view"))
+            .ok_or("missing viewport")?;
+        let Some(Value::SceneObjects(model)) = view.properties.get("model") else {
+            return Err("missing gizmo scene".into());
+        };
+        let camera = SceneInputView::for_view(view, [468.0, 264.0])
+            .ok_or("missing camera")?
+            .camera;
+        let origin = camera.project(Point3D::default()).point;
+        let world_tip = model
+            .map_position("gizmo/x", "", Point3D::default())
+            .ok_or("missing X tip")?;
+        let tip = camera.project(world_tip).point;
+        Ok((
+            (tip.x.0 - origin.x.0).hypot(tip.y.0 - origin.y.0),
+            Point {
+                x: tip.x.0 as f32 + 16.0,
+                y: tip.y.0 as f32 + 16.0,
+            },
+        ))
+    };
+    let pointer = PointerContact {
+        id: 0,
+        primary: true,
+        event: PointerEvent {
+            button: PointerButton::Primary,
+            ..Default::default()
+        },
+    };
+    for front in [false, true] {
+        app.set_front(front);
+        live.set("front", Value::Bool(front))?;
+        app.set_far_camera(false);
+        live.set("far-camera", Value::Bool(false))?;
+        draw(&mut aot, &mut interpreted)?;
+        let near_units = app.get_units_per_pixel();
+        let (near_span, _) = projected_tip(&aot)?;
+        assert!(near_units > 0.0 && near_span > 40.0);
+        assert_eq!(live.get("units-per-pixel")?, Value::Float(near_units));
+        if front {
+            assert!((near_span - 64.0).abs() < 0.01);
+        }
+
+        app.set_far_camera(true);
+        live.set("far-camera", Value::Bool(true))?;
+        draw(&mut aot, &mut interpreted)?;
+        let far_units = app.get_units_per_pixel();
+        let (far_span, far_tip) = projected_tip(&aot)?;
+        assert_eq!(live.get("units-per-pixel")?, Value::Float(far_units));
+        assert!((1.6 * near_units - far_units).abs() < 1e-6);
+        assert!(
+            (far_span - near_span).abs() < 0.01,
+            "{near_span} vs {far_span}"
+        );
+        assert!(aot.next_frame_delay().is_none());
+        assert!(interpreted.next_frame_delay().is_none());
+        for scene in [&mut aot, &mut interpreted] {
+            scene.press_contact(pointer, far_tip, false);
+        }
+        draw(&mut aot, &mut interpreted)?;
+        assert!(app.get_dragging());
+        assert_eq!(live.get("dragging")?, Value::Bool(true));
+        assert_eq!(app.get_handle(), "gizmo/x");
+        for scene in [&mut aot, &mut interpreted] {
+            scene.finish_contact(pointer, far_tip, false, true);
+        }
+        draw(&mut aot, &mut interpreted)?;
+        assert!(!app.get_dragging());
+    }
+    Ok(())
+}
+
+#[test]
+fn scene_selection_previews_modifiers_and_keeps_references_after_reorder_in_both_backends()
+-> TestResult {
+    use scene_selection_ui::SceneSelectionDemo;
+    use xrack_renderer_wgpu::preview::PointerContact;
+    use xrack_runtime::{KeyModifiers, PointerButton, PointerEvent};
+
+    const SOURCE: &str = "examples/puzzle3d/scene_selection.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let live =
+        xrack_interpreter::Program::from_module(&preview.module)?.create("SceneSelectionDemo")?;
+    let app = SceneSelectionDemo::new();
+    let mut aot = PreviewScene::new(Box::new(app.as_weak().upgrade().ok_or("missing demo")?));
+    let mut interpreted = PreviewScene::new(Box::new(live.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    if std::env::var_os("XRACK_SPATIAL_REQUIRE_HARDWARE").is_some() {
+        assert!(matches!(
+            device.adapter_info().device_type,
+            wgpu::DeviceType::IntegratedGpu | wgpu::DeviceType::DiscreteGpu
+        ));
+    }
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut live_gpu = Renderer::with_device(device)?;
+    let resolve = |scene: &PreviewScene, references: &[String]| -> TestResult<Vec<i64>> {
+        let (root, _, _) = scene.inspect_frame().ok_or("missing frame")?;
+        let view = root
+            .children
+            .iter()
+            .find(|node| node.element_id() == Some("view"))
+            .ok_or("missing viewport")?;
+        let Some(Value::SceneObjects(model)) = view.properties.get("model") else {
+            return Err("missing prepared scene model".into());
+        };
+        Ok(references
+            .iter()
+            .map(|reference| model.resolve_node(reference))
+            .collect())
+    };
+    let interpreted_list = |name| -> TestResult<Vec<String>> {
+        match live.get(name)? {
+            Value::StringList(rows) => Ok(rows),
+            Value::StringModel(rows) => Ok(rows.snapshot()),
+            _ => Err("expected a list of stable node references".into()),
+        }
+    };
+    let mut draw = |aot: &mut PreviewScene,
+                    interpreted: &mut PreviewScene,
+                    committed: &[i64],
+                    preview: &[i64]|
+     -> TestResult<Vec<u8>> {
+        let frame = aot.render(&mut gpu)?.to_vec();
+        assert!(frame == interpreted.render(&mut live_gpu)?);
+        assert_eq!(resolve(aot, &app.get_selected())?, committed);
+        assert_eq!(
+            resolve(interpreted, &interpreted_list("selected")?)?,
+            committed
+        );
+        assert_eq!(resolve(aot, &app.get_preview_selected())?, preview);
+        assert_eq!(
+            resolve(interpreted, &interpreted_list("preview-selected")?)?,
+            preview
+        );
+        assert_eq!(
+            live.get("marquee-active")?,
+            Value::Bool(app.get_marquee_active())
+        );
+        assert_eq!(live.get("commits")?, Value::Int(app.get_commits()));
+        assert_eq!(live.get("cancels")?, Value::Int(app.get_cancels()));
+        assert_eq!(live.get("first-row")?, Value::Int(app.get_first_row()));
+        Ok(frame)
+    };
+    let pointer = |modifiers| PointerContact {
+        id: 0,
+        primary: true,
+        event: PointerEvent {
+            button: PointerButton::Primary,
+            modifiers,
+            ..Default::default()
+        },
+    };
+    let object_pixels = |frame: &[u8]| -> TestResult<[[u8; 4]; 4]> {
+        let image = xrack_assets::decode_png(frame)?;
+        Ok(
+            [(159, 132), (250, 132), (250, 101), (341, 132)].map(|(x, y)| {
+                let start = 4 * (y * image.size[0] as usize + x);
+                [
+                    image.rgba[start],
+                    image.rgba[start + 1],
+                    image.rgba[start + 2],
+                    image.rgba[start + 3],
+                ]
+            }),
+        )
+    };
+    let unselected = object_pixels(&draw(&mut aot, &mut interpreted, &[], &[])?)?;
+    let amber = Point { x: 159.0, y: 132.0 };
+    let plain = pointer(KeyModifiers::default());
+    for scene in [&mut aot, &mut interpreted] {
+        scene.press_contact(plain, amber, false);
+        scene.finish_contact(plain, amber, true, false);
+    }
+    let initial = draw(&mut aot, &mut interpreted, &[0], &[0])?;
+    let one = object_pixels(&initial)?;
+    assert_ne!(one[0], unselected[0]);
+    assert_eq!(&one[1..], &unselected[1..]);
+    assert_eq!(app.get_first_row(), 0);
+
+    let additive = pointer(KeyModifiers {
+        shift: true,
+        ..Default::default()
+    });
+    // Reverse the drag: the center overlaps two rows, and the right sphere has no name.
+    let start = Point { x: 360.0, y: 171.0 };
+    let end = Point { x: 225.0, y: 92.0 };
+    for cancel in [true, false] {
+        for scene in [&mut aot, &mut interpreted] {
+            scene.press_contact(additive, start, false);
+            scene.move_contact(additive, end);
+        }
+        assert_ne!(
+            draw(&mut aot, &mut interpreted, &[0], &[0, 1, 2, 3])?,
+            initial
+        );
+        assert!(app.get_marquee_active());
+        for scene in [&mut aot, &mut interpreted] {
+            scene.finish_contact(additive, end, false, cancel);
+        }
+        let expected: &[i64] = if cancel { &[0] } else { &[0, 1, 2, 3] };
+        let committed = draw(&mut aot, &mut interpreted, expected, expected)?;
+        let pixels = object_pixels(&committed)?;
+        if cancel {
+            assert_eq!(pixels, one);
+        } else {
+            for (selected, before) in pixels.into_iter().zip(unselected) {
+                assert_ne!(selected, before);
+            }
+        }
+        assert!(!app.get_marquee_active());
+    }
+
+    let toggle = pointer(KeyModifiers {
+        primary: true,
+        ..Default::default()
+    });
+    let center = Point { x: 250.0, y: 132.0 };
+    for scene in [&mut aot, &mut interpreted] {
+        scene.press_contact(toggle, center, false);
+        scene.finish_contact(toggle, center, true, false);
+    }
+    draw(&mut aot, &mut interpreted, &[0, 2, 3], &[0, 2, 3])?;
+    let subtract = pointer(KeyModifiers {
+        alt: true,
+        ..Default::default()
+    });
+    let anonymous = Point { x: 341.0, y: 132.0 };
+    for scene in [&mut aot, &mut interpreted] {
+        scene.press_contact(subtract, anonymous, false);
+        scene.finish_contact(subtract, anonymous, true, false);
+    }
+    let before_reorder = object_pixels(&draw(&mut aot, &mut interpreted, &[0, 2], &[0, 2])?)?;
+    assert_ne!(before_reorder[0], unselected[0]);
+    assert_eq!(before_reorder[1], unselected[1]);
+    assert_ne!(before_reorder[2], unselected[2]);
+    assert_eq!(before_reorder[3], unselected[3]);
+    let authored_refs = app.get_selected();
+    let preview_refs = interpreted_list("selected")?;
+
+    for scene in [&mut aot, &mut interpreted] {
+        scene.click(Point { x: 172.0, y: 286.0 });
+    }
+    let after_reorder = object_pixels(&draw(&mut aot, &mut interpreted, &[3, 1], &[3, 1])?)?;
+    assert_eq!(before_reorder, after_reorder);
+    assert_eq!(app.get_selected(), authored_refs);
+    assert_eq!(interpreted_list("selected")?, preview_refs);
+    assert_eq!(app.get_first_row(), 3);
+    assert_eq!((app.get_commits(), app.get_cancels()), (4, 1));
+
+    let with_invalid_and_duplicate = |mut nodes: Vec<String>| {
+        nodes.push(nodes[0].clone());
+        nodes.push("missing-node".into());
+        nodes
+    };
+    let mut authored = app.as_weak().upgrade().ok_or("missing demo")?;
+    authored.set_selected(with_invalid_and_duplicate(authored_refs));
+    live.set(
+        "selected",
+        Value::StringList(with_invalid_and_duplicate(preview_refs)),
+    )?;
+    let rows = &[3, 1, 3, -1];
+    let unchanged = object_pixels(&draw(&mut aot, &mut interpreted, rows, rows)?)?;
+    assert_eq!(unchanged, after_reorder);
+    authored.set_legacy_selected("teal".into());
+    live.set("legacy-selected", Value::String("teal".into()))?;
+    let combined = object_pixels(&draw(&mut aot, &mut interpreted, rows, rows)?)?;
+    assert_eq!(
+        [combined[0], combined[2], combined[3]],
+        [unchanged[0], unchanged[2], unchanged[3]]
+    );
+    assert_ne!(combined[1], unchanged[1]);
+    Ok(())
+}
+
+#[test]
+fn group_gizmo_transforms_selected_mirrored_members_and_restores_cancelled_edits() -> TestResult {
+    use group_gizmo3d_ui::GroupGizmoDemo;
+    use xrack_renderer_wgpu::preview::PointerContact;
+    use xrack_runtime::{Point3D, PointerButton, PointerEvent, Quaternion3D, Vector3D};
+
+    const SOURCE: &str = "examples/puzzle3d/group_gizmo3d.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let live =
+        xrack_interpreter::Program::from_module(&preview.module)?.create("GroupGizmoDemo")?;
+    let mut app = GroupGizmoDemo::new();
+    app.set_history_limit(2);
+    live.set("history-limit", Value::Int(2))?;
+    let mut aot = PreviewScene::new(Box::new(app.as_weak().upgrade().ok_or("missing demo")?));
+    let mut interpreted = PreviewScene::new(Box::new(live.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    if std::env::var_os("XRACK_SPATIAL_REQUIRE_HARDWARE").is_some() {
+        assert!(matches!(
+            device.adapter_info().device_type,
+            wgpu::DeviceType::IntegratedGpu | wgpu::DeviceType::DiscreteGpu
+        ));
+    }
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut live_gpu = Renderer::with_device(device)?;
+    let mut draw = |app: &GroupGizmoDemo,
+                    aot: &mut PreviewScene,
+                    interpreted: &mut PreviewScene|
+     -> TestResult {
+        assert!(aot.render(&mut gpu)? == interpreted.render(&mut live_gpu)?);
+        for (name, pose) in [
+            ("left-pose", app.get_left_pose()),
+            ("right-pose", app.get_right_pose()),
+            ("anchor-pose", app.get_anchor_pose()),
+        ] {
+            let Value::Record(record) = live.get(name)? else {
+                return Err(format!("missing {name} record").into());
+            };
+            assert_eq!(
+                record.field("position"),
+                Some(&Value::Point3D(pose.position))
+            );
+            assert_eq!(
+                record.field("orientation"),
+                Some(&Value::Quaternion3D(pose.orientation))
+            );
+            assert_eq!(record.field("scale"), Some(&Value::Vector3D(pose.scale)));
+        }
+        assert_eq!(
+            live.get("group-pivot")?,
+            Value::Point3D(app.get_group_pivot())
+        );
+        assert_eq!(live.get("dragging")?, Value::Bool(app.get_dragging()));
+        assert_eq!(live.get("commits")?, Value::Int(app.get_commits()));
+        assert_eq!(live.get("cancels")?, Value::Int(app.get_cancels()));
+        assert_eq!(live.get("can-undo")?, Value::Bool(app.get_can_undo()));
+        assert_eq!(live.get("can-redo")?, Value::Bool(app.get_can_redo()));
+        Ok(())
+    };
+    let pointer = PointerContact {
+        id: 0,
+        primary: true,
+        event: PointerEvent {
+            button: PointerButton::Primary,
+            ..Default::default()
+        },
+    };
+    let original_left = app.get_left_pose();
+    let original_right = app.get_right_pose();
+    let anchor = app.get_anchor_pose();
+    let near = |point: Point3D, x: f64, y: f64| {
+        assert!(
+            (point.x - x).abs() < 1e-6 && (point.y - y).abs() < 1e-6 && point.z.abs() < 1e-6,
+            "{point:?}"
+        );
+    };
+    draw(&app, &mut aot, &mut interpreted)?;
+    assert!(!app.get_can_undo() && !app.get_can_redo());
+    for scene in [&mut aot, &mut interpreted] {
+        scene.press_contact(pointer, Point { x: 178.0, y: 115.0 }, false);
+        scene.move_contact(pointer, Point { x: 342.0, y: 175.0 });
+        scene.finish_contact(pointer, Point { x: 342.0, y: 175.0 }, false, false);
+    }
+    draw(&app, &mut aot, &mut interpreted)?;
+    let selection = app.get_selected();
+    assert_eq!(selection.len(), 2);
+    near(app.get_group_pivot(), 0.0, 0.0);
+    let move_end = Point { x: 372.0, y: 165.0 };
+    for scene in [&mut aot, &mut interpreted] {
+        scene.press_contact(pointer, Point { x: 349.0, y: 148.0 }, false);
+        scene.move_contact(pointer, move_end);
+    }
+    draw(&app, &mut aot, &mut interpreted)?;
+    assert!(app.get_dragging());
+    assert_eq!(app.get_handle(), "group-gizmo/x");
+    near(app.get_left_pose().position, -0.75, 0.0);
+    near(app.get_right_pose().position, 1.75, 0.0);
+    assert_eq!(app.get_commits(), 0);
+    for scene in [&mut aot, &mut interpreted] {
+        scene.finish_contact(pointer, move_end, false, false);
+    }
+    draw(&app, &mut aot, &mut interpreted)?;
+    assert_eq!(app.get_commits(), 1);
+    assert!(app.get_can_undo());
+    near(app.get_group_pivot(), 0.5, 0.0);
+    let moved = (app.get_left_pose(), app.get_right_pose());
+
+    app.set_tool(1);
+    live.set("tool", Value::Int(1))?;
+    draw(&app, &mut aot, &mut interpreted)?;
+    let rotation_end = Point { x: 223.0, y: 88.0 };
+    for scene in [&mut aot, &mut interpreted] {
+        scene.press_contact(pointer, Point { x: 342.0, y: 88.0 }, false);
+        scene.move_contact(pointer, rotation_end);
+    }
+    draw(&app, &mut aot, &mut interpreted)?;
+    assert_eq!(app.get_handle(), "group-gizmo/z");
+    near(app.get_left_pose().position, 0.5, -1.25);
+    near(app.get_right_pose().position, 0.5, 1.25);
+    let rotation = Quaternion3D::from_axis_angle(Vector3D::new(0.0, 0.0, 1.0), 90.0);
+    assert_eq!(
+        app.get_left_pose().orientation,
+        original_left.orientation.then(rotation)
+    );
+    assert_eq!(
+        app.get_right_pose().orientation,
+        original_right.orientation.then(rotation)
+    );
+    for scene in [&mut aot, &mut interpreted] {
+        scene.finish_contact(pointer, rotation_end, false, false);
+    }
+    draw(&app, &mut aot, &mut interpreted)?;
+    assert_eq!(app.get_commits(), 2);
+    let rotated = (app.get_left_pose(), app.get_right_pose());
+    for scene in [&mut aot, &mut interpreted] {
+        scene.click(Point { x: 290.0, y: 317.0 });
+    }
+    draw(&app, &mut aot, &mut interpreted)?;
+    assert_eq!(app.get_selected(), selection);
+
+    app.set_tool(2);
+    live.set("tool", Value::Int(2))?;
+    draw(&app, &mut aot, &mut interpreted)?;
+    let scale_start = Point { x: 229.0, y: 94.0 };
+    let scale_end = Point { x: 202.0, y: 67.0 };
+    for scene in [&mut aot, &mut interpreted] {
+        scene.press_contact(pointer, scale_start, false);
+        scene.move_contact(pointer, scale_end);
+    }
+    draw(&app, &mut aot, &mut interpreted)?;
+    assert_eq!(app.get_handle(), "group-gizmo/uniform");
+    near(app.get_left_pose().position, 0.5, -1.875);
+    near(app.get_right_pose().position, 0.5, 1.875);
+    assert_eq!(
+        app.get_left_pose().scale,
+        Vector3D::new(-1.125, 0.56 * 1.5, 0.61 * 1.5)
+    );
+    assert_eq!(
+        app.get_right_pose().scale,
+        Vector3D::new(1.125, 0.56 * 1.5, 0.61 * 1.5)
+    );
+    for scene in [&mut aot, &mut interpreted] {
+        scene.finish_contact(pointer, scale_end, false, false);
+    }
+    draw(&app, &mut aot, &mut interpreted)?;
+    let settled = (app.get_left_pose(), app.get_right_pose());
+    let shrink = Point { x: 255.0, y: 120.0 };
+    for scene in [&mut aot, &mut interpreted] {
+        scene.press_contact(pointer, scale_start, false);
+        scene.move_contact(pointer, shrink);
+    }
+    draw(&app, &mut aot, &mut interpreted)?;
+    assert_ne!(app.get_left_pose(), settled.0);
+    assert!(!app.get_can_undo() && !app.get_can_redo());
+    for scene in [&mut aot, &mut interpreted] {
+        scene.finish_contact(pointer, shrink, false, true);
+    }
+    draw(&app, &mut aot, &mut interpreted)?;
+    assert_eq!((app.get_left_pose(), app.get_right_pose()), settled);
+    assert_eq!(app.get_anchor_pose(), anchor);
+    assert_eq!((app.get_commits(), app.get_cancels()), (3, 1));
+
+    let undo = Point { x: 50.0, y: 368.0 };
+    let redo = Point { x: 128.0, y: 368.0 };
+    for scene in [&mut aot, &mut interpreted] {
+        scene.click(undo);
+    }
+    draw(&app, &mut aot, &mut interpreted)?;
+    assert_eq!((app.get_left_pose(), app.get_right_pose()), rotated);
+    assert_eq!(app.get_selected(), selection);
+    assert!(app.get_can_undo() && app.get_can_redo());
+
+    for scene in [&mut aot, &mut interpreted] {
+        scene.press_contact(pointer, scale_start, false);
+        scene.finish_contact(pointer, scale_start, false, false);
+    }
+    draw(&app, &mut aot, &mut interpreted)?;
+    assert!(app.get_can_redo());
+    assert_eq!((app.get_left_pose(), app.get_right_pose()), rotated);
+    for scene in [&mut aot, &mut interpreted] {
+        scene.click(redo);
+    }
+    draw(&app, &mut aot, &mut interpreted)?;
+    assert_eq!((app.get_left_pose(), app.get_right_pose()), settled);
+    assert!(!app.get_can_redo());
+
+    for _ in 0..2 {
+        for scene in [&mut aot, &mut interpreted] {
+            scene.click(undo);
+        }
+        draw(&app, &mut aot, &mut interpreted)?;
+    }
+    assert_eq!((app.get_left_pose(), app.get_right_pose()), moved);
+    assert!(!app.get_can_undo() && app.get_can_redo());
+    for scene in [&mut aot, &mut interpreted] {
+        scene.click(redo);
+    }
+    draw(&app, &mut aot, &mut interpreted)?;
+    assert_eq!((app.get_left_pose(), app.get_right_pose()), rotated);
+    assert!(app.get_can_redo());
+
+    for scene in [&mut aot, &mut interpreted] {
+        scene.press_contact(pointer, scale_start, false);
+        scene.move_contact(pointer, shrink);
+        scene.finish_contact(pointer, shrink, false, false);
+    }
+    draw(&app, &mut aot, &mut interpreted)?;
+    near(app.get_left_pose().position, 0.5, -0.625);
+    near(app.get_right_pose().position, 0.5, 0.625);
+    assert_eq!(
+        app.get_left_pose().scale,
+        Vector3D::new(-0.375, 0.56 * 0.5, 0.61 * 0.5)
+    );
+    assert!(app.get_can_undo() && !app.get_can_redo());
+    assert_eq!(app.get_anchor_pose(), anchor);
     Ok(())
 }
 

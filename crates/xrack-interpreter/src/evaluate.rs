@@ -4630,6 +4630,27 @@ impl Instance {
         match element.visual {
             Visual::Builtin(ItemKind::TouchArea | ItemKind::CustomItem) => {
                 node.set_pointer_handle(Some(self.pointer_handle(element)));
+                if element.handlers.contains_key("hit-test") {
+                    let weak = self.as_weak();
+                    let key = element.key.clone();
+                    node.set_pointer_hit_test(xrack_runtime::PointerHitTest::new(move |point| {
+                        let Some(owner) = weak.upgrade() else {
+                            return false;
+                        };
+                        let Some(handler) = owner
+                            .definition()
+                            .root
+                            .find_key(&key)
+                            .and_then(|element| element.handlers.get("hit-test"))
+                        else {
+                            return false;
+                        };
+                        matches!(
+                            owner.execute(handler, &[Value::Point2D(point)], None),
+                            Ok(Some(Value::Bool(true)))
+                        )
+                    }));
+                }
                 node.scroll_event_handler = node.kind == ItemKind::CustomItem
                     || element.handlers.contains_key("scroll-event");
                 if node.kind == ItemKind::CustomItem {
@@ -9528,6 +9549,7 @@ fn geometry_function(
         }
         (CanvasFrameHandle, []) => xrack_runtime::canvas_next_frame_handle().into(),
         (CanvasFrameTimestamp, []) => xrack_runtime::canvas_frame_timestamp_millis().into(),
+        (CanvasFrameCutoff, []) => xrack_runtime::canvas_frame_delivery_cutoff().into(),
         (CanvasImageData, [Value::Image(image)]) => {
             xrack_runtime::canvas_image_data(image.clone().into()).into()
         }

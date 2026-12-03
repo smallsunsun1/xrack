@@ -67,7 +67,15 @@ For an orthographic minimap, copy `xrack/ui/minimap3d.xr` and import `SceneMinim
 
 To play glTF animation clips, copy `xrack/ui/animation3d.xr` and import `AnimationPlayer3D`. [3D animation API](../../docs/controls.md#animationplayer3d)
 
-To drag objects along a world-space plane, copy `xrack/ui/drag3d.xr` and import `PlaneDrag3D`. [3D drag API](../../docs/controls.md#planedrag3d)
+Copy `xrack/ui/drag3d.xr` and import `PlaneDrag3D`, `AxisDrag3D`, `RotationDrag3D`, or `ScaleDrag3D` to interactively move, rotate, or resize 3D objects. [3D drag API](../../docs/controls.md#planedrag3d)
+
+The same module provides `SceneSelection3D` and `SelectionOperation3D` for click and marquee selection using stable scene-node references. [Scene selection API](../../docs/controls.md#sceneselection3d)
+
+For visible 3D transform handles, copy `xrack/ui/transform_gizmo3d.xr` alongside `drag3d.xr` and import `TransformGizmo3D`. [3D transform gizmo API](../../docs/controls.md#transformgizmo3d)
+
+The same module provides `GroupTransformGizmo3D` for moving, rotating, and uniformly scaling selected objects around a shared pivot. [Group transform API](../../docs/controls.md#grouptransformgizmo3d)
+
+Use `TransformHistory3D` to save committed transform snapshots and replay them by stable node reference. [Transform history API](../../docs/controls.md#transformhistory3d)
 
 ### Typed bindings and live reload
 

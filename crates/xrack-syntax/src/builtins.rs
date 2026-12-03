@@ -513,6 +513,22 @@ pub const SCENE_VIEW_METHODS: &[SceneViewMethod] = &[
         "Returns a world ray using the camera and raster rectangle selected by input-capture.",
     ),
     scene_view_method(
+        "world-units-per-pixel",
+        &["world: point3d"],
+        &[Type::Point3D],
+        "float",
+        Type::Float,
+        "Measures one horizontal logical pixel in world units at this point's depth using the primary view camera. Returns zero outside the camera's depth range.",
+    ),
+    scene_view_method(
+        "input-world-units-per-pixel",
+        &["world: point3d"],
+        &[Type::Point3D],
+        "float",
+        Type::Float,
+        "Measures one horizontal logical pixel in world units using the camera and raster rectangle selected by input-capture.",
+    ),
+    scene_view_method(
         "point-visible",
         &["world: point3d", "bias: float"],
         &[Type::Point3D, Type::Float],
@@ -704,6 +720,14 @@ pub const SCENE_VIEW_METHODS: &[SceneViewMethod] = &[
         "[int]",
         Type::IntList,
         "Returns rows whose triangles, points or lines intersect a rectangle in local logical pixels.",
+    ),
+    scene_view_method(
+        "pick-nodes-in-rect",
+        &["start: point2d", "end: point2d"],
+        &[Type::Point2D, Type::Point2D],
+        "[string]",
+        Type::StringList,
+        "Returns stable node references for the same rectangle hits as pick-in-rect. Rows without stable references are omitted.",
     ),
 ];
 
@@ -1496,6 +1520,7 @@ operations!(GeometryFunction {
     CanvasImageUrl => "canvas-image-url",
     CanvasFrameHandle => "canvas-frame-handle",
     CanvasFrameTimestamp => "canvas-frame-timestamp",
+    CanvasFrameCutoff => "canvas-frame-cutoff",
     TextureTransparent => "texture-transparent",
     CanvasTextWidth => "canvas-text-width",
     CanvasTextOutline => "canvas-text-outline",
@@ -1621,7 +1646,10 @@ impl GeometryFunction {
             | Self::RepeatRows3D => Type::SceneModel3D,
             Self::Bounds3D | Self::SubtreeBounds3D => Type::Bounds3D,
             Self::GeometryStatus3D | Self::GeometryError3D | Self::NodeReference3D => Type::String,
-            Self::ResolveNode3D | Self::CanvasFrameHandle | Self::CanvasFrameTimestamp => Type::Int,
+            Self::ResolveNode3D
+            | Self::CanvasFrameHandle
+            | Self::CanvasFrameTimestamp
+            | Self::CanvasFrameCutoff => Type::Int,
             Self::MeshNode3D | Self::SceneNode3D => Type::MeshNode3D,
             Self::MeshNodeIndices3D | Self::GridIndices3D => Type::IntList,
             Self::MeshMaterialSlots3D
@@ -4761,6 +4789,7 @@ const fn geometry(
         GeometryFunction::CanvasImageUrl => ("CanvasPixels", "image-url", "string"),
         GeometryFunction::CanvasFrameHandle => ("CanvasFrames", "next-handle", "int"),
         GeometryFunction::CanvasFrameTimestamp => ("CanvasFrames", "timestamp-millis", "int"),
+        GeometryFunction::CanvasFrameCutoff => ("CanvasFrames", "delivery-cutoff", "int"),
         GeometryFunction::TextureTransparent => ("TextureData2D", "transparent", "texturedata2d"),
         GeometryFunction::CanvasTextWidth => ("CanvasText", "width", "length"),
         GeometryFunction::CanvasTextOutline => ("CanvasText", "outline", "string"),
@@ -6287,6 +6316,11 @@ pub const FUNCTIONS: &[Function] = &[
         GeometryFunction::CanvasFrameTimestamp,
         &[],
         "Reads the UTC clock in milliseconds since the Unix epoch during an effectful callback.",
+    ),
+    geometry(
+        GeometryFunction::CanvasFrameCutoff,
+        &[],
+        "Returns the exclusive upper handle bound for Canvas animation delivery in the current host frame.",
     ),
     geometry(
         GeometryFunction::CanvasImageUrl,

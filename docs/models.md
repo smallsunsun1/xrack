@@ -397,6 +397,8 @@ Android 软键盘的提交操作沿用表格的类型校验。有效值写回后
 
 `TouchArea.accepted-buttons` 使用类型化的按钮集合，例如 `[primary, secondary]`。省略时接收主键、右键和中键，`[]` 让这些按键都穿透。单指触摸按主键过滤，`clicked()` 仍由主键或轻触触发。右键和中键可通过 `pointer-event(event)` 的 `button` 读取。过滤与悬停、光标样式和滚轮独立。若绑定变化排除了正在按住的按钮，当前序列收到 `cancel`。在 `--pointer-pass-through` 示例中勾选「上层仅接收右键」，同一区域的主键点击会落到底层按钮。
 
+`TouchArea.hit-test(point)` 可以按坐标决定区域是否命中。参数是相对于区域左上角的逻辑像素 `point2d`，处理器返回 `bool`，例如 `hit-test(point) => { point.x < 20px }`。返回 `false` 时，拾取查找会继续到下层控件。处理器只读取状态，可以调用纯回调和场景查询。已有指针捕获继续收到本次手势的移动、释放或取消，子控件也保留自己的命中规则。
+
 `TouchArea.press-and-hold()` 支持鼠标主键和单指触摸。每次按下时读取 `press-and-hold-interval`，默认 800 毫秒，非正值关闭长按。移出区域、移动超过 6 个逻辑像素或被滚动接管会取消尚未触发的长按。长按每次按下只触发一次，可在回调中读取 `pressed-x/y`。松手仍会发送 `pointer-event` 的 `up`，本次长按会消费对应的点击。运行 `bazel run //examples/layout:layout -- --pointer`，按住画布可看到底色变化。
 
 `HoverHandler` 包住要观察的区域，子控件照常接收点击。可绑定只读 `hovered` 和局部逻辑像素坐标 `hover-x/y`，离开后坐标归零。`entered()`、`moved()` 和 `exited()` 在同一帧的悬停状态发布后执行。命中路径上的嵌套处理器可同时观察，设置 `blocking: true;` 会停止向外层传递。布局移动、禁用、裁剪和模态弹窗会重新计算悬停，即使光标静止。运行 `bazel run //examples/layout:layout -- --hover` 体验悬停样式和子按钮点击。

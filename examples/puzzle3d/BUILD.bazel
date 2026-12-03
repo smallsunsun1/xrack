@@ -759,7 +759,7 @@ rust_binary(
 )
 
 exports_files(
-    ["closest_surface.xr", "filtered_picking.xr", "marquee.xr", "sphere_cast.xr"],
+    ["closest_surface.xr", "filtered_picking.xr", "marquee.xr", "scene_selection.xr", "sphere_cast.xr"],
     visibility = ["//tests:__pkg__"],
 )
 
@@ -792,6 +792,23 @@ rust_binary(
     edition = "2024",
     deps = [
         ":marquee_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+xr_ui_library(
+    name = "scene_selection_ui",
+    src = "scene_selection.xr",
+    sources = ["//crates/xrack:ui/drag3d.xr"],
+    visibility = ["//tests:__pkg__"],
+)
+
+rust_binary(
+    name = "play_scene_selection",
+    srcs = ["play_scene_selection.rs"],
+    edition = "2024",
+    deps = [
+        ":scene_selection_ui",
         "//crates/xrack-platform-winit:xrack_platform_winit",
     ],
 )
@@ -4251,6 +4268,88 @@ xr_ui_library(
     name = "named_camera_fit_ui",
     src = "named_camera_fit.xr",
     visibility = ["//tests:__pkg__"],
+)
+
+exports_files(["rotation_drag.xr"], visibility = ["//tests:__pkg__"])
+
+xr_ui_library(
+    name = "rotation_drag_ui",
+    src = "rotation_drag.xr",
+    sources = ["//crates/xrack:ui/drag3d.xr"],
+    visibility = ["//tests:__pkg__"],
+)
+
+rust_binary(
+    name = "play_rotation_drag",
+    srcs = ["play_rotation_drag.rs"],
+    edition = "2024",
+    deps = [
+        ":rotation_drag_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+exports_files(["scale_drag.xr"], visibility = ["//tests:__pkg__"])
+
+xr_ui_library(
+    name = "scale_drag_ui",
+    src = "scale_drag.xr",
+    sources = ["//crates/xrack:ui/drag3d.xr"],
+    visibility = ["//tests:__pkg__"],
+)
+
+rust_binary(
+    name = "play_scale_drag",
+    srcs = ["play_scale_drag.rs"],
+    edition = "2024",
+    deps = [
+        ":scale_drag_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+exports_files(["gizmo3d.xr"], visibility = ["//tests:__pkg__"])
+
+xr_ui_library(
+    name = "gizmo3d_ui",
+    src = "gizmo3d.xr",
+    sources = [
+        "//crates/xrack:ui/drag3d.xr",
+        "//crates/xrack:ui/transform_gizmo3d.xr",
+    ],
+    visibility = ["//tests:__pkg__"],
+)
+
+rust_binary(
+    name = "play_gizmo3d",
+    srcs = ["play_gizmo3d.rs"],
+    edition = "2024",
+    deps = [
+        ":gizmo3d_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+exports_files(["group_gizmo3d.xr"], visibility = ["//tests:__pkg__"])
+
+xr_ui_library(
+    name = "group_gizmo3d_ui",
+    src = "group_gizmo3d.xr",
+    sources = [
+        "//crates/xrack:ui/drag3d.xr",
+        "//crates/xrack:ui/transform_gizmo3d.xr",
+    ],
+    visibility = ["//tests:__pkg__"],
+)
+
+rust_binary(
+    name = "play_group_gizmo3d",
+    srcs = ["play_group_gizmo3d.rs"],
+    edition = "2024",
+    deps = [
+        ":group_gizmo3d_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
 )
 
 rust_binary(

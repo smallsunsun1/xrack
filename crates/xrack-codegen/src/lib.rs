@@ -5725,6 +5725,9 @@ impl<'a> Generator<'a> {
                     (CanvasFrameTimestamp, []) => {
                         quote!(::xrack_runtime::canvas_frame_timestamp_millis())
                     }
+                    (CanvasFrameCutoff, []) => {
+                        quote!(::xrack_runtime::canvas_frame_delivery_cutoff())
+                    }
                     (CanvasImageData, [source]) => {
                         quote!(::xrack_runtime::canvas_image_data((#source).into()))
                     }
@@ -11966,6 +11969,12 @@ impl<'a> Generator<'a> {
         if self.pointer_targets.contains(key) {
             let handle = pointer_handle(key);
             out.extend(quote!(#name.set_pointer_handle(Some(self.__state.#handle.clone()));));
+            if let Some(handler) = children(element, "xr.handler")
+                .find(|handler| handler.attribute("name") == Some("hit-test"))
+            {
+                let hit_test = self.render_pointer_hit_test(handler, scope)?;
+                out.extend(quote!(#name.set_pointer_hit_test(#hit_test);));
+            }
             if children(element, "xr.handler")
                 .any(|handler| handler.attr("name") == Ok("scroll-event"))
             {
@@ -14221,6 +14230,64 @@ impl<'a> Generator<'a> {
             values,
             ExpressionContext::new(&quote!(self)),
         )
+    }
+
+    fn render_pointer_hit_test(
+        &self,
+        handler: OperationRef<'a>,
+        scope: &VisualScope<'_>,
+    ) -> Result<TokenStream, String> {
+        let parameters = handler.parameters()?;
+        let [point] = parameters.as_slice() else {
+            return Err("hit-test requires a point2d parameter".into());
+        };
+        let argument = parameter_ident(&point.name);
+        let in_row = scope.row_index.is_some();
+        let mut captures = BTreeSet::new();
+        if in_row || scope.combo_option {
+            let mut pending = vec![handler];
+            while let Some(op) = pending.pop() {
+                if op.name() == "xr.param" {
+                    let parameter = op.attr("value")?;
+                    if parameter != point.name && (in_row || parameter == "option-data") {
+                        captures.insert(parameter);
+                    }
+                }
+                pending.extend(
+                    op.regions()
+                        .flat_map(|region| region.blocks().flat_map(|block| block.operations())),
+                );
+            }
+        }
+        let receiver = quote!(__xr_hit_owner);
+        let context = ExpressionContext {
+            repeat_parameters: in_row,
+            combo_option: scope.combo_option,
+            ..ExpressionContext::new(&receiver)
+        };
+        let body = self.statements_in(handler, context)?;
+        let result = children(handler, "xr.return")
+            .next()
+            .ok_or("hit-test requires a bool result")?;
+        let accepts = self.expr_in(self.operand(result, 0)?, context)?;
+        let point_binding = if in_row || scope.combo_option && point.name == "option-data" {
+            quote!(let #argument = || __xr_hit_point;)
+        } else {
+            quote!(let #argument = __xr_hit_point;)
+        };
+        let capture_values = captures.iter().map(|name| parameter_ident(name));
+        let bind_captures = captures.iter().map(|name| parameter_ident(name));
+        Ok(quote!({
+            let __xr_hit_weak = self.as_weak();
+            #(let #capture_values = #capture_values();)*
+            ::xrack_runtime::PointerHitTest::new(move |__xr_hit_point| {
+                let Some(__xr_hit_owner) = __xr_hit_weak.upgrade() else { return false; };
+                #(let #bind_captures = || ::core::clone::Clone::clone(&#bind_captures);)*
+                #point_binding
+                #body
+                #accepts
+            })
+        }))
     }
 
     fn typed_event_values_in(

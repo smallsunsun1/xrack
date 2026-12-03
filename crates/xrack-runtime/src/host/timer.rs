@@ -1,4 +1,7 @@
-use crate::Property;
+use crate::{
+    Property, component::dynamic_children::component_handle_cutoff,
+    scene::canvas::CanvasFrameDeliveryScope,
+};
 use std::{
     collections::BTreeMap,
     fmt,
@@ -265,6 +268,10 @@ impl TimerRegistration {
 
     /// Capture this registration using a frame clock sample supplied by the host.
     pub fn frame_delivery(&self, frame: FrameTick) -> Option<TimerDelivery> {
+        self.frame_delivery_at(frame, component_handle_cutoff())
+    }
+
+    fn frame_delivery_at(&self, frame: FrameTick, cutoff: i64) -> Option<TimerDelivery> {
         matches!(
             self.config.0,
             TimerSchedule::Frame | TimerSchedule::HiddenFrame
@@ -273,6 +280,7 @@ impl TimerRegistration {
             registration: self.clone(),
             completed: false,
             frame: Some(frame),
+            canvas_frame_cutoff: Some(cutoff),
         })
     }
 }
@@ -315,10 +323,14 @@ pub struct TimerDelivery {
     registration: TimerRegistration,
     completed: bool,
     frame: Option<FrameTick>,
+    canvas_frame_cutoff: Option<i64>,
 }
 
 impl TimerDelivery {
     pub fn fire(self) -> bool {
+        let _canvas_frame = self
+            .canvas_frame_cutoff
+            .map(CanvasFrameDeliveryScope::enter);
         (self.registration.deliver)(TimerTick {
             config: self.registration.config,
             revision: self.registration.revision,
@@ -433,9 +445,14 @@ impl TimerQueue {
 
     /// Capture the frame's eligible registrations before invoking handlers.
     pub fn frame_deliveries(&mut self, now: Instant) -> Vec<TimerDelivery> {
+        let cutoff = component_handle_cutoff();
         self.frames
             .values_mut()
-            .filter_map(|entry| entry.registration.frame_delivery(entry.clock.sample(now)?))
+            .filter_map(|entry| {
+                entry
+                    .registration
+                    .frame_delivery_at(entry.clock.sample(now)?, cutoff)
+            })
             .collect()
     }
 
@@ -483,6 +500,7 @@ impl TimerQueue {
             registration: entry.registration.clone(),
             completed,
             frame: None,
+            canvas_frame_cutoff: None,
         })
     }
 }

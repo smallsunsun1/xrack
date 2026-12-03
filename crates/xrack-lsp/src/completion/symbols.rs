@@ -1065,22 +1065,8 @@ impl<'a, 'w> Symbols<'a, 'w> {
         }
         let workspace = self.workspace?;
         let mut modules = self.modules.borrow_mut();
-        let target = if let Some(file) = file {
-            let module = workspace.module(file, &mut modules);
-            if let Some(record) = module.records.get(record) {
-                let member = record.fields.iter().find(|member| member.name == field)?;
-                return Some(Symbol::member(member, false));
-            }
-            module.imports.get(record)?.clone()
-        } else {
-            self.imports.get(record)?.clone()
-        };
-        let module = workspace.module(&target.file, &mut modules);
-        let record = module
-            .records
-            .get(&target.name)
-            .filter(|record| record.exported)?;
-        let member = record.fields.iter().find(|member| member.name == field)?;
+        let fields = workspace.record_fields(record, file, &self.imports, &mut modules)?;
+        let member = fields.iter().find(|member| member.name == field)?;
         Some(Symbol::member(member, false))
     }
 

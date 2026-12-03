@@ -3,33 +3,133 @@ use canvas_clear_ui::{
     CanvasClearProbe, CanvasClipPressureProbe, CanvasClippedCompositeProbe,
     CanvasCompoundPathProbe, CanvasContinuousDirtyProbe, CanvasCoverageProbe, CanvasDashJoinProbe,
     CanvasDefaultFontProbe, CanvasDensePathProbe, CanvasDisplacedShadowProbe,
-    CanvasExportTypographyProbe, CanvasFractionalCompositeViewportProbe, CanvasGeometricClipProbe,
-    CanvasGlyphClipProbe, CanvasImageTransformProbe, CanvasLongHairlineProbe,
-    CanvasMaskPressureProbe, CanvasMinifiedPhaseProbe, CanvasMutableCommandInputsProbe,
+    CanvasExportTypographyProbe, CanvasFractionalCompositeViewportProbe,
+    CanvasFractionalTilePaintProbe, CanvasGeometricClipProbe, CanvasGlyphClipProbe,
+    CanvasImageTransformProbe, CanvasLongHairlineProbe, CanvasMaskPressureProbe,
+    CanvasMinifiedPhaseProbe, CanvasMirroredPixelTilesProbe, CanvasMutableCommandInputsProbe,
     CanvasNarrowRectangleProbe, CanvasNestedClipProbe, CanvasOffscreenCurveStrokeProbe,
     CanvasOpenStrokeProbe, CanvasOverflowGradientProbe, CanvasOversizedInkProbe,
-    CanvasPaintBlendProbe, CanvasPathAuthoringProbe, CanvasPathDrawProbe, CanvasPathEditProbe,
-    CanvasPathRebaseProbe, CanvasPathStateProbe, CanvasPatternTransformProbe, CanvasPenProbe,
+    CanvasPaintBlendProbe, CanvasPaintedPresentationProbe, CanvasPathAuthoringProbe,
+    CanvasPathDrawProbe, CanvasPathEditProbe, CanvasPathRebaseProbe, CanvasPathStateProbe,
+    CanvasPatternTransformProbe, CanvasPenProbe, CanvasPixelReplaceEdgeProbe,
     CanvasPorterDuffProbe, CanvasPrimitiveTransformProbe, CanvasProjectedBlurredShadowProbe,
     CanvasProjectedBoxGradientProbe, CanvasProjectedCurveStrokeProbe, CanvasProjectedDashProbe,
     CanvasProjectedGradientProbe, CanvasProjectedPaintProbe, CanvasProjectedPathProbe,
     CanvasProjectedPolylineDashProbe, CanvasProjectedPolylineProbe,
     CanvasProjectedPrimitiveBorderProbe, CanvasRasterizationProbe, CanvasRectangleTransformProbe,
-    CanvasReentrantTileProbe, CanvasRetainedOutlineProbe, CanvasRoundHairlineProbe,
-    CanvasShadowReadbackProbe, CanvasSharpShadowAuditProbe, CanvasSharpShadowProbe,
-    CanvasSharpShadowReference, CanvasShortFlatStrokeProbe, CanvasSmoothAlphaProbe,
-    CanvasSparseClipProbe, CanvasStrokedClipProbe, CanvasSubnormalPaintProbe,
-    CanvasSubnormalRetainedPathProbe, CanvasSvgArcScaleProbe, CanvasSvgPathPrecisionProbe,
-    CanvasTextDirectionProbe, CanvasTextJoinProbe, CanvasTextRasterProbe, CanvasTextScaleProbe,
-    CanvasTextTranslationProbe, CanvasTiledTextProbe, CanvasTransformedArcProbe,
-    CanvasTransformedPaintProbe, CanvasTransformedViewportProbe, CanvasVariableCoverageProbe,
-    CanvasViewportCompactionProbe, CanvasViewportFontProbe, CanvasWideCurveProbe,
-    CanvasWideStrokeProbe, CanvasWindingPixelProbe, CanvasZeroDashProbe,
+    CanvasReentrantTileProbe, CanvasResizeTileProbe, CanvasRetainedOutlineProbe,
+    CanvasRoundHairlineProbe, CanvasShadowReadbackProbe, CanvasSharpShadowAuditProbe,
+    CanvasSharpShadowProbe, CanvasSharpShadowReference, CanvasShortFlatStrokeProbe,
+    CanvasSmoothAlphaProbe, CanvasSparseClipProbe, CanvasStrokedClipProbe,
+    CanvasSubnormalPaintProbe, CanvasSubnormalRetainedPathProbe, CanvasSvgArcScaleProbe,
+    CanvasSvgPathPrecisionProbe, CanvasTextDirectionProbe, CanvasTextJoinProbe,
+    CanvasTextRasterProbe, CanvasTextScaleProbe, CanvasTextTranslationProbe, CanvasTiledTextProbe,
+    CanvasTransformedArcProbe, CanvasTransformedPaintProbe, CanvasTransformedViewportProbe,
+    CanvasVariableCoverageProbe, CanvasViewportCompactionProbe, CanvasViewportFontProbe,
+    CanvasWideCurveProbe, CanvasWideStrokeProbe, CanvasWindingPixelProbe, CanvasZeroDashProbe,
 };
 use xrack_interpreter::{Instance, load_mlir};
 use xrack_layout::Interaction;
 use xrack_renderer_wgpu::{Renderer, Snapshot};
 use xrack_runtime::Node;
+
+#[test]
+fn canvas_pixel_replacement_erases_the_original_ink_at_fractional_edges()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_interpreter::HostValue;
+    use xrack_runtime::{Color, TextureData2D};
+
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    for placement in 0..3 {
+        for (color, rgba) in [
+            (Color(0), [0, 0, 0, 0]),
+            (Color(0x0000_ffff), [0, 0, 255, 255]),
+            (Color(0x0000_ff80), [0, 0, 255, 128]),
+        ] {
+            let pixels = TextureData2D::from_rgba8(16, 16, rgba.repeat(256));
+            for scale in [1.0, 1.25, 2.0] {
+                let mut render = |replacing| -> Result<Snapshot, Box<dyn std::error::Error>> {
+                    let mut aot = CanvasPixelReplaceEdgeProbe::new();
+                    let dynamic = program.create("CanvasPixelReplaceEdgeProbe")?;
+                    aot.set_placement(placement);
+                    aot.set_ink(color);
+                    aot.set_pixels(pixels.clone());
+                    aot.set_replacing(replacing);
+                    dynamic.set("placement", HostValue::Int(placement))?;
+                    dynamic.set("ink", HostValue::Color(color))?;
+                    dynamic.set("pixels", HostValue::TextureData2D(pixels.clone()))?;
+                    dynamic.set("replacing", HostValue::Bool(replacing))?;
+                    snapshot_canvas_raster(&mut renderer, &aot.render(), &dynamic, [30, 24], scale)
+                };
+                let reference = render(false)?;
+                let actual = render(true)?;
+                for y in 0..actual.height {
+                    for x in 0..actual.width {
+                        let pixel = actual.pixel(x, y).ok_or("missing replaced pixel")?;
+                        let expected = reference.pixel(x, y).ok_or("missing reference pixel")?;
+                        assert_pixel_close(pixel, expected, "replace pixel at clipped edge", x, y);
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn canvas_mirrored_pixel_tile_seam_samples_the_same_texel_as_one_upload()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_interpreter::HostValue;
+    use xrack_runtime::TextureData2D;
+
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let palette = [
+        [0, 240, 20, 255],
+        [0, 30, 255, 192],
+        [255, 220, 0, 127],
+        [0, 0, 0, 0],
+        [90, 10, 120, 255],
+    ];
+    let mut render = |offset: i64, width: i64| -> Result<Snapshot, Box<dyn std::error::Error>> {
+        let pixels = (0..3)
+            .flat_map(|y| {
+                (offset..offset + width)
+                    .flat_map(move |x| palette[(x + y) as usize % palette.len()])
+            })
+            .collect::<Vec<_>>();
+        let pixels = TextureData2D::from_rgba8(width, 3, pixels);
+        let mut aot = CanvasMirroredPixelTilesProbe::new();
+        let dynamic = program.create("CanvasMirroredPixelTilesProbe")?;
+        aot.set_offset(offset);
+        aot.set_pixels(pixels.clone());
+        dynamic.set("offset", HostValue::Int(offset))?;
+        dynamic.set("pixels", HostValue::TextureData2D(pixels))?;
+        snapshot_canvas_raster(&mut renderer, &aot.render(), &dynamic, [590, 32], 1.0)
+    };
+    let reference = render(4032, 128)?;
+    let tiled = render(0, 4160)?;
+    // At this magnification the center of x=38 lands on source x=4096.
+    for y in 11..22 {
+        for x in 36..41 {
+            let actual = tiled.pixel(x, y).ok_or("missing tiled pixel")?;
+            let expected = reference.pixel(x, y).ok_or("missing reference pixel")?;
+            assert_pixel_close(actual, expected, "mirrored replacement seam", x, y);
+        }
+    }
+    Ok(())
+}
 
 #[test]
 fn canvas_composite_layers_keep_fractional_viewport_coverage()
@@ -2366,6 +2466,82 @@ fn canvas_readbacks_and_retained_viewport_keep_inherited_text_direction()
 }
 
 #[test]
+fn canvas_painted_tracks_presented_clips_device_scale_and_typography()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_interpreter::HostValue;
+
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    for tiled in [false, true] {
+        let mut aot = CanvasPaintedPresentationProbe::new();
+        let interpreted = program.create("CanvasPaintedPresentationProbe")?;
+        aot.set_tiled(tiled);
+        interpreted.set("tiled", HostValue::Bool(tiled))?;
+        renderer.prepare_canvas_frame(&aot.render());
+        renderer.prepare_canvas_frame(interpreted.try_render()?.as_ref());
+        let mut small_text_pixels = 0;
+        for (rounded, large_font, scale, expected) in [
+            (false, false, 1, [1, 1]),
+            (false, true, 1, [1, 2]),
+            (true, true, 1, [2, 2]),
+            (true, true, 2, [3, 3]),
+            (true, true, 2, [3, 3]),
+        ] {
+            renderer.set_text_scale(if large_font { 1.6 } else { 1.0 });
+            aot.set_rounded(rounded);
+            interpreted.set("rounded", HostValue::Bool(rounded))?;
+            let mut text_pixels = [0; 2];
+            for (index, scene) in [&aot.render(), interpreted.try_render()?.as_ref()]
+                .into_iter()
+                .enumerate()
+            {
+                let snapshot = renderer.snapshot(
+                    scene,
+                    64 * scale,
+                    28 * scale,
+                    scale as f32,
+                    &Interaction::default(),
+                )?;
+                assert_eq!(
+                    snapshot.pixel(0, 0),
+                    Some(if rounded { [255; 4] } else { [255, 0, 0, 255] })
+                );
+                text_pixels[index] = snapshot
+                    .rgba
+                    .chunks_exact(64 * scale as usize * 4)
+                    .flat_map(|row| row[20 * scale as usize * 4..].chunks_exact(4))
+                    .filter(|pixel| pixel[0] < 128)
+                    .count();
+                renderer.finish_canvas_frame(scene, &snapshot.layout);
+            }
+            assert_eq!(text_pixels[0], text_pixels[1]);
+            if !large_font {
+                small_text_pixels = text_pixels[0];
+                assert!(small_text_pixels > 0);
+            } else {
+                assert!(text_pixels[0] > small_text_pixels);
+            }
+            assert_eq!(
+                [aot.get_rectangle_paints(), aot.get_text_paints()],
+                expected
+            );
+            for (name, count) in ["rectangle-paints", "text-paints"]
+                .into_iter()
+                .zip(expected)
+            {
+                assert_eq!(interpreted.get(name)?, HostValue::Int(count), "{name}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn canvas_retained_viewport_keeps_last_visible_typography() -> Result<(), Box<dyn std::error::Error>>
 {
     use xrack_interpreter::HostValue;
@@ -2585,6 +2761,180 @@ fn canvas_tiled_readback_freezes_typography_and_texture_sources()
                 ink_pixels > first_size * 2,
                 "the next request did not use the live preferences"
             );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn canvas_fractional_dirty_regions_repaint_only_the_intersecting_tiles()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_interpreter::HostValue;
+    use xrack_layout::{Size, WindowEffects};
+    use xrack_runtime::{Length, TimerQueue};
+
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let tick = |renderer: &mut Renderer, scene: &Node| {
+        let layout = renderer.layout(scene, Size::new(12.0, 10.0));
+        let now = std::time::Instant::now();
+        let mut timers = TimerQueue::default();
+        let effects = WindowEffects::collect(scene, &layout);
+        timers.sync(now, effects.timers());
+        let deliveries = timers.frame_deliveries(now);
+        assert_eq!(deliveries.len(), 1);
+        for delivery in deliveries {
+            assert!(delivery.fire());
+        }
+    };
+    let red = [255, 0, 0, 255];
+    let blue = [0, 0, 255, 255];
+    let white = [255; 4];
+
+    for (fractional, [width, height], [left, top]) in [
+        (false, [8.0, 6.0], [32, 24]),
+        (true, [7.75, 5.75], [31, 23]),
+    ] {
+        let mut aot = CanvasFractionalTilePaintProbe::new();
+        let dynamic = program.create("CanvasFractionalTilePaintProbe")?;
+        aot.set_fractional(fractional);
+        dynamic.set("fractional", HostValue::Bool(fractional))?;
+        renderer.prepare_canvas_frame(&aot.render());
+        renderer.prepare_canvas_frame(dynamic.try_render()?.as_ref());
+        tick(&mut renderer, &aot.render());
+        tick(&mut renderer, dynamic.try_render()?.as_ref());
+        assert_eq!(aot.get_dirty_width(), Length(width * 2.0));
+        assert_eq!(aot.get_dirty_height(), Length(height * 2.0));
+        let initial =
+            snapshot_canvas_raster(&mut renderer, &aot.render(), &dynamic, [12, 10], 4.0)?;
+        for (x, y) in [(0, 0), (32, 0), (0, 24), (32, 24)] {
+            assert_eq!(initial.pixel(x, y), Some(red), "unpainted edge at {x},{y}");
+        }
+        assert_eq!(initial.pixel(33, 25), Some(white));
+
+        aot.invoke_repaint_edge();
+        dynamic.invoke("repaint-edge", &[])?;
+        tick(&mut renderer, &aot.render());
+        tick(&mut renderer, dynamic.try_render()?.as_ref());
+        assert_eq!(aot.get_dirty_width(), Length(width));
+        assert_eq!(aot.get_dirty_height(), Length(height));
+        let repainted =
+            snapshot_canvas_raster(&mut renderer, &aot.render(), &dynamic, [12, 10], 4.0)?;
+        assert_eq!(repainted.pixel(32, 24), Some(blue));
+        assert_eq!(repainted.pixel(left, top), Some(blue));
+        assert_eq!(repainted.pixel(left - 1, top), Some(red));
+        assert_eq!(repainted.pixel(left, top - 1), Some(red));
+
+        aot.invoke_repaint_outside();
+        dynamic.invoke("repaint-outside", &[])?;
+        tick(&mut renderer, &aot.render());
+        tick(&mut renderer, dynamic.try_render()?.as_ref());
+        assert_eq!(aot.get_dirty_width(), Length(0.0));
+        assert_eq!(aot.get_dirty_height(), Length(0.0));
+        let unchanged =
+            snapshot_canvas_raster(&mut renderer, &aot.render(), &dynamic, [12, 10], 4.0)?;
+        assert_canvas_pixels(&unchanged, &repainted.rgba, "out-of-viewport repaint");
+    }
+    Ok(())
+}
+
+#[test]
+fn canvas_resizing_retires_only_the_discarded_viewport_pixels()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_interpreter::HostValue;
+    use xrack_layout::{Size, WindowEffects};
+    use xrack_runtime::{Color, Length, TimerQueue};
+
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let tick = |renderer: &mut Renderer, scene: &Node| {
+        let layout = renderer.layout(scene, Size::new(16.0, 16.0));
+        let now = std::time::Instant::now();
+        let mut timers = TimerQueue::default();
+        let effects = WindowEffects::collect(scene, &layout);
+        timers.sync(now, effects.timers());
+        let deliveries = timers.frame_deliveries(now);
+        assert_eq!(deliveries.len(), 1);
+        for delivery in deliveries {
+            assert!(delivery.fire());
+        }
+    };
+    let red = [255, 0, 0, 255];
+    let blue = [0, 0, 255, 255];
+    let white = [255; 4];
+    for (full, shrunk, tile_edge, during_shrink, after_repaint) in [
+        (48.0, 16.0, 8.0, [white, red], [red, blue]),
+        (19.0, 17.0, 8.0, [red, white], [red, blue]),
+        (19.0, 17.0, 0.0, [red, white], [red, blue]),
+        (19.0, 17.0, 32.0, [red, white], [blue, blue]),
+    ] {
+        let mut aot = CanvasResizeTileProbe::new();
+        let interpreted = program.create("CanvasResizeTileProbe")?;
+        aot.set_extent(Length(full));
+        interpreted.set("extent", HostValue::Length(Length(full)))?;
+        aot.set_tile_edge(Length(tile_edge));
+        interpreted.set("tile-edge", HostValue::Length(Length(tile_edge)))?;
+        renderer.prepare_canvas_frame(&aot.render());
+        renderer.prepare_canvas_frame(interpreted.try_render()?.as_ref());
+        for (step, (width, expected)) in [
+            (full, [red, red]),
+            (shrunk, during_shrink),
+            (full, [red, white]),
+            (full, after_repaint),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            aot.set_extent(Length(width));
+            interpreted.set("extent", HostValue::Length(Length(width)))?;
+            if step == 3 {
+                aot.invoke_repaint();
+                interpreted.invoke("repaint", &[])?;
+            }
+            tick(&mut renderer, &aot.render());
+            tick(&mut renderer, interpreted.try_render()?.as_ref());
+            let frame =
+                snapshot_canvas_raster(&mut renderer, &aot.render(), &interpreted, [16, 16], 1.0)?;
+            assert_eq!(
+                frame.pixel(1, 1),
+                Some(expected[0]),
+                "extent {full}, step {step}"
+            );
+            assert_eq!(
+                frame.pixel(10, 1),
+                Some(expected[1]),
+                "extent {full}, step {step}"
+            );
+            if width == full {
+                assert_eq!(frame.pixel(10, 10), Some([0, 255, 0, 255]));
+            }
+            if step == 2 || step == 3 {
+                {
+                    let _scope = renderer.canvas_callback_scope(std::rc::Rc::new(aot.render()));
+                    aot.invoke_sample();
+                }
+                {
+                    let _scope = renderer.canvas_callback_scope(interpreted.try_render()?);
+                    interpreted.invoke("sample", &[])?;
+                }
+                let expected = if step == 2 {
+                    Color(0)
+                } else {
+                    Color(0x0000ffff)
+                };
+                assert_eq!(aot.get_sampled(), expected);
+                assert_eq!(interpreted.get("sampled")?, HostValue::Color(expected));
+            }
         }
     }
     Ok(())

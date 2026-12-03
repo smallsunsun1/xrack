@@ -1,0 +1,136 @@
+import { GizmoPose3D, TransformGizmo3D, TransformGizmoMode3D } from "../../crates/xrack/ui/transform_gizmo3d.xr";
+
+export component GizmoDemo inherits Window {
+    title: "XRack · 3D transform gizmo";
+    width: 500px; height: 406px; background: #142332;
+
+    in-out property <int> tool: 0;
+    in-out property <bool> local-axes: false;
+    in-out property <bool> snap: true;
+    in-out property <bool> front: false;
+    in-out property <bool> screen-sized: false;
+    in-out property <bool> far-camera: false;
+    private property <GizmoPose3D> committed: GizmoPose3D {
+        position: Point3D.new(0, 0, 0), orientation: Quaternion3D.identity(), scale: Vector3D.new(0.88, 0.72, 0.65),
+    };
+    out property <point3d> object-position <- gizmo.pose.position;
+    out property <quaternion3d> object-orientation <- gizmo.pose.orientation;
+    out property <vector3d> object-scale <- gizmo.pose.scale;
+    out property <bool> dragging <- gizmo.dragging;
+    out property <string> handle: "";
+    out property <int> starts: 0;
+    out property <int> commits: 0;
+    out property <int> cancels: 0;
+    out property <int> scene-clicks: 0;
+    out property <string> selected: "";
+    out property <float> units-per-pixel <- view.input-world-units-per-pixel(root.object-position);
+
+    view := SceneView3D {
+        x: 16px; y: 16px; width: 468px; height: 264px;
+        model <- gizmo.scene;
+        camera: "eye";
+        selected-object <- root.selected;
+        scene-background: #20354a; scene-tone-map: none;
+        scene-grid: true; scene-grid-height: -0.7; scene-grid-color: #3e5873;
+        ambient-intensity: 0.7; light-yaw: -40; light-elevation: 45;
+        aim := Node3D {}
+        eye := Camera3D {
+            position <- root.front
+                ? Point3D.new(0, 0, root.far-camera ? 11.2 : 7)
+                : (root.far-camera ? Point3D.new(5.44, 4.64, 10.72) : Point3D.new(3.4, 2.9, 6.7));
+            look-at: "aim";
+            orthographic-height <- root.front ? (root.far-camera ? 9.28 : 5.8) : 0;
+            field-of-view: 42;
+        }
+        subject := Model3D {
+            mesh: "primitive:box"; color: #9fc8eb;
+            position <- root.object-position;
+            orientation <- root.object-orientation;
+            scale <- root.object-scale;
+        }
+        reference := Model3D {
+            mesh: "primitive:box"; color: #95cdbb;
+            position: Point3D.new(-2, 1.5, 0);
+            scale: Vector3D.new(0.52, 0.52, 0.52);
+        }
+    }
+
+    select-scene := TouchArea {
+        x: 16px; y: 16px; width: 468px; height: 264px;
+        clicked => {
+            root.selected = view.pick(Point2D.new(self.mouse-x, self.mouse-y));
+            root.scene-clicks += 1;
+        }
+        scroll-event(event) => {
+            if event.delta-y != 0px {
+                root.far-camera = event.delta-y > 0px;
+            }
+            accept
+        }
+    }
+
+    gizmo := TransformGizmo3D {
+        x: 16px; y: 16px; width: 468px; height: 264px;
+        target <- root.committed;
+        mode <- root.tool == 1 ? TransformGizmoMode3D::Rotate
+            : root.tool == 2 ? TransformGizmoMode3D::Scale : TransformGizmoMode3D::Translate;
+        local-axes <- root.local-axes;
+        screen-size <- root.screen-sized ? 64px : 0px;
+        units-per-pixel <- root.units-per-pixel;
+        translation-step <- root.snap ? 0.25 : 0;
+        angular-step <- root.snap ? 15 : 0;
+        scale-step <- root.snap ? 0.25 : 0;
+        ray-at(point) => { view.input-ray(point) }
+        hit-at(point) => { view.hit(point) }
+        drag-started(pose, id) => { root.handle = id; root.starts += 1; }
+        drag-ended(pose) => { root.committed = pose; root.commits += 1; }
+        drag-canceled(original) => { root.cancels += 1; }
+    }
+
+    move-button := Button {
+        x: 16px; y: 296px; width: 68px; height: 42px;
+        text: "Move"; checkable: true; checked <- root.tool == 0;
+        clicked => { root.tool = 0; }
+    }
+    turn-button := Button {
+        x: 92px; y: 296px; width: 72px; height: 42px;
+        text: "Rotate"; checkable: true; checked <- root.tool == 1;
+        clicked => { root.tool = 1; }
+    }
+    scale-button := Button {
+        x: 172px; y: 296px; width: 68px; height: 42px;
+        text: "Scale"; checkable: true; checked <- root.tool == 2;
+        clicked => { root.tool = 2; }
+    }
+    space-button := Button {
+        x: 248px; y: 296px; width: 72px; height: 42px;
+        text <- root.local-axes || root.tool == 2 ? "Local" : "World";
+        enabled <- root.tool != 2;
+        clicked => { root.local-axes = !root.local-axes; }
+    }
+    snap-button := Button {
+        x: 328px; y: 296px; width: 70px; height: 42px;
+        text <- root.snap ? "Snap on" : "Snap off";
+        clicked => { root.snap = !root.snap; }
+    }
+    lens-button := Button {
+        x: 406px; y: 296px; width: 78px; height: 42px;
+        text <- root.front ? "Front" : "Orbit view";
+        clicked => { root.front = !root.front; }
+    }
+    size-button := Button {
+        x: 16px; y: 348px; width: 144px; height: 42px;
+        text <- root.screen-sized ? "Fixed 64 px" : "World size";
+        clicked => { root.screen-sized = !root.screen-sized; }
+    }
+    distance-button := Button {
+        x: 168px; y: 348px; width: 106px; height: 42px;
+        text <- root.far-camera ? "Far camera" : "Near camera";
+        clicked => { root.far-camera = !root.far-camera; }
+    }
+    Text {
+        x: 286px; y: 348px; width: 198px; height: 42px;
+        text <- root.selected == "" ? "" : "Selected " + root.selected;
+        color: #bacbd8; vertical-alignment: center;
+    }
+}

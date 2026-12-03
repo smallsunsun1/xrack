@@ -1,0 +1,80 @@
+import { SceneSelection3D, SelectionOperation3D } from "../../crates/xrack/ui/drag3d.xr";
+
+struct SelectableActor {
+    id: string, mesh: string, x: float, y: float, z: float,
+    scale-x: float, scale-y: float, scale-z: float,
+    yaw: float, pitch: float, roll: float, color: color,
+}
+
+export component SceneSelectionDemo inherits Window {
+    title: "XRack · 3D scene selection";
+    width: 500px; height: 324px; background: #142332;
+
+    in-out property <int> mode-index: 0;
+    in-out property <[string]> selected: [];
+    in-out property <string> legacy-selected: "";
+    out property <[string]> preview-selected <- selector.preview-selection;
+    out property <bool> marquee-active <- selector.marquee-active;
+    out property <int> first-row <- Scene3D.resolve-node(view.prepared-model(), Model.at(root.selected, 0, ""));
+    out property <int> commits: 0;
+    out property <int> cancels: 0;
+
+    private property <SelectableActor> base: SelectableActor {
+        id: "", mesh: "primitive:box", x: 0, y: 0, z: 0,
+        scale-x: 0.9, scale-y: 0.95, scale-z: 0.65,
+        yaw: 0, pitch: 0, roll: 0, color: #63bdb7,
+    };
+    private property <[SelectableActor]> world: [
+        SelectableActor { id: "amber", x: -1.65, color: #ed9c60, ..root.base },
+        SelectableActor { id: "teal", ..root.base },
+        SelectableActor { id: "back", z: -1.4, scale-y: 1.2, color: #70a5d8, ..root.base },
+        SelectableActor { x: 1.65, mesh: "primitive:sphere", color: #ad91e3, ..root.base },
+    ];
+
+    view := SceneView3D {
+        x: 16px; y: 16px; width: 468px; height: 232px;
+        model <- root.world;
+        selected-object <- root.legacy-selected;
+        selected-nodes <- root.preview-selected;
+        camera: "eye";
+        scene-background: #21394d;
+        scene-tone-map: none;
+        ambient-intensity: 0.75; light-yaw: -35; light-elevation: 60;
+        eye := Camera3D {
+            position: Point3D.new(0, 0, 7);
+            orthographic-height: 4.2;
+        }
+    }
+    selector := SceneSelection3D {
+        x: 16px; y: 16px; width: 468px; height: 232px;
+        selection <- root.selected;
+        operation <- root.mode-index == 1 ? SelectionOperation3D::Add
+            : root.mode-index == 2 ? SelectionOperation3D::Toggle
+            : root.mode-index == 3 ? SelectionOperation3D::Subtract : SelectionOperation3D::Replace;
+        pick-at(point) => { view.pick-node(point) }
+        pick-in(start, end) => { view.pick-nodes-in-rect(start, end) }
+        selection-committed(nodes) => { root.selected = nodes; root.commits += 1; }
+        selection-canceled => { root.cancels += 1; }
+    }
+    mode-switch := Button {
+        x: 16px; y: 266px; width: 96px; height: 42px;
+        text <- root.mode-index == 1 ? "Add" : root.mode-index == 2
+            ? "Toggle" : root.mode-index == 3 ? "Subtract" : "Replace";
+        clicked => { root.mode-index = (root.mode-index + 1) % 4; }
+    }
+    reorder-button := Button {
+        x: 120px; y: 266px; width: 104px; height: 42px;
+        text: "Reorder";
+        clicked => { Model.move(root.world, 0, Model.count(root.world) - 1); }
+    }
+    Text {
+        x: 236px; y: 266px; width: 122px; height: 42px;
+        text <- Model.count(root.preview-selected) + " selected";
+        vertical-alignment: center; color: #bacbd8;
+    }
+    Text {
+        x: 360px; y: 266px; width: 124px; height: 42px;
+        text <- root.first-row >= 0 ? "First row " + root.first-row : "";
+        vertical-alignment: center; color: #bacbd8;
+    }
+}

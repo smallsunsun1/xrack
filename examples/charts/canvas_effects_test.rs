@@ -110,6 +110,7 @@ fn canvas_effects_match_pixels_in_aot_and_interpreter() -> Result<(), Box<dyn st
     exercise_canvas_jobs(&mut renderer, &program)?;
     exercise_canvas_request_versions(&mut renderer, &program)?;
     exercise_tiled_export_snapshot(&mut renderer, &program)?;
+    exercise_far_tiled_export(&mut renderer, &program)?;
     exercise_canvas_export_extent(&mut renderer, &program)?;
     exercise_canvas_compaction(&mut renderer, &program)?;
     exercise_snapshot_sources(&mut renderer, &program)?;
@@ -140,6 +141,7 @@ fn canvas_effects_match_pixels_in_aot_and_interpreter() -> Result<(), Box<dyn st
     exercise_canvas_patterns(&mut renderer, &program)?;
     exercise_fine_drawing(&mut renderer, &program)?;
     exercise_complex_tiles(&mut renderer, &program)?;
+    exercise_canvas_large_viewport(&mut renderer, &program)?;
     exercise_cooperative_canvas(&mut renderer, &program)?;
     exercise_canvas_effective_strategy(&mut renderer, &program)?;
     let pixmaps = tempfile::tempdir()?;
@@ -166,6 +168,7 @@ fn canvas_effects_match_pixels_in_aot_and_interpreter() -> Result<(), Box<dyn st
     exercise_canvas_signed_ellipses(&mut renderer, &program)?;
     exercise_offscreen_canvas_paint(&mut renderer, &program)?;
     exercise_canvas_frame_schedule(&mut renderer, &program)?;
+    exercise_canvas_frame_relay(&mut renderer, &program)?;
     exercise_canvas_frame_handles(&mut renderer, &program)?;
     exercise_canvas_dirty_regions(&mut renderer, &program)?;
     exercise_dirty_tile_writes(&mut renderer, &program)?;
@@ -317,6 +320,85 @@ fn exercise_tiled_export_snapshot(
             assert_eq!(pixel(x, 3), [187, 51, 0, 255], "{name}, x={x}");
             assert_eq!(pixel(x, 12), [17, 51, 187, 255], "{name}, x={x}");
             assert_eq!(pixel(x + 3, 12), [0; 4], "{name}, x={x}");
+        }
+    }
+    Ok(())
+}
+
+fn exercise_far_tiled_export(
+    renderer: &mut Renderer,
+    program: &Program,
+) -> Result<(), Box<dyn std::error::Error>> {
+    // The second GPU readback tile crosses a logical coordinate block.
+    const FAR_ORIGIN: i64 = 1536 * 65_536 - 3275;
+    let input = Interaction::default();
+    let directory = tempfile::tempdir()?;
+    let mut reference = Vec::new();
+    for origin in [0, FAR_ORIGIN] {
+        let mut aot = canvas_effects_ui::CanvasFarTiledExportProbe::new();
+        let dynamic = program.create("CanvasFarTiledExportProbe")?;
+        aot.set_origin(origin);
+        dynamic.set("origin", HostValue::Int(origin))?;
+        let prefix = |mode| {
+            directory
+                .path()
+                .join(format!("{origin}-{mode}"))
+                .to_string_lossy()
+                .into_owned()
+        };
+        aot.invoke_queue(prefix("aot"));
+        dynamic.invoke("queue", &[HostValue::String(prefix("interpreter"))])?;
+        for scene in [&aot.render(), dynamic.try_render()?.as_ref()] {
+            let frame = renderer.snapshot(scene, 64, 64, 1.0, &input)?;
+            renderer.finish_canvas_frame(scene, &frame.layout);
+        }
+        assert_eq!(aot.get_saved(), 0);
+        assert_eq!(dynamic.get("saved")?, HostValue::Int(0));
+        aot.invoke_mutate();
+        dynamic.invoke("mutate", &[])?;
+        wait_for_file(|| {
+            for scene in [&aot.render(), dynamic.try_render()?.as_ref()] {
+                let frame = renderer.snapshot(scene, 64, 64, 1.0, &input)?;
+                renderer.finish_canvas_frame(scene, &frame.layout);
+            }
+            assert_eq!(aot.get_failure(), "");
+            assert_eq!(dynamic.get("failure")?, HostValue::String(String::new()));
+            Ok(aot.get_saved() == 2 && dynamic.get("saved")? == HostValue::Int(2))
+        })?;
+        for (index, (suffix, height, tolerance)) in [("scaled", 80, 1), ("sized", 91, 0)]
+            .into_iter()
+            .enumerate()
+        {
+            let decode = |mode| -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+                let file = std::fs::File::open(format!("{}-{suffix}.png", prefix(mode)))?;
+                let mut reader = png::Decoder::new(std::io::BufReader::new(file)).read_info()?;
+                let mut bytes =
+                    vec![0; reader.output_buffer_size().ok_or("invalid export extent")?];
+                let frame = reader.next_frame(&mut bytes)?;
+                assert_eq!([frame.width, frame.height], [10_245, height]);
+                assert_eq!(frame.color_type, png::ColorType::Rgba);
+                assert_eq!(frame.bit_depth, png::BitDepth::Eight);
+                let sample = (10 * frame.width as usize + 9912) * 4;
+                assert_eq!(&bytes[sample..sample + 4], &[40, 0, 255, 255]);
+                Ok(bytes)
+            };
+            let aot = decode("aot")?;
+            let interpreted = decode("interpreter")?;
+            assert_same_pixels(&aot, &interpreted);
+            if origin == 0 {
+                reference.push(aot);
+            } else {
+                // The scaled raster can differ by one 8-bit coverage step.
+                let mismatch = aot
+                    .iter()
+                    .zip(&reference[index])
+                    .enumerate()
+                    .find(|(_, (actual, expected))| actual.abs_diff(**expected) > tolerance);
+                assert!(
+                    mismatch.is_none(),
+                    "far Canvas {suffix} export: {mismatch:?}"
+                );
+            }
         }
     }
     Ok(())
@@ -1120,9 +1202,21 @@ fn exercise_offscreen_canvas_paint(
             .sum::<usize>()
     };
 
-    let run_frame = |renderer: &mut Renderer, scene: &Node| {
-        let frame = renderer.snapshot(scene, 64, 48, 1.0, &Interaction::default())?;
+    let run_frame = |renderer: &mut Renderer, scene: &Node, scale: u32| {
+        let frame = renderer.snapshot(
+            scene,
+            64 * scale,
+            48 * scale,
+            scale as f32,
+            &Interaction::default(),
+        )?;
         Ok::<_, String>(renderer.finish_canvas_frame(scene, &frame.layout))
+    };
+    let wait_for_gpu = |renderer: &Renderer| {
+        renderer.device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(std::time::Duration::from_secs(5)),
+        })
     };
     assert!(renderer.prepare_canvas_frame(&compiled.render()));
     assert!(renderer.prepare_canvas_frame(interpreted.try_render()?.as_ref()));
@@ -1143,20 +1237,31 @@ fn exercise_offscreen_canvas_paint(
     assert_eq!(compiled.get_animations(), 0);
     assert_eq!(interpreted.get("animations")?, HostValue::Int(0));
 
-    assert!(run_frame(renderer, &compiled.render())?);
-    assert!(run_frame(renderer, interpreted.try_render()?.as_ref())?);
-    assert_eq!(compiled.get_paint_completions(), 0);
-    assert_eq!(interpreted.get("paint-completions")?, HostValue::Int(0));
-    renderer.device.poll(wgpu::PollType::Wait {
-        submission_index: None,
-        timeout: Some(std::time::Duration::from_secs(5)),
-    })?;
-    assert!(run_frame(renderer, &compiled.render())?);
-    assert!(run_frame(renderer, interpreted.try_render()?.as_ref())?);
+    // Wait for each submission to finish on the device before changing the
+    // display settings. The UI still has to acknowledge the latest raster.
+    for (scale, text_scale) in [(1, 1.0), (2, 1.0), (2, 1.5)] {
+        renderer.set_text_scale(text_scale);
+        assert!(run_frame(renderer, &compiled.render(), scale)?);
+        assert!(run_frame(
+            renderer,
+            interpreted.try_render()?.as_ref(),
+            scale
+        )?);
+        assert_eq!(
+            compiled.get_paint_completions(),
+            0,
+            "scale {scale}, text {text_scale}"
+        );
+        assert_eq!(interpreted.get("paint-completions")?, HostValue::Int(0));
+        wait_for_gpu(renderer)?;
+    }
+    assert!(run_frame(renderer, &compiled.render(), 2)?);
+    assert!(run_frame(renderer, interpreted.try_render()?.as_ref(), 2)?);
     assert_eq!(compiled.get_paint_completions(), 1);
     assert_eq!(interpreted.get("paint-completions")?, HostValue::Int(1));
-    assert!(!run_frame(renderer, &compiled.render())?);
-    assert!(!run_frame(renderer, interpreted.try_render()?.as_ref())?);
+    assert!(!run_frame(renderer, &compiled.render(), 2)?);
+    assert!(!run_frame(renderer, interpreted.try_render()?.as_ref(), 2)?);
+    renderer.set_text_scale(1.0);
 
     compiled.set_hide_canvas(true);
     interpreted.set("hide-canvas", HostValue::Bool(true))?;
@@ -1181,14 +1286,11 @@ fn exercise_offscreen_canvas_paint(
                 .pixel(0, 0),
             Color(0x00ff00ff)
         );
-        assert!(run_frame(renderer, scene)?);
+        assert!(run_frame(renderer, scene, 1)?);
     }
-    renderer.device.poll(wgpu::PollType::Wait {
-        submission_index: None,
-        timeout: Some(std::time::Duration::from_secs(5)),
-    })?;
-    assert!(run_frame(renderer, &compiled.render())?);
-    assert!(run_frame(renderer, interpreted.try_render()?.as_ref())?);
+    wait_for_gpu(renderer)?;
+    assert!(run_frame(renderer, &compiled.render(), 1)?);
+    assert!(run_frame(renderer, interpreted.try_render()?.as_ref(), 1)?);
     assert_eq!(compiled.get_paint_completions(), 2);
     assert_eq!(interpreted.get("paint-completions")?, HostValue::Int(2));
 
@@ -1275,7 +1377,7 @@ fn exercise_canvas_frame_schedule(
         (0, [(1, 2), (0, 2)]),
         (1, [(1, 21), (0, 21)]),
         (2, [(1, 2), (1, 23)]),
-        (3, [(1, 23), (1, 231)]),
+        (3, [(1, 21), (1, 213)]),
     ] {
         compiled.invoke_clear_trace();
         interpreted.invoke("clear-trace", &[])?;
@@ -1309,13 +1411,19 @@ fn exercise_canvas_frame_schedule(
             _ => region(&compiled, &interpreted, 1.0, 6.0)?,
         }
     }
-    compiled.invoke_clear_trace();
-    interpreted.invoke("clear-trace", &[])?;
-    compiled.invoke_repeat_paint();
-    interpreted.invoke("repeat-paint", &[])?;
-    tick(renderer, &compiled, &interpreted, 1, 11)?;
-    region(&compiled, &interpreted, 5.0, 2.0)?;
-    tick(renderer, &compiled, &interpreted, 0, 11)?;
+    for animate in [false, true] {
+        compiled.invoke_clear_trace();
+        interpreted.invoke("clear-trace", &[])?;
+        compiled.invoke_repeat_paint(animate);
+        interpreted.invoke("repeat-paint", &[HostValue::Bool(animate)])?;
+        tick(renderer, &compiled, &interpreted, 1, 11)?;
+        region(&compiled, &interpreted, 5.0, 2.0)?;
+        if animate {
+            tick(renderer, &compiled, &interpreted, 1, 113)?;
+        } else {
+            tick(renderer, &compiled, &interpreted, 0, 11)?;
+        }
+    }
 
     compiled.invoke_clear_trace();
     interpreted.invoke("clear-trace", &[])?;
@@ -1326,6 +1434,43 @@ fn exercise_canvas_frame_schedule(
     tick(renderer, &compiled, &interpreted, 1, 2)?;
     tick(renderer, &compiled, &interpreted, 1, 21)?;
     region(&compiled, &interpreted, 0.0, 16.0)?;
+    Ok(())
+}
+
+fn exercise_canvas_frame_relay(
+    renderer: &mut Renderer,
+    program: &Program,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let tick = |renderer: &mut Renderer, scene: &Node, count: usize| {
+        let layout = renderer.layout(scene, Size::new(32.0, 16.0));
+        let effects = WindowEffects::collect(scene, &layout);
+        let now = std::time::Instant::now();
+        let mut timers = TimerQueue::default();
+        timers.sync(now, effects.timers());
+        let deliveries = timers.frame_deliveries(now);
+        assert_eq!(deliveries.len(), count);
+        for delivery in deliveries {
+            assert!(delivery.fire());
+        }
+    };
+    for (include_existing, current, next) in [(false, 21, 213), (true, 24, 243)] {
+        let mut aot = canvas_effects_ui::CanvasFrameRelayProbe::new();
+        let interpreted = program.create("CanvasFrameRelayProbe")?;
+        renderer.prepare_canvas_frame(&aot.render());
+        renderer.prepare_canvas_frame(interpreted.try_render()?.as_ref());
+        for scene in [&aot.render(), interpreted.try_render()?.as_ref()] {
+            tick(renderer, scene, 2);
+        }
+        aot.invoke_queue(include_existing);
+        interpreted.invoke("queue", &[HostValue::Bool(include_existing)])?;
+        for (count, trace) in [(2, current), (1, next), (0, next)] {
+            for scene in [&aot.render(), interpreted.try_render()?.as_ref()] {
+                tick(renderer, scene, count);
+            }
+            assert_eq!(aot.get_trace(), trace);
+            assert_eq!(interpreted.get("trace")?, HostValue::Int(trace));
+        }
+    }
     Ok(())
 }
 
@@ -1467,7 +1612,7 @@ fn exercise_canvas_dirty_regions(
         &compiled,
         &interpreted,
         2,
-        ["0,0,16,16", "0,0,24,16", ""],
+        ["0,0,16,16", "0,0,24,24", ""],
     )?;
     compiled.set_record_pixels(true);
     interpreted.set("record-pixels", HostValue::Bool(true))?;
@@ -1514,7 +1659,7 @@ fn exercise_canvas_dirty_regions(
         &compiled,
         &interpreted,
         3,
-        ["0,0,34,16", "0,0,24,16", "24,2,10,3"],
+        ["0,0,34,16", "0,0,24,24", "24,2,10,3"],
     )?;
     compiled.invoke_clear_regions();
     interpreted.invoke("clear-regions", &[])?;
@@ -7330,6 +7475,106 @@ fn exercise_fine_drawing(
         }
         assert_eq!(compiled.get_frames(), expected);
         assert_eq!(interpreted.get("frames")?, HostValue::Int(expected));
+    }
+    Ok(())
+}
+
+fn exercise_canvas_large_viewport(
+    renderer: &mut Renderer,
+    program: &Program,
+) -> Result<(), Box<dyn std::error::Error>> {
+    const DISTANT_SAMPLE: i64 = 150_000_008;
+    let reference = canvas_effects_ui::CanvasLargeViewportProbe::new();
+    for scale in [1.0, 1.25] {
+        let expected = draw_canvas_at_scale(renderer, &reference.render(), scale)?;
+        assert!(
+            expected
+                .rgba
+                .chunks_exact(4)
+                .any(|pixel| pixel == [255, 0, 0, 255]),
+            "the reference must contain the rectangle"
+        );
+        for origin in [1_048_560_i64, 100_000_004] {
+            for (tile, threaded) in [(0.0, false), (12.0, false), (12.0, true)] {
+                let mut compiled = canvas_effects_ui::CanvasLargeViewportProbe::new();
+                let interpreted = program.create("CanvasLargeViewportProbe")?;
+                compiled.set_location(Length(origin as f64));
+                interpreted.set("location", HostValue::Length(Length(origin as f64)))?;
+                compiled.set_tiles(Length(tile));
+                compiled.set_threaded(threaded);
+                interpreted.set("tiles", HostValue::Length(Length(tile)))?;
+                interpreted.set("threaded", HostValue::Bool(threaded))?;
+                renderer.prepare_canvas_frame(&compiled.render());
+                renderer.prepare_canvas_frame(interpreted.try_render()?.as_ref());
+                let before = renderer.canvas_tile_stats();
+                let mut aot_pixels: Option<Vec<u8>> = None;
+                for scene in [&compiled.render(), interpreted.try_render()?.as_ref()] {
+                    let actual = if threaded {
+                        wait_for_canvas(renderer, scene, before.background, scale)?
+                    } else {
+                        draw_canvas_at_scale(renderer, scene, scale)?
+                    };
+                    if let Some(first) = &aot_pixels {
+                        assert_same_pixels(first, &actual.rgba);
+                    }
+                    if tile > 0.0 && scale != 1.0 {
+                        // Intermediate textures can change edge coverage by one step.
+                        let mismatch = actual
+                            .rgba
+                            .iter()
+                            .zip(&expected.rgba)
+                            .enumerate()
+                            .find(|(_, (actual, expected))| actual.abs_diff(**expected) > 1);
+                        assert!(
+                            mismatch.is_none(),
+                            "large tiled Canvas at {scale}x: {mismatch:?}"
+                        );
+                    } else {
+                        assert_same_pixels(&actual.rgba, &expected.rgba);
+                    }
+                    aot_pixels = Some(actual.rgba);
+                }
+                let after = renderer.canvas_tile_stats();
+                if threaded {
+                    assert!(
+                        after.background > before.background,
+                        "worker did not rasterize at {scale}x"
+                    );
+                } else if tile > 0.0 {
+                    assert!(after.rasterized > before.rasterized);
+                }
+                if threaded && scale == 1.0 {
+                    for (x, expected) in [
+                        (origin + 7, Color(0xff0000ff)),
+                        (DISTANT_SAMPLE, Color(0xbf20c0ff)),
+                    ] {
+                        {
+                            let _scope =
+                                renderer.canvas_callback_scope(std::rc::Rc::new(compiled.render()));
+                            compiled.invoke_sample(x);
+                        }
+                        {
+                            let _scope = renderer.canvas_callback_scope(interpreted.try_render()?);
+                            interpreted.invoke("sample", &[HostValue::Int(x)])?;
+                        }
+                        assert_eq!(
+                            compiled.get_content_sample(),
+                            expected,
+                            "content crop at {x}"
+                        );
+                        assert_eq!(
+                            interpreted.get("content-sample")?,
+                            HostValue::Color(expected)
+                        );
+                        assert_eq!(compiled.get_viewport_sample(), Color(0xff0000ff));
+                        assert_eq!(
+                            interpreted.get("viewport-sample")?,
+                            HostValue::Color(Color(0xff0000ff))
+                        );
+                    }
+                }
+            }
+        }
     }
     Ok(())
 }

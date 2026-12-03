@@ -1062,27 +1062,31 @@ export component Canvas inherits Rectangle {
     private property <length> paint-tile-height <- root.tile-height > 0px ? root.tile-height : root.tile-size;
     private property <bool> virtual-canvas <- root.logical-width != root.viewport-width
         || root.logical-height != root.viewport-height;
-    private property <length> raster-tile-width <- Math.min(root.logical-width,
-        Math.round((root.paint-tile-width >= 1px && Math.is-finite(root.paint-tile-width / 1px)
-            ? root.paint-tile-width : root.viewport-width) / 1px) * 1px);
-    private property <length> raster-tile-height <- Math.min(root.logical-height,
-        Math.round((root.paint-tile-height >= 1px && Math.is-finite(root.paint-tile-height / 1px)
-            ? root.paint-tile-height : root.viewport-height) / 1px) * 1px);
-    private property <CanvasClip> raster-tiles <- root.covered-tiles(Canvas2D.intersect-clip(
-        root.rounded-paint-region(root.paint-bounds), root.rounded-paint-region(root.logical-paint-bounds)));
+    private property <length> raster-tile-width <- root.paint-tile-width >= 1px
+        && Math.is-finite(root.paint-tile-width / 1px) ? root.paint-tile-width : root.viewport-width;
+    private property <length> raster-tile-height <- root.paint-tile-height >= 1px
+        && Math.is-finite(root.paint-tile-height / 1px) ? root.paint-tile-height : root.viewport-height;
+    private property <CanvasClip> visible-content <- Canvas2D.intersect-clip(
+        root.paint-bounds, root.logical-paint-bounds);
+    // A partial edge tile retains only the part still inside the content.
+    private property <CanvasClip> raster-tiles <- root.virtual-canvas
+        ? Canvas2D.intersect-clip(root.tile-aligned-region(
+            root.visible-content, root.raster-tile-width, root.raster-tile-height), root.logical-paint-bounds)
+        : root.logical-paint-bounds;
     private property <CanvasClip> logical-paint-bounds <- CanvasClip {
         enabled: true, x: 0px, y: 0px, width: root.logical-width, height: root.logical-height,
     };
     private property <CanvasClip> previous-raster-tiles: CanvasClip { enabled: true, x: 0px, y: 0px, width: 0px, height: 0px };
+    private property <bool> previous-virtual-canvas: false;
     private property <length> previous-tile-width;
     private property <length> previous-tile-height;
-    private property <bool> same-tile-size <- root.previous-tile-width == root.raster-tile-width
-        && root.previous-tile-height == root.raster-tile-height;
-    private property <bool> raster-tiles-changed <- root.virtual-canvas
-        && (!root.same-tile-size || root.previous-raster-tiles != root.raster-tiles);
-    private property <CanvasClip> reused-raster-tiles <- root.same-tile-size
-        ? Canvas2D.intersect-clip(root.previous-raster-tiles, root.raster-tiles)
-        : CanvasClip { enabled: true, ..root.no-clip };
+    private property <bool> tile-grid-changed <- root.previous-virtual-canvas && root.virtual-canvas
+        && (root.previous-tile-width != root.raster-tile-width || root.previous-tile-height != root.raster-tile-height);
+    private property <bool> raster-tiles-changed <- root.tile-grid-changed
+        || root.previous-virtual-canvas != root.virtual-canvas || root.previous-raster-tiles != root.raster-tiles;
+    private property <CanvasClip> reused-raster-tiles <- root.tile-grid-changed
+        ? CanvasClip { enabled: true, ..root.no-clip }
+        : Canvas2D.intersect-clip(root.previous-raster-tiles, root.raster-tiles);
     private property <bool> has-viewport-writes: false;
     private property <bool> paint-write-restricted: false;
     private property <[CanvasClip]> paint-write-areas: [];
@@ -1507,34 +1511,15 @@ export component Canvas inherits Rectangle {
         CanvasClip { enabled: true, x: region.x * 1px, y: region.y * 1px,
             width: region.width * 1px, height: region.height * 1px }
     }
-    pure function tiled-paint-region(dirty: CanvasClip) -> CanvasClip {
-        let x0 = Math.floor(dirty.x / 1px) * 1px;
-        let y0 = Math.floor(dirty.y / 1px) * 1px;
-        let right = Math.ceil((dirty.x + dirty.width) / 1px) * 1px;
-        let bottom = Math.ceil((dirty.y + dirty.height) / 1px) * 1px;
-        let aligned = CanvasClip { enabled: true, x: x0, y: y0, width: right - x0, height: bottom - y0 };
-        let visible = Canvas2D.intersect-clip(aligned, root.paint-bounds);
-        let tw = root.paint-tile-width;
-        let th = root.paint-tile-height;
-        let x = (visible.x < 0px ? Math.ceil(visible.x / tw) : Math.floor(visible.x / tw)) * tw;
-        let y = (visible.y < 0px ? Math.ceil(visible.y / th) : Math.floor(visible.y / th)) * th;
-        let columns = Math.max(0, Math.floor((visible.x + visible.width - x + tw - 1px) / tw));
-        let rows = Math.max(0, Math.floor((visible.y + visible.height - y + th - 1px) / th));
-        if visible.width <= 0px || visible.height <= 0px {
-            CanvasClip { enabled: true, x: 0px, y: 0px, width: 0px, height: 0px }
-        } else {
-            CanvasClip { enabled: true, x: x, y: y, width: columns * tw, height: rows * th }
-        }
-    }
-
-    pure function covered-tiles(area: CanvasClip) -> CanvasClip {
-        let tile-width = Math.max(1px, root.raster-tile-width);
-        let tile-height = Math.max(1px, root.raster-tile-height);
-        let x0 = Math.floor(area.x / tile-width) * tile-width;
-        let y0 = Math.floor(area.y / tile-height) * tile-height;
-        let x1 = Math.ceil((area.x + area.width) / tile-width) * tile-width;
-        let y1 = Math.ceil((area.y + area.height) / tile-height) * tile-height;
-        if area.width <= 0px || area.height <= 0px || root.raster-tile-width <= 0px || root.raster-tile-height <= 0px {
+    pure function tile-aligned-region(area: CanvasClip, tile-width: length, tile-height: length) -> CanvasClip {
+        let tw = tile-width > 0px ? tile-width : 1px;
+        let th = tile-height > 0px ? tile-height : 1px;
+        // Keep negative viewport origins aligned toward the content.
+        let x0 = (area.x < 0px ? Math.ceil(area.x / tw) : Math.floor(area.x / tw)) * tw;
+        let y0 = (area.y < 0px ? Math.ceil(area.y / th) : Math.floor(area.y / th)) * th;
+        let x1 = Math.ceil((area.x + area.width) / tw) * tw;
+        let y1 = Math.ceil((area.y + area.height) / th) * th;
+        if area.width <= 0px || area.height <= 0px || tile-width <= 0px || tile-height <= 0px {
             CanvasClip { enabled: true, ..root.no-clip }
         } else {
             CanvasClip { enabled: true, x: x0, y: y0, width: x1 - x0, height: y1 - y0 }
@@ -1544,7 +1529,9 @@ export component Canvas inherits Rectangle {
     callback set-paint-write-areas(dirty: CanvasClip) => {
         root.paint-write-areas = [];
         let tiles = root.raster-tiles;
-        let dirty-tiles = root.covered-tiles(Canvas2D.intersect-clip(root.rounded-paint-region(dirty), tiles));
+        let visible-dirty = Canvas2D.intersect-clip(dirty, root.visible-content);
+        let dirty-tiles = Canvas2D.intersect-clip(
+            root.tile-aligned-region(visible-dirty, root.raster-tile-width, root.raster-tile-height), tiles);
         let reused = root.reused-raster-tiles;
         let reused-dirty = Canvas2D.intersect-clip(reused, dirty-tiles);
         if tiles.width > 0px && tiles.height > 0px {
@@ -1576,7 +1563,9 @@ export component Canvas inherits Rectangle {
             root.dirty-region-valid ? root.union-dirty-regions(root.paint-bounds, root.pending-region)
                 : root.paint-bounds
         } else { root.pending-region };
-        let region = root.tiled-paint-regions ? root.tiled-paint-region(dirty) : root.rounded-paint-region(dirty);
+        let region = root.tiled-paint-regions ? root.tile-aligned-region(
+            Canvas2D.intersect-clip(dirty, root.paint-bounds), root.paint-tile-width, root.paint-tile-height)
+            : root.rounded-paint-region(dirty);
         root.cancel-paint();
         let previous-restriction = root.paint-write-restricted;
         let previous-areas = root.paint-write-areas;
@@ -1638,21 +1627,28 @@ export component Canvas inherits Rectangle {
         let tiles = root.raster-tiles;
         let tile-width = root.raster-tile-width;
         let tile-height = root.raster-tile-height;
-        if allow-animations && Model.count(root.frame-requests) > 0 {
+        let cutoff = allow-animations ? CanvasFrames.delivery-cutoff() : 0;
+        let first = Model.at(root.frame-requests, 0, CanvasFrameRequest { handle: 0, tag: 0, key: "" });
+        if first.handle > 0 && first.handle < cutoff {
             let batch = root.frame-requests;
             root.frame-requests = [];
+            // Preserve requests posted by an earlier handler in this host frame.
+            for request in batch {
+                if request.handle >= cutoff { Model.append(root.frame-requests, request); }
+            }
             root.animation-timestamp-millis = CanvasFrames.timestamp-millis();
             for request in batch {
-                root.animation-frame(request.handle, request.tag, elapsed, delta);
+                if request.handle < cutoff {
+                    root.animation-frame(request.handle, request.tag, elapsed, delta);
+                }
             }
         } else if root.dirty-region-valid || (allow-animations && root.animating && root.paint-area-positive) {
             root.dispatch-paint(elapsed, delta, allow-animations && root.animating);
         }
-        if virtual-canvas {
-            root.previous-raster-tiles = tiles;
-            root.previous-tile-width = tile-width;
-            root.previous-tile-height = tile-height;
-        }
+        root.previous-virtual-canvas = virtual-canvas;
+        root.previous-raster-tiles = tiles;
+        root.previous-tile-width = tile-width;
+        root.previous-tile-height = tile-height;
     }
 
     callback dispatch-frame-updates(elapsed: float, delta: float, allow-animations: bool) => {

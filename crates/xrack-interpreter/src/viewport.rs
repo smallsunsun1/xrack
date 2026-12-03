@@ -233,6 +233,12 @@ impl Instance {
             ("project", [Value::Point3D(point)]) => view.project(*point).into(),
             ("screen-ray", [Value::Point2D(point)]) => view.screen_ray(*point).into(),
             ("input-ray", [Value::Point2D(point)]) => view.input_ray(*point).into(),
+            ("world-units-per-pixel", [Value::Point3D(point)]) => {
+                view.world_units_per_pixel(*point).into()
+            }
+            ("input-world-units-per-pixel", [Value::Point3D(point)]) => {
+                view.input_world_units_per_pixel(*point).into()
+            }
             ("project-bounds", [Value::Bounds3D(bounds)]) => view.project_bounds(*bounds).into(),
             ("point-visible", [Value::Point3D(point), Value::Float(bias)]) => {
                 view.point_visible(*point, *bias).into()
@@ -312,6 +318,9 @@ impl Instance {
             },
             ("pick-in-rect", [Value::Point2D(start), Value::Point2D(end)]) => {
                 Value::IntModel(view.pick_in_rect(*start, *end))
+            }
+            ("pick-nodes-in-rect", [Value::Point2D(start), Value::Point2D(end)]) => {
+                Value::StringModel(view.pick_nodes_in_rect(*start, *end))
             }
             _ => {
                 return Err(Error::Invalid(format!(

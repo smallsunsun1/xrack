@@ -37,7 +37,7 @@ pub(crate) const PROPERTIES: &str = "delegate-model-access auto-lod lightmap-uv 
     close-on-escape close-on-outside col color color-scheme colorize colspan commands content-height content-padding content-width content-x content-y copyable count
     cross-axis-alignment cross-axis-line-alignment cross-axis-self-alignment current-color current-index current-key
     implementation preload-model preload-textures preload-ready lod-fade-width lod-fade-distance render-mode render-format render-overrides render-models render-extensions render-extension-revision
-    environment-sky
+    environment-sky selected-nodes
     environment-pitch environment-roll environment-horizon
     skybox-source skybox-texture skybox-sky skybox-yaw skybox-pitch skybox-roll skybox-intensity skybox-blur
     scene-vignette-strength scene-vignette-radius scene-vignette-color scene-sharpness scene-dithering
@@ -56,7 +56,7 @@ pub(crate) const PROPERTIES: &str = "delegate-model-access auto-lod lightmap-uv 
     typeahead-enabled typeahead-field vertical-alignment vertical-scroll-bar-policy auto-reveal-focus reserve-scroll-bar-space effective-scroll-bar-width effective-scroll-bar-height vertical-spacing vertical-stretch vertical-tile-mode viewbox-height viewbox-width
     triggered-on-start tristate viewbox-x viewbox-y viewport-height visible visible-item-count week-start weekday-labels disabled-dates disabled-weekdays dismiss-keyboard-on-drag fixed-month highlight-start highlight-end wheel-enabled width window-bounds-height window-bounds-width window-bounds-x window-bounds-y wrap z expanded";
 
-pub(crate) const EVENTS: &str = "trigger-entered trigger-exited contact-entered contact-exited object-added object-removed mounted loaded accepted activated activated-ambiguously applied canceled cancelled capture-key-pressed capture-key-released changed check-state-changed clicked close-requested closed collapsed deactivated wheel pointer-event
+pub(crate) const EVENTS: &str = "trigger-entered trigger-exited contact-entered contact-exited object-added object-removed mounted loaded accepted activated activated-ambiguously applied canceled cancelled capture-key-pressed capture-key-released changed check-state-changed clicked close-requested closed collapsed deactivated wheel pointer-event hit-test
     column-moved current-cell-changed current-row-changed discarded drag-finished drag-started dropped edited editing-finished entered exited expanded failed files-dropped files-entered files-failed finished focus-changed-event focus-gained focus-lost focus-within-changed help-requested key-pressed key-released leave-requested link-activated month-changed opened position-changed pressed rejected released refresh-requested removed reset resized row-moved search-triggered selected selection-changed
     double-clicked ended flicked moved press-and-hold scroll-event scrolled sort-ascending sort-descending started swiped tab-close-requested tab-moved page-moved toggled triggered updated value-selected expanded-changed";
 

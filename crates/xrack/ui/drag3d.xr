@@ -1,22 +1,86 @@
-export component PlaneDrag3D inherits TouchArea {
+component DragGesture3D inherits TouchArea {
     in property <bool> active: true;
+    out property <bool> dragging: false;
+    out property <KeyModifiers> gesture-modifiers;
+    callback ray-at(point: point2d) -> viewray3d;
+    callback cancel-drag();
+    callback handle-pointer(event: PointerEvent);
+
+    callback begin-gesture(point: point2d);
+    callback update-gesture(point: point2d);
+    callback end-gesture();
+    callback abort-gesture();
+
+    private property <bool> touch: false;
+    private property <int> contact: 0;
+
+    pure function snapped(value: float, step: float) -> float {
+        let units = step > 0 ? value / step : 0;
+        step > 0 && Math.is-finite(units) && Math.abs(units) < 9007199254740992
+            ? Math.round(units) * step : value
+    }
+
+    pure function axis_plane_normal(ray: viewray3d, axis: vector3d) -> vector3d {
+        Vector3D.normalized(Vector3D.cross(Vector3D.cross(axis, ray.direction), axis))
+    }
+
+    pure function stable_plane_angle(ray: viewray3d, normal: vector3d) -> bool {
+        Math.abs(Vector3D.dot(ray.direction, normal)) >= 0.01
+    }
+
+    cancel-drag => {
+        if root.dragging {
+            root.dragging = false;
+            root.abort-gesture();
+        }
+    }
+
+    accepted-buttons: [primary];
+    cursor-shape: crosshair;
+    enabled <- root.active;
+    pointer-event(event) => { root.handle-pointer(event); }
+    handle-pointer(event) => {
+        let point = Point2D.new(event.x, event.y);
+        if event.kind == PointerEventKind.down && !root.dragging && root.active {
+            root.touch = event.is-touch;
+            root.contact = event.touch-finger-id;
+            root.gesture-modifiers = event.modifiers;
+            root.begin-gesture(point);
+        } else if root.dragging && event.is-touch == root.touch && event.touch-finger-id == root.contact {
+            if !root.active || event.kind == PointerEventKind.cancel {
+                root.cancel-drag();
+            } else if event.kind == PointerEventKind.move {
+                root.update-gesture(point);
+            } else if event.kind == PointerEventKind.up {
+                root.update-gesture(point);
+                if root.dragging && !root.active {
+                    root.cancel-drag();
+                } else if root.dragging {
+                    root.dragging = false;
+                    root.end-gesture();
+                }
+            }
+        }
+    }
+}
+
+component WorldDrag3D inherits DragGesture3D {
     in property <point3d> target-position: Point3D.new(0, 0, 0);
     in property <point3d> plane-point: Point3D.new(0, 0, 0);
     in property <vector3d> plane-normal: Vector3D.new(0, 1, 0);
     in property <float> grid-step: 0;
     in property <vector3d> grid-axis: Vector3D.new(1, 0, 0);
+    in property <bool> axis-mode: false;
+    in property <vector3d> axis: Vector3D.new(1, 0, 0);
+    in property <float> min-offset: -1e300;
+    in property <float> max-offset: 1e300;
 
-    out property <bool> dragging: false;
     out property <point3d> position <- root.dragging ? root.current : root.target-position;
-    callback ray-at(point: point2d) -> viewray3d;
     callback drag-started(position: point3d);
     callback drag-moved(position: point3d, delta: vector3d);
     callback drag-ended(position: point3d);
     callback drag-canceled(original: point3d);
-    callback cancel-drag();
 
-    private property <bool> touch: false;
-    private property <int> contact: 0;
     private property <point3d> grabbed;
     private property <point3d> original;
     private property <point3d> current;
@@ -25,36 +89,47 @@ export component PlaneDrag3D inherits TouchArea {
     private property <float> active-step: 0;
     private property <vector3d> grid-u;
     private property <vector3d> grid-v;
+    private property <vector3d> active-axis;
+    private property <float> active-min: 0;
+    private property <float> active-max: 0;
 
     pure function finite(point: point3d) -> bool {
         Math.is-finite(point.x) && Math.is-finite(point.y) && Math.is-finite(point.z)
     }
 
-    pure function snapped_coordinate(value: float) -> float {
-        let steps = value / root.active-step;
-        Math.is-finite(steps) && Math.abs(steps) < 9007199254740992
-            ? Math.round(steps) * root.active-step : value
+    pure function drag_normal(ray: viewray3d, axis: vector3d) -> vector3d {
+        root.axis-mode ? root.axis_plane_normal(ray, axis) : root.plane-normal
+    }
+
+    pure function stable_ray(ray: viewray3d, normal: vector3d) -> bool {
+        !root.axis-mode || root.stable_plane_angle(ray, normal)
     }
 
     pure function drag_delta(hit: point3d) -> vector3d {
         let delta = Vector3D.new(hit.x - root.grabbed.x, hit.y - root.grabbed.y, hit.z - root.grabbed.z);
-        root.active-step > 0 ? root.snapped_delta(delta) : delta
+        root.axis-mode ? root.axis_delta(delta) : root.active-step > 0 ? root.snapped_delta(delta) : delta
+    }
+
+    pure function axis_delta(delta: vector3d) -> vector3d {
+        let raw = Vector3D.dot(delta, root.active-axis);
+        let snapped = root.snapped(raw, root.active-step);
+        let offset = Math.clamp(snapped, root.active-min, root.active-max);
+        Vector3D.new(offset * root.active-axis.x, offset * root.active-axis.y, offset * root.active-axis.z)
     }
 
     pure function snapped_delta(delta: vector3d) -> vector3d {
-        let u = root.snapped_coordinate(Vector3D.dot(delta, root.grid-u));
-        let v = root.snapped_coordinate(Vector3D.dot(delta, root.grid-v));
+        let u = root.snapped(Vector3D.dot(delta, root.grid-u), root.active-step);
+        let v = root.snapped(Vector3D.dot(delta, root.grid-v), root.active-step);
         Vector3D.new(
             u * root.grid-u.x + v * root.grid-v.x,
             u * root.grid-u.y + v * root.grid-v.y,
             u * root.grid-u.z + v * root.grid-v.z)
     }
 
-    callback update-drag(point: point2d);
-    update-drag(point) => {
+    update-gesture(point) => {
         let ray = root.ray-at(point);
         let hit = Scene3D.plane-hit(ray, root.active-plane-point, root.active-normal);
-        if root.dragging && hit.valid {
+        if root.dragging && root.active && hit.valid && root.stable_ray(ray, root.active-normal) {
             let delta = root.drag_delta(hit.position);
             let position = Point3D.new(root.original.x + delta.x,
                 root.original.y + delta.y, root.original.z + delta.z);
@@ -65,31 +140,27 @@ export component PlaneDrag3D inherits TouchArea {
         }
     }
 
-    cancel-drag => {
-        if root.dragging {
-            let original = root.original;
-            root.dragging = false;
-            root.drag-canceled(original);
-        }
-    }
+    end-gesture => { root.drag-ended(root.current); }
+    abort-gesture => { root.drag-canceled(root.original); }
 
-    accepted-buttons: [primary];
-    cursor-shape: crosshair;
-    enabled <- root.active;
-    pointer-event(event) => {
-        let point = Point2D.new(event.x, event.y);
-        if event.kind == PointerEventKind.down && !root.dragging && root.active {
-            let ray = root.ray-at(point);
-            let hit = Scene3D.plane-hit(ray, root.plane-point, root.plane-normal);
-            if hit.valid && root.finite(root.target-position) {
-                root.touch = event.is-touch;
-                root.contact = event.touch-finger-id;
-                root.original = root.target-position;
-                root.current = root.original;
-                root.grabbed = hit.position;
-                root.active-plane-point = root.plane-point;
-                root.active-normal = hit.normal;
-                root.active-step = Math.is-finite(root.grid-step) ? Math.max(0, root.grid-step) : 0;
+    begin-gesture(point) => {
+        let ray = root.ray-at(point);
+        let axis = Vector3D.normalized(root.axis);
+        let plane = root.axis-mode ? root.target-position : root.plane-point;
+        let normal = root.drag_normal(ray, axis);
+        let hit = Scene3D.plane-hit(ray, plane, normal);
+        if root.active && hit.valid && root.stable_ray(ray, normal) && root.finite(root.target-position) {
+            root.original = root.target-position;
+            root.current = root.original;
+            root.grabbed = hit.position;
+            root.active-plane-point = plane;
+            root.active-normal = hit.normal;
+            root.active-step = Math.is-finite(root.grid-step) ? Math.max(0, root.grid-step) : 0;
+            if root.axis-mode {
+                root.active-axis = axis;
+                root.active-min = Math.is-finite(root.min-offset) ? Math.min(0, root.min-offset) : -1e300;
+                root.active-max = Math.is-finite(root.max-offset) ? Math.max(0, root.max-offset) : 1e300;
+            } else if root.active-step > 0 {
                 let hint = Vector3D.normalized(root.grid-axis);
                 let candidate = Vector3D.cross(hit.normal, hint);
                 let fallback = Math.abs(hit.normal.x) < 0.9 ? Vector3D.new(1, 0, 0) : Vector3D.new(0, 1, 0);
@@ -97,22 +168,334 @@ export component PlaneDrag3D inherits TouchArea {
                     ? Vector3D.normalized(candidate)
                     : Vector3D.normalized(Vector3D.cross(hit.normal, fallback));
                 root.grid-u = Vector3D.cross(root.grid-v, hit.normal);
-                root.dragging = true;
-                root.drag-started(root.original);
             }
-        } else if root.dragging && event.is-touch == root.touch && event.touch-finger-id == root.contact {
-            if !root.active || event.kind == PointerEventKind.cancel {
-                root.cancel-drag();
-            } else if event.kind == PointerEventKind.move {
-                root.update-drag(point);
-            } else if event.kind == PointerEventKind.up {
-                root.update-drag(point);
-                if root.dragging {
-                    let position = root.current;
-                    root.dragging = false;
-                    root.drag-ended(position);
+            root.dragging = true;
+            root.drag-started(root.original);
+        }
+    }
+}
+
+export component PlaneDrag3D inherits WorldDrag3D {}
+
+export component AxisDrag3D inherits WorldDrag3D {
+    axis-mode: true;
+}
+
+export component RotationDrag3D inherits DragGesture3D {
+    in property <point3d> pivot: Point3D.new(0, 0, 0);
+    in property <vector3d> axis: Vector3D.new(0, 1, 0);
+    in property <quaternion3d> target-orientation: Quaternion3D.identity();
+    in property <float> angular-step: 0;
+    in property <float> minimum-radius: 0.08;
+
+    out property <quaternion3d> orientation <- root.dragging ? root.turned_orientation() : root.target-orientation;
+    out property <float> delta-degrees <- root.dragging ? root.degrees : 0;
+    callback drag-started(orientation: quaternion3d);
+    callback drag-moved(orientation: quaternion3d, degrees: float);
+    callback drag-ended(orientation: quaternion3d, degrees: float);
+    callback drag-canceled(original: quaternion3d);
+
+    private property <point3d> active-pivot;
+    private property <vector3d> active-axis;
+    private property <quaternion3d> original;
+    private property <float> active-step: 0;
+    private property <float> active-radius: 0;
+    private property <vector3d> previous;
+    private property <float> unwrapped: 0;
+    private property <float> degrees: 0;
+
+    pure function direction(ray: viewray3d, pivot: point3d, axis: vector3d, minimum: float) -> vector3d {
+        let hit = Scene3D.plane-hit(ray, pivot, axis);
+        let radial = Vector3D.new(hit.position.x - pivot.x, hit.position.y - pivot.y, hit.position.z - pivot.z);
+        let radius = Math.hypot(radial.x, Math.hypot(radial.y, radial.z));
+        hit.valid && root.stable_plane_angle(ray, axis)
+            && Math.is-finite(radius) && radius > minimum
+            ? Vector3D.normalized(radial) : Vector3D.new(0, 0, 0)
+    }
+
+    pure function turned_orientation() -> quaternion3d {
+        Quaternion3D.compose(root.original, Quaternion3D.from-axis-angle(root.active-axis, root.degrees))
+    }
+
+    begin-gesture(point) => {
+        let ray = root.ray-at(point);
+        let axis = Vector3D.normalized(root.axis);
+        let minimum = Math.is-finite(root.minimum-radius) ? Math.max(0, root.minimum-radius) : 0.08;
+        let radial = root.direction(ray, root.pivot, axis, minimum);
+        if root.active && radial != Vector3D.new(0, 0, 0) {
+            root.active-pivot = root.pivot;
+            root.active-axis = axis;
+            root.active-radius = minimum;
+            root.active-step = Math.is-finite(root.angular-step) ? Math.max(0, root.angular-step) : 0;
+            root.original = root.target-orientation;
+            root.previous = radial;
+            root.unwrapped = 0;
+            root.degrees = 0;
+            root.dragging = true;
+            root.drag-started(root.original);
+        }
+    }
+
+    update-gesture(point) => {
+        let ray = root.ray-at(point);
+        if root.dragging && root.active {
+            let radial = root.direction(ray, root.active-pivot, root.active-axis, root.active-radius);
+            let last = root.previous;
+            let zero = Vector3D.new(0, 0, 0);
+            root.previous = radial;
+            if radial != zero && last != zero {
+                let sine = Vector3D.dot(root.active-axis, Vector3D.cross(last, radial));
+                let cosine = Vector3D.dot(last, radial);
+                if cosine >= 0 || Math.abs(sine) > 0.000001 {
+                    root.unwrapped += Math.to-degrees(Math.atan2(sine, cosine));
+                    let next = root.snapped(root.unwrapped, root.active-step);
+                    if Math.is-finite(next) && next != root.degrees {
+                        root.degrees = next;
+                        root.drag-moved(root.turned_orientation(), next);
+                    }
                 }
             }
+        }
+    }
+
+    end-gesture => { root.drag-ended(root.turned_orientation(), root.degrees); }
+    abort-gesture => { root.drag-canceled(root.original); }
+}
+
+export enum ScaleDragMode3D { Uniform, X, Y, Z }
+
+export component ScaleDrag3D inherits DragGesture3D {
+    in property <point3d> pivot: Point3D.new(0, 0, 0);
+    in property <ScaleDragMode3D> mode: ScaleDragMode3D::Uniform;
+    in property <quaternion3d> target-orientation: Quaternion3D.identity();
+    in property <vector3d> target-scale: Vector3D.new(1, 1, 1);
+    in property <float> min-factor: 0.1;
+    in property <float> max-factor: 10;
+    in property <float> factor-step: 0;
+    in property <float> minimum-distance: 0.05;
+
+    out property <vector3d> scale-value <- root.dragging ? root.current : root.target-scale;
+    out property <float> factor <- root.dragging ? root.current-factor : 1;
+    callback drag-started(scale: vector3d);
+    callback drag-moved(scale: vector3d, factor: float);
+    callback drag-ended(scale: vector3d, factor: float);
+    callback drag-canceled(original: vector3d);
+
+    private property <point3d> active-pivot;
+    private property <vector3d> active-plane-normal;
+    private property <vector3d> active-axis;
+    private property <ScaleDragMode3D> active-mode;
+    private property <float> initial-distance: 0;
+    private property <float> active-min: 0.1;
+    private property <float> active-max: 10;
+    private property <float> active-step: 0;
+    private property <vector3d> original;
+    private property <vector3d> current;
+    private property <float> current-factor: 1;
+
+    pure function local_axis(mode: ScaleDragMode3D) -> vector3d {
+        match mode {
+            Uniform => Vector3D.new(0, 0, 0),
+            X => Vector3D.new(1, 0, 0),
+            Y => Vector3D.new(0, 1, 0),
+            Z => Vector3D.new(0, 0, 1),
+        }
+    }
+
+    pure function distance(point: point3d, pivot: point3d, axis: vector3d, mode: ScaleDragMode3D) -> float {
+        let offset = Vector3D.new(point.x - pivot.x, point.y - pivot.y, point.z - pivot.z);
+        mode == ScaleDragMode3D::Uniform
+            ? Math.hypot(offset.x, Math.hypot(offset.y, offset.z))
+            : Vector3D.dot(offset, axis)
+    }
+
+    pure function finite(value: vector3d) -> bool {
+        Math.is-finite(value.x) && Math.is-finite(value.y) && Math.is-finite(value.z)
+    }
+
+    pure function scaled(factor: float) -> vector3d {
+        let uniform = root.active-mode == ScaleDragMode3D::Uniform;
+        Vector3D.new(
+            root.original.x * (uniform || root.active-mode == ScaleDragMode3D::X ? factor : 1),
+            root.original.y * (uniform || root.active-mode == ScaleDragMode3D::Y ? factor : 1),
+            root.original.z * (uniform || root.active-mode == ScaleDragMode3D::Z ? factor : 1))
+    }
+
+    begin-gesture(point) => {
+        let ray = root.ray-at(point);
+        let mode = root.mode;
+        let pivot = root.pivot;
+        let axis = Quaternion3D.rotate(root.target-orientation, root.local_axis(mode));
+        let normal = mode == ScaleDragMode3D::Uniform
+            ? Vector3D.normalized(ray.direction) : root.axis_plane_normal(ray, axis);
+        let hit = Scene3D.plane-hit(ray, pivot, normal);
+        let distance = root.distance(hit.position, pivot, axis, mode);
+        let minimum = Math.is-finite(root.minimum-distance) ? Math.max(0, root.minimum-distance) : 0.05;
+        if root.active && hit.valid && root.stable_plane_angle(ray, normal)
+            && Math.is-finite(distance) && Math.abs(distance) > minimum && root.finite(root.target-scale) {
+            root.active-pivot = pivot;
+            root.active-plane-normal = normal;
+            root.active-axis = axis;
+            root.active-mode = mode;
+            root.initial-distance = distance;
+            root.active-min = Math.is-finite(root.min-factor) && root.min-factor > 0 ? Math.min(1, root.min-factor) : 0.1;
+            root.active-max = Math.is-finite(root.max-factor) && root.max-factor > 0 ? Math.max(1, root.max-factor) : 10;
+            root.active-step = Math.is-finite(root.factor-step) ? Math.max(0, root.factor-step) : 0;
+            root.original = root.target-scale;
+            root.current = root.original;
+            root.current-factor = 1;
+            root.dragging = true;
+            root.drag-started(root.original);
+        }
+    }
+
+    update-gesture(point) => {
+        let ray = root.ray-at(point);
+        let hit = Scene3D.plane-hit(ray, root.active-pivot, root.active-plane-normal);
+        if root.dragging && root.active && hit.valid && root.stable_plane_angle(ray, root.active-plane-normal) {
+            let distance = root.distance(hit.position, root.active-pivot, root.active-axis, root.active-mode);
+            let ratio = distance / root.initial-distance;
+            if Math.is-finite(ratio) {
+                let snapped = root.active-step > 0 ? 1 + root.snapped(ratio - 1, root.active-step) : ratio;
+                let factor = Math.clamp(snapped, root.active-min, root.active-max);
+                let scale = root.scaled(factor);
+                if factor != root.current-factor && root.finite(scale) {
+                    root.current-factor = factor;
+                    root.current = scale;
+                    root.drag-moved(scale, factor);
+                }
+            }
+        }
+    }
+
+    end-gesture => { root.drag-ended(root.current, root.current-factor); }
+    abort-gesture => { root.drag-canceled(root.original); }
+}
+
+export enum SelectionOperation3D { Replace, Add, Toggle, Subtract }
+
+struct SelectionEntry3D { reference: string }
+
+export component SceneSelection3D inherits DragGesture3D {
+    in property <[string]> selection: [];
+    in property <SelectionOperation3D> operation: SelectionOperation3D::Replace;
+    in property <bool> use-modifiers: true;
+    in property <length> drag-threshold: 5px;
+    in property <color> marquee-fill: #7cb8ff3a;
+    in property <color> marquee-border: #8ec7fb;
+
+    out property <[string]> preview-selection <- root.dragging && root.marquee-active ? root.draft : root.selection;
+    out property <bool> marquee-active: false;
+    pure callback pick-at(point: point2d) -> string;
+    pure callback pick-in(start: point2d, end: point2d) -> [string];
+    pure callback accept-node(reference: string) -> bool;
+    callback selection-committed(nodes: [string]);
+    callback selection-canceled();
+    accept-node(reference) => { true }
+
+    private property <point2d> start;
+    private property <point2d> end;
+    private property <float> threshold: 5;
+    private property <SelectionOperation3D> active-operation;
+    private property <[SelectionEntry3D]> baseline: [];
+    private property <[SelectionEntry3D]> incoming: [];
+    private property <[string]> staging: [];
+    private property <[string]> draft: [];
+
+    pure function selection_operation(modifiers: KeyModifiers) -> SelectionOperation3D {
+        !root.use-modifiers ? root.operation
+            : modifiers.alt ? SelectionOperation3D::Subtract
+            : modifiers.primary || modifiers.control || modifiers.meta ? SelectionOperation3D::Toggle
+            : modifiers.shift ? SelectionOperation3D::Add : root.operation
+    }
+
+    callback merge-selection(nodes: [string]);
+    merge-selection(nodes) => {
+        root.incoming = [];
+        for reference in nodes {
+            if reference != "" && root.accept-node(reference)
+                && Model.index-of(root.incoming, "reference", reference) == -1 {
+                Model.append(root.incoming, SelectionEntry3D { reference: reference });
+            }
+        }
+        root.staging = [];
+        if root.active-operation != SelectionOperation3D::Replace {
+            for entry in root.baseline {
+                if root.active-operation == SelectionOperation3D::Add
+                    || Model.index-of(root.incoming, "reference", entry.reference) == -1 {
+                    Model.append(root.staging, entry.reference);
+                }
+            }
+        }
+        if root.active-operation != SelectionOperation3D::Subtract {
+            for entry in root.incoming {
+                if root.active-operation == SelectionOperation3D::Replace
+                    || Model.index-of(root.baseline, "reference", entry.reference) == -1 {
+                    Model.append(root.staging, entry.reference);
+                }
+            }
+        }
+        root.draft = root.staging;
+    }
+
+    begin-gesture(point) => {
+        root.start = point;
+        root.end = point;
+        root.draft = root.selection;
+        let threshold = root.drag-threshold / 1px;
+        root.threshold = Math.is-finite(threshold) ? Math.max(0, threshold) : 5;
+        root.active-operation = root.selection_operation(root.gesture-modifiers);
+        root.baseline = [];
+        for reference in root.selection {
+            if reference != "" && Model.index-of(root.baseline, "reference", reference) == -1 {
+                Model.append(root.baseline, SelectionEntry3D { reference: reference });
+            }
+        }
+        root.marquee-active = false;
+        root.dragging = true;
+    }
+
+    update-gesture(point) => {
+        let distance = Math.hypot((point.x - root.start.x) / 1px, (point.y - root.start.y) / 1px);
+        if distance > root.threshold || root.marquee-active {
+            if point != root.end {
+                root.end = point;
+                let nodes = root.pick-in(root.start, point);
+                if root.dragging && root.active {
+                    root.merge-selection(nodes);
+                    root.marquee-active = true;
+                }
+            }
+        } else {
+            root.end = point;
+        }
+    }
+
+    end-gesture => {
+        if !root.marquee-active {
+            let picked = root.pick-at(root.end);
+            root.merge-selection(picked == "" ? [] : [picked]);
+        }
+        root.marquee-active = false;
+        root.selection-committed(root.draft);
+    }
+
+    abort-gesture => {
+        root.marquee-active = false;
+        root.selection-canceled();
+    }
+
+    Rectangle {
+        visible <- root.dragging && root.marquee-active;
+        width: 100%; height: 100%; clip: true;
+        Rectangle {
+            x <- Math.min(root.start.x, root.end.x);
+            y <- Math.min(root.start.y, root.end.y);
+            width <- Math.abs(root.end.x - root.start.x);
+            height <- Math.abs(root.end.y - root.start.y);
+            background <- root.marquee-fill;
+            border-color <- root.marquee-border;
+            border-width: 1px;
         }
     }
 }

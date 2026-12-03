@@ -179,6 +179,7 @@ struct SceneAnalysis {
                                        "camera-fit",
                                        "camera-fit-margin",
                                        "selected-object",
+                                       "selected-nodes",
                                        "environment",
                                        "environment-sky",
                                        "reflection-probes",

@@ -1,0 +1,96 @@
+import { RotationDrag3D } from "../../crates/xrack/ui/drag3d.xr";
+
+struct Finish { unlit: bool }
+
+component DialTick inherits Model3D {
+    in property <point3d> at;
+    position <- root.at;
+    mesh: "primitive:box";
+    scale: Vector3D.new(0.15, 0.05, 0.15);
+    color: #9fc8da; material: Finish { unlit: true };
+}
+
+export component RotationDragDemo inherits Window {
+    title: "XRack · Rotation drag";
+    width: 452px; height: 324px; background: #142332;
+
+    in-out property <bool> orthographic: false;
+    in-out property <vector3d> axis: Vector3D.new(0, 1, 0);
+    in-out property <float> angular-step: 0;
+    in-out property <quaternion3d> committed-orientation: Quaternion3D.identity();
+    out property <quaternion3d> orientation <- spin.orientation;
+    out property <float> delta-degrees <- spin.delta-degrees;
+    out property <float> last-turn: 0;
+    out property <bool> dragging <- spin.dragging;
+    out property <int> starts: 0;
+    out property <int> changes: 0;
+    out property <int> commits: 0;
+    out property <int> cancels: 0;
+
+    view := SceneView3D {
+        x: 16px; y: 16px; width: 420px; height: 230px;
+        scene-background: #203649;
+        scene-tone-map: none;
+        camera: "eye";
+        hub := Node3D {}
+        eye := Camera3D {
+            position: Point3D.new(0, 4.5, 5.7);
+            look-at: "hub";
+            orthographic-height <- root.orthographic ? 4.9 : 0;
+            field-of-view: 42;
+        }
+        dial := Model3D {
+            mesh: "primitive:cylinder"; position: Point3D.new(0, -0.08, 0);
+            scale: Vector3D.new(3.5, 0.12, 3.5);
+            color: #37607b; material: Finish { unlit: true };
+        }
+        DialTick { at: Point3D.new(1.53, 0, 0); }
+        DialTick { at: Point3D.new(0, 0, -1.53); }
+        DialTick { at: Point3D.new(-1.53, 0, 0); }
+        DialTick { at: Point3D.new(0, 0, 1.53); }
+        pointer := Node3D {
+            orientation <- root.orientation;
+            shaft := Model3D {
+                mesh: "primitive:box"; position: Point3D.new(0.48, 0.12, 0);
+                scale: Vector3D.new(1.02, 0.13, 0.12);
+                color: #79b7c2; material: Finish { unlit: true };
+            }
+            marker := Model3D {
+                mesh: "primitive:box"; position: Point3D.new(1.14, 0.18, 0);
+                scale: Vector3D.new(0.33, 0.24, 0.33);
+                color: #ffbe72; material: Finish { unlit: true };
+            }
+        }
+    }
+    spin := RotationDrag3D {
+        x: 16px; y: 16px; width: 420px; height: 230px;
+        axis <- root.axis;
+        target-orientation <- root.committed-orientation;
+        angular-step <- root.angular-step;
+        minimum-radius: 0.20;
+        ray-at(point) => { view.input-ray(point) }
+        drag-started(orientation) => { root.starts += 1; }
+        drag-moved(orientation, degrees) => { root.changes += 1; }
+        drag-ended(orientation, degrees) => {
+            root.committed-orientation = orientation;
+            root.last-turn = degrees;
+            root.commits += 1;
+        }
+        drag-canceled(original) => { root.cancels += 1; }
+    }
+    lens-switch := Button {
+        x: 16px; y: 266px; width: 112px; height: 42px;
+        text <- root.orthographic ? "Orthographic" : "Perspective";
+        clicked => { root.orthographic = !root.orthographic; }
+    }
+    snap-switch := Button {
+        x: 136px; y: 266px; width: 104px; height: 42px;
+        text <- root.angular-step > 0 ? "Snap 15°" : "Free rotation";
+        clicked => { root.angular-step = root.angular-step > 0 ? 0 : 15; }
+    }
+    Text {
+        x: 254px; y: 266px; width: 182px; height: 42px;
+        color: #bacbd8; vertical-alignment: center;
+        text <- Strings.format("Turn: {}°", Math.round(root.dragging ? root.delta-degrees : root.last-turn));
+    }
+}

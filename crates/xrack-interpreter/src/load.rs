@@ -3523,6 +3523,7 @@ const PROPERTIES: &[&str] = &[
     "texture-mipmaps",
     "texture-input",
     "selected-object",
+    "selected-nodes",
     "drag-key",
     "touch-drag-delay",
     "drag-auto-scroll",

@@ -23,7 +23,7 @@ pub struct CanvasTileStats {
 
 #[derive(Clone)]
 struct TileKey {
-    region: [u32; 4],
+    region: [u64; 4],
     viewport: Option<CanvasViewportClip>,
     scale: u32,
     nodes: Vec<SharedNodeIdentity>,
@@ -225,14 +225,16 @@ impl Renderer {
         frame: PaintFrame<'_>,
         nodes: Vec<SharedNodeIdentity>,
     ) -> TileKey {
+        let [origin_x, origin_y] = ["__canvas-origin-x", "__canvas-origin-y"]
+            .map(|key| xrack_runtime::canvas_logical_length(node, key).unwrap_or_default());
         TileKey {
             region: [
-                area.x - layout.bounds.x,
-                area.y - layout.bounds.y,
-                area.width,
-                area.height,
+                origin_x + (f64::from(area.x) - f64::from(layout.bounds.x)),
+                origin_y + (f64::from(area.y) - f64::from(layout.bounds.y)),
+                f64::from(area.width),
+                f64::from(area.height),
             ]
-            .map(f32::to_bits),
+            .map(f64::to_bits),
             viewport: None,
             scale: frame.scale.to_bits(),
             nodes,
@@ -438,14 +440,18 @@ impl Renderer {
             return Ok(false);
         }
         let [tile_width, tile_height] = tile_size;
-        let first_x = ((clip.x - layout.bounds.x) / tile_width).floor() as i32;
-        let first_y = ((clip.y - layout.bounds.y) / tile_height).floor() as i32;
-        let last_x = ((clip.x + clip.width - layout.bounds.x) / tile_width).ceil() as i32;
-        let last_y = ((clip.y + clip.height - layout.bounds.y) / tile_height).ceil() as i32;
+        let [origin_x, origin_y] = [f64::from(layout.bounds.x), f64::from(layout.bounds.y)];
+        let [clip_x, clip_y] = [f64::from(clip.x), f64::from(clip.y)];
+        let first_x = ((clip_x - origin_x) / f64::from(tile_width)).floor() as i64;
+        let first_y = ((clip_y - origin_y) / f64::from(tile_height)).floor() as i64;
+        let last_x =
+            ((clip_x + f64::from(clip.width) - origin_x) / f64::from(tile_width)).ceil() as i64;
+        let last_y =
+            ((clip_y + f64::from(clip.height) - origin_y) / f64::from(tile_height)).ceil() as i64;
         let columns = last_x.saturating_sub(first_x);
         let rows = last_y.saturating_sub(first_y);
         let tiles = columns.saturating_mul(rows);
-        if !(1..=LIMIT as i32).contains(&tiles) {
+        if !(1..=LIMIT as i64).contains(&tiles) {
             return Ok(false);
         }
         let mut painters = Vec::new();
@@ -488,8 +494,8 @@ impl Renderer {
         for y in first_y..last_y {
             for x in first_x..last_x {
                 let bounds = Rect::new(
-                    layout.bounds.x + x as f32 * tile_width,
-                    layout.bounds.y + y as f32 * tile_height,
+                    (origin_x + x as f64 * f64::from(tile_width)) as f32,
+                    (origin_y + y as f64 * f64::from(tile_height)) as f32,
                     tile_width,
                     tile_height,
                 )

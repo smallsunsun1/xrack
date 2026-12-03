@@ -1822,6 +1822,19 @@ impl SceneCamera {
         }
     }
 
+    /// Measure one horizontal logical pixel at the specified world depth.
+    pub fn world_units_per_pixel(&self, point: Point3D) -> f64 {
+        let Some(anchor) = point.narrow() else {
+            return 0.0;
+        };
+        let [_, _, z, w] = self.clip_position(anchor);
+        if !w.is_finite() || w <= 0.0 || !(0.0..=w).contains(&z) {
+            return 0.0;
+        }
+        self.panel_pixel_axes(Vector3::from(anchor))
+            .map_or(0.0, |[right, _]| right.cast::<f64>().norm())
+    }
+
     /// Unproject a logical-pixel point at a positive forward-axis depth.
     /// Screen points outside the viewport still map into world space.
     pub fn unproject(&self, point: Point2D, depth: f64) -> Option<Point3D> {
@@ -2440,6 +2453,19 @@ impl SceneViewQuery {
             .unwrap_or_default()
     }
 
+    pub fn world_units_per_pixel(&self, point: Point3D) -> f64 {
+        self.camera
+            .as_ref()
+            .map_or(0.0, |camera| camera.world_units_per_pixel(point))
+    }
+
+    pub fn input_world_units_per_pixel(&self, point: Point3D) -> f64 {
+        self.input
+            .as_ref()
+            .filter(|input| input.has_visible_region())
+            .map_or(0.0, |input| input.camera.world_units_per_pixel(point))
+    }
+
     /// Project the portion of a world box inside the viewport and its section planes.
     pub fn project_bounds(&self, bounds: crate::Bounds3D) -> Bounds2D {
         let Some(camera) = self.camera.as_ref().filter(|_| bounds.valid()) else {
@@ -2680,6 +2706,19 @@ impl SceneViewQuery {
             None => [start, end],
         };
         pick_rect_rows(model, self.camera, points, self.raster_scale())
+    }
+
+    pub fn pick_nodes_in_rect(&self, start: Point2D, end: Point2D) -> VecModel<String> {
+        let Some(model) = &self.model else {
+            return VecModel::default();
+        };
+        self.pick_in_rect(start, end)
+            .snapshot()
+            .into_iter()
+            .map(|row| model.node_reference(row))
+            .filter(|reference| !reference.is_empty())
+            .collect::<Vec<_>>()
+            .into()
     }
 
     fn contains(&self, point: Point2D) -> bool {
@@ -3468,6 +3507,16 @@ mod tests {
             camera.forward.z.into(),
         );
         let expected = camera.unproject(pixel, 4.0).ok_or("unprojection")?;
+        let next = camera
+            .unproject(Point2D::new(Length(pixel.x.0 + 1.0), pixel.y), 4.0)
+            .ok_or("adjacent pixel")?;
+        let one_pixel = Vector3::new(
+            next.x - expected.x,
+            next.y - expected.y,
+            next.z - expected.z,
+        )
+        .norm();
+        assert!((camera.world_units_per_pixel(expected) - one_pixel).abs() < 1e-6);
         let hit = ray.plane_hit(expected, normal);
         assert!(hit.valid && hit.distance >= 4.0);
         assert!((hit.position.x - expected.x).abs() < 0.0001);
@@ -3476,6 +3525,7 @@ mod tests {
         let before_near = camera
             .unproject(pixel, 0.2)
             .ok_or("unprojection before near clip")?;
+        assert_eq!(camera.world_units_per_pixel(before_near), 0.0);
         assert!(!ray.plane_hit(before_near, normal).valid);
         assert!(!ray.plane_hit(expected, Vector3D::default()).valid);
         let tangent = Vector3D::new(ray.direction.y, -ray.direction.x, 0.0);

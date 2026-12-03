@@ -39,6 +39,7 @@ rust_test(
         "//crates/xrack:ui/drag3d.xr",
         "//crates/xrack:ui/minimap3d.xr",
         "//crates/xrack:ui/pdf.xr",
+        "//crates/xrack:ui/transform_gizmo3d.xr",
     ],
     crate = ":xrack-lsp",
 )

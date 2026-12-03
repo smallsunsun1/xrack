@@ -1,4 +1,4 @@
-import { PlaneDrag3D } from "../../crates/xrack/ui/drag3d.xr";
+import { AxisDrag3D, PlaneDrag3D } from "../../crates/xrack/ui/drag3d.xr";
 
 struct LensMatrix {
     m11: float, m12: float, m13: float, m14: float,
@@ -11,8 +11,8 @@ struct DragCapture { name: string, camera: string, enabled: bool, scale: float, 
 struct DragScissor { enabled: bool, x: length, y: length, width: length, height: length }
 
 export component PlaneDragDemo inherits Window {
-    title: "XRack · Drag on a world plane";
-    width: 452px; height: 310px; background: #142332;
+    title: "XRack · World-space dragging";
+    width: 452px; height: 362px; background: #142332;
     in-out property <int> lens: 0;
     in-out property <bool> relay: false;
     in-out property <bool> crop: false;
@@ -22,14 +22,21 @@ export component PlaneDragDemo inherits Window {
     in-out property <bool> drag-enabled: true;
     in-out property <float> grid-step: 0;
     in-out property <vector3d> grid-axis: Vector3D.new(1, 0, 0);
+    in-out property <int> axis-mode: 0;
+    in-out property <vector3d> axis-direction: Vector3D.new(1, 0, 0);
+    in-out property <float> min-offset: -1.25;
+    in-out property <float> max-offset: 1.25;
     out property <int> starts: 0;
     out property <int> ends: 0;
     out property <int> cancels: 0;
-    out property <bool> dragging <- drag-surface.dragging;
+    out property <bool> dragging <- drag-surface.dragging || axis-surface.dragging;
     out property <int> moves: 0;
-    out property <point3d> marker-position: Point3D.new(0, 0, 0);
+    private property <point3d> committed-position;
+    out property <point3d> marker-position <- root.axis-mode == 0 ? drag-surface.position : axis-surface.position;
     out property <viewray3d> primary <- view.screen-ray(root.probe);
     out property <viewray3d> input <- view.input-ray(root.probe);
+    out property <float> primary-units <- view.world-units-per-pixel(root.plane-point);
+    out property <float> input-units <- view.input-world-units-per-pixel(root.plane-point);
     out property <hit3d> ground <- Scene3D.plane-hit(root.input, root.plane-point, root.plane-normal);
 
     view := SceneView3D {
@@ -70,17 +77,26 @@ export component PlaneDragDemo inherits Window {
             scale: Vector3D.new(8, 0.17, 7); color: #375269;
             material: Flat { unlit: true };
         }
+        guide := Model3D {
+            visible <- root.axis-mode != 0;
+            pickable: false;
+            mesh: "primitive:box";
+            position <- Point3D.new(root.marker-position.x, 0.22 + root.marker-position.y, root.marker-position.z);
+            orientation <- Quaternion3D.look-rotation(root.axis-direction);
+            scale: Vector3D.new(0.025, 0.025, 4);
+            color: #60d5d5; material: Flat { unlit: true };
+        }
         marker := Model3D {
             mesh: "primitive:box";
-            position <- Point3D.new(root.marker-position.x, 0.22, root.marker-position.z);
+            position <- Point3D.new(root.marker-position.x, 0.22 + root.marker-position.y, root.marker-position.z);
             scale: Vector3D.new(0.5, 0.44, 0.5); color: #ffbe72;
             material: Flat { unlit: true };
         }
     }
     drag-surface := PlaneDrag3D {
         x: 16px; y: 16px; width: 420px; height: 222px;
-        active <- root.drag-enabled;
-        target-position <- root.marker-position;
+        active <- root.drag-enabled && root.axis-mode == 0;
+        target-position <- root.committed-position;
         plane-point <- root.plane-point;
         plane-normal <- root.plane-normal;
         grid-step <- root.grid-step;
@@ -90,15 +106,26 @@ export component PlaneDragDemo inherits Window {
             view.input-ray(point)
         }
         drag-started(position) => { root.starts += 1; }
-        drag-moved(position, delta) => {
-            root.marker-position = position;
-            root.moves += 1;
+        drag-moved(position, delta) => { root.moves += 1; }
+        drag-ended(position) => { root.committed-position = position; root.ends += 1; }
+        drag-canceled(original) => { root.cancels += 1; }
+    }
+    axis-surface := AxisDrag3D {
+        x: 16px; y: 16px; width: 420px; height: 222px;
+        active <- root.drag-enabled && root.axis-mode != 0;
+        target-position <- root.committed-position;
+        axis <- root.axis-direction;
+        grid-step <- root.grid-step;
+        min-offset <- root.min-offset;
+        max-offset <- root.max-offset;
+        ray-at(point) => {
+            root.probe = point;
+            view.input-ray(point)
         }
-        drag-ended(position) => { root.ends += 1; }
-        drag-canceled(original) => {
-            root.marker-position = original;
-            root.cancels += 1;
-        }
+        drag-started(position) => { root.starts += 1; }
+        drag-moved(position, delta) => { root.moves += 1; }
+        drag-ended(position) => { root.committed-position = position; root.ends += 1; }
+        drag-canceled(original) => { root.cancels += 1; }
     }
     lens-switch := Button {
         x: 16px; y: 254px; width: 98px; height: 40px;
@@ -120,5 +147,18 @@ export component PlaneDragDemo inherits Window {
         text <- root.grid-step > 0 ? "Grid on" : "Grid off";
         clicked => { root.grid-step = root.grid-step > 0 ? 0 : 0.5; }
     }
-
+    axis-switch := Button {
+        x: 16px; y: 306px; width: 98px; height: 40px;
+        text <- root.axis-mode == 0 ? "Plane" : root.axis-mode == 1 ? "X axis" : root.axis-mode == 2 ? "Y axis" : "XY axis";
+        clicked => {
+            root.axis-mode = (root.axis-mode + 1) % 4;
+            root.axis-direction = root.axis-mode == 2
+                ? Vector3D.new(0, 1, 0) : root.axis-mode == 3 ? Vector3D.new(1, 1, 0) : Vector3D.new(1, 0, 0);
+        }
+    }
+    Text {
+        x: 126px; y: 306px; width: 310px; height: 40px;
+        vertical-alignment: center; color: #bacbd8;
+        text <- root.axis-mode == 0 ? "Drag on the ground plane" : "Drag along the cyan guide";
+    }
 }
