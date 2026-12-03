@@ -67,6 +67,8 @@ Bazel 和 Cargo 都从工作区构建 `xrack-painter` 和 `xrack-renderer-wgpu`�
 
 ## VS Code Marketplace
 
+在仓库根目录运行 `bazel build --config=vsix //crates/xrack-lsp:vsix`，产物位于 `bazel-bin/tools/xrack-<版本>-<平台>.vsix`。Bazel 使用 `aspect_rules_js` 根据 pnpm 锁文件拉取依赖。打包和发布调用生成的 `vsce_binary`，它提供 Bazel 工具链的 Node.js 和 npm。原生程序、回退 SDK 和许可证也由 Bazel 提供。CI 使用 `//tools:vscode_js_test` 与 `//tools:vscode_vsix_test` 验证插件和包内的原生程序。
+
 稳定版本和 Cargo 使用同一个 `vX.Y.Z` tag。先同步 Cargo workspace 与 `crates/xrack-lsp/vscode/package.json` 的版本，并确保该提交的 main CI 通过。发布工作流复用 CI 的五个平台 VSIX，通过 `vscode-marketplace` 环境和 Marketplace 的 GitHub OIDC 信任策略发布。 [Release XRack](../.github/workflows/release-crates.yml) · [Marketplace](https://marketplace.visualstudio.com/items?itemName=SunJiahe.xrack)
 
 如果 Marketplace 环境仅允许版本标签，Cargo 补发成功后，重跑原 tag 的发布工作流。工作流会按来源校验已发布的 Cargo 包并跳过重复上传。允许 `main` 部署到 Marketplace 时，也可以从 `main` 手动运行 **Release XRack**，输入同一个稳定版本并勾选 **Publish the verified VSIX packages for an existing stable Cargo release**。补发使用原 tag 对应的 CI 产物，并检查该 tag 已成功发布 Cargo。手动运行期间，`vscode-marketplace` 环境需要允许 `main` 部署。

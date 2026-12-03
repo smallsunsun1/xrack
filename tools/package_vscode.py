@@ -1,27 +1,23 @@
 #!/usr/bin/env python3
-"""Package native XRack VSIX files and publish a complete Marketplace release."""
+"""Validate and publish native XRack VSIX files."""
 
 import argparse
 import io
 import json
 import os
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import re
+import runpy
 import shutil
 import stat
 import subprocess
-import tarfile
-import tempfile
-import tomllib
+import sys
 import xml.etree.ElementTree as ET
 import zipfile
 
-from compiler_bundles import ROOT, archive_members, verified_archive, workspace_version
-from package_xrackc import BAZEL_OPTIONS, cargo_licenses
+from compiler_bundles import ROOT, workspace_version
 import media_bundles
 
-EXTENSION = ROOT / "crates" / "xrack-lsp" / "vscode"
-VSCE = "@vscode/vsce@4.1.0"
 TARGETS = {
     "aarch64-apple-darwin": "darwin-arm64",
     "aarch64-unknown-linux-gnu": "linux-arm64",
@@ -38,22 +34,6 @@ RUNTIME_CRATES = (
     "xrack-painter",
     "xrack-renderer-wgpu",
 )
-EXTENSION_FILES = (
-    "README.md",
-    "package.json",
-    "package-lock.json",
-    "extension.js",
-    "attach.js",
-    "debugger.js",
-    "live-client.js",
-    "xrack-mcp.js",
-    "language-configuration.json",
-    "preview.js",
-    "preview-host.rs",
-    "preview-process.js",
-    "preview-queue.js",
-    "ui-test.js",
-)
 SAMPLE = """export component PreviewProbe inherits Window {
     width <- 120px;
     height <- 80px;
@@ -65,22 +45,16 @@ SAMPLE = """export component PreviewProbe inherits Window {
 SERVER_NAMES = ("xrack-lsp", "xrack-preview")
 
 
-def tool(name):
-    path = shutil.which(name)
-    if path is None:
-        raise ValueError(f"{name} is required on PATH")
-    return Path(path).absolute()
+def manifest(workspace: Path) -> dict[str, object]:
+    path = workspace / "crates/xrack-lsp/vscode/package.json"
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
-def manifest():
-    return json.loads((EXTENSION / "package.json").read_text(encoding="utf-8"))
-
-
-def check_tag(tag, extension):
+def check_tag(tag: str, extension: dict[str, object], workspace: Path) -> None:
     version = extension["version"]
     if not re.fullmatch(r"(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}", version):
         raise ValueError(f"expected a stable VS Code extension version, got {version!r}")
-    cargo_version = workspace_version()
+    cargo_version = workspace_version(workspace)
     if version != cargo_version:
         raise ValueError(f"extension version {version!r} differs from Cargo version {cargo_version!r}")
     if tag != f"v{version}":
@@ -89,66 +63,6 @@ def check_tag(tag, extension):
 
 def vsix_name(extension, target):
     return f'{extension["name"]}-{extension["version"]}-{target}.vsix'
-
-
-def stage_preview_sdk(destination):
-    destination.mkdir()
-    members = [f"crates/{crate}" for crate in RUNTIME_CRATES]
-    source = (ROOT / "Cargo.toml").read_text(encoding="utf-8")
-    text = re.sub(r"(?m)^members\s*=\s*\[[^\]]*\]", f"members = {json.dumps(members)}", source, count=1)
-    if tomllib.loads(text)["workspace"]["members"] != members:
-        raise ValueError("could not set the preview SDK workspace members")
-    (destination / "Cargo.toml").write_text(text, encoding="utf-8")
-    shutil.copyfile(ROOT / "rust-toolchain.toml", destination / "rust-toolchain.toml")
-    for member in members:
-        crate = destination / member
-        shutil.copytree(ROOT / member / "src", crate / "src")
-        shutil.copyfile(ROOT / member / "Cargo.toml", crate / "Cargo.toml")
-        for license_name in ("LICENSE-APACHE", "LICENSE-MIT"):
-            notice: Path = ROOT / member / license_name
-            shutil.copyfile(notice if notice.is_file() else ROOT / license_name, crate / license_name)
-        if member == "crates/xrack-pdf":
-            shutil.copyfile(ROOT / member / "LICENSE-PDF-ASSETS", crate / "LICENSE-PDF-ASSETS")
-
-
-def stage_servers(destination, archives, host, suffix):
-    destination.mkdir()
-    compiler = "xrackc" + suffix
-    archive, _ = verified_archive(archives, workspace_version(), host)
-    with tarfile.open(archive, "r:gz") as bundle:
-        for relative, entry in archive_members(bundle, archive):
-            if relative == PurePosixPath(compiler) or relative.parts[:1] == ("licenses",):
-                output = destination.joinpath(*relative.parts)
-                output.parent.mkdir(parents=True, exist_ok=True)
-                with bundle.extractfile(entry) as source, output.open("xb") as target:
-                    shutil.copyfileobj(source, target)
-    executable = destination / compiler
-    if not executable.is_file() or executable.stat().st_size == 0:
-        raise ValueError(f"{archive}: missing {compiler}")
-    executable.chmod(0o755)
-    media_bundles.install_library(archive, host, destination)
-    x11_notice: Path = ROOT / "crates/xrack-renderer-wgpu/src/items/LICENSE-X11-RGB"
-    pdf_notice: Path = ROOT / "crates/xrack-pdf/LICENSE-PDF-ASSETS"
-    license_directory: Path = destination / "licenses"
-    license_directory.mkdir(exist_ok=True)
-    for notice in (x11_notice, pdf_notice):
-        shutil.copyfile(notice, license_directory / notice.name)
-    for source, relative in cargo_licenses(host, roots=("xrack-lsp", "xrack-preview", "xrack-media")):
-        output = destination / relative
-        if not output.exists():
-            output.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(source, output)
-
-    bazel = tool("bazel")
-    server_options: tuple[str, ...] = (*BAZEL_OPTIONS, "--config=media")
-    subprocess.run((bazel, "build", *server_options, "//crates/xrack-lsp:vscode_servers"), cwd=ROOT, check=True)
-    bin_dir = subprocess.check_output(
-        (bazel, "info", *server_options, "bazel-bin"), cwd=ROOT, text=True,
-    ).strip()
-    for name in SERVER_NAMES:
-        server = destination / (name + suffix)
-        shutil.copyfile(Path(bin_dir) / "crates" / "xrack-lsp" / "vscode-servers" / f"{name}.bin", server)
-        server.chmod(0o755)
 
 
 def verify_vsix(package, extension, target):
@@ -224,7 +138,7 @@ def check_preview_protocol(package, preview, source, mlir):
         raise ValueError(f"{package}: trailing data after preview replies")
 
 
-def smoke_test(package, directory, suffix):
+def smoke_test(package: Path, directory: Path, suffix: str, media_sample: Path) -> None:
     with zipfile.ZipFile(package) as archive:
         compiler, lsp, preview = (
             Path(archive.extract(f"extension/server/{name}{suffix}", directory))
@@ -237,7 +151,7 @@ def smoke_test(package, directory, suffix):
     lsp.chmod(0o755)
     preview.chmod(0o755)
     source = directory / "sync.mp4"
-    shutil.copyfile(ROOT / "crates/xrack-media/tests/sync.mp4", source)
+    shutil.copyfile(media_sample, source)
     media_env = os.environ.copy()
     for name in ("XRACK_MEDIA_LIBRARY", "RUNFILES_DIR", "RUNFILES_MANIFEST_FILE"):
         media_env.pop(name, None)
@@ -274,40 +188,6 @@ def smoke_test(package, directory, suffix):
         raise ValueError(f"{package}: language server smoke test failed")
 
 
-def package_extension(host, archives, output, extension):
-    npm = tool("npm")
-    output.mkdir(parents=True, exist_ok=True)
-    target = TARGETS[host]
-    suffix = ".exe" if target.startswith("win32-") else ""
-    with tempfile.TemporaryDirectory(prefix="xrack-vsix-", dir=output) as temporary:
-        directory = Path(temporary)
-        stage = directory / "extension"
-        stage.mkdir()
-        for name in EXTENSION_FILES:
-            shutil.copyfile(EXTENSION / name, stage / name)
-        for name in ("media", "syntaxes"):
-            shutil.copytree(EXTENSION / name, stage / name)
-        shutil.copyfile(ROOT / "LICENSE-MIT", stage / "LICENSE")
-        shutil.copyfile(ROOT / "LICENSE-APACHE", stage / "LICENSE-APACHE")
-        stage_preview_sdk(stage / "preview-sdk")
-        stage_servers(stage / "server", archives, host, suffix)
-        subprocess.run(
-            (npm, "ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"),
-            cwd=stage,
-            check=True,
-        )
-        package = directory / vsix_name(extension, target)
-        subprocess.run(
-            (npm, "exec", "--yes", "--package", VSCE, "--", "vsce", "package", "--target", target, "--out", package),
-            cwd=stage,
-            check=True,
-        )
-        verify_vsix(package, extension, target)
-        smoke_test(package, directory / "smoke", suffix)
-        package.replace(output / package.name)
-    print(output / package.name, flush=True)
-
-
 def release_packages(directory, extension):
     expected = {vsix_name(extension, target): target for target in TARGETS.values()}
     found = {path.name for path in directory.glob("*.vsix")}
@@ -318,13 +198,25 @@ def release_packages(directory, extension):
     return [directory / name for name in expected]
 
 
-def main():
+def verified_release_packages(directory: Path, extension: dict[str, object], workspace: Path) -> list[Path]:
+    tools = workspace / "tools"
+    if (tools / "vsce/pnpm-lock.yaml").is_file():
+        return release_packages(directory, extension)
+
+    # Earlier tags shipped a different fallback SDK. Use that tag's archive
+    # validator while keeping the current Bazel-managed publication tools.
+    sys.path.insert(0, str(tools))
+    try:
+        legacy = runpy.run_path(str(tools / "package_vscode.py"))
+        return legacy["release_packages"](directory, extension)
+    finally:
+        sys.path.pop(0)
+
+
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--vsce-runfile")
     commands = parser.add_subparsers(dest="command", required=True)
-    package = commands.add_parser("package")
-    package.add_argument("--host", required=True, choices=TARGETS)
-    package.add_argument("--archives", required=True, type=Path)
-    package.add_argument("--output", required=True, type=Path)
     check = commands.add_parser("check-tag")
     check.add_argument("tag")
     publish = commands.add_parser("publish")
@@ -332,20 +224,34 @@ def main():
     publish.add_argument("--packages", required=True, type=Path)
     publish.add_argument("--skip-duplicate", action="store_true")
     args = parser.parse_args()
-    extension = manifest()
-    if args.command == "package":
-        package_extension(args.host, args.archives.resolve(), args.output.resolve(), extension)
-    else:
-        check_tag(args.tag, extension)
-        if args.command == "publish":
-            packages = release_packages(args.packages.resolve(), extension)
-            retry = ("--skip-duplicate",) if args.skip_duplicate else ()
-            subprocess.run(
-                (tool("npm"), "exec", "--yes", "--package", VSCE, "--", "vsce", "publish",
-                 "--oidc", *retry, "--packagePath", *packages),
-                cwd=ROOT,
-                check=True,
-            )
+    workspace = Path(
+        os.environ.get("XRACK_RELEASE_SOURCE_ROOT")
+        or os.environ.get("BUILD_WORKSPACE_DIRECTORY")
+        or ROOT
+    )
+    extension = manifest(workspace)
+    check_tag(args.tag, extension, workspace)
+    if args.command == "publish":
+        from python.runfiles import runfiles
+
+        files = runfiles.Create()
+        if files is None or not args.vsce_runfile:
+            parser.error("publish with bazel run //tools:publish_vscode -- publish")
+        vsce = files.Rlocation(args.vsce_runfile)
+        if not vsce:
+            raise ValueError("Bazel vsce runfile missing")
+        packages = verified_release_packages((workspace / args.packages).resolve(), extension, workspace)
+        retry = ("--skip-duplicate",) if args.skip_duplicate else ()
+        subprocess.run(
+            (
+                vsce,
+                "publish", "--oidc", *retry, "--packagePath", *packages,
+            ),
+            cwd=workspace,
+            env={**os.environ, "JS_BINARY__NO_CD_BINDIR": "1"},
+            check=True,
+        )
+
 
 
 if __name__ == "__main__":

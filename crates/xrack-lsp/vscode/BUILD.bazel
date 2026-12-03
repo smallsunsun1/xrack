@@ -1,0 +1,50 @@
+load("@xrack_vscode_npm//:defs.bzl", "npm_link_all_packages")
+
+exports_files([
+    "package.json",
+    "pnpm-lock.yaml",
+])
+
+npm_link_all_packages(name = "node_modules")
+
+# Package-store filegroups are exposed to the VSIX rule through this target.
+load("@aspect_rules_js//js:defs.bzl", "js_library", "js_test")
+
+js_library(
+    name = "vscode_dependencies",
+    visibility = ["//tools:__pkg__"],
+    deps = [":node_modules/vscode-languageclient"],
+)
+
+filegroup(
+    name = "vscode_sources",
+    srcs = glob(
+        [
+            "*.js",
+            "*.json",
+            "media/**",
+            "syntaxes/**",
+        ],
+        exclude = ["*.test.js"],
+    ) + [
+        "README.md",
+        "preview-host.rs",
+    ],
+    visibility = ["//tools:__pkg__"],
+)
+
+[
+    js_test(
+        name = name + "_test",
+        data = [":vscode_sources"],
+        entry_point = source,
+        patch_node_fs = False,
+        tags = ["manual"],
+        visibility = ["//tools:__pkg__"],
+    )
+    for name, source in [
+        ("debugger", "debugger.test.js"),
+        ("preview", "preview.test.js"),
+        ("preview_queue", "preview-queue.test.js"),
+    ]
+]

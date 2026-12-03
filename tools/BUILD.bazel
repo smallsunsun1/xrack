@@ -1,0 +1,126 @@
+load("@rules_python//python:defs.bzl", "py_binary", "py_test")
+load("@xrack_vscode_version//:version.bzl", "VERSION")
+load("//bazel:vscode.bzl", "vscode_package")
+
+_PACKAGE_SOURCES = [
+    "cargo_notices.py",
+    "compiler_bundles.py",
+    "media_bundles.py",
+    "package_vscode.py",
+]
+
+py_binary(
+    name = "build_vscode",
+    srcs = ["build_vscode.py"] + _PACKAGE_SOURCES,
+    imports = ["."],
+    python_version = "3.11",
+    tags = ["manual"],
+)
+
+[
+    config_setting(
+        name = platform,
+        constraint_values = [
+            "@platforms//os:" + os,
+            "@platforms//cpu:" + cpu,
+        ],
+    )
+    for platform, os, cpu in [
+        ("darwin-arm64", "macos", "arm64"),
+        ("linux-arm64", "linux", "arm64"),
+        ("linux-x64", "linux", "x86_64"),
+        ("win32-arm64", "windows", "arm64"),
+        ("win32-x64", "windows", "x86_64"),
+    ]
+]
+
+vscode_package(
+    name = "vscode_vsix",
+    compiler = "//:xrackc",
+    extension = ["//crates/xrack-lsp/vscode:vscode_sources"],
+    fallback_notices = glob(
+        ["licenses/**"],
+        allow_empty = False,
+    ),
+    license_apache = "//:LICENSE-APACHE",
+    license_mit = "//:LICENSE-MIT",
+    local_notices = [
+        "//crates/xrack-pdf:LICENSE-PDF-ASSETS",
+        "//crates/xrack-renderer-wgpu:src/items/LICENSE-X11-RGB",
+    ],
+    lsp = "//crates/xrack-lsp",
+    media = "//crates/xrack-media:native_payload",
+    native_notices = ["@xrack_vscode_native_notices//:files"],
+    npm = "//crates/xrack-lsp/vscode:vscode_dependencies",
+    platform = select({
+        ":darwin-arm64": "darwin-arm64",
+        ":linux-arm64": "linux-arm64",
+        ":linux-x64": "linux-x64",
+        ":win32-arm64": "win32-arm64",
+        ":win32-x64": "win32-x64",
+    }),
+    preview = "//crates/xrack-preview",
+    rust_toolchain = "//:rust-toolchain.toml",
+    sdk = [
+        "//crates/xrack-assets:preview_sdk_sources",
+        "//crates/xrack-layout:preview_sdk_sources",
+        "//crates/xrack-painter:preview_sdk_sources",
+        "//crates/xrack-pdf:preview_sdk_sources",
+        "//crates/xrack-renderer-wgpu:preview_sdk_sources",
+        "//crates/xrack-runtime:preview_sdk_sources",
+        "//crates/xrack-syntax:preview_sdk_sources",
+    ],
+    tags = ["manual"],
+    target_compatible_with = select({
+        "//crates/xrack-media:enabled_config": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    version = VERSION,
+    visibility = ["//crates/xrack-lsp:__pkg__"],
+    vsce = "//tools/vsce",
+    workspace_manifest = "//:Cargo.toml",
+)
+
+test_suite(
+    name = "vscode_js_test",
+    tags = ["manual"],
+    tests = [
+        "//crates/xrack-lsp/vscode:debugger_test",
+        "//crates/xrack-lsp/vscode:preview_queue_test",
+        "//crates/xrack-lsp/vscode:preview_test",
+    ],
+)
+
+py_test(
+    name = "vscode_vsix_test",
+    size = "small",
+    srcs = ["test_vscode.py"] + _PACKAGE_SOURCES,
+    args = [
+        "$(rlocationpath :vscode_vsix)",
+        "$(rlocationpath //crates/xrack-media:tests/sync.mp4)",
+    ],
+    data = [
+        ":vscode_vsix",
+        "//crates/xrack-media:tests/sync.mp4",
+    ],
+    imports = ["."],
+    main = "test_vscode.py",
+    python_version = "3.11",
+    tags = ["manual"],
+    deps = ["@rules_python//python/runfiles"],
+)
+
+py_binary(
+    name = "publish_vscode",
+    srcs = _PACKAGE_SOURCES,
+    args = [
+        "--vsce-runfile=$(rlocationpath //tools/vsce)",
+    ],
+    data = ["//tools/vsce"],
+    env = {"PYTHONDONTWRITEBYTECODE": "1"},
+    imports = ["."],
+    main = "package_vscode.py",
+    python_version = "3.11",
+    tags = ["manual"],
+    deps = ["@rules_python//python/runfiles"],
+)

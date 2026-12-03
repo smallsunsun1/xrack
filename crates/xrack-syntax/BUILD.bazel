@@ -1,5 +1,8 @@
 load("@rules_rust//rust:defs.bzl", "rust_library")
 load("@crates//:defs.bzl", "aliases", "all_crate_deps")
+load("//bazel:vscode.bzl", "preview_sdk_sources")
+
+preview_sdk_sources()
 
 rust_library(
     name = "xrack_syntax",

@@ -224,7 +224,7 @@ rust_test(
 
 exports_files(
     ["tests/sync.mp4"],
-    visibility = ["//examples/video:__pkg__"],
+    visibility = ["//examples/video:__pkg__", "//tools:__pkg__"],
 )
 
 filegroup(

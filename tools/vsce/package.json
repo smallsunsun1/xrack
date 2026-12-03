@@ -1,0 +1,7 @@
+{
+  "name": "xrack-vsce-tool",
+  "private": true,
+  "dependencies": {
+    "@vscode/vsce": "4.1.0"
+  }
+}

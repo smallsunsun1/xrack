@@ -2,6 +2,7 @@ exports_files([
     "Cargo.toml",
     "Cargo.lock",
     "clippy.toml",
+    "rust-toolchain.toml",
     "LICENSE-APACHE",
     "LICENSE-MIT",
 ])
@@ -9,6 +10,7 @@ exports_files([
 alias(
     name = "xrackc",
     actual = "//crates/xrack-compiler:xrackc",
+    visibility = ["//tools:__pkg__"],
 )
 
 alias(

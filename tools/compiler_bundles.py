@@ -36,8 +36,8 @@ def compiler_tail_crate_name(host: str) -> str:
     return f"{crate_name(host)}-tail"
 
 
-def workspace_version():
-    with (ROOT / "Cargo.toml").open("rb") as manifest:
+def workspace_version(workspace: Path = ROOT) -> str:
+    with (workspace / "Cargo.toml").open("rb") as manifest:
         return tomllib.load(manifest)["workspace"]["package"]["version"]
 
 

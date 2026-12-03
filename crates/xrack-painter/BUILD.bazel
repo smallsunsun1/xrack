@@ -1,5 +1,8 @@
 load("@crates//:defs.bzl", "aliases", "all_crate_deps")
 load("@rules_rust//rust:defs.bzl", "rust_library")
+load("//bazel:vscode.bzl", "preview_sdk_sources")
+
+preview_sdk_sources()
 
 exports_files(["LICENSE-MIT"])
 

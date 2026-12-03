@@ -67,7 +67,7 @@ From the XRack repository root, build the server and install the extension depen
 
 ```sh
 bazel build //crates/xrack-lsp:xrack-lsp //:xrackc
-npm --prefix crates/xrack-lsp/vscode ci
+bazel run --config=vsix @xrack_pnpm//:pnpm -- --dir "$PWD/crates/xrack-lsp/vscode" install --frozen-lockfile
 code crates/xrack-lsp/vscode
 ```
 
@@ -85,12 +85,16 @@ bazel test //crates/xrack-lsp:xrack_lsp_test
 
 GitHub Actions builds and smoke-tests all five VSIX files on pushes to `main`. You can also enable `package-vsix` on a manual CI run. The packages target `darwin-arm64`, `linux-x64`, `linux-arm64`, `win32-x64`, and `win32-arm64`. Each includes the host's compiler, language server, preview executable, and fallback runtime sources.
 
-To build a native VSIX locally, run the following from the repository root with Python 3.11+ and Node.js 22+. Set `host` to the native Rust host triple shown by `rustc -vV`.
+Build the native VSIX from the repository root. Bazel uses `aspect_rules_js` to fetch the extension and `vsce` packages from their checked-in pnpm lockfiles. Packaging and publishing use the generated `vsce_binary`. Its launcher supplies Bazel's Node.js and npm for dependency discovery. The packager arranges the locked extension packages in a portable npm layout using `package-lock.json` and includes the native binaries, fallback SDK and notices.
 
 ```sh
-host=aarch64-apple-darwin
-python3 tools/package_xrackc.py
-python3 tools/package_vscode.py package --host "$host" --archives .tools/dist --output .tools/vsix
+bazel build --config=vsix //crates/xrack-lsp:vsix
+```
+
+The package is in `bazel-bin/tools/xrack-<version>-<platform>.vsix`. To run the JavaScript tests and the native smoke test used by CI:
+
+```sh
+bazel test --config=vsix //tools:vscode_js_test //tools:vscode_vsix_test
 ```
 
 ### Configure Trusted Publishing

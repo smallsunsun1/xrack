@@ -1,0 +1,57 @@
+"""Smoke-test the packaged native VS Code tools."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import tempfile
+import xml.etree.ElementTree as ET
+import zipfile
+
+from python.runfiles import runfiles
+
+from package_vscode import smoke_test, verify_vsix
+
+
+def runfile(files: runfiles.Runfiles, name: str) -> Path:
+    path = files.Rlocation(name)
+    if not path:
+        raise ValueError(f"Missing Bazel input {name}")
+    return Path(path).absolute()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("package")
+    parser.add_argument("sample")
+    args = parser.parse_args()
+    files = runfiles.Create()
+    if files is None:
+        raise ValueError("Missing Bazel runfiles")
+    package = runfile(files, args.package)
+    with zipfile.ZipFile(package) as archive:
+        extension = json.loads(archive.read("extension/package.json"))
+        for path in (
+            "node_modules/balanced-match/LICENSE.md",
+            "node_modules/vscode-languageclient/node.js",
+            "preview-sdk/crates/xrack-pdf/LICENSE-PDF-ASSETS",
+            "preview-sdk/crates/xrack-renderer-wgpu/src/items/LICENSE-X11-RGB",
+            "server/licenses/rust-library.html",
+            "server/licenses/media/FFmpeg-LGPL-2.1.txt",
+        ):
+            if archive.getinfo("extension/" + path).file_size == 0:
+                raise ValueError(f"empty VSIX entry: {path}")
+        identity = ET.fromstring(archive.read("extension.vsixmanifest")).find(
+            "{*}Metadata/{*}Identity"
+        )
+        if identity is None:
+            raise ValueError("VSIX identity missing")
+        platform = identity.attrib["TargetPlatform"]
+    verify_vsix(package, extension, platform)
+    with tempfile.TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR")) as temporary:
+        suffix = ".exe" if platform.startswith("win32-") else ""
+        smoke_test(package, Path(temporary), suffix, runfile(files, args.sample))
+
+
+if __name__ == "__main__":
+    main()

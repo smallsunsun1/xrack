@@ -209,10 +209,16 @@ jobs:
         with:
           ref: ${{ needs.verify.outputs.commit }}
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - name: Check out Bazel publishing tools for a legacy tag
+        if: hashFiles('tools/vsce/pnpm-lock.yaml') == ''
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
-          node-version: '22'
-          package-manager-cache: false
+          ref: ${{ github.sha }}
+          path: .tools/vscode-release-tooling
+          persist-credentials: false
+      - uses: bazel-contrib/setup-bazel@c5acdfb288317d0b5c0bbd7a396a3dc868bb0f86 # 0.19.0
+        with:
+          bazelisk-cache: true
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           github-token: ${{ github.token }}
@@ -229,5 +235,10 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]] || (( GITHUB_RUN_ATTEMPT > 1 )); then
             retry=(--skip-duplicate)
           fi
-          python3 tools/package_vscode.py publish "$RELEASE_TAG" \
-            --packages .tools/vsix-release "${retry[@]}"
+          export XRACK_RELEASE_SOURCE_ROOT="$GITHUB_WORKSPACE"
+          if [[ ! -f tools/vsce/pnpm-lock.yaml ]]; then
+            cd .tools/vscode-release-tooling
+          fi
+          bazel run --repo_env=CARGO_BAZEL_ISOLATED=false --lockfile_mode=error \
+            --@aspect_rules_js//js:use_hermetic_launcher=true //tools:publish_vscode -- \
+            publish "$RELEASE_TAG" --packages "$GITHUB_WORKSPACE/.tools/vsix-release" "${retry[@]}"

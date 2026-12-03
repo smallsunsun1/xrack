@@ -92,6 +92,13 @@ build:media --@ffmpeg//:enable_aac_decoder=true
 build:media --@ffmpeg//:enable_mpeg4_decoder=true
 build:media --//crates/xrack-media:enabled
 
+# Use a downloaded Java runtime for the ANTLR generator in native VSIX builds.
+build:vsix --config=media
+build:vsix --repo_env=CARGO_BAZEL_ISOLATED=false
+build:vsix --java_runtime_version=remotejdk_21
+build:vsix --tool_java_runtime_version=remotejdk_21
+build:vsix --@aspect_rules_js//js:use_hermetic_launcher=true
+
 # Apple Silicon iOS Simulator. Apple rules select the simulator SDK from Xcode.
 build:ios-sim --ios_multi_cpus=sim_arm64
 # Keep the simulator and its Device Hub connection across interactive runs.

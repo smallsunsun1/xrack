@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build and archive xrackc for the current host."""
 
+from collections.abc import Iterator
 import hashlib
 import json
 from pathlib import Path
@@ -9,6 +10,7 @@ import subprocess
 import tarfile
 import tempfile
 
+from cargo_notices import crate_notices
 import mlir_bundles
 import media_bundles
 
@@ -24,10 +26,12 @@ def output(*args):
     return subprocess.check_output(args, cwd=ROOT, text=True).strip()
 
 
-def cargo_licenses(host, roots=("xrack-compiler",)):
+def cargo_licenses(
+    host: str, roots: tuple[str, ...] = ("xrack-compiler",), *, root: Path = ROOT
+) -> Iterator[tuple[Path, str]]:
     metadata = json.loads(subprocess.check_output(
         ("cargo", "metadata", "--locked", "--format-version", "1", "--filter-platform", host),
-        cwd=ROOT,
+        cwd=root,
     ))
     packages = {package["id"]: package for package in metadata["packages"]}
     dependencies = {node["id"]: node["deps"] for node in metadata["resolve"]["nodes"]}
@@ -46,41 +50,29 @@ def cargo_licenses(host, roots=("xrack-compiler",)):
         if package["source"] is None and package["name"] != "xrack-painter":
             continue
         directory = Path(package["manifest_path"]).parent
-        files = {
-            file for file in directory.iterdir()
-            if file.is_file() and file.name.lower().startswith(
-                ("license", "licence", "copying", "notice", "unlicense")
-            )
-        }
-        if package["license_file"]:
-            files.add(directory / package["license_file"])
-        name = f'{package["name"]}-{package["version"]}'
-        # Some crates omit the license from their crates.io archive. Use the
-        # original license from the exact source revision in .cargo_vcs_info.json.
-        if not files:
-            bundled_licenses = ROOT / "tools" / "licenses" / name
-            files.update(file for file in bundled_licenses.glob("LICENSE*") if file.is_file())
-        if not files and name in {
-            "accesskit-0.25.2",
-            "accesskit_consumer-0.39.2",
-            "accesskit_macos-0.27.2",
-            "accesskit_winit-0.34.2",
-        }:
-            files.add(ROOT / "tools/licenses/accesskit/LICENSE-APACHE")
-        if not files:
-            repository = package["repository"]
-            if (
-                name == "gif-dispose-6.0.0" and package["license"] == "MIT OR Apache-2.0"
-                or repository in ("https://github.com/gfx-rs/rspirv", "https://github.com/aclysma/profiling")
-                and "Apache-2.0" in (package["license"] or "")
-            ):
-                files.update((directory / "Cargo.toml.orig", ROOT / "LICENSE-APACHE"))
-            if repository == "https://github.com/madsmtm/objc2" and "MIT" in (package["license"] or ""):
-                files.update((directory / "Cargo.toml.orig", ROOT / "tools/licenses/objc2/LICENSE-MIT"))
-        if not files:
-            raise RuntimeError(f"no license files for {name}")
-        for file in sorted(files):
-            yield file, f"licenses/cargo/{name}/{file.name}"
+        license_file = package["license_file"]
+        files = [path for path in directory.iterdir() if path.is_file()]
+        if license_file:
+            files.append(directory / license_file)
+        for file in crate_notices(
+            package["name"], package["version"], package["repository"], package["license"],
+            license_file, directory, files, root,
+        ):
+            yield file, f'licenses/cargo/{package["name"]}-{package["version"]}/{file.name}'
+
+
+def rust_library_licenses(workspace: Path) -> Iterator[tuple[Path, str]]:
+    sysroot = subprocess.check_output(
+        ("rustc", "--print", "sysroot"), cwd=workspace, text=True,
+    ).strip()
+    docs = Path(sysroot) / "share" / "doc" / "rust"
+    yield docs / "COPYRIGHT-library.html", "licenses/rust-library.html"
+    for path in sorted((docs / "licenses").iterdir()):
+        yield path, f"licenses/rust/{path.name}"
+
+
+def strip_linux_compiler(source: Path, destination: Path) -> None:
+    subprocess.run(("strip", "--strip-unneeded", "-o", destination, source), check=True)
 
 
 def main():
@@ -114,7 +106,6 @@ def main():
     media_bundles.source_archive(external, media_bin_dir, dist / media_bundles.source_asset(version, host))
 
     llvm = external / "llvm++llvm+llvm-project"
-    rust_docs = Path(output("rustc", "--print", "sysroot")) / "share" / "doc" / "rust"
     files = [
         (ROOT / "LICENSE-APACHE", "LICENSE-APACHE"),
         (ROOT / "LICENSE-MIT", "LICENSE-MIT"),
@@ -122,12 +113,11 @@ def main():
         (llvm / "mlir" / "LICENSE.TXT", "licenses/mlir.txt"),
         (external / "zlib-ng+" / "LICENSE.md", "licenses/zlib-ng.md"),
         (external / "zstd+" / "LICENSE", "licenses/zstd.txt"),
-        (rust_docs / "COPYRIGHT-library.html", "licenses/rust-library.html"),
     ]
     if "darwin" not in host:
         for runtime in ("libcxx", "libcxxabi", "libunwind", "compiler-rt"):
             files.append((llvm / runtime / "LICENSE.TXT", f"licenses/{runtime}.txt"))
-    files.extend((path, f"licenses/rust/{path.name}") for path in sorted((rust_docs / "licenses").iterdir()))
+    files.extend(rust_library_licenses(ROOT))
     files.extend(cargo_licenses(host))
     archive = dist / f"{name}.tar.gz"
     with tempfile.TemporaryDirectory(dir=dist) as staging:
@@ -135,7 +125,7 @@ def main():
         if "linux" in host:
             # Strip the staged ELF so Cargo can bundle it within the registry limit.
             stripped = staging / exe
-            subprocess.run(("strip", "--strip-unneeded", "-o", stripped, compiler), check=True)
+            strip_linux_compiler(compiler, stripped)
             compiler = stripped
         files.insert(0, (compiler, exe))
         files.extend(mlir_bundles.native_inputs(bazel, BAZEL_OPTIONS, bin_dir, host, staging))

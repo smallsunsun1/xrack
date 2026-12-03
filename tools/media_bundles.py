@@ -1,5 +1,6 @@
 """Stage the replaceable Bazel media library and its corresponding sources."""
 
+from collections.abc import Iterable
 import hashlib
 import lzma
 from pathlib import Path
@@ -90,28 +91,16 @@ def source_asset(version, host):
     return f"xrack-media-source-{version}-{host}.tar.gz"
 
 
-def source_notice(version):
+def source_notice(version: str, hosts: Iterable[str] | None = None) -> str:
     return (
         "XRack uses FFmpeg under LGPL 2.1 or later. Corresponding source files "
         "and build inputs for each platform are published with this release:\n\n"
         + "".join(
             f"- https://github.com/smallsunsun1/xrack/releases/download/v{version}/"
-            f"{source_asset(version, host)}\n" for host in bundles.hosts()
+            f"{source_asset(version, host)}\n" for host in sorted(bundles.hosts() if hosts is None else hosts)
         )
         + "\nReplace the native library using an absolute XRACK_MEDIA_LIBRARY path.\n"
     )
-
-
-def install_library(archive, host, directory):
-    """Extract exactly the native library packaged with this release."""
-    output = directory / library_name(host)
-    with tarfile.open(archive, "r:gz") as bundle:
-        for relative, entry in bundles.archive_members(bundle, archive):
-            if relative.as_posix() == "media/library.xz":
-                with bundle.extractfile(entry) as source, lzma.open(source, "rb") as raw, output.open("xb") as target:
-                    shutil.copyfileobj(raw, target)
-                return output
-    raise ValueError(f"{archive}: missing native media library")
 
 
 def source_archive(external: Path, bin_dir: Path, destination: Path) -> None:
