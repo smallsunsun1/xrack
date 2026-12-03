@@ -1849,6 +1849,8 @@ pub enum Value {
     #[doc(hidden)]
     SceneSectionPlanes(Arc<scene3d::SectionPlanes>),
     #[doc(hidden)]
+    ScenePathPoints(scene3d::ScenePathPoints),
+    #[doc(hidden)]
     SceneEffects(Arc<scene3d::effect::Chain>),
     ScenePreloadTextures(Arc<scene3d::effect::PreloadTextures>),
     SceneCaptures(Arc<scene3d::effect::Captures>),
@@ -3079,6 +3081,7 @@ impl Node {
                 | "section-normal"
                 | "section-point"
                 | "section-planes"
+                | "path-points"
                 | "section-cap-color"
                 | "camera-fit-margin"
                 | "selected-object"

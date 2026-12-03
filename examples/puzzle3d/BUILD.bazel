@@ -3192,6 +3192,24 @@ rust_binary(
     ],
 )
 
+exports_files(["path_followers.xr"], visibility = ["//tests:__pkg__"])
+
+xr_ui_library(
+    name = "path_followers_ui",
+    src = "path_followers.xr",
+    visibility = ["//tests:__pkg__"],
+)
+
+rust_binary(
+    name = "play_path_followers",
+    srcs = ["play_path_followers.rs"],
+    edition = "2024",
+    deps = [
+        ":path_followers_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
 exports_files(["path_geometry.xr"], visibility = ["//tests:__pkg__"])
 
 xr_ui_library(

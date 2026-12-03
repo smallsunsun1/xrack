@@ -1250,8 +1250,11 @@ impl CanvasCommandData {
             return Node::hidden();
         }
         let mut clips = self.clip_paths.snapshot();
-        if no_antialias && let Some([x, y, w, h]) = self.clip.take() {
-            // Use the same hard coverage for a fractional rectangular clip as for a path.
+        if (no_antialias || matches!(self.shape, 4 | 9))
+            && let Some([x, y, w, h]) = self.clip.take()
+        {
+            // Keep a text command's authored clip distinct from a tile's
+            // scissor. Hard clips also use the same geometry as path clips.
             let rectangle = CanvasRectangle::new(x.0, y.0, w.0.max(0.0), h.0.max(0.0));
             clips.push(format!(
                 "0{}",

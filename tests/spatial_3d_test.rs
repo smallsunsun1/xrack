@@ -6123,3 +6123,199 @@ fn declared_physics_transitions_keep_order_and_retire_with_loader_mounts() -> Te
     assert_contacts(&app, "EX")?;
     Ok(())
 }
+
+#[test]
+fn path_followers_move_render_and_preserve_authored_pose_on_cycles() -> TestResult {
+    use path_followers_ui::PathFollowersDemo;
+    use xrack_runtime::{Point3D, Vector3D};
+
+    const SOURCE: &str = "examples/puzzle3d/path_followers.xr";
+    let module = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let instance =
+        xrack_interpreter::Program::from_module(&module.module)?.create("PathFollowersDemo")?;
+    let mut app = PathFollowersDemo::new();
+    let mut native = PreviewScene::new(Box::new(
+        app.as_weak().upgrade().ok_or("missing path demo")?,
+    ));
+    let mut interpreted = PreviewScene::new(Box::new(instance.clone()));
+
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut preview_gpu = Renderer::with_device(device)?;
+    let mut draw = |app: &mut PreviewScene,
+                    live: &mut PreviewScene,
+                    expected: [f64; 3],
+                    expected_nose: [f64; 3]|
+     -> TestResult<Vec<u8>> {
+        let image = app.render(&mut gpu)?.to_vec();
+        assert!(
+            image == live.render(&mut preview_gpu)?,
+            "path frames differ"
+        );
+        for scene in [&*app, &*live] {
+            let (root, _, _) = scene.inspect_frame().ok_or("missing staged path scene")?;
+            let view = root
+                .children
+                .iter()
+                .find(|node| node.element_id() == Some("view"))
+                .ok_or("missing path viewport")?;
+            let Some(Value::SceneObjects(model)) = view.properties.get("model") else {
+                return Err("missing prepared paths".into());
+            };
+            let rail = model.named_row("bay/rail").ok_or("missing named path")?;
+            let reference = model.node_reference(rail);
+            assert!(!reference.is_empty());
+            assert_eq!(model.path_length(&reference), 6.0);
+            assert_eq!(
+                model.path_position(&reference, 0.5),
+                Some(Point3D::new(1.0, -1.0, 0.0))
+            );
+            for (name, expected) in [("body", expected), ("nose", expected_nose)] {
+                let pose = model
+                    .map_position(&format!("bay/runner/{name}"), "", Point3D::default())
+                    .ok_or("missing follower object")?;
+                for (actual, expected) in [pose.x, pose.y, pose.z].into_iter().zip(expected) {
+                    assert!((actual - expected).abs() < 1e-5, "{name}: {pose:?}");
+                }
+            }
+        }
+        Ok(image)
+    };
+    let queries = |app: &mut PathFollowersDemo, distance, position, tangent| -> TestResult {
+        assert_eq!(app.get_route_length(), distance);
+        assert_eq!(app.get_sampled_position(), position);
+        assert_eq!(app.get_sampled_tangent(), tangent);
+        assert_eq!(instance.get("route-length")?, Value::Float(distance));
+        assert_eq!(instance.get("sampled-position")?, Value::Point3D(position));
+        assert_eq!(instance.get("sampled-tangent")?, Value::Vector3D(tangent));
+        Ok(())
+    };
+    let start = draw(
+        &mut native,
+        &mut interpreted,
+        [-2.0, -1.0, 0.12],
+        [-1.72, -1.0, 0.12],
+    )?;
+    queries(
+        &mut app,
+        6.0,
+        Point3D::new(-2.0, -1.0, 0.0),
+        Vector3D::new(1.0, 0.0, 0.0),
+    )?;
+    app.set_guide(false);
+    instance.set("guide", Value::Bool(false))?;
+    let no_guide = draw(
+        &mut native,
+        &mut interpreted,
+        [-2.0, -1.0, 0.12],
+        [-1.72, -1.0, 0.12],
+    )?;
+    let with_guide = xrack_assets::decode_png(&start)?;
+    let without_guide = xrack_assets::decode_png(&no_guide)?;
+    assert_eq!(with_guide.size, [448, 314]);
+    assert_eq!(without_guide.size, with_guide.size);
+    let viewport_bytes = 448 * 244 * 4;
+    assert!(
+        with_guide.rgba[..viewport_bytes] != without_guide.rgba[..viewport_bytes],
+        "the guide must produce visible pixels inside the viewport",
+    );
+
+    let guide_has_authored_color = (185..194).any(|y| {
+        (170..245).any(|x| {
+            let offset = (y * 448 + x) * 4;
+            with_guide.rgba[offset..offset + 3]
+                .iter()
+                .zip([102, 207, 246])
+                .all(|(actual, expected)| actual.abs_diff(expected) <= 4)
+        })
+    });
+    assert!(
+        guide_has_authored_color,
+        "path guide lost its unlit cyan color"
+    );
+
+    app.set_progress(0.5);
+    instance.set("progress", Value::Float(0.5))?;
+    let middle = draw(
+        &mut native,
+        &mut interpreted,
+        [1.0, -1.0, 0.12],
+        [1.28, -1.0, 0.12],
+    )?;
+    assert_ne!(middle, no_guide);
+    queries(
+        &mut app,
+        6.0,
+        Point3D::new(1.0, -1.0, 0.0),
+        Vector3D::new(1.0, 0.0, 0.0),
+    )?;
+    app.set_progress(1.2);
+    instance.set("progress", Value::Float(1.2))?;
+    draw(
+        &mut native,
+        &mut interpreted,
+        [2.0, 1.0, 0.12],
+        [2.0, 1.28, 0.12],
+    )?;
+
+    queries(
+        &mut app,
+        6.0,
+        Point3D::new(2.0, 1.0, 0.0),
+        Vector3D::new(0.0, 1.0, 0.0),
+    )?;
+    app.set_route("bay/runner/self-rail".into());
+    instance.set("route", Value::String("bay/runner/self-rail".into()))?;
+    draw(
+        &mut native,
+        &mut interpreted,
+        [0.0, 0.0, 0.12],
+        [0.0, 0.0, -0.16],
+    )?;
+    app.set_route("missing".into());
+    instance.set("route", Value::String("missing".into()))?;
+    draw(
+        &mut native,
+        &mut interpreted,
+        [0.0, 0.0, 0.12],
+        [0.0, 0.0, -0.16],
+    )?;
+    queries(
+        &mut app,
+        0.0,
+        Point3D::new(-99.0, -99.0, -99.0),
+        Vector3D::default(),
+    )?;
+
+    app.set_route("rail".into());
+    instance.set("route", Value::String("rail".into()))?;
+    app.set_loop_route(true);
+    instance.set("loop-route", Value::Bool(true))?;
+    app.set_curved(true);
+    instance.set("curved", Value::Bool(true))?;
+    let curved = native.render(&mut gpu)?.to_vec();
+    assert!(curved == interpreted.render(&mut preview_gpu)?);
+    let length = app.get_route_length();
+    assert!(length > 6.0 + 20.0_f64.sqrt(), "{length}");
+    let position = app.get_sampled_position();
+    let tangent = app.get_sampled_tangent();
+    queries(&mut app, length, position, tangent)?;
+    app.set_progress(0.2);
+    instance.set("progress", Value::Float(0.2))?;
+    let wrapped = native.render(&mut gpu)?.to_vec();
+    assert!(wrapped == interpreted.render(&mut preview_gpu)?);
+    assert_ne!(
+        curved, wrapped,
+        "the progress slider reflects the unwrapped input"
+    );
+    queries(&mut app, length, position, tangent)?;
+    assert!(instance.take_error().is_none());
+    Ok(())
+}

@@ -3343,6 +3343,54 @@ fn declared_section_plane_completes_scene_placement_and_properties() {
 }
 
 #[test]
+fn path_followers_complete_properties_interpolations_and_scoped_references() {
+    let items = complete_at("component Demo inherits SceneView3D { Path| }");
+    for name in ["Path3D", "PathFollower3D"] {
+        assert!(items.iter().any(|item| item["label"] == name), "{items:?}");
+    }
+    let items = complete_at("component Demo inherits SceneView3D { PathFollower3D { | } }");
+    for (name, ty) in [
+        ("path", "string"),
+        ("progress", "float"),
+        ("path-up", "vector3d"),
+    ] {
+        assert!(
+            items
+                .iter()
+                .any(|item| item["label"] == name && item["detail"] == ty)
+        );
+    }
+    let items =
+        complete_at(r#"component Demo inherits SceneView3D { Path3D { interpolation: "cat|"; } }"#);
+    assert!(
+        items.iter().any(|item| item["label"] == "catmull-rom"),
+        "{items:?}"
+    );
+    let source = r#"component Demo inherits SceneView3D {
+        rail := Path3D {}
+        bay := Node3D {
+            rail := Path3D {}
+            rail-mesh := Model3D {}
+            runner := PathFollower3D { path: "ra|il"; }
+        }
+    }"#;
+    let items = complete_at(source);
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(items[0]["textEdit"]["newText"], "rail");
+    let expected = location_at(
+        URI,
+        &source
+            .replace('|', "")
+            .replace("            rail :=", "            |rail :="),
+        "rail",
+    );
+    assert_eq!(
+        request_at("textDocument/definition", URI, source, None),
+        expected
+    );
+}
+
+#[test]
 fn declared_fog_volume_completes_component_and_volume_settings() {
     let items = complete_at("component Rig inherits SceneView3D { FogVol| }");
     assert!(
@@ -13163,6 +13211,49 @@ fn scene_node_coordinate_mapping_has_typed_completion_and_signature_help() {
             )
         );
     }
+}
+
+#[test]
+fn scene_path_queries_complete_signatures_and_viewport_path_ids() {
+    let items =
+        complete_at("component Demo inherits Window { property <point3d> p: Scene3D.path-| }");
+    for member in ["path-length", "path-position", "path-tangent"] {
+        assert!(
+            items.iter().any(|item| item["label"] == member),
+            "{member}: {items:?}"
+        );
+    }
+
+    let call = r#"component Demo inherits Window { property <point3d> p: Scene3D.path-position(root.model, "rail", "#;
+    let help = completion::signature_help(call, (0, call.len()), None);
+    assert_eq!(help["activeParameter"], 2);
+    assert_eq!(
+        help["signatures"][0]["label"],
+        "Scene3D.path-position(model: scenemodel3d, path: string, progress: float, fallback: point3d) -> point3d",
+    );
+
+    let source = r#"component Demo inherits Window {
+        left := SceneView3D {
+            bay := Node3D {
+                rail := Path3D {}
+                rack := Model3D {}
+            }
+        }
+        right := SceneView3D { bay := Node3D { race := Path3D {} } }
+        property <float> distance <- Scene3D.path-length(left.prepared-model(), "bay/ra|il");
+    }"#;
+    let paths = complete_at(source);
+    assert_eq!(paths.len(), 1, "{paths:?}");
+    assert_eq!(paths[0]["textEdit"]["newText"], "bay/rail");
+    let target = location_at(
+        URI,
+        &source.replace('|', "").replace("rail :=", "|rail :="),
+        "rail",
+    );
+    assert_eq!(
+        request_at("textDocument/definition", URI, source, None),
+        target
+    );
 }
 
 #[test]

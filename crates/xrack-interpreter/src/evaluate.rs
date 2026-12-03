@@ -4920,6 +4920,16 @@ impl Instance {
                         ),
                     ),
                 );
+            } else if node.kind == ItemKind::Path3D && name == "path-points" {
+                let Value::RecordList(model) = value else {
+                    return Err(evaluation("expected a path waypoint record list"));
+                };
+                node.properties.insert(
+                    name,
+                    Value::ScenePathPoints(xrack_runtime::scene3d::ScenePathPoints::from_records(
+                        &model,
+                    )),
+                );
             } else if node.kind == ItemKind::SceneView3D && name == "section-planes" {
                 let Value::RecordList(model) = value else {
                     return Err(evaluation("expected a section plane record list"));
@@ -10322,6 +10332,33 @@ fn geometry_function(
                 *viewport,
                 [*row, *node, *instance],
             )
+            .into(),
+        (PathLength3D, [Value::SceneObjects(model), Value::String(path)]) => {
+            Value::Float(model.path_length(path))
+        }
+        (
+            PathPosition3D,
+            [
+                Value::SceneObjects(model),
+                Value::String(path),
+                Value::Float(progress),
+                Value::Point3D(fallback),
+            ],
+        ) => model
+            .path_position(path, *progress)
+            .unwrap_or(*fallback)
+            .into(),
+        (
+            PathTangent3D,
+            [
+                Value::SceneObjects(model),
+                Value::String(path),
+                Value::Float(progress),
+                Value::Vector3D(fallback),
+            ],
+        ) => model
+            .path_tangent(path, *progress)
+            .unwrap_or(*fallback)
             .into(),
         (
             MapPosition3D,

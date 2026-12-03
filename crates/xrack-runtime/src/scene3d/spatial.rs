@@ -22,9 +22,9 @@ use super::{
     camera::CameraMatrixCache,
     fog::{FogVolume3D, FogVolumeDefinition},
     hierarchy::{
-        MAX_NODES, SceneAttachmentCache, SceneCollisionShape, SceneInspectionCollider,
-        SceneInspectionDetails, SceneInspectionSource, SceneNode, SceneNodeDefinition,
-        prepare_spatial_nodes, record_instance_data,
+        MAX_NODES, SceneAttachmentCache, SceneCollisionShape, SceneGeometryInput,
+        SceneInspectionCollider, SceneInspectionDetails, SceneInspectionSource, SceneNode,
+        SceneNodeDefinition, prepare_spatial_nodes, record_instance_data,
     },
     lighting::{SceneLightDefinition, ShadowProjectionSettings, SpatialLight},
     lightmap::{BakedLightmap, LightmapResolution},
@@ -724,6 +724,30 @@ fn spatial_node(
             .into()
     });
     colliders.truncate(MAX_NODES);
+    let path = if child.kind == ItemKind::Path3D
+        && let Some(Value::ScenePathPoints(points)) = child.properties.get("path-points")
+        && let interpolation @ ("" | "linear" | "catmull-rom") =
+            child.text("interpolation").unwrap_or_default()
+    {
+        Some(Box::new(super::path::ScenePath {
+            points: points.clone(),
+            closed: child.boolean("closed", false),
+            smooth: interpolation == "catmull-rom",
+        }))
+    } else {
+        None
+    };
+    let color = child.color("color").unwrap_or(Color(0xffffffff));
+    let guide = path
+        .as_ref()
+        .filter(|_| child.boolean("debug-view", false))
+        .and_then(|path| path.guide_mesh(color));
+    let object_color = if guide.is_some() {
+        Color(0xffffffff)
+    } else {
+        color
+    };
+    let position = point("position");
     let definition = SceneNodeDefinition {
         id: name.to_owned(),
         collidable: child.boolean("collidable", collision_shapes.is_some()),
@@ -732,7 +756,7 @@ fn spatial_node(
         physics_body: physics_id.unwrap_or_default(),
         geometry: match child.properties.get("geometry") {
             Some(Value::SpatialGeometry(Some(geometry))) => Some(geometry.input()),
-            _ => None,
+            _ => guide.map(|mesh| SceneGeometryInput::Authored(Some(mesh))),
         },
         skin_joints: match child.properties.get("skin-joints") {
             Some(Value::SpatialSkinJoints(joints)) => joints.clone(),
@@ -790,7 +814,7 @@ fn spatial_node(
             _ => Vec::new(),
         },
         mesh_asset,
-        position: point("position"),
+        position,
         pivot: point("pivot"),
         scale,
         orientation: match child.properties.get("orientation") {
@@ -809,11 +833,11 @@ fn spatial_node(
         },
         visible: true,
         opacity: child.number("opacity").unwrap_or(1.0),
-        color: child.color("color").unwrap_or(Color(0xffffffff)),
+        color: object_color,
         layers: child.int("layers").unwrap_or(-1) as u64,
-        pickable: child.boolean("pickable", true),
-        casts_shadow: child.boolean("casts-shadow", true),
-        receives_shadow: child.boolean("receives-shadow", true),
+        pickable: child.kind != ItemKind::Path3D && child.boolean("pickable", true),
+        casts_shadow: child.kind != ItemKind::Path3D && child.boolean("casts-shadow", true),
+        receives_shadow: child.kind != ItemKind::Path3D && child.boolean("receives-shadow", true),
         receives_reflections: child.boolean("receives-reflections", true),
         casts_reflections: child.boolean("casts-reflections", true),
         lightmap: child.properties.get("lightmap").and_then(|image| {
@@ -865,6 +889,21 @@ fn spatial_node(
         ..Default::default()
     };
     let mut node = definition.prepare(imported, true)?;
+    node.path = path;
+    if child.kind == ItemKind::PathFollower3D
+        && let Some(target) = child.text("path").filter(|target| !target.is_empty())
+    {
+        node.follow = Some(Box::new(super::path::PathFollower {
+            target: target.into(),
+            progress: child.number("progress").unwrap_or_default(),
+            offset: position.map(|coordinate| coordinate as f32).into(),
+            orient: child.boolean("orient-to-path", false),
+            up: match child.properties.get("path-up") {
+                Some(Value::Vector3D(up)) => Some(*up),
+                _ => Some(crate::Vector3D::new(0.0, 1.0, 0.0)),
+            },
+        }));
+    }
     node.inspection_kind = Some(child.kind.name());
     node.spatial_row_key = child.mounted_item().map(|item| crate::RowKey {
         // Zero distinguishes authored spatial slots from allocated model IDs.

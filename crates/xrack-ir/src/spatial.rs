@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use xrack_syntax::{
     ast::{Component, Diagnostic, ExprKind, Member, Type},
-    builtins::{ItemKind, SECTION_PLANE_SCOPES},
+    builtins::{ItemKind, PATH3D_INTERPOLATION, SECTION_PLANE_SCOPES},
 };
 
 pub(crate) fn verify(
@@ -68,23 +68,34 @@ pub(crate) fn verify(
         kind: Option<ItemKind>,
         parent: Option<ItemKind>,
     ) -> Result<(), Diagnostic> {
-        if kind == Some(ItemKind::SectionPlane3D) {
+        let options = match kind {
+            Some(ItemKind::SectionPlane3D) => Some((
+                "scope",
+                SECTION_PLANE_SCOPES,
+                "SectionPlane3D.scope requires scene or parent",
+            )),
+            Some(ItemKind::Path3D) => Some((
+                "interpolation",
+                PATH3D_INTERPOLATION,
+                "Path3D.interpolation requires linear or catmull-rom",
+            )),
+            _ => None,
+        };
+        if let Some((field, options, message)) = options {
             for member in members {
                 if let Member::Binding(binding) = member
-                    && binding.name == "scope"
+                    && binding.name == field
                     && let ExprKind::Literal {
                         value,
                         ty: Type::String,
                     } = &binding.value.kind
                     && serde_json::from_str::<String>(value)
                         .as_deref()
-                        .is_ok_and(|scope| {
-                            !SECTION_PLANE_SCOPES.iter().any(|(name, _)| *name == scope)
-                        })
+                        .is_ok_and(|value| !options.iter().any(|(name, _)| *name == value))
                 {
                     return Err(Diagnostic {
                         span: binding.value.span,
-                        message: "SectionPlane3D.scope requires scene or parent".into(),
+                        message: message.into(),
                     });
                 }
             }

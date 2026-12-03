@@ -982,7 +982,8 @@ LogicalResult ElementOp::verify() {
       kind == ItemKind::Node3D || kind == ItemKind::Model3D || kind == ItemKind::Item2D ||
       kind == ItemKind::Camera3D || kind == ItemKind::Light3D ||
       kind == ItemKind::ReflectionProbe3D || kind == ItemKind::ParticleSystem3D ||
-      kind == ItemKind::FogVolume3D || kind == ItemKind::SectionPlane3D;
+      kind == ItemKind::FogVolume3D || kind == ItemKind::SectionPlane3D ||
+      kind == ItemKind::Path3D || kind == ItemKind::PathFollower3D;
   if ((kind == ItemKind::RigidBody3D || kind == ItemKind::PhysicsJoint3D ||
        kind == ItemKind::CharacterController3D || kind == ItemKind::Trigger3D) &&
       parentKind != ItemKind::SceneView3D)
@@ -1983,6 +1984,18 @@ LogicalResult ElementOp::verify() {
       if (kind == ItemKind::ReflectionProbe3D &&
           name == "capture-sections" && !isa<BoolType>(type))
         return child.emitOpError("ReflectionProbe3D capture-sections requires bool");
+      if (kind == ItemKind::Path3D &&
+          ((name == "path-points" && !isa<RecordListType>(type)) ||
+           ((name == "closed" || name == "debug-view") && !isa<BoolType>(type)) ||
+           (name == "color" && !isa<ColorType>(type)) ||
+           (name == "interpolation" && !isa<StringType>(type))))
+        return child.emitOpError("invalid Path3D binding type");
+      if (kind == ItemKind::PathFollower3D &&
+          ((name == "path" && !isa<StringType>(type)) ||
+           (name == "progress" && !isa<FloatType>(type)) ||
+           (name == "orient-to-path" && !isa<BoolType>(type)) ||
+           (name == "path-up" && !isa<Vector3DType>(type))))
+        return child.emitOpError("invalid PathFollower3D binding type");
       if (kind == ItemKind::SectionPlane3D &&
           ((name == "normal" && !isa<Vector3DType>(type)) ||
            (name == "cap-color" && !isa<ColorType>(type)) ||
@@ -5460,6 +5473,15 @@ LogicalResult GeometryFunctionOp::verify() {
       return emitOpError("random instance table preparation requires a settings record");
     inputs = {getInputs().front().getType()};
     output = InstanceTable3DType::get(getContext());
+  } else if (operation == "path-length-3d" || operation == "path-position-3d" ||
+             operation == "path-tangent-3d") {
+    inputs = {SceneModel3DType::get(getContext()), StringType::get(getContext())};
+    if (operation == "path-length-3d") {
+      output = number;
+    } else {
+      output = operation == "path-position-3d" ? worldPoint : worldVector;
+      inputs.append({number, output});
+    }
   } else if (operation == "pick-3d" || operation == "pick-camera-3d" ||
              operation == "pick-in-rect-3d" || operation == "pick-in-rect-camera-3d" ||
              operation == "hit-row-3d" || operation == "hit-row-camera-3d" || operation == "ray-hit-row-3d" ||
@@ -9480,6 +9502,13 @@ static LogicalResult verifyRecords(ModuleOp module, const Records &records,
           }
         }
       }
+    if (auto path = dyn_cast<ElementOp>(op);
+        path && path.getItemKind() == ItemKind::Path3D)
+      for (auto binding : path.getBody().front().getOps<BindOp>())
+        if (binding.getName() == "path-points" &&
+            failed(verifySceneRecords(binding, binding.getInput().getType(), records,
+                                      enums, "3D path points", {{"position", "point3d"}}, {})))
+          return WalkResult::interrupt();
     if (auto scene = dyn_cast<ElementOp>(op);
         scene && scene.getItemKind() == ItemKind::SceneView3D)
       for (auto binding : scene.getBody().front().getOps<BindOp>())

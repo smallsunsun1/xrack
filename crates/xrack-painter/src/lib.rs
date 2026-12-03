@@ -1403,14 +1403,18 @@ where
                     &paint_transform,
                     &paint_flavor,
                     fill_rule,
+                    false,
                 )
             {
                 return;
             }
+            // Each glyph in a run affected by a soft clip uses the same
+            // coverage rasterizer, including glyphs wholly inside the clip.
+            let clipped_glyph = path_transform.is_some() && self.has_device_outline_clip();
             if self.fill_masks.enabled()
                 && (bounds.maxx - bounds.minx) * (bounds.maxy - bounds.miny) <= THIN_FILL_SPAN
                 && !(self.device_pixel_coverage && path_cache.is_upright_rect())
-                && clip::is_thin(path_cache.mean_width(fill_rule))
+                && (clipped_glyph || clip::is_thin(path_cache.mean_width(fill_rule)))
                 && self.fill_through_mask(
                     path,
                     &mut path_cache,
@@ -1484,35 +1488,54 @@ where
             return;
         }
 
+        self.emit_path_fill(
+            &path_cache,
+            &paint_transform,
+            &paint_flavor,
+            fill_rule,
+            &clip,
+            fringe_width,
+        );
+    }
+
+    fn emit_path_fill(
+        &mut self,
+        path_cache: &PathCache,
+        paint_transform: &Transform2D,
+        paint_flavor: &PaintFlavor,
+        fill_rule: FillRule,
+        clip: &DrawClip,
+        fringe_width: f32,
+    ) {
         // GPU uniforms
         let flavor = if path_cache.is_convex() {
             let params = Params::new(
                 &self.images,
-                &paint_transform,
-                &paint_flavor,
+                paint_transform,
+                paint_flavor,
                 &GlyphTexture::default(),
                 &clip.scissor,
                 self.coverage_fringe(),
                 self.coverage_fringe(),
                 -1.0,
             )
-            .with_clip(&clip);
+            .with_clip(clip);
 
             CommandType::ConvexFill { params }
         } else {
-            let stencil_params = Params::stencil().with_hard_clip_mask(&clip);
+            let stencil_params = Params::stencil().with_hard_clip_mask(clip);
 
             let fill_params = Params::new(
                 &self.images,
-                &paint_transform,
-                &paint_flavor,
+                paint_transform,
+                paint_flavor,
                 &GlyphTexture::default(),
                 &clip.scissor,
                 self.coverage_fringe(),
                 self.coverage_fringe(),
                 -1.0,
             )
-            .with_clip(&clip);
+            .with_clip(clip);
 
             CommandType::ConcaveFill {
                 stencil_params,
@@ -1526,7 +1549,7 @@ where
         cmd.composite_operation = self.state().composite_operation;
 
         if let PaintFlavor::Image { id, .. } = paint_flavor {
-            cmd.image = Some(id);
+            cmd.image = Some(*id);
         } else if let Some(paint::GradientColors::MultiStop { stops }) =
             paint_flavor.gradient_colors()
         {
@@ -1536,7 +1559,7 @@ where
                 .ok();
         }
 
-        self.push_fill(&mut cmd, &path_cache, fringe_width);
+        self.push_fill(&mut cmd, path_cache, fringe_width);
         self.append_cmd(cmd);
     }
 
@@ -1763,41 +1786,54 @@ where
 
         // The path cache saves a flattened and transformed version of the path.
         let mut path_cache = path.stroke_cache(&transform, self.tess_tol, self.dist_tol);
+        let mut line_width = (stroke.line_width * transform.average_scale()).max(0.0);
+        let reach = if self.device_pixel_coverage {
+            stroke.reach(line_width.max(fringe_width)) + fringe_width
+        } else {
+            0.0
+        };
 
-        // Early out if path is outside the canvas bounds
-        if path_cache.bounds.maxx < 0.0
-            || path_cache.bounds.minx > self.width() as f32
-            || path_cache.bounds.maxy < 0.0
-            || path_cache.bounds.miny > self.height() as f32
+        // The centerline can be outside the target while a cap or join
+        // still reaches it.
+        if path_cache.bounds.maxx + reach < 0.0
+            || path_cache.bounds.minx - reach > self.width() as f32
+            || path_cache.bounds.maxy + reach < 0.0
+            || path_cache.bounds.miny - reach > self.height() as f32
         {
             return;
         }
-
-        // Scale stroke width by current transform scale.
-        // Note: I don't know why the original author clamped the max stroke width to 200, but it didn't
-        // look correct when zooming in. There was probably a good reson for doing so and I may have
-        // introduced a bug by removing the upper bound.
-        //paint.set_stroke_width((paint.stroke_width() * transform.average_scale()).max(0.0).min(200.0));
-        let mut line_width = (stroke.line_width * transform.average_scale()).max(0.0);
 
         if self.device_pixel_coverage
             && anti_alias
             && self.state().composite_operation.takes_coverage()
         {
             let centerline = path_cache.bounds;
-            let reach = line_width * (0.5 * std::f32::consts::SQRT_2);
+            let reach = stroke.reach(line_width);
             let clips = self.device_outline_clips(Bounds {
                 minx: centerline.minx - reach,
                 miny: centerline.miny - reach,
                 maxx: centerline.maxx + reach,
                 maxy: centerline.maxy + reach,
             });
-            if let Some((outline, needs_mask)) = path_cache.flat_stroke_outline(
-                line_width,
-                [stroke.line_cap_start, stroke.line_cap_end],
-                stroke.stencil_strokes,
-                clips.is_some(),
-            ) && (clips.is_some() || self.fill_masks.enabled())
+            let outline = path_cache
+                .flat_stroke_outline(
+                    line_width,
+                    [stroke.line_cap_start, stroke.line_cap_end],
+                    stroke.stencil_strokes,
+                    clips.is_some(),
+                )
+                .map(|(outline, mask)| (outline, mask, false))
+                .or_else(|| {
+                    clips.as_ref()?;
+                    let outline = path_cache.stroke_triangles(
+                        line_width,
+                        stroke,
+                        self.tess_tol * clip::MASK_TESSELLATION,
+                    )?;
+                    Some((outline, false, true))
+                });
+            if let Some((outline, needs_mask, union)) = outline
+                && (clips.is_some() || self.fill_masks.enabled())
             {
                 let device = Transform2D::identity();
                 let mut cache = outline.cache(&device, self.tess_tol, self.dist_tol);
@@ -1812,6 +1848,7 @@ where
                         &paint_transform,
                         &mask_paint,
                         rule,
+                        union,
                     )
                 {
                     return;
@@ -2613,21 +2650,13 @@ where
             })
             .collect::<Vec<_>>();
 
-        // Cast one shadow for the whole run, as draw_text() does. Its bounds are the union of the
-        // glyphs' boxes in user space, for atlas and outline glyphs alike. render_shadow() turns
-        // shadows off while it draws the run again into the shadow's coverage image.
-        if self.shadow_enabled() {
+        let device_bounds = |include_color, margin: f32| {
             let scale = font.scale(paint.text.font_size);
-            // The same slack for antialiased edges as draw_text(), and half the stroke width.
-            let mut margin = paint.text.font_size * 0.2;
-            if render_mode == RenderMode::Stroke {
-                margin += paint.stroke.line_width / 2.0;
-            }
             let transform = self.state().transform;
-            let device = Bounds::from_points(
+            Bounds::from_points(
                 non_color_glyphs
                     .iter()
-                    .chain(&color_glyphs)
+                    .chain(color_glyphs.iter().filter(|_| include_color))
                     .filter_map(|glyph| {
                         let glyph_data =
                             font.glyph(&font_face, glyph.glyph_id, normalized_coords)?;
@@ -2640,8 +2669,35 @@ where
                     })
                     .flatten()
                     .map(|(x, y)| transform.transform_point(x, y)),
-            );
+            )
+        };
+        // An atlas texel stores the glyph's coverage over a whole pixel.
+        // Multiplying it by an independently sampled clip can show ink
+        // outside the intersection. Keep the shaped positions and use
+        // outlines when the run reaches a clip that divides pixels.
+        let stroke_reach = if render_mode == RenderMode::Stroke {
+            paint.stroke.reach(paint.stroke.line_width)
+        } else {
+            0.0
+        };
+        let outline_for_clip = !need_direct_rendering
+            && paint.shape_anti_alias
+            && !non_color_glyphs.is_empty()
+            && self.has_device_outline_clip()
+            && self
+                .device_outline_clips(device_bounds(false, stroke_reach))
+                .is_some();
 
+        // Cast one shadow for the whole run, as draw_text() does. Shadow
+        // rendering turns shadows off before drawing the run's coverage.
+        if self.shadow_enabled() {
+            let margin = paint.text.font_size * 0.2
+                + if render_mode == RenderMode::Stroke {
+                    paint.stroke.line_width * 0.5
+                } else {
+                    0.0
+                };
+            let device = device_bounds(true, margin);
             // Bounds without a glyph are empty and cannot be visible.
             if self.shadow_could_be_visible(device) {
                 self.render_shadow(device, |canvas| {
@@ -2666,7 +2722,7 @@ where
             glyph_id: g.glyph_id,
         };
 
-        let mut draw_commands = if need_direct_rendering {
+        let mut draw_commands = if need_direct_rendering || outline_for_clip {
             // render_direct() draws each glyph with fill_path_internal() or stroke_path_internal(),
             // which would cast a shadow for each glyph on top of the run's shadow. The atlas path
             // casts none.
@@ -2678,7 +2734,7 @@ where
                 non_color_glyphs.into_iter(),
                 &paint.flavor,
                 paint.shape_anti_alias,
-                &stroke,
+                &paint.stroke,
                 paint.text.font_size,
                 render_mode,
                 normalized_coords,

@@ -1,0 +1,90 @@
+struct Waypoint { position: point3d }
+
+export component PathFollowersDemo inherits Window {
+    title: "XRack · 3D path followers";
+    width: 448px; height: 314px; resizable: false; background: #142239;
+    in-out property <float> progress: 0;
+    in-out property <bool> playing: false;
+    in-out property <bool> guide: true;
+    in-out property <bool> curved: false;
+    in-out property <bool> loop-route: false;
+    in-out property <string> route: "rail";
+    in-out property <[Waypoint]> points: [
+        Waypoint { position: Point3D.new(-1, 0, 0) },
+        Waypoint { position: Point3D.new(1, 0, 0) },
+        Waypoint { position: Point3D.new(1, 2, 0) },
+    ];
+
+    property <scenemodel3d> prepared <- view.prepared-model();
+    property <string> query-route <- root.route == "rail" ? "bay/rail" : root.route;
+    out property <float> route-length <- Scene3D.path-length(root.prepared, root.query-route);
+    out property <point3d> sampled-position <- Scene3D.path-position(
+        root.prepared, root.query-route, root.progress, Point3D.new(-99, -99, -99));
+    out property <vector3d> sampled-tangent <- Scene3D.path-tangent(
+        root.prepared, root.query-route, root.progress, Vector3D.new(0, 0, 0));
+    property <point3d> ahead <- Scene3D.path-position(
+        view.prepared-model(), "bay/rail", root.progress + 0.12, Point3D.new(0, 0, 0));
+
+    motion := FrameAnimation {
+        running <- root.playing;
+        triggered(delta, elapsed, frame) => {
+            if root.route-length > 0 {
+                root.progress = root.progress + delta * 1.38 / root.route-length;
+                if root.progress > 1 { root.progress = 0; }
+            }
+        }
+    }
+
+    view := SceneView3D {
+        width: 448px; height: 244px; camera: "eye";
+        scene-background: #142239; scene-tone-map: none;
+        ambient-intensity: 1;
+        eye := Camera3D { position: Point3D.new(0, 0, 8); orthographic-height: 3.6; }
+        bay := Node3D {
+            rail := Path3D {
+                position: Point3D.new(0, -1, 0);
+                scale: Vector3D.new(2, 1, 1);
+                path-points <- root.points;
+                interpolation <- root.curved ? "catmull-rom" : "linear";
+                closed <- root.loop-route;
+                debug-view <- root.guide;
+                color: #66cff6;
+            }
+            runner := PathFollower3D {
+                path <- root.route; progress <- root.progress;
+                position: Point3D.new(0, 0, 0.12); orient-to-path: true;
+                body := Model3D {
+                    mesh: "primitive:box"; color: #55a9eb;
+                    scale: Vector3D.new(0.22, 0.22, 0.48);
+                }
+                nose := Model3D {
+                    position: Point3D.new(0, 0, -0.28);
+                    mesh: "primitive:box"; color: #ffd686;
+                    scale: Vector3D.new(0.11, 0.11, 0.12);
+                }
+                self-rail := Path3D { path-points <- root.points; }
+            }
+        }
+    }
+
+    telemetry := Text {
+        x: 14px; y: 12px; width: 416px; height: 20px; color: #ffd686;
+        text <- root.route-length > 0
+            ? Strings.format("Route {} · Ahead ({}, {})",
+                I18n.format-number(root.route-length, 2),
+                I18n.format-number(root.ahead.x, 2),
+                I18n.format-number(root.ahead.y, 2))
+            : "Route unavailable";
+    }
+    Slider {
+        x: 14px; y: 249px; width: 420px; height: 24px;
+        minimum: 0; maximum: 1; value <-> root.progress;
+    }
+    HorizontalLayout {
+        x: 14px; y: 277px; width: 420px; height: 27px; spacing: 12px;
+        CheckBox { text: "Play"; checked <-> root.playing; }
+        CheckBox { text: "Guide"; checked <-> root.guide; }
+        CheckBox { text: "Smooth"; checked <-> root.curved; }
+        CheckBox { text: "Closed"; checked <-> root.loop-route; }
+    }
+}

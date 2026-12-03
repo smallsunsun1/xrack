@@ -2525,6 +2525,130 @@ pub(super) fn look_at_node_definition(
         .definition(source, uri)
 }
 
+fn path_follower_reference<'a>(
+    tokens: &'a [Token<'a>],
+    cursor: usize,
+) -> Option<SceneRowReference<'a>> {
+    let (field, literal) = spatial_reference_literal(tokens, cursor, "path")?;
+    let node = enclosing_block(tokens, field)?;
+    if tokens.get(node.checked_sub(1)?)?.text != "PathFollower3D" {
+        return None;
+    }
+    let view = enclosing_spatial_view(tokens, node)?;
+    let mut targets = spatial_node_targets(tokens, view, node, true);
+    let scope = enclosing_block(tokens, node)
+        .filter(|&parent| parent != view)
+        .and_then(|parent| {
+            targets.iter().find_map(|(name, declaration)| {
+                let declaration = declaration.as_ref()?;
+                let index = tokens
+                    .binary_search_by_key(&declaration.range.start, |token| token.range.start)
+                    .ok()?;
+                (index + 3 == parent).then(|| name.clone())
+            })
+        });
+    if let Some(scope) = scope {
+        let siblings: Vec<_> = targets
+            .iter()
+            .filter_map(|(name, declaration)| {
+                let (parent, id) = name.rsplit_once('/')?;
+                (parent == scope).then(|| (id.to_owned(), *declaration))
+            })
+            .collect();
+        targets.extend(siblings);
+    }
+    retain_path_nodes(tokens, &mut targets);
+    Some(SceneRowReference { literal, targets })
+}
+
+fn path_query_reference<'a>(
+    tokens: &'a [Token<'a>],
+    cursor: usize,
+) -> Option<SceneRowReference<'a>> {
+    let (call, viewport, literal) = tokens.array_windows().enumerate().find_map(
+        |(
+            index,
+            [
+                namespace,
+                dot,
+                member,
+                open,
+                viewport,
+                access,
+                method,
+                left,
+                right,
+                comma,
+                literal,
+            ],
+        )| {
+            (namespace.text == "Scene3D"
+                && dot.text == "."
+                && matches!(
+                    member.text,
+                    "path-length" | "path-position" | "path-tangent"
+                )
+                && open.text == "("
+                && name(viewport.text)
+                && access.text == "."
+                && method.text == "prepared-model"
+                && left.text == "("
+                && right.text == ")"
+                && comma.text == ","
+                && literal.text.starts_with('"')
+                && literal.blocks_completion(cursor))
+            .then_some((index, viewport.text, literal))
+        },
+    )?;
+    let (component, component_name) = scene_component(tokens, call)?;
+    let view = if viewport == "root" {
+        (tokens.get(component.checked_sub(1)?)?.text == "SceneView3D").then_some(component)?
+    } else {
+        scene_source_view(tokens, component_name, Some(viewport))?
+    };
+    let mut targets = spatial_node_targets(tokens, view, view, false);
+    retain_path_nodes(tokens, &mut targets);
+    Some(SceneRowReference { literal, targets })
+}
+
+fn retain_path_nodes<'a>(
+    tokens: &'a [Token<'a>],
+    targets: &mut BTreeMap<String, Option<&'a Token<'a>>>,
+) {
+    targets.retain(|_, declaration| {
+        declaration.is_some_and(|id| {
+            tokens
+                .binary_search_by_key(&id.range.start, |token| token.range.start)
+                .ok()
+                .and_then(|index| tokens.get(index + 2))
+                .is_some_and(|kind| kind.text == "Path3D")
+        })
+    });
+}
+
+pub(super) fn path_target_values(
+    source: &Source<'_>,
+    tokens: &[Token<'_>],
+    cursor: usize,
+) -> Option<Vec<Value>> {
+    Some(
+        path_follower_reference(tokens, cursor)
+            .or_else(|| path_query_reference(tokens, cursor))?
+            .values(source, cursor, "3D path"),
+    )
+}
+
+pub(super) fn path_target_definition(
+    source: &Source<'_>,
+    tokens: &[Token<'_>],
+    cursor: usize,
+    uri: &str,
+) -> Option<Value> {
+    path_follower_reference(tokens, cursor)
+        .or_else(|| path_query_reference(tokens, cursor))?
+        .definition(source, uri)
+}
+
 fn spatial_skin_joint_reference<'a>(
     tokens: &'a [Token<'a>],
     cursor: usize,
@@ -4021,6 +4145,7 @@ pub(super) fn scene_string_options(
         "lightmap-mode" => xrack_parser::builtins::LIGHTMAP_MODES,
         "bake-role" => xrack_parser::builtins::SCENE_BAKE_ROLES,
         "scope" => xrack_parser::builtins::SECTION_PLANE_SCOPES,
+        "interpolation" => xrack_parser::builtins::PATH3D_INTERPOLATION,
         "fog-shape" => xrack_parser::builtins::FOG_VOLUME_SHAPES,
         "sprite-playback" => xrack_parser::builtins::PARTICLE_SPRITE_PLAYBACK,
         "particle-blend-mode" => xrack_parser::builtins::PARTICLE_BLEND_MODES,
@@ -4153,6 +4278,11 @@ pub(super) fn scene_string_options(
         )
     {
         true
+    } else if field.text == "interpolation" {
+        matches!(
+            role,
+            Role::Element { kind: "Path3D", .. } | Role::Component { base: "Path3D", .. }
+        )
     } else if field.text == "scope" {
         matches!(
             role,

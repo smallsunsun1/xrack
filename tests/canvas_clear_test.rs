@@ -2,24 +2,25 @@ use canvas_clear_ui::{
     CanvasAffineStrokeProbe, CanvasBlurredShadowBlendProbe, CanvasBuiltPathPrecisionProbe,
     CanvasClearProbe, CanvasClippedCompositeProbe, CanvasCompoundPathProbe, CanvasCoverageProbe,
     CanvasDashJoinProbe, CanvasDefaultFontProbe, CanvasDisplacedShadowProbe,
-    CanvasExportTypographyProbe, CanvasGeometricClipProbe, CanvasImageTransformProbe,
-    CanvasMinifiedPhaseProbe, CanvasMutableCommandInputsProbe, CanvasNarrowRectangleProbe,
-    CanvasOffscreenCurveStrokeProbe, CanvasOpenStrokeProbe, CanvasOverflowGradientProbe,
-    CanvasOversizedInkProbe, CanvasPaintBlendProbe, CanvasPathAuthoringProbe, CanvasPathDrawProbe,
-    CanvasPathEditProbe, CanvasPathRebaseProbe, CanvasPathStateProbe, CanvasPatternTransformProbe,
-    CanvasPenProbe, CanvasPorterDuffProbe, CanvasPrimitiveTransformProbe,
-    CanvasProjectedBlurredShadowProbe, CanvasProjectedBoxGradientProbe,
-    CanvasProjectedCurveStrokeProbe, CanvasProjectedDashProbe, CanvasProjectedGradientProbe,
-    CanvasProjectedPaintProbe, CanvasProjectedPathProbe, CanvasProjectedPolylineDashProbe,
-    CanvasProjectedPolylineProbe, CanvasProjectedPrimitiveBorderProbe, CanvasRasterizationProbe,
-    CanvasRectangleTransformProbe, CanvasShadowReadbackProbe, CanvasSharpShadowAuditProbe,
-    CanvasSharpShadowProbe, CanvasSharpShadowReference, CanvasShortFlatStrokeProbe,
-    CanvasSmoothAlphaProbe, CanvasSubnormalPaintProbe, CanvasSubnormalRetainedPathProbe,
-    CanvasSvgArcScaleProbe, CanvasSvgPathPrecisionProbe, CanvasTextDirectionProbe,
-    CanvasTextJoinProbe, CanvasTextRasterProbe, CanvasTextScaleProbe, CanvasTextTranslationProbe,
-    CanvasTiledTextProbe, CanvasTransformedArcProbe, CanvasTransformedPaintProbe,
-    CanvasVariableCoverageProbe, CanvasViewportCompactionProbe, CanvasWideCurveProbe,
-    CanvasWideStrokeProbe, CanvasZeroDashProbe,
+    CanvasExportTypographyProbe, CanvasGeometricClipProbe, CanvasGlyphClipProbe,
+    CanvasImageTransformProbe, CanvasMinifiedPhaseProbe, CanvasMutableCommandInputsProbe,
+    CanvasNarrowRectangleProbe, CanvasOffscreenCurveStrokeProbe, CanvasOpenStrokeProbe,
+    CanvasOverflowGradientProbe, CanvasOversizedInkProbe, CanvasPaintBlendProbe,
+    CanvasPathAuthoringProbe, CanvasPathDrawProbe, CanvasPathEditProbe, CanvasPathRebaseProbe,
+    CanvasPathStateProbe, CanvasPatternTransformProbe, CanvasPenProbe, CanvasPorterDuffProbe,
+    CanvasPrimitiveTransformProbe, CanvasProjectedBlurredShadowProbe,
+    CanvasProjectedBoxGradientProbe, CanvasProjectedCurveStrokeProbe, CanvasProjectedDashProbe,
+    CanvasProjectedGradientProbe, CanvasProjectedPaintProbe, CanvasProjectedPathProbe,
+    CanvasProjectedPolylineDashProbe, CanvasProjectedPolylineProbe,
+    CanvasProjectedPrimitiveBorderProbe, CanvasRasterizationProbe, CanvasRectangleTransformProbe,
+    CanvasShadowReadbackProbe, CanvasSharpShadowAuditProbe, CanvasSharpShadowProbe,
+    CanvasSharpShadowReference, CanvasShortFlatStrokeProbe, CanvasSmoothAlphaProbe,
+    CanvasSparseClipProbe, CanvasStrokedClipProbe, CanvasSubnormalPaintProbe,
+    CanvasSubnormalRetainedPathProbe, CanvasSvgArcScaleProbe, CanvasSvgPathPrecisionProbe,
+    CanvasTextDirectionProbe, CanvasTextJoinProbe, CanvasTextRasterProbe, CanvasTextScaleProbe,
+    CanvasTextTranslationProbe, CanvasTiledTextProbe, CanvasTransformedArcProbe,
+    CanvasTransformedPaintProbe, CanvasVariableCoverageProbe, CanvasViewportCompactionProbe,
+    CanvasWideCurveProbe, CanvasWideStrokeProbe, CanvasZeroDashProbe,
 };
 use xrack_interpreter::{Instance, load_mlir};
 use xrack_layout::Interaction;
@@ -27,14 +28,222 @@ use xrack_renderer_wgpu::{Renderer, Snapshot};
 use xrack_runtime::Node;
 
 #[test]
-fn canvas_convex_clips_intersect_geometry_before_antialiasing()
+fn canvas_glyphs_at_fractional_clips_match_their_outlines() -> Result<(), Box<dyn std::error::Error>>
+{
+    use std::rc::Rc;
+    use xrack_interpreter::HostValue;
+    use xrack_runtime::Length;
+
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    for scale in [1.0_f32, 1.25, 2.0] {
+        let mut render = |right: f64,
+                          outline: bool,
+                          tiled: bool,
+                          multi_glyph: bool,
+                          rect_clip: bool|
+         -> Result<Snapshot, Box<dyn std::error::Error>> {
+            let mut aot = CanvasGlyphClipProbe::new();
+            aot.set_right(Length(right));
+            aot.set_outline(outline);
+            aot.set_tiled(tiled);
+            aot.set_multi_glyph(multi_glyph);
+            aot.set_rect_clip(rect_clip);
+            {
+                let _scope = renderer.canvas_callback_scope(Rc::new(aot.render()));
+                aot.invoke_exercise();
+            }
+            let dynamic = program.create("CanvasGlyphClipProbe")?;
+            dynamic.set("right", HostValue::Length(Length(right)))?;
+            dynamic.set("outline", HostValue::Bool(outline))?;
+            dynamic.set("tiled", HostValue::Bool(tiled))?;
+            dynamic.set("multi-glyph", HostValue::Bool(multi_glyph))?;
+            dynamic.set("rect-clip", HostValue::Bool(rect_clip))?;
+            {
+                let _scope = renderer.canvas_callback_scope(dynamic.try_render()?);
+                dynamic.invoke("exercise", &[])?;
+            }
+            snapshot_canvas_raster(&mut renderer, &aot.render(), &dynamic, [80, 48], scale)
+        };
+        let whole = render(80.0, true, false, false, false)?;
+        let first = (0..whole.width)
+            .find(|&x| {
+                (0..whole.height).any(|y| whole.pixel(x, y).is_some_and(|pixel| pixel != [255; 4]))
+            })
+            .ok_or("missing Canvas glyph outline")?;
+        let mut saw_blank = false;
+        let mut saw_ink = false;
+        // Font selection can move the first covered pixel on each platform.
+        // Probe the partial pixels around the actual outline's left edge.
+        for offset in [-0.25, 0.125, 0.25, 0.375, 0.5, 0.75, 1.125] {
+            let edge = (f64::from(first) + offset) / f64::from(scale);
+            let expected = render(edge, true, false, false, false)?;
+            let blank = expected.rgba.chunks_exact(4).all(|pixel| pixel == [255; 4]);
+            saw_blank |= blank;
+            saw_ink |= !blank;
+            let label = format!("fractional glyph clip at {scale}x and {edge}px");
+            let actual = render(edge, false, false, false, false)?;
+            assert_canvas_pixels(&actual, &expected.rgba, &label);
+            let tiled = render(edge, false, true, false, false)?;
+            assert_canvas_pixels(&tiled, &expected.rgba, &label);
+        }
+        assert!(
+            saw_blank && saw_ink,
+            "expected both empty and partial glyph clips at {scale}x"
+        );
+        let reference = render(50.375, false, false, true, false)?;
+        for rect_clip in [false, true] {
+            for tiled in [false, true] {
+                let actual = render(50.375, false, tiled, true, rect_clip)?;
+                assert_canvas_pixels(
+                    &actual,
+                    &reference.rgba,
+                    &format!("glyph run at {scale}x with rect_clip={rect_clip}, tiled={tiled}"),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn canvas_clips_round_caps_dashes_and_joins_as_stroke_geometry()
 -> Result<(), Box<dyn std::error::Error>> {
-    const RECTANGLES: [[f64; 4]; 5] = [
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let dynamic = load_mlir(&compiled.mlir)?.create("CanvasStrokedClipProbe")?;
+    dynamic.invoke("exercise", &[])?;
+    let mut aot = CanvasStrokedClipProbe::new();
+    aot.invoke_exercise();
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    for scale in [1.0_f32, 1.25, 1.5, 2.0, 3.0] {
+        let frame =
+            snapshot_canvas_raster(&mut renderer, &aot.render(), &dynamic, [104, 42], scale)?;
+        let scale = f64::from(scale);
+        for y in 0..frame.height {
+            for x in 0..frame.width {
+                let pixel = [f64::from(x), f64::from(y)];
+                let mut area = 0.0;
+                for (center, clip) in [
+                    ([24.125, 8.0], [20.0, 4.25, 23.375, 11.75]),
+                    ([-0.625, 8.0], [0.375, 5.625, 1.625, 10.375]),
+                    ([23.5, 28.0], [20.0, 24.0, 22.375, 32.0]),
+                    ([88.0, 14.0], [88.375, 12.125, 90.375, 13.875]),
+                ] {
+                    area += clipped_disk_area(pixel, scale, center, clip);
+                }
+                area +=
+                    integrate_stroke_clip(pixel, scale, [48.375, 12.125, 50.375, 13.875], |_| {
+                        [48.0 * scale, 50.0 * scale]
+                    });
+                area +=
+                    integrate_stroke_clip(pixel, scale, [68.375, 12.125, 70.375, 13.875], |y| {
+                        [68.0 * scale, 68.0 * scale + (y - 12.0 * scale)]
+                    });
+                let expected = [34.0, 170.0, 85.0, 255.0]
+                    .map(|ink| (ink * area + 255.0 * (1.0 - area)).round() as u8);
+                let actual = frame.pixel(x, y).ok_or("missing clipped stroke pixel")?;
+                assert_pixel_close(actual, expected, &format!("stroke clip at {scale}x"), x, y);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn clipped_disk_area(pixel: [f64; 2], scale: f64, center: [f64; 2], clip: [f64; 4]) -> f64 {
+    let [cx, cy] = center.map(|coordinate| coordinate * scale);
+    let radius = 2.0 * scale;
+    integrate_stroke_clip(pixel, scale, clip, |y| {
+        let span = (radius * radius - (y - cy).powi(2)).max(0.0).sqrt();
+        [cx - span, cx + span]
+    })
+}
+
+fn integrate_stroke_clip(
+    [x, y]: [f64; 2],
+    scale: f64,
+    clip: [f64; 4],
+    span: impl Fn(f64) -> [f64; 2],
+) -> f64 {
+    let [left, top, right, bottom] = clip.map(|coordinate| coordinate * scale);
+    let left = left.max(x);
+    let right = right.min(x + 1.0);
+    let top = top.max(y);
+    let bottom = bottom.min(y + 1.0);
+    if left >= right || top >= bottom {
+        return 0.0;
+    }
+    let step = (bottom - top) / 128.0;
+    (0..128)
+        .map(|i| {
+            let [a, b] = span(top + (f64::from(i) + 0.5) * step);
+            (right.min(b) - left.max(a)).max(0.0) * step
+        })
+        .sum()
+}
+
+#[test]
+fn canvas_sparse_clipped_paths_preserve_coverage_across_mask_tiles()
+-> Result<(), Box<dyn std::error::Error>> {
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let dynamic = load_mlir(&compiled.mlir)?.create("CanvasSparseClipProbe")?;
+    dynamic.invoke("exercise", &[])?;
+    let mut aot = CanvasSparseClipProbe::new();
+    aot.invoke_exercise();
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    for scale in [1.0_f32, 1.25, 2.0] {
+        let frame =
+            snapshot_canvas_raster(&mut renderer, &aot.render(), &dynamic, [480, 220], scale)?;
+        let scale = f64::from(scale);
+        for y in 0..frame.height {
+            for x in 0..frame.width {
+                let [px, py] = [f64::from(x), f64::from(y)];
+                let area = |[l, t, r, b]: [f64; 4]| {
+                    let w = ((r * scale).min(px + 1.0) - (l * scale).max(px)).max(0.0);
+                    let h = ((b * scale).min(py + 1.0) - (t * scale).max(py)).max(0.0);
+                    w * h
+                };
+                let base = area([3.125, 190.125, 12.875, 205.375])
+                    + area([175.125, 1.25, 460.375, 5.875])
+                    - area([247.125, 2.75, 268.625, 4.375]);
+                let overlay = area([252.375, 1.625, 260.625, 6.75]) * (128.0 / 255.0);
+                let expected = [(34.0, 68.0), (170.0, 102.0), (85.0, 204.0), (255.0, 255.0)].map(
+                    |(ink, tint)| {
+                        let under = ink * base + 255.0 * (1.0 - base);
+                        (tint * overlay + under * (1.0 - overlay)).round() as u8
+                    },
+                );
+                let actual = frame.pixel(x, y).ok_or("missing sparse clip pixel")?;
+                assert_pixel_close(actual, expected, "sparse Canvas clip", x, y);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn canvas_clips_intersect_geometry_before_antialiasing() -> Result<(), Box<dyn std::error::Error>> {
+    const RECTANGLES: [[f64; 4]; 8] = [
         [20.25, 22.0, 20.5, 26.0],
         [20.25, 30.0, 20.5, 34.0],
         [62.375, 12.75, 64.625, 16.75],
         [55.375, 31.25, 59.625, 33.5],
         [55.375, 39.5, 59.625, 41.75],
+        [25.125, 5.75, 28.0, 6.375],
+        [5.25, 31.125, 5.375, 34.0],
+        [12.625, 31.125, 13.0, 34.0],
     ];
     let compiled =
         xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
@@ -62,7 +271,9 @@ fn canvas_convex_clips_intersect_geometry_before_antialiasing()
                     })
                     .sum::<f64>()
                     + clipped_trapezoid_pixel_area(px, py, scale)
-                    + clipped_triangle_pixel_area(px, py, scale);
+                    + clipped_triangle_pixel_area(px, py, scale)
+                    + bow_tie_pixel_area(px, py, scale)
+                    + clipped_circle_pixel_area(px, py, scale);
                 let expected = [34.0, 170.0, 85.0, 255.0]
                     .map(|ink| (ink * area + 255.0 * (1.0 - area)).round() as u8);
                 let pixel = frame.pixel(x, y).ok_or("missing Canvas pixel")?;
@@ -102,6 +313,51 @@ fn clipped_triangle_pixel_area(x: f64, y: f64, scale: f64) -> f64 {
 
 fn ramp_integral(end: f64, width: f64) -> f64 {
     (end.max(0.0).powi(2) - (end - width).max(0.0).powi(2)) * 0.5
+}
+
+fn bow_tie_pixel_area(x: f64, y: f64, scale: f64) -> f64 {
+    let top = y.max(6.0 * scale);
+    let bottom = (y + 1.0).min(14.0 * scale);
+    let crossing = 10.0 * scale;
+    // The two diagonal boundaries exchange sides at y = 10.
+    let integral = |lo, hi| {
+        ramp_integral(84.0 * scale - lo - x, 1.0)
+            - ramp_integral(84.0 * scale - hi - x, 1.0)
+            - ramp_integral(64.0 * scale + hi - x, 1.0)
+            + ramp_integral(64.0 * scale + lo - x, 1.0)
+    };
+    let above = if top < bottom.min(crossing) {
+        integral(top, bottom.min(crossing))
+    } else {
+        0.0
+    };
+    let below = if top.max(crossing) < bottom {
+        -integral(top.max(crossing), bottom)
+    } else {
+        0.0
+    };
+    above + below
+}
+
+fn clipped_circle_pixel_area(x: f64, y: f64, scale: f64) -> f64 {
+    let left = x.max(30.125 * scale);
+    let right = (x + 1.0).min(30.625 * scale);
+    let top = y.max(37.0 * scale);
+    let bottom = (y + 1.0).min(39.0 * scale);
+    if left >= right || top >= bottom {
+        return 0.0;
+    }
+    // Integrate the circle's right edge over the rows of the flat stroke.
+    // At most one device row is integrated, near the circle's widest point.
+    let radius = 8.0 * scale;
+    let step = (bottom - top) / 128.0;
+    (0..128)
+        .map(|i| {
+            let dy = top + (f64::from(i) + 0.5) * step - 38.0 * scale;
+            let edge = 22.375 * scale + (radius * radius - dy * dy).sqrt();
+            (right.min(edge) - left).max(0.0) * step
+        })
+        .sum()
 }
 
 #[test]

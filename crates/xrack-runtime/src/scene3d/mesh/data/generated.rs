@@ -103,6 +103,30 @@ impl Mesh3D {
         )
     }
 
+    pub(in crate::scene3d) fn prepare_path_guide(
+        vertices: Vec<MeshVertex>,
+        color: Color,
+    ) -> Option<Self> {
+        let [r, g, b] = linear_color(color);
+        let alpha = (color.0 & 0xff) as f32 / 255.0;
+        Self::prepare_parts(
+            None,
+            MeshTopology::Lines,
+            vec![("path", vertices)],
+            Vec::new(),
+            |name| MeshMaterial {
+                pbr: None,
+                base_color: [r, g, b, alpha],
+                alpha_mode: if alpha < 1.0 {
+                    MeshAlphaMode::Blend
+                } else {
+                    MeshAlphaMode::Opaque
+                },
+                ..surface_material(name)
+            },
+        )
+    }
+
     pub(in crate::scene3d::mesh) fn prepare_axis_grid(parts: PrimitiveParts) -> Option<Self> {
         Self::prepare_parts(None, MeshTopology::Lines, parts, Vec::new(), |name| {
             let mut material = MeshMaterial {

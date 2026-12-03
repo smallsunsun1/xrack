@@ -6135,6 +6135,20 @@ impl<'a> Generator<'a> {
                         };
                         quote!((#objects).#method(&(#from), &(#to), #value).unwrap_or(#fallback))
                     }
+                    (PathLength3D, [model, path]) => {
+                        quote!((#model).path_length(&(#path)))
+                    }
+                    (
+                        kind @ (PathPosition3D | PathTangent3D),
+                        [model, path, progress, fallback],
+                    ) => {
+                        let method = if kind == PathPosition3D {
+                            quote!(path_position)
+                        } else {
+                            quote!(path_tangent)
+                        };
+                        quote!((#model).#method(&(#path), #progress).unwrap_or(#fallback))
+                    }
                     (SceneInstance3D, [model, row, node, instance]) => {
                         let objects = query_model(model, false)?;
                         quote!((#objects).instance([#row, #node, #instance]))
@@ -12323,6 +12337,13 @@ impl<'a> Generator<'a> {
                         project_particle_affectors(&value, self.scene_record_fields(&ty));
                     quote!(::xrack_runtime::Value::SceneParticleAffectors(#affectors))
                 }
+                (Ok(ItemKind::Path3D), "path-points") => quote!(
+                    ::xrack_runtime::Value::ScenePathPoints(
+                        ::xrack_runtime::scene3d::ScenePathPoints::from_model(
+                            &(#value), |row| ::core::option::Option::Some(row.position),
+                        ),
+                    )
+                ),
                 (Ok(ItemKind::SceneView3D), "section-planes") => {
                     let ty = operand_type(binding).ok_or("missing section plane list type")?;
                     let color = if self

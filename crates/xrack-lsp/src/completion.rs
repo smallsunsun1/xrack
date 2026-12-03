@@ -1602,6 +1602,9 @@ pub(crate) fn complete_with_imports(
     if let Some(nodes) = imports::model_blend_node_values(&source, &tokens, cursor) {
         return nodes;
     }
+    if let Some(paths) = imports::path_target_values(&source, &tokens, cursor) {
+        return paths;
+    }
     if let Some(nodes) = imports::look_at_node_values(&source, &tokens, cursor) {
         return nodes;
     }

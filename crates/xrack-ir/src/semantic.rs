@@ -10900,6 +10900,23 @@ fn element<'a>(
                     }));
                     continue;
                 }
+                if kind == "Path3D" && b.name == "path-points" {
+                    let value = expression(&b.value, scope, owner)?;
+                    validate_scene_records(
+                        &value,
+                        scope,
+                        "3D path points",
+                        builtins::PATH3D_WAYPOINT_FIELDS,
+                        &[],
+                    )?;
+                    lowered.push(LoweredMember::Binding(ir::Binding {
+                        initial: b.initial,
+                        name: b.name.clone(),
+                        value,
+                        span: b.span,
+                    }));
+                    continue;
+                }
                 if kind == "SceneView3D"
                     && matches!(
                         b.name.as_str(),

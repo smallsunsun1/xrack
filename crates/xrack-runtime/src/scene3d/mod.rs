@@ -20,6 +20,9 @@ pub mod material_shader;
 pub(crate) mod mesh;
 mod object;
 pub(crate) mod particles;
+mod path;
+#[doc(hidden)]
+pub use path::ScenePathPoints;
 pub(super) mod physics;
 pub(crate) use physics::PhysicsTransitionRoute;
 pub(crate) mod pick;

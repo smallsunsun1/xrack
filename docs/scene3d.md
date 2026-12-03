@@ -98,6 +98,7 @@ export component BoxDemo inherits Window {
 | 在两个装载实例中独立裁切模型、挂载分支和 Item2D | [scoped_sections.xr](../examples/puzzle3d/scoped_sections.xr) | `play_scoped_sections` |
 | 检查局部切面、封口与阴影深度 | [section_shadows.xr](../examples/puzzle3d/section_shadows.xr) | `play_section_shadows` |
 | 独立裁切精灵、拖尾和模型粒子 | [particle_sections.xr](../examples/puzzle3d/particle_sections.xr) | `play_particle_sections` |
+| 沿直线或样条路径移动和转向，支持闭合循环及调试辅助线 | [path_followers.xr](../examples/puzzle3d/path_followers.xr) | `play_path_followers` |
 | 给反射探针独立启用剖切与封口 | [section_reflections.xr](../examples/puzzle3d/section_reflections.xr) | `play_section_reflections` |
 | 在具名副相机画面中操作 Item2D 与交互贴图 | [capture_input.xr](../examples/puzzle3d/capture_input.xr) | VS Code 预览 |
 | 筛选前景模型后点击 Item2D 与交互贴图 | [filtered_viewport_input.xr](../examples/puzzle3d/filtered_viewport_input.xr) | VS Code 预览 |

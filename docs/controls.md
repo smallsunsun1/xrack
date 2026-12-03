@@ -1704,6 +1704,36 @@ Node3D {
 
 主视口和具名捕获的阴影深度也使用当前剖切平面。可投影模型的封口继承投影设置。移动切面会更新受影响的阴影图，修改封口的 RGB 可以复用原有深度。试试点击示例中的 **Open left** 和 **Move cut**，观察右侧实例的阴影。 [剖切阴影示例](../examples/puzzle3d/section_shadows.xr)
 
+### Path3D 和 PathFollower3D
+
+`Path3D` 是可变换的 3D 路径节点。`path-points` 绑定记录模型，每行提供 `position: point3d`，坐标相对于路径节点。`interpolation: "linear"` 沿直线段采样，`"catmull-rom"` 用经过各途经点的平滑曲线。`closed` 默认为 `false`。打开 `debug-view` 可用 `color` 指定辅助线颜色。
+
+`PathFollower3D` 使用 `path` 指向同一个声明式场景内的路径 ID。短名优先匹配同级节点，也可以写 `"group/rail"` 这样的场景内路径。`progress` 从 `0` 到 `1` 表示按距离走完整条路径，路径的旋转、缩放和父级变换参与采样。开放路径将进度限制在端点，闭合路径循环。跟随器的 `position` 是可选偏移量，使用其父节点坐标空间的方向和缩放。`orient-to-path: true` 让局部 −Z 轴沿切线前进，`path-up` 默认为世界 +Y。跟随器子节点继承计算后的位姿。目标缺失、路径退化或存在依赖环时使用跟随器声明的位置和朝向。
+
+```xr
+struct Waypoint { position: point3d }
+
+export component RouteDemo inherits SceneView3D {
+    rail := Path3D {
+        path-points: [
+            Waypoint { position: Point3D.new(-2, 0, 0) },
+            Waypoint { position: Point3D.new(0, 1, 0) },
+            Waypoint { position: Point3D.new(2, 0, 0) },
+        ];
+        interpolation: "catmull-rom";
+        debug-view: true;
+    }
+    cart := PathFollower3D {
+        path: "rail"; progress: 0.4; orient-to-path: true;
+        Model3D { mesh: "primitive:box"; }
+    }
+}
+```
+
+`Scene3D.path-length(model, path)` 返回轨迹在世界坐标中的长度。`Scene3D.path-position(model, path, progress, fallback)` 和 `Scene3D.path-tangent(model, path, progress, fallback)` 用与跟随器一致的按距离采样，返回世界坐标和单位切线。`model` 可以取 `view.prepared-model()`，`path` 使用场景内的完整 ID 或 `Scene3D.node-reference` 返回的稳定引用。找不到可用的轨迹时，长度为 `0`，位置和方向使用各自的 `fallback`。关闭辅助线依然可以查询路径。样条长度由离散采样近似。
+
+[路径示例](../examples/puzzle3d/path_followers.xr) 用长度控制每秒移动的世界距离，并显示前方采样点的世界坐标。
+
 #### 查询 glTF 节点
 
 `Scene3D.mesh-node(asset, selector)` 可以读取 glTF 节点。第一个参数可以是 `MeshLoader3D.asset`，也可以是 `@mesh-url` 返回的内嵌资产键。选择器支持唯一名称、完整路径、整数原始节点索引和 `"#2"` 这样的数字选择器。例如门叶名称是 `Door/Leaf` 时，路径可写成 `"/Workshop/Door~1Leaf/Pivot"`。路径段里的 `/` 和 `~` 分别写作 `~1` 和 `~0`，匿名节点使用 `#索引`。重名或找不到时，结果的 `valid` 为 false。

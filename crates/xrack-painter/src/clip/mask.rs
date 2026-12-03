@@ -144,7 +144,7 @@ impl ConvexClip {
 /// pixels, and the box around them all.
 #[derive(Debug)]
 pub(crate) struct MaskOutline {
-    children: Vec<(FillRule, Vec<Vec<[f32; 2]>>)>,
+    pub(super) children: Vec<(FillRule, Vec<Vec<[f32; 2]>>)>,
     bounds: [f32; 4],
 }
 
@@ -163,6 +163,16 @@ impl Default for MaskOutline {
 }
 
 impl MaskOutline {
+    pub(super) fn bounds(&self) -> Bounds {
+        let [minx, miny, maxx, maxy] = self.bounds;
+        Bounds {
+            minx,
+            miny,
+            maxx,
+            maxy,
+        }
+    }
+
     /// Adds a child: the contours of one path, filled by its own rule.
     pub(crate) fn child(&mut self, rule: FillRule, contours: impl Iterator<Item = Vec<[f32; 2]>>) {
         let contours: Vec<Vec<[f32; 2]>> = contours.filter(|contour| contour.len() > 2).collect();
@@ -253,6 +263,40 @@ fn subpixel(v: f32) -> i32 {
 }
 
 impl MaskKey {
+    /// Decode the geometry of this clip alone. Parent masks are retained
+    /// separately in the clip stack and each participates in the intersection.
+    pub(super) fn device_outline(&self, origin: [i32; 2]) -> Option<MaskOutline> {
+        let mut words = self.outline.as_slice();
+        let mut outline = MaskOutline::default();
+        while let [rule, count, rest @ ..] = words {
+            words = rest;
+            let rule = if *rule == 0 {
+                FillRule::NonZero
+            } else {
+                FillRule::EvenOdd
+            };
+            let mut contours = Vec::new();
+            for _ in 0..*count {
+                let (count, rest) = words.split_first()?;
+                let (coordinates, rest) =
+                    rest.split_at_checked(usize::try_from(*count).ok()? * 2)?;
+                words = rest;
+                contours.push(
+                    coordinates
+                        .chunks_exact(2)
+                        .map(|point| {
+                            std::array::from_fn(|axis| {
+                                origin[axis] as f32 + point[axis] as f32 / SUBPIXELS
+                            })
+                        })
+                        .collect(),
+                );
+            }
+            outline.child(rule, contours.into_iter());
+        }
+        words.is_empty().then_some(outline)
+    }
+
     /// Recover the one contour of a convex mask. The key is already
     /// quantized on the same subpixel grid as its rasterization.
     pub(crate) fn convex_clip(&self, origin: [i32; 2]) -> Option<ConvexClip> {

@@ -88,6 +88,31 @@ export component CanvasGeometricClipProbe inherits Window {
         drawing.draw(Canvas2D.clipped-path(
             Canvas2D.stroke-path("M20.625 8 H20.875", ink, 1px), triangle, false));
 
+        let concave = "M0 0 H28 V6.375 H20.375 V28 H0 Z";
+        let beyond = Canvas2D.path("M20.625 6.625 H20.875 V10 H20.625 Z", ink, #00000000, 0px);
+        drawing.draw(Canvas2D.clipped-path(beyond, concave, false));
+        drawing.draw(Canvas2D.clipped-path(
+            Canvas2D.stroke-path("M20.625 16 H20.875", ink, 4px), concave, false));
+        let corner = Canvas2D.path("M25.125 5.75 H29.5 V7.125 H25.125 Z", ink, #00000000, 0px);
+        drawing.draw(Canvas2D.clipped-path(corner, concave, false));
+
+        drawing.save();
+        drawing.clip-path("M3.25 23.25 H14.75 V42.75 H3.25 Z"
+            + " M5.375 27.125 H12.625 V38.875 H5.375 Z", true);
+        drawing.draw(Canvas2D.clipped-path(
+            Canvas2D.stroke-path("M5.25 32 H13", ink, 4px),
+            "M0 31.125 H15 V34 H0 Z", false));
+        drawing.restore();
+        drawing.draw(Canvas2D.clipped-path(
+            Canvas2D.path("M68 5 H79 V15 H68 Z", ink, #00000000, 0px),
+            "M70 6 L78 14 H70 L78 6 Z", true));
+        let circle = Canvas2D.outline(Canvas2D.ellipse(14.375px, 30px, 16px, 16px, ink));
+        drawing.draw(Canvas2D.clipped-path(
+            Canvas2D.stroke-path("M30.125 38 H30.625", ink, 2px), circle, false));
+        drawing.draw(Canvas2D.clipped-path(
+            Canvas2D.path("M30.625 40 H30.875 V42 H30.625 Z", ink, #00000000, 0px),
+            circle, false));
+
         drawing.save();
         drawing.clip-path(triangle, false);
         let across = Canvas2D.path("M15.5 10.25 H18.5 V13.25 H15.5 Z", ink, #00000000, 0px);
@@ -112,6 +137,92 @@ export component CanvasGeometricClipProbe inherits Window {
         let hole = Canvas2D.even-odd(Canvas2D.path("M49.25 31.25 H63.75 V41.75 H49.25 Z"
             + " M51.75 33.5 H61.25 V39.5 H51.75 Z", ink, #00000000, 0px));
         drawing.draw(Canvas2D.clipped-path(hole, "M55.375 31 H59.625 V44 H55.375 Z", false));
+    }
+}
+
+export component CanvasSparseClipProbe inherits Window {
+    width: 480px; height: 220px; background: #ffffff;
+    drawing := Canvas { canvas-width: 480px; canvas-height: 220px; }
+
+    callback exercise() => {
+        let clip = "M0 0 H470 V6.375 H20.375 V210 H0 Z";
+        let ink = #22aa55;
+        let source = Canvas2D.even-odd(Canvas2D.path("M20.625 7 H20.875 V11 H20.625 Z"
+            + " M3.125 190.125 H12.875 V205.375 H3.125 Z"
+            + " M175.125 1.25 H460.375 V5.875 H175.125 Z"
+            + " M247.125 2.75 H268.625 V4.375 H247.125 Z", ink, #00000000, 0px));
+        drawing.draw(Canvas2D.clipped-path(source, clip, false));
+        drawing.draw(Canvas2D.rectangle(252.375px, 1.625px, 8.25px, 5.125px, #4466cc80));
+    }
+}
+
+export component CanvasStrokedClipProbe inherits Window {
+    width: 104px; height: 42px; background: #ffffff;
+    drawing := Canvas { canvas-width: 104px; canvas-height: 42px; }
+
+    callback exercise() => {
+        let ink = #22aa55;
+        let round = Canvas2D.stroke-style(Canvas2D.stroke-path("M22.625 18 H26", ink, 4px),
+            CanvasLineCap::Round, CanvasLineJoin::Miter, 10.0);
+        drawing.draw(Canvas2D.clipped-path(round, "M0 14 H20.375 V22 H0 Z", false));
+        let doubled = Canvas2D.stroke-style(Canvas2D.stroke-path("M24.125 8 H31 M31 8 H24.125", ink, 4px),
+            CanvasLineCap::Round, CanvasLineJoin::Miter, 10.0);
+        drawing.draw(Canvas2D.clipped-path(doubled, "M20 4.25 H23.375 V11.75 H20 Z", false));
+        let outside = Canvas2D.stroke-style(Canvas2D.stroke-path("M-1.625 8 H-0.625", ink, 4px),
+            CanvasLineCap::Round, CanvasLineJoin::Miter, 10.0);
+        drawing.draw(Canvas2D.clipped-path(outside, "M0.375 5.625 H1.625 V10.375 H0.375 Z", false));
+
+        let dotted = Canvas2D.stroke-style(Canvas2D.stroke-path("M23.5 28 H36", ink, 4px),
+            CanvasLineCap::Round, CanvasLineJoin::Miter, 10.0);
+        drawing.draw(Canvas2D.clipped-path(
+            Canvas2D.dashed-lengths(dotted, [Canvas2D.dash(0px), Canvas2D.dash(20px)], 0px),
+            "M20 24 H22.375 V32 H20 Z", false));
+
+        let miter = Canvas2D.stroke-style(Canvas2D.stroke-path("M42 14 H48 V22", ink, 4px),
+            CanvasLineCap::Butt, CanvasLineJoin::Miter, 10.0);
+        drawing.draw(Canvas2D.clipped-path(miter, "M48.375 12.125 H50.375 V13.875 H48.375 Z", false));
+        let bevel = Canvas2D.stroke-style(Canvas2D.stroke-path("M62 14 H68 V22", ink, 4px),
+            CanvasLineCap::Butt, CanvasLineJoin::Bevel, 10.0);
+        drawing.draw(Canvas2D.clipped-path(bevel, "M68.375 12.125 H70.375 V13.875 H68.375 Z", false));
+        let corner = Canvas2D.stroke-style(Canvas2D.stroke-path("M82 14 H88 V22", ink, 4px),
+            CanvasLineCap::Butt, CanvasLineJoin::Round, 10.0);
+        drawing.draw(Canvas2D.clipped-path(corner, "M88.375 12.125 H90.375 V13.875 H88.375 Z", false));
+    }
+}
+
+export component CanvasGlyphClipProbe inherits Window {
+    width: 80px; height: 48px; background: #ffffff;
+    in property <bool> outline;
+    in property <bool> tiled;
+    in property <length> right;
+    in property <bool> multi-glyph;
+    in property <bool> rect-clip;
+    drawing := Canvas {
+        canvas-width: 80px; canvas-height: 48px;
+        tile-size <- root.tiled ? 16px : 0px;
+    }
+
+    callback exercise() => {
+        drawing.set-font(Font { family: "sans-serif",
+            size: root.multi-glyph ? 23px : 32px, weight: 400, italic: false });
+        drawing.set-text-baseline(CanvasTextBaseline::Alphabetic);
+        drawing.set-fill-style(#22aa55);
+        drawing.save();
+        if root.rect-clip {
+            drawing.clip-rect(0px, 0px, root.right, 48px);
+        } else {
+            drawing.clip-path(Canvas2D.rect-path(0px, 0px, root.right, 48px), false);
+        }
+        if root.outline {
+            drawing.begin-path();
+            drawing.text("I", 20.375px, 35px);
+            drawing.fill();
+        } else if root.multi-glyph {
+            drawing.fill-text("MMMMW", 11.375px, 35px);
+        } else {
+            drawing.fill-text("I", 20.375px, 35px);
+        }
+        drawing.restore();
     }
 }
 

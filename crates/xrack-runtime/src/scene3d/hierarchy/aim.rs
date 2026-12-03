@@ -1,10 +1,11 @@
-//! Resolve look-at dependencies before publishing world transforms.
+//! Resolve spatial constraints before publishing world transforms.
 
 use std::collections::HashMap;
 
 use nalgebra::{UnitQuaternion, Vector3};
 
 use super::{Parent, Pose, SceneNode, SceneSocket, WorldPose};
+use crate::scene3d::path::PreparedPath;
 use crate::{Point3D, Vector3D, scene3d::rotation::look_at_basis};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -33,42 +34,51 @@ impl NodeAim {
         if (target - anchor).amax() <= tolerance {
             return None;
         }
-        let transform = world.transform;
-        let local_up = transform.linear.column(1);
-        let up = |[x, y, z]: [f32; 3]| Vector3D::new(x.into(), y.into(), z.into());
-        let point = |[x, y, z]: [f32; 3]| Point3D::new(x.into(), y.into(), z.into());
-        let original_up = up(local_up.into());
-        let basis = look_at_basis(
-            Point3D::default(),
-            point((-transform.linear.column(2)).into()),
-            original_up,
-            Some(transform.linear.column(0).into_owned().cast::<f64>()),
-        )?;
-        let target_basis = look_at_basis(
-            point(anchor.into()),
-            point(target.into()),
-            self.up
-                .filter(|up| *up != Vector3D::default())
-                .unwrap_or(original_up),
-            Some(basis * Vector3::x()),
-        )?;
-        // Apply a rigid delta in world space. Even a sheared or mirrored
-        // parent keeps its inherited distances, and mesh -Z follows the aim.
-        let delta = (target_basis * basis.inverse()).cast::<f32>();
-        let transform = super::SceneTransform {
-            linear: delta * transform.linear,
-            origin: anchor + delta * (transform.origin - anchor),
-            inverse: transform.inverse * delta.inverse(),
-            reflected: transform.reflected,
-        }
-        .checked()?;
-        Some(WorldPose {
-            transform,
-            rotation: Some(UnitQuaternion::from_rotation_matrix(&target_basis.cast())),
-            aimed: true,
-            ..world
-        })
+        orient_pose(world, anchor, target - anchor, self.up)
     }
+}
+
+fn orient_pose(
+    world: WorldPose,
+    anchor: Vector3<f32>,
+    direction: Vector3<f32>,
+    up_override: Option<Vector3D>,
+) -> Option<WorldPose> {
+    let transform = world.transform;
+    let local_up = transform.linear.column(1);
+    let up = |[x, y, z]: [f32; 3]| Vector3D::new(x.into(), y.into(), z.into());
+    let point = |[x, y, z]: [f32; 3]| Point3D::new(x.into(), y.into(), z.into());
+    let original_up = up(local_up.into());
+    let basis = look_at_basis(
+        Point3D::default(),
+        point((-transform.linear.column(2)).into()),
+        original_up,
+        Some(transform.linear.column(0).into_owned().cast::<f64>()),
+    )?;
+    let target_basis = look_at_basis(
+        Point3D::default(),
+        point(direction.into()),
+        up_override
+            .filter(|up| *up != Vector3D::default())
+            .unwrap_or(original_up),
+        Some(basis * Vector3::x()),
+    )?;
+    // Apply a rigid delta in world space. Even a sheared or mirrored
+    // parent keeps its inherited distances, and mesh -Z follows the aim.
+    let delta = (target_basis * basis.inverse()).cast::<f32>();
+    let transform = super::SceneTransform {
+        linear: delta * transform.linear,
+        origin: anchor + delta * (transform.origin - anchor),
+        inverse: transform.inverse * delta.inverse(),
+        reflected: transform.reflected,
+    }
+    .checked()?;
+    Some(WorldPose {
+        transform,
+        rotation: Some(UnitQuaternion::from_rotation_matrix(&target_basis.cast())),
+        aimed: true,
+        ..world
+    })
 }
 
 pub(super) fn resolve(
@@ -77,58 +87,92 @@ pub(super) fn resolve(
     sockets: &HashMap<usize, Option<SceneSocket>>,
     ids: &HashMap<&str, Option<usize>>,
     poses: &mut [Pose],
-) {
+) -> HashMap<usize, Option<PreparedPath>> {
     let parent_index = |index: usize| match parents[index] {
         Parent::Node(parent) if !nodes[index].world_locked => Some(parent),
         _ => None,
+    };
+    let reference = |row, name: &str| {
+        let target = ids.get(name).copied().flatten()?;
+        (target != row && matches!(poses[target], Pose::Ready(world) if world.visible))
+            .then_some(target)
     };
     let mut targets: Vec<_> = nodes
         .iter()
         .enumerate()
         .map(|(index, node)| {
-            let aim = node.aim.as_ref().filter(|_| !node.world_locked)?;
-            let target = ids.get(aim.target.as_str()).copied().flatten()?;
-            (target != index
-                && matches!(poses[index], Pose::Ready(_))
-                && matches!(poses[target], Pose::Ready(world) if world.visible))
-            .then_some(target)
+            if node.world_locked || !matches!(poses[index], Pose::Ready(_)) {
+                return [None, None];
+            }
+            let follow = node.follow.as_ref().and_then(|follow| {
+                // Unqualified IDs first address siblings, including repeated or loaded parts.
+                let scoped = node
+                    .id
+                    .rsplit_once('/')
+                    .filter(|_| !follow.target.contains('/'))
+                    .map(|(scope, _)| format!("{scope}/{}", follow.target));
+                let target = match scoped.as_deref().filter(|name| ids.contains_key(name)) {
+                    Some(name) => reference(index, name),
+                    None => reference(index, &follow.target),
+                }?;
+                nodes[target].path.as_ref().map(|_| target)
+            });
+            let aim = node
+                .aim
+                .as_ref()
+                .and_then(|aim| reference(index, &aim.target));
+            [follow, aim]
         })
         .collect();
-    if targets.iter().all(Option::is_none) {
-        return;
+    if targets.iter().flatten().all(Option::is_none) {
+        return HashMap::new();
     }
 
-    // A row's anchor depends on its parent's full pose and its socket, but
-    // not on its own aim. Two independent rows can therefore face each other.
+    // Following depends on the target's full pose. Aiming only needs its
+    // anchor, so independent aim constraints may still face one another.
     let mut dependencies: Vec<_> = targets
         .iter()
         .enumerate()
-        .map(|(index, target)| {
+        .map(|(index, &[follow, aim])| {
             if !matches!(poses[index], Pose::Ready(_)) {
-                return [None; 2];
+                return [None; 3];
             }
-            [parent_index(index), target.and_then(parent_index)]
+            let aim_dependency = aim.and_then(|target| {
+                if targets[target][0].is_some() {
+                    Some(target)
+                } else {
+                    parent_index(target)
+                }
+            });
+            [parent_index(index), follow, aim_dependency]
         })
         .collect();
     let (mut order, has_cycle) = dependency_order(&dependencies);
     if has_cycle {
         let components = strongly_connected(&dependencies, &order);
         for (index, edges) in dependencies.iter_mut().enumerate() {
-            if edges[1].is_some_and(|dependency| components[index] == components[dependency]) {
-                edges[1] = None;
-                targets[index] = None;
+            for (edge, target) in edges[1..].iter_mut().zip(&mut targets[index]) {
+                if edge.is_some_and(|dependency| components[index] == components[dependency]) {
+                    *edge = None;
+                    *target = None;
+                }
             }
         }
         order = dependency_order(&dependencies).0;
     }
 
+    let mut paths: HashMap<usize, Option<PreparedPath>> = HashMap::new();
+    let mut followed = vec![None; nodes.len()];
     let mut changed = vec![false; nodes.len()];
     for index in order {
         let Pose::Ready(previous) = poses[index] else {
             continue;
         };
-        let target = targets[index];
-        if target.is_none() && !parent_index(index).is_some_and(|parent| changed[parent]) {
+        let [follow_target, aim_target] = targets[index];
+        if follow_target.is_none()
+            && aim_target.is_none()
+            && !parent_index(index).is_some_and(|parent| changed[parent])
+        {
             continue;
         }
         let node = &nodes[index];
@@ -140,6 +184,9 @@ pub(super) fn resolve(
             world.with_socket(sockets.get(&row))
         };
         let anchor = |row: usize| {
+            if let Some(position) = followed[row] {
+                return Some(position);
+            }
             let node = &nodes[row];
             if node.world_locked || parent_index(row).is_none() {
                 return Some(node.position);
@@ -147,26 +194,63 @@ pub(super) fn resolve(
             let parent = inherited(row)?.transform;
             Some(parent.linear * node.position + parent.origin)
         };
-        let track = previous.rotation.is_some();
+        let parent = inherited(index);
         let world = if parent_index(index).is_none() {
             Some(previous)
         } else {
-            inherited(index).and_then(|parent| parent.child(node, track))
+            parent.and_then(|parent| parent.child(node, previous.rotation.is_some()))
         };
-        poses[index] = world.map_or(Pose::Unavailable, |world| {
-            let aimed = node
-                .aim
-                .as_ref()
-                .zip(anchor(index))
-                .zip(target.and_then(anchor))
-                .and_then(|((aim, anchor), target)| aim.pose(world, anchor, target));
-            Pose::Ready(aimed.unwrap_or(world))
+        let aim_position = aim_target.and_then(anchor);
+        let mut followed_anchor = None;
+        poses[index] = world.map_or(Pose::Unavailable, |mut world| {
+            let mut pivot = anchor(index);
+            if let (Some(target), Some(follow), Some(old_anchor)) =
+                (follow_target, &node.follow, pivot)
+            {
+                let path = paths.entry(target).or_insert_with(|| {
+                    let Pose::Ready(world) = poses[target] else {
+                        return None;
+                    };
+                    nodes[target].path.as_ref()?.prepare(world.transform)
+                });
+                if let Some((point, tangent)) =
+                    path.as_ref().and_then(|path| path.sample(follow.progress))
+                {
+                    let offset = parent.map_or(follow.offset, |parent| {
+                        parent.transform.linear * follow.offset
+                    });
+                    let position = point + offset;
+                    let transform = super::SceneTransform {
+                        origin: world.transform.origin + (position - old_anchor),
+                        ..world.transform
+                    };
+                    if let Some(transform) = transform.checked() {
+                        world.transform = transform;
+                        pivot = Some(position);
+                        followed_anchor = pivot;
+                        if follow.orient
+                            && let Some(tangent) = tangent
+                            && let Some(oriented) = orient_pose(world, position, tangent, follow.up)
+                        {
+                            world = oriented;
+                        }
+                    }
+                }
+            }
+            if let (Some(aim), Some(pivot), Some(target)) = (&node.aim, pivot, aim_position)
+                && let Some(aimed) = aim.pose(world, pivot, target)
+            {
+                world = aimed;
+            }
+            Pose::Ready(world)
         });
+        followed[index] = followed_anchor;
         changed[index] = true;
     }
+    paths
 }
 
-fn dependency_order(dependencies: &[[Option<usize>; 2]]) -> (Vec<usize>, bool) {
+fn dependency_order<const N: usize>(dependencies: &[[Option<usize>; N]]) -> (Vec<usize>, bool) {
     #[derive(Clone, Copy, PartialEq)]
     enum Visit {
         New,
@@ -207,10 +291,13 @@ fn dependency_order(dependencies: &[[Option<usize>; 2]]) -> (Vec<usize>, bool) {
 }
 
 // The second pass of Kosaraju's algorithm walks reverse edges in decreasing finish order.
-fn strongly_connected(dependencies: &[[Option<usize>; 2]], order: &[usize]) -> Vec<usize> {
+fn strongly_connected<const N: usize>(
+    dependencies: &[[Option<usize>; N]],
+    order: &[usize],
+) -> Vec<usize> {
     let size = dependencies.len();
     let mut incoming = vec![None; size];
-    let mut edges = Vec::with_capacity(2 * size);
+    let mut edges = Vec::with_capacity(N * size);
     for (node, dependencies) in dependencies.iter().enumerate() {
         for &dependency in dependencies.iter().flatten() {
             edges.push((node, incoming[dependency].replace(edges.len())));
@@ -242,6 +329,68 @@ fn strongly_connected(dependencies: &[[Option<usize>; 2]], order: &[usize]) -> V
 #[cfg(test)]
 mod tests {
     use super::{dependency_order, strongly_connected};
+
+    #[test]
+    fn mounted_root_follower_transforms_its_offset_as_a_vector() -> Result<(), &'static str> {
+        use std::sync::Arc;
+
+        use super::super::{
+            SceneMeshCache, SceneNodeDefinition, SceneTransform, prepare_spatial_nodes,
+        };
+        use crate::{
+            Point3D, VecModel,
+            scene3d::path::{PathFollower, ScenePath, ScenePathPoints},
+        };
+
+        let mut rail = SceneNodeDefinition {
+            id: "rail".into(),
+            scale: [1.0; 3],
+            visible: true,
+            ..Default::default()
+        }
+        .prepare(|_| None, true)
+        .ok_or("invalid node")?;
+        let points = VecModel::from(vec![Point3D::default(), Point3D::new(1.0, 0.0, 0.0)]);
+        rail.path = Some(Box::new(ScenePath {
+            points: ScenePathPoints::from_model(&points, Some),
+            closed: false,
+            smooth: false,
+        }));
+        let mut cart = SceneNodeDefinition {
+            id: "cart".into(),
+            position: [0.25, 1.0, 0.0],
+            scale: [1.0; 3],
+            visible: true,
+            ..Default::default()
+        }
+        .prepare(|_| None, true)
+        .ok_or("invalid node")?;
+        cart.follow = Some(Box::new(PathFollower {
+            target: "rail".into(),
+            progress: 0.5,
+            offset: cart.position,
+            orient: false,
+            up: None,
+        }));
+        let scene = prepare_spatial_nodes(vec![rail, cart], None);
+        let (transform, rotation) =
+            SceneTransform::local([-1.5, 0.0, 0.0], [2.0, 1.0, 1.0], [0.0; 3], [0.0; 3])
+                .ok_or("invalid transform")?;
+        let placed = scene
+            .place_loaded_scene(
+                ("first", &Arc::from("first")),
+                transform,
+                rotation,
+                &mut SceneMeshCache::default(),
+                None,
+            )
+            .ok_or("invalid mounted scene")?;
+        assert_eq!(
+            placed.map_position("cart", "", Point3D::default()),
+            Some(Point3D::new(0.0, 1.0, 0.0)),
+        );
+        Ok(())
+    }
 
     #[test]
     fn cycle_members_exclude_nodes_that_only_depend_on_the_cycle() {

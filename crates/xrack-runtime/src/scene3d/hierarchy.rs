@@ -73,7 +73,7 @@ pub(crate) struct SceneTransform {
 pub(super) const MAX_AUTHORED_POSITION: f32 = 200.0;
 
 impl SceneTransform {
-    fn identity() -> Self {
+    pub(super) fn identity() -> Self {
         Self {
             linear: Matrix3::identity(),
             origin: Vector3::zeros(),
@@ -496,6 +496,8 @@ pub struct SceneNode {
     position: Vector3<f32>,
     rotation: Rotation3<f32>,
     aim: Option<Box<aim::NodeAim>>,
+    pub(super) path: Option<Box<super::path::ScenePath>>,
+    pub(super) follow: Option<Box<super::path::PathFollower>>,
     authored_skin: Option<AuthoredSkin>,
     physics: Option<Arc<BodyAttachment>>,
     world_locked: bool,
@@ -749,6 +751,8 @@ impl SceneNodeDefinition<'_> {
             position: Vector3::from(narrow(self.position)),
             rotation,
             aim: aim::NodeAim::new(self.aim_target, self.aim_up),
+            path: None,
+            follow: None,
             authored_skin: self.skin_joints.map(AuthoredSkin::Joints),
             physics,
             world_locked: false,
@@ -2831,6 +2835,7 @@ pub(crate) struct NodeFrame {
     inspection_parent: Option<u32>,
     inspection_kind: &'static str,
     inspection: Option<Arc<SceneInspectionDetails>>,
+    path: Option<Box<super::path::PathFrame>>,
     pub(super) subtree: [u16; 2],
     asset: Option<Box<AssetNodeFrame>>,
 }
@@ -4131,6 +4136,9 @@ impl SceneModel {
                 continue;
             };
             node.position = transform.origin + transform.linear * node.position;
+            if let Some(follow) = &mut node.follow {
+                follow.offset = transform.linear * follow.offset;
+            }
             node.rotation = rotation * node.rotation;
             node.local = local;
         }
@@ -4344,6 +4352,32 @@ impl SceneModel {
             }
         }
         finite_coordinates(direction).map(|[x, y, z]| Vector3D::new(x, y, z))
+    }
+
+    /// Approximate world-space arc length of the named or stably referenced path.
+    pub fn path_length(&self, path: &str) -> f64 {
+        self.prepared_path(path)
+            .map_or(0.0, super::path::PreparedPath::length)
+    }
+
+    /// Position along a path at its normalized world-space distance.
+    pub fn path_position(&self, path: &str, progress: f64) -> Option<Point3D> {
+        let (position, _) = self.prepared_path(path)?.sample(progress)?;
+        let [x, y, z] = <[f32; 3]>::from(position).map(f64::from);
+        Some(Point3D::new(x, y, z))
+    }
+
+    /// World-space unit tangent along a path at its normalized distance.
+    pub fn path_tangent(&self, path: &str, progress: f64) -> Option<Vector3D> {
+        let (_, tangent) = self.prepared_path(path)?.sample(progress)?;
+        let [x, y, z] = <[f32; 3]>::from(tangent?).map(f64::from);
+        Some(Vector3D::new(x, y, z))
+    }
+
+    fn prepared_path(&self, name: &str) -> Option<&super::path::PreparedPath> {
+        let (_, frame, _) = self.find_frame(name)?;
+        frame.visible.then_some(())?;
+        frame.path.as_ref()?.prepared()
     }
 
     fn mapping_endpoints(
@@ -5195,9 +5229,11 @@ fn prepare_nodes(
         };
     }
     let ids = node_indices(&nodes);
-    let has_aim = nodes.iter().any(|node| node.aim.is_some());
+    let has_constraints = nodes
+        .iter()
+        .any(|node| node.aim.is_some() || node.follow.is_some());
     let needs_tree = has_sockets
-        || has_aim
+        || has_constraints
         || has_subtree_lods
         || nodes.iter().any(|node| !node.transform_parent().is_empty());
     let parents: Vec<_> = if needs_tree {
@@ -5245,9 +5281,11 @@ fn prepare_nodes(
             .copied()
             .unwrap_or([(index + 1) as u16; 2])
     };
-    if has_aim {
-        aim::resolve(&nodes, &parents, &sockets, &ids, &mut poses);
-    }
+    let mut paths = if has_constraints {
+        aim::resolve(&nodes, &parents, &sockets, &ids, &mut poses)
+    } else {
+        HashMap::new()
+    };
     let mut subtree_lods = if has_subtree_lods {
         SubtreeLods::prepare(&nodes, &parents, &poses, &subtrees)
     } else {
@@ -5305,6 +5343,13 @@ fn prepare_nodes(
                     }
                 }),
                 inspection: node.inspection.clone(),
+                path: node.path.as_deref().map(|path| {
+                    Box::new(super::path::PathFrame::new(
+                        path.clone(),
+                        world.transform,
+                        paths.remove(&index),
+                    ))
+                }),
                 linear: world.transform.linear,
                 inverse: world.transform.inverse,
                 rotation: aimed_rotation.map_or_else(

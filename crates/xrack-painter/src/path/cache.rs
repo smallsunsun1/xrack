@@ -5,6 +5,7 @@ use bitflags::bitflags;
 use crate::{
     ANTIALIAS_FRINGE, FillRule, LineCap, LineJoin, Solidity,
     geometry::{Bounds, Position, Transform2D, Vector},
+    paint::StrokeSettings,
     renderer::Vertex,
 };
 
@@ -1237,6 +1238,54 @@ impl PathCache {
             outline.close();
         }
         Some((outline, needs_mask))
+    }
+
+    /// A fill of the triangles that the stroke would cover before AA.
+    /// Triangle strips alternate winding, so orient every triangle the
+    /// same way before taking their union. This also keeps zero-length
+    /// dash caps and the join geometry selected by the stroke settings.
+    pub(crate) fn stroke_triangles(
+        &mut self,
+        width: f32,
+        stroke: &StrokeSettings,
+        tolerance: f32,
+    ) -> Option<Path> {
+        if !width.is_finite() || width <= 0.0 || !stroke.stencil_strokes {
+            return None;
+        }
+        self.expand_stroke(
+            width * 0.5,
+            0.0,
+            stroke.line_cap_start,
+            stroke.line_cap_end,
+            stroke.line_join,
+            stroke.miter_limit,
+            tolerance,
+        );
+        let mut outline = Path::new();
+        for contour in &self.contours {
+            for vertices in contour.stroke.windows(3) {
+                let [a, b, c] = [vertices[0], vertices[1], vertices[2]];
+                let ab = [
+                    f64::from(b.x) - f64::from(a.x),
+                    f64::from(b.y) - f64::from(a.y),
+                ];
+                let ac = [
+                    f64::from(c.x) - f64::from(a.x),
+                    f64::from(c.y) - f64::from(a.y),
+                ];
+                let cross = ab[0] * ac[1] - ab[1] * ac[0];
+                if cross == 0.0 || !cross.is_finite() {
+                    continue;
+                }
+                let (b, c) = if cross < 0.0 { (c, b) } else { (b, c) };
+                outline.move_to(a.x, a.y);
+                outline.line_to(b.x, b.y);
+                outline.line_to(c.x, c.y);
+                outline.close();
+            }
+        }
+        Some(outline)
     }
 
     #[allow(clippy::too_many_arguments)]

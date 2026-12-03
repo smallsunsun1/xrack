@@ -245,6 +245,8 @@ item_kinds! {
         Trigger3D = 170,
         FogVolume3D = 171,
         SectionPlane3D = 172,
+        Path3D = 173,
+        PathFollower3D = 174,
     ],
     internal [
         CalendarCells,
@@ -277,6 +279,8 @@ impl ItemKind {
                 | Self::ReflectionProbe3D
                 | Self::FogVolume3D
                 | Self::SectionPlane3D
+                | Self::Path3D
+                | Self::PathFollower3D
                 | Self::RigidBody3D
                 | Self::CharacterController3D
                 | Self::Trigger3D
@@ -299,6 +303,8 @@ impl ItemKind {
                 | Self::ReflectionProbe3D
                 | Self::FogVolume3D
                 | Self::SectionPlane3D
+                | Self::Path3D
+                | Self::PathFollower3D
                 | Self::ParticleSystem3D
         )
     }
@@ -1538,6 +1544,9 @@ operations!(GeometryFunction {
     UnprojectCamera3D => "unproject-camera-3d",
     MapPosition3D => "map-position-3d",
     MapDirection3D => "map-direction-3d",
+    PathLength3D => "path-length-3d",
+    PathPosition3D => "path-position-3d",
+    PathTangent3D => "path-tangent-3d",
     SceneInstance3D => "scene-instance-3d",
     SceneInstanceCamera3D => "scene-instance-camera-3d",
     SceneInstanceOrbit3D => "scene-instance-orbit-3d",
@@ -1575,7 +1584,7 @@ impl GeometryFunction {
             Self::MeshMaterialSlots3D
             | Self::MeshMaterialVariants3D
             | Self::MeshAnimationClips3D => Type::StringList,
-            Self::MeshAnimationDuration3D => Type::Float,
+            Self::MeshAnimationDuration3D | Self::PathLength3D => Type::Float,
             Self::PrepareInstanceTable3D
             | Self::RandomInstanceTable3D
             | Self::SliceInstanceTable3D => Type::InstanceTable3D,
@@ -1598,13 +1607,14 @@ impl GeometryFunction {
             | Self::Unproject3D
             | Self::UnprojectCamera3D
             | Self::MapPosition3D
+            | Self::PathPosition3D
             | Self::SphereSlide3D
             | Self::SphereWalk3D
             | Self::CapsuleSlide3D
             | Self::CapsuleWalk3D => Type::Point3D,
             Self::Project3D | Self::ProjectCamera3D => Type::ProjectedPoint3D,
             Self::CapsuleWalkResult3D | Self::CapsuleWalkWithContacts3D => Type::WalkResult3D,
-            Self::Vector3D | Self::MapDirection3D => Type::Vector3D,
+            Self::Vector3D | Self::MapDirection3D | Self::PathTangent3D => Type::Vector3D,
             Self::QuaternionRotate => Type::Vector3D,
             Self::QuaternionIdentity
             | Self::QuaternionNew
@@ -1672,6 +1682,9 @@ impl GeometryFunction {
                 | Self::UnprojectCamera3D
                 | Self::MapPosition3D
                 | Self::MapDirection3D
+                | Self::PathLength3D
+                | Self::PathPosition3D
+                | Self::PathTangent3D
                 | Self::SceneInstance3D
                 | Self::SceneInstanceCamera3D
                 | Self::SceneInstanceOrbit3D
@@ -3497,6 +3510,13 @@ pub const SECTION_PLANE_SCOPES: &[(&str, &str)] = &[
     ("parent", "Clip the parent branch and its attached scenes."),
 ];
 
+pub const PATH3D_WAYPOINT_FIELDS: &[(&str, Type)] = &[("position", Type::Point3D)];
+
+pub const PATH3D_INTERPOLATION: &[(&str, &str)] = &[
+    ("linear", "Straight segments between waypoints"),
+    ("catmull-rom", "Smooth curve through each waypoint"),
+];
+
 pub const SCENE_SECTION_PLANE_FIELDS: &[(&str, Type)] =
     &[("point", Type::Point3D), ("normal", Type::Vector3D)];
 pub const SCENE_SECTION_PLANE_OPTIONAL_FIELDS: &[(&str, Type)] = &[("cap-color", Type::Color)];
@@ -3638,6 +3658,13 @@ pub const SPATIAL_PROPERTY_NAMES: &[&str] = &[
     "parent-node",
     "look-at",
     "look-at-up",
+    "path-points",
+    "closed",
+    "interpolation",
+    "path",
+    "progress",
+    "orient-to-path",
+    "path-up",
     "camera-kind",
     "camera-fov-axis",
     "orthographic-width",
@@ -4034,6 +4061,14 @@ pub fn spatial_property(kind: ItemKind, name: &str) -> Option<Type> {
         "camera-projection" if kind == ItemKind::Camera3D => {
             Type::Record("CameraProjection3D".into())
         }
+        "path-points" if kind == ItemKind::Path3D => Type::RecordList("PathWaypoint3D".into()),
+        "closed" | "debug-view" if kind == ItemKind::Path3D => Type::Bool,
+        "color" if kind == ItemKind::Path3D => Type::Color,
+        "interpolation" if kind == ItemKind::Path3D => Type::String,
+        "path" if kind == ItemKind::PathFollower3D => Type::String,
+        "progress" if kind == ItemKind::PathFollower3D => Type::Float,
+        "orient-to-path" if kind == ItemKind::PathFollower3D => Type::Bool,
+        "path-up" if kind == ItemKind::PathFollower3D => Type::Vector3D,
         "scope" if kind == ItemKind::SectionPlane3D => Type::String,
         "normal" if kind == ItemKind::SectionPlane3D => Type::Vector3D,
         "cap-color" if kind == ItemKind::SectionPlane3D => Type::Color,
@@ -4653,6 +4688,9 @@ const fn geometry(
         GeometryFunction::UnprojectCamera3D => ("Scene3D", "unproject-camera", "point3d"),
         GeometryFunction::MapPosition3D => ("Scene3D", "map-position", "point3d"),
         GeometryFunction::MapDirection3D => ("Scene3D", "map-direction", "vector3d"),
+        GeometryFunction::PathLength3D => ("Scene3D", "path-length", "float"),
+        GeometryFunction::PathPosition3D => ("Scene3D", "path-position", "point3d"),
+        GeometryFunction::PathTangent3D => ("Scene3D", "path-tangent", "vector3d"),
         GeometryFunction::SceneInstance3D => ("Scene3D", "instance", "instance3d"),
         GeometryFunction::SceneInstanceCamera3D => ("Scene3D", "instance-camera", "instance3d"),
         GeometryFunction::SceneInstanceOrbit3D => ("Scene3D", "instance-orbit", "instance3d"),
@@ -4829,6 +4867,12 @@ const NAMED_VIEW: [Parameter; 3] = [
     Parameter::with_type("camera: string", &Type::String),
     VIEWPORT,
 ];
+
+const SCENE_PATH: [Parameter; 2] = [
+    Parameter::with_type("model: scenemodel3d", &Type::SceneModel3D),
+    Parameter::with_type("path: string", &Type::String),
+];
+const PATH_PROGRESS: Parameter = Parameter::with_type("progress: float", &Type::Float);
 
 const SCENE_ENDPOINTS: [Parameter; 3] = [
     NAMED_VIEW[0],
@@ -6519,6 +6563,26 @@ pub const FUNCTIONS: &[Function] = &[
             Parameter::with_type("fallback: vector3d", &Type::Vector3D),
         ],
         "Converts a direction between scene node IDs using inherited rotations and preserving length. An empty ID denotes world space. Invalid inputs return fallback.",
+    ),
+    geometry(
+        GeometryFunction::PathLength3D,
+        &SCENE_PATH,
+        "Returns the world-space length of a visible Path3D given its scene ID or stable node reference. Returns zero when the path is unavailable or degenerate.",
+    ),
+    geometry(
+        GeometryFunction::PathPosition3D,
+        &[SCENE_PATH[0], SCENE_PATH[1], PATH_PROGRESS, WORLD_FALLBACK],
+        "Samples a visible Path3D in world space by normalized distance. Open paths clamp progress and closed paths wrap. Invalid inputs return fallback.",
+    ),
+    geometry(
+        GeometryFunction::PathTangent3D,
+        &[
+            SCENE_PATH[0],
+            SCENE_PATH[1],
+            PATH_PROGRESS,
+            Parameter::with_type("fallback: vector3d", &Type::Vector3D),
+        ],
+        "Returns the world-space unit tangent at a normalized distance along a visible Path3D. Accepts scene IDs and stable node references. Invalid inputs return fallback.",
     ),
     geometry(
         GeometryFunction::SliceInstanceTable3D,
