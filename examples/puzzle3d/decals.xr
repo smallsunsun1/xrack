@@ -1,0 +1,73 @@
+struct RoadPaint { base-color: color, unlit: bool }
+struct MarkMap { data: texturedata2d, min-filter: string, mag-filter: string }
+struct MarkPaint { base-color-map: MarkMap, unlit: bool }
+struct MarkFeed { name: string, camera: string, background: color }
+
+export component DecalDemo inherits Window {
+    title: "XRack · Projected decals";
+    width: 480px; height: 342px; resizable: false; background: #172638;
+
+    in-out property <float> mark-x: 0;
+    in-out property <bool> texture-enabled: true;
+    in-out property <bool> ramp-only: false;
+    in-out property <bool> strict-angle: false;
+    in-out property <bool> use-capture: false;
+    in-out property <color> mark-color: #f0ca72;
+    property <texturedata2d> empty;
+    property <texturedata2d> swatch <- TextureData2D.rgba8(2, 2, [
+        252, 191, 85, 255, 104, 217, 252, 255,
+        252, 191, 85, 255, 104, 217, 252, 0,
+    ]);
+    out property <hit3d> road-hit <- view.ray-hit(
+        Point3D.new(-0.85, 0.24, 6), Vector3D.new(0, 0, -1), 9);
+
+    view := SceneView3D {
+        width: 480px; height: 264px; camera: "eye";
+        scene-background: #162539; scene-tone-map: none;
+        scene-captures: [MarkFeed { name: "detail", camera: "eye", background: #162539 }];
+        render-overrides <- root.use-capture ? "disable-internal-passes" : "none";
+        scene-color-capture <- root.use-capture ? "detail" : "";
+        eye := Camera3D { position: Point3D.new(0, 0, 8); orthographic-height: 3.3; }
+        flat := Model3D {
+            mesh: "primitive:rectangle"; position: Point3D.new(-1.1, 0, 0);
+            scale: Vector3D.new(2.2, 2.2, 1);
+            material: RoadPaint { base-color: #30445f, unlit: true };
+        }
+        ramp := Model3D {
+            mesh: "primitive:rectangle"; position: Point3D.new(1.03, 0, 0.376);
+            orientation: Quaternion3D.from-euler(Vector3D.new(0, -20, 0));
+            scale: Vector3D.new(2.2, 2.2, 1);
+            material: RoadPaint { base-color: #405777, unlit: true };
+        }
+        mark := Decal3D {
+            position <- Point3D.new(root.mark-x, 0, 0.35);
+            size: Vector3D.new(3.5, 1.15, 1.6);
+            decal-target <- root.ramp-only ? "ramp" : "";
+            normal-angle <- root.strict-angle ? 10 : 75;
+            color <- root.texture-enabled ? #fff : root.mark-color;
+            material <- MarkPaint {
+                unlit: true,
+                base-color-map: MarkMap {
+                    data: root.texture-enabled ? root.swatch : root.empty,
+                    min-filter: "nearest", mag-filter: "nearest",
+                },
+            };
+        }
+    }
+
+    Text {
+        x: 16px; y: 13px; width: 448px; height: 19px; color: #bbd9fb;
+        text: "One projector across a flat panel and an inclined panel";
+    }
+    position-slider := Slider {
+        x: 16px; y: 266px; width: 448px; height: 28px;
+        minimum: -1.4; maximum: 1.4; value <-> root.mark-x;
+    }
+    HorizontalLayout {
+        x: 16px; y: 301px; width: 448px; height: 29px; spacing: 12px;
+        texture-toggle := CheckBox { text: "Texture"; checked <-> root.texture-enabled; }
+        target-toggle := CheckBox { text: "Ramp only"; checked <-> root.ramp-only; }
+        angle-toggle := CheckBox { text: "Angle limit"; checked <-> root.strict-angle; }
+        capture-toggle := CheckBox { text: "Capture"; checked <-> root.use-capture; }
+    }
+}

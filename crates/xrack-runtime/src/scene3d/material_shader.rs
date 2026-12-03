@@ -18,6 +18,9 @@ fn capture_augment_texture_size(index: u32) -> vec2<u32> { return vec2(0u); }
 fn capture_augment_texture(index: u32, uv: vec2<f32>) -> vec4<f32> { return vec4(0.0); }
 fn capture_augment_texture_lod(index: u32, uv: vec2<f32>, lod: f32) -> vec4<f32> { return vec4(0.0); }
 fn capture_augment_texture_grad(index: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> { return vec4(0.0); }
+fn capture_augment_texture_project(index: u32, world: vec3<f32>) -> XrCaptureUv {
+    return xr_invalid_capture_uv();
+}
 fn capture_augment_texture_world_position(index: u32, uv: vec2<f32>) -> XrCapturePosition {
     return xr_invalid_capture_position();
 }
@@ -142,6 +145,9 @@ fn material_texture_size(index: u32) -> vec2<u32> { return vec2(0u); }
 fn material_texture(index: u32, uv: vec2<f32>) -> vec4<f32> { return vec4(0.0); }
 fn material_texture_lod(index: u32, uv: vec2<f32>, lod: f32) -> vec4<f32> { return vec4(0.0); }
 fn material_texture_grad(index: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> { return vec4(0.0); }
+fn material_texture_project(index: u32, world: vec3<f32>) -> XrCaptureUv {
+    return xr_invalid_capture_uv();
+}
 fn material_texture_world_position(index: u32, uv: vec2<f32>) -> XrCapturePosition {
     return xr_invalid_capture_position();
 }

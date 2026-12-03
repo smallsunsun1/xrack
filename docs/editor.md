@@ -83,7 +83,9 @@ Rust 宿主可用 `xrack_interpreter::load_mlir_file` 加载文本 MLIR。图片
 
 由 `Loader3D` 挂载的 `CollisionShape3D` 会列在自己的父节点下。多个挂载使用相同名字时，点选会保留各自的父场景行，并跳到对应的声明。同一个 `.xr` 文件中定义的挂载组件可以直接定位。跨文件时先打开定义文件，重新点选即可编辑 `size: Vector3D.new(...)` 等字面量，预览会读取定义文件中的未保存改动。尺寸修改写入共享声明，复用该声明的挂载会一起更新。碰撞体属性栏显示局部位置、尺寸、四元数和声明的可见状态。
 
-声明式 `Model3D` 可在预览中点选，按住 Option 或 Alt 可选中它的父节点。字面量 `Point3D.new`、`Vector3D.new` 和 `Quaternion3D.from-euler` 参数可以通过 Move、Scale 和 Rotate 手柄回写。含绑定的分量继续由绑定控制。松手后生成一次可撤销的源码编辑。
+声明式 `Model3D` 可在预览中点选，按住 Option 或 Alt 可选中它的父节点。字面量 `Point3D.new`、`Vector3D.new` 和 `Quaternion3D.from-euler` 参数可以通过 Move、Scale 和 Rotate 手柄回写。手柄以声明的 `pivot` 为中心。Rotate 显示对应欧拉轴的投影环，沿环拖动可连续转过一圈。Scale 沿局部轴按投影距离调整，镜像轴保持原来的符号。含绑定的分量继续由绑定控制，投影接近一条线的旋转环可用数值输入。松手后生成一次可撤销的源码编辑。
+
+[3D 手柄示例](../examples/puzzle3d/transform_handles.xr) 在带镜像和非均匀缩放的父节点下放置一个蓝色模型。选中模型切换 Rotate 或 Scale，黄色标记标出它的枢轴。
 
 选中能定位到静态网格引用的物体时，面板会显示资源路径，以及 glTF / GLB 清单里的外链资源和嵌入图片数。**Reveal asset** 在资源管理器中定位文件，**Replace mesh…** 选择新的 GLB、glTF、OBJ 或高度图 PNG。直接引用只替换 `@mesh-url` 的路径，`auto-lod` 等选项沿用原设置。继承来的网格在选中记录里写入覆盖。换模会重新渲染预览，并作为一次可撤销的编辑留在缓冲区。Bazel 构建随应用分发的资产仍从 `xr_ui_library(assets = ...)` 读取。
 

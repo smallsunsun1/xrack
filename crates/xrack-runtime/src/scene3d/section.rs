@@ -132,6 +132,21 @@ impl SectionPlanes {
         }
     }
 
+    pub(super) fn with_projection_clip(self, equation: [f32; 4]) -> Self {
+        let mut sections = Self::default();
+        // A projection clip always reserves the first slot and has no cap.
+        sections.push_with_source(equation, Some(Color(0)), SectionSource::View);
+        for (plane, row) in self.active().iter().enumerate() {
+            sections.push_scoped(
+                *row,
+                self.cap_colors[plane],
+                self.sources[plane],
+                self.ranges[plane],
+            );
+        }
+        sections
+    }
+
     pub(super) fn cap_color(&self, plane: usize) -> Option<Color> {
         self.cap_colors.get(plane).copied().flatten()
     }

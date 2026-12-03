@@ -132,7 +132,8 @@ pub(crate) fn fill_surface(
     let mut path = Path::new();
     if radii == [0.0; 4] && bounds.width > 0.0 && bounds.height > 0.0 {
         let transform = canvas_transform(canvas);
-        if crate::image::supports_quad_transform(transform)
+        if !canvas.has_device_outline_clip()
+            && crate::image::supports_quad_transform(transform)
             && crate::image::quad_edges_are_pixel_aligned(bounds, transform)
         {
             paint.set_anti_alias(false);
@@ -441,7 +442,10 @@ impl Solid {
             canvas.restore();
         } else {
             path.rect(x, y, width, height);
-            paint.set_anti_alias(false);
+            // Whole-pixel rectangles can still meet a soft Canvas clip.
+            if !canvas.has_device_outline_clip() {
+                paint.set_anti_alias(false);
+            }
             canvas.fill_path(&path, &paint);
         }
     }

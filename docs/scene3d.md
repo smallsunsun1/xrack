@@ -84,6 +84,7 @@ export component BoxDemo inherits Window {
 | KTX2 与六张独立面图驱动的反射探针 | [reflection_cubemap.xr](../examples/puzzle3d/reflection_cubemap.xr) | `play_reflection_cubemap` |
 | 2D / 3D 叠层 | [window_layers.xr](../examples/puzzle3d/window_layers.xr) | `play_window_layers` |
 | 视口输出作为纹理 | [viewport_texture.xr](../examples/puzzle3d/viewport_texture.xr) | `play_viewport_texture` |
+| 共享主场景的正交小地图、图层取景和联动拾取 | [minimap.xr](../examples/puzzle3d/minimap.xr) | `play_minimap` |
 | 每个材质独立的 HDR 环境探针 | [material_probe.xr](../examples/puzzle3d/material_probe.xr) | `play_material_probe` |
 | 将同一 SVG 路径绘制为 2D 图形和可拾取的 3D 网格 | [path_geometry.xr](../examples/puzzle3d/path_geometry.xr) | `play_path_geometry` |
 | 自定义 WGSL 材质 | [material_shader.xr](../examples/puzzle3d/material_shader.xr) | `play_material_shader` |
@@ -98,7 +99,12 @@ export component BoxDemo inherits Window {
 | 在两个装载实例中独立裁切模型、挂载分支和 Item2D | [scoped_sections.xr](../examples/puzzle3d/scoped_sections.xr) | `play_scoped_sections` |
 | 检查局部切面、封口与阴影深度 | [section_shadows.xr](../examples/puzzle3d/section_shadows.xr) | `play_section_shadows` |
 | 独立裁切精灵、拖尾和模型粒子 | [particle_sections.xr](../examples/puzzle3d/particle_sections.xr) | `play_particle_sections` |
+| 控制 glTF 动画片段的播放、定位、倒放和淡入淡出 | [animation_player.xr](../examples/puzzle3d/animation_player.xr) | `play_animation_player` |
 | 沿直线或样条路径移动和转向，支持闭合循环及调试辅助线 | [path_followers.xr](../examples/puzzle3d/path_followers.xr) | `play_path_followers` |
+| 沿 3D 路径扫掠带状和管状网格并拾取表面 | [path_sweep.xr](../examples/puzzle3d/path_sweep.xr) | `play_path_sweep` |
+| 用反射相机和镜面裁剪呈现平面反射 | [planar_reflections.xr](../examples/puzzle3d/planar_reflections.xr) | `play_planar_reflections` |
+| 将有透明区域的贴图投到平面与斜面并验证具名捕获 | [decals.xr](../examples/puzzle3d/decals.xr) | `play_decals` |
+| 在镜像和非均匀缩放的父节点下编辑 3D 枢轴、旋转和缩放 | [transform_handles.xr](../examples/puzzle3d/transform_handles.xr) | VS Code 预览 |
 | 给反射探针独立启用剖切与封口 | [section_reflections.xr](../examples/puzzle3d/section_reflections.xr) | `play_section_reflections` |
 | 在具名副相机画面中操作 Item2D 与交互贴图 | [capture_input.xr](../examples/puzzle3d/capture_input.xr) | VS Code 预览 |
 | 筛选前景模型后点击 Item2D 与交互贴图 | [filtered_viewport_input.xr](../examples/puzzle3d/filtered_viewport_input.xr) | VS Code 预览 |

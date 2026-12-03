@@ -1,0 +1,117 @@
+import { AnimationPlayer3D, AnimationPlayerState } from "../../crates/xrack/ui/animation3d.xr";
+
+export component AnimationPlayerDemo inherits Window {
+    title: "XRack · 3D clip player";
+    width: 496px; height: 338px; resizable: false; background: #151f2e;
+
+    in-out property <bool> auto-clock: true;
+    in-out property <bool> looping: false;
+    in-out property <float> rate: 1;
+    in-out property <AnimationPlayerState> playback;
+    in-out property <bool> use-loaded-asset: false;
+    in-out property <string> asset-path: "models/animated-panel.glb";
+    out property <string> loader-status <- importer.status;
+    out property <[string]> clips <- player.clips;
+    out property <string> active-clip <- player.active-clip;
+    out property <float> time <- player.time;
+    out property <float> duration <- player.duration;
+    out property <bool> playing <- player.playing;
+    out property <string> target-clip <- player.target-clip;
+    out property <float> target-time <- player.target-time;
+    out property <float> blend <- player.blend;
+    out property <int> finishes: 0;
+    out property <string> last-finished: "";
+
+    property <string> built-in-mesh: @mesh-url("models/animated-panel.glb");
+    property <meshasset3d> no-asset;
+    property <string> model-source <- root.use-loaded-asset ? "" : root.built-in-mesh;
+    property <meshasset3d> model-asset <- root.use-loaded-asset ? importer.asset : root.no-asset;
+
+    callback play(name: string) -> bool => { player.play(name) }
+    callback pause() => { player.pause(); }
+    callback resume() => { player.resume(); }
+    callback seek(seconds: float) => { player.seek(seconds); }
+    callback stop() => { player.stop(); }
+    callback transition-to(name: string, seconds: float) -> bool => {
+        player.transition-to(name, seconds)
+    }
+    callback advance(seconds: float) => { player.advance(seconds); }
+
+    importer := MeshLoader3D { source <- root.use-loaded-asset ? root.asset-path : ""; }
+    player := AnimationPlayer3D {
+        state <-> root.playback;
+        source <- root.model-source;
+        asset <- root.model-asset;
+        auto-clock <- root.auto-clock;
+        looping <- root.looping;
+        rate <- root.rate;
+        finished(name) => { root.finishes += 1; root.last-finished = name; }
+    }
+
+    view := SceneView3D {
+        width: 496px; height: 225px; scene-background: #1b293b; scene-tone-map: none;
+        camera: "eye"; ambient-intensity: 0.85;
+        eye := Camera3D { position: Point3D.new(0, 0.35, 8); orthographic-height: 3.9; }
+        panel := Model3D {
+            mesh <- root.model-source; mesh-asset <- root.model-asset;
+            color: #66cafd;
+            animation <- player.active-clip;
+            animation-time <- player.time;
+            animation-to <- player.target-clip;
+            animation-to-time <- player.target-time;
+            animation-blend <- player.blend;
+        }
+    }
+
+    readout := Text {
+        x: 16px; y: 14px; width: 464px; height: 21px; color: #a9dfff;
+        text <- player.active-clip == "" ? "Choose a clip to play" : Strings.format(
+            "{}  ·  {} / {} seconds{}",
+            player.active-clip, I18n.format-number(player.time, 2),
+            I18n.format-number(player.duration, 2),
+            player.target-clip == "" ? "" : "  →  " + player.target-clip
+        );
+    }
+    scrub := Slider {
+        x: 16px; y: 228px; width: 464px; height: 30px;
+        minimum: 0; maximum: 1; value <- player.progress; enabled <- player.duration > 0;
+        changed(value) => { player.seek(value * player.duration); }
+    }
+    play-button := Button {
+        x: 16px; y: 260px; width: 102px; height: 36px;
+        text <- player.playing ? "Pause" : "Play";
+        clicked => {
+            if player.playing {
+                player.pause();
+            } else if player.target-clip != "" {
+                player.resume();
+            } else if player.active-clip == "" || (root.rate < 0 ? player.time <= 0 : player.time >= player.duration) {
+                player.play(player.active-clip);
+            } else {
+                player.resume();
+            }
+        }
+    }
+    fade-button := Button {
+        x: 130px; y: 260px; width: 180px; height: 36px;
+        text <- player.target-clip == "Turn" || player.active-clip == "Turn"
+            ? "Crossfade to Slide" : "Crossfade to Turn";
+        clicked => {
+            let to = player.target-clip == "Turn" || player.active-clip == "Turn" ? "Slide" : "Turn";
+            player.transition-to(to, 0.65);
+        }
+    }
+    stop-button := Button {
+        x: 322px; y: 260px; width: 102px; height: 36px; text: "Stop";
+        clicked => { player.stop(); }
+    }
+    CheckBox {
+        x: 16px; y: 299px; width: 116px; height: 26px; text: "Loop";
+        checked <-> root.looping;
+    }
+    reverse-toggle := CheckBox {
+        x: 139px; y: 299px; width: 152px; height: 26px; text: "Reverse";
+        checked <- root.rate < 0;
+        toggled => { root.rate = root.rate < 0 ? 1 : -1; }
+    }
+}

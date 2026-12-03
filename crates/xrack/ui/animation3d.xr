@@ -1,0 +1,198 @@
+export struct AnimationPlayerState {
+    clip: string,
+    time: float,
+    running: bool,
+    target: string,
+    target-time: float,
+    fade-time: float,
+    fade-duration: float,
+    queued: string,
+    queued-duration: float,
+}
+
+struct AnimationPlayerStep {
+    state: AnimationPlayerState,
+    remaining: float,
+    finished: bool,
+}
+
+export component AnimationPlayer3D inherits Rectangle {
+    in property <string> source: "";
+    in property <meshasset3d> asset;
+    in property <bool> auto-clock: true;
+    in property <bool> looping: false;
+    in property <float> rate: 1;
+
+    out property <[string]> clips <- root.source != ""
+        ? Scene3D.mesh-animation-clips(root.source) : Scene3D.mesh-animation-clips(root.asset);
+    out property <string> active-clip <- root.duration > 0 ? root.state.clip : "";
+    out property <float> duration <- root.duration-of(root.state.clip);
+    out property <float> time <- root.clamped-time(root.state.time, root.duration);
+    out property <float> progress <- root.duration > 0 ? root.time / root.duration : 0;
+    out property <bool> playing <- root.state.running && root.duration > 0;
+    out property <string> target-clip <- root.fading ? root.state.target : "";
+    out property <float> target-time <- root.fading
+        ? root.clamped-time(root.state.target-time, root.target-duration) : 0;
+    out property <float> blend <- root.fading
+        ? root.clamped-time(root.state.fade-time, root.state.fade-duration) / root.state.fade-duration : 0;
+
+    private property <float> effective-rate <- Math.is-finite(root.rate) ? root.rate : 0;
+    private property <float> target-duration <- root.duration-of(root.state.target);
+    private property <bool> fading <- root.duration > 0 && root.target-duration > 0
+        && root.valid-fade(root.state.fade-duration);
+    private property <AnimationPlayerState> empty-state: AnimationPlayerState {
+        clip: "", time: 0, running: false, target: "", target-time: 0,
+        fade-time: 0, fade-duration: 0, queued: "", queued-duration: 0,
+    };
+    in-out property <AnimationPlayerState> state: root.empty-state;
+
+    width: 0px;
+    height: 0px;
+
+    pure function selected(name: string) -> string {
+        name == "" ? Model.at(root.clips, 0, "") : name
+    }
+
+    pure function duration-of(name: string) -> float {
+        name == "" ? 0 : root.source != ""
+            ? Scene3D.mesh-animation-duration(root.source, name)
+            : Scene3D.mesh-animation-duration(root.asset, name)
+    }
+
+    pure function start-time(clip-duration: float) -> float {
+        root.effective-rate < 0 ? clip-duration : 0
+    }
+
+    pure function clamped-time(value: float, limit: float) -> float {
+        Math.is-finite(value) ? Math.clamp(value, 0, limit) : 0
+    }
+
+    pure function valid-fade(seconds: float) -> bool {
+        seconds > 0 && Math.is-finite(seconds)
+    }
+
+    pure function next-time(current: float, clip-duration: float, delta: float) -> float {
+        let bounded = root.clamped-time(current, clip-duration);
+        root.looping && clip-duration > 0
+            ? Math.mod(bounded + Math.mod(delta, clip-duration), clip-duration)
+            : Math.clamp(bounded + delta, 0, clip-duration)
+    }
+
+    pure function at-end(current: float, clip-duration: float) -> bool {
+        !root.looping && (root.effective-rate < 0 ? current <= 0 : current >= clip-duration)
+    }
+
+    pure function start-fade(current: AnimationPlayerState, target: string, seconds: float)
+        -> AnimationPlayerState {
+        AnimationPlayerState {
+            target: target, target-time: root.start-time(root.duration-of(target)),
+            fade-time: 0, fade-duration: seconds, queued: "", queued-duration: 0,
+            ..current
+        }
+    }
+
+    pure function consume(current: AnimationPlayerState, seconds: float) -> AnimationPlayerStep {
+        let clip-duration = root.duration-of(current.clip);
+        let target-duration = root.duration-of(current.target);
+        let has-fade = target-duration > 0 && root.valid-fade(current.fade-duration);
+        let fade-time = has-fade ? root.clamped-time(current.fade-time, current.fade-duration) : 0;
+        let until-fade = has-fade ? current.fade-duration - fade-time : 0;
+        let step = has-fade ? Math.min(seconds, until-fade) : seconds;
+        let delta = step * root.effective-rate;
+        let from-time = root.next-time(current.time, clip-duration, delta);
+        let to-time = has-fade ? root.next-time(current.target-time, target-duration, delta) : 0;
+        let completes-fade = has-fade && step >= until-fade;
+        let next-clip = completes-fade ? current.target : current.clip;
+        let next-time = completes-fade ? to-time : from-time;
+        let next-duration = completes-fade ? target-duration : clip-duration;
+        let next-state = AnimationPlayerState {
+            clip: next-clip, time: next-time, running: current.running, ..root.empty-state
+        };
+        let queued = completes-fade && current.queued != next-clip
+            && root.valid-fade(current.queued-duration) && root.duration-of(current.queued) > 0;
+        AnimationPlayerStep {
+            state: has-fade && !completes-fade
+                ? AnimationPlayerState {
+                    time: from-time, target-time: to-time, fade-time: fade-time + step,
+                    ..current
+                }
+                : queued ? root.start-fade(next-state, current.queued, current.queued-duration) : next-state,
+            remaining: seconds - step,
+            finished: (!has-fade || completes-fade) && !queued && root.at-end(next-time, next-duration),
+        }
+    }
+
+    callback finished(clip: string);
+
+    callback play(name: string) -> bool => {
+        let selected = root.selected(name);
+        let clip-duration = root.duration-of(selected);
+        if clip-duration > 0 {
+            root.state = AnimationPlayerState {
+                clip: selected, time: root.start-time(clip-duration), running: true, ..root.empty-state
+            };
+        }
+        clip-duration > 0
+    }
+
+    callback pause() => { root.state = AnimationPlayerState { running: false, ..root.state }; }
+
+    callback resume() => {
+        if root.duration > 0 { root.state = AnimationPlayerState { running: true, ..root.state }; }
+    }
+
+    callback stop() => {
+        root.state = AnimationPlayerState { clip: root.state.clip, ..root.empty-state };
+    }
+
+    callback seek(seconds: float) => {
+        if root.duration > 0 && Math.is-finite(seconds) {
+            root.state = AnimationPlayerState {
+                clip: root.state.clip, time: Math.clamp(seconds, 0, root.duration),
+                running: root.state.running, ..root.empty-state
+            };
+        }
+    }
+
+    callback transition-to(name: string, seconds: float) -> bool => {
+        let selected = root.selected(name);
+        let valid = root.duration-of(selected) > 0 && Math.is-finite(seconds);
+        if valid {
+            if seconds <= 0 || root.duration <= 0 {
+                root.play(selected);
+            } else if root.fading {
+                root.state = AnimationPlayerState {
+                    queued: selected == root.target-clip ? "" : selected,
+                    queued-duration: seconds, running: true, ..root.state
+                };
+            } else if selected != root.active-clip {
+                let current = AnimationPlayerState { running: true, ..root.state };
+                root.state = root.start-fade(current, selected, seconds);
+            } else {
+                root.resume();
+            }
+        }
+        valid
+    }
+
+    callback advance(seconds: float) => {
+        if root.playing && seconds > 0 && root.effective-rate != 0
+            && Math.is-finite(seconds) && Math.is-finite(seconds * root.effective-rate) {
+            let first = root.consume(root.state, seconds);
+            let second = first.remaining > 0 && !first.finished
+                ? root.consume(first.state, first.remaining) : first;
+            let last = second.remaining > 0 && !second.finished
+                ? root.consume(second.state, second.remaining) : second;
+            root.state = last.finished
+                ? AnimationPlayerState { running: false, ..last.state } : last.state;
+            if last.finished {
+                root.finished(last.state.clip);
+            }
+        }
+    }
+
+    clock := FrameAnimation {
+        running <- root.auto-clock && root.playing && root.effective-rate != 0;
+        triggered(delta, elapsed, frame) => { root.advance(delta); }
+    }
+}

@@ -1602,6 +1602,12 @@ pub(crate) fn complete_with_imports(
     if let Some(nodes) = imports::model_blend_node_values(&source, &tokens, cursor) {
         return nodes;
     }
+    if let Some(planes) = imports::reflection_plane_values(&source, &tokens, cursor) {
+        return planes;
+    }
+    if let Some(receivers) = imports::decal_target_values(&source, &tokens, cursor) {
+        return receivers;
+    }
     if let Some(paths) = imports::path_target_values(&source, &tokens, cursor) {
         return paths;
     }
@@ -1632,6 +1638,11 @@ pub(crate) fn complete_with_imports(
         imports::scene_parent_node_values(&source, &tokens, cursor, workspace)
     }) {
         return nodes;
+    }
+    if let Some(clips) = workspace.and_then(|workspace| {
+        imports::animation_player_clip_values(text, &source, &tokens, cursor, workspace)
+    }) {
+        return clips;
     }
     if let Some(selectors) = imports::mesh_asset_query_values(&source, &tokens, cursor, workspace) {
         return selectors;

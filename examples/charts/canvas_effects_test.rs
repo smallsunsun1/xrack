@@ -3,7 +3,8 @@ use canvas_effects_ui::{
     CanvasBitmapExport, CanvasBrushes, CanvasCompaction, CanvasCropAndState, CanvasEffects,
     CanvasFiles, CanvasFineDrawing, CanvasImageSources, CanvasJobs, CanvasOutputSizing,
     CanvasPathGallery, CanvasPatternPrecision, CanvasQtCompositing, CanvasRequestVersions,
-    CanvasSharedFiles, CanvasSnapshotSources, CanvasTileDemo, CanvasViewport, CanvasWidePixels,
+    CanvasSharedFiles, CanvasSnapshotSources, CanvasTileDemo, CanvasTiledExportSnapshot,
+    CanvasViewport, CanvasWidePixels,
 };
 use runfiles::Runfiles;
 use std::io::{Read, Write};
@@ -108,6 +109,7 @@ fn canvas_effects_match_pixels_in_aot_and_interpreter() -> Result<(), Box<dyn st
     );
     exercise_canvas_jobs(&mut renderer, &program)?;
     exercise_canvas_request_versions(&mut renderer, &program)?;
+    exercise_tiled_export_snapshot(&mut renderer, &program)?;
     exercise_canvas_compaction(&mut renderer, &program)?;
     exercise_snapshot_sources(&mut renderer, &program)?;
     exercise_staged_readback(&mut renderer, &program)?;
@@ -248,6 +250,73 @@ fn exercise_canvas_request_versions(
                 .chunks_exact(4)
                 .all(|pixel| pixel == [255, 0, 0, 255])
         );
+    }
+    Ok(())
+}
+
+fn exercise_tiled_export_snapshot(
+    renderer: &mut Renderer,
+    program: &Program,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut aot = CanvasTiledExportSnapshot::new();
+    let dynamic = program.create("CanvasTiledExportSnapshot")?;
+    let requested = tempfile::tempdir()?;
+    let later = tempfile::tempdir()?;
+    let initial = requested.path().to_string_lossy();
+    aot.set_directory(initial.as_ref().into());
+    dynamic.set("directory", HostValue::String(initial.into_owned()))?;
+    aot.invoke_initialize();
+    dynamic.invoke("initialize", &[])?;
+    aot.invoke_queue("aot.png".into(), "aot-scaled.png".into());
+    dynamic.invoke(
+        "queue",
+        &[
+            HostValue::String("dynamic.png".into()),
+            HostValue::String("dynamic-scaled.png".into()),
+        ],
+    )?;
+    let updated = later.path().to_string_lossy();
+    aot.set_directory(updated.as_ref().into());
+    dynamic.set("directory", HostValue::String(updated.into_owned()))?;
+    let input = Interaction::default();
+    for scene in [&aot.render(), dynamic.try_render()?.as_ref()] {
+        let frame = renderer.snapshot(scene, 64, 20, 1.0, &input)?;
+        renderer.finish_canvas_frame(scene, &frame.layout);
+    }
+    assert_eq!(aot.get_completed(), 0);
+    assert_eq!(dynamic.get("completed")?, HostValue::Int(0));
+    aot.invoke_mutate();
+    dynamic.invoke("mutate", &[])?;
+    wait_for_file(|| {
+        for scene in [&aot.render(), dynamic.try_render()?.as_ref()] {
+            let frame = renderer.snapshot(scene, 64, 20, 1.0, &input)?;
+            assert_eq!(frame.pixel(2, 3), Some([0, 204, 136, 255]));
+            renderer.finish_canvas_frame(scene, &frame.layout);
+        }
+        assert_eq!(aot.get_failure(), "");
+        assert_eq!(dynamic.get("failure")?, HostValue::String(String::new()));
+        Ok(aot.get_completed() == 2 && dynamic.get("completed")? == HostValue::Int(2))
+    })?;
+    assert_eq!(std::fs::read_dir(later.path())?.count(), 0);
+    for name in [
+        "aot.png",
+        "aot-scaled.png",
+        "dynamic.png",
+        "dynamic-scaled.png",
+    ] {
+        let file = std::io::BufReader::new(std::fs::File::open(requested.path().join(name))?);
+        let mut reader = png::Decoder::new(file).read_info()?;
+        assert_eq!([reader.info().width, reader.info().height], [8256, 20]);
+        let mut pixels = vec![0; 8256 * 20 * 4];
+        let frame = reader.next_frame(&mut pixels)?;
+        assert_eq!(frame.color_type, png::ColorType::Rgba);
+        assert_eq!(frame.bit_depth, png::BitDepth::Eight);
+        let pixel = |x: usize, y: usize| &pixels[(y * 8256 + x) * 4..][..4];
+        for x in [2, 4098, 8194] {
+            assert_eq!(pixel(x, 3), [187, 51, 0, 255], "{name}, x={x}");
+            assert_eq!(pixel(x, 12), [17, 51, 187, 255], "{name}, x={x}");
+            assert_eq!(pixel(x + 3, 12), [0; 4], "{name}, x={x}");
+        }
     }
     Ok(())
 }

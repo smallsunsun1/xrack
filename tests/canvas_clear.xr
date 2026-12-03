@@ -140,6 +140,126 @@ export component CanvasGeometricClipProbe inherits Window {
     }
 }
 
+export component CanvasWindingPixelProbe inherits Window {
+    width: 24px; height: 20px; background: #ffffff;
+    in property <int> mode;
+    drawing := Canvas { canvas-width: 24px; canvas-height: 20px; }
+
+    callback draw-outline(path: string, even-odd: bool) => {
+        if root.mode == 2 {
+            let pixels = TextureData2D.rgba8(1, 1, [34, 170, 85, 255]);
+            drawing.draw(Canvas2D.clipped-path(
+                Canvas2D.image-data(pixels, 0px, 0px, 24px, 20px), path, even-odd));
+        } else {
+            let outline = root.mode == 3 ? path + " M300 300 H301 V301 H300 Z" : path;
+            let command = Canvas2D.path(outline, #22aa55, #00000000, 0px);
+            drawing.draw(even-odd ? Canvas2D.even-odd(command) : command);
+        }
+    }
+
+    callback exercise() => {
+        if root.mode == 1 { drawing.clip-path("M0 0 H4.8125 V20 H0 Z", false); }
+        root.draw-outline("M4.125 1 H4.625 V4 H4.125 Z M4.375 1 H4.875 V4 H4.375 Z", false);
+        root.draw-outline("M4.125 5 H4.625 V8 H4.125 Z M4.375 5 H4.875 V8 H4.375 Z", true);
+        root.draw-outline("M4.125 9 H4.375 V12 H4.125 Z M4.625 9 V12 H4.875 V9 Z", false);
+        root.draw-outline("M4.125 13 L4.875 17 H4.125 L4.875 13 Z", true);
+        root.draw-outline("M8.75 0.875 L10.125 2.125 L11 0.625 Z", false);
+    }
+}
+
+export component CanvasDensePathProbe inherits Window {
+    in property <string> outline;
+    in property <string> path-clip;
+    in property <bool> even-odd;
+    in property <length> draw-width: 1604px;
+    in property <length> draw-height: 8px;
+    width <- root.draw-width;
+    height <- root.draw-height;
+    background: #ffffff;
+    drawing := Canvas { canvas-width <- root.draw-width; canvas-height <- root.draw-height; }
+
+    callback exercise() => {
+        drawing.save();
+        if root.path-clip != "" { drawing.clip-path(root.path-clip, false); }
+        let shape = Canvas2D.path(root.outline, #22aa55, #00000000, 0px);
+        drawing.draw(root.even-odd ? Canvas2D.even-odd(shape) : shape);
+        drawing.restore();
+    }
+}
+
+export component CanvasMaskPressureProbe inherits Window {
+    width: 2604px; height: 20px; background: #ffffff;
+    in property <int> prefill;
+    drawing := Canvas { canvas-width: 2604px; canvas-height: 20px; }
+
+    callback exercise() => {
+        let ink = #22aa55;
+        for i in root.prefill {
+            let x = 1px + i * 1px / 128;
+            let outline = Canvas2D.move-to(x, 1px) + " L 9 3 L 1 7 Z";
+            drawing.draw(Canvas2D.path(outline, ink, #00000000, 0px));
+        }
+        drawing.draw(Canvas2D.path("M16.125 1 H16.625 V4 H16.125 Z"
+            + " M16.375 1 H16.875 V4 H16.375 Z", ink, #00000000, 0px));
+        drawing.draw(Canvas2D.path("M0 10.125 H2600 V10.625 L0 10.375 Z", ink, #00000000, 0px));
+    }
+}
+
+export component CanvasClipPressureProbe inherits Window {
+    width: 1400px; height: 1350px; background: #ffffff;
+    in property <length> clip-x;
+    drawing := Canvas { canvas-width: 1400px; canvas-height: 1350px; }
+
+    callback exercise() => {
+        drawing.clear();
+        let ink = TextureData2D.rgba8(1, 1, [34, 170, 85, 255]);
+        for row in 12 {
+            drawing.save();
+            let y = row * 3px + 1px;
+            let left = Canvas2D.move-to(root.clip-x, 0px);
+            let right = Canvas2D.line-to((1300 + row) * 1px, 1340px);
+            let bottom = Canvas2D.line-to(root.clip-x, 1340px);
+            drawing.clip-path(left + " H1380 " + right + bottom + " Z", false);
+            if row == 11 {
+                drawing.clip-path(Canvas2D.move-to(0px, y - 1px)
+                    + Canvas2D.line-to(17px, y - 1px)
+                    + Canvas2D.line-to(17px, y + 3px)
+                    + Canvas2D.line-to(0px, y + 4px) + " Z", false);
+            }
+            if row % 2 == 0 {
+                drawing.draw(Canvas2D.rectangle(0px, y, 12px, 2px, #22aa55));
+            } else {
+                drawing.draw(Canvas2D.image-data(ink, 0px, y, 12px, 2px));
+            }
+            drawing.restore();
+        }
+    }
+}
+
+export component CanvasNestedClipProbe inherits Window {
+    width: 24px; height: 16px; background: #ffffff;
+    in property <bool> bitmap;
+    in property <bool> disjoint;
+    in property <bool> first-rect;
+    drawing := Canvas { canvas-width: 24px; canvas-height: 16px; }
+
+    callback exercise() => {
+        if root.first-rect {
+            drawing.clip-rect(0px, 0px, 4.625px, 12px);
+        } else {
+            drawing.clip-path("M0 0 H4.625 V12 L0 13 Z", false);
+        }
+        let left = root.disjoint ? "4.75" : "4.375";
+        drawing.clip-path("M" + left + " 0 H12 L11 13 H" + left + " Z", false);
+        if root.bitmap {
+            let ink = TextureData2D.rgba8(1, 1, [34, 170, 85, 255]);
+            drawing.draw(Canvas2D.image-data(ink, 0px, 0px, 18px, 14px));
+        } else {
+            drawing.draw(Canvas2D.rectangle(0px, 0px, 18px, 14px, #22aa55));
+        }
+    }
+}
+
 export component CanvasSparseClipProbe inherits Window {
     width: 480px; height: 220px; background: #ffffff;
     drawing := Canvas { canvas-width: 480px; canvas-height: 220px; }
@@ -222,6 +342,31 @@ export component CanvasGlyphClipProbe inherits Window {
         } else {
             drawing.fill-text("I", 20.375px, 35px);
         }
+        drawing.restore();
+    }
+}
+
+export component CanvasRetainedOutlineProbe inherits Window {
+    width: 128px; height: 64px; background: #ffffff;
+    in property <bool> rect-clip;
+    in property <length> right;
+    drawing := Canvas {
+        canvas-width: 128px; canvas-height: 64px;
+    }
+
+    callback exercise() => {
+        drawing.set-font(Font { family: "sans-serif", size: 23px, weight: 400, italic: false });
+        drawing.set-text-baseline(CanvasTextBaseline::Alphabetic);
+        drawing.set-fill-style(#22aa55);
+        drawing.save();
+        if root.rect-clip {
+            drawing.clip-rect(0px, 0px, root.right, 64px);
+        } else {
+            drawing.clip-path(Canvas2D.rect-path(0px, 0px, root.right, 64px), false);
+        }
+        drawing.begin-path();
+        drawing.text("MMMMW", 11.375px, 35px);
+        drawing.fill();
         drawing.restore();
     }
 }
@@ -627,6 +772,27 @@ export component CanvasTextDirectionProbe inherits Window {
         snapshot-sources <- [source.snapshot-source];
         commands: [Canvas2D.texture("canvas-direction-source", 0px, 0px, 80px, 50px)];
     }
+}
+
+export component CanvasViewportFontProbe inherits Window {
+    width: 80px; height: 50px; background: #ffffff;
+    in property <bool> alternate;
+    in property <length> location;
+    out property <texturedata2d> pixels;
+    default-font <- Font {
+        family: root.alternate ? "monospace" : "sans-serif",
+        size: 16px, weight: root.alternate ? 900 : 400, italic: root.alternate
+    };
+
+    drawing := Canvas {
+        canvas-width: 80px; canvas-height: 50px;
+        content-width: 112px; content-height: 50px;
+        view-x <- root.location;
+        canvas-background: #ffffff;
+        commands: [Canvas2D.text(4px, 4px, "WiMi", #225599, 22px)];
+    }
+
+    callback sample() => { root.pixels = drawing.get-image-data(0, 0, 80, 50); }
 }
 
 export component CanvasDefaultFontProbe inherits Window {

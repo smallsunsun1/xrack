@@ -95,6 +95,7 @@ impl SceneObject {
             lightmap_resolution: LightmapResolution::Inherit,
             source_row: None,
             section_source: None,
+            projected_decal: false,
             lighting_index: 0,
             section_rank: 0,
             imported_placement: None,

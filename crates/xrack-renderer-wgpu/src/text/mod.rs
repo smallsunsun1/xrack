@@ -1630,7 +1630,7 @@ enum SceneFonts {
     Loaded(xrack_runtime::LoadedFonts),
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct CanvasFonts {
     bundled: Option<SceneFonts>,
     family: String,
@@ -1643,6 +1643,17 @@ pub(crate) struct CanvasFonts {
 
 impl CanvasFonts {
     pub(crate) fn apply(self, renderer: &mut crate::Renderer, window: &mut Node) {
+        let (scale, bold) = self.text_settings();
+        self.apply_to_window(window);
+        renderer.set_text_scale(scale);
+        renderer.set_system_bold_text(bold);
+    }
+
+    pub(crate) fn text_settings(&self) -> (f32, bool) {
+        (self.scale, self.bold)
+    }
+
+    pub(crate) fn apply_to_window(self, window: &mut Node) {
         match self.bundled {
             Some(SceneFonts::Embedded(fonts)) => window.set_embedded_fonts(fonts),
             Some(SceneFonts::Loaded(fonts)) => window.set_loaded_fonts(Some(fonts)),
@@ -1663,8 +1674,6 @@ impl CanvasFonts {
                 xrack_runtime::Length(f64::from(size)).into(),
             );
         }
-        renderer.set_text_scale(self.scale);
-        renderer.set_system_bold_text(self.bold);
     }
 }
 

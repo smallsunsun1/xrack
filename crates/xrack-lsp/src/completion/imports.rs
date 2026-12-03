@@ -1302,6 +1302,19 @@ fn scene_source_view(
     Some(view)
 }
 
+const EULER_PREFIX: &[&str] = &[
+    "Quaternion3D",
+    ".",
+    "from-euler",
+    "(",
+    "Vector3D",
+    ".",
+    "new",
+    "(",
+];
+const EULER_AXES: [&str; 3] = ["pitch", "yaw", "roll"];
+const EULER_SUFFIX: &[&str] = &[")", ")"];
+
 pub(crate) fn scene_object_source(
     text: &str,
     component: &str,
@@ -1329,10 +1342,12 @@ pub(crate) fn scene_object_source(
     }
     let id = scene_row_field(&tokens, row, "id")?;
     let source = Source::new(text);
+    let uses_orientation = literal_field_value(&tokens, row, "orientation").is_some();
     let fields = [
         "x", "y", "z", "yaw", "pitch", "roll", "scale-x", "scale-y", "scale-z",
     ]
     .into_iter()
+    .filter(|field| !uses_orientation || !EULER_AXES.contains(field))
     .filter_map(|field| {
         let start = literal_field_value(&tokens, row, field)?;
         let negative = tokens.get(start)?.text == "-";
@@ -1364,10 +1379,21 @@ pub(crate) fn scene_object_source(
             "value": if negative { -value } else { value },
         }))
     })
+    .chain(spatial_literal_fields(
+        text,
+        &source,
+        &tokens,
+        row,
+        "orientation",
+        EULER_PREFIX,
+        EULER_AXES,
+        EULER_SUFFIX,
+    ))
     .collect::<Vec<_>>();
     Some(json!({
         "range": source.range(id.range.start + 1, id.range.end - 1),
         "fields": fields,
+        "quaternionRotation": uses_orientation,
         "asset": scene_object_mesh(text, &source, &tokens, view, row),
     }))
 }
@@ -1593,21 +1619,7 @@ fn spatial_source_info(
             ["size-x", "size-y", "size-z"],
             &[")"][..],
         ),
-        (
-            "orientation",
-            &[
-                "Quaternion3D",
-                ".",
-                "from-euler",
-                "(",
-                "Vector3D",
-                ".",
-                "new",
-                "(",
-            ][..],
-            ["pitch", "yaw", "roll"],
-            &[")", ")"][..],
-        ),
+        ("orientation", EULER_PREFIX, EULER_AXES, EULER_SUFFIX),
     ]
     .into_iter()
     .filter(|(member, ..)| *member != "size" || tokens[node - 1].text == "CollisionShape3D")
@@ -1632,6 +1644,7 @@ fn spatial_source_info(
     json!({
         "range": source.range(id.range.start, id.range.end),
         "fields": fields,
+        "quaternionRotation": true,
         "asset": scene_object_mesh(text, &source, tokens, view, node),
         "bindings": bindings,
     })
@@ -2647,6 +2660,101 @@ pub(super) fn path_target_definition(
     path_follower_reference(tokens, cursor)
         .or_else(|| path_query_reference(tokens, cursor))?
         .definition(source, uri)
+}
+
+fn reflection_plane_reference<'a>(
+    tokens: &'a [Token<'a>],
+    cursor: usize,
+) -> Option<SceneRowReference<'a>> {
+    let (field, literal) = spatial_reference_literal(tokens, cursor, "reflection-plane")?;
+    let row = enclosing_block(tokens, field)?;
+    let captures = enclosing_array(tokens, row)?;
+    let [property, assign] = tokens.get(captures.checked_sub(2)?..captures)? else {
+        return None;
+    };
+    if property.text != "scene-captures" || !matches!(assign.text, ":" | "<-") {
+        return None;
+    }
+    let view = enclosing_block(tokens, captures)?;
+    if tokens.get(view.checked_sub(1)?)?.text != "SceneView3D" {
+        return None;
+    }
+    let mut targets = spatial_node_targets(tokens, view, view, false);
+    targets.retain(|_, declaration| {
+        declaration.is_some_and(|id| {
+            tokens
+                .binary_search_by_key(&id.range.start, |token| token.range.start)
+                .ok()
+                .and_then(|index| tokens.get(index + 2))
+                .is_some_and(|kind| kind.text == "PlanarReflection3D")
+        })
+    });
+    Some(SceneRowReference { literal, targets })
+}
+
+pub(super) fn reflection_plane_values(
+    source: &Source<'_>,
+    tokens: &[Token<'_>],
+    cursor: usize,
+) -> Option<Vec<Value>> {
+    Some(reflection_plane_reference(tokens, cursor)?.values(source, cursor, "Planar reflection"))
+}
+
+pub(super) fn reflection_plane_definition(
+    source: &Source<'_>,
+    tokens: &[Token<'_>],
+    cursor: usize,
+    uri: &str,
+) -> Option<Value> {
+    reflection_plane_reference(tokens, cursor)?.definition(source, uri)
+}
+
+fn decal_target_reference<'a>(
+    tokens: &'a [Token<'a>],
+    cursor: usize,
+) -> Option<SceneRowReference<'a>> {
+    let (field, literal) = spatial_reference_literal(tokens, cursor, "decal-target")?;
+    let node = enclosing_block(tokens, field)?;
+    if tokens.get(node.checked_sub(1)?)?.text != "Decal3D" {
+        return None;
+    }
+    let view = enclosing_spatial_view(tokens, node)?;
+    let mut targets = spatial_node_targets(tokens, view, node, true);
+    targets.retain(|_, declaration| {
+        declaration.is_some_and(|id| {
+            tokens
+                .binary_search_by_key(&id.range.start, |token| token.range.start)
+                .ok()
+                .and_then(|index| tokens.get(index + 2))
+                .is_some_and(|kind| matches!(kind.text, "Model3D" | "Path3D"))
+        })
+    });
+    if let Some(rows) = scene_view_rows(tokens, view, "model") {
+        for (id, source) in scene_row_targets(tokens, rows) {
+            targets
+                .entry(id)
+                .and_modify(|target| *target = None)
+                .or_insert(source);
+        }
+    }
+    Some(SceneRowReference { literal, targets })
+}
+
+pub(super) fn decal_target_values(
+    source: &Source<'_>,
+    tokens: &[Token<'_>],
+    cursor: usize,
+) -> Option<Vec<Value>> {
+    Some(decal_target_reference(tokens, cursor)?.values(source, cursor, "Decal receiver"))
+}
+
+pub(super) fn decal_target_definition(
+    source: &Source<'_>,
+    tokens: &[Token<'_>],
+    cursor: usize,
+    uri: &str,
+) -> Option<Value> {
+    decal_target_reference(tokens, cursor)?.definition(source, uri)
 }
 
 fn spatial_skin_joint_reference<'a>(
@@ -4146,6 +4254,7 @@ pub(super) fn scene_string_options(
         "bake-role" => xrack_parser::builtins::SCENE_BAKE_ROLES,
         "scope" => xrack_parser::builtins::SECTION_PLANE_SCOPES,
         "interpolation" => xrack_parser::builtins::PATH3D_INTERPOLATION,
+        "sweep-profile" => xrack_parser::builtins::PATH3D_SWEEP_PROFILES,
         "fog-shape" => xrack_parser::builtins::FOG_VOLUME_SHAPES,
         "sprite-playback" => xrack_parser::builtins::PARTICLE_SPRITE_PLAYBACK,
         "particle-blend-mode" => xrack_parser::builtins::PARTICLE_BLEND_MODES,
@@ -4278,7 +4387,7 @@ pub(super) fn scene_string_options(
         )
     {
         true
-    } else if field.text == "interpolation" {
+    } else if matches!(field.text, "interpolation" | "sweep-profile") {
         matches!(
             role,
             Role::Element { kind: "Path3D", .. } | Role::Component { base: "Path3D", .. }
@@ -5046,6 +5155,52 @@ fn scene_row_asset_with_bindings(tokens: &[Token<'_>], row: usize) -> Option<Str
     referenced_asset("mesh-asset")
         .or_else(|| scene_row_asset(tokens, row))
         .or_else(|| referenced_asset("mesh"))
+}
+
+pub(super) fn animation_player_clip_values(
+    text: &str,
+    source: &Source<'_>,
+    tokens: &[Token<'_>],
+    cursor: usize,
+    workspace: &Workspace<'_>,
+) -> Option<Vec<Value>> {
+    let end = tokens.partition_point(|token| token.range.start < cursor);
+    let [receiver, dot, method, open, literal] = tokens.get(end.checked_sub(5)?..end)? else {
+        return None;
+    };
+    if dot.text != "."
+        || !matches!(method.text, "play" | "transition-to")
+        || open.text != "("
+        || !literal.text.starts_with('"')
+        || !literal.blocks_completion(cursor)
+    {
+        return None;
+    }
+    let code: Vec<_> = tokens.iter().filter(|token| token.code()).collect();
+    let index = Index::new(&code, text.len());
+    let owner = &index.scopes[index.named_element(index.scope_at(cursor), receiver.text)?];
+    let Role::Element { kind, .. } = owner.role else {
+        return None;
+    };
+    if import_targets(&workspace.entry, tokens).get(kind)?.name != "AnimationPlayer3D" {
+        return None;
+    }
+    let row = tokens
+        .binary_search_by_key(&owner.body, |token| token.range.end)
+        .ok()?;
+    let binding = |name| {
+        let value = literal_field_value(tokens, row, name)?;
+        let end = tokens[value..].iter().position(|token| token.text == ";")?;
+        Some(tokens[value..value + end].iter().collect::<Vec<_>>())
+    };
+    let path = match binding("source").as_deref() {
+        None => scene_mesh_expression_path(tokens, row, &binding("asset")?)?,
+        Some([empty]) if empty.text == r#""""# => {
+            scene_mesh_expression_path(tokens, row, &binding("asset")?)?
+        }
+        Some(value) => scene_mesh_expression_path(tokens, row, value)?,
+    };
+    gltf_selector_items(source, literal, cursor, &path, workspace, false)
 }
 
 pub(super) fn mesh_asset_query_values(

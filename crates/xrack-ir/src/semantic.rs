@@ -2002,6 +2002,8 @@ pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
         | "camera-pitch"
         | "camera-distance"
         | "camera-fit-margin"
+        | "camera-orthographic-height"
+        | "camera-orthographic-zoom"
         | "scene-grid-height"
         | "scene-grid-spacing"
         | "light-yaw"
@@ -2127,7 +2129,9 @@ pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
         {
             Type::Int
         }
-        "canvas-request-text" | "canvas-resource-directory" if kind == ItemKind::Rectangle => {
+        "canvas-request-text" | "canvas-request-directory" | "canvas-resource-directory"
+            if kind == ItemKind::Rectangle =>
+        {
             Type::String
         }
         "canvas-request-font" if kind == ItemKind::Rectangle => Type::Font,
@@ -10882,10 +10886,15 @@ fn element<'a>(
                     }));
                     continue;
                 }
-                if kind == "Model3D" && matches!(b.name.as_str(), "material" | "material-slots") {
+                if kind == "Model3D" && matches!(b.name.as_str(), "material" | "material-slots")
+                    || matches!(kind, "Path3D" | "Decal3D") && b.name == "material"
+                {
                     let value = expression(&b.value, scope, owner)?;
                     let Type::Record(record) = &value.ty else {
-                        return fail(value.span, "Model3D material bindings require a record");
+                        return fail(
+                            value.span,
+                            format!("{kind} material bindings require a record"),
+                        );
                     };
                     if b.name == "material" {
                         validate_scene_material(&value, scope, record)?;

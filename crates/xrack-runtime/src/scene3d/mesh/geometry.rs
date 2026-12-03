@@ -116,20 +116,20 @@ pub(super) struct GeometryRecipe {
 }
 
 #[derive(Default)]
-struct GeometryCache {
-    entries: VecDeque<(GeometryRecipe, Mesh3D)>,
+pub(in crate::scene3d) struct GeometryCache<Key, const VERTICES: usize> {
+    entries: VecDeque<(Key, Mesh3D)>,
     vertices: usize,
 }
 
-impl GeometryCache {
-    const fn new() -> Self {
+impl<Key: PartialEq, const VERTICES: usize> GeometryCache<Key, VERTICES> {
+    pub(in crate::scene3d) const fn new() -> Self {
         Self {
             entries: VecDeque::new(),
             vertices: 0,
         }
     }
 
-    fn get(&mut self, recipe: &GeometryRecipe) -> Option<Mesh3D> {
+    pub(in crate::scene3d) fn get(&mut self, recipe: &Key) -> Option<Mesh3D> {
         let index = self.entries.iter().position(|entry| &entry.0 == recipe)?;
         let entry = self.entries.remove(index)?;
         let mesh = entry.1.clone();
@@ -137,9 +137,9 @@ impl GeometryCache {
         Some(mesh)
     }
 
-    fn insert(&mut self, recipe: GeometryRecipe, mesh: Mesh3D) {
+    pub(in crate::scene3d) fn insert(&mut self, recipe: Key, mesh: Mesh3D) {
         let vertices = mesh.vertices().len();
-        while self.entries.len() >= CACHE_ENTRIES || self.vertices + vertices > CACHE_VERTICES {
+        while self.entries.len() >= CACHE_ENTRIES || self.vertices + vertices > VERTICES {
             let Some((_, removed)) = self.entries.pop_back() else {
                 return;
             };
@@ -150,7 +150,8 @@ impl GeometryCache {
     }
 }
 
-static CACHE: Mutex<GeometryCache> = Mutex::new(GeometryCache::new());
+static CACHE: Mutex<GeometryCache<GeometryRecipe, CACHE_VERTICES>> =
+    Mutex::new(GeometryCache::new());
 
 impl GeometryRecipe {
     fn cached(&self) -> Option<Mesh3D> {

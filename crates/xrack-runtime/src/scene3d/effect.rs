@@ -214,6 +214,32 @@ struct XrCapturePosition {
     valid: bool,
 }
 
+struct XrCaptureUv {
+    uv: vec2<f32>,
+    valid: bool,
+}
+
+struct XrCaptureMatrices {
+    inverse: mat4x4<f32>,
+    clip: mat4x4<f32>,
+}
+
+fn xr_invalid_capture_uv() -> XrCaptureUv {
+    return XrCaptureUv(vec2(0.0), false);
+}
+
+fn xr_capture_project(world: vec3<f32>, rows: mat4x4<f32>) -> XrCaptureUv {
+    let point = vec4(world, 1.0);
+    let clip = vec4(dot(rows[0], point), dot(rows[1], point), dot(rows[2], point), dot(rows[3], point));
+    if !(clip.w > 1e-8) || !all(abs(clip) <= vec4(1e20)) {
+        return xr_invalid_capture_uv();
+    }
+    let ndc = clip.xyz / clip.w;
+    let uv = ndc.xy * vec2(0.5, -0.5) + vec2(0.5);
+    let valid = all(uv >= vec2(0.0)) && all(uv <= vec2(1.0)) && ndc.z >= 0.0 && ndc.z <= 1.0;
+    return XrCaptureUv(uv, valid);
+}
+
 fn xr_invalid_capture_position() -> XrCapturePosition {
     return XrCapturePosition(vec3(0.0), false);
 }
@@ -436,6 +462,7 @@ impl CaptureRetention {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Capture {
     pub camera: String,
+    pub reflection_plane: String,
     pub layers: Option<i64>,
     pub scale: f64,
     pub background: Color,
@@ -476,17 +503,22 @@ impl Capture {
         } else {
             model?.camera(&self.camera, size)?
         };
-        Some(
-            camera
-                .with_layer_mask(self.layers)
-                .with_view_section(view, model),
-        )
+        let camera = camera
+            .with_layer_mask(self.layers)
+            .with_view_section(view, model);
+        if self.reflection_plane.is_empty() {
+            Some(camera)
+        } else {
+            let plane = model?.planar_reflection(&self.reflection_plane, &camera)?;
+            camera.reflected(plane)
+        }
     }
 }
 
 pub struct CaptureDefinition<'a> {
     pub name: &'a str,
     pub camera: &'a str,
+    pub reflection_plane: &'a str,
     pub layers: Option<i64>,
     pub scale: f64,
     pub background: Color,
@@ -524,6 +556,7 @@ impl CaptureDefinition<'_> {
                 self.name.to_owned(),
                 Capture {
                     camera: self.camera.to_owned(),
+                    reflection_plane: self.reflection_plane.to_owned(),
                     layers: self.layers,
                     scale: effect_scale(self.scale),
                     background: self.background,
@@ -1339,6 +1372,7 @@ pub fn record_captures(
         CaptureDefinition {
             name: text("name"),
             camera: text("camera"),
+            reflection_plane: text("reflection-plane"),
             layers: match row.field("layers") {
                 Some(Value::Int(value)) => Some(*value),
                 _ => None,

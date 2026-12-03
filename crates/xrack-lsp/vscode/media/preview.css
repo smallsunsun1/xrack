@@ -331,6 +331,14 @@ body.vscode-high-contrast .canvas, body.vscode-high-contrast-light .canvas {
     pointer-events: none;
 }
 
+.scene-rotation-rings {
+    position: absolute;
+    width: 164px;
+    height: 164px;
+    transform: translate(-50%, -50%);
+    pointer-events: none;
+}
+
 .scene-axis-x { --scene-axis-color: #b6374d; }
 .scene-axis-y { --scene-axis-color: #187653; }
 .scene-axis-z { --scene-axis-color: #2969be; }

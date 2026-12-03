@@ -1,0 +1,81 @@
+struct FlatPaint { base-color: color, unlit: bool }
+struct MirrorInput { capture: string, filter: string }
+struct MirrorPaint { material-shader: string, shader-textures: [MirrorInput], base-color: color, unlit: bool }
+struct MirrorFeed { name: string, reflection-plane: string, layers: int, background: color, scale: float }
+
+export component PlanarReflectionDemo inherits Window {
+    title: "XRack · Planar reflections";
+    width: 496px; height: 338px; resizable: false; background: #162437;
+
+    in-out property <float> eye-x: 0;
+    in-out property <float> mirror-z: 0;
+    in-out property <bool> show-capture: false;
+    in-out property <bool> show-reflection: true;
+    in-out property <bool> tilt-mirror: false;
+    property <quaternion3d> mirror-orientation <- Quaternion3D.from-euler(
+        Vector3D.new(0, root.tilt-mirror ? 17 : 0, 0));
+    property <color> capture-background: #1c3147;
+
+    view := SceneView3D {
+        width: 496px; height: 268px; camera: "eye"; layer-mask: 3;
+        scene-background: #172538; scene-tone-map: none; cache-rendering: true;
+        scene-captures: [
+            MirrorFeed { name: "mirror-color", reflection-plane: "mirror-plane",
+                         layers: 1, background: root.capture-background, scale: 0.65 },
+        ];
+        render-overrides <- root.show-capture ? "disable-internal-passes" : "none";
+        scene-color-capture <- root.show-capture ? "mirror-color" : "";
+        center := Node3D {}
+        eye := Camera3D { position <- Point3D.new(root.eye-x, 0, 6); look-at: "center"; field-of-view: 45; }
+
+        mirror-plane := PlanarReflection3D {
+            position <- Point3D.new(0, 0, root.mirror-z);
+            orientation <- root.mirror-orientation;
+        }
+        mirror := Model3D {
+            position <- Point3D.new(0, 0, root.mirror-z);
+            orientation <- root.mirror-orientation;
+            scale: Vector3D.new(4.65, 2.55, 1);
+            mesh: "primitive:rectangle"; layers: 2; casts-shadow: false;
+            material <- MirrorPaint {
+                base-color: #24374d, unlit: true,
+                material-shader: @material-shader-url("effects/planar_mirror.wgsl"),
+                shader-textures: [
+                    MirrorInput {
+                        capture: root.show-reflection ? "mirror-color" : "",
+                        filter: "linear",
+                    },
+                ],
+            };
+        }
+        warm-object := Model3D {
+            position: Point3D.new(1.35, 0.14, 1.1);
+            scale: Vector3D.new(0.46, 0.68, 0.45);
+            mesh: "primitive:box"; layers: 1;
+            material: FlatPaint { base-color: #f5aa59, unlit: true };
+        }
+        cool-object := Model3D {
+            position: Point3D.new(-1.6, -0.12, 1.3);
+            scale: Vector3D.new(0.43, 0.42, 0.42);
+            mesh: "primitive:sphere"; layers: 1;
+            material: FlatPaint { base-color: #5fcbf1, unlit: true };
+        }
+        behind-mirror := Model3D {
+            position: Point3D.new(-0.48, 0.3, -0.9);
+            scale: Vector3D.new(0.65, 0.65, 0.45);
+            mesh: "primitive:box"; layers: 1;
+            material: FlatPaint { base-color: #f42da3, unlit: true };
+        }
+    }
+
+    eye-slider := Slider {
+        x: 16px; y: 269px; width: 464px; height: 28px;
+        minimum: -1.9; maximum: 1.9; value <-> root.eye-x;
+    }
+    HorizontalLayout {
+        x: 16px; y: 300px; width: 464px; height: 29px; spacing: 16px;
+        material-toggle := CheckBox { text: "Reflection"; checked <-> root.show-reflection; }
+        tilt-toggle := CheckBox { text: "Tilt mirror"; checked <-> root.tilt-mirror; }
+        capture-toggle := CheckBox { text: "Capture"; checked <-> root.show-capture; }
+    }
+}

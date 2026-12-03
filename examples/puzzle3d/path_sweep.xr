@@ -1,0 +1,89 @@
+struct SweepPoint { position: point3d }
+struct StripPaint { base-color: color, unlit: bool }
+struct TubePaint { roughness: float, metalness: float }
+
+export component PathSweepDemo inherits Window {
+    title: "XRack · Swept 3D paths";
+    width: 496px; height: 334px; resizable: false; background: #152237;
+
+    in-out property <float> strip-width: 0.6;
+    in-out property <float> progress: 0.2;
+    in-out property <bool> capped: true;
+    in-out property <bool> closed-tube: false;
+    in-out property <bool> guide-only: false;
+    in-out property <color> strip-color: #54a6f0;
+    out property <hit3d> strip-edge <- view.ray-hit(
+        Point3D.new(0, 1.22, 5), Vector3D.new(0, 0, -1), 9);
+    out property <hit3d> tube-end <- view.ray-hit(
+        Point3D.new(-3, -0.82, 0.06), Vector3D.new(1, 0, 0), 9);
+    out property <float> path-distance <- Scene3D.path-length(view.prepared-model(), "strip");
+
+    view := SceneView3D {
+        width: 496px; height: 246px; camera: "eye";
+        scene-background: #19283f; scene-tone-map: none;
+        light-yaw: -30; light-elevation: 52; ambient-intensity: 0.6;
+        center := Node3D {}
+        eye := Camera3D { position: Point3D.new(-3.2, 0, 8); look-at: "center"; orthographic-height: 3.7; }
+
+        strip := Path3D {
+            path-points: [
+                SweepPoint { position: Point3D.new(-2.7, 0.76, 0) },
+                SweepPoint { position: Point3D.new(-1.3, 1.0, 0) },
+                SweepPoint { position: Point3D.new(1.3, 1.0, 0) },
+                SweepPoint { position: Point3D.new(2.7, 0.76, 0) },
+            ];
+            sweep-profile <- root.guide-only ? "none" : "ribbon";
+            sweep-width <- root.strip-width;
+            sweep-up: Vector3D.new(0, 0, 1);
+            color <- root.guide-only ? root.strip-color : #fff;
+            material <- StripPaint { base-color: root.strip-color, unlit: true };
+            debug-view <- root.guide-only;
+        }
+        tracer := PathFollower3D {
+            path: "strip"; progress <- root.progress;
+            position: Point3D.new(0, 0, 0.18); orient-to-path: true;
+            cart := Model3D {
+                mesh: "primitive:box"; color: #d8f2ff;
+                scale: Vector3D.new(0.2, 0.18, 0.48);
+            }
+        }
+
+        tube := Path3D {
+            path-points <- root.closed-tube ? [
+                SweepPoint { position: Point3D.new(-2.0, -0.9, 0) },
+                SweepPoint { position: Point3D.new(0, -0.3, 0.1) },
+                SweepPoint { position: Point3D.new(2.0, -0.9, 0) },
+                SweepPoint { position: Point3D.new(0, -1.45, -0.1) },
+            ] : [
+                SweepPoint { position: Point3D.new(-2.0, -0.9, 0) },
+                SweepPoint { position: Point3D.new(2.0, -0.9, 0) },
+            ];
+            closed <- root.closed-tube;
+            interpolation <- root.closed-tube ? "catmull-rom" : "linear";
+            sweep-profile: "tube"; sweep-width: 0.58; sweep-sides: 24;
+            sweep-capped <- root.capped;
+            color: #eaa969;
+            material: TubePaint { roughness: 0.48, metalness: 0.16 };
+        }
+    }
+
+    readout := Text {
+        x: 16px; y: 14px; width: 460px; height: 22px; color: #b9d9fa;
+        text <- Strings.format("Route {}   ·   Ribbon {} wide",
+            I18n.format-number(root.path-distance, 2), I18n.format-number(root.strip-width, 2));
+    }
+    Slider {
+        x: 14px; y: 248px; width: 228px; height: 30px;
+        minimum: 0.1; maximum: 1.1; value <-> root.strip-width;
+    }
+    Slider {
+        x: 252px; y: 248px; width: 228px; height: 30px;
+        minimum: 0; maximum: 1; value <-> root.progress;
+    }
+    HorizontalLayout {
+        x: 14px; y: 291px; width: 466px; height: 27px; spacing: 20px;
+        CheckBox { text: "Cap tube"; checked <-> root.capped; }
+        CheckBox { text: "Close tube"; checked <-> root.closed-tube; }
+        CheckBox { text: "Guide only"; checked <-> root.guide-only; }
+    }
+}

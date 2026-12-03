@@ -186,8 +186,11 @@ pub(crate) fn verify_element_interfaces(module: &Module) -> Result<(), String> {
                     && name == "shader-uniforms"
                     && matches!(actual, Type::Record(_))
                 || kind == ItemKind::Path3D
-                    && name == "path-points"
-                    && matches!(actual, Type::RecordList(_))
+                    && (name == "path-points" && matches!(actual, Type::RecordList(_))
+                        || name == "material" && matches!(actual, Type::Record(_)))
+                || kind == ItemKind::Decal3D
+                    && name == "material"
+                    && matches!(actual, Type::Record(_))
                 || kind == ItemKind::Camera3D
                     && name == "camera-projection"
                     && matches!(actual, Type::Record(_))

@@ -60,6 +60,33 @@ fn scene_object_source_follows_the_selected_view_and_keeps_bindings() {
 }
 
 #[test]
+fn scene_object_edits_the_euler_literal_used_by_quaternion_records() {
+    let text = r#"
+        component Demo inherits Window {
+            view := SceneView3D {
+                model: [
+                    Actor { id: "part", x: 2, yaw: 999, pitch: 0,
+                        orientation: Quaternion3D.from-euler(Vector3D.new(20, -118, root.roll)) },
+                ];
+            }
+        }
+    "#;
+    let found =
+        completion::scene_object_source(text, "Demo", Some("view"), "part").expect("scene record");
+    assert_eq!(found["quaternionRotation"], true);
+    let fields = found["fields"].as_array().expect("editable fields");
+    assert_eq!(
+        fields
+            .iter()
+            .map(|field| &field["name"])
+            .collect::<Vec<_>>(),
+        ["x", "pitch", "yaw"],
+    );
+    assert_eq!(fields[1]["value"].as_f64(), Some(20.0));
+    assert_eq!(fields[2]["literal"], "-118");
+}
+
+#[test]
 fn scene_object_mesh_keeps_options_and_overrides_only_the_selected_record() {
     let text = r#"
         component Demo inherits Window {
@@ -1916,6 +1943,175 @@ fn pdf_view_module_completes_properties_callbacks_and_methods() {
 }
 
 #[test]
+fn animation_player_module_completes_clip_properties_and_controls() {
+    let root = workspace_fixture("animation3d-module-completion");
+    std::fs::write(
+        root.join("animation3d.xr"),
+        include_str!("../../xrack/ui/animation3d.xr"),
+    )
+    .unwrap();
+    let uri = completion::Workspace::new(&fixture_uri("app.xr"), std::iter::empty())
+        .unwrap()
+        .uri(&root.join("app.xr"))
+        .unwrap();
+    let workspace = completion::Workspace::new(&uri, std::iter::empty()).unwrap();
+    for (source, label) in [
+        (
+            r#"import { AnimationPl| } from "animation3d.xr"; component App inherits Window {}"#,
+            "AnimationPlayer3D",
+        ),
+        (
+            r#"import { AnimationPlayer3D } from "animation3d.xr"; component App inherits Window { AnimationPlayer3D { auto-cl| } }"#,
+            "auto-clock",
+        ),
+        (
+            r#"import { AnimationPlayer3D } from "animation3d.xr"; component App inherits Window { player := AnimationPlayer3D {} property <string> active <- player.active-cl|; }"#,
+            "active-clip",
+        ),
+        (
+            r#"import { AnimationPlayer3D } from "animation3d.xr"; component App inherits Window { player := AnimationPlayer3D {} go := Button { clicked => { player.transition-t| } } }"#,
+            "transition-to",
+        ),
+    ] {
+        let (before, after) = source.split_once('|').unwrap();
+        let items = completion::complete(
+            &format!("{before}{after}"),
+            0,
+            before.encode_utf16().count(),
+            Some(&workspace),
+        );
+        assert!(
+            items.iter().any(|item| item["label"] == label),
+            "{source}: {items:?}"
+        );
+    }
+    let source = r#"import { AnimationPlayer3D } from "animation3d.xr"; component App inherits Window { player := AnimationPlayer3D {} go := Button { clicked => { player.transition-to("Turn", |0.5); } } }"#;
+    let (before, after) = source.split_once('|').unwrap();
+    let help = completion::signature_help(
+        &format!("{before}{after}"),
+        (0, before.encode_utf16().count()),
+        Some(&workspace),
+    );
+    assert_eq!(help["activeParameter"], 1, "{help}");
+    assert!(
+        help["signatures"][0]["label"]
+            .as_str()
+            .is_some_and(|label| label.contains("seconds: float")),
+        "{help}"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn scene_minimap_editor_supports_aliased_imports_and_orthographic_view_settings() {
+    const MODULE: &str = include_str!("../../xrack/ui/minimap3d.xr");
+    let uri = fixture_uri("console.xr");
+    let module = fixture_uri("minimap3d.xr");
+    let workspace =
+        completion::Workspace::new(&uri, [(module.as_str(), MODULE)].into_iter()).unwrap();
+    let import = "import { SceneMinimap3D as SiteMap } from \"minimap3d.xr\";\n";
+    for (line, expected) in [
+        (
+            "component App inherits Window { SiteMap { layer-ma| } }",
+            "layer-mask",
+        ),
+        (
+            "component App inherits Window { SiteMap { map-cl| } }",
+            "map-clicked",
+        ),
+        (
+            "component App inherits Window { map := SiteMap {} out property <point3d> at <- map.ground-a|; }",
+            "ground-at",
+        ),
+    ] {
+        let (before, after) = line.split_once('|').unwrap();
+        let items = completion::complete(
+            &format!("{import}{before}{after}"),
+            1,
+            before.encode_utf16().count(),
+            Some(&workspace),
+        );
+        assert!(
+            items.iter().any(|item| item["label"] == expected),
+            "{items:?}"
+        );
+    }
+    let source = format!("{import}component App inherits Window {{ Site|Map {{}} }}");
+    assert_eq!(
+        request_at("textDocument/definition", &uri, &source, Some(&workspace)),
+        location_at(
+            &module,
+            &MODULE.replace("component SceneMinimap3D", "component |SceneMinimap3D"),
+            "SceneMinimap3D"
+        )
+    );
+    let settings = complete_at("component App inherits Window { SceneView3D { camera-ortho| } }");
+    for expected in ["camera-orthographic-height", "camera-orthographic-zoom"] {
+        assert!(
+            settings.iter().any(|item| item["label"] == expected),
+            "{settings:?}"
+        );
+    }
+    let source = format!(
+        "{import}component App inherits Window {{ map := SiteMap {{ heading: 42; map-clicked(position, hit) => {{}} }} }}"
+    );
+    assert!(
+        analysis::analyze(&uri, &source, Some(&workspace))
+            .diagnostics
+            .values()
+            .all(Vec::is_empty)
+    );
+}
+
+#[test]
+fn animation_player_completes_named_clips_in_play_and_crossfade_calls() {
+    let root = workspace_fixture("animation3d-clip-completion");
+    std::fs::write(
+        root.join("animation3d.xr"),
+        include_str!("../../xrack/ui/animation3d.xr"),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("rig.gltf"),
+        r#"{"asset":{"version":"2.0"},"animations":[{"name":"Slide"},{"name":"Turn"}]}"#,
+    )
+    .unwrap();
+    let uri = completion::Workspace::new(&fixture_uri("app.xr"), std::iter::empty())
+        .unwrap()
+        .uri(&root.join("app.xr"))
+        .unwrap();
+    let workspace = completion::Workspace::new(&uri, std::iter::empty()).unwrap();
+    for (binding, call, clip) in [
+        (
+            r#"source: @mesh-url("rig.gltf");"#,
+            r#"player.play("Sl|");"#,
+            "Slide",
+        ),
+        (
+            r#"asset <- loader.asset;"#,
+            r#"player.transition-to("Tu|", 0.5);"#,
+            "Turn",
+        ),
+    ] {
+        let source = format!(
+            r#"import {{ AnimationPlayer3D as Player }} from "animation3d.xr";
+            component App inherits Window {{
+                loader := MeshLoader3D {{ source: "rig.gltf"; }}
+                player := Player {{ {binding} }}
+                go := Button {{ clicked => {{ {call} }} }}
+            }}"#,
+        );
+        let cursor = source.find('|').unwrap();
+        let text = source.replace('|', "");
+        let (line, character) = analysis::Source::new(&text).coordinates(cursor);
+        let items = completion::complete(&text, line, character, Some(&workspace));
+        assert_eq!(items.len(), 1, "{call}: {items:?}");
+        assert_eq!(items[0]["textEdit"]["newText"], clip);
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn charts3d_module_completes_imports_properties_and_methods() {
     let root = workspace_fixture("charts3d-module-completion");
     for (file, source) in [
@@ -3388,6 +3584,94 @@ fn path_followers_complete_properties_interpolations_and_scoped_references() {
         request_at("textDocument/definition", URI, source, None),
         expected
     );
+}
+
+#[test]
+fn path3d_sweep_completes_profiles_and_typed_geometry_properties() {
+    let items =
+        complete_at(r#"component Demo inherits SceneView3D { Path3D { sweep-profile: "tu|"; } }"#);
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["textEdit"]["newText"], "tube");
+    let items = complete_at("component Demo inherits SceneView3D { Path3D { | } }");
+    for (name, ty) in [
+        ("sweep-width", "float"),
+        ("sweep-up", "vector3d"),
+        ("sweep-sides", "int"),
+        ("sweep-capped", "bool"),
+        ("pickable", "bool"),
+    ] {
+        assert!(
+            items
+                .iter()
+                .any(|item| item["label"] == name && item["detail"] == ty),
+            "{name}: {items:?}"
+        );
+    }
+}
+
+#[test]
+fn reflected_capture_completes_only_planar_anchors() {
+    let source = r#"component Demo inherits SceneView3D {
+        mirror-surface := Model3D {}
+        mirror-plane := PlanarReflection3D {}
+        scene-captures: [Feed { name: "reflected", reflection-plane: "mi|rror-plane" }];
+    }"#;
+    let items = complete_at(source);
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(items[0]["textEdit"]["newText"], "mirror-plane");
+    let expected = location_at(
+        URI,
+        &source
+            .replace('|', "")
+            .replace("mirror-plane :=", "|mirror-plane :="),
+        "mirror-plane",
+    );
+    assert_eq!(
+        request_at("textDocument/definition", URI, source, None),
+        expected
+    );
+    let options = complete_at(
+        "component Demo inherits SceneView3D { PlanarReflection3D { reflection-cl| } }",
+    );
+    assert!(
+        options
+            .iter()
+            .any(|item| item["label"] == "reflection-clip-bias" && item["detail"] == "float")
+    );
+}
+
+#[test]
+fn decal_target_completes_and_navigates_to_receiving_models() {
+    let source = r#"component Demo inherits SceneView3D {
+        rack := Light3D {}
+        ramp := Model3D {}
+        mark := Decal3D { decal-target: "ra|mp"; }
+    }"#;
+    let targets = complete_at(source);
+    assert_eq!(targets.len(), 1, "{targets:?}");
+    assert_eq!(targets[0]["label"], "ramp");
+    let expected = location_at(
+        URI,
+        &source.replace('|', "").replace("ramp :=", "|ramp :="),
+        "ramp",
+    );
+    assert_eq!(
+        request_at("textDocument/definition", URI, source, None),
+        expected
+    );
+    let items = complete_at("component Demo inherits SceneView3D { Decal3D { | } }");
+    for (name, ty) in [
+        ("decal-target", "string"),
+        ("normal-angle", "float"),
+        ("size", "vector3d"),
+    ] {
+        assert!(
+            items
+                .iter()
+                .any(|item| item["label"] == name && item["detail"] == ty),
+            "{name}: {items:?}"
+        );
+    }
 }
 
 #[test]

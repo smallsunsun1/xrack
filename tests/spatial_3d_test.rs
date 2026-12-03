@@ -5,6 +5,151 @@ use xrack_runtime::Value;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 #[test]
+fn minimap_shares_layer_fit_projection_and_picking_in_both_backends() -> TestResult {
+    use minimap_ui::MinimapDemo;
+    use xrack_renderer_wgpu::preview::PointerContact;
+    use xrack_runtime::{Point2D, Point3D, PointerButton, PointerEvent};
+
+    const SOURCE: &str = "examples/puzzle3d/minimap.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let dynamic =
+        xrack_interpreter::Program::from_module(&preview.module)?.create("MinimapDemo")?;
+    let mut app = MinimapDemo::new();
+    let mut aot = PreviewScene::new(Box::new(app.as_weak().upgrade().ok_or("missing minimap")?));
+    let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    if std::env::var_os("XRACK_SPATIAL_REQUIRE_HARDWARE").is_some() {
+        let adapter = device.adapter_info();
+        assert!(matches!(
+            adapter.device_type,
+            wgpu::DeviceType::IntegratedGpu | wgpu::DeviceType::DiscreteGpu
+        ));
+    }
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut live_gpu = Renderer::with_device(device)?;
+    let mut frame = |aot: &mut PreviewScene, interpreted: &mut PreviewScene| -> TestResult<_> {
+        let pixels = xrack_assets::decode_png(aot.render(&mut gpu)?)?;
+        let live = xrack_assets::decode_png(interpreted.render(&mut live_gpu)?)?;
+        assert_eq!(pixels.size, live.size);
+        assert!(
+            pixels.rgba == live.rgba,
+            "minimap pixels differ across backends"
+        );
+        Ok(pixels)
+    };
+    let viewport_point = |point: Point2D| Point {
+        x: 424.0 + point.x.0 as f32,
+        y: 42.0 + point.y.0 as f32,
+    };
+    let click = |generated: &mut PreviewScene, live: &mut PreviewScene, point: Point, touch| {
+        let contact = PointerContact {
+            id: if touch { 5 } else { 0 },
+            primary: true,
+            event: PointerEvent {
+                button: PointerButton::Primary,
+                is_touch: touch,
+                ..Default::default()
+            },
+        };
+        for scene in [generated, live] {
+            scene.press_contact(contact, point, false);
+            scene.finish_contact(contact, point, true, false);
+        }
+    };
+
+    let initial = frame(&mut aot, &mut interpreted)?;
+    let east = app.get_east_point();
+    assert!(east.inside);
+    assert!(!app.get_annex_hit().valid);
+    assert_eq!(app.get_east_hit().object_id, "east-tower");
+    assert_eq!(dynamic.get("east-point")?, Value::ProjectedPoint3D(east));
+    assert_eq!(dynamic.get("east-hit")?, Value::Hit3D(app.get_east_hit()));
+    let east_screen = viewport_point(east.point);
+    let offset = (east_screen.y as usize * initial.size[0] as usize + east_screen.x as usize) * 4;
+    let pixel = &initial.rgba[offset..offset + 4];
+    assert!(
+        pixel[0] > 180 && pixel[0] > pixel[1] && pixel[1] > pixel[2],
+        "{pixel:?}"
+    );
+
+    click(&mut aot, &mut interpreted, east_screen, false);
+    let selected = frame(&mut aot, &mut interpreted)?;
+    assert_eq!(app.get_map_clicks(), 1);
+    assert_eq!(dynamic.get("map-clicks")?, Value::Int(1));
+    assert_eq!(app.get_selection(), "east-tower");
+    assert_eq!(
+        dynamic.get("selection")?,
+        Value::String("east-tower".into())
+    );
+    assert!(
+        initial.rgba != selected.rgba,
+        "selected mesh should change color"
+    );
+    let spot = app.get_map_position();
+    assert!(
+        (spot.x - 6.5).abs() < 2e-5 && (spot.z + 1.35).abs() < 2e-5,
+        "{spot:?}"
+    );
+    assert_eq!(spot.y, 0.0);
+    assert_eq!(dynamic.get("map-position")?, Value::Point3D(spot));
+
+    let ground = viewport_point(app.get_ground_point().point);
+    click(&mut aot, &mut interpreted, ground, true);
+    frame(&mut aot, &mut interpreted)?;
+    assert_eq!(app.get_selection(), "");
+    assert_eq!(app.get_map_clicks(), 2);
+    assert_eq!(dynamic.get("map-clicks")?, Value::Int(2));
+
+    app.set_interactive(false);
+    dynamic.set("interactive", Value::Bool(false))?;
+    frame(&mut aot, &mut interpreted)?;
+    click(&mut aot, &mut interpreted, east_screen, false);
+    frame(&mut aot, &mut interpreted)?;
+    assert_eq!(app.get_map_clicks(), 2);
+    assert_eq!(dynamic.get("map-clicks")?, Value::Int(2));
+
+    app.set_portrait(true);
+    app.set_heading(57.0);
+    app.set_ground_height(-1.5);
+    app.set_east_x(7.8);
+    app.set_map_layers(3);
+    dynamic.set("portrait", Value::Bool(true))?;
+    dynamic.set("heading", Value::Float(57.0))?;
+    dynamic.set("ground-height", Value::Float(-1.5))?;
+    dynamic.set("east-x", Value::Float(7.8))?;
+    dynamic.set("map-layers", Value::Int(3))?;
+    let rotated = frame(&mut aot, &mut interpreted)?;
+    assert_ne!(initial.rgba, rotated.rgba);
+    assert!(app.get_east_point().inside && app.get_annex_point().inside);
+    assert_eq!(app.get_east_hit().object_id, "east-tower");
+    assert_eq!(app.get_annex_hit().object_id, "annex");
+    assert_eq!(dynamic.get("annex-hit")?, Value::Hit3D(app.get_annex_hit()));
+    let round_trip = app.get_ground_round_trip();
+    let expected = Point3D::new(4.0, -1.5, 0.75);
+    assert!((round_trip.x - expected.x).abs() < 2e-5, "{round_trip:?}");
+    assert_eq!(round_trip.y, expected.y);
+    assert!((round_trip.z - expected.z).abs() < 2e-5, "{round_trip:?}");
+    assert_eq!(
+        dynamic.get("ground-round-trip")?,
+        Value::Point3D(round_trip)
+    );
+
+    app.set_zoom(4.0);
+    dynamic.set("zoom", Value::Float(4.0))?;
+    frame(&mut aot, &mut interpreted)?;
+    assert!(!app.get_annex_point().inside && !app.get_annex_hit().valid);
+    assert_eq!(dynamic.get("annex-hit")?, Value::Hit3D(app.get_annex_hit()));
+    Ok(())
+}
+
+#[test]
 fn extruded_svg_path_keeps_fill_walls_and_async_updates_in_both_backends() -> TestResult {
     use path_geometry_ui::PathGeometryDemo;
     use std::time::{Duration, Instant};
@@ -6316,6 +6461,657 @@ fn path_followers_move_render_and_preserve_authored_pose_on_cycles() -> TestResu
         "the progress slider reflects the unwrapped input"
     );
     queries(&mut app, length, position, tangent)?;
+    assert!(instance.take_error().is_none());
+    Ok(())
+}
+
+#[test]
+fn animation_player_pauses_seeks_wraps_and_crossfades_in_both_backends() -> TestResult {
+    use animation_player_ui::AnimationPlayerDemo;
+    use std::time::{Duration, Instant};
+
+    const SOURCE: &str = "examples/puzzle3d/animation_player.xr";
+    let module = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let (program, _) =
+        xrack_interpreter::Program::from_module_with_file_resources(&module.module, SOURCE, None)?;
+    let live = program.create("AnimationPlayerDemo")?;
+    let mut app = AnimationPlayerDemo::new();
+    app.set_auto_clock(false);
+    live.set("auto-clock", Value::Bool(false))?;
+    let mut native = PreviewScene::new(Box::new(
+        app.as_weak().upgrade().ok_or("missing animation demo")?,
+    ));
+    let mut interpreted = PreviewScene::new(Box::new(live.clone()));
+
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut preview_gpu = Renderer::with_device(device)?;
+    let render = |native: &mut PreviewScene,
+                  interpreted: &mut PreviewScene,
+                  gpu: &mut Renderer,
+                  preview_gpu: &mut Renderer|
+     -> TestResult<Vec<u8>> {
+        let frame = native.render(gpu)?.to_vec();
+        assert!(
+            frame == interpreted.render(preview_gpu)?,
+            "clip player frames differ"
+        );
+        Ok(frame)
+    };
+
+    let check = |app: &mut AnimationPlayerDemo,
+                 clip: &str,
+                 time: f64,
+                 playing: bool,
+                 finishes: i64|
+     -> TestResult {
+        assert_eq!(app.get_active_clip(), clip);
+        assert_eq!(app.get_time(), time);
+        assert_eq!(app.get_playing(), playing);
+        assert_eq!(app.get_finishes(), finishes);
+        assert_eq!(live.get("active-clip")?, Value::String(clip.into()));
+        assert_eq!(live.get("time")?, Value::Float(time));
+        assert_eq!(live.get("playing")?, Value::Bool(playing));
+        assert_eq!(live.get("finishes")?, Value::Int(finishes));
+        Ok(())
+    };
+    let blend = |app: &mut AnimationPlayerDemo, clip: &str, time: f64, alpha: f64| -> TestResult {
+        assert_eq!(app.get_target_clip(), clip);
+        assert_eq!(app.get_target_time(), time);
+        assert_eq!(app.get_blend(), alpha);
+        assert_eq!(live.get("target-clip")?, Value::String(clip.into()));
+        assert_eq!(live.get("target-time")?, Value::Float(time));
+        assert_eq!(live.get("blend")?, Value::Float(alpha));
+        Ok(())
+    };
+    let play = |app: &mut AnimationPlayerDemo, clip: &str, expected| -> TestResult {
+        assert_eq!(app.invoke_play(clip.into()), expected);
+        assert_eq!(
+            live.invoke("play", &[Value::String(clip.into())])?,
+            Some(Value::Bool(expected)),
+        );
+        Ok(())
+    };
+    let tick = |app: &mut AnimationPlayerDemo, seconds| -> TestResult {
+        app.invoke_advance(seconds);
+        live.invoke("advance", &[Value::Float(seconds)])?;
+        Ok(())
+    };
+    let transition = |app: &mut AnimationPlayerDemo, clip: &str, seconds| -> TestResult {
+        assert!(app.invoke_transition_to(clip.into(), seconds));
+        assert_eq!(
+            live.invoke(
+                "transition-to",
+                &[Value::String(clip.into()), Value::Float(seconds)]
+            )?,
+            Some(Value::Bool(true)),
+        );
+        Ok(())
+    };
+    let speed = |app: &mut AnimationPlayerDemo, rate| -> TestResult {
+        app.set_rate(rate);
+        live.set("rate", Value::Float(rate))?;
+        Ok(())
+    };
+
+    assert_eq!(app.get_clips().len(), 5);
+    play(&mut app, "", true)?;
+    check(&mut app, "Slide", 0.0, true, 0)?;
+    assert_eq!(app.get_duration(), 1.0);
+    assert_eq!(live.get("duration")?, Value::Float(1.0));
+    let start = render(&mut native, &mut interpreted, &mut gpu, &mut preview_gpu)?;
+    tick(&mut app, 0.25)?;
+    check(&mut app, "Slide", 0.25, true, 0)?;
+    let moving = render(&mut native, &mut interpreted, &mut gpu, &mut preview_gpu)?;
+    let viewport = |png: &[u8]| -> TestResult<Vec<u8>> {
+        let raster = xrack_assets::decode_png(png)?;
+        assert_eq!(raster.size, [496, 338]);
+        Ok(raster.rgba[496 * 40 * 4..496 * 225 * 4].to_vec())
+    };
+    assert!(
+        viewport(&start)? != viewport(&moving)?,
+        "the glTF mesh did not move"
+    );
+
+    app.invoke_pause();
+    live.invoke("pause", &[])?;
+    tick(&mut app, 0.5)?;
+    check(&mut app, "Slide", 0.25, false, 0)?;
+    app.invoke_seek(0.75);
+    live.invoke("seek", &[Value::Float(0.75)])?;
+    check(&mut app, "Slide", 0.75, false, 0)?;
+    app.invoke_resume();
+    live.invoke("resume", &[])?;
+    tick(&mut app, 0.5)?;
+    tick(&mut app, 0.5)?;
+    check(&mut app, "Slide", 1.0, false, 1)?;
+    assert_eq!(app.get_last_finished(), "Slide");
+    assert_eq!(live.get("last-finished")?, Value::String("Slide".into()));
+
+    speed(&mut app, -2.0)?;
+    play(&mut app, "Slide", true)?;
+    check(&mut app, "Slide", 1.0, true, 1)?;
+    tick(&mut app, 0.125)?;
+    check(&mut app, "Slide", 0.75, true, 1)?;
+    tick(&mut app, 0.5)?;
+    check(&mut app, "Slide", 0.0, false, 2)?;
+    app.set_looping(true);
+    live.set("looping", Value::Bool(true))?;
+    speed(&mut app, -1.0)?;
+    play(&mut app, "Slide", true)?;
+    tick(&mut app, 2.25)?;
+    check(&mut app, "Slide", 0.75, true, 2)?;
+    play(&mut app, "does-not-exist", false)?;
+    check(&mut app, "Slide", 0.75, true, 2)?;
+
+    speed(&mut app, 1.0)?;
+    app.invoke_seek(0.25);
+    live.invoke("seek", &[Value::Float(0.25)])?;
+    transition(&mut app, "Turn", 0.5)?;
+    blend(&mut app, "Turn", 0.0, 0.0)?;
+    tick(&mut app, 0.125)?;
+    check(&mut app, "Slide", 0.375, true, 2)?;
+    blend(&mut app, "Turn", 0.125, 0.25)?;
+    let fading = render(&mut native, &mut interpreted, &mut gpu, &mut preview_gpu)?;
+    assert!(viewport(&moving)? != viewport(&fading)?);
+
+    app.invoke_pause();
+    live.invoke("pause", &[])?;
+    tick(&mut app, 1.0)?;
+    blend(&mut app, "Turn", 0.125, 0.25)?;
+    let restored_player = program.create("AnimationPlayerDemo")?;
+    restored_player.restore_preview_state(&live)?;
+    for name in [
+        "active-clip",
+        "time",
+        "playing",
+        "target-clip",
+        "target-time",
+        "blend",
+    ] {
+        assert_eq!(restored_player.get(name)?, live.get(name)?, "{name}");
+    }
+    let mut restored_native = AnimationPlayerDemo::new();
+    restored_native.set_playback(app.get_playback());
+    assert_eq!(restored_native.get_active_clip(), "Slide");
+    assert_eq!(restored_native.get_time(), 0.375);
+    assert!(!restored_native.get_playing());
+    assert_eq!(restored_native.get_finishes(), 0);
+    blend(&mut restored_native, "Turn", 0.125, 0.25)?;
+    transition(&mut app, "Step", 0.5)?;
+    transition(&mut app, "Curve", 0.5)?;
+    tick(&mut app, 0.625)?;
+    check(&mut app, "Turn", 0.75, true, 2)?;
+    blend(&mut app, "Curve", 0.25, 0.5)?;
+    tick(&mut app, 0.5)?;
+    check(&mut app, "Curve", 0.75, true, 2)?;
+    blend(&mut app, "", 0.0, 0.0)?;
+    assert_eq!(app.get_duration(), 2.0);
+
+    transition(&mut app, "Slide", 1.0)?;
+    app.invoke_seek(0.25);
+    live.invoke("seek", &[Value::Float(0.25)])?;
+    check(&mut app, "Curve", 0.25, true, 2)?;
+    blend(&mut app, "", 0.0, 0.0)?;
+    app.invoke_stop();
+    live.invoke("stop", &[])?;
+    check(&mut app, "Curve", 0.0, false, 2)?;
+
+    app.set_auto_clock(true);
+    live.set("auto-clock", Value::Bool(true))?;
+    play(&mut app, "Slide", true)?;
+    let now = Instant::now();
+    for now in [now, now + Duration::from_millis(250)] {
+        native.advance_at(&mut gpu, now);
+        interpreted.advance_at(&mut preview_gpu, now);
+    }
+    check(&mut app, "Slide", 0.25, true, 2)?;
+    let animated = native.draw_prepared(&mut gpu)?.to_vec();
+    assert!(animated == interpreted.draw_prepared(&mut preview_gpu)?);
+    assert!(live.take_error().is_none());
+
+    app.set_auto_clock(false);
+    live.set("auto-clock", Value::Bool(false))?;
+    app.set_use_loaded_asset(true);
+    live.set("use-loaded-asset", Value::Bool(true))?;
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        native.render(&mut gpu)?;
+        interpreted.render(&mut preview_gpu)?;
+        if app.get_loader_status() == "ready"
+            && live.get("loader-status")? == Value::String("ready".into())
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "both MeshLoader3D assets will become ready"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // A loader can finish after the frame above was rendered.
+    render(&mut native, &mut interpreted, &mut gpu, &mut preview_gpu)?;
+    play(&mut app, "Curve", true)?;
+    tick(&mut app, 0.5)?;
+    check(&mut app, "Curve", 0.5, true, 2)?;
+    render(&mut native, &mut interpreted, &mut gpu, &mut preview_gpu)?;
+    assert!(live.take_error().is_none());
+    Ok(())
+}
+
+#[test]
+fn swept_paths_render_pick_and_reuse_geometry_in_both_backends() -> TestResult {
+    use path_sweep_ui::PathSweepDemo;
+    use xrack_runtime::Color;
+
+    const SOURCE: &str = "examples/puzzle3d/path_sweep.xr";
+    let module = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let instance =
+        xrack_interpreter::Program::from_module(&module.module)?.create("PathSweepDemo")?;
+    let mut app = PathSweepDemo::new();
+    let mut native = PreviewScene::new(Box::new(
+        app.as_weak().upgrade().ok_or("missing sweep demo")?,
+    ));
+    let mut interpreted = PreviewScene::new(Box::new(instance.clone()));
+
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut preview_gpu = Renderer::with_device(device)?;
+    let mut draw = || -> TestResult<(Vec<u8>, [u64; 2])> {
+        let frame = native.render(&mut gpu)?.to_vec();
+        assert!(
+            frame == interpreted.render(&mut preview_gpu)?,
+            "swept mesh frames differ"
+        );
+        Ok((
+            frame,
+            [gpu.scene_mesh_uploads(), preview_gpu.scene_mesh_uploads()],
+        ))
+    };
+    let hit = |app: &mut PathSweepDemo, strip: bool, tube: bool| -> TestResult {
+        let strip_edge = app.get_strip_edge();
+        let tube_end = app.get_tube_end();
+        assert_eq!(strip_edge.valid, strip);
+        assert_eq!(tube_end.valid, tube);
+        if strip {
+            assert_eq!(strip_edge.object_id, "strip");
+        }
+        if tube {
+            assert_eq!(tube_end.object_id, "tube");
+            assert!((tube_end.position.x + 2.0).abs() < 1e-5, "{tube_end:?}");
+        }
+        assert_eq!(instance.get("strip-edge")?, Value::Hit3D(strip_edge));
+        assert_eq!(instance.get("tube-end")?, Value::Hit3D(tube_end));
+        Ok(())
+    };
+    let (start, uploads) = draw()?;
+    hit(&mut app, true, true)?;
+    let length = app.get_path_distance();
+    assert!(length > 5.4);
+    assert_eq!(instance.get("path-distance")?, Value::Float(length));
+
+    app.set_progress(0.75);
+    instance.set("progress", Value::Float(0.75))?;
+    let (moved, stable_uploads) = draw()?;
+    assert_ne!(start, moved);
+    assert_eq!(
+        stable_uploads, uploads,
+        "moving the follower reuploaded the sweep"
+    );
+
+    app.set_strip_color(Color(0xa5e879ff));
+    instance.set("strip-color", Value::Color(Color(0xa5e879ff)))?;
+    let (recolored, stable_uploads) = draw()?;
+    assert_ne!(recolored, moved);
+    assert_eq!(
+        stable_uploads, uploads,
+        "changing the material reuploaded the sweep"
+    );
+
+    app.set_strip_width(0.2);
+    instance.set("strip-width", Value::Float(0.2))?;
+    let (narrow, updated_uploads) = draw()?;
+    hit(&mut app, false, true)?;
+    assert!(
+        updated_uploads
+            .into_iter()
+            .zip(uploads)
+            .all(|(after, before)| after > before)
+    );
+
+    app.set_capped(false);
+    instance.set("capped", Value::Bool(false))?;
+    let (open, _) = draw()?;
+    hit(&mut app, false, false)?;
+    let with_caps = xrack_assets::decode_png(&narrow)?;
+    let without_caps = xrack_assets::decode_png(&open)?;
+    assert_eq!(with_caps.size, [496, 334]);
+    let viewport_bytes = 496 * 246 * 4;
+    assert!(
+        with_caps.rgba[..viewport_bytes] != without_caps.rgba[..viewport_bytes],
+        "open tube must change the viewport pixels",
+    );
+
+    app.set_closed_tube(true);
+    instance.set("closed-tube", Value::Bool(true))?;
+    let (closed, _) = draw()?;
+    assert_ne!(open, closed);
+
+    app.set_strip_width(0.6);
+    instance.set("strip-width", Value::Float(0.6))?;
+    let (wide, _) = draw()?;
+    assert_eq!(app.get_strip_edge().object_id, "strip");
+    app.set_guide_only(true);
+    instance.set("guide-only", Value::Bool(true))?;
+    let (guide, _) = draw()?;
+    assert_ne!(wide, guide);
+    assert!(!app.get_strip_edge().valid);
+    assert_eq!(app.get_path_distance(), length);
+    assert_eq!(instance.get("path-distance")?, Value::Float(length));
+    assert!(instance.take_error().is_none());
+    Ok(())
+}
+
+#[test]
+fn editor_pose_projection_matches_between_aot_and_interpreter() -> TestResult {
+    use transform_handles_ui::TransformHandlesDemo;
+    use xrack_runtime::scene3d::inspect_scene_transform;
+
+    const SOURCE: &str = "examples/puzzle3d/transform_handles.xr";
+    let module = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let instance =
+        xrack_interpreter::Program::from_module(&module.module)?.create("TransformHandlesDemo")?;
+    let mut native = PreviewScene::new(Box::new(TransformHandlesDemo::new()));
+    let mut interpreted = PreviewScene::new(Box::new(instance));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut preview_gpu = Renderer::with_device(device)?;
+    assert!(native.render(&mut gpu)? == interpreted.render(&mut preview_gpu)?);
+    let selection = |scene: &PreviewScene| -> TestResult<_> {
+        let (root, _, _) = scene.inspect_frame().ok_or("missing rendered scene")?;
+        let view = root
+            .children
+            .iter()
+            .find(|node| node.element_id() == Some("view"))
+            .ok_or("missing editor viewport")?;
+        let Some(Value::SceneObjects(model)) = view.properties.get("model") else {
+            return Err("missing editor model".into());
+        };
+        let row = model
+            .named_row("carrier/body")
+            .ok_or("missing editable body")?;
+        let gizmo = inspect_scene_transform(view, [520.0, 282.0], u32::try_from(row)?)
+            .ok_or("missing projected gizmo")?;
+        let pivot = model
+            .map_position("carrier/body/pin", "", xrack_runtime::Point3D::default())
+            .ok_or("missing pivot marker")?;
+        let input = xrack_runtime::scene3d::SceneInputView::for_view(view, [520.0, 282.0])
+            .ok_or("missing viewport camera")?;
+        let projected = input.camera.project(pivot).point;
+        assert!((gizmo.origin.x.0 - projected.x.0).abs() < 1e-4);
+        assert!((gizmo.origin.y.0 - projected.y.0).abs() < 1e-4);
+        assert!(gizmo.quaternion_rotation);
+        Ok(gizmo)
+    };
+    let a = selection(&native)?;
+    let b = selection(&interpreted)?;
+    assert_eq!(a.origin, b.origin);
+    assert_eq!(a.yaw_horizontal, b.yaw_horizontal);
+    for (u, v) in a.rotation_axes.into_iter().zip(b.rotation_axes) {
+        assert_eq!(u.screen_delta, v.screen_delta);
+        assert_eq!(u.perspective, v.perspective);
+    }
+    Ok(())
+}
+
+#[test]
+fn projected_decals_clip_texture_and_capture_the_same_surface_in_both_backends() -> TestResult {
+    use decals_ui::DecalDemo;
+    use xrack_runtime::Color;
+
+    const SOURCE: &str = "examples/puzzle3d/decals.xr";
+    let module = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let instance = xrack_interpreter::Program::from_module(&module.module)?.create("DecalDemo")?;
+    let mut app = DecalDemo::new();
+    let mut native = PreviewScene::new(Box::new(
+        app.as_weak().upgrade().ok_or("missing decal demo")?,
+    ));
+    let mut interpreted = PreviewScene::new(Box::new(instance.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut preview_gpu = Renderer::with_device(device)?;
+    let mut draw = || -> TestResult<([[u8; 3]; 4], [u64; 2])> {
+        let frame = native.render(&mut gpu)?;
+        assert!(
+            frame == interpreted.render(&mut preview_gpu)?,
+            "decal frames differ"
+        );
+        let image = xrack_assets::decode_png(frame)?;
+        assert_eq!(image.size, [480, 342]);
+        let colors = [(176, 112), (304, 112), (176, 152), (304, 152)].map(|(x, y)| {
+            let i = (y * 480 + x) * 4;
+            [image.rgba[i], image.rgba[i + 1], image.rgba[i + 2]]
+        });
+        Ok((
+            colors,
+            [gpu.scene_mesh_uploads(), preview_gpu.scene_mesh_uploads()],
+        ))
+    };
+    let close = |actual: [u8; 3], expected: [u8; 3]| {
+        assert!(
+            actual
+                .into_iter()
+                .zip(expected)
+                .all(|(a, b)| a.abs_diff(b) <= 4),
+            "{actual:?} vs {expected:?}"
+        );
+    };
+    let gold = [252, 191, 85];
+    let cyan = [104, 217, 252];
+    let flat = [48, 68, 95];
+    let ramp = [64, 87, 119];
+    let (base, uploads) = draw()?;
+    for (actual, expected) in base.into_iter().zip([gold, cyan, gold, ramp]) {
+        close(actual, expected);
+    }
+    let hit = app.get_road_hit();
+    assert!(hit.valid);
+    assert_eq!(hit.object_id, "flat");
+    assert_eq!(instance.get("road-hit")?, Value::Hit3D(hit));
+
+    app.set_ramp_only(true);
+    instance.set("ramp-only", Value::Bool(true))?;
+    let (targeted, _) = draw()?;
+    for (actual, expected) in targeted.into_iter().zip([flat, cyan, flat, ramp]) {
+        close(actual, expected);
+    }
+    app.set_ramp_only(false);
+    instance.set("ramp-only", Value::Bool(false))?;
+    app.set_strict_angle(true);
+    instance.set("strict-angle", Value::Bool(true))?;
+    let (filtered, _) = draw()?;
+    for (actual, expected) in filtered.into_iter().zip([gold, ramp, gold, ramp]) {
+        close(actual, expected);
+    }
+
+    app.set_strict_angle(false);
+    instance.set("strict-angle", Value::Bool(false))?;
+    app.set_use_capture(true);
+    instance.set("use-capture", Value::Bool(true))?;
+    let (captured, _) = draw()?;
+    for (actual, expected) in captured.into_iter().zip(base) {
+        close(actual, expected);
+    }
+    app.set_use_capture(false);
+    instance.set("use-capture", Value::Bool(false))?;
+    let (_, before_color) = draw()?;
+    app.set_texture_enabled(false);
+    instance.set("texture-enabled", Value::Bool(false))?;
+    app.set_mark_color(Color(0xe989a8ff));
+    instance.set("mark-color", Value::Color(Color(0xe989a8ff)))?;
+    let (colored, colored_uploads) = draw()?;
+    for color in colored {
+        close(color, [233, 137, 168]);
+    }
+    assert_eq!(
+        colored_uploads, before_color,
+        "a tint change reuploaded the projected mesh"
+    );
+    assert!(
+        colored_uploads
+            .into_iter()
+            .zip(uploads)
+            .all(|(now, initial)| now >= initial)
+    );
+
+    app.set_mark_x(1.1);
+    instance.set("mark-x", Value::Float(1.1))?;
+    let (moved, _) = draw()?;
+    close(moved[0], flat);
+    close(moved[1], [233, 137, 168]);
+    assert!(instance.take_error().is_none());
+    Ok(())
+}
+
+#[test]
+fn planar_reflections_project_and_clip_the_same_surfaces_in_both_backends() -> TestResult {
+    use planar_reflections_ui::PlanarReflectionDemo;
+    use xrack_runtime::{Point3D, scene3d::SceneCamera};
+
+    const SOURCE: &str = "examples/puzzle3d/planar_reflections.xr";
+    let module = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let (program, _) =
+        xrack_interpreter::Program::from_module_with_file_resources(&module.module, SOURCE, None)?;
+    let instance = program.create("PlanarReflectionDemo")?;
+    let mut app = PlanarReflectionDemo::new();
+    let mut native = PreviewScene::new(Box::new(
+        app.as_weak().upgrade().ok_or("missing mirror demo")?,
+    ));
+    let mut interpreted = PreviewScene::new(Box::new(instance.clone()));
+
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut preview_gpu = Renderer::with_device(device)?;
+    let mut draw = || -> TestResult<(xrack_assets::Raster, SceneCamera)> {
+        let frame = native.render(&mut gpu)?;
+        assert!(
+            frame == interpreted.render(&mut preview_gpu)?,
+            "reflective frames differ"
+        );
+        let image = xrack_assets::decode_png(frame)?;
+        assert_eq!(image.size, [496, 338]);
+
+        let (root, _, _) = native.inspect_frame().ok_or("missing mirror scene")?;
+        let view = root
+            .children
+            .iter()
+            .find(|node| node.element_id() == Some("view"))
+            .ok_or("missing mirror viewport")?;
+        let Some(Value::SceneCaptures(captures)) = view.properties.get("scene-captures") else {
+            return Err("missing reflection capture".into());
+        };
+        let Some(Value::SceneObjects(model)) = view.properties.get("model") else {
+            return Err("missing reflection scene model".into());
+        };
+        let size = [496.0, 268.0];
+        let viewer = SceneCamera::for_view(view, size).ok_or("missing viewing camera")?;
+        let reflected = captures
+            .get("mirror-color")
+            .ok_or("missing mirror color")?
+            .camera_for_view(Some(model), Some(viewer), view, size)
+            .ok_or("invalid reflection")?;
+        assert_ne!(reflected.reverses_winding(), viewer.reverses_winding());
+        Ok((image, reflected))
+    };
+    let color_at = |image: &xrack_assets::Raster, camera: SceneCamera, point: Point3D| {
+        let pixel = camera.project(point).point;
+        let x = pixel.x.0.round() as usize;
+        let y = pixel.y.0.round() as usize;
+        assert!(x < 496 && y < 268, "{pixel:?}");
+        let offset = (y * 496 + x) * 4;
+        [
+            image.rgba[offset],
+            image.rgba[offset + 1],
+            image.rgba[offset + 2],
+        ]
+    };
+    let warm = Point3D::new(1.35, 0.14, 1.1);
+    let behind = Point3D::new(-0.48, 0.3, -0.9);
+    let close = |actual: [u8; 3], expected: [u8; 3]| {
+        assert!(
+            actual
+                .into_iter()
+                .zip(expected)
+                .all(|(a, b)| a.abs_diff(b) <= 5),
+            "{actual:?} vs {expected:?}"
+        );
+    };
+
+    let (mirror, camera) = draw()?;
+    assert!(camera.project(warm).inside);
+    assert!(!camera.project(behind).inside);
+    close(color_at(&mirror, camera, warm), [245, 170, 89]);
+    app.set_show_reflection(false);
+    instance.set("show-reflection", Value::Bool(false))?;
+    let (dull, camera) = draw()?;
+    close(color_at(&dull, camera, warm), [36, 55, 77]);
+
+    app.set_show_capture(true);
+    instance.set("show-capture", Value::Bool(true))?;
+    let (captured, camera) = draw()?;
+    close(color_at(&captured, camera, warm), [245, 170, 89]);
+    close(color_at(&captured, camera, behind), [28, 49, 71]);
+
+    app.set_show_capture(false);
+    instance.set("show-capture", Value::Bool(false))?;
+    app.set_show_reflection(true);
+    instance.set("show-reflection", Value::Bool(true))?;
+    app.set_eye_x(0.55);
+    instance.set("eye-x", Value::Float(0.55))?;
+    let (moved, camera) = draw()?;
+    close(color_at(&moved, camera, warm), [245, 170, 89]);
+    assert!(mirror.rgba != moved.rgba);
+
+    app.set_tilt_mirror(true);
+    instance.set("tilt-mirror", Value::Bool(true))?;
+    let (tilted, camera) = draw()?;
+    close(color_at(&tilted, camera, warm), [245, 170, 89]);
+    assert!(tilted.rgba != moved.rgba);
     assert!(instance.take_error().is_none());
     Ok(())
 }

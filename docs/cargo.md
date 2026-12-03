@@ -89,6 +89,10 @@ import { Canvas, Canvas2D } from "canvas.xr";
 
 使用 3D 图表时，将 `ui/charts3d.xr` 和它导入的 `ui/camera3d.xr` 一起复制，再从 `charts3d.xr` 导入 `Bars3D`、`Scatter3D` 或 `Surface3D`。 [3D 图表用法](controls.md#3d-图表)
 
+使用正交小地图时，复制 `ui/minimap3d.xr`，再导入 `SceneMinimap3D`。 [小地图用法](controls.md#正交视口与-sceneminimap3d)
+
+播放 glTF 动画时，复制 `ui/animation3d.xr`，再导入 `AnimationPlayer3D`。 [动画播放器用法](controls.md#animationplayer3d)
+
 ### 在 Cargo 项目中使用 PDF
 
 `xrack::pdf::PdfDocument` 提供 PDF 解析和按页栅格化接口。使用声明式预览时，将 crate 随包提供的 `ui/pdf.xr` 复制到应用的 `ui/` 目录，再导入 `PdfView` 并接上文档加载与页面渲染回调。[PDF 预览](controls.md#pdf-预览)

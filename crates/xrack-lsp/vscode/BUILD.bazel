@@ -46,5 +46,6 @@ filegroup(
         ("debugger", "debugger.test.js"),
         ("preview", "preview.test.js"),
         ("preview_queue", "preview-queue.test.js"),
+        ("scene_translation", "scene-translation.test.js"),
     ]
 ]

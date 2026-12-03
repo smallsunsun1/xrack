@@ -79,6 +79,7 @@ rust_test(
         "//crates/xrack-layout:xrack_layout",
         "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
         "//crates/xrack-runtime:xrack_runtime",
+        "@crates//:png",
         "@crates//:pollster",
         "@crates//:base64",
         "@crates//:tempfile",

@@ -14,6 +14,7 @@ use std::{
 };
 
 use super::coverage::{self, Coverage, SUBPIXELS};
+use super::intersection;
 use crate::{FillRule, ImageId, geometry::Bounds};
 
 /// A map keyed by a mask's outline or a request for one: words, a few
@@ -73,6 +74,9 @@ pub(crate) struct MaskKey {
     size: [u32; 2],
     parent: Option<(u64, [i32; 2])>,
     outline: Vec<i32>,
+    intersections: Vec<Vec<i32>>,
+    resolve_winding: bool,
+    transposed: bool,
 }
 
 /// A single convex contour retained by a clip mask, in device coordinates.
@@ -185,19 +189,6 @@ impl MaskOutline {
         self.children.push((rule, contours));
     }
 
-    /// Swaps the outlines' x and y.
-    pub(crate) fn transpose(&mut self) {
-        for point in self
-            .children
-            .iter_mut()
-            .flat_map(|(_, contours)| contours.iter_mut().flatten())
-        {
-            point.swap(0, 1);
-        }
-        let [minx, miny, maxx, maxy] = self.bounds;
-        self.bounds = [miny, minx, maxy, maxx];
-    }
-
     /// The pixels the mask spans: the outlines' bounds and a pixel around
     /// them - the empty border that a draw past the mask reads - cut to
     /// `within`, a rect `[x0, y0, x1, y1]`. An outline that misses it is
@@ -208,7 +199,28 @@ impl MaskOutline {
 
     /// The key of this outline as a mask over `rect`, cut by `parent` - a
     /// mask's id and where `rect`'s corner lies in it.
-    pub(crate) fn key(&self, rect: [i32; 4], parent: Option<(u64, [i32; 2])>) -> MaskKey {
+    pub(crate) fn key(
+        &self,
+        rect: [i32; 4],
+        parent: Option<(u64, [i32; 2])>,
+        resolve_winding: bool,
+        transposed: bool,
+    ) -> MaskKey {
+        let mut size = [(rect[2] - rect[0]) as u32, (rect[3] - rect[1]) as u32];
+        if transposed {
+            size.swap(0, 1);
+        }
+        MaskKey {
+            size,
+            parent,
+            outline: self.words([rect[0], rect[1]], transposed),
+            intersections: Vec::new(),
+            resolve_winding,
+            transposed,
+        }
+    }
+
+    fn words(&self, origin: [i32; 2], transposed: bool) -> Vec<i32> {
         let points: usize = self
             .children
             .iter()
@@ -225,16 +237,18 @@ impl MaskOutline {
             for contour in contours {
                 outline.push(contour.len() as i32);
                 for &[x, y] in contour {
-                    outline.push(subpixel(x - rect[0] as f32));
-                    outline.push(subpixel(y - rect[1] as f32));
+                    let mut point = [
+                        subpixel(x - origin[0] as f32),
+                        subpixel(y - origin[1] as f32),
+                    ];
+                    if transposed {
+                        point.swap(0, 1);
+                    }
+                    outline.extend(point);
                 }
             }
         }
-        MaskKey {
-            size: [(rect[2] - rect[0]) as u32, (rect[3] - rect[1]) as u32],
-            parent,
-            outline,
-        }
+        outline
     }
 }
 
@@ -263,10 +277,21 @@ fn subpixel(v: f32) -> i32 {
 }
 
 impl MaskKey {
+    pub(super) fn with_intersections(mut self, clips: &[MaskOutline], origin: [i32; 2]) -> Self {
+        self.intersections = clips
+            .iter()
+            .map(|clip| clip.words(origin, self.transposed))
+            .collect();
+        self
+    }
+
     /// Decode the geometry of this clip alone. Parent masks are retained
     /// separately in the clip stack and each participates in the intersection.
     pub(super) fn device_outline(&self, origin: [i32; 2]) -> Option<MaskOutline> {
-        let mut words = self.outline.as_slice();
+        Self::decode_outline(&self.outline, origin)
+    }
+
+    fn decode_outline(mut words: &[i32], origin: [i32; 2]) -> Option<MaskOutline> {
         let mut outline = MaskOutline::default();
         while let [rule, count, rest @ ..] = words {
             words = rest;
@@ -373,7 +398,11 @@ impl MaskKey {
     /// Whether `other` has this key's outline and size: the same clip, cut
     /// by another mask or by none.
     pub(crate) fn same_outline(&self, other: &Self) -> bool {
-        self.size == other.size && self.outline == other.outline
+        self.size == other.size
+            && self.outline == other.outline
+            && self.intersections == other.intersections
+            && self.resolve_winding == other.resolve_winding
+            && self.transposed == other.transposed
     }
 
     /// Rasterizes the outline the key was made of: each child's coverage
@@ -386,17 +415,49 @@ impl MaskKey {
     }
 
     /// Rasterizes the outline into `mask`, which it resizes to the key's.
-    pub(crate) fn rasterize_into(&self, coverage: &mut Coverage, mask: &mut Vec<u8>) {
+    pub(crate) fn rasterize_into(&self, coverage: &mut Coverage, mask: &mut Vec<u8>) -> bool {
         let [width, height] = self.size();
         // Zeroed as a slice, which is a memset, and grown only past its length.
         mask.truncate(width * height);
         mask.fill(0);
         mask.resize(width * height, 0);
-        self.rasterize_onto(coverage, mask);
+        self.rasterize_onto(coverage, mask)
     }
 
-    fn rasterize_onto(&self, coverage: &mut Coverage, mask: &mut [u8]) {
+    /// Rasterize one shared filled region for the active path clips, in
+    /// coordinates relative to the newest mask's origin.
+    pub(crate) fn rasterize_intersection<'a>(
+        &self,
+        coverage: &mut Coverage,
+        parents: impl Iterator<Item = (&'a MaskKey, [i32; 2])>,
+    ) -> Option<Vec<u8>> {
+        let mut outlines = vec![self.device_outline([0, 0])?];
+        for (parent, origin) in parents {
+            outlines.push(parent.device_outline(origin)?);
+        }
+        let size = self.size();
+        let mut mask = vec![0; size[0] * size[1]];
+        resolve_outlines(coverage, size, &outlines, false, &mut mask).then_some(mask)
+    }
+
+    fn rasterize_onto(&self, coverage: &mut Coverage, mask: &mut [u8]) -> bool {
         let [width, height] = self.size();
+        if !self.intersections.is_empty() {
+            let outlines = std::iter::once(&self.outline)
+                .chain(&self.intersections)
+                .map(|words| Self::decode_outline(words, [0, 0]))
+                .collect::<Option<Vec<_>>>();
+            return outlines.is_some_and(|outlines| {
+                resolve_outlines(coverage, [width, height], &outlines, self.transposed, mask)
+            });
+        }
+        if self.resolve_winding
+            && self.convex_clip([0, 0]).is_none()
+            && let Some(outline) = self.device_outline([0, 0])
+            && resolve_outlines(coverage, [width, height], &[outline], self.transposed, mask)
+        {
+            return true;
+        }
         coverage.reset(width, height);
         let mut contour = std::mem::take(&mut coverage.points);
         let mut words = self.outline.iter().copied();
@@ -419,7 +480,53 @@ impl MaskKey {
             coverage.resolve(rule, mask);
         }
         coverage.points = contour;
+        true
     }
+}
+
+fn resolve_outlines(
+    coverage: &mut Coverage,
+    [width, height]: [usize; 2],
+    outlines: &[MaskOutline],
+    transposed: bool,
+    mask: &mut [u8],
+) -> bool {
+    let bounds = Bounds {
+        minx: 0.0,
+        miny: 0.0,
+        maxx: width as f32,
+        maxy: height as f32,
+    };
+    let children = || {
+        outlines.iter().enumerate().flat_map(|(group, outline)| {
+            outline
+                .children
+                .iter()
+                .map(move |(rule, contours)| (group, *rule, contours.as_slice()))
+        })
+    };
+    coverage.reset(width, height);
+    // Resolve the filled region before adding its area. In a pixel,
+    // covered regions can overlap or have opposite winding.
+    if intersection::sweep(children(), outlines.len(), bounds, |span| {
+        coverage.contour(&span)
+    })
+    .is_none()
+    {
+        coverage.reset(width, height);
+        // Sampling follows device rows even if the atlas stores the mask
+        // transposed. Packing must not change the direction we integrate.
+        return intersection::rasterize_sampled(
+            children(),
+            outlines.len(),
+            [width, height],
+            transposed,
+            mask,
+        )
+        .is_some();
+    }
+    coverage.resolve(FillRule::NonZero, mask);
+    true
 }
 
 /// A mask as an image, and the pixels it was uploaded from - what a mask
@@ -465,6 +572,9 @@ pub(crate) struct ClipMasks {
     frame: u64,
     next_id: u64,
     spare: Vec<(ImageId, [usize; 2])>,
+    // A command can still sample an image after its clip scope has closed.
+    // The weak reference also tracks clips that stay active across submission.
+    transient: Vec<(ImageId, Weak<MaskImage>)>,
     pub(crate) coverage: Coverage,
 }
 
@@ -515,6 +625,7 @@ impl Default for ClipMasks {
             frame: 0,
             next_id: 1,
             spare: Vec::new(),
+            transient: Vec::new(),
             coverage: Coverage::default(),
         }
     }
@@ -572,7 +683,10 @@ impl ClipMasks {
     /// make room for it first, then the other masks, least recently used
     /// first. The images let go for it come back, to be deleted; one of the
     /// mask's own size stays spare, for the mask.
-    pub(crate) fn make_room(&mut self, size: [usize; 2]) -> Option<Vec<ImageId>> {
+    pub(crate) fn make_room(&mut self, size: [usize; 2]) -> (bool, Vec<ImageId>) {
+        if bytes_of(size) > self.budget {
+            return (false, Vec::new());
+        }
         let fits = image_size(size);
         let image_bytes = fits[0] * fits[1];
         // What the mask adds: its pixels, and its image unless a spare one serves.
@@ -616,7 +730,8 @@ impl ClipMasks {
                 }
             }
         }
-        (self.bytes + needs(&self.spare) <= self.budget).then_some(dropped)
+        // Evictions need releasing even when the new mask still does not fit.
+        (self.bytes + needs(&self.spare) <= self.budget, dropped)
     }
 
     /// An image let go by another mask that one of `size` fits exactly.
@@ -628,18 +743,28 @@ impl ClipMasks {
         Some(image)
     }
 
-    /// Keeps a mask: `pixels` as `image`, under `key`.
-    pub(crate) fn keep(&mut self, key: MaskKey, image: ImageId, pixels: Vec<u8>) -> Rc<MaskImage> {
+    /// Keeps a mask in the retained cache or for submission only.
+    pub(crate) fn keep(
+        &mut self,
+        key: MaskKey,
+        image: ImageId,
+        pixels: Vec<u8>,
+        cached: bool,
+    ) -> Rc<MaskImage> {
         let mask = Rc::new(MaskImage {
             id: self.next_id,
             image,
-            key: key.clone(),
+            key,
             pixels,
             used: Cell::new(self.frame),
         });
         self.next_id += 1;
-        self.bytes += mask.bytes();
-        self.masks.insert(key, mask.clone());
+        if cached {
+            self.bytes += mask.bytes();
+            self.masks.insert(mask.key.clone(), mask.clone());
+        } else {
+            self.transient.push((image, Rc::downgrade(&mask)));
+        }
         mask
     }
 
@@ -650,6 +775,13 @@ impl ClipMasks {
         self.frame += 1;
         let frame = self.frame;
         let mut dropped = Vec::new();
+        self.transient.retain(|(image, mask)| {
+            let active = mask.strong_count() > 0;
+            if !active {
+                dropped.push(*image);
+            }
+            active
+        });
         let (spare, bytes) = (&mut self.spare, &mut self.bytes);
         // What was spare for a frame found no mask of its size.
         for (image, size) in spare.drain(..) {

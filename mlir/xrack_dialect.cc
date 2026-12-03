@@ -983,7 +983,8 @@ LogicalResult ElementOp::verify() {
       kind == ItemKind::Camera3D || kind == ItemKind::Light3D ||
       kind == ItemKind::ReflectionProbe3D || kind == ItemKind::ParticleSystem3D ||
       kind == ItemKind::FogVolume3D || kind == ItemKind::SectionPlane3D ||
-      kind == ItemKind::Path3D || kind == ItemKind::PathFollower3D;
+      kind == ItemKind::Path3D || kind == ItemKind::PathFollower3D ||
+      kind == ItemKind::Decal3D || kind == ItemKind::PlanarReflection3D;
   if ((kind == ItemKind::RigidBody3D || kind == ItemKind::PhysicsJoint3D ||
        kind == ItemKind::CharacterController3D || kind == ItemKind::Trigger3D) &&
       parentKind != ItemKind::SceneView3D)
@@ -1986,10 +1987,26 @@ LogicalResult ElementOp::verify() {
         return child.emitOpError("ReflectionProbe3D capture-sections requires bool");
       if (kind == ItemKind::Path3D &&
           ((name == "path-points" && !isa<RecordListType>(type)) ||
-           ((name == "closed" || name == "debug-view") && !isa<BoolType>(type)) ||
+           ((name == "closed" || name == "debug-view" || name == "sweep-capped" ||
+             name == "pickable" || name == "casts-shadow" || name == "receives-shadow") &&
+            !isa<BoolType>(type)) ||
            (name == "color" && !isa<ColorType>(type)) ||
-           (name == "interpolation" && !isa<StringType>(type))))
+           (name == "material" && !isa<RecordType>(type)) ||
+           (name == "sweep-width" && !isa<FloatType>(type)) ||
+           (name == "sweep-up" && !isa<Vector3DType>(type)) ||
+           (name == "sweep-sides" && !isa<IntType>(type)) ||
+           ((name == "interpolation" || name == "sweep-profile") && !isa<StringType>(type))))
         return child.emitOpError("invalid Path3D binding type");
+      if (kind == ItemKind::PlanarReflection3D &&
+          name == "reflection-clip-bias" && !isa<FloatType>(type))
+        return child.emitOpError("reflection-clip-bias requires float");
+      if (kind == ItemKind::Decal3D &&
+          ((name == "decal-target" && !isa<StringType>(type)) ||
+           (name == "size" && !isa<Vector3DType>(type)) ||
+           ((name == "normal-angle" || name == "surface-offset") && !isa<FloatType>(type)) ||
+           (name == "material" && !isa<RecordType>(type)) ||
+           (name == "color" && !isa<ColorType>(type))))
+        return child.emitOpError("invalid Decal3D binding type");
       if (kind == ItemKind::PathFollower3D &&
           ((name == "path" && !isa<StringType>(type)) ||
            (name == "progress" && !isa<FloatType>(type)) ||
@@ -9249,7 +9266,7 @@ static LogicalResult verifySceneCaptures(BindOp captures, const Records &records
   auto type = captures.getInput().getType();
   if (failed(verifySceneRecords(
           captures, type, records, enums, "3D scene captures", {{"name", "string"}},
-          {{"camera", "string"}, {"layers", "int"}, {"scale", "float"},
+          {{"camera", "string"}, {"reflection-plane", "string"}, {"layers", "int"}, {"scale", "float"},
            {"background", "color"}, {"enabled", "bool"}, {"color-source", "string"},
            {"color-format", "string"}, {"material-data-format", "string"},
            {"combine-attachments", "bool"}, {"render-extensions", "[string]"},
@@ -9504,11 +9521,26 @@ static LogicalResult verifyRecords(ModuleOp module, const Records &records,
       }
     if (auto path = dyn_cast<ElementOp>(op);
         path && path.getItemKind() == ItemKind::Path3D)
-      for (auto binding : path.getBody().front().getOps<BindOp>())
+      for (auto binding : path.getBody().front().getOps<BindOp>()) {
         if (binding.getName() == "path-points" &&
             failed(verifySceneRecords(binding, binding.getInput().getType(), records,
                                       enums, "3D path points", {{"position", "point3d"}}, {})))
           return WalkResult::interrupt();
+        if (binding.getName() == "material") {
+          auto type = dyn_cast<RecordType>(binding.getInput().getType());
+          if (!type || failed(verifySceneMaterial(binding, type.getName(), records, enums)))
+            return WalkResult::interrupt();
+        }
+      }
+    if (auto decal = dyn_cast<ElementOp>(op);
+        decal && decal.getItemKind() == ItemKind::Decal3D)
+      for (auto binding : decal.getBody().front().getOps<BindOp>()) {
+        if (binding.getName() == "material") {
+          auto type = dyn_cast<RecordType>(binding.getInput().getType());
+          if (!type || failed(verifySceneMaterial(binding, type.getName(), records, enums)))
+            return WalkResult::interrupt();
+        }
+      }
     if (auto scene = dyn_cast<ElementOp>(op);
         scene && scene.getItemKind() == ItemKind::SceneView3D)
       for (auto binding : scene.getBody().front().getOps<BindOp>())

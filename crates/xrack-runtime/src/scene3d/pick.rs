@@ -42,6 +42,34 @@ impl PickTree {
         Self(BoundsTree::new(candidates, LEAF_TRIANGLES))
     }
 
+    pub(crate) fn visit_aabb(
+        &self,
+        bounds: Bounds3D,
+        mut visit: impl FnMut(PickTriangle) -> bool,
+    ) -> bool {
+        let mut stack = if self.0.nodes.is_empty() {
+            Vec::new()
+        } else {
+            vec![0]
+        };
+        while let Some(index) = stack.pop() {
+            let node = &self.0.nodes[index];
+            if !super::decal::intersects(bounds, node.bounds) {
+                continue;
+            }
+            if let Some([left, right]) = node.children {
+                stack.extend([right, left]);
+            } else if self.0.items[node.range.clone()]
+                .iter()
+                .copied()
+                .any(&mut visit)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
     pub(crate) fn visit_expanded(
         &self,
         span: BoundsSegment,

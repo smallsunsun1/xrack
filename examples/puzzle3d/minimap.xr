@@ -1,0 +1,94 @@
+import { SceneMinimap3D } from "../../crates/xrack/ui/minimap3d.xr";
+
+struct MapMaterial { unlit: bool }
+struct MapObject {
+    id: string, mesh: string, color: color, material: MapMaterial, layers: int, pickable: bool,
+    x: float, y: float, z: float, yaw: float, pitch: float, roll: float,
+    scale-x: float, scale-y: float, scale-z: float,
+}
+
+export component MinimapDemo inherits Window {
+    title: "XRack · 3D Scene Minimap";
+    width: 642px; height: 332px; background: #101a25;
+    in-out property <bool> portrait: false;
+    in-out property <bool> interactive: true;
+    in-out property <float> heading: 0;
+    in-out property <float> zoom: 1;
+    in-out property <float> ground-height: 0;
+    in-out property <float> east-x: 6.5;
+    in-out property <int> map-layers: 1;
+    out property <string> selection: "";
+    out property <point3d> map-position;
+    out property <int> map-clicks: 0;
+    out property <projectedpoint3d> east-point <- map.project(Point3D.new(root.east-x, 0.9, -1.35));
+    out property <projectedpoint3d> annex-point <- map.project(Point3D.new(13, 0.75, -0.1));
+    out property <projectedpoint3d> ground-point <- map.project(Point3D.new(4, root.ground-height, 0.75));
+    out property <point3d> ground-round-trip <- map.ground-at(root.ground-point.point);
+    out property <hit3d> east-hit <- map.hit-at(root.east-point.point);
+    out property <hit3d> annex-hit <- map.hit-at(root.annex-point.point);
+
+    private property <MapObject> unit: MapObject {
+        id: "", mesh: "primitive:box", color: #487080, material: MapMaterial { unlit: true },
+        layers: 1, pickable: true, x: 4, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0,
+        scale-x: 1, scale-y: 1, scale-z: 1,
+    };
+    private property <scenemodel3d> world <- Scene3D.prepare([
+        MapObject { id: "platform", x: 4, y: -0.16, z: -0.15, pickable: false, color: #2c4656,
+            scale-x: 4.6, scale-y: 0.15, scale-z: 2.12, ..root.unit },
+        MapObject { id: "track", x: 4, y: 0.01, z: 0.72, pickable: false, color: #476577,
+            scale-x: 3.97, scale-y: 0.02, scale-z: 0.31, ..root.unit },
+        MapObject { id: "west-tower", x: 1.6, y: 0.64, z: -1.02, color: #47d8b6,
+            scale-x: 0.62, scale-y: 0.65, scale-z: 0.63, ..root.unit },
+        MapObject { id: "east-tower", x: root.east-x, y: 0.9, z: -1.35, color: #ffab65,
+            scale-x: 0.54, scale-y: 0.9, scale-z: 0.63, ..root.unit },
+        MapObject { id: "annex", x: 13, y: 0.75, z: -0.1, color: #a494ee, layers: 2,
+            scale-x: 0.74, scale-y: 0.75, scale-z: 0.74, ..root.unit },
+    ]);
+
+    Text { x: 16px; y: 10px; text: "SITE OVERVIEW"; color: #edf6fe; font-size: 19px; }
+    Text { x: 424px; y: 10px; text: "MAP"; color: #edf6fe; font-size: 19px; }
+
+    main := SceneView3D {
+        x: 16px; y: 42px; width: 392px; height: 229px;
+        model <- root.world;
+        layer-mask: 3;
+        camera-yaw: 29; camera-pitch: 34;
+        camera-fit <- Scene3D.bounds(root.world, 3);
+        scene-background: #1b2b3d;
+        selected-object <- root.selection;
+    }
+    map := SceneMinimap3D {
+        x: 424px; y: 42px;
+        width <- root.portrait ? 131px : 201px;
+        height <- root.portrait ? 201px : 155px;
+        model <- root.world;
+        layer-mask <- root.map-layers;
+        heading <- root.heading;
+        zoom <- root.zoom;
+        ground-height <- root.ground-height;
+        interactive <- root.interactive;
+        selected-object <- root.selection;
+        map-clicked(position, hit) => {
+            root.map-clicks += 1;
+            root.map-position = position;
+            root.selection = hit.valid ? hit.object-id : "";
+        }
+    }
+    Text {
+        x: 424px; y: 252px; width: 201px; height: 19px;
+        text: "Click a tower or the map";
+        color: #8ea9bf;
+    }
+    rotate := Button { x: 16px; y: 284px; width: 113px; height: 32px; text: "Rotate"; clicked => { root.heading += 45; } }
+    aspect := Button { x: 139px; y: 284px; width: 113px; height: 32px; text: "Aspect"; clicked => { root.portrait = !root.portrait; } }
+    annex := Button {
+        x: 262px; y: 284px; width: 146px; height: 32px;
+        text <- root.map-layers == 1 ? "Show annex" : "Hide annex";
+        clicked => { root.map-layers = root.map-layers == 1 ? 3 : 1; }
+    }
+    zoom-toggle := Button {
+        x: 425px; y: 284px; width: 200px; height: 32px;
+        text <- root.zoom == 1 ? "Zoom in" : "Fit scene";
+        clicked => { root.zoom = root.zoom == 1 ? 1.55 : 1; }
+    }
+}

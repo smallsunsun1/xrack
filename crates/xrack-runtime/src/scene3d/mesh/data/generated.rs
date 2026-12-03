@@ -103,6 +103,21 @@ impl Mesh3D {
         )
     }
 
+    pub(in crate::scene3d) fn prepare_decal(vertices: Vec<MeshVertex>) -> Option<Self> {
+        Self::prepare_parts(
+            None,
+            MeshTopology::Triangles,
+            vec![("decal", vertices)],
+            Vec::new(),
+            |name| MeshMaterial {
+                pbr: None,
+                alpha_mode: MeshAlphaMode::Blend,
+                depth_draw_mode: MeshDepthDraw::Never,
+                ..surface_material(name)
+            },
+        )
+    }
+
     pub(in crate::scene3d) fn prepare_path_guide(
         vertices: Vec<MeshVertex>,
         color: Color,

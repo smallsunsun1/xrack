@@ -1415,6 +1415,7 @@ fn project_scene_captures(
     let models = project_capture_models(fields, records, quote!(capture));
     let subpasses = project_capture_subpasses(fields, records);
     let scale = field("scale", quote!(1.0));
+    let reflection_plane = field("reflection-plane", quote!(""));
     let background = field("background", quote!(::xrack_runtime::Color(0)));
     let color_format = field("color-format", quote!("rgba16f"));
     let mipmaps = field("mipmaps", quote!(false));
@@ -1446,6 +1447,7 @@ fn project_scene_captures(
             let (pipeline_state, raster, attachment_blends) = #pipeline_state;
             ::xrack_runtime::scene_effect::CaptureDefinition {
                 name: &capture.name, camera: &(#camera), layers: #layers,
+                reflection_plane: &(#reflection_plane),
                 scale: #scale, background: #background, enabled: #enabled, depth_clear: #depth_clear,
                 color_format: ::xrack_runtime::scene_effect::OutputFormat::parse(&(#color_format)),
                 mipmaps: #mipmaps,
@@ -12170,7 +12172,8 @@ impl<'a> Generator<'a> {
                         ))
                     })
                 }
-                (Ok(ItemKind::Model3D), "material" | "material-slots") => {
+                (Ok(ItemKind::Model3D), "material" | "material-slots")
+                | (Ok(ItemKind::Path3D | ItemKind::Decal3D), "material") => {
                     let Some(Type::Record(record)) = operand_type(binding) else {
                         return Err("missing Model3D material record".into());
                     };

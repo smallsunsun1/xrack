@@ -73,6 +73,47 @@ pub(crate) const MASK_TESSELLATION: f32 = 1.0 / 64.0;
 const MASK_TILE_EDGE: i32 = 256;
 const MASK_TILE_POINT_BUDGET: usize = THIN_FILL_SPAN as usize * 8;
 
+/// The page on which a prepared mask's texel coordinates are valid.
+#[derive(Clone, Copy)]
+struct FillMaskPage {
+    image: ImageId,
+    size: [usize; 2],
+}
+
+struct FillMaskContours<'a> {
+    paths: Vec<Vec<[f32; 2]>>,
+    rule: FillRule,
+    resolve_winding: bool,
+    intersections: &'a [MaskOutline],
+}
+
+#[derive(Default)]
+struct FillMaskTile {
+    paths: Vec<usize>,
+    clips: Vec<ClipTilePath>,
+}
+
+struct ClipTilePath {
+    outline: usize,
+    child: usize,
+    path: usize,
+}
+
+fn mask_tiles(contour: &[[f32; 2]], target: Bounds) -> impl Iterator<Item = (i32, i32)> {
+    let bounds = Bounds::from_points(contour.iter().map(|&[x, y]| (x, y))).intersect(target);
+    let extent = (bounds.minx < bounds.maxx && bounds.miny < bounds.maxy).then_some([
+        bounds.minx.floor() as i32,
+        bounds.miny.floor() as i32,
+        bounds.maxx.ceil() as i32,
+        bounds.maxy.ceil() as i32,
+    ]);
+    extent.into_iter().flat_map(|[left, top, right, bottom]| {
+        (top / MASK_TILE_EDGE..=(bottom - 1) / MASK_TILE_EDGE).flat_map(move |y| {
+            (left / MASK_TILE_EDGE..=(right - 1) / MASK_TILE_EDGE).map(move |x| (y, x))
+        })
+    })
+}
+
 /// The coverage mask a draw carries: the image, where its corner lies on
 /// the target, the pixels it spans there and what one of them is of the
 /// image, which is no smaller. `hard` takes a pixel whole or not at all,
@@ -113,6 +154,28 @@ pub(crate) struct DeviceClips {
     polygons: Vec<ConvexClip>,
     outlines: Vec<MaskOutline>,
     pixel_crop: Option<Bounds>,
+}
+
+impl DeviceClips {
+    pub(crate) fn cuts_bounds(&self, bounds: Bounds, fringe: f32) -> bool {
+        let bounds = bounds_with_fringe(bounds, fringe);
+        !self.outlines.is_empty()
+            || self.boxes.iter().flatten().any(|clip| {
+                !clip
+                    .coverage(fringe)
+                    .is_some_and(|coverage| coverage.holds(&bounds))
+            })
+            || self.polygons.iter().any(|clip| !clip.holds(bounds))
+    }
+}
+
+fn bounds_with_fringe(bounds: Bounds, fringe: f32) -> Bounds {
+    Bounds {
+        minx: bounds.minx - fringe,
+        miny: bounds.miny - fringe,
+        maxx: bounds.maxx + fringe,
+        maxy: bounds.maxy + fringe,
+    }
 }
 
 /// The boxes a draw meets: the clip shape - with the scissor, where the two
@@ -239,9 +302,9 @@ where
     /// mask, one byte for each pixel of its bounds, that those shaders read.
     /// A mask is kept, within a budget
     /// ([`set_clip_mask_budget`](Self::set_clip_mask_budget)), while its clip
-    /// does not change or moves by whole pixels; a clip the budget has no
-    /// room for is taken on the stencil, where a pixel is either inside it or
-    /// outside. So is a shape once something that reaches past it is drawn
+    /// does not change or moves by whole pixels. Canvas can draw through a
+    /// temporary mask when the cache is full. A stencil clip takes each
+    /// pixel whole. A shape is also taken on the stencil if a draw reaches past it
     /// under it with a composite operation that changes the destination
     /// where the source is transparent ([`CompositeOperation::Copy`],
     /// `SourceIn`, `SourceOut`, `DestinationIn`, `DestinationAtop`); under a
@@ -321,13 +384,13 @@ where
         self.clip_to_stencil(geometry, bounds, fill_rule);
     }
 
-    /// The masks' budget in bytes: a mask holds a byte for each pixel of
+    /// The retained masks' budget in bytes: a mask holds a byte for each pixel of
     /// its clip's bounds, and an image of as many.
     pub fn clip_mask_budget(&self) -> usize {
         self.clip_masks.budget()
     }
 
-    /// What the masks hold now, in bytes, against their budget.
+    /// What the retained masks and spare textures hold, in bytes.
     pub fn clip_mask_bytes(&self) -> usize {
         self.clip_masks.bytes()
     }
@@ -335,10 +398,10 @@ where
     /// Sets the budget of the coverage masks that antialias clips to paths
     /// which are no rectangle, rounded rectangle or ellipse. A mask is kept
     /// while a clip holds it and for two frames after, so that a clip which
-    /// has not changed costs a lookup; a clip the budget has no room for
-    /// beside the masks of its frame is taken on the stencil, where its
-    /// edge is not antialiased. A budget of zero takes every such clip
-    /// there.
+    /// has not changed costs a lookup. In Canvas device-pixel mode, a mask
+    /// outside the cache budget is retained through drawing and then released.
+    /// Other drawing modes use the stencil for such clips. A budget of zero
+    /// explicitly selects the stencil for path masks.
     pub fn set_clip_mask_budget(&mut self, bytes: usize) {
         self.clip_masks.set_budget(bytes);
     }
@@ -393,8 +456,8 @@ where
 
     /// Takes the clip as a coverage mask for the fragment shader: the union
     /// of `paths`, each under its rule, cut by the mask already in force on
-    /// the target. `false` - the budget has no room, or no image could be
-    /// made - leaves the clip to the stencil.
+    /// the target. Canvas can draw through a temporary mask after the cache
+    /// fills. A clip that cannot record a mask leaves it to the stencil.
     fn clip_to_mask(&mut self, paths: &[(&Path, FillRule)]) -> bool {
         if self.clip_masks.budget() == 0 {
             return false;
@@ -432,6 +495,7 @@ where
         // nothing.
         let mut request = std::mem::take(&mut self.clip_masks.request);
         request.clear();
+        request.push(u32::from(self.device_pixel_coverage));
         request.push(paths.len() as u32);
         for &(path, fill_rule) in paths {
             request.push(u32::from(fill_rule == FillRule::EvenOdd));
@@ -471,26 +535,44 @@ where
         let inside = parent
             .as_ref()
             .map(|(parent, at)| (parent.id, [origin[0] - at[0], origin[1] - at[1]]));
-        let key = outline.key(rect, inside);
+        let key = outline.key(rect, inside, self.device_pixel_coverage, false);
         if let Some((parent, at)) = &parent {
             if *at == origin && parent.key.same_outline(&key) {
                 // The clip in force over again clips to no less.
                 return true;
             }
         }
-        let mask = match self.clip_masks.get(&key) {
-            Some(mask) => mask,
+        let (mask, cached) = match self.clip_masks.get(&key) {
+            Some(mask) => (mask, true),
             None => {
-                let Some(dropped) = self.clip_masks.make_room(key.size()) else {
-                    return false;
-                };
+                let (cached, dropped) = self.clip_masks.make_room(key.size());
                 for image in dropped {
                     self.images.remove(&mut self.renderer, image);
                 }
-                let mut pixels = key.rasterize(&mut self.clip_masks.coverage);
-                if let (Some((parent, _)), Some((_, offset))) = (&parent, inside) {
-                    parent.cut(&mut pixels, key.size(), offset);
+                if !cached && !self.device_pixel_coverage {
+                    return false;
                 }
+                let intersection = if self.device_pixel_coverage && parent.is_some() {
+                    let parents = self.clip_stack.iter().filter_map(|entry| {
+                        if entry.target == target
+                            && let ClipKind::Mask { mask, origin: at } = &entry.kind
+                        {
+                            Some((&mask.key, [at[0] - origin[0], at[1] - origin[1]]))
+                        } else {
+                            None
+                        }
+                    });
+                    key.rasterize_intersection(&mut self.clip_masks.coverage, parents)
+                } else {
+                    None
+                };
+                let pixels = intersection.unwrap_or_else(|| {
+                    let mut pixels = key.rasterize(&mut self.clip_masks.coverage);
+                    if let (Some((parent, _)), Some((_, offset))) = (&parent, inside) {
+                        parent.cut(&mut pixels, key.size(), offset);
+                    }
+                    pixels
+                });
                 let [mask_width, mask_height] = key.size();
                 let (image, uploaded) = match self.clip_masks.spare_image(key.size()) {
                     Some(image) => {
@@ -532,10 +614,12 @@ where
                     self.images.remove(&mut self.renderer, image);
                     return false;
                 }
-                self.clip_masks.keep(key, image, pixels)
+                (self.clip_masks.keep(key, image, pixels, cached), cached)
             }
         };
-        self.clip_masks.remember(remembered, &mask, origin);
+        if cached {
+            self.clip_masks.remember(remembered, &mask, origin);
+        }
         self.clip_stack.push(ClipEntry {
             target,
             kind: ClipKind::Mask { mask, origin },
@@ -559,12 +643,14 @@ where
         paint_transform: &Transform2D,
         paint_flavor: &PaintFlavor,
         fill_rule: FillRule,
+        resolve_winding: bool,
         clip: Option<&DrawClip>,
     ) -> bool {
         let (width, height) = self.render_target_size();
         let within = [0, 0, width as i32, height as i32];
         let mut request = std::mem::take(&mut self.fill_masks.request);
         request.clear();
+        request.push(u32::from(resolve_winding));
         request.push(u32::from(fill_rule == FillRule::EvenOdd));
         path.words(&mut request);
         request.extend(transform.0.map(f32::to_bits));
@@ -574,29 +660,52 @@ where
         if self.fill_masks.image.is_none() {
             self.fill_masks.limit(self.renderer.max_texture_size());
         }
-        // A fill whose mask the atlas would refuse - past the frame's share,
-        // or larger than the atlas grows - builds no outline to find out.
+        // Bypass outline construction when the current page cannot take
+        // the fill and there is no appropriate fallback.
         let b = path_cache.bounds;
         let r = mask::pixel_rect([b.minx, b.miny, b.maxx, b.maxy], within);
         let size = [(r[2] - r[0]) as usize, (r[3] - r[1]) as usize];
-        if mask.is_none() && self.fill_masks.may_make(size) {
-            mask = self.fill_mask(path_cache, fill_rule, within);
+        let can_place = if self.device_pixel_coverage {
+            self.fill_masks.supports(size)
+        } else {
+            self.fill_masks.may_make(size)
+        };
+        if mask.is_none() && can_place {
+            mask = self.fill_mask(path_cache, fill_rule, within, resolve_winding);
             if let Some(mask) = mask {
                 self.fill_masks.remember(request.clone(), mask);
             }
         }
         self.fill_masks.request = request;
-        let (Some(mask), Some(image)) = (mask, self.fill_masks.image) else {
-            return false;
-        };
-        self.draw_fill_mask(mask, image, paint_transform, paint_flavor, clip);
-        true
+        if let (Some(mask), Some(page)) = (mask, self.fill_mask_page()) {
+            self.draw_fill_mask(mask, page, paint_transform, paint_flavor, clip);
+            return true;
+        }
+        // Span is measured by area. A long, thin Canvas path may still
+        // exceed a single page's width or height.
+        self.device_pixel_coverage
+            && self.fill_masks.supports([1, 1])
+            && self.fill_through_tiled_masks(
+                path_cache,
+                paint_transform,
+                paint_flavor,
+                fill_rule,
+                resolve_winding,
+                clip,
+            )
+    }
+
+    fn fill_mask_page(&self) -> Option<FillMaskPage> {
+        Some(FillMaskPage {
+            image: self.fill_masks.image?,
+            size: self.fill_masks.size(),
+        })
     }
 
     fn draw_fill_mask(
         &mut self,
         mask: PlacedMask,
-        image: ImageId,
+        page: FillMaskPage,
         paint_transform: &Transform2D,
         paint_flavor: &PaintFlavor,
         clip: Option<&DrawClip>,
@@ -604,7 +713,7 @@ where
         // The quad covers the mask's pixels exactly, each fragment reading
         // the texel of its own pixel.
         let [x0, y0, x1, y1] = mask.rect.map(|side| side as f32);
-        let [width, height] = self.fill_masks.size().map(|side| side as f32);
+        let [width, height] = page.size.map(|side| side as f32);
         let [s0, t0] = [mask.atlas[0] as f32 / width, mask.atlas[1] as f32 / height];
         // A transposed mask runs down the atlas where the quad runs across.
         let [across, down] = if mask.transposed {
@@ -626,7 +735,7 @@ where
             Vertex::new(x0, y1, s_below, t_below),
             Vertex::new(x1, y1, s1, t1),
         ];
-        let glyph = GlyphTexture::AlphaMask(image);
+        let glyph = GlyphTexture::AlphaMask(page.image);
         if let Some(clip) = clip {
             self.render_triangles_clipped(&verts, paint_transform, paint_flavor, glyph, clip);
         } else {
@@ -643,29 +752,29 @@ where
         path_cache: &mut PathCache,
         fill_rule: FillRule,
         within: [i32; 4],
+        resolve_winding: bool,
     ) -> Option<PlacedMask> {
         // The fill's own outline: flattened again 64 times finer, as a
         // clip's is, the corpus's thin fills came only 0.7 % nearer.
         let mut outline = MaskOutline::default();
         outline.child(fill_rule, path_cache.outlines(fill_rule));
-        self.place_fill_outline(outline, within)
+        self.place_fill_outline(&outline, within, resolve_winding, &[])
     }
 
     fn place_fill_outline(
         &mut self,
-        mut outline: MaskOutline,
+        outline: &MaskOutline,
         within: [i32; 4],
+        resolve_winding: bool,
+        intersections: &[MaskOutline],
     ) -> Option<PlacedMask> {
         let rect = outline.rect(within);
         // A mask taller than it is wide is rasterized and kept transposed, so
         // that the rows written, copied and uploaded one at a time are long.
         let transposed = rect[3] - rect[1] > rect[2] - rect[0];
-        let key = if transposed {
-            outline.transpose();
-            outline.key([rect[1], rect[0], rect[3], rect[2]], None)
-        } else {
-            outline.key(rect, None)
-        };
+        let key = outline
+            .key(rect, None, resolve_winding, transposed)
+            .with_intersections(intersections, [rect[0], rect[1]]);
         if let Some(atlas) = self.fill_masks.get(&key) {
             return Some(PlacedMask {
                 atlas,
@@ -685,7 +794,15 @@ where
                     }
                     self.fill_masks.grow(key.size());
                 }
-                Placement::Refused => return None,
+                Placement::Refused => {
+                    if !self.device_pixel_coverage || !self.fill_masks.supports(key.size()) {
+                        return None;
+                    }
+                    self.upload_fill_masks();
+                    if !self.fill_masks.next_page() {
+                        return None;
+                    }
+                }
             }
         };
         // An atlas that cannot be made places no more masks this frame: the
@@ -694,8 +811,7 @@ where
             self.fill_masks.fail();
             return None;
         }
-        self.fill_masks.make(key, atlas);
-        Some(PlacedMask {
+        self.fill_masks.make(key, atlas).then_some(PlacedMask {
             atlas,
             rect,
             transposed,
@@ -704,15 +820,36 @@ where
 
     /// Use disjoint device-pixel tiles so sparse outlines do not allocate
     /// coverage for the empty space between contours. Prepare every mask
-    /// before drawing: if the atlas refuses one, the same geometry can be
-    /// filled once without compositing any tile twice.
-    fn fill_through_tiled_masks(
+    /// before drawing, so an allocation failure can fall back without
+    /// compositing any tile twice.
+    pub(crate) fn fill_through_tiled_masks(
         &mut self,
         cache: &mut PathCache,
         paint_transform: &Transform2D,
         paint: &PaintFlavor,
         rule: FillRule,
-        clip: &DrawClip,
+        resolve_winding: bool,
+        clip: Option<&DrawClip>,
+    ) -> bool {
+        self.fill_contour_masks(
+            FillMaskContours {
+                paths: cache.outlines(rule).collect(),
+                rule,
+                resolve_winding,
+                intersections: &[],
+            },
+            paint_transform,
+            paint,
+            clip,
+        )
+    }
+
+    fn fill_contour_masks(
+        &mut self,
+        contours: FillMaskContours<'_>,
+        paint_transform: &Transform2D,
+        paint: &PaintFlavor,
+        clip: Option<&DrawClip>,
     ) -> bool {
         let (width, height) = self.render_target_size();
         let target = Bounds {
@@ -721,39 +858,48 @@ where
             maxx: width,
             maxy: height,
         };
-        let contours = cache.outlines(rule).collect::<Vec<_>>();
-        let mut tiles = BTreeMap::<(i32, i32), Vec<usize>>::new();
+        let target = contours
+            .intersections
+            .iter()
+            .fold(target, |target, outline| target.intersect(outline.bounds()));
+        let mut tiles = BTreeMap::<(i32, i32), FillMaskTile>::new();
         let mut remaining = MASK_TILE_POINT_BUDGET;
-        for (index, contour) in contours.iter().enumerate() {
-            let bounds =
-                Bounds::from_points(contour.iter().map(|&[x, y]| (x, y))).intersect(target);
-            if bounds.minx >= bounds.maxx || bounds.miny >= bounds.maxy {
-                continue;
-            }
-            let [left, top, right, bottom] = [
-                bounds.minx.floor() as i32,
-                bounds.miny.floor() as i32,
-                bounds.maxx.ceil() as i32,
-                bounds.maxy.ceil() as i32,
-            ];
-            for y in top / MASK_TILE_EDGE..=(bottom - 1) / MASK_TILE_EDGE {
-                for x in left / MASK_TILE_EDGE..=(right - 1) / MASK_TILE_EDGE {
-                    let Some(budget) = remaining.checked_sub(contour.len()) else {
-                        return false;
-                    };
-                    remaining = budget;
-                    tiles.entry((y, x)).or_default().push(index);
-                }
+        for (index, contour) in contours.paths.iter().enumerate() {
+            for at in mask_tiles(contour, target) {
+                let Some(budget) = remaining.checked_sub(contour.len()) else {
+                    return false;
+                };
+                remaining = budget;
+                tiles.entry(at).or_default().paths.push(index);
             }
         }
         if tiles.is_empty() {
             return true;
         }
+        for (outline, clip) in contours.intersections.iter().enumerate() {
+            for (child, (_, paths)) in clip.children.iter().enumerate() {
+                for (path, contour) in paths.iter().enumerate() {
+                    for at in mask_tiles(contour, target) {
+                        if let Some(tile) = tiles.get_mut(&at) {
+                            let Some(budget) = remaining.checked_sub(contour.len()) else {
+                                return false;
+                            };
+                            remaining = budget;
+                            tile.clips.push(ClipTilePath {
+                                outline,
+                                child,
+                                path,
+                            });
+                        }
+                    }
+                }
+            }
+        }
         if self.fill_masks.image.is_none() {
             self.fill_masks.limit(self.renderer.max_texture_size());
         }
         let mut masks = Vec::with_capacity(tiles.len());
-        for ((y, x), indices) in tiles {
+        for ((y, x), tile) in tiles {
             let (left, top) = (x * MASK_TILE_EDGE, y * MASK_TILE_EDGE);
             let within = [
                 left,
@@ -763,21 +909,40 @@ where
             ];
             let mut outline = MaskOutline::default();
             outline.child(
-                rule,
-                indices.into_iter().map(|index| contours[index].clone()),
+                contours.rule,
+                tile.paths
+                    .into_iter()
+                    .map(|index| contours.paths[index].clone()),
             );
-            let Some(mask) = self.place_fill_outline(outline, within) else {
+            let mut clips: Vec<_> = contours
+                .intersections
+                .iter()
+                .map(|_| MaskOutline::default())
+                .collect();
+            for paths in tile
+                .clips
+                .chunk_by(|a, b| a.outline == b.outline && a.child == b.child)
+            {
+                let Some(first) = paths.first() else { continue };
+                let (rule, source) = &contours.intersections[first.outline].children[first.child];
+                clips[first.outline]
+                    .child(*rule, paths.iter().map(|entry| source[entry.path].clone()));
+            }
+            if clips.iter().any(|outline| outline.children.is_empty()) {
+                continue;
+            }
+            let Some(mask) =
+                self.place_fill_outline(&outline, within, contours.resolve_winding, &clips)
+            else {
                 return false;
             };
-            masks.push(mask);
+            let Some(page) = self.fill_mask_page() else {
+                return false;
+            };
+            masks.push((mask, page));
         }
-        let Some(image) = self.fill_masks.image else {
-            return false;
-        };
-        // Growing the atlas retains each successfully placed mask at the
-        // same texel coordinates in the final image.
-        for mask in masks {
-            self.draw_fill_mask(mask, image, paint_transform, paint, Some(clip));
+        for (mask, page) in masks {
+            self.draw_fill_mask(mask, page, paint_transform, paint, clip);
         }
         true
     }
@@ -1045,7 +1210,7 @@ where
     }
 
     /// Whether a clip may need joint coverage with an antialiased outline.
-    pub(crate) fn has_device_outline_clip(&self) -> bool {
+    pub fn has_device_outline_clip(&self) -> bool {
         self.device_clip_sources().is_some()
     }
 
@@ -1054,12 +1219,7 @@ where
     pub(crate) fn device_outline_clips(&self, bounds: Bounds) -> Option<DeviceClips> {
         let (mut boxes, has_mask) = self.device_clip_sources()?;
         let fringe = self.coverage_fringe();
-        let bounds = Bounds {
-            minx: bounds.minx - fringe,
-            miny: bounds.miny - fringe,
-            maxx: bounds.maxx + fringe,
-            maxy: bounds.maxy + fringe,
-        };
+        let bounds = bounds_with_fringe(bounds, fringe);
         let mut cuts = false;
         let mut outlines = Vec::new();
         let mut pixel_crop: Option<Bounds> = None;
@@ -1158,6 +1318,20 @@ where
         if visible.minx >= visible.maxx || visible.miny >= visible.maxy {
             return true;
         }
+        let clip = DrawClip {
+            shape: self.shape_carried.then_some(ClipCoverage::EVERYWHERE),
+            scissor: clips
+                .pixel_crop
+                .map_or_else(Scissor::default, |crop| Scissor {
+                    transform: Transform2D::translation(
+                        (crop.minx + crop.maxx) * 0.5,
+                        (crop.miny + crop.maxy) * 0.5,
+                    ),
+                    extent: Some([(crop.maxx - crop.minx) * 0.5, (crop.maxy - crop.miny) * 0.5]),
+                    radius: 0.0,
+                }),
+            ..DrawClip::default()
+        };
         let mut outline = Path::new();
         let mut contours = Vec::new();
         let sweep = union || !clips.outlines.is_empty();
@@ -1186,7 +1360,21 @@ where
         let rule = if sweep {
             let Some(clipped) = intersection::intersect(rule, &contours, &clips.outlines, overlap)
             else {
-                return false;
+                // Resolve the fill and each authored clip together in
+                // device-pixel tiles when the whole-outline sweep runs out
+                // of work. The resulting mask already includes the clips.
+                return self.fill_masks.enabled()
+                    && self.fill_contour_masks(
+                        FillMaskContours {
+                            paths: contours,
+                            rule,
+                            resolve_winding: true,
+                            intersections: &clips.outlines,
+                        },
+                        paint_transform,
+                        paint,
+                        Some(&clip),
+                    );
             };
             outline = clipped;
             FillRule::NonZero
@@ -1199,20 +1387,6 @@ where
         let device = Transform2D::identity();
         let mut clipped = outline.cache(&device, self.tess_tol, self.dist_tol);
         let b = clipped.bounds;
-        let clip = DrawClip {
-            shape: self.shape_carried.then_some(ClipCoverage::EVERYWHERE),
-            scissor: clips
-                .pixel_crop
-                .map_or_else(Scissor::default, |crop| Scissor {
-                    transform: Transform2D::translation(
-                        (crop.minx + crop.maxx) * 0.5,
-                        (crop.miny + crop.maxy) * 0.5,
-                    ),
-                    extent: Some([(crop.maxx - crop.minx) * 0.5, (crop.maxy - crop.miny) * 0.5]),
-                    radius: 0.0,
-                }),
-            ..DrawClip::default()
-        };
         if self.fill_masks.enabled() {
             let area = (b.maxx - b.minx) * (b.maxy - b.miny);
             let drawn = if area <= THIN_FILL_SPAN {
@@ -1223,10 +1397,18 @@ where
                     paint_transform,
                     paint,
                     rule,
+                    !sweep,
                     Some(&clip),
                 )
             } else {
-                self.fill_through_tiled_masks(&mut clipped, paint_transform, paint, rule, &clip)
+                self.fill_through_tiled_masks(
+                    &mut clipped,
+                    paint_transform,
+                    paint,
+                    rule,
+                    !sweep,
+                    Some(&clip),
+                )
             };
             if drawn {
                 return true;

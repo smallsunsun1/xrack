@@ -274,6 +274,10 @@ pub(crate) fn query(
                 .or_else(|| {
                     super::imports::model_blend_node_definition(&source, &tokens, cursor, uri)
                 })
+                .or_else(|| {
+                    super::imports::reflection_plane_definition(&source, &tokens, cursor, uri)
+                })
+                .or_else(|| super::imports::decal_target_definition(&source, &tokens, cursor, uri))
                 .or_else(|| super::imports::path_target_definition(&source, &tokens, cursor, uri))
                 .or_else(|| super::imports::look_at_node_definition(&source, &tokens, cursor, uri))
                 .or_else(|| super::imports::skin_joint_definition(&source, &tokens, cursor, uri))

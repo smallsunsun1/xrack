@@ -1018,7 +1018,7 @@ drawing.fill-path(#ff0000, false);
 - 用 `get-content-image-data(x, y, width, height)` 按逻辑坐标和 1 倍倍率读取完整画布，包括可见视口外的内容。`snapshot-image()` 同步读取整个视口的 1 倍倍率图像。
 - 可以用 `destination.draw-image(Canvas2D.image-data-at(source.snapshot-image(), 8px, 8px))` 冻结源 Canvas 当时的像素。用 `Canvas2D.image-data` 或 `Canvas2D.image-region` 可缩放或裁剪副本。单次像素读回及像素数据缓冲要求 RGBA8 字节总数能用有符号 32 位整数表示。实际容量取决于宿主可用内存。宽度或高度可超过单张 GPU 纹理的限制，像素读回和 `replace-image-data` 会分块处理。位图绘制也会分块上传超过设备纹理尺寸的源数据。线性采样跨块时会读取相邻像素，混合和阴影按一次绘制计算。超长或超高的图案画刷会按行重排像素，填充、描边和文字仍按原尺寸与重复方式采样，超过单张纹理总容量时，按当前视口和阴影的覆盖范围生成一块画刷纹理，保留原图的重复周期和坐标。如果缩放后可见区域覆盖了大量源像素，画刷会在当前渲染目标的像素中心直接取样。阴影按自己的渲染坐标取样。同步读取使用当前绘制状态。WebGPU 浏览器宿主复用当前设备，在首次读回时创建离屏表面。同步读回可以采样三维视口和同一设备上由宿主提供的纹理。WebGL 2 路径覆盖普通 2D 绘制。缺少所需渲染上下文或区域无效时，结果为 `valid == false`。支持 GPU 异步读回的宿主也可使用 `request-image-data`。
 - `request-image-data(tag, x, y, width, height)` 按画布内容坐标读取直通 alpha 的 RGBA 数据，包括当前视口之外的区域。GPU 读回映射在后续帧完成，结果通过 `image-data-ready(tag, pixels, error)` 返回。大图每个请求同时保留一个瓦片的 GPU 读回缓冲，完成后再提交下一块。各瓦片共享首次执行时确定的源纹理版本、布局方向、字体缩放和系统粗体设置。用 `TextureData2D.pixel(pixels, x, y)` 取单点颜色，或用 `TextureData2D.rgba-bytes(pixels)` 复制为可编辑的字节模型。`replace-image-region(x, y, pixels, source-x, source-y, width, height)` 只写指定源矩形，写入位置为 `(x + source-x, y + source-y)`。
-- 读回、保存和导出在提交请求时保存 Canvas 自己的命令列表、内容尺寸和背景。同一回调里的后续绘制会出现在随后提交的请求中。用 `snapshot-sources <- [source.snapshot-source]` 把另一个提供 `output-texture` 的 Canvas 一起冻结。引用有多层时，把需要冻结的各级源都列出来。其余实时纹理在请求执行时从窗口采样。屏幕上的绘制仍随实时源更新。
+- 读回、保存和导出在提交请求时保存 Canvas 自己的命令列表、内容尺寸和背景。异步文件保存的相对路径按提交时的 `resource-directory` 解析。同一回调里的后续绘制会出现在随后提交的请求中。用 `snapshot-sources <- [source.snapshot-source]` 把另一个提供 `output-texture` 的 Canvas 一起冻结。引用有多层时，把需要冻结的各级源都列出来。其余实时纹理在请求执行时从窗口采样。屏幕上的绘制仍随实时源更新。
 - `compact(tag)` 把当前绘图历史合成透明 RGBA 底图，用一条像素命令替换这段历史，并保留请求后追加的命令。虚拟画布只压缩第一条由视口管理的临时绘制之前的连续历史，后续命令保留原有顺序，临时绘制随视口滚动清理。通过 `compacted(tag, error)` 接收结果。如果等待期间被合成的命令序列或画布内容尺寸改变，回调返回错误并保留当前绘图。底图按 1 倍倍率栅格化，遵循像素数据缓冲的容量限制。画布背景仍可独立变化。已合成的矢量和实时纹理随后以底图像素显示。
 - `export-png(tag, x, y, width, height)` 通过 `png-ready(tag, data-url, error)` 返回 PNG 数据 URL。`save-png(tag, path, x, y, width, height)` 写入指定文件，并通过 `png-saved(tag, error)` 返回结果。
 - 在窗口的绘制或交互回调里，`text-width(text)` 立即返回当前字体的文字宽度，四舍五入到整逻辑像素。需要小数宽度时，可在回调里调用 `CanvasText.width(text, font)`。`text(text, x, y)` 将字形轮廓追加到当前路径，位置以左侧字母基线为原点。追加后可立即填充、描边、裁剪或命中测试。这两项使用窗口内嵌字体、系统字体和文字缩放，由 CPU 完成。
@@ -1704,6 +1704,34 @@ Node3D {
 
 主视口和具名捕获的阴影深度也使用当前剖切平面。可投影模型的封口继承投影设置。移动切面会更新受影响的阴影图，修改封口的 RGB 可以复用原有深度。试试点击示例中的 **Open left** 和 **Move cut**，观察右侧实例的阴影。 [剖切阴影示例](../examples/puzzle3d/section_shadows.xr)
 
+### PlanarReflection3D
+
+`PlanarReflection3D` 声明镜面的局部 XY 平面，随节点和父级变换一起移动。具名捕获的 `reflection-plane` 填这个节点的 ID，捕获相机就会在平面两侧镜像，并保留观察者一侧的几何。`reflection-clip-bias` 默认 0.001，给镜面与捕获几何留出裁剪间隔。镜面裁剪占用一个剖切平面槽位，其余槽位沿用视口剖切设置。
+
+镜面几何可用 `Model3D` 声明。将反射捕获颜色绑定到材质的 `shader-textures`，在材质着色器中调用 `material_texture_project(index, input.world_position)`，即可得到匹配捕获相机和视口映射的 `uv` 与 `valid`。随后可用 `material_texture` 或 `material_texture_lod` 采样。镜面模型应通过捕获的 `layers` 或 `models.exclude` 排除出它采样的捕获，保持捕获依赖有序。
+
+[移动观察相机、倾斜镜面和检查反射捕获的示例](../examples/puzzle3d/planar_reflections.xr) · [可复用的镜面材质着色器](../examples/puzzle3d/effects/planar_mirror.wgsl)
+
+### Decal3D
+
+`Decal3D` 在 3D 场景中按局部投影盒给模型表面加贴花。`size` 是盒子的完整宽、高、深，默认 `(1, 1, 0.5)`。贴图的 U 沿局部 +X，V 沿局部 −Y，盒子沿局部 −Z 投射。`decal-target` 可指定模型 ID，留空时覆盖同一场景分支中落入盒子的不透明表面。`normal-angle` 控制接收面与局部 +Z 的最大夹角，默认 75°。`surface-offset` 给贴花留出局部深度间隔，默认 0.001。
+
+使用 `color`、`opacity` 或带 `base-color-map` 的 `material` 控制图案和透明度。贴花使用透明混合，默认无光照。模型仍负责拾取与阴影，投影结果跟随接收模型的网格姿态和当前 LOD。主视口与具名捕获共用贴花。GPU 位移和透明裁切表面继续使用各自的材质。
+
+[跨越两个倾斜程度不同的表面的贴花示例](../examples/puzzle3d/decals.xr)
+
+### AnimationPlayer3D
+
+从 `crates/xrack/ui/animation3d.xr` 导入 `AnimationPlayer3D`。绑定 `source` 接收 `@mesh-url(...)`，或将 `MeshLoader3D.asset` 绑定到 `asset`。`source` 为空时读取 `asset`。`clips` 列出可选片段，`duration` 和 `time` 使用秒，`progress` 为归一化进度。将 `active-clip`、`time`、`target-clip`、`target-time` 和 `blend` 分别绑定到 `Model3D` 的 `animation`、`animation-time`、`animation-to`、`animation-to-time` 和 `animation-blend`。播放器负责计算循环时间。
+
+`play(name)` 从该方向的起点播放，空名称选择第一个片段。`rate` 控制速度，负值倒放，零冻结时钟。`pause()` 冻结当前姿态和过渡进度，`resume()` 继续，`stop()` 暂停并回到零秒。`seek(seconds)` 限制在当前片段时长内，并清除正在进行和排队的过渡。单次播放到达边界时触发一次 `finished(clip)`。
+
+`transition-to(name, seconds)` 使用两个片段各自的时间做淡入淡出。调用后开始或继续播放。混合期间的下一次请求覆盖等待项，当前混合完成后接着处理。无效片段的播放或过渡请求返回 `false`。`auto-clock` 默认为 `true`，通过 `FrameAnimation` 推进。应用也可以关闭自动时钟并调用 `advance(seconds)`，例如使用自己的仿真时间或跑确定性的运动测试。VS Code 可以从静态可解析的 glTF 资源补全片段名称。
+
+需要由应用保存播放状态时，将播放器的 `state` 双向绑定到应用的 `AnimationPlayerState` 属性。样例用根组件的 `playback` 保存片段、进度及混合状态，预览重新载入材质修改时会沿用这份状态。
+
+[播放、拖动进度、倒放和片段混合示例](../examples/puzzle3d/animation_player.xr)
+
 ### Path3D 和 PathFollower3D
 
 `Path3D` 是可变换的 3D 路径节点。`path-points` 绑定记录模型，每行提供 `position: point3d`，坐标相对于路径节点。`interpolation: "linear"` 沿直线段采样，`"catmull-rom"` 用经过各途经点的平滑曲线。`closed` 默认为 `false`。打开 `debug-view` 可用 `color` 指定辅助线颜色。
@@ -1733,6 +1761,10 @@ export component RouteDemo inherits SceneView3D {
 `Scene3D.path-length(model, path)` 返回轨迹在世界坐标中的长度。`Scene3D.path-position(model, path, progress, fallback)` 和 `Scene3D.path-tangent(model, path, progress, fallback)` 用与跟随器一致的按距离采样，返回世界坐标和单位切线。`model` 可以取 `view.prepared-model()`，`path` 使用场景内的完整 ID 或 `Scene3D.node-reference` 返回的稳定引用。找不到可用的轨迹时，长度为 `0`，位置和方向使用各自的 `fallback`。关闭辅助线依然可以查询路径。样条长度由离散采样近似。
 
 [路径示例](../examples/puzzle3d/path_followers.xr) 用长度控制每秒移动的世界距离，并显示前方采样点的世界坐标。
+
+`sweep-profile` 可以用路径生成三角网格。`"ribbon"` 沿中心线生成双面带状表面，`"tube"` 生成圆管，默认 `"none"` 保留中心线。`sweep-width` 是局部坐标中的完整带宽或管径，默认 `1`。`sweep-up` 指定初始朝上方向，默认局部 +Y。框架沿路径传播，闭环会平滑分配接缝处的扭转。开放圆管可用 `sweep-capped` 控制两端封口，默认开启。`sweep-sides` 的默认值为 `12`，有效范围为 `3–64`。
+
+生成的网格使用 `material`、`color`、`pickable`、`casts-shadow` 和 `receives-shadow`，并继承 `Path3D` 的变换、裁剪和图层。网格 UV 的 U 沿路径局部弧长归一化，V 沿带宽或管周归一化。没有生成表面时可以用 `debug-view` 显示中心线。移动跟随器不会重新生成路径网格。 [可拾取的带状和管状示例](../examples/puzzle3d/path_sweep.xr)
 
 #### 查询 glTF 节点
 
@@ -2434,6 +2466,45 @@ orbit := OrbitCameraController {
 `FlyCameraController` 点击后接收键盘。用 WASD 或方向键前后移动和横移，R/F 或 PageUp/PageDown 控制升降，Shift 加速，主键拖动调整朝向。移动按帧间隔计算，静止时不请求持续绘制。松开按键或失焦即停止。两个控制器均可用 `active: false` 停用输入，当前相机姿态仍可读取。
 
 模块源码随 `xrack` crate 提供，也可用 `xrackc crates/xrack/ui/camera3d.xr --emit package --output dist/camera3d` 生成模块目录。仓库里的 Bazel 源文件标签是 `//crates/xrack:ui/camera3d.xr`。在 VS Code 打开示例即可预览，原生窗口用 `bazel run //examples/puzzle3d:play_camera_controls`。 [模块源码](../crates/xrack/ui/camera3d.xr) · [双视口示例](../examples/puzzle3d/camera_controls.xr)
+
+#### 正交视口与 SceneMinimap3D
+
+空 `camera` 且关闭 `auto-camera` 时，给 `SceneView3D` 设置正数 `camera-orthographic-height: float` 可选用正交镜头。它定义垂直覆盖的世界单位。指定有效 `camera-fit: bounds3d` 时，该值是应用留白和缩放前的最小垂直范围。视口按宽高比和观察角度扩展范围，使用 `camera-fit-margin` 留白。可选 `camera-orthographic-zoom: float` 默认为 1，值越大，覆盖范围越窄。正交镜头支持 `camera-pitch: 90` 正上方观察，`camera-yaw` 在极点控制画面方向。显式或自动选择的场景相机沿用各自的镜头设置。
+
+`SceneMinimap3D` 可直接使用主视图绑定的 `scenemodel3d`，分别控制可见图层、航向和缩放。自动取景、绘制和拾取按 `layer-mask` 过滤。设置 `fit-bounds` 可以固定构图，例如移动的目标需要始终与同一片区域对照时。
+
+```xr
+import { SceneMinimap3D } from "minimap3d.xr";
+
+// 放在拥有 world 和 selection 属性的组件内。
+map := SceneMinimap3D {
+    width: 200px;
+    height: 144px;
+    model <- root.world;
+    selected-object <- root.selection;
+    map-clicked(position, hit) => {
+        root.selection = hit.valid ? hit.object-id : "";
+    }
+}
+```
+
+| 属性 | 类型 | 默认值与用途 |
+| --- | --- | --- |
+| `model` | `scenemodel3d` | 可与其他视口共享的场景模型 |
+| `layer-mask` | `int` | `1`，取景、绘制和拾取的图层掩码 |
+| `fit-bounds` | `bounds3d` | 当前图层的场景包围盒 |
+| `fit-margin` | `float` | `1.12`，自动取景的留白系数 |
+| `minimum-span` | `float` | `1`，取景时的最小垂直范围 |
+| `heading` | `float` | `0`，以度表示的相机航向，0 时世界 −Z 朝屏幕上方 |
+| `zoom` | `float` | `1`，放大倍率，限制在 0.125 到 16 |
+| `ground-height` | `float` | `0`，地图交互对应平面的世界 Y 坐标 |
+| `scene-background` | `color` | `#172638`，视口背景 |
+| `selected-object` | `string` | 空字符串，绑定要高亮的对象 ID |
+| `interactive` | `bool` | `true`，启用地图点击 |
+
+`map-clicked(position: point3d, hit: hit3d)` 同时提供地图平面坐标和实际射线命中。点击空白时仍有平面坐标，`hit.valid` 为 false。也可以调用 `ground-at(point: point2d)`、`hit-at(point: point2d)` 和 `project(position: point3d)` 做导航和标记叠层。视口坐标相对于组件左上角，单位为逻辑像素。
+
+从 `xrack` crate 或 Python wheel 的 `ui/minimap3d.xr` 导入。Bazel 的 `xr_ui_library` 可把 `//crates/xrack:ui/minimap3d.xr` 放进 `sources`。在 VS Code 打开示例即可预览，也可运行 `bazel run //examples/puzzle3d:play_minimap`。 [模块源码](../crates/xrack/ui/minimap3d.xr) · [小地图示例](../examples/puzzle3d/minimap.xr)
 
 相机可用 `camera-look-at: string` 跟随同一模型内的可见节点。目标 ID 为空、缺失或隐藏时，使用可选的 `camera-look-at-point: point3d` 作为世界坐标目标。目标缺失、无效或与相机重合时沿用声明的旋转。`camera-up: vector3d` 指定世界向上方向，可以控制俯视地图和镜头滚转。省略时使用相机声明姿态的 +Y。在俯视或仰视的极点，优先用声明姿态的右向保持取景方向。场景准备阶段解析相机朝向，渲染、裁剪、投影和拾取复用该姿态。 [相机跟踪示例](../examples/puzzle3d/camera_aim.xr)
 

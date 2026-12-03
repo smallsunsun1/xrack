@@ -666,6 +666,11 @@ where
         previous
     }
 
+    /// Whether path antialiasing uses framebuffer-pixel coverage.
+    pub fn device_pixel_coverage(&self) -> bool {
+        self.device_pixel_coverage
+    }
+
     fn coverage_fringe(&self) -> f32 {
         if self.device_pixel_coverage {
             ANTIALIAS_FRINGE
@@ -1391,9 +1396,9 @@ where
         // Apply global alpha
         paint_flavor.mul_alpha(self.state().alpha);
 
-        // A thin fill, which the fringe would over-ink, is drawn through a
-        // coverage mask instead, unless its operation changes
-        // what coverage does not reach: it would change the whole quad.
+        // Coverage masks integrate device-space edges and corners. Legacy
+        // drawing uses them for thin fills. Operations that affect pixels
+        // outside the geometry cannot draw the mask's entire quad.
         if anti_alias && self.state().composite_operation.takes_coverage() {
             let mut path_cache = path.cache(&transform, self.tess_tol, self.dist_tol);
             if let Some(clips) = self.device_outline_clips(bounds)
@@ -1408,24 +1413,41 @@ where
             {
                 return;
             }
-            // Each glyph in a run affected by a soft clip uses the same
-            // coverage rasterizer, including glyphs wholly inside the clip.
-            let clipped_glyph = path_transform.is_some() && self.has_device_outline_clip();
             if self.fill_masks.enabled()
-                && (bounds.maxx - bounds.minx) * (bounds.maxy - bounds.miny) <= THIN_FILL_SPAN
                 && !(self.device_pixel_coverage && path_cache.is_upright_rect())
-                && (clipped_glyph || clip::is_thin(path_cache.mean_width(fill_rule)))
-                && self.fill_through_mask(
-                    path,
-                    &mut path_cache,
-                    &transform,
-                    &paint_transform,
-                    &paint_flavor,
-                    fill_rule,
-                    None,
-                )
             {
-                return;
+                let area = (bounds.maxx - bounds.minx) * (bounds.maxy - bounds.miny);
+                let resolve_winding = self.device_pixel_coverage
+                    && (path_cache.contours.len() > 1 || !path_cache.mean_width(fill_rule).convex);
+                let drawn = if area <= THIN_FILL_SPAN {
+                    (self.device_pixel_coverage || clip::is_thin(path_cache.mean_width(fill_rule)))
+                        && self.fill_through_mask(
+                            path,
+                            &mut path_cache,
+                            &transform,
+                            &paint_transform,
+                            &paint_flavor,
+                            fill_rule,
+                            resolve_winding,
+                            None,
+                        )
+                } else if self.device_pixel_coverage {
+                    let clip =
+                        self.draw_clip(|| bounds, Some((&path_cache, self.coverage_fringe())));
+                    self.fill_through_tiled_masks(
+                        &mut path_cache,
+                        &paint_transform,
+                        &paint_flavor,
+                        fill_rule,
+                        resolve_winding,
+                        Some(&clip),
+                    )
+                } else {
+                    false
+                };
+                if drawn {
+                    return;
+                }
             }
         }
 
@@ -1460,6 +1482,7 @@ where
                     &paint_transform,
                     &paint_flavor,
                     fill_rule,
+                    false,
                     Some(&clip),
                 ) {
                     return;
@@ -1841,7 +1864,10 @@ where
                 let rule = FillRule::NonZero;
                 let mut mask_paint = paint_flavor.clone();
                 mask_paint.mul_alpha(self.state().alpha);
+                // The miter limit only bounds how far a join could reach.
+                // Keep the normal coverage if the expanded stroke fits.
                 if let Some(clips) = &clips
+                    && clips.cuts_bounds(bounds, self.coverage_fringe())
                     && self.fill_clipped_device_outline(
                         &mut cache,
                         clips,
@@ -1863,6 +1889,7 @@ where
                         &paint_transform,
                         &mask_paint,
                         rule,
+                        true,
                         None,
                     )
                 {

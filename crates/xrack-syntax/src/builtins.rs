@@ -247,6 +247,8 @@ item_kinds! {
         SectionPlane3D = 172,
         Path3D = 173,
         PathFollower3D = 174,
+        Decal3D = 175,
+        PlanarReflection3D = 176,
     ],
     internal [
         CalendarCells,
@@ -281,6 +283,8 @@ impl ItemKind {
                 | Self::SectionPlane3D
                 | Self::Path3D
                 | Self::PathFollower3D
+                | Self::Decal3D
+                | Self::PlanarReflection3D
                 | Self::RigidBody3D
                 | Self::CharacterController3D
                 | Self::Trigger3D
@@ -305,6 +309,8 @@ impl ItemKind {
                 | Self::SectionPlane3D
                 | Self::Path3D
                 | Self::PathFollower3D
+                | Self::Decal3D
+                | Self::PlanarReflection3D
                 | Self::ParticleSystem3D
         )
     }
@@ -2861,6 +2867,7 @@ pub const SCENE_PARTICLE_FIELDS: &[(&str, Type)] = &[
 pub const SCENE_CAPTURE_FIELDS: &[(&str, Type)] = &[("name", Type::String)];
 pub const SCENE_CAPTURE_OPTIONAL_FIELDS: &[(&str, Type)] = &[
     ("camera", Type::String),
+    ("reflection-plane", Type::String),
     ("color-source", Type::String),
     ("color-format", Type::String),
     ("mipmaps", Type::Bool),
@@ -3517,6 +3524,12 @@ pub const PATH3D_INTERPOLATION: &[(&str, &str)] = &[
     ("catmull-rom", "Smooth curve through each waypoint"),
 ];
 
+pub const PATH3D_SWEEP_PROFILES: &[(&str, &str)] = &[
+    ("none", "Keep the path as a centerline"),
+    ("ribbon", "Sweep a flat, two-sided strip"),
+    ("tube", "Sweep a circular section along the path"),
+];
+
 pub const SCENE_SECTION_PLANE_FIELDS: &[(&str, Type)] =
     &[("point", Type::Point3D), ("normal", Type::Vector3D)];
 pub const SCENE_SECTION_PLANE_OPTIONAL_FIELDS: &[(&str, Type)] = &[("cap-color", Type::Color)];
@@ -3665,6 +3678,15 @@ pub const SPATIAL_PROPERTY_NAMES: &[&str] = &[
     "progress",
     "orient-to-path",
     "path-up",
+    "sweep-profile",
+    "sweep-width",
+    "sweep-up",
+    "sweep-sides",
+    "sweep-capped",
+    "decal-target",
+    "reflection-clip-bias",
+    "normal-angle",
+    "surface-offset",
     "camera-kind",
     "camera-fov-axis",
     "orthographic-width",
@@ -4062,9 +4084,25 @@ pub fn spatial_property(kind: ItemKind, name: &str) -> Option<Type> {
             Type::Record("CameraProjection3D".into())
         }
         "path-points" if kind == ItemKind::Path3D => Type::RecordList("PathWaypoint3D".into()),
-        "closed" | "debug-view" if kind == ItemKind::Path3D => Type::Bool,
+        "closed" | "debug-view" | "sweep-capped" | "pickable" | "casts-shadow"
+        | "receives-shadow"
+            if kind == ItemKind::Path3D =>
+        {
+            Type::Bool
+        }
+        "sweep-profile" if kind == ItemKind::Path3D => Type::String,
+        "sweep-width" if kind == ItemKind::Path3D => Type::Float,
+        "sweep-up" if kind == ItemKind::Path3D => Type::Vector3D,
+        "sweep-sides" if kind == ItemKind::Path3D => Type::Int,
+        "material" if kind == ItemKind::Path3D => Type::Record("SceneMaterial3D".into()),
         "color" if kind == ItemKind::Path3D => Type::Color,
         "interpolation" if kind == ItemKind::Path3D => Type::String,
+        "reflection-clip-bias" if kind == ItemKind::PlanarReflection3D => Type::Float,
+        "decal-target" if kind == ItemKind::Decal3D => Type::String,
+        "size" if kind == ItemKind::Decal3D => Type::Vector3D,
+        "normal-angle" | "surface-offset" if kind == ItemKind::Decal3D => Type::Float,
+        "color" if kind == ItemKind::Decal3D => Type::Color,
+        "material" if kind == ItemKind::Decal3D => Type::Record("SceneMaterial3D".into()),
         "path" if kind == ItemKind::PathFollower3D => Type::String,
         "progress" if kind == ItemKind::PathFollower3D => Type::Float,
         "orient-to-path" if kind == ItemKind::PathFollower3D => Type::Bool,

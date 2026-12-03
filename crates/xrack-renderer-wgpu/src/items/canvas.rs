@@ -6,6 +6,7 @@ use crate::{
     PaintFrame, Palette, PixelReadback, Renderer, Snapshot, color,
     image::{CanvasPattern, DevicePaintCoordinates, DevicePattern},
     scene3d::item_textures::FrozenItemTextures,
+    text::CanvasFonts,
 };
 use base64::Engine;
 use projected_paint::ProjectedGradient;
@@ -175,6 +176,7 @@ struct CanvasViewport {
     owner: MountedItem,
     drawing: Node,
     scale: f32,
+    fonts: Option<CanvasFonts>,
     textures: Vec<Option<(u64, u64)>>,
     raster: Rc<RefCell<Option<CanvasViewportRaster>>>,
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
@@ -199,6 +201,12 @@ impl CanvasViewport {
             .map(|raster| raster.texture.clone())
     }
 
+    fn typography_changed(&self, renderer: &Renderer) -> bool {
+        self.fonts
+            .as_ref()
+            .is_some_and(|fonts| fonts != &renderer.text.canvas_fonts())
+    }
+
     fn image_node(&self, width: f32, height: f32, rendering: ImageRendering) -> Node {
         let mut image = Node::new(ItemKind::Rectangle, None);
         image
@@ -216,6 +224,10 @@ impl CanvasViewport {
         );
         image
     }
+}
+
+fn canvas_contains_text(node: &Node) -> bool {
+    node.boolean("__canvas-text", false) || node.children.iter().any(canvas_contains_text)
 }
 
 fn canvas_viewport_outside(node: &Node) -> bool {
@@ -391,21 +403,19 @@ impl CanvasExport {
     fn from_request(node: &Node, kind: i64) -> Result<Option<Self>, String> {
         use super::canvas_images::CanvasImageFormat;
         let value = node.text("canvas-request-text").unwrap_or_default();
+        let directory = node
+            .text("canvas-request-directory")
+            .or_else(|| node.text("canvas-resource-directory"))
+            .unwrap_or_default();
         let png = CanvasImageFormat::Standard(::image::ImageFormat::Png);
         let (format, path) = match kind {
             2 => (png, None),
             4 => (
                 png,
-                Some(super::canvas_images::output_path(
-                    node.text("canvas-resource-directory").unwrap_or_default(),
-                    value,
-                )),
+                Some(super::canvas_images::output_path(directory, value)),
             ),
             6 => {
-                let path = super::canvas_images::output_path(
-                    node.text("canvas-resource-directory").unwrap_or_default(),
-                    value,
-                );
+                let path = super::canvas_images::output_path(directory, value);
                 (CanvasImageFormat::from_path(&path)?, Some(path))
             }
             7 => (CanvasImageFormat::from_mime_type(value)?, None),
@@ -1100,6 +1110,13 @@ impl Renderer {
             let texture = viewport.raster_on(&self.device)?;
             Some((viewport, texture))
         });
+        let retained_fonts = if raster.is_none() {
+            previous
+                .as_ref()
+                .and_then(|viewport| viewport.fonts.as_ref())
+        } else {
+            None
+        };
         let canvas = if let Some(previous) = &previous {
             if matches!(resolution, CanvasResolution::DevicePixels(_)) {
                 resolution = CanvasResolution::DevicePixels(previous.scale);
@@ -1263,7 +1280,11 @@ impl Renderer {
         window
             .properties
             .insert("height", Length(logical[1]).into());
-        inherit_canvas_fonts(scene, &mut window);
+        if let Some(fonts) = retained_fonts {
+            fonts.clone().apply_to_window(&mut window);
+        } else {
+            inherit_canvas_fonts(scene, &mut window);
+        }
         let exact = matches!(resolution, CanvasResolution::Exact(_));
         let mut text_origin = [0.0; 2];
         for (axis, name) in ["x", "y"].into_iter().enumerate() {
@@ -1337,20 +1358,27 @@ impl Renderer {
             renderer.canvas_text_origin = previous_origin;
             result
         };
+        // Retained viewports use their last visible typography. Pending
+        // tiled readbacks use the same preferences in every tile.
+        let capture_settings = retained_fonts
+            .map(CanvasFonts::text_settings)
+            .or_else(|| frozen.map(|capture| capture.text_settings));
+        let (text_scale, bold_text) = self.text.canvas_text_settings();
+        if let Some((scale, bold)) = capture_settings {
+            self.set_text_scale(scale);
+            self.set_system_bold_text(bold);
+        }
         let snapshot = match frozen {
-            Some(frozen) => {
-                // Window preferences can change while a tiled readback waits
-                // for the GPU. Use the same typography in every tile.
-                let (scale, bold) = self.text.canvas_text_settings();
-                self.set_text_scale(frozen.text_settings.0);
-                self.set_system_bold_text(frozen.text_settings.1);
-                let result = self.with_frozen_canvas_textures(&frozen.textures, capture);
-                self.set_text_scale(scale);
-                self.set_system_bold_text(bold);
-                result
-            }
+            Some(frozen) => self.with_frozen_canvas_textures(&frozen.textures, capture),
             None => self.with_canvas_snapshot_sources(&window, &sources, capture),
         };
+        if capture_settings.is_some() {
+            self.set_text_scale(text_scale);
+            self.set_system_bold_text(bold_text);
+        }
+        if retained_fonts.is_some() {
+            self.text.set_window(scene);
+        }
         self.canvas_tiles.synchronous = synchronous;
         snapshot
     }
@@ -1607,7 +1635,8 @@ impl Renderer {
                 xrack_layout::canvas_viewport_bounds(node, layout.bounds).unwrap_or(layout.bounds);
             if let Some(previous) = renderer.canvas_viewports.get(node)
                 && (previous.size() != [viewport.width, viewport.height]
-                    || previous.scale != frame.scale)
+                    || previous.scale != frame.scale
+                    || previous.typography_changed(renderer))
                 && previous.raster_on(&renderer.device).is_none()
             {
                 renderer.rasterize_canvas_viewport(&previous, frame)?;
@@ -1685,6 +1714,7 @@ impl Renderer {
                     .into(),
             );
             let textures = renderer.canvas_texture_stamps(content);
+            let fonts = canvas_contains_text(content).then(|| renderer.text.canvas_fonts());
             let id = owner.id().raw();
             if let Some(previous) = renderer.canvas_viewports.by_id(id)
                 && previous.scale == frame.scale
@@ -1695,6 +1725,7 @@ impl Renderer {
                     .first()
                     .is_some_and(|child| child == content)
                 && previous.textures == textures
+                && previous.fonts == fonts
             {
                 return Ok(());
             }
@@ -1707,6 +1738,7 @@ impl Renderer {
                     .flatten(),
                 drawing,
                 scale: frame.scale,
+                fonts,
                 textures,
                 raster: Rc::default(),
             };
@@ -1751,18 +1783,46 @@ impl Renderer {
         viewport: &CanvasViewport,
         frame: PaintFrame<'_>,
     ) -> Result<(), String> {
+        if let Some(fonts) = &viewport.fonts
+            && fonts != &self.text.canvas_fonts()
+        {
+            // A retained drawing may need its previous font bundle. Use
+            // an offscreen renderer so the live canvas keeps its own atlas.
+            let mut renderer = Renderer::with_device(crate::RenderDevice {
+                instance: self.instance.clone(),
+                adapter: self.adapter.clone(),
+                device: self.device.clone(),
+                queue: self.queue.clone(),
+                system_fonts: self.system_fonts.clone(),
+            })?;
+            let (scale, bold) = fonts.text_settings();
+            renderer.set_text_scale(scale);
+            renderer.set_system_bold_text(bold);
+            return renderer.capture_canvas_viewport(viewport, frame);
+        }
+        self.capture_canvas_viewport(viewport, frame)
+    }
+
+    fn capture_canvas_viewport(
+        &mut self,
+        viewport: &CanvasViewport,
+        frame: PaintFrame<'_>,
+    ) -> Result<(), String> {
         let [width, height] = viewport.size();
         let bounds = Rect::new(0.0, 0.0, width, height);
         let input = Interaction::default();
-        let layout = self.layout_with_input(
-            &viewport.drawing,
-            xrack_layout::Size::new(width, height),
-            &input,
-        );
+        let mut drawing = viewport.drawing.clone();
+        viewport
+            .fonts
+            .clone()
+            .unwrap_or_else(|| self.text.canvas_fonts())
+            .apply_to_window(&mut drawing);
+        let layout =
+            self.layout_with_input(&drawing, xrack_layout::Size::new(width, height), &input);
         let synchronous = std::mem::replace(&mut self.canvas_tiles.synchronous, true);
         let raster = self.capture_scene_item(bounds, viewport.scale, None, |renderer| {
             renderer.paint(
-                &viewport.drawing,
+                &drawing,
                 &layout,
                 &mut Vec::new(),
                 PaintFrame {

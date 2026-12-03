@@ -88,6 +88,7 @@ test_suite(
         "//crates/xrack-lsp/vscode:debugger_test",
         "//crates/xrack-lsp/vscode:preview_queue_test",
         "//crates/xrack-lsp/vscode:preview_test",
+        "//crates/xrack-lsp/vscode:scene_translation_test",
     ],
 )
 

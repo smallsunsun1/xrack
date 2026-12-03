@@ -738,16 +738,68 @@ fn spatial_node(
         None
     };
     let color = child.color("color").unwrap_or(Color(0xffffffff));
+    use super::path::{PathMeshStyle, Sweep};
+    let sweep = path.as_ref().and_then(|path| {
+        let up = match child.properties.get("sweep-up") {
+            Some(Value::Vector3D(up)) => *up,
+            _ => Vector3D::new(0.0, 1.0, 0.0),
+        };
+        let style = Sweep::new(
+            child.text("sweep-profile").unwrap_or_default(),
+            child.number("sweep-width").unwrap_or(1.0),
+            up,
+            child.int("sweep-sides").unwrap_or(12),
+            child.boolean("sweep-capped", true),
+        )?;
+        path.mesh(PathMeshStyle::Sweep(style))
+    });
+    let has_surface = sweep.is_some();
     let guide = path
         .as_ref()
-        .filter(|_| child.boolean("debug-view", false))
-        .and_then(|path| path.guide_mesh(color));
+        .filter(|_| !has_surface && child.boolean("debug-view", false))
+        .and_then(|path| path.mesh(PathMeshStyle::Guide(color)));
     let object_color = if guide.is_some() {
         Color(0xffffffff)
     } else {
         color
     };
     let position = point("position");
+    let decal = if child.kind == ItemKind::Decal3D {
+        let size = match child.properties.get("size") {
+            Some(Value::Vector3D(size)) => *size,
+            _ => Vector3D::new(1.0, 1.0, 0.5),
+        };
+        super::decal::DecalVolume::new(
+            size,
+            child.number("normal-angle").unwrap_or(75.0),
+            child.number("surface-offset").unwrap_or(0.001),
+        )
+        .map(|volume| {
+            Box::new(super::decal::Decal {
+                target: child.text("decal-target").unwrap_or_default().into(),
+                volume,
+            })
+        })
+    } else {
+        None
+    };
+    let material = match child.properties.get("material") {
+        Some(Value::SpatialMaterial(Some(style)))
+            if child.kind != ItemKind::Path3D || has_surface =>
+        {
+            Some(style.as_ref().clone())
+        }
+        _ => None,
+    };
+    let material = if decal.is_some() {
+        let mut style = material.unwrap_or_default();
+        style.alpha_mode = Some(super::MeshAlphaMode::Blend);
+        style.depth_draw_mode = Some(super::MeshDepthDraw::Never);
+        style.unlit.get_or_insert(true);
+        Some(style)
+    } else {
+        material
+    };
     let definition = SceneNodeDefinition {
         id: name.to_owned(),
         collidable: child.boolean("collidable", collision_shapes.is_some()),
@@ -756,7 +808,9 @@ fn spatial_node(
         physics_body: physics_id.unwrap_or_default(),
         geometry: match child.properties.get("geometry") {
             Some(Value::SpatialGeometry(Some(geometry))) => Some(geometry.input()),
-            _ => guide.map(|mesh| SceneGeometryInput::Authored(Some(mesh))),
+            _ => sweep
+                .or(guide)
+                .map(|mesh| SceneGeometryInput::Authored(Some(mesh))),
         },
         skin_joints: match child.properties.get("skin-joints") {
             Some(Value::SpatialSkinJoints(joints)) => joints.clone(),
@@ -835,9 +889,12 @@ fn spatial_node(
         opacity: child.number("opacity").unwrap_or(1.0),
         color: object_color,
         layers: child.int("layers").unwrap_or(-1) as u64,
-        pickable: child.kind != ItemKind::Path3D && child.boolean("pickable", true),
-        casts_shadow: child.kind != ItemKind::Path3D && child.boolean("casts-shadow", true),
-        receives_shadow: child.kind != ItemKind::Path3D && child.boolean("receives-shadow", true),
+        pickable: (child.kind != ItemKind::Path3D || has_surface)
+            && child.boolean("pickable", true),
+        casts_shadow: (child.kind != ItemKind::Path3D || has_surface)
+            && child.boolean("casts-shadow", true),
+        receives_shadow: (child.kind != ItemKind::Path3D || has_surface)
+            && child.boolean("receives-shadow", true),
         receives_reflections: child.boolean("receives-reflections", true),
         casts_reflections: child.boolean("casts-reflections", true),
         lightmap: child.properties.get("lightmap").and_then(|image| {
@@ -858,10 +915,7 @@ fn spatial_node(
             child.int("lightmap-size").unwrap_or(0),
             child.number("lightmap-texels-per-unit").unwrap_or(0.0),
         ),
-        material: match child.properties.get("material") {
-            Some(Value::SpatialMaterial(Some(style))) => Some(style.as_ref().clone()),
-            _ => None,
-        },
+        material,
         material_slots: match child.properties.get("material-slots") {
             Some(Value::SpatialMaterialSlots(slots)) => slots.to_vec(),
             _ => Vec::new(),
@@ -890,6 +944,13 @@ fn spatial_node(
     };
     let mut node = definition.prepare(imported, true)?;
     node.path = path;
+    node.decal = decal;
+    if child.kind == ItemKind::PlanarReflection3D {
+        let bias = child.number("reflection-clip-bias").unwrap_or(0.001);
+        if bias.is_finite() {
+            node.reflection_clip_bias = Some(bias.clamp(0.0, 1.0) as f32);
+        }
+    }
     if child.kind == ItemKind::PathFollower3D
         && let Some(target) = child.text("path").filter(|target| !target.is_empty())
     {

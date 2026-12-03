@@ -554,6 +554,7 @@ pub struct SceneCamera {
     clip_viewport: Option<[f32; 4]>,
     sections: super::SectionPlanes,
     section_cap_color: Option<crate::Color>,
+    reflected_view: bool,
 }
 
 /// The inputs to screen-space LOD. In particular, orthographic sizing
@@ -711,27 +712,7 @@ impl SceneCamera {
                 Some(selected),
             )
         } else {
-            let yaw = node.number("camera-yaw").unwrap_or(25.0);
-            let pitch = node.number("camera-pitch").unwrap_or(24.0);
-            let fitted = match node.properties.get("camera-fit") {
-                Some(Value::Bounds3D(bounds)) => Self::fitted(
-                    *bounds,
-                    yaw,
-                    pitch,
-                    node.number("camera-fit-margin").unwrap_or(1.12),
-                    viewport,
-                ),
-                _ => None,
-            };
-            let camera = fitted.or_else(|| {
-                Self::new(
-                    yaw,
-                    pitch,
-                    node.number("camera-distance").unwrap_or(10.0),
-                    viewport,
-                )
-            })?;
-            (camera, None)
+            (Self::orbit_view(node, viewport)?, None)
         };
         Some((
             camera
@@ -739,6 +720,87 @@ impl SceneCamera {
                 .with_view_section(node, model),
             selection,
         ))
+    }
+
+    fn orbit_view(node: &Node, viewport: [f64; 2]) -> Option<Self> {
+        let yaw = node.number("camera-yaw").unwrap_or(25.0);
+        let pitch = node.number("camera-pitch").unwrap_or(24.0);
+        let distance = node.number("camera-distance").unwrap_or(10.0);
+        let margin = node.number("camera-fit-margin").unwrap_or(1.12);
+        let fitted = match node.properties.get("camera-fit") {
+            Some(Value::Bounds3D(bounds)) if bounds.valid() => Some(*bounds),
+            _ => None,
+        };
+        if let Some(height) = node.number("camera-orthographic-height") {
+            let zoom = node.number("camera-orthographic-zoom").unwrap_or(1.0);
+            if ![height, zoom]
+                .into_iter()
+                .all(|value| value.is_finite() && value > 0.0)
+            {
+                return None;
+            }
+            let mut camera = Self::new(yaw, pitch, distance, viewport)?;
+            let pitch = pitch.clamp(-90.0, 90.0);
+            let radial = if pitch.abs() == 90.0 {
+                Vector3::y() * pitch.signum() as f32
+            } else {
+                Vector3::from(direction(yaw, pitch))
+            };
+            camera.forward = -radial;
+            camera.right = Vector3::y().cross(&Vector3::from(direction(yaw, 0.0)));
+            camera.up = camera.right.cross(&camera.forward);
+            camera.eye = radial * distance.clamp(2.0, 60.0) as f32;
+            return camera.with_orthographic_frame(fitted, height, zoom, margin, viewport);
+        }
+        fitted
+            .and_then(|bounds| Self::fitted(bounds, yaw, pitch, margin, viewport))
+            .or_else(|| Self::new(yaw, pitch, distance, viewport))
+    }
+
+    fn with_orthographic_frame(
+        mut self,
+        bounds: Option<crate::Bounds3D>,
+        mut height: f64,
+        zoom: f64,
+        margin: f64,
+        viewport: [f64; 2],
+    ) -> Option<Self> {
+        if let Some(bounds) = bounds {
+            let center = bounds.center();
+            let center = Vector3::new(center.x, center.y, center.z);
+            let size = bounds.size();
+            let size = Vector3::new(size.x, size.y, size.z);
+            let extent = |axis: Vector3<f32>| axis.cast::<f64>().abs().dot(&size);
+            let width = extent(self.right) * viewport[1] / viewport[0];
+            let margin = if margin.is_finite() {
+                margin.clamp(1.0, 10.0)
+            } else {
+                1.12
+            };
+            height = height.max(extent(self.up).max(width)) * margin;
+
+            let depth = extent(self.forward);
+            let padding = (depth * 0.05)
+                .max(center.amax() * f64::from(32.0 * f32::EPSILON))
+                .max(1.0e-4);
+            let eye = center - self.forward.cast::<f64>() * (depth * 0.5 + padding);
+            self.eye = eye.cast::<f32>();
+            self.settings.near = (padding * 0.5) as f32;
+            self.settings.far = (depth + padding * 2.0) as f32;
+        }
+        let focal = (2.0 * zoom / height) as f32;
+        if !self.eye.iter().copied().all(f32::is_finite)
+            || !self.settings.far.is_finite()
+            || !(0.0 < self.settings.near && self.settings.near < self.settings.far)
+            || !focal.is_finite()
+            || focal <= 0.0
+        {
+            return None;
+        }
+        self.settings.projection = Projection::Orthographic(focal);
+        (self.lens, self.content) = camera_frame(self.settings, viewport)?;
+        self.depth_range = [self.settings.near, self.settings.far];
+        Some(self)
     }
 
     /// A cube face follows the GPU's cubemap orientation. It reverses raster winding.
@@ -768,6 +830,7 @@ impl SceneCamera {
             clip_viewport: None,
             sections: super::SectionPlanes::default(),
             section_cap_color: None,
+            reflected_view: false,
             depth_range: [0.05, FAR],
             settings: SceneCameraSettings {
                 projection: Projection::Perspective(1.0),
@@ -813,6 +876,7 @@ impl SceneCamera {
             clip_viewport: None,
             sections: super::SectionPlanes::default(),
             section_cap_color: None,
+            reflected_view: false,
         })
     }
 
@@ -893,6 +957,7 @@ impl SceneCamera {
             clip_viewport: None,
             sections: super::SectionPlanes::default(),
             section_cap_color: None,
+            reflected_view: false,
         })
     }
 
@@ -906,6 +971,32 @@ impl SceneCamera {
 
     pub const fn layer_mask(&self) -> u64 {
         self.layers
+    }
+
+    /// Reflect the current frustum across a posed XY plane and retain the
+    /// viewer's side of that plane as the reflection's visible half-space.
+    pub(crate) fn reflected(
+        mut self,
+        (origin, normal, bias): (Vector3<f32>, Vector3<f32>, f32),
+    ) -> Option<Self> {
+        let distance = normal.dot(&(self.eye - origin));
+        if !distance.is_finite() || distance.abs() <= 1e-6 {
+            return None;
+        }
+        let reflect = |direction: Vector3<f32>| direction - 2.0 * normal.dot(&direction) * normal;
+        self.eye -= 2.0 * distance * normal;
+        self.right = reflect(self.right);
+        self.up = reflect(self.up);
+        self.forward = reflect(self.forward);
+        self.reflected_view = !self.reflected_view;
+        let facing = if distance > 0.0 { normal } else { -normal };
+        self.sections = self.sections.with_projection_clip([
+            facing.x,
+            facing.y,
+            facing.z,
+            -facing.dot(&origin) - bias,
+        ]);
+        Some(self)
     }
 
     #[doc(hidden)]
@@ -968,6 +1059,7 @@ impl SceneCamera {
             && self.settings == other.settings
             && self.clip_offset == other.clip_offset
             && self.clip_viewport == other.clip_viewport
+            && self.reflected_view == other.reflected_view
             && self.sections.same_clip(&other.sections)
     }
 
@@ -1070,13 +1162,14 @@ impl SceneCamera {
 
     #[doc(hidden)]
     pub const fn reverses_winding(&self) -> bool {
-        matches!(
-            self.settings.projection,
-            Projection::Custom {
-                reverses_winding: true,
-                ..
-            }
-        )
+        self.reflected_view
+            ^ matches!(
+                self.settings.projection,
+                Projection::Custom {
+                    reverses_winding: true,
+                    ..
+                }
+            )
     }
 
     /// Camera-space rows, in right/up/positive-depth coordinates.
@@ -2264,6 +2357,10 @@ pub struct SceneTranslationGizmo {
     pub origin: Point2D,
     pub axes: [SceneTranslationAxis; 3],
     pub scale_axes: [SceneTranslationAxis; 3],
+    pub rotation_axes: [SceneTranslationAxis; 3],
+    pub yaw_horizontal: [f32; 2],
+    pub quaternion_rotation: bool,
+    pub scale_limits: [f64; 2],
     pub local_limit: f64,
 }
 
@@ -2433,16 +2530,26 @@ pub fn inspect_scene_section(
 
 fn translation_gizmo(query: &SceneViewQuery, row: i64) -> Option<SceneTranslationGizmo> {
     let input = query.input.as_ref()?;
-    let (origin, basis, local) = query.model.as_ref()?.translation_frame(row)?;
-    let [x, y, z] = <[f32; 3]>::from(origin).map(f64::from);
+    let edit = query.model.as_ref()?.edit_frame(row)?;
+    let [x, y, z] = <[f32; 3]>::from(edit.pivot).map(f64::from);
     let (projected, project_axis) = edit_projection(&input.camera, Point3D::new(x, y, z))?;
     if !projected.inside || !input.contains(projected.point) {
         return None;
     }
+    let rotation = edit.rotation.matrix();
+    let unscaled = edit.parent * rotation;
     Some(SceneTranslationGizmo {
         origin: projected.point,
-        axes: std::array::from_fn(|axis| project_axis(basis.column(axis).into_owned())),
-        scale_axes: std::array::from_fn(|axis| project_axis(local.column(axis).into_owned())),
+        axes: std::array::from_fn(|axis| project_axis(edit.parent.column(axis).into_owned())),
+        scale_axes: std::array::from_fn(|axis| project_axis(edit.local.column(axis).into_owned())),
+        rotation_axes: std::array::from_fn(|axis| project_axis(unscaled.column(axis).into_owned())),
+        yaw_horizontal: [rotation[(0, 0)], rotation[(1, 0)]],
+        quaternion_rotation: edit.quaternion_rotation,
+        scale_limits: [
+            super::hierarchy::MIN_AUTHORED_SCALE,
+            super::hierarchy::MAX_AUTHORED_SCALE,
+        ]
+        .map(f64::from),
         local_limit: f64::from(super::hierarchy::MAX_AUTHORED_POSITION),
     })
 }
@@ -2986,6 +3093,25 @@ mod tests {
         let mut behind = source;
         behind[3] = [0.0, 0.0, 1.0, 0.0];
         assert!(SceneCameraSettings::custom(behind, "webgpu").is_none());
+    }
+
+    #[test]
+    fn planar_reflection_keeps_mirror_coordinates_and_reverses_camera_winding() {
+        let viewer = SceneCamera::new(11.0, 12.0, 6.0, [496.0, 268.0]).expect("viewer");
+        let mirror = viewer
+            .reflected((Vector3::zeros(), Vector3::z(), 0.001))
+            .expect("reflected camera");
+        assert!(!viewer.reverses_winding());
+        assert!(mirror.reverses_winding());
+        assert!(viewer.eye_position()[2] > 0.0 && mirror.eye_position()[2] < 0.0);
+        assert_eq!(mirror.sections().cap_color(0), Some(crate::Color(0)));
+        let on_plane = Point3D::new(0.8, -0.55, 0.0);
+        let original = viewer.project(on_plane).point;
+        let captured = mirror.project(on_plane).point;
+        assert!((original.x.0 - captured.x.0).abs() < 1e-5);
+        assert!((original.y.0 - captured.y.0).abs() < 1e-5);
+        assert!(mirror.project(Point3D::new(0.0, 0.0, 0.5)).inside);
+        assert!(!mirror.project(Point3D::new(0.0, 0.0, -0.5)).inside);
     }
 
     #[test]

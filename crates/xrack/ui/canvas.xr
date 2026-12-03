@@ -38,6 +38,7 @@ struct CanvasJob {
     exact-size: bool, output-width: int, output-height: int, window-scale: bool,
     drawing: CanvasDrawing,
     sources: [CanvasSnapshotSource],
+    resource-directory: string,
 }
 struct CanvasImageRequest { id: int, key: string, source: string, width: int, height: int }
 struct CanvasImageEntry {
@@ -1179,7 +1180,10 @@ export component Canvas inherits Rectangle {
         let sources = root.sources-build;
         root.sources-build = [];
         root.next-job += 1;
-        Model.append(root.jobs, CanvasJob { id: root.next-job, drawing: drawing, sources: sources, ..job });
+        Model.append(root.jobs, CanvasJob {
+            id: root.next-job, drawing: drawing, sources: sources,
+            resource-directory: root.resource-directory, ..job
+        });
     }
 
     callback compact(tag: int) => {
@@ -1692,6 +1696,7 @@ export component Canvas inherits Rectangle {
     canvas-request-w <- root.active-job.region.width;
     canvas-request-h <- root.active-job.region.height;
     canvas-request-text <- root.active-job.text;
+    canvas-request-directory <- root.active-job.resource-directory;
     canvas-request-font <- root.active-job.font;
     canvas-request-small-caps <- root.active-job.small-caps;
     canvas-request-oblique <- root.active-job.oblique;

@@ -2,10 +2,12 @@ load("@rules_rust//rust:defs.bzl", "rust_library")
 
 exports_files(
     [
+        "ui/animation3d.xr",
         "ui/camera3d.xr",
         "ui/canvas.xr",
         "ui/charts.xr",
         "ui/charts3d.xr",
+        "ui/minimap3d.xr",
         "ui/pdf.xr",
     ],
     visibility = ["//visibility:public"],

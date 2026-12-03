@@ -71,6 +71,8 @@ pub(crate) struct SceneTransform {
 }
 
 pub(super) const MAX_AUTHORED_POSITION: f32 = 200.0;
+pub(super) const MIN_AUTHORED_SCALE: f32 = 0.0001;
+pub(super) const MAX_AUTHORED_SCALE: f32 = 200.0;
 
 impl SceneTransform {
     pub(super) fn identity() -> Self {
@@ -106,7 +108,7 @@ impl SceneTransform {
             .all(|value| value.is_finite() && value.abs() <= MAX_AUTHORED_POSITION)
             || !scale
                 .into_iter()
-                .all(|value| (0.0001..=200.0).contains(&value.abs()))
+                .all(|value| (MIN_AUTHORED_SCALE..=MAX_AUTHORED_SCALE).contains(&value.abs()))
         {
             return None;
         }
@@ -494,10 +496,14 @@ pub struct SceneNode {
     parent_node: Option<Box<str>>,
     local: SceneTransform,
     position: Vector3<f32>,
+    pivot: Vector3<f32>,
     rotation: Rotation3<f32>,
+    quaternion_rotation: bool,
     aim: Option<Box<aim::NodeAim>>,
     pub(super) path: Option<Box<super::path::ScenePath>>,
     pub(super) follow: Option<Box<super::path::PathFollower>>,
+    pub(super) decal: Option<Box<super::decal::Decal>>,
+    pub(super) reflection_clip_bias: Option<f32>,
     authored_skin: Option<AuthoredSkin>,
     physics: Option<Arc<BodyAttachment>>,
     world_locked: bool,
@@ -749,10 +755,14 @@ impl SceneNodeDefinition<'_> {
             },
             local,
             position: Vector3::from(narrow(self.position)),
+            pivot: Vector3::from(narrow(self.pivot)),
             rotation,
+            quaternion_rotation: self.orientation.is_some(),
             aim: aim::NodeAim::new(self.aim_target, self.aim_up),
             path: None,
             follow: None,
+            decal: None,
+            reflection_clip_bias: None,
             authored_skin: self.skin_joints.map(AuthoredSkin::Joints),
             physics,
             world_locked: false,
@@ -1453,6 +1463,7 @@ pub struct SceneGeometry {
     visibility_selections: Mutex<VecDeque<(VisibilityFilter, Arc<SceneVisibility>)>>,
     reflection_casters: OnceLock<Option<Arc<SceneVisibility>>>,
     capture_geometry: Mutex<VecDeque<CaptureGeometry>>,
+    decal_geometry: Mutex<VecDeque<DecalGeometry>>,
     section_caps: Mutex<
         VecDeque<(
             super::object::section_cap::SectionCap,
@@ -1463,6 +1474,13 @@ pub struct SceneGeometry {
     lod_nodes: Option<Arc<LodSceneNodes>>,
     pub lod_objects: usize,
     pub lod_fade: bool,
+}
+
+#[derive(Debug)]
+struct DecalGeometry {
+    jobs: Vec<super::decal::DecalJob>,
+    layers: u64,
+    geometry: Option<Arc<SceneGeometry>>,
 }
 
 #[derive(Debug)]
@@ -1601,11 +1619,51 @@ impl SceneGeometry {
             reflection_casters: OnceLock::new(),
             capture_geometry: Mutex::default(),
             section_caps: Mutex::default(),
+            decal_geometry: Mutex::default(),
             has_section_caps,
             lod_nodes,
             lod_objects,
             lod_fade,
         })
+    }
+
+    fn with_decals(self: Arc<Self>, model: &SceneModel, camera: &SceneCamera) -> Arc<Self> {
+        if !model.has_decals() {
+            return self;
+        }
+        let layers = camera.layer_mask();
+        let mut jobs = Vec::new();
+        model.collect_decals(0, 0, layers, &mut jobs);
+        if jobs.is_empty() {
+            return self;
+        }
+        let mut cache = self
+            .decal_geometry
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(entry) = cache
+            .iter()
+            .find(|entry| entry.layers == layers && entry.jobs == jobs)
+        {
+            return entry.geometry.clone().unwrap_or_else(|| self.clone());
+        }
+        let mut decals = Vec::new();
+        for job in &jobs {
+            job.append(&self, camera, &mut decals);
+        }
+        let geometry = (!decals.is_empty()).then(|| {
+            let mut objects = Vec::with_capacity(self.objects.len() + decals.len());
+            objects.extend(self.objects.iter().cloned());
+            objects.extend(decals);
+            Self::with_lod_nodes(objects.into(), self.lod_objects, self.lod_nodes.clone())
+        });
+        cache.truncate(2);
+        cache.push_front(DecalGeometry {
+            jobs,
+            layers,
+            geometry: geometry.clone(),
+        });
+        geometry.unwrap_or_else(|| self.clone())
     }
 
     #[doc(hidden)]
@@ -1710,6 +1768,9 @@ impl SceneGeometry {
             .iter()
             .filter(|object| object.layers & layers != 0 && selected(object))
             .filter_map(|object| {
+                if object.projected_decal && material.is_some() {
+                    return None;
+                }
                 let mut selected = object.clone().with_capture_scale(models.scale())?;
                 if let Some(material) = material {
                     selected = selected.with_capture_mesh(material.project(&object.mesh, filter)?);
@@ -1739,7 +1800,9 @@ impl SceneGeometry {
                 self.objects
                     .iter()
                     .enumerate()
-                    .filter(|(_, object)| object.section_source.is_none())
+                    .filter(|(_, object)| {
+                        object.section_source.is_none() && !object.projected_decal
+                    })
                     .filter_map(|(index, object)| Some((object.instance_address()?, index)))
                     .collect()
             })
@@ -2683,6 +2746,7 @@ pub struct SceneModel {
     spatial_lights: Option<Arc<[SpatialLight]>>,
     spatial_reflections: Option<Arc<[ReflectionProbe]>>,
     spatial_fog: Option<Arc<[FogVolume3D]>>,
+    decals: Option<Arc<[super::decal::PlacedDecal]>>,
     spatial_sections: Option<Arc<[super::section::SpatialSectionPlane]>>,
     source_rows: u32,
     row_keys: Arc<[Option<crate::RowKey>]>,
@@ -2735,6 +2799,7 @@ impl PartialEq for SceneModel {
             && self.spatial_lights == other.spatial_lights
             && self.spatial_reflections == other.spatial_reflections
             && self.spatial_fog == other.spatial_fog
+            && self.decals == other.decals
             && self.spatial_sections == other.spatial_sections
             && self.scope_span == other.scope_span
             && self.source_geometry().objects() == other.source_geometry().objects()
@@ -2821,6 +2886,14 @@ impl AssetNodeFrame {
     }
 }
 
+pub(super) struct SceneEditFrame {
+    pub pivot: Vector3<f32>,
+    pub parent: Matrix3<f32>,
+    pub local: Matrix3<f32>,
+    pub rotation: Rotation3<f32>,
+    pub quaternion_rotation: bool,
+}
+
 #[derive(Debug, PartialEq)]
 pub(crate) struct NodeFrame {
     row: u32,
@@ -2829,6 +2902,8 @@ pub(crate) struct NodeFrame {
     inverse: Matrix3<f32>,
     rotation: Rotation3<f32>,
     rotation_parent: String,
+    pivot: Vector3<f32>,
+    quaternion_rotation: bool,
     translation_editable: bool,
     visible: bool,
     geometry_status: GeometryStatus,
@@ -2836,6 +2911,7 @@ pub(crate) struct NodeFrame {
     inspection_kind: &'static str,
     inspection: Option<Arc<SceneInspectionDetails>>,
     path: Option<Box<super::path::PathFrame>>,
+    reflection_clip_bias: Option<f32>,
     pub(super) subtree: [u16; 2],
     asset: Option<Box<AssetNodeFrame>>,
 }
@@ -2949,6 +3025,43 @@ impl SceneModel {
             &self.spatial_panels
         } else {
             &[]
+        }
+    }
+
+    pub(super) fn has_decals(&self) -> bool {
+        self.decals.is_some() || self.composition().is_some_and(|parts| parts.has_decals)
+    }
+
+    pub(super) fn collect_decals(
+        &self,
+        row_offset: u32,
+        rank_offset: u16,
+        layers: u64,
+        jobs: &mut Vec<super::decal::DecalJob>,
+    ) {
+        use super::decal::{DecalJob, MAX_DECALS};
+
+        if let Some(decals) = &self.decals {
+            let rows = row_offset..row_offset + self.source_rows;
+            jobs.extend(
+                decals
+                    .iter()
+                    .filter(|decal| decal.layers & layers != 0)
+                    .take(MAX_DECALS.saturating_sub(jobs.len()))
+                    .map(|decal| {
+                        let mut placement = decal.clone();
+                        placement.rank += rank_offset;
+                        placement.receiver = placement.receiver.map(|row| row + row_offset);
+                        DecalJob {
+                            placement,
+                            rows: rows.clone(),
+                        }
+                    }),
+            );
+        } else if let Some(parts) = self.composition()
+            && parts.has_decals
+        {
+            parts.collect_decals(row_offset, rank_offset, layers, jobs);
         }
     }
 
@@ -3678,6 +3791,7 @@ impl SceneModel {
         fade: impl Into<SceneLodFade>,
     ) -> Arc<SceneGeometry> {
         self.render_geometry_with_references(camera, fade.into(), None, true)
+            .with_decals(self, camera)
     }
 
     fn render_geometry_with_references(
@@ -4380,6 +4494,32 @@ impl SceneModel {
         frame.path.as_ref()?.prepared()
     }
 
+    pub(super) fn planar_reflection(
+        &self,
+        name: &str,
+        camera: &SceneCamera,
+    ) -> Option<(Vector3<f32>, Vector3<f32>, f32)> {
+        let (_, frame, offset) = self.find_frame(name)?;
+        let bias = frame.reflection_clip_bias?;
+        if !frame.visible
+            || self.has_subtree_lods()
+                && !self
+                    .base_geometry(camera)
+                    .node_visible(offset + frame.subtree[0])
+        {
+            return None;
+        }
+        // The local XY plane's normal transforms with inverse transpose,
+        // including nonuniform scale inherited from a parent.
+        let normal = frame
+            .inverse
+            .transpose()
+            .column(2)
+            .into_owned()
+            .try_normalize(1e-8)?;
+        Some((frame.origin, normal, bias))
+    }
+
     fn mapping_endpoints(
         &self,
         from: &str,
@@ -4477,23 +4617,36 @@ impl SceneModel {
             .map(|frame| (self, frame, 0))
     }
 
-    /// Changing x/y/z translates along the parent's basis before this node's
-    /// own rotation or scale. Physics, aiming and asset sockets need their
-    /// own editor semantics.
-    pub(super) fn translation_frame(
-        &self,
-        row: i64,
-    ) -> Option<(Vector3<f32>, Matrix3<f32>, Matrix3<f32>)> {
+    /// The pivot and bases used to edit the authored transform. Loaded
+    /// roots keep the mount as their parent coordinate system.
+    pub(super) fn edit_frame(&self, row: i64) -> Option<SceneEditFrame> {
         let (owner, frame, _) = self.frame_at_row(u32::try_from(row).ok()?)?;
         if !frame.visible || !frame.translation_editable {
             return None;
         }
-        let basis = if frame.rotation_parent.is_empty() {
-            Matrix3::identity()
+        let (parent, rotation) = if frame.rotation_parent.is_empty() {
+            owner.placement_source.as_deref().map_or(
+                (Matrix3::identity(), frame.rotation),
+                |mount| {
+                    (
+                        mount.transform.linear,
+                        mount.rotation.inverse() * frame.rotation,
+                    )
+                },
+            )
         } else {
-            owner.frames.get(&frame.rotation_parent)?.linear
+            (
+                owner.frames.get(&frame.rotation_parent)?.linear,
+                frame.rotation,
+            )
         };
-        Some((frame.origin, basis, frame.linear))
+        Some(SceneEditFrame {
+            pivot: frame.origin + frame.linear * frame.pivot,
+            parent,
+            local: frame.linear,
+            rotation,
+            quaternion_rotation: frame.quaternion_rotation,
+        })
     }
 
     fn node_rotation<'a>(&'a self, mut frame: &'a NodeFrame) -> UnitQuaternion<f64> {
@@ -5219,6 +5372,7 @@ fn prepare_nodes(
             spatial_lights: None,
             spatial_reflections: None,
             spatial_fog: None,
+            decals: None,
             spatial_sections: None,
             source_rows,
             row_keys: Default::default(),
@@ -5316,6 +5470,42 @@ fn prepare_nodes(
             ))
         })
         .collect();
+    let decals: Vec<_> = nodes
+        .iter()
+        .zip(&poses)
+        .enumerate()
+        .filter_map(|(index, (node, pose))| {
+            let Pose::Ready(world) = pose else {
+                return None;
+            };
+            let decal = node.decal.as_deref().filter(|_| world.visible)?;
+            let target = decal.target.as_ref();
+            let sibling = node
+                .id
+                .rsplit_once('/')
+                .filter(|_| !target.contains('/'))
+                .map(|(scope, _)| format!("{scope}/{target}"));
+            let lookup = sibling
+                .as_deref()
+                .filter(|name| ids.contains_key(name))
+                .unwrap_or(target);
+            let receiver = ids
+                .get(lookup)
+                .copied()
+                .flatten()
+                .map(|index| nodes[index].row);
+            Some(super::decal::PlacedDecal {
+                decal: decal.clone(),
+                receiver,
+                rank: subtree(index)[0],
+                transform: world.transform,
+                color: node.color,
+                opacity: world.opacity,
+                layers: node.layers,
+                material: node.appearance.clone(),
+            })
+        })
+        .collect();
     let named_frames = ids.iter().filter_map(|(&id, index)| {
         let index = (*index)?;
         let Pose::Ready(world) = poses[index] else {
@@ -5343,6 +5533,7 @@ fn prepare_nodes(
                     }
                 }),
                 inspection: node.inspection.clone(),
+                reflection_clip_bias: node.reflection_clip_bias,
                 path: node.path.as_deref().map(|path| {
                     Box::new(super::path::PathFrame::new(
                         path.clone(),
@@ -5370,6 +5561,8 @@ fn prepare_nodes(
                 } else {
                     node.transform_parent().to_owned()
                 },
+                pivot: node.pivot,
+                quaternion_rotation: node.quaternion_rotation,
                 translation_editable: !node.world_locked
                     && !world.aimed
                     && node.physics.is_none()
@@ -5664,6 +5857,7 @@ fn prepare_nodes(
         spatial_lights: None,
         spatial_reflections: None,
         spatial_fog: None,
+        decals: (!decals.is_empty()).then(|| decals.into()),
         spatial_sections: None,
         source_rows,
         row_keys: Default::default(),

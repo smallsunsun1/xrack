@@ -96,9 +96,11 @@ class BindingTest(unittest.TestCase):
 
     def test_packaged_chart_and_canvas_modules(self) -> None:
         source = """
+            import { AnimationPlayer3D } from "animation3d.xr";
             import { Canvas, Canvas2D } from "canvas.xr";
             import { BarGroup, BarValue, DonutChart, PieValue, StackedBarChart } from "charts.xr";
             import { Surface3D, SurfacePoint3D, SurfaceSeries3D } from "charts3d.xr";
+            import { SceneMinimap3D } from "minimap3d.xr";
 
             export component Dashboard inherits Window {
                 in-out property <float> online: 40;
@@ -118,6 +120,8 @@ class BindingTest(unittest.TestCase):
                 DonutChart {
                     weights <- [PieValue { name: "Online", value: root.online, color: #2563eb }];
                 }
+                AnimationPlayer3D {}
+                SceneMinimap3D {}
                 Surface3D {
                     series: [SurfaceSeries3D { id: "samples", name: "Samples", color: #2563eb,
                         columns: 2, points: [
@@ -133,7 +137,14 @@ class BindingTest(unittest.TestCase):
         resources = files("xrack").joinpath("ui")
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
-            for name in ("camera3d.xr", "canvas.xr", "charts.xr", "charts3d.xr"):
+            for name in (
+                "animation3d.xr",
+                "camera3d.xr",
+                "canvas.xr",
+                "charts.xr",
+                "charts3d.xr",
+                "minimap3d.xr",
+            ):
                 (directory / name).write_bytes(resources.joinpath(name).read_bytes())
             app = directory / "dashboard.xr"
             app.write_text(source, encoding="utf-8")

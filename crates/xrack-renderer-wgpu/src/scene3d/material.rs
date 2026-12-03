@@ -1574,7 +1574,7 @@ impl Materials {
         inputs: &[BufferInput],
         slots: usize,
     ) -> wgpu::Buffer {
-        self.projections.borrow_mut().get(
+        self.projections.borrow_mut().projective(
             device,
             slots,
             inputs.iter().map(|texture| {

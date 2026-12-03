@@ -7,6 +7,7 @@
 pub(crate) mod bounds;
 pub(crate) mod camera;
 pub(crate) mod cast;
+mod decal;
 #[doc(hidden)]
 pub mod effect;
 pub(crate) mod environment;

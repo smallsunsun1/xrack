@@ -99,6 +99,7 @@ impl FrozenCaptureViews {
 
 pub(super) struct CaptureProjection {
     pub rows: [[f32; 4]; 4],
+    pub clip: [[f32; 4]; 4],
     pub revision: u64,
 }
 
@@ -113,6 +114,7 @@ pub(super) struct ProjectionBuffers {
 struct ProjectionBuffer {
     revisions: [u64; MAX_BUFFERS],
     count: usize,
+    projective: bool,
     gpu: wgpu::Buffer,
 }
 
@@ -123,28 +125,51 @@ impl ProjectionBuffers {
         count: usize,
         projections: impl Iterator<Item = Option<&'a CaptureProjection>>,
     ) -> wgpu::Buffer {
+        self.bind(device, count, projections, false)
+    }
+
+    pub fn projective<'a>(
+        &mut self,
+        device: &wgpu::Device,
+        count: usize,
+        projections: impl Iterator<Item = Option<&'a CaptureProjection>>,
+    ) -> wgpu::Buffer {
+        self.bind(device, count, projections, true)
+    }
+
+    fn bind<'a>(
+        &mut self,
+        device: &wgpu::Device,
+        count: usize,
+        projections: impl Iterator<Item = Option<&'a CaptureProjection>>,
+        projective: bool,
+    ) -> wgpu::Buffer {
         let mut projections = projections.chain(std::iter::repeat(None)).take(count);
         let slots: [_; MAX_BUFFERS] = std::array::from_fn(|_| projections.next().flatten());
         let revisions = slots.map(|slot| slot.map_or(0, |projection| projection.revision));
-        let index = self
-            .entries
-            .iter()
-            .position(|entry| entry.count == count && entry.revisions == revisions);
+        let index = self.entries.iter().position(|entry| {
+            entry.count == count && entry.revisions == revisions && entry.projective == projective
+        });
         let entry = index
             .and_then(|index| self.entries.remove(index))
             .unwrap_or_else(|| {
-                let mut bytes = Vec::with_capacity(count * 64);
+                let mut bytes = Vec::with_capacity(count * if projective { 128 } else { 64 });
                 for projection in slots.into_iter().take(count) {
                     let rows = projection.map_or([[0.0; 4]; 4], |projection| projection.rows);
                     append_floats(&mut bytes, rows.into_iter().flatten());
+                    if projective {
+                        let clip = projection.map_or([[0.0; 4]; 4], |projection| projection.clip);
+                        append_floats(&mut bytes, clip.into_iter().flatten());
+                    }
                 }
                 self.uploads += 1;
                 ProjectionBuffer {
                     revisions,
                     count,
+                    projective,
                     gpu: buffer(
                         device,
-                        "XRack captured camera inverse clips",
+                        "XRack captured camera matrices",
                         &bytes,
                         wgpu::BufferUsages::UNIFORM,
                     ),
@@ -527,7 +552,10 @@ impl ColorCaptures {
             self.next_revision = self.next_revision.wrapping_add(1);
             entry.revision = self.next_revision;
             if (input.region.is_empty() && input.depth_clear == 1.0)
-                || input_mask & (1 << CaptureAttachment::Depth.index()) == 0
+                || input_mask
+                    & ((1 << CaptureAttachment::Depth.index())
+                        | (1 << CaptureAttachment::Color.index()))
+                    == 0
             {
                 entry.projection = None;
             } else if entry.projection.is_none() || !entry.input.camera.same_frustum(&input.camera)
@@ -536,11 +564,14 @@ impl ColorCaptures {
                     entry
                         .projection
                         .as_ref()
-                        .filter(|projection| projection.rows == rows)
+                        .filter(|projection| {
+                            projection.rows == rows && projection.clip == input.camera.clip_rows()
+                        })
                         .cloned()
                         .unwrap_or_else(|| {
                             Arc::new(CaptureProjection {
                                 rows,
+                                clip: input.camera.clip_rows(),
                                 revision: entry.revision,
                             })
                         })
@@ -563,7 +594,9 @@ impl ColorCaptures {
                     view: image.attachment.view.clone(),
                     allocation: image.id,
                     revision: entry.revision,
-                    projection: if index == CaptureAttachment::Depth.index() {
+                    projection: if index == CaptureAttachment::Depth.index()
+                        || index == CaptureAttachment::Color.index()
+                    {
                         entry.projection.clone()
                     } else {
                         None

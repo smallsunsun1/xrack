@@ -174,6 +174,8 @@ struct SceneAnalysis {
                                        "camera-yaw",
                                        "camera-pitch",
                                        "camera-distance",
+                                       "camera-orthographic-height",
+                                       "camera-orthographic-zoom",
                                        "camera-fit",
                                        "camera-fit-margin",
                                        "selected-object",

@@ -63,6 +63,10 @@ import { Canvas, Canvas2D } from "canvas.xr";
 
 For 3D charts, copy both `charts3d.xr` and `camera3d.xr`. Import `Bars3D`, `Scatter3D`, or `Surface3D` from `charts3d.xr`. [3D chart API](../../docs/controls.md#3d-图表)
 
+For an orthographic minimap, copy `xrack/ui/minimap3d.xr` and import `SceneMinimap3D` from the copied file. [3D minimap API](../../docs/controls.md#正交视口与-sceneminimap3d)
+
+To play glTF animation clips, copy `xrack/ui/animation3d.xr` and import `AnimationPlayer3D`. [3D animation API](../../docs/controls.md#animationplayer3d)
+
 ### Typed bindings and live reload
 
 From an installed package, run `python -m xrack.stubgen ui/async.xr -o async_ui.pyi`. This writes `async_ui.py` and `async_ui.pyi` together. Import `AsyncDemo` from `async_ui` to use typed properties such as `ui.query` and typed callback registration such as `ui.on_search(handler)`. Re-run the generator after changing the component's public API.

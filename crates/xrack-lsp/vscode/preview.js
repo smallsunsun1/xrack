@@ -362,6 +362,10 @@ let editingScene = false;
 let sceneSelection;
 let translationDrag;
 const translationHandles = [];
+const handleLength = 54;
+const ringCanvasSize = 164;
+const ringColors = ['#df596c', '#36b17b', '#5e9cf2'];
+let rotationCanvas;
 const closedSceneBranches = new Set();
 let sceneBrowserFrame;
 let sceneButtons = new Map();
@@ -511,24 +515,32 @@ function showSceneObject(selection, message) {
     }
     const mode = section ? 'move' : sceneMode.value;
     sceneTranslation.dataset.mode = mode;
-    const basis = mode === 'scale'
-        ? selection?.translation?.scale_axes : selection?.translation?.axes;
-    for (const [index, projectedAxis] of (basis ?? []).entries()) {
+    const transform = selection?.translation;
+    const transforms = globalThis.sceneTransforms;
+    rotationCanvas = undefined;
+    if (mode === 'rotate' && transform) {
+        rotationCanvas = document.createElement('canvas');
+        rotationCanvas.className = 'scene-rotation-rings';
+        sceneTranslation.append(rotationCanvas);
+    }
+    const basis = mode === 'scale' ? transform?.scale_axes : transform?.axes;
+    const fieldValue = name => selection.fields?.find(entry => entry.name === name)?.value;
+    for (const [index, axis] of (basis ?? []).entries()) {
         const name = section ? 'offset' : sceneAxisFields[mode][index];
         const axisName = section ? 'z' : ['x', 'y', 'z'][index];
-        const viewAxis = mode === 'rotate' && Math.hypot(...projectedAxis.screen_delta) < 1e-5
-            ? { ...projectedAxis, screen_delta: [-0.71, 0.71] }
-            : projectedAxis;
-        const axis = mode === 'rotate' ? {
-            ...viewAxis, screen_delta: [-viewAxis.screen_delta[1], viewAxis.screen_delta[0]],
-        } : viewAxis;
         const field = transformFields.querySelector('input[name="' + name + '"]');
-        const initial = selection.fields.find(entry => entry.name === name)?.value;
+        const initial = fieldValue(name);
         if (!field || !Number.isFinite(initial)) continue;
-        const length = Math.hypot(...viewAxis.screen_delta);
-        if (!(length > 1e-5)) continue;
-        const stem = document.createElement('span');
-        stem.className = 'scene-axis-stem scene-axis-' + axisName;
+        const length = Math.hypot(...axis.screen_delta);
+        const plane = mode === 'rotate'
+            ? transforms.rotationPlane(transform, index, fieldValue('yaw'), fieldValue('roll'))
+            : undefined;
+        if (mode === 'rotate' ? !plane : !(length > 1e-5)) continue;
+        const stem = mode === 'rotate' ? undefined : document.createElement('span');
+        if (stem) {
+            stem.className = 'scene-axis-stem scene-axis-' + axisName;
+            sceneTranslation.append(stem);
+        }
         const handle = document.createElement('button');
         handle.type = 'button';
         handle.className = 'scene-axis scene-axis-' + axisName;
@@ -539,13 +551,21 @@ function showSceneObject(selection, message) {
             : mode === 'scale' ? 'Scale local ' + axisName.toUpperCase()
             : 'Drag along local ' + axisName.toUpperCase();
         handle.setAttribute('aria-label', handle.title);
-        const direction = viewAxis.screen_delta.map(value => value / length);
-        const control = { name, field, stem, handle, direction };
+        const control = {
+            name, field, stem, handle, plane, index,
+            direction: stem ? axis.screen_delta.map(value => value / length) : undefined,
+            preferredAngle: [0.6, 2.1, -0.7][index],
+        };
         translationHandles.push(control);
-        sceneTranslation.append(stem, handle);
+        sceneTranslation.append(handle);
         handle.addEventListener('pointerdown', event => {
             if (event.button !== 0 || translationDrag || sceneSelection !== selection
-                || selection.point.frame !== frame) return;
+                || selection.point?.frame !== frame) return;
+            const origin = sceneTranslation.getBoundingClientRect();
+            const ring = mode === 'rotate' ? control.ring : undefined;
+            const angle = ring?.angle([(event.clientX - origin.left) / zoom, (event.clientY - origin.top) / zoom]);
+            if (mode === 'rotate' && angle === undefined) return;
+            if (mode === 'scale' && (!(control.length > 0) || !transform.scale_limits)) return;
             event.preventDefault();
             event.stopPropagation();
             handle.setPointerCapture(event.pointerId);
@@ -553,6 +573,7 @@ function showSceneObject(selection, message) {
                 control, axis, initial, previous: field.value,
                 pointer: [event.clientX, event.clientY], id: event.pointerId, scale: zoom,
                 selection, value: undefined, displacement: [0, 0],
+                rotation: ring && { ring, angle, total: 0, origin: [origin.left, origin.top] },
             };
         });
         handle.addEventListener('pointermove', event => {
@@ -561,15 +582,33 @@ function showSceneObject(selection, message) {
             const dx = event.clientX - drag.pointer[0];
             const dy = event.clientY - drag.pointer[1];
             if (drag.value === undefined && Math.hypot(dx, dy) < 2) return;
-            const moved = globalThis.transformSceneAxis(
-                mode, drag.axis,
-                [dx / drag.scale, dy / drag.scale],
-                drag.initial, selection.translation.local_limit,
-            );
-            if (!moved) return;
-            drag.value = moved.value;
-            drag.displacement = moved.displacement;
-            field.value = String(moved.value);
+            const displacement = [dx / drag.scale, dy / drag.scale];
+            if (drag.rotation) {
+                const rotation = drag.rotation;
+                const angle = rotation.ring.angle([
+                    (event.clientX - rotation.origin[0]) / drag.scale,
+                    (event.clientY - rotation.origin[1]) / drag.scale,
+                ]);
+                if (angle === undefined) return;
+                rotation.total = transforms.dragRotation(rotation.angle, angle, rotation.total);
+                rotation.angle = angle;
+                drag.value = transforms.rotationValue(drag.initial, rotation.total);
+            } else if (mode === 'scale') {
+                const moved = transforms.scaleAxis(
+                    drag.axis, displacement, drag.initial, control.length, transform.scale_limits,
+                );
+                if (!moved) return;
+                drag.value = moved.value;
+                drag.handleLength = moved.handleLength;
+            } else {
+                const moved = transforms.translateAxis(
+                    drag.axis, displacement, drag.initial, transform.local_limit,
+                );
+                if (!moved) return;
+                drag.value = moved.value;
+                drag.displacement = moved.displacement;
+            }
+            field.value = String(drag.value);
             positionScenePick();
         });
         handle.addEventListener('pointerup', event => finishSceneTranslation(event, true));
@@ -612,14 +651,64 @@ function positionScenePick() {
     scenePickPoint.style.top = y + 'px';
     sceneTranslation.style.left = x + 'px';
     sceneTranslation.style.top = y + 'px';
-    for (const { direction: [u, v], stem, handle } of translationHandles) {
-        const length = 54;
+    if (rotationCanvas) {
+        paintRotationRings();
+        return;
+    }
+    const scaling = sceneTranslation.dataset.mode === 'scale';
+    for (const control of translationHandles) {
+        const { direction: [u, v], stem, handle, index } = control;
+        const axis = sceneSelection.translation.scale_axes?.[index];
+        control.length = scaling && axis
+            ? globalThis.sceneTransforms.scaleHandleLength(axis, handleLength / zoom)
+            : handleLength / zoom;
+        const drag = translationDrag?.control === control ? translationDrag : undefined;
+        const length = (drag?.handleLength ?? control.length) * zoom;
+        handle.hidden = stem.hidden = control.length * zoom < 12;
         stem.style.transform = 'rotate(' + Math.atan2(v, u) + 'rad)';
         stem.style.width = length + 'px';
         handle.style.left = u * length + 'px';
         handle.style.top = v * length + 'px';
     }
 }
+function paintRotationRings() {
+    const dpr = window.devicePixelRatio || 1;
+    const pixels = Math.round(ringCanvasSize * dpr);
+    if (rotationCanvas.width !== pixels || rotationCanvas.height !== pixels) {
+        rotationCanvas.width = rotationCanvas.height = pixels;
+    }
+    const context = rotationCanvas.getContext('2d');
+    if (!context) return;
+    context.setTransform(dpr, 0, 0, dpr, pixels / 2, pixels / 2);
+    context.clearRect(-ringCanvasSize / 2, -ringCanvasSize / 2, ringCanvasSize, ringCanvasSize);
+    context.lineWidth = 1.8;
+    const transforms = globalThis.sceneTransforms;
+    const occupied = [];
+    for (const control of translationHandles) {
+        const { plane, handle, index } = control;
+        const ring = transforms.rotationRing(plane, 47 / zoom);
+        control.ring = ring;
+        handle.hidden = !ring;
+        if (!ring) continue;
+        const total = translationDrag?.control === control ? translationDrag.rotation?.total ?? 0 : 0;
+        context.strokeStyle = ringColors[index];
+        context.beginPath();
+        for (let step = 0; step <= 48; step++) {
+            const [x, y] = ring.project(2 * Math.PI * step / 48);
+            if (step === 0) context.moveTo(x * zoom, y * zoom);
+            else context.lineTo(x * zoom, y * zoom);
+        }
+        context.stroke();
+        if (!translationDrag) {
+            control.angle = transforms.rotationHandleAngle(ring, control.preferredAngle, occupied);
+        }
+        const [x, y] = ring.project(control.angle + total);
+        occupied.push([x, y]);
+        handle.style.left = x * zoom + 'px';
+        handle.style.top = y * zoom + 'px';
+    }
+}
+
 function setSceneEditing(enabled) {
     editingScene = enabled;
     sceneEdit.hidden = !enabled;
@@ -1314,6 +1403,11 @@ function registerPreview(context, sceneObjectSource) {
                 } catch (error) {
                     appendLog('3D source lookup: ' + error.message + '\n');
                 }
+            }
+            if (source && hit.translation?.quaternion_rotation && !source.quaternionRotation) {
+                source = { ...source, fields: source.fields?.filter(
+                    field => !['pitch', 'yaw', 'roll'].includes(field.name),
+                ) };
             }
             const resources = !section && !hit.instance && source?.asset?.fromFile
                 ? await inspectGltfResources(path.resolve(path.dirname(target.uri.fsPath), source.asset.path))

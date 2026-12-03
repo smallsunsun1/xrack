@@ -98,6 +98,7 @@ pub(super) struct SceneComposition {
     pub(super) has_spatial_lights: bool,
     pub(super) has_spatial_reflections: bool,
     pub(super) has_spatial_fog: bool,
+    pub(super) has_decals: bool,
     pub(super) has_spatial_sections: bool,
     pub(super) has_parent_section: bool,
     section_ranks: OnceLock<Box<[[u16; 2]]>>,
@@ -370,6 +371,23 @@ impl SceneComposition {
                 row + part.row_offset,
                 scope + part.scope_offset,
                 visit,
+            );
+        }
+    }
+
+    pub(super) fn collect_decals(
+        &self,
+        row_offset: u32,
+        rank_offset: u16,
+        layers: u64,
+        jobs: &mut Vec<crate::scene3d::decal::DecalJob>,
+    ) {
+        for part in self.parts.iter().filter(|part| part.model.has_decals()) {
+            part.model.collect_decals(
+                row_offset + part.row_offset,
+                rank_offset + part.scope_offset,
+                layers,
+                jobs,
             );
         }
     }
@@ -776,6 +794,7 @@ impl SceneModel {
         let has_spatial_sections = parts.iter().any(|part| part.model.has_spatial_sections());
         let has_parent_section = parts.iter().any(|part| part.model.has_parent_section());
         let has_spatial_fog = parts.iter().any(|part| part.model.has_spatial_fog());
+        let has_decals = parts.iter().any(|part| part.model.has_decals());
         let lod_group_count = parts
             .iter()
             .map(|part| {
@@ -840,6 +859,7 @@ impl SceneModel {
                 has_spatial_lights,
                 has_spatial_reflections,
                 has_spatial_fog,
+                has_decals,
                 has_spatial_sections,
                 has_parent_section,
                 section_ranks: OnceLock::new(),
@@ -864,6 +884,7 @@ impl SceneModel {
             spatial_lights: None,
             spatial_reflections: None,
             spatial_fog: None,
+            decals: None,
             spatial_sections: None,
             source_rows,
             row_keys: Default::default(),

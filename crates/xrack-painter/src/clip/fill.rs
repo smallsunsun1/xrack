@@ -31,10 +31,9 @@ const ATLAS_FIRST: usize = 512;
 /// corpus frame at 1080p took (1.9 MB).
 const ATLAS_MOST: usize = 2048;
 
-/// The most masks rasterized in a frame, as Skia's 256 a flush: past it a
-/// thin fill is filled as any other, so that a scene whose thin fills move
-/// every frame does not rasterize and upload them all again each time.
-const MASKS_A_FRAME: usize = 256;
+/// The most new masks packed into one page during a frame. Canvas can
+/// start another page to preserve the same coverage under load.
+const MASKS_A_PAGE: usize = 256;
 
 /// The most requests remembered bit for bit.
 const ASKED_KEPT: usize = 4096;
@@ -188,7 +187,36 @@ impl FillMasks {
     /// largest holds it. Asked before a fill's outline is built, so that the
     /// fills past the frame's share cost no more than a fringe.
     pub(crate) fn may_make(&self, size: [usize; 2]) -> bool {
-        !self.failed && self.made < MASKS_A_FRAME && size[0] <= self.most && size[1] <= self.most
+        self.made < MASKS_A_PAGE && self.supports(size)
+    }
+
+    pub(crate) fn supports(&self, size: [usize; 2]) -> bool {
+        !self.failed && size[0] <= self.most && size[1] <= self.most
+    }
+
+    /// Start an empty page after its predecessor has been uploaded. Draws
+    /// recorded against the old texture can still use it until submission.
+    pub(crate) fn next_page(&mut self) -> bool {
+        if self.failed || self.image.is_none() || self.masks.is_empty() {
+            return false;
+        }
+        self.retired.extend(self.image.take());
+        self.size = [ATLAS_FIRST.min(self.most); 2];
+        self.clear_page();
+        self.made = 0;
+        self.made_before = 0;
+        self.found = 0;
+        self.full = false;
+        true
+    }
+
+    fn clear_page(&mut self) {
+        self.pixels.clear();
+        self.packer.reset(self.size[0], self.size[1]);
+        self.masks.clear();
+        self.asked.clear();
+        self.reach = [0; 2];
+        self.dirty = None;
     }
 
     /// The atlas's image could not be made or written: the frame finds and
@@ -268,11 +296,14 @@ impl FillMasks {
     }
 
     /// Rasterizes the mask of `key` and keeps it at `at`.
-    pub(crate) fn make(&mut self, key: MaskKey, at: [u32; 2]) {
+    pub(crate) fn make(&mut self, key: MaskKey, at: [u32; 2]) -> bool {
         let mut pixels = std::mem::take(&mut self.scratch);
-        key.rasterize_into(&mut self.coverage, &mut pixels);
-        self.keep(key, at, &pixels);
+        let rasterized = key.rasterize_into(&mut self.coverage, &mut pixels);
+        if rasterized {
+            self.keep(key, at, &pixels);
+        }
         self.scratch = pixels;
+        rasterized
     }
 
     /// Keeps the mask of `key`, its rows `pixels`, at `at`.
@@ -345,14 +376,8 @@ impl FillMasks {
                 self.retired.extend(self.image.take());
                 // The rows' room goes with the larger atlas.
                 self.pixels = Vec::new();
-            } else {
-                self.pixels.clear();
             }
-            self.packer.reset(self.size[0], self.size[1]);
-            self.masks.clear();
-            self.asked.clear();
-            self.reach = [0; 2];
-            self.dirty = None;
+            self.clear_page();
         }
         std::mem::take(&mut self.retired)
     }

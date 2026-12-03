@@ -91,9 +91,28 @@ copy_file(
     out = "xrack/ui/charts3d.xr",
 )
 
+copy_file(
+    name = "animation3d_module",
+    src = "//crates/xrack:ui/animation3d.xr",
+    out = "xrack/ui/animation3d.xr",
+)
+
+copy_file(
+    name = "minimap3d_module",
+    src = "//crates/xrack:ui/minimap3d.xr",
+    out = "xrack/ui/minimap3d.xr",
+)
+
 filegroup(
     name = "ui_modules",
-    srcs = [":camera3d_module", ":canvas_module", ":charts_module", ":charts3d_module"],
+    srcs = [
+        ":animation3d_module",
+        ":camera3d_module",
+        ":canvas_module",
+        ":charts_module",
+        ":charts3d_module",
+        ":minimap3d_module",
+    ],
 )
 
 py_library(

@@ -151,6 +151,41 @@ export component CanvasRequestVersions inherits Window {
     }
 }
 
+export component CanvasTiledExportSnapshot inherits Window {
+    width: 64px; height: 20px; background: #ffffff;
+    in property <string> directory;
+    out property <int> completed;
+    out property <string> failure;
+    private property <[string]> clips: ["0M0 0 H8256 V8 H0 Z"];
+    private property <[int]> dashes: [4, 4];
+
+    callback initialize() => {
+        drawing.draw(CanvasCommand { clip-paths: root.clips,
+            ..Canvas2D.rectangle(0px, 0px, 8256px, 8px, #bb3300) });
+        drawing.draw(CanvasCommand { dashes: root.dashes,
+            ..Canvas2D.line(0px, 12px, 8256px, 12px, #1133bb, 2px) });
+    }
+    callback queue(png: string, scaled: string) => {
+        drawing.save-png(1, png, 0, 0, 8256, 20);
+        drawing.save-image-scaled(2, scaled, 0, 0, 8256, 20, 1);
+    }
+    callback mutate() => {
+        Model.set(root.clips, 0, "0M0 0 H1 V8 H0 Z");
+        Model.set(root.dashes, 0, 7);
+        drawing.draw(Canvas2D.rectangle(0px, 2px, 8256px, 3px, #00cc88));
+    }
+    callback complete(error: string) => {
+        if error != "" { root.failure = error; }
+        root.completed += 1;
+    }
+    drawing := Canvas {
+        canvas-width: 64px; canvas-height: 20px; content-width: 8256px;
+        resource-directory <- root.directory;
+        png-saved(tag, error) => { root.complete(error); }
+        image-saved(tag, error) => { root.complete(error); }
+    }
+}
+
 export component CanvasCompaction inherits Window {
     width: 16px; height: 16px;
     background: #ffffff;

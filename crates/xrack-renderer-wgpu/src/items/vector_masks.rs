@@ -23,6 +23,7 @@ struct Key {
     geometry: GeometryKey,
     scale: u32,
     alpha: [u32; 2],
+    device_pixel_coverage: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -196,6 +197,9 @@ impl Renderer {
         if self.vector_paths.disabled
             || self.retained_layers.vectors.disabled
             || self.retained_layers.vectors.opacity_passthrough
+            // A fractional Canvas clip and its path require a joint
+            // coverage calculation. Clipping an independent mask loses it.
+            || self.canvas.has_device_outline_clip()
             || geometry.has_custom_paint()
             || geometry.node.boolean("__canvas-no-antialias", false)
             || !geometry.warrants_mask()
@@ -231,6 +235,7 @@ impl Renderer {
             geometry: geometry.key(&cache.hash, local),
             scale: scale.to_bits(),
             alpha: [fill, stroke].map(|paint| paint.map_or(0, |paint| paint.alpha().to_bits())),
+            device_pixel_coverage: self.canvas.device_pixel_coverage(),
         };
         let cached = if let Some(entry) = cache.entries.get_mut(&key) {
             if !entry.source.matches(geometry) {
@@ -315,6 +320,9 @@ impl Renderer {
         };
         let Some(raster) =
             self.capture_layer(bounds, scale, format, ImageFlags::NEAREST, |renderer| {
+                let previous = renderer
+                    .canvas
+                    .set_device_pixel_coverage(key.device_pixel_coverage);
                 let mut paint = Paint::color(Color::rgbaf(1.0, 1.0, 1.0, alpha));
                 match plane {
                     Plane::Fill => renderer.canvas.fill_path(path, &paint),
@@ -323,6 +331,7 @@ impl Renderer {
                         renderer.canvas.stroke_path(path, &paint);
                     }
                 }
+                renderer.canvas.set_device_pixel_coverage(previous);
                 Ok(())
             })?
         else {

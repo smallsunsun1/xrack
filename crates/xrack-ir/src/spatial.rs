@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use xrack_syntax::{
     ast::{Component, Diagnostic, ExprKind, Member, Type},
-    builtins::{ItemKind, PATH3D_INTERPOLATION, SECTION_PLANE_SCOPES},
+    builtins::{ItemKind, PATH3D_INTERPOLATION, PATH3D_SWEEP_PROFILES, SECTION_PLANE_SCOPES},
 };
 
 pub(crate) fn verify(
@@ -68,20 +68,27 @@ pub(crate) fn verify(
         kind: Option<ItemKind>,
         parent: Option<ItemKind>,
     ) -> Result<(), Diagnostic> {
-        let options = match kind {
-            Some(ItemKind::SectionPlane3D) => Some((
+        let options: &[(&str, &[(&str, &str)], &str)] = match kind {
+            Some(ItemKind::SectionPlane3D) => &[(
                 "scope",
                 SECTION_PLANE_SCOPES,
                 "SectionPlane3D.scope requires scene or parent",
-            )),
-            Some(ItemKind::Path3D) => Some((
-                "interpolation",
-                PATH3D_INTERPOLATION,
-                "Path3D.interpolation requires linear or catmull-rom",
-            )),
-            _ => None,
+            )],
+            Some(ItemKind::Path3D) => &[
+                (
+                    "interpolation",
+                    PATH3D_INTERPOLATION,
+                    "Path3D.interpolation requires linear or catmull-rom",
+                ),
+                (
+                    "sweep-profile",
+                    PATH3D_SWEEP_PROFILES,
+                    "Path3D.sweep-profile requires none, ribbon or tube",
+                ),
+            ],
+            _ => &[],
         };
-        if let Some((field, options, message)) = options {
+        for &(field, options, message) in options {
             for member in members {
                 if let Member::Binding(binding) = member
                     && binding.name == field

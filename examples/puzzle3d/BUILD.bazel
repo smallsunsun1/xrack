@@ -3192,6 +3192,89 @@ rust_binary(
     ],
 )
 
+exports_files(["animation_player.xr"], visibility = ["//tests:__pkg__"])
+
+xr_ui_library(
+    name = "animation_player_ui",
+    src = "animation_player.xr",
+    assets = ["models/animated-panel.glb"],
+    sources = ["//crates/xrack:ui/animation3d.xr"],
+    visibility = ["//tests:__pkg__"],
+)
+
+rust_binary(
+    name = "play_animation_player",
+    srcs = ["play_animation_player.rs"],
+    edition = "2024",
+    deps = [
+        ":animation_player_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+exports_files(["planar_reflections.xr", "effects/planar_mirror.wgsl"], visibility = ["//tests:__pkg__"])
+
+xr_ui_library(
+    name = "planar_reflections_ui",
+    src = "planar_reflections.xr",
+    assets = ["effects/planar_mirror.wgsl"],
+    visibility = ["//tests:__pkg__"],
+)
+
+rust_binary(
+    name = "play_planar_reflections",
+    srcs = ["play_planar_reflections.rs"],
+    edition = "2024",
+    deps = [
+        ":planar_reflections_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+exports_files(["decals.xr"], visibility = ["//tests:__pkg__"])
+
+xr_ui_library(
+    name = "decals_ui",
+    src = "decals.xr",
+    visibility = ["//tests:__pkg__"],
+)
+
+rust_binary(
+    name = "play_decals",
+    srcs = ["play_decals.rs"],
+    edition = "2024",
+    deps = [
+        ":decals_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+exports_files(["transform_handles.xr"], visibility = ["//tests:__pkg__"])
+
+xr_ui_library(
+    name = "transform_handles_ui",
+    src = "transform_handles.xr",
+    visibility = ["//tests:__pkg__"],
+)
+
+exports_files(["path_sweep.xr"], visibility = ["//tests:__pkg__"])
+
+xr_ui_library(
+    name = "path_sweep_ui",
+    src = "path_sweep.xr",
+    visibility = ["//tests:__pkg__"],
+)
+
+rust_binary(
+    name = "play_path_sweep",
+    srcs = ["play_path_sweep.rs"],
+    edition = "2024",
+    deps = [
+        ":path_sweep_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
 exports_files(["path_followers.xr"], visibility = ["//tests:__pkg__"])
 
 xr_ui_library(
@@ -4132,6 +4215,25 @@ xr_ui_library(
 )
 
 exports_files(["camera_controls.xr"], visibility = ["//tests:__pkg__"])
+
+exports_files(["minimap.xr"], visibility = ["//tests:__pkg__"])
+
+xr_ui_library(
+    name = "minimap_ui",
+    src = "minimap.xr",
+    sources = ["//crates/xrack:ui/minimap3d.xr"],
+    visibility = ["//tests:__pkg__"],
+)
+
+rust_binary(
+    name = "play_minimap",
+    srcs = ["play_minimap.rs"],
+    edition = "2024",
+    deps = [
+        ":minimap_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
 
 xr_ui_library(
     name = "camera_controls_ui",

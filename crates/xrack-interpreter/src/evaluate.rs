@@ -4791,6 +4791,7 @@ impl Instance {
                     .insert(name, Value::SpatialGeometry(geometry));
             } else if node.kind == ItemKind::Model3D
                 && matches!(name, "material" | "material-slots")
+                || matches!(node.kind, ItemKind::Path3D | ItemKind::Decal3D) && name == "material"
             {
                 let Value::Record(record) = value else {
                     return Err(evaluation("expected Model3D material record"));

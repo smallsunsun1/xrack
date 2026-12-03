@@ -1,0 +1,67 @@
+export component SceneMinimap3D inherits Rectangle {
+    in property <scenemodel3d> model;
+    in property <int> layer-mask: 1;
+    in property <bounds3d> fit-bounds <- Scene3D.bounds(root.model, root.layer-mask);
+    in property <float> fit-margin: 1.12;
+    in property <float> minimum-span: 1;
+    in property <float> heading: 0;
+    in property <float> zoom: 1;
+    in property <float> ground-height: 0;
+    in property <color> scene-background: #172638;
+    in property <string> selected-object: "";
+    in property <bool> interactive: true;
+    callback map-clicked(position: point3d, hit: hit3d);
+
+    private property <bool> pressed-on-map: false;
+    private property <int> contact: 0;
+    private property <length> press-x: 0px;
+    private property <length> press-y: 0px;
+
+    pure function project(position: point3d) -> projectedpoint3d { viewport.project(position) }
+    pure function hit-at(point: point2d) -> hit3d { viewport.hit(point) }
+    pure function ground-at(point: point2d) -> point3d {
+        let center = root.fit-bounds.valid ? root.fit-bounds.center : Point3D.new(0, 0, 0);
+        let projected = viewport.project(center);
+        let world = viewport.unproject(point, projected.depth, center);
+        let height = Math.is-finite(root.ground-height) ? root.ground-height : 0;
+        Point3D.new(world.x, height, world.z)
+    }
+
+    clip: true;
+    viewport := SceneView3D {
+        width: 100%; height: 100%;
+        model <- root.model;
+        layer-mask <- root.layer-mask;
+        camera-yaw <- Math.is-finite(root.heading) ? root.heading : 0;
+        camera-pitch: 90;
+        camera-fit <- root.fit-bounds;
+        camera-fit-margin <- root.fit-margin;
+        camera-orthographic-height <- Math.is-finite(root.minimum-span)
+            ? Math.max(0.001, root.minimum-span) : 1;
+        camera-orthographic-zoom <- Math.is-finite(root.zoom) ? Math.clamp(root.zoom, 0.125, 16) : 1;
+        selected-object <- root.selected-object;
+        scene-background <- root.scene-background;
+    }
+    input := TouchArea {
+        width: 100%; height: 100%;
+        enabled <- root.interactive;
+        accepted-buttons: [primary];
+        cursor-shape: pointer;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && !root.pressed-on-map {
+                root.pressed-on-map = true;
+                root.contact = event.touch-finger-id;
+                root.press-x = event.x;
+                root.press-y = event.y;
+            } else if root.pressed-on-map && root.contact == event.touch-finger-id
+                && (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
+                root.pressed-on-map = false;
+                if root.interactive && event.kind == PointerEventKind.up && event.inside
+                    && Math.abs(event.x - root.press-x) <= 6px && Math.abs(event.y - root.press-y) <= 6px {
+                    let point = Point2D.new(event.x, event.y);
+                    root.map-clicked(root.ground-at(point), root.hit-at(point));
+                }
+            }
+        }
+    }
+}

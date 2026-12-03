@@ -58,10 +58,12 @@ def verify_wheel(wheel: Path, release_version: str, platform: str) -> None:
             "values.py",
             "stubgen.py",
             "py.typed",
+            "ui/animation3d.xr",
             "ui/camera3d.xr",
             "ui/canvas.xr",
             "ui/charts.xr",
             "ui/charts3d.xr",
+            "ui/minimap3d.xr",
             "_native.pyi",
             f"_native.{ext}",
         ]:

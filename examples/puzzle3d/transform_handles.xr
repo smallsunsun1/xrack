@@ -1,0 +1,35 @@
+export component TransformHandlesDemo inherits Window {
+    title: "XRack · 3D transform handles";
+    width: 520px; height: 330px; resizable: false; background: #142136;
+
+    view := SceneView3D {
+        width: 520px; height: 282px; camera: "eye";
+        scene-background: #19283e; scene-tone-map: none;
+        scene-grid: true; scene-grid-height: -1.05; scene-grid-color: #375270;
+        ambient-intensity: 0.65; light-yaw: -35; light-elevation: 52;
+        center := Node3D { position: Point3D.new(0, 0.05, 0); }
+        eye := Camera3D { position: Point3D.new(-0.4, 2.4, 7.5); look-at: "center"; field-of-view: 43; }
+        carrier := Node3D {
+            position: Point3D.new(0, -0.35, 0);
+            orientation: Quaternion3D.from-euler(Vector3D.new(0, -20, 6));
+            scale: Vector3D.new(-1.35, 0.8, 1.15);
+            body := Model3D {
+                position: Point3D.new(0.24, 0.2, 0);
+                pivot: Point3D.new(0.62, 0.04, 0);
+                orientation: Quaternion3D.from-euler(Vector3D.new(16, 22, 12));
+                scale: Vector3D.new(1.45, 0.6, 0.8);
+                mesh: "primitive:box"; color: #58a6f5;
+                pin := Model3D {
+                    position: Point3D.new(0.62, 0.04, 0);
+                    scale: Vector3D.new(0.15, 0.25, 0.22);
+                    mesh: "primitive:sphere"; color: #ffd789;
+                    pickable: false; casts-shadow: false;
+                }
+            }
+        }
+    }
+    Text {
+        x: 18px; y: 295px; width: 484px; height: 24px; color: #b9d8f6;
+        text: "Select the blue model in 3D Edit. The yellow marker is its pivot.";
+    }
+}

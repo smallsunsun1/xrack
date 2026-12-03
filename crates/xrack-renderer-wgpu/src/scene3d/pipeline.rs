@@ -834,11 +834,17 @@ fn texture_interface(
         .collect();
     let positions = if positions {
         let cases: String = planar_slots.map(|slot| format!(
-            "case {slot}u: {{ return xr_material_world_position(xr_{name}_image_{slot}, uv, flags, xr_{name}_inverse_clip[{slot}]); }}\n"
+            "case {slot}u: {{ return xr_material_world_position(xr_{name}_image_{slot}, uv, flags, xr_{name}_capture[{slot}].inverse); }}\n"
         )).collect();
         format!(
             r#"
-@group({group}) @binding({projections}) var<uniform> xr_{name}_inverse_clip: array<mat4x4<f32>, {slots}>;
+@group({group}) @binding({projections}) var<uniform> xr_{name}_capture: array<XrCaptureMatrices, {slots}>;
+fn {name}_texture_project(index: u32, world: vec3<f32>) -> XrCaptureUv {{
+    if !{name}_has_texture(index) {{
+        return xr_invalid_capture_uv();
+    }}
+    return xr_capture_project(world, xr_{name}_capture[index].clip);
+}}
 fn {name}_texture_world_position(index: u32, uv: vec2<f32>) -> XrCapturePosition {{
     if !{name}_has_texture(index) || !all(abs(uv) <= vec2(1e20)) {{
         return xr_invalid_capture_position();
@@ -852,7 +858,8 @@ fn {name}_texture_world_position(index: u32, uv: vec2<f32>) -> XrCapturePosition
         )
     } else {
         format!(
-            "fn {name}_texture_world_position(index: u32, uv: vec2<f32>) -> XrCapturePosition {{ return xr_invalid_capture_position(); }}"
+            "fn {name}_texture_world_position(index: u32, uv: vec2<f32>) -> XrCapturePosition {{ return xr_invalid_capture_position(); }}
+             fn {name}_texture_project(index: u32, world: vec3<f32>) -> XrCaptureUv {{ return xr_invalid_capture_uv(); }}"
         )
     };
     format!(

@@ -90,6 +90,10 @@ struct InspectedTranslation {
     origin: [f32; 2],
     axes: [InspectedAxis; 3],
     scale_axes: [InspectedAxis; 3],
+    rotation_axes: [InspectedAxis; 3],
+    yaw_horizontal: [f32; 2],
+    quaternion_rotation: bool,
+    scale_limits: [f64; 2],
     local_limit: f64,
 }
 
@@ -664,6 +668,10 @@ fn window_transform(
         origin: [origin.x, origin.y],
         axes: gizmo.axes.map(|axis| projected(axis).1),
         scale_axes: gizmo.scale_axes.map(|axis| projected(axis).1),
+        rotation_axes: gizmo.rotation_axes.map(|axis| projected(axis).1),
+        yaw_horizontal: gizmo.yaw_horizontal,
+        quaternion_rotation: gizmo.quaternion_rotation,
+        scale_limits: gizmo.scale_limits,
         local_limit: gizmo.local_limit,
     }
 }
@@ -813,6 +821,87 @@ export component Probe inherits Window {
             .ok_or("no front cap")?;
         assert_eq!(front.index, 0);
         assert_eq!(front.source_row, None);
+        Ok(())
+    }
+
+    #[test]
+    fn transforms_use_the_authored_pivot_and_the_mirrored_mount_basis()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use xrack_runtime::Point3D;
+
+        let source = r#"
+component Kit inherits SceneView3D {
+    part := Model3D {
+        position: Point3D.new(0.25, 0, 0);
+        pivot: Point3D.new(0.5, 0, 0);
+        orientation: Quaternion3D.from-euler(Vector3D.new(20, 118, 27));
+        scale: Vector3D.new(1.2, 0.8, 1);
+        mesh: "primitive:box";
+    }
+}
+export component Workshop inherits Window {
+    width: 360px; height: 240px;
+    mount := Loader3D {
+        position: Point3D.new(0.2, 0.1, 0);
+        scale: Vector3D.new(-2, 1, 1);
+        orientation: Quaternion3D.from-euler(Vector3D.new(0, 0, 90));
+        Kit {}
+    }
+    stage := SceneView3D {
+        width: 360px; height: 240px;
+        model <- mount.scene-model;
+        camera: "eye";
+        eye := Camera3D { position: Point3D.new(0, 0, 6); field-of-view: 55; }
+    }
+}
+"#;
+        let file = std::env::current_dir()?.join("xrack-transform-probe.xr");
+        let preview = xrack_compiler::prepare_preview(
+            source,
+            file.to_str().ok_or("invalid preview test path")?,
+            Default::default(),
+        )?;
+        let instance =
+            xrack_interpreter::Program::from_module(&preview.module)?.create("Workshop")?;
+        let root = instance.try_render()?;
+        let layout = xrack_layout::layout(&root, Size::new(360.0, 240.0), &mut Text);
+        let inspection = tree(&root, &layout);
+        let view = inspection.viewports.first().ok_or("missing viewport")?;
+        let row = view
+            .nodes
+            .iter()
+            .find(|entry| entry.id == "part")
+            .ok_or("missing model")?;
+        let picked =
+            select(&root, &layout, &view.path, row.row, &row.id).ok_or("missing selection")?;
+        let edit = picked.translation.ok_or("missing transform handles")?;
+        let viewport = root.at_path(&view.path).ok_or("missing scene")?;
+        let input = SceneInputView::for_view(viewport, [360.0, 240.0]).ok_or("missing camera")?;
+        let pivot = input.camera.project(Point3D::new(0.2, -0.4, 0.0)).point;
+        assert!(
+            (f64::from(edit.origin[0]) - pivot.x.0).abs() < 1e-4,
+            "{edit:?}"
+        );
+        assert!(
+            (f64::from(edit.origin[1]) - pivot.y.0).abs() < 1e-4,
+            "{edit:?}"
+        );
+        assert!(edit.axes[0].screen_delta[0].abs() < 1e-4, "{edit:?}");
+        assert!(edit.axes[0].screen_delta[1] > 0.0, "{edit:?}");
+        let displaced = input.camera.project(Point3D::new(0.2, -0.9, 0.0)).point;
+        let y = f64::from(edit.origin[1]) + 0.25 * f64::from(edit.axes[0].screen_delta[1]);
+        assert!((y - displaced.y.0).abs() < 1e-4, "{edit:?}");
+        assert!(edit.quaternion_rotation);
+        let yaw = 118_f32.to_radians().cos();
+        let roll = 27_f32.to_radians();
+        assert!(
+            (edit.yaw_horizontal[0] - yaw * roll.cos()).abs() < 1e-5,
+            "{edit:?}"
+        );
+        assert!(
+            (edit.yaw_horizontal[1] - yaw * roll.sin()).abs() < 1e-5,
+            "{edit:?}"
+        );
         Ok(())
     }
 
