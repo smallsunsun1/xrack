@@ -5,6 +5,298 @@ use xrack_runtime::Value;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 #[test]
+fn xr_surface_anchors_resolve_in_both_backends_and_survive_unavailability() -> TestResult {
+    use surface_anchor_ui::SurfaceAnchorDemo;
+    use xrack_runtime::{Length, Point2D, Point3D, SurfaceAnchor3D};
+
+    const SOURCE: &str = "examples/puzzle3d/surface_anchor.xr";
+    let compiled = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let live =
+        xrack_interpreter::Program::from_module(&compiled.module)?.create("SurfaceAnchorDemo")?;
+    let mut app = SurfaceAnchorDemo::new();
+    let mut aot = PreviewScene::new(Box::new(
+        app.as_weak().upgrade().ok_or("missing anchor demo")?,
+    ));
+    let mut interpreter = PreviewScene::new(Box::new(live.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    if std::env::var_os("XRACK_SPATIAL_REQUIRE_HARDWARE").is_some() {
+        assert!(matches!(
+            device.adapter_info().device_type,
+            wgpu::DeviceType::IntegratedGpu | wgpu::DeviceType::DiscreteGpu
+        ));
+    }
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut live_gpu = Renderer::with_device(device)?;
+    let dynamic = |name| -> TestResult<SurfaceAnchor3D> {
+        let Value::SurfaceAnchor3D(anchor) = live.get(name)? else {
+            return Err("expected a surface anchor".into());
+        };
+        Ok(anchor)
+    };
+    let same = |a: &SurfaceAnchor3D, b: &SurfaceAnchor3D| {
+        assert_eq!(a.valid, b.valid);
+        assert_eq!(a.position, b.position);
+    };
+    let mut draw = |app: &SurfaceAnchorDemo,
+                    aot: &mut PreviewScene,
+                    interpreter: &mut PreviewScene|
+     -> TestResult {
+        assert!(aot.render(&mut gpu)? == interpreter.render(&mut live_gpu)?);
+        same(&app.get_tracked(), &dynamic("tracked")?);
+        same(&app.get_viewport_tracked(), &dynamic("viewport-tracked")?);
+        same(&app.get_tracked(), &app.get_viewport_tracked());
+        Ok(())
+    };
+    draw(&app, &mut aot, &mut interpreter)?;
+    assert!(!app.get_anchor().valid);
+    let pixel = Point2D::new(Length(140.0), Length(112.0));
+    assert!(app.invoke_capture(pixel));
+    assert_eq!(
+        live.invoke("capture", &[Value::Point2D(pixel)])?,
+        Some(Value::Bool(true))
+    );
+    draw(&app, &mut aot, &mut interpreter)?;
+    let start = app.get_tracked();
+    assert!(start.valid);
+    assert!((start.position.x + 1.5).abs() < 1e-5);
+    assert!((start.position.z - 0.5).abs() < 1e-5);
+
+    app.invoke_reorder();
+    live.invoke("reorder", &[])?;
+    draw(&app, &mut aot, &mut interpreter)?;
+    same(&app.get_tracked(), &start);
+    app.invoke_move_blue();
+    live.invoke("move-blue", &[])?;
+    draw(&app, &mut aot, &mut interpreter)?;
+    let moved = app.get_tracked();
+    assert!(moved.valid);
+    assert!((moved.position.x + 0.65).abs() < 1e-5);
+    assert!((moved.position.y - 0.65).abs() < 1e-5);
+    assert!((moved.position.z - 0.90).abs() < 1e-5);
+
+    app.set_shown(false);
+    live.set("shown", Value::Bool(false))?;
+    draw(&app, &mut aot, &mut interpreter)?;
+    assert!(!app.get_tracked().valid);
+    assert_eq!(app.get_tracked().position, Point3D::default());
+    app.set_anchor(app.get_tracked());
+    live.set("anchor", Value::SurfaceAnchor3D(dynamic("tracked")?))?;
+    app.set_shown(true);
+    live.set("shown", Value::Bool(true))?;
+    draw(&app, &mut aot, &mut interpreter)?;
+    same(&app.get_tracked(), &moved);
+    Ok(())
+}
+
+#[test]
+fn scene_measurement_uses_surface_hits_and_preserves_world_distances_in_both_backends() -> TestResult
+{
+    use measure_scene_ui::SceneMeasureDemo;
+    use xrack_renderer_wgpu::preview::PointerContact;
+    use xrack_runtime::{Length, Point2D, Point3D, PointerButton, PointerEvent};
+
+    const SOURCE: &str = "examples/puzzle3d/measure_scene.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let live =
+        xrack_interpreter::Program::from_module(&preview.module)?.create("SceneMeasureDemo")?;
+    let mut app = SceneMeasureDemo::new();
+    let mut aot = PreviewScene::new(Box::new(app.as_weak().upgrade().ok_or("missing demo")?));
+    let mut interpreted = PreviewScene::new(Box::new(live.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    if std::env::var_os("XRACK_SPATIAL_REQUIRE_HARDWARE").is_some() {
+        assert!(matches!(
+            device.adapter_info().device_type,
+            wgpu::DeviceType::IntegratedGpu | wgpu::DeviceType::DiscreteGpu
+        ));
+    }
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut live_gpu = Renderer::with_device(device)?;
+    let mut draw = |app: &SceneMeasureDemo,
+                    aot: &mut PreviewScene,
+                    interpreted: &mut PreviewScene|
+     -> TestResult {
+        assert!(aot.render(&mut gpu)? == interpreted.render(&mut live_gpu)?);
+        for (name, expected) in [
+            ("point-count", Value::Int(app.get_point_count())),
+            ("last-point", Value::Point3D(app.get_last_point())),
+            ("segment-length", Value::Float(app.get_segment_length())),
+            ("last-angle", Value::Float(app.get_last_angle())),
+            ("total-distance", Value::Float(app.get_total_distance())),
+            ("edits", Value::Int(app.get_edits())),
+        ] {
+            assert_eq!(live.get(name)?, expected, "{name}");
+        }
+        Ok(())
+    };
+    let point = |(x, y)| Point { x, y };
+    let local_pixel = |at: Point| {
+        Point2D::new(
+            Length(f64::from(at.x) - 16.0),
+            Length(f64::from(at.y) - 16.0),
+        )
+    };
+    let mouse = PointerContact {
+        id: 0,
+        primary: true,
+        event: PointerEvent {
+            button: PointerButton::Primary,
+            ..Default::default()
+        },
+    };
+    let finger = PointerContact {
+        id: 8,
+        event: PointerEvent {
+            is_touch: true,
+            ..mouse.event
+        },
+        ..mouse
+    };
+    let tap = |scene: &mut PreviewScene, contact, at| {
+        scene.press_contact(contact, at, false);
+        scene.finish_contact(contact, at, true, false);
+    };
+    let left = point((176.0, 132.0));
+    let middle = point((266.0, 116.0));
+    let right = point((347.0, 163.0));
+    draw(&app, &mut aot, &mut interpreted)?;
+    for scene in [&mut aot, &mut interpreted] {
+        tap(scene, mouse, point((22.0, 23.0)));
+        scene.press_contact(mouse, left, false);
+        scene.move_contact(mouse, middle);
+        scene.move_contact(mouse, left);
+        scene.finish_contact(mouse, left, true, false);
+    }
+    draw(&app, &mut aot, &mut interpreted)?;
+    assert_eq!(app.get_edits(), 0);
+
+    let mut hits = Vec::new();
+    for (count, (at, name, contact)) in [
+        (left, "left", mouse),
+        (middle, "center", finger),
+        (right, "right", mouse),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let pixel = local_pixel(at);
+        let hit = app.invoke_sample_at(pixel);
+        let Some(Value::Hit3D(dynamic_hit)) = live.invoke("sample-at", &[Value::Point2D(pixel)])?
+        else {
+            return Err("expected a surface hit".into());
+        };
+        assert!(hit.valid && dynamic_hit.valid);
+        assert_eq!(hit.object_id, name);
+        assert_eq!(hit.position, dynamic_hit.position);
+        hits.push(hit.position);
+        for scene in [&mut aot, &mut interpreted] {
+            tap(scene, contact, at);
+        }
+        draw(&app, &mut aot, &mut interpreted)?;
+        assert_eq!(app.get_last_point(), hit.position);
+        assert_eq!(app.get_point_count(), count as i64 + 1);
+        if count < 2 {
+            assert_eq!(app.get_last_angle(), -1.0);
+        }
+    }
+    let distance = |a: Point3D, b: Point3D| (a.x - b.x).hypot((a.y - b.y).hypot(a.z - b.z));
+    let first = distance(hits[0], hits[1]);
+    let second = distance(hits[1], hits[2]);
+    assert!((app.get_segment_length() - second).abs() < 1e-10);
+    assert!((app.get_total_distance() - (first + second)).abs() < 1e-10);
+    let across = distance(hits[0], hits[2]);
+    let cosine = (first * first + second * second - across * across) / (2.0 * first * second);
+    assert!((app.get_last_angle() - cosine.clamp(-1.0, 1.0).acos().to_degrees()).abs() < 1e-8);
+
+    let annotation_nodes = |scene: &PreviewScene| -> TestResult<_> {
+        let (root, _, _) = scene.inspect_frame().ok_or("missing frame")?;
+        let view = root
+            .children
+            .iter()
+            .find(|node| node.element_id() == Some("view"))
+            .ok_or("missing view")?;
+        let Some(Value::SceneObjects(model)) = view.properties.get("model") else {
+            return Err("missing scene model".into());
+        };
+        Ok(model
+            .inspection_nodes()
+            .into_iter()
+            .filter(|node| {
+                node.visible
+                    && (node.id.starts_with("point-")
+                        || matches!(node.id.as_str(), "label" | "trace" | "angle-label"))
+            })
+            .map(|node| (node.id, node.kind))
+            .collect::<Vec<_>>())
+    };
+    let markers = annotation_nodes(&aot)?;
+    assert_eq!(annotation_nodes(&interpreted)?, markers);
+    for (id, kind) in [
+        ("point-1", "Model3D"),
+        ("point-2", "Model3D"),
+        ("point-3", "Model3D"),
+        ("trace", "Path3D"),
+        ("label", "Item2D"),
+        ("angle-label", "Item2D"),
+    ] {
+        assert!(
+            markers.iter().any(|(name, ty)| name == id && *ty == kind),
+            "{markers:?}"
+        );
+    }
+    assert_eq!(app.invoke_sample_at(local_pixel(right)).object_id, "right");
+    for scene in [&mut aot, &mut interpreted] {
+        tap(scene, mouse, right);
+    }
+    let invalid = Point3D::new(f64::NAN, 0.0, 0.0);
+    assert!(!app.invoke_add_point(invalid));
+    assert_eq!(
+        live.invoke("add-point", &[Value::Point3D(invalid)])?,
+        Some(Value::Bool(false))
+    );
+    draw(&app, &mut aot, &mut interpreted)?;
+    assert_eq!(app.get_edits(), 3);
+
+    for scene in [&mut aot, &mut interpreted] {
+        scene.click(point((219.0, 326.0)));
+    }
+    draw(&app, &mut aot, &mut interpreted)?;
+    assert_eq!((app.get_point_count(), app.get_edits()), (2, 4));
+    assert_eq!(app.get_last_angle(), -1.0);
+    assert!((app.get_total_distance() - first).abs() < 1e-10);
+    assert_eq!(annotation_nodes(&aot)?.len(), 4);
+
+    for scene in [&mut aot, &mut interpreted] {
+        scene.click(point((90.0, 326.0)));
+        tap(scene, mouse, right);
+    }
+    draw(&app, &mut aot, &mut interpreted)?;
+    assert!(!app.get_measuring());
+    assert_eq!((app.get_point_count(), app.get_edits()), (2, 4));
+    for scene in [&mut aot, &mut interpreted] {
+        scene.click(point((319.0, 326.0)));
+    }
+    draw(&app, &mut aot, &mut interpreted)?;
+    assert_eq!((app.get_point_count(), app.get_edits()), (0, 5));
+    assert_eq!(app.get_total_distance(), 0.0);
+    assert!(annotation_nodes(&aot)?.is_empty() && annotation_nodes(&interpreted)?.is_empty());
+    Ok(())
+}
+
+#[test]
 fn world_plane_drag_follows_primary_and_capture_rays_in_both_backends() -> TestResult {
     use plane_drag_ui::PlaneDragDemo;
     use xrack_renderer_wgpu::preview::PointerContact;
@@ -1386,9 +1678,471 @@ fn group_gizmo_transforms_selected_mirrored_members_and_restores_cancelled_edits
 }
 
 #[test]
+fn view_cube_snaps_edges_corners_and_poles_and_orbit_resumes_in_both_backends() -> TestResult {
+    use view_cube_ui::ViewCubeDemo;
+    use xrack_renderer_wgpu::preview::PointerContact;
+    use xrack_runtime::{Point3D, PointerButton, PointerEvent, Quaternion3D, Vector3D};
+
+    const SOURCE: &str = "examples/puzzle3d/view_cube.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let live = xrack_interpreter::Program::from_module(&preview.module)?.create("ViewCubeDemo")?;
+    let mut app = ViewCubeDemo::new();
+    app.set_transition_seconds(0.0);
+    live.set("transition-seconds", Value::Float(0.0))?;
+    let mut aot = PreviewScene::new(Box::new(app.as_weak().upgrade().ok_or("missing demo")?));
+    let mut interpreted = PreviewScene::new(Box::new(live.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    if std::env::var_os("XRACK_SPATIAL_REQUIRE_HARDWARE").is_some() {
+        assert!(matches!(
+            device.adapter_info().device_type,
+            wgpu::DeviceType::IntegratedGpu | wgpu::DeviceType::DiscreteGpu
+        ));
+    }
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut live_gpu = Renderer::with_device(device)?;
+    let mut draw = |aot: &mut PreviewScene, interpreted: &mut PreviewScene| -> TestResult {
+        assert!(aot.render(&mut gpu)? == interpreted.render(&mut live_gpu)?);
+        for (name, value) in [
+            ("orientation", Value::Quaternion3D(app.get_orientation())),
+            ("direction", Value::Vector3D(app.get_direction())),
+            ("camera-position", Value::Point3D(app.get_camera_position())),
+            ("pivot", Value::Point3D(app.get_pivot())),
+            ("distance", Value::Float(app.get_distance())),
+            ("snaps", Value::Int(app.get_snaps())),
+        ] {
+            assert_eq!(live.get(name)?, value, "{name}");
+        }
+        Ok(())
+    };
+    let contact = PointerContact {
+        id: 0,
+        primary: true,
+        event: PointerEvent {
+            button: PointerButton::Primary,
+            ..Default::default()
+        },
+    };
+    let tap = |scene: &mut PreviewScene, point: Point| {
+        scene.press_contact(contact, point, false);
+        scene.finish_contact(contact, point, true, false);
+    };
+    let near = |actual: Vector3D, expected: Vector3D| {
+        assert!(
+            (actual.x - expected.x).abs() < 1e-8
+                && (actual.y - expected.y).abs() < 1e-8
+                && (actual.z - expected.z).abs() < 1e-8,
+            "{actual:?} vs {expected:?}"
+        );
+    };
+    let check_direction = |expected: Vector3D| {
+        let direction = expected.normalized();
+        near(app.get_direction(), direction);
+        near(
+            app.get_orientation().rotate(Vector3D::new(0.0, 0.0, 1.0)),
+            direction,
+        );
+        let eye = app.get_camera_position();
+        near(
+            Vector3D::new(eye.x, eye.y, eye.z),
+            Vector3D::new(direction.x * 6.5, direction.y * 6.5, direction.z * 6.5),
+        );
+        assert_eq!(app.get_pivot(), Point3D::default());
+        assert_eq!(app.get_distance(), 6.5);
+    };
+    draw(&mut aot, &mut interpreted)?;
+    for scene in [&mut aot, &mut interpreted] {
+        tap(scene, Point { x: 416.0, y: 84.0 });
+    }
+    draw(&mut aot, &mut interpreted)?;
+    assert_eq!(app.get_snaps(), 1);
+    assert_eq!(app.get_orientation(), Quaternion3D::IDENTITY);
+    for scene in [&mut aot, &mut interpreted] {
+        tap(scene, Point { x: 440.0, y: 84.0 });
+    }
+    draw(&mut aot, &mut interpreted)?;
+    check_direction(Vector3D::new(1.0, 0.0, 1.0));
+    for scene in [&mut aot, &mut interpreted] {
+        scene.click(Point { x: 56.0, y: 311.0 });
+    }
+    draw(&mut aot, &mut interpreted)?;
+    for scene in [&mut aot, &mut interpreted] {
+        tap(scene, Point { x: 440.0, y: 60.0 });
+    }
+    draw(&mut aot, &mut interpreted)?;
+    check_direction(Vector3D::new(1.0, 1.0, 1.0));
+    for scene in [&mut aot, &mut interpreted] {
+        tap(scene, Point { x: 416.0, y: 62.0 });
+    }
+    draw(&mut aot, &mut interpreted)?;
+    check_direction(Vector3D::new(0.0, 1.0, 0.0));
+    near(
+        app.get_orientation().rotate(Vector3D::new(0.0, 1.0, 0.0)),
+        Vector3D::new(0.0, 0.0, -1.0),
+    );
+    for scene in [&mut aot, &mut interpreted] {
+        scene.click(Point { x: 243.0, y: 311.0 });
+    }
+    draw(&mut aot, &mut interpreted)?;
+    check_direction(Vector3D::new(0.0, -1.0, 0.0));
+    near(
+        app.get_orientation().rotate(Vector3D::new(0.0, 1.0, 0.0)),
+        Vector3D::new(0.0, 0.0, 1.0),
+    );
+    let bottom = app.get_orientation();
+    for scene in [&mut aot, &mut interpreted] {
+        scene.press_contact(contact, Point { x: 194.0, y: 155.0 }, false);
+        scene.move_contact(contact, Point { x: 235.0, y: 171.0 });
+        scene.finish_contact(contact, Point { x: 235.0, y: 171.0 }, false, false);
+    }
+    draw(&mut aot, &mut interpreted)?;
+    assert_ne!(app.get_orientation(), bottom);
+    assert_eq!(app.get_snaps(), 6);
+    assert_eq!(app.get_pivot(), Point3D::default());
+    assert_eq!(app.get_distance(), 6.5);
+    Ok(())
+}
+
+#[test]
+fn orbit_flight_retargets_interrupts_and_frames_bounds_in_both_backends() -> TestResult {
+    use view_cube_ui::ViewCubeDemo;
+    use xrack_renderer_wgpu::preview::PointerContact;
+    use xrack_runtime::{
+        Point3D, PointerButton, PointerEvent, Quaternion3D, Vector3D, scene3d::SceneInputView,
+    };
+
+    const SOURCE: &str = "examples/puzzle3d/view_cube.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let live = xrack_interpreter::Program::from_module(&preview.module)?.create("ViewCubeDemo")?;
+    let mut app = ViewCubeDemo::new();
+    app.set_auto_view_clock(false);
+    app.set_transition_seconds(0.4);
+    live.set("auto-view-clock", Value::Bool(false))?;
+    live.set("transition-seconds", Value::Float(0.4))?;
+    let mut aot = PreviewScene::new(Box::new(app.as_weak().upgrade().ok_or("missing demo")?));
+    let mut interpreted = PreviewScene::new(Box::new(live.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    if std::env::var_os("XRACK_SPATIAL_REQUIRE_HARDWARE").is_some() {
+        assert!(matches!(
+            device.adapter_info().device_type,
+            wgpu::DeviceType::IntegratedGpu | wgpu::DeviceType::DiscreteGpu
+        ));
+    }
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut live_gpu = Renderer::with_device(device)?;
+    let mut draw = |app: &ViewCubeDemo,
+                    aot: &mut PreviewScene,
+                    interpreted: &mut PreviewScene|
+     -> TestResult {
+        assert!(aot.render(&mut gpu)? == interpreted.render(&mut live_gpu)?);
+        for (name, value) in [
+            ("orientation", Value::Quaternion3D(app.get_orientation())),
+            ("camera-position", Value::Point3D(app.get_camera_position())),
+            ("pivot", Value::Point3D(app.get_pivot())),
+            ("distance", Value::Float(app.get_distance())),
+            ("transitioning", Value::Bool(app.get_transitioning())),
+        ] {
+            assert_eq!(live.get(name)?, value, "{name}");
+        }
+        Ok(())
+    };
+    let advance = |app: &mut ViewCubeDemo, seconds| -> TestResult {
+        app.invoke_advance_view(seconds);
+        live.invoke("advance-view", &[Value::Float(seconds)])?;
+        Ok(())
+    };
+    draw(&app, &mut aot, &mut interpreted)?;
+    let front = app.get_orientation();
+    let direction = Vector3D::new(1.0, 1.0, 1.0).normalized();
+    let iso = Quaternion3D::look_rotation(
+        Vector3D::new(-direction.x, -direction.y, -direction.z),
+        Vector3D::new(0.0, 1.0, 0.0),
+    );
+    for scene in [&mut aot, &mut interpreted] {
+        scene.click(Point { x: 148.0, y: 313.0 });
+    }
+    draw(&app, &mut aot, &mut interpreted)?;
+    assert!(app.get_transitioning());
+    assert_eq!(app.get_orientation(), front);
+    advance(&mut app, 0.2)?;
+    draw(&app, &mut aot, &mut interpreted)?;
+    let midpoint = app.get_orientation();
+    assert_eq!(midpoint, front.slerp(iso, 0.5));
+    assert_eq!(app.get_distance(), 6.5);
+    assert_eq!(app.get_pivot(), Point3D::default());
+
+    for scene in [&mut aot, &mut interpreted] {
+        scene.click(Point { x: 56.0, y: 313.0 });
+    }
+    draw(&app, &mut aot, &mut interpreted)?;
+    assert_eq!(app.get_orientation(), midpoint);
+    advance(&mut app, 0.1)?;
+    draw(&app, &mut aot, &mut interpreted)?;
+    let interrupted = app.get_orientation();
+    assert_eq!(interrupted, midpoint.slerp(front, 0.15625));
+    let pointer = PointerContact {
+        id: 0,
+        primary: true,
+        event: PointerEvent {
+            button: PointerButton::Primary,
+            ..Default::default()
+        },
+    };
+    let start = Point { x: 190.0, y: 155.0 };
+    let end = Point { x: 215.0, y: 168.0 };
+    for scene in [&mut aot, &mut interpreted] {
+        scene.press_contact(pointer, start, false);
+    }
+    draw(&app, &mut aot, &mut interpreted)?;
+    assert!(!app.get_transitioning());
+    advance(&mut app, 1.0)?;
+    assert_eq!(app.get_orientation(), interrupted);
+    for scene in [&mut aot, &mut interpreted] {
+        scene.move_contact(pointer, end);
+        scene.finish_contact(pointer, end, false, false);
+    }
+    draw(&app, &mut aot, &mut interpreted)?;
+    let turned = app.get_orientation();
+    assert_ne!(turned, interrupted);
+
+    let bounds = app.get_focus_bounds();
+    assert!(bounds.valid());
+    let original_distance = app.get_distance();
+    for scene in [&mut aot, &mut interpreted] {
+        scene.click(Point { x: 350.0, y: 313.0 });
+    }
+    draw(&app, &mut aot, &mut interpreted)?;
+    assert!(app.get_transitioning());
+    assert_eq!(app.get_pivot(), Point3D::default());
+    advance(&mut app, 0.2)?;
+    draw(&app, &mut aot, &mut interpreted)?;
+    let center = bounds.center();
+    assert_eq!(
+        app.get_pivot(),
+        Point3D::new(center.x * 0.5, center.y * 0.5, center.z * 0.5)
+    );
+    assert!(app.get_distance() < original_distance);
+    advance(&mut app, 0.2)?;
+    draw(&app, &mut aot, &mut interpreted)?;
+    assert_eq!(app.get_pivot(), center);
+    assert_eq!(app.get_orientation(), turned);
+    assert!(!app.get_transitioning());
+    let (scene, _, _) = aot.inspect_frame().ok_or("missing framed scene")?;
+    let view = scene
+        .children
+        .iter()
+        .find(|node| node.element_id() == Some("view"))
+        .ok_or("missing viewport")?;
+    let camera = SceneInputView::for_view(view, [468.0, 262.0])
+        .ok_or("missing camera")?
+        .camera;
+    let low = bounds.min();
+    let high = bounds.max();
+    for x in [low.x, high.x] {
+        for y in [low.y, high.y] {
+            for z in [low.z, high.z] {
+                assert!(camera.project(Point3D::new(x, y, z)).inside);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn orbit_projection_switch_preserves_scale_and_input_anchors_in_both_backends() -> TestResult {
+    use view_cube_ui::ViewCubeDemo;
+    use xrack_renderer_wgpu::preview::PointerContact;
+    use xrack_runtime::{
+        Length, Point2D, Point3D, PointerButton, PointerEvent,
+        scene3d::{SceneCamera, SceneInputView},
+    };
+
+    const SOURCE: &str = "examples/puzzle3d/view_cube.xr";
+    const VIEWPORT: [f64; 2] = [468.0, 262.0];
+    let compiled = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let live = xrack_interpreter::Program::from_module(&compiled.module)?.create("ViewCubeDemo")?;
+    let mut app = ViewCubeDemo::new();
+    app.set_transition_seconds(0.0);
+    live.set("transition-seconds", Value::Float(0.0))?;
+    let mut aot = PreviewScene::new(Box::new(app.as_weak().upgrade().ok_or("missing demo")?));
+    let mut interpreted = PreviewScene::new(Box::new(live.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    if std::env::var_os("XRACK_SPATIAL_REQUIRE_HARDWARE").is_some() {
+        assert!(matches!(
+            device.adapter_info().device_type,
+            wgpu::DeviceType::IntegratedGpu | wgpu::DeviceType::DiscreteGpu
+        ));
+    }
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut live_gpu = Renderer::with_device(device)?;
+    let mut draw =
+        |aot: &mut PreviewScene, interpreted: &mut PreviewScene| -> TestResult<SceneCamera> {
+            assert!(aot.render(&mut gpu)? == interpreted.render(&mut live_gpu)?);
+            assert_eq!(
+                live.get("orthographic")?,
+                Value::Bool(app.get_orthographic())
+            );
+            assert_eq!(live.get("pivot")?, Value::Point3D(app.get_pivot()));
+            assert_eq!(live.get("distance")?, Value::Float(app.get_distance()));
+            let (scene, _, _) = aot.inspect_frame().ok_or("missing scene")?;
+            let view = scene
+                .children
+                .iter()
+                .find(|node| node.element_id() == Some("view"))
+                .ok_or("missing viewport")?;
+            Ok(SceneInputView::for_view(view, VIEWPORT)
+                .ok_or("missing camera")?
+                .camera)
+        };
+    let equal_pixel = |actual: Point2D, expected: Point2D| {
+        assert!(
+            (actual.x.0 - expected.x.0).hypot(actual.y.0 - expected.y.0) < 0.01,
+            "{actual:?} vs {expected:?}"
+        );
+    };
+    let perspective = draw(&mut aot, &mut interpreted)?;
+    let pose = (
+        app.get_camera_position(),
+        app.get_orientation(),
+        app.get_distance(),
+    );
+    assert!(!perspective.is_orthographic());
+    for scene in [&mut aot, &mut interpreted] {
+        scene.click(Point { x: 448.0, y: 313.0 });
+    }
+    let orthographic = draw(&mut aot, &mut interpreted)?;
+    assert!(orthographic.is_orthographic());
+    assert_eq!(
+        pose,
+        (
+            app.get_camera_position(),
+            app.get_orientation(),
+            app.get_distance()
+        )
+    );
+    let far = Point3D::new(1.0, 0.8, 0.0);
+    let front = Point3D::new(1.0, 0.8, 2.0);
+    equal_pixel(
+        perspective.project(far).point,
+        orthographic.project(far).point,
+    );
+    equal_pixel(
+        orthographic.project(far).point,
+        orthographic.project(front).point,
+    );
+    assert!(
+        (perspective.project(far).point.x.0 - perspective.project(front).point.x.0).abs() > 10.0
+    );
+
+    let cursor = Point { x: 160.0, y: 121.0 };
+    let pixel = Point2D::new(Length(144.0), Length(105.0));
+    for use_orthographic in [true, false] {
+        if !use_orthographic {
+            for scene in [&mut aot, &mut interpreted] {
+                scene.click(Point { x: 448.0, y: 313.0 });
+            }
+        }
+        let before = draw(&mut aot, &mut interpreted)?;
+        assert_eq!(before.is_orthographic(), use_orthographic);
+        let distance = app.get_distance();
+        let pivot = app.get_pivot();
+        let anchor = before
+            .unproject(pixel, distance)
+            .ok_or("missing zoom anchor")?;
+        for scene in [&mut aot, &mut interpreted] {
+            scene.wheel(cursor, Point { x: 0.0, y: -120.0 }, false);
+        }
+        let after = draw(&mut aot, &mut interpreted)?;
+        assert!(app.get_distance() < distance);
+        assert_ne!(app.get_pivot(), pivot);
+        equal_pixel(after.project(anchor).point, pixel);
+    }
+
+    for scene in [&mut aot, &mut interpreted] {
+        scene.click(Point { x: 448.0, y: 313.0 });
+        scene.click(Point { x: 145.0, y: 313.0 });
+    }
+    let before = draw(&mut aot, &mut interpreted)?;
+    assert!(before.is_orthographic());
+    let touch = PointerContact {
+        id: 1,
+        primary: true,
+        event: PointerEvent {
+            button: PointerButton::Primary,
+            is_touch: true,
+            ..Default::default()
+        },
+    };
+    let second = PointerContact {
+        id: 2,
+        primary: false,
+        ..touch
+    };
+    let first_point = Point { x: 100.0, y: 120.0 };
+    let second_point = Point { x: 200.0, y: 120.0 };
+    let end_point = Point { x: 245.0, y: 120.0 };
+    let distance = app.get_distance();
+    let anchor = before
+        .unproject(Point2D::new(Length(134.0), Length(104.0)), distance)
+        .ok_or("missing pinch anchor")?;
+    for scene in [&mut aot, &mut interpreted] {
+        scene.press_contact(touch, first_point, false);
+        scene.press_contact(second, second_point, false);
+        scene.move_contact(second, end_point);
+        scene.finish_contact(second, end_point, false, false);
+        scene.finish_contact(touch, first_point, false, false);
+    }
+    let after = draw(&mut aot, &mut interpreted)?;
+    assert!(app.get_distance() < distance);
+    equal_pixel(
+        after.project(anchor).point,
+        Point2D::new(Length(156.5), Length(104.0)),
+    );
+    for scene in [&mut aot, &mut interpreted] {
+        scene.click(Point { x: 350.0, y: 313.0 });
+    }
+    let fitted = draw(&mut aot, &mut interpreted)?;
+    let bounds = app.get_focus_bounds();
+    assert_eq!(app.get_pivot(), bounds.center());
+    let min = bounds.min();
+    let max = bounds.max();
+    for x in [min.x, max.x] {
+        for y in [min.y, max.y] {
+            for z in [min.z, max.z] {
+                assert!(fitted.project(Point3D::new(x, y, z)).inside);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn named_camera_fit_is_shared_by_both_backends_and_inherited_captures() -> TestResult {
     use named_camera_fit_ui::NamedCameraFitDemo;
-    use xrack_runtime::{Length, Point2D, scene3d::inspect_scene_view};
+    use xrack_runtime::{
+        Length, Point2D,
+        scene3d::{SceneInputView, inspect_scene_view},
+    };
 
     const SOURCE: &str = "examples/puzzle3d/named_camera_fit.xr";
     let preview = xrack_compiler::prepare_preview(
@@ -1495,6 +2249,93 @@ fn named_camera_fit_is_shared_by_both_backends_and_inherited_captures() -> TestR
     live.set("fit", Value::Bool(false))?;
     let authored = draw(&app, &mut aot, &mut interpreted, "off-axis", false)?;
     assert!((authored.point.x.0 - 219.0).abs() > 20.0 || !authored.inside);
+
+    app.set_fit(true);
+    live.set("fit", Value::Bool(true))?;
+    let original = aot.render(&mut gpu)?.to_vec();
+    assert!(original == interpreted.render(&mut live_gpu)?);
+    let mut selected = Vec::new();
+    for scene in [&mut aot, &mut interpreted] {
+        let (root, _, _) = scene.inspect_frame().ok_or("missing preview")?;
+        let index = root
+            .children
+            .iter()
+            .position(|node| node.element_id() == Some("view"))
+            .ok_or("missing view")?;
+        let view = &root.children[index];
+        let Value::SceneObjects(model) =
+            view.properties.get("model").ok_or("missing scene model")?
+        else {
+            return Err("expected scene model".into());
+        };
+        let row = model.named_row("parallel").ok_or("missing named camera")?;
+        let camera = model
+            .camera("parallel", [438.0, 222.0])
+            .ok_or("missing camera pose")?;
+        let target =
+            xrack_layout::Target::from_node(vec![index], view, false, root.row_key_at(&[index]));
+        let reference = model.node_reference(row);
+        let bounds = model.subtree_bounds("signal", None);
+        selected.push((target.clone(), camera, bounds));
+        scene.set_viewport_camera(target, "parallel".into(), reference);
+    }
+    let looking = aot.render(&mut gpu)?.to_vec();
+    assert!(looking == interpreted.render(&mut live_gpu)?);
+    assert!(looking != original);
+    assert_eq!(app.get_camera_name(), "parallel");
+    assert_eq!(live.get("camera-name")?, Value::String("parallel".into()));
+    assert!(app.get_automatic() && app.get_capture() && app.get_fit());
+    assert_eq!(live.get("automatic")?, Value::Bool(true));
+    assert_eq!(live.get("capture")?, Value::Bool(true));
+    assert_eq!(live.get("fit")?, Value::Bool(true));
+    for (scene, (target, camera, _)) in [&aot, &interpreted].into_iter().zip(&selected) {
+        assert!(scene.has_viewport_camera_override());
+        assert!(!scene.is_viewport_framed());
+        let (root, _, _) = scene.inspect_frame().ok_or("missing camera preview")?;
+        let view = root.at_path(&target.path).ok_or("missing view")?;
+        let input = SceneInputView::for_view(view, [438.0, 222.0]).ok_or("missing input lens")?;
+        assert!(input.camera.is_orthographic() && input.camera.reverse_depth());
+        assert_eq!(input.camera.clip_rows(), camera.clip_rows());
+        assert_eq!(view.text("input-capture"), Some(""));
+        assert_eq!(view.text("scene-color-capture"), Some(""));
+    }
+
+    app.set_parallel_x(1.25);
+    live.set("parallel-x", Value::Float(1.25))?;
+    let moved = aot.render(&mut gpu)?.to_vec();
+    assert!(moved == interpreted.render(&mut live_gpu)?);
+    assert!(moved != looking);
+    for (scene, (target, _, bounds)) in [&mut aot, &mut interpreted].into_iter().zip(selected) {
+        let (root, _, _) = scene.inspect_frame().ok_or("missing moving camera")?;
+        let view = root.at_path(&target.path).ok_or("missing view")?;
+        let input = SceneInputView::for_view(view, [438.0, 222.0]).ok_or("missing moved lens")?;
+        assert!(scene.has_viewport_camera_override());
+        assert!((input.camera.eye_position()[0] - 1.25).abs() < 0.001);
+        scene.set_viewport_camera_fit(target, bounds);
+    }
+    assert!(aot.render(&mut gpu)? == interpreted.render(&mut live_gpu)?);
+    for scene in [&mut aot, &mut interpreted] {
+        assert!(scene.is_viewport_framed());
+        let (root, _, _) = scene.inspect_frame().ok_or("missing framed camera")?;
+        let view = root
+            .children
+            .iter()
+            .find(|node| node.element_id() == Some("view"))
+            .ok_or("missing view")?;
+        assert_eq!(view.text("camera"), Some("parallel"));
+        let (hit, _, _) = inspect_scene_view(
+            view,
+            [438.0, 222.0],
+            Point2D::new(Length(219.0), Length(111.0)),
+            false,
+        );
+        assert!(hit.valid && hit.object_id == "signal", "{hit:?}");
+        assert!(scene.reset_viewport_camera());
+    }
+    assert!(aot.render(&mut gpu)? == original);
+    assert!(interpreted.render(&mut live_gpu)? == original);
+    assert_eq!(app.get_camera_name(), "off-axis");
+    assert_eq!(live.get("camera-name")?, Value::String("off-axis".into()));
     Ok(())
 }
 
@@ -1712,7 +2553,7 @@ fn projected_bounds_clip_to_the_view_and_match_canvas_in_both_backends() -> Test
 #[test]
 fn screen_pixel_panels_share_draw_bounds_depth_and_input_in_both_backends() -> TestResult {
     use item2d_screen_pixels_ui::Item2DScreenPixelsDemo;
-    use xrack_runtime::Point3D;
+    use xrack_runtime::{Length, Point2D, Point3D};
 
     const SOURCE: &str = "examples/puzzle3d/item2d_screen_pixels.xr";
     let preview = xrack_compiler::prepare_preview(
@@ -1843,6 +2684,63 @@ fn screen_pixel_panels_share_draw_bounds_depth_and_input_in_both_backends() -> T
     click(&app, &mut aot, &mut interpreted);
     assert_eq!(app.get_activations(), 3);
     assert_eq!(live.get("activations")?, Value::Int(3));
+
+    app.set_blocked(false);
+    app.set_narrow(false);
+    live.set("blocked", Value::Bool(false))?;
+    live.set("narrow", Value::Bool(false))?;
+    for (capture, anchor, right, bottom) in [
+        (false, Point3D::new(4.5, -2.1, 0.0), 449, 219),
+        (true, Point3D::new(6.2, -2.95, 0.0), 406, 189),
+    ] {
+        app.set_capture(capture);
+        app.set_cropped_feed(capture);
+        app.set_anchor(anchor);
+        live.set("capture", Value::Bool(capture))?;
+        live.set("cropped-feed", Value::Bool(capture))?;
+        live.set("anchor", Value::Point3D(anchor))?;
+
+        app.set_clamp_panel(false);
+        live.set("clamp-panel", Value::Bool(false))?;
+        let [free_left, _, free_right, _] =
+            measure(&mut aot, &mut interpreted, 1.0)?.ok_or("missing clipped panel")?;
+        assert!(
+            free_right - free_left + 1 < 60,
+            "the free panel should be clipped"
+        );
+
+        app.set_clamp_panel(true);
+        live.set("clamp-panel", Value::Bool(true))?;
+        let fitted = measure(&mut aot, &mut interpreted, 1.0)?;
+        size(fitted, 1, 3)?;
+        let [left, top, fitted_right, fitted_bottom] = fitted.ok_or("missing fitted panel")?;
+        assert!(fitted_right.abs_diff(right) <= 2, "{fitted:?}");
+        assert!(fitted_bottom.abs_diff(bottom) <= 2, "{fitted:?}");
+        let center = Point {
+            x: (left + fitted_right) as f32 * 0.5,
+            y: (top + fitted_bottom) as f32 * 0.5,
+        };
+        let pixel = Point2D::new(
+            Length(f64::from(center.x) - 16.0),
+            Length(f64::from(center.y) - 16.0),
+        );
+        let hit = app.invoke_panel_at(pixel);
+        let Some(Value::Hit3D(live_hit)) = live.invoke("panel-at", &[Value::Point2D(pixel)])?
+        else {
+            return Err("expected an interpreted clamped panel hit".into());
+        };
+        assert!(hit.valid && live_hit.valid);
+        assert_eq!(hit.object_id, live_hit.object_id);
+        assert_eq!(hit.position, live_hit.position);
+        assert_eq!(hit.item_position(), live_hit.item_position());
+        assert!((hit.item_position().x.0 - 43.0).abs() <= 2.0, "{hit:?}");
+        assert!((hit.item_position().y.0 - 21.0).abs() <= 2.0, "{hit:?}");
+        aot.click(center);
+        interpreted.click(center);
+        let activations = if capture { 5 } else { 4 };
+        assert_eq!(app.get_activations(), activations);
+        assert_eq!(live.get("activations")?, Value::Int(activations));
+    }
     Ok(())
 }
 
@@ -3530,6 +4428,25 @@ fn controller_rays_route_contacts_to_the_correct_loaded_item2d() -> TestResult {
     assert_eq!(dynamic.get("cancels")?, Value::Int(1));
     assert_eq!(dynamic.get("ups")?, Value::Int(0));
     assert!(!app.get_left_ray().valid && !app.get_left_screen().valid);
+
+    app.set_accepts_controller(true);
+    app.set_contact_pressed(true);
+    dynamic.set("accepts-controller", Value::Bool(true))?;
+    dynamic.set("contact-pressed", Value::Bool(true))?;
+    render(&mut aot, &mut interpreted)?;
+    send(&mut aot, &mut interpreted);
+    render(&mut aot, &mut interpreted)?;
+    assert_eq!(app.get_downs(), 2);
+    assert_eq!(dynamic.get("downs")?, Value::Int(2));
+
+    app.set_accepts_picking(false);
+    dynamic.set("accepts-picking", Value::Bool(false))?;
+    render(&mut aot, &mut interpreted)?;
+    assert_eq!((app.get_cancels(), app.get_ups()), (2, 0));
+    assert_eq!(dynamic.get("cancels")?, Value::Int(2));
+    assert_eq!(dynamic.get("ups")?, Value::Int(0));
+    assert!(!app.get_left_ray().valid && !app.get_left_screen().valid);
+    assert!(!hit("left-ray")?.valid && !hit("left-screen")?.valid);
     assert!(dynamic.take_error().is_none());
     Ok(())
 }
@@ -3537,6 +4454,8 @@ fn controller_rays_route_contacts_to_the_correct_loaded_item2d() -> TestResult {
 #[test]
 fn blended_instances_and_mounted_panels_share_depth_and_pointer_capture() -> TestResult {
     use viewport_ui_depth_ui::ViewportUiDepthDemo;
+    use xrack_renderer_wgpu::preview::PointerContact;
+    use xrack_runtime::{Length, Node, Point2D, PointerButton, PointerEvent, scene3d};
 
     const SOURCE: &str = "examples/puzzle3d/viewport_ui_depth.xr";
     let preview = xrack_compiler::prepare_preview(
@@ -3578,6 +4497,27 @@ fn blended_instances_and_mounted_panels_share_depth_and_pointer_capture() -> Tes
     let left = Point { x: 82.0, y: 80.0 };
     let right = Point { x: 178.0, y: 80.0 };
     let in_front = render(&mut aot, &mut interpreted)?;
+    fn current_view(preview: &PreviewScene) -> TestResult<&Node> {
+        let (root, _, _) = preview.inspect_frame().ok_or("missing instance frame")?;
+        root.children
+            .iter()
+            .find(|node| node.element_id() == Some("view"))
+            .ok_or_else(|| "missing instance viewport".into())
+    }
+    let local = Point2D::new(Length(82.0), Length(80.0));
+    let [anchor_aot, anchor_interpreted] = [&aot, &interpreted].map(|scene| -> TestResult<_> {
+        scene3d::inspect_scene_surface_anchor(current_view(scene)?, [260.0, 160.0], local)
+            .ok_or_else(|| "missing left instance surface".into())
+    });
+    let (anchor_aot, original_point) = anchor_aot?;
+    let (anchor_interpreted, live_point) = anchor_interpreted?;
+    assert_eq!(original_point, live_point);
+    let resolve = |scene: &PreviewScene, anchor| -> TestResult<_> {
+        Ok(
+            scene3d::resolve_scene_surface_anchors(current_view(scene)?, [260.0, 160.0], &[anchor])
+                [0],
+        )
+    };
     assert!(pixel(&in_front, 50, 59)[1] > 150);
     assert!(app.get_left_visible() && app.get_controller_visible());
     assert_eq!(dynamic.get("left-visible")?, Value::Bool(true));
@@ -3631,6 +4571,12 @@ fn blended_instances_and_mounted_panels_share_depth_and_pointer_capture() -> Tes
     app.set_display_front(false);
     dynamic.set("display-front", Value::Bool(false))?;
     let behind = render(&mut aot, &mut interpreted)?;
+    let moved_point = resolve(&aot, &anchor_aot)?.ok_or("lost translated instance")?;
+    assert_eq!(
+        resolve(&interpreted, &anchor_interpreted)?,
+        Some(moved_point)
+    );
+    assert!((original_point.z - moved_point.z - 1.6).abs() < 1e-5);
     assert_eq!(pixel(&behind, 50, 59), [40, 110, 220]);
     assert_eq!(pixel(&behind, 149, 59), pixel(&in_front, 149, 59));
     aot.release_pointer(left, true);
@@ -3658,6 +4604,11 @@ fn blended_instances_and_mounted_panels_share_depth_and_pointer_capture() -> Tes
     app.invoke_reorder();
     dynamic.invoke("reorder", &[])?;
     render(&mut aot, &mut interpreted)?;
+    assert_eq!(resolve(&aot, &anchor_aot)?, Some(original_point));
+    assert_eq!(
+        resolve(&interpreted, &anchor_interpreted)?,
+        Some(original_point)
+    );
     assert_eq!(app.get_left_row(), original_row + 1);
     assert_eq!(dynamic.get("left-row")?, Value::Int(original_row + 1));
     assert_eq!(app.get_left_instance(), 1);
@@ -3671,6 +4622,8 @@ fn blended_instances_and_mounted_panels_share_depth_and_pointer_capture() -> Tes
     app.invoke_replace_placement(1);
     dynamic.invoke("replace-placement", &[Value::Int(1)])?;
     render(&mut aot, &mut interpreted)?;
+    assert!(resolve(&aot, &anchor_aot)?.is_none());
+    assert!(resolve(&interpreted, &anchor_interpreted)?.is_none());
     assert_eq!(app.get_left_instance(), 1);
     assert_eq!(dynamic.get("left-instance")?, Value::Int(1));
     aot.release_pointer(left, true);
@@ -3712,6 +4665,47 @@ fn blended_instances_and_mounted_panels_share_depth_and_pointer_capture() -> Tes
     send_hit(&mut aot, &mut interpreted);
     render(&mut aot, &mut interpreted)?;
     counts(&app, 1, 6)?;
+
+    app.set_display_front(false);
+    dynamic.set("display-front", Value::Bool(false))?;
+    let opaque_card = render(&mut aot, &mut interpreted)?;
+    assert_eq!(pixel(&opaque_card, 50, 59), [40, 110, 220]);
+    assert!(!app.get_left_visible() && !app.get_controller_visible());
+    aot.begin_pointer(left);
+    interpreted.begin_pointer(left);
+    app.set_panel_pickable(false);
+    dynamic.set("panel-pickable", Value::Bool(false))?;
+    let pass_through = render(&mut aot, &mut interpreted)?;
+    assert_eq!(pixel(&pass_through, 50, 59), [40, 110, 220]);
+    assert!(app.get_left_visible() && app.get_controller_visible());
+    assert_eq!(dynamic.get("left-visible")?, Value::Bool(true));
+    assert_eq!(dynamic.get("controller-visible")?, Value::Bool(true));
+    aot.release_pointer(left, true);
+    interpreted.release_pointer(left, true);
+    counts(&app, 1, 6)?;
+
+    let finger = PointerContact {
+        id: 23,
+        primary: true,
+        event: PointerEvent {
+            button: PointerButton::Primary,
+            is_touch: true,
+            ..Default::default()
+        },
+    };
+    for scene in [&mut aot, &mut interpreted] {
+        scene.click(left);
+        scene.press_contact(finger, left, false);
+        scene.finish_contact(finger, left, true, false);
+    }
+    counts(&app, 1, 8)?;
+
+    app.set_panel_pickable(true);
+    dynamic.set("panel-pickable", Value::Bool(true))?;
+    render(&mut aot, &mut interpreted)?;
+    aot.click(left);
+    interpreted.click(left);
+    counts(&app, 2, 8)?;
     assert!(dynamic.take_error().is_none());
     Ok(())
 }
@@ -7157,7 +8151,7 @@ fn spatial_mesh_attachment_requires_a_string_and_a_direct_model_parent() -> Test
 fn model3d_deformation_uses_the_same_pose_for_rendering_and_picking() -> TestResult {
     use model3d_deformation_ui::Model3DDeformation;
     use xrack_renderer_wgpu::RenderDevice;
-    use xrack_runtime::{Point3D, Vector3D, scene3d};
+    use xrack_runtime::{Length, Node, Point2D, Point3D, Vector3D, scene3d};
 
     const SOURCE: &str = "examples/puzzle3d/model3d_deformation.xr";
     let text = std::fs::read_to_string(SOURCE)?;
@@ -7182,14 +8176,15 @@ fn model3d_deformation_uses_the_same_pose_for_rendering_and_picking() -> TestRes
         assert_eq!(png, interpreted.render(&mut preview_gpu)?);
         Ok(png)
     };
-    fn model(scene: &PreviewScene) -> TestResult<&scene3d::SceneModel> {
+    fn viewport(scene: &PreviewScene) -> TestResult<&Node> {
         let (node, _, _) = scene.inspect_frame().ok_or("missing frame")?;
-        let view = node
-            .children
+        node.children
             .iter()
             .find(|node| node.element_id() == Some("view"))
-            .ok_or("missing viewport")?;
-        match view.properties.get("model") {
+            .ok_or_else(|| "missing viewport".into())
+    }
+    fn model(scene: &PreviewScene) -> TestResult<&scene3d::SceneModel> {
+        match viewport(scene)?.properties.get("model") {
             Some(Value::SceneObjects(model)) => Ok(model),
             _ => Err("missing prepared scene".into()),
         }
@@ -7215,6 +8210,18 @@ fn model3d_deformation_uses_the_same_pose_for_rendering_and_picking() -> TestRes
     assert!(ribbon.ends_with("rig/ribbon"), "{ribbon:?}");
     assert_eq!(ribbon_hit(&interpreted, across)?, ribbon);
     assert_eq!(ribbon_hit(&aot, above)?, "");
+    let select_ribbon = |scene: &PreviewScene| -> TestResult<_> {
+        scene3d::inspect_scene_surface_anchor(
+            viewport(scene)?,
+            [420.0, 216.0],
+            Point2D::new(Length(346.8), Length(108.0)),
+        )
+        .ok_or_else(|| "missing authored skinned ribbon surface".into())
+    };
+    let (aot_anchor, aot_point) = select_ribbon(&aot)?;
+    let (live_anchor, live_point) = select_ribbon(&interpreted)?;
+    assert_eq!(aot_point, live_point);
+    assert!((aot_point.x - across.x).abs() < 1e-5);
 
     app.set_layer_time(0.5);
     instance.set("layer-time", Value::Float(0.5))?;
@@ -7239,6 +8246,19 @@ fn model3d_deformation_uses_the_same_pose_for_rendering_and_picking() -> TestRes
     instance.set("rig-angle", Value::Float(90.0))?;
     let bent = render(&mut aot, &mut interpreted)?;
     assert_ne!(bent, overridden);
+    let bent_points = [(&aot, &aot_anchor), (&interpreted, &live_anchor)].map(
+        |(scene, anchor)| -> TestResult<_> {
+            scene3d::resolve_scene_surface_anchors(viewport(scene)?, [420.0, 216.0], &[anchor])[0]
+                .ok_or_else(|| "lost the skinned ribbon anchor".into())
+        },
+    );
+    let [compiled, dynamic] = bent_points;
+    let compiled = compiled?;
+    assert_eq!(compiled, dynamic?);
+    assert!(
+        (compiled.x - above.x).abs() < 1e-5 && (compiled.y - above.y).abs() < 1e-5,
+        "{compiled:?}"
+    );
     for scene in [&aot, &interpreted] {
         assert_eq!(ribbon_hit(scene, across)?, "");
         assert_eq!(ribbon_hit(scene, above)?, ribbon);

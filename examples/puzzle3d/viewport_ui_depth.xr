@@ -3,10 +3,12 @@ struct DisplayMaterial { base-item: DisplayTexture, unlit: bool, alpha-mode: str
 struct Placement { position: point3d }
 
 component MountedControl inherits SceneView3D {
+    in property <bool> accepts-picking: true;
     callback activated();
     card := Item2D {
         position: Point3D.new(-2.1, 0.6, 0);
         width: 90px; height: 60px; units-per-pixel: 0.02;
+        pickable <- root.accepts-picking;
         Rectangle {
             width: 90px; height: 60px; background: #286edc;
             card-button := Button {
@@ -23,9 +25,10 @@ component SceneSpacer inherits SceneView3D {
 
 export component ViewportUiDepthDemo inherits Window {
     title: "XRack · 3D input depth";
-    width: 260px; height: 226px;
+    width: 260px; height: 282px;
     background: #18232d;
     in-out property <bool> display-front: true;
+    in-out property <bool> panel-pickable: true;
     in-out property <bool> insert-spacer: false;
     in-out property <bool> hit-right: false;
     in-out property <bool> hit-pressed: true;
@@ -65,7 +68,10 @@ export component ViewportUiDepthDemo inherits Window {
         }
     }
     panel := Loader3D {
-        MountedControl { activated => { root.panel-clicks += 1; } }
+        MountedControl {
+            accepts-picking <- root.panel-pickable;
+            activated => { root.panel-clicks += 1; }
+        }
     }
     spacer := Loader3D {
         active <- root.insert-spacer;
@@ -112,5 +118,17 @@ export component ViewportUiDepthDemo inherits Window {
         x: 138px; y: 195px; width: 116px; height: 26px;
         text <- root.hit-right ? "Right hit" : "Left hit";
         clicked => { root.hit-right = !root.hit-right; }
+    }
+    panel-input := Button {
+        x: 10px; y: 225px; width: 244px; height: 26px;
+        text <- root.panel-pickable ? "Card intercepts pointer" : "Pointer passes through card";
+        clicked => { root.panel-pickable = !root.panel-pickable; }
+    }
+    input-counts := Text {
+        x: 10px; y: 254px; width: 244px; height: 22px;
+        text <- "Card " + root.panel-clicks + "   ·   Display " + root.display-clicks;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        color: #c6d9ee;
     }
 }

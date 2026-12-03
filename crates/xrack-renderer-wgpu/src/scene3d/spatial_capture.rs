@@ -243,7 +243,10 @@ impl PanelDraws {
         );
         let mut panels: Vec<_> = panels
             .iter()
-            .map(|&panel| (panel, panel.stamp.plane.for_camera(&camera)))
+            .map(|&panel| {
+                let plane = panel.stamp.plane.for_camera(&camera, panel.stamp.extent);
+                (panel, plane)
+            })
             .collect();
         panels
             .sort_by(|(_, a), (_, b)| camera.view_depth(b[0]).total_cmp(&camera.view_depth(a[0])));

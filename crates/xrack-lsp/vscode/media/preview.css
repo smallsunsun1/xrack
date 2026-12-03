@@ -330,6 +330,41 @@ body.vscode-high-contrast .canvas, body.vscode-high-contrast-light .canvas {
     vector-effect: non-scaling-stroke;
 }
 
+#scene-measure-overlay {
+    position: absolute;
+    z-index: 3;
+    pointer-events: none;
+}
+
+#scene-measure-lines, #scene-measure-markers {
+    stroke: var(--vscode-charts-yellow, #ffd46a);
+    stroke-width: 2px;
+    stroke-linecap: round;
+    vector-effect: non-scaling-stroke;
+}
+
+#scene-measure-lines { fill: none; }
+#scene-measure-markers { fill: var(--vscode-editor-background); }
+
+#scene-measure-angle {
+    fill: none;
+    stroke: var(--vscode-charts-green, #80cbc4);
+    stroke-width: 2px;
+    stroke-linecap: round;
+    vector-effect: non-scaling-stroke;
+}
+
+#scene-measure-controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+}
+
+#scene-measure-status {
+    font-variant-numeric: tabular-nums;
+}
+
 #scene-pick-point {
     position: absolute;
     z-index: 3;

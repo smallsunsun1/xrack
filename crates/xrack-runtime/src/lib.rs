@@ -320,8 +320,8 @@ pub use scene3d::render_stats::RenderStats3D;
 pub use scene3d::render_stats::RenderStats3DData;
 pub use scene3d::rotation::{Quaternion3D, RotationTrack3D};
 pub use scene3d::{
-    Hit3D, Instance3D, InstanceTable3D, MeshAsset3D, Point3D, ProjectedPoint3D, TextureData2D,
-    TextureData3D, Vector3D, WalkResult3D,
+    Hit3D, Instance3D, InstanceTable3D, MeshAsset3D, Point3D, ProjectedPoint3D, SurfaceAnchor3D,
+    TextureData2D, TextureData3D, Vector3D, WalkResult3D,
 };
 #[doc(hidden)]
 pub use scene3d::{effect as scene_effect, material_shader};
@@ -1879,6 +1879,7 @@ pub enum Value {
     PhysicsHit3D(PhysicsHit3D),
     PhysicsHit3DList(VecModel<PhysicsHit3D>),
     ProjectedPoint3D(ProjectedPoint3D),
+    SurfaceAnchor3D(SurfaceAnchor3D),
     ViewRay3D(ViewRay3D),
     Bounds2D(Bounds2D),
     RenderStats3D(RenderStats3D),
@@ -2029,6 +2030,7 @@ value_from!(VecModel<PhysicsContact3D>, PhysicsContact3DList);
 value_from!(PhysicsHit3D, PhysicsHit3D);
 value_from!(VecModel<PhysicsHit3D>, PhysicsHit3DList);
 value_from!(ProjectedPoint3D, ProjectedPoint3D);
+value_from!(SurfaceAnchor3D, SurfaceAnchor3D);
 value_from!(ViewRay3D, ViewRay3D);
 value_from!(Bounds2D, Bounds2D);
 value_from!(RenderStats3D, RenderStats3D);
@@ -2524,6 +2526,7 @@ pub fn supports_untyped_dispatch(kind: ItemKind, event: &str) -> bool {
             | "canvas-frame-result"
             | "close-requested"
             | "editing-finished"
+            | "hit-test"
             | "pointer-event"
             | "scroll-event"
     ) && !is_multiline_text_input(kind)

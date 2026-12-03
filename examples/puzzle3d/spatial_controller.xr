@@ -2,11 +2,13 @@ struct CoverMaterial { unlit: bool }
 
 component ControllerSurface inherits SceneView3D {
     in property <bool> accepts-controller: true;
+    in property <bool> accepts-picking: true;
     callback activated();
     callback contact(string);
     panel := Item2D {
         width: 80px; height: 48px; units-per-pixel: 0.025; layers: 2;
         controller-input <- root.accepts-controller;
+        pickable <- root.accepts-picking;
         Rectangle {
             width: 80px; height: 48px; background: #2c86cd;
             contact-pad := TouchArea {
@@ -30,6 +32,7 @@ export component SpatialControllerDemo inherits Window {
     width: 240px; height: 196px; background: #18293c;
     in-out property <bool> loaded: true;
     in-out property <bool> accepts-controller: true;
+    in-out property <bool> accepts-picking: true;
     in-out property <bool> use-right: false;
     in-out property <bool> covered: false;
     in-out property <bool> contact-pressed: true;
@@ -49,6 +52,7 @@ export component SpatialControllerDemo inherits Window {
         active <- root.loaded;
         ControllerSurface {
             accepts-controller <- root.accepts-controller;
+            accepts-picking <- root.accepts-picking;
             activated => { root.presses += 1; }
             contact(kind) => {
                 if kind == "down" { root.downs += 1; }

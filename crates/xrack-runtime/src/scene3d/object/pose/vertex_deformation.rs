@@ -4,7 +4,7 @@ use nalgebra::Vector3;
 
 use super::SceneObject;
 use crate::scene3d::{
-    MeshInfluence, MeshVertex, ModelBlendPose, MorphGeometry,
+    MeshInfluence, MeshVertex, ModelBlendPose, MorphGeometry, Point3D,
     mesh::{morph::MorphPose, skin::SkinPose},
 };
 
@@ -35,6 +35,37 @@ impl SceneObject {
                 }
                 points
             })
+    }
+
+    pub(in crate::scene3d) fn anchored_triangle_position(
+        &self,
+        vertex: usize,
+        positions: [[f32; 3]; 3],
+        [a, b, c]: [f32; 3],
+    ) -> Option<Point3D> {
+        let base: [MeshVertex; 3] = self
+            .mesh
+            .vertices()
+            .get(vertex..vertex.checked_add(3)?)?
+            .try_into()
+            .ok()?;
+        if base.map(|v| v.position) != positions
+            || !self
+                .mesh
+                .triangle_sections()
+                .any(|(range, _)| range.contains(&vertex))
+        {
+            return None;
+        }
+        let [va, vb, vc] = self.vertex_deformation().deform::<false>(vertex, base);
+        let local = Vector3::from(va.position) * a
+            + Vector3::from(vb.position) * b
+            + Vector3::from(vc.position) * c;
+        let world = self.transform.origin + self.transform.linear * local;
+        world
+            .iter()
+            .all(|coordinate| coordinate.is_finite())
+            .then(|| Point3D::new(world.x.into(), world.y.into(), world.z.into()))
     }
 }
 

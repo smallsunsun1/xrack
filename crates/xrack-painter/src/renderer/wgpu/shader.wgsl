@@ -198,12 +198,12 @@ fn shade(vertex: VertexOutput, clip: f32) -> vec4<f32> {
             // below (like the other gradient cases); returning here would skip
             // the clip and antialiasing, so conic fills would ignore scissors.
             let d = conicAngleFraction(vertex, params);
-            let mixed = ditherGradient(mix(params.inner_col,params.outer_col,d), vertex.position.xy);
+            let mixed = ditherGradient(mix(params.inner_col,params.outer_col,d), vertex, params);
             result = premultiplyGradient(mixed, params);
         }
         case SHADER_TYPE_FillImageGradientConic: {
             let d = conicAngleFraction(vertex, params);
-            result = ditherGradient(textureSample(image_texture, image_sampler, lutCoord(d)), vertex.position.xy);
+            result = ditherGradient(textureSample(image_texture, image_sampler, lutCoord(d)), vertex, params);
         }
         case SHADER_TYPE_FilterImageColorMatrix: {
             return renderColorMatrix(vertex, params);
@@ -353,7 +353,7 @@ fn renderGradientTwoPointRadial(vertex: VertexOutput, params: Params) -> vec4<f3
     if (!r.covered) {
         return vec4<f32>(0.0);
     }
-    let color = ditherGradient(mix(params.inner_col, params.outer_col, r.t), vertex.position.xy);
+    let color = ditherGradient(mix(params.inner_col, params.outer_col, r.t), vertex, params);
     return premultiplyGradient(color, params);
 }
 
@@ -366,7 +366,7 @@ fn renderImageGradientTwoPointRadial(vertex: VertexOutput, params: Params) -> ve
     if (!r.covered) {
         return vec4<f32>(0.0);
     }
-    return ditherGradient(color, vertex.position.xy);
+    return ditherGradient(color, vertex, params);
 }
 
 fn sdroundrect(pt: vec2<f32>, ext: vec2<f32>, rad: f32) -> f32 {
@@ -449,16 +449,24 @@ fn strokeMask(vertex: VertexOutput, params: Params) -> f32 {
 fn ditherNoise(p: vec2<f32>) -> f32 {
     return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
 }
-fn ditherGradient(color: vec4<f32>, fragcoord: vec2<f32>) -> vec4<f32> {
+
+fn ditherGradient(color: vec4<f32>, vertex: VertexOutput, params: Params) -> vec4<f32> {
+    var fragcoord = vertex.position.xy;
+    if (u32(params.paint_mat[1].w) & 2u) != 0u {
+        // fpos is top-down on both screen and image targets. Bound the phase so
+        // distant crops do not lose individual pixels to floating-point rounding.
+        let pixel = floor(vertex.fpos) + vec2<f32>(params.paint_mat[0].w, params.paint_mat[2].w);
+        fragcoord = pixel - 256.0 * floor(pixel / 256.0) + vec2<f32>(0.5);
+    }
     let d = (ditherNoise(fragcoord) - 0.5) / 255.0;
     return vec4<f32>(color.rgb + d, color.a);
 }
 
 // Premultiplies a two-stop gradient's mixed color, unless its endpoints arrive
-// premultiplied (see GRADIENT_PREMULTIPLIED_INDEX), and clamps the color channels
+// premultiplied (the low bit of the gradient flags), and clamps the color channels
 // to [0, alpha], which the dither can step outside.
 fn premultiplyGradient(color: vec4<f32>, params: Params) -> vec4<f32> {
-    let premultiplied = params.paint_mat[1].w;
+    let premultiplied = f32(u32(params.paint_mat[1].w) & 1u);
     let rgb = clamp(color.rgb * max(color.a, premultiplied), vec3<f32>(0.0), vec3<f32>(color.a));
     return vec4<f32>(rgb, color.a);
 }
@@ -468,7 +476,7 @@ fn renderGradient(vertex: VertexOutput, params: Params) -> vec4<f32> {
     let pt: vec2<f32> = (params.paint_mat * vec3<f32>(vertex.fpos, 1.0)).xy;
 
     let d: f32 = clamp((sdroundrect(pt, params.extent, params.radius) + params.feather*0.5) / params.feather, 0.0, 1.0);
-    let color: vec4<f32> = ditherGradient(mix(params.inner_col,params.outer_col,d), vertex.position.xy);
+    let color: vec4<f32> = ditherGradient(mix(params.inner_col,params.outer_col,d), vertex, params);
     return premultiplyGradient(color, params);
 }
 
@@ -485,7 +493,7 @@ fn renderImageGradient(vertex: VertexOutput, params: Params) -> vec4<f32> {
     let pt: vec2<f32> = (params.paint_mat * vec3<f32>(vertex.fpos, 1.0)).xy;
 
     let d: f32 = clamp((sdroundrect(pt, params.extent, params.radius) + params.feather*0.5) / params.feather, 0.0, 1.0);
-    return ditherGradient(textureSample(image_texture, image_sampler, lutCoord(d)), vertex.position.xy);
+    return ditherGradient(textureSample(image_texture, image_sampler, lutCoord(d)), vertex, params);
 }
 
 // The sRGB transfer curve (IEC 61966-2-1) on a premultiplied color, run on

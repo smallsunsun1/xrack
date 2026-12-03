@@ -309,10 +309,11 @@ impl UniformArray {
         }
     }
 
-    /// See [`GRADIENT_PREMULTIPLIED_INDEX`](crate::renderer::params::GRADIENT_PREMULTIPLIED_INDEX).
+    /// Preserve the gradient's dither flag when marking premultiplied colors.
     pub fn set_gradient_premultiplied(&mut self, premultiplied: bool) {
         if premultiplied {
-            self.0[crate::renderer::params::GRADIENT_PREMULTIPLIED_INDEX] = 1.0;
+            let flags = &mut self.0[12 + crate::renderer::params::GRADIENT_FLAGS_INDEX];
+            *flags = (*flags as u32 | 1) as f32;
         }
     }
 }

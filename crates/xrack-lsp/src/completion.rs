@@ -1055,7 +1055,12 @@ struct Items<'a> {
 
 impl<'a> Items<'a> {
     fn add(&mut self, label: &str, kind: u32, detail: &str) {
-        if label.starts_with(self.prefix) && self.seen.insert(label.into()) {
+        let matches = if kind == CLASS {
+            class_matches_prefix(label, self.prefix)
+        } else {
+            label.starts_with(self.prefix)
+        };
+        if matches && self.seen.insert(label.into()) {
             let mut item = json!({
                 "label": label, "kind": kind, "detail": detail,
                 "textEdit": { "range": self.range, "newText": label },
@@ -1180,7 +1185,7 @@ impl<'a> Items<'a> {
     fn elements(&mut self, index: &Index<'a>, allow_nonvisual: impl Fn(&str) -> bool) {
         let prefix = self.prefix;
         for kind in catalog::ELEMENTS.split_ascii_whitespace().filter(|kind| {
-            kind.starts_with(prefix)
+            class_matches_prefix(kind, prefix)
                 && is_builtin(kind)
                 && xrack_ir::semantic::control_part_parents(kind).is_empty()
                 && builtins::spatial_physics_parents(kind).is_empty()
@@ -1267,6 +1272,12 @@ impl<'a> Items<'a> {
             self.add(name, CLASS, "import");
         }
     }
+}
+
+fn class_matches_prefix(label: &str, prefix: &str) -> bool {
+    label
+        .get(..prefix.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
 }
 
 #[cfg(test)]
@@ -1667,7 +1678,9 @@ pub(crate) fn complete_with_imports(
         return vec![];
     }
     let prefix = code.iter().find(|t| {
-        (name(t.text) || t.text.starts_with('@')) && t.range.start < cursor && cursor <= t.range.end
+        (name(t.text) || t.text.starts_with('@'))
+            && t.range.start <= cursor
+            && cursor <= t.range.end
     });
     let start = prefix.map_or(cursor, |t| t.range.start);
     let end = prefix.map_or(cursor, |t| t.range.end);

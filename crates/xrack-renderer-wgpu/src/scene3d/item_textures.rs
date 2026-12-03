@@ -1050,7 +1050,9 @@ impl Renderer {
             self.capture_scene_item_textures(root, layout, frame, &mut cache, None, requested);
         self.inline_target = inline;
         self.scene_item_textures = cache;
-        self.canvas_texture_scene = result.as_ref().ok().map(|_| root.snapshot_identity());
+        // A requested capture prepares only the texture subset used by its drawing.
+        self.canvas_texture_scene = (result.is_ok() && requested.is_none())
+            .then(|| (root.snapshot_identity(), frame.scale));
         result
     }
 
@@ -1597,6 +1599,7 @@ impl Renderer {
         &mut self,
         window: &Node,
         sources: &[Node],
+        source_scale: f32,
         render: impl FnOnce(&mut Self) -> Result<T, String>,
     ) -> Result<T, String> {
         if sources.is_empty() {
@@ -1632,7 +1635,7 @@ impl Renderer {
         let layout = self.layout_with_input(&root, viewport, &input);
         let frame = PaintFrame {
             input: &input,
-            scale: self.canvas_frame_scale,
+            scale: source_scale,
             theme: self.palette(window),
             transitions: None,
             indicator_phase: None,

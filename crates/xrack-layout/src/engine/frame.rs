@@ -129,6 +129,45 @@ pub struct PreparedFrame {
 }
 
 impl PreparedFrame {
+    /// Use a named authored lens for drawing and picking in this preview frame.
+    #[doc(hidden)]
+    pub fn apply_preview_camera(&mut self, target: &Target, name: &str, reference: &str) -> bool {
+        use xrack_runtime::{Bounds3D, Value};
+
+        let Some(item) = self.resolve_target(target) else {
+            return false;
+        };
+        let rect = item.layout.bounds;
+        let Some(Value::SceneObjects(model)) = item.node.properties.get("model") else {
+            return false;
+        };
+        if item.node.kind != xrack_runtime::ItemKind::SceneView3D
+            || !item.layout.visible
+            || model.named_row(name) != Some(model.resolve_node(reference))
+            || model
+                .camera(name, [rect.width.into(), rect.height.into()])
+                .is_none()
+        {
+            return false;
+        }
+        let path = item.path.into_owned();
+        let Some(view) = self.preview_view_mut(&path) else {
+            return false;
+        };
+        view.set_instance_layout_property("camera", Value::String(name.into()));
+        view.set_instance_layout_property("camera-fit", Bounds3D::default().into());
+        // Audition the selected lens instead of presenting an application's relay texture.
+        for name in [
+            "input-capture",
+            "scene-color-capture",
+            "scene-depth-capture",
+            "render-overrides",
+        ] {
+            view.set_instance_layout_property(name, Value::String(Default::default()));
+        }
+        true
+    }
+
     /// Change only the camera used to draw and inspect this prepared preview frame.
     #[doc(hidden)]
     pub fn apply_preview_camera_fit(
@@ -144,12 +183,7 @@ impl PreparedFrame {
             return false;
         }
         let path = item.path.into_owned();
-        let Some(view) = path
-            .iter()
-            .try_fold(Rc::make_mut(&mut self.scene), |node, &index| {
-                node.child_at_mut(index)
-            })
-        else {
+        let Some(view) = self.preview_view_mut(&path) else {
             return false;
         };
         view.set_instance_layout_property(
@@ -166,8 +200,15 @@ impl PreparedFrame {
                 navigation.pan.into(),
             );
         }
-        self.uses_base_scene = false;
         true
+    }
+
+    fn preview_view_mut(&mut self, path: &[usize]) -> Option<&mut Node> {
+        self.uses_base_scene = false;
+        path.iter()
+            .try_fold(Rc::make_mut(&mut self.scene), |node, &index| {
+                node.child_at_mut(index)
+            })
     }
 
     pub fn scene(&self) -> &Rc<Node> {

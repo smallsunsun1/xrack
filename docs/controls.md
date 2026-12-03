@@ -994,6 +994,7 @@ drawing.fill-path(#ff0000, false);
 - `Canvas2D.with-blend(command, CanvasBlend::Multiply)` 为单条命令设置混合模式。`set-blend()` 设置后续 `draw()` 的默认模式，由 `save()` 和 `restore()` 一起保存和恢复。混合发生在 Canvas 自己的透明图层。`Copy`、`SourceIn`、`SourceOut`、`DestinationIn` 和 `DestinationAtop` 按图形覆盖区域合成，阴影在自己的绘制区域合成。抗锯齿边缘按覆盖率保留底色。常见纯色绘制直接使用 GPU 混合。复杂画刷使用局部纹理分别保存图形覆盖率和源颜色，并在需要时采样绘制前的目标。`clear-rect()` 把指定区域擦成透明，受当前变换和裁剪影响。矩形的负宽高从给定起点向左或向上延伸，可直接用于反向拖拽。
 - `Canvas2D.clipped-path(command, path, even-odd)` 和 `clip-path(path, even-odd)` 使用画布坐标中的 SVG 路径进行裁剪。多次设置状态裁剪取交集。`Canvas2D.is-point-in-path(path, x, y, even-odd)` 可以测试路径填充区，包括偶奇规则或非零绕数规则形成的孔。`Canvas2D.with-shadow(command, color, blur, x, y)` 设置绘图命令的阴影。阴影根据画刷或图像的源 Alpha 生成。偏移和模糊随绘图变换和设备倍率计算。 模糊阴影先与画布合成，前景再使用更新后的底色。裁剪约束模糊后的阴影范围。
 - `content-width`、`content-height` 设置逻辑内容尺寸，默认跟随组件布局尺寸。虚拟画布通过 `view-x`、`view-y` 移动可见窗口，支持负坐标和超过内容尺寸的原点。视口部分超出内容时，外侧可见 Canvas 背景或下方内容。视口完全移出内容后，窗口和同步视口读回沿用上一次有效绘制，越界期间的绘制请求不触发 `painted()`。在越界时调整视口尺寸，屏幕会缩放保留的位图。`smooth` 默认开启线性采样，设为 `false` 可切换到最近邻采样。`get-image-data()` 按原位图的设备像素读取。使用实时纹理绘制的画面保留上一次有效绘制取到的像素。按内容坐标进行的读回仍读取当前命令。内容与视口等尺寸时，绘制仍从画布原点开始，视口原点参与区域回调。`snapshot-image()` 按 1 倍倍率读视口，`get-image-data()` 读取视口的设备像素，`get-content-image-data()` 读取完整内容。命令列表仍按模型顺序保存。 如果在 `CanvasCommand` 记录里直接引用虚线列表或裁剪路径列表，编辑该列表会更新对应画面和瓦片。`Canvas2D.dashed(...)` 和 `Canvas2D.dashed-lengths(...)` 使用调用时的列表内容。
+- 渲染缓存放不下整张视口位图时，Canvas 会保留上次绘制采样的源纹理版本和当时的文字排版。重放沿用原视口的裁剪范围，并按当前视口的宽高缩放。
 - `view-width`、`view-height` 可以独立设置视口宽高。默认的 `-1px` 让该轴跟随布局，`0px` 表示空视口。比如为一个布局尺寸 `40px × 20px` 的 Canvas 设置 `view-width: 20px` 和 `view-height: 10px`，绘图会裁剪到左上角的 `20px × 10px` 区域。视口快照和导出也使用这个尺寸。显式视口可以伸出组件的布局区域，父元素的裁剪和 Canvas 的圆角裁剪依然生效。
 - 空视口暂停 `painted()` 通知，恢复非空尺寸并完成绘制后重新交付通知。按内容坐标进行的读回仍可以读取当前命令。
 - `Canvas2D.replace-image-data(x, y, pixels)` 将 `TextureData2D.rgba8` 构造的 RGBA 数据写到整数坐标，透明像素也会替换目标像素。该操作沿用画布边界。Rust 宿主可用 `Renderer::read_canvas_pixels` 读取当前可见画布区域，也可用 `Renderer::snapshot_canvas` 指定采样倍率。这两个接口在浏览器沿用 Canvas 的同步读回路径。原生宿主可用 `Snapshot::save_png` 导出。
@@ -1016,6 +1017,7 @@ drawing.fill-path(#ff0000, false);
 - `create-image-data(width, height)` 创建透明 RGBA 像素，宽高可以使用小数并四舍五入。`create-image-data-like(data)` 按已有数据的宽高创建一块新的透明图像。在回调里可用 `create-image-data-from-image(image)` 读取图像首帧，或用 `create-image-data-from-url(source)` 读取该 Canvas 已加载的图像。可用 `TextureData2D.rgba-bytes(data)` 获取可编辑的行优先字节模型，再用 `TextureData2D.rgba8` 生成更新后的快照。编辑模型与图像快照共享紧凑的 RGBA8 存储。首次改动时，如果快照仍引用这块内存，模型会复制字节，保留已有快照的内容。把模型重新交给 `TextureData2D.rgba8` 时，新快照直接共享当前字节。
 - 窗口回调可以用 `get-image-data(x, y, width, height)` 同步读取当前视口的设备像素，包括本次回调刚提交的绘制。原点是视口左上角。设备倍率为 2 时，1 个逻辑像素对应 2 个设备像素。四个参数接受小数。起点先四舍五入，宽高再按起点偏移调整后取整。视口范围外返回透明像素，结果为直通 RGBA。两个正尺寸都取整为 0 时读取整个设备像素视口。
 - 用 `get-content-image-data(x, y, width, height)` 按逻辑坐标和 1 倍倍率读取完整画布，包括可见视口外的内容。`snapshot-image()` 同步读取整个视口的 1 倍倍率图像。
+- 同一次同步读回或同步导出跨越多个瓦片时，所有瓦片都使用第一块采样到的源纹理版本。
 - 可以用 `destination.draw-image(Canvas2D.image-data-at(source.snapshot-image(), 8px, 8px))` 冻结源 Canvas 当时的像素。用 `Canvas2D.image-data` 或 `Canvas2D.image-region` 可缩放或裁剪副本。单次像素读回及像素数据缓冲要求 RGBA8 字节总数能用有符号 32 位整数表示。实际容量取决于宿主可用内存。宽度或高度可超过单张 GPU 纹理的限制，像素读回和 `replace-image-data` 会分块处理。位图绘制也会分块上传超过设备纹理尺寸的源数据。线性采样跨块时会读取相邻像素，混合和阴影按一次绘制计算。超长或超高的图案画刷会按行重排像素，填充、描边和文字仍按原尺寸与重复方式采样，超过单张纹理总容量时，按当前视口和阴影的覆盖范围生成一块画刷纹理，保留原图的重复周期和坐标。如果缩放后可见区域覆盖了大量源像素，画刷会在当前渲染目标的像素中心直接取样。阴影按自己的渲染坐标取样。同步读取使用当前绘制状态。WebGPU 浏览器宿主复用当前设备，在首次读回时创建离屏表面。同步读回可以采样三维视口和同一设备上由宿主提供的纹理。WebGL 2 路径覆盖普通 2D 绘制。缺少所需渲染上下文或区域无效时，结果为 `valid == false`。支持 GPU 异步读回的宿主也可使用 `request-image-data`。
 - `request-image-data(tag, x, y, width, height)` 按画布内容坐标读取直通 alpha 的 RGBA 数据，包括当前视口之外的区域。GPU 读回映射在后续帧完成，结果通过 `image-data-ready(tag, pixels, error)` 返回。大图每个请求同时保留一个瓦片的 GPU 读回缓冲，完成后再提交下一块。各瓦片共享首次执行时确定的源纹理版本、布局方向、字体缩放和系统粗体设置。用 `TextureData2D.pixel(pixels, x, y)` 取单点颜色，或用 `TextureData2D.rgba-bytes(pixels)` 复制为可编辑的字节模型。`replace-image-region(x, y, pixels, source-x, source-y, width, height)` 只写指定源矩形，写入位置为 `(x + source-x, y + source-y)`。
 - 读回、保存和导出在提交请求时保存 Canvas 自己的命令列表、内容尺寸和背景。异步文件保存的相对路径按提交时的 `resource-directory` 解析。同一回调里的后续绘制会出现在随后提交的请求中。用 `snapshot-sources <- [source.snapshot-source]` 把另一个提供 `output-texture` 的 Canvas 一起冻结。引用有多层时，把需要冻结的各级源都列出来。其余实时纹理在请求执行时从窗口采样。屏幕上的绘制仍随实时源更新。
@@ -1546,8 +1548,10 @@ Rust 应用可用 `xrack_scene_import::load_mesh_file(path, options)` 加载本�
 - `Item2D` 接受常规 2D 控件，需指定正的 `width` 和 `height`。局部原点是左上角，`units-per-pixel` 默认 0.01。绘制继承父节点的变换，视口中的 3D 深度控制遮挡，鼠标位置映射回控件自己的像素坐标。
 - `Item2D.billboard-mode: string` 默认是 `"none"`，使用组件声明的 3D 朝向。`"screen-aligned"` 使面板平行于当前相机的成像平面，并跟随相机的滚转。`"upright"` 只绕场景的 Y 轴转动，让面板保持竖直。两种模式都沿用挂点位置和横纵缩放的大小。主视口和具名捕获各自按其相机确定朝向，反射探针的六个面共用朝向探针的平面。
 - `billboard-mode: "screen-pixels"` 让面板面向相机，并按 `width` 和 `height` 保持逻辑像素大小。挂点跟随父节点，尺寸独立于相机距离和父节点缩放。面板仍参与 3D 深度遮挡，内部控件使用原来的局部像素接收输入。绑定到视口的交互捕获沿用视口逻辑尺寸，即使捕获纹理采用较低的分辨率。反射探针六面共用按 `units-per-pixel` 构建的世界平面。 [固定大小面板示例](../examples/puzzle3d/item2d_screen_pixels.xr)
+- `billboard-mode: "screen-pixels-clamped"` 可用于 3D 标注和交互标签。挂点在相机画面内时，将面板向图像内侧移动到足以容纳面板的位置，仍沿用原来的逻辑像素大小和深度测试。主视口和具名捕获分别按自己的有效图像范围计算，点击与 `hit-item` 使用同一位置。超出图像大小的轴和离开画面的挂点沿用普通裁剪。额外设置的 scissor 仍会裁剪面板。在固定大小面板示例中点击 **Edge**，可切换 **Clamped / Free** 比较两种模式。 [固定大小面板示例](../examples/puzzle3d/item2d_screen_pixels.xr)
 - `Item2D.panel-origin: point2d` 指定落在 3D 挂点上的面板局部像素，默认是 `Point2D.new(0px, 0px)`。例如在 80 × 38 像素的面板上设置 `Point2D.new(40px, 19px)`，会围绕中心转动，面板内控件的坐标仍从左上角算起。鼠标与 3D 场景树的点选都使用绘制平面。 [相机朝向面板示例](../examples/puzzle3d/item2d_billboards.xr)
 - 在 `Item2D` 上设置 `controller-input: true`，并在视口上开启 `texture-input`，即可用 `hit-item` 或 `ray-hit-item` 获取面板的局部像素和来源标识。将 `item-source` 和 `item-position` 传给同一视口的 `set-touchpoint`。各挂点拥有独立的来源标识，`@xrack-panel/` 前缀由运行时保留。关闭控制器输入、隐藏面板或卸载挂点会取消进行中的触点。 [世界射线控制器示例](../examples/puzzle3d/spatial_controller.xr)
+- `Item2D.pickable: bool` 默认 `true`。设为 `false` 时，鼠标、触摸、控制器射线和 VS Code 视口点选可以穿过面板，选择后方可用的控件或模型。切换时会取消面板上的现有指针与控制器触点。面板仍参与绘制和 3D 深度测试，内部控件仍可通过键盘和无障碍访问。VS Code 场景树可以直接选择该节点。 [交互深度与穿透示例](../examples/puzzle3d/viewport_ui_depth.xr)
 - `Loader3D` 加载以 `SceneView3D` 为根的组件时，`scene-model` 会带上其中的 `Item2D`。可以直接交给视口，也可以挂在 `Node3D` 或 `Model3D` 下。同一个加载实例挂到多个位置时，每处独立计算变换、深度和捕获范围，控件状态和回调归属同一个源组件。 [挂接面板示例](../examples/puzzle3d/mounted_spatial_items.xr)
 
 `Model3D` 的直属 `Node3D`、`Model3D`、`Item2D`、`Camera3D`、`Light3D`、`ReflectionProbe3D`、`FogVolume3D` 和 `ParticleSystem3D` 可以设置 `parent-node: string`。用 glTF 节点唯一名称、路径或 `"#源索引"` 指定挂点。子节点的变换在挂点坐标系中计算，随基础片段、交叉混合、动画层和姿态覆盖更新。绘制、投影与拾取使用同一份更新后的变换。默认空字符串使用模型自身的坐标系。非空选择器无法解析时，挂载分支暂停显示和命中。VS Code 可补全父模型引用的资产节点。 [声明式动画挂点示例](../examples/puzzle3d/model3d_attachments.xr)
@@ -1840,6 +1844,8 @@ GPU 时间异步补入同一快照，使用 `gpu-supported`、`gpu-valid`、`gpu
 
 `Vector3D.dot(a, b) -> float` 计算点积，`Vector3D.cross(a, b) -> vector3d` 计算叉积。用 `Vector3D.normalized(v)` 获取单位方向。零向量或包含非有限分量的向量归一化后返回零向量。
 
+`Vector3D.angle-between(left, right) -> float` 计算两个方向之间的空间夹角，单位是度，范围为 0 到 180。零向量或包含非有限分量的向量返回 `-1`。
+
 ### PlaneDrag3D
 
 从 `crates/xrack/ui/drag3d.xr` 导入 `PlaneDrag3D`。将它覆盖在与 `SceneView3D` 相同的位置和尺寸上，让 `ray-at(point: point2d) -> viewray3d` 调用 `view.input-ray(point)`。需要先确认拖拽对象时，可在回调中按拾取结果返回有效射线或默认的无效射线。
@@ -1924,6 +1930,31 @@ GPU 时间异步补入同一快照，使用 `gpu-supported`、`gpu-valid`、`gpu
 把视口的 `selected-nodes` 绑定到 `preview-selection`，即可同时高亮多个节点。渲染器按当前场景快照解析引用，无名节点也可以高亮。已删除或存在歧义的引用会被忽略。
 
 `operation` 默认为 `Replace`。另外可选 `Add`、`Toggle` 和 `Subtract`，分别追加、反选和减选。操作在按下时确定。默认支持 Shift 追加、Ctrl 或 Command 反选、Alt 或 Option 减选。按键优先级依次为减选、反选、追加。关闭 `use-modifiers` 时，应用只使用显式指定的 `operation`。 [3D 选择示例](../examples/puzzle3d/scene_selection.xr)
+
+#### SceneMeasure3D
+
+从 `measure3d.xr` 导入 `SceneMeasure3D`，将它放在视口上方，和视口使用相同的位置与尺寸。把 `hit-at(point: point2d) -> hit3d` 连到视口的 `hit`，并将测量组件输出的 `scene-model` 与应用模型合并。测量按世界坐标记下真实表面命中点，两点间取三维直线距离。后续点选会延长路径并累加各段距离。路径、端点和固定像素标签参与场景绘制和遮挡，拾取可以穿过它们到达模型表面。 [测量示例](../examples/puzzle3d/measure_scene.xr)
+
+```xr
+import { SceneMeasure3D } from "measure3d.xr";
+
+view := SceneView3D {
+    width: 480px; height: 260px;
+    model <- Scene3D.combine(root.world, ruler.scene-model);
+}
+ruler := SceneMeasure3D {
+    width: 480px; height: 260px;
+    unit: "m";
+    hit-at(point) => { view.hit(point) }
+}
+```
+
+- `point-count: int`、`first-point: point3d`、`last-point: point3d`、`segment-length: float` 和 `total-distance: float` 为只读输出。没有测量点时，位置和距离回到默认值。
+- `last-angle: float` 取最近三个点在中间点形成的空间夹角，单位是度。有效范围是 0 到 180，点数少于三个或方向无效时返回 `-1`。开启 `show-label` 时，角度标签随中间点显示。
+- `add-point(position: point3d) -> bool` 接收程序提供的世界坐标。`measure-at(point: point2d) -> bool` 以视口像素查询表面。无命中、连续重复点和达到 `minimum-segment` 以下的短段会被忽略。`undo()` 撤销最后一个点，`clear()` 清空路径，实际变化后发出 `changed(point-count: int, total-distance: float)`。
+- `active: false` 暂停接收视口测量输入，已有路径仍保留。用 `marker-size`、`line-width`、`measurement-color`、`show-label` 和 `unit` 调整外观。`unit` 只设置标签后缀。一个视口合并多个测量工具时，用不同的 `id-prefix` 区分场景树分组。
+
+运行 `bazel run //examples/puzzle3d:play_measure_scene`，或在 VS Code 打开同名 `.xr` 预览。Bazel 工程可把 `//crates/xrack:ui/measure3d.xr` 加入 UI 库的 `sources`。Python wheel 在 `xrack/ui/measure3d.xr` 提供组件源码。
 
 `view.point-visible(world: point3d, bias: float) -> bool` 可用于控制 2D 标注的显示。查询使用主视口当前的相机、裁剪矩形、剖切面、图层和 `render-models`。视口外、被裁剪或被不透明几何挡住的点返回 `false`。设为 `pickable: false` 的墙面仍会遮挡，透明混合和透射材质按可透视处理。以世界单位传入非负的 `bias`，可忽略贴近标记的少量深度差。查询使用场景几何的 CPU 相交测试，GPU 自定义着色、面板和后处理的像素结果有独立的绘制规则。 [标注示例](../examples/puzzle3d/scene_point_visibility.xr)
 
@@ -2565,6 +2596,22 @@ orbit := OrbitCameraController {
 
 `OrbitCameraController` 的主键与单指拖动围绕 `pivot` 旋转，滚轮和双指捏合缩放。中键、右键、Ctrl/Command 加主键拖动及双指中心移动用于平移。可绑定最小和最大距离、旋转灵敏度、方向反转、缩放速度与自动裁剪。
 
+`orthographic: bool` 默认为 `false`。切换为 `true` 会改用正交镜头，保持相机姿态和经过枢轴的平面在画面上的比例。正交取景的垂直范围为两倍实际绕视距离乘以半个垂直视场角的正切。
+
+`zoom-to-cursor: true` 让滚轮以光标在枢轴平面上的位置为缩放中心，让捏合以双指中心为缩放中心。默认以枢轴为缩放中心。应用也可以用 `zoom-at(point: point2d, factor: float)` 从视口局部像素位置定点缩放。倍率小于 1 时放大，大于 1 时缩小，距离仍受 `min-distance` 和 `max-distance` 限制。
+
+`OrbitCameraController.align-view(orientation: quaternion3d)` 可以立即对齐到一个相机朝向，同时保留当前 `pivot` 和 `distance`。对齐后，`yaw` 和 `pitch` 清零，后续拖动相对于新的朝向继续绕视。
+
+`animate-view(orientation, seconds)` 以最短旋转路径平滑对齐。用 `fly-to(pivot, orientation, distance, seconds)` 可以同时过渡到新的枢轴、朝向和距离。`frame-bounds(bounds, margin, seconds)` 按控件已布局的宽高比和当前镜头计算目标距离，使包围盒进入画面。构图保留当前朝向，目标距离沿用控制器已有的限制。
+
+`transitioning` 表示正在过渡。重新设定目标会从当前相机姿态开始。按下绕视区域、缩放或捏合时，手动输入接管当前状态。应用也可以调用 `cancel-transition()`。默认由帧时钟推进，关闭 `auto-view-clock` 后可用 `advance-view(seconds)` 驱动确定性的过渡。
+
+### ViewCube3D
+
+从 `camera3d.xr` 导入 `ViewCube3D`，将它放在视口上方并把 `orientation` 绑定到当前相机朝向。点击立方体的面、边或角时，`view-requested(orientation, direction)` 返回轴向、斜向或等轴视角。方向从枢轴指向相机。正顶视和正底视会使用固定的向上方向。
+
+将 `view-requested` 连接到 `orbit.animate-view(orientation, 0.28)` 可平滑切换绕视相机，`orbit.align-view(orientation)` 提供立即切换。也可以从应用按钮或快捷键调用 `choose-direction(direction)`。立方体按实际几何拾取，空白处的指针事件可以到达下层视口。 [视角立方体示例](../examples/puzzle3d/view_cube.xr)
+
 `FlyCameraController` 点击后接收键盘。用 WASD 或方向键前后移动和横移，R/F 或 PageUp/PageDown 控制升降，Shift 加速，主键拖动调整朝向。移动按帧间隔计算，静止时不请求持续绘制。松开按键或失焦即停止。两个控制器均可用 `active: false` 停用输入，当前相机姿态仍可读取。
 
 模块源码随 `xrack` crate 提供，也可用 `xrackc crates/xrack/ui/camera3d.xr --emit package --output dist/camera3d` 生成模块目录。仓库里的 Bazel 源文件标签是 `//crates/xrack:ui/camera3d.xr`。在 VS Code 打开示例即可预览，原生窗口用 `bazel run //examples/puzzle3d:play_camera_controls`。 [模块源码](../crates/xrack/ui/camera3d.xr) · [双视口示例](../examples/puzzle3d/camera_controls.xr)
@@ -2638,6 +2685,22 @@ VS Code 可补全同一记录列表里的目标 ID，并跳到声明。选择 `L
 `Scene3D.combine(shared, local)` 接收两个 `scenemodel3d`，按共享场景在前、局部场景在后的顺序组合。把结果绑定到 `SceneView3D.model`，也可以将它传给世界射线、碰撞和坐标转换查询。各输入的父子关系和资产挂点沿用准备时的结果。名称查询按输入顺序选取同名条目，行索引在局部场景中加上前面输入的行数，包含隐藏行、相机行和 LOD 声明行。可以嵌套组合，空场景可直接省略。
 
 同一对场景快照的组合结果会复用，已有网格、姿态和 LOD 选择继续由输入场景提供。组合后的绘制与碰撞沿用运行时实例上限。两块视口可共享地标，并分别显示自己的局部模型。运行 `bazel run //examples/puzzle3d:play_content_layers -- --combine`，或在预览中选择 `CombinedSceneDemo`。 [场景组合示例](../examples/puzzle3d/content_layers.xr)
+
+#### SurfaceAnchor3D
+
+`view.surface-anchor(point: point2d) -> surfaceanchor3d` 在输入镜头下捕获一个三角面锚点。`.valid` 表示这次拾取是否得到可跟随的表面，`.position` 是世界坐标。锚点保留三角面和实例身份，可存入 `.xr` 属性或记录。捕获要求稳定的源行身份，例如已挂载的声明式节点，或通过 `Model.set` 更新的场景记录。 [表面锚点示例](../examples/puzzle3d/surface_anchor.xr)
+
+用 `view.resolve-surface-anchor(anchor)` 在当前视口的输入场景中重新定位。已有准备好的场景模型时，可以用 `Scene3D.resolve-surface-anchor(model, anchor)` 读取主几何的位置，并把结果绑定到 3D 标签、模型变换或其他属性。解析结果仍是 `surfaceanchor3d`。目标隐藏、卸载或三角面无法匹配时，`.valid` 为假，`.position` 回到原点，锚点身份仍保留。同一身份的目标恢复后，锚点可以继续解析。默认值表示空锚点。
+
+```xr
+in-out property <surfaceanchor3d> pin;
+out property <surfaceanchor3d> tracked <- Scene3D.resolve-surface-anchor(root.world, root.pin);
+
+// In a pointer callback on the view's overlay.
+root.pin = view.surface-anchor(point);
+```
+
+运行 `bazel run //examples/puzzle3d:play_surface_anchor`。点选蓝色方块后，可以重排实例表、移动方块或隐藏后重新显示。示例用模型查询放置标记，并用视口查询读取同一个锚点。
 
 #### 稳定节点引用和场景子树
 

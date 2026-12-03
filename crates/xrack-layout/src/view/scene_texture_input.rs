@@ -356,6 +356,7 @@ impl Capture {
         let Some(surface) = &self.surface else {
             return view.boolean("__xr-spatial-ui", false)
                 && source.kind == ItemKind::Item2D
+                && source.boolean("pickable", true)
                 && source.text("__xr-spatial-name") == Some(&self.name)
                 && crate::spatial_item_active(scene, layout, self.source_path());
         };

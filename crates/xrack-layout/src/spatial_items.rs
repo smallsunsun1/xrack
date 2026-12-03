@@ -22,19 +22,24 @@ pub struct SpatialItem<'a> {
 impl SpatialItem<'_> {
     #[doc(hidden)]
     pub fn bounds(&self, camera: &SceneCamera) -> ScenePanelBounds {
+        let size = [self.layout.bounds.width, self.layout.bounds.height];
         ScenePanelBounds {
-            plane: self.plane.for_camera(camera),
-            size: [self.layout.bounds.width, self.layout.bounds.height],
+            plane: self.plane.for_camera(camera, size),
+            size,
             section_rank: self.plane.section_rank(),
         }
     }
 
     pub(crate) fn controller_row(&self, model: &SceneModel) -> Option<i64> {
-        if self.layout.enabled && self.node.boolean("controller-input", false) {
+        if self.layout.enabled && self.node.boolean("controller-input", false) && self.pickable() {
             model.named_row(self.name)
         } else {
             None
         }
+    }
+
+    fn pickable(&self) -> bool {
+        self.node.boolean("pickable", true)
     }
 
     fn controller_source(&self, model: &SceneModel) -> Option<ScenePanelSource> {
@@ -167,7 +172,8 @@ pub(crate) fn pick_viewport_ui<'a>(
     let Some(Value::SceneObjects(model)) = view.properties.get("model") else {
         return None;
     };
-    let panels = input_panels(view, layout, input);
+    let mut panels = input_panels(view, layout, input);
+    panels.retain(SpatialItem::pickable);
     let textures = view.boolean("texture-input", false);
     if !textures && panels.is_empty() {
         return None;
@@ -205,6 +211,7 @@ pub(crate) fn viewport_panel_bounds(view: &Node, layout: &LayoutNode) -> Vec<Sce
     let panel_camera = input.panel_camera();
     input_panels(view, layout, &input)
         .iter()
+        .filter(|panel| panel.pickable())
         .map(|panel| SceneQueryPanel {
             bounds: panel.bounds(&panel_camera),
             source: panel.controller_source(model),

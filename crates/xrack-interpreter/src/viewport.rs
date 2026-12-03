@@ -253,6 +253,10 @@ impl Instance {
             ) => view.unproject(*point, *depth, *fallback).into(),
             ("pick", [Value::Point2D(point)]) => view.pick(*point).into(),
             ("hit", [Value::Point2D(point)]) => view.hit(*point).into(),
+            ("surface-anchor", [Value::Point2D(point)]) => view.surface_anchor(*point).into(),
+            ("resolve-surface-anchor", [Value::SurfaceAnchor3D(anchor)]) => {
+                view.resolve_surface_anchor(anchor.clone()).into()
+            }
             ("pick-node", [Value::Point2D(point)]) => view.pick_node(*point).into(),
             ("hit-all", [Value::Point2D(point)]) => Value::Hit3DList(view.hit_all(*point)),
             ("hit-row", [Value::Point2D(point), Value::Int(row)]) => {

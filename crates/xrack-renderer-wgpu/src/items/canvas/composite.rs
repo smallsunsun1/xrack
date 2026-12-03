@@ -490,7 +490,7 @@ impl Renderer {
             // that clip to the final image quad would lose shared-edge
             // coverage. A blurred shadow still needs its unclipped input.
             let result = viewport_clip.and_then(|()| {
-                self.with_canvas_text_offset([area.x, area.y], |renderer| {
+                self.with_canvas_pixel_offset([area.x, area.y], |renderer| {
                     if blurred || unmasked_source {
                         draw(renderer)
                     } else {

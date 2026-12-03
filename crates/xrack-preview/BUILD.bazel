@@ -19,6 +19,7 @@ rust_binary(
         "src/dialog.rs",
         "src/main.rs",
         "src/scene_edit.rs",
+        "src/scene_measure.rs",
         "src/windows.rs",
     ],
     crate_features = select({

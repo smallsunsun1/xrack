@@ -1,0 +1,115 @@
+struct Placement { position: point3d, color: color }
+struct MarkerInk { unlit: bool }
+
+component SurfaceBoxes inherits SceneView3D {
+    in property <[Placement]> placements;
+    in property <bool> shown;
+    boxes := Model3D {
+        mesh: "primitive:box"; visible <- root.shown;
+        instance-table <- Scene3D.instance-table(root.placements);
+    }
+}
+
+export component SurfaceAnchorDemo inherits Window {
+    title: "XRack · Surface anchor";
+    width: 480px; height: 324px; background: #152434;
+    in-out property <surfaceanchor3d> anchor;
+    in-out property <bool> shown: true;
+    out property <surfaceanchor3d> tracked <- Scene3D.resolve-surface-anchor(root.world, root.anchor);
+    out property <surfaceanchor3d> viewport-tracked <- view.resolve-surface-anchor(root.anchor);
+
+    private property <bool> reordered: false;
+    private property <bool> moved: false;
+    private property <point2d> press-at;
+    private property <[Placement]> placements: [
+        Placement { position: Point3D.new(-1.5, 0, 0), color: #79abdf },
+        Placement { position: Point3D.new(1.5, 0, 0), color: #6ec3b1 },
+    ];
+    private property <scenemodel3d> world <- sources.scene-model;
+
+    sources := Loader3D {
+        SurfaceBoxes {
+            placements <- root.placements;
+            shown <- root.shown;
+        }
+    }
+
+    callback capture(point: point2d) -> bool => {
+        let sample = view.surface-anchor(point);
+        if sample.valid { root.anchor = sample; }
+        sample.valid
+    }
+    callback reorder() => {
+        Model.move(root.placements, 0, 1);
+        root.reordered = !root.reordered;
+    }
+    callback move-blue() => {
+        root.moved = !root.moved;
+        Model.set(root.placements, root.reordered ? 1 : 0, Placement {
+            position: root.moved ? Point3D.new(-0.65, 0.65, 0.4) : Point3D.new(-1.5, 0, 0),
+            color: #79abdf,
+        });
+    }
+
+    view := SceneView3D {
+        x: 16px; y: 16px; width: 448px; height: 224px;
+        model <- root.world;
+        camera: "eye"; scene-background: #203448; scene-tone-map: none;
+        light-elevation: 55; light-yaw: -36; ambient-intensity: 0.85;
+        eye := Camera3D { position: Point3D.new(0, 0, 6); orthographic-height: 4; }
+        attached := Node3D {
+            position <- root.tracked.position;
+            visible <- root.tracked.valid;
+            pin := Model3D {
+                mesh: "primitive:sphere"; scale: Vector3D.new(0.14, 0.14, 0.14);
+                color: #ffbd62; material: MarkerInk { unlit: true };
+                casts-shadow: false; pickable: false;
+            }
+            badge := Item2D {
+                width: 110px; height: 28px; panel-origin: Point2D.new(55px, 52px);
+                billboard-mode: "screen-pixels-clamped"; pickable: false;
+                Rectangle {
+                    width: 100%; height: 100%; border-radius: 6px;
+                    background: #17273b; border-width: 1px; border-color: #ffbd62;
+                    Text {
+                        width: 100%; height: 100%; color: #fff; text: "Surface anchor";
+                        horizontal-alignment: center; vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+    pick := TouchArea {
+        x: 16px; y: 16px; width: 448px; height: 224px;
+        accepted-buttons: [primary]; cursor-shape: crosshair;
+        pointer-event(event) => {
+            let point = Point2D.new(event.x, event.y);
+            if event.kind == PointerEventKind.down {
+                root.press-at = point;
+            } else if event.kind == PointerEventKind.up && event.inside
+                && Math.hypot((point.x - root.press-at.x) / 1px, (point.y - root.press-at.y) / 1px) <= 5 {
+                root.capture(point);
+            }
+        }
+    }
+    status := Text {
+        x: 16px; y: 246px; width: 448px; height: 26px; color: #d3e2f2;
+        text <- root.tracked.valid ? Strings.format("World position ({}, {}, {})",
+            I18n.format-number(root.tracked.position.x, 2), I18n.format-number(root.tracked.position.y, 2),
+            I18n.format-number(root.tracked.position.z, 2))
+            : root.anchor.valid ? "Surface temporarily unavailable" : "Click a box to attach a marker";
+    }
+    reorder-button := Button {
+        x: 16px; y: 280px; width: 132px; height: 32px; text: "Reorder";
+        clicked => { root.reorder(); }
+    }
+    move-button := Button {
+        x: 160px; y: 280px; width: 132px; height: 32px; text: "Move blue";
+        clicked => { root.move-blue(); }
+    }
+    visibility-button := Button {
+        x: 304px; y: 280px; width: 160px; height: 32px;
+        text <- root.shown ? "Hide boxes" : "Show boxes";
+        clicked => { root.shown = !root.shown; }
+    }
+}

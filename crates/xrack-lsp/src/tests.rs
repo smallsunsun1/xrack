@@ -379,6 +379,135 @@ fn complete_in(marker: &str, workspace: Option<&completion::Workspace<'_>>) -> V
 }
 
 #[test]
+fn completion_replaces_declaration_and_named_instance_tokens() {
+    for (marker, label, start, end) in [
+        ("export comp|", "component", 7, 11),
+        (
+            "export |component Demo inherits Window {}",
+            "component",
+            7,
+            16,
+        ),
+        (
+            "component BranchEditor inherits HorizontalLayout {\n    input := lin| { accessible-name <- \"分支名称\"; horizontal-stretch <- 1; }\n}",
+            "LineEdit",
+            13,
+            16,
+        ),
+        (
+            "component BranchEditor inherits HorizontalLayout {\n    input := |LineEdit { accessible-name <- \"分支名称\"; horizontal-stretch <- 1; }\n}",
+            "LineEdit",
+            13,
+            21,
+        ),
+    ] {
+        let items = complete_at(marker);
+        let item = items
+            .iter()
+            .find(|item| item["label"] == label)
+            .unwrap_or_else(|| panic!("missing {label} in {marker:?}: {items:?}"));
+        let line = marker[..marker.find('|').unwrap()].matches('\n').count();
+        assert_eq!(
+            item["textEdit"],
+            json!({
+                "newText": label,
+                "range": {
+                    "start": {"line":line,"character":start},
+                    "end": {"line":line,"character":end}
+                }
+            }),
+            "{marker:?}"
+        );
+    }
+}
+
+#[test]
+fn completion_triggers_on_space_in_declaration_headers_over_stdio() {
+    let uri = "untitled:completion.xr";
+    let mut requests = vec![json!({"jsonrpc":"2.0","id":1,"method":"initialize"})];
+    for (i, marker) in [
+        "export |",
+        "component BranchEditor inherits HorizontalLayout { input := | }",
+        "component BranchEditor inherits HorizontalLayout { input := |LineEdit {} }",
+        "component Demo inherits Window { title: | }",
+        "component Demo inherits Window { input :=\n    | }",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = i + 2;
+        let (before, after) = marker.split_once('|').unwrap();
+        let text = format!("{before}{after}");
+        let (line, character) = analysis::Source::new(&text).coordinates(before.len());
+        if i == 0 {
+            requests.push(
+                json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{
+                    "textDocument":{"uri":uri,"version":id,"text":text}
+                }}),
+            );
+        } else {
+            requests.push(
+                json!({"jsonrpc":"2.0","method":"textDocument/didChange","params":{
+                    "textDocument":{"uri":uri,"version":id},"contentChanges":[{"text":text}]
+                }}),
+            );
+        }
+        requests.push(
+            json!({"jsonrpc":"2.0","id":id,"method":"textDocument/completion","params":{
+                "textDocument":{"uri":uri},"position":{"line":line,"character":character},
+                "context":{"triggerKind":2,"triggerCharacter":" "}
+            }}),
+        );
+    }
+    let messages = exchange(requests);
+    let result = |id| &messages.iter().find(|message| message["id"] == id).unwrap()["result"];
+    for (id, label) in [(2, "component"), (3, "LineEdit"), (4, "LineEdit")] {
+        assert!(
+            result(id)
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["label"] == label),
+            "missing {label} in {}",
+            result(id)
+        );
+    }
+    assert_eq!(result(5), &json!([]));
+    assert_eq!(result(6), &json!([]));
+    assert!(
+        result(1)["capabilities"]["completionProvider"]["triggerCharacters"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(" "))
+    );
+}
+
+#[test]
+fn completion_after_assignment_refreshes_auto_imports_as_typing_continues() {
+    let uri = fixture_uri("demo.xr");
+    let prefix = "component BranchEditor inherits HorizontalLayout { input := ";
+    let documents = BTreeMap::from([(
+        uri.clone(),
+        Document {
+            version: 1,
+            text: format!("{prefix}}}").into(),
+            analysis: Default::default(),
+        },
+    )]);
+    let params = json!({"textDocument":{"uri":uri}, "position":{"line":0,"character":prefix.len()},
+        "context":{"triggerKind":2,"triggerCharacter":" "}});
+    let response = local_completion(&documents, &params, false, false).unwrap();
+    assert_eq!(response["isIncomplete"], true);
+    assert!(
+        response["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["label"] == "LineEdit")
+    );
+}
+
+#[test]
 fn completion_suggests_inherits_after_the_component_name() {
     for marker in [
         "component Demo |",
@@ -2004,6 +2133,112 @@ fn animation_player_module_completes_clip_properties_and_controls() {
 }
 
 #[test]
+fn surface_anchor_editor_completes_the_type_queries_and_fields() {
+    for (source, expected) in [
+        (
+            "component App inherits Window { property <surfacean|> anchor; }",
+            "surfaceanchor3d",
+        ),
+        (
+            "component App inherits SceneView3D { out property <surfaceanchor3d> anchor <- self.surface-an|; }",
+            "surface-anchor",
+        ),
+        (
+            "component App inherits Window { in property <surfaceanchor3d> anchor; out property <point3d> tracked <- anchor.posi|; }",
+            "position",
+        ),
+        (
+            "component App inherits Window { out property <surfaceanchor3d> anchor <- Scene3D.resolve-surface-an|; }",
+            "resolve-surface-anchor",
+        ),
+    ] {
+        let items = complete_at(source);
+        assert!(
+            items.iter().any(|item| item["label"] == expected),
+            "{items:?}"
+        );
+    }
+    let source = r#"
+        export component App inherits Window {
+            in-out property <surfaceanchor3d> anchor;
+            out property <surfaceanchor3d> tracked <- view.resolve-surface-anchor(root.anchor);
+            out property <bool> available <- root.tracked.valid;
+            view := SceneView3D {}
+            button := Button { clicked => { root.anchor = view.surface-anchor(Point2D.new(4px, 3px)); } }
+        }
+    "#;
+    let diagnostics = analysis::analyze(URI, source, None).diagnostics;
+    assert!(diagnostics.values().all(Vec::is_empty), "{diagnostics:?}");
+}
+
+#[test]
+fn scene_measure_editor_supports_aliased_imports_and_distance_readouts() {
+    const MODULE: &str = include_str!("../../xrack/ui/measure3d.xr");
+    let uri = fixture_uri("measurement.xr");
+    let module = fixture_uri("measure3d.xr");
+    let workspace =
+        completion::Workspace::new(&uri, [(module.as_str(), MODULE)].into_iter()).unwrap();
+    let import = "import { SceneMeasure3D as Ruler } from \"measure3d.xr\";\n";
+    for (line, expected) in [
+        (
+            "component App inherits Window { Ruler { hit-a| } }",
+            "hit-at",
+        ),
+        (
+            "component App inherits Window { ruler := Ruler {} out property <float> length <- ruler.total-dis|; }",
+            "total-distance",
+        ),
+        (
+            "component App inherits Window { ruler := Ruler {} out property <float> angle <- ruler.last-an|; }",
+            "last-angle",
+        ),
+        (
+            "component App inherits Window { ruler := Ruler {} btn := Button { clicked => { ruler.add-p| } } }",
+            "add-point",
+        ),
+    ] {
+        let (before, after) = line.split_once('|').unwrap();
+        let items = completion::complete(
+            &format!("{import}{before}{after}"),
+            1,
+            before.encode_utf16().count(),
+            Some(&workspace),
+        );
+        assert!(
+            items.iter().any(|item| item["label"] == expected),
+            "{items:?}"
+        );
+    }
+    let source = format!("{import}component App inherits Window {{ Ru|ler {{}} }}");
+    assert_eq!(
+        request_at("textDocument/definition", &uri, &source, Some(&workspace)),
+        location_at(
+            &module,
+            &MODULE.replace("component SceneMeasure3D", "component |SceneMeasure3D"),
+            "SceneMeasure3D"
+        ),
+    );
+    let source = format!(
+        "{import}component App inherits Window {{
+        view := SceneView3D {{ model <- ruler.scene-model; }}
+        ruler := Ruler {{ hit-at(point) => {{ view.hit(point) }} }}
+        out property <float> distance <- ruler.total-distance;
+        out property <float> angle <- ruler.last-angle;
+        start := Button {{ clicked => {{ ruler.add-point(Point3D.new(1, 2, 3)); }} }}
+    }}"
+    );
+    let diagnostics = analysis::analyze(&uri, &source, Some(&workspace)).diagnostics;
+    assert!(diagnostics.values().all(Vec::is_empty), "{diagnostics:?}");
+    let builtin = complete_at(
+        "component App inherits Window { out property <float> angle <- Vector3D.angle-b|; }",
+    );
+    assert!(
+        builtin.iter().any(|item| item["label"] == "angle-between"),
+        "{builtin:?}"
+    );
+}
+
+#[test]
 fn scene_minimap_editor_supports_aliased_imports_and_orthographic_view_settings() {
     const MODULE: &str = include_str!("../../xrack/ui/minimap3d.xr");
     let uri = fixture_uri("console.xr");
@@ -2616,6 +2851,91 @@ fn transform_history_editor_completes_commands_and_replay_state() {
                 apply(state) => {{ Model.count(state.members) > 0 }}
             }}
             undo-button := Button {{ enabled <- history.can-undo; clicked => {{ history.undo(); }} }}
+        }}"
+    );
+    let checked = analysis::analyze(&uri, &complete, Some(&workspace));
+    assert!(
+        checked.diagnostics.values().all(Vec::is_empty),
+        "{:?}",
+        checked.diagnostics
+    );
+}
+
+#[test]
+fn view_cube_editor_completes_orientation_requests_and_orbit_alignment() {
+    const CAMERA: &str = include_str!("../../xrack/ui/camera3d.xr");
+    let uri = fixture_uri("view_cube_app.xr");
+    let module = fixture_uri("camera3d.xr");
+    let workspace =
+        completion::Workspace::new(&uri, [(module.as_str(), CAMERA)].into_iter()).unwrap();
+    let import = "import { ViewCube3D as Cube, OrbitCameraController } from \"camera3d.xr\";\n";
+    for (line, expected) in [
+        (
+            "component App inherits Window { Cube { view-req| } }",
+            "view-requested",
+        ),
+        (
+            "component App inherits Window { Cube { orie| } }",
+            "orientation",
+        ),
+        (
+            "component App inherits Window { camera := OrbitCameraController {} Cube { view-requested(orientation, direction) => { camera.align-| } } }",
+            "align-view",
+        ),
+        (
+            "component App inherits Window { camera := OrbitCameraController {} Cube { view-requested(orientation, direction) => { camera.animate-| } } }",
+            "animate-view",
+        ),
+        (
+            "component App inherits Window { camera := OrbitCameraController {} Button { clicked => { camera.frame-b| } } }",
+            "frame-bounds",
+        ),
+        (
+            "component App inherits Window { camera := OrbitCameraController {} out property <bool> moving <- camera.transiti|; }",
+            "transitioning",
+        ),
+        (
+            "component App inherits Window { OrbitCameraController { ortho| } }",
+            "orthographic",
+        ),
+        (
+            "component App inherits Window { OrbitCameraController { zoom-to-c| } }",
+            "zoom-to-cursor",
+        ),
+        (
+            "component App inherits Window { camera := OrbitCameraController {} Button { clicked => { camera.zoom-a| } } }",
+            "zoom-at",
+        ),
+    ] {
+        let (before, after) = line.split_once('|').unwrap();
+        let items = completion::complete(
+            &format!("{import}{before}{after}"),
+            1,
+            before.encode_utf16().count(),
+            Some(&workspace),
+        );
+        assert!(
+            items.iter().any(|item| item["label"] == expected),
+            "{items:?}"
+        );
+    }
+    let source = format!("{import}component App inherits Window {{ Cu|be {{}} }}");
+    assert_eq!(
+        request_at("textDocument/definition", &uri, &source, Some(&workspace)),
+        location_at(
+            &module,
+            &CAMERA.replace("component ViewCube3D", "component |ViewCube3D"),
+            "ViewCube3D",
+        ),
+    );
+    let complete = format!(
+        "{import}component App inherits Window {{
+            camera := OrbitCameraController {{ orthographic: true; zoom-to-cursor: true; }}
+            Cube {{
+                orientation <- camera.camera-orientation;
+                view-requested(orientation, direction) => {{ camera.animate-view(orientation, 0.28); }}
+            }}
+            zoom-button := Button {{ clicked => {{ camera.zoom-at(Point2D.new(20px, 30px), 0.8); }} }}
         }}"
     );
     let checked = analysis::analyze(&uri, &complete, Some(&workspace));
@@ -16892,6 +17212,7 @@ fn spatial_nodes_complete_children_and_typed_properties() {
         ),
         ("Item2D { units-| }", "units-per-pixel", "float"),
         ("Item2D { controller-| }", "controller-input", "bool"),
+        ("Item2D { picka| }", "pickable", "bool"),
     ] {
         let source = format!("component App inherits Window {{ SceneView3D {{ {body} }} }}");
         let items = complete_at(&source);
@@ -16928,6 +17249,10 @@ fn item2d_billboard_completes_properties_and_values() {
             r#"component App inherits SceneView3D { Item2D { billboard-mode: "screen-pi|"; } }"#,
             "screen-pixels",
         ),
+        (
+            r#"component App inherits SceneView3D { Item2D { billboard-mode: "screen-pixels-cl|"; } }"#,
+            "screen-pixels-clamped",
+        ),
     ] {
         let items = complete_at(source);
         assert!(
@@ -16939,8 +17264,9 @@ fn item2d_billboard_completes_properties_and_values() {
     }
     let source = r#"component App inherits SceneView3D {
         Item2D {
-            billboard-mode: "upright";
+            billboard-mode: "screen-pixels-clamped";
             panel-origin: Point2D.new(20px, 10px);
+            pickable: false;
         }
     }"#;
     assert!(analysis::analyze(URI, source, None).diagnostics.is_empty());

@@ -58,6 +58,8 @@ pub(super) struct InspectedSceneObject {
     outline: Option<[[f32; 2]; 4]>,
     #[serde(skip_serializing_if = "super::is_false")]
     frameable: bool,
+    #[serde(skip_serializing_if = "super::is_false")]
+    camera_available: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     section: Option<InspectedSection>,
 }
@@ -321,6 +323,9 @@ pub(super) fn select(
         .filter(|_| selected.visible && selected.collider.is_none())
         .and_then(|row| scene_selection_bounds(view, layout, row, None))
         .unwrap_or_default();
+    let camera_available = selected.kind == "Camera3D"
+        && selected.visible
+        && row.is_some_and(|row| camera_reference(view, layout, row, id).is_some());
     Some(InspectedSceneObject {
         id: selected.id,
         viewport: view.element_id().map(str::to_owned),
@@ -340,6 +345,7 @@ pub(super) fn select(
         translation: gizmo.map(|gizmo| window_transform(layout, gizmo)),
         outline: scene_outline(layout, bounds.projected),
         frameable: bounds.world.valid(),
+        camera_available,
         section: None,
     })
 }
@@ -508,7 +514,7 @@ pub(super) fn pick(
             .and_then(|row| u32::try_from(row).ok())
         && let Some(mut selected) = select(node, root_layout, &path, Some(row), panel.source_name)
     {
-        let [origin, right, down] = panel.plane.for_camera(&input.panel_camera());
+        let [origin, right, down] = panel.bounds(&input.panel_camera()).plane;
         selected.hit_position = Some(std::array::from_fn(|axis| {
             f64::from(origin[axis] + right[axis] * x + down[axis] * y)
         }));
@@ -630,6 +636,7 @@ fn mesh_selection(
         translation: None,
         outline: None,
         frameable: false,
+        camera_available: false,
         section: None,
     }
 }
@@ -712,6 +719,36 @@ pub(super) fn frame_selection(
     let target =
         xrack_layout::Target::from_node(path.to_vec(), view, false, scene.row_key_at(path));
     bounds.valid().then_some((target, bounds))
+}
+
+pub(super) fn preview_camera_selection(
+    root: &Node,
+    layout: &LayoutNode,
+    path: &[usize],
+    row: u32,
+    id: &str,
+) -> Option<(xrack_layout::Target, String)> {
+    let view = root.at_path(path)?;
+    let placed = layout.at_path(path)?;
+    if !placed.visible || view.kind != ItemKind::SceneView3D {
+        return None;
+    }
+    let reference = camera_reference(view, placed, row, id)?;
+    let target = xrack_layout::Target::from_node(path.to_vec(), view, false, root.row_key_at(path));
+    Some((target, reference))
+}
+
+fn camera_reference(view: &Node, layout: &LayoutNode, row: u32, name: &str) -> Option<String> {
+    let Value::SceneObjects(model) = view.properties.get("model")? else {
+        return None;
+    };
+    let row = i64::from(row);
+    if model.named_row(name) != Some(row) {
+        return None;
+    }
+    model.camera(name, viewport_size(layout))?;
+    let reference = model.node_reference(row);
+    (!reference.is_empty()).then_some(reference)
 }
 
 fn scene_selection_bounds(
@@ -913,6 +950,7 @@ struct Feed { name: string, camera: string }
 struct Scissor { x: length, y: length, width: length, height: length }
 export component Probe inherits Window {
     width: 356px; height: 244px;
+    in-out property <bool> panel-pickable: true;
     view := SceneView3D {
         x: 45px; y: 42px; width: 240px; height: 120px;
         transform: Transform2D.rotation(22);
@@ -921,10 +959,12 @@ export component Probe inherits Window {
         scissor-rect: Scissor { x: 104px, y: 46px, width: 28px, height: 20px };
         main-eye := Camera3D { position: Point3D.new(0, 0, 6); orthographic-height: 3; }
         relay-eye := Camera3D { position: Point3D.new(1, 0, 6); orthographic-height: 3; }
+        target := Model3D { mesh: "primitive:box"; position: Point3D.new(1, 0, -1); }
         rig := Node3D {
             card := Item2D {
                 position: Point3D.new(1, 0, 0);
                 width: 60px; height: 40px;
+                pickable <- root.panel-pickable;
                 panel-origin: Point2D.new(30px, 20px); billboard-mode: "screen-pixels";
                 Rectangle { width: 100%; height: 100%; background: #c4883f; }
             }
@@ -966,6 +1006,26 @@ export component Probe inherits Window {
         let picked = pick(&root, &layout, click, false).ok_or("missing panel pick")?;
         assert_eq!(picked.id, "rig/card");
         assert!(picked.outline.is_some());
+
+        instance.set("panel-pickable", Value::Bool(false))?;
+        let root = instance.try_render()?;
+        let layout = xrack_layout::layout(&root, Size::new(356.0, 244.0), &mut Text);
+        let picked = pick(&root, &layout, click, false).ok_or("missing model behind panel")?;
+        assert_eq!(picked.id, "target");
+        let card = view
+            .nodes
+            .iter()
+            .find(|node| node.id == "rig/card")
+            .ok_or("missing card")?;
+        let selected = select(&root, &layout, &view.path, card.row, &card.id)
+            .ok_or("missing tree selection")?;
+        assert!(selected.outline.is_some() && selected.frameable);
+        assert!(
+            selected
+                .properties
+                .iter()
+                .any(|(name, value)| *name == "pickable" && value == "false")
+        );
         Ok(())
     }
 

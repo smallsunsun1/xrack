@@ -12,6 +12,8 @@ use xrack_runtime::{
     Component, NativeDialogPresentation, NativeDialogResult, SecondaryWindowRegistration,
 };
 
+use crate::scene_measure::{MeasureAction, MeasurementReadout, SceneMeasurement};
+
 #[derive(Debug, Serialize)]
 pub(crate) struct Description {
     id: Option<u64>,
@@ -27,6 +29,7 @@ pub(crate) struct Windows {
     root: PreviewScene,
     children: BTreeMap<u64, Child>,
     selected: Option<u64>,
+    measurements: BTreeMap<Option<u64>, SceneMeasurement>,
     dialog: Option<(Option<u64>, u64)>,
     clipboard: Option<(Option<u64>, u64)>,
 }
@@ -38,6 +41,7 @@ impl Windows {
             root,
             children: BTreeMap::new(),
             selected: None,
+            measurements: BTreeMap::new(),
             dialog: None,
             clipboard: None,
         }
@@ -80,6 +84,21 @@ impl Windows {
     pub(crate) fn selected(&self) -> &PreviewScene {
         self.selected
             .map_or(&self.root, |id| &self.children[&id].scene)
+    }
+
+    pub(crate) fn edit_measurement(&mut self, action: MeasureAction) -> MeasurementReadout {
+        let frame = self.selected().prepared_frame().cloned();
+        let measurement = self.measurements.entry(self.selected).or_default();
+        let result = measurement.edit(action, frame.as_ref());
+        if measurement.is_empty() {
+            self.measurements.remove(&self.selected);
+        }
+        result
+    }
+
+    pub(crate) fn measurement(&self) -> Option<MeasurementReadout> {
+        let measurement = self.measurements.get(&self.selected)?;
+        Some(measurement.readout(self.selected().prepared_frame()))
     }
 
     pub(crate) fn render(
@@ -156,6 +175,8 @@ impl Windows {
             }
         }
         self.children.retain(|id, _| live.contains(id));
+        self.measurements
+            .retain(|id, _| id.is_none_or(|id| live.contains(&id)));
         self.dialog = self
             .dialog
             .filter(|(id, _)| id.is_none_or(|id| live.contains(&id)));

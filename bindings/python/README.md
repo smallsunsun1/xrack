@@ -65,6 +65,10 @@ For 3D charts, copy both `charts3d.xr` and `camera3d.xr`. Import `Bars3D`, `Scat
 
 For an orthographic minimap, copy `xrack/ui/minimap3d.xr` and import `SceneMinimap3D` from the copied file. [3D minimap API](../../docs/controls.md#正交视口与-sceneminimap3d)
 
+For measurements between 3D surface points, copy `xrack/ui/measure3d.xr` and import `SceneMeasure3D` from the copied file. [Measurement API](../../docs/controls.md#scenemeasure3d)
+
+Python can read and store `.xr` `surfaceanchor3d` properties as `xrack.SurfaceAnchor3D` values with `valid` and `position` fields. A default-constructed value represents an empty anchor. [Surface anchor API](../../docs/controls.md#surfaceanchor3d)
+
 To play glTF animation clips, copy `xrack/ui/animation3d.xr` and import `AnimationPlayer3D`. [3D animation API](../../docs/controls.md#animationplayer3d)
 
 Copy `xrack/ui/drag3d.xr` and import `PlaneDrag3D`, `AxisDrag3D`, `RotationDrag3D`, or `ScaleDrag3D` to interactively move, rotate, or resize 3D objects. [3D drag API](../../docs/controls.md#planedrag3d)

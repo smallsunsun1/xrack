@@ -19,6 +19,7 @@ export component NamedCameraFitDemo inherits Window {
     in-out property <bool> capture: false;
     in-out property <int> lens-mode: 0;
     in-out property <float> subject-x: 4.2;
+    in-out property <float> parallel-x: 0.5;
     in-out property <float> margin: 1.18;
     private property <string> lens-id <- root.lens-mode == 0 ? "off-axis"
         : root.lens-mode == 1 ? "parallel" : "matrix-eye";
@@ -63,7 +64,7 @@ export component NamedCameraFitDemo inherits Window {
             camera-left: -0.22; camera-right: 0.44; camera-bottom: -0.24; camera-top: 0.29;
         }
         parallel := Camera3D {
-            position: Point3D.new(0.5, 0.6, 7);
+            position <- Point3D.new(root.parallel-x, 0.6, 7);
             orientation: Quaternion3D.from-euler(Vector3D.new(-3, 12, 8));
             camera-kind: "orthographic";
             orthographic-height: 3.1; camera-left: -1.35; camera-top: 1.7;
@@ -83,7 +84,7 @@ export component NamedCameraFitDemo inherits Window {
     }
     mode-label := Text {
         x: 16px; y: 244px; width: 438px; height: 22px;
-        text <- root.automatic ? "Automatic camera" : root.lens-id;
+        text <- "Camera · " + root.camera-name;
         color: #cddfeb;
     }
     fit-toggle := Button {

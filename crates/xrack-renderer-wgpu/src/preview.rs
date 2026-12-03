@@ -64,9 +64,19 @@ enum ClipboardEdit {
 }
 
 struct FramedViewport {
-    target: xrack_layout::Target,
     bounds: xrack_runtime::Bounds3D,
     navigation: xrack_runtime::scene3d::PreviewCameraNavigation,
+}
+
+struct PreviewCameraLens {
+    name: String,
+    reference: String,
+}
+
+struct ViewportCameraOverride {
+    target: xrack_layout::Target,
+    lens: Option<PreviewCameraLens>,
+    framing: Option<FramedViewport>,
 }
 
 pub struct PreviewScene {
@@ -88,7 +98,7 @@ pub struct PreviewScene {
     ime_area: Option<Rect>,
     reveal_editor_caret: bool,
     frame: Option<PreparedFrame>,
-    viewport_camera_fit: Option<FramedViewport>,
+    viewport_camera: Option<ViewportCameraOverride>,
     frame_cache: xrack_layout::FrameCache,
     png: Vec<u8>,
     target: Option<Rc<Node>>,
@@ -144,7 +154,7 @@ impl PreviewScene {
             ime_area: None,
             reveal_editor_caret: false,
             frame: None,
-            viewport_camera_fit: None,
+            viewport_camera: None,
             frame_cache: xrack_layout::FrameCache::default(),
             png: Vec::new(),
             target: None,
@@ -2654,7 +2664,7 @@ impl PreviewScene {
     /// The scene and layout used for the current preview frame.
     #[doc(hidden)]
     pub fn inspect_frame(&self) -> Option<(&Node, &LayoutNode, Option<&[usize]>)> {
-        let (scene, layout) = self.frame.as_ref().map(PreparedFrame::parts)?;
+        let (scene, layout) = self.prepared_frame().map(PreparedFrame::parts)?;
         Some((
             scene,
             layout,
@@ -2665,6 +2675,11 @@ impl PreviewScene {
         ))
     }
 
+    #[doc(hidden)]
+    pub fn prepared_frame(&self) -> Option<&PreparedFrame> {
+        self.frame.as_ref()
+    }
+
     pub fn logical_size(&self) -> [u32; 2] {
         self.frame.as_ref().map_or([0, 0], |frame| {
             let viewport = frame.viewport();
@@ -2673,33 +2688,70 @@ impl PreviewScene {
     }
 
     #[doc(hidden)]
+    pub fn set_viewport_camera(
+        &mut self,
+        target: xrack_layout::Target,
+        name: String,
+        reference: String,
+    ) {
+        self.viewport_camera = Some(ViewportCameraOverride {
+            target,
+            lens: Some(PreviewCameraLens { name, reference }),
+            framing: None,
+        });
+    }
+
+    #[doc(hidden)]
     pub fn set_viewport_camera_fit(
         &mut self,
         target: xrack_layout::Target,
         bounds: xrack_runtime::Bounds3D,
     ) {
-        self.viewport_camera_fit = Some(FramedViewport {
+        let lens = self
+            .viewport_camera
+            .take()
+            .filter(|view| {
+                view.target == target
+                    || self
+                        .frame
+                        .as_ref()
+                        .and_then(|frame| frame.resolve_target(&view.target))
+                        .is_some_and(|item| item.path.as_ref() == target.path.as_slice())
+            })
+            .and_then(|view| view.lens);
+        self.viewport_camera = Some(ViewportCameraOverride {
             target,
-            bounds,
-            navigation: Default::default(),
+            lens,
+            framing: Some(FramedViewport {
+                bounds,
+                navigation: Default::default(),
+            }),
         });
     }
 
     #[doc(hidden)]
     pub fn navigate_viewport_camera(&mut self, orbit: [f64; 2], pan: [f64; 2], zoom: f64) -> bool {
-        self.viewport_camera_fit
+        self.viewport_camera
             .as_mut()
+            .and_then(|view| view.framing.as_mut())
             .is_some_and(|frame| frame.navigation.nudge(orbit, pan, zoom))
     }
 
     #[doc(hidden)]
     pub fn reset_viewport_camera(&mut self) -> bool {
-        self.viewport_camera_fit.take().is_some()
+        self.viewport_camera.take().is_some()
     }
 
     #[doc(hidden)]
     pub fn is_viewport_framed(&self) -> bool {
-        self.viewport_camera_fit.is_some()
+        self.viewport_camera
+            .as_ref()
+            .is_some_and(|view| view.framing.is_some())
+    }
+
+    #[doc(hidden)]
+    pub fn has_viewport_camera_override(&self) -> bool {
+        self.viewport_camera.is_some()
     }
 
     #[doc(hidden)]
@@ -2877,10 +2929,14 @@ impl PreviewScene {
                         previous,
                     )
                 });
-        if let Some(fit) = &self.viewport_camera_fit
-            && !frame.apply_preview_camera_fit(&fit.target, fit.bounds, fit.navigation)
+        if let Some(view) = &self.viewport_camera
+            && !(view.lens.as_ref().is_none_or(|lens| {
+                frame.apply_preview_camera(&view.target, &lens.name, &lens.reference)
+            }) && view.framing.as_ref().is_none_or(|fit| {
+                frame.apply_preview_camera_fit(&view.target, fit.bounds, fit.navigation)
+            }))
         {
-            self.viewport_camera_fit = None;
+            self.viewport_camera = None;
         }
         frame
     }

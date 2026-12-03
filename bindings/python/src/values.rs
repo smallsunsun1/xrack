@@ -1698,6 +1698,25 @@ struct_value!(ProjectedPoint3D {
     valid: bool,
     inside: bool
 });
+owned_value!(SurfaceAnchor3D, rt::SurfaceAnchor3D);
+#[pymethods]
+impl SurfaceAnchor3D {
+    #[new]
+    fn new() -> Self {
+        Self(rt::SurfaceAnchor3D::default())
+    }
+
+    #[getter]
+    fn position(&self) -> Point3D {
+        self.0.position.into()
+    }
+
+    #[getter]
+    fn valid(&self) -> bool {
+        self.0.valid
+    }
+}
+
 owned_value!(RenderStats3D, rt::RenderStats3D);
 #[pymethods]
 impl RenderStats3D {
@@ -2710,6 +2729,7 @@ bridge_values! {
         Bounds3D => Bounds3D,
         Bounds2D => Bounds2D,
         ProjectedPoint3D => ProjectedPoint3D,
+        SurfaceAnchor3D => SurfaceAnchor3D,
         ViewRay3D => ViewRay3D,
         RenderStats3D => RenderStats3D,
         WalkResult3D => WalkResult3D,

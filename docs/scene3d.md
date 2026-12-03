@@ -89,8 +89,11 @@ export component BoxDemo inherits Window {
 | 等比缩放、沿模型局部轴缩放、倍率吸附和限位 | [scale_drag.xr](../examples/puzzle3d/scale_drag.xr) | `play_scale_drag` |
 | 点选 3D 手柄进行平移、旋转和缩放，支持固定像素尺寸与手柄外点选 | [gizmo3d.xr](../examples/puzzle3d/gizmo3d.xr) | `play_gizmo3d` |
 | 3D 点选、框选和多对象高亮，模型重排后保持选择 | [scene_selection.xr](../examples/puzzle3d/scene_selection.xr) | `play_scene_selection` |
+| 点选多个表面，测量分段距离、累计距离和三点空间夹角 | [measure_scene.xr](../examples/puzzle3d/measure_scene.xr) | `play_measure_scene` |
+| 用 `surfaceanchor3d` 给移动的 GPU 实例绑定标记 | [surface_anchor.xr](../examples/puzzle3d/surface_anchor.xr) | `play_surface_anchor` |
 | 框选后的组变换、取消、撤销与重做 | [group_gizmo3d.xr](../examples/puzzle3d/group_gizmo3d.xr) | `play_group_gizmo3d` |
-| 用具名、自动和自定义镜头对准目标 | [named_camera_fit.xr](../examples/puzzle3d/named_camera_fit.xr) | `play_named_camera_fit` |
+| 用具名、自动和自定义镜头对准目标，或在预览场景树用 **View through camera** 检查镜头 | [named_camera_fit.xr](../examples/puzzle3d/named_camera_fit.xr) | `play_named_camera_fit` |
+| 用视角立方体平滑切换朝向，在正交和透视镜头下构图与光标定点缩放 | [view_cube.xr](../examples/puzzle3d/view_cube.xr) | `play_view_cube` |
 | 查询指定子树的世界包围盒并自动构图 | [subtree_bounds.xr](../examples/puzzle3d/subtree_bounds.xr) | `play_subtree_bounds` |
 | 按视锥、视口和剖切面裁剪 3D 包围盒，再绘制 2D 选框 | [project_bounds.xr](../examples/puzzle3d/project_bounds.xr) | `play_project_bounds` |
 | 共享主场景的正交小地图、图层取景和联动拾取 | [minimap.xr](../examples/puzzle3d/minimap.xr) | `play_minimap` |
@@ -100,7 +103,7 @@ export component BoxDemo inherits Window {
 | 自定义 WGSL 材质 | [material_shader.xr](../examples/puzzle3d/material_shader.xr) | `play_material_shader` |
 | 声明式 3D 层级与交互式 Item2D | [spatial_items.xr](../examples/puzzle3d/spatial_items.xr) | `play_spatial_items` |
 | 朝向相机的 Item2D、中心锚点和副相机捕获 | [item2d_billboards.xr](../examples/puzzle3d/item2d_billboards.xr) | VS Code 预览 |
-| 跟随世界挂点、保持逻辑像素大小的交互式 Item2D | [item2d_screen_pixels.xr](../examples/puzzle3d/item2d_screen_pixels.xr) | `play_item2d_screen_pixels` |
+| 跟随世界挂点、保持逻辑像素大小并在画面边缘避让的交互式 Item2D | [item2d_screen_pixels.xr](../examples/puzzle3d/item2d_screen_pixels.xr) | `play_item2d_screen_pixels` |
 | 用世界射线向挂载的 Item2D 发送控制器触点 | [spatial_controller.xr](../examples/puzzle3d/spatial_controller.xr) | VS Code 预览 |
 | 世界坐标剖切与捕获深度、面板拾取 | [scene_section.xr](../examples/puzzle3d/scene_section.xr) | `play_scene_section` |
 | 给闭合剖切轮廓封口，并保留孔洞与实例拾取 | [section_caps.xr](../examples/puzzle3d/section_caps.xr) | `play_section_caps` |
@@ -119,7 +122,7 @@ export component BoxDemo inherits Window {
 | 给反射探针独立启用剖切与封口 | [section_reflections.xr](../examples/puzzle3d/section_reflections.xr) | `play_section_reflections` |
 | 在具名副相机画面中操作 Item2D 与交互贴图 | [capture_input.xr](../examples/puzzle3d/capture_input.xr) | VS Code 预览 |
 | 筛选前景模型后点击 Item2D 与交互贴图 | [filtered_viewport_input.xr](../examples/puzzle3d/filtered_viewport_input.xr) | VS Code 预览 |
-| 按深度在装载面板和实例化交互贴图之间分配输入 | [viewport_ui_depth.xr](../examples/puzzle3d/viewport_ui_depth.xr) | VS Code 预览 |
+| 按深度在装载面板和实例化交互贴图之间分配输入，支持穿透装饰面板 | [viewport_ui_depth.xr](../examples/puzzle3d/viewport_ui_depth.xr) | VS Code 预览 |
 | 同一捕获中的有序绘制阶段 | [capture_subpasses.xr](../examples/puzzle3d/capture_subpasses.xr) | `play_capture_subpasses` |
 | 递归选取场景分支并复用几何绘制模板描边 | [capture_model_outline.xr](../examples/puzzle3d/capture_model_outline.xr) | `play_capture_model_outline` |
 | 按稳定引用分流主视口模型并共享捕获深度 | [capture_model_outline.xr](../examples/puzzle3d/capture_model_outline.xr) | `play_capture_model_outline -- --route` |

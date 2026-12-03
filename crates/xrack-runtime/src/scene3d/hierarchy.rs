@@ -1022,14 +1022,12 @@ impl SceneNode {
             .into_iter()
             .filter_map(|object| {
                 let part = object.relative_to(root)?;
-                let identity = if part.mesh.uses_base_items() {
-                    let nested = part
-                        .imported_placement()
-                        .is_some_and(|(_, instance)| instance.is_some());
-                    table.texture_instance_source(nested).map(Arc::new)
-                } else {
-                    None
-                };
+                let nested = part
+                    .imported_placement()
+                    .is_some_and(|(_, instance)| instance.is_some());
+                let identity = table
+                    .surface_instance_source(nested, part.mesh.uses_base_items())
+                    .map(Arc::new);
                 Some((part, identity))
             })
             .collect();
@@ -1048,7 +1046,7 @@ impl SceneNode {
             let (node, inner) = part.imported_placement().unwrap_or((NO_MESH_NODE, None));
             let ordinal = inner.map_or(index, |inner| index * MAX_NODES as u32 + inner);
             object.imported_placement = Some((node, Some(ordinal)));
-            object.texture_instances.clone_from(identity);
+            object.surface_instances.clone_from(identity);
             object.instance_order = Some(InstanceOrder {
                 group: [row, NO_MESH_NODE],
                 ordinal: index,

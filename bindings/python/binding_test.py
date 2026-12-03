@@ -102,6 +102,7 @@ class BindingTest(unittest.TestCase):
             import { Canvas, Canvas2D } from "canvas.xr";
             import { BarGroup, BarValue, DonutChart, PieValue, StackedBarChart } from "charts.xr";
             import { Surface3D, SurfacePoint3D, SurfaceSeries3D } from "charts3d.xr";
+            import { SceneMeasure3D } from "measure3d.xr";
             import { SceneMinimap3D } from "minimap3d.xr";
 
             export component Dashboard inherits Window {
@@ -123,6 +124,14 @@ class BindingTest(unittest.TestCase):
                     weights <- [PieValue { name: "Online", value: root.online, color: #2563eb }];
                 }
                 AnimationPlayer3D {}
+                ruler := SceneMeasure3D {}
+                out property <float> distance <- ruler.total-distance;
+                out property <float> angle <- ruler.last-angle;
+                callback measure() => {
+                    ruler.add-point(Point3D.new(0, 0, 0));
+                    ruler.add-point(Point3D.new(3, 0, 0));
+                    ruler.add-point(Point3D.new(3, 4, 0));
+                }
                 SceneMinimap3D {}
                 Surface3D {
                     series: [SurfaceSeries3D { id: "samples", name: "Samples", color: #2563eb,
@@ -145,6 +154,7 @@ class BindingTest(unittest.TestCase):
                 "canvas.xr",
                 "charts.xr",
                 "charts3d.xr",
+                "measure3d.xr",
                 "minimap3d.xr",
             ):
                 (directory / name).write_bytes(resources.joinpath(name).read_bytes())
@@ -154,6 +164,27 @@ class BindingTest(unittest.TestCase):
             self.assertEqual(ui.get("total"), 60.0)
             ui.set("online", 55.0)
             self.assertEqual(ui.get("total"), 75.0)
+            ui.invoke("measure")
+            self.assertEqual(ui.get("distance"), 7.0)
+            self.assertEqual(ui.get("angle"), 90.0)
+
+    def test_surface_anchor_value_round_trip(self) -> None:
+        source = """
+            export component Probe inherits Window {
+                in-out property <surfaceanchor3d> anchor;
+                out property <bool> available <- root.anchor.valid;
+            }
+        """
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "surface_anchor.xr"
+            path.write_text(source, encoding="utf-8")
+            ui = xrack.load_file(path).create("Probe")
+            ui.set("anchor", xrack.SurfaceAnchor3D())
+            anchor = ui.get("anchor")
+            self.assertIsInstance(anchor, xrack.SurfaceAnchor3D)
+            self.assertFalse(anchor.valid)
+            self.assertEqual(anchor.position, xrack.Point3D(0, 0, 0))
+            self.assertFalse(ui.get("available"))
 
     def test_runtime_mesh_asset_round_trip(self) -> None:
         source = """

@@ -1,0 +1,213 @@
+struct MeasureSample3D { position: point3d, segment: float, distance: float }
+struct MeasureInk3D { unlit: bool }
+struct MeasureMarkerRecord {
+    id: string, mesh: string, x: float, y: float, z: float,
+    yaw: float, pitch: float, roll: float, scale-x: float, scale-y: float, scale-z: float,
+    color: color, material: MeasureInk3D, casts-shadow: bool, pickable: bool,
+}
+
+component MeasureMarker3D inherits Rectangle {
+    in property <int> number;
+    in property <point3d> location;
+    in property <color> ink;
+    in property <float> size;
+
+    out property <scenemodel3d> scene <- Scene3D.fragment([MeasureMarkerRecord {
+        id: "point-" + root.number, mesh: "primitive:sphere",
+        x: root.location.x, y: root.location.y, z: root.location.z,
+        yaw: 0, pitch: 0, roll: 0, scale-x: root.size, scale-y: root.size, scale-z: root.size,
+        color: root.ink, material: MeasureInk3D { unlit: true },
+        casts-shadow: false, pickable: false,
+    }]);
+}
+
+component MeasureLabel3D inherits Rectangle {
+    in property <color> ink;
+    in property <string> caption;
+    width: 100%; height: 100%; border-radius: 6px;
+    background: #17273b; border-width: 1px; border-color <- root.ink;
+    Text {
+        width: 100%; height: 100%; color: #f0f5fa;
+        horizontal-alignment: center; vertical-alignment: center;
+        text <- root.caption;
+    }
+}
+
+component MeasureDrawing3D inherits SceneView3D {
+    in property <[MeasureSample3D]> samples;
+    in property <scenemodel3d> markers;
+    in property <point3d> tip;
+    in property <point3d> angle-vertex;
+    in property <float> angle: -1;
+    in property <color> ink;
+    in property <float> stroke;
+    in property <string> caption;
+    in property <bool> show-label;
+
+    model <- root.markers;
+    trace := Path3D {
+        path-points <- root.samples;
+        visible <- Model.count(root.samples) > 1;
+        interpolation: "linear";
+        sweep-profile: "tube";
+        sweep-width <- root.stroke;
+        sweep-sides: 8;
+        sweep-capped: true;
+        color <- root.ink;
+        material: MeasureInk3D { unlit: true };
+        casts-shadow: false;
+        pickable: false;
+    }
+    label := Item2D {
+        position <- root.tip;
+        visible <- root.show-label && Model.count(root.samples) > 1;
+        width: 116px; height: 30px;
+        panel-origin: Point2D.new(58px, 44px);
+        billboard-mode: "screen-pixels-clamped";
+        pickable: false;
+
+        MeasureLabel3D { ink <- root.ink; caption <- root.caption; }
+    }
+    angle-label := Item2D {
+        position <- root.angle-vertex;
+        visible <- root.show-label && root.angle >= 0;
+        width: 84px; height: 26px;
+        panel-origin: Point2D.new(42px, 38px);
+        billboard-mode: "screen-pixels-clamped";
+        pickable: false;
+
+        MeasureLabel3D {
+            ink <- root.ink;
+            caption <- Strings.format("{}°", I18n.format-number(root.angle, 1));
+        }
+    }
+}
+
+export component SceneMeasure3D inherits TouchArea {
+    in property <bool> active: true;
+    in property <string> id-prefix: "measure";
+    in property <color> measurement-color: #ffbf59;
+    in property <float> marker-size: 0.12;
+    in property <float> line-width: 0.035;
+    in property <float> minimum-segment: 0.0001;
+    in property <bool> show-label: true;
+    in property <string> unit: "u";
+
+    out property <int> point-count <- Model.count(root.samples);
+    out property <float> total-distance <- root.last.distance;
+    out property <float> segment-length <- root.last.segment;
+    out property <float> last-angle <- root.point-count >= 3
+        ? Vector3D.angle-between(root.direction(root.vertex.position, root.previous.position),
+            root.direction(root.vertex.position, root.last.position)) : -1;
+    out property <point3d> first-point <- root.first.position;
+    out property <point3d> last-point <- root.last.position;
+    out property <scenemodel3d> scene-model <- Scene3D.attach(
+        root.anchor, root.group-id, drawing.scene-model, "drawing", root.point-count > 0);
+
+    pure callback hit-at(point: point2d) -> hit3d;
+    callback measure-at(point: point2d) -> bool;
+    callback add-point(position: point3d) -> bool;
+    callback undo();
+    callback clear();
+    callback changed(point-count: int, total-distance: float);
+
+    private property <[MeasureSample3D]> samples: [];
+    private property <string> group-id <- root.id-prefix == "" ? "measure" : root.id-prefix;
+    private property <MeasureMarkerRecord> anchor-row;
+    private property <scenemodel3d> anchor <- Scene3D.prepare([MeasureMarkerRecord {
+        id: root.group-id, mesh: "", scale-x: 1, scale-y: 1, scale-z: 1, ..root.anchor-row
+    }]);
+    private property <MeasureSample3D> empty;
+    private property <hit3d> no-hit;
+    private property <MeasureSample3D> first <- Model.at(root.samples, 0, root.empty);
+    private property <MeasureSample3D> last <- Model.at(root.samples, root.point-count - 1, root.empty);
+    private property <MeasureSample3D> vertex <- Model.at(root.samples, root.point-count - 2, root.empty);
+    private property <MeasureSample3D> previous <- Model.at(root.samples, root.point-count - 3, root.empty);
+    private property <bool> tracking: false;
+    private property <bool> dragged: false;
+    private property <bool> touch: false;
+    private property <int> contact: 0;
+    private property <point2d> down-at;
+
+    pure function direction(origin: point3d, tip: point3d) -> vector3d {
+        Vector3D.new(tip.x - origin.x, tip.y - origin.y, tip.z - origin.z)
+    }
+
+    measure-at(point) => {
+        let hit = root.active ? root.hit-at(point) : root.no-hit;
+        hit.valid ? root.add-point(hit.position) : false
+    }
+    add-point(position) => {
+        let first = root.point-count == 0;
+        let from = root.last-point;
+        let segment = first ? 0 : Math.hypot(position.x - from.x,
+            Math.hypot(position.y - from.y, position.z - from.z));
+        let total = root.total-distance + segment;
+        let minimum = Math.is-finite(root.minimum-segment) ? Math.max(0, root.minimum-segment) : 0.0001;
+        let accepted = Math.is-finite(position.x) && Math.is-finite(position.y) && Math.is-finite(position.z)
+            && Math.is-finite(total) && (first || segment > minimum);
+        if accepted {
+            Model.append(root.samples, MeasureSample3D { position: position, segment: segment, distance: total });
+            root.changed(root.point-count, root.total-distance);
+        }
+        accepted
+    }
+    undo => {
+        if root.point-count > 0 {
+            Model.remove(root.samples, root.point-count - 1);
+            root.changed(root.point-count, root.total-distance);
+        }
+    }
+    clear => {
+        if root.point-count > 0 {
+            root.samples = [];
+            root.changed(0, 0);
+        }
+    }
+
+    enabled <- root.active;
+    accepted-buttons: [primary];
+    cursor-shape: crosshair;
+    pointer-event(event) => {
+        let point = Point2D.new(event.x, event.y);
+        if event.kind == PointerEventKind.down && root.active {
+            root.tracking = true;
+            root.dragged = false;
+            root.touch = event.is-touch;
+            root.contact = event.touch-finger-id;
+            root.down-at = point;
+        } else if root.tracking && event.is-touch == root.touch && event.touch-finger-id == root.contact {
+            if Math.hypot((point.x - root.down-at.x) / 1px, (point.y - root.down-at.y) / 1px) > 5 {
+                root.dragged = true;
+            }
+            if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
+                root.tracking = false;
+                if event.kind == PointerEventKind.up && event.inside && !root.dragged {
+                    root.measure-at(point);
+                }
+            }
+        }
+    }
+
+    markers := Repeater3D {
+        for sample[index] in root.samples: MeasureMarker3D {
+            number <- index + 1;
+            location <- sample.position;
+            ink <- root.measurement-color;
+            size <- Math.is-finite(root.marker-size) ? Math.max(0.001, root.marker-size) : 0.12;
+        }
+    }
+    drawing := Loader3D {
+        MeasureDrawing3D {
+            samples <- root.samples;
+            markers <- markers.scene-model;
+            tip <- root.last-point;
+            angle-vertex <- root.vertex.position;
+            angle <- root.last-angle;
+            ink <- root.measurement-color;
+            stroke <- Math.is-finite(root.line-width) ? Math.max(0.001, root.line-width) : 0.035;
+            caption <- Strings.format("{} {}", I18n.format-number(root.total-distance, 2), root.unit);
+            show-label <- root.show-label;
+        }
+    }
+}

@@ -4691,6 +4691,15 @@ impl Renderer {
         )
     }
 
+    pub(crate) fn available_retained_capture_budget(&self) -> u64 {
+        if self.retained_capture_slots() == 0 {
+            return 0;
+        }
+        self.retained_layers
+            .budget
+            .saturating_sub(self.retained_layers.resident_bytes())
+    }
+
     pub(crate) fn capture_scene_item(
         &mut self,
         bounds: Rect,
@@ -4730,7 +4739,7 @@ impl Renderer {
                 scale, 0.0, 0.0, scale, -origin[0], -origin[1],
             ]));
             renderer.images.begin_frame();
-            let result = renderer.with_canvas_text_offset(origin, draw);
+            let result = renderer.with_canvas_pixel_offset(origin, draw);
             renderer.submit_canvas(texture);
             renderer.images.end_frame(&mut renderer.canvas);
             result
@@ -4754,11 +4763,19 @@ impl Renderer {
             return Ok(None);
         };
         self.retained_layers.capturing = true;
+        let gradient_origin = self.canvas.gradient_dither_origin();
         std::mem::swap(&mut self.canvas, &mut capture.0);
         std::mem::swap(&mut self.images, &mut capture.1);
+        let previous_gradient_origin = self.canvas.set_gradient_dither_origin(gradient_origin);
+        let previous_text_context = self.canvas.use_text_context(self.text.context());
         let inline_target = self.inline_target.take();
         let result = draw(self);
         self.inline_target = inline_target;
+        if let Some(context) = previous_text_context {
+            self.canvas.restore_text_context(context);
+        }
+        self.canvas
+            .set_gradient_dither_origin(previous_gradient_origin);
         std::mem::swap(&mut self.canvas, &mut capture.0);
         std::mem::swap(&mut self.images, &mut capture.1);
         self.retained_layers.capture = Some(capture);

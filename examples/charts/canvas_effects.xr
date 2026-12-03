@@ -2754,6 +2754,67 @@ export component CanvasDeviceReadProbe inherits Window {
     }
 }
 
+export component CanvasFractionalViewportReadProbe inherits Window {
+    width: 96px; height: 64px;
+    in property <length> viewport-x: 0px;
+    in property <length> viewport-width: 80.25px;
+    out property <texturedata2d> whole;
+    out property <texturedata2d> edge;
+    out property <texturedata2d> negative;
+    out property <texturedata2d> outside;
+    out property <bool> saved;
+
+    callback read(width: int, height: int, path: string) => {
+        root.whole = drawing.get-image-data(0.51, 0.51, 0.6, 0.6);
+        root.edge = drawing.get-image-data(width - 2, height - 2, 5, 5);
+        root.negative = drawing.get-image-data(-1, -2, 4, 4);
+        root.outside = drawing.get-image-data(width, 0, 3, 2);
+        root.saved = drawing.save-to-file-sized(path, width + 3, height + 3);
+    }
+
+    drawing := Canvas {
+        canvas-width <- root.viewport-width;
+        canvas-height: 32.25px;
+        content-width: 160px;
+        content-height: 64px;
+        view-x <- root.viewport-x;
+        commands: [Canvas2D.rectangle(0px, 0px, 160px, 64px, #ff0000)];
+    }
+}
+
+export component CanvasGradientReadProbe inherits Window {
+    width: 96px; height: 48px;
+    in property <length> extent: 80px;
+    out property <texturedata2d> whole;
+    out property <texturedata2d> crop;
+
+    callback read(x: int, y: int, content: bool) => {
+        if content {
+            root.whole = drawing.get-content-image-data(0, 0, root.extent / 1px, 32);
+            root.crop = drawing.get-content-image-data(x, y, 23, 18);
+        } else {
+            root.whole = drawing.get-image-data(0.51, 0.51, 0.6, 0.6);
+            root.crop = drawing.get-image-data(x, y, 23, 18);
+        }
+    }
+
+    drawing := Canvas {
+        canvas-width <- root.extent;
+        canvas-height: 32px;
+        commands <- [
+            Canvas2D.with-fill-paint(Canvas2D.rectangle(0px, 0px, root.extent, 14px, #fff),
+                Canvas2D.linear-paint(0px, 0px, root.extent - 6px, 12px,
+                    @linear-gradient(90deg, #02070140 0%, #02070140 100%))),
+            Canvas2D.with-fill-paint(Canvas2D.rectangle(0px, 14px, root.extent, 8px, #fff),
+                Canvas2D.linear-paint(0px, 0px, root.extent - 6px, 12px,
+                    @linear-gradient(90deg, #ff440066 0%, #5000ffaa 100%))),
+            Canvas2D.with-fill-paint(Canvas2D.rectangle(0px, 22px, root.extent, 10px, #fff),
+                Canvas2D.linear-paint(0px, 12px, root.extent - 6px, 32px,
+                    @linear-gradient(90deg, #2255ffaa 0%, #11dd4499 57%, #ff442280 100%))),
+        ];
+    }
+}
+
 export component CanvasPutImageProbe inherits Window {
     width: 64px; height: 48px;
     out property <texturedata2d> drawn;

@@ -29,6 +29,7 @@ test('keeps the activated frame interactive when a newer edit fails', { timeout:
                 if (message.image) events.emit('previewFrame', message);
                 if (message.sceneEdit) events.emit('sceneEdit', message.sceneEdit);
                 if (message.sceneInstanceError) events.emit('sceneInstanceError', message);
+                if (message.sceneMeasurement) events.emit('sceneMeasurement', message);
             },
         },
         onDidDispose: on('dispose'),
@@ -70,14 +71,42 @@ test('keeps the activated frame interactive when a newer edit fails', { timeout:
                     assert.deepEqual(message.viewport_path, [0]);
                     assert.equal(message.row, 2);
                     assert.deepEqual(message.instance, [-1, 1]);
-                    return { image: 'framed', size: [120, 80], scene_editing: true, camera_framed: true };
+                    return { image: 'framed', size: [120, 80], scene_editing: true,
+                        camera_framed: true, camera_overridden: true };
+                case 'use_scene_camera':
+                    assert.deepEqual(message, { type: 'use_scene_camera', viewport_path: [0], row: 4, id: 'side-eye' });
+                    return { image: 'side-eye', size: [120, 80], scene_editing: true, camera_overridden: true };
+                case 'measure_scene_point':
+                    assert.equal(message.x, 32);
+                    assert.equal(message.y, 24);
+                    assert.equal(message.follow_surface, true);
+                    return { scene_measurement: {
+                        point_count: 3, total_distance: 4.5, segment_length: 2.0, angle_degrees: 90,
+                        tracked_count: 2,
+                        overlay: { clip: [[10, 10], [100, 10], [100, 74], [10, 74]],
+                            markers: [[24, 20], [32, 24], [32, 34]],
+                            segments: [[[24, 20], [32, 24]], [[32, 24], [32, 34]]],
+                            angle_arc: [[[26, 21], [27, 23]], [[27, 23], [32, 29]]] },
+                    } };
+                case 'undo_scene_measurement':
+                    return { scene_measurement: { point_count: 2, total_distance: 2.5, segment_length: 2.5 } };
+                case 'clear_scene_measurement':
+                    return { scene_measurement: { point_count: 0, total_distance: 0, segment_length: 0 } };
                 case 'reset_scene_camera':
                     return { image: 'restored', size: [120, 80], scene_editing: true, camera_framed: false };
                 case 'navigate_scene_camera':
                     assert.deepEqual(message.orbit, [18, -7]);
                     assert.deepEqual(message.pan, [8, 3]);
                     assert.equal(message.zoom, -20);
-                    return { image: 'navigated', size: [120, 80], scene_editing: true, camera_framed: true };
+                    return { image: 'navigated', size: [120, 80], scene_editing: true,
+                        camera_framed: true, camera_overridden: true };
+                case 'select_scene_node':
+                    assert.deepEqual(message.viewport_path, [0]);
+                    assert.equal(message.row, 4);
+                    assert.equal(message.id, 'side-eye');
+                    return { scene_object: {
+                        id: 'side-eye', kind: 'Camera3D', viewport_path: [0], row: 4, camera_available: true,
+                    } };
                 case 'select_scene_instance':
                     assert.deepEqual(message.viewport_path, [0]);
                     assert.equal(message.row, 2);
@@ -131,8 +160,23 @@ test('keeps the activated frame interactive when a newer edit fails', { timeout:
             toggleAttribute(name, force) { this[name] = force; },
         };
         const bounds = { left: 34, top: 55, width: 240, height: 160 };
+        const measureAttributes = new Map();
+        const measureSvg = {
+            style: {},
+            toggleAttribute(name, value) { this[name] = value; },
+            setAttribute: (name, value) => measureAttributes.set(name, value),
+        };
         const elements = {
             'scene-outline': svg,
+            'use-scene-camera': {},
+            'scene-measure-overlay': measureSvg,
+            'scene-measure-mask': { setAttribute() {} },
+            'scene-measure-markers': { setAttribute() {} },
+            'scene-measure-lines': { setAttribute: (name, value) => measureAttributes.set(name, value) },
+            'scene-measure-angle': { setAttribute: (_, value) => measureAttributes.set('arc', value) },
+            'scene-measure-status': {},
+            'scene-measure-undo': {},
+            'scene-measure-clear': {},
             snapshot: { addEventListener() {}, getBoundingClientRect: () => bounds },
             canvas: { addEventListener() {}, getBoundingClientRect: () => ({ left: 10, top: 20 }) },
         };
@@ -151,6 +195,12 @@ test('keeps the activated frame interactive when a newer edit fails', { timeout:
                 logicalWidth = 120;
                 logicalHeight = 80;
                 positionSceneOutline();
+            };
+            this.setTestMeasurement = (measurement, selectedFrame, editing = true) => {
+                editingScene = editing;
+                frame = selectedFrame;
+                sceneMeasurement = measurement;
+                positionSceneMeasurement();
             };
         `, webview, { filename: 'xrack-preview-webview.js', timeout: 1000 });
         const [activate] = await activating;
@@ -192,14 +242,15 @@ test('keeps the activated frame interactive when a newer edit fails', { timeout:
         const zoomed = once(events, 'previewFrame');
         events.emit('incoming', { type: 'scale', scale: 2 });
         const [scaled] = await zoomed;
-        assert.deepEqual(scaled.sceneOutline, { token: selection.token, corners: selection.outline.corners, frameable: true });
+        assert.deepEqual(scaled.sceneOutline, { token: selection.token, corners: selection.outline.corners,
+            frameable: true, cameraAvailable: false });
         assert.ok(scaled.frame > selection.outline.frame);
         const reframed = once(events, 'previewFrame');
         const reselected = once(events, 'sceneEdit');
         events.emit('incoming', { type: 'frame_scene_selection', frame: scaled.frame, selection: selection.token });
         const [focused] = await reframed;
         const [{ selection: fresh }] = await reselected;
-        assert.equal(focused.cameraFramed, true);
+        assert.equal(focused.cameraOverridden, true);
         assert.equal(fresh.frame, focused.frame);
         assert.notEqual(fresh.token, selection.token);
         const navigated = once(events, 'previewFrame');
@@ -221,13 +272,62 @@ test('keeps the activated frame interactive when a newer edit fails', { timeout:
         events.emit('incoming', { type: 'reset_scene_camera', frame: moved.frame });
         const [restored] = await reset;
         await resetSelection;
-        assert.equal(restored.cameraFramed, false);
+        assert.equal(restored.cameraOverridden, false);
         const invalid = once(events, 'sceneInstanceError');
         events.emit('incoming', { ...address, frame: restored.frame, index: 8 });
         assert.equal((await invalid)[0].sceneInstanceFrame, restored.frame);
+        const selectedLens = once(events, 'sceneEdit');
+        events.emit('incoming', { type: 'select_scene_node', frame: restored.frame, viewport_path: [0],
+            row: 4, id: 'side-eye' });
+        const [{ selection: lens }] = await selectedLens;
+        assert.equal(lens.cameraAvailable, true);
+        webview.setOutline(lens, restored.frame + 1);
+        assert.equal(elements['use-scene-camera'].disabled, true);
+        webview.setOutline(lens, restored.frame);
+        assert.equal(elements['use-scene-camera'].disabled, false);
+        const switched = once(events, 'previewFrame');
+        const selectedAgain = once(events, 'sceneEdit');
+        elements['use-scene-camera'].onclick();
+        const [throughLens] = await switched;
+        await selectedAgain;
+        assert.equal(throughLens.image, 'side-eye');
+        assert.equal(throughLens.cameraOverridden, true);
+        assert.equal(throughLens.cameraNavigation, undefined);
+
+        const measured = once(events, 'sceneMeasurement');
+        events.emit('incoming', { type: 'measure_scene_point', frame: throughLens.frame - 1, x: 999, y: 999 });
+        events.emit('incoming', { type: 'measure_scene_point', frame: throughLens.frame, x: 32, y: 24, follow_surface: true });
+        const [reading] = await measured;
+        assert.equal(reading.sceneMeasurementFrame, throughLens.frame);
+        assert.equal(reading.sceneMeasurement.total_distance, 4.5);
+        webview.setTestMeasurement(reading.sceneMeasurement, throughLens.frame);
+        assert.equal(measureSvg.hidden, false);
+        assert.equal(measureAttributes.get('viewBox'), '0 0 120 80');
+        assert.equal(measureAttributes.get('d'), 'M24,20L32,24 M32,24L32,34');
+        assert.equal(measureAttributes.get('arc'), 'M26,21L27,23 M27,23L32,29');
+        assert.match(elements['scene-measure-status'].textContent, /3 points.*4\.500.*world units.*Angle 90\.0°/);
+        assert.match(elements['scene-measure-status'].textContent, /2 attached/);
+        webview.setTestMeasurement(reading.sceneMeasurement, throughLens.frame, false);
+        assert.equal(measureSvg.hidden, false);
+        assert.equal(elements['scene-measure-undo'].disabled, true);
+        webview.setTestMeasurement({ point_count: 3, tracked_count: 2, unavailable_count: 1 }, throughLens.frame);
+        assert.match(elements['scene-measure-status'].textContent, /1 unavailable/);
+        assert.doesNotMatch(elements['scene-measure-status'].textContent, /Total/);
+        const undid = once(events, 'sceneMeasurement');
+        elements['scene-measure-undo'].onclick();
+        const [afterUndo] = await undid;
+        assert.equal(afterUndo.sceneMeasurement.point_count, 2);
+        assert.equal(afterUndo.sceneMeasurement.angle_degrees, undefined);
+        const cleared = once(events, 'sceneMeasurement');
+        elements['scene-measure-clear'].onclick();
+        const [none] = await cleared;
+        webview.setTestMeasurement(none.sceneMeasurement, throughLens.frame);
+        assert.equal(measureSvg.hidden, true);
+        assert.equal(elements['scene-measure-undo'].disabled, true);
+
         events.emit('incoming', { type: 'scene_edit_mode', enabled: false });
         const closed = once(events, 'Preview window closed');
-        events.emit('incoming', { type: 'click', frame: restored.frame, x: 12, y: 16 });
+        events.emit('incoming', { type: 'click', frame: throughLens.frame, x: 12, y: 16 });
         assert.equal((await closed)[0].windowClosed, true);
     } finally {
         events.emit('dispose');

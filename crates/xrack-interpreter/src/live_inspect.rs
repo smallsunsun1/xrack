@@ -738,6 +738,10 @@ fn describe(value: &Value, property: &mut Json, depth: usize, remaining: &mut us
                 "depth": value.depth, "valid": value.valid, "inside": value.inside,
             }),
         ),
+        Value::SurfaceAnchor3D(value) => (
+            "SurfaceAnchor3D",
+            json!({"position": {"x": value.position.x, "y": value.position.y, "z": value.position.z}, "valid": value.valid}),
+        ),
         Value::RenderStats3D(value) => {
             let mut sample = json!({
                 "valid": value.valid,

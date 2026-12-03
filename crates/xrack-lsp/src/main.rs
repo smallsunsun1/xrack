@@ -339,7 +339,7 @@ fn serve(
                             "workspace": { "workspaceFolders": { "supported": true, "changeNotifications": true } },
                             "documentHighlightProvider": true,
                             "semanticTokensProvider": { "legend": completion::legend(), "full": true },
-                            "completionProvider": { "triggerCharacters": [".", "@", "<", ":", "=", "{", "-"] },
+                            "completionProvider": { "triggerCharacters": [".", "@", "<", ":", "=", "{", "-", " "] },
                         },
                         "serverInfo": { "name": "xrack-lsp" },
                     }))
@@ -809,10 +809,13 @@ fn local_completion(
         needs_index = true;
         Vec::new()
     });
+    let more_imports = !items.is_empty()
+        && workspace.is_some()
+        && completion_type_trigger(text[..cursor].trim_end_matches([' ', '\t']));
     // Local items can be shown while a cold workspace scan makes auto imports
     // unavailable. An incomplete list asks the editor to query as typing continues.
     (!needs_index || scanning && !items.is_empty())
-        .then(|| completion_response(json!(items), needs_index, snippets))
+        .then(|| completion_response(json!(items), needs_index || more_imports, snippets))
 }
 
 fn completion_response(mut items: Value, incomplete: bool, snippets: bool) -> Value {
@@ -850,6 +853,9 @@ fn completion_items(
                 .map(|cursor| &text[..cursor])
         };
         match trigger {
+            Some(" ") if !before().is_some_and(completion_space_trigger) => {
+                return Vec::new();
+            }
             Some("=") if !before().is_some_and(|s| s.ends_with(":=") || s.ends_with("：=")) => {
                 return Vec::new();
             }
@@ -868,6 +874,23 @@ fn completion_items(
         }
     }
     completion::complete_with_imports(text, position.0, position.1, workspace, exports)
+}
+
+fn completion_space_trigger(before: &str) -> bool {
+    let header = before.trim_end_matches([' ', '\t']);
+    completion_type_trigger(header) || completion_header_word(header) == Some("export")
+}
+
+fn completion_type_trigger(header: &str) -> bool {
+    header.ends_with(":=")
+        || header.ends_with("：=")
+        || completion_header_word(header) == Some("inherits")
+}
+
+fn completion_header_word(header: &str) -> Option<&str> {
+    header
+        .rsplit(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-'))
+        .next()
 }
 
 fn index_request(

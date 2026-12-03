@@ -3969,18 +3969,19 @@ fn touch_area_hit_test_requires_a_read_only_typed_result() {
         component Demo inherits Window {
             in-out property <int> count: 0;
             area := TouchArea {
-                hit-test(point) => { point.x < 20px }
+                hit-test(point) => { let x = point.x; x < 20px }
                 clicked => { root.count += 1; }
             }
         }
     "#;
     let compiled = compile(source, "hit_test.xr").unwrap();
     assert!(compiled.rust.to_string().contains("set_pointer_hit_test"));
+    assert!(!compiled.rust.to_string().contains(", \"hit-test\")"));
     for (from, to, expected) in [
         ("hit-test(point)", "hit-test()", "expects one point2d"),
-        ("point.x < 20px", "point.x", "type mismatch"),
+        ("x < 20px", "point.x", "type mismatch"),
         (
-            "point.x < 20px",
+            "x < 20px",
             "root.count += 1; point.x < 20px",
             "assignment is not allowed in a pure callback",
         ),

@@ -8225,6 +8225,7 @@ impl ValueType {
                 | (Self::Bounds2D, Value::Bounds2D(_))
                 | (Self::ViewRay3D, Value::ViewRay3D(_))
                 | (Self::ProjectedPoint3D, Value::ProjectedPoint3D(_))
+                | (Self::SurfaceAnchor3D, Value::SurfaceAnchor3D(_))
                 | (Self::RenderStats3D, Value::RenderStats3D(_))
                 | (Self::Instance3D, Value::Instance3D(_))
                 | (Self::InstanceTable3D, Value::InstanceTable3D(_))
@@ -9298,6 +9299,9 @@ fn geometry_function(
             .bounds(optional_layers(layers)?)
             .into(),
         (VectorDot3D, [Value::Vector3D(left), Value::Vector3D(right)]) => left.dot(*right).into(),
+        (VectorAngle3D, [Value::Vector3D(left), Value::Vector3D(right)]) => {
+            left.angle_between(*right).into()
+        }
         (VectorCross3D, [Value::Vector3D(left), Value::Vector3D(right)]) => {
             left.cross(*right).into()
         }
@@ -9318,6 +9322,9 @@ fn geometry_function(
         }
         (NodeReference3D, [Value::SceneObjects(model), Value::Int(row)]) => {
             model.node_reference(*row).into()
+        }
+        (ResolveSurfaceAnchor3D, [Value::SceneObjects(model), Value::SurfaceAnchor3D(anchor)]) => {
+            xrack_runtime::scene3d::resolve_surface_anchor(model, anchor.clone()).into()
         }
         (ResolveNode3D, [Value::SceneObjects(model), Value::String(reference)]) => {
             model.resolve_node(reference).into()

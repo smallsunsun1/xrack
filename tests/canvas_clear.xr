@@ -22,6 +22,85 @@ export component CanvasClearProbe inherits Window {
     }
 }
 
+export component CanvasRetainedGradientProbe inherits Window {
+    width: 64px; height: 32px;
+    in property <bool> textured;
+    in property <bool> replaced;
+    in property <length> viewport-x: 9px;
+    in property <length> viewport-width: 33.25px;
+    in property <length> viewport-height: 17.25px;
+    in property <length> viewport-radius: 3.5px;
+    in property <string> texture-name: "retained-gradient-sample";
+    in property <bool> show-live-child;
+    out property <texturedata2d> pixels;
+    out property <color> content-pixel;
+    private property <CanvasCommand> gradient: Canvas2D.with-fill-paint(
+        Canvas2D.rectangle(0px, 0px, 160px, 40px, #fff),
+        Canvas2D.linear-paint(0px, 0px, 150px, 0px,
+            @linear-gradient(90deg, #02070140 0%, #02070140 100%)));
+
+    callback sample() => {
+        root.pixels = drawing.get-image-data(0.51, 0.51, 0.6, 0.6);
+        root.content-pixel = TextureData2D.pixel(drawing.get-content-image-data(12, 8, 1, 1), 0, 0);
+    }
+
+    Rectangle {
+        width: 2px; height: 2px;
+        texture-source: "retained-gradient-sample";
+        texture-only: true;
+        background <- root.replaced ? #ff0000 : #3366ff;
+    }
+
+    drawing := Canvas {
+        canvas-width <- root.viewport-width; canvas-height <- root.viewport-height;
+        canvas-border-radius <- root.viewport-radius;
+        content-width: 160px; content-height: 40px;
+        view-x <- root.viewport-x;
+        commands <- root.replaced ? [Canvas2D.rectangle(0px, 0px, 160px, 40px, #00ff00)]
+            : root.textured ? [root.gradient, Canvas2D.texture(root.texture-name, 18px, 4px, 2px, 2px)]
+            : [root.gradient];
+        Image {
+            visible <- root.show-live-child;
+            x: 4px; y: 4px; width: 3px; height: 3px; z: 1;
+            texture-input <- root.texture-name;
+        }
+    }
+}
+
+export component CanvasSyncTiledTextureProbe inherits Window {
+    width: 64px; height: 16px;
+    in property <bool> show;
+    out property <texturedata2d> viewport-pixels;
+    out property <texturedata2d> content-pixels;
+    out property <string> exported;
+    out property <bool> async-ready;
+    out property <color> async-pixel;
+
+    callback read() => {
+        root.viewport-pixels = drawing.get-image-data(0, 0, 4104, 4);
+        root.content-pixels = drawing.get-content-image-data(0, 0, 4104, 4);
+        root.exported = drawing.to-data-url("");
+    }
+
+    callback request() => { drawing.request-image-data(1, 0, 0, 4, 4); }
+
+    drawing := Canvas {
+        visible <- root.show;
+        canvas-width: 4104px; canvas-height: 4px;
+        commands: [Canvas2D.texture("native:canvas-sync-tile-revisions", 0px, 0px, 4104px, 4px)];
+        image-data-ready(tag, pixels, error) => {
+            root.async-ready = error == "";
+            root.async-pixel = TextureData2D.pixel(pixels, 1, 1);
+        }
+    }
+
+    unrelated := Canvas {
+        visible: false;
+        canvas-width: 4px; canvas-height: 4px;
+        commands: [Canvas2D.texture("native:canvas-sync-unregistered", 0px, 0px, 4px, 4px)];
+    }
+}
+
 export component CanvasFractionalCompositeViewportProbe inherits Window {
     width: 12px; height: 10px; background: #ffffff;
     in property <int> mode;
@@ -953,6 +1032,9 @@ export component CanvasViewportFontProbe inherits Window {
     width: 80px; height: 50px; background: #ffffff;
     in property <bool> alternate;
     in property <length> location;
+    in property <length> viewport-width: 80px;
+    in property <string> sample-text: "WiMi";
+    in property <bool> show-live-text;
     out property <texturedata2d> pixels;
     default-font <- Font {
         family: root.alternate ? "monospace" : "sans-serif",
@@ -960,11 +1042,16 @@ export component CanvasViewportFontProbe inherits Window {
     };
 
     drawing := Canvas {
-        canvas-width: 80px; canvas-height: 50px;
-        content-width: 112px; content-height: 50px;
+        canvas-width <- root.viewport-width; canvas-height: 50px;
+        content-width <- root.viewport-width + 32px; content-height: 50px;
         view-x <- root.location;
         canvas-background: #ffffff;
-        commands: [Canvas2D.text(4px, 4px, "WiMi", #225599, 22px)];
+        commands <- [Canvas2D.text(4px, 4px, root.sample-text, #225599, 22px)];
+        Text {
+            visible <- root.show-live-text;
+            x: 4px; y: 36px; z: 1; font-size: 10px;
+            color: #111111; text: "Live";
+        }
     }
 
     callback sample() => { root.pixels = drawing.get-image-data(0, 0, 80, 50); }

@@ -270,6 +270,12 @@ pub fn decode(ty: &Type, spelling: &str) -> Result<Literal, String> {
             }
             Default(Value::ProjectedPoint3D(runtime::ProjectedPoint3D::default()))
         }
+        Type::SurfaceAnchor3D => {
+            if !spelling.is_empty() {
+                return Err("invalid surface anchor literal".into());
+            }
+            Default(Value::SurfaceAnchor3D(runtime::SurfaceAnchor3D::default()))
+        }
         Type::RenderStats3D => {
             if !spelling.is_empty() {
                 return Err("invalid render statistics literal".into());

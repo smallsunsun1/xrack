@@ -162,7 +162,7 @@ impl Work {
         ];
         let previous_viewport =
             std::mem::replace(&mut renderer.canvas_surface_viewport, self.viewport);
-        let result = renderer.with_canvas_text_offset(origin, |renderer| {
+        let result = renderer.with_canvas_pixel_offset(origin, |renderer| {
             renderer.paint_frame(
                 &window,
                 &layout,

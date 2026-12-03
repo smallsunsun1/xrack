@@ -431,10 +431,15 @@ impl InstancePlacements {
         self.table.sample_source(index)
     }
 
-    pub(super) fn texture_instance_source(&self, nested: bool) -> Option<TextureInstanceSource> {
-        Some(TextureInstanceSource {
+    pub(super) fn surface_instance_source(
+        &self,
+        nested: bool,
+        uses_item_texture: bool,
+    ) -> Option<SurfaceInstanceSource> {
+        Some(SurfaceInstanceSource {
             keys: self.table.source_keys.clone()?,
             nested,
+            uses_item_texture,
         })
     }
 
@@ -443,14 +448,15 @@ impl InstancePlacements {
     }
 }
 
-/// Shared identity data for the ItemTexture surfaces of a table's mesh part.
+/// Shared identity data for the surfaces of a table's mesh part.
 #[derive(Debug, PartialEq)]
-pub(super) struct TextureInstanceSource {
+pub(super) struct SurfaceInstanceSource {
     keys: Arc<[RowKey]>,
     pub(super) nested: bool,
+    pub(super) uses_item_texture: bool,
 }
 
-impl TextureInstanceSource {
+impl SurfaceInstanceSource {
     pub(super) fn key(&self, index: u32) -> Option<RowKey> {
         self.keys.get(index as usize).copied()
     }

@@ -451,6 +451,7 @@ pub struct Canvas<T: Renderer> {
     images: ImageStore<T::Image>,
     pending_image_deletions: HashSet<ImageId>,
     device_pixel_coverage: bool,
+    gradient_dither_origin: Option<[f64; 2]>,
     device_px_ratio: f32,
     tess_tol: f32,
     dist_tol: f32,
@@ -483,6 +484,15 @@ pub struct Canvas<T: Renderer> {
     // Whether the last draw carried a clip shape: the shader variant the
     // renderer has bound.
     shape_carried: bool,
+}
+
+/// Painter font state saved while drawing with another font registry.
+#[doc(hidden)]
+#[must_use]
+pub struct CanvasTextContextState {
+    text_context: Rc<RefCell<TextContextImpl>>,
+    glyph_atlas: Rc<GlyphAtlas>,
+    ephemeral_glyph_atlas: Option<Rc<GlyphAtlas>>,
 }
 
 /// Returns the enabled text-decoration lines as `(offset, thickness)` pairs,
@@ -539,6 +549,34 @@ where
         &mut self.renderer
     }
 
+    /// Select a font registry for draws until the returned state is restored.
+    #[doc(hidden)]
+    pub fn use_text_context(&mut self, context: &TextContext) -> Option<CanvasTextContextState> {
+        if Rc::ptr_eq(&self.text_context, &context.0) {
+            return None;
+        }
+        let atlas = Rc::new(GlyphAtlas::new(&context.0));
+        Some(CanvasTextContextState {
+            text_context: std::mem::replace(&mut self.text_context, context.0.clone()),
+            glyph_atlas: std::mem::replace(&mut self.glyph_atlas, atlas),
+            ephemeral_glyph_atlas: self.ephemeral_glyph_atlas.take(),
+        })
+    }
+
+    /// Restore the previous fonts and retire the temporary glyph textures after drawing.
+    #[doc(hidden)]
+    pub fn restore_text_context(&mut self, previous: CanvasTextContextState) {
+        self.text_context = previous.text_context;
+        let atlas = std::mem::replace(&mut self.glyph_atlas, previous.glyph_atlas);
+        atlas.clear(self);
+        if let Some(atlas) = std::mem::replace(
+            &mut self.ephemeral_glyph_atlas,
+            previous.ephemeral_glyph_atlas,
+        ) {
+            atlas.clear(self);
+        }
+    }
+
     /// Creates a new canvas.
     pub fn new(renderer: T) -> Result<Self, ErrorKind> {
         let text_context = Rc::new(RefCell::new(TextContextImpl::default()));
@@ -560,6 +598,7 @@ where
             images: ImageStore::new(),
             pending_image_deletions: HashSet::new(),
             device_pixel_coverage: false,
+            gradient_dither_origin: None,
             device_px_ratio: 1.0,
             tess_tol: TESS_TOL,
             dist_tol: DIST_TOL,
@@ -608,6 +647,7 @@ where
             images: ImageStore::new(),
             pending_image_deletions: HashSet::new(),
             device_pixel_coverage: false,
+            gradient_dither_origin: None,
             device_px_ratio: 1.0,
             tess_tol: TESS_TOL,
             dist_tol: DIST_TOL,
@@ -1004,6 +1044,21 @@ where
         }
     }
 
+    /// Anchor gradient dithering to the device pixel grid of a source image.
+    /// The origin is that image's pixel coordinate at this render target's top left.
+    #[doc(hidden)]
+    pub fn set_gradient_dither_origin(&mut self, origin: Option<[f64; 2]>) -> Option<[f64; 2]> {
+        let origin = origin
+            .filter(|origin| origin.iter().all(|coordinate| coordinate.is_finite()))
+            .map(|origin| origin.map(|coordinate| coordinate.round().rem_euclid(256.0)));
+        std::mem::replace(&mut self.gradient_dither_origin, origin)
+    }
+
+    #[doc(hidden)]
+    pub fn gradient_dither_origin(&self) -> Option<[f64; 2]> {
+        self.gradient_dither_origin
+    }
+
     fn append_cmd(&mut self, cmd: Command) {
         if self.commands_suppressed()
             && !matches!(
@@ -1014,6 +1069,23 @@ where
             return;
         }
         let mut cmd = cmd;
+        if let Some(origin) = self.gradient_dither_origin {
+            let origin = origin.map(|coordinate| coordinate as f32);
+            match &mut cmd.cmd_type {
+                CommandType::ConvexFill { params }
+                | CommandType::ConcaveFill {
+                    fill_params: params,
+                    ..
+                }
+                | CommandType::Stroke { params }
+                | CommandType::Triangles { params } => params.set_gradient_dither_origin(origin),
+                CommandType::StencilStroke { params1, params2 } => {
+                    params1.set_gradient_dither_origin(origin);
+                    params2.set_gradient_dither_origin(origin);
+                }
+                _ => {}
+            }
+        }
         // Stencil bookkeeping commands and target switches carry no fragments
         // to gate; clear_rect is a raw write that neither backend clips; a
         // filter pass or a blur's first draw writes its own target image,

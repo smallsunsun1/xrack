@@ -1982,6 +1982,7 @@ fn ty(t: &Type) -> TokenStream {
         Type::Bounds2D => quote!(::xrack_runtime::Bounds2D),
         Type::ViewRay3D => quote!(::xrack_runtime::ViewRay3D),
         Type::ProjectedPoint3D => quote!(::xrack_runtime::ProjectedPoint3D),
+        Type::SurfaceAnchor3D => quote!(::xrack_runtime::SurfaceAnchor3D),
         Type::RenderStats3D => quote!(::xrack_runtime::RenderStats3D),
         Type::Instance3D => quote!(::xrack_runtime::Instance3D),
         Type::InstanceTable3D => quote!(::xrack_runtime::InstanceTable3D),
@@ -4675,6 +4676,7 @@ impl<'a> Generator<'a> {
             | "xr.bounds2d_field"
             | "xr.viewray3d_field"
             | "xr.projected_point3d_field"
+            | "xr.surface_anchor3d_field"
             | "xr.render_stats3d_field"
             | "xr.instance3d_field"
             | "xr.instance_table3d_field"
@@ -5617,6 +5619,7 @@ impl<'a> Generator<'a> {
                         quote!((#scene).bounds(#layers))
                     }
                     (VectorDot3D, [left, right]) => quote!((#left).dot(#right)),
+                    (VectorAngle3D, [left, right]) => quote!((#left).angle_between(#right)),
                     (VectorCross3D, [left, right]) => quote!((#left).cross(#right)),
                     (VectorNormalized3D, [vector]) => quote!((#vector).normalized()),
                     (PlaneHit3D, [ray, point, normal]) => quote!((#ray).plane_hit(#point, #normal)),
@@ -5629,6 +5632,9 @@ impl<'a> Generator<'a> {
                         __XR_SCENE_PROJECTIONS.with(|cache| cache.combine_scenes(&(#shared), &(#local)))
                     ),
                     (NodeReference3D, [model, row]) => quote!((#model).node_reference(#row)),
+                    (ResolveSurfaceAnchor3D, [model, anchor]) => {
+                        quote!(::xrack_runtime::scene3d::resolve_surface_anchor(&(#model), #anchor))
+                    }
                     (ResolveNode3D, [model, reference]) => {
                         quote!((#model).resolve_node(&(#reference)))
                     }

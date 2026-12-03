@@ -1,6 +1,7 @@
 //! Long-lived offscreen preview host used by the VS Code extension.
 mod dialog;
 mod scene_edit;
+mod scene_measure;
 mod windows;
 
 use serde::{Deserialize, Serialize};
@@ -130,6 +131,11 @@ enum Request {
         row: u32,
         instance: Option<[i64; 2]>,
     },
+    UseSceneCamera {
+        viewport_path: Vec<usize>,
+        row: u32,
+        id: String,
+    },
     NavigateSceneCamera {
         orbit: [f64; 2],
         pan: [f64; 2],
@@ -142,6 +148,14 @@ enum Request {
         #[serde(default)]
         parent: bool,
     },
+    MeasureScenePoint {
+        x: f32,
+        y: f32,
+        #[serde(default)]
+        follow_surface: bool,
+    },
+    UndoSceneMeasurement,
+    ClearSceneMeasurement,
     ViewportStatistics {
         enabled: bool,
     },
@@ -313,10 +327,14 @@ struct Reply {
     scene_editing: bool,
     #[serde(skip_serializing_if = "is_false")]
     camera_framed: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    camera_overridden: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     scene_object: Option<scene_edit::InspectedSceneObject>,
     #[serde(skip_serializing_if = "Option::is_none")]
     scene_tree: Option<scene_edit::SceneTree>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scene_measurement: Option<scene_measure::MeasurementReadout>,
     #[serde(skip_serializing_if = "Option::is_none")]
     viewport_statistics: Option<serde_json::Value>,
 }
@@ -740,6 +758,20 @@ impl Host {
             .ok_or_else(|| failure("no preview component is loaded"))
     }
 
+    fn edit_measurement(
+        &mut self,
+        action: scene_measure::MeasureAction,
+    ) -> Result<(Reply, Vec<u8>), PreviewError> {
+        let measurement = self.active_windows()?.edit_measurement(action);
+        Ok((
+            Reply {
+                scene_measurement: Some(measurement),
+                ..Reply::default()
+            },
+            Vec::new(),
+        ))
+    }
+
     fn render_active(&mut self, redraw: bool) -> Result<(Reply, Vec<u8>), PreviewError> {
         let Preview {
             instance,
@@ -804,6 +836,8 @@ impl Host {
                 ime_area: ime_area(scene),
                 scene_editing: has_scene_viewport(scene),
                 camera_framed: scene.is_viewport_framed(),
+                camera_overridden: scene.has_viewport_camera_override(),
+                scene_measurement: windows.measurement(),
                 split_navigation_enabled: scene.split_navigation_enabled(),
                 delay_keyboard_enabled: scene.delay_keyboard_enabled(),
                 viewport_statistics: renderer.viewport_statistics().map(viewport_statistics_json),
@@ -972,6 +1006,24 @@ impl Host {
                     .set_viewport_camera_fit(target, bounds);
                 self.render_active(true)
             }
+            Request::UseSceneCamera {
+                viewport_path,
+                row,
+                id,
+            } => {
+                let windows = self.active_windows()?;
+                let scene = windows.selected();
+                let (node, layout, _) = scene
+                    .inspect_frame()
+                    .ok_or_else(|| failure("no preview frame"))?;
+                let (target, reference) =
+                    scene_edit::preview_camera_selection(node, layout, &viewport_path, row, &id)
+                        .ok_or_else(|| failure("the selected camera is no longer available"))?;
+                windows
+                    .selected_mut()
+                    .set_viewport_camera(target, id, reference);
+                self.render_active(true)
+            }
             Request::ResetSceneCamera => {
                 let redraw = self
                     .active_windows()?
@@ -998,6 +1050,24 @@ impl Host {
                     },
                     Vec::new(),
                 ))
+            }
+            Request::MeasureScenePoint {
+                x,
+                y,
+                follow_surface,
+            } => {
+                let point = Point { x, y };
+                self.edit_measurement(if follow_surface {
+                    scene_measure::MeasureAction::Follow(point)
+                } else {
+                    scene_measure::MeasureAction::Add(point)
+                })
+            }
+            Request::UndoSceneMeasurement => {
+                self.edit_measurement(scene_measure::MeasureAction::Undo)
+            }
+            Request::ClearSceneMeasurement => {
+                self.edit_measurement(scene_measure::MeasureAction::Clear)
             }
             Request::RestoreWindow => self.interact(PreviewScene::request_window_restore),
             Request::Scale { scale } => {

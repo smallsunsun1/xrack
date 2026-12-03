@@ -138,6 +138,7 @@ fn value_variant(ty: &Type) -> Result<Ident, String> {
         Type::Bounds2D => "Bounds2D",
         Type::ViewRay3D => "ViewRay3D",
         Type::ProjectedPoint3D => "ProjectedPoint3D",
+        Type::SurfaceAnchor3D => "SurfaceAnchor3D",
         Type::RenderStats3D => "RenderStats3D",
         Type::Instance3D => "Instance3D",
         Type::InstanceTable3D => "InstanceTable3D",

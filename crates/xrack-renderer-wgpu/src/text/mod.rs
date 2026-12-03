@@ -1653,6 +1653,19 @@ impl CanvasFonts {
         (self.scale, self.bold)
     }
 
+    pub(crate) fn replay_text(&self, live: &TextSystem) -> TextSystem {
+        let mut text =
+            TextSystem::from_font_context(live.base.clone(), live.fallback_sources.clone());
+        text.bundled = live.bundled.clone();
+        let mut style = Node::new(xrack_runtime::ItemKind::Window, None);
+        self.clone().apply_to_window(&mut style);
+        text.set_window(&style);
+        let (scale, bold) = self.text_settings();
+        text.set_text_scale(scale);
+        text.set_system_bold_text(bold);
+        text
+    }
+
     pub(crate) fn apply_to_window(self, window: &mut Node) {
         match self.bundled {
             Some(SceneFonts::Embedded(fonts)) => window.set_embedded_fonts(fonts),
@@ -2579,6 +2592,15 @@ impl TextSystem {
             scale: self.text_scale,
             bold: self.system_bold_text,
         }
+    }
+
+    pub(crate) fn swap_canvas_replay(&mut self, replay: &mut Self) {
+        // Platform glyph textures belong to the live painter and its image store.
+        #[cfg(target_os = "android")]
+        std::mem::swap(&mut self.android_emoji, &mut replay.android_emoji);
+        #[cfg(target_os = "ios")]
+        std::mem::swap(&mut self.color_glyphs, &mut replay.color_glyphs);
+        std::mem::swap(self, replay);
     }
 
     pub(crate) fn canvas_typography(&self) -> Rc<()> {

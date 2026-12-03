@@ -1,4 +1,8 @@
-struct PanelCapture { name: string, camera: string, enabled: bool, scale: float, background: color }
+struct PanelRegion { x: float, y: float, width: float, height: float }
+struct PanelPipeline { viewport: PanelRegion }
+struct PanelCapture {
+    name: string, camera: string, enabled: bool, scale: float, background: color, pipeline-state: PanelPipeline,
+}
 
 export component Item2DScreenPixelsDemo inherits Window {
     title: "XRack · Fixed-size 3D panels";
@@ -8,12 +12,15 @@ export component Item2DScreenPixelsDemo inherits Window {
     in-out property <bool> narrow: false;
     in-out property <bool> ortho: false;
     in-out property <bool> capture: false;
+    in-out property <bool> cropped-feed: false;
     in-out property <bool> blocked: false;
+    in-out property <bool> clamp-panel: true;
     in-out property <float> parent-scale: 1;
     out property <int> activations: 0;
     private property <projectedpoint3d> projected <- view.project(root.anchor);
     out property <point2d> screen <- root.projected.point;
     out property <hit3d> contact <- view.hit-item(root.screen);
+    callback panel-at(point: point2d) -> hit3d => { view.hit-item(point) }
 
     view := SceneView3D {
         x: 16px; y: 16px;
@@ -25,6 +32,10 @@ export component Item2DScreenPixelsDemo inherits Window {
         scene-captures <- [PanelCapture {
             name: "relay", camera: "relay-eye", enabled: root.capture,
             scale: 0.5, background: #182732,
+            pipeline-state: PanelPipeline {
+                viewport: root.cropped-feed ? PanelRegion { x: 0.1, y: 0.15, width: 0.8, height: 0.7 }
+                    : PanelRegion { x: 0, y: 0, width: 1, height: 1 },
+            },
         }];
         render-overrides <- root.capture ? "disable-internal-passes" : "none";
         scene-color-capture <- root.capture ? "relay" : "";
@@ -46,7 +57,7 @@ export component Item2DScreenPixelsDemo inherits Window {
             scale <- Vector3D.new(root.parent-scale, root.parent-scale * 0.6, 1);
             beacon := Item2D {
                 width: 86px; height: 42px;
-                billboard-mode: "screen-pixels";
+                billboard-mode <- root.clamp-panel ? "screen-pixels-clamped" : "screen-pixels";
                 panel-origin: Point2D.new(43px, 21px);
                 controller-input: true;
                 Rectangle {
@@ -60,28 +71,43 @@ export component Item2DScreenPixelsDemo inherits Window {
         }
     }
     move := Button {
-        x: 16px; y: 235px; width: 97px; height: 37px;
+        x: 16px; y: 235px; width: 60px; height: 37px;
         text: "Move";
         clicked => {
             root.anchor = root.anchor.x == 0 ? Point3D.new(1.2, 0.4, -2) : Point3D.new(0, 0, 0);
         }
     }
     zoom := Button {
-        x: 123px; y: 235px; width: 97px; height: 37px;
+        x: 84px; y: 235px; width: 60px; height: 37px;
         text: "Zoom";
         clicked => { root.eye-distance = root.eye-distance == 8 ? 4.5 : 8; }
     }
     hide := Button {
-        x: 230px; y: 235px; width: 105px; height: 37px;
+        x: 152px; y: 235px; width: 84px; height: 37px;
         text: "Occluder";
         clicked => { root.blocked = !root.blocked; }
     }
     relay := Button {
-        x: 345px; y: 235px; width: 105px; height: 37px;
+        x: 244px; y: 235px; width: 60px; height: 37px;
         text: "Relay";
         clicked => {
             root.anchor = Point3D.new(0, 0, 0);
             root.capture = !root.capture;
         }
+    }
+    edge := Button {
+        x: 312px; y: 235px; width: 60px; height: 37px;
+        text: "Edge";
+        clicked => {
+            root.capture = false;
+            let corner = Point2D.new(view.layout-width - 6px, view.layout-height - 6px);
+            root.anchor = view.unproject(corner, root.ortho ? 8 : root.eye-distance, root.anchor);
+        }
+    }
+    clamp-mode := Button {
+        x: 380px; y: 235px; width: 70px; height: 37px;
+        text <- root.clamp-panel ? "Clamped" : "Free";
+        accessible-name: "Toggle panel edge clamping";
+        clicked => { root.clamp-panel = !root.clamp-panel; }
     }
 }

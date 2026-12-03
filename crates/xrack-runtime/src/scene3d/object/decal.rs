@@ -29,7 +29,10 @@ static CACHE: Mutex<GeometryCache<Recipe, { 2 * MAX_DECAL_VERTICES }>> =
 impl SceneObject {
     pub(in crate::scene3d) fn project_decal(&self, decal: &PlacedDecal) -> Option<Self> {
         if self.projected_decal
-            || self.texture_instances.is_some()
+            || self
+                .surface_instances
+                .as_ref()
+                .is_some_and(|source| source.uses_item_texture)
             || self.mesh.shader_displacement() != 0.0
             || self.tint_alpha() < 1.0
         {

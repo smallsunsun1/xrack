@@ -272,10 +272,18 @@ function page(webview, media, filename) {
     <p id="scene-edit-status" role="status">Select a node in the tree or preview.</p>
     <div id="scene-camera-controls">
         <button type="button" id="frame-scene-selection" disabled>Frame selected</button>
+        <button type="button" id="use-scene-camera" disabled>View through camera</button>
         <button type="button" id="navigate-scene-camera" aria-pressed="false" disabled
             title="Drag to orbit, Shift + drag to pan, wheel to zoom">Navigate</button>
         <button type="button" id="reset-scene-camera" disabled>Reset camera</button>
     </div>
+    <div id="scene-measure-controls">
+        <button type="button" id="scene-measure-toggle" aria-pressed="false">Measure</button>
+        <label><input type="checkbox" id="scene-measure-follow" disabled> Follow surfaces</label>
+        <button type="button" id="scene-measure-undo" disabled>Undo point</button>
+        <button type="button" id="scene-measure-clear" disabled>Clear points</button>
+    </div>
+    <p id="scene-measure-status" role="status" hidden></p>
     <form id="scene-instance" hidden>
         <span id="scene-instance-count"></span>
         <label>Mesh node index
@@ -312,6 +320,13 @@ function page(webview, media, filename) {
     </div>
     <div id="inspect-highlight" hidden></div>
     <svg id="scene-outline" aria-hidden="true" preserveAspectRatio="none" hidden><polygon></polygon></svg>
+    <svg id="scene-measure-overlay" aria-hidden="true" preserveAspectRatio="none" hidden>
+        <defs><clipPath id="scene-measure-clip"><polygon id="scene-measure-mask"></polygon></clipPath></defs>
+        <g clip-path="url(#scene-measure-clip)">
+            <path id="scene-measure-lines"></path><path id="scene-measure-angle"></path>
+            <path id="scene-measure-markers"></path>
+        </g>
+    </svg>
     <div id="scene-pick-point" hidden></div>
     <div id="scene-translation" role="group" aria-label="Transform selected 3D object" hidden></div>
     <img id="snapshot" alt="XRack component preview" draggable="false" hidden>
@@ -342,6 +357,7 @@ const sceneEditToggle = document.getElementById('scene-edit-toggle');
 const sceneEdit = document.getElementById('scene-edit');
 const sceneEditStatus = document.getElementById('scene-edit-status');
 const frameSceneSelection = document.getElementById('frame-scene-selection');
+const useSceneCamera = document.getElementById('use-scene-camera');
 const navigateSceneCamera = document.getElementById('navigate-scene-camera');
 const resetSceneCamera = document.getElementById('reset-scene-camera');
 const sceneBrowser = document.getElementById('scene-browser-views');
@@ -360,6 +376,16 @@ const transformFields = document.getElementById('scene-transform-fields');
 const sceneApply = document.getElementById('scene-apply');
 const sceneSource = document.getElementById('scene-source');
 const sceneOutline = document.getElementById('scene-outline');
+const measureToggle = document.getElementById('scene-measure-toggle');
+const measureFollow = document.getElementById('scene-measure-follow');
+const measureUndo = document.getElementById('scene-measure-undo');
+const measureClear = document.getElementById('scene-measure-clear');
+const measureStatus = document.getElementById('scene-measure-status');
+const measureOverlay = document.getElementById('scene-measure-overlay');
+const measureMask = document.getElementById('scene-measure-mask');
+const measureLines = document.getElementById('scene-measure-lines');
+const measureAngle = document.getElementById('scene-measure-angle');
+const measureMarkers = document.getElementById('scene-measure-markers');
 const sceneOutlinePolygon = sceneOutline.querySelector('polygon');
 const scenePickPoint = document.getElementById('scene-pick-point');
 const sceneTranslation = document.getElementById('scene-translation');
@@ -373,6 +399,9 @@ sceneMode.onchange = () => showSceneObject(sceneSelection, sceneEditStatus.textC
 let editingScene = false;
 let sceneSelection;
 let cameraNavigation;
+let measuringScene = false;
+let measurePress;
+let sceneMeasurement;
 let navigatingCamera = false;
 let cameraDrag;
 let finishCameraWheel;
@@ -649,8 +678,9 @@ function finishSceneTranslation(event, commit) {
 }
 function positionScenePick() {
     positionSceneOutline();
+    positionSceneMeasurement();
     const point = sceneSelection?.point;
-    const unavailable = !editingScene || !point || point.frame !== frame || image.hidden;
+    const unavailable = !editingScene || measuringScene || !point || point.frame !== frame || image.hidden;
     if (translationDrag && (unavailable || translationDrag.scale !== zoom)) {
         translationDrag.control.field.value = translationDrag.previous;
         translationDrag = undefined;
@@ -691,9 +721,10 @@ function positionScenePick() {
 
 function positionSceneOutline() {
     frameSceneSelection.disabled = !editingScene || !sceneSelection?.frameable || sceneSelection.frame !== frame;
+    useSceneCamera.disabled = !editingScene || !sceneSelection?.cameraAvailable || sceneSelection.frame !== frame;
     const outline = sceneSelection?.outline;
     const corners = outline?.corners;
-    const available = editingScene && !image.hidden && outline?.frame === frame
+    const available = editingScene && !measuringScene && !image.hidden && outline?.frame === frame
         && Number.isFinite(logicalWidth) && logicalWidth > 0
         && Number.isFinite(logicalHeight) && logicalHeight > 0
         && Array.isArray(corners) && corners.length === 4
@@ -701,14 +732,57 @@ function positionSceneOutline() {
             && point.every(Number.isFinite));
     sceneOutline.toggleAttribute('hidden', !available);
     if (!available) return;
+    placeSceneSvg(sceneOutline);
+    sceneOutlinePolygon.setAttribute('points', corners.map(point => point.join(',')).join(' '));
+}
+
+function placeSceneSvg(svg) {
     const shown = image.getBoundingClientRect();
     const viewport = canvas.getBoundingClientRect();
-    sceneOutline.style.left = (shown.left - viewport.left) + 'px';
-    sceneOutline.style.top = (shown.top - viewport.top) + 'px';
-    sceneOutline.style.width = shown.width + 'px';
-    sceneOutline.style.height = shown.height + 'px';
-    sceneOutline.setAttribute('viewBox', '0 0 ' + logicalWidth + ' ' + logicalHeight);
-    sceneOutlinePolygon.setAttribute('points', corners.map(point => point.join(',')).join(' '));
+    svg.style.left = (shown.left - viewport.left) + 'px';
+    svg.style.top = (shown.top - viewport.top) + 'px';
+    svg.style.width = shown.width + 'px';
+    svg.style.height = shown.height + 'px';
+    svg.setAttribute('viewBox', '0 0 ' + logicalWidth + ' ' + logicalHeight);
+}
+
+function positionSceneMeasurement() {
+    const hasFrame = frame !== undefined && !image.hidden;
+    const active = editingScene && hasFrame;
+    const count = sceneMeasurement?.point_count ?? 0;
+    measureFollow.disabled = !active || !measuringScene;
+    measureUndo.disabled = measureClear.disabled = !active || !count;
+    measureStatus.hidden = !active || (!measuringScene && !count);
+    if (!measureStatus.hidden) {
+        let detail = count === 1 ? '1 point' : count + ' points';
+        if (count > 1) {
+            if (Number.isFinite(sceneMeasurement.segment_length)) {
+                detail += ' · Last ' + sceneMeasurement.segment_length.toFixed(3);
+            }
+            if (Number.isFinite(sceneMeasurement.total_distance)) {
+                detail += ' · Total ' + sceneMeasurement.total_distance.toFixed(3) + ' world units';
+            }
+        }
+        if (sceneMeasurement?.tracked_count) detail += ' · ' + sceneMeasurement.tracked_count + ' attached';
+        if (sceneMeasurement?.unavailable_count) detail += ' · ' + sceneMeasurement.unavailable_count + ' unavailable';
+        if (Number.isFinite(sceneMeasurement?.angle_degrees)) {
+            detail += ' · Angle ' + sceneMeasurement.angle_degrees.toFixed(1) + '°';
+        }
+        const message = sceneMeasurement?.message;
+        measureStatus.textContent = count ? (message ? detail + ' · ' + message : detail)
+            : (message ?? 'Click a surface to start measuring.');
+    }
+    const overlay = sceneMeasurement?.overlay;
+    const visible = hasFrame && overlay && (overlay.markers.length || overlay.segments.length || overlay.angle_arc?.length);
+    measureOverlay.toggleAttribute('hidden', !visible);
+    if (!visible) return;
+    placeSceneSvg(measureOverlay);
+    measureMask.setAttribute('points', overlay.clip.map(point => point.join(',')).join(' '));
+    const segments = pairs => pairs.map(([a, b]) => 'M' + a.join(',') + 'L' + b.join(',')).join(' ');
+    measureLines.setAttribute('d', segments(overlay.segments));
+    measureAngle.setAttribute('d', segments(overlay.angle_arc ?? []));
+    measureMarkers.setAttribute('d', overlay.markers.map(([x, y]) =>
+        'M' + (x - 3) + ',' + y + 'a3,3 0 1,0 6,0 a3,3 0 1,0 -6,0').join(' '));
 }
 
 function updateCameraNavigation(token) {
@@ -785,7 +859,10 @@ function paintRotationRings() {
 
 function setSceneEditing(enabled) {
     editingScene = enabled;
-    if (!editingScene) updateCameraNavigation(undefined);
+    if (!editingScene) {
+        updateCameraNavigation(undefined);
+        setMeasurementMode(false);
+    }
     sceneEdit.hidden = !enabled;
     sceneEditToggle.setAttribute('aria-pressed', String(enabled));
     image.classList.toggle('scene-picking', enabled);
@@ -805,6 +882,30 @@ frameSceneSelection.onclick = () => {
         type: 'frame_scene_selection', selection: sceneSelection.token, frame,
     });
 };
+useSceneCamera.onclick = () => {
+    if (!useSceneCamera.disabled) vscode.postMessage({
+        type: 'use_scene_camera', selection: sceneSelection.token, frame,
+    });
+};
+function setMeasurementMode(enabled) {
+    measuringScene = enabled;
+    measurePress = undefined;
+    if (enabled && navigatingCamera) {
+        if (cameraDrag) finishCameraMotion();
+        cameraDrag = undefined;
+        navigatingCamera = false;
+        updateCameraNavigation(cameraNavigation);
+    }
+    measureToggle.setAttribute('aria-pressed', String(enabled));
+    positionScenePick();
+}
+measureToggle.onclick = () => setMeasurementMode(!measuringScene);
+measureUndo.onclick = () => {
+    if (!measureUndo.disabled) vscode.postMessage({ type: 'undo_scene_measurement', frame });
+};
+measureClear.onclick = () => {
+    if (!measureClear.disabled) vscode.postMessage({ type: 'clear_scene_measurement', frame });
+};
 navigateSceneCamera.onclick = () => {
     if (navigateSceneCamera.disabled) return;
     if (navigatingCamera && cameraDrag) {
@@ -813,6 +914,7 @@ navigateSceneCamera.onclick = () => {
     }
     navigatingCamera = !navigatingCamera;
     if (navigatingCamera) {
+        setMeasurementMode(false);
         canvas.classList.remove('pan-mode');
         panMode.setAttribute('aria-pressed', 'false');
     }
@@ -1172,6 +1274,12 @@ image.addEventListener('drop', event => {
 });
 image.addEventListener('pointerdown', event => {
     if (editingScene) {
+        if (measuringScene && event.isPrimary && event.button === 0 && frame !== undefined) {
+            measurePress = { id: event.pointerId, clientX: event.clientX, clientY: event.clientY, moved: false };
+            skipClick = false;
+            image.setPointerCapture(event.pointerId);
+            return;
+        }
         if (navigatingCamera && event.isPrimary && event.button === 0 && frame !== undefined) {
             clearTimeout(finishCameraWheel);
             skipClick = true;
@@ -1208,6 +1316,7 @@ function trackPointer(drag, event) {
 }
 image.addEventListener('pointermove', event => {
     if (editingScene) {
+        if (measurePress?.id === event.pointerId) trackPointer(measurePress, event);
         moveCameraDrag(event);
         return;
     }
@@ -1223,6 +1332,12 @@ image.addEventListener('pointermove', event => {
     pointerMessage(drag, event, 'move');
 });
 function finishPointer(event, phase) {
+    if (measurePress?.id === event.pointerId) {
+        trackPointer(measurePress, event);
+        skipClick = measurePress.moved || phase !== 'release';
+        measurePress = undefined;
+        return;
+    }
     if (cameraDrag?.id === event.pointerId) {
         if (phase === 'release') moveCameraDrag(event);
         cameraDrag = undefined;
@@ -1284,7 +1399,8 @@ image.addEventListener('click', event => {
     const point = imagePoint(event);
     if (!point) return;
     if (editingScene) {
-        vscode.postMessage({ type: 'pick_scene_object', frame, ...point, parent: event.altKey });
+        vscode.postMessage(measuringScene ? { type: 'measure_scene_point', frame, ...point, follow_surface: measureFollow.checked }
+            : { type: 'pick_scene_object', frame, ...point, parent: event.altKey });
         return;
     }
     editor.focus({ preventScroll: true });
@@ -1364,6 +1480,10 @@ window.addEventListener('message', ({data}) => {
     if (editingScene && data.sceneInstanceError && data.sceneInstanceFrame === frame) {
         sceneEditStatus.textContent = data.sceneInstanceError;
     }
+    if (editingScene && frame !== undefined && data.sceneMeasurementFrame === frame && data.sceneMeasurement) {
+        sceneMeasurement = data.sceneMeasurement;
+        positionSceneMeasurement();
+    }
     if (data.cameraNavigationChanged) updateCameraNavigation(data.cameraNavigation);
     if (data.windowClosed) {
         cancelComposition();
@@ -1396,12 +1516,14 @@ window.addEventListener('message', ({data}) => {
         const show = () => {
             [logicalWidth, logicalHeight] = data.size ?? [image.naturalWidth, image.naturalHeight];
             frame = data.frame;
+            sceneMeasurement = data.sceneMeasurement;
             if (sceneSelection && data.sceneOutline?.token === sceneSelection.token) {
                 sceneSelection.outline = { corners: data.sceneOutline.corners, frame };
                 sceneSelection.frameable = data.sceneOutline.frameable;
+                sceneSelection.cameraAvailable = data.sceneOutline.cameraAvailable;
                 sceneSelection.frame = frame;
             }
-            resetSceneCamera.disabled = !data.cameraFramed;
+            resetSceneCamera.disabled = !data.cameraOverridden;
             updateCameraNavigation(data.cameraNavigation);
             dynamic = Boolean(data.dynamic);
             inspect.hidden = !dynamic;
@@ -1435,6 +1557,7 @@ window.addEventListener('message', ({data}) => {
         } else {
             frame = undefined;
             positionSceneOutline();
+            positionSceneMeasurement();
             image.onload = show;
             image.src = source;
         }
@@ -1555,13 +1678,13 @@ function registerPreview(context, sceneObjectSource) {
                 : [];
             if (disposed || session !== active || message.frame !== frame) return;
             const token = ++nextSelection;
-            if ((hit.outline || hit.frameable) && Number.isSafeInteger(hit.row)) {
+            if ((hit.outline || hit.frameable || hit.camera_available) && Number.isSafeInteger(hit.row)) {
                 const target = { viewport_path: hit.viewport_path, row: hit.row };
                 const instance = hit.instance && hit.instance_options;
                 const request = instance
                     ? { type: 'select_scene_instance', ...target, mesh_node: instance.mesh_node, index: instance.index }
                     : { type: 'select_scene_node', ...target, id: hit.tree_id ?? hit.id };
-                outlineTarget = { token, active, frame, request };
+                outlineTarget = { token, active, frame, request, cameraAvailable: Boolean(hit.camera_available) };
             }
             if ((source || navigation) && version === document.version) {
                 const current = source && !target.isClosed && target.version === targetVersion;
@@ -1591,6 +1714,7 @@ function registerPreview(context, sceneObjectSource) {
                 token,
                 frame: message.frame,
                 frameable: Boolean(hit.frameable),
+                cameraAvailable: Boolean(hit.camera_available),
                 section: Boolean(section),
                 source: Boolean(sceneSelection),
                 fields,
@@ -1728,8 +1852,9 @@ function registerPreview(context, sceneObjectSource) {
                 ...metadata, image, size: session?.size, dynamic: session?.dynamic, frame: ++frame,
                 viewportStatistics: session?.viewportStatistics,
                 sceneEditing: session?.sceneEditing && !debug,
-                cameraFramed: session?.cameraFramed,
+                cameraOverridden: session?.cameraOverridden,
                 cameraNavigation: session?.cameraNavigation,
+                sceneMeasurement: session?.sceneMeasurement,
             });
         };
         async function refreshSceneOutline(active, window) {
@@ -1740,9 +1865,11 @@ function registerPreview(context, sceneObjectSource) {
                 const reply = await active.renderer.request(target.request);
                 if (disposed || session !== active || outlineTarget !== target || !editingSceneView) return;
                 const selection = reply.scene_object;
-                if (!selection?.outline && !selection?.frameable) return;
+                if (!selection?.outline && !selection?.frameable && !selection?.camera_available) return;
                 target.frame = frame + 1;
-                return { token: target.token, corners: selection.outline, frameable: Boolean(selection.frameable) };
+                target.cameraAvailable = Boolean(selection.camera_available);
+                return { token: target.token, corners: selection.outline, frameable: Boolean(selection.frameable),
+                    cameraAvailable: target.cameraAvailable };
             } catch (error) {
                 appendLog('3D outline refresh: ' + error.message + '\n');
             }
@@ -2030,8 +2157,9 @@ function registerPreview(context, sceneObjectSource) {
                 if (disposed || session !== active || active.closed) return;
                 if (cameraGesture && (!editingSceneView || active.cameraNavigation !== message.navigation)) return;
                 const sceneRead = ['scene_tree', 'select_scene_node', 'select_scene_instance'].includes(message.type);
-                const cameraEdit = ['frame_scene_selection', 'reset_scene_camera'].includes(message.type);
-                const sceneRequest = sceneRead || cameraEdit || message.type === 'pick_scene_object';
+                const cameraEdit = ['frame_scene_selection', 'use_scene_camera', 'reset_scene_camera'].includes(message.type);
+                const measureEdit = ['measure_scene_point', 'undo_scene_measurement', 'clear_scene_measurement'].includes(message.type);
+                const sceneRequest = sceneRead || cameraEdit || measureEdit || message.type === 'pick_scene_object';
                 if ((sceneRequest || message.type === 'inspect') && message.frame !== frame) return;
                 if (sceneRequest && (!active.sceneEditing || debug || !editingSceneView)) return;
                 if (active.windowMinimized && !ending
@@ -2050,6 +2178,11 @@ function registerPreview(context, sceneObjectSource) {
                         type: 'frame_scene_selection', viewport_path, row,
                         instance: index === undefined ? undefined : [mesh_node, index],
                     };
+                } else if (message.type === 'use_scene_camera') {
+                    if (!cameraTarget?.cameraAvailable || cameraTarget.active !== active
+                        || cameraTarget.token !== message.selection) return;
+                    const { viewport_path, row, id } = cameraTarget.request;
+                    message = { type: 'use_scene_camera', viewport_path, row, id };
                 }
                 if (pointer && ending && queue.busy) message = { ...message, phase: 'cancel', click: false };
                 if (composing && ending && queue.busy) message = { ...message, phase: 'cancel' };
@@ -2105,6 +2238,15 @@ function registerPreview(context, sceneObjectSource) {
                             }
                             return;
                         }
+                        if (measureEdit) {
+                            if (session === active && !disposed && message.frame === frame) {
+                                active.sceneMeasurement = reply.scene_measurement;
+                                void panel.webview.postMessage({
+                                    sceneMeasurement: reply.scene_measurement, sceneMeasurementFrame: frame,
+                                });
+                            }
+                            return;
+                        }
                         if (message.type === 'select_scene_instance' && !reply.scene_object) {
                             if (session === active && !disposed && message.frame === frame) {
                                 void panel.webview.postMessage({
@@ -2133,7 +2275,9 @@ function registerPreview(context, sceneObjectSource) {
                         active.windowMinimized = reply.window_minimized;
                         active.viewportStatistics = reply.viewport_statistics;
                         active.sceneEditing = Boolean(reply.scene_editing);
+                        active.sceneMeasurement = reply.scene_measurement;
                         active.cameraFramed = Boolean(reply.camera_framed);
+                        active.cameraOverridden = Boolean(reply.camera_overridden);
                         if (!active.cameraFramed) {
                             active.cameraNavigation = undefined;
                         } else if (message.type === 'frame_scene_selection' || active.window !== inputWindow) {
@@ -2215,7 +2359,7 @@ function registerPreview(context, sceneObjectSource) {
                     if (session) scheduleAnimation(session, session.nextFrameDelay);
                 } else if (!debug && ['apply_scene_transform', 'reveal_scene_source', 'reveal_scene_asset', 'replace_scene_mesh'].includes(message.type)) {
                     void editSceneObject(message).catch(error => sceneEditMessage(error.message));
-                } else if (['click', 'wheel', 'edit', 'composition', 'escape', 'pointer', 'delay_key', 'key', 'context_menu', 'hover', 'leave', 'select_window', 'restore_window', 'file_drop', 'inspect', 'viewport_statistics', 'pick_scene_object', 'scene_tree', 'select_scene_node', 'select_scene_instance', 'frame_scene_selection', 'reset_scene_camera', 'navigate_scene_camera', 'finish_scene_camera'].includes(message.type)) {
+                } else if (['click', 'wheel', 'edit', 'composition', 'escape', 'pointer', 'delay_key', 'key', 'context_menu', 'hover', 'leave', 'select_window', 'restore_window', 'file_drop', 'inspect', 'viewport_statistics', 'pick_scene_object', 'scene_tree', 'select_scene_node', 'select_scene_instance', 'frame_scene_selection', 'use_scene_camera', 'reset_scene_camera', 'navigate_scene_camera', 'finish_scene_camera', 'measure_scene_point', 'undo_scene_measurement', 'clear_scene_measurement'].includes(message.type)) {
                     interact(message);
                 }
             }),

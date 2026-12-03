@@ -189,6 +189,10 @@ macro_rules! builtin_value_fields {
                 "valid" => valid: Bool,
                 "inside" => inside: Bool,
             }
+            SurfaceAnchor3D, "surface_anchor3d_field" {
+                "position" => position: Point3D,
+                "valid" => valid: Bool,
+            }
             RenderStats3D, "render_stats3d_field" {
                 "valid" => valid: Bool,
                 "revision" => revision: Int,

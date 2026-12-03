@@ -2544,6 +2544,15 @@ fn canvas_painted_tracks_presented_clips_device_scale_and_typography()
 #[test]
 fn canvas_retained_viewport_keeps_last_visible_typography() -> Result<(), Box<dyn std::error::Error>>
 {
+    check_retained_viewport_typography(None, false)?;
+    check_retained_viewport_typography(Some(0), false)?;
+    check_retained_viewport_typography(Some(0), true)
+}
+
+fn check_retained_viewport_typography(
+    layer_budget: Option<u64>,
+    bundled: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
     use xrack_interpreter::HostValue;
     use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::Length;
@@ -2556,23 +2565,66 @@ fn canvas_retained_viewport_keeps_last_visible_typography() -> Result<(), Box<dy
         None,
     ))?;
     let mut renderer = Renderer::with_device(device.clone())?;
+    if let Some(budget) = layer_budget {
+        renderer.set_layer_budget(budget);
+    }
     let mut aot = CanvasViewportFontProbe::new();
     let dynamic = program.create("CanvasViewportFontProbe")?;
+    let width = if layer_budget == Some(0) {
+        // Keep the replay path active even if an auxiliary renderer has its
+        // own allocation budget.
+        f64::from(renderer.device.limits().max_texture_dimension_2d) + 64.0
+    } else {
+        80.0
+    };
+    aot.set_viewport_width(Length(width));
+    dynamic.set("viewport-width", HostValue::Length(Length(width)))?;
+    if bundled {
+        aot.set_sample_text("OORX".into());
+        dynamic.set("sample-text", HostValue::String("OORX".into()))?;
+    }
     renderer.prepare_canvas_frame(&aot.render());
     renderer.prepare_canvas_frame(dynamic.try_render()?.as_ref());
     let first = snapshot_canvas_raster(&mut renderer, &aot.render(), &dynamic, [80, 50], 1.0)?;
     aot.set_alternate(true);
     dynamic.set("alternate", HostValue::Bool(true))?;
-    let visible = snapshot_canvas_raster(&mut renderer, &aot.render(), &dynamic, [80, 50], 1.0)?;
+    let visible = if bundled {
+        static FONTS: xrack_runtime::EmbeddedFonts =
+            xrack_runtime::EmbeddedFonts::new(&[include_bytes!(
+                "../examples/puzzle3d/fonts/xrack-outline-example.ttf"
+            )]);
+        let bundled_scene = |mut scene: Node| {
+            scene.set_embedded_fonts(&FONTS);
+            scene.properties.insert(
+                "default-font-family",
+                String::from("XRack Outline Example").into(),
+            );
+            scene
+        };
+        let input = Interaction::default();
+        let aot = renderer.snapshot(&bundled_scene(aot.render()), 80, 50, 1.0, &input)?;
+        let interpreted = renderer.snapshot(
+            &bundled_scene(dynamic.try_render()?.as_ref().clone()),
+            80,
+            50,
+            1.0,
+            &input,
+        )?;
+        assert_canvas_pixels(&interpreted, &aot.rgba, "bundled Canvas font");
+        aot
+    } else {
+        snapshot_canvas_raster(&mut renderer, &aot.render(), &dynamic, [80, 50], 1.0)?
+    };
     assert_ne!(
         first.rgba, visible.rgba,
         "font change must affect the visible Canvas"
     );
 
     aot.set_alternate(false);
-    aot.set_location(Length(180.0));
+    let outside = Length(width + 100.0);
+    aot.set_location(outside);
     dynamic.set("alternate", HostValue::Bool(false))?;
-    dynamic.set("location", HostValue::Length(Length(180.0)))?;
+    dynamic.set("location", HostValue::Length(outside))?;
     renderer.set_text_scale(1.35);
     renderer.set_system_bold_text(true);
     let outside = aot.render();
@@ -2599,12 +2651,26 @@ fn canvas_retained_viewport_keeps_last_visible_typography() -> Result<(), Box<dy
     let retained = snapshot_canvas_raster(&mut renderer, &aot.render(), &dynamic, [80, 50], 1.0)?;
     assert_canvas_pixels(&retained, &visible.rgba, "retained Canvas window");
 
+    aot.set_show_live_text(true);
+    dynamic.set("show-live-text", HostValue::Bool(true))?;
+    let mixed = snapshot_canvas_raster(&mut renderer, &aot.render(), &dynamic, [80, 50], 1.0)?;
     aot.set_location(Length(0.0));
     dynamic.set("location", HostValue::Length(Length(0.0)))?;
     let returned = snapshot_canvas_raster(&mut renderer, &aot.render(), &dynamic, [80, 50], 1.0)?;
     assert_ne!(
-        returned.rgba, retained.rgba,
+        returned.rgba, mixed.rgba,
         "visible Canvas kept its previous typography"
+    );
+    let live = 80 * 36 * 4;
+    assert_ne!(
+        &mixed.rgba[live..],
+        &retained.rgba[live..],
+        "live child text"
+    );
+    assert_eq!(
+        &mixed.rgba[live..],
+        &returned.rgba[live..],
+        "the child must use the current typography after replay"
     );
     let mut fresh = Renderer::with_device(device)?;
     fresh.set_text_scale(1.35);
@@ -2644,6 +2710,415 @@ fn canvas_snapshots_inherit_the_window_font() -> Result<(), Box<dyn std::error::
         let canvas = renderer.snapshot_canvas(scene, "drawing", [0, 0], [80, 44], 1.0)?;
         assert_canvas_pixels(&canvas, &reference.rgba, "Canvas default-font snapshot");
     }
+    Ok(())
+}
+
+#[test]
+fn canvas_retained_viewport_reuses_gradient_pixels_after_resizing()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_interpreter::HostValue;
+    use xrack_runtime::{Color, Component, Length, TextureData2D};
+
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    for textured in [false, true] {
+        let mut aot = canvas_clear_ui::CanvasRetainedGradientProbe::new();
+        let dynamic = program.create("CanvasRetainedGradientProbe")?;
+        aot.set_textured(textured);
+        dynamic.set("textured", HostValue::Bool(textured))?;
+        assert!(renderer.prepare_canvas_frame(&aot.render()));
+        assert!(renderer.prepare_canvas_frame(dynamic.try_render()?.as_ref()));
+        let sample = |renderer: &mut Renderer,
+                      aot: &mut canvas_clear_ui::CanvasRetainedGradientProbe|
+         -> Result<TextureData2D, Box<dyn std::error::Error>> {
+            {
+                let _scope = renderer.canvas_callback_scope(aot.render_shared());
+                aot.invoke_sample();
+            }
+            {
+                let _scope = renderer.canvas_callback_scope(dynamic.try_render()?);
+                dynamic.invoke("sample", &[])?;
+            }
+            let pixels = aot.get_pixels();
+            let HostValue::TextureData2D(other) = dynamic.get("pixels")? else {
+                return Err("missing interpreted retained Canvas pixels".into());
+            };
+            assert_eq!([pixels.width(), pixels.height()], [42, 22]);
+            assert_eq!([other.width(), other.height()], [42, 22]);
+            assert!(
+                pixels.rgba() == other.rgba(),
+                "AOT and interpreter pixels differ"
+            );
+            assert_eq!(
+                dynamic.get("content-pixel")?,
+                HostValue::Color(aot.get_content_pixel())
+            );
+            Ok(pixels)
+        };
+        snapshot_canvas_raster(&mut renderer, &aot.render(), &dynamic, [64, 32], 1.25)?;
+        let before = sample(&mut renderer, &mut aot)?;
+        assert_eq!(before.pixel(20, 12).0 & 255, 64);
+        if textured {
+            assert_eq!(before.pixel(12, 5), Color(0x3366ffff));
+        }
+
+        aot.set_viewport_x(Length(200.0));
+        aot.set_replaced(true);
+        dynamic.set("viewport-x", HostValue::Length(Length(200.0)))?;
+        dynamic.set("replaced", HostValue::Bool(true))?;
+        let offscreen = sample(&mut renderer, &mut aot)?;
+        assert_eq!(aot.get_content_pixel(), Color(0x00ff00ff));
+        let check = |actual: &TextureData2D, step| {
+            let mismatch = actual
+                .rgba()
+                .chunks_exact(4)
+                .zip(before.rgba().chunks_exact(4))
+                .enumerate()
+                .find(|(index, (a, b))| {
+                    let x = index % before.width() as usize;
+                    let y = index / before.width() as usize;
+                    if textured && (10..=14).contains(&x) && (4..=8).contains(&y) {
+                        // Independent draws can round the fractional texture edge by
+                        // one step. Compare premultiplied channels at that edge.
+                        let premultiply =
+                            |channel, alpha| (u16::from(channel) * u16::from(alpha) + 127) / 255;
+                        a[3].abs_diff(b[3]) > 1
+                            || a[..3].iter().zip(&b[..3]).any(|(&left, &right)| {
+                                premultiply(left, a[3]).abs_diff(premultiply(right, b[3])) > 1
+                            })
+                    } else {
+                        a != b
+                    }
+                });
+            assert!(
+                mismatch.is_none(),
+                "{step}, textured={textured}: pixel {mismatch:?}"
+            );
+        };
+        check(&offscreen, "after moving outside");
+
+        aot.set_viewport_width(Length(20.0));
+        dynamic.set("viewport-width", HostValue::Length(Length(20.0)))?;
+        snapshot_canvas_raster(&mut renderer, &aot.render(), &dynamic, [64, 32], 2.0)?;
+        let resized = sample(&mut renderer, &mut aot)?;
+        check(&resized, "after changing size and device scale");
+    }
+    Ok(())
+}
+
+#[test]
+fn canvas_retained_viewport_keeps_texture_versions_without_raster_budget()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::{cell::Cell, rc::Rc};
+    use xrack_interpreter::HostValue;
+    use xrack_renderer_wgpu::{
+        SceneTextureContext, SceneTextureDescriptor, SceneTextureFormat, SceneTextureProvider,
+        register_scene_texture,
+    };
+    use xrack_runtime::{Color, Component, Length};
+
+    struct Feed(Rc<Cell<wgpu::Color>>);
+    impl SceneTextureProvider for Feed {
+        fn descriptor(&self) -> SceneTextureDescriptor {
+            SceneTextureDescriptor {
+                size: [1, 1],
+                format: SceneTextureFormat::Srgb8,
+                mipmaps: false,
+                storage: false,
+            }
+        }
+
+        fn record(&self, cx: SceneTextureContext<'_>) -> Result<(), String> {
+            clear_canvas_test_texture(cx, self.0.get());
+            Ok(())
+        }
+    }
+
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    renderer.set_layer_budget(0);
+    let ink = Rc::new(Cell::new(wgpu::Color::GREEN));
+    let registration = register_scene_texture("canvas-retained-budget", Feed(ink.clone()))?;
+    let mut aot = canvas_clear_ui::CanvasRetainedGradientProbe::new();
+    let dynamic = program.create("CanvasRetainedGradientProbe")?;
+    aot.set_textured(true);
+    dynamic.set("textured", HostValue::Bool(true))?;
+    aot.set_show_live_child(true);
+    dynamic.set("show-live-child", HostValue::Bool(true))?;
+    let name = "native:canvas-retained-budget";
+    aot.set_texture_name(name.into());
+    dynamic.set("texture-name", HostValue::String(name.into()))?;
+    assert!(renderer.prepare_canvas_frame(&aot.render()));
+    assert!(renderer.prepare_canvas_frame(dynamic.try_render()?.as_ref()));
+
+    let green = Color(0x00ff00ff);
+    let first = snapshot_canvas_raster(&mut renderer, &aot.render(), &dynamic, [64, 32], 1.0)?;
+    assert_eq!(first.pixel(10, 5), Some(green.0.to_be_bytes()));
+    assert_eq!(first.pixel(5, 5), Some(green.0.to_be_bytes()));
+    ink.set(wgpu::Color::BLUE);
+    registration.invalidate();
+    aot.set_viewport_x(Length(200.0));
+    dynamic.set("viewport-x", HostValue::Length(Length(200.0)))?;
+    aot.set_viewport_radius(Length(0.0));
+    dynamic.set("viewport-radius", HostValue::Length(Length(0.0)))?;
+    let outside = snapshot_canvas_raster(&mut renderer, &aot.render(), &dynamic, [64, 32], 1.0)?;
+    assert_eq!(
+        outside.pixel(10, 5),
+        first.pixel(10, 5),
+        "the retained window must still show the sampled texture"
+    );
+    assert_eq!(
+        outside.pixel(0, 0),
+        first.pixel(0, 0),
+        "the retained drawing must still use its original rounded corner"
+    );
+    assert_eq!(
+        outside.pixel(5, 5),
+        Some([0, 0, 255, 255]),
+        "live child texture"
+    );
+
+    let check = |renderer: &mut Renderer,
+                 aot: &mut canvas_clear_ui::CanvasRetainedGradientProbe|
+     -> Result<(), Box<dyn std::error::Error>> {
+        {
+            let _scope = renderer.canvas_callback_scope(aot.render_shared());
+            aot.invoke_sample();
+        }
+        {
+            let _scope = renderer.canvas_callback_scope(dynamic.try_render()?);
+            dynamic.invoke("sample", &[])?;
+        }
+        let pixels = aot.get_pixels();
+        let HostValue::TextureData2D(interpreted) = dynamic.get("pixels")? else {
+            return Err("missing interpreted retained Canvas pixels".into());
+        };
+        assert_eq!([pixels.width(), pixels.height()], [33, 17]);
+        assert_eq!([interpreted.width(), interpreted.height()], [33, 17]);
+        assert_eq!(pixels.pixel(10, 5), green);
+        assert_eq!(interpreted.pixel(10, 5), green);
+        assert_eq!(pixels.pixel(0, 0), Color(0));
+        assert_eq!(interpreted.pixel(0, 0), Color(0));
+        Ok(())
+    };
+    check(&mut renderer, &mut aot)?;
+
+    for (width, height, [x, y]) in [(66.5, 25.875, [20, 7]), (24.9375, 17.25, [7, 5])] {
+        aot.set_viewport_width(Length(width));
+        aot.set_viewport_height(Length(height));
+        dynamic.set("viewport-width", HostValue::Length(Length(width)))?;
+        dynamic.set("viewport-height", HostValue::Length(Length(height)))?;
+        let resized =
+            snapshot_canvas_raster(&mut renderer, &aot.render(), &dynamic, [64, 32], 1.0)?;
+        assert_eq!(
+            resized.pixel(x, y),
+            Some(green.0.to_be_bytes()),
+            "replay scales with the resized viewport at zero budget"
+        );
+        assert_ne!(resized.pixel(10, 5), Some(green.0.to_be_bytes()));
+        assert_eq!(
+            resized.pixel(5, 5),
+            Some([0, 0, 255, 255]),
+            "live child position"
+        );
+        check(&mut renderer, &mut aot)?;
+    }
+
+    renderer.set_layer_budget(1024 * 1024);
+    aot.set_viewport_width(Length(20.0));
+    aot.set_viewport_height(Length(17.25));
+    dynamic.set("viewport-width", HostValue::Length(Length(20.0)))?;
+    dynamic.set("viewport-height", HostValue::Length(Length(17.25)))?;
+    snapshot_canvas_raster(&mut renderer, &aot.render(), &dynamic, [64, 32], 2.0)?;
+    check(&mut renderer, &mut aot)?;
+
+    aot.set_viewport_x(Length(9.0));
+    dynamic.set("viewport-x", HostValue::Length(Length(9.0)))?;
+    let returned = snapshot_canvas_raster(&mut renderer, &aot.render(), &dynamic, [64, 32], 2.0)?;
+    assert_eq!(returned.pixel(20, 10), Some([0, 0, 255, 255]));
+    Ok(())
+}
+
+fn clear_canvas_test_texture(cx: xrack_renderer_wgpu::SceneTextureContext<'_>, color: wgpu::Color) {
+    drop(cx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: cx.target,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(color),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        ..Default::default()
+    }));
+}
+
+#[test]
+fn canvas_sync_tiled_texture_readback_pins_source_versions()
+-> Result<(), Box<dyn std::error::Error>> {
+    use base64::Engine;
+    use std::{
+        cell::{Cell, OnceCell},
+        rc::{Rc, Weak},
+    };
+    use xrack_interpreter::HostValue;
+    use xrack_renderer_wgpu::{
+        SceneTextureContext, SceneTextureDescriptor, SceneTextureFormat, SceneTextureProvider,
+        SceneTextureRegistration, register_scene_texture,
+    };
+    use xrack_runtime::{Color, Component, TextureData2D};
+
+    struct Feed {
+        captures: Rc<Cell<u32>>,
+        registration: Weak<OnceCell<SceneTextureRegistration>>,
+    }
+
+    impl SceneTextureProvider for Feed {
+        fn descriptor(&self) -> SceneTextureDescriptor {
+            SceneTextureDescriptor {
+                size: [1, 1],
+                format: SceneTextureFormat::Srgb8,
+                mipmaps: false,
+                storage: false,
+            }
+        }
+
+        fn record(&self, cx: SceneTextureContext<'_>) -> Result<(), String> {
+            let next = self.captures.get() + 1;
+            self.captures.set(next);
+            let color = if next % 2 != 0 {
+                wgpu::Color::GREEN
+            } else {
+                wgpu::Color::BLUE
+            };
+            clear_canvas_test_texture(cx, color);
+            // The next request may see the new revision. The current request
+            // should keep using the texture already sampled by its first tile.
+            if let Some(registration) = self.registration.upgrade()
+                && let Some(registration) = registration.get()
+            {
+                registration.invalidate();
+            }
+            Ok(())
+        }
+    }
+
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut aot = canvas_clear_ui::CanvasSyncTiledTextureProbe::new();
+    let dynamic = program.create("CanvasSyncTiledTextureProbe")?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let registration = Rc::new(OnceCell::new());
+    let captures = Rc::new(Cell::new(0));
+    let registered = register_scene_texture(
+        "canvas-sync-tile-revisions",
+        Feed {
+            captures: captures.clone(),
+            registration: Rc::downgrade(&registration),
+        },
+    )?;
+    assert!(registration.set(registered).is_ok());
+    let green = Color(0x00ff00ff);
+    let blue = Color(0x0000ffff);
+    let check = |pixels: &TextureData2D, color, label| {
+        assert_eq!([pixels.width(), pixels.height()], [4104, 4], "{label}");
+        assert_eq!(pixels.pixel(128, 1), color, "{label}, first tile");
+        assert_eq!(pixels.pixel(4100, 1), color, "{label}, second tile");
+    };
+    {
+        let _scope = renderer.canvas_callback_scope(aot.render_shared());
+        aot.invoke_read();
+    }
+    check(&aot.get_viewport_pixels(), green, "AOT viewport");
+    check(&aot.get_content_pixels(), blue, "AOT content");
+    let exported = aot.get_exported();
+    let payload = exported
+        .strip_prefix("data:image/png;base64,")
+        .ok_or("missing Canvas PNG data URL")?;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(payload)?;
+    let mut png = png::Decoder::new(std::io::Cursor::new(bytes)).read_info()?;
+    let mut rgba = vec![0; png.output_buffer_size().ok_or("invalid Canvas PNG size")?];
+    let frame = png.next_frame(&mut rgba)?;
+    assert_eq!(frame.color_type, png::ColorType::Rgba);
+    assert_eq!(frame.bit_depth, png::BitDepth::Eight);
+    rgba.truncate(frame.buffer_size());
+    check(
+        &TextureData2D::from_rgba8(frame.width.into(), frame.height.into(), rgba),
+        green,
+        "AOT PNG",
+    );
+    assert_eq!(captures.get(), 3);
+
+    captures.set(0);
+    {
+        let _scope = renderer.canvas_callback_scope(dynamic.try_render()?);
+        dynamic.invoke("read", &[])?;
+    }
+    for (name, color) in [("viewport-pixels", green), ("content-pixels", blue)] {
+        let HostValue::TextureData2D(pixels) = dynamic.get(name)? else {
+            return Err(format!("missing interpreted Canvas readback: {name}").into());
+        };
+        check(&pixels, color, name);
+    }
+    assert_eq!(dynamic.get("exported")?, HostValue::String(exported));
+    assert_eq!(captures.get(), 3);
+
+    let scene = aot.render();
+    for color in [blue, green] {
+        let pixels = renderer.read_canvas_pixels(&scene, "drawing", [0, 0], [4104, 4])?;
+        check(&pixels, color, "Rust readback");
+    }
+    assert_eq!(captures.get(), 5);
+
+    aot.set_show(true);
+    let visible = aot.render();
+    for expected in [[0, 0, 255, 255], [0, 255, 0, 255]] {
+        let snapshot = renderer.snapshot_canvas(&visible, "drawing", [0, 0], [4, 4], 1.0)?;
+        assert_eq!(snapshot.pixel(1, 1), Some(expected), "same-scene snapshot");
+    }
+    assert_eq!(captures.get(), 7);
+
+    let hidden = dynamic.try_render()?;
+    let snapshot = renderer.snapshot_canvas(&hidden, "drawing", [0, 0], [4, 4], 1.0)?;
+    assert_eq!(
+        snapshot.pixel(1, 1),
+        Some([0, 0, 255, 255]),
+        "hidden snapshot"
+    );
+    assert_eq!(captures.get(), 8);
+
+    renderer.prepare_canvas_frame(&aot.render());
+    aot.invoke_request();
+    let pending = aot.render();
+    let frame = renderer.snapshot(&pending, 64, 16, 1.0, &Interaction::default())?;
+    let unrelated = renderer.snapshot_canvas(&pending, "unrelated", [0, 0], [4, 4], 1.0)?;
+    assert_eq!(unrelated.pixel(1, 1), Some([0; 4]));
+    renderer.finish_canvas_frame(&pending, &frame.layout);
+    renderer.device.poll(wgpu::PollType::Wait {
+        submission_index: None,
+        timeout: Some(std::time::Duration::from_secs(5)),
+    })?;
+    renderer.finish_canvas_frame(&pending, &frame.layout);
+    assert!(aot.get_async_ready());
+    assert!(
+        [green, blue].contains(&aot.get_async_pixel()),
+        "the unrelated snapshot displaced the requested texture"
+    );
     Ok(())
 }
 

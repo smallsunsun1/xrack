@@ -50,8 +50,8 @@ pub struct SceneObject {
     pub(super) section_rank: u16,
     pub(crate) imported_placement: Option<(u32, Option<u32>)>,
     pub(crate) instance_order: Option<InstanceOrder>,
-    pub(in crate::scene3d) texture_instances:
-        Option<Arc<super::instance_table::TextureInstanceSource>>,
+    pub(in crate::scene3d) surface_instances:
+        Option<Arc<super::instance_table::SurfaceInstanceSource>>,
     pub(crate) instance_shadow_bounds: Option<Arc<[[f32; 3]; 2]>>,
     pickable: bool,
     collidable: bool,

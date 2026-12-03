@@ -100,7 +100,7 @@ impl SceneObject {
             section_rank: 0,
             imported_placement: None,
             instance_order: None,
-            texture_instances: None,
+            surface_instances: None,
             instance_shadow_bounds: None,
             pickable: true,
             collidable: true,

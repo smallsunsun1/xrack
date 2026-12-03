@@ -6,7 +6,7 @@ use crate::{
     PaintFrame, Palette, PixelReadback, Renderer, Snapshot, canvas_transform, color,
     image::{CanvasPattern, DevicePaintCoordinates, DevicePattern},
     scene3d::item_textures::FrozenItemTextures,
-    text::CanvasFonts,
+    text::{CanvasFonts, TextSystem},
 };
 use base64::Engine;
 use projected_paint::ProjectedGradient;
@@ -176,16 +176,27 @@ struct CanvasViewport {
     owner: MountedItem,
     drawing: Node,
     scale: f32,
-    fonts: Option<CanvasFonts>,
+    typography: Option<Rc<CanvasViewportText>>,
     textures: Vec<Option<(u64, u64)>>,
-    raster: Rc<RefCell<Option<CanvasViewportRaster>>>,
+    image: Rc<RefCell<Option<CanvasViewportImage>>>,
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
     portable_sources: Option<Rc<[Node]>>,
 }
 
-struct CanvasViewportRaster {
-    device: wgpu::Device,
-    texture: wgpu::Texture,
+struct CanvasViewportText {
+    fonts: CanvasFonts,
+    replay: RefCell<Option<TextSystem>>,
+}
+
+enum CanvasViewportImage {
+    Raster {
+        device: wgpu::Device,
+        texture: wgpu::Texture,
+    },
+    Sources {
+        device: wgpu::Device,
+        textures: Rc<FrozenItemTextures>,
+    },
 }
 
 impl CanvasViewport {
@@ -194,17 +205,32 @@ impl CanvasViewport {
     }
 
     fn raster_on(&self, device: &wgpu::Device) -> Option<wgpu::Texture> {
-        self.raster
-            .borrow()
-            .as_ref()
-            .filter(|raster| &raster.device == device)
-            .map(|raster| raster.texture.clone())
+        match self.image.borrow().as_ref()? {
+            CanvasViewportImage::Raster {
+                device: owner,
+                texture,
+            } if owner == device => Some(texture.clone()),
+            _ => None,
+        }
+    }
+
+    fn sources_on(&self, device: &wgpu::Device) -> Option<Rc<FrozenItemTextures>> {
+        match self.image.borrow().as_ref()? {
+            CanvasViewportImage::Sources {
+                device: owner,
+                textures,
+            } if owner == device => Some(textures.clone()),
+            _ => None,
+        }
     }
 
     fn typography_changed(&self, renderer: &Renderer) -> bool {
-        self.fonts
-            .as_ref()
+        self.fonts()
             .is_some_and(|fonts| fonts != &renderer.text.canvas_fonts())
+    }
+
+    fn fonts(&self) -> Option<&CanvasFonts> {
+        self.typography.as_ref().map(|text| &text.fonts)
     }
 
     fn image_node(&self, width: f32, height: f32, rendering: ImageRendering) -> Node {
@@ -270,6 +296,15 @@ impl CanvasViewportHistory {
             .filter(|entry| entry.owner.is_live())
             .cloned()
     }
+
+    fn device_size(&self, drawing: &Node, scale: f32) -> [u32; 2] {
+        let retained = self.get(drawing);
+        let (drawing, scale) = retained
+            .as_ref()
+            .map_or((drawing, scale), |entry| (&entry.drawing, entry.scale));
+        xrack_runtime::canvas_viewport_size(drawing)
+            .map(|extent| (f64::from(extent) * f64::from(scale)).round() as u32)
+    }
 }
 
 pub(crate) struct CanvasReadback {
@@ -315,13 +350,48 @@ struct FrozenCanvasCapture {
     text_settings: (f32, bool),
 }
 
-#[derive(Clone, Copy)]
+impl FrozenCanvasCapture {
+    fn capture(renderer: &Renderer, window: &Node, theme: Palette) -> Self {
+        Self {
+            textures: renderer.freeze_canvas_item_textures(window),
+            theme,
+            text_settings: renderer.text.canvas_text_settings(),
+        }
+    }
+}
+
 enum CanvasCaptureSources<'a> {
     Live {
         overrides: &'a [Node],
         isolate: bool,
     },
+    Pin {
+        overrides: &'a [Node],
+        target: &'a mut Option<FrozenCanvasCapture>,
+    },
     Frozen(&'a FrozenCanvasCapture),
+}
+
+impl<'a> CanvasCaptureSources<'a> {
+    fn readback(
+        overrides: &'a [Node],
+        region: CanvasSnapshotRegion,
+        frozen: &'a mut Option<FrozenCanvasCapture>,
+    ) -> Self {
+        if region.tile.is_none() {
+            return Self::Live {
+                overrides,
+                isolate: true,
+            };
+        }
+        match frozen {
+            Some(capture) => Self::Frozen(capture),
+            None => Self::Pin {
+                overrides,
+                target: frozen,
+            },
+        }
+    }
 }
 
 const PIXEL_READ_TILE_SIDE: u32 = 4096;
@@ -388,6 +458,37 @@ fn read_snapshot_tiles(
     for tile in pixel_tiles(size, side) {
         let pixels = read(region.for_tile(tile))?;
         copy_pixel_tile(&mut rgba, size[0], &pixels, tile);
+    }
+    Ok(rgba)
+}
+
+fn read_device_viewport(
+    region: CanvasSnapshotRegion,
+    viewport: [u32; 2],
+    side: u32,
+    read: impl FnMut(CanvasSnapshotRegion) -> Result<Vec<u8>, String>,
+) -> Result<Vec<u8>, String> {
+    let [columns, rows] = std::array::from_fn(|axis| {
+        let origin = i64::from(region.origin[axis]);
+        let index = |pixel: u32| (i64::from(pixel) - origin).clamp(0, i64::from(region.size[axis]));
+        index(0) as usize..index(viewport[axis]) as usize
+    });
+    if columns.is_empty() || rows.is_empty() {
+        return allocate_readback(region.size);
+    }
+    // Preserve the crop and tile origins used to rasterize shadows and paths.
+    // A larger target can cover the fractional edge beyond the rounded bitmap.
+    let mut rgba = read_snapshot_tiles(region, side, read)?;
+    let [width, height] = region.size.map(|side| side as usize);
+    if columns.len() != width || rows.len() != height {
+        for (y, row) in rgba.chunks_exact_mut(width * 4).enumerate() {
+            if rows.contains(&y) {
+                row[..columns.start * 4].fill(0);
+                row[columns.end * 4..].fill(0);
+            } else {
+                row.fill(0);
+            }
+        }
     }
     Ok(rgba)
 }
@@ -538,6 +639,7 @@ fn synchronous_canvas_export(
             size,
             resolution: CanvasResolution::DevicePixels(scale),
             content_coordinates: false,
+            dither_origin: CanvasDitherOrigin::Source,
             tile: None,
         },
     ))
@@ -642,7 +744,15 @@ struct CanvasSnapshotRegion {
     size: [u32; 2],
     resolution: CanvasResolution,
     content_coordinates: bool,
+    dither_origin: CanvasDitherOrigin,
     tile: Option<CanvasSnapshotTile>,
+}
+
+#[derive(Clone, Copy)]
+enum CanvasDitherOrigin {
+    Target,
+    Source,
+    Output,
 }
 
 #[derive(Clone, Copy)]
@@ -924,20 +1034,15 @@ impl Renderer {
             let read = Rc::new(self.synchronous_canvas_reader(scene));
             let export = read.clone();
             let viewports = self.canvas_viewports.clone();
+            let export_viewports = viewports.clone();
             pixels
                 .with_reader(move |drawing, sources, mut origin, mut size, coordinates| {
-                    let resolution = if coordinates == CanvasPixelCoordinates::DeviceViewport {
+                    let viewport = (coordinates == CanvasPixelCoordinates::DeviceViewport)
+                        .then(|| viewports.device_size(drawing, window_scale));
+                    let resolution = if let Some(viewport) = viewport {
                         if size == [0, 0] {
                             origin = [0, 0];
-                            let retained = viewports.get(drawing);
-                            let (drawing, scale) =
-                                retained.as_ref().map_or((drawing, window_scale), |entry| {
-                                    (&entry.drawing, entry.scale)
-                                });
-                            size = ["width", "height"].map(|axis| {
-                                let extent = drawing.length(axis).unwrap_or_default();
-                                (f64::from(extent) * f64::from(scale)).round() as u32
-                            });
+                            size = viewport;
                             if !TextureData2D::accepts_size(size) {
                                 return Err("invalid Canvas viewport pixel size".into());
                             }
@@ -952,11 +1057,18 @@ impl Renderer {
                         size,
                         resolution,
                         content_coordinates,
+                        dither_origin: CanvasDitherOrigin::Source,
                         tile: None,
                     };
-                    let mut rgba = read_snapshot_tiles(region, tile_side, |part| {
-                        read(drawing, sources, part).map(|snapshot| snapshot.rgba)
-                    })?;
+                    let mut frozen = None;
+                    let read = |part| {
+                        let capture = CanvasCaptureSources::readback(sources, part, &mut frozen);
+                        read(drawing, part, capture).map(|snapshot| snapshot.rgba)
+                    };
+                    let mut rgba = match viewport {
+                        Some(viewport) => read_device_viewport(region, viewport, tile_side, read)?,
+                        None => read_snapshot_tiles(region, tile_side, read)?,
+                    };
                     straight_alpha(&mut rgba);
                     Ok(TextureData2D::from_rgba8(
                         size[0].into(),
@@ -968,8 +1080,11 @@ impl Renderer {
                     let (writer, region) =
                         synchronous_canvas_export(drawing, target, window_scale)?;
                     let size = region.export_size()?;
-                    let pixels = read_snapshot_tiles(region, tile_side, |part| {
-                        export(drawing, sources, part).map(|snapshot| snapshot.rgba)
+                    let viewport = export_viewports.device_size(drawing, window_scale);
+                    let mut frozen = None;
+                    let pixels = read_device_viewport(region, viewport, tile_side, |part| {
+                        let capture = CanvasCaptureSources::readback(sources, part, &mut frozen);
+                        export(drawing, part, capture).map(|snapshot| snapshot.rgba)
                     })?;
                     writer.encode(size, pixels)
                 })
@@ -984,8 +1099,9 @@ impl Renderer {
     fn synchronous_canvas_reader(
         &self,
         scene: Rc<Node>,
-    ) -> impl Fn(&Node, &[Node], CanvasSnapshotRegion) -> Result<Snapshot, String> + 'static + use<>
-    {
+    ) -> impl Fn(&Node, CanvasSnapshotRegion, CanvasCaptureSources<'_>) -> Result<Snapshot, String>
+    + 'static
+    + use<> {
         let device = crate::RenderDevice {
             instance: self.instance.clone(),
             adapter: self.adapter.clone(),
@@ -995,6 +1111,7 @@ impl Renderer {
         };
         let cached = self.canvas_pixel_renderer.clone();
         let viewports = self.canvas_viewports.clone();
+        let window_scale = self.canvas_frame_scale;
         let (font_context, make_fonts) = self.text.canvas_capture_fonts();
         let fonts = self.text.canvas_fonts();
         let theme = self.theme;
@@ -1003,7 +1120,7 @@ impl Renderer {
         let switch_labels = self.system_switch_labels;
         let button_shapes = self.system_button_shapes;
         let differentiate_without_color = self.system_differentiate_without_color;
-        move |drawing, sources, region| {
+        move |drawing, region, capture| {
             let mut guard = cached
                 .try_borrow_mut()
                 .map_err(|_| "Canvas pixel read is already running")?;
@@ -1029,6 +1146,7 @@ impl Renderer {
             let state = guard.as_mut().ok_or("Canvas pixel renderer unavailable")?;
             let renderer = &mut state.renderer;
             renderer.canvas_viewports = viewports.clone();
+            renderer.canvas_frame_scale = window_scale;
             renderer.theme = theme;
             renderer.system_color_scheme = color_scheme;
             renderer.system_increased_contrast = increased_contrast;
@@ -1040,7 +1158,7 @@ impl Renderer {
             #[cfg(not(target_arch = "wasm32"))]
             let snapshot = {
                 let (pixels, layout) =
-                    renderer.begin_canvas_snapshot(&window, drawing, region, sources, true)?;
+                    renderer.begin_canvas_snapshot(&window, drawing, region, capture)?;
                 Snapshot {
                     width: pixels.width,
                     height: pixels.height,
@@ -1054,7 +1172,7 @@ impl Renderer {
                 &window,
                 drawing,
                 region,
-                sources,
+                capture,
             )?;
             Ok(snapshot)
         }
@@ -1062,6 +1180,7 @@ impl Renderer {
 
     /// Render a Canvas item by itself. The origin and size are in the item's
     /// visible logical coordinates. Outside the item, pixels stay transparent.
+    /// Live captures resolve named textures at their current revisions.
     pub fn snapshot_canvas(
         &mut self,
         scene: &Node,
@@ -1075,9 +1194,18 @@ impl Renderer {
             size,
             resolution: CanvasResolution::Scale(scale),
             content_coordinates: false,
+            dither_origin: CanvasDitherOrigin::Target,
             tile: None,
         };
-        self.snapshot_canvas_region(scene, id, region)
+        self.snapshot_canvas_region(
+            scene,
+            id,
+            region,
+            CanvasCaptureSources::Live {
+                overrides: &[],
+                isolate: true,
+            },
+        )
     }
 
     fn snapshot_canvas_region(
@@ -1085,6 +1213,7 @@ impl Renderer {
         scene: &Node,
         id: &str,
         region: CanvasSnapshotRegion,
+        capture: CanvasCaptureSources<'_>,
     ) -> Result<Snapshot, String> {
         let canvas = scene.find(id).ok_or("Canvas item was not found")?;
         if !canvas.properties.contains_key("canvas-content-w") {
@@ -1094,14 +1223,13 @@ impl Renderer {
         {
             self.text.set_window(scene);
             let mut snapshot =
-                self.synchronous_canvas_reader(Rc::new(scene.clone()))(canvas, &[], region)?;
+                self.synchronous_canvas_reader(Rc::new(scene.clone()))(canvas, region, capture)?;
             straight_alpha(&mut snapshot.rgba);
             Ok(snapshot)
         }
         #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
         {
-            let (readback, layout) =
-                self.begin_canvas_snapshot(scene, canvas, region, &[], false)?;
+            let (readback, layout) = self.begin_canvas_snapshot(scene, canvas, region, capture)?;
             let mut rgba = readback.wait(&self.device)?;
             straight_alpha(&mut rgba);
             self.poll_viewport_gpu_timing();
@@ -1119,17 +1247,13 @@ impl Renderer {
         scene: &Node,
         canvas: &Node,
         region: CanvasSnapshotRegion,
-        sources: &[Node],
-        isolate_sources: bool,
+        capture: CanvasCaptureSources<'_>,
     ) -> Result<(PixelReadback, LayoutNode), String> {
         self.with_canvas_snapshot_frame(
             scene,
             canvas,
             region,
-            CanvasCaptureSources::Live {
-                overrides: sources,
-                isolate: isolate_sources,
-            },
+            capture,
             |renderer, window, size, frame| {
                 renderer.begin_snapshot_frame(window, size[0], size[1], None, frame)
             },
@@ -1143,16 +1267,13 @@ impl Renderer {
         scene: &Node,
         canvas: &Node,
         region: CanvasSnapshotRegion,
-        sources: &[Node],
+        capture: CanvasCaptureSources<'_>,
     ) -> Result<Snapshot, String> {
         self.with_canvas_snapshot_frame(
             scene,
             canvas,
             region,
-            CanvasCaptureSources::Live {
-                overrides: sources,
-                isolate: true,
-            },
+            capture,
             |renderer, window, size, frame| {
                 let current = surface.frame(&renderer.adapter, &renderer.device, size)?;
                 let layout = renderer.layout_with_input(
@@ -1188,23 +1309,34 @@ impl Renderer {
             size,
             mut resolution,
             content_coordinates,
+            dither_origin,
             tile,
         } = region;
-        let (sources, isolate_sources, frozen) = match capture {
-            CanvasCaptureSources::Live { overrides, isolate } => (overrides, isolate, None),
-            CanvasCaptureSources::Frozen(frozen) => (&[][..], false, Some(frozen)),
+        let (sources, isolate_sources, frozen, pin) = match capture {
+            CanvasCaptureSources::Live { overrides, isolate } => (overrides, isolate, None, None),
+            CanvasCaptureSources::Pin { overrides, target } => {
+                (overrides, true, None, Some(target))
+            }
+            CanvasCaptureSources::Frozen(frozen) => (&[][..], false, Some(frozen), None),
         };
         let previous = (!content_coordinates)
             .then(|| self.canvas_viewports.get(canvas))
             .flatten();
+        let source_scale = previous
+            .as_ref()
+            .map_or(self.canvas_frame_scale, |viewport| viewport.scale);
         let raster = previous.as_ref().and_then(|viewport| {
             let texture = viewport.raster_on(&self.device)?;
             Some((viewport, texture))
         });
+        let retained_textures = previous
+            .as_ref()
+            .and_then(|viewport| viewport.sources_on(&self.device));
+        let fixed_textures = frozen
+            .map(|capture| &capture.textures)
+            .or(retained_textures.as_deref());
         let retained_fonts = if raster.is_none() {
-            previous
-                .as_ref()
-                .and_then(|viewport| viewport.fonts.as_ref())
+            previous.as_ref().and_then(CanvasViewport::fonts)
         } else {
             None
         };
@@ -1218,9 +1350,13 @@ impl Renderer {
         };
         let drawing = canvas_drawing_only(canvas);
         let canvas = drawing.as_ref();
-        let sources = if raster.is_some() { &[][..] } else { sources };
+        let sources = if raster.is_some() || fixed_textures.is_some() {
+            &[][..]
+        } else {
+            sources
+        };
         #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-        let sources = if raster.is_none() {
+        let sources = if raster.is_none() && fixed_textures.is_none() {
             previous
                 .as_ref()
                 .and_then(|viewport| viewport.portable_sources.as_deref())
@@ -1242,11 +1378,11 @@ impl Renderer {
         let cached_scene = self
             .canvas_texture_scene
             .as_ref()
-            .is_some_and(|last| last.matches(scene));
+            .is_some_and(|(last, scale)| last.matches(scene) && *scale == source_scale);
         let samples_texture = |node: &Node| {
             node.contains_scene_feature(xrack_runtime::SceneFeature::SceneImageTexture)
         };
-        if frozen.is_none()
+        if fixed_textures.is_none()
             && raster.is_none()
             && (isolate_sources || !cached_scene)
             && (samples_texture(canvas) || sources.iter().any(samples_texture))
@@ -1261,7 +1397,7 @@ impl Renderer {
             let layout = self.layout_with_input(scene, viewport, &input);
             let frame = PaintFrame {
                 input: &input,
-                scale: 1.0,
+                scale: source_scale,
                 theme: self.palette(scene),
                 transitions: None,
                 indicator_phase: None,
@@ -1400,13 +1536,21 @@ impl Renderer {
                 }
             }
         }
+        let pixel_origin =
+            std::array::from_fn(|axis| (crop[axis] * device_scale[axis]).round() + offset[axis]);
+        // A content export is a new image. Its tiles share that image's grid
+        // even when the authored drawing and export region move together.
+        let gradient_origin = match dither_origin {
+            CanvasDitherOrigin::Target => None,
+            CanvasDitherOrigin::Source => Some(pixel_origin),
+            CanvasDitherOrigin::Output => Some(offset),
+        };
         let mut text_origin = [0.0; 2];
         for (axis, name) in ["x", "y"].into_iter().enumerate() {
             // Keep integer crops on the full image's glyph grid. A
             // fractional crop still changes the sampled pixel phase.
             let base_pixels = (base[axis] * device_scale[axis]).round();
-            text_origin[axis] =
-                ((crop[axis] * device_scale[axis]).round() - base_pixels + offset[axis]) as f32;
+            text_origin[axis] = (pixel_origin[axis] - base_pixels) as f32;
             let position = if exact { crop[axis] } else { tile_crop[axis] };
             canvas
                 .properties
@@ -1448,21 +1592,25 @@ impl Renderer {
                 renderer.queue.submit([commands]);
             }
             let previous_origin = std::mem::replace(&mut renderer.canvas_text_origin, text_origin);
-            let result = render(
-                renderer,
-                &window,
-                [width, height],
-                PaintFrame {
-                    input: &Interaction::default(),
-                    scale,
-                    theme,
-                    transitions: None,
-                    indicator_phase: None,
-                    cleared_background: None,
-                    damage: None,
-                    prepared_layout: None,
-                },
-            );
+            let previous_gradient_origin =
+                renderer.canvas.set_gradient_dither_origin(gradient_origin);
+            let frame = PaintFrame {
+                input: &Interaction::default(),
+                scale,
+                theme,
+                transitions: None,
+                indicator_phase: None,
+                cleared_background: None,
+                damage: None,
+                prepared_layout: None,
+            };
+            if let Some(pin) = pin {
+                *pin = Some(FrozenCanvasCapture::capture(renderer, &window, frame.theme));
+            }
+            let result = render(renderer, &window, [width, height], frame);
+            renderer
+                .canvas
+                .set_gradient_dither_origin(previous_gradient_origin);
             renderer.canvas_text_origin = previous_origin;
             result
         };
@@ -1476,9 +1624,9 @@ impl Renderer {
             self.set_text_scale(scale);
             self.set_system_bold_text(bold);
         }
-        let snapshot = match frozen {
-            Some(frozen) => self.with_frozen_canvas_textures(&frozen.textures, capture),
-            None => self.with_canvas_snapshot_sources(&window, &sources, capture),
+        let snapshot = match fixed_textures {
+            Some(textures) => self.with_frozen_canvas_textures(textures, capture),
+            None => self.with_canvas_snapshot_sources(&window, &sources, source_scale, capture),
         };
         if capture_settings.is_some() {
             self.set_text_scale(text_scale);
@@ -1507,10 +1655,13 @@ impl Renderer {
             size,
             resolution: CanvasResolution::Scale(1.0),
             content_coordinates: false,
+            dither_origin: CanvasDitherOrigin::Source,
             tile: None,
         };
+        let mut frozen = None;
         let rgba = read_snapshot_tiles(region, snapshot_tile_side(&self.device), |part| {
-            self.snapshot_canvas_region(scene, id, part)
+            let capture = CanvasCaptureSources::readback(&[], part, &mut frozen);
+            self.snapshot_canvas_region(scene, id, part, capture)
                 .map(|snapshot| snapshot.rgba)
         })?;
         Ok(TextureData2D::from_rgba8(
@@ -1811,6 +1962,10 @@ impl Renderer {
                 "canvas-offset-y",
                 "background",
                 "border-radius",
+                "border-top-left-radius",
+                "border-top-right-radius",
+                "border-bottom-right-radius",
+                "border-bottom-left-radius",
                 "canvas-resource-directory",
             ] {
                 if let Some(value) = node.properties.get(key) {
@@ -1837,7 +1992,7 @@ impl Renderer {
                     .first()
                     .is_some_and(|child| child == content)
                 && previous.textures == textures
-                && previous.fonts == fonts
+                && previous.fonts() == fonts.as_ref()
             {
                 return Ok(());
             }
@@ -1850,21 +2005,35 @@ impl Renderer {
                     .flatten(),
                 drawing,
                 scale: frame.scale,
-                fonts,
+                typography: fonts.map(|fonts| {
+                    Rc::new(CanvasViewportText {
+                        fonts,
+                        replay: RefCell::default(),
+                    })
+                }),
                 textures,
-                raster: Rc::default(),
+                image: Rc::default(),
             };
             // A texture producer can replace its pixels before the next
             // frame. Store this viewport while its inputs still match it.
-            if !viewport.textures.is_empty() {
-                renderer.rasterize_canvas_viewport(&viewport, frame)?;
-            }
+            let rasterized = if viewport.textures.is_empty() {
+                Ok(())
+            } else {
+                let result = renderer.rasterize_canvas_viewport(&viewport, frame);
+                if viewport.raster_on(&renderer.device).is_none() {
+                    *viewport.image.borrow_mut() = Some(CanvasViewportImage::Sources {
+                        device: renderer.device.clone(),
+                        textures: Rc::new(renderer.freeze_canvas_item_textures(&viewport.drawing)),
+                    });
+                }
+                result
+            };
             renderer
                 .canvas_viewports
                 .0
                 .borrow_mut()
                 .insert(id, viewport);
-            Ok(())
+            rasterized
         })
     }
 
@@ -1895,9 +2064,13 @@ impl Renderer {
         viewport: &CanvasViewport,
         frame: PaintFrame<'_>,
     ) -> Result<(), String> {
-        if let Some(fonts) = &viewport.fonts
+        if let Some(fonts) = viewport.fonts()
             && fonts != &self.text.canvas_fonts()
         {
+            let budget = self.available_retained_capture_budget();
+            if budget == 0 {
+                return Ok(());
+            }
             // A retained drawing may need its previous font bundle. Use
             // an offscreen renderer so the live canvas keeps its own atlas.
             let mut renderer = Renderer::with_device(crate::RenderDevice {
@@ -1907,6 +2080,7 @@ impl Renderer {
                 queue: self.queue.clone(),
                 system_fonts: self.system_fonts.clone(),
             })?;
+            renderer.set_layer_budget(budget);
             let (scale, bold) = fonts.text_settings();
             renderer.set_text_scale(scale);
             renderer.set_system_bold_text(bold);
@@ -1925,32 +2099,38 @@ impl Renderer {
         let input = Interaction::default();
         let mut drawing = viewport.drawing.clone();
         viewport
-            .fonts
-            .clone()
+            .fonts()
+            .cloned()
             .unwrap_or_else(|| self.text.canvas_fonts())
             .apply_to_window(&mut drawing);
         let layout =
             self.layout_with_input(&drawing, xrack_layout::Size::new(width, height), &input);
         let synchronous = std::mem::replace(&mut self.canvas_tiles.synchronous, true);
-        let raster = self.capture_scene_item(bounds, viewport.scale, None, |renderer| {
-            renderer.paint(
-                &drawing,
-                &layout,
-                &mut Vec::new(),
-                PaintFrame {
-                    input: &input,
-                    scale: viewport.scale,
-                    damage: None,
-                    prepared_layout: None,
-                    transitions: None,
-                    ..frame
-                },
-                false,
-            )
-        });
+        let paint = |renderer: &mut Self| {
+            renderer.capture_scene_item(bounds, viewport.scale, None, |renderer| {
+                renderer.paint(
+                    &drawing,
+                    &layout,
+                    &mut Vec::new(),
+                    PaintFrame {
+                        input: &input,
+                        scale: viewport.scale,
+                        damage: None,
+                        prepared_layout: None,
+                        transitions: None,
+                        ..frame
+                    },
+                    false,
+                )
+            })
+        };
+        let raster = match viewport.sources_on(&self.device) {
+            Some(textures) => self.with_frozen_canvas_textures(&textures, paint),
+            None => paint(self),
+        };
         self.canvas_tiles.synchronous = synchronous;
         if let Some(texture) = raster? {
-            *viewport.raster.borrow_mut() = Some(CanvasViewportRaster {
+            *viewport.image.borrow_mut() = Some(CanvasViewportImage::Raster {
                 device: self.device.clone(),
                 texture,
             });
@@ -1983,13 +2163,52 @@ impl Renderer {
             *layer = previous.image_node(viewport.width, viewport.height, rendering);
             replay.properties.remove("background");
         } else {
-            *layer = previous.drawing.children.first()?.clone();
+            let [old_width, old_height] = previous.size();
+            let resized = [old_width, old_height] != [viewport.width, viewport.height];
+            let saved_radii = xrack_layout::corner_radii(
+                &previous.drawing,
+                Rect::new(0.0, 0.0, old_width, old_height),
+            );
+            let same_clip = layout
+                .child_clip_shape()
+                .map_or(saved_radii == [0.0; 4], |clip| {
+                    clip.bounds == viewport && clip.radii == saved_radii
+                });
+            let use_saved_frame = resized || !same_clip;
+            if use_saved_frame {
+                // Keep the drawing and its background inside the original clip.
+                let mut saved = previous.drawing.clone();
+                saved.properties.remove("canvas-content-w");
+                saved.properties.remove("canvas-content-h");
+                saved.properties.insert("__canvas-content", true.into());
+                if resized {
+                    saved.properties.insert(
+                        "transform",
+                        xrack_runtime::Transform2D::scale(
+                            f64::from(viewport.width) / f64::from(old_width),
+                            f64::from(viewport.height) / f64::from(old_height),
+                        )
+                        .into(),
+                    );
+                }
+                *layer = saved;
+            } else {
+                *layer = previous.drawing.children.first()?.clone();
+            }
+            if previous.sources_on(&self.device).is_some() || previous.typography_changed(self) {
+                layer.properties.insert(
+                    "__canvas-history-replay",
+                    previous.owner.id().raw().to_string().into(),
+                );
+            }
             if let Some(direction) = previous.drawing.layout_direction() {
                 layer
                     .properties
                     .insert("layout-direction", direction.into());
             }
-            if let Some(background) = previous.drawing.properties.get("background") {
+            if use_saved_frame {
+                replay.properties.remove("background");
+            } else if let Some(background) = previous.drawing.properties.get("background") {
                 replay.properties.insert("background", background.clone());
             }
         }
@@ -2042,6 +2261,40 @@ impl Renderer {
                 in_layout,
             )
         }))
+    }
+
+    pub(crate) fn with_canvas_viewport_replay<T>(
+        &mut self,
+        id: u64,
+        draw: impl FnOnce(&mut Self) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let Some(viewport) = self.canvas_viewports.by_id(id) else {
+            return draw(self);
+        };
+        let sources = viewport.sources_on(&self.device);
+        let paint = |renderer: &mut Self| match &sources {
+            Some(textures) => renderer.with_frozen_canvas_textures(textures, draw),
+            None => draw(renderer),
+        };
+        let Some(typography) = &viewport.typography else {
+            return paint(self);
+        };
+        if typography.fonts == self.text.canvas_fonts() {
+            return paint(self);
+        }
+        let mut replay = typography
+            .replay
+            .try_borrow_mut()
+            .map_err(|_| "Canvas replay typography is already in use")?;
+        let replay = replay.get_or_insert_with(|| typography.fonts.replay_text(&self.text));
+        self.text.swap_canvas_replay(replay);
+        let previous_context = self.canvas.use_text_context(self.text.context());
+        let result = paint(self);
+        if let Some(context) = previous_context {
+            self.canvas.restore_text_context(context);
+        }
+        self.text.swap_canvas_replay(replay);
+        result
     }
 
     fn canvas_presentation(
@@ -2135,6 +2388,7 @@ impl Renderer {
             size,
             resolution: CanvasResolution::Scale(scale),
             content_coordinates: false,
+            dither_origin: CanvasDitherOrigin::Target,
             tile: None,
         };
         let rendered = self.with_canvas_snapshot_frame(
@@ -2230,6 +2484,11 @@ impl Renderer {
             size,
             resolution,
             content_coordinates: true,
+            dither_origin: if export.is_some() {
+                CanvasDitherOrigin::Output
+            } else {
+                CanvasDitherOrigin::Source
+            },
             tile: None,
         };
         let size = if export.is_some() {
@@ -2257,11 +2516,7 @@ impl Renderer {
                     isolate: false,
                 },
                 |renderer, window, size, frame| {
-                    let frozen = FrozenCanvasCapture {
-                        textures: renderer.freeze_canvas_item_textures(window),
-                        theme: frame.theme,
-                        text_settings: renderer.text.canvas_text_settings(),
-                    };
+                    let frozen = FrozenCanvasCapture::capture(renderer, window, frame.theme);
                     let (readback, _) =
                         renderer.begin_snapshot_frame(window, size[0], size[1], None, frame)?;
                     Ok((frozen, readback))
@@ -2284,7 +2539,15 @@ impl Renderer {
         } else {
             CanvasTransfer::Mapping {
                 pixels: self
-                    .begin_canvas_snapshot(scene, &drawing, region, &sources, false)?
+                    .begin_canvas_snapshot(
+                        scene,
+                        &drawing,
+                        region,
+                        CanvasCaptureSources::Live {
+                            overrides: &sources,
+                            isolate: false,
+                        },
+                    )?
                     .0,
                 export,
             }

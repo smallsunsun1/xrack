@@ -497,6 +497,22 @@ pub const SCENE_VIEW_METHODS: &[SceneViewMethod] = &[
         "Returns the logical-pixel rectangle of a world box clipped by the camera, viewport scissor and section planes.",
     ),
     scene_view_method(
+        "surface-anchor",
+        &["point: point2d"],
+        &[Type::Point2D],
+        "surfaceanchor3d",
+        Type::SurfaceAnchor3D,
+        "Captures an attachment to a mesh triangle through this view's input camera. A miss or unsupported surface returns an invalid anchor.",
+    ),
+    scene_view_method(
+        "resolve-surface-anchor",
+        &["anchor: surfaceanchor3d"],
+        &[Type::SurfaceAnchor3D],
+        "surfaceanchor3d",
+        Type::SurfaceAnchor3D,
+        "Resolves the anchor in the current posed input scene. The attachment is retained when the point is temporarily unavailable.",
+    ),
+    scene_view_method(
         "screen-ray",
         &["point: point2d"],
         &[Type::Point2D],
@@ -1529,6 +1545,7 @@ operations!(GeometryFunction {
     Combine3D => "combine-3d",
     NodeReference3D => "node-reference-3d",
     ResolveNode3D => "resolve-node-3d",
+    ResolveSurfaceAnchor3D => "resolve-surface-anchor-3d",
     Fragment3D => "fragment-3d",
     Mount3D => "mount-3d",
     Attach3D => "attach-3d",
@@ -1563,6 +1580,7 @@ operations!(GeometryFunction {
     Vector3D => "vector-3d",
     VectorDot3D => "vector-dot-3d",
     VectorCross3D => "vector-cross-3d",
+    VectorAngle3D => "vector-angle-3d",
     VectorNormalized3D => "vector-normalized-3d",
     QuaternionIdentity => "quaternion-identity",
     QuaternionNew => "quaternion-new",
@@ -1655,7 +1673,10 @@ impl GeometryFunction {
             Self::MeshMaterialSlots3D
             | Self::MeshMaterialVariants3D
             | Self::MeshAnimationClips3D => Type::StringList,
-            Self::MeshAnimationDuration3D | Self::PathLength3D | Self::VectorDot3D => Type::Float,
+            Self::MeshAnimationDuration3D
+            | Self::PathLength3D
+            | Self::VectorDot3D
+            | Self::VectorAngle3D => Type::Float,
             Self::PrepareInstanceTable3D
             | Self::RandomInstanceTable3D
             | Self::SliceInstanceTable3D => Type::InstanceTable3D,
@@ -1684,6 +1705,7 @@ impl GeometryFunction {
             | Self::CapsuleSlide3D
             | Self::CapsuleWalk3D => Type::Point3D,
             Self::Project3D | Self::ProjectCamera3D => Type::ProjectedPoint3D,
+            Self::ResolveSurfaceAnchor3D => Type::SurfaceAnchor3D,
             Self::CapsuleWalkResult3D | Self::CapsuleWalkWithContacts3D => Type::WalkResult3D,
             Self::Vector3D
             | Self::MapDirection3D
@@ -1751,6 +1773,7 @@ impl GeometryFunction {
                 | Self::GeometryStatus3D
                 | Self::GeometryError3D
                 | Self::SceneNode3D
+                | Self::ResolveSurfaceAnchor3D
                 | Self::Pick3D
                 | Self::PickCamera3D
                 | Self::PickInRect3D
@@ -4192,7 +4215,7 @@ pub fn spatial_property(kind: ItemKind, name: &str) -> Option<Type> {
         "units-per-pixel" if kind == ItemKind::Item2D => Type::Float,
         "billboard-mode" if kind == ItemKind::Item2D => Type::String,
         "panel-origin" if kind == ItemKind::Item2D => Type::Point2D,
-        "controller-input" if kind == ItemKind::Item2D => Type::Bool,
+        "controller-input" | "pickable" if kind == ItemKind::Item2D => Type::Bool,
         name if kind == ItemKind::Light3D && name != "parent" => {
             return SCENE_LIGHT_OPTIONAL_FIELDS
                 .iter()
@@ -4550,6 +4573,10 @@ pub const ITEM_2D_BILLBOARD_MODES: &[(&str, &str)] = &[
         "Face the camera with a fixed size in logical viewport pixels",
     ),
     (
+        "screen-pixels-clamped",
+        "Keep a fixed-size panel inside the active view while its anchor is visible",
+    ),
+    (
         "upright",
         "Face the camera around world Y and remain vertical",
     ),
@@ -4672,6 +4699,9 @@ const fn geometry(
         GeometryFunction::Combine3D => ("Scene3D", "combine", "scenemodel3d"),
         GeometryFunction::NodeReference3D => ("Scene3D", "node-reference", "string"),
         GeometryFunction::ResolveNode3D => ("Scene3D", "resolve-node", "int"),
+        GeometryFunction::ResolveSurfaceAnchor3D => {
+            ("Scene3D", "resolve-surface-anchor", "surfaceanchor3d")
+        }
         GeometryFunction::Fragment3D => ("Scene3D", "fragment", "scenemodel3d"),
         GeometryFunction::Mount3D => ("Scene3D", "mount", "scenemodel3d"),
         GeometryFunction::Attach3D => ("Scene3D", "attach", "scenemodel3d"),
@@ -4713,6 +4743,7 @@ const fn geometry(
         GeometryFunction::Vector3D => ("Vector3D", "new", "vector3d"),
         GeometryFunction::VectorDot3D => ("Vector3D", "dot", "float"),
         GeometryFunction::VectorCross3D => ("Vector3D", "cross", "vector3d"),
+        GeometryFunction::VectorAngle3D => ("Vector3D", "angle-between", "float"),
         GeometryFunction::VectorNormalized3D => ("Vector3D", "normalized", "vector3d"),
         GeometryFunction::QuaternionIdentity => ("Quaternion3D", "identity", "quaternion3d"),
         GeometryFunction::QuaternionNew => ("Quaternion3D", "new", "quaternion3d"),
@@ -6015,6 +6046,14 @@ pub const FUNCTIONS: &[Function] = &[
         "Returns a unit vector in the given direction. Zero or non-finite input returns the zero vector.",
     ),
     geometry(
+        GeometryFunction::VectorAngle3D,
+        &[
+            Parameter::with_type("left: vector3d", &Type::Vector3D),
+            Parameter::with_type("right: vector3d", &Type::Vector3D),
+        ],
+        "Returns the unsigned angle in degrees from 0 to 180. Zero or non-finite input returns -1.",
+    ),
+    geometry(
         GeometryFunction::QuaternionIdentity,
         &[],
         "Returns the identity 3D rotation.",
@@ -6234,6 +6273,14 @@ pub const FUNCTIONS: &[Function] = &[
             Parameter::with_type("reference: string", &Type::String),
         ],
         "Resolves an opaque node reference against the current snapshot. Returns -1 if the node is gone or its placement is ambiguous.",
+    ),
+    geometry(
+        GeometryFunction::ResolveSurfaceAnchor3D,
+        &[
+            Parameter::with_type("model: scenemodel3d", &Type::SceneModel3D),
+            Parameter::with_type("anchor: surfaceanchor3d", &Type::SurfaceAnchor3D),
+        ],
+        "Resolves a surface attachment in the prepared model's primary geometry without reading viewport layout.",
     ),
     geometry(
         GeometryFunction::Fragment3D,

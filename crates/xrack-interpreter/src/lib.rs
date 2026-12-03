@@ -409,6 +409,7 @@ pub enum ValueType {
     PhysicsContact3DList,
     PhysicsHit3DList,
     ProjectedPoint3D,
+    SurfaceAnchor3D,
     ViewRay3D,
     Bounds2D,
     RenderStats3D,

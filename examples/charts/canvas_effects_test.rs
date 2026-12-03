@@ -127,6 +127,8 @@ fn canvas_effects_match_pixels_in_aot_and_interpreter() -> Result<(), Box<dyn st
     exercise_large_pixels(&mut renderer, &program)?;
     exercise_canvas_pixel_bounds(&mut renderer, &program)?;
     exercise_canvas_device_pixels(&mut renderer, &program)?;
+    exercise_canvas_fractional_viewport_read(&mut renderer, &program)?;
+    exercise_canvas_gradient_readback(&mut renderer, &program)?;
     exercise_canvas_put_image_data(&mut renderer, &program)?;
     exercise_canvas_tiled_bitmaps(&mut renderer, &program)?;
     exercise_canvas_packed_patterns(&mut renderer, &program)?;
@@ -3877,6 +3879,172 @@ fn exercise_canvas_device_pixels(
     );
     assert_eq!(compiled.get_whole_viewport().pixel(7, 0), clear);
     assert_eq!(compiled.get_whole_viewport().pixel(8, 0), red);
+    renderer.set_canvas_device_scale(1.0);
+    Ok(())
+}
+
+fn exercise_canvas_fractional_viewport_read(
+    renderer: &mut Renderer,
+    program: &Program,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut compiled = canvas_effects_ui::CanvasFractionalViewportReadProbe::new();
+    let interpreted = program.create("CanvasFractionalViewportReadProbe")?;
+    let directory = tempfile::tempdir()?;
+    let aot_path = directory.path().join("aot.png");
+    let interpreter_path = directory.path().join("interpreted.png");
+    assert!(renderer.prepare_canvas_frame(&compiled.render_shared()));
+    assert!(renderer.prepare_canvas_frame(interpreted.try_render()?.as_ref()));
+    let read = |renderer: &mut Renderer,
+                compiled: &mut canvas_effects_ui::CanvasFractionalViewportReadProbe,
+                [width, height]: [i64; 2]|
+     -> Result<(), Box<dyn std::error::Error>> {
+        {
+            let _scope = renderer.canvas_callback_scope(compiled.render_shared());
+            compiled.invoke_read(width, height, aot_path.to_string_lossy().into_owned());
+        }
+        {
+            let _scope = renderer.canvas_callback_scope(interpreted.try_render()?);
+            interpreted.invoke(
+                "read",
+                &[
+                    HostValue::Int(width),
+                    HostValue::Int(height),
+                    HostValue::String(interpreter_path.to_string_lossy().into_owned()),
+                ],
+            )?;
+        }
+        let whole = compiled.get_whole();
+        assert_eq!([whole.width(), whole.height()], [width, height]);
+        assert_eq!(whole.pixel(0, 0), Color(0xff0000ff));
+        for (name, aot, [x, y], size) in [
+            ("whole", whole.clone(), [0, 0], [width, height]),
+            ("edge", compiled.get_edge(), [width - 2, height - 2], [5, 5]),
+            ("negative", compiled.get_negative(), [-1, -2], [4, 4]),
+            ("outside", compiled.get_outside(), [width, 0], [3, 2]),
+        ] {
+            let HostValue::TextureData2D(dynamic) = interpreted.get(name)? else {
+                return Err(format!("missing interpreted Canvas pixels: {name}").into());
+            };
+            assert_eq!([aot.width(), aot.height()], size);
+            assert_eq!([dynamic.width(), dynamic.height()], size);
+            assert_same_pixels(aot.rgba(), dynamic.rgba());
+            for row in 0..size[1] {
+                for column in 0..size[0] {
+                    assert_eq!(
+                        aot.pixel(column, row),
+                        whole.pixel(x + column, y + row),
+                        "Canvas read {name} at ({column}, {row}) from {width}×{height}"
+                    );
+                }
+            }
+        }
+        assert!(compiled.get_saved());
+        assert_eq!(interpreted.get("saved")?, HostValue::Bool(true));
+        let exported = std::fs::read(&aot_path)?;
+        assert_eq!(exported, std::fs::read(&interpreter_path)?);
+        let png = xrack_assets::decode_png(&exported)?;
+        assert_eq!(png.size, [(width + 3) as u32, (height + 3) as u32]);
+        let exported = TextureData2D::from_rgba8(width + 3, height + 3, png.rgba);
+        for row in 0..height + 3 {
+            for column in 0..width + 3 {
+                assert_eq!(exported.pixel(column, row), whole.pixel(column, row));
+            }
+        }
+        Ok(())
+    };
+    for (scale, size) in [(1.0, [80, 32]), (1.1, [88, 35]), (2.0, [161, 65])] {
+        renderer.set_canvas_device_scale(scale);
+        read(renderer, &mut compiled, size)?;
+    }
+    for scene in [compiled.render_shared(), interpreted.try_render()?] {
+        renderer.snapshot(&scene, 120, 80, 1.25, &Interaction::default())?;
+    }
+    compiled.set_viewport_x(Length(200.0));
+    compiled.set_viewport_width(Length(20.0));
+    interpreted.set("viewport-x", HostValue::Length(Length(200.0)))?;
+    interpreted.set("viewport-width", HostValue::Length(Length(20.0)))?;
+    for scene in [compiled.render_shared(), interpreted.try_render()?] {
+        renderer.snapshot(&scene, 192, 128, 2.0, &Interaction::default())?;
+    }
+    read(renderer, &mut compiled, [100, 40])?;
+    renderer.set_canvas_device_scale(1.0);
+    Ok(())
+}
+
+fn exercise_canvas_gradient_readback(
+    renderer: &mut Renderer,
+    program: &Program,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut compiled = canvas_effects_ui::CanvasGradientReadProbe::new();
+    let interpreted = program.create("CanvasGradientReadProbe")?;
+    let premultiplied = |pixel: Color| {
+        let [r, g, b, a] = pixel.0.to_be_bytes();
+        let [r, g, b] = [r, g, b].map(|ch| ((u16::from(ch) * u16::from(a) + 127) / 255) as u8);
+        [r, g, b, a]
+    };
+    for (scale, width, [x, y], content) in [
+        (1.0, 80.0, [7, 8], false),
+        (1.1, 80.0, [22, 11], false),
+        (1.25, 80.0, [29, 13], false),
+        (2.0, 80.0, [31, 24], false),
+        (1.0, 80.0, [-2, 10], false),
+        (1.0, 4120.0, [4076, 8], false),
+        (1.0, 4120.0, [4076, 8], true),
+    ] {
+        renderer.set_canvas_device_scale(scale);
+        compiled.set_extent(Length(width));
+        interpreted.set("extent", HostValue::Length(Length(width)))?;
+        {
+            let _scope = renderer.canvas_callback_scope(compiled.render_shared());
+            compiled.invoke_read(x, y, content);
+        }
+        {
+            let _scope = renderer.canvas_callback_scope(interpreted.try_render()?);
+            interpreted.invoke(
+                "read",
+                &[
+                    HostValue::Int(x),
+                    HostValue::Int(y),
+                    HostValue::Bool(content),
+                ],
+            )?;
+        }
+        let whole = compiled.get_whole();
+        let crop = compiled.get_crop();
+        assert_eq!([crop.width(), crop.height()], [23, 18]);
+        assert_ne!(whole.pixel(x.max(0), y), Color(0));
+        for (name, aot) in [("whole", &whole), ("crop", &crop)] {
+            let HostValue::TextureData2D(dynamic) = interpreted.get(name)? else {
+                return Err(format!("missing interpreted gradient pixels: {name}").into());
+            };
+            assert_eq!(
+                [aot.width(), aot.height()],
+                [dynamic.width(), dynamic.height()]
+            );
+            assert_same_pixels(aot.rgba(), dynamic.rgba());
+        }
+        let flat_band_end = (14.0 * f64::from(scale)).floor() as i64 - 1;
+        for row in 0..crop.height() {
+            for column in 0..crop.width() {
+                let actual = crop.pixel(column, row);
+                let expected = whole.pixel(x + column, y + row);
+                if y + row < flat_band_end {
+                    // Identical stops isolate dither from interpolation roundoff.
+                    assert_eq!(actual, expected, "dither at ({}, {})", x + column, y + row);
+                } else {
+                    assert!(
+                        premultiplied(actual)
+                            .into_iter()
+                            .zip(premultiplied(expected))
+                            .all(|(actual, expected)| actual.abs_diff(expected) <= 1),
+                        "gradient at scale {scale} and ({}, {}): {actual:?} vs {expected:?}",
+                        x + column,
+                        y + row
+                    );
+                }
+            }
+        }
+    }
     renderer.set_canvas_device_scale(1.0);
     Ok(())
 }

@@ -40,13 +40,27 @@ pub struct Params {
     pub(crate) gradient_premultiplied: bool,
 }
 
-/// Where both backends' uniform arrays keep [`Params::gradient_premultiplied`]:
-/// the paint matrix's second column's w (`frag[4].w` in GLSL, `paint_mat[1].w`
-/// in WGSL), which no gradient paint reads. A color-matrix filter keeps its
-/// own values there, so the flag is written only when set.
-pub(crate) const GRADIENT_PREMULTIPLIED_INDEX: usize = 19;
+/// Gradient flags in the second paint matrix column's padding. Other
+/// shader types can use this space for their own parameters.
+pub(crate) const GRADIENT_FLAGS_INDEX: usize = 7;
 
 impl Params {
+    pub(crate) fn set_gradient_dither_origin(&mut self, [x, y]: [f32; 2]) {
+        if matches!(
+            self.shader_type,
+            ShaderType::FillGradient
+                | ShaderType::FillImageGradient
+                | ShaderType::FillGradientConic
+                | ShaderType::FillImageGradientConic
+                | ShaderType::FillGradientTwoPointRadial
+                | ShaderType::FillImageGradientTwoPointRadial
+        ) {
+            self.paint_mat[3] = x;
+            self.paint_mat[GRADIENT_FLAGS_INDEX] = 2.0;
+            self.paint_mat[11] = y;
+        }
+    }
+
     /// Uploads a two-stop gradient's endpoints for the shader to mix.
     ///
     /// Straight endpoints are premultiplied after the mix, so a transparent

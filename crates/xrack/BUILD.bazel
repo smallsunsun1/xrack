@@ -8,6 +8,7 @@ exports_files(
         "ui/charts.xr",
         "ui/charts3d.xr",
         "ui/drag3d.xr",
+        "ui/measure3d.xr",
         "ui/minimap3d.xr",
         "ui/pdf.xr",
         "ui/transform_gizmo3d.xr",

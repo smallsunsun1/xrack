@@ -1,5 +1,9 @@
 //! Camera projections shared by rendering, shadow cascades and viewport picking.
-use std::{cell::RefCell, collections::VecDeque, sync::Arc};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, VecDeque},
+    sync::Arc,
+};
 
 use crate::scene3d::visibility::Frustum;
 use nalgebra::{Matrix3, Matrix4, Unit, UnitQuaternion, Vector3, Vector4};
@@ -12,8 +16,8 @@ use crate::{
     scene3d::rotation::look_at_basis,
     scene3d::{
         Hit3D, Instance3D, Ray3D, RayRows, SceneObject, ScenePanelBounds, SceneQueryPanel,
-        SceneRay, SceneTextureSources, SceneUiHit, direction, nearest_point_in, trace_id,
-        trace_surfaces, world_query,
+        SceneRay, SceneSurfaceAnchor, SceneSurfaceIdentity, SceneTextureSources, SceneUiHit,
+        SurfaceAnchor3D, direction, nearest_point_in, trace_id, trace_surfaces, world_query,
     },
 };
 
@@ -1571,6 +1575,19 @@ impl SceneCamera {
         self.content
     }
 
+    pub(super) fn panel_viewport_rect(&self) -> [f64; 4] {
+        let [x, y, width, height] = self.content;
+        self.clip_viewport.map_or(self.content, |clip| {
+            let [left, top, right, bottom] = clip.map(f64::from);
+            [
+                x + width * left,
+                y + height * top,
+                width * (right - left),
+                height * (bottom - top),
+            ]
+        })
+    }
+
     pub const fn depth_limits(&self) -> [f32; 2] {
         self.depth_range
     }
@@ -1958,6 +1975,14 @@ pub struct SceneInputView {
     capture: Option<InputCapture>,
 }
 
+/// Logical pixels for a polyline clipped by the current input view.
+#[doc(hidden)]
+pub struct ProjectedPolyline3D {
+    pub clip: [Point2D; 2],
+    pub markers: Vec<Point2D>,
+    pub segments: Vec<[Point2D; 2]>,
+}
+
 #[derive(Clone, PartialEq)]
 struct InputCapture {
     camera: SceneCamera,
@@ -2032,6 +2057,59 @@ impl SceneInputView {
         self.scissor.is_none_or(|clip| {
             let [left, top, right, bottom] = clip.relative_to(self.camera.content_rect());
             right > left && bottom > top
+        })
+    }
+
+    #[doc(hidden)]
+    pub fn project_polyline(
+        &self,
+        points: &[Point3D],
+        [min, max]: [Point2D; 2],
+    ) -> Option<ProjectedPolyline3D> {
+        let [lower, upper] = projection_clip_rect(&self.camera, self.scissor)?;
+        let min = Point2D::new(
+            Length(min.x.0.max(lower.x.0)),
+            Length(min.y.0.max(lower.y.0)),
+        );
+        let max = Point2D::new(
+            Length(max.x.0.min(upper.x.0)),
+            Length(max.y.0.min(upper.y.0)),
+        );
+        if min.x.0 >= max.x.0 || min.y.0 >= max.y.0 {
+            return None;
+        }
+        let clip = [min, max];
+        let frustum = Frustum::selection(&self.camera, clip)?;
+        let project = |point| self.camera.project(point);
+        let markers = points
+            .iter()
+            .copied()
+            .map(project)
+            .filter_map(|p| {
+                (p.inside
+                    && (min.x.0..=max.x.0).contains(&p.point.x.0)
+                    && (min.y.0..=max.y.0).contains(&p.point.y.0))
+                .then_some(p.point)
+            })
+            .collect();
+        let segments = points
+            .windows(2)
+            .filter_map(|pair| {
+                let [a, b] = frustum.clipped_segment([pair[0], pair[1]])?.map(project);
+                (a.valid && b.valid).then(|| {
+                    [a.point, b.point].map(|point| {
+                        Point2D::new(
+                            Length(point.x.0.clamp(min.x.0, max.x.0)),
+                            Length(point.y.0.clamp(min.y.0, max.y.0)),
+                        )
+                    })
+                })
+            })
+            .collect();
+        Some(ProjectedPolyline3D {
+            clip,
+            markers,
+            segments,
         })
     }
 
@@ -2525,6 +2603,60 @@ impl SceneViewQuery {
         self.first(point, &RayRows::All)
     }
 
+    /// Attach a point to the triangle seen through this viewport's input camera.
+    pub fn surface_anchor(&self, point: Point2D) -> SurfaceAnchor3D {
+        self.capture_surface_anchor(point)
+            .map_or_else(SurfaceAnchor3D::default, |(anchor, position)| {
+                SurfaceAnchor3D::captured(anchor, position)
+            })
+    }
+
+    fn capture_surface_anchor(&self, point: Point2D) -> Option<(SceneSurfaceAnchor, Point3D)> {
+        let model = self.model.as_deref()?;
+        self.trace_input(point, |ray, geometry| {
+            let (index, hit) = ray.nearest(geometry, &RayRows::All)?;
+            let object = &geometry[index];
+            let anchor = SceneSurfaceAnchor::new(model, object, hit)?;
+            let position = anchor.position(object)?;
+            Some((anchor, position))
+        })
+        .flatten()
+    }
+
+    /// Resolve a previously captured point against the current input scene.
+    pub fn resolve_surface_anchor(&self, anchor: SurfaceAnchor3D) -> SurfaceAnchor3D {
+        let position = anchor.anchor.as_deref().and_then(|reference| {
+            self.resolve_surface_anchors(&[reference])
+                .into_iter()
+                .next()
+                .flatten()
+        });
+        anchor.resolved(position)
+    }
+
+    fn resolve_surface_anchors(&self, anchors: &[&SceneSurfaceAnchor]) -> Vec<Option<Point3D>> {
+        if anchors.is_empty() {
+            return Vec::new();
+        }
+        let Some((model, input)) = self.model.as_deref().zip(self.input.as_ref()) else {
+            return vec![None; anchors.len()];
+        };
+        let geometry = input.base_geometry(model);
+        let selection = input
+            .models
+            .as_ref()
+            .and_then(|models| geometry.model_visibility(model, models));
+        let layers = input.camera.layer_mask();
+        let eye = input.lod_camera().eye_position();
+        resolve_anchors_in_geometry(model, &geometry, anchors, |index, object| {
+            object.layers & layers != 0
+                && object.visible_at_distance(eye)
+                && selection
+                    .as_ref()
+                    .is_none_or(|mask| mask.contains(index as u32))
+        })
+    }
+
     pub(crate) fn hit_item(
         &self,
         point: Point2D,
@@ -2774,6 +2906,18 @@ impl SceneViewQuery {
     }
 }
 
+fn projection_clip_rect(
+    camera: &SceneCamera,
+    scissor: Option<SceneScissor>,
+) -> Option<[Point2D; 2]> {
+    let [x, y, width, height] = camera.content_rect();
+    let viewport = [
+        Point2D::new(Length(x), Length(y)),
+        Point2D::new(Length(x + width), Length(y + height)),
+    ];
+    scissor.map_or(Some(viewport), |s| s.intersect_selection(viewport))
+}
+
 /// Project the clipped vertices of geometry in the current viewport.
 fn project_clipped_bounds(
     camera: &SceneCamera,
@@ -2782,8 +2926,7 @@ fn project_clipped_bounds(
 ) -> Bounds2D {
     let [x, y, width, height] = camera.content_rect();
     let point = |x, y| Point2D::new(Length(x), Length(y));
-    let viewport = [point(x, y), point(x + width, y + height)];
-    let Some(clip) = scissor.map_or(Some(viewport), |s| s.intersect_selection(viewport)) else {
+    let Some(clip) = projection_clip_rect(camera, scissor) else {
         return Bounds2D::default();
     };
     let Some(frustum) = Frustum::selection(camera, clip) else {
@@ -2974,6 +3117,71 @@ pub fn inspect_scene_view(
         .then(|| translation_gizmo(&query, row))
         .flatten();
     (hit, parent.map(|(name, _)| name), gizmo)
+}
+
+/// Sample the same posed surface used by viewport picking and keep its triangle identity.
+#[doc(hidden)]
+pub fn inspect_scene_surface_anchor(
+    node: &Node,
+    viewport: [f64; 2],
+    point: Point2D,
+) -> Option<(SceneSurfaceAnchor, Point3D)> {
+    inspect_view_query(node, viewport).capture_surface_anchor(point)
+}
+
+/// Resolve tracked triangles in one pass over the current posed input scene.
+#[doc(hidden)]
+pub fn resolve_scene_surface_anchors(
+    node: &Node,
+    viewport: [f64; 2],
+    anchors: &[&SceneSurfaceAnchor],
+) -> Vec<Option<Point3D>> {
+    inspect_view_query(node, viewport).resolve_surface_anchors(anchors)
+}
+
+fn resolve_anchors_in_geometry(
+    model: &SceneModel,
+    geometry: &SceneGeometry,
+    anchors: &[&SceneSurfaceAnchor],
+    includes: impl Fn(usize, &SceneObject) -> bool,
+) -> Vec<Option<Point3D>> {
+    let mut candidates: HashMap<_, Vec<_>> = anchors
+        .iter()
+        .map(|anchor| (&anchor.identity, Vec::new()))
+        .collect();
+    for (index, object) in geometry.iter().enumerate() {
+        if !object.projected_decal
+            && object.section_source.is_none()
+            && includes(index, object)
+            && let Some(identity) = SceneSurfaceIdentity::stable(model, object)
+            && let Some(matches) = candidates.get_mut(&identity)
+        {
+            matches.push(object);
+        }
+    }
+    anchors
+        .iter()
+        .map(|anchor| {
+            let mut matches = candidates
+                .get(&anchor.identity)?
+                .iter()
+                .filter_map(|object| anchor.position(object));
+            let position = matches.next()?;
+            matches.next().is_none().then_some(position)
+        })
+        .collect()
+}
+
+/// Resolve the attachment in the prepared model's primary geometry, without a viewport.
+#[doc(hidden)]
+pub fn resolve_surface_anchor(model: &SceneModel, anchor: SurfaceAnchor3D) -> SurfaceAnchor3D {
+    let position = anchor.anchor.as_deref().and_then(|reference| {
+        resolve_anchors_in_geometry(model, model.primary_geometry(), &[reference], |_, _| true)
+            .into_iter()
+            .next()
+            .flatten()
+    });
+    anchor.resolved(position)
 }
 
 fn inspect_view_query(node: &Node, viewport: [f64; 2]) -> SceneViewQuery {
@@ -3486,6 +3694,43 @@ pub fn unproject_camera(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn measured_polylines_cross_the_clip_even_with_both_anchors_outside() -> Result<(), &'static str>
+    {
+        let camera = SceneCamera::new(0.0, 0.0, 8.0, [400.0, 220.0]).ok_or("camera")?;
+        let view = SceneInputView {
+            camera,
+            models: None,
+            renderables: CaptureRenderables::All,
+            scissor: None,
+            capture: None,
+        };
+        let pixel = |x, y| Point2D::new(Length(x), Length(y));
+        let clip = [pixel(40.0, 40.0), pixel(320.0, 180.0)];
+        let path = view
+            .project_polyline(
+                &[Point3D::new(-20.0, 0.0, 0.0), Point3D::new(20.0, 0.0, 0.0)],
+                clip,
+            )
+            .ok_or("clipped line")?;
+        assert!(path.markers.is_empty());
+        assert_eq!(path.segments.len(), 1);
+        let [left, right] = path.segments[0];
+        assert!((left.x.0 - 40.0).abs() < 0.001 && (right.x.0 - 320.0).abs() < 0.001);
+        assert_eq!([left.y.0, right.y.0], [110.0; 2]);
+
+        let path = view
+            .project_polyline(
+                &[Point3D::new(0.0, 0.0, 10.0), Point3D::new(0.0, 1.0, 0.0)],
+                clip,
+            )
+            .ok_or("near plane crossing")?;
+        assert_eq!(path.markers.len(), 1);
+        assert_eq!(path.segments.len(), 1);
+        assert!((path.segments[0][0].y.0 - 40.0).abs() < 0.001);
+        Ok(())
+    }
 
     #[test]
     fn view_ray_plane_hits_retain_lens_depth_and_world_units() -> Result<(), &'static str> {

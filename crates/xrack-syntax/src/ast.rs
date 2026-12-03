@@ -261,6 +261,7 @@ pub enum Type {
     PhysicsContact3DList,
     PhysicsHit3DList,
     ProjectedPoint3D,
+    SurfaceAnchor3D,
     ViewRay3D,
     Bounds2D,
     RenderStats3D,
@@ -369,6 +370,7 @@ impl Type {
             | Self::PhysicsContact3D
             | Self::PhysicsHit3D
             | Self::ProjectedPoint3D
+            | Self::SurfaceAnchor3D
             | Self::ViewRay3D
             | Self::Bounds2D
             | Self::RenderStats3D
@@ -421,6 +423,7 @@ impl Type {
             Self::PhysicsContact3DList => "physicscontact3dlist",
             Self::PhysicsHit3DList => "physicshit3dlist",
             Self::ProjectedPoint3D => "projectedpoint3d",
+            Self::SurfaceAnchor3D => "surfaceanchor3d",
             Self::ViewRay3D => "viewray3d",
             Self::Bounds2D => "bounds2d",
             Self::RenderStats3D => "renderstats3d",
@@ -528,6 +531,7 @@ impl Type {
             "physicshit3d" | "PhysicsHit3D" => Self::PhysicsHit3D,
             "physicshit3dlist" | "[physicshit3d]" | "[PhysicsHit3D]" => Self::PhysicsHit3DList,
             "projectedpoint3d" | "ProjectedPoint3D" => Self::ProjectedPoint3D,
+            "surfaceanchor3d" | "SurfaceAnchor3D" => Self::SurfaceAnchor3D,
             "viewray3d" | "ViewRay3D" => Self::ViewRay3D,
             "bounds2d" | "Bounds2D" => Self::Bounds2D,
             "renderstats3d" | "RenderStats3D" => Self::RenderStats3D,

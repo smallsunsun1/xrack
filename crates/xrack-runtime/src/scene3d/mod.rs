@@ -52,8 +52,9 @@ pub use crate::scene3d::camera::{
     SceneTranslationAxis, SceneTranslationGizmo, ViewRay3D, hit_all_camera, hit_all_objects,
     hit_camera, hit_instance, hit_instance_camera, hit_model, hit_objects, hit_row, hit_row_camera,
     hit_subset, hit_subset_camera, inspect_scene_instances, inspect_scene_section,
-    inspect_scene_transform, inspect_scene_view, pick_camera, pick_in_rect, pick_in_rect_camera,
-    pick_model, pick_objects, project, project_camera, unproject, unproject_camera,
+    inspect_scene_surface_anchor, inspect_scene_transform, inspect_scene_view, pick_camera,
+    pick_in_rect, pick_in_rect_camera, pick_model, pick_objects, project, project_camera,
+    resolve_scene_surface_anchors, resolve_surface_anchor, unproject, unproject_camera,
 };
 pub use crate::scene3d::cast::{
     WalkOptions, WalkResult3D, capsule_cast, capsule_overlap, capsule_slide,
@@ -207,6 +208,19 @@ impl Vector3D {
         Self::new(v.x, v.y, v.z)
     }
 
+    /// Returns the unsigned angle in degrees, or -1 for a zero or non-finite direction.
+    pub fn angle_between(self, other: Self) -> f64 {
+        let left = self.normalized();
+        let right = other.normalized();
+        if left == Self::default() || right == Self::default() {
+            return -1.0;
+        }
+        let cross = left.cross(right);
+        let sine = cross.x.hypot(cross.y.hypot(cross.z));
+        let angle = sine.atan2(left.dot(right)).to_degrees();
+        if angle.is_finite() { angle } else { -1.0 }
+    }
+
     pub fn normalized(self) -> Self {
         let v = Vector3::new(self.x, self.y, self.z);
         let scale = v.amax();
@@ -224,6 +238,33 @@ impl Vector3D {
         }
         let scale = direction.into_iter().map(f64::abs).fold(0.0, f64::max);
         (scale > 0.0).then(|| direction.map(|value| (value / scale) as f32))
+    }
+}
+
+#[cfg(test)]
+mod vector_tests {
+    use super::Vector3D;
+
+    #[test]
+    fn angle_between_retains_sign_of_the_cosine_and_handles_extreme_scales() {
+        let east = Vector3D::new(1.0, 0.0, 0.0);
+        assert_eq!(east.angle_between(east), 0.0);
+        assert_eq!(east.angle_between(Vector3D::new(-1.0, 0.0, 0.0)), 180.0);
+        assert_eq!(
+            Vector3D::new(f64::MAX, 0.0, 0.0).angle_between(Vector3D::new(
+                0.0,
+                f64::from_bits(1),
+                0.0
+            )),
+            90.0
+        );
+        let nearly_parallel = east.angle_between(Vector3D::new(1.0, 1e-12, 0.0));
+        assert!(nearly_parallel > 0.0 && nearly_parallel < 1e-9);
+        assert_eq!(east.angle_between(Vector3D::default()), -1.0);
+        assert_eq!(
+            east.angle_between(Vector3D::new(f64::INFINITY, 0.0, 0.0)),
+            -1.0
+        );
     }
 }
 
@@ -825,20 +866,23 @@ pub struct SceneTextureHit {
     pub tile: [i64; 2],
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum TextureSurfaceOwner {
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum SurfaceOwner {
     Source(crate::RowKey, Arc<str>),
     Address(Option<u32>, String),
 }
 
-/// The input identity of a texture-bearing surface across scene snapshots.
+/// The identity of a rendered surface across scene snapshots.
 #[doc(hidden)]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SceneTextureSurface {
-    owner: TextureSurfaceOwner,
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct SceneSurfaceIdentity {
+    owner: SurfaceOwner,
     placement: Option<(u32, Option<u32>)>,
     instance: Option<crate::RowKey>,
 }
+
+#[doc(hidden)]
+pub type SceneTextureSurface = SceneSurfaceIdentity;
 
 /// Address of the hit texture copy and wrap tile for contact dispatch.
 #[doc(hidden)]
@@ -848,12 +892,12 @@ pub struct SceneTextureContact {
     pub tile: [i64; 2],
 }
 
-impl SceneTextureSurface {
+impl SceneSurfaceIdentity {
     fn new(model: &SceneModel, object: &SceneObject) -> Self {
         let row = object.scene_row();
         let owner = row.and_then(|row| model.node_key(row)).map_or_else(
-            || TextureSurfaceOwner::Address(row, object.id.clone()),
-            |(key, namespace)| TextureSurfaceOwner::Source(key, namespace.clone()),
+            || SurfaceOwner::Address(row, object.id.clone()),
+            |(key, namespace)| SurfaceOwner::Source(key, namespace.clone()),
         );
         let (placement, instance) = Self::placement(object);
         Self {
@@ -866,10 +910,10 @@ impl SceneTextureSurface {
     pub fn matches(&self, model: &SceneModel, object: &SceneObject) -> bool {
         let row = object.scene_row();
         let owner_matches = match &self.owner {
-            TextureSurfaceOwner::Source(key, namespace) => {
+            SurfaceOwner::Source(key, namespace) => {
                 row.and_then(|row| model.node_key(row)) == Some((*key, namespace))
             }
-            TextureSurfaceOwner::Address(index, id) => {
+            SurfaceOwner::Address(index, id) => {
                 row == *index
                     && object.id == *id
                     && row.and_then(|row| model.node_key(row)).is_none()
@@ -878,9 +922,19 @@ impl SceneTextureSurface {
         owner_matches && Self::placement(object) == (self.placement, self.instance)
     }
 
+    fn stable(model: &SceneModel, object: &SceneObject) -> Option<Self> {
+        let (key, namespace) = model.node_key(object.scene_row()?)?;
+        let (placement, instance) = Self::placement(object);
+        Some(Self {
+            owner: SurfaceOwner::Source(key, namespace.clone()),
+            placement,
+            instance,
+        })
+    }
+
     fn placement(object: &SceneObject) -> (Option<(u32, Option<u32>)>, Option<crate::RowKey>) {
         let placement = object.imported_placement();
-        let Some((source, order)) = object.texture_instances.as_ref().zip(object.instance_order)
+        let Some((source, order)) = object.surface_instances.as_ref().zip(object.instance_order)
         else {
             return (placement, None);
         };
@@ -896,6 +950,64 @@ impl SceneTextureSurface {
             (node, inner)
         });
         (placement, Some(key))
+    }
+}
+
+/// A material-independent point attached to a specific mesh triangle and instance.
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneSurfaceAnchor {
+    identity: SceneSurfaceIdentity,
+    vertex: usize,
+    triangle: [[f32; 3]; 3],
+    weights: [f32; 3],
+}
+
+impl SceneSurfaceAnchor {
+    fn new(model: &SceneModel, object: &SceneObject, hit: SurfaceHit) -> Option<Self> {
+        if hit.topology != MeshTopology::Triangles
+            || object.section_source.is_some()
+            || object.projected_decal
+        {
+            return None;
+        }
+        Some(Self {
+            identity: SceneSurfaceIdentity::stable(model, object)?,
+            vertex: hit.vertex,
+            triangle: object
+                .mesh
+                .triangle_at(hit.vertex)
+                .map(|vertex| vertex.position),
+            weights: hit.weights,
+        })
+    }
+
+    fn position(&self, object: &SceneObject) -> Option<Point3D> {
+        object.anchored_triangle_position(self.vertex, self.triangle, self.weights)
+    }
+}
+
+/// An opaque surface attachment and its most recently resolved world point.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SurfaceAnchor3D {
+    anchor: Option<Arc<SceneSurfaceAnchor>>,
+    pub valid: bool,
+    pub position: Point3D,
+}
+
+impl SurfaceAnchor3D {
+    fn captured(anchor: SceneSurfaceAnchor, position: Point3D) -> Self {
+        Self {
+            anchor: Some(Arc::new(anchor)),
+            valid: true,
+            position,
+        }
+    }
+
+    fn resolved(mut self, position: Option<Point3D>) -> Self {
+        self.valid = position.is_some();
+        self.position = position.unwrap_or_default();
+        self
     }
 }
 

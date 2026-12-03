@@ -115,6 +115,12 @@ copy_file(
 )
 
 copy_file(
+    name = "measure3d_module",
+    src = "//crates/xrack:ui/measure3d.xr",
+    out = "xrack/ui/measure3d.xr",
+)
+
+copy_file(
     name = "transform_gizmo3d_module",
     src = "//crates/xrack:ui/transform_gizmo3d.xr",
     out = "xrack/ui/transform_gizmo3d.xr",
@@ -129,6 +135,7 @@ filegroup(
         ":charts_module",
         ":charts3d_module",
         ":drag3d_module",
+        ":measure3d_module",
         ":minimap3d_module",
         ":transform_gizmo3d_module",
     ],

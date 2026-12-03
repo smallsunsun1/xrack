@@ -1,0 +1,93 @@
+import { OrbitCameraController, ViewCube3D } from "../../crates/xrack/ui/camera3d.xr";
+
+struct AxisPaint { unlit: bool }
+
+export component ViewCubeDemo inherits Window {
+    title: "XRack · View cube";
+    width: 500px; height: 350px; background: #152434;
+    in-out property <float> transition-seconds: 0.28;
+    in-out property <bool> auto-view-clock: true;
+    in-out property <bool> orthographic: false;
+    out property <vector3d> direction: Vector3D.new(0, 0, 1);
+    out property <quaternion3d> orientation <- orbit.camera-orientation;
+    out property <point3d> camera-position <- orbit.camera-position;
+    out property <point3d> pivot <- orbit.pivot;
+    out property <float> distance <- orbit.distance;
+    out property <int> snaps: 0;
+    out property <bool> transitioning <- orbit.transitioning;
+    out property <bounds3d> focus-bounds <- Scene3D.subtree-bounds(view.prepared-model(), "east");
+
+    callback advance-view(seconds: float);
+    advance-view(seconds) => { orbit.advance-view(seconds); }
+
+    view := SceneView3D {
+        x: 16px; y: 16px; width: 468px; height: 262px;
+        model <- orbit.camera-model; camera <- orbit.camera-id;
+        scene-background: #1e3449; scene-tone-map: none;
+        scene-grid: true; scene-grid-height: -0.83; scene-grid-color: #405c78;
+        ambient-intensity: 0.8; light-yaw: -38; light-elevation: 52;
+        body := Model3D {
+            mesh: "primitive:box"; color: #92afd1;
+            scale: Vector3D.new(1.3, 0.95, 1.0);
+        }
+        east := Model3D {
+            mesh: "primitive:cone"; color: #f1777e; material: AxisPaint { unlit: true };
+            position: Point3D.new(1.3, 0, 0); scale: Vector3D.new(0.38, 0.85, 0.38);
+            orientation: Quaternion3D.from-axis-angle(Vector3D.new(0, 0, 1), -90);
+        }
+        up := Model3D {
+            mesh: "primitive:cone"; color: #67d3ab; material: AxisPaint { unlit: true };
+            position: Point3D.new(0, 0.98, 0); scale: Vector3D.new(0.38, 0.85, 0.38);
+        }
+        forward := Model3D {
+            mesh: "primitive:cone"; color: #75a8fb; material: AxisPaint { unlit: true };
+            position: Point3D.new(0, 0, 1.2); scale: Vector3D.new(0.38, 0.85, 0.38);
+            orientation: Quaternion3D.from-axis-angle(Vector3D.new(1, 0, 0), 90);
+        }
+    }
+    orbit := OrbitCameraController {
+        x: 16px; y: 16px; width: 468px; height: 262px;
+        distance: 6.5; yaw: 0; pitch: 0;
+        auto-view-clock <- root.auto-view-clock;
+        orthographic <- root.orthographic;
+        zoom-to-cursor: true;
+    }
+    orientation-control := ViewCube3D {
+        x: 360px; y: 28px;
+        orientation <- root.orientation;
+        view-requested(orientation, direction) => {
+            orbit.animate-view(orientation, root.transition-seconds);
+            root.direction = direction;
+            root.snaps += 1;
+        }
+    }
+    front-button := Button {
+        x: 16px; y: 293px; width: 80px; height: 40px;
+        text: "Front";
+        clicked => { orientation-control.choose-direction(Vector3D.new(0, 0, 1)); }
+    }
+    iso-button := Button {
+        x: 104px; y: 293px; width: 88px; height: 40px;
+        text: "Isometric";
+        clicked => { orientation-control.choose-direction(Vector3D.new(1, 1, 1)); }
+    }
+    opposite-button := Button {
+        x: 200px; y: 293px; width: 92px; height: 40px;
+        text: "Opposite";
+        clicked => {
+            let direction = Quaternion3D.rotate(root.orientation, Vector3D.new(0, 0, -1));
+            orientation-control.choose-direction(direction);
+        }
+    }
+    frame-button := Button {
+        x: 300px; y: 293px; width: 104px; height: 40px;
+        text: "Frame X";
+        clicked => { orbit.frame-bounds(root.focus-bounds, 1.28, root.transition-seconds); }
+    }
+    projection-button := Button {
+        x: 412px; y: 293px; width: 72px; height: 40px;
+        text <- root.orthographic ? "Persp." : "Ortho";
+        accessible-name <- root.orthographic ? "Switch to perspective" : "Switch to orthographic";
+        clicked => { root.orthographic = !root.orthographic; }
+    }
+}

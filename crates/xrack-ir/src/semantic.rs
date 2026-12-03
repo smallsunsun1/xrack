@@ -13461,6 +13461,7 @@ fn default(ty: Type, span: Span) -> ir::Expr {
         Type::Bounds2D
         | Type::ViewRay3D
         | Type::ProjectedPoint3D
+        | Type::SurfaceAnchor3D
         | Type::RenderStats3D
         | Type::Hit3D
         | Type::WalkResult3D
@@ -14865,6 +14866,7 @@ fn expression(e: &ast::Expr, scope: &Scope<'_>, owner: &str) -> Result<ir::Expr>
                                 | Type::Bounds2D
                                 | Type::ViewRay3D
                                 | Type::ProjectedPoint3D
+                                | Type::SurfaceAnchor3D
                                 | Type::RenderStats3D
                                 | Type::Instance3D
                                 | Type::InstanceTable3D

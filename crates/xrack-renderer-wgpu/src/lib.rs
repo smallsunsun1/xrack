@@ -375,7 +375,7 @@ pub struct Renderer {
     scroll_images: scroll_images::ScrollImages,
     retained_layers: retained_layers::RetainedLayers,
     canvas_tiles: items::canvas_tiles::CanvasTiles,
-    canvas_texture_scene: Option<xrack_runtime::SharedNodeIdentity>,
+    canvas_texture_scene: Option<(xrack_runtime::SharedNodeIdentity, f32)>,
     canvas_availability_scene: Option<xrack_runtime::SharedNodeIdentity>,
     canvas_frame_scale: f32,
     // Device origin of the current target on the uncropped Canvas pixel grid.
@@ -1942,7 +1942,17 @@ impl Renderer {
             frame
         };
         self.with_paint_context(node, |renderer| {
-            renderer.paint_with_transform(node, layout, path, frame, in_layout)
+            let mut paint = |renderer: &mut Self| {
+                renderer.paint_with_transform(node, layout, path, frame, in_layout)
+            };
+            if let Some(id) = node
+                .text("__canvas-history-replay")
+                .and_then(|id| id.parse().ok())
+            {
+                renderer.with_canvas_viewport_replay(id, paint)
+            } else {
+                paint(renderer)
+            }
         })
     }
 
@@ -2167,14 +2177,22 @@ impl Renderer {
         self.canvas.fill_path(&backdrop, &Paint::color(tint));
     }
 
-    fn with_canvas_text_offset<T>(
+    fn with_canvas_pixel_offset<T>(
         &mut self,
         offset: [f32; 2],
         draw: impl FnOnce(&mut Self) -> T,
     ) -> T {
         let previous = self.canvas_text_origin;
         self.canvas_text_origin = [previous[0] + offset[0], previous[1] + offset[1]];
+        let gradient_origin = self.canvas.gradient_dither_origin();
+        if let Some([x, y]) = gradient_origin {
+            self.canvas.set_gradient_dither_origin(Some([
+                x + f64::from(offset[0]),
+                y + f64::from(offset[1]),
+            ]));
+        }
         let result = draw(self);
+        self.canvas.set_gradient_dither_origin(gradient_origin);
         self.canvas_text_origin = previous;
         result
     }
@@ -2189,7 +2207,7 @@ impl Renderer {
         let [_, _, _, _, left, top] = self.canvas.transform().0;
         // the painter shifts the transform by the allocated layer's device origin.
         let offset = [(x - left).round(), (y - top).round()];
-        let result = self.with_canvas_text_offset(offset, |renderer| draw(renderer, captured));
+        let result = self.with_canvas_pixel_offset(offset, |renderer| draw(renderer, captured));
         self.canvas.end_layer();
         result
     }

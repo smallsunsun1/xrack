@@ -54,7 +54,7 @@ bool isExpression(Operation &op) {
              ListRowSelectedOp, StringifyOp, BinaryOp, ConcatOp, SelectOp, SolidBrushOp, GradientStopOp,
              LinearGradientOp, RadialGradientOp, ImageUrlOp, MeshUrlOp, MeshLodUrlOp, MeshLightmapUrlOp, MeshLodLightmapUrlOp, TextureUrlOp, TextureMipUrlOp, ShaderUrlOp, MaterialShaderUrlOp, SkyShaderUrlOp, InstanceTableUrlOp, ParticleShapeUrlOp, EnvironmentUrlOp, ImageDimensionOp, NineSliceOp, MarkdownOp, TranslateOp, SourceDirectoryOp, LocaleOp, FormatNumberOp, ParseNumberOp, ArrayOp, IntArrayOp, DateArrayOp, Hit3DArrayOp, PointerButtonsOp, CallOp,
              RoundOp, MathFunctionOp, GeometryFunctionOp, PhysicsFunctionOp, Point2DFieldOp, Point3DFieldOp,
-             ProjectedPoint3DFieldOp, ViewRay3DFieldOp, Bounds2DFieldOp, RenderStats3DFieldOp, Bounds3DFieldOp, MeshAsset3DFieldOp, MeshNode3DFieldOp, WalkResult3DOp, WalkResult3DFieldOp, Hit3DFieldOp, Instance3DFieldOp, InstanceTable3DFieldOp, TextureData2DFieldOp, TextureData3DFieldOp,
+             ProjectedPoint3DFieldOp, SurfaceAnchor3DFieldOp, ViewRay3DFieldOp, Bounds2DFieldOp, RenderStats3DFieldOp, Bounds3DFieldOp, MeshAsset3DFieldOp, MeshNode3DFieldOp, WalkResult3DOp, WalkResult3DFieldOp, Hit3DFieldOp, Instance3DFieldOp, InstanceTable3DFieldOp, TextureData2DFieldOp, TextureData3DFieldOp,
              PhysicsContact3DFieldOp, PhysicsContact3DArrayOp, PhysicsHit3DFieldOp, PhysicsHit3DArrayOp,
              Vector3DFieldOp, Vector2DFieldOp, Quaternion3DFieldOp, RotationTrack3DFieldOp,
              StringFunctionOp, ColorFunctionOp, ModelCountOp, ModelIsEmptyOp, ModelAtOp, ModelSumPrefixOp, ModelNumericBoundOp, ModelNearestIndexOp, ModelIndexOfOp, FormatFixedOp, ToRatioOp, MakeRecordOp, UpdateRecordOp, DefaultRecordOp, RecordArrayOp,
@@ -305,6 +305,10 @@ LogicalResult SceneViewQueryOp::verify() {
   } else if (method == "project") {
     inputs = {world};
     output = ProjectedPoint3DType::get(context);
+  } else if (method == "surface-anchor" || method == "resolve-surface-anchor") {
+    auto anchor = SurfaceAnchor3DType::get(context);
+    inputs = {method == "surface-anchor" ? Type(point) : Type(anchor)};
+    output = anchor;
   } else if (method == "project-bounds") {
     inputs = {Bounds3DType::get(context)};
     output = Bounds2DType::get(context);
@@ -1982,6 +1986,8 @@ LogicalResult ElementOp::verify() {
         return child.emitOpError("invalid Item2D billboard binding type");
       if (kind == ItemKind::Item2D && name == "controller-input" && !isa<BoolType>(type))
         return child.emitOpError("Item2D controller-input requires bool");
+      if (kind == ItemKind::Item2D && name == "pickable" && !isa<BoolType>(type))
+        return child.emitOpError("Item2D pickable requires bool");
       if ((kind == ItemKind::Node3D || kind == ItemKind::Model3D) &&
           (name == "collidable" || name == "trigger") && !isa<BoolType>(type))
         return child.emitOpError("collidable and trigger require bool");
@@ -5327,9 +5333,10 @@ LogicalResult GeometryFunctionOp::verify() {
     auto integer = IntType::get(getContext());
     inputs = {integer, integer};
     output = IntListType::get(getContext());
-  } else if (operation == "vector-dot-3d" || operation == "vector-cross-3d") {
+  } else if (operation == "vector-dot-3d" || operation == "vector-cross-3d" ||
+             operation == "vector-angle-3d") {
     inputs = {worldVector, worldVector};
-    output = operation == "vector-dot-3d" ? number : worldVector;
+    output = operation == "vector-cross-3d" ? worldVector : number;
   } else if (operation == "vector-normalized-3d") {
     inputs = {worldVector};
     output = worldVector;
@@ -5404,6 +5411,10 @@ LogicalResult GeometryFunctionOp::verify() {
   } else if (operation == "resolve-node-3d") {
     inputs = {SceneModel3DType::get(getContext()), StringType::get(getContext())};
     output = IntType::get(getContext());
+  } else if (operation == "resolve-surface-anchor-3d") {
+    auto anchor = SurfaceAnchor3DType::get(getContext());
+    inputs = {SceneModel3DType::get(getContext()), anchor};
+    output = anchor;
   } else if (operation == "volume-rgba8") {
     auto integer = IntType::get(getContext());
     inputs = {integer, integer, integer, IntListType::get(getContext())};
@@ -5846,6 +5857,15 @@ LogicalResult ProjectedPoint3DFieldOp::verify() {
   return emitOpError("invalid projected point field or result type");
 }
 
+LogicalResult SurfaceAnchor3DFieldOp::verify() {
+  auto type = getResult().getType();
+  auto field = getValue();
+  if ((field == "position" && isa<Point3DType>(type)) ||
+      (field == "valid" && isa<BoolType>(type)))
+    return success();
+  return emitOpError("invalid surface anchor field or result type");
+}
+
 LogicalResult RenderStats3DFieldOp::verify() {
   auto *context = getContext();
   Type expected = llvm::StringSwitch<Type>(getValue())
@@ -6025,7 +6045,7 @@ LogicalResult LiteralOp::verify() {
         hex.size() == 2 * bytes && llvm::all_of(hex, [](char c) { return llvm::isHexDigit(c); }));
   } else if (isa<RotationTrack3DType>(type)) {
     valid = parseRotationTrackLiteral(spelling).has_value();
-  } else if (isa<ProjectedPoint3DType, ViewRay3DType, Bounds2DType, RenderStats3DType, Hit3DType, Instance3DType, InstanceTable3DType, MeshAsset3DType, MeshNode3DType, Bounds3DType, WalkResult3DType, PhysicsWorld3DType, SceneModel3DType, PhysicsContact3DType, PhysicsHit3DType>(type)) {
+  } else if (isa<ProjectedPoint3DType, SurfaceAnchor3DType, ViewRay3DType, Bounds2DType, RenderStats3DType, Hit3DType, Instance3DType, InstanceTable3DType, MeshAsset3DType, MeshNode3DType, Bounds3DType, WalkResult3DType, PhysicsWorld3DType, SceneModel3DType, PhysicsContact3DType, PhysicsHit3DType>(type)) {
     valid = spelling.empty();
   } else if (isa<BoolType>(type)) {
     valid = spelling == "true" || spelling == "false";
@@ -7968,7 +7988,7 @@ static bool recordScalarType(llvm::StringRef type) {
       .Cases({"int", "float", "bool", "string", "styled-text", "length", "color", "brush",
               "point2d", "vector2d", "transform2d", "Point2D", "Vector2D", "Transform2D",
               "point3d", "Point3D", "vector3d", "Vector3D", "quaternion3d", "Quaternion3D", "rotationtrack3d", "RotationTrack3D", "hit3d", "Hit3D",
-              "projectedpoint3d", "ProjectedPoint3D", "viewray3d", "ViewRay3D", "bounds2d", "Bounds2D", "renderstats3d", "RenderStats3D", "instance3d", "Instance3D", "instancetable3d", "InstanceTable3D", "texturedata2d", "TextureData2D", "texturedata3d", "TextureData3D", "meshasset3d", "MeshAsset3D", "meshnode3d", "MeshNode3D", "bounds3d", "Bounds3D", "walkresult3d", "WalkResult3D",
+              "projectedpoint3d", "ProjectedPoint3D", "surfaceanchor3d", "SurfaceAnchor3D", "viewray3d", "ViewRay3D", "bounds2d", "Bounds2D", "renderstats3d", "RenderStats3D", "instance3d", "Instance3D", "instancetable3d", "InstanceTable3D", "texturedata2d", "TextureData2D", "texturedata3d", "TextureData3D", "meshasset3d", "MeshAsset3D", "meshnode3d", "MeshNode3D", "bounds3d", "Bounds3D", "walkresult3d", "WalkResult3D",
               "physicsworld3d", "PhysicsWorld3D", "scenemodel3d", "SceneModel3D", "physicscontact3d", "PhysicsContact3D",
               "physicshit3d", "PhysicsHit3D",
               "image", "LogLevel", "ImageFit", "ImageTileMode", "ImageHorizontalAlignment", "ImageVerticalAlignment", "ImageRendering", "ButtonDisplay",

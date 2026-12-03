@@ -1,0 +1,75 @@
+import { OrbitCameraController } from "../../crates/xrack/ui/camera3d.xr";
+import { SceneMeasure3D } from "../../crates/xrack/ui/measure3d.xr";
+
+export component SceneMeasureDemo inherits Window {
+    title: "XRack · Measure scene";
+    width: 520px; height: 360px; background: #152434;
+    in-out property <bool> measuring: true;
+    out property <int> point-count <- measure.point-count;
+    out property <float> total-distance <- measure.total-distance;
+    out property <float> segment-length <- measure.segment-length;
+    out property <float> last-angle <- measure.last-angle;
+    out property <point3d> last-point <- measure.last-point;
+    out property <int> edits: 0;
+    callback project-point(world: point3d) -> projectedpoint3d => { view.project(world) }
+    callback sample-at(point: point2d) -> hit3d => { view.hit(point) }
+    callback add-point(world: point3d) -> bool => { measure.add-point(world) }
+
+    view := SceneView3D {
+        x: 16px; y: 16px; width: 488px; height: 258px;
+        camera <- orbit.camera-id;
+        model <- Scene3D.combine(orbit.camera-model, measure.scene-model);
+        scene-background: #203448; scene-tone-map: none;
+        scene-grid: true; scene-grid-height: -1.12; scene-grid-color: #47637f;
+        ambient-intensity: 0.8; light-elevation: 53; light-yaw: -35;
+        left := Model3D {
+            mesh: "primitive:box"; color: #72a6db;
+            position: Point3D.new(-2, 0, 0.2); scale: Vector3D.new(0.85, 1.26, 0.7);
+        }
+        center := Model3D {
+            mesh: "primitive:box"; color: #66bbaf;
+            position: Point3D.new(0, 0.6, -0.45); scale: Vector3D.new(0.84, 0.84, 0.82);
+        }
+        right := Model3D {
+            mesh: "primitive:box"; color: #bf97cd;
+            position: Point3D.new(2, -0.24, 0.65); scale: Vector3D.new(0.9, 1.12, 0.84);
+        }
+    }
+    orbit := OrbitCameraController {
+        x: 16px; y: 16px; width: 488px; height: 258px;
+        yaw: 12; pitch: 16; distance: 7.5;
+        active <- !root.measuring;
+    }
+    measure := SceneMeasure3D {
+        x: 16px; y: 16px; width: 488px; height: 258px;
+        active <- root.measuring;
+        unit: "m";
+        hit-at(point) => { view.hit(point) }
+        changed(count, distance) => { root.edits += 1; }
+    }
+    readout := Text {
+        x: 16px; y: 281px; width: 488px; height: 24px;
+        color: #d3e2f2;
+        text <- root.point-count == 0 ? (root.measuring ? "Click a surface to start" : "Drag to orbit")
+            : root.point-count == 1 ? "1 point    ·    Choose the next surface"
+            : Strings.format("{} points    ·    Last {} m    ·    Total {} m",
+                root.point-count, I18n.format-number(root.segment-length, 2),
+                I18n.format-number(root.total-distance, 2))
+                + (root.last-angle >= 0 ? Strings.format("    ·    Angle {}°", I18n.format-number(root.last-angle, 1)) : "");
+    }
+    mode := Button {
+        x: 16px; y: 312px; width: 148px; height: 34px;
+        text <- root.measuring ? "Orbit view" : "Pick points";
+        clicked => { root.measuring = !root.measuring; }
+    }
+    undo-point := Button {
+        x: 176px; y: 312px; width: 88px; height: 34px;
+        text: "Undo"; enabled <- root.point-count > 0;
+        clicked => { measure.undo(); }
+    }
+    clear-points := Button {
+        x: 276px; y: 312px; width: 88px; height: 34px;
+        text: "Clear"; enabled <- root.point-count > 0;
+        clicked => { measure.clear(); }
+    }
+}

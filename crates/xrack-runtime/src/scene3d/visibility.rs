@@ -228,6 +228,35 @@ impl Frustum {
         self.clip_polygon(points, ALL_PLANES, visit);
     }
 
+    pub(crate) fn clipped_segment(
+        &self,
+        [start, end]: [crate::Point3D; 2],
+    ) -> Option<[crate::Point3D; 2]> {
+        let distance = |p: crate::Point3D, [a, b, c, d]: [f64; 4]| a * p.x + b * p.y + c * p.z + d;
+        let (mut entry, mut exit) = (0.0_f64, 1.0_f64);
+        for plane in &self.planes[..self.count] {
+            let a = distance(start, plane.coefficients);
+            let b = distance(end, plane.coefficients);
+            if !a.is_finite() || !b.is_finite() || a < 0.0 && b < 0.0 {
+                return None;
+            }
+            if a < 0.0 {
+                entry = entry.max(a / (a - b));
+            } else if b < 0.0 {
+                exit = exit.min(a / (a - b));
+            }
+        }
+        (entry <= exit).then(|| {
+            [entry, exit].map(|t| {
+                crate::Point3D::new(
+                    start.x + t * (end.x - start.x),
+                    start.y + t * (end.y - start.y),
+                    start.z + t * (end.z - start.z),
+                )
+            })
+        })
+    }
+
     fn clip_polygon<const N: usize>(
         &self,
         points: [[f32; 3]; N],

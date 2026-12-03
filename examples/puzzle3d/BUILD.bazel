@@ -4352,6 +4352,25 @@ rust_binary(
     ],
 )
 
+exports_files(["view_cube.xr"], visibility = ["//tests:__pkg__"])
+
+xr_ui_library(
+    name = "view_cube_ui",
+    src = "view_cube.xr",
+    sources = ["//crates/xrack:ui/camera3d.xr"],
+    visibility = ["//tests:__pkg__"],
+)
+
+rust_binary(
+    name = "play_view_cube",
+    srcs = ["play_view_cube.rs"],
+    edition = "2024",
+    deps = [
+        ":view_cube_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
 rust_binary(
     name = "play_named_camera_fit",
     srcs = ["play_named_camera_fit.rs"],
@@ -4842,6 +4861,46 @@ rust_binary(
     edition = "2024",
     deps = [
         ":spatial_items_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+exports_files(["measure_scene.xr"], visibility = ["//tests:__pkg__"])
+
+xr_ui_library(
+    name = "measure_scene_ui",
+    src = "measure_scene.xr",
+    sources = [
+        "//crates/xrack:ui/camera3d.xr",
+        "//crates/xrack:ui/measure3d.xr",
+    ],
+    visibility = ["//tests:__pkg__"],
+)
+
+rust_binary(
+    name = "play_measure_scene",
+    srcs = ["play_measure_scene.rs"],
+    edition = "2024",
+    deps = [
+        ":measure_scene_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+exports_files(["surface_anchor.xr"], visibility = ["//tests:__pkg__"])
+
+xr_ui_library(
+    name = "surface_anchor_ui",
+    src = "surface_anchor.xr",
+    visibility = ["//tests:__pkg__"],
+)
+
+rust_binary(
+    name = "play_surface_anchor",
+    srcs = ["play_surface_anchor.rs"],
+    edition = "2024",
+    deps = [
+        ":surface_anchor_ui",
         "//crates/xrack-platform-winit:xrack_platform_winit",
     ],
 )

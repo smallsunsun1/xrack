@@ -232,6 +232,7 @@ fn kind(op: Op<'_>, ty: &Type) -> Result<ValueType> {
         Type::Bounds2D => ValueType::Bounds2D,
         Type::ViewRay3D => ValueType::ViewRay3D,
         Type::ProjectedPoint3D => ValueType::ProjectedPoint3D,
+        Type::SurfaceAnchor3D => ValueType::SurfaceAnchor3D,
         Type::RenderStats3D => ValueType::RenderStats3D,
         Type::Instance3D => ValueType::Instance3D,
         Type::InstanceTable3D => ValueType::InstanceTable3D,
@@ -2677,6 +2678,7 @@ impl<'m> Loader<'m> {
             | "xr.bounds2d_field"
             | "xr.viewray3d_field"
             | "xr.projected_point3d_field"
+            | "xr.surface_anchor3d_field"
             | "xr.render_stats3d_field"
             | "xr.instance3d_field"
             | "xr.instance_table3d_field"
@@ -2835,6 +2837,7 @@ fn runtime_default(kind: &ValueType) -> Option<Value> {
         Bounds2D,
         ViewRay3D,
         ProjectedPoint3D,
+        SurfaceAnchor3D,
         RenderStats3D,
         Instance3D,
         InstanceTable3D,
