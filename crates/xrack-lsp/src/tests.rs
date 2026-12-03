@@ -6634,6 +6634,63 @@ fn completes_text_geometry_shape_and_its_scale_field() {
 }
 
 #[test]
+fn path_geometry_completes_shape_fields_and_named_surfaces() {
+    let source = r##"
+struct Outline { shape: string, path: string, path-scale: float, even-odd: bool }
+struct Finish { base-color: color, slot: string }
+struct Finishes { surface: Finish }
+component App inherits Window {
+    SceneView3D {
+        Model3D {
+            geometry: Outline { shape: SHAPE, path: "M 0 0 L 1 0 L 1 1 Z", FIELD };
+            material-slots: Finishes { surface: Finish { base-color: #fff, slot: SLOT } };
+        }
+    }
+}
+"##;
+    let source = |shape: &str, field: &str, slot: &str| {
+        source
+            .replace("SHAPE", shape)
+            .replace("FIELD", field)
+            .replace("SLOT", slot)
+    };
+    assert!(
+        complete_at(&source("\"pa|\"", "path-scale: 1", "\"front\""))
+            .iter()
+            .any(|item| item["label"] == "path")
+    );
+    for (input, label, ty) in [
+        ("path-sc", "path-scale", "float"),
+        ("even-o", "even-odd", "bool"),
+    ] {
+        let items = complete_at(&source("\"path\"", &format!("{input}|"), "\"front\""));
+        assert!(
+            items
+                .iter()
+                .any(|item| item["label"] == label && item["detail"] == ty),
+            "{items:?}"
+        );
+    }
+    let items = complete_at(&source("\"path\"", "path-scale: 1", "\"|\""));
+    for slot in ["front", "back", "side"] {
+        assert!(items.iter().any(|item| item["label"] == slot), "{items:?}");
+    }
+    let input = source("\"path\"", "path-scale: 1, even-odd: true", "\"front\"");
+    assert!(analysis::analyze(URI, &input, None).diagnostics.is_empty());
+    let invalid = input
+        .replace("path-scale: float", "path-scale: string")
+        .replace("path-scale: 1", "path-scale: \"\"");
+    let diagnostics = analysis::analyze(URI, &invalid, None).diagnostics;
+    assert!(
+        diagnostics.values().flatten().any(|diagnostic| {
+            let message = diagnostic["message"].as_str().unwrap_or_default();
+            message.contains("path-scale") && message.contains("float")
+        }),
+        "{diagnostics:?}"
+    );
+}
+
+#[test]
 fn completes_authored_morph_delta_fields_and_types() {
     for (prefix, name, ty) in [
         ("ta", "target", "string"),
@@ -13449,6 +13506,7 @@ fn scene_capture_sources_complete_active_captures_from_the_same_view() {
     for (prefix, property) in [
         ("scene-color-cap", "scene-color-capture"),
         ("scene-depth-cap", "scene-depth-capture"),
+        ("input-cap", "input-capture"),
     ] {
         let properties = complete_at(&format!(
             "component App inherits Window {{ SceneView3D {{ {prefix}| }} }}"
@@ -13470,6 +13528,29 @@ fn scene_capture_sources_complete_active_captures_from_the_same_view() {
         assert_eq!(items.len(), 1, "{items:?}");
         assert_eq!(items[0]["label"], "stage-live");
     }
+}
+
+#[test]
+fn input_capture_navigates_to_the_local_capture_definition() {
+    let source = r#"
+        component App inherits Window {
+            SceneView3D {
+                scene-captures: [Feed { name: "feed" }];
+                input-capture <- root.active ? "fe|ed" : "";
+            }
+            SceneView3D { scene-captures: [Feed { name: "feed" }]; }
+        }
+    "#;
+    let expected = source
+        .replace("fe|ed", "feed")
+        .replacen("name: \"feed\"", "name: \"|feed\"", 1);
+    assert_eq!(
+        request_at("textDocument/definition", URI, source, None),
+        location_at(URI, &expected, "feed")
+    );
+    let items = complete_at(&source.replace("fe|ed", "fe|"));
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(items[0]["label"], "feed");
 }
 
 #[test]
@@ -14275,6 +14356,41 @@ fn viewport_item_hit_completes_and_exposes_typed_results() {
 }
 
 #[test]
+fn hit_touchpoint_completion_and_signature_use_the_hit_value() {
+    let source = r#"component App inherits Window {
+        view := SceneView3D { texture-input: true; }
+        callback probe();
+        probe => {
+            let hit = view.hit-item(Point2D.new(10px, 12px));
+            view.set-hit-touchpoint(hit, 7, true);
+        }
+    }"#;
+    assert!(analysis::analyze(URI, source, None).diagnostics.is_empty());
+    let methods = complete_at(&source.replace("view.set-hit-touchpoint", "view.set-hit-t|"));
+    assert!(
+        methods
+            .iter()
+            .any(|item| item["label"] == "set-hit-touchpoint")
+    );
+    let arguments = source.find("set-hit-touchpoint(").unwrap() + "set-hit-touchpoint(".len();
+    let signature = completion::signature_help(
+        source,
+        analysis::Source::new(source).coordinates(arguments),
+        None,
+    );
+    assert_eq!(
+        signature["signatures"][0]["label"],
+        "set-hit-touchpoint(hit: hit3d, id: int, pressed: bool)"
+    );
+    let invalid = source.replace("set-hit-touchpoint(hit,", "set-hit-touchpoint(42,");
+    assert!(
+        !analysis::analyze(URI, &invalid, None)
+            .diagnostics
+            .is_empty()
+    );
+}
+
+#[test]
 fn scene_touchpoint_completion_shows_the_effect_command_signature() {
     let source = r#"component App inherits Window {
         view := SceneView3D { texture-input: true; }
@@ -14299,6 +14415,7 @@ fn scene_touchpoint_completion_shows_the_effect_command_signature() {
         .unwrap();
     assert!(documentation.contains("RangeSlider"));
     assert!(documentation.contains("Dial"));
+    assert!(documentation.contains("Item2D"));
     for control in ["CheckBox", "RadioButton", "Switch"] {
         assert!(
             documentation.contains(control),
@@ -15304,6 +15421,7 @@ fn spatial_nodes_complete_children_and_typed_properties() {
             "float",
         ),
         ("Item2D { units-| }", "units-per-pixel", "float"),
+        ("Item2D { controller-| }", "controller-input", "bool"),
     ] {
         let source = format!("component App inherits Window {{ SceneView3D {{ {body} }} }}");
         let items = complete_at(&source);

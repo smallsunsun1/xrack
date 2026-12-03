@@ -97,6 +97,7 @@ impl SceneObject {
             lighting_index: 0,
             imported_placement: None,
             instance_order: None,
+            texture_instances: None,
             instance_shadow_bounds: None,
             pickable: true,
             collidable: true,

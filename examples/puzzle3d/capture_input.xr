@@ -1,0 +1,82 @@
+struct FeedBounds { x: float, y: float, width: float, height: float }
+struct FeedState { viewport: FeedBounds, scissor: FeedBounds }
+struct FeedModels { exclude: [string] }
+struct InputFeed {
+    name: string, camera: string, background: color, scale: float, layers: int,
+    renderables: string, models: FeedModels, pipeline-state: FeedState,
+}
+struct DisplaySurface { source: string }
+struct DisplayPaint { unlit: bool, base-item: DisplaySurface }
+struct CoverPaint { unlit: bool }
+
+export component CaptureInputDemo inherits Window {
+    title: "XRack · Named capture input";
+    width: 280px; height: 196px; background: #182636;
+    in-out property <bool> opaque-only: false;
+    in-out property <bool> input-active: true;
+    out property <int> card-clicks: 0;
+    out property <int> display-clicks: 0;
+    out property <hit3d> display-hit <- view.hit-item(Point2D.new(159px, 80px));
+    out property <hit3d> card-hit <- view.hit-item(Point2D.new(57px, 80px));
+    out property <hit3d> clipped-hit <- view.hit-item(Point2D.new(38px, 80px));
+
+    display-source := Rectangle {
+        width: 76px; height: 48px;
+        texture-source: "console"; texture-only: true; background: #42aa77;
+        console-button := Button {
+            x: 8px; y: 8px; width: 58px; height: 32px; text: "Capture";
+            clicked => { root.display-clicks += 1; }
+        }
+    }
+    view := SceneView3D {
+        width: 280px; height: 160px;
+        camera: "main-eye"; texture-input: true; scene-tone-map: none;
+        render-overrides: "disable-internal-passes";
+        scene-color-capture: "feed";
+        input-capture <- root.input-active ? "feed" : "missing";
+        scene-captures <- [InputFeed {
+            name: "feed", camera: "feed-eye", layers: 2,
+            background: #182636, scale: 0.5,
+            renderables: root.opaque-only ? "opaque" : "all",
+            models: FeedModels { exclude: ["blocker"] },
+            pipeline-state: FeedState {
+                viewport: FeedBounds { x: 0.10, y: 0.15, width: 0.80, height: 0.70 },
+                scissor: FeedBounds { x: 0.15, y: 0, width: 0.70, height: 1 },
+            },
+        }];
+        main-eye := Camera3D { position: Point3D.new(0, 0, 6); orthographic-height: 4; }
+        feed-eye := Camera3D { position: Point3D.new(1, 0, 6); orthographic-height: 4; }
+        card := Item2D {
+            position: Point3D.new(-2.55, 0.6, 0);
+            width: 74px; height: 48px; units-per-pixel: 0.026;
+            layers: 2; controller-input: true;
+            Rectangle {
+                width: 74px; height: 48px; background: #3495de;
+                card-button := Button {
+                    x: 8px; y: 8px; width: 58px; height: 30px; text: "Radio";
+                    clicked => { root.card-clicks += 1; }
+                }
+            }
+        }
+        display := Model3D {
+            mesh: "primitive:rectangle"; layers: 2;
+            position: Point3D.new(1.6, 0, 0); scale: Vector3D.new(1.9, 1.2, 1);
+            material: DisplayPaint { base-item: DisplaySurface { source: "console" }, unlit: true };
+        }
+        blocker := Model3D {
+            mesh: "primitive:box"; layers: 2;
+            position: Point3D.new(1.6, 0, 0.8); scale: Vector3D.new(1.0, 1.0, 0.16);
+            material: CoverPaint { unlit: true }; color: #b85a37;
+        }
+    }
+    draw-toggle := Button {
+        x: 10px; y: 166px; width: 116px; height: 25px;
+        text <- root.opaque-only ? "Draw all" : "Opaque only";
+        clicked => { root.opaque-only = !root.opaque-only; }
+    }
+    input-toggle := Button {
+        x: 137px; y: 166px; width: 126px; height: 25px;
+        text <- root.input-active ? "Disable input" : "Enable input";
+        clicked => { root.input-active = !root.input-active; }
+    }
+}

@@ -2572,13 +2572,23 @@ pub(super) fn scene_light_scope_definition(
     Some(json!({"uri": uri, "range": source.range(id.start, id.end)}))
 }
 
-fn authored_mesh_slots(tokens: &[Token<'_>], row: usize) -> Option<BTreeMap<String, String>> {
+fn geometry_mesh_slots(tokens: &[Token<'_>], row: usize) -> Option<BTreeMap<String, String>> {
     let value = literal_field_value(tokens, row, "geometry")?;
     let geometry = value + 1;
     if tokens.get(geometry)?.text != "{" {
         return None;
     }
-    literal_field_value(tokens, geometry, "vertices")?;
+    if literal_field_value(tokens, geometry, "vertices").is_none() {
+        let shape = tokens.get(literal_field_value(tokens, geometry, "shape")?)?;
+        if !matches!(shape.text, "\"text\"" | "\"path\"") {
+            return None;
+        }
+        return Some(BTreeMap::from([
+            ("front".into(), "Front face of the extruded outline".into()),
+            ("back".into(), "Back face of the extruded outline".into()),
+            ("side".into(), "Walls of the extruded outline".into()),
+        ]));
+    }
     let mut slots = BTreeMap::from([(
         "surface".into(),
         "Material for unassigned primitives".into(),
@@ -2647,7 +2657,7 @@ pub(super) fn scene_material_slot_values(
         literal.range.start + 1,
         literal.range.end - usize::from(literal.quoted()),
     );
-    let slots = if let Some(slots) = authored_mesh_slots(tokens, row) {
+    let slots = if let Some(slots) = geometry_mesh_slots(tokens, row) {
         slots
     } else {
         let mut slots = BTreeMap::new();
@@ -2804,11 +2814,54 @@ fn scene_capture_values(
     )
 }
 
+fn input_capture_reference<'a>(
+    tokens: &'a [Token<'a>],
+    cursor: usize,
+) -> Option<(usize, &'a Token<'a>)> {
+    let index = tokens.partition_point(|token| token.range.start < cursor).checked_sub(1)?;
+    let literal = tokens.get(index)?;
+    if !literal.text.starts_with('"') || !literal.blocks_completion(cursor) {
+        return None;
+    }
+    let view = enclosing_block(tokens, index)?;
+    if tokens.get(view.checked_sub(1)?)?.text != "SceneView3D" {
+        return None;
+    }
+    let value = literal_field_value(tokens, view, "input-capture")?;
+    (!tokens.get(value..index)?.iter().any(|token| token.text == ";")).then_some((view, literal))
+}
+
+pub(super) fn input_capture_definition(
+    source: &Source<'_>,
+    tokens: &[Token<'_>],
+    cursor: usize,
+    uri: &str,
+) -> Option<Value> {
+    let (view, literal) = input_capture_reference(tokens, cursor)?;
+    let name = serde_json::from_str::<String>(literal.text).ok()?;
+    let declaration = literal_scene_rows(tokens, view, "scene-captures")
+        .into_iter()
+        .rev()
+        .filter(|&row| {
+            scene_row_field(tokens, row, "enabled").is_none_or(|field| field.text != "false")
+        })
+        .filter_map(|row| scene_row_field(tokens, row, "name"))
+        .find(|field| {
+            serde_json::from_str::<String>(field.text).is_ok_and(|value| value == name)
+        })?;
+    Some(
+        json!({"uri": uri, "range": source.range(declaration.range.start + 1, declaration.range.end - 1)}),
+    )
+}
+
 pub(super) fn scene_effect_buffer_values(
     source: &Source<'_>,
     tokens: &[Token<'_>],
     cursor: usize,
 ) -> Option<Vec<Value>> {
+    if let Some((view, literal)) = input_capture_reference(tokens, cursor) {
+        return scene_capture_values(source, tokens, view, literal, cursor, None);
+    }
     let (field, kind, literal) = tokens.windows(3).enumerate().find_map(|(index, window)| {
         let [field, colon, literal] = window else {
             return None;

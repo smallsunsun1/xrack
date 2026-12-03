@@ -2161,7 +2161,7 @@ impl SceneRenderer {
         &self,
         node: &Node,
         device: &wgpu::Device,
-        (size, camera): ([u32; 2], Option<SceneCamera>),
+        (size, logical, camera): ([u32; 2], [f32; 2], Option<SceneCamera>),
         captures: &'a mut PreparedCaptures,
     ) -> &'a CapturePlan {
         captures.plan.get_or_insert_with(|| {
@@ -2172,7 +2172,7 @@ impl SceneRenderer {
                     self.postprocess.effects.formats,
                     &self.item_textures,
                 ),
-                size,
+                (size, logical),
                 camera,
                 &BTreeSet::new(),
             )
@@ -2183,7 +2183,7 @@ impl SceneRenderer {
         &self,
         node: &Node,
         device: &wgpu::Device,
-        view: ([u32; 2], Option<SceneCamera>),
+        view: ([u32; 2], [f32; 2], Option<SceneCamera>),
         captures: &mut PreparedCaptures,
     ) -> bool {
         captures.animated_history
@@ -2198,7 +2198,7 @@ impl SceneRenderer {
         &self,
         node: &Node,
         device: &wgpu::Device,
-        view: ([u32; 2], Option<SceneCamera>),
+        view: ([u32; 2], [f32; 2], Option<SceneCamera>),
         captures: &mut PreparedCaptures,
     ) {
         if matches!(node.properties.get("scene-captures"), Some(Value::SceneCaptures(definitions))
@@ -2228,7 +2228,7 @@ impl SceneRenderer {
                     self.postprocess.effects.formats,
                     &self.item_textures,
                 ),
-                ctx.size,
+                (ctx.size, [ctx.paint.bounds.width, ctx.paint.bounds.height]),
                 camera,
                 &BTreeSet::new(),
             )
@@ -2840,7 +2840,7 @@ impl SceneRenderer {
                     self.postprocess.effects.formats,
                     &self.item_textures,
                 ),
-                size,
+                (size, [paint.bounds.width, paint.bounds.height]),
                 camera,
                 additional,
             )
@@ -2893,7 +2893,7 @@ impl SceneRenderer {
                     self.postprocess.effects.formats,
                     &self.item_textures,
                 ),
-                texture_size,
+                (texture_size, [paint.bounds.width, paint.bounds.height]),
                 camera,
                 requested,
             )
@@ -4411,11 +4411,13 @@ impl SceneRenderer {
         let instance_buffer = instances
             .as_ref()
             .map_or(&scene.instances.empty, |set| &set.buffer);
-        let mut uniforms = Vec::with_capacity(336 + volumetric_fog::VOLUME_UNIFORM_BYTES);
+        let mut uniforms = Vec::with_capacity(352 + volumetric_fog::VOLUME_UNIFORM_BYTES);
         append_floats(
             &mut uniforms,
             raster_camera.clip_rows().into_iter().flatten(),
         );
+        let section = raster_camera.section();
+        append_floats(&mut uniforms, section);
         let [x, y, z] = camera.eye_position();
         append_floats(
             &mut uniforms,
@@ -4805,6 +4807,7 @@ impl SceneRenderer {
                     &uniform_buffer,
                     (
                         DepthPass::Auxiliary {
+                            section: section != [0.0; 4],
                             renderables,
                             reverse_winding: raster_camera.reverses_winding(),
                             reverse_depth,
@@ -5283,6 +5286,7 @@ impl SceneRenderer {
             })
         });
         let material_stage = |transmission| DepthPass::Material {
+            section: section != [0.0; 4],
             transmission,
             scene_opaque: scene_depth_prepass && !transmission,
             explicit: prepasses[usize::from(transmission)],

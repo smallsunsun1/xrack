@@ -184,6 +184,14 @@ impl<'a> Geometry<'a> {
         })
     }
 
+    pub(super) fn with_commands<'b>(&'b self, commands: &'b str) -> Geometry<'b> {
+        Geometry {
+            commands,
+            source_geometry: None,
+            ..*self
+        }
+    }
+
     pub(crate) fn key(&self, hash: &RandomState, bounds: Rect) -> GeometryKey {
         GeometryKey {
             commands: hash.hash_one(self.commands),
@@ -298,8 +306,8 @@ impl<'a> Geometry<'a> {
             return Err(error);
         }
         let viewbox = self.viewbox;
-        let margin =
-            canvas_stroke_reach(self.node, self.stroke, true) * draw_transform.average_scale();
+        let [a, b, c, d, _, _] = draw_transform.0;
+        let margin = canvas_stroke_reach(self.node, self.stroke, true) * a.hypot(c).max(b.hypot(d));
         let target = source_target.inset(-margin);
         let destination = fitted_rect(
             bounds,
@@ -889,7 +897,77 @@ pub(super) fn paint_stroke_with(
     if prepared_dashes {
         paint.set_line_dash(&[]);
     }
-    canvas.stroke_path(path, &paint);
+    if node.boolean("__canvas-path", false) && canvas_needs_affine_stroke(canvas.transform()) {
+        if let Some(outline) = canvas_stroke_outline(path, &paint, canvas.transform()) {
+            paint.set_fill_rule(FillRule::NonZero);
+            canvas.fill_path(&outline, &paint);
+        }
+    } else {
+        canvas.stroke_path(path, &paint);
+    }
+}
+
+pub(super) fn canvas_needs_affine_stroke(transform: Transform2D) -> bool {
+    let [a, b, c, d, _, _] = transform.0.map(f64::from);
+    let x_squared = a * a + b * b;
+    let y_squared = c * c + d * d;
+    let tolerance = x_squared.max(y_squared) * (8.0 * f64::from(f32::EPSILON));
+    (x_squared - y_squared).abs() > tolerance || (a * c + b * d).abs() > tolerance
+}
+
+pub(super) fn canvas_stroke_outline(
+    path: &Path,
+    paint: &Paint,
+    transform: Transform2D,
+) -> Option<Path> {
+    use resvg::tiny_skia as skia;
+
+    // Expand the pen in authored coordinates. Transforming this outline
+    // also transforms the caps and joins and keeps the dash metric local.
+    let dashed = (!paint.line_dash().is_empty())
+        .then(|| path.dashed(paint.line_dash(), paint.line_dash_offset()));
+    let path = dashed.as_ref().unwrap_or(path);
+    let mut source = skia::PathBuilder::new();
+    for verb in path.verbs() {
+        match verb {
+            Verb::MoveTo(x, y) => source.move_to(x, y),
+            Verb::LineTo(x, y) => source.line_to(x, y),
+            Verb::BezierTo(x1, y1, x2, y2, x, y) => source.cubic_to(x1, y1, x2, y2, x, y),
+            Verb::Close => source.close(),
+            Verb::Solid | Verb::Hole => {}
+        }
+    }
+    let style = skia::Stroke {
+        width: paint.line_width(),
+        miter_limit: paint.miter_limit(),
+        line_cap: match paint.line_cap_start() {
+            LineCap::Butt => skia::LineCap::Butt,
+            LineCap::Round => skia::LineCap::Round,
+            LineCap::Square => skia::LineCap::Square,
+        },
+        line_join: match paint.line_join() {
+            LineJoin::Miter => skia::LineJoin::Miter,
+            LineJoin::Round => skia::LineJoin::Round,
+            LineJoin::Bevel => skia::LineJoin::Bevel,
+        },
+        dash: None,
+    };
+    let [a, b, c, d, _, _] = transform.0;
+    let resolution = a.hypot(b).hypot(c.hypot(d)).max(1.0);
+    let outline = source.finish()?.stroke(&style, resolution)?;
+    let mut path = Path::new();
+    for segment in vector_segments(&outline) {
+        match segment {
+            VectorSegment::MoveTo([x, y]) => path.move_to(x, y),
+            VectorSegment::LineTo([x, y]) => path.line_to(x, y),
+            VectorSegment::QuadTo([cx, cy], [x, y]) => path.quad_to(cx, cy, x, y),
+            VectorSegment::CubicTo([x1, y1], [x2, y2], [x, y]) => {
+                path.bezier_to(x1, y1, x2, y2, x, y);
+            }
+            VectorSegment::Close => path.close(),
+        }
+    }
+    Some(path)
 }
 
 pub(super) fn stroke_paint(node: &Node, stroke: f32, mut paint: Paint) -> Paint {

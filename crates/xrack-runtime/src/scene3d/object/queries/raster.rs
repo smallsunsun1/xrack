@@ -6,6 +6,7 @@ use crate::{
     Point2D,
     scene3d::{
         MeshMaterial, MeshPart, MeshTopology, MeshVertex, Ray3D, RayHit, SurfaceHit,
+        effect::CaptureRenderables,
         screen_pick::{RasterPrimitive, RasterShape, RasterView, ScreenRect},
         visibility::Frustum,
     },
@@ -95,6 +96,7 @@ impl SceneObject {
         region: &Frustum,
         ray: Ray3D,
         interval: [f32; 2],
+        renderables: CaptureRenderables,
     ) -> Option<SurfaceHit> {
         let mut best = None;
         let pose = self.vertex_deformation();
@@ -104,6 +106,9 @@ impl SceneObject {
             region,
             &pose,
             |vertex, topology, material, shape, world| {
+                if !renderables.includes(material.is_blended()) {
+                    return false;
+                }
                 let Some(t) = view.parameter(shape, cursor) else {
                     return false;
                 };

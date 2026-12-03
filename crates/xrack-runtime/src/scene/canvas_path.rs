@@ -529,6 +529,322 @@ pub(super) fn canvas_line_path([from, to]: [Point2D; 2], origin: Point2D, unit: 
     )
 }
 
+pub(super) fn canvas_straight_path(commands: &str) -> Option<[Point2D; 2]> {
+    let mut segments = canvas_path_segments(commands, Transform2D::IDENTITY);
+    let Some(Ok(SimplePathSegment::MoveTo { x: x0, y: y0 })) = segments.next() else {
+        return None;
+    };
+    let Some(Ok(SimplePathSegment::LineTo { x: x1, y: y1 })) = segments.next() else {
+        return None;
+    };
+    segments.next().is_none().then_some([
+        Point2D::new(Length(x0), Length(y0)),
+        Point2D::new(Length(x1), Length(y1)),
+    ])
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct ProjectedCanvasLine {
+    start: Point<f64>,
+    end: Point<f64>,
+    tangent: Vector<f64>,
+    normal: Vector<f64>,
+    length: f64,
+    cap: usize,
+}
+
+impl ProjectedCanvasLine {
+    /// Freeze a straight pen stroke before the affine transform has to fit in f32.
+    pub(super) fn new(
+        [from, to]: [Point2D; 2],
+        width: f64,
+        cap: usize,
+        transform: Transform2D,
+        path_in_canvas_space: bool,
+    ) -> Option<Self> {
+        let delta = Vector2D::new(Length(to.x.0 - from.x.0), Length(to.y.0 - from.y.0));
+        let delta = if path_in_canvas_space {
+            let [a, b, c, d, _, _] = transform.coefficients();
+            let linear = Transform2D::from_coefficients([a, b, c, d, 0.0, 0.0]);
+            linear.inverse()?.map_vector(delta)
+        } else {
+            delta
+        };
+        let delta = vector(delta.x.0, delta.y.0);
+        let length = delta.x.hypot(delta.y);
+        if !length.is_finite() {
+            return None;
+        }
+        let direction = if length == 0.0 {
+            vector(1.0, 0.0)
+        } else {
+            delta / length
+        };
+        let map_vector = |v: Vector<f64>| {
+            let mapped = transform.map_vector(Vector2D::new(Length(v.x), Length(v.y)));
+            vector(mapped.x.0, mapped.y.0)
+        };
+        let map_point = |p: Point2D| {
+            let mapped = if path_in_canvas_space {
+                p
+            } else {
+                transform.map_point(p)
+            };
+            point(mapped.x.0, mapped.y.0)
+        };
+        let half = width * 0.5;
+        let tangent = map_vector(direction * half);
+        let normal = map_vector(vector(-direction.y, direction.x) * half);
+        let (start, end) = (map_point(from), map_point(to));
+        if !start.is_finite() || !end.is_finite() || !tangent.is_finite() || !normal.is_finite() {
+            return None;
+        }
+        Some(Self {
+            start,
+            end,
+            tangent,
+            normal,
+            length,
+            cap,
+        })
+    }
+
+    pub(super) fn solid_outline(&self) -> String {
+        let mut segments = Vec::new();
+        if self.length > 0.0 || self.cap == 1 {
+            self.push_outline(self.start, self.end, &mut segments);
+        }
+        write_canvas_path(segments.into_iter().map(Ok))
+    }
+
+    pub(super) fn dashed(self, mut lengths: Vec<f64>, offset: f64) -> ProjectedCanvasDash {
+        if lengths.len() % 2 != 0 {
+            lengths.extend_from_within(..);
+        }
+        let period = lengths.iter().sum();
+        ProjectedCanvasDash {
+            line: self,
+            lengths: lengths.into_boxed_slice(),
+            period,
+            offset: if offset.is_finite() { offset } else { 0.0 },
+        }
+    }
+
+    fn push_outline(
+        &self,
+        mut start: Point<f64>,
+        mut end: Point<f64>,
+        segments: &mut Vec<SimplePathSegment>,
+    ) {
+        let (tangent, normal) = (self.tangent, self.normal);
+        if self.cap == 2 {
+            start -= tangent;
+            end += tangent;
+        }
+        let a = start - normal;
+        segments.push(SimplePathSegment::MoveTo { x: a.x, y: a.y });
+        for (center, normal, tangent) in [(end, normal, tangent), (start, -normal, -tangent)] {
+            let p = center - normal;
+            let q = center + normal;
+            segments.push(SimplePathSegment::LineTo { x: p.x, y: p.y });
+            if self.cap == 1 {
+                let tip = center + tangent;
+                let handle = (4.0 / 3.0) * (std::f64::consts::FRAC_PI_8).tan();
+                for (a, b, end) in [
+                    (p + tangent * handle, tip - normal * handle, tip),
+                    (tip + normal * handle, q + tangent * handle, q),
+                ] {
+                    segments.push(SimplePathSegment::CurveTo {
+                        x1: a.x,
+                        y1: a.y,
+                        x2: b.x,
+                        y2: b.y,
+                        x: end.x,
+                        y: end.y,
+                    });
+                }
+            } else {
+                segments.push(SimplePathSegment::LineTo { x: q.x, y: q.y });
+            }
+        }
+        segments.push(SimplePathSegment::ClosePath);
+    }
+}
+
+/// Deferred Canvas ink whose dash phase and pen cannot be represented in f32.
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProjectedCanvasDash {
+    line: ProjectedCanvasLine,
+    lengths: Box<[f64]>,
+    period: f64,
+    offset: f64,
+}
+
+impl ProjectedCanvasDash {
+    /// Expand only dashes that can reach this drawing region in Canvas coordinates.
+    pub fn outline(&self, mut bounds: [f64; 4]) -> Result<String, &'static str> {
+        const TOO_DENSE: &str = "Canvas path dash pattern is too dense in the current transform";
+        const INVALID_RANGE: &str = "Canvas dash projection is outside the floating-point range";
+        const MAX_INTERVALS: usize = 262_144;
+
+        let line = &self.line;
+        let period = self.period;
+        if !period.is_finite() {
+            return Err("Canvas stroke dash period is outside the floating-point range");
+        }
+        if period == 0.0 || line.length == 0.0 {
+            return Ok(String::new());
+        }
+        for (axis, (normal, tangent)) in [
+            (line.normal.x, line.tangent.x),
+            (line.normal.y, line.tangent.y),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let cap = if line.cap == 0 { 0.0 } else { tangent.abs() };
+            let padding = normal.abs() + cap;
+            bounds[axis] -= padding;
+            bounds[axis + 2] += padding;
+        }
+
+        let [original_start, original_end] =
+            [[line.start.x, line.start.y], [line.end.x, line.end.y]];
+        let Some([first, last]) = canvas_clip_line([original_start, original_end], bounds)? else {
+            return Ok(String::new());
+        };
+        let delta = [
+            original_end[0] - original_start[0],
+            original_end[1] - original_start[1],
+        ];
+        let axis = usize::from(delta[1].abs() > delta[0].abs());
+        let unit = (line.length / delta[axis]).abs();
+        let direction = delta[axis].signum();
+        let extent = (last[axis] - first[axis]).abs();
+        let visible_length = extent * unit;
+        if !unit.is_finite() || unit == 0.0 || !visible_length.is_finite() {
+            return Err(INVALID_RANGE);
+        }
+        if visible_length == 0.0 {
+            return Ok(String::new());
+        }
+        if (visible_length / period) * self.lengths.len() as f64 > MAX_INTERVALS as f64 {
+            return Err(TOO_DENSE);
+        }
+
+        let reduce = |position: f64| {
+            let product = position * unit;
+            product % period + position.mul_add(unit, -product) % period
+        };
+        // Subtract the phases rather than the endpoints, so clipping a long
+        // offscreen prefix keeps the low bits of the on-screen offset.
+        let advance = direction * (reduce(first[axis]) - reduce(original_start[axis]));
+        let mut phase = ((advance % period) + (self.offset % period)).rem_euclid(period);
+        if !phase.is_finite() {
+            return Err(INVALID_RANGE);
+        }
+        if phase == period {
+            phase = period.next_down();
+        }
+        let mut index = 0;
+        for &length in self.lengths.iter() {
+            if phase < length || index + 1 == self.lengths.len() {
+                break;
+            }
+            phase -= length;
+            index += 1;
+        }
+
+        let first = point(first[0], first[1]);
+        let delta = vector(last[0], last[1]) - first.to_vector();
+        let point_at = |distance: f64| {
+            let t = distance / visible_length;
+            point(delta.x.mul_add(t, first.x), delta.y.mul_add(t, first.y))
+        };
+        let mut travelled = 0.0;
+        let mut remainder = (self.lengths[index] - phase).max(0.0);
+        let mut segments = Vec::new();
+        for _ in 0..MAX_INTERVALS {
+            let end = travelled + remainder.min(visible_length - travelled);
+            if index % 2 == 0 && end > travelled {
+                line.push_outline(point_at(travelled), point_at(end), &mut segments);
+            }
+            if end >= visible_length {
+                let has_ink = !segments.is_empty();
+                let outline = write_canvas_path(segments.into_iter().map(Ok));
+                return if outline.is_empty() && has_ink {
+                    Err(INVALID_RANGE)
+                } else {
+                    Ok(outline)
+                };
+            }
+            travelled = end;
+            index = (index + 1) % self.lengths.len();
+            remainder = self.lengths[index];
+        }
+        Err(TOO_DENSE)
+    }
+}
+
+/// Clip an open segment in f64 before narrowing its endpoints for rendering.
+#[doc(hidden)]
+pub fn canvas_clip_line(
+    [mut a, mut b]: [[f64; 2]; 2],
+    bounds: [f64; 4],
+) -> Result<Option<[[f64; 2]; 2]>, &'static str> {
+    for (axis, boundary, minimum) in [
+        (0, bounds[0], true),
+        (0, bounds[2], false),
+        (1, bounds[1], true),
+        (1, bounds[3], false),
+    ] {
+        let inside = |p: [f64; 2]| {
+            if minimum {
+                p[axis] >= boundary
+            } else {
+                p[axis] <= boundary
+            }
+        };
+        match (inside(a), inside(b)) {
+            (false, false) => return Ok(None),
+            (true, false) => b = canvas_clip_intersection(a, b, axis, boundary)?,
+            (false, true) => a = canvas_clip_intersection(a, b, axis, boundary)?,
+            (true, true) => {}
+        }
+    }
+    Ok((a != b).then_some([a, b]))
+}
+
+/// Intersect an edge with a device clip boundary without rounding a distant parameter.
+#[doc(hidden)]
+pub fn canvas_clip_intersection(
+    a: [f64; 2],
+    b: [f64; 2],
+    axis: usize,
+    boundary: f64,
+) -> Result<[f64; 2], &'static str> {
+    let other = 1 - axis;
+    let scale = a[axis].abs().max(b[axis].abs()).max(1.0);
+    let delta = b[axis] / scale - a[axis] / scale;
+    let slope = (b[other] / scale - a[other] / scale) / delta;
+    let intercept = (-slope).mul_add(a[axis], a[other]);
+    let crossing = slope.mul_add(boundary, intercept);
+    let crossing = if crossing.is_finite() {
+        crossing.clamp(a[other].min(b[other]), a[other].max(b[other]))
+    } else {
+        let t = ((boundary / scale - a[axis] / scale) / delta).clamp(0.0, 1.0);
+        a[other] * (1.0 - t) + b[other] * t
+    };
+    if !crossing.is_finite() {
+        return Err("Canvas clip intersection is outside the floating-point range");
+    }
+    let mut point = [0.0; 2];
+    point[axis] = boundary;
+    point[other] = crossing;
+    Ok(point)
+}
+
 pub(super) fn canvas_line_origin(points: [Point2D; 2], transform: Transform2D) -> Option<Point2D> {
     let [from, to] = points.map(|point| transform.map_point(point));
     let [x0, y0, x1, y1] = [from.x.0, from.y.0, to.x.0, to.y.0];

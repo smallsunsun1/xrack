@@ -1,8 +1,585 @@
 use xrack_layout::Point;
-use xrack_renderer_wgpu::{Renderer, preview::PreviewScene};
+use xrack_renderer_wgpu::{RenderDevice, Renderer, preview::PreviewScene};
 use xrack_runtime::Value;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+#[test]
+fn extruded_svg_path_keeps_fill_walls_and_async_updates_in_both_backends() -> TestResult {
+    use path_geometry_ui::PathGeometryDemo;
+    use std::time::{Duration, Instant};
+    use xrack_runtime::Color;
+
+    const SOURCE: &str = "examples/puzzle3d/path_geometry.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let dynamic =
+        xrack_interpreter::Program::from_module(&preview.module)?.create("PathGeometryDemo")?;
+    let mut app = PathGeometryDemo::new();
+    let mut aot = PreviewScene::new(Box::new(
+        app.as_weak().upgrade().ok_or("missing path demo")?,
+    ));
+    let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device)?;
+    let compare = |generated: &xrack_assets::Raster, live: &xrack_assets::Raster| {
+        assert_eq!(generated.size, live.size);
+        // Allow one channel step at the antialiased 2D Path edges.
+        // The 3D viewport, including every boundary of the mesh, matches exactly.
+        for (i, (a, b)) in generated
+            .rgba
+            .chunks_exact(4)
+            .zip(live.rgba.chunks_exact(4))
+            .enumerate()
+        {
+            let (x, y) = (i % 480, i / 480);
+            let tolerance = u8::from((21..129).contains(&x) && (89..163).contains(&y));
+            assert!(
+                a.iter()
+                    .zip(b)
+                    .all(|(left, right)| left.abs_diff(*right) <= tolerance),
+                "pixel ({x}, {y}): {a:?} != {b:?}"
+            );
+        }
+    };
+    let mut render = |aot: &mut PreviewScene, interpreted: &mut PreviewScene| -> TestResult<_> {
+        let generated = xrack_assets::decode_png(aot.render(&mut gpu)?)?;
+        let live = xrack_assets::decode_png(interpreted.render(&mut gpu)?)?;
+        compare(&generated, &live);
+        Ok(generated)
+    };
+    let pixel = |image: &xrack_assets::Raster, x: usize, y: usize| {
+        let offset = (y * image.size[0] as usize + x) * 4;
+        let [r, g, b, _] = image.rgba[offset..offset + 4]
+            .try_into()
+            .unwrap_or_default();
+        [r, g, b]
+    };
+
+    let initial = render(&mut aot, &mut interpreted)?;
+    for (hole, fill) in [(75, 102), (309, 349)] {
+        assert!(pixel(&initial, hole, 126)[1] < 90);
+        assert!(pixel(&initial, fill, 126)[1] > 170);
+    }
+    let world = app.get_world();
+    let mounted = app.get_mounted();
+    let mesh = &world.objects().first().ok_or("missing badge")?.mesh;
+    let declarative_mesh = &mounted.objects().first().ok_or("missing Model3D")?.mesh;
+    assert!(std::ptr::eq(mesh.vertices(), declarative_mesh.vertices()));
+    let slots: Vec<_> = mesh
+        .material_slots()
+        .iter()
+        .map(|slot| slot.name.as_deref())
+        .collect();
+    assert_eq!(slots, [Some("front"), Some("back"), Some("side")]);
+    assert_eq!(app.get_geometry_state(), "ready");
+    assert!(!app.get_opening().valid);
+    assert!(app.get_front_hit().normal.z > 0.99);
+    assert!((app.get_front_hit().position.z - 0.34).abs() < 1e-6);
+    assert!(app.get_back_hit().normal.z < -0.99);
+    let inner = app.get_inner_wall();
+    assert!(inner.valid && inner.normal.x < -0.98);
+    assert!((inner.position.x - 0.252).abs() < 0.002);
+    for (name, value) in [
+        ("opening", app.get_opening()),
+        ("front-hit", app.get_front_hit()),
+        ("back-hit", app.get_back_hit()),
+        ("inner-wall", inner),
+    ] {
+        assert_eq!(dynamic.get(name)?, Value::Hit3D(value));
+    }
+
+    for scene in [&mut aot, &mut interpreted] {
+        scene.click(Point { x: 46.0, y: 239.0 });
+    }
+    let filled = render(&mut aot, &mut interpreted)?;
+    assert!(app.get_opening().valid);
+    let outer_wall = app.get_inner_wall();
+    assert!(outer_wall.valid && (outer_wall.position.x - 0.812).abs() < 0.002);
+    assert_eq!(dynamic.get("inner-wall")?, Value::Hit3D(outer_wall));
+    assert!(pixel(&filled, 75, 126)[1] > 170);
+    assert!(pixel(&filled, 309, 126)[1] > 170);
+
+    app.set_finish(Color(0x7f82f0ff));
+    dynamic.set("finish", Value::Color(Color(0x7f82f0ff)))?;
+    let tinted = render(&mut aot, &mut interpreted)?;
+    assert!(pixel(&tinted, 309, 126)[2] > pixel(&tinted, 309, 126)[1]);
+    let filled_mesh = app.get_world().objects()[0].mesh.clone();
+    app.set_rotate(-36.0);
+    dynamic.set("rotate", Value::Float(-36.0))?;
+    let rotated = render(&mut aot, &mut interpreted)?;
+    assert_ne!(rotated.rgba, tinted.rgba);
+    assert!(std::ptr::eq(
+        filled_mesh.vertices(),
+        app.get_mounted().objects()[0].mesh.vertices()
+    ));
+
+    app.set_depth(0.0);
+    dynamic.set("depth", Value::Float(0.0))?;
+    render(&mut aot, &mut interpreted)?;
+    assert_eq!(app.get_world().objects()[0].mesh.material_slots().len(), 1);
+    assert_eq!(app.get_front_hit().position.z, 0.0);
+    assert!(!app.get_inner_wall().valid);
+
+    app.set_outline("M 0 0 L nonsense".into());
+    dynamic.set("outline", Value::String("M 0 0 L nonsense".into()))?;
+    render(&mut aot, &mut interpreted)?;
+    assert_eq!(app.get_geometry_state(), "error");
+    assert_eq!(
+        app.get_geometry_error_text(),
+        "Invalid SVG path for 3D geometry"
+    );
+    assert_eq!(
+        dynamic.get("geometry-state")?,
+        Value::String("error".into())
+    );
+    assert!(app.get_world().objects().is_empty());
+
+    app.set_outline(String::new());
+    dynamic.set("outline", Value::String(String::new()))?;
+    assert_eq!(app.get_geometry_state(), "empty");
+    assert_eq!(
+        dynamic.get("geometry-state")?,
+        Value::String("empty".into())
+    );
+
+    app.set_async_geometry(true);
+    dynamic.set("async-geometry", Value::Bool(true))?;
+    let obsolete = "M -48 -30 h 96 v 60 h -96 Z";
+    app.set_outline(obsolete.into());
+    dynamic.set("outline", Value::String(obsolete.into()))?;
+    app.set_depth(0.731);
+    dynamic.set("depth", Value::Float(0.731))?;
+    assert_eq!(app.get_geometry_state(), "loading");
+    assert_eq!(
+        dynamic.get("geometry-state")?,
+        Value::String("loading".into())
+    );
+
+    // Switch to an open profile. Fill closes it and restores the curved hole.
+    let current = "M -48 -30 h 96 v 60 h -96 M 17 0 a 17 17 0 1 1 -34 0 a 17 17 0 1 1 34 0";
+    app.set_outline(current.into());
+    dynamic.set("outline", Value::String(current.into()))?;
+    app.set_even_odd(true);
+    dynamic.set("even-odd", Value::Bool(true))?;
+    app.set_depth(0.573);
+    dynamic.set("depth", Value::Float(0.573))?;
+    app.set_rotate(0.0);
+    dynamic.set("rotate", Value::Float(0.0))?;
+    assert_eq!(app.get_geometry_state(), "loading");
+
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        let aot_frame = aot.render(&mut gpu)?;
+        let interpreted_frame = interpreted.render(&mut gpu)?;
+        let status = app.get_geometry_state();
+        assert_ne!(status, "error", "{}", app.get_geometry_error_text());
+        if status == "ready"
+            && dynamic.get("geometry-state")? == Value::String("ready".into())
+            && app.get_mounted().geometry_status("badge") == "ready"
+            && matches!(dynamic.get("mounted")?, Value::SceneObjects(model)
+                if model.geometry_status("badge") == "ready")
+        {
+            let preview = xrack_assets::decode_png(aot_frame)?;
+            compare(&preview, &xrack_assets::decode_png(interpreted_frame)?);
+            assert!(pixel(&preview, 309, 126)[1] < 90);
+            assert!(pixel(&preview, 349, 126)[2] > 170);
+            break;
+        }
+        assert!(Instant::now() < deadline, "the newest path must finish");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let final_hit = app.get_front_hit();
+    assert!((final_hit.position.z - 0.573).abs() < 1e-6);
+    assert_eq!(dynamic.get("front-hit")?, Value::Hit3D(final_hit));
+    assert!(!app.get_opening().valid);
+    assert!(dynamic.take_error().is_none());
+    Ok(())
+}
+
+#[test]
+fn named_capture_input_matches_its_camera_region_and_draw_selection() -> TestResult {
+    use capture_input_ui::CaptureInputDemo;
+
+    const SOURCE: &str = "examples/puzzle3d/capture_input.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let dynamic =
+        xrack_interpreter::Program::from_module(&preview.module)?.create("CaptureInputDemo")?;
+    let mut app = CaptureInputDemo::new();
+    let mut aot = PreviewScene::new(Box::new(
+        app.as_weak().upgrade().ok_or("missing capture demo")?,
+    ));
+    let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut preview_gpu = Renderer::with_device(device)?;
+    let mut render = |aot: &mut PreviewScene, interpreted: &mut PreviewScene| -> TestResult<_> {
+        let image = aot.render(&mut gpu)?;
+        assert_eq!(image, interpreted.render(&mut preview_gpu)?);
+        Ok(xrack_assets::decode_png(image)?)
+    };
+    let click = |aot: &mut PreviewScene, interpreted: &mut PreviewScene, x, y| {
+        let point = Point { x, y };
+        aot.click(point);
+        interpreted.click(point);
+    };
+    let hit = |name| -> TestResult<xrack_runtime::Hit3D> {
+        match dynamic.get(name)? {
+            Value::Hit3D(hit) => Ok(hit),
+            _ => Err("unexpected hit type".into()),
+        }
+    };
+    let pixel = |image: &xrack_assets::Raster, x: usize, y: usize| {
+        let offset = (y * image.size[0] as usize + x) * 4;
+        [
+            image.rgba[offset],
+            image.rgba[offset + 1],
+            image.rgba[offset + 2],
+        ]
+    };
+    let initial = render(&mut aot, &mut interpreted)?;
+    let [r, _, b] = pixel(&initial, 49, 66);
+    assert!(b > r.saturating_add(65));
+    let [r, g, _] = pixel(&initial, 182, 66);
+    assert!(g > r.saturating_add(50));
+    assert_eq!(app.get_display_hit().item_source(), "console");
+    assert_eq!(hit("display-hit")?, app.get_display_hit());
+    assert_eq!(app.get_card_hit().object_id, "card");
+    assert_eq!(
+        hit("card-hit")?.item_position(),
+        app.get_card_hit().item_position()
+    );
+    assert!(!app.get_clipped_hit().valid && !hit("clipped-hit")?.valid);
+    for x in [38.0, 57.0, 159.0, 204.0] {
+        click(&mut aot, &mut interpreted, x, 80.0);
+    }
+    render(&mut aot, &mut interpreted)?;
+    assert_eq!((app.get_card_clicks(), app.get_display_clicks()), (1, 1));
+    assert_eq!(dynamic.get("card-clicks")?, Value::Int(1));
+    assert_eq!(dynamic.get("display-clicks")?, Value::Int(1));
+
+    app.set_opaque_only(true);
+    dynamic.set("opaque-only", Value::Bool(true))?;
+    render(&mut aot, &mut interpreted)?;
+    assert!(!app.get_card_hit().valid && !hit("card-hit")?.valid);
+    assert!(app.get_display_hit().valid && hit("display-hit")?.valid);
+    click(&mut aot, &mut interpreted, 57.0, 80.0);
+    click(&mut aot, &mut interpreted, 159.0, 80.0);
+    render(&mut aot, &mut interpreted)?;
+    assert_eq!((app.get_card_clicks(), app.get_display_clicks()), (1, 2));
+
+    app.set_input_active(false);
+    dynamic.set("input-active", Value::Bool(false))?;
+    render(&mut aot, &mut interpreted)?;
+    assert!(!app.get_display_hit().valid && !hit("display-hit")?.valid);
+    click(&mut aot, &mut interpreted, 159.0, 80.0);
+    assert_eq!(app.get_display_clicks(), 2);
+    assert_eq!(dynamic.get("display-clicks")?, Value::Int(2));
+    assert!(dynamic.take_error().is_none());
+    Ok(())
+}
+
+#[test]
+fn controller_rays_route_contacts_to_the_correct_loaded_item2d() -> TestResult {
+    use spatial_controller_ui::SpatialControllerDemo;
+
+    const SOURCE: &str = "examples/puzzle3d/spatial_controller.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let dynamic = xrack_interpreter::Program::from_module(&preview.module)?
+        .create("SpatialControllerDemo")?;
+    let mut app = SpatialControllerDemo::new();
+    let mut aot = PreviewScene::new(Box::new(
+        app.as_weak().upgrade().ok_or("missing controller demo")?,
+    ));
+    let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut preview_gpu = Renderer::with_device(device)?;
+    let mut render = |aot: &mut PreviewScene, interpreted: &mut PreviewScene| -> TestResult {
+        let image = aot.render(&mut gpu)?;
+        assert_eq!(image, interpreted.render(&mut preview_gpu)?);
+        Ok(())
+    };
+    let send = |aot: &mut PreviewScene, interpreted: &mut PreviewScene| {
+        let point = Point { x: 65.0, y: 175.0 };
+        aot.click(point);
+        interpreted.click(point);
+    };
+
+    render(&mut aot, &mut interpreted)?;
+    let left = app.get_left_ray();
+    let right = app.get_right_ray();
+    assert!(left.valid && right.valid);
+    assert_eq!(left.object_id, "panel");
+    assert_eq!(right.object_id, "panel");
+    assert_ne!(left.item_source(), right.item_source());
+    assert_eq!(left.item_source(), app.get_left_screen().item_source());
+    assert!((left.item_position().x.0 - 30.0).abs() < 0.01);
+    assert!((left.item_position().y.0 - 24.0).abs() < 0.01);
+    assert!(left.normal.z > 0.99);
+    let hit = |property| -> TestResult<xrack_runtime::Hit3D> {
+        match dynamic.get(property)? {
+            Value::Hit3D(hit) => Ok(hit),
+            _ => Err("unexpected controller query type".into()),
+        }
+    };
+    let dynamic_left = hit("left-ray")?;
+    let dynamic_screen = hit("left-screen")?;
+    let dynamic_right = hit("right-ray")?;
+    assert_eq!(dynamic_left.item_position(), left.item_position());
+    assert_eq!(dynamic_left.item_source(), dynamic_screen.item_source());
+    assert_ne!(dynamic_left.item_source(), dynamic_right.item_source());
+    assert!(dynamic_left.valid && dynamic_right.valid);
+
+    send(&mut aot, &mut interpreted);
+    render(&mut aot, &mut interpreted)?;
+    assert_eq!(app.get_presses(), 0);
+    send(&mut aot, &mut interpreted);
+    render(&mut aot, &mut interpreted)?;
+    assert_eq!(app.get_presses(), 1);
+    assert_eq!(dynamic.get("presses")?, Value::Int(1));
+
+    send(&mut aot, &mut interpreted);
+    app.set_use_right(true);
+    app.set_contact_pressed(true);
+    dynamic.set("use-right", Value::Bool(true))?;
+    dynamic.set("contact-pressed", Value::Bool(true))?;
+    render(&mut aot, &mut interpreted)?;
+    send(&mut aot, &mut interpreted);
+    render(&mut aot, &mut interpreted)?;
+    assert_eq!(app.get_presses(), 1);
+    send(&mut aot, &mut interpreted);
+    render(&mut aot, &mut interpreted)?;
+    assert_eq!(app.get_presses(), 2);
+    assert_eq!(dynamic.get("presses")?, Value::Int(2));
+
+    app.set_covered(true);
+    dynamic.set("covered", Value::Bool(true))?;
+    render(&mut aot, &mut interpreted)?;
+    assert!(!app.get_right_ray().valid);
+    assert_eq!(dynamic.get("right-ray")?, Value::Hit3D(Default::default()));
+
+    app.set_use_pad(true);
+    app.set_use_right(false);
+    dynamic.set("use-pad", Value::Bool(true))?;
+    dynamic.set("use-right", Value::Bool(false))?;
+    render(&mut aot, &mut interpreted)?;
+    send(&mut aot, &mut interpreted);
+    render(&mut aot, &mut interpreted)?;
+    assert_eq!(app.get_downs(), 1);
+    assert_eq!(dynamic.get("downs")?, Value::Int(1));
+    app.set_accepts_controller(false);
+    dynamic.set("accepts-controller", Value::Bool(false))?;
+    render(&mut aot, &mut interpreted)?;
+    assert_eq!((app.get_cancels(), app.get_ups()), (1, 0));
+    assert_eq!(dynamic.get("cancels")?, Value::Int(1));
+    assert_eq!(dynamic.get("ups")?, Value::Int(0));
+    assert!(!app.get_left_ray().valid && !app.get_left_screen().valid);
+    assert!(dynamic.take_error().is_none());
+    Ok(())
+}
+
+#[test]
+fn blended_instances_and_mounted_panels_share_depth_and_pointer_capture() -> TestResult {
+    use viewport_ui_depth_ui::ViewportUiDepthDemo;
+
+    const SOURCE: &str = "examples/puzzle3d/viewport_ui_depth.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let dynamic =
+        xrack_interpreter::Program::from_module(&preview.module)?.create("ViewportUiDepthDemo")?;
+    let mut app = ViewportUiDepthDemo::new();
+    let mut aot = PreviewScene::new(Box::new(
+        app.as_weak().upgrade().ok_or("missing viewport demo")?,
+    ));
+    let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut preview_gpu = Renderer::with_device(device)?;
+    let mut render = |aot: &mut PreviewScene, interpreted: &mut PreviewScene| -> TestResult<_> {
+        let image = aot.render(&mut gpu)?;
+        assert_eq!(image, interpreted.render(&mut preview_gpu)?);
+        Ok(xrack_assets::decode_png(image)?)
+    };
+    let pixel = |image: &xrack_assets::Raster, x: usize, y: usize| {
+        let i = (y * image.size[0] as usize + x) * 4;
+        [image.rgba[i], image.rgba[i + 1], image.rgba[i + 2]]
+    };
+    let counts = |app: &ViewportUiDepthDemo, card, display| -> TestResult {
+        assert_eq!(
+            (app.get_panel_clicks(), app.get_display_clicks()),
+            (card, display)
+        );
+        assert_eq!(dynamic.get("panel-clicks")?, Value::Int(card));
+        assert_eq!(dynamic.get("display-clicks")?, Value::Int(display));
+        Ok(())
+    };
+    let left = Point { x: 82.0, y: 80.0 };
+    let right = Point { x: 178.0, y: 80.0 };
+    let in_front = render(&mut aot, &mut interpreted)?;
+    assert!(pixel(&in_front, 50, 59)[1] > 150);
+    assert!(app.get_left_visible() && app.get_controller_visible());
+    assert_eq!(dynamic.get("left-visible")?, Value::Bool(true));
+    assert_eq!(dynamic.get("controller-visible")?, Value::Bool(true));
+    assert_eq!((app.get_left_instance(), app.get_right_instance()), (0, 1));
+    assert_eq!(dynamic.get("left-instance")?, Value::Int(0));
+    assert_eq!(dynamic.get("right-instance")?, Value::Int(1));
+    let inspect = |preview: &PreviewScene, index| -> TestResult<_> {
+        let (root, layout, _) = preview.inspect_frame().ok_or("missing frame")?;
+        let slot = root
+            .children
+            .iter()
+            .position(|node| node.element_id() == Some("view"))
+            .ok_or("missing viewport")?;
+        let view = &root.children[slot];
+        let layout = layout.at_path(&[slot]).ok_or("missing viewport layout")?;
+        let Some(xrack_runtime::Value::SceneObjects(model)) = view.properties.get("model") else {
+            return Err("missing prepared model".into());
+        };
+        let row = u32::try_from(model.named_row("displays").ok_or("missing batch")?)?;
+        xrack_runtime::scene3d::inspect_scene_instances(
+            view,
+            [layout.bounds.width.into(), layout.bounds.height.into()],
+            row,
+            Some([-1, index]),
+        )
+        .ok_or_else(|| "missing drawable instance".into())
+    };
+    for index in [0, 1] {
+        let compiled = inspect(&aot, index)?;
+        let dynamic = inspect(&interpreted, index)?;
+        assert_eq!(compiled.instance, dynamic.instance);
+        assert_eq!(compiled.anchor, dynamic.anchor);
+        assert_eq!((compiled.count, dynamic.count), (2, 2));
+    }
+    for point in [left, right] {
+        aot.click(point);
+        interpreted.click(point);
+    }
+    counts(&app, 0, 2)?;
+
+    // These copies share the same scene row and source control.
+    aot.begin_pointer(left);
+    interpreted.begin_pointer(left);
+    aot.release_pointer(right, true);
+    interpreted.release_pointer(right, true);
+    counts(&app, 0, 2)?;
+
+    aot.begin_pointer(left);
+    interpreted.begin_pointer(left);
+    app.set_display_front(false);
+    dynamic.set("display-front", Value::Bool(false))?;
+    let behind = render(&mut aot, &mut interpreted)?;
+    assert_eq!(pixel(&behind, 50, 59), [40, 110, 220]);
+    assert_eq!(pixel(&behind, 149, 59), pixel(&in_front, 149, 59));
+    aot.release_pointer(left, true);
+    interpreted.release_pointer(left, true);
+    counts(&app, 0, 2)?;
+    assert!(!app.get_left_visible() && !app.get_controller_visible());
+    assert_eq!(dynamic.get("left-visible")?, Value::Bool(false));
+    assert_eq!(dynamic.get("controller-visible")?, Value::Bool(false));
+    assert_eq!(app.get_right_instance(), 1);
+    assert_eq!(dynamic.get("right-instance")?, Value::Int(1));
+    for point in [left, right] {
+        aot.click(point);
+        interpreted.click(point);
+    }
+    counts(&app, 1, 3)?;
+
+    app.set_display_front(true);
+    dynamic.set("display-front", Value::Bool(true))?;
+    render(&mut aot, &mut interpreted)?;
+    let original_row = app.get_left_row();
+    aot.begin_pointer(left);
+    interpreted.begin_pointer(left);
+    app.set_insert_spacer(true);
+    dynamic.set("insert-spacer", Value::Bool(true))?;
+    app.invoke_reorder();
+    dynamic.invoke("reorder", &[])?;
+    render(&mut aot, &mut interpreted)?;
+    assert_eq!(app.get_left_row(), original_row + 1);
+    assert_eq!(dynamic.get("left-row")?, Value::Int(original_row + 1));
+    assert_eq!(app.get_left_instance(), 1);
+    assert_eq!(dynamic.get("left-instance")?, Value::Int(1));
+    aot.release_pointer(left, true);
+    interpreted.release_pointer(left, true);
+    counts(&app, 1, 4)?;
+
+    aot.begin_pointer(left);
+    interpreted.begin_pointer(left);
+    app.invoke_replace_placement(1);
+    dynamic.invoke("replace-placement", &[Value::Int(1)])?;
+    render(&mut aot, &mut interpreted)?;
+    assert_eq!(app.get_left_instance(), 1);
+    assert_eq!(dynamic.get("left-instance")?, Value::Int(1));
+    aot.release_pointer(left, true);
+    interpreted.release_pointer(left, true);
+    counts(&app, 1, 4)?;
+    aot.click(left);
+    interpreted.click(left);
+    counts(&app, 1, 5)?;
+
+    let send_hit = |aot: &mut PreviewScene, interpreted: &mut PreviewScene| {
+        let point = Point { x: 72.0, y: 205.0 };
+        aot.click(point);
+        interpreted.click(point);
+    };
+    send_hit(&mut aot, &mut interpreted);
+    app.set_hit_right(true);
+    dynamic.set("hit-right", Value::Bool(true))?;
+    render(&mut aot, &mut interpreted)?;
+    send_hit(&mut aot, &mut interpreted);
+    render(&mut aot, &mut interpreted)?;
+    counts(&app, 1, 5)?;
+
+    send_hit(&mut aot, &mut interpreted);
+    render(&mut aot, &mut interpreted)?;
+    send_hit(&mut aot, &mut interpreted);
+    render(&mut aot, &mut interpreted)?;
+    counts(&app, 1, 6)?;
+
+    send_hit(&mut aot, &mut interpreted);
+    app.set_hit_miss(true);
+    app.set_hit_pressed(true);
+    dynamic.set("hit-miss", Value::Bool(true))?;
+    dynamic.set("hit-pressed", Value::Bool(true))?;
+    render(&mut aot, &mut interpreted)?;
+    send_hit(&mut aot, &mut interpreted);
+    app.set_hit_miss(false);
+    dynamic.set("hit-miss", Value::Bool(false))?;
+    render(&mut aot, &mut interpreted)?;
+    send_hit(&mut aot, &mut interpreted);
+    render(&mut aot, &mut interpreted)?;
+    counts(&app, 1, 6)?;
+    assert!(dynamic.take_error().is_none());
+    Ok(())
+}
 
 #[test]
 fn viewport_selection_keeps_pointer_texture_queries_and_contacts_in_sync() -> TestResult {

@@ -47,6 +47,8 @@ bazel run //:xrackc -- --emit mlir examples/counter/counter.xr -o .tools/ir/coun
 
 解释器预览提供 **Inspect** 按钮。点击可查看当前窗口的场景树、元素 ID、可见边界、禁用状态、当前焦点和主组件的公开属性清单。密码控件的文字不会包含在检查结果中。
 
+在 **3D Edit** 中点选模型实例，可查看实际命中的实例索引、glTF 网格节点索引、世界原点、变换基向量、颜色和四个自定义数据通道。也可以先选中场景树里的模型，再输入索引并点击 **Inspect instance**。网格节点索引 `-1` 用于无 glTF 节点的模型。实例计数按当前相机、LOD、图层和模型筛选计算，**Go to source** 会打开拥有该实例的模型声明。 [实例化交互示例](../examples/puzzle3d/viewport_ui_depth.xr)
+
 Rust 宿主可用 `xrack_interpreter::load_mlir_file` 加载文本 MLIR。图片、字体和翻译清单按 MLIR 文件所在目录解析，Fluent 文件按清单所在目录解析。用 `Program::create` 创建独立实例，再通过 `Instance::get`、`set`、`on`、`invoke` 操作公开接口。动态实例实现 `xrack_runtime::Component`。宿主回调需要访问组件时，可捕获 `Instance::as_weak()` 返回的弱引用，并在执行时用 `upgrade()` 获取仍存活的实例。宿主已有资源时可通过 `Program::from_module_with_assets` 提供。 用 `Program::create_with_locale` 可在创建时传入共享语言环境。
 
 `Instance::string_model`、`record_model` 和 `touch_points_model` 返回共享模型。宿主可以通过 `RecordList::from_model` 包装已有的记录模型，再用 `Instance::set` 绑定到可写属性，保留模型和行身份。

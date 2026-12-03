@@ -110,6 +110,7 @@ pub struct InstanceTable3D {
     source: Option<InstanceSource>,
     id: u64,
     rows: Range<usize>,
+    source_keys: Option<Arc<[RowKey]>>,
 }
 
 /// Affine placement for a delegate spawned from an instance table.
@@ -149,6 +150,7 @@ impl InstanceTable3D {
             source: Some(source),
             id: crate::model::next_model_id(),
             rows: 0..count,
+            source_keys: None,
         }
     }
 
@@ -203,13 +205,20 @@ impl InstanceTable3D {
             return Self::default();
         }
         let mut placements = Vec::with_capacity(count);
-        model.visit_row_data(count, |index, _, row| {
-            if placements.len() == index {
-                placements.extend(project(row).placement());
+        let mut keys = Vec::with_capacity(count);
+        model.visit_row_data(count, |index, key, row| {
+            if placements.len() == index
+                && let Some(placement) = project(row).placement()
+            {
+                placements.push(placement);
+                keys.push(key);
             }
         });
         if placements.len() == count {
-            Self::new(InstanceSource::Rows(placements.into()))
+            Self {
+                source_keys: Some(keys.into()),
+                ..Self::new(InstanceSource::Rows(placements.into()))
+            }
         } else {
             Self::default()
         }
@@ -422,8 +431,28 @@ impl InstancePlacements {
         self.table.sample_source(index)
     }
 
+    pub(super) fn texture_instance_source(&self, nested: bool) -> Option<TextureInstanceSource> {
+        Some(TextureInstanceSource {
+            keys: self.table.source_keys.clone()?,
+            nested,
+        })
+    }
+
     pub fn transform(&self, index: usize) -> Option<SceneTransform> {
         self.table.transform_source(index)
+    }
+}
+
+/// Shared identity data for the ItemTexture surfaces of a table's mesh part.
+#[derive(Debug, PartialEq)]
+pub(super) struct TextureInstanceSource {
+    keys: Arc<[RowKey]>,
+    pub(super) nested: bool,
+}
+
+impl TextureInstanceSource {
+    pub(super) fn key(&self, index: u32) -> Option<RowKey> {
+        self.keys.get(index as usize).copied()
     }
 }
 

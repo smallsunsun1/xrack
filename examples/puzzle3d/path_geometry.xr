@@ -1,0 +1,86 @@
+struct OutlineGeometry {
+    shape: string, path: string, path-scale: float, depth: float,
+    even-odd: bool, asynchronous: bool,
+}
+struct Paint { base-color: color, slot: string, unlit: bool }
+struct Trim { front: Paint, back: Paint, side: Paint }
+struct Badge {
+    id: string, geometry: OutlineGeometry, material-slots: Trim,
+    x: float, y: float, z: float, scale-x: float, scale-y: float, scale-z: float,
+    pitch: float, yaw: float, roll: float, color: color,
+}
+
+export component PathGeometryDemo inherits Window {
+    title: "XRack · Path geometry";
+    width: 480px; height: 276px; resizable: false; background: #15202e;
+
+    in-out property <string> outline:
+        "M -46 -37 H 46 Q 58 -37 58 -25 V 25 Q 58 37 46 37 H -46 Q -58 37 -58 25 V -25 Q -58 -37 -46 -37 Z M 18 0 a 18 18 0 1 1 -36 0 a 18 18 0 1 1 36 0 Z";
+    in-out property <float> scale: 0.014;
+    in-out property <float> depth: 0.34;
+    in-out property <bool> even-odd: true;
+    in-out property <bool> async-geometry: false;
+    in-out property <float> rotate: 0;
+    in-out property <color> finish: #54dcc8;
+    property <OutlineGeometry> geometry <- OutlineGeometry {
+        shape: "path", path: root.outline, path-scale: root.scale,
+        depth: root.depth, even-odd: root.even-odd, asynchronous: root.async-geometry,
+    };
+    property <Trim> palette <- Trim {
+        front: Paint { base-color: root.finish, unlit: true, slot: "front" },
+        back: Paint { base-color: #eed17d, unlit: true, slot: "back" },
+        side: Paint { base-color: #ff945a, unlit: true, slot: "side" },
+    };
+    out property <scenemodel3d> world <- Scene3D.prepare([Badge {
+        id: "badge", geometry: root.geometry, material-slots: root.palette,
+        x: 0, y: 0, z: 0, scale-x: 1, scale-y: 1, scale-z: 1,
+        pitch: 0, yaw: 0, roll: 0, color: #ffffff,
+    }]);
+    out property <scenemodel3d> mounted <- view.prepared-model();
+    out property <string> geometry-state <- Scene3D.geometry-status(root.world, "badge");
+    out property <string> geometry-error-text <- Scene3D.geometry-error(root.world, "badge");
+    out property <hit3d> opening <- Scene3D.ray-hit(
+        root.world, Point3D.new(0, 0, 4), Vector3D.new(0, 0, -1), 10);
+    out property <hit3d> front-hit <- Scene3D.ray-hit(
+        root.world, Point3D.new(0.49, 0, 4), Vector3D.new(0, 0, -1), 10);
+    out property <hit3d> back-hit <- Scene3D.ray-hit(
+        root.world, Point3D.new(0.49, 0, -4), Vector3D.new(0, 0, 1), 10);
+    out property <hit3d> inner-wall <- Scene3D.ray-hit(
+        root.world, Point3D.new(0, 0, 0.17), Vector3D.new(1, 0, 0), 10);
+
+    Text { x: 14px; y: 12px; text: "SVG profile"; color: #c4d1df; }
+    Text { x: 153px; y: 12px; text: "Extruded Model3D"; color: #c4d1df; }
+    Rectangle { x: 12px; y: 37px; width: 126px; height: 178px; background: #1f2f42; }
+    Path {
+        x: 21px; y: 89px; width: 108px; height: 74px;
+        visible <- root.geometry-state == "ready";
+        commands <- root.outline; fill-even-odd <- root.even-odd; fill <- root.finish;
+        viewbox-x: -58; viewbox-y: -37; viewbox-width: 116; viewbox-height: 74;
+    }
+    view := SceneView3D {
+        x: 150px; y: 37px; width: 318px; height: 178px;
+        camera: "main-eye"; scene-background: #1f2f42; scene-tone-map: none;
+        main-eye := Camera3D { position: Point3D.new(0, 0, 5); orthographic-height: 2.15; }
+        badge := Model3D {
+            geometry <- root.geometry;
+            material-slots <- root.palette;
+            orientation <- Quaternion3D.from-euler(Vector3D.new(0, root.rotate, 0));
+        }
+    }
+    fill-toggle := CheckBox {
+        x: 12px; y: 225px; width: 104px; height: 30px;
+        text: "Even–odd"; checked <-> root.even-odd;
+    }
+    rotation-toggle := Button {
+        x: 124px; y: 225px; width: 90px; height: 30px; text: "Flip";
+        clicked => { root.rotate = root.rotate == 0 ? -36 : 0; }
+    }
+    depth-toggle := Button {
+        x: 222px; y: 225px; width: 90px; height: 30px; text: "Depth";
+        clicked => { root.depth = root.depth == 0 ? 0.34 : 0; }
+    }
+    async-toggle := CheckBox {
+        x: 325px; y: 225px; width: 143px; height: 30px;
+        text <- "Async · " + root.geometry-state; checked <-> root.async-geometry;
+    }
+}

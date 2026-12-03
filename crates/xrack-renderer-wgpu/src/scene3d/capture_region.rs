@@ -20,9 +20,7 @@ impl CaptureRegion {
         let viewport = settings
             .viewport
             .filter(|viewport| *viewport != CaptureRect::FULL);
-        let clip = viewport
-            .unwrap_or(CaptureRect::FULL)
-            .intersect(settings.scissor.unwrap_or(CaptureRect::FULL));
+        let clip = settings.clip_rect();
         if clip == CaptureRect::FULL {
             return Self::Full;
         }

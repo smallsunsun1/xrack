@@ -1,8 +1,9 @@
 //! Materialize Canvas commands without constructing a DSL repeat scope per primitive.
 
 use super::canvas_path::{
-    CanvasRectangle, canvas_line_origin, canvas_line_path, canvas_path_for_drawing,
-    canvas_path_origin, canvas_rebased_path_for_drawing,
+    CanvasRectangle, ProjectedCanvasDash, ProjectedCanvasLine, canvas_line_origin,
+    canvas_line_path, canvas_path_for_drawing, canvas_path_origin, canvas_rebased_path_for_drawing,
+    canvas_straight_path,
 };
 use crate::{
     Brush, Color, ImageFit, ImageRendering, ItemKind, Length, Node, Point2D, Transform2D, Value,
@@ -892,7 +893,7 @@ pub struct CanvasCommandData {
     pub line_join: usize,
     pub miter_limit: f64,
     pub dashes: VecModel<i64>,
-    pub dash_lengths: Vec<f32>,
+    pub dash_lengths: Vec<f64>,
     pub dash_offset: Length,
     pub even_odd: bool,
     pub path: String,
@@ -1164,6 +1165,11 @@ impl CanvasCommandOutline {
     }
 }
 
+enum CanvasStrokeProjection {
+    Solid(String),
+    Dashed(Box<ProjectedCanvasDash>),
+}
+
 impl CanvasCommandData {
     fn render(mut self, width: f64, height: f64, no_antialias: bool) -> Node {
         if self.shape == 5 && self.natural_image_size {
@@ -1397,24 +1403,79 @@ impl CanvasCommandData {
         }
     }
 
-    fn bake_solid_path_with_unusable_transform(&mut self) -> bool {
-        if !matches!(self.shape, 0 | 1 | 3)
-            || self.stroke_width.0 > 0.0
-            || self.fill_paint.is_some()
-            || !matches!(self.fill, Brush::Solid(_))
-            || (self.shadow_color.0 & 0xff != 0 && self.shadow_blur.0 > 0.0)
-        {
-            return false;
-        }
+    fn has_usable_path_transform(&self) -> bool {
         let [a, b, c, d, _, _] = self.transform.coefficients();
         let unit = self.path_raster_unit();
         let [a, b, c, d] = [a, b, c, d].map(|value| f64::from((value / unit) as f32));
         let determinant = a * d - b * c;
-        if determinant.is_finite() && determinant.abs() >= 1e-6 {
+        let largest_axis = a.abs().max(b.abs()).max(c.abs()).max(d.abs());
+        // A common raster unit can make the determinant finite while one
+        // axis still loses the pen width at the precision of the other.
+        determinant.is_finite()
+            && determinant.abs() >= 1e-6 * (largest_axis * largest_axis).max(1.0)
+    }
+
+    fn project_line_with_unusable_transform(&mut self) -> Option<CanvasStrokeProjection> {
+        if !matches!(self.shape, 2 | 3 | 8)
+            || self.stroke_width.0 <= 0.0
+            || !self.stroke_width.0.is_finite()
+            || !can_project_path_paint(&self.stroke, self.stroke_paint.as_deref())
+            || (self.shadow_color.0 & 0xff != 0 && self.shadow_blur.0 > 0.0)
+            || self.has_usable_path_transform()
+        {
+            return None;
+        }
+        let points = match self.command_outline() {
+            Some(CanvasCommandOutline::Line(points)) => points,
+            _ => canvas_straight_path(&self.path)?,
+        };
+        let line = ProjectedCanvasLine::new(
+            points,
+            self.stroke_width.0,
+            self.line_cap,
+            self.transform,
+            self.path_in_canvas_space,
+        )?;
+        let dash = if self.dash_lengths.is_empty() {
+            self.dashes
+                .snapshot()
+                .into_iter()
+                .map(|length| length as f64)
+                .collect()
+        } else {
+            std::mem::take(&mut self.dash_lengths)
+        };
+        let projected = if dash
+            .iter()
+            .all(|length| length.is_finite() && *length >= 0.0)
+            && dash.iter().any(|&length| length > 0.0)
+        {
+            CanvasStrokeProjection::Dashed(Box::new(line.dashed(dash, self.dash_offset.0)))
+        } else {
+            CanvasStrokeProjection::Solid(line.solid_outline())
+        };
+        self.shape = 3;
+        self.even_odd = false;
+        self.transform = Transform2D::IDENTITY;
+        self.stroke_width = Length(0.0);
+        std::mem::swap(&mut self.fill, &mut self.stroke);
+        self.fill_paint = self.stroke_paint.take();
+        Some(projected)
+    }
+
+    fn project_fill_with_unusable_transform(&mut self) -> bool {
+        if !matches!(self.shape, 0 | 1 | 3)
+            || self.stroke_width.0 > 0.0
+            || !can_project_path_paint(&self.fill, self.fill_paint.as_deref())
+            || (self.shadow_color.0 & 0xff != 0 && self.shadow_blur.0 > 0.0)
+        {
             return false;
         }
-        // A single fill color has no brush coordinates or pen widths to
-        // preserve. Map the outline while the authored transform is usable.
+        if self.has_usable_path_transform() {
+            return false;
+        }
+        // Project the fill outline in f64. Keep the authored transform for
+        // any positioned paint, whose coordinate system belongs to the command.
         match self.command_outline() {
             Some(CanvasCommandOutline::Rectangle(bounds)) => {
                 self.path = bounds.transformed_path(
@@ -1633,11 +1694,11 @@ impl CanvasCommandData {
                 .dashes
                 .snapshot()
                 .into_iter()
-                .map(|value| (value as f64 * unit) as f32)
+                .map(|value| value as f64 * unit)
                 .collect();
         } else {
             for dash in &mut self.dash_lengths {
-                *dash = (f64::from(*dash) * unit) as f32;
+                *dash *= unit;
             }
         }
     }
@@ -1770,7 +1831,24 @@ impl CanvasCommandData {
         no_antialias: bool,
     ) -> Node {
         let image_rect = self.stabilize_image_space(width, height);
-        let paint_space = if self.bake_solid_path_with_unusable_transform() {
+        let authored_transform = self.transform;
+        let (projected, projected_dash) = match self.project_line_with_unusable_transform() {
+            Some(CanvasStrokeProjection::Solid(path)) => {
+                self.path = path;
+                (true, None)
+            }
+            Some(CanvasStrokeProjection::Dashed(dash)) => {
+                self.path.clear();
+                (true, Some(dash))
+            }
+            None => (self.project_fill_with_unusable_transform(), None),
+        };
+        let projected_positioned_paint = projected
+            && self
+                .fill_paint
+                .as_ref()
+                .is_some_and(|paint| matches!(paint.mode, 1..=7));
+        let paint_space = if projected {
             None
         } else if self.path_in_canvas_space && matches!(self.shape, 3 | 8) {
             if self.transform == Transform2D::IDENTITY {
@@ -1796,6 +1874,15 @@ impl CanvasCommandData {
             0.0
         };
         let mut item = self.primitive(width, height, no_antialias);
+        if let Some(dash) = projected_dash {
+            item.properties.insert("__canvas-effect", true.into());
+            item.properties
+                .insert("__canvas-projected-dash", Value::ProjectedCanvasDash(dash));
+        }
+        if projected_positioned_paint {
+            item.properties
+                .insert("__canvas-path-projected-paint", authored_transform.into());
+        }
         if let Some(rect) = image_rect {
             item.properties.insert("__canvas-effect", true.into());
             for (name, value) in [
@@ -2099,11 +2186,25 @@ impl CanvasCommandData {
             let dashes = if self.dash_lengths.is_empty() {
                 Value::IntList(self.dashes.snapshot())
             } else {
-                Value::CanvasDashPattern(std::mem::take(&mut self.dash_lengths).into_boxed_slice())
+                Value::CanvasDashPattern(
+                    std::mem::take(&mut self.dash_lengths)
+                        .into_iter()
+                        .map(|length| length as f32)
+                        .collect(),
+                )
             };
             node.properties.insert("stroke-dashes", dashes);
             node.properties
                 .insert("stroke-dash-offset", self.dash_offset.into());
+        }
+    }
+}
+
+fn can_project_path_paint(brush: &Brush, paint: Option<&CanvasPaintData>) -> bool {
+    match paint {
+        None => matches!(brush, Brush::Solid(_)),
+        Some(paint) => {
+            matches!(paint.mode, 1..=7) || paint.mode == 8 && matches!(paint.brush, Brush::Solid(_))
         }
     }
 }

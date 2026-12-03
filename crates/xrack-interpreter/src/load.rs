@@ -844,6 +844,14 @@ impl<'m> Loader<'m> {
                         ],
                     ));
                 }
+                "xr.scene_hit_touch" => {
+                    let owner = attribute(statement, "owner")?.to_owned();
+                    self.geometry_targets.insert(owner.clone());
+                    body.push(Statement::SceneHitTouch(
+                        owner,
+                        [expression(self, 0)?, expression(self, 1)?, expression(self, 2)?],
+                    ));
+                }
                 "xr.button_click" => {
                     let owner = attribute(statement, "owner")?;
                     self.focus_targets.insert(owner.into());
@@ -3255,6 +3263,8 @@ const PROPERTIES: &[&str] = &[
     "camera-pitch",
     "camera-distance",
     "camera-fit",
+    "section-normal",
+    "section-point",
     "camera-fit-margin",
     "light-yaw",
     "light-elevation",
@@ -3454,6 +3464,7 @@ const PROPERTIES: &[&str] = &[
     "scene-effects",
     "scene-captures",
     "scene-color-capture",
+    "input-capture",
     "scene-depth-capture",
     "scene-background",
     "texture-source",

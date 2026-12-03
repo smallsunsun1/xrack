@@ -26,6 +26,8 @@ test('keeps the activated frame interactive when a newer edit fails', { timeout:
             postMessage(message) {
                 messages.push(message);
                 events.emit(message.status, message);
+                if (message.sceneEdit) events.emit('sceneEdit', message.sceneEdit);
+                if (message.sceneInstanceError) events.emit('sceneInstanceError', message);
             },
         },
         onDidDispose: on('dispose'),
@@ -55,11 +57,24 @@ test('keeps the activated frame interactive when a newer edit fails', { timeout:
             switch (message.type) {
                 case 'load':
                     if (message.text === 'invalid') return { error: 'syntax error' };
-                    return { image: 'image', size: [120, 80], component: 'Probe', components: ['Probe'], inputs: [] };
+                    return { image: 'image', size: [120, 80], component: 'Probe', components: ['Probe'],
+                        inputs: [], scene_editing: true };
                 case 'activate':
                     return new Promise(resolve => events.emit('activating', resolve));
                 case 'click':
                     return { window_closed: true };
+                case 'select_scene_instance':
+                    assert.deepEqual(message.viewport_path, [0]);
+                    assert.equal(message.row, 2);
+                    assert.equal(message.mesh_node, -1);
+                    if (message.index === 8) return {};
+                    assert.equal(message.index, 1);
+                    return { scene_object: {
+                        id: 'mesh/body', tree_id: 'mesh', kind: 'Model3D',
+                        row: 2, viewport_path: [0], instance: true,
+                        instance_options: { count: 2, mesh_node: -1, index: 1 },
+                        instance_anchor: [31, 24],
+                    } };
                 default:
                     assert.fail(`Unexpected request: ${message.type}`);
             }
@@ -108,6 +123,19 @@ test('keeps the activated frame interactive when a newer edit fails', { timeout:
         const frame = messages.find(message => message.image);
         assert.equal(frame?.status, 'Live preview');
         await new Promise(resolve => setImmediate(resolve));
+        events.emit('incoming', { type: 'scene_edit_mode', enabled: true });
+        const edit = once(events, 'sceneEdit');
+        const address = { type: 'select_scene_instance', frame: frame.frame, viewport_path: [0], row: 2, mesh_node: -1 };
+        events.emit('incoming', { ...address, index: 1 });
+        const [{ selection }] = await edit;
+        assert.deepEqual(selection.point, { x: 31, y: 24, frame: frame.frame });
+        assert.equal(selection.treeKey, JSON.stringify([[0], 'mesh', 2]));
+        assert.equal(selection.instances.index, 1);
+        assert.equal(selection.fields, undefined);
+        const invalid = once(events, 'sceneInstanceError');
+        events.emit('incoming', { ...address, index: 8 });
+        assert.equal((await invalid)[0].sceneInstanceFrame, frame.frame);
+        events.emit('incoming', { type: 'scene_edit_mode', enabled: false });
         const closed = once(events, 'Preview window closed');
         events.emit('incoming', { type: 'click', frame: frame.frame, x: 12, y: 16 });
         assert.equal((await closed)[0].windowClosed, true);

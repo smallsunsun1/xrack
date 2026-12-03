@@ -87,6 +87,9 @@ impl<'a> RasterView<'a> {
     }
 
     pub fn point(self, world: [f32; 3], size: f32) -> Option<RasterShape> {
+        if self.camera.section_distance(world) < 0.0 {
+            return None;
+        }
         let clip = self.clip(world);
         let [x, y, z, w] = clip;
         if x.abs() > w || y.abs() > w || !(0.0..=w).contains(&z) {
@@ -101,13 +104,17 @@ impl<'a> RasterView<'a> {
     }
 
     pub fn line(self, [a, b]: [[f32; 3]; 2], width: f32) -> Option<RasterShape> {
+        let [section_a, section_b] = [a, b].map(|point| self.camera.section_distance(point));
         let a = self.clip(a);
         let b = self.clip(b);
         if !a.into_iter().chain(b).all(f64::is_finite) {
             return None;
         }
         let plane = |[x, y, z, w]: [f64; 4]| [w + x, w - x, w + y, w - y, z, w - z];
-        let [fa, fb] = [a, b].map(plane);
+        let [fa, fb] = [(a, section_a), (b, section_b)].map(|(clip, section)| {
+            let [a, b, c, d, e, f] = plane(clip);
+            [a, b, c, d, e, f, section]
+        });
         // The shader rejects a shared outside clip plane before widening.
         if fa.into_iter().zip(fb).any(|(a, b)| a < 0.0 && b < 0.0) {
             return None;
@@ -115,7 +122,7 @@ impl<'a> RasterView<'a> {
         // Lateral clipping clips the expanded quad, so retain the projected
         // centerline there. Trim only the near/far planes before dividing by W.
         let [mut start, mut end] = [0.0_f64, 1.0];
-        for i in 4..6 {
+        for i in 4..fa.len() {
             if fa[i] < 0.0 {
                 start = start.max(fa[i] / (fa[i] - fb[i]));
             } else if fb[i] < 0.0 {

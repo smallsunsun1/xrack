@@ -46,7 +46,7 @@ use crate::{
     },
     scene3d::mesh::nodes::{MeshNodeCatalog, prepare_imported_node_overrides},
     scene3d::mesh::skin::{JointPalette, SceneSkinJoint, joint_rows, prepare_scene_skin_joints},
-    scene3d::mesh::text::{GeometryStatus, PreparedText},
+    scene3d::mesh::geometry::{GeometryStatus, PreparedGeometry},
     scene3d::pick::BoundsSegment,
     scene3d::random_instances::{InstancePlacement, SceneRandomInstances},
     scene3d::visibility::{Frustum, INDEX_THRESHOLD, SceneVisibility, VisibilityIndex},
@@ -229,7 +229,7 @@ pub(crate) fn euler_rotation(angles: [f32; 3]) -> Rotation3<f32> {
 pub enum SceneGeometryInput<'a> {
     Parametric(SceneParametricGeometry<'a>),
     Authored(Option<Mesh3D>),
-    Text(PreparedText),
+    Outline(PreparedGeometry),
     Disabled,
 }
 
@@ -237,7 +237,7 @@ pub enum SceneGeometryInput<'a> {
 #[derive(Clone, Debug, PartialEq)]
 pub enum SpatialGeometry {
     Mesh(Option<Mesh3D>),
-    Text(PreparedText),
+    Outline(PreparedGeometry),
     Disabled,
 }
 
@@ -245,7 +245,7 @@ impl SceneGeometryInput<'_> {
     pub fn into_spatial(self) -> Option<SpatialGeometry> {
         Some(match self {
             Self::Authored(mesh) => SpatialGeometry::Mesh(mesh),
-            Self::Text(text) => SpatialGeometry::Text(text),
+            Self::Outline(outline) => SpatialGeometry::Outline(outline),
             Self::Disabled => SpatialGeometry::Disabled,
             Self::Parametric(geometry) if geometry.is_disabled_axis_grid() => SpatialGeometry::Disabled,
             Self::Parametric(geometry) if geometry.shape.is_empty() => return None,
@@ -258,7 +258,7 @@ impl SpatialGeometry {
     pub(super) fn input(&self) -> SceneGeometryInput<'static> {
         match self {
             Self::Mesh(mesh) => SceneGeometryInput::Authored(mesh.clone()),
-            Self::Text(text) => SceneGeometryInput::Text(text.clone()),
+            Self::Outline(outline) => SceneGeometryInput::Outline(outline.clone()),
             Self::Disabled => SceneGeometryInput::Disabled,
         }
     }
@@ -612,15 +612,15 @@ impl SceneNodeDefinition<'_> {
                     let mesh = mesh?;
                     renderables.then_some(MeshAsset::Static(mesh))
                 }
-                Some(SceneGeometryInput::Text(text)) => {
-                    geometry_status = text.status;
-                    text.mesh.filter(|_| renderables).map(MeshAsset::Static)
+                Some(SceneGeometryInput::Outline(outline)) => {
+                    geometry_status = outline.status;
+                    outline.mesh.filter(|_| renderables).map(MeshAsset::Static)
                 }
-                Some(SceneGeometryInput::Parametric(geometry)) if geometry.shape == "text" => {
+                Some(SceneGeometryInput::Parametric(geometry)) if geometry.is_outline() => {
                     if renderables {
-                        let text = geometry.prepare_text_sync();
-                        geometry_status = text.status;
-                        text.mesh.map(MeshAsset::Static)
+                        let outline = geometry.prepare_geometry(None);
+                        geometry_status = outline.status;
+                        outline.mesh.map(MeshAsset::Static)
                     } else {
                         None
                     }
@@ -988,7 +988,18 @@ impl SceneNode {
         };
         let parts: Vec<_> = template
             .into_iter()
-            .filter_map(|object| object.relative_to(root))
+            .filter_map(|object| {
+                let part = object.relative_to(root)?;
+                let identity = if part.mesh.uses_base_items() {
+                    let nested = part
+                        .imported_placement()
+                        .is_some_and(|(_, instance)| instance.is_some());
+                    table.texture_instance_source(nested).map(Arc::new)
+                } else {
+                    None
+                };
+                Some((part, identity))
+            })
             .collect();
         if parts.is_empty() {
             return;
@@ -999,11 +1010,13 @@ impl SceneNode {
             sample.transform = root.child(sample.transform)?;
             Some((index as u32, sample))
         });
-        let place = |part: &SceneObject, (index, sample): (u32, InstancePlacement)| {
+        let place = |(part, identity): &(SceneObject, Option<_>),
+                     (index, sample): (u32, InstancePlacement)| {
             let mut object = part.clone().with_parent_transform(sample.transform)?;
             let (node, inner) = part.imported_placement().unwrap_or((NO_MESH_NODE, None));
             let ordinal = inner.map_or(index, |inner| index * MAX_NODES as u32 + inner);
             object.imported_placement = Some((node, Some(ordinal)));
+            object.texture_instances.clone_from(identity);
             object.instance_order = Some(InstanceOrder {
                 group: [row, NO_MESH_NODE],
                 ordinal: index,
@@ -3999,7 +4012,7 @@ impl SceneModel {
             })
     }
 
-    fn node_key(&self, row: u32) -> Option<(crate::RowKey, &str)> {
+    pub(super) fn node_key(&self, row: u32) -> Option<(crate::RowKey, &Arc<str>)> {
         if let Some(composition) = self.composition() {
             return composition.node_key(row);
         }

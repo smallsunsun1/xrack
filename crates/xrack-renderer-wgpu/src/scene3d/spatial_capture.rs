@@ -247,10 +247,9 @@ impl PanelDraws {
             .collect();
         panels
             .sort_by(|(_, a), (_, b)| camera.view_depth(b[0]).total_cmp(&camera.view_depth(a[0])));
-        let rows = camera.clip_rows();
         let groups: Vec<_> = panels
             .into_iter()
-            .map(|(panel, plane)| gpu.bind(ctx.device, panel, plane, rows))
+            .map(|(panel, plane)| gpu.bind(ctx.device, panel, plane, camera))
             .collect();
         let mut pass = crate::viewport_gpu_timing::render_pass(
             ctx.encoder,
@@ -416,11 +415,16 @@ impl PanelGpu {
         device: &wgpu::Device,
         panel: &Panel,
         [origin, x, y]: [[f32; 3]; 3],
-        rows: [[f32; 4]; 4],
+        camera: SceneCamera,
     ) -> wgpu::BindGroup {
+        let rows = camera.clip_rows();
         let [width, height] = panel.stamp.extent;
-        let mut bytes = Vec::with_capacity(48);
-        for (axis, extent, point) in [(x, width, false), (y, height, false), (origin, 1.0, true)] {
+        let mut bytes = Vec::with_capacity(64);
+        let mut section = [0.0; 4];
+        let [sx, sy, sz, offset] = camera.section();
+        for (index, (axis, extent, point)) in
+            [(x, width, false), (y, height, false), (origin, 1.0, true)].into_iter().enumerate()
+        {
             append_floats(
                 &mut bytes,
                 rows.map(|row| {
@@ -428,7 +432,10 @@ impl PanelGpu {
                     value + if point { row[3] } else { 0.0 }
                 }),
             );
+            section[index] = (sx * axis[0] + sy * axis[1] + sz * axis[2]) * extent
+                + if point { offset } else { 0.0 };
         }
+        append_floats(&mut bytes, section);
         let uniforms = buffer(
             device,
             "XRack spatial 2D capture projection",

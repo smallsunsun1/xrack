@@ -2,7 +2,7 @@
 
 /// Compatibility level expected by the Rust code emitted by xrackc.
 #[doc(hidden)]
-pub const CODEGEN_ABI_VERSION: u32 = 94;
+pub const CODEGEN_ABI_VERSION: u32 = 95;
 
 #[doc(hidden)]
 pub use xrack_syntax::builtins::{CAPTURE_TEXTURE_PREFIX, NATIVE_TEXTURE_PREFIX, SHADER_EFFECT_TEXTURE_LIMIT};
@@ -31,7 +31,10 @@ pub use scene::canvas::{
     append_canvas_commands, canvas_export, canvas_image_data, canvas_image_url, canvas_put_image_region, canvas_read_pixels, canvas_read_viewport_pixels, canvas_source_directory, canvas_text_outline, canvas_text_outline_with_small_caps, canvas_text_outline_styled, canvas_text_width, canvas_text_width_with_small_caps, canvas_text_width_styled, canvas_viewport_size,
 };
 #[doc(hidden)]
-pub use scene::canvas_path::{canvas_path_segments, canvas_transform_path_continuation};
+pub use scene::canvas_path::{
+    ProjectedCanvasDash, canvas_clip_intersection, canvas_clip_line, canvas_path_segments,
+    canvas_transform_path_continuation,
+};
 pub use scene::canvas_path::{canvas_arc, canvas_path_contains, canvas_path_last_point, canvas_tangent_arc, canvas_transform_path};
 #[doc(hidden)]
 pub mod scene3d;
@@ -185,7 +188,8 @@ pub use font_picker::Font;
 pub use font_picker::{FontPopupState, is_font_family_choice, set_font_family_choices};
 #[doc(hidden)]
 pub use geometry::{
-    CustomItemUpdater, GeometryHandle, GeometryMetric, GeometryTarget, SceneTouchRequest,
+    CustomItemUpdater, GeometryHandle, GeometryMetric, GeometryTarget, SceneTouchKind,
+    SceneTouchRequest,
 };
 pub use hover::{CursorShape, HoverHandle};
 pub use image_animation::{ImageAnimation, ImageAnimationFrame};
@@ -1873,6 +1877,8 @@ pub enum Value {
     CanvasPaint(Box<CanvasPaintData>),
     #[doc(hidden)]
     CanvasDashPattern(Box<[f32]>),
+    #[doc(hidden)]
+    ProjectedCanvasDash(Box<ProjectedCanvasDash>),
     Image(Image),
     ImageAsset(ImageAsset),
     LogLevel(LogLevel),
@@ -3055,6 +3061,8 @@ impl Node {
                 | "camera-pitch"
                 | "camera-distance"
                 | "camera-fit"
+                | "section-normal"
+                | "section-point"
                 | "camera-fit-margin"
                 | "selected-object"
                 | "environment"
@@ -3203,7 +3211,8 @@ impl Node {
                 | "scene-effect-animate"
                 | "scene-effects"
                 | "scene-color-capture"
-                | "scene-depth-capture",
+                | "scene-depth-capture"
+                | "input-capture",
             ) => 64,
             (
                 _,

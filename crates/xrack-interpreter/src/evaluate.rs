@@ -112,7 +112,7 @@ fn read_canvas_command(row: &RecordValue) -> Option<xrack_runtime::CanvasCommand
     let Value::RecordList(dash_lengths) = row.field("dash-lengths")? else { return None };
     inputs.track(dash_lengths.model());
     let dash_lengths = dash_lengths.model().snapshot().iter().map(|dash| match dash.field("length")? {
-        Value::Length(length) => Some(length.0 as f32),
+        Value::Length(length) => Some(length.0),
         _ => None,
     }).collect::<Option<Vec<_>>>()?;
     Some(xrack_runtime::CanvasCommandData {
@@ -2566,6 +2566,18 @@ impl Instance {
                     };
                     self.geometry_value(target, |handle| {
                         handle.request_scene_touch(source, position, id, pressed)
+                    })?;
+                }
+                Statement::SceneHitTouch(target, operands) => {
+                    let values: [Value; 3] = self
+                        .arguments(operands, args)?
+                        .try_into()
+                        .map_err(|_| evaluation("invalid hit touchpoint arity"))?;
+                    let [Value::Hit3D(hit), Value::Int(id), Value::Bool(pressed)] = values else {
+                        return Err(evaluation("invalid hit touchpoint operands"));
+                    };
+                    self.geometry_value(target, |handle| {
+                        handle.request_scene_hit_touch(hit, id, pressed)
                     })?;
                 }
                 Statement::Focus(target, command, operands) => {

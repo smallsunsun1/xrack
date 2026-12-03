@@ -458,7 +458,7 @@ bool isIdentity2D(llvm::ArrayRef<double> values) {
   return values == llvm::ArrayRef<double>(identity2D);
 }
 
-// Evaluate the same separate multiply/add steps as the Rust matrix operations.
+// Linear matrix products use the same separate operations as Rust.
 double geometryDot(double a, double b, double c, double d,
                    std::optional<double> bias = std::nullopt) {
   constexpr auto rounding = llvm::APFloat::rmNearestTiesToEven;
@@ -471,6 +471,40 @@ double geometryDot(double a, double b, double c, double d,
   return first.convertToDouble();
 }
 
+// Match xrack_runtime's affine_coordinate, including the low bits recovered
+// when the product and translation are large and have opposite signs.
+double geometryAffine(double a, double x, double b, double y, double offset) {
+  using llvm::APFloat;
+  constexpr auto rounding = APFloat::rmNearestTiesToEven;
+  auto fused = [&](double coefficient, double point, const APFloat &origin) {
+    APFloat result(coefficient);
+    result.fusedMultiplyAdd(APFloat(point), origin, rounding);
+    return result;
+  };
+  APFloat origin(offset);
+  if (b == 0.0 && std::isfinite(y))
+    return fused(a, x, origin).convertToDouble();
+  if (a == 0.0 && std::isfinite(x))
+    return fused(b, y, origin).convertToDouble();
+
+  APFloat product(b);
+  product.multiply(APFloat(y), rounding);
+  APFloat sum(product);
+  sum.add(origin, rounding);
+  if (!sum.isFinite())
+    return geometryDot(a, x, b, y, offset);
+  bool productLarger = std::abs(product.convertToDouble()) >= std::abs(offset);
+  APFloat sumError = productLarger ? product : origin;
+  sumError.subtract(sum, rounding);
+  sumError.add(productLarger ? origin : product, rounding);
+  product.changeSign();
+  APFloat error = fused(b, y, product);
+  error.add(sumError, rounding);
+  APFloat result = fused(a, x, sum);
+  result.add(error, rounding);
+  return result.convertToDouble();
+}
+
 GeometryNumbers compose2D(const GeometryNumbers &a, const GeometryNumbers &b) {
   if (isIdentity2D(a))
     return b;
@@ -480,8 +514,8 @@ GeometryNumbers compose2D(const GeometryNumbers &a, const GeometryNumbers &b) {
           geometryDot(b[1], a[0], b[3], a[1]),
           geometryDot(b[0], a[2], b[2], a[3]),
           geometryDot(b[1], a[2], b[3], a[3]),
-          geometryDot(b[0], a[4], b[2], a[5], b[4]),
-          geometryDot(b[1], a[4], b[3], a[5], b[5])};
+          geometryAffine(b[0], a[4], b[2], a[5], b[4]),
+          geometryAffine(b[1], a[4], b[3], a[5], b[5])};
 }
 
 LogicalResult replaceGeometryLiteral(PatternRewriter &rewriter, Operation *op,
@@ -930,11 +964,10 @@ struct FoldGeometryFunction : OpRewritePattern<GeometryFunctionOp> {
     } else if (operation == "map-point" || operation == "map-vector") {
       auto [x, y] = std::pair{(*b)[0], (*b)[1]};
       auto &m = *a;
-      auto bias = [&](size_t axis) -> std::optional<double> {
-        return operation == "map-point" ? std::optional(m[axis + 4]) : std::nullopt;
-      };
-      result = {geometryDot(m[0], x, m[2], y, bias(0)),
-                geometryDot(m[1], x, m[3], y, bias(1))};
+      double tx = operation == "map-point" ? m[4] : 0.0;
+      double ty = operation == "map-point" ? m[5] : 0.0;
+      result = {geometryAffine(m[0], x, m[2], y, tx),
+                geometryAffine(m[1], x, m[3], y, ty)};
     } else {
       return failure();
     }

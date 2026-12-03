@@ -888,8 +888,9 @@ impl Shadows {
                 array_layer_count: Some(1),
                 ..Default::default()
             });
-            let mut bytes = Vec::with_capacity(64);
+            let mut bytes = Vec::with_capacity(80);
             append_floats(&mut bytes, shadow.rows.into_iter().flatten());
+            append_floats(&mut bytes, [0.0; 4]);
             let camera = buffer(
                 ctx.device,
                 "XRack 3D light camera",
@@ -944,6 +945,7 @@ impl Shadows {
                             deformation,
                             object.is_reflected(),
                             DepthPass::Auxiliary {
+                                section: false,
                                 renderables: xrack_runtime::scene_effect::CaptureRenderables::All,
                                 reverse_winding: false,
                                 reverse_depth: false,

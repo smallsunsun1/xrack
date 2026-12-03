@@ -1,9 +1,7 @@
-use super::{
-    canvas_clip_intersection, canvas_point_near_chord, map_canvas_point, split_canvas_curve,
-};
+use super::{canvas_point_near_chord, map_canvas_point, split_canvas_curve};
 use resvg::tiny_skia::{Path, PathBuilder};
 use svgtypes::SimplePathSegment;
-use xrack_runtime::Transform2D;
+use xrack_runtime::{Transform2D, canvas_clip_line};
 
 type Point = [f64; 2];
 
@@ -158,7 +156,7 @@ impl StrokeClipper {
         {
             return Err("Canvas stroke coordinates must be finite in drawing space".to_owned());
         }
-        if let Some([a, b]) = clip_segment(device, self.bounds)? {
+        if let Some([a, b]) = canvas_clip_line(device, self.bounds)? {
             let a = map_canvas_point(self.inverse, a);
             let b = map_canvas_point(self.inverse, b);
             if self.pending.last() != Some(&a) || self.period > 0.0 {
@@ -250,33 +248,6 @@ fn outside_bounds(points: &[Point], bounds: [f64; 4]) -> bool {
         points.iter().all(|p| p[axis] < bounds[axis])
             || points.iter().all(|p| p[axis] > bounds[axis + 2])
     })
-}
-
-fn clip_segment(
-    [mut a, mut b]: [Point; 2],
-    bounds: [f64; 4],
-) -> Result<Option<[Point; 2]>, String> {
-    for (axis, boundary, minimum) in [
-        (0, bounds[0], true),
-        (0, bounds[2], false),
-        (1, bounds[1], true),
-        (1, bounds[3], false),
-    ] {
-        let inside = |p: Point| {
-            if minimum {
-                p[axis] >= boundary
-            } else {
-                p[axis] <= boundary
-            }
-        };
-        match (inside(a), inside(b)) {
-            (false, false) => return Ok(None),
-            (true, false) => b = canvas_clip_intersection(a, b, axis, boundary)?,
-            (false, true) => a = canvas_clip_intersection(a, b, axis, boundary)?,
-            (true, true) => {}
-        }
-    }
-    Ok((a != b).then_some([a, b]))
 }
 
 fn distance(a: Point, b: Point) -> f64 {

@@ -102,9 +102,11 @@ impl CanvasPattern {
         }
         let [a, b, c, d] = inverse;
         Some(DevicePattern {
-            rows: [[a, b], [c, d]],
-            translation: [x, y],
-            origin: self.origin.map(|coordinate| coordinate / self.unit),
+            coordinates: PatternCoordinates::Local {
+                rows: [[a, b], [c, d]],
+                translation: [x, y],
+                origin: self.origin.map(|coordinate| coordinate / self.unit),
+            },
             repeat: self.repeat,
             nearest: self.nearest,
         })
@@ -112,31 +114,189 @@ impl CanvasPattern {
 }
 
 pub(crate) struct DevicePattern {
-    rows: [[f64; 2]; 2],
-    translation: [f64; 2],
-    origin: [f64; 2],
+    coordinates: PatternCoordinates,
     repeat: [bool; 2],
     nearest: bool,
 }
 
+enum PatternCoordinates {
+    Local {
+        rows: [[f64; 2]; 2],
+        translation: [f64; 2],
+        origin: [f64; 2],
+    },
+    Projected(DevicePaintCoordinates),
+}
+
 impl DevicePattern {
-    fn source_at(&self, [x, y]: [f64; 2], size: [u32; 2]) -> [f64; 2] {
-        let x = x - self.translation[0];
-        let y = y - self.translation[1];
-        [0, 1].map(|axis| {
-            let [a, b] = self.rows[axis];
-            let origin = self.origin[axis];
-            if self.repeat[axis] {
-                let period = f64::from(size[axis]);
-                // Keep the fractional repeat phase when the linear terms
-                // span many periods, before adding the authored offset.
-                ((a * x).rem_euclid(period) + (b * y).rem_euclid(period)
-                    - origin.rem_euclid(period))
-                .rem_euclid(period)
-            } else {
-                a.mul_add(x, b.mul_add(y, -origin))
+    pub(crate) fn projected(
+        coordinates: DevicePaintCoordinates,
+        repeat: [bool; 2],
+        nearest: bool,
+    ) -> Self {
+        Self {
+            coordinates: PatternCoordinates::Projected(coordinates),
+            repeat,
+            nearest,
+        }
+    }
+
+    fn source_at(&self, [x, y]: [f64; 2], size: [u32; 2]) -> Option<[f64; 2]> {
+        match &self.coordinates {
+            PatternCoordinates::Local {
+                rows,
+                translation,
+                origin,
+            } => {
+                let x = x - translation[0];
+                let y = y - translation[1];
+                Some([0, 1].map(|axis| {
+                    let [a, b] = rows[axis];
+                    let origin = origin[axis];
+                    if self.repeat[axis] {
+                        let period = f64::from(size[axis]);
+                        // Reduce the linear terms before adding the tile offset.
+                        ((a * x).rem_euclid(period) + (b * y).rem_euclid(period)
+                            - origin.rem_euclid(period))
+                        .rem_euclid(period)
+                    } else {
+                        a.mul_add(x, b.mul_add(y, -origin))
+                    }
+                }))
             }
+            PatternCoordinates::Projected(map) => map.pattern_sample([x, y], size, self.repeat),
+        }
+    }
+}
+
+/// Coordinates for a brush whose path is already in canvas space. Keep the
+/// draw transform and the authored paint origin in f64 through sampling.
+pub(crate) struct DevicePaintCoordinates {
+    target_to_canvas: xrack_runtime::Transform2D,
+    inverse_linear: xrack_runtime::Transform2D,
+    projected_anchor: [f64; 2],
+    translation: [f64; 2],
+    anchor: [f64; 2],
+}
+
+impl DevicePaintCoordinates {
+    pub(crate) fn new(
+        authored: xrack_runtime::Transform2D,
+        target: [f64; 6],
+        bounds: Rect,
+        anchor: [f64; 2],
+    ) -> Option<Self> {
+        use xrack_runtime::{Length, Point2D, Transform2D};
+
+        let target_to_canvas =
+            Transform2D::from_coefficients(target)
+                .inverse()?
+                .then(Transform2D::translation(
+                    Length(-f64::from(bounds.x)),
+                    Length(-f64::from(bounds.y)),
+                ));
+        let [a, b, c, d, tx, ty] = authored.coefficients();
+        // Scale each row before inversion so a product such as 1e200 * 1e200
+        // does not overflow even when the inverse coefficients are finite.
+        let [sx, sy] = [a.abs().max(c.abs()), b.abs().max(d.abs())];
+        if sx == 0.0 || sy == 0.0 {
+            return None;
+        }
+        let normalized = Transform2D::from_coefficients([a / sx, b / sy, c / sx, d / sy, 0.0, 0.0]);
+        let inverse_linear = Transform2D::scale(sx.recip(), sy.recip()).then(normalized.inverse()?);
+        if !inverse_linear
+            .coefficients()
+            .into_iter()
+            .all(f64::is_finite)
+        {
+            return None;
+        }
+        let projected = authored.map_point(Point2D::new(Length(anchor[0]), Length(anchor[1])));
+        Some(Self {
+            target_to_canvas,
+            inverse_linear,
+            projected_anchor: [projected.x.0, projected.y.0],
+            translation: [tx, ty],
+            anchor,
         })
+    }
+
+    pub(crate) fn relative_point(&self, target: [f64; 2]) -> [f64; 2] {
+        self.relative_canvas(self.canvas_point(target))
+    }
+
+    fn canvas_point(&self, [x, y]: [f64; 2]) -> [f64; 2] {
+        let point = self.target_to_canvas.map_point(xrack_runtime::Point2D::new(
+            xrack_runtime::Length(x),
+            xrack_runtime::Length(y),
+        ));
+        [point.x.0, point.y.0]
+    }
+
+    fn relative_canvas(&self, point: [f64; 2]) -> [f64; 2] {
+        let use_anchor = self.projected_anchor.into_iter().all(f64::is_finite);
+        let projected = if use_anchor {
+            self.projected_anchor
+        } else {
+            self.translation
+        };
+        let point = self.inverse_linear.map_point(xrack_runtime::Point2D::new(
+            xrack_runtime::Length(point[0] - projected[0]),
+            xrack_runtime::Length(point[1] - projected[1]),
+        ));
+        let [x, y] = [point.x.0, point.y.0];
+        if use_anchor {
+            [x, y]
+        } else {
+            [x - self.anchor[0], y - self.anchor[1]]
+        }
+    }
+
+    fn pattern_sample(
+        &self,
+        target: [f64; 2],
+        size: [u32; 2],
+        repeat: [bool; 2],
+    ) -> Option<[f64; 2]> {
+        let canvas = self.canvas_point(target);
+        let mut relative = self.relative_canvas(canvas);
+        let [a, b, c, d, _, _] = self.inverse_linear.coefficients();
+        for (axis, row) in [[a, c], [b, d]].into_iter().enumerate() {
+            let period = f64::from(size[axis]);
+            let coordinate = relative[axis];
+            relative[axis] = if repeat[axis] {
+                let phase = if coordinate.is_finite() && coordinate.abs() < period {
+                    coordinate
+                } else {
+                    // Reduce the products separately when a visible sample
+                    // is many periods from the authored tile origin.
+                    let phase = |coefficient: f64, value: f64| {
+                        let product = coefficient * value;
+                        product % period + coefficient.mul_add(value, -product) % period
+                    };
+                    phase(row[0], canvas[0]) + phase(row[1], canvas[1])
+                        - (phase(row[0], self.translation[0])
+                            + phase(row[1], self.translation[1])
+                            + self.anchor[axis] % period)
+                };
+                // Euclidean remainder can round a tiny negative phase to a
+                // whole period. Keep its sample on the preceding texel.
+                let wrapped = phase.rem_euclid(period);
+                if wrapped == period {
+                    period.next_down()
+                } else {
+                    wrapped
+                }
+            } else if (0.0..period).contains(&coordinate) {
+                coordinate
+            } else {
+                return None;
+            };
+            if !relative[axis].is_finite() {
+                return None;
+            }
+        }
+        Some(relative)
     }
 }
 
@@ -1671,7 +1831,9 @@ impl Images {
                     .mul_add(axis.count / f64::from(size[index]), axis.first)
             })
         };
-        let Some(sampled) = sample_canvas_pattern(&pixels, size, repeat, nearest, map) else {
+        let Some(sampled) =
+            sample_canvas_pattern(&pixels, size, repeat, nearest, |point| Some(map(point)))
+        else {
             return Err("cannot allocate Canvas pattern window".into());
         };
         let sampled = sampled
@@ -1711,42 +1873,16 @@ impl Images {
         bounds: Rect,
         limit: u32,
     ) -> Result<Option<(Paint, ImageId)>, String> {
-        let [left, top] = [bounds.x.floor(), bounds.y.floor()];
-        let width = ((bounds.x + bounds.width).ceil() - left) as u32;
-        let height = ((bounds.y + bounds.height).ceil() - top) as u32;
-        let size = [width, height];
-        if size.contains(&0) {
+        let Some(raster) = DevicePaintRaster::new(bounds, limit)? else {
             return Ok(None);
-        }
-        if width.max(height) > limit
-            || u64::from(width) * u64::from(height) > crate::MAX_RENDER_PIXELS
-        {
-            return Err("Canvas pattern exceeds the device raster budget".into());
-        }
-        let source_size = pixels.size();
-        let map = |[x, y]: [u32; 2]| {
-            pattern.source_at(
-                [
-                    f64::from(left) + f64::from(x) + 0.5,
-                    f64::from(top) + f64::from(y) + 0.5,
-                ],
-                source_size,
-            )
         };
-        let rgba = sample_canvas_pattern(pixels, size, pattern.repeat, pattern.nearest, map)
+        let source_size = pixels.size();
+        let rgba =
+            sample_canvas_pattern(pixels, raster.size, pattern.repeat, pattern.nearest, |at| {
+                pattern.source_at(raster.pixel_center(at), source_size)
+            })
             .ok_or("cannot allocate Canvas device pattern")?;
-        // The proxy already contains the chosen samples, regardless of
-        // which filter was used to read the original source.
-        let mut flags = ImageFlags::NEAREST;
-        flags.set(ImageFlags::PREMULTIPLIED, !pattern.nearest);
-        let texture = canvas
-            .create_image(
-                imgref::Img::new(rgba.as_slice(), width as usize, height as usize),
-                flags,
-            )
-            .map_err(|error| error.to_string())?;
-        let paint = Paint::image(texture, left, top, width as f32, height as f32, 0.0, 1.0);
-        Ok(Some((paint, texture)))
+        raster.upload(canvas, &rgba, !pattern.nearest).map(Some)
     }
 
     pub(crate) fn canvas_pattern(
@@ -1939,12 +2075,66 @@ fn exact_repeating_tile(
         .pixel_image()
 }
 
+pub(crate) struct DevicePaintRaster {
+    origin: [f32; 2],
+    pub(crate) size: [u32; 2],
+}
+
+impl DevicePaintRaster {
+    pub(crate) fn new(bounds: Rect, texture_limit: u32) -> Result<Option<Self>, String> {
+        let origin = [bounds.x.floor(), bounds.y.floor()];
+        let size = [
+            ((bounds.x + bounds.width).ceil() - origin[0]) as u32,
+            ((bounds.y + bounds.height).ceil() - origin[1]) as u32,
+        ];
+        if size.contains(&0) {
+            return Ok(None);
+        }
+        if size[0].max(size[1]) > texture_limit
+            || u64::from(size[0]) * u64::from(size[1]) > crate::MAX_RENDER_PIXELS
+        {
+            return Err("Canvas paint exceeds the device raster budget".into());
+        }
+        Ok(Some(Self { origin, size }))
+    }
+
+    pub(crate) fn pixel_center(&self, [x, y]: [u32; 2]) -> [f64; 2] {
+        [
+            f64::from(self.origin[0]) + f64::from(x) + 0.5,
+            f64::from(self.origin[1]) + f64::from(y) + 0.5,
+        ]
+    }
+
+    pub(crate) fn upload(
+        &self,
+        canvas: &mut Canvas<WGPURenderer>,
+        pixels: &[RGBA8],
+        premultiplied: bool,
+    ) -> Result<(Paint, ImageId), String> {
+        // Every pixel already has its final brush sample.
+        let mut flags = ImageFlags::NEAREST;
+        flags.set(ImageFlags::PREMULTIPLIED, premultiplied);
+        let [width, height] = self.size;
+        let image = canvas
+            .create_image(
+                imgref::Img::new(pixels, width as usize, height as usize),
+                flags,
+            )
+            .map_err(|error| error.to_string())?;
+        let [left, top] = self.origin;
+        Ok((
+            Paint::image(image, left, top, width as f32, height as f32, 0.0, 1.0),
+            image,
+        ))
+    }
+}
+
 fn sample_canvas_pattern(
     pixels: &xrack_runtime::scene3d::MeshImage,
     size: [u32; 2],
     repeat: [bool; 2],
     nearest: bool,
-    map: impl Fn([u32; 2]) -> [f64; 2],
+    map: impl Fn([u32; 2]) -> Option<[f64; 2]>,
 ) -> Option<Vec<RGBA8>> {
     let [width, height] = pixels.size();
     let rgba = pixels.rgba().as_rgba();
@@ -1967,7 +2157,10 @@ fn sample_canvas_pattern(
         .ok()?;
     for y in 0..size[1] {
         for x in 0..size[0] {
-            let [x, y] = map([x, y]);
+            let Some([x, y]) = map([x, y]) else {
+                output.push(RGBA8::new(0, 0, 0, 0));
+                continue;
+            };
             if nearest {
                 output.push(sample(x.floor(), y.floor()));
             } else {

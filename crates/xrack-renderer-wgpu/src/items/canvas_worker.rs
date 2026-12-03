@@ -5,7 +5,7 @@ use std::sync::mpsc;
 use xrack_layout::{Interaction, Rect, Size};
 use xrack_runtime::{
     Brush, CanvasPaintData, Color, Image, ImageAsset, ImageFit, ImageRendering, ItemKind,
-    LayoutDirection, Length, Node, TextureData2D, Transform2D, Value,
+    LayoutDirection, Length, Node, ProjectedCanvasDash, TextureData2D, Transform2D, Value,
 };
 
 macro_rules! paint_properties {
@@ -39,7 +39,7 @@ paint_properties! {
     IntList(Vec<i64>), StringList(Vec<String>), Color(Color), Brush(Brush),
     Image(Image), ImageFit(ImageFit), ImageRendering(ImageRendering),
     TextureData2D(TextureData2D), Transform2D(Transform2D), CanvasPaint(Box<CanvasPaintData>),
-    CanvasDashPattern(Box<[f32]>),
+    CanvasDashPattern(Box<[f32]>), ProjectedCanvasDash(Box<ProjectedCanvasDash>),
 }
 
 pub(super) struct PaintNode {

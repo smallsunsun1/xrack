@@ -529,9 +529,13 @@ impl Builder<'_> {
                     self.emit("tree_command", command.span, &operands, &[], &attrs)?;
                 }
                 ir::Statement::SceneTouch(command) => {
-                    let operands = self.operands(&command.args)?;
+                    let name = match command.input {
+                        ir::SceneTouchInput::Named(_) => "scene_touch",
+                        ir::SceneTouchInput::Hit(_) => "scene_hit_touch",
+                    };
+                    let operands = self.operands(command.input.operands())?;
                     let attrs = self.strings(&[("owner", &command.owner)]);
-                    self.emit("scene_touch", command.span, &operands, &[], &attrs)?;
+                    self.emit(name, command.span, &operands, &[], &attrs)?;
                 }
                 ir::Statement::ScrollCommand(command) => {
                     let operands = self.operands(&command.args)?;

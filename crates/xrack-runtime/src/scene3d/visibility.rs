@@ -10,7 +10,7 @@ use std::{ops::Range, sync::OnceLock};
 
 pub(crate) const INDEX_THRESHOLD: usize = 32;
 const LEAF_SIZE: usize = 8;
-const ALL_PLANES: u8 = 0b11_1111;
+const ALL_PLANES: u8 = 0b111_1111;
 
 struct Plane {
     coefficients: [f64; 4],
@@ -47,7 +47,7 @@ impl Plane {
     }
 }
 
-pub(crate) struct Frustum([Plane; 6]);
+pub(crate) struct Frustum([Plane; 7]);
 
 impl Frustum {
     pub(crate) fn new(camera: &SceneCamera) -> Self {
@@ -59,6 +59,7 @@ impl Frustum {
             Plane::new(w, y, -1.0),
             Plane::new(z, [0.0; 4], 1.0),
             Plane::new(w, z, -1.0),
+            Plane::new(camera.section(), [0.0; 4], 1.0),
         ])
     }
 
@@ -89,13 +90,14 @@ impl Frustum {
             Plane::new(y.map(|v| -v), w, top),
             Plane::new(z, [0.0; 4], 1.0),
             Plane::new(w, z, -1.0),
+            Plane::new(camera.section(), [0.0; 4], 1.0),
         ]))
     }
 
     pub(crate) fn triangle_intersects(&self, points: [[f32; 3]; 3], planes: u8) -> bool {
         // A convex triangle gains at most one vertex per clipping plane.
-        let mut polygon = [[0.0; 3]; 9];
-        let mut clipped = [[0.0; 3]; 9];
+        let mut polygon = [[0.0; 3]; 10];
+        let mut clipped = [[0.0; 3]; 10];
         polygon[..3].copy_from_slice(&points.map(|p| p.map(f64::from)));
         let mut count = 3;
         for (index, plane) in self.0.iter().enumerate() {
@@ -104,7 +106,7 @@ impl Frustum {
             }
             let [a, b, c, d] = plane.coefficients;
             let distance = |[x, y, z]: [f64; 3]| a * x + b * y + c * z + d;
-            let mut values = [0.0; 9];
+            let mut values = [0.0; 10];
             for (value, &point) in values[..count].iter_mut().zip(&polygon[..count]) {
                 *value = distance(point);
             }
@@ -161,6 +163,10 @@ impl Frustum {
         for (index, plane) in self.0.iter().enumerate() {
             let bit = 1 << index;
             if active & bit == 0 {
+                continue;
+            }
+            if index == 6 && plane.coefficients == [0.0; 4] {
+                remaining &= !bit;
                 continue;
             }
             let (low, high, padding) = plane.extent(bounds);

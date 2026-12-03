@@ -1,0 +1,91 @@
+struct CoverMaterial { unlit: bool }
+
+component ControllerSurface inherits SceneView3D {
+    in property <bool> accepts-controller: true;
+    callback activated();
+    callback contact(string);
+    panel := Item2D {
+        width: 80px; height: 48px; units-per-pixel: 0.025; layers: 2;
+        controller-input <- root.accepts-controller;
+        Rectangle {
+            width: 80px; height: 48px; background: #2c86cd;
+            contact-pad := TouchArea {
+                width: 9px; height: 48px;
+                pointer-event(event) => {
+                    if event.kind == PointerEventKind.down { root.contact("down"); }
+                    if event.kind == PointerEventKind.up { root.contact("up"); }
+                    if event.kind == PointerEventKind.cancel { root.contact("cancel"); }
+                }
+            }
+            button := Button {
+                x: 10px; y: 12px; width: 56px; height: 28px; text: "Activate";
+                clicked => { root.activated(); }
+            }
+        }
+    }
+}
+
+export component SpatialControllerDemo inherits Window {
+    title: "XRack · 3D controller input";
+    width: 240px; height: 196px; background: #18293c;
+    in-out property <bool> loaded: true;
+    in-out property <bool> accepts-controller: true;
+    in-out property <bool> use-right: false;
+    in-out property <bool> covered: false;
+    in-out property <bool> contact-pressed: true;
+    in-out property <bool> use-pad: false;
+    out property <int> presses: 0;
+    out property <int> downs: 0;
+    out property <int> ups: 0;
+    out property <int> cancels: 0;
+    out property <hit3d> left-ray <- view.ray-hit-item(
+        Point3D.new(-1.75, 0, 6), Vector3D.new(0, 0, -1), 10);
+    out property <hit3d> left-screen <- view.hit-item(Point2D.new(50px, 80px));
+    out property <hit3d> right-ray <- view.ray-hit-item(
+        Point3D.new(1.25, 0, 6), Vector3D.new(0, 0, -1), 10);
+    property <hit3d> command <- root.use-right ? root.right-ray : root.left-ray;
+
+    cargo := Loader3D {
+        active <- root.loaded;
+        ControllerSurface {
+            accepts-controller <- root.accepts-controller;
+            activated => { root.presses += 1; }
+            contact(kind) => {
+                if kind == "down" { root.downs += 1; }
+                if kind == "up" { root.ups += 1; }
+                if kind == "cancel" { root.cancels += 1; }
+            }
+        }
+    }
+    view := SceneView3D {
+        width: 240px; height: 160px; texture-input: true;
+        camera: "eye"; scene-background: #18293c; scene-tone-map: none;
+        eye := Camera3D { position: Point3D.new(0, 0, 6); orthographic-height: 4; }
+        left := Node3D { position: Point3D.new(-2.5, 0.6, 0); scene-model <- cargo.scene-model; }
+        right := Node3D { position: Point3D.new(0.5, 0.6, 0); scene-model <- cargo.scene-model; }
+        blocker := Model3D {
+            mesh: "primitive:box"; position: Point3D.new(1.25, 0, 0.6);
+            scale: Vector3D.new(1.0, 0.9, 0.15);
+            material: CoverMaterial { unlit: true }; color: #914e38;
+            layers: 1; visible <- root.covered; pickable: false;
+        }
+    }
+    send-touch := Button {
+        x: 10px; y: 164px; width: 125px; height: 26px;
+        text <- root.contact-pressed ? "Send press" : "Send release";
+        clicked => {
+            if root.use-pad {
+                view.set-touchpoint(root.command.item-source, Point2D.new(4px, 8px),
+                    1, root.contact-pressed);
+            } else {
+                view.set-hit-touchpoint(root.command, 1, root.contact-pressed);
+            }
+            root.contact-pressed = !root.contact-pressed;
+        }
+    }
+    side := Button {
+        x: 142px; y: 164px; width: 86px; height: 26px;
+        text <- root.use-right ? "Right ray" : "Left ray";
+        clicked => { root.use-right = !root.use-right; }
+    }
+}

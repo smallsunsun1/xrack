@@ -1832,6 +1832,8 @@ pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
         "preload-model" if kind == ItemKind::SceneView3D => Type::SceneModel3D,
         "camera-fit" if kind == ItemKind::SceneView3D => Type::Bounds3D,
         "auto-camera" if kind == ItemKind::SceneView3D => Type::Bool,
+        "section-normal" if kind == ItemKind::SceneView3D => Type::Vector3D,
+        "section-point" if kind == ItemKind::SceneView3D => Type::Point3D,
         "physics-world" if kind == ItemKind::SceneView3D => Type::PhysicsWorld3D,
         "physics-debug" if kind == ItemKind::SceneView3D => Type::Bool,
         "physics-debug-body" if kind == ItemKind::SceneView3D => Type::Int,
@@ -1877,6 +1879,7 @@ pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
         | "scene-effect"
         | "scene-color-capture"
         | "scene-depth-capture"
+        | "input-capture"
             if kind == ItemKind::SceneView3D =>
         {
             Type::String
@@ -8120,7 +8123,12 @@ impl<'a> Scope<'a> {
                     }
                 });
             }
-            if method == builtins::SCENE_TOUCH_METHOD.name
+            if let Some(signature) = [
+                &builtins::SCENE_TOUCH_METHOD,
+                &builtins::SCENE_HIT_TOUCH_METHOD,
+            ]
+            .into_iter()
+            .find(|signature| method == signature.name)
                 && self.owners.get(owner).is_some_and(|target| {
                     !target.instance
                         && target.kind == "SceneView3D"
@@ -8130,24 +8138,30 @@ impl<'a> Scope<'a> {
                 if !self.effects_allowed {
                     return fail(
                         call.span,
-                        "set-touchpoint() is not allowed in a pure callback",
+                        format!("{method}() is not allowed in a pure callback"),
                     );
                 }
                 self.require_static_viewport(owner, call.span)?;
-                let [source, position, id, pressed] = call.arguments.as_slice() else {
-                    return fail(
-                        call.span,
-                        format!("expected {}", builtins::SCENE_TOUCH_METHOD.signature()),
-                    );
-                };
-                return Ok(ir::Statement::SceneTouch(ir::SceneTouch {
-                    owner: owner.into(),
-                    args: [
+                let input = match (
+                    method == builtins::SCENE_HIT_TOUCH_METHOD.name,
+                    call.arguments.as_slice(),
+                ) {
+                    (true, [hit, id, pressed]) => ir::SceneTouchInput::Hit([
+                        expression_as(hit, self, current, Type::Hit3D)?,
+                        expression_as(id, self, current, Type::Int)?,
+                        expression_as(pressed, self, current, Type::Bool)?,
+                    ]),
+                    (false, [source, position, id, pressed]) => ir::SceneTouchInput::Named([
                         expression_as(source, self, current, Type::String)?,
                         expression_as(position, self, current, Type::Point2D)?,
                         expression_as(id, self, current, Type::Int)?,
                         expression_as(pressed, self, current, Type::Bool)?,
-                    ],
+                    ]),
+                    _ => return fail(call.span, format!("expected {}", signature.signature())),
+                };
+                return Ok(ir::Statement::SceneTouch(ir::SceneTouch {
+                    owner: owner.into(),
+                    input,
                     span: call.span,
                 }));
             }
@@ -16405,7 +16419,7 @@ fn collect_bindings(
                             }
                         }
                         ir::Statement::SceneTouch(command) => {
-                            for arg in &command.args {
+                            for arg in command.input.operands() {
                                 dependencies(arg, &path, &mut deps);
                             }
                         }

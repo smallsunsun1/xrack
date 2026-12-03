@@ -85,10 +85,14 @@ export component BoxDemo inherits Window {
 | 2D / 3D 叠层 | [window_layers.xr](../examples/puzzle3d/window_layers.xr) | `play_window_layers` |
 | 视口输出作为纹理 | [viewport_texture.xr](../examples/puzzle3d/viewport_texture.xr) | `play_viewport_texture` |
 | 每个材质独立的 HDR 环境探针 | [material_probe.xr](../examples/puzzle3d/material_probe.xr) | `play_material_probe` |
+| 将同一 SVG 路径绘制为 2D 图形和可拾取的 3D 网格 | [path_geometry.xr](../examples/puzzle3d/path_geometry.xr) | `play_path_geometry` |
 | 自定义 WGSL 材质 | [material_shader.xr](../examples/puzzle3d/material_shader.xr) | `play_material_shader` |
 | 声明式 3D 层级与交互式 Item2D | [spatial_items.xr](../examples/puzzle3d/spatial_items.xr) | `play_spatial_items` |
 | 朝向相机的 Item2D、中心锚点和副相机捕获 | [item2d_billboards.xr](../examples/puzzle3d/item2d_billboards.xr) | VS Code 预览 |
+| 用世界射线向挂载的 Item2D 发送控制器触点 | [spatial_controller.xr](../examples/puzzle3d/spatial_controller.xr) | VS Code 预览 |
+| 在具名副相机画面中操作 Item2D 与交互贴图 | [capture_input.xr](../examples/puzzle3d/capture_input.xr) | VS Code 预览 |
 | 筛选前景模型后点击 Item2D 与交互贴图 | [filtered_viewport_input.xr](../examples/puzzle3d/filtered_viewport_input.xr) | VS Code 预览 |
+| 按深度在装载面板和实例化交互贴图之间分配输入 | [viewport_ui_depth.xr](../examples/puzzle3d/viewport_ui_depth.xr) | VS Code 预览 |
 | 同一捕获中的有序绘制阶段 | [capture_subpasses.xr](../examples/puzzle3d/capture_subpasses.xr) | `play_capture_subpasses` |
 | 递归选取场景分支并复用几何绘制模板描边 | [capture_model_outline.xr](../examples/puzzle3d/capture_model_outline.xr) | `play_capture_model_outline` |
 | 按稳定引用分流主视口模型并共享捕获深度 | [capture_model_outline.xr](../examples/puzzle3d/capture_model_outline.xr) | `play_capture_model_outline -- --route` |

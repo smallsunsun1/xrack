@@ -42,11 +42,11 @@ pub(crate) mod visibility;
 
 pub use crate::scene3d::camera::{
     CAMERA_MATRIX_FIELDS, Point3D, ProjectedPoint3D, SceneCamera, SceneCameraSettings,
-    SceneTranslationAxis, SceneTranslationGizmo, hit_all_camera, hit_all_objects, hit_camera,
-    hit_instance, hit_instance_camera, hit_model, hit_objects, hit_row, hit_row_camera, hit_subset,
-    hit_subset_camera, inspect_scene_transform, inspect_scene_view, pick_camera, pick_in_rect,
-    pick_in_rect_camera, pick_model, pick_objects, project, project_camera, unproject,
-    unproject_camera,
+    SceneInputView, SceneInstanceInspection, SceneTranslationAxis, SceneTranslationGizmo,
+    hit_all_camera, hit_all_objects, hit_camera, hit_instance, hit_instance_camera, hit_model,
+    hit_objects, hit_row, hit_row_camera, hit_subset, hit_subset_camera, inspect_scene_instances,
+    inspect_scene_transform, inspect_scene_view, pick_camera, pick_in_rect, pick_in_rect_camera,
+    pick_model, pick_objects, project, project_camera, unproject, unproject_camera,
 };
 pub use crate::scene3d::cast::{
     WalkOptions, WalkResult3D, capsule_cast, capsule_overlap, capsule_slide,
@@ -165,7 +165,8 @@ pub use mesh::data::{
     CaptureMaterial, MAX_IMPORTED_VERTICES, Mesh3D, MeshData, MeshGeometry, MeshHeightField,
     MeshTangent, MeshVertex, MeshVertexStreams,
 };
-pub use mesh::text::{PreparedText, SceneTextFonts};
+pub use mesh::geometry::PreparedGeometry;
+pub use mesh::text::SceneTextFonts;
 pub use mesh::texture_data::{TextureData2D, TextureData3D, VolumeImage3D};
 pub(crate) use object::InstancingLodRange;
 pub use object::{InstanceOrder, SceneObject};
@@ -291,6 +292,10 @@ impl Hit3D {
     pub fn from_data(data: Hit3DData) -> Self {
         Self(data.valid.then(|| Arc::new(data)))
     }
+
+    pub(crate) fn item_in_view(&self, scope: u64) -> Option<&Hit3DItem> {
+        self.item.as_deref().filter(|item| item.scope == scope)
+    }
 }
 
 impl std::ops::Deref for Hit3D {
@@ -337,10 +342,19 @@ pub struct Hit3DData {
 }
 
 #[doc(hidden)]
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 pub struct Hit3DItem {
-    source: Arc<str>,
-    position: crate::Point2D,
+    pub(crate) source: Arc<str>,
+    pub(crate) position: crate::Point2D,
+    scope: u64,
+    pub(crate) texture: Option<SceneTextureContact>,
+}
+
+impl PartialEq for Hit3DItem {
+    fn eq(&self, other: &Self) -> bool {
+        // View ownership and capture identity are local routing data.
+        self.source == other.source && self.position == other.position
+    }
 }
 
 fn mesh_node_index(node: u32) -> i64 {
@@ -709,7 +723,9 @@ pub(crate) struct SceneRay<'a> {
     layers: u64,
     eye: Option<[f32; 3]>,
     raster: Option<(screen_pick::RasterView<'a>, crate::Point2D)>,
+    surface_interval: Option<[f32; 2]>,
     visibility: Option<&'a SceneVisibility>,
+    renderables: effect::CaptureRenderables,
 }
 
 pub(crate) enum RayRows {
@@ -764,11 +780,83 @@ impl RayRows {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SceneTextureHit {
     pub source: Arc<str>,
-    pub row: Option<u32>,
-    pub id: String,
-    pub placement: Option<(u32, Option<u32>)>,
+    pub surface: SceneTextureSurface,
     pub uv: [f32; 2],
     pub tile: [i64; 2],
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum TextureSurfaceOwner {
+    Source(crate::RowKey, Arc<str>),
+    Address(Option<u32>, String),
+}
+
+/// The input identity of a texture-bearing surface across scene snapshots.
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SceneTextureSurface {
+    owner: TextureSurfaceOwner,
+    placement: Option<(u32, Option<u32>)>,
+    instance: Option<crate::RowKey>,
+}
+
+/// Address of the hit texture copy and wrap tile for contact dispatch.
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SceneTextureContact {
+    pub surface: SceneTextureSurface,
+    pub tile: [i64; 2],
+}
+
+impl SceneTextureSurface {
+    fn new(model: &SceneModel, object: &SceneObject) -> Self {
+        let row = object.scene_row();
+        let owner = row.and_then(|row| model.node_key(row)).map_or_else(
+            || TextureSurfaceOwner::Address(row, object.id.clone()),
+            |(key, namespace)| TextureSurfaceOwner::Source(key, namespace.clone()),
+        );
+        let (placement, instance) = Self::placement(object);
+        Self {
+            owner,
+            placement,
+            instance,
+        }
+    }
+
+    pub fn matches(&self, model: &SceneModel, object: &SceneObject) -> bool {
+        let row = object.scene_row();
+        let owner_matches = match &self.owner {
+            TextureSurfaceOwner::Source(key, namespace) => {
+                row.and_then(|row| model.node_key(row)) == Some((*key, namespace))
+            }
+            TextureSurfaceOwner::Address(index, id) => {
+                row == *index
+                    && object.id == *id
+                    && row.and_then(|row| model.node_key(row)).is_none()
+            }
+        };
+        owner_matches && Self::placement(object) == (self.placement, self.instance)
+    }
+
+    fn placement(object: &SceneObject) -> (Option<(u32, Option<u32>)>, Option<crate::RowKey>) {
+        let placement = object.imported_placement();
+        let Some((source, order)) = object.texture_instances.as_ref().zip(object.instance_order)
+        else {
+            return (placement, None);
+        };
+        let Some(key) = source.key(order.ordinal) else {
+            return (placement, None);
+        };
+        let placement = placement.map(|(node, index)| {
+            // Table expansion prefixes the imported instance index with the
+            // outer source index. Only the inner address is stable across reorders.
+            let inner = index
+                .filter(|_| source.nested)
+                .map(|index| index % hierarchy::MAX_NODES as u32);
+            (node, inner)
+        });
+        (placement, Some(key))
+    }
 }
 
 /// A prepared Item2D rectangle in the viewport camera's world space.
@@ -777,6 +865,26 @@ pub struct SceneTextureHit {
 pub struct ScenePanelBounds {
     pub plane: [[f32; 3]; 3],
     pub size: [f32; 2],
+}
+
+/// Prefix reserved for viewport-local Item2D controller sources.
+#[doc(hidden)]
+pub const SCENE_PANEL_SOURCE_PREFIX: &str = "@xrack-panel/";
+
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneQueryPanel {
+    pub bounds: ScenePanelBounds,
+    pub source: Option<ScenePanelSource>,
+}
+
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScenePanelSource {
+    pub token: Arc<str>,
+    pub id: Arc<str>,
+    pub row: i64,
+    pub mapping: SceneTextureMapping,
 }
 
 #[doc(hidden)]
@@ -825,13 +933,21 @@ struct ItemSurfaceHit<'a> {
     tile: [i64; 2],
 }
 
+enum UiSurface<'a> {
+    Panel {
+        index: usize,
+        position: [f32; 2],
+        distance: f32,
+    },
+    Texture(ItemSurfaceHit<'a>),
+    Blocked,
+}
+
 impl ItemSurfaceHit<'_> {
-    fn texture_hit(self) -> SceneTextureHit {
+    fn texture_hit(self, model: &SceneModel) -> SceneTextureHit {
         SceneTextureHit {
             source: self.item.source_key(),
-            row: self.object.scene_row(),
-            id: self.object.id.clone(),
-            placement: self.object.imported_placement,
+            surface: SceneTextureSurface::new(model, self.object),
             uv: self.uv,
             tile: self.tile,
         }
@@ -847,7 +963,9 @@ impl<'a> SceneRay<'a> {
             layers,
             eye: None,
             raster: None,
+            surface_interval: Some([min, max]),
             visibility: None,
+            renderables: effect::CaptureRenderables::All,
         }
     }
 
@@ -858,6 +976,11 @@ impl<'a> SceneRay<'a> {
 
     pub(crate) fn with_visibility(mut self, visibility: Option<&'a SceneVisibility>) -> Self {
         self.visibility = visibility;
+        self
+    }
+
+    pub(crate) fn with_renderables(mut self, renderables: effect::CaptureRenderables) -> Self {
+        self.renderables = renderables;
         self
     }
 
@@ -872,6 +995,11 @@ impl<'a> SceneRay<'a> {
         self
     }
 
+    pub(crate) fn with_section(mut self, camera: &SceneCamera) -> Self {
+        self.surface_interval = camera.section_interval(self.ray, [self.min, self.max]);
+        self
+    }
+
     fn raster_hit(&self, object: &SceneObject) -> Option<SurfaceHit> {
         let size = object.mesh.raster_size();
         if size == 0.0 {
@@ -879,11 +1007,27 @@ impl<'a> SceneRay<'a> {
         }
         let (view, cursor) = self.raster?;
         let region = view.point_region(cursor, size)?;
-        object.raster_hit(view, cursor, &region, self.ray, [self.min, self.max])
+        object.raster_hit(
+            view,
+            cursor,
+            &region,
+            self.ray,
+            [self.min, self.max],
+            self.renderables,
+        )
+    }
+
+    fn hit_triangle(&self, object: &SceneObject, max: f32) -> Option<SurfaceHit> {
+        object.is_pickable().then(|| self.surface_hit(object, max)).flatten()
+    }
+
+    fn surface_hit(&self, object: &SceneObject, max: f32) -> Option<SurfaceHit> {
+        let [start, end] = self.surface_interval?;
+        object.capture_surface(self.ray, start, max.min(end), self.renderables)
     }
 
     fn hit_object(&self, object: &SceneObject, max: f32) -> Option<SurfaceHit> {
-        let triangle = object.hit(self.ray, self.min, max);
+        let triangle = self.hit_triangle(object, max);
         if object.is_pickable()
             && let Some(raster) = self.raster_hit(object)
             && raster.distance <= max
@@ -914,11 +1058,12 @@ impl<'a> SceneRay<'a> {
         if self.layers == 0 || rows.is_empty() {
             return;
         }
+        if let Some([start, end]) = self.surface_interval {
         let span = BoundsSegment {
             origin: self.ray.origin.cast(),
             direction: self.ray.direction.cast(),
-            min: f64::from(self.min),
-            max: f64::from(self.max),
+            min: f64::from(start),
+            max: f64::from(end),
             expansion: Vector3::zeros(),
         };
         geometry.visit_ray(span, |index, limit| {
@@ -932,6 +1077,7 @@ impl<'a> SceneRay<'a> {
                 limit
             }
         });
+        }
         if geometry.raster_size() > 0.0
             && let Some((view, cursor)) = self.raster
             && let Some(region) = view.point_region(cursor, geometry.raster_size())
@@ -963,7 +1109,7 @@ impl<'a> SceneRay<'a> {
                 .map(|hit| (index, hit));
         }
         self.nearest_matching(geometry, rows, false, |object, max| {
-            object.hit(self.ray, self.min, max)
+            self.hit_triangle(object, max)
         })
     }
 
@@ -995,12 +1141,14 @@ impl<'a> SceneRay<'a> {
         if self.layers == 0 {
             return None;
         }
+        let [start, end] = self.surface_interval?;
+        limit = limit.min(end);
         for (index, panel) in panels.enumerate() {
             let [origin, right, down] = panel.plane.map(Vector3::from);
             let normal = right.cross(&down);
-            let distance = (origin - self.ray.origin).dot(&normal)
-                / self.ray.direction.dot(&normal);
-            if !distance.is_finite() || distance < self.min || distance > limit {
+            let distance =
+                (origin - self.ray.origin).dot(&normal) / self.ray.direction.dot(&normal);
+            if !distance.is_finite() || distance < start || distance > limit {
                 continue;
             }
             let delta = self.ray.origin + self.ray.direction * distance - origin;
@@ -1017,54 +1165,135 @@ impl<'a> SceneRay<'a> {
 
     fn nearest_ui(
         self,
+        model: &SceneModel,
         geometry: &SceneGeometry,
         panels: impl Iterator<Item = ScenePanelBounds>,
         texture_input: bool,
     ) -> Option<SceneUiHit> {
+        Some(match self.ui_surface(geometry, panels, texture_input)? {
+            UiSurface::Panel {
+                index, position, ..
+            } => SceneUiHit::Panel { index, position },
+            UiSurface::Texture(surface) => SceneUiHit::Texture(surface.texture_hit(model)),
+            UiSurface::Blocked => SceneUiHit::Blocked,
+        })
+    }
+
+    fn ui_surface<'b>(
+        self,
+        geometry: &'b SceneGeometry,
+        panels: impl Iterator<Item = ScenePanelBounds>,
+        texture_input: bool,
+    ) -> Option<UiSurface<'b>> {
         let texture = texture_input.then(|| self.item_surface(geometry)).flatten();
         let limit = texture
             .as_ref()
             .and_then(Option::as_ref)
             .map_or(self.max, |texture| texture.hit.distance);
-        if let Some((index, position, distance)) = self.nearest_panel(panels, limit) {
-            let ray = Self { max: distance, ..self };
-            let opaque = ray.nearest_matching(geometry, &RayRows::All, true, |object, max| {
-                object.spatial_occluder(ray.ray, ray.min, max)
+        if let Some((index, position, distance)) = self.nearest_panel(panels, limit)
+            && (texture.as_ref().is_some_and(Option::is_some)
+                || !self.panel_occluded(geometry, distance))
+        {
+            return Some(UiSurface::Panel {
+                index,
+                position,
+                distance,
             });
-            if opaque.is_none_or(|(_, hit)| hit.distance >= distance) {
-                return Some(SceneUiHit::Panel { index, position });
-            }
         }
-        texture.map(|surface| {
-            surface.map_or(SceneUiHit::Blocked, |surface| SceneUiHit::Texture(surface.texture_hit()))
+        texture.map(|surface| surface.map_or(UiSurface::Blocked, UiSurface::Texture))
+    }
+
+    fn panel_occluded(self, geometry: &SceneGeometry, distance: f32) -> bool {
+        if !self.renderables.includes(false) {
+            return false;
+        }
+        let ray = Self {
+            max: distance,
+            renderables: effect::CaptureRenderables::Opaque,
+            ..self
+        };
+        ray.nearest_matching(geometry, &RayRows::All, true, |object, max| {
+            object.spatial_occluder(ray.ray, ray.min, max)
         })
+        .is_some_and(|(_, hit)| hit.distance < distance)
     }
 
     pub(crate) fn hit_item(
         self,
+        model: &SceneModel,
         geometry: &SceneGeometry,
-        sources: &SceneTextureSources,
-        panels: &[ScenePanelBounds],
+        sources: Option<&SceneTextureSources>,
+        panels: &[SceneQueryPanel],
+        scope: u64,
     ) -> Option<Hit3D> {
-        let surface = self.item_surface(geometry)??;
-        if self.nearest_panel(panels.iter().copied(), surface.hit.distance).is_some() {
-            return None;
+        match self.ui_surface(geometry, panels.iter().map(|panel| panel.bounds), true)? {
+            UiSurface::Panel {
+                index,
+                position,
+                distance,
+            } => self.describe_panel(&panels[index], position, distance, scope),
+            UiSurface::Texture(surface) => {
+                let mapping = sources?.get(surface.item.source())?.as_ref()?;
+                Some(Hit3D::from_surface(
+                    surface.object.describe_hit(self.ray, surface.hit),
+                    Some(Box::new(Hit3DItem {
+                        source: surface.item.source_key(),
+                        position: mapping.item_point(surface.uv)?,
+                        scope,
+                        texture: Some(SceneTextureContact {
+                            surface: SceneTextureSurface::new(model, surface.object),
+                            tile: surface.tile,
+                        }),
+                    })),
+                ))
+            }
+            UiSurface::Blocked => None,
         }
-        let source = surface.item.source();
-        let mapping = sources.get(source)?.as_ref()?;
-        Some(Hit3D::from_surface(
-            surface.object.describe_hit(self.ray, surface.hit),
-            Some(Box::new(Hit3DItem {
-                source: surface.item.source_key(),
-                position: mapping.item_point(surface.uv)?,
+    }
+
+    fn describe_panel(
+        self,
+        panel: &SceneQueryPanel,
+        [x, y]: [f32; 2],
+        distance: f32,
+        scope: u64,
+    ) -> Option<Hit3D> {
+        let source = panel.source.as_ref()?;
+        let [u, v] = [x / panel.bounds.size[0], y / panel.bounds.size[1]];
+        let item_position = source.mapping.item_point([u, v])?;
+        let [_, right, down] = panel.bounds.plane.map(Vector3::from);
+        let normal = down.cross(&right).try_normalize(0.0)?;
+        let [nx, ny, nz] = normal.map(f64::from).into();
+        let [wx, wy, wz] = (self.ray.origin + self.ray.direction * distance)
+            .map(f64::from)
+            .into();
+        Some(Hit3D::from_data(Hit3DData {
+            valid: true,
+            entering: false,
+            object_id: source.id.to_string(),
+            row_index: source.row,
+            mesh_node_index: -1,
+            instance_index: -1,
+            distance: f64::from(distance),
+            position: Point3D::new(wx, wy, wz),
+            normal: Vector3D::new(nx, ny, nz),
+            local_position: Point3D::new(f64::from(x), f64::from(y), 0.0),
+            local_normal: Vector3D::new(0.0, 0.0, 1.0),
+            item: Some(Box::new(Hit3DItem {
+                source: source.token.clone(),
+                position: item_position,
+                scope,
+                texture: None,
             })),
-        ))
+            u: f64::from(u),
+            v: f64::from(v),
+        }))
     }
 
     fn item_surface(self, geometry: &SceneGeometry) -> Option<Option<ItemSurfaceHit<'_>>> {
         let (index, hit) =
             self.nearest_matching(geometry, &RayRows::All, true, |object, max| {
-                object.surface_hit(self.ray, self.min, max, false)
+                self.surface_hit(object, max)
             })?;
         let object = &geometry[index];
         let parts = object.mesh.parts();
@@ -1116,7 +1345,10 @@ impl<'a> SceneRay<'a> {
             geometry,
             rows,
             false,
-            |object, max| object.hit(self.ray, self.min, max),
+            |object, max| {
+                let [start, end] = self.surface_interval?;
+                object.hit(self.ray, start, max.min(end))
+            },
             |hit, limit| {
                 hits.push(hit);
                 limit

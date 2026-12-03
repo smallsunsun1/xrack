@@ -811,7 +811,7 @@ impl CapturePlan {
     pub fn for_view(
         node: &Node,
         (device, formats, items): (&wgpu::Device, OutputFormats, &ItemTextureViews),
-        size: [u32; 2],
+        (size, logical): ([u32; 2], [f32; 2]),
         camera: Option<SceneCamera>,
         additional: &BTreeSet<CaptureRead>,
     ) -> Self {
@@ -905,15 +905,20 @@ impl CapturePlan {
             // The viewport size is already cropped to its camera's content.
             // Reuse that frustum so render-scale rounding changes only the
             // texture dimensions, never the world rays of the same camera.
-            let camera = if feed.camera.is_empty() || feed.camera == viewport_camera {
-                camera?
+            let extent = if node.text("input-capture") == Some(read.name.as_ref()) {
+                logical.map(f64::from)
             } else {
-                let camera = model?.camera(&feed.camera, size.map(f64::from))?;
+                size.map(f64::from)
+            };
+            let camera = feed.camera_for_view(model, camera, node, extent)?;
+            if !feed.camera.is_empty() && feed.camera != viewport_camera {
                 let [_, _, width, height] = camera.content_rect();
-                size = [width, height].map(|side| side.round().max(1.0) as u32);
-                camera
+                size = std::array::from_fn(|axis| {
+                    ([width, height][axis] * (f64::from(size[axis]) / extent[axis]))
+                        .round()
+                        .max(1.0) as u32
+                });
             }
-            .with_layer_mask(feed.layers);
             let skybox = !geometry
                 && feed
                     .skybox
@@ -1947,6 +1952,8 @@ pub(super) fn geometry_scene(view: &Node) -> Node {
         "lod-fade-width",
         "lod-fade-distance",
         "frustum-culling",
+        "section-normal",
+        "section-point",
     ]
     .into_iter()
     .chain(particle_inputs(view))

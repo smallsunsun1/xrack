@@ -18,6 +18,7 @@ struct Globals {
     clip1: vec4<f32>,
     clip2: vec4<f32>,
     clip3: vec4<f32>,
+    section: vec4<f32>,
     eye: vec4<f32>,
     view_depth: vec4<f32>,
     // Linear fog RGB and overall density.
@@ -49,6 +50,10 @@ struct Globals {
     augment_parameters: vec3<f32>,
     material_debug: u32,
     augment_texture_flags: vec4<u32>,
+}
+
+fn mesh_section_distance(world: vec3<f32>) -> f32 {
+    return dot(globals.section, vec4<f32>(world, 1.0));
 }
 
 fn mesh_clip_from_world(world: vec4<f32>) -> vec4<f32> {

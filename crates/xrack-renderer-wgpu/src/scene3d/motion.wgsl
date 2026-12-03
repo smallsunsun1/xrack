@@ -11,6 +11,7 @@ struct Cameras {
     current: Projection,
     previous: Projection,
     extent: vec4<f32>,
+    section: vec4<f32>,
 }
 
 struct PreviousInstance {
@@ -69,6 +70,7 @@ struct RasterVertex {
     @location(4) @interpolate(flat) ids: vec2<u32>,
     @location(5) @interpolate(flat) scale: f32,
     @location(6) @interpolate(flat) metadata: u32,
+    @location(8) section: f32,
     // XRack wireframe varying
 }
 
@@ -101,6 +103,7 @@ fn paired_vertex(vertex: Vertex, index: u32, current: vec3<f32>, previous: vec3<
         vec2<u32>(select(0u, index + 1u, (old.index_and_enabled & 1u) != 0u), old.previous_id),
         old.scale,
         vertex.metadata.x,
+        dot(cameras.section, world),
         // XRack wireframe corner
     );
 }
@@ -172,6 +175,9 @@ struct MotionOutput {
 
 @fragment
 fn fragment(vertex: RasterVertex) -> MotionOutput {
+    if vertex.section < 0.0 {
+        discard;
+    }
     // XRack wireframe distance
     if TEST_COVERAGE {
         var surface = material.base.a * coverage_vertex_alpha(material.channels, vertex.alpha.x);

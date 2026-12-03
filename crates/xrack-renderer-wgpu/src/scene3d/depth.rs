@@ -17,6 +17,7 @@ use super::{
 #[derive(Clone, Copy)]
 pub(super) enum DepthPass {
     Auxiliary {
+        section: bool,
         renderables: CaptureRenderables,
         reverse_winding: bool,
         reverse_depth: bool,
@@ -24,6 +25,7 @@ pub(super) enum DepthPass {
     },
     Particles,
     Material {
+        section: bool,
         transmission: bool,
         scene_opaque: bool,
         explicit: bool,
@@ -49,6 +51,7 @@ struct DepthVariant {
     reverse_winding: bool,
     reverse_depth: bool,
     lod_fade: bool,
+    section: bool,
     conservative: bool,
 }
 
@@ -182,6 +185,10 @@ impl DepthPipelines {
             }
             DepthPass::Particles => CaptureRenderables::All,
         };
+        let section = match stage {
+            DepthPass::Auxiliary { section, .. } | DepthPass::Material { section, .. } => section,
+            DepthPass::Particles => false,
+        };
         let mut draws = 0;
         for part in &mesh.parts {
             if !renderables.includes(part.surface.blend) {
@@ -259,6 +266,7 @@ impl DepthPipelines {
                 reverse_winding: reverse_winding ^ reflected,
                 reverse_depth,
                 lod_fade,
+                section,
                 conservative,
             };
             let program = part.material.vertex.as_ref();
@@ -296,10 +304,11 @@ impl DepthPipelines {
             reverse_winding,
             reverse_depth,
             lod_fade,
+            section,
             conservative,
         } = variant;
         let mask = coverage.samples_alpha();
-        let fragment = mask || lod_fade;
+        let fragment = mask || lod_fade || section;
         let pipelines = if wide_lines {
             self.wide_pipelines[mode as usize].get_or_insert_with(|| {
                 VertexPipelines::new(

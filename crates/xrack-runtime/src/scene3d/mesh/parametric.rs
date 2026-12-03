@@ -13,7 +13,9 @@ use crate::{
 
 use super::{
     axis_grid::AxisGrid,
-    text::{PreparedText, SceneTextFonts, TextGeometry},
+    geometry::{PreparedGeometry, prepare_outline},
+    path::PathOutline,
+    text::{SceneTextFonts, TextGeometry},
 };
 
 const CACHE_ENTRIES: usize = 16;
@@ -37,6 +39,9 @@ pub struct SceneParametricGeometry<'a> {
     pub grid_xz: Option<bool>,
     pub grid_yz: Option<bool>,
     pub text: Option<&'a str>,
+    pub path: Option<&'a str>,
+    pub path_scale: Option<f64>,
+    pub even_odd: Option<bool>,
     pub font: Option<&'a Font>,
     pub text_scale: Option<f64>,
     pub text_fonts: SceneTextFonts<'a>,
@@ -88,6 +93,10 @@ impl<'a> SceneParametricGeometry<'a> {
         let Value::String(shape) = record.field("shape")? else {
             return None;
         };
+        let string = |name| match record.field(name) {
+            Some(Value::String(value)) => Some(value.as_str()),
+            _ => None,
+        };
         let number = |name| match record.field(name) {
             Some(Value::Float(value)) => Some(*value),
             _ => None,
@@ -115,10 +124,10 @@ impl<'a> SceneParametricGeometry<'a> {
             grid_xy: boolean("grid-xy"),
             grid_xz: boolean("grid-xz"),
             grid_yz: boolean("grid-yz"),
-            text: match record.field("text") {
-                Some(Value::String(text)) => Some(text.as_str()),
-                _ => None,
-            },
+            text: string("text"),
+            path: string("path"),
+            path_scale: number("path-scale"),
+            even_odd: boolean("even-odd"),
             font: match record.field("font") {
                 Some(Value::Font(font)) => Some(font),
                 _ => None,
@@ -133,16 +142,12 @@ impl<'a> SceneParametricGeometry<'a> {
     }
 
     pub(crate) fn is_valid(self) -> bool {
-        if self.shape == "text" {
-            self.text_geometry().is_valid()
-        } else {
-            self.recipe().is_some()
-        }
+        self.recipe().is_some()
     }
 
     pub(crate) fn mesh(self) -> Option<Mesh3D> {
-        if self.shape == "text" {
-            return self.text_geometry().prepare_sync().mesh;
+        if self.is_outline() {
+            return self.prepare_geometry(None).mesh;
         }
         let recipe = self.recipe()?;
         static CACHE: OnceLock<Mutex<GeometryCache>> = OnceLock::new();
@@ -166,23 +171,33 @@ impl<'a> SceneParametricGeometry<'a> {
         Some(mesh)
     }
 
-    pub(super) fn prepare_text(self, inputs: &super::authored::SceneMeshInputs) -> PreparedText {
-        self.text_geometry()
-            .prepare(self.asynchronous.unwrap_or(false), inputs)
+    pub(in crate::scene3d) fn is_outline(self) -> bool {
+        matches!(self.shape, "text" | "path")
     }
 
-    pub(in crate::scene3d) fn prepare_text_sync(self) -> PreparedText {
-        self.text_geometry().prepare_sync()
-    }
-
-    fn text_geometry(self) -> TextGeometry<'a> {
-        TextGeometry {
-            text: self.text.unwrap_or_default(),
-            font: self.font,
-            scale: self.text_scale.unwrap_or(1.0),
-            depth: self.depth.unwrap_or(0.2),
-            fonts: self.text_fonts,
-        }
+    pub(in crate::scene3d) fn prepare_geometry(
+        self,
+        inputs: Option<&super::authored::SceneMeshInputs>,
+    ) -> PreparedGeometry {
+        let depth = self.depth.unwrap_or(0.2);
+        let recipe = if self.shape == "path" {
+            PathOutline::recipe(
+                self.path.unwrap_or_default(),
+                self.path_scale.unwrap_or(1.0),
+                depth,
+                self.even_odd.unwrap_or(false),
+            )
+        } else {
+            TextGeometry {
+                text: self.text.unwrap_or_default(),
+                font: self.font,
+                scale: self.text_scale.unwrap_or(1.0),
+                depth,
+                fonts: self.text_fonts,
+            }
+            .recipe()
+        };
+        prepare_outline(recipe, self.asynchronous.unwrap_or(false), inputs)
     }
 
     fn grid_planes(self) -> [bool; 3] {

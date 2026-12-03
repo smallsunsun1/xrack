@@ -6,10 +6,9 @@ use serde::Serialize;
 use xrack_layout::{LayoutNode, Point};
 use xrack_runtime::{
     ItemKind, Length, Node, Point2D, SceneFeature, Value,
-    scene_effect::SceneScissor,
     scene3d::{
-        SceneCamera, SceneInspectionCollider, SceneInspectionSource, inspect_scene_transform,
-        inspect_scene_view,
+        SceneInputView, SceneInspectionCollider, SceneInspectionSource, SceneInstanceInspection,
+        inspect_scene_instances, inspect_scene_transform, inspect_scene_view,
     },
 };
 
@@ -43,11 +42,34 @@ pub(super) struct InspectedSceneObject {
     hit_position: Option<[f64; 3]>,
     instance: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    instance_options: Option<InstanceOptions>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    instance_anchor: Option<[f32; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tree_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     source: Option<Source>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     properties: Vec<(&'static str, String)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     translation: Option<InspectedTranslation>,
+}
+
+#[derive(Debug, Serialize)]
+struct InstanceOptions {
+    count: usize,
+    mesh_node: i64,
+    index: i64,
+}
+
+impl From<&SceneInstanceInspection> for InstanceOptions {
+    fn from(inspection: &SceneInstanceInspection) -> Self {
+        Self {
+            count: inspection.count,
+            mesh_node: inspection.instance.mesh_node_index,
+            index: inspection.instance.instance_index,
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -127,13 +149,13 @@ fn viewport_rows(
     authored: &BTreeMap<String, Authored<'_>>,
 ) -> Vec<TreeRow> {
     let prepared = match view.properties.get("model") {
-        Some(Value::SceneObjects(model)) => SceneCamera::for_view(
+        Some(Value::SceneObjects(model)) => SceneInputView::for_view(
             view,
             [layout.bounds.width.into(), layout.bounds.height.into()],
         )
         .map_or_else(
             || model.inspection_nodes(),
-            |camera| model.inspection_nodes_for_camera(&camera),
+            |input| model.inspection_nodes_for_camera(input.lod_camera()),
         ),
         _ => Vec::new(),
     };
@@ -269,6 +291,11 @@ pub(super) fn select(
         || object_properties(view, details, row),
         collider_properties,
     );
+    let instance_options = row
+        .filter(|_| selected.kind == "Model3D")
+        .and_then(|row| inspect_scene_instances(view, viewport_size(layout), row, None))
+        .as_ref()
+        .map(InstanceOptions::from);
     Some(InspectedSceneObject {
         id: selected.id,
         viewport: view.element_id().map(str::to_owned),
@@ -277,6 +304,9 @@ pub(super) fn select(
         kind: Some(selected.kind),
         hit_position: selected.world_position.map(|point| point.map(f64::from)),
         instance: false,
+        instance_options,
+        instance_anchor: None,
+        tree_id: None,
         source: selected
             .source
             .or_else(|| details.and_then(SceneInspectionSource::from_node))
@@ -284,6 +314,35 @@ pub(super) fn select(
         properties,
         translation: gizmo.map(|gizmo| window_transform(layout, gizmo)),
     })
+}
+
+fn viewport_size(layout: &LayoutNode) -> [f64; 2] {
+    [layout.bounds.width.into(), layout.bounds.height.into()]
+}
+
+pub(super) fn select_instance(
+    root: &Node,
+    layout: &LayoutNode,
+    path: &[usize],
+    row: u32,
+    address: [i64; 2],
+) -> Option<InspectedSceneObject> {
+    let view = root.at_path(path)?;
+    let layout = layout.at_path(path)?;
+    if !layout.visible || view.kind != ItemKind::SceneView3D {
+        return None;
+    }
+    let inspection = inspect_scene_instances(view, viewport_size(layout), row, Some(address))?;
+    let instance = &inspection.instance;
+    let origin = instance.origin;
+    let selected = mesh_selection(
+        view,
+        path,
+        instance.object_id.clone(),
+        Some(row),
+        [origin.x, origin.y, origin.z],
+    );
+    Some(with_instance(view, layout, selected, &inspection))
 }
 
 fn mounted_panel(view: &Node, row: Option<u32>) -> Option<&Node> {
@@ -401,19 +460,18 @@ pub(super) fn pick(
     );
     if !parent
         && view.boolean("__xr-spatial-ui", false)
-        && !SceneScissor::for_view(view).is_some_and(|clip| !clip.contains([point.x.0, point.y.0]))
         && let Some(Value::SceneObjects(model)) = view.properties.get("model")
-        && let Some(camera) = SceneCamera::for_view(
+        && let Some(input) = SceneInputView::for_view(
             view,
             [layout.bounds.width.into(), layout.bounds.height.into()],
         )
-        && let Some((panel, [x, y])) = xrack_layout::pick_spatial_item(view, layout, &camera, point)
+        && let Some((panel, [x, y])) = xrack_layout::pick_spatial_item(view, layout, &input, point)
         && let Some(row) = model
             .named_row(panel.name)
             .and_then(|row| u32::try_from(row).ok())
         && let Some(mut selected) = select(node, root_layout, &path, Some(row), panel.source_name)
     {
-        let [origin, right, down] = panel.plane.for_camera(&camera);
+        let [origin, right, down] = panel.plane.for_camera(&input.camera);
         selected.hit_position = Some(std::array::from_fn(|axis| {
             f64::from(origin[axis] + right[axis] * x + down[axis] * y)
         }));
@@ -439,26 +497,111 @@ pub(super) fn pick(
         u32::try_from(hit.row_index).ok()
     };
     let id = selected_parent.unwrap_or_else(|| hit.object_id.clone());
+    let mut selected = mesh_selection(
+        view,
+        &path,
+        id,
+        row,
+        [hit.position.x, hit.position.y, hit.position.z],
+    );
+    selected.translation = gizmo.map(|gizmo| window_transform(layout, gizmo));
+    selected.instance = hit.instance_index >= 0;
+    if selected.instance
+        && let Some(inspection) = row.and_then(|row| {
+            inspect_scene_instances(
+                view,
+                viewport_size(layout),
+                row,
+                Some([hit.mesh_node_index, hit.instance_index]),
+            )
+        })
+    {
+        return Some(with_instance(view, layout, selected, &inspection));
+    }
+    Some(selected)
+}
+
+fn mesh_selection(
+    view: &Node,
+    path: &[usize],
+    id: String,
+    row: Option<u32>,
+    hit_position: [f64; 3],
+) -> InspectedSceneObject {
     let authored = authored_scene(view);
     let source = match (row, view.properties.get("model")) {
         (Some(row), Some(Value::SceneObjects(model))) => model.inspection_source(row),
         _ => None,
     };
     let details = matching_authored(&authored, &id, source.as_ref());
-    Some(InspectedSceneObject {
+    InspectedSceneObject {
         id,
         viewport: view.element_id().map(str::to_owned),
-        viewport_path: path,
+        viewport_path: path.to_vec(),
         row,
         kind: details.map(|node| node.kind.name()),
-        hit_position: Some([hit.position.x, hit.position.y, hit.position.z]),
-        instance: hit.instance_index >= 0,
+        hit_position: Some(hit_position),
+        instance: false,
+        instance_options: None,
+        instance_anchor: None,
+        tree_id: None,
         source: source
             .or_else(|| details.and_then(SceneInspectionSource::from_node))
             .map(Source::from),
         properties: object_properties(view, details, row),
-        translation: gizmo.map(|gizmo| window_transform(layout, gizmo)),
-    })
+        translation: None,
+    }
+}
+
+fn with_instance(
+    view: &Node,
+    layout: &LayoutNode,
+    mut selected: InspectedSceneObject,
+    inspection: &SceneInstanceInspection,
+) -> InspectedSceneObject {
+    let instance = &inspection.instance;
+    selected.instance = true;
+    selected.kind.get_or_insert("Model3D");
+    selected.instance_options = Some(InstanceOptions::from(inspection));
+    selected.translation = None;
+    if let (Some(row), Some(Value::SceneObjects(model))) =
+        (selected.row, view.properties.get("model"))
+    {
+        selected.tree_id = model
+            .inspection_nodes()
+            .into_iter()
+            .find(|node| node.row == row)
+            .map(|node| node.id);
+    }
+    selected.instance_anchor = inspection.anchor.map(|point| {
+        let point = layout.map_to_window(Point {
+            x: layout.bounds.x + point.x.0 as f32,
+            y: layout.bounds.y + point.y.0 as f32,
+        });
+        [point.x, point.y]
+    });
+    let tuple = |x, y, z| format!("{x:.3}, {y:.3}, {z:.3}");
+    let axis = |value: xrack_runtime::Vector3D| tuple(value.x, value.y, value.z);
+    selected.properties.extend([
+        ("instance-index", instance.instance_index.to_string()),
+        ("mesh-node-index", instance.mesh_node_index.to_string()),
+        (
+            "world-origin",
+            tuple(instance.origin.x, instance.origin.y, instance.origin.z),
+        ),
+        ("world-axis-x", axis(instance.axis_x)),
+        ("world-axis-y", axis(instance.axis_y)),
+        ("world-axis-z", axis(instance.axis_z)),
+        ("instance-color", format!("#{:08x}", instance.color.0)),
+        (
+            "instance-data",
+            format!(
+                "{:.3}, {:.3}, {:.3}, {:.3}",
+                instance.data_x, instance.data_y, instance.data_z, instance.data_w
+            ),
+        ),
+    ]);
+    selected
 }
 
 fn window_transform(
@@ -500,6 +643,102 @@ mod tests {
         fn measure(&mut self, text: &str, size: f32, max_width: f32) -> Size {
             Size::new((text.len() as f32 * size * 0.5).min(max_width), size)
         }
+    }
+
+    #[test]
+    fn inspector_picks_and_addresses_drawable_instances_without_expanding_the_tree()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let source = r#"
+struct Position { position: point3d, color: color, data-x: float }
+struct Filter { exclude: [string] }
+export component Workshop inherits Window {
+    width: 240px; height: 120px;
+    in-out property <bool> sliced: false;
+    in-out property <bool> excluded: false;
+    stage := SceneView3D {
+        width: 240px; height: 120px;
+        camera: "eye";
+        render-models <- Filter { exclude: root.excluded ? ["fleet"] : [] };
+        eye := Camera3D { position: Point3D.new(0, 0, 8); orthographic-height: 3; }
+        fleet := Model3D {
+            mesh: "primitive:box";
+            instance-start-index <- root.sliced ? 1 : 0;
+            instance-table <- Scene3D.instance-table([
+                Position { position: Point3D.new(-1, 0, 0), color: #f23456, data-x: 0.25 },
+                Position { position: Point3D.new(1, 0, 0), color: #42aa65, data-x: 0.75 },
+            ]);
+        }
+    }
+}
+"#;
+        let filename = "/tmp/xrack-instance-inspector.xr";
+        let preview = xrack_compiler::prepare_preview(source, filename, Default::default())?;
+        let instance =
+            xrack_interpreter::Program::from_module(&preview.module)?.create("Workshop")?;
+        let root = instance.try_render()?;
+        let layout = xrack_layout::layout(&root, Size::new(240.0, 120.0), &mut Text);
+        let tree = tree(&root, &layout);
+        let view = tree.viewports.first().ok_or("missing viewport")?;
+        let fleet = view
+            .nodes
+            .iter()
+            .find(|node| node.id == "fleet")
+            .ok_or("missing model")?;
+        let row = fleet.row.ok_or("missing source row")?;
+        assert_eq!(
+            view.nodes.iter().filter(|node| node.id == "fleet").count(),
+            1
+        );
+        let batch =
+            select(&root, &layout, &view.path, Some(row), "fleet").ok_or("missing batch")?;
+        assert_eq!(batch.instance_options.ok_or("missing choices")?.count, 2);
+        let first =
+            pick(&root, &layout, Point { x: 80.0, y: 60.0 }, false).ok_or("missing first pick")?;
+        let second = select_instance(&root, &layout, &view.path, row, [-1, 1])
+            .ok_or("missing second instance")?;
+        for (item, index, anchor, color) in [
+            (first, 0, [80.0, 60.0], "#f23456ff"),
+            (second, 1, [160.0, 60.0], "#42aa65ff"),
+        ] {
+            assert!(item.instance && item.translation.is_none());
+            assert_eq!(item.tree_id.as_deref(), Some("fleet"));
+            assert_eq!(
+                item.instance_options.ok_or("missing instance")?.index,
+                index
+            );
+            let position = item.instance_anchor.ok_or("missing anchor")?;
+            assert!(
+                position
+                    .into_iter()
+                    .zip(anchor)
+                    .all(|(x, y)| (x - y).abs() < 0.01)
+            );
+            assert!(
+                item.properties
+                    .contains(&("instance-color", color.to_owned()))
+            );
+            assert!(item.source.is_some(), "missing model source");
+        }
+        assert!(select_instance(&root, &layout, &view.path, row, [-1, 8]).is_none());
+
+        instance.set("sliced", xrack_interpreter::HostValue::Bool(true))?;
+        let root = instance.try_render()?;
+        let layout = xrack_layout::layout(&root, Size::new(240.0, 120.0), &mut Text);
+        assert!(select_instance(&root, &layout, &view.path, row, [-1, 0]).is_none());
+        let sliced = select_instance(&root, &layout, &view.path, row, [-1, 1])
+            .ok_or("missing surviving instance")?;
+        assert_eq!(
+            sliced
+                .instance_options
+                .ok_or("missing instance options")?
+                .count,
+            1
+        );
+        instance.set("excluded", xrack_interpreter::HostValue::Bool(true))?;
+        let root = instance.try_render()?;
+        let layout = xrack_layout::layout(&root, Size::new(240.0, 120.0), &mut Text);
+        assert!(select_instance(&root, &layout, &view.path, row, [-1, 1]).is_none());
+        Ok(())
     }
 
     #[test]

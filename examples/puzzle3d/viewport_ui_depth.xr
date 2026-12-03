@@ -1,0 +1,116 @@
+struct DisplayTexture { source: string }
+struct DisplayMaterial { base-item: DisplayTexture, unlit: bool, alpha-mode: string, base-color: color }
+struct Placement { position: point3d }
+
+component MountedControl inherits SceneView3D {
+    callback activated();
+    card := Item2D {
+        position: Point3D.new(-2.1, 0.6, 0);
+        width: 90px; height: 60px; units-per-pixel: 0.02;
+        Rectangle {
+            width: 90px; height: 60px; background: #286edc;
+            card-button := Button {
+                x: 10px; y: 10px; width: 70px; height: 40px; text: "Card";
+                clicked => { root.activated(); }
+            }
+        }
+    }
+}
+
+component SceneSpacer inherits SceneView3D {
+    spacer-node := Node3D {}
+}
+
+export component ViewportUiDepthDemo inherits Window {
+    title: "XRack · 3D input depth";
+    width: 260px; height: 226px;
+    background: #18232d;
+    in-out property <bool> display-front: true;
+    in-out property <bool> insert-spacer: false;
+    in-out property <bool> hit-right: false;
+    in-out property <bool> hit-pressed: true;
+    in-out property <bool> hit-miss: false;
+    out property <int> panel-clicks: 0;
+    out property <int> display-clicks: 0;
+    property <[Placement]> placements: [
+        Placement { position: Point3D.new(-1.2 / 1.8, 0, 0) },
+        Placement { position: Point3D.new(1.2 / 1.8, 0, 0) },
+    ];
+    property <hit3d> left-screen <- view.hit-item(Point2D.new(82px, 80px));
+    property <hit3d> left-world <- view.ray-hit-item(
+        Point3D.new(-1.2, 0, 6), Vector3D.new(0, 0, -1), 10);
+    property <hit3d> right-screen <- view.hit-item(Point2D.new(178px, 80px));
+    property <hit3d> contact-hit <- root.hit-miss ? view.hit-item(Point2D.new(130px, 20px))
+        : root.hit-right ? root.right-screen : root.left-screen;
+    out property <bool> left-visible <- root.left-screen.valid;
+    out property <bool> controller-visible <- root.left-world.valid;
+    out property <int> left-instance <- root.left-screen.instance-index;
+    out property <int> right-instance <- root.right-screen.instance-index;
+    out property <int> left-row <- root.left-screen.row-index;
+    callback reorder() => { Model.move(root.placements, 0, 1); }
+    callback replace-placement(int);
+    replace-placement(index) => {
+        let placement = Model.at(root.placements, index, Placement { position: Point3D.new(0, 0, 0) });
+        Model.remove(root.placements, index);
+        Model.insert(root.placements, index, placement);
+    }
+
+    console := Rectangle {
+        width: 90px; height: 60px;
+        texture-source: "console"; texture-only: true;
+        background: #56d48d;
+        display-button := Button {
+            x: 10px; y: 10px; width: 70px; height: 40px; text: "Display";
+            clicked => { root.display-clicks += 1; }
+        }
+    }
+    panel := Loader3D {
+        MountedControl { activated => { root.panel-clicks += 1; } }
+    }
+    spacer := Loader3D {
+        active <- root.insert-spacer;
+        SceneSpacer {}
+    }
+    view := SceneView3D {
+        width: 260px; height: 160px;
+        camera: "eye"; scene-background: #18232d; scene-tone-map: none; texture-input: true;
+        model <- Scene3D.combine(spacer.scene-model, panel.scene-model);
+        eye := Camera3D { position: Point3D.new(0, 0, 6); orthographic-height: 4; }
+        displays := Model3D {
+            mesh: "primitive:rectangle";
+            position <- Point3D.new(0, 0, root.display-front ? 0.8 : -0.8);
+            scale: Vector3D.new(1.8, 1.2, 1);
+            instance-table <- Scene3D.instance-table(root.placements);
+            material: DisplayMaterial {
+                base-item: DisplayTexture { source: "console" }, unlit: true,
+                alpha-mode: "blend", base-color: #ffffffb0,
+            };
+        }
+    }
+    order := Button {
+        x: 10px; y: 165px; width: 124px; height: 26px;
+        text <- root.display-front ? "Bring card forward" : "Bring display forward";
+        clicked => { root.display-front = !root.display-front; }
+    }
+    swap := Button {
+        x: 138px; y: 165px; width: 52px; height: 26px; text: "Swap";
+        clicked => { root.reorder(); }
+    }
+    replace-left := Button {
+        x: 195px; y: 165px; width: 59px; height: 26px; text: "Replace";
+        clicked => { if root.left-visible { root.replace-placement(root.left-instance); } }
+    }
+    send-hit := Button {
+        x: 10px; y: 195px; width: 124px; height: 26px;
+        text <- root.hit-pressed ? "Send hit press" : "Send hit release";
+        clicked => {
+            view.set-hit-touchpoint(root.contact-hit, 2, root.hit-pressed);
+            root.hit-pressed = !root.hit-pressed;
+        }
+    }
+    hit-side := Button {
+        x: 138px; y: 195px; width: 116px; height: 26px;
+        text <- root.hit-right ? "Right hit" : "Left hit";
+        clicked => { root.hit-right = !root.hit-right; }
+    }
+}

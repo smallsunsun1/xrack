@@ -1101,7 +1101,7 @@ impl Renderer {
             && self.scene3d.animate_view_captures(
                 node,
                 &self.device,
-                (size.pixels, camera),
+                (size.pixels, size.logical, camera),
                 &mut reflections.captures,
             );
         let cubes = reflections.cubes;
@@ -1124,7 +1124,7 @@ impl Renderer {
             self.scene3d.prepare_view_capture_extensions(
                 node,
                 &self.device,
-                (size.pixels, camera),
+                (size.pixels, size.logical, camera),
                 &mut reflections.captures,
             );
             let main_extensions = node

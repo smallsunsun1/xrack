@@ -511,7 +511,7 @@ pub const SCENE_VIEW_METHODS: &[SceneViewMethod] = &[
         &[Type::Point2D],
         "hit3d",
         Type::Hit3D,
-        "Picks a live 2D texture source and returns its local logical-pixel position.",
+        "Picks a live texture source or a controller-enabled Item2D and returns its local logical-pixel position.",
     ),
     scene_view_method(
         "hit-all",
@@ -572,7 +572,7 @@ pub const SCENE_VIEW_METHODS: &[SceneViewMethod] = &[
         &[Type::Point3D, Type::Vector3D, Type::Float],
         "hit3d",
         Type::Hit3D,
-        "Traces a world-space ray to a live 2D texture source and returns its local logical-pixel position.",
+        "Traces a world-space ray to a live texture source or a controller-enabled Item2D and returns its local logical-pixel position.",
     ),
     scene_view_method(
         "ray-hit-all",
@@ -678,7 +678,14 @@ pub const SCENE_TOUCH_METHOD: BuiltinSignature = BuiltinSignature {
         "pressed: bool",
     ],
     result: None,
-    documentation: "Sends a programmatic touch in source-panel logical pixels to a TouchArea, push button, CheckBox, RadioButton, Switch, Slider, RangeSlider, or Dial in an attached texture source.",
+    documentation: "Sends a programmatic touch in source-panel logical pixels to a TouchArea, push button, CheckBox, RadioButton, Switch, Slider, RangeSlider, or Dial in an attached texture source or controller-enabled Item2D.",
+};
+
+pub const SCENE_HIT_TOUCH_METHOD: BuiltinSignature = BuiltinSignature {
+    name: "set-hit-touchpoint",
+    parameters: &["hit: hit3d", "id: int", "pressed: bool"],
+    result: None,
+    documentation: "Sends a programmatic touch to the exact surface returned by this view's hit-item or ray-hit-item. A miss cancels the contact. Release on another surface does not activate either control.",
 };
 
 pub fn scene_view_methods(kind: &str) -> impl Iterator<Item = &'static BuiltinSignature> {
@@ -688,6 +695,7 @@ pub fn scene_view_methods(kind: &str) -> impl Iterator<Item = &'static BuiltinSi
         .flatten()
         .map(|method| &method.signature)
         .chain((kind == "SceneView3D").then_some(&SCENE_TOUCH_METHOD))
+        .chain((kind == "SceneView3D").then_some(&SCENE_HIT_TOUCH_METHOD))
 }
 
 const COMPONENT_IS_MOUNTED: BuiltinSignature = BuiltinSignature {
@@ -3625,6 +3633,7 @@ pub const SPATIAL_PROPERTY_NAMES: &[&str] = &[
     "units-per-pixel",
     "billboard-mode",
     "panel-origin",
+    "controller-input",
     "material",
     "material-slots",
     "kind",
@@ -3966,6 +3975,7 @@ pub fn spatial_property(kind: ItemKind, name: &str) -> Option<Type> {
         "units-per-pixel" if kind == ItemKind::Item2D => Type::Float,
         "billboard-mode" if kind == ItemKind::Item2D => Type::String,
         "panel-origin" if kind == ItemKind::Item2D => Type::Point2D,
+        "controller-input" if kind == ItemKind::Item2D => Type::Bool,
         name if kind == ItemKind::Light3D && name != "parent" => {
             return SCENE_LIGHT_OPTIONAL_FIELDS
                 .iter()
@@ -4263,6 +4273,9 @@ pub const SCENE_PARAMETRIC_FIELDS: &[(&str, Type)] = &[
     ("text", Type::String),
     ("font", Type::Font),
     ("text-scale", Type::Float),
+    ("path", Type::String),
+    ("path-scale", Type::Float),
+    ("even-odd", Type::Bool),
     ("asynchronous", Type::Bool),
 ];
 
@@ -4285,6 +4298,7 @@ pub const SCENE_PARAMETRIC_SHAPES: &[(&str, &str)] = &[
         "Ring in the XY plane with customizable tube radius",
     ),
     ("text", "Extruded text shaped with the selected font"),
+    ("path", "Extruded SVG path with optional holes"),
 ];
 
 pub const SCENE_PRIMITIVE_MESHES: &[(&str, &str)] = &[

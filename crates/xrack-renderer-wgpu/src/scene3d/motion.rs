@@ -13,7 +13,7 @@ use super::{
     wireframe::{self, RasterMode},
 };
 
-const CAMERA_BYTES: u64 = 176;
+const CAMERA_BYTES: u64 = 192;
 const VERTEX_PARAMETERS: u64 = 16;
 const ID_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
 const USAGE: wgpu::TextureUsages =
@@ -81,7 +81,10 @@ impl MotionPass {
         let previous = history
             .last
             .take()
-            .filter(|frame| frame.size == size && frame.raster == raster && frame.region == region);
+            .filter(|frame| {
+                frame.size == size && frame.raster == raster && frame.region == region
+                    && frame.camera.section() == camera.section()
+            });
         let ids = history.spare.take().unwrap_or_else(|| {
             attachment_view(
                 device,
@@ -102,6 +105,7 @@ impl MotionPass {
             append_floats(&mut uniforms, projection.depth_row());
         }
         append_floats(&mut uniforms, [size[0] as f32, size[1] as f32, 0.0, 0.0]);
+        append_floats(&mut uniforms, camera.section());
         let alignment = device.limits().min_uniform_buffer_offset_alignment as usize;
         let parameters_start = uniforms.len().next_multiple_of(alignment);
         uniforms.resize(parameters_start + VERTEX_PARAMETERS as usize, 0);

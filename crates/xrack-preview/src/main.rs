@@ -119,6 +119,12 @@ enum Request {
         row: Option<u32>,
         id: String,
     },
+    SelectSceneInstance {
+        viewport_path: Vec<usize>,
+        row: u32,
+        mesh_node: i64,
+        index: i64,
+    },
     PickSceneObject {
         x: f32,
         y: f32,
@@ -901,6 +907,30 @@ impl Host {
                 let scene = self.active_windows()?.selected();
                 let scene_object = scene.inspect_frame().and_then(|(node, layout, _)| {
                     scene_edit::select(node, layout, &viewport_path, row, &id)
+                });
+                Ok((
+                    Reply {
+                        scene_object,
+                        ..Reply::default()
+                    },
+                    Vec::new(),
+                ))
+            }
+            Request::SelectSceneInstance {
+                viewport_path,
+                row,
+                mesh_node,
+                index,
+            } => {
+                let scene = self.active_windows()?.selected();
+                let scene_object = scene.inspect_frame().and_then(|(node, layout, _)| {
+                    scene_edit::select_instance(
+                        node,
+                        layout,
+                        &viewport_path,
+                        row,
+                        [mesh_node, index],
+                    )
                 });
                 Ok((
                     Reply {

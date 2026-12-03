@@ -771,6 +771,7 @@ enum Statement {
     },
     Scroll(String, xrack_runtime::ScrollCommandMethod, Vec<Expr>),
     SceneTouch(String, [Expr; 4]),
+    SceneHitTouch(String, [Expr; 3]),
     PositionChild {
         view: String,
         target: String,

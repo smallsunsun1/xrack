@@ -7,6 +7,7 @@ struct Projection {
     y: vec4<f32>,
     z: vec4<f32>,
     w: vec4<f32>,
+    section: vec4<f32>,
 }
 
 struct Material {
@@ -37,18 +38,29 @@ struct Geometry {
     @location(15) instance_data: vec4<f32>,
 }
 
-fn geometry_clip(vertex: Geometry, position: vec3<f32>) -> vec4<f32> {
+fn geometry_world(vertex: Geometry, position: vec3<f32>) -> vec4<f32> {
     let local = vec4(xr_displaced_vertex(position, material.shader_parameters, vertex.instance_data,
         xr_instance_number(vertex.metadata.x), vertex.tint, mat3x4(vertex.x, vertex.y, vertex.z)), 1.0);
-    let world = vec4<f32>(dot(vertex.x, local), dot(vertex.y, local), dot(vertex.z, local), 1.0);
+    return vec4<f32>(dot(vertex.x, local), dot(vertex.y, local), dot(vertex.z, local), 1.0);
+}
+
+fn depth_clip(world: vec4<f32>) -> vec4<f32> {
     return vec4(dot(clip.x, world), dot(clip.y, world), dot(clip.z, world), dot(clip.w, world));
 }
 
-fn project(vertex: Geometry) -> vec4<f32> {
-    let center = geometry_clip(vertex, vertex.position);
+fn geometry_clip(vertex: Geometry, position: vec3<f32>) -> vec4<f32> {
+    return depth_clip(geometry_world(vertex, position));
+}
+
+fn project_world(vertex: Geometry, world: vec4<f32>) -> vec4<f32> {
+    let center = depth_clip(world);
     var position = xr_point_corner(center, vertex.index, material.primitive_sizes.x, point_extent.xy);
     // XRack widen depth
     return position;
+}
+
+fn project(vertex: Geometry) -> vec4<f32> {
+    return project_world(vertex, geometry_world(vertex, vertex.position));
 }
 
 @vertex
@@ -61,12 +73,19 @@ struct MaskVertex {
     @location(0) uv: vec4<f32>,
     @location(1) alpha: vec2<f32>,
     @location(2) @interpolate(flat) metadata: u32,
+    @location(3) section: f32,
+}
+
+fn mask_vertex(vertex: Geometry, uv: vec4<f32>, alpha: f32) -> MaskVertex {
+    let world = geometry_world(vertex, vertex.position);
+    return MaskVertex(project_world(vertex, world), uv, vec2<f32>(alpha, vertex.tint.a),
+        vertex.metadata.x, dot(clip.section, world));
 }
 
 @vertex
 fn vertex_mask(vertex: Geometry, @location(2) uv: vec2<f32>, @location(3) color: vec4<f32>,
     @location(9) uv1: vec2<f32>) -> MaskVertex {
-    return MaskVertex(project(vertex), vec4(uv, uv1), vec2<f32>(color.a, vertex.tint.a), vertex.metadata.x);
+    return mask_vertex(vertex, vec4(uv, uv1), color.a);
 }
 
 // Instance alpha also covers particles hidden by an affector or lifetime fade.
@@ -85,7 +104,7 @@ fn vertex_particle_opaque(vertex: Geometry) -> @builtin(position) vec4<f32> {
 @vertex
 fn vertex_particle_mask(vertex: Geometry, @location(2) uv: vec2<f32>, @location(3) color: vec4<f32>,
     @location(9) uv1: vec2<f32>) -> MaskVertex {
-    return MaskVertex(particle_shadow_position(vertex, vertex.tint.a), vec4(uv, uv1), vec2<f32>(color.a, 1.0), vertex.metadata.x);
+    return MaskVertex(particle_shadow_position(vertex, vertex.tint.a), vec4(uv, uv1), vec2<f32>(color.a, 1.0), vertex.metadata.x, 0.0);
 }
 
 @vertex
@@ -101,7 +120,7 @@ fn vertex_skin_mask(vertex: Geometry, weights: SkinWeights, @location(2) uv: vec
     @location(9) uv1: vec2<f32>) -> MaskVertex {
     var deformed = vertex;
     deformed.position = skin_point(skin_transform(weights), vertex.position);
-    return MaskVertex(project(deformed), vec4(uv, uv1), vec2<f32>(color.a, vertex.tint.a), vertex.metadata.x);
+    return mask_vertex(deformed, vec4(uv, uv1), color.a);
 }
 
 @vertex
@@ -118,7 +137,7 @@ fn vertex_morph_mask(vertex: Geometry, @location(2) uv: vec2<f32>,
     let delta = morph_displacement(vertex.index, MORPH_COVERAGE);
     var deformed = vertex;
     deformed.position = vertex.position + delta.position;
-    return MaskVertex(project(deformed), vec4(uv, uv1) + delta.uvs, vec2<f32>(clamp(color.a + delta.color.a, 0.0, 1.0), vertex.tint.a), vertex.metadata.x);
+    return mask_vertex(deformed, vec4(uv, uv1) + delta.uvs, clamp(color.a + delta.color.a, 0.0, 1.0));
 }
 
 @vertex
@@ -135,7 +154,7 @@ fn vertex_skin_morph_mask(vertex: Geometry, weights: SkinWeights,
     let delta = morph_displacement(vertex.index, MORPH_COVERAGE);
     var deformed = vertex;
     deformed.position = skin_point(skin_transform(weights), vertex.position + delta.position);
-    return MaskVertex(project(deformed), vec4(uv, uv1) + delta.uvs, vec2<f32>(clamp(color.a + delta.color.a, 0.0, 1.0), vertex.tint.a), vertex.metadata.x);
+    return mask_vertex(deformed, vec4(uv, uv1) + delta.uvs, clamp(color.a + delta.color.a, 0.0, 1.0));
 }
 
 fn test_material_depth(vertex: MaskVertex) {
@@ -168,6 +187,9 @@ fn test_material_depth(vertex: MaskVertex) {
 
 @fragment
 fn fragment_mask(vertex: MaskVertex) {
+    if vertex.section < 0.0 {
+        discard;
+    }
     if DEPTH_TEST_MATERIAL {
         test_material_depth(vertex);
     }

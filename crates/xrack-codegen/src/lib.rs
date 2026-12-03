@@ -413,7 +413,7 @@ fn project_scene_geometry(
         .map(|(name, _)| {
             let field = ident(name);
             let value = match *name {
-                "text" => quote!(#geometry.#field.as_str()),
+                "text" | "path" => quote!(#geometry.#field.as_str()),
                 "font" => quote!(&#geometry.#field),
                 _ => quote!(#geometry.#field),
             };
@@ -3706,7 +3706,7 @@ impl<'a> Generator<'a> {
                                     self.scene_texture_size_targets.insert(owner);
                                 }
                             }
-                            "xr.scene_touch" => {
+                            "xr.scene_touch" | "xr.scene_hit_touch" => {
                                 self.geometry_targets.insert(effect.attr("owner")?);
                             }
                             "xr.position_child" => {
@@ -6952,13 +6952,17 @@ impl<'a> Generator<'a> {
                         }
                     });
                 }
-                "xr.scene_touch" => {
+                "xr.scene_touch" | "xr.scene_hit_touch" => {
                     let handle = geometry_handle(statement.attr("owner")?);
                     let operands = (0..statement.operand_count())
                         .map(|index| expression(self.operand(statement, index)?))
                         .collect::<Result<Vec<_>, _>>()?;
-                    statements
-                        .extend(quote!(self.__state.#handle.request_scene_touch(#(#operands),*);));
+                    let method = if statement.name() == "xr.scene_hit_touch" {
+                        format_ident!("request_scene_hit_touch")
+                    } else {
+                        format_ident!("request_scene_touch")
+                    };
+                    statements.extend(quote!(self.__state.#handle.#method(#(#operands),*);));
                 }
                 "xr.check_group_command" => {
                     let set = check_group_method(statement.attr("owner")?, "set");
@@ -11740,7 +11744,7 @@ impl<'a> Generator<'a> {
                     font_small_caps: #small_caps,
                     font_oblique: #oblique,
                     path_in_canvas_space: #path_in_canvas_space,
-                    dash_lengths: row.dash_lengths.snapshot().iter().map(|dash| dash.length.0 as f32).collect(),
+                    dash_lengths: row.dash_lengths.snapshot().iter().map(|dash| dash.length.0).collect(),
                     source_region: [row.source_region.x, row.source_region.y, row.source_region.width, row.source_region.height],
                     source_sample: row.source_sample.enabled.then_some([
                         row.source_sample.x, row.source_sample.y, row.source_sample.width, row.source_sample.height,
@@ -20407,7 +20411,7 @@ fn generate_with_resources(
     let with_locale = translations.is_some() || module.operations().any(uses_locale);
     let mut out = quote! {
         const _: () = assert!(
-            ::xrack_runtime::CODEGEN_ABI_VERSION == 94,
+            ::xrack_runtime::CODEGEN_ABI_VERSION == 95,
             "xrackc and xrack-runtime have incompatible code generation interfaces"
         );
     };

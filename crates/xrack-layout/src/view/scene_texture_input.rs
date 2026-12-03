@@ -5,10 +5,10 @@ use xrack_runtime::ItemKind;
 use xrack_runtime::{
     Component, FIRST_SCENE_TOUCH_FINGER_ID, GeometryTarget, KeyModifiers, Length, Node, Point2D,
     PointerButton, PointerEvent, PointerEventKind, RangeAction, RangePositionHandle, SceneFeature,
-    SceneTouchRequest, Value,
-    scene_effect::{SceneScissor, viewport_models},
+    SceneTouchKind, SceneTouchRequest, Value,
     scene3d::{
-        SceneCamera, SceneItemTexture, SceneTextureHit, SceneTextureMapping, SceneTextureSources,
+        SCENE_PANEL_SOURCE_PREFIX, SceneInputView, SceneItemTexture, SceneTextureHit,
+        SceneTextureMapping, SceneTextureSources, SceneTextureSurface,
     },
 };
 
@@ -23,11 +23,8 @@ pub(crate) struct Capture {
     view: Target,
     source: Target,
     name: Arc<str>,
-    object: String,
-    row: Option<u32>,
-    placement: Option<(u32, Option<u32>)>,
+    surface: Option<SceneTextureSurface>,
     tile: [i64; 2],
-    spatial: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -55,23 +52,24 @@ pub(crate) fn viewport_hit(
         return None;
     }
     let bounds = item.bounds;
-    let camera = SceneCamera::for_view(node, [f64::from(bounds.width), f64::from(bounds.height)])?;
+    let input = SceneInputView::for_view(node, [bounds.width.into(), bounds.height.into()])?;
     let point = Point2D::new(
         Length(f64::from(local.x - bounds.x)),
         Length(f64::from(local.y - bounds.y)),
     );
-    if SceneScissor::for_view(node).is_some_and(|clip| !clip.contains([point.x.0, point.y.0])) {
-        return None;
-    }
     use crate::spatial_items::ViewportUi;
-    Some(match crate::spatial_items::pick_viewport_ui(node, item, &camera, point)? {
-        ViewportUi::Panel(panel, position) => panel.layout.enabled.then_some(ViewportUiHit::Spatial {
-            path: panel.path,
-            position,
-        }),
-        ViewportUi::Texture(hit) => Some(ViewportUiHit::Texture(hit)),
-        ViewportUi::Blocked => None,
-    })
+    Some(
+        match crate::spatial_items::pick_viewport_ui(node, item, &input, point)? {
+            ViewportUi::Panel(panel, position) => {
+                panel.layout.enabled.then_some(ViewportUiHit::Spatial {
+                    path: panel.path,
+                    position,
+                })
+            }
+            ViewportUi::Texture(hit) => Some(ViewportUiHit::Texture(hit)),
+            ViewportUi::Blocked => None,
+        },
+    )
 }
 
 pub(crate) fn project(
@@ -108,11 +106,8 @@ pub(crate) fn project(
                     view,
                     source,
                     name: Arc::from(name),
-                    object: name.into(),
-                    row: None,
-                    placement: None,
+                    surface: None,
                     tile: [0; 2],
-                    spatial: true,
                 },
             });
         }
@@ -132,11 +127,8 @@ pub(crate) fn project(
             view,
             source,
             name: hit.source,
-            object: hit.id,
-            row: hit.row,
-            placement: hit.placement,
+            surface: Some(hit.surface),
             tile: hit.tile,
-            spatial: false,
         },
     })
 }
@@ -188,18 +180,21 @@ fn source_target(scene: &Node, layout: &LayoutNode, name: &str) -> Option<Target
 
 fn geometry_uses_source(
     node: &Node,
-    camera: &SceneCamera,
+    input: &SceneInputView,
     name: &str,
     visible_only: bool,
-    capture: Option<&Capture>,
+    surface: Option<&SceneTextureSurface>,
 ) -> bool {
     let Some(Value::SceneObjects(model)) = node.properties.get("model") else {
         return false;
     };
-    let geometry = model.geometry(camera);
+    let camera = input.lod_camera();
+    let geometry = input.geometry(model);
     let visibility = visible_only.then(|| geometry.visibility(camera));
-    let selection =
-        viewport_models(node).and_then(|models| geometry.model_visibility(model, models));
+    let selection = input
+        .models
+        .as_ref()
+        .and_then(|models| geometry.model_visibility(model, models));
     let eye = camera.eye_position();
     geometry.iter().enumerate().any(|(index, object)| {
         object.is_pickable()
@@ -211,14 +206,11 @@ fn geometry_uses_source(
             && selection
                 .as_ref()
                 .is_none_or(|visible| visible.contains(index as u32))
-            && capture.is_none_or(|capture| {
-                object.id == capture.object
-                    && object.scene_row() == capture.row
-                    && object.imported_placement() == capture.placement
-            })
             && object.mesh.uses_base_items()
+            && surface.is_none_or(|surface| surface.matches(model, object))
             && object.mesh.materials().iter().any(|material| {
-                material.base_item.as_deref().map(SceneItemTexture::source) == Some(name)
+                input.renderables.includes(material.is_blended())
+                    && material.base_item.as_deref().map(SceneItemTexture::source) == Some(name)
             })
     })
 }
@@ -241,16 +233,15 @@ pub fn scene_texture_source_active(
         if node.kind == ItemKind::SceneView3D
             && node.boolean("texture-input", false)
             && matches!(node.properties.get("model"), Some(Value::SceneObjects(_)))
-            && let Some(camera) =
-                SceneCamera::for_view(node, [item.bounds.width.into(), item.bounds.height.into()])
+            && let Some(input) = SceneInputView::for_view(
+                node,
+                [item.bounds.width.into(), item.bounds.height.into()],
+            )
         {
-            if SceneScissor::for_view(node).is_some_and(|clip| {
-                let [left, top, right, bottom] = clip.relative_to(camera.content_rect());
-                right <= left || bottom <= top
-            }) {
+            if !input.has_visible_region() {
                 return false;
             }
-            if geometry_uses_source(node, &camera, name, true, None) {
+            if geometry_uses_source(node, &input, name, true, None) {
                 return true;
             }
         }
@@ -322,7 +313,7 @@ pub(crate) fn query_sources(scene: &Node, layout: &LayoutNode) -> Option<Arc<Sce
         .then(|| Arc::new(sources))
 }
 
-fn source_mapping(item: &LayoutNode) -> Option<SceneTextureMapping> {
+pub(crate) fn source_mapping(item: &LayoutNode) -> Option<SceneTextureMapping> {
     if !item.visible || !item.enabled || item.bounds.width <= 0.0 || item.bounds.height <= 0.0 {
         return None;
     }
@@ -362,23 +353,19 @@ impl Capture {
         if view.kind != ItemKind::SceneView3D {
             return false;
         }
-        if self.spatial {
-            view.boolean("__xr-spatial-ui", false)
+        let Some(surface) = &self.surface else {
+            return view.boolean("__xr-spatial-ui", false)
                 && source.kind == ItemKind::Item2D
                 && source.text("__xr-spatial-name") == Some(&self.name)
-                && crate::spatial_item_active(scene, layout, self.source_path())
-        } else {
-            view.boolean("texture-input", false)
-                && source.kind == ItemKind::Rectangle
-                && source.text("texture-source") == Some(&self.name)
-                && SceneCamera::for_view(
-                    view,
-                    [item.bounds.width.into(), item.bounds.height.into()],
-                )
-                .is_some_and(|camera| {
-                    geometry_uses_source(view, &camera, &self.name, false, Some(self))
+                && crate::spatial_item_active(scene, layout, self.source_path());
+        };
+        view.boolean("texture-input", false)
+            && source.kind == ItemKind::Rectangle
+            && source.text("texture-source") == Some(&self.name)
+            && SceneInputView::for_view(view, [item.bounds.width.into(), item.bounds.height.into()])
+                .is_some_and(|input| {
+                    geometry_uses_source(view, &input, &self.name, false, Some(surface))
                 })
-        }
     }
 }
 
@@ -394,6 +381,7 @@ struct SceneTouch {
     view: GeometryTarget,
     id: i64,
     name: String,
+    kind: SceneTouchKind,
     source: Target,
     last: Point2D,
     capture: SceneContact,
@@ -439,7 +427,7 @@ struct TouchContext<'a> {
 }
 
 impl TouchContext<'_> {
-    fn source(&self, view: &GeometryTarget, name: &str) -> Option<Target> {
+    fn source(&self, view: &GeometryTarget, name: &str, kind: &SceneTouchKind) -> Option<Target> {
         fn find_view<'a>(
             node: &'a Node,
             item: &'a LayoutNode,
@@ -465,22 +453,50 @@ impl TouchContext<'_> {
             None
         }
 
-        if self.input.menu_open() || self.input.choice_open() {
+        if *kind == SceneTouchKind::Miss || self.input.menu_open() || self.input.choice_open() {
             return None;
         }
         let _geometry = view.resolve()?;
-        let source = source_target(self.scene, self.layout, name)?;
         let mut path = Vec::new();
         let (view, item) = find_view(self.scene, self.layout, view, &mut path)?;
-        if !view.boolean("texture-input", false)
-            || !self.input.allows_popup(self.layout, &path)
-            || !self.input.allows_popup(self.layout, &source.path)
-        {
+        if !view.boolean("texture-input", false) || !self.input.allows_popup(self.layout, &path) {
             return None;
         }
-        let camera =
-            SceneCamera::for_view(view, [item.bounds.width.into(), item.bounds.height.into()])?;
-        geometry_uses_source(view, &camera, name, false, None).then_some(source)
+        let input =
+            SceneInputView::for_view(view, [item.bounds.width.into(), item.bounds.height.into()])?;
+        if let Some(reference) = name.strip_prefix(SCENE_PANEL_SOURCE_PREFIX) {
+            if matches!(kind, SceneTouchKind::TextureHit(_)) {
+                return None;
+            }
+            let Some(Value::SceneObjects(model)) = view.properties.get("model") else {
+                return None;
+            };
+            let row = model.resolve_node(reference);
+            if row < 0 {
+                return None;
+            }
+            let panel = crate::spatial_items::input_panels(view, item, &input)
+                .into_iter()
+                .find(|panel| panel.controller_row(model) == Some(row))?;
+            path.extend(panel.path);
+            if !self.input.allows_popup(self.layout, &path) {
+                return None;
+            }
+            let key = self.scene.row_key_at(&path);
+            return Some(Target::from_node(path, panel.node, false, key));
+        }
+        if *kind == SceneTouchKind::PanelHit {
+            return None;
+        }
+        let source = source_target(self.scene, self.layout, name)?;
+        if !self.input.allows_popup(self.layout, &source.path) {
+            return None;
+        }
+        let exact_surface = match kind {
+            SceneTouchKind::TextureHit(contact) => Some(&contact.surface),
+            _ => None,
+        };
+        geometry_uses_source(view, &input, name, false, exact_surface).then_some(source)
     }
 
     fn map(&self, source: &Target, local: Point2D, inside: bool) -> Option<Point> {
@@ -733,7 +749,7 @@ impl SceneContact {
 
 impl SceneTouch {
     fn mapped_point(&self, context: &TouchContext<'_>, position: Point2D) -> Option<Point> {
-        (context.source(&self.view, &self.name).as_ref() == Some(&self.source)
+        (context.source(&self.view, &self.name, &self.kind).as_ref() == Some(&self.source)
             && self.capture.live(context))
         .then(|| context.map(&self.source, position, false))
         .flatten()
@@ -845,10 +861,17 @@ impl SceneTouches {
             .position(|touch| touch.view == request.view && touch.id == request.id);
         if let Some(index) = active {
             let mut touch = self.active.remove(index);
-            if !request.pressed || request.source != touch.name {
-                let same = request.source == touch.name;
-                let position = if same { request.position } else { touch.last };
-                touch.release(component, &mut context, position, same && !request.pressed);
+            let same = request.source == touch.name && request.kind == touch.kind;
+            if !request.pressed || !same {
+                if !same
+                    && (request.kind != SceneTouchKind::Named
+                        || touch.kind != SceneTouchKind::Named)
+                {
+                    touch.capture.cancel(component, &mut context);
+                } else {
+                    let position = if same { request.position } else { touch.last };
+                    touch.release(component, &mut context, position, same && !request.pressed);
+                }
                 if !request.pressed {
                     return true;
                 }
@@ -869,14 +892,13 @@ impl SceneTouches {
         if !request.pressed || request.source.is_empty() {
             return active.is_some();
         }
-        let Some((source, point)) =
-            context
-                .source(&request.view, &request.source)
-                .and_then(|source| {
-                    context
-                        .map(&source, request.position, true)
-                        .map(|point| (source, point))
-                })
+        let Some((source, point)) = context
+            .source(&request.view, &request.source, &request.kind)
+            .and_then(|source| {
+                context
+                    .map(&source, request.position, true)
+                    .map(|point| (source, point))
+            })
         else {
             return active.is_some();
         };
@@ -972,6 +994,7 @@ impl SceneTouches {
             view: request.view,
             id: request.id,
             name: request.source,
+            kind: request.kind,
             source,
             last: request.position,
             capture,
@@ -998,7 +1021,10 @@ impl SceneTouches {
         let mut index = 0;
         while index < self.active.len() {
             let touch = &self.active[index];
-            if context.source(&touch.view, &touch.name).as_ref() == Some(&touch.source)
+            if context
+                .source(&touch.view, &touch.name, &touch.kind)
+                .as_ref()
+                == Some(&touch.source)
                 && touch.capture.live(&context)
             {
                 index += 1;

@@ -3021,6 +3021,24 @@ rust_binary(
     ],
 )
 
+exports_files(["path_geometry.xr"], visibility = ["//tests:__pkg__"])
+
+xr_ui_library(
+    name = "path_geometry_ui",
+    src = "path_geometry.xr",
+    visibility = ["//tests:__pkg__"],
+)
+
+rust_binary(
+    name = "play_path_geometry",
+    srcs = ["play_path_geometry.rs"],
+    edition = "2024",
+    deps = [
+        ":path_geometry_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
 exports_files(["text_geometry.xr"], visibility = ["//tests:__pkg__"])
 exports_files(
     ["fonts/xrack-outline-example.ttf"],
@@ -4088,6 +4106,7 @@ exports_files(
     [
         "attachment_lod_capture.xr",
         "character_controller.xr",
+        "capture_input.xr",
         "dynamic_scene_attachment.xr",
         "filtered_viewport_input.xr",
         "item2d_billboards.xr",
@@ -4102,6 +4121,7 @@ exports_files(
         "physics_transitions.xr",
         "spatial_camera_lenses.xr",
         "spatial_colliders.xr",
+        "spatial_controller.xr",
         "spatial_fog.xr",
         "spatial_instance_windows.xr",
         "spatial_instancing.xr",
@@ -4113,6 +4133,7 @@ exports_files(
         "spatial_random_instances.xr",
         "spatial_reflections.xr",
         "spatial_render_controls.xr",
+        "viewport_ui_depth.xr",
         "spatial_physics.xr",
     ],
     visibility = ["//tests:__pkg__"],
@@ -4270,6 +4291,24 @@ xr_ui_library(
 xr_ui_library(
     name = "spatial_render_controls_ui",
     src = "spatial_render_controls.xr",
+    visibility = ["//tests:__pkg__"],
+)
+
+xr_ui_library(
+    name = "capture_input_ui",
+    src = "capture_input.xr",
+    visibility = ["//tests:__pkg__"],
+)
+
+xr_ui_library(
+    name = "spatial_controller_ui",
+    src = "spatial_controller.xr",
+    visibility = ["//tests:__pkg__"],
+)
+
+xr_ui_library(
+    name = "viewport_ui_depth_ui",
+    src = "viewport_ui_depth.xr",
     visibility = ["//tests:__pkg__"],
 )
 

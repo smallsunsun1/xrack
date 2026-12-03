@@ -601,6 +601,34 @@ fn builtin_literal_fields_fold_and_leave_public_values_reactive() {
 }
 
 #[test]
+fn affine_constant_folding_preserves_cancellation_with_translation() {
+    let optimized = raw(
+        r#"
+        export component LiteralAffine inherits Window {
+            out property <point2d> mapped <- Transform2D.map-point(
+                Transform2D.compose(Transform2D.scale(3, 2),
+                    Transform2D.translation(100000000000000000px, 0px)),
+                Point2D.new(-33333333333333324px, 0px));
+            out property <point2d> composed <- Transform2D.map-point(
+                Transform2D.compose(Transform2D.translation(-33333333333333324px, 0px),
+                    Transform2D.compose(Transform2D.scale(3, 2),
+                        Transform2D.translation(100000000000000000px, 0px))),
+                Point2D.new(0px, 0px));
+        }
+        "#,
+        "literal-affine.xr",
+    )
+    .optimize()
+    .unwrap();
+    let component = optimized.operations().next().unwrap();
+    for property in ["mapped", "composed"] {
+        let result = definition(member(component, "xr.property", property), 0);
+        assert_eq!(result.name(), "xr.literal");
+        assert_eq!(result.attribute("value"), Some("28 0"), "{property}");
+    }
+}
+
+#[test]
 fn window_layers_are_planned_only_when_the_stacking_band_is_known() {
     let optimized = raw(
         r#"

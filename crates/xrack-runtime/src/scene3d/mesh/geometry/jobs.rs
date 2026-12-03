@@ -5,9 +5,9 @@ use std::{
     sync::{Arc, mpsc},
 };
 
-use crate::{ChangeSignal, scene3d::Mesh3D};
+use crate::ChangeSignal;
 
-use super::{GeometryStatus, PreparedText, TextRecipe};
+use super::{GeometryRecipe, GeometryStatus, PreparedGeometry};
 use crate::scene3d::mesh::{
     authored::SceneMeshInputs,
     worker::{self, SubmitError},
@@ -19,28 +19,28 @@ const ACTIVE_LIMIT: usize = 2;
 enum Work {
     Waiting,
     Building {
-        result: mpsc::Receiver<Option<Mesh3D>>,
+        result: mpsc::Receiver<PreparedGeometry>,
         _token: Arc<()>,
     },
-    Done(PreparedText),
+    Done(PreparedGeometry),
 }
 
-pub(in crate::scene3d::mesh) struct TextRequest {
-    recipe: TextRecipe,
+pub(in crate::scene3d::mesh) struct GeometryRequest {
+    recipe: GeometryRecipe,
     work: RefCell<Work>,
     changes: ChangeSignal,
 }
 
 thread_local! {
-    static REQUESTS: RefCell<VecDeque<Rc<TextRequest>>> = const { RefCell::new(VecDeque::new()) };
+    static REQUESTS: RefCell<VecDeque<Rc<GeometryRequest>>> = const { RefCell::new(VecDeque::new()) };
 }
 
-impl TextRequest {
-    pub(in crate::scene3d::mesh) fn read(&self) -> PreparedText {
+impl GeometryRequest {
+    pub(in crate::scene3d::mesh) fn read(&self) -> PreparedGeometry {
         self.changes.track();
         match &*self.work.borrow() {
             Work::Done(result) => result.clone(),
-            _ => PreparedText::loading(),
+            _ => PreparedGeometry::loading(),
         }
     }
 
@@ -51,9 +51,9 @@ impl TextRequest {
         let recipe = self.recipe.clone();
         worker::submit(move || {
             if weak.strong_count() != 0 {
-                let mesh = recipe.mesh();
+                let outcome = recipe.prepare_sync();
                 if weak.strong_count() != 0 {
-                    let _ = send.send(mesh);
+                    let _ = send.send(outcome);
                 }
             }
         })?;
@@ -67,10 +67,10 @@ impl TextRequest {
     fn poll(&self) -> bool {
         let outcome = match &*self.work.borrow() {
             Work::Building { result, .. } => match result.try_recv() {
-                Ok(mesh) => PreparedText::from_mesh(mesh),
+                Ok(result) => result,
                 Err(mpsc::TryRecvError::Empty) => return false,
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    PreparedText::error("3D text worker stopped before finishing")
+                    PreparedGeometry::error("3D geometry worker stopped before finishing")
                 }
             },
             _ => return false,
@@ -80,7 +80,7 @@ impl TextRequest {
     }
 }
 
-pub(super) fn prepare(recipe: TextRecipe, inputs: &SceneMeshInputs) -> PreparedText {
+pub(super) fn prepare(recipe: GeometryRecipe, inputs: &SceneMeshInputs) -> PreparedGeometry {
     let existing = REQUESTS.with_borrow_mut(|requests| {
         let index = requests.iter().position(|job| job.recipe == recipe)?;
         let job = requests.remove(index)?;
@@ -88,12 +88,12 @@ pub(super) fn prepare(recipe: TextRecipe, inputs: &SceneMeshInputs) -> PreparedT
         Some(job)
     });
     if let Some(job) = existing {
-        return inputs.observe_text(job);
+        return inputs.observe_geometry(job);
     }
     if let Some(mesh) = recipe.cached() {
-        return PreparedText::from_mesh(Some(mesh));
+        return PreparedGeometry::ready(mesh);
     }
-    let request = Rc::new(TextRequest {
+    let request = Rc::new(GeometryRequest {
         recipe,
         work: RefCell::new(Work::Waiting),
         changes: ChangeSignal::default(),
@@ -110,14 +110,14 @@ pub(super) fn prepare(recipe: TextRecipe, inputs: &SceneMeshInputs) -> PreparedT
     if let Some(job) = evicted {
         let pending = !matches!(*job.work.borrow(), Work::Done(_));
         if pending {
-            job.work.replace(Work::Done(PreparedText::error(
-                "3D text request limit reached",
+            job.work.replace(Work::Done(PreparedGeometry::error(
+                "3D geometry request limit reached",
             )));
             job.changes.notify();
         }
     }
     start_waiting();
-    inputs.observe_text(request)
+    inputs.observe_geometry(request)
 }
 
 fn start_waiting() {
@@ -137,7 +137,7 @@ fn start_waiting() {
                     Err(SubmitError::Busy) => break,
                     Err(error) => {
                         job.work
-                            .replace(Work::Done(PreparedText::error(error.message())));
+                            .replace(Work::Done(PreparedGeometry::error(error.message())));
                         failed.push(job.clone());
                     }
                 }
@@ -150,7 +150,7 @@ fn start_waiting() {
     }
 }
 
-pub(in crate::scene3d::mesh) fn poll_text_jobs() {
+pub(in crate::scene3d::mesh) fn poll_geometry_jobs() {
     let completed = REQUESTS.with_borrow_mut(|requests| {
         let mut completed = Vec::new();
         requests.retain(|job| {
@@ -158,7 +158,7 @@ pub(in crate::scene3d::mesh) fn poll_text_jobs() {
                 completed.push(job.clone());
             }
             // Successful meshes already have a memory-bounded geometry cache.
-            !matches!(&*job.work.borrow(), Work::Done(text) if text.status == GeometryStatus::Ready)
+            !matches!(&*job.work.borrow(), Work::Done(geometry) if geometry.status == GeometryStatus::Ready)
         });
         completed
     });
@@ -168,7 +168,7 @@ pub(in crate::scene3d::mesh) fn poll_text_jobs() {
     start_waiting();
 }
 
-pub(in crate::scene3d::mesh) fn text_jobs_pending() -> bool {
+pub(in crate::scene3d::mesh) fn geometry_jobs_pending() -> bool {
     REQUESTS.with_borrow(|requests| {
         requests
             .iter()

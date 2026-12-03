@@ -2082,16 +2082,25 @@ fn shade_builtin(vertex: VertexOut, normal: vec3<f32>) -> vec3<f32> {
 
 @fragment
 fn fragment_main(vertex: VertexOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
+    if mesh_section_distance(vertex.world_and_lightmap_v.xyz) < 0.0 {
+        discard;
+    }
     return plain_surface(vertex, front_facing);
 }
 
 @fragment
 fn fragment_coated(vertex: VertexOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
+    if mesh_section_distance(vertex.world_and_lightmap_v.xyz) < 0.0 {
+        discard;
+    }
     return coated_surface(vertex, front_facing);
 }
 
 @fragment
 fn fragment_weighted(vertex: VertexOut, @builtin(front_facing) front_facing: bool /* XRack linked sample */) -> WeightedColor {
+    if mesh_section_distance(vertex.world_and_lightmap_v.xyz) < 0.0 {
+        discard;
+    }
     let color = plain_surface(vertex, front_facing);
     // XRack linked fragment vertex.position
     return weighted_color(color, vertex.world_and_lightmap_v.xyz);
@@ -2099,6 +2108,9 @@ fn fragment_weighted(vertex: VertexOut, @builtin(front_facing) front_facing: boo
 
 @fragment
 fn fragment_weighted_coated(vertex: VertexOut, @builtin(front_facing) front_facing: bool /* XRack linked sample */) -> WeightedColor {
+    if mesh_section_distance(vertex.world_and_lightmap_v.xyz) < 0.0 {
+        discard;
+    }
     let color = coated_surface(vertex, front_facing);
     // XRack linked fragment vertex.position
     return weighted_color(color, vertex.world_and_lightmap_v.xyz);
@@ -2118,11 +2130,17 @@ fn with_surfaces(color: vec4<f32>) -> ReflectedColor {
 
 @fragment
 fn fragment_screen(vertex: VertexOut, @builtin(front_facing) front_facing: bool) -> ReflectedColor {
+    if mesh_section_distance(vertex.world_and_lightmap_v.xyz) < 0.0 {
+        discard;
+    }
     return with_surfaces(plain_surface(vertex, front_facing));
 }
 
 @fragment
 fn fragment_screen_coat(vertex: VertexOut, @builtin(front_facing) front_facing: bool) -> ReflectedColor {
+    if mesh_section_distance(vertex.world_and_lightmap_v.xyz) < 0.0 {
+        discard;
+    }
     return with_surfaces(coated_surface(vertex, front_facing));
 }
 
@@ -2155,11 +2173,17 @@ fn with_indirect(color: vec4<f32>) -> IndirectColor {
 
 @fragment
 fn fragment_indirect(vertex: VertexOut, @builtin(front_facing) front_facing: bool) -> IndirectColor {
+    if mesh_section_distance(vertex.world_and_lightmap_v.xyz) < 0.0 {
+        discard;
+    }
     return with_indirect(plain_surface(vertex, front_facing));
 }
 
 @fragment
 fn fragment_indirect_coat(vertex: VertexOut, @builtin(front_facing) front_facing: bool) -> IndirectColor {
+    if mesh_section_distance(vertex.world_and_lightmap_v.xyz) < 0.0 {
+        discard;
+    }
     return with_indirect(coated_surface(vertex, front_facing));
 }
 
@@ -2283,6 +2307,9 @@ struct CaptureGeometry {
 
 @fragment
 fn fragment_capture_geometry(vertex: VertexOut, @builtin(front_facing) front_facing: bool) -> CaptureGeometry {
+    if mesh_section_distance(vertex.world_and_lightmap_v.xyz) < 0.0 {
+        discard;
+    }
     let normal_roughness = plain_surface(vertex, front_facing);
     return CaptureGeometry(normal_roughness, captured_base_color_metalness, captured_emissive_occlusion, vertex.position.z);
 }
@@ -2302,11 +2329,17 @@ fn lit_capture(vertex: VertexOut, color: vec4<f32>) -> LitCapture {
 
 @fragment
 fn fragment_capture_lit(vertex: VertexOut, @builtin(front_facing) front_facing: bool) -> LitCapture {
+    if mesh_section_distance(vertex.world_and_lightmap_v.xyz) < 0.0 {
+        discard;
+    }
     return lit_capture(vertex, plain_surface(vertex, front_facing));
 }
 
 @fragment
 fn fragment_capture_lit_coat(vertex: VertexOut, @builtin(front_facing) front_facing: bool) -> LitCapture {
+    if mesh_section_distance(vertex.world_and_lightmap_v.xyz) < 0.0 {
+        discard;
+    }
     return lit_capture(vertex, coated_surface(vertex, front_facing));
 }
 
@@ -2329,11 +2362,17 @@ fn lit_data_capture(vertex: VertexOut, color: vec4<f32>) -> LitDataCapture {
 
 @fragment
 fn fragment_capture_lit_data(vertex: VertexOut, @builtin(front_facing) front_facing: bool) -> LitDataCapture {
+    if mesh_section_distance(vertex.world_and_lightmap_v.xyz) < 0.0 {
+        discard;
+    }
     return lit_data_capture(vertex, plain_surface(vertex, front_facing));
 }
 
 @fragment
 fn fragment_capture_lit_data_coat(vertex: VertexOut, @builtin(front_facing) front_facing: bool) -> LitDataCapture {
+    if mesh_section_distance(vertex.world_and_lightmap_v.xyz) < 0.0 {
+        discard;
+    }
     return lit_data_capture(vertex, coated_surface(vertex, front_facing));
 }
 
@@ -2345,12 +2384,18 @@ struct DataCapture {
 
 @fragment
 fn fragment_capture_data(vertex: VertexOut, @builtin(front_facing) front_facing: bool) -> DataCapture {
+    if mesh_section_distance(vertex.world_and_lightmap_v.xyz) < 0.0 {
+        discard;
+    }
     _ = plain_surface(vertex, front_facing);
     return DataCapture(captured_material_data[0], captured_material_data[1], captured_material_data[2]);
 }
 
 @fragment
 fn fragment_capture_depth(vertex: VertexOut, @builtin(front_facing) front_facing: bool) -> @location(3) f32 {
+    if mesh_section_distance(vertex.world_and_lightmap_v.xyz) < 0.0 {
+        discard;
+    }
     // Run the same fragment coverage test as a normal MRT capture. The
     // unused surface shading result can be stripped from this entry point.
     _ = plain_surface(vertex, front_facing);

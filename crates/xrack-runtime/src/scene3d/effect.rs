@@ -461,6 +461,28 @@ pub struct Capture {
     pub raster: CaptureRasterSettings,
 }
 
+impl Capture {
+    /// The configured camera before applying the capture's raster rectangle.
+    #[doc(hidden)]
+    pub fn camera_for_view(
+        &self,
+        model: Option<&crate::scene3d::SceneModel>,
+        view_camera: Option<crate::scene3d::SceneCamera>,
+        view: &Node,
+        size: [f64; 2],
+    ) -> Option<crate::scene3d::SceneCamera> {
+        let camera = if self.camera.is_empty() || view.text("camera") == Some(&self.camera) {
+            view_camera?
+        } else {
+            model?.camera(&self.camera, size)?
+        };
+        Some(
+            camera.with_layer_mask(self.layers)
+                .with_section(crate::scene3d::SceneCamera::view_section(view)),
+        )
+    }
+}
+
 pub struct CaptureDefinition<'a> {
     pub name: &'a str,
     pub camera: &'a str,
@@ -1151,6 +1173,15 @@ pub struct CaptureRasterSettings {
     pub scissor: Option<CaptureRect>,
 }
 
+impl CaptureRasterSettings {
+    #[doc(hidden)]
+    pub fn clip_rect(self) -> CaptureRect {
+        self.viewport
+            .unwrap_or(CaptureRect::FULL)
+            .intersect(self.scissor.unwrap_or(CaptureRect::FULL))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CaptureRect([f32; 4]);
 
@@ -1196,6 +1227,28 @@ impl CaptureRect {
 pub struct SceneScissor([f64; 4]);
 
 impl SceneScissor {
+    pub(super) fn for_capture(
+        node: &Node,
+        [x, y, width, height]: [f64; 4],
+        rect: CaptureRect,
+    ) -> Self {
+        let [left, top, right, bottom] = rect.bounds().map(f64::from);
+        let mut edges = [
+            x + left * width,
+            y + top * height,
+            x + right * width,
+            y + bottom * height,
+        ];
+        if let Some(Self([x0, y0, x1, y1])) = Self::for_view(node) {
+            edges = [
+                edges[0].max(x0),
+                edges[1].max(y0),
+                edges[2].min(x1),
+                edges[3].min(y1),
+            ];
+        }
+        Self(edges)
+    }
     pub fn for_view(node: &Node) -> Option<Self> {
         let Value::Record(record) = node.properties.get("scissor-rect")? else {
             return None;

@@ -366,6 +366,10 @@ def XR_SceneTouchOp : XR_Op<"scene_touch", [ParentOneOf<["CallbackOp", "HandlerO
                        StrAttr:$owner);
   let hasVerifier = 1;
 }
+def XR_SceneHitTouchOp : XR_Op<"scene_hit_touch", [ParentOneOf<["CallbackOp", "HandlerOp", "IfOp", "ForOp"]>]> {
+  let arguments = (ins XR_Hit3D:$hit, XR_Int:$id, XR_Bool:$pressed, StrAttr:$owner);
+  let hasVerifier = 1;
+}
 def XR_PositionChildOp : XR_Op<"position_child", [ParentOneOf<["CallbackOp", "HandlerOp", "IfOp", "ForOp"]>]> {
   let arguments = (ins StrAttr:$owner, StrAttr:$target,
                        XR_ScrollAlignment:$horizontal, XR_ScrollAlignment:$vertical);

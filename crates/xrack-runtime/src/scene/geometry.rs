@@ -1,13 +1,19 @@
 use super::custom_item::CustomItemInstances;
 use crate::{
     Hit3D, Length, Point2D, Point3D, Property, RenderStats3D, Vector3D, ViewportGpuStats,
-    scene3d::{SceneModel, ScenePanelBounds, SceneTextureSources, camera::SceneViewQuery, effect::PreloadTextures},
+    scene3d::{
+        SceneModel, SceneQueryPanel, SceneTextureContact, SceneTextureSources,
+        camera::SceneViewQuery, effect::PreloadTextures,
+    },
 };
 use std::{
     cell::{Cell, OnceCell, RefCell},
     fmt,
     rc::{Rc, Weak as RcWeak},
-    sync::{Arc, Weak},
+    sync::{
+        Arc, Weak,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 thread_local! {
@@ -59,6 +65,7 @@ struct ScrollInteraction {
 
 #[derive(Default)]
 struct SceneViewObservation {
+    touch_scope: u64,
     query: Property<SceneViewQuery>,
     raster: Property<Option<[u32; 2]>>,
     texture_sources: Option<Property<Option<Arc<SceneTextureSources>>>>,
@@ -168,6 +175,16 @@ pub struct SceneTouchRequest {
     pub position: Point2D,
     pub id: i64,
     pub pressed: bool,
+    pub kind: SceneTouchKind,
+}
+
+#[doc(hidden)]
+#[derive(PartialEq, Eq)]
+pub enum SceneTouchKind {
+    Named,
+    PanelHit,
+    TextureHit(SceneTextureContact),
+    Miss,
 }
 
 impl GeometryHandle {
@@ -176,6 +193,42 @@ impl GeometryHandle {
     }
 
     pub fn request_scene_touch(&self, source: String, position: Point2D, id: i64, pressed: bool) {
+        self.enqueue_scene_touch(source, position, id, pressed, SceneTouchKind::Named);
+    }
+
+    /// Send the hit to the view that produced it, retaining the exact surface.
+    #[doc(hidden)]
+    pub fn request_scene_hit_touch(&self, hit: Hit3D, id: i64, pressed: bool) {
+        let item = self
+            .0
+            .scene_view
+            .as_ref()
+            .and_then(|view| hit.item_in_view(view.touch_scope));
+        if let Some(item) = item {
+            let kind = item
+                .texture
+                .clone()
+                .map_or(SceneTouchKind::PanelHit, SceneTouchKind::TextureHit);
+            self.enqueue_scene_touch(item.source.to_string(), item.position, id, pressed, kind);
+        } else {
+            self.enqueue_scene_touch(
+                String::new(),
+                Point2D::default(),
+                id,
+                false,
+                SceneTouchKind::Miss,
+            );
+        }
+    }
+
+    fn enqueue_scene_touch(
+        &self,
+        source: String,
+        position: Point2D,
+        id: i64,
+        pressed: bool,
+        kind: SceneTouchKind,
+    ) {
         crate::focus::FocusHandle::enqueue(crate::QueuedFocusRequest::SceneTouch(
             SceneTouchRequest {
                 view: self.target(),
@@ -183,13 +236,16 @@ impl GeometryHandle {
                 position,
                 id,
                 pressed,
+                kind,
             },
         ));
     }
 
     pub fn for_scene_view(observe_texture_sources: bool) -> Self {
+        static NEXT_TOUCH_SCOPE: AtomicU64 = AtomicU64::new(1);
         Self(Rc::new(Geometry {
             scene_view: Some(Box::new(SceneViewObservation {
+                touch_scope: NEXT_TOUCH_SCOPE.fetch_add(1, Ordering::Relaxed),
                 texture_sources: observe_texture_sources.then(Property::default),
                 ..Default::default()
             })),
@@ -343,7 +399,7 @@ impl GeometryHandle {
         node: &crate::Node,
         viewport: [f64; 2],
         texture_sources: impl FnOnce() -> Option<Arc<SceneTextureSources>>,
-        spatial_panels: impl FnOnce() -> Vec<ScenePanelBounds>,
+        spatial_panels: impl FnOnce() -> Vec<SceneQueryPanel>,
     ) {
         if let Some(view) = &self.0.scene_view {
             let query = SceneViewQuery::for_view(node, viewport);
@@ -374,23 +430,29 @@ impl GeometryHandle {
     }
 
     pub fn scene_item_hit(&self, point: Point2D) -> Hit3D {
-        self.query_item(|view, sources| view.hit_item(point, sources))
+        self.query_item(|view, sources, scope| view.hit_item(point, sources, scope))
     }
 
     pub fn scene_item_ray_hit(&self, origin: Point3D, direction: Vector3D, max: f64) -> Hit3D {
-        self.query_item(|view, sources| view.ray_hit_item(origin, direction, max, sources))
+        self.query_item(|view, sources, scope| {
+            view.ray_hit_item(origin, direction, max, sources, scope)
+        })
     }
 
     fn query_item(
         &self,
-        query: impl FnOnce(SceneViewQuery, &SceneTextureSources) -> Hit3D,
+        query: impl FnOnce(SceneViewQuery, Option<&SceneTextureSources>, u64) -> Hit3D,
     ) -> Hit3D {
         self.0
             .scene_view
             .as_ref()
             .and_then(|view| {
-                let sources = view.texture_sources.as_ref()?.get(|| None)?;
-                Some(query(self.scene_view(), &sources))
+                let sources = view.texture_sources.as_ref()?.get(|| None);
+                let scene = self.scene_view();
+                if sources.is_none() && !scene.has_controller_panels() {
+                    return None;
+                }
+                Some(query(scene, sources.as_deref(), view.touch_scope))
             })
             .unwrap_or_default()
     }

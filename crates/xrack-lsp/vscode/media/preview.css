@@ -280,24 +280,33 @@ body.vscode-high-contrast .canvas, body.vscode-high-contrast-light .canvas {
     color: var(--vscode-descriptionForeground);
 }
 
-#scene-transform, #scene-transform-fields {
+#scene-transform, #scene-transform-fields, #scene-instance:not([hidden]) {
     display: flex;
     flex-wrap: wrap;
     align-items: flex-end;
     gap: 8px;
 }
 
-#scene-transform-fields label {
+#scene-transform-fields label, #scene-instance label {
     display: grid;
     gap: 2px;
 }
 
-#scene-transform-fields input {
+#scene-transform-fields input, #scene-instance input {
     width: 72px;
     padding: 4px;
     color: var(--vscode-input-foreground);
     background: var(--vscode-input-background);
     border: 1px solid var(--vscode-input-border, var(--vscode-panel-border));
+}
+
+#scene-instance {
+    margin-bottom: 8px;
+}
+
+#scene-instance-count {
+    width: 100%;
+    color: var(--vscode-descriptionForeground);
 }
 
 #snapshot.scene-picking {

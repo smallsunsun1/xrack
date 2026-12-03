@@ -1,7 +1,10 @@
 use xrack_runtime::{
     ItemKind, Node, Point2D, Value,
-    scene_effect::viewport_models,
-    scene3d::{SceneCamera, SceneModel, ScenePanelBounds, SceneTextureHit, SceneUiHit, SpatialPanelPlane},
+    scene_effect::{CaptureModels, viewport_models},
+    scene3d::{
+        SCENE_PANEL_SOURCE_PREFIX, SceneCamera, SceneInputView, SceneModel, ScenePanelBounds,
+        ScenePanelSource, SceneQueryPanel, SceneTextureHit, SceneUiHit, SpatialPanelPlane,
+    },
 };
 
 use crate::LayoutNode;
@@ -23,6 +26,28 @@ impl SpatialItem<'_> {
             size: [self.layout.bounds.width, self.layout.bounds.height],
         }
     }
+
+    pub(crate) fn controller_row(&self, model: &SceneModel) -> Option<i64> {
+        if self.layout.enabled && self.node.boolean("controller-input", false) {
+            model.named_row(self.name)
+        } else {
+            None
+        }
+    }
+
+    fn controller_source(&self, model: &SceneModel) -> Option<ScenePanelSource> {
+        let row = self.controller_row(model)?;
+        let reference = model.node_reference(row);
+        if reference.is_empty() {
+            return None;
+        }
+        Some(ScenePanelSource {
+            token: format!("{SCENE_PANEL_SOURCE_PREFIX}{reference}").into(),
+            id: self.source_name.into(),
+            row,
+            mapping: crate::scene_texture_input::source_mapping(self.layout)?,
+        })
+    }
 }
 
 #[doc(hidden)]
@@ -31,11 +56,31 @@ pub fn spatial_items<'a>(
     layout: &'a LayoutNode,
     camera: &SceneCamera,
 ) -> Vec<SpatialItem<'a>> {
+    filtered_panels(view, layout, camera, viewport_models(view))
+}
+
+pub(crate) fn input_panels<'a>(
+    view: &'a Node,
+    layout: &'a LayoutNode,
+    input: &SceneInputView,
+) -> Vec<SpatialItem<'a>> {
+    if !input.renderables.includes(true) {
+        return Vec::new();
+    }
+    filtered_panels(view, layout, input.lod_camera(), input.models.as_ref())
+}
+
+fn filtered_panels<'a>(
+    view: &'a Node,
+    layout: &'a LayoutNode,
+    camera: &SceneCamera,
+    models: Option<&CaptureModels>,
+) -> Vec<SpatialItem<'a>> {
     let mut items = spatial_items_for_layers(view, layout, camera.layer_mask());
     if !items.is_empty()
         && let Some(Value::SceneObjects(model)) = view.properties.get("model")
     {
-        let filter = model.spatial_item_filter(camera, viewport_models(view));
+        let filter = model.spatial_item_filter(camera, models);
         items.retain(|panel| filter(panel.name, panel.source_name));
     }
     items
@@ -95,10 +140,10 @@ pub fn spatial_items_for_layers<'a>(
 pub fn pick_spatial_item<'a>(
     view: &'a Node,
     layout: &'a LayoutNode,
-    camera: &SceneCamera,
+    input: &SceneInputView,
     point: Point2D,
 ) -> Option<(SpatialItem<'a>, [f32; 2])> {
-    match pick_viewport_ui(view, layout, camera, point)? {
+    match pick_viewport_ui(view, layout, input, point)? {
         ViewportUi::Panel(panel, position) => Some((panel, position)),
         _ => None,
     }
@@ -113,22 +158,21 @@ pub(crate) enum ViewportUi<'a> {
 pub(crate) fn pick_viewport_ui<'a>(
     view: &'a Node,
     layout: &'a LayoutNode,
-    camera: &SceneCamera,
+    input: &SceneInputView,
     point: Point2D,
 ) -> Option<ViewportUi<'a>> {
     let Some(Value::SceneObjects(model)) = view.properties.get("model") else {
         return None;
     };
-    let panels = spatial_items(view, layout, camera);
+    let panels = input_panels(view, layout, input);
     let textures = view.boolean("texture-input", false);
     if !textures && panels.is_empty() {
         return None;
     }
-    match camera.viewport_ui_at(
+    match input.viewport_ui_at(
         model,
-        viewport_models(view),
         point,
-        panels.iter().map(|panel| panel.bounds(camera)),
+        panels.iter().map(|panel| panel.bounds(&input.camera)),
         textures,
     )? {
         SceneUiHit::Panel { index, position } => {
@@ -139,17 +183,27 @@ pub(crate) fn pick_viewport_ui<'a>(
     }
 }
 
-pub(crate) fn viewport_panel_bounds(view: &Node, layout: &LayoutNode) -> Vec<ScenePanelBounds> {
-    if !view.boolean("__xr-spatial-ui", false) {
+pub(crate) fn viewport_panel_bounds(view: &Node, layout: &LayoutNode) -> Vec<SceneQueryPanel> {
+    if !layout.enabled
+        || !view.boolean("texture-input", false)
+        || !view.boolean("__xr-spatial-ui", false)
+    {
         return Vec::new();
     }
-    let rect = layout.bounds;
-    let Some(camera) = SceneCamera::for_view(view, [rect.width.into(), rect.height.into()]) else {
+    let Some(Value::SceneObjects(model)) = view.properties.get("model") else {
         return Vec::new();
     };
-    spatial_items(view, layout, &camera)
+    let rect = layout.bounds;
+    let Some(input) = SceneInputView::for_view(view, [rect.width.into(), rect.height.into()])
+    else {
+        return Vec::new();
+    };
+    input_panels(view, layout, &input)
         .iter()
-        .map(|panel| panel.bounds(&camera))
+        .map(|panel| SceneQueryPanel {
+            bounds: panel.bounds(&input.camera),
+            source: panel.controller_source(model),
+        })
         .collect()
 }
 
@@ -168,13 +222,13 @@ pub fn spatial_item_active(scene: &Node, layout: &LayoutNode, path: &[usize]) ->
                 else {
                     return false;
                 };
-                let Some(camera) = SceneCamera::for_view(
+                let Some(input) = SceneInputView::for_view(
                     view,
                     [item.bounds.width.into(), item.bounds.height.into()],
                 ) else {
                     return false;
                 };
-                spatial_items(view, item, &camera)
+                input_panels(view, item, &input)
                     .iter()
                     .any(|panel| panel.path == path[depth..] && panel.layout.enabled)
             })

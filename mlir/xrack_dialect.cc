@@ -1965,6 +1965,8 @@ LogicalResult ElementOp::verify() {
           ((name == "billboard-mode" && !isa<StringType>(type)) ||
            (name == "panel-origin" && !isa<Point2DType>(type))))
         return child.emitOpError("invalid Item2D billboard binding type");
+      if (kind == ItemKind::Item2D && name == "controller-input" && !isa<BoolType>(type))
+        return child.emitOpError("Item2D controller-input requires bool");
       if ((kind == ItemKind::Node3D || kind == ItemKind::Model3D) &&
           (name == "collidable" || name == "trigger") && !isa<BoolType>(type))
         return child.emitOpError("collidable and trigger require bool");
@@ -2067,6 +2069,8 @@ LogicalResult ElementOp::verify() {
            (name == "render-extensions" && !isa<StringListType>(type)) ||
            (name == "preload-model" && !isa<SceneModel3DType>(type)) ||
            (name == "camera-fit" && !isa<Bounds3DType>(type)) ||
+           (name == "section-normal" && !isa<Vector3DType>(type)) ||
+           (name == "section-point" && !isa<Point3DType>(type)) ||
            ((name == "environment-settings" || name == "environment-sky" ||
              name == "skybox-sky" || name == "scissor-rect" || name == "render-models") &&
             !isa<RecordType>(type)) ||
@@ -2079,7 +2083,7 @@ LogicalResult ElementOp::verify() {
            ((name == "selected-object" || name == "environment" ||
              name == "skybox-source" || name == "skybox-texture" || name == "camera" ||
              name == "temporal-aa-mode" || name == "scene-effect" ||
-             name == "scene-color-capture" || name == "scene-depth-capture" ||
+             name == "scene-color-capture" || name == "scene-depth-capture" || name == "input-capture" ||
              name == "render-mode" || name == "render-format" ||
              name == "render-overrides" || name == "texture-source" ||
              name == "shadow-map-precision" || name == "material-debug" ||
@@ -3918,12 +3922,15 @@ LogicalResult TextCommandOp::verify() {
   return emitOpError("requires set-selection-offsets(int, int), edit-cell(int, int), a valid text edit signature, or a known command with no operands");
 }
 
-LogicalResult SceneTouchOp::verify() {
-  if (auto callback = (*this)->getParentOfType<CallbackOp>();
+static LogicalResult verifySceneTouch(Operation *op) {
+  if (auto callback = op->getParentOfType<CallbackOp>();
       callback && callback.getPure().value_or("false") == "true")
-    return emitOpError("touch commands are not allowed in pure callbacks");
+    return op->emitOpError("touch commands are not allowed in pure callbacks");
   return success();
 }
+
+LogicalResult SceneTouchOp::verify() { return verifySceneTouch(*this); }
+LogicalResult SceneHitTouchOp::verify() { return verifySceneTouch(*this); }
 
 LogicalResult ScrollCommandOp::verify() {
   if (auto callback = (*this)->getParentOfType<CallbackOp>();
@@ -4329,7 +4336,7 @@ static LogicalResult verifyStatementBlock(Region &body, bool allowReturn) {
       return child.emitOpError("must be immediately before xr.end in a callback");
     if (!isa<IfOp, ForOp, LocalOp, AssignOp, InvokeOp, EvaluateOp, LogOp, NavigateOp, TimerCommandOp, MediaCommandOp, PopupCommandOp,
              FileDialogOpenOp, NativeDialogOpenOp, WindowCloseOp, WindowCommandOp, CheckGroupCommandOp,
-             SecondaryWindowCommandOp, FocusCommandOp, ButtonClickOp, ButtonToggleOp, SwipeCancelOp, TextCommandOp, ScrollCommandOp, SceneTouchOp, PositionChildOp, SourceSelectionOp, TreeCommandOp, TableSortCommandOp, TableSelectionCommandOp, TableHistoryCommandOp, SplitRestoreOp, CancelFlickOp, ReturnToBoundsOp, MoveColumnOp, MoveRowOp, MoveNavigationItemOp, ModelEditOp,
+             SecondaryWindowCommandOp, FocusCommandOp, ButtonClickOp, ButtonToggleOp, SwipeCancelOp, TextCommandOp, ScrollCommandOp, SceneTouchOp, SceneHitTouchOp, PositionChildOp, SourceSelectionOp, TreeCommandOp, TableSortCommandOp, TableSelectionCommandOp, TableHistoryCommandOp, SplitRestoreOp, CancelFlickOp, ReturnToBoundsOp, MoveColumnOp, MoveRowOp, MoveNavigationItemOp, ModelEditOp,
              SetRowHeightOp, ReturnOp, EndOp>(child) &&
         !isExpression(child))
       return child.emitOpError("is not valid in a callback or event handler");
@@ -7046,8 +7053,9 @@ static LogicalResult verifyReferences(ComponentOp component,
       auto target = elementOwner(read.getOwner());
       if (!target || target.getItemKind() != ItemKind::AnimatedImage)
         result = op->emitOpError("requires an AnimatedImage owner");
-    } else if (auto touch = dyn_cast<SceneTouchOp>(op)) {
-      auto owner = elementOwner(touch.getOwner());
+    } else if (isa<SceneTouchOp, SceneHitTouchOp>(op)) {
+      auto target = op->getAttrOfType<StringAttr>("owner");
+      auto owner = target ? elementOwner(target.getValue()) : ElementOp{};
       if (!owner || owner.getItemKind() != ItemKind::SceneView3D ||
           !staticPropertyOwner(owner))
         result = op->emitOpError("requires a statically addressed SceneView3D");
@@ -8870,7 +8878,8 @@ static LogicalResult verifySceneModel(Operation *op, Type type, const Records &r
                  {"tube-radius", "float"}, {"segments", "int"}, {"rings", "int"},
                  {"capped", "bool"}, {"axis-lines", "bool"}, {"grid-xy", "bool"},
                  {"grid-xz", "bool"}, {"grid-yz", "bool"}, {"text", "string"},
-                 {"font", "Font"}, {"text-scale", "float"}, {"asynchronous", "bool"}}) {
+                 {"font", "Font"}, {"text-scale", "float"}, {"path", "string"},
+                 {"path-scale", "float"}, {"even-odd", "bool"}, {"asynchronous", "bool"}}) {
           auto field = recordFieldType(records, enums, *geometry, name);
           if ((name == "shape" || field) && (!field || *field != expected))
             return op->emitOpError("invalid 3D geometry field ") << name << ", expected " << expected;

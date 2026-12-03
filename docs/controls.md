@@ -1486,6 +1486,14 @@ Bazel 的 `xr_ui_library(assets = [...])` 要声明 OBJ、MTL 和实际使用的
 
 给几何记录添加 `asynchronous: bool` 并设为 `true` 后，缓存未命中的文字在后台生成。`Scene3D.geometry-status(model, "letters")` 返回当前快照中指定对象的状态，值为 `"empty"`、`"loading"`、`"ready"` 或 `"error"`。`Scene3D.geometry-error(model, "letters")` 返回出错原因。普通网格已就绪时也会返回 `"ready"`。状态可绑定到界面，窗口和预览会在完成后刷新。加载期间文字几何为空，节点的变换与子节点继续生效。修改文字后，旧请求的结果不会覆盖当前几何。示例可用「Async」复选框切换模式。
 
+#### SVG 路径挤出几何
+
+给 `Model3D.geometry` 或模型记录的 `geometry` 设置 `shape: "path"`。字段 `path: string` 接受与 `Path.commands` 相同的 SVG 路径字符串，包括相对坐标、曲线和弧线。路径映射到 XY 平面，保留原点，SVG 的向下 Y 轴映射为 3D 的向上 Y 轴。用 `path-scale: float` 设置每个路径单位对应的世界尺寸，默认 1。`depth: float` 沿 +Z 挤出，默认 0.2。深度为 0 时只生成平面。
+
+默认使用非零环绕填充，设 `even-odd: true` 时使用奇偶填充。同一条轮廓也可绑定给 2D 的 `Path.commands` 与 `fill-even-odd`，让两处保留相同开孔。未闭合子路径按填充规则闭合。网格的 `front`、`back`、`side` 材质槽分别控制正面、背面和侧壁，深度为 0 时仅有 `front`。渲染和射线查询共用三角面，射线可以穿过镂空或命中内侧壁。
+
+相同路径、填充规则和缩放共享剖分结果，只有深度变化时可直接复用。改变材质或节点位姿时继续使用同一网格。开启 `asynchronous: true` 可以后台生成，并通过 `Scene3D.geometry-status` 和 `Scene3D.geometry-error` 查看状态。每条路径最多 32,768 字节，细分后的路径事件不超过 8,192 个，缩放后坐标的绝对值不超过 10,000。几何为空或编辑无效时，节点和子树仍可保留，修正路径后重新显示。运行 `bazel run //examples/puzzle3d:play_path_geometry`，或在 VS Code 打开示例预览，切换填充和厚度观察 2D 轮廓与 3D 网格。 [SVG 路径挤出示例](../examples/puzzle3d/path_geometry.xr)
+
 #### 运行时加载 3D 资产
 
 Rust 应用可用 `xrack_scene_import::load_mesh_file(path, options)` 加载本地 OBJ、glTF、GLB 或 PNG 高度图。导入器返回准备好的 `MeshAsset3D` 和它读取的文件集合，工作线程可把资产发送给 UI 线程。Python 的 `xrack.load_mesh_file(path, auto_lod=False, lightmap_uv=False)` 返回同一种资产，可以用 `asyncio.to_thread` 放在后台执行。
@@ -1538,6 +1546,7 @@ Rust 应用可用 `xrack_scene_import::load_mesh_file(path, options)` 加载本�
 - `Item2D` 接受常规 2D 控件，需指定正的 `width` 和 `height`。局部原点是左上角，`units-per-pixel` 默认 0.01。绘制继承父节点的变换，视口中的 3D 深度控制遮挡，鼠标位置映射回控件自己的像素坐标。
 - `Item2D.billboard-mode: string` 默认是 `"none"`，使用组件声明的 3D 朝向。`"screen-aligned"` 使面板平行于当前相机的成像平面，并跟随相机的滚转。`"upright"` 只绕场景的 Y 轴转动，让面板保持竖直。两种模式都沿用挂点位置和横纵缩放的大小。主视口和具名捕获各自按其相机确定朝向，反射探针的六个面共用朝向探针的平面。
 - `Item2D.panel-origin: point2d` 指定落在 3D 挂点上的面板局部像素，默认是 `Point2D.new(0px, 0px)`。例如在 80 × 38 像素的面板上设置 `Point2D.new(40px, 19px)`，会围绕中心转动，面板内控件的坐标仍从左上角算起。鼠标与 3D 场景树的点选都使用绘制平面。 [相机朝向面板示例](../examples/puzzle3d/item2d_billboards.xr)
+- 在 `Item2D` 上设置 `controller-input: true`，并在视口上开启 `texture-input`，即可用 `hit-item` 或 `ray-hit-item` 获取面板的局部像素和来源标识。将 `item-source` 和 `item-position` 传给同一视口的 `set-touchpoint`。各挂点拥有独立的来源标识，`@xrack-panel/` 前缀由运行时保留。关闭控制器输入、隐藏面板或卸载挂点会取消进行中的触点。 [世界射线控制器示例](../examples/puzzle3d/spatial_controller.xr)
 - `Loader3D` 加载以 `SceneView3D` 为根的组件时，`scene-model` 会带上其中的 `Item2D`。可以直接交给视口，也可以挂在 `Node3D` 或 `Model3D` 下。同一个加载实例挂到多个位置时，每处独立计算变换、深度和捕获范围，控件状态和回调归属同一个源组件。 [挂接面板示例](../examples/puzzle3d/mounted_spatial_items.xr)
 
 `Model3D` 的直属 `Node3D`、`Model3D`、`Item2D`、`Camera3D`、`Light3D`、`ReflectionProbe3D`、`FogVolume3D` 和 `ParticleSystem3D` 可以设置 `parent-node: string`。用 glTF 节点唯一名称、路径或 `"#源索引"` 指定挂点。子节点的变换在挂点坐标系中计算，随基础片段、交叉混合、动画层和姿态覆盖更新。绘制、投影与拾取使用同一份更新后的变换。默认空字符串使用模型自身的坐标系。非空选择器无法解析时，挂载分支暂停显示和命中。VS Code 可补全父模型引用的资产节点。 [声明式动画挂点示例](../examples/puzzle3d/model3d_attachments.xr)
@@ -1698,14 +1707,14 @@ GPU 时间异步补入同一快照，使用 `gpu-supported`、`gpu-valid`、`gpu
 
 `view.pick(point)` 返回最近命中的对象 ID。 `view.hit(point)` 返回 `hit3d`，其中包含世界位置和行号。 `view.hit-all(point)` 返回按距离排序的命中列表。另有 `hit-row(point, row)`、`hit-subset(point, rows)`、`hit-instance(point, row, mesh-node, instance)`，以及返回行索引的 `pick-in-rect(start, end)`。拾取使用视口当前的图层掩码、裁剪面和 LOD。点和矩形的坐标相对于视口左上角。
 
-当视口启用 `texture-input: true` 时，`view.hit-item(point: point2d) -> hit3d` 可查询该像素命中的交互贴图源。结果的 `item-source: string` 是 `texture-source` 名称，`item-position: point2d` 是相对源面板左上角的逻辑像素，已计入贴图的 UV 旋转、翻转和平铺。原有 `object-id`、行号和 3D 坐标保留。遮挡、视口裁剪、禁用和重名来源遵循同一套输入规则。无可用来源时 `valid` 为 false。普通 `hit` 等几何查询的两个贴图字段分别为空字符串和零坐标。 [交互贴图示例](../examples/puzzle3d/item_texture.xr)
+当视口启用 `texture-input: true` 时，`view.hit-item(point: point2d) -> hit3d` 可查询该像素命中的交互贴图或已开启 `controller-input` 的 `Item2D`。结果的 `item-source: string` 是 `texture-source` 名称或面板的稳定来源标识，`item-position: point2d` 是相对源面板左上角的逻辑像素。贴图坐标计入 UV 旋转、翻转和平铺。遮挡、视口裁剪、禁用和重名来源遵循同一套输入规则。无可用来源时 `valid` 为 false。普通 `hit` 等几何查询的两个输入字段分别为空字符串和零坐标。 [交互贴图示例](../examples/puzzle3d/item_texture.xr)
 
 从游戏角色、工具或其他任意世界坐标发起查询时，可以调用以下方法。它们使用该视口布局完成后的模型姿态、图层掩码、LOD 和实例可见距离，结果中的行号仍指向主场景记录。射线起点、方向、距离和半径均在世界空间，视口像素裁剪和相机近远裁剪面不限制这组查询。
 
 | 方法 | 结果 |
 | --- | --- |
 | `view.ray-hit(origin, direction, max-distance)` | 返回最近的 `hit3d`。方向会归一化，距离以世界单位计。 |
-| `view.ray-hit-item(origin, direction, max-distance)` | 用世界射线查询交互贴图并返回 `hit3d`，包含 `item-source` 和面板局部逻辑像素 `item-position`。需要启用 `texture-input`。 |
+| `view.ray-hit-item(origin, direction, max-distance)` | 用世界射线查询交互贴图或控制器面板，返回包含 `item-source` 和局部逻辑像素 `item-position` 的 `hit3d`。需要启用 `texture-input`。 |
 | `view.ray-hit-all(origin, direction, max-distance)` | 返回所有命中的 `[hit3d]`，按距离排序。同一行保留一次命中，导入的 GPU 实例按实例地址分别计入。 |
 | `view.ray-hit-row(origin, direction, max-distance, row)` | 只检测指定的主场景记录行。 |
 | `view.ray-hit-subset(origin, direction, max-distance, rows)` | 只检测 `rows: [int]` 中的行，返回按距离排序的命中列表。 |
@@ -1714,7 +1723,7 @@ GPU 时间异步补入同一快照，使用 `gpu-supported`、`gpu-valid`、`gpu
 
 世界射线拾取贴图时，离射线起点最近的表面决定能否命中面板。它会处理遮挡、UV 变换、重名或隐藏的面板，视口裁剪矩形和相机近远剪裁面只限制屏幕坐标查询。运行 `bazel run //examples/puzzle3d:play_item_texture -- --ray`，可切换射线目标、遮挡和裁剪。 [射线面板示例](../examples/puzzle3d/item_texture.xr)
 
-在回调中可调用 `view.set-touchpoint(source: string, position: point2d, id: int, pressed: bool)`，把程序触点送到该视口所引用贴图源内的 `TouchArea`、按钮、`CheckBox`、`RadioButton`、`Switch`、`Slider`、`RangeSlider` 或 `Dial`。坐标是源面板左上角为原点的逻辑像素，`ray-hit-item` 返回的 `item-source` 和 `item-position` 可直接传入。每个视口按调用方的 `id` 跟踪触点。同一 ID 首次按下发出 Down，按住更新发出 Move，抬起发出 Up。换到另一面板时先向旧面板发出 Up，再向新面板发出 Down。抬起时可传空源结束旧触点。视口关闭贴图输入、面板隐藏或目标失效时取消触点。开启 `TouchArea.multi-touch` 可以同时跟踪多个 ID，事件中的运行时触点 ID 属于独立命名空间。运行 `bazel run //examples/puzzle3d:play_item_texture -- --touch` 体验面板触点和射线触点。
+在回调中可调用 `view.set-touchpoint(source: string, position: point2d, id: int, pressed: bool)`，把程序触点送到交互贴图或启用控制器输入的 `Item2D` 内的 `TouchArea`、按钮、`CheckBox`、`RadioButton`、`Switch`、`Slider`、`RangeSlider` 或 `Dial`。坐标是源面板左上角为原点的逻辑像素，`ray-hit-item` 返回的 `item-source` 和 `item-position` 可直接传入。每个视口按调用方的 `id` 跟踪触点。同一 ID 首次按下发出 Down，按住更新发出 Move，抬起发出 Up。换到另一面板时先向旧面板发出 Up，再向新面板发出 Down。抬起时可传空源结束旧触点。视口关闭贴图输入、面板隐藏或目标失效时取消触点。开启 `TouchArea.multi-touch` 可以同时跟踪多个 ID，事件中的运行时触点 ID 属于独立命名空间。运行 `bazel run //examples/puzzle3d:play_item_texture -- --touch` 体验面板触点和射线触点。
 
 对 `Button`、`RoundButton` 和 `ToolButton`，按下会更新贴图内的按压态，在按钮内抬起会触发点击。离开按钮后在外部抬起时取消按压。对 `Slider`，按住手柄会保留抓取偏移，拖动按滑轨方向和范围计算。设置 `live: false` 时，拖动先更新贴图内的手柄预览，抬起再提交值，取消时撤销预览。可用 `bazel run //examples/puzzle3d:play_item_texture -- --touch-controls` 体验标准控件。
 
@@ -2204,6 +2213,12 @@ Rust 宿主可以用 `xrack::renderer::register_scene_texture("app/feed", provid
 内容或尺寸变化时，宿主调用句柄的 `invalidate()`，再请求窗口重绘。静止帧复用已有纹理。尺寸和格式相同的内容更新可复用原分配，被逐面反射捕获保留的版本会继续用原纹理，新的版本使用另一份分配。资源沿用实时纹理的来源数量和显存预算。释放句柄后，依赖该名称的内容在下一帧使用缺失纹理的回退行为。独立编辑器预览也可显示这份回退。 [GPU 生产和双后端回归示例](../tests/custom_render_test.rs)
 
 `SceneView3D.texture-input: true;` 会把 3D 面片上的鼠标或触摸接到原 2D 控件，默认关闭。路由沿用视口的相机、画幅、内容层和 LOD。最近的可见三角面从底色 UV 找到控件，支持按钮点按、滑块拖动和 `TouchArea.pointer-event` 的局部坐标。可见遮挡物会挡住转发，即使它自己不可拾取。同一贴图有多份面片时，一次按压始终绑定最初的面片。移动到另一份或移出面片会取消这次点击。控件的焦点、悬停和按压样式也进入贴图。
+
+当交互贴图与 `Item2D` 重叠时，视口比较同一条射线上的命中距离。前方的半透明交互贴图可接收输入，前方的 `Item2D` 会挡住对后方贴图的点击及 `hit-item`、`ray-hit-item` 查询。若按压期间深度顺序改变，释放事件沿用开始时的表面身份。 [3D 输入深度示例](../examples/puzzle3d/viewport_ui_depth.xr)
+
+交互贴图会按源模型行和装载实例跟踪表面。用 `Model.move` 重排实例表，或在合成场景前插入其他场景行时，按压可继续跟随原表面。删除实例再往同一位置插入记录会产生新的表面身份，旧按压随之取消。`hit-item` 仍返回当前快照中的行号和实例索引。
+
+控制器可用 `view.set-hit-touchpoint(hit: hit3d, id: int, pressed: bool)` 直接传入同一视口的 `hit-item` 或 `ray-hit-item` 结果。触点会跟踪准确的面片实例和贴图平铺单元，也支持开启 `controller-input` 的 `Item2D`。松手时命中其他表面或失去命中会取消原触点；按住时切到另一个有效表面会开启新触点。持续采样时传入新命中可让局部坐标随射线更新。 [实例化贴图触点示例](../examples/puzzle3d/viewport_ui_depth.xr)
 
 事件坐标沿用实时贴图的 UV 变换和寻址。重复或镜像平铺的每个副本都可以交互。一次按压会绑定到开始时的副本，拖到另一份时取消原手势。
 
@@ -2936,6 +2951,8 @@ SceneView3D {
 设置 `render-overrides: "disable-internal-passes";` 后，可用命名捕获和 WGSL 效果生成完整的视口画面。默认值 `"none"` 使用普通视口管线。自定义模式根据 `scene-color-capture` 和效果输入调度捕获及其依赖，直接以选中的颜色纹理作为效果链的初始输入。有名称的捕获可以按各自的相机、图层、附件、管线状态和材质绘制。没有选中的颜色捕获时，效果读取透明输入。没有颜色输入和效果时视口透明。
 
 `SceneView3D.render-models` 可在普通视口管线中筛选绘制的模型。记录可声明 `include: [string]`、`exclude: [string]` 和 `recursive: bool`，沿用捕获的名称、稳定节点引用和子树选择语义。主通道的绘制、深度预处理、阴影、`Item2D` 遮挡和交互贴图输入共用筛选结果。移除交互贴图的最后一个面片后，该来源会失去视口输入，进行中的程序触点会取消。VS Code 可补全本视口的声明式节点路径，并从字符串跳到节点定义。命名捕获、独立反射探针、粒子和 `hit`、`ray-hit` 等普通几何查询各自使用对应的场景输入。 [可见模型与输入示例](../examples/puzzle3d/filtered_viewport_input.xr)
+
+`SceneView3D.input-capture: string` 为视口指定负责输入的本地具名捕获。把它设为 `scene-color-capture` 同一个名称，可在显示副相机时按实际构图操作 `Item2D` 和交互贴图。输入使用该捕获主绘制阶段的相机、图层、模型筛选和绘制类别，屏幕命中还应用捕获的裁剪区域。互动画面由应用做多路合成时，也可以显式指定其中负责输入的一路。空字符串沿用主视口，指定的捕获缺失或停用时，该输入路由关闭。`hit-item`、`ray-hit-item` 和预览点选也使用这条路由。 [副相机交互示例](../examples/puzzle3d/capture_input.xr)
 
 将一个模型从主通道排除后，可以在命名捕获中用自定义材质绘制它，再通过 `scene-color-capture` 和 `scene-depth-capture` 合成进原视口。在相机投影匹配时，原场景和自定义几何可以互相遮挡。主通道复用原有的实例顺序和缓冲区，筛选变化只更新可见性掩码。运行 `bazel run //examples/puzzle3d:play_capture_model_outline -- --route`，可以切换前方模型的绘制通道和深度共享。 [模型分流示例](../examples/puzzle3d/capture_model_outline.xr)
 

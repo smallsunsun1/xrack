@@ -5,6 +5,7 @@ use nalgebra::Vector3;
 use super::super::SceneObject;
 use crate::scene3d::{
     Mesh3D, MeshMaterial, MeshTopology, MeshVertex, Ray3D, RayHit, SurfaceHit, bake_opaque,
+    effect::CaptureRenderables,
 };
 
 impl SceneObject {
@@ -41,7 +42,15 @@ impl SceneObject {
         max: f32,
     ) -> Option<SurfaceHit> {
         self.surface_hit_filtered(ray, min, max, false, |material| {
-            !material.is_blended() && material.transmission_blur().is_none()
+            material.is_none_or(|material| !material.is_blended() && material.transmission_blur().is_none())
+        })
+    }
+
+    pub(in crate::scene3d) fn capture_surface(
+        &self, ray: Ray3D, min: f32, max: f32, renderables: CaptureRenderables,
+    ) -> Option<SurfaceHit> {
+        self.surface_hit_filtered(ray, min, max, false, |material| {
+            renderables.includes(material.is_some_and(MeshMaterial::is_blended))
         })
     }
 
@@ -51,7 +60,7 @@ impl SceneObject {
         min: f32,
         max: f32,
         bake: bool,
-        includes: impl Fn(&MeshMaterial) -> bool,
+        includes: impl Fn(Option<&MeshMaterial>) -> bool,
     ) -> Option<SurfaceHit> {
         // Keep the ray parameter in world units under non-uniform scaling.
         let local_origin = self.transform.inverse * (ray.origin - self.transform.origin);
@@ -66,8 +75,7 @@ impl SceneObject {
         let moves_positions = pose.moves_positions();
         let mut best = None;
         let mut test = |vertex: usize, material: Option<&MeshMaterial>, closest| {
-            if material
-                .is_some_and(|material| !includes(material) || bake && !bake_opaque(material))
+            if !includes(material) || material.is_some_and(|material| bake && !bake_opaque(material))
             {
                 return closest;
             }

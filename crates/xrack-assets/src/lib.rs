@@ -14,7 +14,9 @@ use std::io::{Cursor, Write};
 use svgtypes::SimplePathSegment;
 pub use tiny_skia::{Path as VectorPath, PathSegment};
 pub use xrack_runtime::ImageFormat;
-use xrack_runtime::{Image, ImageAsset, Length, Point2D, Transform2D, VectorSegment};
+use xrack_runtime::{
+    Image, ImageAsset, Length, Point2D, Transform2D, VectorSegment, canvas_clip_intersection,
+};
 
 pub const MAX_IMAGE_DIMENSION: u32 = 4096;
 pub const MAX_ASSET_BYTES: u64 = 16 * 1024 * 1024;
@@ -618,33 +620,6 @@ fn clip_canvas_polygon(polygon: &mut Vec<[f64; 2]>, bounds: [f64; 4]) -> Result<
         }
     }
     Ok(())
-}
-
-fn canvas_clip_intersection(
-    a: [f64; 2],
-    b: [f64; 2],
-    axis: usize,
-    boundary: f64,
-) -> Result<[f64; 2], String> {
-    let other = 1 - axis;
-    let scale = a[axis].abs().max(b[axis].abs()).max(1.0);
-    let delta = b[axis] / scale - a[axis] / scale;
-    let slope = (b[other] / scale - a[other] / scale) / delta;
-    let intercept = (-slope).mul_add(a[axis], a[other]);
-    let crossing = slope.mul_add(boundary, intercept);
-    let crossing = if crossing.is_finite() {
-        crossing.clamp(a[other].min(b[other]), a[other].max(b[other]))
-    } else {
-        let t = ((boundary / scale - a[axis] / scale) / delta).clamp(0.0, 1.0);
-        a[other] * (1.0 - t) + b[other] * t
-    };
-    if !crossing.is_finite() {
-        return Err("Canvas fill intersection is outside the floating-point range".to_owned());
-    }
-    let mut point = [0.0; 2];
-    point[axis] = boundary;
-    point[other] = crossing;
-    Ok(point)
 }
 
 fn parse_path_with_coordinates(

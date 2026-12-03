@@ -270,6 +270,15 @@ function page(webview, media, filename) {
         <p id="scene-browser-note" hidden></p>
     </details>
     <p id="scene-edit-status" role="status">Select a node in the tree or preview.</p>
+    <form id="scene-instance" hidden>
+        <span id="scene-instance-count"></span>
+        <label>Mesh node index
+            <input id="scene-instance-mesh" type="number" min="-1" step="1" required
+                title="-1 for a model without an imported mesh node">
+        </label>
+        <label>Instance index <input id="scene-instance-index" type="number" min="0" step="1" required></label>
+        <button type="submit">Inspect instance</button>
+    </form>
     <dl id="scene-node-properties" hidden></dl>
     <div id="scene-asset" hidden>
         <span id="scene-asset-path"></span>
@@ -328,6 +337,10 @@ const sceneEditStatus = document.getElementById('scene-edit-status');
 const sceneBrowser = document.getElementById('scene-browser-views');
 const sceneBrowserNote = document.getElementById('scene-browser-note');
 const sceneNodeProperties = document.getElementById('scene-node-properties');
+const sceneInstanceForm = document.getElementById('scene-instance');
+const sceneInstanceCount = document.getElementById('scene-instance-count');
+const sceneInstanceMesh = document.getElementById('scene-instance-mesh');
+const sceneInstanceIndex = document.getElementById('scene-instance-index');
 const sceneAsset = document.getElementById('scene-asset');
 const sceneAssetPath = document.getElementById('scene-asset-path');
 const sceneAssetReveal = document.getElementById('scene-asset-reveal');
@@ -449,6 +462,13 @@ function showSceneObject(selection, message) {
     sceneEditStatus.textContent = message ?? 'Select a node in the tree or preview.';
     markSceneNode(selection);
     showViewportStatistics(lastViewportStatistics);
+    const instances = selection?.instances;
+    sceneInstanceForm.hidden = !instances;
+    if (instances) {
+        sceneInstanceCount.textContent = instances.count + ' drawable ' + (instances.count === 1 ? 'instance' : 'instances');
+        sceneInstanceMesh.value = String(instances.mesh_node);
+        sceneInstanceIndex.value = String(instances.index);
+    }
     sceneNodeProperties.replaceChildren();
     for (const [name, value] of selection?.properties ?? []) {
         const label = document.createElement('dt');
@@ -613,6 +633,17 @@ function setSceneEditing(enabled) {
     }
 }
 sceneEditToggle.onclick = () => setSceneEditing(!editingScene);
+sceneInstanceForm.onsubmit = event => {
+    event.preventDefault();
+    if (!editingScene || !sceneSelection?.instances || !Number.isSafeInteger(sceneSelection.row)) return;
+    const meshNode = sceneInstanceMesh.valueAsNumber;
+    const index = sceneInstanceIndex.valueAsNumber;
+    if (!Number.isSafeInteger(meshNode) || meshNode < -1 || !Number.isSafeInteger(index) || index < 0) return;
+    vscode.postMessage({
+        type: 'select_scene_instance', frame,
+        viewport_path: sceneSelection.viewportPath, row: sceneSelection.row, mesh_node: meshNode, index,
+    });
+};
 transformForm.onsubmit = event => {
     event.preventDefault();
     if (!editingScene || !sceneSelection) return;
@@ -1109,6 +1140,9 @@ window.addEventListener('message', ({data}) => {
     if (editingScene && data.sceneEdit) {
         showSceneObject(data.sceneEdit.selection, data.sceneEdit.message);
     }
+    if (editingScene && data.sceneInstanceError && data.sceneInstanceFrame === frame) {
+        sceneEditStatus.textContent = data.sceneInstanceError;
+    }
     if (data.windowClosed) {
         cancelComposition();
         if (pan && canvas.hasPointerCapture(pan.id)) canvas.releasePointerCapture(pan.id);
@@ -1260,7 +1294,7 @@ function registerPreview(context, sceneObjectSource) {
             if (foreign && target && targetVersion === undefined && dependencies.has(sourcePath)) {
                 queue.refresh(0);
             }
-            const canResolveSource = !hit.instance && active.window === null && version === document.version
+            const canResolveSource = (!hit.instance || !navigation) && active.window === null && version === document.version
                 && target && targetVersion !== undefined && target.version === targetVersion
                 && (!foreign || dependencies.has(sourcePath));
             let source;
@@ -1268,44 +1302,50 @@ function registerPreview(context, sceneObjectSource) {
                 try {
                     source = await sceneObjectSource?.({
                         textDocument: { uri: target.uri.toString() },
-                        version: targetVersion, component: active.component, viewport: hit.viewport, object: hit.id,
+                        version: targetVersion, component: active.component, viewport: hit.viewport, object: hit.tree_id ?? hit.id,
                         ...(navigation && { sourceLocation: { line: navigation.line, column: navigation.column } }),
                     });
                 } catch (error) {
                     appendLog('3D source lookup: ' + error.message + '\n');
                 }
             }
-            const resources = source?.asset?.fromFile
+            const resources = !hit.instance && source?.asset?.fromFile
                 ? await inspectGltfResources(path.resolve(path.dirname(target.uri.fsPath), source.asset.path))
                 : [];
             if (disposed || session !== active || message.frame !== frame) return;
             const token = ++nextSelection;
             if ((source || navigation) && version === document.version) {
-                const editable = source && !target.isClosed && target.version === targetVersion;
-                sceneSelection = { token, version, source: editable ? source : undefined, navigation,
-                    target, targetVersion };
+                const current = source && !target.isClosed && target.version === targetVersion;
+                sceneSelection = { token, version, source: current ? source : undefined, navigation,
+                    target, targetVersion, readOnly: hit.instance };
             }
             const location = hit.hit_position?.map(value => value.toFixed(2)).join(', ');
+            const address = hit.instance && hit.instance_options;
             const title = hit.id + (hit.kind ? ' · ' + hit.kind : '')
+                + (address ? ' · Instance ' + address.index : '')
                 + (location ? ' · World (' + location + ')' : '');
             const detail = !sceneSelection ? ' · Source unavailable'
-                : !source?.fields.length ? ' · No editable transform literals' : '';
+                : !hit.instance && !source?.fields.length ? ' · No editable transform literals' : '';
             const anchor = message.type === 'select_scene_node'
-                ? hit.translation?.origin : [message.x, message.y];
+                ? hit.translation?.origin : message.type === 'select_scene_instance'
+                    ? hit.instance_anchor : [message.x, message.y];
+            const editable = !hit.instance && sceneSelection?.source;
             await sceneEditMessage(title + detail, {
                 token,
                 source: Boolean(sceneSelection),
-                fields: sceneSelection?.source?.fields,
+                fields: editable?.fields,
                 point: anchor && { x: anchor[0], y: anchor[1], frame: message.frame },
-                translation: sceneSelection?.source ? hit.translation : undefined,
+                translation: editable ? hit.translation : undefined,
                 properties: [
                     ...(hit.properties ?? []),
-                    ...(sceneSelection?.source ? resources : []),
-                    ...(sceneSelection?.source?.bindings ?? []).map(field => [field, 'Source binding']),
+                    ...(editable ? resources : []),
+                    ...(editable?.bindings ?? []).map(field => [field, 'Source binding']),
                 ],
                 viewportPath: hit.viewport_path,
-                treeKey: JSON.stringify([hit.viewport_path, hit.id, hit.row ?? null]),
-                asset: sceneSelection?.source?.asset && {
+                row: hit.row,
+                instances: hit.instance_options,
+                treeKey: JSON.stringify([hit.viewport_path, hit.tree_id ?? hit.id, hit.row ?? null]),
+                asset: editable?.asset && {
                     path: source.asset.path, fromFile: source.asset.fromFile,
                 },
             });
@@ -1337,7 +1377,7 @@ function registerPreview(context, sceneObjectSource) {
                 }
                 return;
             }
-            if (!selected.source) return;
+            if (!selected.source || selected.readOnly) return;
             const { target } = selected;
             if (target.isClosed || target.version !== selected.targetVersion) {
                 await sceneEditMessage('The source changed. Pick the object again.');
@@ -1667,7 +1707,7 @@ function registerPreview(context, sceneObjectSource) {
                     if (pendingUpdate === move) pendingUpdate = undefined;
                 }
                 if (disposed || session !== active || active.closed) return;
-                const sceneRead = ['scene_tree', 'select_scene_node'].includes(message.type);
+                const sceneRead = ['scene_tree', 'select_scene_node', 'select_scene_instance'].includes(message.type);
                 const sceneRequest = sceneRead || message.type === 'pick_scene_object';
                 if ((sceneRequest || message.type === 'inspect') && message.frame !== frame) return;
                 if (sceneRequest && (!active.sceneEditing || debug || !editingSceneView)) return;
@@ -1724,7 +1764,17 @@ function registerPreview(context, sceneObjectSource) {
                             }
                             return;
                         }
-                        if (message.type === 'pick_scene_object' || message.type === 'select_scene_node') {
+                        if (message.type === 'select_scene_instance' && !reply.scene_object) {
+                            if (session === active && !disposed && message.frame === frame) {
+                                void panel.webview.postMessage({
+                                    sceneInstanceError: 'No drawable instance at that address.',
+                                    sceneInstanceFrame: message.frame,
+                                });
+                            }
+                            return;
+                        }
+                        if (message.type === 'pick_scene_object' || message.type === 'select_scene_node' ||
+                            message.type === 'select_scene_instance') {
                             await pickSceneObject(active, message, reply.scene_object);
                             return;
                         }
@@ -1801,7 +1851,7 @@ function registerPreview(context, sceneObjectSource) {
                     if (session) scheduleAnimation(session, session.nextFrameDelay);
                 } else if (!debug && ['apply_scene_transform', 'reveal_scene_source', 'reveal_scene_asset', 'replace_scene_mesh'].includes(message.type)) {
                     void editSceneObject(message).catch(error => sceneEditMessage(error.message));
-                } else if (['click', 'wheel', 'edit', 'composition', 'escape', 'pointer', 'delay_key', 'key', 'context_menu', 'hover', 'leave', 'select_window', 'restore_window', 'file_drop', 'inspect', 'viewport_statistics', 'pick_scene_object', 'scene_tree', 'select_scene_node'].includes(message.type)) {
+                } else if (['click', 'wheel', 'edit', 'composition', 'escape', 'pointer', 'delay_key', 'key', 'context_menu', 'hover', 'leave', 'select_window', 'restore_window', 'file_drop', 'inspect', 'viewport_statistics', 'pick_scene_object', 'scene_tree', 'select_scene_node', 'select_scene_instance'].includes(message.type)) {
                     interact(message);
                 }
             }),

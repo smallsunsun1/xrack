@@ -194,12 +194,13 @@ pub fn poll_mesh_loaders() {
             target.output.set_if_changed(output);
         }
     }
-    super::text::poll_text_jobs();
+    super::geometry::poll_geometry_jobs();
 }
 
 #[doc(hidden)]
 pub fn mesh_loader_deadline(now: Instant) -> Option<Instant> {
     let importing =
         PENDING.with_borrow(|pending| pending.iter().any(|job| job.token.strong_count() != 0));
-    (importing || super::text::text_jobs_pending()).then_some(now + Duration::from_millis(25))
+    (importing || super::geometry::geometry_jobs_pending())
+        .then_some(now + Duration::from_millis(25))
 }

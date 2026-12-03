@@ -240,8 +240,23 @@ pub struct ScrollCommand {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SceneTouch {
     pub owner: String,
-    pub args: [Expr; 4],
+    pub input: SceneTouchInput,
     pub span: Span,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum SceneTouchInput {
+    Named([Expr; 4]),
+    Hit([Expr; 3]),
+}
+
+impl SceneTouchInput {
+    pub fn operands(&self) -> &[Expr] {
+        match self {
+            Self::Named(args) => args,
+            Self::Hit(args) => args,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

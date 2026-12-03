@@ -6,9 +6,9 @@ use morph::AuthoredMorph;
 use topology::{Expansion, Mode};
 
 use super::{
+    geometry::{GeometryRequest, GeometryStatus, PreparedGeometry},
     morph::MAX_MORPH_DELTAS,
     parametric::SceneParametricGeometry,
-    text::{GeometryStatus, PreparedText, TextRequest},
 };
 pub use morph::SceneMorphDelta;
 pub(in crate::scene3d) use morph::record_morph_delta;
@@ -82,23 +82,23 @@ type Read = Box<dyn Fn() -> bool>;
 #[derive(Default)]
 pub struct SceneMeshInputs {
     reads: RefCell<BTreeMap<Stamp, Read>>,
-    text: RefCell<Vec<Rc<TextRequest>>>,
+    geometry_jobs: RefCell<Vec<Rc<GeometryRequest>>>,
 }
 
 impl SceneMeshInputs {
     pub(crate) fn current(&self) -> bool {
         self.reads.borrow().values().all(|read| read())
             && self
-                .text
+                .geometry_jobs
                 .borrow()
                 .iter()
                 .all(|job| job.read().status == GeometryStatus::Loading)
     }
 
-    pub(super) fn observe_text(&self, job: Rc<TextRequest>) -> PreparedText {
+    pub(super) fn observe_geometry(&self, job: Rc<GeometryRequest>) -> PreparedGeometry {
         let result = job.read();
         if result.status == GeometryStatus::Loading {
-            let mut jobs = self.text.borrow_mut();
+            let mut jobs = self.geometry_jobs.borrow_mut();
             if !jobs.iter().any(|old| Rc::ptr_eq(old, &job)) {
                 jobs.push(job);
             }
@@ -111,8 +111,8 @@ impl SceneMeshInputs {
         geometry: SceneParametricGeometry<'a>,
         renderables: bool,
     ) -> SceneGeometryInput<'a> {
-        if geometry.shape == "text" && renderables {
-            SceneGeometryInput::Text(geometry.prepare_text(self))
+        if geometry.is_outline() && renderables {
+            SceneGeometryInput::Outline(geometry.prepare_geometry(Some(self)))
         } else {
             SceneGeometryInput::Parametric(geometry)
         }

@@ -307,12 +307,12 @@ impl SceneComposition {
         }
     }
 
-    pub(super) fn node_key(&self, row: u32) -> Option<(crate::RowKey, &str)> {
-        let part = self
+    pub(super) fn node_key(&self, row: u32) -> Option<(crate::RowKey, &Arc<str>)> {
+        let index = self
             .parts
-            .iter()
-            .rev()
-            .find(|part| part.row_offset <= row)?;
+            .partition_point(|part| part.row_offset <= row)
+            .checked_sub(1)?;
+        let part = &self.parts[index];
         part.model.node_key(row - part.row_offset)
     }
 
