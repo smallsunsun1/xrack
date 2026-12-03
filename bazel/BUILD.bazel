@@ -21,6 +21,7 @@ exports_files([
     "ffmpeg_hls_window.patch",
     "ffmpeg_capture_interrupt.patch",
     "ffmpeg_windows_probes.patch",
+    "hermetic_launcher_windows_arm64.patch",
     "openssl_windows_ssize_max.patch",
     "openssl_windows_winstore.patch",
     "patchelf_version.patch",

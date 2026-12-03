@@ -54,6 +54,13 @@ single_version_override(
     patch_strip = 1,
 )
 
+# Register the shipped Windows ARM64 stubs until the upstream fix reaches BCR.
+single_version_override(
+    module_name = "hermetic_launcher",
+    patches = ["//bazel:hermetic_launcher_windows_arm64.patch"],
+    patch_strip = 1,
+)
+
 # Allow the Workbench app's LLVM toolchain to use C++ link variables with Bazel 9.
 single_version_override(
     module_name = "rules_apple",
