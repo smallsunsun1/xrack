@@ -2575,6 +2575,7 @@ macro_rules! bridge_values {
                 | HostValue::PhysicsDebugLines(_)
                 | HostValue::SceneFogVolumes(_)
                 | HostValue::SceneSectionPlanes(_)
+                | HostValue::ScenePathPoints(_)
                 | HostValue::SceneEffects(_)
                 | HostValue::ScenePreloadTextures(_)
                 | HostValue::SceneCaptures(_)
