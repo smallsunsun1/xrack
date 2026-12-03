@@ -2,7 +2,7 @@ use super::{
     canvas_clip_intersection, canvas_point_near_chord, map_canvas_point, split_canvas_curve,
 };
 use resvg::tiny_skia::{Path, PathBuilder};
-use svgtypes::{SimplePathSegment, SimplifyingPathParser};
+use svgtypes::SimplePathSegment;
 use xrack_runtime::Transform2D;
 
 type Point = [f64; 2];
@@ -42,7 +42,7 @@ pub fn clip_canvas_stroke(
     };
     let mut start = [0.0; 2];
     let mut last = start;
-    for segment in SimplifyingPathParser::from(commands) {
+    for segment in xrack_runtime::canvas_path_segments(commands, Transform2D::IDENTITY) {
         match segment.map_err(|error| error.to_string())? {
             SimplePathSegment::MoveTo { x, y } => {
                 builder.finish_contour(false)?;

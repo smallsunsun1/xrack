@@ -31,7 +31,7 @@ pub use scene::canvas::{
     append_canvas_commands, canvas_export, canvas_image_data, canvas_image_url, canvas_put_image_region, canvas_read_pixels, canvas_read_viewport_pixels, canvas_source_directory, canvas_text_outline, canvas_text_outline_with_small_caps, canvas_text_outline_styled, canvas_text_width, canvas_text_width_with_small_caps, canvas_text_width_styled, canvas_viewport_size,
 };
 #[doc(hidden)]
-pub use scene::canvas_path::canvas_transform_path_continuation;
+pub use scene::canvas_path::{canvas_path_segments, canvas_transform_path_continuation};
 pub use scene::canvas_path::{canvas_arc, canvas_path_contains, canvas_path_last_point, canvas_tangent_arc, canvas_transform_path};
 #[doc(hidden)]
 pub mod scene3d;

@@ -1,7 +1,12 @@
 //! Materialize Canvas commands without constructing a DSL repeat scope per primitive.
 
+use super::canvas_path::{
+    CanvasRectangle, canvas_line_origin, canvas_line_path, canvas_path_for_drawing,
+    canvas_path_origin, canvas_rebased_path_for_drawing,
+};
 use crate::{
-    Brush, Color, ImageFit, ImageRendering, ItemKind, Length, Node, Transform2D, Value, VecModel,
+    Brush, Color, ImageFit, ImageRendering, ItemKind, Length, Node, Point2D, Transform2D, Value,
+    VecModel,
 };
 
 use std::{
@@ -891,6 +896,7 @@ pub struct CanvasCommandData {
     pub dash_offset: Length,
     pub even_odd: bool,
     pub path: String,
+    pub path_in_canvas_space: bool,
     pub text: String,
     pub text_color: Color,
     pub font_size: Length,
@@ -1119,8 +1125,43 @@ fn size(node: &mut Node, x: f64, y: f64, width: f64, height: f64) {
 
 struct CanvasPathSpace {
     paint: Transform2D,
+    authored_paint: Option<Transform2D>,
+    paint_origin: Option<Point2D>,
     rectangle_brush: Option<[f64; 4]>,
     inset_border: Option<(String, Brush)>,
+}
+
+#[derive(Clone, Copy)]
+enum CanvasCommandOutline {
+    Rectangle(CanvasRectangle),
+    Ellipse(CanvasRectangle),
+    Line([Point2D; 2]),
+}
+
+impl CanvasCommandOutline {
+    fn path(self, origin: Point2D, unit: f64, radius: f64, inset: bool) -> String {
+        match self {
+            Self::Rectangle(bounds) => bounds.path(origin, unit, radius, inset),
+            Self::Ellipse(bounds) => bounds.inscribed_ellipse_path(origin, unit),
+            Self::Line(endpoints) => canvas_line_path(endpoints, origin, unit),
+        }
+    }
+
+    fn path_for_drawing(self, origin: Point2D, unit: f64, draw_transform: Transform2D) -> String {
+        let path = self.path(origin, unit, 0.0, false);
+        if matches!(self, Self::Ellipse(_)) && draw_transform != Transform2D::IDENTITY {
+            canvas_path_for_drawing(&path, draw_transform)
+        } else {
+            path
+        }
+    }
+
+    fn raster_origin(self, transform: Transform2D) -> Option<Point2D> {
+        match self {
+            Self::Rectangle(bounds) | Self::Ellipse(bounds) => bounds.raster_origin(transform),
+            Self::Line(endpoints) => canvas_line_origin(endpoints, transform),
+        }
+    }
 }
 
 impl CanvasCommandData {
@@ -1136,16 +1177,6 @@ impl CanvasCommandData {
             }
             self.width = Length(f64::from(width));
             self.height = Length(f64::from(height));
-        }
-        if self.shape == 0 {
-            if self.width.0 < 0.0 {
-                self.x.0 += self.width.0;
-                self.width.0 = -self.width.0;
-            }
-            if self.height.0 < 0.0 {
-                self.y.0 += self.height.0;
-                self.height.0 = -self.height.0;
-            }
         }
         if self.blend == 23 && !matches!(self.shape, 5..=7) {
             // Clear erases the coverage of the geometry. Use opaque ink for
@@ -1211,9 +1242,10 @@ impl CanvasCommandData {
         let mut clips = self.clip_paths.snapshot();
         if no_antialias && let Some([x, y, w, h]) = self.clip.take() {
             // Use the same hard coverage for a fractional rectangular clip as for a path.
+            let rectangle = CanvasRectangle::new(x.0, y.0, w.0.max(0.0), h.0.max(0.0));
             clips.push(format!(
                 "0{}",
-                rectangle_path(x.0, y.0, w.0.max(0.0), h.0.max(0.0), 0.0)
+                rectangle.path(Point2D::default(), 1.0, 0.0, false)
             ));
         }
         let shadow_offset = (self.shadow_color.0 & 0xff != 0)
@@ -1309,6 +1341,24 @@ impl CanvasCommandData {
         effect
     }
 
+    fn rectangle(&self) -> CanvasRectangle {
+        CanvasRectangle::new(self.x.0, self.y.0, self.width.0, self.height.0)
+    }
+
+    fn command_outline(&self) -> Option<CanvasCommandOutline> {
+        match self.shape {
+            0 => Some(CanvasCommandOutline::Rectangle(self.rectangle())),
+            1 if self.width.0 > 0.0 && self.height.0 > 0.0 => {
+                Some(CanvasCommandOutline::Ellipse(self.rectangle()))
+            }
+            2 => Some(CanvasCommandOutline::Line([
+                Point2D::new(self.x, self.y),
+                Point2D::new(self.end_x, self.end_y),
+            ])),
+            _ => None,
+        }
+    }
+
     fn uses_inset_rectangle(&self) -> bool {
         self.shape == 0
             && self.dashes.is_empty()
@@ -1319,11 +1369,8 @@ impl CanvasCommandData {
             && self.stroke_paint.is_none()
     }
 
-    fn stabilize_path_space(&mut self, no_antialias: bool) -> Option<CanvasPathSpace> {
-        if !matches!(self.shape, 0 | 3 | 8) {
-            return None;
-        }
-        let [a, b, c, d, tx, ty] = self.transform.coefficients();
+    fn path_raster_unit(&self) -> f64 {
+        let [a, b, c, d, _, _] = self.transform.coefficients();
         let determinant = (a * d - b * c).abs();
         let largest_axis = a.abs().max(b.abs()).max(c.abs()).max(d.abs());
         let paints = self.fill_paint.iter().chain(&self.stroke_paint);
@@ -1333,7 +1380,7 @@ impl CanvasCommandData {
             .any(|paint| !matches!(paint.brush, Brush::Solid(_)))
             || !matches!(self.fill, Brush::Solid(_))
             || !matches!(self.stroke, Brush::Solid(_));
-        let unit = if largest_axis > 1024.0 {
+        if largest_axis > 1024.0 {
             // Large scales amplify the rounding incurred when adding local
             // path coordinates to the layout origin. Use larger local units.
             if has_pattern || has_gradient {
@@ -1347,15 +1394,119 @@ impl CanvasCommandData {
             determinant.sqrt()
         } else {
             1.0
-        };
-        let rectangle = self.shape == 0;
+        }
+    }
+
+    fn bake_solid_path_with_unusable_transform(&mut self) -> bool {
+        if !matches!(self.shape, 0 | 1 | 3)
+            || self.stroke_width.0 > 0.0
+            || self.fill_paint.is_some()
+            || !matches!(self.fill, Brush::Solid(_))
+            || (self.shadow_color.0 & 0xff != 0 && self.shadow_blur.0 > 0.0)
+        {
+            return false;
+        }
+        let [a, b, c, d, _, _] = self.transform.coefficients();
+        let unit = self.path_raster_unit();
+        let [a, b, c, d] = [a, b, c, d].map(|value| f64::from((value / unit) as f32));
+        let determinant = a * d - b * c;
+        if determinant.is_finite() && determinant.abs() >= 1e-6 {
+            return false;
+        }
+        // A single fill color has no brush coordinates or pen widths to
+        // preserve. Map the outline while the authored transform is usable.
+        match self.command_outline() {
+            Some(CanvasCommandOutline::Rectangle(bounds)) => {
+                self.path = bounds.transformed_path(
+                    self.transform,
+                    self.radius.0,
+                    self.uses_inset_rectangle(),
+                );
+                self.shape = 3;
+            }
+            Some(CanvasCommandOutline::Ellipse(bounds)) => {
+                let source = bounds.inscribed_ellipse_path(Point2D::default(), 1.0);
+                self.path = crate::canvas_transform_path(&source, self.transform);
+                self.shape = 3;
+            }
+            _ if self.shape == 3 && !self.path_in_canvas_space => {
+                self.path = crate::canvas_transform_path(&self.path, self.transform);
+            }
+            _ => {}
+        }
+        self.transform = Transform2D::IDENTITY;
+        true
+    }
+
+    fn stabilize_current_path_space(&mut self, width: f64, height: f64) -> Option<CanvasPathSpace> {
+        let unit = self.path_raster_unit();
+        let [a, b, c, d, tx, ty] = self.transform.coefficients();
+        // The path already lives in canvas coordinates. Apply the inverse
+        // linear map without taking a round trip through the drawing origin.
+        // The raster space still needs that linear map for the stroke and dash.
+        let transform =
+            Transform2D::from_coefficients([a / unit, b / unit, c / unit, d / unit, 0.0, 0.0]);
+        let inverse = transform.inverse()?;
+        if inverse != Transform2D::IDENTITY {
+            self.path = crate::canvas_transform_path(&self.path, inverse);
+            if self.path.is_empty() {
+                return None;
+            }
+        }
+
+        let has_translation = tx != 0.0 || ty != 0.0;
+        let uses_box_brush = [
+            (&self.fill, &self.fill_paint),
+            (&self.stroke, &self.stroke_paint),
+        ]
+        .into_iter()
+        .any(|(brush, paint)| match paint {
+            None => !matches!(brush, Brush::Solid(_)),
+            Some(paint) => paint.mode == 8 && !matches!(paint.brush, Brush::Solid(_)),
+        });
+        let rectangle_brush = (has_translation && uses_box_brush).then(|| {
+            let shift = inverse.map_vector(crate::Vector2D::new(Length(tx), Length(ty)));
+            [shift.x.0 / unit, shift.y.0 / unit, width, height]
+        });
+        let authored_paint = (has_translation
+            && self
+                .fill_paint
+                .iter()
+                .chain(&self.stroke_paint)
+                .any(|paint| paint.mode != 8))
+        .then_some(self.transform);
+        self.transform = transform;
+        self.scale_stroke(unit);
+        Some(CanvasPathSpace {
+            paint: Transform2D::scale(unit, unit),
+            authored_paint,
+            paint_origin: None,
+            rectangle_brush,
+            inset_border: None,
+        })
+    }
+
+    fn stabilize_path_space(&mut self, no_antialias: bool) -> Option<CanvasPathSpace> {
+        if !matches!(self.shape, 0..=3 | 8) {
+            return None;
+        }
+        let unit = self.path_raster_unit();
+        let [a, b, c, d, tx, ty] = self.transform.coefficients();
+        let outline = self.command_outline();
         let [x, y, w, h] = [self.x.0, self.y.0, self.width.0, self.height.0];
         let far_translation = tx.abs().max(ty.abs()) >= 1_000_000.0;
-        let wide_rectangle = rectangle
-            && [x, y, x + w, y + h, w, h]
+        let wide_outline = match outline {
+            Some(CanvasCommandOutline::Rectangle(_) | CanvasCommandOutline::Ellipse(_)) => {
+                [x, y, x + w, y + h, w, h]
+                    .into_iter()
+                    .any(|value| value.abs() > 1_000_000.0)
+            }
+            Some(CanvasCommandOutline::Line(_)) => [x, y, self.end_x.0, self.end_y.0]
                 .into_iter()
-                .any(|value| value.abs() > 1_000_000.0);
-        if rectangle && (w <= 0.0 || h <= 0.0) {
+                .any(|value| value.abs() > 1_000_000.0),
+            None => false,
+        };
+        if self.shape == 0 && (w == 0.0 || h == 0.0) || self.shape == 1 && outline.is_none() {
             return None;
         }
         let inset_rectangle = self.uses_inset_rectangle();
@@ -1363,29 +1514,20 @@ impl CanvasCommandData {
         // border and corners when changing the rasterization mode.
         let hard_rectangle =
             no_antialias && inset_rectangle && (self.stroke_width.0 > 0.0 || self.radius.0 > 0.0);
-        if unit == 1.0 && !far_translation && !wide_rectangle && !hard_rectangle {
+        if unit == 1.0 && !far_translation && !wide_outline && !hard_rectangle {
             return None;
         }
-        let radius = if self.radius.0.is_finite() {
-            self.radius.0.max(0.0).min(w.min(h) * 0.5)
-        } else {
-            0.0
-        };
-        let rect_path = rectangle.then(|| {
-            if inset_rectangle {
-                rounded_rectangle_path(x, y, w, h, radius)
-            } else {
-                rectangle_path(x, y, w, h, self.radius.0)
-            }
-        });
-        let commands = rect_path.as_deref().unwrap_or(&self.path);
         let origin = if far_translation {
-            super::canvas_path::canvas_path_origin(commands, self.transform).unwrap_or_default()
+            outline
+                .map_or_else(
+                    || canvas_path_origin(&self.path, self.transform),
+                    |outline| outline.raster_origin(self.transform),
+                )
+                .unwrap_or_default()
         } else {
-            crate::Point2D::default()
+            Point2D::default()
         };
-        if unit == 1.0 && origin == crate::Point2D::default() && !wide_rectangle && !hard_rectangle
-        {
+        if unit == 1.0 && origin == Point2D::default() && !wide_outline && !hard_rectangle {
             return None;
         }
         let mapped = self.transform.map_point(origin);
@@ -1404,52 +1546,78 @@ impl CanvasCommandData {
         {
             return None;
         }
-        let paint_space = Transform2D::from_coefficients([
-            unit,
-            0.0,
-            0.0,
-            unit,
-            -origin.x.0 * unit,
-            -origin.y.0 * unit,
-        ]);
-        let path = crate::canvas_transform_path(commands, paint_space);
+
+        let (path, paint, paint_origin, rectangle_brush, inset_border) =
+            if let Some(CanvasCommandOutline::Rectangle(rectangle)) = outline {
+                // Subtract the origin before scaling. Precomputing -origin*unit
+                // can round off several pixels at a distant source origin.
+                let bounds = rectangle.relative_bounds(origin);
+                let [_, _, width, height] = bounds;
+                let radius = self.radius.0.max(0.0).min(width.min(height) * 0.5);
+                let path = rectangle.path(origin, unit, radius, inset_rectangle);
+                let inset_border = if inset_rectangle
+                    && self.stroke_width.0.is_finite()
+                    && self.stroke_width.0 > 0.0
+                {
+                    let border = self.stroke_width.0.min(width.min(height));
+                    let mut ring = path.clone();
+                    if width > 2.0 * border && height > 2.0 * border {
+                        let inside = rectangle.inset(border).path(
+                            origin,
+                            unit,
+                            (radius - border).max(0.0),
+                            true,
+                        );
+                        if inside.is_empty() {
+                            return None;
+                        }
+                        ring.push_str(&inside);
+                    }
+                    Some((ring, self.stroke.clone()))
+                } else {
+                    None
+                };
+                (
+                    path,
+                    Transform2D::scale(unit, unit),
+                    (origin != Point2D::default()).then_some(origin),
+                    inset_rectangle.then_some(bounds),
+                    inset_border,
+                )
+            } else if let Some(outline) = outline {
+                (
+                    outline.path_for_drawing(origin, unit, transform),
+                    Transform2D::scale(unit, unit),
+                    (origin != Point2D::default()).then_some(origin),
+                    None,
+                    None,
+                )
+            } else {
+                (
+                    canvas_rebased_path_for_drawing(&self.path, origin, unit, transform),
+                    Transform2D::scale(unit, unit),
+                    (origin != Point2D::default()).then_some(origin),
+                    None,
+                    None,
+                )
+            };
         if path.is_empty() {
             return None;
         }
-        let inset_border =
-            if inset_rectangle && self.stroke_width.0.is_finite() && self.stroke_width.0 > 0.0 {
-                let border = self.stroke_width.0.min(w.min(h));
-                let mut ring = rect_path.unwrap_or_default();
-                if w > 2.0 * border && h > 2.0 * border {
-                    ring.push(' ');
-                    ring.push_str(&rounded_rectangle_path(
-                        x + border,
-                        y + border,
-                        w - 2.0 * border,
-                        h - 2.0 * border,
-                        (radius - border).max(0.0),
-                    ));
-                }
-                let ring = crate::canvas_transform_path(&ring, paint_space);
-                if ring.is_empty() {
-                    return None;
-                }
-                Some((ring, self.stroke.clone()))
-            } else {
-                None
-            };
         self.path = path;
         self.transform = transform;
-        if rectangle {
-            self.shape = 3;
+        if outline.is_some() {
+            self.shape = if self.shape == 2 { 8 } else { 3 };
         }
         if inset_rectangle {
             self.stroke_width = Length(0.0);
         }
         self.scale_stroke(unit);
         Some(CanvasPathSpace {
-            paint: paint_space,
-            rectangle_brush: inset_rectangle.then_some([x, y, w, h]),
+            paint,
+            authored_paint: None,
+            paint_origin,
+            rectangle_brush,
             inset_border,
         })
     }
@@ -1532,6 +1700,8 @@ impl CanvasCommandData {
                 -origin.x.0 * unit,
                 -origin.y.0 * unit,
             ]),
+            authored_paint: None,
+            paint_origin: None,
             rectangle_brush: None,
             inset_border: None,
         })
@@ -1600,9 +1770,24 @@ impl CanvasCommandData {
         no_antialias: bool,
     ) -> Node {
         let image_rect = self.stabilize_image_space(width, height);
-        let paint_space = self
-            .stabilize_path_space(no_antialias)
-            .or_else(|| self.stabilize_text_space());
+        let paint_space = if self.bake_solid_path_with_unusable_transform() {
+            None
+        } else if self.path_in_canvas_space && matches!(self.shape, 3 | 8) {
+            if self.transform == Transform2D::IDENTITY {
+                None
+            } else {
+                let Some(space) = self.stabilize_current_path_space(width, height) else {
+                    return Node::hidden();
+                };
+                (space.paint != Transform2D::IDENTITY
+                    || space.authored_paint.is_some()
+                    || space.rectangle_brush.is_some())
+                .then_some(space)
+            }
+        } else {
+            self.stabilize_path_space(no_antialias)
+                .or_else(|| self.stabilize_text_space())
+        };
         let clip = self.clip;
         let transform = self.transform;
         let opacity = if self.opacity.is_finite() {
@@ -1629,6 +1814,14 @@ impl CanvasCommandData {
             item.properties.insert("__canvas-effect", true.into());
             item.properties
                 .insert("__canvas-path-paint-space", paint_space.paint.into());
+            if let Some(authored) = paint_space.authored_paint {
+                item.properties
+                    .insert("__canvas-path-authored-paint", authored.into());
+            }
+            if let Some(origin) = paint_space.paint_origin {
+                item.properties
+                    .insert("__canvas-path-paint-origin", origin.into());
+            }
             if let Some(rectangle) = paint_space.rectangle_brush {
                 for (name, value) in [
                     "__canvas-brush-rect-x",
@@ -1699,7 +1892,7 @@ impl CanvasCommandData {
         match self.shape {
             0 if !no_antialias && self.uses_inset_rectangle() => {
                 let mut node = Node::new(ItemKind::Rectangle, None);
-                size(&mut node, x, y, w.max(0.0), h.max(0.0));
+                size(&mut node, x + w.min(0.0), y + h.min(0.0), w.abs(), h.abs());
                 node.properties.insert("background", self.fill.into());
                 if self.stroke_width.0 > 0.0 {
                     node.properties.insert("border-color", self.stroke.into());
@@ -1834,18 +2027,15 @@ impl CanvasCommandData {
                     self.apply_stroke_style(&mut node);
                 }
                 let commands = match self.shape {
-                    0 => rectangle_path(x, y, w.max(0.0), h.max(0.0), self.radius.0),
-                    1 if w > 0.0 && h > 0.0 => format!(
-                        "M {x} {} a {} {} 0 1 0 {w} 0 a {} {} 0 1 0 {} 0 Z",
-                        y + h / 2.0,
-                        w / 2.0,
-                        h / 2.0,
-                        w / 2.0,
-                        h / 2.0,
-                        -w
-                    ),
-                    1 => String::new(),
-                    2 => format!("M {x} {y} L {} {}", self.end_x.0, self.end_y.0),
+                    0 => self
+                        .rectangle()
+                        .path(Point2D::default(), 1.0, self.radius.0, false),
+                    1 | 2 => self.command_outline().map_or_else(String::new, |outline| {
+                        outline.path_for_drawing(Point2D::default(), 1.0, self.transform)
+                    }),
+                    _ if transform_needs_arc_subdivision(&self.path, self.transform) => {
+                        canvas_path_for_drawing(&self.path, self.transform)
+                    }
                     _ => self.path,
                 };
                 node.properties.insert("commands", commands.into());
@@ -1983,6 +2173,14 @@ fn canvas_font_size(size: f64) -> f64 {
     }
 }
 
+fn transform_needs_arc_subdivision(path: &str, transform: Transform2D) -> bool {
+    transform != Transform2D::IDENTITY
+        && path
+            .as_bytes()
+            .iter()
+            .any(|command| matches!(command, b'a' | b'A'))
+}
+
 fn canvas_raster_unit([a, b, c, d]: [f64; 4]) -> f64 {
     let determinant = (a * d - b * c).abs();
     let axis = a.abs().max(b.abs()).max(c.abs()).max(d.abs());
@@ -1994,48 +2192,6 @@ fn canvas_raster_unit([a, b, c, d]: [f64; 4]) -> f64 {
     } else {
         1.0
     }
-}
-
-fn rectangle_path(x: f64, y: f64, width: f64, height: f64, radius: f64) -> String {
-    let right = x + width;
-    let bottom = y + height;
-    let r = radius.max(0.0).min(width.min(height) / 2.0);
-    if r == 0.0 {
-        return format!("M {x} {y} L {right} {y} L {right} {bottom} L {x} {bottom} Z");
-    }
-    let left_corner = x + r;
-    let right_corner = right - r;
-    let top_corner = y + r;
-    let bottom_corner = bottom - r;
-    format!(
-        "M {left_corner} {y} L {right_corner} {y} Q {right} {y} {right} {top_corner} L {right} {bottom_corner} Q {right} {bottom} {right_corner} {bottom} L {left_corner} {bottom} Q {x} {bottom} {x} {bottom_corner} L {x} {top_corner} Q {x} {y} {left_corner} {y} Z"
-    )
-}
-
-// Match the cubic quarter circles used by the native rounded rectangle.
-fn rounded_rectangle_path(x: f64, y: f64, width: f64, height: f64, radius: f64) -> String {
-    if radius == 0.0 {
-        return rectangle_path(x, y, width, height, 0.0);
-    }
-    let r = radius.min(width.min(height) * 0.5);
-    let k = r * f64::from(0.552_284_8_f32);
-    let right = x + width;
-    let bottom = y + height;
-    let l = x + r;
-    let rr = right - r;
-    let t = y + r;
-    let b = bottom - r;
-    format!(
-        "M {l} {y} L {rr} {y} C {} {y} {right} {} {right} {t} L {right} {b} C {right} {} {} {bottom} {rr} {bottom} L {l} {bottom} C {} {bottom} {x} {} {x} {b} L {x} {t} C {x} {} {} {y} {l} {y} Z",
-        rr + k,
-        t - k,
-        b + k,
-        rr + k,
-        l - k,
-        b + k,
-        t - k,
-        l - k,
-    )
 }
 
 #[cfg(test)]

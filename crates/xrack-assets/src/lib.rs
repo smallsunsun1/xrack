@@ -11,7 +11,7 @@ pub mod shader_uniforms;
 
 use resvg::{tiny_skia, usvg};
 use std::io::{Cursor, Write};
-use svgtypes::{SimplePathSegment, SimplifyingPathParser};
+use svgtypes::SimplePathSegment;
 pub use tiny_skia::{Path as VectorPath, PathSegment};
 pub use xrack_runtime::ImageFormat;
 use xrack_runtime::{Image, ImageAsset, Length, Point2D, Transform2D, VectorSegment};
@@ -399,7 +399,7 @@ pub fn parse_canvas_path(
             contour.clear();
             Ok::<(), String>(())
         };
-    for segment in SimplifyingPathParser::from(commands) {
+    for segment in xrack_runtime::canvas_path_segments(commands, Transform2D::IDENTITY) {
         let segment = segment.map_err(|error| error.to_string())?;
         if matches!(segment, SimplePathSegment::MoveTo { .. }) {
             append(&mut path, &mut contour, bounds)?;
@@ -652,7 +652,7 @@ fn parse_path_with_coordinates(
     coordinate: impl Fn(f64) -> Result<f32, String>,
 ) -> Result<Option<VectorPath>, String> {
     let mut path = tiny_skia::PathBuilder::new();
-    for segment in SimplifyingPathParser::from(commands) {
+    for segment in xrack_runtime::canvas_path_segments(commands, Transform2D::IDENTITY) {
         push_path_segment(
             &mut path,
             segment.map_err(|error| error.to_string())?,

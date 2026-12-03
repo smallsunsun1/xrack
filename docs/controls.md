@@ -973,7 +973,7 @@ drawing.fill-rect(104px, 8px, 40px, 24px);
 
 `begin-path()` 开始一条新路径。用 `move-to`、`line-to`、`quadratic-to`、`bezier-to`、`arc`、`arc-to`、`rect`、`rounded-rect`、`ellipse` 和 `close-path` 构建。圆弧角度沿用 XRack 的度数。用 `append-path(svg)` 加入 SVG 子路径，也可以加入 `request-text-path` 返回的文字轮廓。 `ellipse()` 接受负宽高，路径绕向随轴反转。单轴尺寸为零时可描边成线段，两轴为零时将当前点移到指定原点。
 
-已加入的线段固定在画布坐标中。`save()` 和 `restore()` 可以跨不同坐标系连续构建同一条路径。变换切换、命中查询和当前路径裁剪沿用已有几何。追加路径时，以当前变换转换新几何，并保持已有线段的画布坐标。`PathGeometry.transform(path, transform, true)` 可以转换延续当前子路径的绝对坐标线段或曲线片段。 局部坐标因缩放而放大时，Canvas 按变换后的绘制坐标检查路径范围。极端变换下，虚线细分超出几何处理预算时会报告绘制错误。
+已加入的线段固定在画布坐标中。`save()` 和 `restore()` 可以跨不同坐标系连续构建同一条路径。变换切换后的填充、描边、命中查询和裁剪都沿用已有几何。描边的宽度和虚线长度随绘制时的旋转、缩放与错切变换，画刷则使用绘制时的完整变换。手写 `CanvasCommand` 的 `Path` 或 `StrokePath` 命令时，可以用 `path-in-canvas-space: true` 标记已转换到画布坐标的路径，默认按命令的局部坐标读取路径。追加路径时，以当前变换转换新几何，并保持已有线段的画布坐标。`PathGeometry.transform(path, transform, true)` 可以转换延续当前子路径的绝对坐标线段或曲线片段。 局部坐标因缩放而放大时，Canvas 按变换后的绘制坐标检查路径范围。极端变换下，虚线细分超出几何处理预算时会报告绘制错误。
 
 ```xr
 drawing.begin-path();

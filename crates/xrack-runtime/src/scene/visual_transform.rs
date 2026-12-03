@@ -87,7 +87,7 @@ impl Transform2D {
         }
         Self {
             linear: next.linear * self.linear,
-            offset: next.linear * self.offset + next.offset,
+            offset: map_coordinates(next.linear, self.offset, next.offset),
         }
     }
 
@@ -104,7 +104,7 @@ impl Transform2D {
         let linear = self.linear.try_inverse()?;
         let inverse = Self {
             linear,
-            offset: -(linear * self.offset),
+            offset: -map_coordinates(linear, self.offset, Vector2::zeros()),
         };
         inverse
             .coefficients()
@@ -117,7 +117,7 @@ impl Transform2D {
         if self == Self::IDENTITY {
             return point;
         }
-        let mapped = self.linear * Vector2::new(point.x.0, point.y.0) + self.offset;
+        let mapped = map_coordinates(self.linear, Vector2::new(point.x.0, point.y.0), self.offset);
         Point2D::new(Length(mapped.x), Length(mapped.y))
     }
 
@@ -125,7 +125,45 @@ impl Transform2D {
         if self.linear == Self::IDENTITY.linear {
             return vector;
         }
-        let mapped = self.linear * Vector2::new(vector.x.0, vector.y.0);
+        let mapped = map_coordinates(
+            self.linear,
+            Vector2::new(vector.x.0, vector.y.0),
+            Vector2::zeros(),
+        );
         Vector2D::new(Length(mapped.x), Length(mapped.y))
     }
+}
+
+fn map_coordinates(
+    linear: Matrix2<f64>,
+    point: Vector2<f64>,
+    offset: Vector2<f64>,
+) -> Vector2<f64> {
+    Vector2::new(
+        affine_coordinate(linear[(0, 0)], point.x, linear[(0, 1)], point.y, offset.x),
+        affine_coordinate(linear[(1, 0)], point.x, linear[(1, 1)], point.y, offset.y),
+    )
+}
+
+fn affine_coordinate(a: f64, x: f64, b: f64, y: f64, offset: f64) -> f64 {
+    if b == 0.0 && y.is_finite() {
+        return a.mul_add(x, offset);
+    }
+    if a == 0.0 && x.is_finite() {
+        return b.mul_add(y, offset);
+    }
+
+    // A small mapped coordinate can be the difference of large terms.
+    // Keep the error of the second product and sum through that cancellation.
+    let product = b * y;
+    let sum = product + offset;
+    if !sum.is_finite() {
+        return (a * x + product) + offset;
+    }
+    let sum_error = if product.abs() >= offset.abs() {
+        (product - sum) + offset
+    } else {
+        (offset - sum) + product
+    };
+    a.mul_add(x, sum) + (b.mul_add(y, -product) + sum_error)
 }

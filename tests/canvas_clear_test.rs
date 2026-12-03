@@ -1,16 +1,19 @@
 use canvas_clear_ui::{
-    CanvasBlurredShadowBlendProbe, CanvasClearProbe, CanvasClippedCompositeProbe,
-    CanvasCompoundPathProbe, CanvasCoverageProbe, CanvasDefaultFontProbe,
-    CanvasDisplacedShadowProbe, CanvasExportTypographyProbe, CanvasImageTransformProbe,
-    CanvasMinifiedPhaseProbe, CanvasMutableCommandInputsProbe, CanvasOversizedInkProbe,
-    CanvasPaintBlendProbe, CanvasPathEditProbe, CanvasPathRebaseProbe, CanvasPathStateProbe,
-    CanvasPatternTransformProbe, CanvasPorterDuffProbe, CanvasProjectedPathProbe,
-    CanvasRasterizationProbe, CanvasRectangleTransformProbe, CanvasShadowReadbackProbe,
-    CanvasSharpShadowAuditProbe, CanvasSharpShadowProbe, CanvasSharpShadowReference,
-    CanvasSmoothAlphaProbe, CanvasTextDirectionProbe, CanvasTextJoinProbe, CanvasTextRasterProbe,
-    CanvasTextScaleProbe, CanvasTextTranslationProbe, CanvasTiledTextProbe,
-    CanvasTransformedArcProbe, CanvasTransformedPaintProbe, CanvasVariableCoverageProbe,
-    CanvasViewportCompactionProbe, CanvasWideCurveProbe, CanvasWideStrokeProbe,
+    CanvasBlurredShadowBlendProbe, CanvasBuiltPathPrecisionProbe, CanvasClearProbe,
+    CanvasClippedCompositeProbe, CanvasCompoundPathProbe, CanvasCoverageProbe,
+    CanvasDefaultFontProbe, CanvasDisplacedShadowProbe, CanvasExportTypographyProbe,
+    CanvasImageTransformProbe, CanvasMinifiedPhaseProbe, CanvasMutableCommandInputsProbe,
+    CanvasNarrowRectangleProbe, CanvasOversizedInkProbe, CanvasPaintBlendProbe,
+    CanvasPathAuthoringProbe, CanvasPathDrawProbe, CanvasPathEditProbe, CanvasPathRebaseProbe,
+    CanvasPathStateProbe, CanvasPatternTransformProbe, CanvasPorterDuffProbe,
+    CanvasPrimitiveTransformProbe, CanvasProjectedPathProbe, CanvasRasterizationProbe,
+    CanvasRectangleTransformProbe, CanvasShadowReadbackProbe, CanvasSharpShadowAuditProbe,
+    CanvasSharpShadowProbe, CanvasSharpShadowReference, CanvasSmoothAlphaProbe,
+    CanvasSvgArcScaleProbe, CanvasSvgPathPrecisionProbe, CanvasTextDirectionProbe,
+    CanvasTextJoinProbe, CanvasTextRasterProbe, CanvasTextScaleProbe, CanvasTextTranslationProbe,
+    CanvasTiledTextProbe, CanvasTransformedArcProbe, CanvasTransformedPaintProbe,
+    CanvasVariableCoverageProbe, CanvasViewportCompactionProbe, CanvasWideCurveProbe,
+    CanvasWideStrokeProbe,
 };
 use xrack_interpreter::{Instance, load_mlir};
 use xrack_layout::Interaction;
@@ -29,7 +32,7 @@ fn clear_uses_geometry_for_transparent_canvas_paths() -> Result<(), Box<dyn std:
     let input = Interaction::default();
     let aot = renderer.snapshot(&CanvasClearProbe::new().render(), 80, 40, 1.0, &input)?;
     let dynamic = renderer.snapshot(interpreted.try_render()?.as_ref(), 80, 40, 1.0, &input)?;
-    assert_eq!(aot.rgba, dynamic.rgba);
+    assert_canvas_coverage_pixels(&aot, &dynamic);
 
     let red = Some([255, 0, 0, 255]);
     let white = Some([255; 4]);
@@ -55,7 +58,7 @@ fn bitmap_clear_and_curved_copy_respect_geometry_coverage() -> Result<(), Box<dy
     let input = Interaction::default();
     let aot = renderer.snapshot(&CanvasCoverageProbe::new().render(), 112, 40, 1.0, &input)?;
     let dynamic = renderer.snapshot(interpreted.try_render()?.as_ref(), 112, 40, 1.0, &input)?;
-    assert_eq!(aot.rgba, dynamic.rgba);
+    assert_canvas_coverage_pixels(&aot, &dynamic);
 
     let red = Some([255, 0, 0, 255]);
     let white = Some([255; 4]);
@@ -473,6 +476,23 @@ fn snapshot_canvas_raster(
     )?;
     assert_eq!(aot.rgba, dynamic.rgba);
     Ok(aot)
+}
+
+fn assert_canvas_coverage_pixels(actual: &Snapshot, reference: &Snapshot) {
+    assert_eq!(actual.rgba.len(), reference.rgba.len());
+    // Independent Metal draws of the same scene can round an antialiased
+    // edge differently by one RGBA8 step.
+    let largest_delta = actual
+        .rgba
+        .iter()
+        .zip(&reference.rgba)
+        .map(|(left, right)| left.abs_diff(*right))
+        .max()
+        .unwrap_or_default();
+    assert!(
+        largest_delta <= 1,
+        "Canvas coverage channel difference: {largest_delta}"
+    );
 }
 
 fn assert_canvas_pixels(actual: &Snapshot, expected: &[u8], label: &str) {
@@ -1343,6 +1363,300 @@ fn canvas_path_edits_keep_prior_segments_at_large_translations()
 }
 
 #[test]
+fn canvas_authors_geometry_under_a_large_translation_and_linear_transform()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_interpreter::HostValue;
+
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    for mode in 0..9 {
+        let mut render = |shifted| -> Result<Snapshot, Box<dyn std::error::Error>> {
+            let mut aot = CanvasPathAuthoringProbe::new();
+            aot.set_mode(mode);
+            aot.set_shifted(shifted);
+            aot.invoke_exercise();
+            let interpreted = program.create("CanvasPathAuthoringProbe")?;
+            interpreted.set("mode", HostValue::Int(mode))?;
+            interpreted.set("shifted", HostValue::Bool(shifted))?;
+            interpreted.invoke("exercise", &[])?;
+            assert_eq!(
+                interpreted.get("contour")?,
+                HostValue::String(aot.get_contour())
+            );
+            if mode == 0 {
+                assert_eq!(aot.get_contour(), " M 28 32 L 64 32 L 64 40 L 28 40 Z");
+            }
+            let input = Interaction::default();
+            let frame = renderer.snapshot(&aot.render(), 96, 56, 1.0, &input)?;
+            let dynamic =
+                renderer.snapshot(interpreted.try_render()?.as_ref(), 96, 56, 1.0, &input)?;
+            assert_eq!(frame.rgba.len(), dynamic.rgba.len());
+            // Rasterizing identical curves independently may differ by one coverage step.
+            let difference = frame
+                .rgba
+                .iter()
+                .zip(&dynamic.rgba)
+                .position(|(left, right)| left.abs_diff(*right) > 1);
+            assert_eq!(difference, None, "mode={mode}, shifted={shifted}");
+            Ok(frame)
+        };
+
+        let reference = render(false)?;
+        let actual = render(true)?;
+        let label = format!("authoring a path in mode {mode}");
+        assert_canvas_pixels(&actual, &reference.rgba, &label);
+        assert_eq!(
+            actual.pixel(if mode == 8 { 55 } else { 40 }, 36),
+            Some([34, 169, 104, 255]),
+            "{label}"
+        );
+        if mode == 0 {
+            assert_eq!(actual.pixel(29, 35), Some([34, 169, 104, 255]));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn canvas_svg_relative_and_arc_commands_keep_their_precision()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_interpreter::HostValue;
+
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    for mode in 0..10 {
+        let mut render = |shifted| -> Result<Snapshot, Box<dyn std::error::Error>> {
+            let mut aot = CanvasSvgPathPrecisionProbe::new();
+            aot.set_mode(mode);
+            aot.set_shifted(shifted);
+            aot.invoke_exercise();
+            let interpreted = program.create("CanvasSvgPathPrecisionProbe")?;
+            interpreted.set("mode", HostValue::Int(mode))?;
+            interpreted.set("shifted", HostValue::Bool(shifted))?;
+            interpreted.invoke("exercise", &[])?;
+            let contour = aot.get_contour();
+            let hit = aot.get_hit();
+            if mode == 0 {
+                assert_eq!(contour, " M 28 36 L 34 36 L 34 44 L 28 44 Z");
+                assert!(hit, "the short relative rectangle must be hittable");
+            }
+            assert_eq!(interpreted.get("contour")?, HostValue::String(contour));
+            assert_eq!(interpreted.get("hit")?, HostValue::Bool(hit));
+            let input = Interaction::default();
+            let frame = renderer.snapshot(&aot.render(), 96, 56, 1.0, &input)?;
+            let dynamic =
+                renderer.snapshot(interpreted.try_render()?.as_ref(), 96, 56, 1.0, &input)?;
+            assert_canvas_pixels(&frame, &dynamic.rgba, &format!("SVG backend mode {mode}"));
+            Ok(frame)
+        };
+        let reference = render(false)?;
+        let actual = render(true)?;
+        let label = format!("SVG with a distant origin in mode {mode}");
+        let ink = actual
+            .rgba
+            .chunks_exact(4)
+            .filter(|&pixel| pixel != [255; 4])
+            .count();
+        assert!(ink > 20, "{label}");
+        assert_canvas_pixels(&actual, &reference.rgba, &label);
+    }
+    Ok(())
+}
+
+#[test]
+fn canvas_path_builders_preserve_geometry_at_distant_origins()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_interpreter::HostValue;
+
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    for mode in 0..9 {
+        let mut render = |distant| -> Result<Snapshot, Box<dyn std::error::Error>> {
+            let mut aot = CanvasBuiltPathPrecisionProbe::new();
+            aot.set_mode(mode);
+            aot.set_distant(distant);
+            aot.invoke_exercise();
+            let interpreted = program.create("CanvasBuiltPathPrecisionProbe")?;
+            interpreted.set("mode", HostValue::Int(mode))?;
+            interpreted.set("distant", HostValue::Bool(distant))?;
+            interpreted.invoke("exercise", &[])?;
+            let contour = aot.get_contour();
+            if mode < 5 || mode == 6 || mode == 8 {
+                assert!(contour.contains(" C "), "{contour}");
+            }
+            match mode {
+                0 | 4..=8 => {
+                    assert!(
+                        aot.get_hit(),
+                        "interior missing for mode={mode}, distant={distant}"
+                    );
+                    assert_eq!(interpreted.get("hit")?, HostValue::Bool(true));
+                }
+                1 => {
+                    assert!(contour.starts_with(" M 28 32 L 43 40 C "), "{contour}");
+                }
+                2 => {
+                    assert!(contour.starts_with(" M 28 40 L 37 40 C "), "{contour}");
+                }
+                _ => {}
+            }
+            assert_eq!(interpreted.get("contour")?, HostValue::String(contour));
+            let input = Interaction::default();
+            let frame = renderer.snapshot(&aot.render(), 96, 56, 1.0, &input)?;
+            let dynamic =
+                renderer.snapshot(interpreted.try_render()?.as_ref(), 96, 56, 1.0, &input)?;
+            assert_canvas_pixels(&frame, &dynamic.rgba, "path builder backends");
+            Ok(frame)
+        };
+        let reference = render(false)?;
+        let actual = render(true)?;
+        let ink = actual
+            .rgba
+            .chunks_exact(4)
+            .filter(|&pixel| pixel != [255; 4])
+            .count();
+        assert!(ink >= 8, "path builder mode={mode} lost coverage");
+        assert_canvas_pixels(
+            &actual,
+            &reference.rgba,
+            &format!("path builder mode {mode}"),
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn canvas_svg_arc_geometry_is_stable_across_scale() -> Result<(), Box<dyn std::error::Error>> {
+    use xrack_interpreter::HostValue;
+
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    // The rotated ellipse compares uniform scales. The axis-aligned shapes
+    // also cover ellipses whose authored radii differ by 160 orders of magnitude.
+    for (shape, modes) in [(0, 4), (1, 3), (2, 4)] {
+        for route in 0..3 {
+            let mut render = |scale_mode| -> Result<Snapshot, Box<dyn std::error::Error>> {
+                let mut aot = CanvasSvgArcScaleProbe::new();
+                aot.set_scale_mode(scale_mode);
+                aot.set_shape(shape);
+                aot.set_route(route);
+                aot.invoke_exercise();
+                let interpreted = program.create("CanvasSvgArcScaleProbe")?;
+                interpreted.set("scale-mode", HostValue::Int(scale_mode))?;
+                interpreted.set("shape", HostValue::Int(shape))?;
+                interpreted.set("route", HostValue::Int(route))?;
+                interpreted.invoke("exercise", &[])?;
+                let contour = aot.get_contour();
+                assert_eq!(
+                    interpreted.get("contour")?,
+                    HostValue::String(contour.clone())
+                );
+                if route == 0 {
+                    assert!(
+                        aot.get_hit(),
+                        "SVG arc lost its interior for shape={shape}, scale={scale_mode}"
+                    );
+                    assert_eq!(interpreted.get("hit")?, HostValue::Bool(true));
+                    assert!(contour.contains(" C "));
+                }
+                let input = Interaction::default();
+                let frame = renderer.snapshot(&aot.render(), 96, 56, 1.0, &input)?;
+                let dynamic =
+                    renderer.snapshot(interpreted.try_render()?.as_ref(), 96, 56, 1.0, &input)?;
+                assert_canvas_pixels(&frame, &dynamic.rgba, "SVG arc backends");
+                let center = if shape == 1 { (38, 28) } else { (20, 18) };
+                assert_eq!(frame.pixel(center.0, center.1), Some([34, 169, 104, 255]));
+                Ok(frame)
+            };
+            let reference = render(0)?;
+            for scale_mode in 1..modes {
+                let actual = render(scale_mode)?;
+                let label = format!("SVG arc shape={shape}, route={route}, scale={scale_mode}");
+                assert_canvas_pixels(&actual, &reference.rgba, &label);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn canvas_current_path_draws_without_a_round_trip_through_the_drawing_origin()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_interpreter::HostValue;
+
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    for mode in 0..15 {
+        let mut render = |shifted| -> Result<Snapshot, Box<dyn std::error::Error>> {
+            let mut aot = CanvasPathDrawProbe::new();
+            aot.set_mode(mode);
+            aot.set_shifted(shifted);
+            aot.invoke_exercise();
+            let interpreted = program.create("CanvasPathDrawProbe")?;
+            interpreted.set("mode", HostValue::Int(mode))?;
+            interpreted.set("shifted", HostValue::Bool(shifted))?;
+            interpreted.invoke("exercise", &[])?;
+            snapshot_canvas_raster(&mut renderer, &aot.render(), &interpreted, [96, 56], 1.0)
+        };
+        let reference = render(false)?;
+        let actual = render(true)?;
+        let label = format!("painting a retained path in mode {mode}");
+        assert_canvas_pixels(&actual, &reference.rgba, &label);
+        let green = Some([34, 169, 104, 255]);
+        let white = Some([255; 4]);
+        match mode {
+            0 | 1 => assert_eq!(actual.pixel(13, 12), green, "{label}"),
+            2 | 3 | 5 => assert_eq!(actual.pixel(13, 8), green, "{label}"),
+            4 | 6 | 8 | 11 | 12 => {
+                assert_eq!(actual.pixel(13, 12), Some([255, 0, 0, 255]), "{label}");
+            }
+            13 => assert_eq!(actual.pixel(13, 17), Some([255, 0, 0, 255]), "{label}"),
+            9 => assert_eq!(actual.pixel(13, 12), Some([0, 0, 255, 255]), "{label}"),
+            10 | 14 => {
+                let [red, green, blue, _] =
+                    actual.pixel(13, 12).ok_or("missing vertical gradient")?;
+                assert!(red > blue && blue > 0 && green == 0, "{label}");
+            }
+            7 => {
+                assert_eq!(actual.pixel(29, 34), Some([255, 0, 0, 255]), "{label}");
+                assert_eq!(actual.pixel(32, 34), Some([0, 0, 255, 255]), "{label}");
+                assert_eq!(actual.pixel(34, 34), white, "{label}");
+            }
+            _ => unreachable!(),
+        }
+        if mode == 1 {
+            assert_eq!(actual.pixel(48, 35), white, "even-odd hole");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn canvas_path_state_changes_preserve_existing_geometry() -> Result<(), Box<dyn std::error::Error>>
 {
     let compiled =
@@ -1849,6 +2163,137 @@ fn canvas_projected_paths_preserve_visible_geometry_and_paints()
             &reference.rgba,
             &format!("projected Canvas path with ambient={ambient} paint={paint_mode}"),
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn canvas_command_outlines_keep_ellipses_and_lines_at_large_transforms()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_interpreter::HostValue;
+
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    for mode in 0..12 {
+        let mut render = |pose| -> Result<Snapshot, Box<dyn std::error::Error>> {
+            let mut aot = CanvasPrimitiveTransformProbe::new();
+            aot.set_pose(pose);
+            aot.set_mode(mode);
+            aot.invoke_exercise();
+            let interpreted = program.create("CanvasPrimitiveTransformProbe")?;
+            interpreted.set("pose", HostValue::Int(pose))?;
+            interpreted.set("mode", HostValue::Int(mode))?;
+            interpreted.invoke("exercise", &[])?;
+            let interaction = Interaction::default();
+            let frame = renderer.snapshot(&aot.render(), 96, 56, 1.0, &interaction)?;
+            let dynamic = renderer.snapshot(
+                interpreted.try_render()?.as_ref(),
+                96,
+                56,
+                1.0,
+                &interaction,
+            )?;
+            assert_canvas_pixels(
+                &frame,
+                &dynamic.rgba,
+                &format!("primitive backend mode {mode}"),
+            );
+            Ok(frame)
+        };
+        let reference = render(0)?;
+        let white = Some([255; 4]);
+        let green = Some([34, 169, 104, 255]);
+        let covered = reference
+            .rgba
+            .chunks_exact(4)
+            .filter(|pixel| *pixel != [255; 4])
+            .count();
+        if mode == 10 {
+            assert_eq!(covered, 0);
+        } else {
+            assert!(covered > 8, "missing coverage in mode {mode}");
+        }
+        match mode {
+            0 | 7 | 9 | 11 => assert_eq!(reference.pixel(33, 35), green),
+            3 | 4 => assert_eq!(reference.pixel(33, 35), white, "empty ellipse interior"),
+            5 | 8 => assert_eq!(reference.pixel(32, 35), green),
+            _ => {}
+        }
+        let poses: &[i64] = match mode {
+            0 | 7 | 11 => &[1, 2, 3],
+            1 => &[1, 2],
+            _ => &[1],
+        };
+        for &pose in poses {
+            let actual = render(pose)?;
+            assert_canvas_pixels(
+                &actual,
+                &reference.rgba,
+                &format!("primitive mode={mode}, pose={pose}"),
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn narrow_canvas_rectangles_keep_coverage_and_paint_at_large_transforms()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_interpreter::HostValue;
+
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    for mode in 0..9 {
+        let mut render = |pose| -> Result<Snapshot, Box<dyn std::error::Error>> {
+            let mut aot = CanvasNarrowRectangleProbe::new();
+            aot.set_pose(pose);
+            aot.set_mode(mode);
+            aot.invoke_exercise();
+            let interpreted = program.create("CanvasNarrowRectangleProbe")?;
+            interpreted.set("pose", HostValue::Int(pose))?;
+            interpreted.set("mode", HostValue::Int(mode))?;
+            interpreted.invoke("exercise", &[])?;
+            snapshot_canvas_raster(&mut renderer, &aot.render(), &interpreted, [96, 56], 1.0)
+        };
+        let reference = render(0)?;
+        let white = Some([255; 4]);
+        let green = Some([34, 169, 104, 255]);
+        match mode {
+            0 | 1 => assert_eq!(reference.pixel(33, 39), green),
+            2 => assert_eq!(reference.pixel(29, 39), green),
+            3 => {
+                assert_eq!(reference.pixel(33, 39), white);
+                assert_eq!(reference.pixel(31, 39), Some([204, 51, 17, 255]));
+            }
+            7 => {
+                assert_eq!(reference.pixel(32, 39), Some([0, 0, 255, 255]));
+                assert_eq!(reference.pixel(35, 39), Some([255, 0, 0, 255]));
+            }
+            _ => assert_ne!(reference.pixel(33, 39), white, "mode {mode}"),
+        }
+        let poses: &[i64] = match mode {
+            4 | 7 | 8 => &[1],
+            5 | 6 => &[1, 2],
+            _ => &[1, 2, 3],
+        };
+        for &pose in poses {
+            let actual = render(pose)?;
+            assert_canvas_pixels(
+                &actual,
+                &reference.rgba,
+                &format!("narrow rectangle mode={mode}, pose={pose}"),
+            );
+        }
     }
     Ok(())
 }

@@ -25,8 +25,9 @@ use xrack_assets::{parse_canvas_path, parse_path, vector_segments};
 use xrack_layout::{ImagePresentation, ImageRegion, Interaction, LayoutNode, Rect};
 use xrack_runtime::{
     Brush, CanvasExportTarget, CanvasFrameRegistration, CanvasFrameResult, CanvasPaintData,
-    CanvasPixelCoordinates, CanvasRenderStrategy, Font, ImageRendering, ItemKind, LayoutDirection,
-    Length, MountedItem, Node, SharedNodeIdentity, TextureData2D, Value, VectorSegment,
+    CanvasPixelCoordinates, CanvasRenderStrategy, Font, GradientStop, ImageRendering, ItemKind,
+    LayoutDirection, Length, MountedItem, Node, Point2D, SharedNodeIdentity, TextureData2D,
+    Transform2D, Value, VectorSegment,
 };
 
 #[derive(Clone, Copy)]
@@ -3368,7 +3369,7 @@ impl Renderer {
             let paint = if let Some(Value::CanvasPaint(spec)) = node.properties.get(key) {
                 self.canvas_brush(node, bounds, content, spec)?
             } else {
-                crate::brush_paint(node, channel, canvas_path_paint_bounds(node, bounds), 0.0)
+                self.canvas_path_brush(node, channel, bounds)
                     .map(|paint| (CanvasBrush::Local(paint), content))
             };
             let Some((brush, clip)) = paint else {
@@ -3403,12 +3404,7 @@ impl Renderer {
             })?;
         }
         if let Some(commands) = node.text("__canvas-rect-border-path")
-            && let Some(mut paint) = crate::brush_paint(
-                node,
-                "__canvas-rect-border",
-                canvas_path_paint_bounds(node, bounds),
-                0.0,
-            )
+            && let Some(mut paint) = self.canvas_path_brush(node, "__canvas-rect-border", bounds)
         {
             // The original rectangle paints the border as an inset ring,
             // with the same brush bounds as its background.
@@ -3509,6 +3505,108 @@ impl Renderer {
         Ok(())
     }
 
+    fn canvas_path_brush(&self, node: &Node, channel: &str, bounds: Rect) -> Option<Paint> {
+        match node.properties.get(channel)? {
+            Value::Color(value) => Some(Paint::color(color(*value))),
+            Value::Brush(brush) => Some(self.canvas_box_brush(node, brush, bounds)),
+            _ => None,
+        }
+    }
+
+    fn canvas_box_brush(&self, node: &Node, brush: &Brush, bounds: Rect) -> Paint {
+        let rect = canvas_path_paint_rect(node, bounds);
+        let local = || {
+            let [x, y, w, h] = rect.map(|value| value as f32);
+            crate::paint_brush(brush, Rect::new(x, y, w, h), 0.0)
+        };
+        let [x, y, w, h] = rect;
+        if matches!(brush, Brush::Solid(_))
+            || x.abs().max(y.abs()) < 1_000_000.0
+            || !rect.into_iter().all(f64::is_finite)
+        {
+            return local();
+        }
+
+        match brush {
+            Brush::Linear {
+                angle_degrees,
+                stops,
+            } => {
+                let angle = if angle_degrees.is_finite() {
+                    *angle_degrees
+                } else {
+                    0.0
+                };
+                let [up, dx, _, _, _, _] =
+                    xrack_runtime::Transform2D::rotation(angle).coefficients();
+                let dy = -up;
+                let span = dx.abs() * w + dy.abs() * h;
+                let start_offset = dx.min(0.0) * w + dy.min(0.0) * h;
+                self.canvas_distant_linear_gradient([x, y], [dx, dy], start_offset, span, stops)
+            }
+            Brush::Radial { stops } => {
+                let view =
+                    crate::image::canvas_source_bounds(&self.canvas, self.canvas_source_target());
+                let [vw, vh] = [f64::from(view.width), f64::from(view.height)];
+                let [vx, vy] = [f64::from(view.x) + vw * 0.5, f64::from(view.y) + vh * 0.5];
+                let [cx, cy] = [x - vx + w * 0.5, y - vy + h * 0.5];
+                let radius = w.hypot(h) * 0.5;
+                let nearest = (cx.abs() - vw * 0.5)
+                    .max(0.0)
+                    .hypot((cy.abs() - vh * 0.5).max(0.0));
+                if nearest > radius {
+                    let stops = crate::gradient_stops(stops);
+                    Paint::color(color(stops[stops.len() - 1].color))
+                } else {
+                    local()
+                }
+            }
+            Brush::Solid(_) => local(),
+        }
+    }
+
+    fn canvas_distant_linear_gradient(
+        &self,
+        [x, y]: [f64; 2],
+        [dx, dy]: [f64; 2],
+        start_offset: f64,
+        span: f64,
+        stops: &[GradientStop],
+    ) -> Paint {
+        let view = crate::image::canvas_source_bounds(&self.canvas, self.canvas_source_target());
+        let [vw, vh] = [f64::from(view.width), f64::from(view.height)];
+        let [vx, vy] = [f64::from(view.x) + vw * 0.5, f64::from(view.y) + vh * 0.5];
+        let view_span = (dx.abs() * vw + dy.abs() * vh) * 0.5;
+        let projection = Transform2D::from_coefficients([
+            dx,
+            0.0,
+            dy,
+            0.0,
+            start_offset - dx.mul_add(vx, dy * vy),
+            0.0,
+        ]);
+        let start = projection.map_point(Point2D::new(Length(x), Length(y))).x.0;
+        let end = start + span;
+        let stops = crate::gradient_stops(stops);
+        // Clamp outside the view in f64. When the gradient overlaps the
+        // view, move its line perpendicular to the gradient direction.
+        if start > view_span {
+            return Paint::color(color(stops[0].color));
+        }
+        if end < -view_span {
+            return Paint::color(color(stops[stops.len() - 1].color));
+        }
+        Paint::linear_gradient_stops(
+            dx.mul_add(start, vx) as f32,
+            dy.mul_add(start, vy) as f32,
+            dx.mul_add(end, vx) as f32,
+            dy.mul_add(end, vy) as f32,
+            stops
+                .iter()
+                .map(|stop| (stop.offset as f32, color(stop.color))),
+        )
+    }
+
     fn canvas_brush(
         &mut self,
         node: &Node,
@@ -3519,20 +3617,32 @@ impl Renderer {
         if spec.mode == 8 {
             return Ok(Some((
                 CanvasBrush::Local(
-                    crate::paint_brush(&spec.brush, canvas_path_paint_bounds(node, bounds), 0.0)
+                    self.canvas_box_brush(node, &spec.brush, bounds)
                         .with_premultiplied_interpolation(true),
                 ),
                 content,
             )));
         }
         let [unit, dx, dy] = canvas_path_paint_space(node);
-        let origin = [
-            spec.x.0.mul_add(unit, dx) + f64::from(bounds.x),
-            spec.y.0.mul_add(unit, dy) + f64::from(bounds.y),
-        ];
+        let authored = AuthoredCanvasPaint::for_node(node, unit);
+        let paint_origin = canvas_path_paint_origin(node);
+        let offset = [f64::from(bounds.x), f64::from(bounds.y)];
+        let map = |[x, y]: [f64; 2]| {
+            let [x, y] = authored.as_ref().map_or_else(
+                || {
+                    [
+                        (x - paint_origin[0]).mul_add(unit, dx),
+                        (y - paint_origin[1]).mul_add(unit, dy),
+                    ]
+                },
+                |authored| authored.point(x, y),
+            );
+            [x + offset[0], y + offset[1]]
+        };
+        let anchor = [spec.x.0, spec.y.0];
+        let mut origin = map(anchor);
         let [x, y] = origin.map(|position| position as f32);
-        let end_x = bounds.x + spec.end_x.0.mul_add(unit, dx) as f32;
-        let end_y = bounds.y + spec.end_y.0.mul_add(unit, dy) as f32;
+        let [end_x, end_y] = map([spec.end_x.0, spec.end_y.0]).map(|position| position as f32);
         if matches!(spec.mode, 2..=5) {
             let repeat = [
                 spec.mode == 3 || spec.mode == 5,
@@ -3553,6 +3663,31 @@ impl Renderer {
                 .map_or_else(|| source.frame(0).size(), |pixels| pixels.size());
             if size.contains(&0) {
                 return Ok(None);
+            }
+            if let Some(authored) = authored {
+                for axis in 0..2 {
+                    if repeat[axis]
+                        && origin[axis].abs() / unit >= 1_000_000.0
+                        && let Some(phase) =
+                            authored.repeat_phase(axis, size[axis], anchor[axis], offset[axis])
+                    {
+                        origin[axis] = phase;
+                    }
+                }
+            }
+            if paint_origin != [0.0; 2] {
+                for axis in 0..2 {
+                    if repeat[axis] && origin[axis].abs() / unit >= 1_000_000.0 {
+                        let period = f64::from(size[axis]);
+                        // Keep the subpixel phase when subtracting a distant
+                        // authoring origin from the repeating tile's anchor.
+                        let phase = (anchor[axis].rem_euclid(period)
+                            - paint_origin[axis].rem_euclid(period)
+                            + (offset[axis] / unit).rem_euclid(period))
+                        .rem_euclid(period);
+                        origin[axis] = phase * unit;
+                    }
+                }
             }
             let view =
                 crate::image::canvas_source_bounds(&self.canvas, self.canvas_source_target());
@@ -3645,6 +3780,24 @@ impl Renderer {
                     .rev()
                     .map(|stop| ((1.0 - stop.offset) as f32, color(stop.color))),
             ),
+            6 if (authored.is_some() || paint_origin != [0.0; 2])
+                && origin[0].abs().max(origin[1].abs()) >= 1_000_000.0 =>
+            {
+                let dx = (spec.end_x.0 - spec.x.0) * unit;
+                let dy = (spec.end_y.0 - spec.y.0) * unit;
+                let span = dx.hypot(dy);
+                if span.is_finite() && span > 0.0 {
+                    self.canvas_distant_linear_gradient(
+                        origin,
+                        [dx / span, dy / span],
+                        0.0,
+                        span,
+                        stops,
+                    )
+                } else {
+                    Paint::linear_gradient_stops(x, y, end_x, end_y, colors)
+                }
+            }
             6 => Paint::linear_gradient_stops(x, y, end_x, end_y, colors),
             7 => Paint::two_point_radial_gradient_stops(
                 x,
@@ -3753,6 +3906,63 @@ fn project_canvas_path(path: &Path, [a, b, c, d, tx, ty]: [f64; 6]) -> Path {
     projected
 }
 
+struct AuthoredCanvasPaint {
+    transform: Transform2D,
+    inverse: Transform2D,
+    unit: f64,
+}
+
+impl AuthoredCanvasPaint {
+    fn for_node(node: &Node, unit: f64) -> Option<Self> {
+        let Value::Transform2D(transform) = node.properties.get("__canvas-path-authored-paint")?
+        else {
+            return None;
+        };
+        let [a, b, c, d, _, _] = transform.coefficients();
+        let inverse =
+            Transform2D::from_coefficients([a / unit, b / unit, c / unit, d / unit, 0.0, 0.0])
+                .inverse()?;
+        Some(Self {
+            transform: *transform,
+            inverse,
+            unit,
+        })
+    }
+
+    fn point(&self, x: f64, y: f64) -> [f64; 2] {
+        let point = self.transform.map_point(Point2D::new(Length(x), Length(y)));
+        let point = self.inverse.map_point(point);
+        [point.x.0, point.y.0]
+    }
+
+    fn repeat_phase(&self, axis: usize, pixels: u32, anchor: f64, offset: f64) -> Option<f64> {
+        let [a, b, c, d, tx, ty] = self.transform.coefficients();
+        let determinant = a * d - b * c;
+        let period = f64::from(pixels);
+        let numerator_period = determinant.abs() * period;
+        if !numerator_period.is_finite() || numerator_period == 0.0 {
+            return None;
+        }
+        let [u, v] = [[d, -c], [-b, a]][axis];
+        // Reduce the translated origin before combining it with the authored
+        // pixel offset. The products are the numerator of the inverse map.
+        let remainder = |coefficient: f64, position: f64| {
+            let product = coefficient * position;
+            product.rem_euclid(numerator_period)
+                + coefficient
+                    .mul_add(position, -product)
+                    .rem_euclid(numerator_period)
+        };
+        let phase =
+            (remainder(u, tx) + remainder(v, ty)).rem_euclid(numerator_period) / determinant;
+        let pixel_phase =
+            (anchor.rem_euclid(period) + phase + (offset / self.unit).rem_euclid(period))
+                .rem_euclid(period);
+        let position = pixel_phase * self.unit;
+        position.is_finite().then_some(position)
+    }
+}
+
 fn canvas_path_paint_space(node: &Node) -> [f64; 3] {
     if let Some(Value::Transform2D(transform)) = node.properties.get("__canvas-path-paint-space") {
         let [unit, _, _, _, x, y] = transform.coefficients();
@@ -3762,22 +3972,31 @@ fn canvas_path_paint_space(node: &Node) -> [f64; 3] {
     }
 }
 
-fn canvas_path_paint_bounds(node: &Node, bounds: Rect) -> Rect {
+fn canvas_path_paint_origin(node: &Node) -> [f64; 2] {
+    if let Some(Value::Point2D(point)) = node.properties.get("__canvas-path-paint-origin") {
+        [point.x.0, point.y.0]
+    } else {
+        [0.0; 2]
+    }
+}
+
+fn canvas_path_paint_rect(node: &Node, bounds: Rect) -> [f64; 4] {
     let [unit, x, y] = canvas_path_paint_space(node);
-    let left = node.number("__canvas-brush-rect-x").unwrap_or(0.0);
-    let top = node.number("__canvas-brush-rect-y").unwrap_or(0.0);
+    let [origin_x, origin_y] = canvas_path_paint_origin(node);
+    let left = node.number("__canvas-brush-rect-x").unwrap_or(-origin_x);
+    let top = node.number("__canvas-brush-rect-y").unwrap_or(-origin_y);
     let width = node
         .number("__canvas-brush-rect-w")
         .unwrap_or(f64::from(bounds.width));
     let height = node
         .number("__canvas-brush-rect-h")
         .unwrap_or(f64::from(bounds.height));
-    Rect::new(
-        bounds.x + left.mul_add(unit, x) as f32,
-        bounds.y + top.mul_add(unit, y) as f32,
-        (width * unit) as f32,
-        (height * unit) as f32,
-    )
+    [
+        f64::from(bounds.x) + left.mul_add(unit, x),
+        f64::from(bounds.y) + top.mul_add(unit, y),
+        width * unit,
+        height * unit,
+    ]
 }
 
 fn clip_canvas_without_antialiasing(

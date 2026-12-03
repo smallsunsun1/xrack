@@ -65,7 +65,7 @@ export struct CanvasCommand {
     fill-paint: CanvasPaint, stroke-paint: CanvasPaint,
     line-cap: CanvasLineCap, line-join: CanvasLineJoin, miter-limit: float,
     dashes: [int], dash-lengths: [CanvasDash], dash-offset: length, even-odd: bool,
-    path: string, text: string, text-color: color, font-size: length,
+    path: string, path-in-canvas-space: bool, text: string, text-color: color, font-size: length,
     font-family: string, font-weight: int, font-italic: bool, font-small-caps: bool, font-oblique: bool,
     text-align: CanvasTextAlign, text-baseline: CanvasTextBaseline, text-outline-color: color,
     source: image, texture-input: string, source-region: CanvasImageRegion,
@@ -75,6 +75,29 @@ export struct CanvasCommand {
     transform: transform2d, opacity: float, clip: CanvasClip, clip-paths: [string], blend: CanvasBlend,
     shadow-color: color, shadow-blur: length, shadow-x: length, shadow-y: length,
     viewport-write-owner: string,
+}
+
+global CanvasPathEncoding {
+    pure function coordinate(value: length) -> string {
+        let number = value / 1px;
+        // Large binary64 integers can have a shorter round-trip spelling
+        // that is a different decimal coordinate.
+        if Math.abs(number) >= 4503599627370496 {
+            Strings.format("{:.0}", number)
+        } else {
+            Strings.format("{}", number)
+        }
+    }
+
+    pure function quadratic-corner(cx: length, cy: length, x: length, y: length) -> string {
+        Strings.format(" q {} {} {} {}", root.coordinate(cx), root.coordinate(cy),
+            root.coordinate(x), root.coordinate(y))
+    }
+
+    pure function rounded-corner(rx: length, ry: length, x: length, y: length) -> string {
+        Strings.format(" a {} {} 0 0 1 {} {}", rx / 1px, ry / 1px,
+            root.coordinate(x), root.coordinate(y))
+    }
 }
 
 export global Canvas2D {
@@ -296,31 +319,44 @@ export global Canvas2D {
     }
 
     pure function rectangle-path(command: CanvasCommand) -> string {
-        let x = Math.min(command.x, command.x + command.width);
-        let y = Math.min(command.y, command.y + command.height);
-        let w = Math.abs(command.width); let h = Math.abs(command.height);
-        let right = x + w; let bottom = y + h;
+        let w = Math.abs(command.width);
+        let h = Math.abs(command.height);
+        let left = Math.min(command.width, 0px);
+        let top = Math.min(command.height, 0px);
         let r = Math.clamp(command.radius, 0px, Math.min(w, h) / 2);
+        let move = root.move-to(command.x, command.y);
+        let origin = left == 0px && top == 0px ? move : move + Strings.format(" m {} {}",
+            CanvasPathEncoding.coordinate(left), CanvasPathEncoding.coordinate(top));
+        let horizontal-span = w - 2 * r;
+        let vertical-span = h - 2 * r;
         if r <= 0px {
-            root.move-to(x, y) + root.line-to(right, y) + root.line-to(right, bottom) + root.line-to(x, bottom) + root.close-path()
+            origin + Strings.format(" h {} v {} h {} Z",
+                CanvasPathEncoding.coordinate(w), CanvasPathEncoding.coordinate(h),
+                CanvasPathEncoding.coordinate(-w))
         } else {
-            root.move-to(x + r, y) + root.line-to(right - r, y) + root.quadratic-to(right, y, right, y + r)
-                + root.line-to(right, bottom - r) + root.quadratic-to(right, bottom, right - r, bottom)
-                + root.line-to(x + r, bottom) + root.quadratic-to(x, bottom, x, bottom - r)
-                + root.line-to(x, y + r) + root.quadratic-to(x, y, x + r, y) + root.close-path()
+            origin + Strings.format(" m {} 0 h {}", CanvasPathEncoding.coordinate(r),
+                CanvasPathEncoding.coordinate(horizontal-span))
+                + CanvasPathEncoding.quadratic-corner(r, 0px, r, r)
+                + Strings.format(" v {}", CanvasPathEncoding.coordinate(vertical-span))
+                + CanvasPathEncoding.quadratic-corner(0px, r, -r, r)
+                + Strings.format(" h {}", CanvasPathEncoding.coordinate(-horizontal-span))
+                + CanvasPathEncoding.quadratic-corner(-r, 0px, -r, -r)
+                + Strings.format(" v {}", CanvasPathEncoding.coordinate(-vertical-span))
+                + CanvasPathEncoding.quadratic-corner(0px, -r, r, -r) + root.close-path()
         }
     }
 
     pure function outline(command: CanvasCommand) -> string {
         if command.shape == CanvasShape::Ellipse {
             command.width > 0px && command.height > 0px
-                ? Strings.format("M {} {} a {} {} 0 1 0 {} 0 a {} {} 0 1 0 {} 0 Z",
-                    command.x / 1px, (command.y + command.height / 2) / 1px,
-                    command.width / 2px, command.height / 2px, command.width / 1px,
-                    command.width / 2px, command.height / 2px, -command.width / 1px) : ""
+                ? root.move-to(command.x, command.y)
+                    + Strings.format(" m 0 {} a {} {} 0 1 0 {} 0 a {} {} 0 1 0 {} 0 Z",
+                        CanvasPathEncoding.coordinate(command.height / 2),
+                        command.width / 2px, command.height / 2px, CanvasPathEncoding.coordinate(command.width),
+                        command.width / 2px, command.height / 2px, CanvasPathEncoding.coordinate(-command.width))
+                : ""
         } else if command.shape == CanvasShape::Line {
-            Strings.format("M {} {} L {} {}", command.x / 1px, command.y / 1px,
-                command.end-x / 1px, command.end-y / 1px)
+            root.move-to(command.x, command.y) + root.line-to(command.end-x, command.end-y)
         } else if command.shape == CanvasShape::Rectangle { root.rectangle-path(command) }
         else { command.path }
     }
@@ -353,20 +389,28 @@ export global Canvas2D {
         else { CanvasClip { enabled: true, x: x, y: y, width: right - x, height: bottom - y } }
     }
 
-    pure function move-to(x: length, y: length) -> string { Strings.format(" M {} {}", x / 1px, y / 1px) }
-    pure function line-to(x: length, y: length) -> string { Strings.format(" L {} {}", x / 1px, y / 1px) }
+    pure function move-to(x: length, y: length) -> string {
+        Strings.format(" M {} {}", CanvasPathEncoding.coordinate(x), CanvasPathEncoding.coordinate(y))
+    }
+
+    pure function line-to(x: length, y: length) -> string {
+        Strings.format(" L {} {}", CanvasPathEncoding.coordinate(x), CanvasPathEncoding.coordinate(y))
+    }
 
     pure function quadratic-to(cx: length, cy: length, x: length, y: length) -> string {
-        Strings.format(" Q {} {} {} {}", cx / 1px, cy / 1px, x / 1px, y / 1px)
+        Strings.format(" Q {} {} {} {}", CanvasPathEncoding.coordinate(cx), CanvasPathEncoding.coordinate(cy),
+            CanvasPathEncoding.coordinate(x), CanvasPathEncoding.coordinate(y))
     }
 
     pure function bezier-to(ax: length, ay: length, bx: length, by: length, x: length, y: length) -> string {
-        Strings.format(" C {} {} {} {} {} {}", ax / 1px, ay / 1px, bx / 1px, by / 1px, x / 1px, y / 1px)
+        Strings.format(" C {} {} {} {} {} {}", CanvasPathEncoding.coordinate(ax), CanvasPathEncoding.coordinate(ay),
+            CanvasPathEncoding.coordinate(bx), CanvasPathEncoding.coordinate(by),
+            CanvasPathEncoding.coordinate(x), CanvasPathEncoding.coordinate(y))
     }
 
     pure function arc-to(rx: length, ry: length, angle: float, large: bool, clockwise: bool, x: length, y: length) -> string {
         Strings.format(" A {} {} {} {} {} {} {}", Math.abs(rx) / 1px, Math.abs(ry) / 1px, angle,
-            large ? 1 : 0, clockwise ? 1 : 0, x / 1px, y / 1px)
+            large ? 1 : 0, clockwise ? 1 : 0, CanvasPathEncoding.coordinate(x), CanvasPathEncoding.coordinate(y))
     }
 
     pure function arc(x: length, y: length, radius: length, start: float, end: float, clockwise: bool) -> string {
@@ -382,29 +426,32 @@ export global Canvas2D {
     }
 
     pure function rect-path(x: length, y: length, width: length, height: length) -> string {
-        let right = x + width;
-        let bottom = y + height;
-        root.move-to(x, y) + root.line-to(right, y) + root.line-to(right, bottom)
-            + root.line-to(x, bottom) + root.close-path()
+        root.move-to(x, y) + Strings.format(" h {} v {} h {} Z",
+            CanvasPathEncoding.coordinate(width), CanvasPathEncoding.coordinate(height),
+            CanvasPathEncoding.coordinate(-width))
     }
 
     pure function rounded-rect-path(x: length, y: length, width: length, height: length, radius-x: length, radius-y: length) -> string {
-        let left = Math.min(x, x + width);
-        let right = Math.max(x, x + width);
-        let top = Math.min(y, y + height);
-        let bottom = Math.max(y, y + height);
-        let rx = Math.clamp(radius-x, 0px, (right - left) / 2);
-        let ry = Math.clamp(radius-y, 0px, (bottom - top) / 2);
+        let wide = Math.abs(width);
+        let tall = Math.abs(height);
+        let rx = Math.clamp(radius-x, 0px, wide / 2);
+        let ry = Math.clamp(radius-y, 0px, tall / 2);
+        let horizontal-span = wide - 2 * rx;
+        let vertical-span = tall - 2 * ry;
         if rx == 0px || ry == 0px { root.rect-path(x, y, width, height) }
         else {
-            root.move-to(left + rx, top) + root.line-to(right - rx, top)
-                + root.arc-to(rx, ry, 0, false, true, right, top + ry)
-                + root.line-to(right, bottom - ry)
-                + root.arc-to(rx, ry, 0, false, true, right - rx, bottom)
-                + root.line-to(left + rx, bottom)
-                + root.arc-to(rx, ry, 0, false, true, left, bottom - ry)
-                + root.line-to(left, top + ry)
-                + root.arc-to(rx, ry, 0, false, true, left + rx, top) + root.close-path()
+            root.move-to(x, y)
+                + Strings.format(" m {} {} m {} 0 h {}",
+                    CanvasPathEncoding.coordinate(Math.min(0px, width)),
+                    CanvasPathEncoding.coordinate(Math.min(0px, height)),
+                    CanvasPathEncoding.coordinate(rx), CanvasPathEncoding.coordinate(horizontal-span))
+                + CanvasPathEncoding.rounded-corner(rx, ry, rx, ry)
+                + Strings.format(" v {}", CanvasPathEncoding.coordinate(vertical-span))
+                + CanvasPathEncoding.rounded-corner(rx, ry, -rx, ry)
+                + Strings.format(" h {}", CanvasPathEncoding.coordinate(-horizontal-span))
+                + CanvasPathEncoding.rounded-corner(rx, ry, -rx, -ry)
+                + Strings.format(" v {}", CanvasPathEncoding.coordinate(-vertical-span))
+                + CanvasPathEncoding.rounded-corner(rx, ry, rx, -ry) + root.close-path()
         }
     }
 
@@ -577,16 +624,6 @@ export component Canvas inherits Rectangle {
         root.state = CanvasState { transform: value, ..root.state };
     }
 
-    pure function path-in-drawing-coordinates() -> string {
-        if !root.path-transform-valid {
-            ""
-        } else if root.state.transform == Transform2D.identity() {
-            root.path-data
-        } else {
-            PathGeometry.transform(root.path-data, Transform2D.inverse-or-identity(root.state.transform))
-        }
-    }
-
     // The retained path stays in canvas coordinates. Transform only the
     // newly authored portion, even when the drawing state changes.
     callback append-transformed-path(path: string, transform: transform2d, continuation: bool) => {
@@ -711,16 +748,15 @@ export component Canvas inherits Rectangle {
         if root.path-data != "" { root.path-data += Canvas2D.close-path(); }
     }
     callback fill() => {
-        let path = root.path-in-drawing-coordinates();
-        if path != "" {
-            root.draw(CanvasCommand { shape: CanvasShape::Path, path: path, ..root.styled-fill });
+        if root.path-transform-valid && root.path-data != "" {
+            root.draw(CanvasCommand { shape: CanvasShape::Path, path: root.path-data,
+                path-in-canvas-space: true, ..root.styled-fill });
         }
     }
     callback stroke() => {
-        let path = root.path-in-drawing-coordinates();
-        if path != "" {
+        if root.path-transform-valid && root.path-data != "" {
             root.draw-with-stroke(CanvasCommand { shape: CanvasShape::StrokePath,
-                path: path, ..root.styled-command });
+                path: root.path-data, path-in-canvas-space: true, ..root.styled-command });
         }
     }
     callback fill-rect(x: length, y: length, width: length, height: length) => {
@@ -787,16 +823,15 @@ export component Canvas inherits Rectangle {
     }
 
     callback fill-path(fill: brush, even-odd: bool) => {
-        let path = root.path-in-drawing-coordinates();
-        if path != "" {
-            let command = Canvas2D.path(path, fill, #00000000, 0px);
-            root.draw(even-odd ? Canvas2D.even-odd(command) : command);
+        if root.path-transform-valid && root.path-data != "" {
+            root.draw(CanvasCommand { even-odd: even-odd, path-in-canvas-space: true,
+                ..Canvas2D.path(root.path-data, fill, #00000000, 0px) });
         }
     }
     callback stroke-path(stroke: brush, stroke-width: length) => {
-        let path = root.path-in-drawing-coordinates();
-        if path != "" {
-            root.draw(Canvas2D.stroke-path(path, stroke, stroke-width));
+        if root.path-transform-valid && root.path-data != "" {
+            root.draw(CanvasCommand { path-in-canvas-space: true,
+                ..Canvas2D.stroke-path(root.path-data, stroke, stroke-width) });
         }
     }
     callback clip-current-path(even-odd: bool) => {
@@ -919,10 +954,7 @@ export component Canvas inherits Rectangle {
         root.clip-path(PathGeometry.transform(path, root.state.transform), even-odd);
     }
     callback clip-local-rect(x: length, y: length, width: length, height: length) => {
-        let right = x + width;
-        let bottom = y + height;
-        root.clip-local-path(Canvas2D.move-to(x, y) + Canvas2D.line-to(right, y)
-            + Canvas2D.line-to(right, bottom) + Canvas2D.line-to(x, bottom) + Canvas2D.close-path(), false);
+        root.clip-local-path(Canvas2D.rect-path(x, y, width, height), false);
     }
 
     callback append-painted-command(command: CanvasCommand) => {
