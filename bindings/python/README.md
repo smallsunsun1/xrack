@@ -30,12 +30,12 @@ Use `ui.on_request("search", search, publish)` when a coroutine produces a resul
 
 Use `await ui.invoke_async("result-label", item)` from a Python coroutine to retrieve an immediate XRack callback result. If the callback starts an asynchronous handler, the await finishes after the callback schedules the handler.
 
-Build a native wheel with `bazel build //bindings/python:wheel`. Bazel generates `xrack/_native.pyi` from the native binding and includes it and `py.typed` in the wheel. For example, install the macOS ARM64 build as follows:
+Build the native wheel with `bazel build //bindings/python:wheel`. Bazel generates `xrack/_native.pyi`, includes `py.typed`, and repairs Linux wheels for the manylinux target. Run `bazel test //bindings/python:wheel_test` to install and test the finished wheel with Bazel's Python. For example, install the macOS ARM64 build as follows:
 
 ```sh
 bazel build //bindings/python:wheel
 python3.11 -m venv /tmp/xrack-python-venv
-/tmp/xrack-python-venv/bin/pip install bazel-bin/bindings/python/xrack-0.11.0-cp311-abi3-macosx_13_0_arm64.whl
+/tmp/xrack-python-venv/bin/pip install bazel-bin/bindings/python/dist/xrack-0.11.0-cp311-abi3-macosx_13_0_arm64.whl
 /tmp/xrack-python-venv/bin/python bindings/python/async_demo.py examples/async_demo/async.xr
 ```
 

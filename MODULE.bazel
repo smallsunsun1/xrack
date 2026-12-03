@@ -12,6 +12,7 @@ bazel_dep(name = "rules_rust_bindgen", version = "0.75.0")
 bazel_dep(name = "rules_rust_pyo3", version = "0.75.0")
 bazel_dep(name = "rules_shell", version = "0.8.0")
 bazel_dep(name = "rules_python", version = "1.8.0")
+bazel_dep(name = "patchelf", version = "0.18.0.bcr.1")
 bazel_dep(name = "rules_nodejs", version = "6.7.7")
 bazel_dep(name = "aspect_rules_lint", version = "2.9.1")
 bazel_dep(name = "aspect_rules_js", version = "3.6.1")
@@ -164,6 +165,15 @@ register_toolchains("@rust_toolchains//:all")
 python = use_extension("@rules_python//python/extensions:python.bzl", "python")
 python.toolchain(python_version = "3.11")
 use_repo(python, "python_3_11")
+
+pip = use_extension("@rules_python//python/extensions:pip.bzl", "pip")
+pip.parse(
+    hub_name = "xrack_wheel_tools",
+    python_version = "3.11",
+    requirements_lock = "//bindings/python:wheel_requirements.lock",
+)
+use_repo(pip, "xrack_wheel_tools")
+
 register_toolchains(
     "@rules_rust_pyo3//toolchains:toolchain",
     "//bindings/python:rust_pyo3_toolchain",

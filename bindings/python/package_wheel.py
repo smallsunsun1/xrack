@@ -1,35 +1,33 @@
-"""Build, test, and validate native XRack Python distributions."""
+"""Finalize and validate native XRack Python distributions."""
 
 from __future__ import annotations
 
 import argparse
-import re
+import io
+import os
 import shutil
 import subprocess
-import sys
 import tempfile
 import tomllib
-import venv
 import zipfile
 from email import policy
 from email.parser import BytesParser
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-MATRIX: dict[str, tuple[str, str]] = {
-    "aarch64-apple-darwin": ("macosx_13_0_arm64", "macosx_13_0_arm64"),
-    "aarch64-unknown-linux-gnu": ("linux_aarch64", "manylinux_2_39_aarch64"),
-    "x86_64-unknown-linux-gnu": ("linux_x86_64", "manylinux_2_39_x86_64"),
-    "x86_64-pc-windows-msvc": ("win_amd64", "win_amd64"),
-    "aarch64-pc-windows-msvc": ("win_arm64", "win_arm64"),
-}
+PLATFORMS = (
+    "macosx_13_0_arm64",
+    "manylinux_2_39_aarch64",
+    "manylinux_2_39_x86_64",
+    "win_amd64",
+    "win_arm64",
+)
 ABI = "cp311-abi3"
-BAZEL_OPTIONS = ["--lockfile_mode=update", "--repo_env=CARGO_BAZEL_ISOLATED=false"]
 
 
-def version() -> str:
-    with (ROOT / "Cargo.toml").open("rb") as manifest:
-        return str(tomllib.load(manifest)["workspace"]["package"]["version"])
+def version(manifest: Path = ROOT / "Cargo.toml") -> str:
+    with manifest.open("rb") as source:
+        return str(tomllib.load(source)["workspace"]["package"]["version"])
 
 
 def verify_wheel(wheel: Path, release_version: str, platform: str) -> None:
@@ -68,7 +66,12 @@ def verify_wheel(wheel: Path, release_version: str, platform: str) -> None:
             f"_native.{ext}",
         ]:
             archive.getinfo(f"xrack/{name}")
-        for license_name in ["LICENSE-APACHE", "LICENSE-MIT", "LICENSE-X11-RGB", "LICENSE-PDF-ASSETS"]:
+        for license_name in [
+            "LICENSE-APACHE",
+            "LICENSE-MIT",
+            "LICENSE-X11-RGB",
+            "LICENSE-PDF-ASSETS",
+        ]:
             archive.getinfo(f"{dist_info}/licenses/{license_name}")
         stub = archive.read("xrack/_native.pyi").decode("utf-8")
         declarations = (
@@ -82,11 +85,16 @@ def verify_wheel(wheel: Path, release_version: str, platform: str) -> None:
             raise ValueError(f"Missing generated declarations in {wheel.name}")
 
 
-def verify_linux_cpp_runtime(wheel: Path, directory: Path) -> None:
+def verify_linux_cpp_runtime(wheel: Path) -> None:
+    from elftools.elf.elffile import ELFFile
+
     with zipfile.ZipFile(wheel) as archive:
-        binding = archive.extract("xrack/_native.so", path=directory)
-    dynamic = subprocess.check_output(["readelf", "-d", binding], text=True)
-    needed = re.findall(r"\(NEEDED\).*\[([^\]]+)\]", dynamic)
+        elf = ELFFile(io.BytesIO(archive.read("xrack/_native.so")))
+    needed = [
+        entry.needed
+        for segment in elf.iter_segments(type="PT_DYNAMIC")
+        for entry in segment.iter_tags("DT_NEEDED")
+    ]
     shared_runtimes = [
         name
         for name in needed
@@ -96,85 +104,47 @@ def verify_linux_cpp_runtime(wheel: Path, directory: Path) -> None:
         raise ValueError(f"{wheel.name} links shared C++ runtimes: {', '.join(shared_runtimes)}")
 
 
-def smoke_test(wheel: Path) -> None:
-    with tempfile.TemporaryDirectory(prefix="xrack-wheel-") as temporary:
-        directory = Path(temporary)
-        venv.EnvBuilder(with_pip=True, symlinks=sys.platform != "win32").create(directory / "venv")
-        python = directory / (
-            "venv/Scripts/python.exe" if sys.platform == "win32" else "venv/bin/python"
-        )
-        subprocess.run(
-            [
-                str(python),
-                "-I",
-                "-m",
-                "pip",
-                "install",
-                "--disable-pip-version-check",
-                "--no-deps",
-                "--no-index",
-                str(wheel),
-            ],
-            cwd=directory,
-            check=True,
-        )
-        shutil.copyfile(ROOT / "bindings/python/binding_test.py", directory / "binding_test.py")
-        shutil.copyfile(ROOT / "examples/async_demo/async.xr", directory / "async.xr")
-        subprocess.run(
-            [str(python), "-I", "binding_test.py", "async.xr"],
-            cwd=directory,
-            check=True,
-            timeout=60,
-        )
-
-
-def build(target: str, output: Path, bin_dir: Path | None = None) -> None:
-    raw_platform, final_platform = MATRIX[target]
-    release_version = version()
-    if bin_dir is None:
-        subprocess.run(
-            ["bazel", "build", *BAZEL_OPTIONS, "//bindings/python:wheel"],
-            cwd=ROOT,
-            check=True,
-        )
-        bin_dir = Path(
-            subprocess.check_output(
-                ["bazel", "info", *BAZEL_OPTIONS, "bazel-bin"], cwd=ROOT, text=True
-            ).strip()
-        )
-    raw_wheel = bin_dir / "bindings/python" / f"xrack-{release_version}-{ABI}-{raw_platform}.whl"
-    output.mkdir(parents=True, exist_ok=True)
-    # Only publish the artifact after verification and isolated installation.
-    with tempfile.TemporaryDirectory(prefix="wheel-", dir=output) as staging_dir:
-        staging = Path(staging_dir)
-        if raw_platform.startswith("linux_"):
-            verify_linux_cpp_runtime(raw_wheel, staging / "native")
+def build(
+    wheel: Path,
+    output: Path,
+    platform: str,
+    manifest: Path,
+    auditwheel: Path | None,
+    patchelf: Path | None,
+) -> None:
+    release_version = version(manifest)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="wheel-", dir=output.parent) as staging_dir:
+        staging = Path(staging_dir).absolute()
+        staged_wheel = staging / output.name
+        if platform.startswith("manylinux_"):
+            if auditwheel is None or patchelf is None:
+                raise ValueError("Linux wheel repair requires auditwheel and patchelf")
+            verify_linux_cpp_runtime(wheel)
+            env = {
+                **os.environ,
+                "PATH": os.pathsep.join((str(patchelf.absolute().parent), os.defpath)),
+            }
+            for key in ("RUNFILES_DIR", "RUNFILES_MANIFEST_FILE", "RUNFILES_MANIFEST_ONLY"):
+                env.pop(key, None)
             subprocess.run(
                 [
-                    sys.executable,
-                    "-m",
-                    "auditwheel",
+                    str(auditwheel.absolute()),
                     "repair",
                     "--plat",
-                    final_platform,
+                    platform,
+                    "--only-plat",
                     "--wheel-dir",
                     str(staging),
-                    str(raw_wheel),
+                    str(wheel.absolute()),
                 ],
+                env=env,
                 check=True,
             )
-            wheels = list(staging.glob("*.whl"))
-            if len(wheels) != 1:
-                raise ValueError("Expected auditwheel to produce one wheel")
-            staged_wheel = wheels[0]
         else:
-            staged_wheel = staging / raw_wheel.name
-            shutil.copyfile(raw_wheel, staged_wheel)
-        verify_wheel(staged_wheel, release_version, final_platform)
-        smoke_test(staged_wheel)
-        artifact = output / staged_wheel.name
-        staged_wheel.replace(artifact)
-    print(artifact)
+            shutil.copyfile(wheel, staged_wheel)
+        verify_wheel(staged_wheel, release_version, platform)
+        staged_wheel.replace(output)
 
 
 def verify_release(directory: Path, tag: str) -> None:
@@ -182,7 +152,7 @@ def verify_release(directory: Path, tag: str) -> None:
     if tag != f"v{release_version}":
         raise ValueError(f"Tag {tag!r} does not match XRack {release_version}")
     remaining = set(directory.glob("*.whl"))
-    for _, expected in MATRIX.values():
+    for expected in PLATFORMS:
         matching = [
             wheel for wheel in remaining if expected in wheel.stem.rsplit("-", 1)[-1].split(".")
         ]
@@ -199,15 +169,18 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     package = commands.add_parser("build")
-    package.add_argument("--target", choices=MATRIX, required=True)
+    package.add_argument("--wheel", type=Path, required=True)
     package.add_argument("--output", type=Path, required=True)
-    package.add_argument("--bazel-bin", type=Path, help="Use an already built Bazel wheel")
+    package.add_argument("--platform", choices=PLATFORMS, required=True)
+    package.add_argument("--manifest", type=Path, required=True)
+    package.add_argument("--auditwheel", type=Path)
+    package.add_argument("--patchelf", type=Path)
     release = commands.add_parser("verify-release")
     release.add_argument("--artifacts", type=Path, required=True)
     release.add_argument("--tag", required=True)
     args = parser.parse_args()
     if args.command == "build":
-        build(args.target, args.output.resolve(), args.bazel_bin)
+        build(args.wheel, args.output, args.platform, args.manifest, args.auditwheel, args.patchelf)
     else:
         verify_release(args.artifacts, args.tag)
 
