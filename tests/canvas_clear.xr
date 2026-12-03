@@ -1961,6 +1961,383 @@ export component CanvasProjectedCurveStrokeProbe inherits Window {
     }
 }
 
+export component CanvasSubnormalPaintProbe inherits Window {
+    width: 96px; height: 56px; background: #ffffff;
+    in property <int> mode;
+    in property <bool> reference;
+    in property <bool> hard;
+    drawing := Canvas {
+        canvas-width: 96px; canvas-height: 56px;
+        antialiasing <- !root.hard;
+    }
+
+    callback exercise() => {
+        let scale = 1e-309;
+        let purple = #800080;
+        let ramp = @linear-gradient(90deg, #ff0000 0%, #0000ff 100%);
+        let narrow = Canvas2D.path("M-8e307 16 H8e307 V40 H-8e307 Z", purple, #00000000, 0px);
+        if root.mode == 3 || root.mode == 4 {
+            let scale = 5.562684646268003e-309;
+            let color = root.mode == 3 ? #2040c0 : #804070;
+            let shape = Canvas2D.path("M0 16 H4e307 V40 H0 Z", color, #00000000, 0px);
+            let tile = TextureData2D.rgba8(2, 1, [224, 64, 32, 255, 32, 64, 192, 255]);
+            let pattern = Canvas2D.pixel-pattern-paint(tile, CanvasFillMode::Repeat, 1px, 0px);
+            let command = root.reference ? shape : Canvas2D.with-fill-paint(shape, pattern);
+            let sampled = root.mode == 3 ? Canvas2D.image-sampling(command, pixelated) : command;
+            drawing.draw(Canvas2D.transformed(sampled, Transform2D.matrix(scale, 0, 0, 1, 32.375px, 0px)));
+        } else if root.mode == 2 {
+            let paint = Canvas2D.radial-paint(-5e307px, 24px, 0px, -5e307px, 24px, 1e308px, ramp);
+            let command = root.reference ? narrow : Canvas2D.with-fill-paint(narrow, paint);
+            drawing.draw(Canvas2D.transformed(command, Transform2D.matrix(0, scale, -1, 0, 56px, 32.5px)));
+        } else {
+            let paint = Canvas2D.linear-paint(-8e307px, 0px, 8e307px, 0px, ramp);
+            let command = root.reference ? narrow : Canvas2D.with-fill-paint(narrow, paint);
+            let matrix = root.mode == 0 ? Transform2D.matrix(scale, 0, 0, 1, 32.5px, 0px)
+                : Transform2D.matrix(0, -scale, 1, 0, 0px, 32.5px);
+            drawing.draw(Canvas2D.transformed(command, matrix));
+        }
+    }
+}
+
+export component CanvasOverflowGradientProbe inherits Window {
+    width: 96px; height: 56px; background: #ffffff;
+    in property <int> mode;
+    in property <bool> reference;
+    in property <bool> hard;
+    drawing := Canvas {
+        canvas-width: 96px; canvas-height: 56px;
+        antialiasing <- !root.hard;
+    }
+
+    callback exercise() => {
+        let scale = 1e308;
+        let red = #db322a;
+        let blue = #2244cc;
+        let ink = #22aa55;
+        if root.mode == 0 || root.mode == 1 {
+            drawing.scale(scale, 2);
+            let base = Canvas2D.ellipse(24px / scale, 12px, 24px / scale, 8px, blue);
+            let border = CanvasCommand { stroke: ink, stroke-width: 3px / scale, ..base };
+            if root.mode == 0 {
+                let brush = @linear-gradient(90deg, #2244cc 0%, #4422aa 100%);
+                drawing.draw(root.reference ? border : CanvasCommand { fill: brush, ..border });
+            } else if root.reference {
+                drawing.draw(CanvasCommand { fill: #800080, ..border });
+            } else {
+                let ramp = @linear-gradient(90deg, #ff0000 0%, #0000ff 100%);
+                drawing.draw(Canvas2D.with-fill-paint(border, Canvas2D.linear-paint(-16px, 0px, 16px, 0px, ramp)));
+            }
+        } else if root.mode == 6 {
+            if root.reference {
+                drawing.draw(Canvas2D.rectangle(20px, 32px, 24px, 12px, #4000bf));
+            } else {
+                let ratio = 1e160;
+                drawing.scale(ratio, 2);
+                let shape = Canvas2D.rectangle(20px / ratio, 16px, 24px / ratio, 6px, #ffffff);
+                let ramp = @linear-gradient(90deg, #ff0000 0%, #0000ff 100%);
+                let paint = Canvas2D.radial-paint(-1e308px, 0px, 5e307px, 1e308px, 0px, 5e307px, ramp);
+                drawing.draw(Canvas2D.with-fill-paint(shape, paint));
+            }
+        } else if root.reference {
+            if root.mode == 4 {
+                let ramp = @linear-gradient(90deg, #db322a80 0%, #2244ccec 100%);
+                let rectangle = Canvas2D.rectangle(20px, 32px, 24px, 12px, red);
+                drawing.draw(Canvas2D.with-fill-paint(rectangle, Canvas2D.linear-paint(20px, 0px, 44px, 0px, ramp)));
+            } else {
+                drawing.draw(Canvas2D.rectangle(20px, 32px, 12px, 12px, red));
+                drawing.draw(Canvas2D.rectangle(32px, 32px, 12px, 12px, blue));
+            }
+        } else {
+            let seam_origin = root.mode == 2 || root.mode == 5 ? 32px : 0px;
+            drawing.set-transform(Transform2D.matrix(scale, 0, 0, 2, seam_origin, 0px));
+            let shape = Canvas2D.rectangle((20px - seam_origin) / scale, 16px, 24px / scale, 6px, red);
+            if root.mode == 2 || root.mode == 5 {
+                let stops = @linear-gradient(90deg, #db322a 0%, #db322a 50%, #2244cc 50%, #2244cc 100%);
+                let extent = root.mode == 5 ? 1e308px : 16px;
+                drawing.draw(Canvas2D.with-fill-paint(shape, Canvas2D.linear-paint(-extent, 0px, extent, 0px, stops)));
+            } else if root.mode == 3 {
+                // The subnormal offset maps to x = 32 in this window.
+                let stops = @linear-gradient(90deg,
+                    #db322a 0%, #db322a 3.333333333333333e-307%, #2244cc 3.333333333333333e-307%, #2244cc 100%);
+                drawing.draw(Canvas2D.with-fill-paint(shape, Canvas2D.linear-paint(0px, 0px, 96px, 0px, stops)));
+            } else {
+                let stops = @linear-gradient(90deg,
+                    #db322a80 0%, #db322a80 2.0833333333333333e-307%,
+                    #2244ccec 4.5833333333333333e-307%, #2244ccec 100%);
+                drawing.draw(Canvas2D.with-fill-paint(shape, Canvas2D.linear-paint(0px, 0px, 96px, 0px, stops)));
+            }
+        }
+    }
+}
+
+export component CanvasProjectedBoxGradientProbe inherits Window {
+    width: 96px; height: 56px; background: #ffffff;
+    in property <int> mode;
+    in property <bool> reference;
+    in property <bool> hard;
+    drawing := Canvas {
+        canvas-width: 96px; canvas-height: 56px;
+        antialiasing <- !root.hard;
+    }
+
+    callback exercise() => {
+        let scale = 1e160;
+        let blue = #2244cc;
+        let ink = #22aa55;
+        let vertical = @linear-gradient(0deg, #2244cc 0%, #c44838 100%);
+        let horizontal = @linear-gradient(90deg, #2244cc 0%, #c44838 100%);
+        let radial = @radial-gradient(circle, #229955 0%, #5522cc 100%);
+        let translucent = @linear-gradient(0deg, #ff224040 0%, #2244ffec 100%);
+        if root.mode == 3 {
+            if root.reference {
+                let interior = Canvas2D.path("M20 24 H48 V40 H20 Z", blue, #00000000, 0px);
+                let ring = Canvas2D.path("M20 24 H24 V40 H20 Z M44 24 H48 V40 H44 Z",
+                    ink, #00000000, 0px);
+                drawing.draw(Canvas2D.with-fill-paint(interior,
+                    Canvas2D.linear-paint(20px, 32px, 48px, 32px, horizontal)));
+                drawing.draw(Canvas2D.with-fill-paint(ring,
+                    Canvas2D.linear-paint(34px, 40px, 34px, 24px, vertical)));
+            } else {
+                drawing.scale(scale, 2);
+                drawing.draw(Canvas2D.rounded-rectangle(20px / scale, 12px, 28px / scale, 8px,
+                    4px / scale, horizontal, vertical, 4px / scale));
+            }
+        } else if root.mode == 5 {
+            let ratio = root.reference ? 1.0 : scale;
+            drawing.scale(ratio, 2);
+            drawing.draw(Canvas2D.ellipse(24px / ratio, 12px, 24px / ratio, 8px, translucent));
+        } else {
+            if root.mode == 0 {
+                drawing.set-transform(Transform2D.matrix(scale, scale * 0.5, 0, 2, 0px, -12px));
+            } else if root.mode == 1 {
+                drawing.set-transform(Transform2D.matrix(-scale, 0, 0, 2, 72px, 0px));
+            } else {
+                drawing.scale(scale, 2);
+            }
+            let ellipse = Canvas2D.ellipse(24px / scale, 12px, 24px / scale, 8px, blue);
+            let border = CanvasCommand { stroke: ink, stroke-width: 3px / scale, ..ellipse };
+            let linear = Canvas2D.linear-paint(0px, 56px, 0px, 0px, vertical);
+            if root.mode == 0 {
+                drawing.draw(root.reference ? Canvas2D.with-fill-paint(border, linear)
+                    : CanvasCommand { fill: vertical, ..border });
+            } else if root.mode == 1 {
+                drawing.draw(root.reference ? Canvas2D.with-stroke-paint(border, linear)
+                    : CanvasCommand { stroke: vertical, ..border });
+            } else if root.mode == 2 {
+                let radius = Math.sqrt(96 * 96 + 56 * 56) * 0.5px;
+                let paint = Canvas2D.radial-paint(48px, 28px, 0px, 48px, 28px, radius, radial);
+                drawing.draw(root.reference ? Canvas2D.with-fill-paint(border, paint)
+                    : CanvasCommand { fill: radial, ..border });
+            } else {
+                let paint = root.reference ? Canvas2D.linear-paint(48px, 56px, 48px, 0px, translucent)
+                    : Canvas2D.brush-paint(translucent);
+                drawing.draw(Canvas2D.with-fill-paint(border, paint));
+            }
+        }
+    }
+}
+
+export component CanvasProjectedPrimitiveBorderProbe inherits Window {
+    width: 96px; height: 56px; background: #ffffff;
+    in property <int> mode;
+    in property <bool> reference;
+    in property <bool> hard;
+    drawing := Canvas {
+        canvas-width: 96px; canvas-height: 56px;
+        antialiasing <- !root.hard;
+    }
+
+    callback exercise() => {
+        let scale = 1e160;
+        let fill = #2244cc;
+        let ink = #22aa55;
+        if root.mode == 3 || root.mode == 4 || root.mode == 5 {
+            if root.mode == 3 {
+                drawing.scale(scale, 2);
+                let path = root.reference
+                    ? Canvas2D.path("M20e-160 12 H48e-160 V20 H20e-160 Z", fill, ink, 4px / scale)
+                    : Canvas2D.rounded-rectangle(20px / scale, 12px, 28px / scale, 8px, 0px, fill, ink, 4px / scale);
+                drawing.draw(Canvas2D.with-stroke-paint(path, Canvas2D.brush-paint(ink)));
+            } else if root.reference {
+                if root.mode == 5 {
+                    drawing.draw(Canvas2D.rectangle(20px, 24px, 28px, 16px, ink));
+                } else {
+                    drawing.draw(Canvas2D.rectangle(20px, 24px, 28px, 16px, fill));
+                    drawing.draw(Canvas2D.rectangle(20px, 24px, 4px, 16px, ink));
+                    drawing.draw(Canvas2D.rectangle(44px, 24px, 4px, 16px, ink));
+                }
+            } else {
+                drawing.scale(scale, 2);
+                let width = root.mode == 5 ? 32px / scale : 4px / scale;
+                drawing.draw(Canvas2D.rounded-rectangle(20px / scale, 12px, 28px / scale, 8px, 4px / scale, fill, ink, width));
+            }
+        } else {
+            let remote = root.mode == 6;
+            let mirror = root.mode == 2;
+            let left = remote ? 0px : 24px / scale;
+            let origin = remote && !root.reference ? 1px : left;
+            let offset = remote && !root.reference ? -scale * 1px : mirror ? 72px : 0px;
+            drawing.set-transform(Transform2D.matrix(mirror ? -scale : scale, 0, 0, 2, offset, 0px));
+            let svg = remote ? "M0 16 a12e-160 4 0 1 0 24e-160 0 a12e-160 4 0 1 0 -24e-160 0 Z"
+                : "M24e-160 16 a12e-160 4 0 1 0 24e-160 0 a12e-160 4 0 1 0 -24e-160 0 Z";
+            let ellipse = Canvas2D.ellipse(origin, 12px, 24px / scale, 8px, fill);
+            let source = root.reference ? Canvas2D.path(svg, fill, ink, 3px / scale)
+                : CanvasCommand { stroke: ink, stroke-width: 3px / scale, ..ellipse };
+            if root.mode == 1 {
+                drawing.draw(Canvas2D.dashed-lengths(source, [Canvas2D.dash(2px), Canvas2D.dash(1px)], 0.75px));
+            } else if root.mode == 2 {
+                let gradient = Canvas2D.create-linear-gradient(0px, 12px, 0px, 20px);
+                let ramp = Canvas2D.add-color-stop(Canvas2D.add-color-stop(gradient, 0, #2244cc70), 1, #4422aaff);
+                drawing.draw(Canvas2D.with-fill-paint(source, ramp));
+            } else if root.mode == 7 {
+                drawing.clip-rect(26px / scale, 10px, 42px / scale, 11px);
+                drawing.draw(Canvas2D.with-shadow(source, #2040a0a0, 6px / scale, 8px / scale, 2px));
+            } else {
+                drawing.draw(source);
+            }
+        }
+    }
+}
+
+export component CanvasProjectedBlurredShadowProbe inherits Window {
+    width: 96px; height: 56px; background: #ffffff;
+    in property <int> mode;
+    in property <bool> reference;
+    in property <bool> hard;
+    drawing := Canvas {
+        canvas-width: 96px; canvas-height: 56px;
+        content-width <- root.mode == 5 ? 8192px : 96px;
+        view-x <- root.mode == 5 ? 4096px : 0px;
+        tile-size <- root.mode == 5 ? 16px : 0px;
+        antialiasing <- !root.hard;
+    }
+
+    callback exercise() => {
+        let scale = 1e160;
+        let ink = #22aa55;
+        let tint = #2040a0a0;
+        let blur = 6px;
+        let x = 8px;
+        let y = -6px;
+        let base = root.mode == 5 ? 4096px : 0px;
+        if root.mode == 2 {
+            drawing.draw(Canvas2D.rectangle(0px, 0px, 96px, 56px, #c98b63));
+            drawing.set-blend(CanvasBlend::Copy);
+            drawing.set-opacity(0.75);
+            drawing.clip-rect(18px, 20px, 43px, 32px);
+            drawing.clip-path("M18 20 H61 V52 H18 Z M35 35 H46 V46 H35 Z", true);
+            let fill = #78afcf90;
+            let stroke = #22aa5590;
+            if root.reference {
+                let interior = Canvas2D.path("M24 26 H40 V42 H24 Z", fill, #00000000, 0px);
+                let outline = Canvas2D.path("M22 26 H26 V42 H22 Z M38 26 H42 V42 H38 Z",
+                    stroke, #00000000, 0px);
+                drawing.draw(Canvas2D.with-shadow(interior, tint, 8px, 6.25px, 3.5px));
+                drawing.draw(Canvas2D.with-shadow(outline, tint, 8px, 6.25px, 3.5px));
+            } else {
+                drawing.scale(scale, 2);
+                let path = Canvas2D.path("M24e-160 13 H40e-160 V21 H24e-160 Z", fill, stroke, 4px / scale);
+                drawing.draw(Canvas2D.with-shadow(path, tint, 8px / scale, 6.25px / scale, 1.75px));
+            }
+        } else if root.mode == 3 {
+            let ramp = CanvasGradient.with-stop(CanvasGradient.with-stop(CanvasGradient.empty(),
+                0, #22aa55ec), 1, #22aa5520);
+            if root.reference {
+                let brush = Canvas2D.linear-paint(0px, 32px, 0px, 44px, ramp);
+                let path = Canvas2D.path("M26 32 H29 V44 H26 Z", ink, #00000000, 0px);
+                drawing.draw(Canvas2D.with-shadow(Canvas2D.with-fill-paint(path, brush),
+                    tint, blur, 10px, y));
+            } else {
+                drawing.set-transform(Transform2D.matrix(-scale, 0, 0, 2, 60px, 0px));
+                let brush = Canvas2D.linear-paint(0px, 16px, 0px, 22px, ramp);
+                let path = Canvas2D.stroke-path("M32.5e-160 16 V22 H55e-160", ink, 3px / scale);
+                drawing.draw(Canvas2D.with-shadow(Canvas2D.with-stroke-paint(path, brush),
+                    tint, blur / scale, -10px / scale, y / 2));
+            }
+        } else if root.mode == 4 {
+            drawing.draw(Canvas2D.rectangle(0px, 0px, 96px, 56px, #d4c6ad));
+            drawing.set-blend(CanvasBlend::Multiply);
+            if root.reference {
+                let fill = Canvas2D.path("M26 24 H38 V42 H26 Z", #45bbaaac, #00000000, 0px);
+                drawing.draw(Canvas2D.with-shadow(fill, tint, blur, x, y));
+            } else {
+                drawing.scale(scale, 2);
+                let fill = Canvas2D.path("M26e-160 12 H38e-160 V21 H26e-160 Z", #45bbaaac, #00000000, 0px);
+                drawing.draw(Canvas2D.with-shadow(fill, tint, blur / scale, x / scale, y / 2));
+            }
+        } else if root.mode == 1 {
+            if root.reference {
+                let path = Canvas2D.path("M-13 20 H-10 V36 H-13 Z", ink, #00000000, 0px);
+                drawing.draw(Canvas2D.with-shadow(path, tint, blur, 18.25px, 1.5px));
+            } else {
+                drawing.scale(scale, 2);
+                let path = Canvas2D.stroke-path("M-11.5e-160 10 V18 H-20e-160", ink, 3px / scale);
+                drawing.draw(Canvas2D.with-shadow(path, tint, blur / scale, 18.25px / scale, 0.75px));
+            }
+        } else {
+            if root.reference {
+                drawing.translate(base, 0px);
+                let path = Canvas2D.path("M31 32 H34 V44 H31 Z", ink, #00000000, 0px);
+                drawing.draw(Canvas2D.with-shadow(path, tint, blur, x, y));
+            } else {
+                drawing.set-transform(Transform2D.matrix(scale, 0, 0, 2, base, 0px));
+                let path = Canvas2D.stroke-path("M32.5e-160 16 V22 H55e-160", ink, 3px / scale);
+                drawing.draw(Canvas2D.with-shadow(path, tint, blur / scale, x / scale, y / 2));
+            }
+        }
+    }
+}
+
+export component CanvasOffscreenCurveStrokeProbe inherits Window {
+    width: 96px; height: 56px; background: #ffffff;
+    in property <int> mode;
+    in property <bool> reference;
+    in property <bool> hard;
+    drawing := Canvas {
+        canvas-width: 96px; canvas-height: 56px;
+        content-height <- root.mode == 2 ? 8192px : 56px;
+        view-y <- root.mode == 2 ? 4096px : 0px;
+        tile-size <- root.mode == 2 ? 16px : 0px;
+        antialiasing <- !root.hard;
+    }
+
+    callback exercise() => {
+        let scale = 1e160;
+        let ink = #22aa55;
+        if root.mode == 0 {
+            if root.reference {
+                drawing.draw(Canvas2D.path("M31 32 L43 56 H46 L34 32 Z", ink, #00000000, 0px));
+            } else {
+                drawing.scale(scale, 2);
+                drawing.draw(Canvas2D.stroke-path(
+                    "M32.5e-160 16 C32.5e-160 16 1e-140 1e20 1e-140 -1e20", ink, 3px / scale));
+            }
+        } else {
+            let base = root.mode == 2 ? 4096px : 0px;
+            drawing.clip-rect(0px, base + 34px, 96px, 22px);
+            if root.reference {
+                drawing.set-fill-style(ink);
+                if root.mode == 3 {
+                    for y in [34, 40, 46] {
+                        drawing.fill-rect(31px, base + y * 1px, 3px, 4px);
+                    }
+                } else {
+                    drawing.fill-rect(31px, base + 34px, 3px, 2px);
+                    drawing.fill-rect(31px, base + 38px, 3px, 4px);
+                    drawing.fill-rect(31px, base + 44px, 3px, 4px);
+                }
+            } else {
+                let commands = root.mode == 3
+                    ? "M-1e-140 -1152921504606846976 C-1e-140 -200000 -1e-140 -24 -1e-140 7 L32.5e-160 16 V25"
+                    : "M-1e-140 0 Q-2e-140 8 -1e-140 0 L32.5e-160 16 V25";
+                drawing.set-transform(Transform2D.matrix(scale, 0, 0, 2, 0px, base));
+                let stroke = Canvas2D.stroke-path(commands, ink, 3px / scale);
+                drawing.draw(Canvas2D.dashed-lengths(stroke, [Canvas2D.dash(2px), Canvas2D.dash(1px)], 0px));
+            }
+        }
+    }
+}
+
 export component CanvasProjectedPolylineDashProbe inherits Window {
     width: 96px; height: 56px; background: #ffffff;
     in property <int> mode;

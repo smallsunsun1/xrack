@@ -181,6 +181,29 @@ fn serve(
                     if params["version"].as_i64()? != doc.version {
                         return None;
                     }
+                    if let Some(section) = params.get("section") {
+                        let equation = serde_json::from_value(section["equation"].clone()).ok()?;
+                        let row = match section.get("sourceRow")? {
+                            Value::Null => None,
+                            row => Some(usize::try_from(row.as_u64()?).ok()?),
+                        };
+                        let location = if let Some(location) = params.get("sourceLocation") {
+                            Some((
+                                usize::try_from(location["line"].as_u64()?).ok()?,
+                                usize::try_from(location["column"].as_u64()?).ok()?,
+                            ))
+                        } else {
+                            None
+                        };
+                        return completion::scene_section_source(
+                            &doc.text,
+                            params["component"].as_str(),
+                            params["viewport"].as_str(),
+                            location,
+                            row,
+                            equation,
+                        );
+                    }
                     let object = params["object"].as_str()?;
                     if let Some(location) = params.get("sourceLocation") {
                         let line = usize::try_from(location["line"].as_u64()?).ok()?;

@@ -3102,6 +3102,42 @@ rust_binary(
     ],
 )
 
+exports_files(["declared_section.xr"], visibility = ["//tests:__pkg__"])
+
+xr_ui_library(
+    name = "declared_section_ui",
+    src = "declared_section.xr",
+    visibility = ["//tests:__pkg__"],
+)
+
+rust_binary(
+    name = "play_declared_section",
+    srcs = ["play_declared_section.rs"],
+    edition = "2024",
+    deps = [
+        ":declared_section_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+exports_files(["section_reflections.xr"], visibility = ["//tests:__pkg__"])
+
+xr_ui_library(
+    name = "section_reflections_ui",
+    src = "section_reflections.xr",
+    visibility = ["//tests:__pkg__"],
+)
+
+rust_binary(
+    name = "play_section_reflections",
+    srcs = ["play_section_reflections.rs"],
+    edition = "2024",
+    deps = [
+        ":section_reflections_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
 exports_files(["path_geometry.xr"], visibility = ["//tests:__pkg__"])
 
 xr_ui_library(

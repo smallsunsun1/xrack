@@ -74,6 +74,10 @@ pub(super) fn mesh(source: &str) -> String {
         .replace(
             "// XRack wireframe discard",
             "xr_wire_discard(wire_distance);",
+        )
+        .replace(
+            "// XRack wireframe reject surface",
+            "if wire_distance > 0.75 { return REJECTED_SURFACE; }",
         );
     format!("{EDGE_FUNCTIONS}\n{stage}")
 }

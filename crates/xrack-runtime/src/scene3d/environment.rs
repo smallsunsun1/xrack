@@ -323,6 +323,7 @@ pub struct ReflectionProbe {
     pub layers: u64,
     pub clear_color: Option<Color>,
     pub capture_skybox: bool,
+    pub capture_sections: bool,
     parent: Option<Arc<SceneNodeAttachment>>,
     placement: Option<SceneTransform>,
     index: usize,
@@ -368,6 +369,7 @@ impl ReflectionProbe {
             layers: crate::scene3d::MAIN_LAYER,
             clear_color: None,
             capture_skybox: true,
+            capture_sections: true,
             parent: None,
             placement: None,
             index: 0,
@@ -515,6 +517,14 @@ impl ReflectionProbe {
             // Cube samples are radiance. The target always has an opaque background.
             self.clear_color = clear_color.map(|color| Color(color.0 | 0xff));
             self.capture_skybox = capture_skybox;
+        }
+        self
+    }
+
+    #[doc(hidden)]
+    pub fn with_capture_sections(mut self, enabled: bool) -> Self {
+        if matches!(self.source, ReflectionSource::Scene(_)) {
+            self.capture_sections = enabled;
         }
         self
     }
@@ -705,10 +715,12 @@ pub fn record_reflections(
                 Some(Value::Color(color)) => Some(*color),
                 _ => None,
             };
-            probe.with_capture_background(
-                clear,
-                row.field("capture-skybox") != Some(&Value::Bool(false)),
-            )
+            probe
+                .with_capture_background(
+                    clear,
+                    row.field("capture-skybox") != Some(&Value::Bool(false)),
+                )
+                .with_capture_sections(row.field("capture-sections") != Some(&Value::Bool(false)))
         })
         .map(|probe| match row.field("layers") {
             Some(Value::Int(layers)) => probe.with_layers(*layers as u64),

@@ -26,8 +26,8 @@ use xrack_ir::semantic::{
 };
 use xrack_parser::{ast::Type, builtins};
 
-pub(crate) use imports::{scene_object_source, scene_object_source_at};
 pub(crate) use imports::{Workspace, document_links, file_path, import_definition};
+pub(crate) use imports::{scene_object_source, scene_object_source_at, scene_section_source};
 pub(crate) use symbols::{legend, query, signature_help};
 pub(crate) use workspace_index::{BackgroundIndex, Index as WorkspaceIndex};
 

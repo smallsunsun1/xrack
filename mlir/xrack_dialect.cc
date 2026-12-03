@@ -982,7 +982,7 @@ LogicalResult ElementOp::verify() {
       kind == ItemKind::Node3D || kind == ItemKind::Model3D || kind == ItemKind::Item2D ||
       kind == ItemKind::Camera3D || kind == ItemKind::Light3D ||
       kind == ItemKind::ReflectionProbe3D || kind == ItemKind::ParticleSystem3D ||
-      kind == ItemKind::FogVolume3D;
+      kind == ItemKind::FogVolume3D || kind == ItemKind::SectionPlane3D;
   if ((kind == ItemKind::RigidBody3D || kind == ItemKind::PhysicsJoint3D ||
        kind == ItemKind::CharacterController3D || kind == ItemKind::Trigger3D) &&
       parentKind != ItemKind::SceneView3D)
@@ -1980,6 +1980,13 @@ LogicalResult ElementOp::verify() {
            ((name == "lod-min-distance" || name == "lod-fade-distance" ||
              name == "lod-bias" || name == "camera-lod-bias") && !isa<FloatType>(type))))
         return child.emitOpError("invalid spatial LOD binding type");
+      if (kind == ItemKind::ReflectionProbe3D &&
+          name == "capture-sections" && !isa<BoolType>(type))
+        return child.emitOpError("ReflectionProbe3D capture-sections requires bool");
+      if (kind == ItemKind::SectionPlane3D &&
+          ((name == "normal" && !isa<Vector3DType>(type)) ||
+           (name == "cap-color" && !isa<ColorType>(type))))
+        return child.emitOpError("invalid SectionPlane3D binding type");
       if (kind == ItemKind::FogVolume3D &&
           ((name == "fog-shape" && !isa<StringType>(type)) ||
            ((name == "size" || name == "fog-noise-offset") && !isa<Vector3DType>(type)) ||
@@ -9099,7 +9106,7 @@ static LogicalResult verifySceneReflections(BindOp probes, const Records &record
   return verifySceneRecords(
       probes, probes.getInput().getType(), records, enums, "3D reflection probes",
       {{"position", "point3d"}, {"box-size", "vector3d"}},
-      {{"clear-color", "color"}, {"capture-skybox", "bool"},
+      {{"clear-color", "color"}, {"capture-skybox", "bool"}, {"capture-sections", "bool"},
        {"parent", "string"}, {"parent-node", "string"}, {"source", "string"}, {"texture", "string"},
        {"capture-size", "int"}, {"capture-revision", "int"}, {"refresh-mode", "string"},
        {"time-slicing", "string"},

@@ -158,7 +158,7 @@ fn vertex_skin_morph_mask(vertex: Geometry, weights: SkinWeights,
     return mask_vertex(deformed, vec4(uv, uv1) + delta.uvs, clamp(color.a + delta.color.a, 0.0, 1.0));
 }
 
-fn test_material_depth(vertex: MaskVertex) {
+fn rejects_material_depth(vertex: MaskVertex) -> bool {
     var surface = material.base.a * coverage_vertex_alpha(material.channels, vertex.alpha.x);
     if material.params.z > 0.5 && base_texture_uses_alpha(material.channels)
         && (material.params.w < 1.5 || material.params.x >= 0.0) {
@@ -172,18 +172,9 @@ fn test_material_depth(vertex: MaskVertex) {
             vertex.uv, dpdx(vertex.uv), dpdy(vertex.uv));
     }
     let coverage = material_coverage(material.params.w, surface, vertex.alpha.y, opacity, fades);
-    if coverage.y < material.params.x {
-        discard;
-    }
-    if DEPTH_ALPHA == 1u {
-        if coverage.x <= 0.0 {
-            discard;
-        }
-    } else if DEPTH_ALPHA == 2u {
-        if coverage.x < 1.0 {
-            discard;
-        }
-    }
+    return coverage.y < material.params.x
+        || (DEPTH_ALPHA == 1u && coverage.x <= 0.0)
+        || (DEPTH_ALPHA == 2u && coverage.x < 1.0);
 }
 
 @fragment
@@ -193,8 +184,8 @@ fn fragment_mask(vertex: MaskVertex) {
             discard;
         }
     }
-    if DEPTH_TEST_MATERIAL {
-        test_material_depth(vertex);
+    if DEPTH_TEST_MATERIAL && rejects_material_depth(vertex) {
+        discard;
     }
     if DEPTH_LOD_FADE && !xr_lod_covered(vertex.metadata, vertex.position.xy) {
         discard;

@@ -123,7 +123,7 @@ impl SceneObject {
         cap.section_source = Some(Arc::new(SectionSource { object_index: source_index, ends }));
         cap.casts_shadow = false;
         cap.receives_shadow = false;
-        cap.casts_reflections = false;
+        cap.casts_reflections = self.casts_reflections;
         cap.receives_reflections = false;
         cap.collidable = false;
         cap.motion_vector_enabled = false;

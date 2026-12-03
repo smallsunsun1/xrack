@@ -2080,12 +2080,20 @@ fn shade_builtin(vertex: VertexOut, normal: vec3<f32>) -> vec3<f32> {
     return tint * irradiance;
 }
 
+// Surface helpers return a defined color for rejected coverage. The entry
+// points discard the fragment before any attachment or transparency writes.
+const REJECTED_SURFACE: vec4<f32> = vec4<f32>(0.0, 0.0, 0.0, -1.0);
+
 @fragment
 fn fragment_main(vertex: VertexOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
     if mesh_section_distance(vertex.world_and_lightmap_v.xyz) < 0.0 {
         discard;
     }
-    return plain_surface(vertex, front_facing);
+    let color = plain_surface(vertex, front_facing);
+    if color.a < 0.0 {
+        discard;
+    }
+    return color;
 }
 
 @fragment
@@ -2093,7 +2101,11 @@ fn fragment_coated(vertex: VertexOut, @builtin(front_facing) front_facing: bool)
     if mesh_section_distance(vertex.world_and_lightmap_v.xyz) < 0.0 {
         discard;
     }
-    return coated_surface(vertex, front_facing);
+    let color = coated_surface(vertex, front_facing);
+    if color.a < 0.0 {
+        discard;
+    }
+    return color;
 }
 
 @fragment
@@ -2102,6 +2114,9 @@ fn fragment_weighted(vertex: VertexOut, @builtin(front_facing) front_facing: boo
         discard;
     }
     let color = plain_surface(vertex, front_facing);
+    if color.a < 0.0 {
+        discard;
+    }
     // XRack linked fragment vertex.position
     return weighted_color(color, vertex.world_and_lightmap_v.xyz);
 }
@@ -2112,6 +2127,9 @@ fn fragment_weighted_coated(vertex: VertexOut, @builtin(front_facing) front_faci
         discard;
     }
     let color = coated_surface(vertex, front_facing);
+    if color.a < 0.0 {
+        discard;
+    }
     // XRack linked fragment vertex.position
     return weighted_color(color, vertex.world_and_lightmap_v.xyz);
 }
@@ -2133,7 +2151,11 @@ fn fragment_screen(vertex: VertexOut, @builtin(front_facing) front_facing: bool)
     if mesh_section_distance(vertex.world_and_lightmap_v.xyz) < 0.0 {
         discard;
     }
-    return with_surfaces(plain_surface(vertex, front_facing));
+    let color = plain_surface(vertex, front_facing);
+    if color.a < 0.0 {
+        discard;
+    }
+    return with_surfaces(color);
 }
 
 @fragment
@@ -2141,7 +2163,11 @@ fn fragment_screen_coat(vertex: VertexOut, @builtin(front_facing) front_facing: 
     if mesh_section_distance(vertex.world_and_lightmap_v.xyz) < 0.0 {
         discard;
     }
-    return with_surfaces(coated_surface(vertex, front_facing));
+    let color = coated_surface(vertex, front_facing);
+    if color.a < 0.0 {
+        discard;
+    }
+    return with_surfaces(color);
 }
 
 fn pack_response(response: vec3<f32>) -> vec3<u32> {
@@ -2176,7 +2202,11 @@ fn fragment_indirect(vertex: VertexOut, @builtin(front_facing) front_facing: boo
     if mesh_section_distance(vertex.world_and_lightmap_v.xyz) < 0.0 {
         discard;
     }
-    return with_indirect(plain_surface(vertex, front_facing));
+    let color = plain_surface(vertex, front_facing);
+    if color.a < 0.0 {
+        discard;
+    }
+    return with_indirect(color);
 }
 
 @fragment
@@ -2184,7 +2214,11 @@ fn fragment_indirect_coat(vertex: VertexOut, @builtin(front_facing) front_facing
     if mesh_section_distance(vertex.world_and_lightmap_v.xyz) < 0.0 {
         discard;
     }
-    return with_indirect(coated_surface(vertex, front_facing));
+    let color = coated_surface(vertex, front_facing);
+    if color.a < 0.0 {
+        discard;
+    }
+    return with_indirect(color);
 }
 
 struct WeightedColor {
@@ -2279,9 +2313,9 @@ fn plain_surface(vertex: VertexOut, front_facing: bool) -> vec4<f32> {
     let shifted = parallax_vertex(vertex, front_facing, uv);
     let color = fragment_surface(shifted, vertex.uvs, front_facing, uv, CoatSurface(vec3<f32>(0.0), 0.0, 0.0, vec4<f32>(5.0, 1.0, 0.0, 0.0)));
     if LOD_FADE && !xr_lod_covered(vertex.instance_metadata.x, vertex.position.xy) {
-        discard;
+        return REJECTED_SURFACE;
     }
-    // XRack wireframe discard
+    // XRack wireframe reject surface
     return target_color(color);
 }
 
@@ -2292,9 +2326,9 @@ fn coated_surface(vertex: VertexOut, front_facing: bool) -> vec4<f32> {
     let coat = coat_surface(shifted, uv, front_facing);
     let color = fragment_surface(shifted, vertex.uvs, front_facing, uv, coat);
     if LOD_FADE && !xr_lod_covered(vertex.instance_metadata.x, vertex.position.xy) {
-        discard;
+        return REJECTED_SURFACE;
     }
-    // XRack wireframe discard
+    // XRack wireframe reject surface
     return target_color(color);
 }
 
@@ -2310,8 +2344,11 @@ fn fragment_capture_geometry(vertex: VertexOut, @builtin(front_facing) front_fac
     if mesh_section_distance(vertex.world_and_lightmap_v.xyz) < 0.0 {
         discard;
     }
-    let normal_roughness = plain_surface(vertex, front_facing);
-    return CaptureGeometry(normal_roughness, captured_base_color_metalness, captured_emissive_occlusion, vertex.position.z);
+    let color = plain_surface(vertex, front_facing);
+    if color.a < 0.0 {
+        discard;
+    }
+    return CaptureGeometry(color, captured_base_color_metalness, captured_emissive_occlusion, vertex.position.z);
 }
 
 struct LitCapture {
@@ -2332,7 +2369,11 @@ fn fragment_capture_lit(vertex: VertexOut, @builtin(front_facing) front_facing: 
     if mesh_section_distance(vertex.world_and_lightmap_v.xyz) < 0.0 {
         discard;
     }
-    return lit_capture(vertex, plain_surface(vertex, front_facing));
+    let color = plain_surface(vertex, front_facing);
+    if color.a < 0.0 {
+        discard;
+    }
+    return lit_capture(vertex, color);
 }
 
 @fragment
@@ -2340,7 +2381,11 @@ fn fragment_capture_lit_coat(vertex: VertexOut, @builtin(front_facing) front_fac
     if mesh_section_distance(vertex.world_and_lightmap_v.xyz) < 0.0 {
         discard;
     }
-    return lit_capture(vertex, coated_surface(vertex, front_facing));
+    let color = coated_surface(vertex, front_facing);
+    if color.a < 0.0 {
+        discard;
+    }
+    return lit_capture(vertex, color);
 }
 
 struct LitDataCapture {
@@ -2365,7 +2410,11 @@ fn fragment_capture_lit_data(vertex: VertexOut, @builtin(front_facing) front_fac
     if mesh_section_distance(vertex.world_and_lightmap_v.xyz) < 0.0 {
         discard;
     }
-    return lit_data_capture(vertex, plain_surface(vertex, front_facing));
+    let color = plain_surface(vertex, front_facing);
+    if color.a < 0.0 {
+        discard;
+    }
+    return lit_data_capture(vertex, color);
 }
 
 @fragment
@@ -2373,7 +2422,11 @@ fn fragment_capture_lit_data_coat(vertex: VertexOut, @builtin(front_facing) fron
     if mesh_section_distance(vertex.world_and_lightmap_v.xyz) < 0.0 {
         discard;
     }
-    return lit_data_capture(vertex, coated_surface(vertex, front_facing));
+    let color = coated_surface(vertex, front_facing);
+    if color.a < 0.0 {
+        discard;
+    }
+    return lit_data_capture(vertex, color);
 }
 
 struct DataCapture {
@@ -2387,7 +2440,10 @@ fn fragment_capture_data(vertex: VertexOut, @builtin(front_facing) front_facing:
     if mesh_section_distance(vertex.world_and_lightmap_v.xyz) < 0.0 {
         discard;
     }
-    _ = plain_surface(vertex, front_facing);
+    let color = plain_surface(vertex, front_facing);
+    if color.a < 0.0 {
+        discard;
+    }
     return DataCapture(captured_material_data[0], captured_material_data[1], captured_material_data[2]);
 }
 
@@ -2398,7 +2454,10 @@ fn fragment_capture_depth(vertex: VertexOut, @builtin(front_facing) front_facing
     }
     // Run the same fragment coverage test as a normal MRT capture. The
     // unused surface shading result can be stripped from this entry point.
-    _ = plain_surface(vertex, front_facing);
+    let color = plain_surface(vertex, front_facing);
+    if color.a < 0.0 {
+        discard;
+    }
     return vertex.position.z;
 }
 
@@ -2494,7 +2553,7 @@ fn fragment_surface(vertex: VertexOut, coverage_uvs: vec4<f32>, front_facing: bo
             let coverage = material_coverage(material.params.w, surface.a, vertex.tint.a, opacity, fades);
             let cutout = select(coverage.y, surface.a, MODEL_PARTICLES);
             if material.params.x >= 0.0 && cutout < material.params.x {
-                discard;
+                return REJECTED_SURFACE;
             }
             if MODEL_PARTICLES && material.params.w < 0.5 {
                 alpha = vertex.tint.a * opacity;
@@ -2502,7 +2561,7 @@ fn fragment_surface(vertex: VertexOut, coverage_uvs: vec4<f32>, front_facing: bo
                 alpha = coverage.x;
             }
             if alpha <= 0.0 {
-                discard;
+                return REJECTED_SURFACE;
             }
         }
         var tint = vertex.tint.rgb;

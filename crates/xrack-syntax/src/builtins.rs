@@ -244,6 +244,7 @@ item_kinds! {
         CharacterController3D = 169,
         Trigger3D = 170,
         FogVolume3D = 171,
+        SectionPlane3D = 172,
     ],
     internal [
         CalendarCells,
@@ -275,6 +276,7 @@ impl ItemKind {
                 | Self::Light3D
                 | Self::ReflectionProbe3D
                 | Self::FogVolume3D
+                | Self::SectionPlane3D
                 | Self::RigidBody3D
                 | Self::CharacterController3D
                 | Self::Trigger3D
@@ -296,6 +298,7 @@ impl ItemKind {
                 | Self::Light3D
                 | Self::ReflectionProbe3D
                 | Self::FogVolume3D
+                | Self::SectionPlane3D
                 | Self::ParticleSystem3D
         )
     }
@@ -3475,6 +3478,7 @@ pub const SCENE_REFLECTION_FIELDS: &[(&str, Type)] =
 pub const SCENE_REFLECTION_OPTIONAL_FIELDS: &[(&str, Type)] = &[
     ("clear-color", Type::Color),
     ("capture-skybox", Type::Bool),
+    ("capture-sections", Type::Bool),
     ("parent", Type::String),
     ("parent-node", Type::String),
     ("source", Type::String),
@@ -3605,6 +3609,8 @@ pub const SPATIAL_PROPERTY_NAMES: &[&str] = &[
     "restitution",
     "shape",
     "size",
+    "normal",
+    "cap-color",
     "joint-kind",
     "first",
     "second",
@@ -3649,6 +3655,7 @@ pub const SPATIAL_PROPERTY_NAMES: &[&str] = &[
     "box-offset",
     "clear-color",
     "capture-skybox",
+    "capture-sections",
     "capture-size",
     "density",
     "capture-revision",
@@ -3937,7 +3944,7 @@ pub fn spatial_property(kind: ItemKind, name: &str) -> Option<Type> {
         "box-size" | "box-offset" if kind == ItemKind::ReflectionProbe3D => Type::Vector3D,
         "capture-size" | "capture-revision" if kind == ItemKind::ReflectionProbe3D => Type::Int,
         "clear-color" if kind == ItemKind::ReflectionProbe3D => Type::Color,
-        "capture-skybox" | "parallax-correction" | "debug-view"
+        "capture-skybox" | "capture-sections" | "parallax-correction" | "debug-view"
             if kind == ItemKind::ReflectionProbe3D =>
         {
             Type::Bool
@@ -3968,6 +3975,8 @@ pub fn spatial_property(kind: ItemKind, name: &str) -> Option<Type> {
         "camera-projection" if kind == ItemKind::Camera3D => {
             Type::Record("CameraProjection3D".into())
         }
+        "normal" if kind == ItemKind::SectionPlane3D => Type::Vector3D,
+        "cap-color" if kind == ItemKind::SectionPlane3D => Type::Color,
         "size" if kind == ItemKind::FogVolume3D => Type::Vector3D,
         "density" if kind == ItemKind::FogVolume3D => Type::Float,
         "color" if kind == ItemKind::FogVolume3D => Type::Color,

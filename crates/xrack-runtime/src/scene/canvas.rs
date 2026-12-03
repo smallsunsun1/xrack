@@ -4,6 +4,7 @@ use super::canvas_path::{
     CanvasRectangle, ProjectedCanvasDash, ProjectedCanvasLine, ProjectedCanvasPath,
     ProjectedCanvasPen, canvas_line_origin, canvas_line_path, canvas_path_for_drawing,
     canvas_path_origin, canvas_rebased_path_for_drawing, canvas_straight_path,
+    projected_inset_border,
 };
 use crate::{
     Brush, Color, ImageFit, ImageRendering, ItemKind, Length, Node, Point2D, Transform2D, Value,
@@ -1124,6 +1125,7 @@ fn size(node: &mut Node, x: f64, y: f64, width: f64, height: f64) {
     }
 }
 
+#[derive(Default)]
 struct CanvasPathSpace {
     paint: Transform2D,
     authored_paint: Option<Transform2D>,
@@ -1167,8 +1169,9 @@ impl CanvasCommandOutline {
 
 enum CanvasStrokeProjection {
     Solid(String),
-    Dashed(Box<ProjectedCanvasDash>),
+    Deferred(Box<ProjectedCanvasDash>),
     Outline(Value),
+    InsetBorder(String),
 }
 
 impl CanvasCommandData {
@@ -1316,7 +1319,16 @@ impl CanvasCommandData {
         if let Some(offset) = shadow_offset {
             let blur = self.shadow_blur;
             let [a, b, c, d, _, _] = self.transform.coefficients();
-            let blur_extent = blur.0.max(0.0) * (a.abs() + c.abs()).max(b.abs() + d.abs());
+            let [x0, y0, x1, y1] = [a, b, c, d].map(|axis| axis.abs() * blur.0.max(0.0));
+            let blur_extent = (x0 + x1).max(y0 + y1).min(f64::MAX);
+            if blur.0 > 0.0 {
+                // Geometry can be rebased or projected into canvas space.
+                // Keep the transform that still defines the authored blur.
+                effect.properties.insert(
+                    "__canvas-shadow-transform",
+                    Transform2D::from_coefficients([a, b, c, d, 0.0, 0.0]).into(),
+                );
+            }
             effect
                 .properties
                 .insert("__canvas-shadow-color", self.shadow_color.into());
@@ -1416,18 +1428,19 @@ impl CanvasCommandData {
     }
 
     fn project_stroke_with_unusable_transform(&mut self) -> Option<CanvasStrokeProjection> {
-        if !matches!(self.shape, 2 | 3 | 8)
+        if !matches!(self.shape, 0..=3 | 8)
             || self.stroke_width.0 <= 0.0
             || !self.stroke_width.0.is_finite()
-            || !can_project_path_paint(&self.stroke, self.stroke_paint.as_deref())
-            || (self.shadow_color.0 & 0xff != 0 && self.shadow_blur.0 > 0.0)
+            || !can_project_path_paint(self.stroke_paint.as_deref())
             || self.has_usable_path_transform(self.path_raster_unit())
         {
             return None;
         }
-        let points = match self.command_outline() {
+        let primitive = self.command_outline();
+        let points = match primitive {
             Some(CanvasCommandOutline::Line(points)) => Some(points),
-            _ => canvas_straight_path(&self.path),
+            None if matches!(self.shape, 3 | 8) => canvas_straight_path(&self.path),
+            _ => None,
         };
         let dash = if self.dash_lengths.is_empty() {
             self.dashes
@@ -1451,57 +1464,59 @@ impl CanvasCommandData {
                 self.path_in_canvas_space,
             )?;
             if dashed {
-                CanvasStrokeProjection::Dashed(Box::new(line.dashed(dash, self.dash_offset.0)))
+                CanvasStrokeProjection::Deferred(Box::new(line.dashed(dash, self.dash_offset.0)))
             } else {
                 CanvasStrokeProjection::Solid(line.solid_outline())
             }
         } else {
+            let has_fill = self.shape != 8;
             if self.has_usable_path_transform(self.stabilized_path_unit())
-                || (self.shape == 3
-                    && !can_project_path_paint(&self.fill, self.fill_paint.as_deref()))
+                || (has_fill && !can_project_path_paint(self.fill_paint.as_deref()))
             {
                 return None;
             }
+            if let Some(CanvasCommandOutline::Rectangle(rectangle)) = primitive
+                && self.uses_inset_rectangle()
+            {
+                return self.project_inset_rectangle(rectangle);
+            }
+            let (source, transform, path_in_canvas_space) = if let Some(primitive) = primitive {
+                // Build relative to the primitive's origin so a remote
+                // authored position cannot swallow a small edge or radius.
+                let origin = Point2D::new(self.x, self.y);
+                let source = primitive.path(origin, 1.0, self.radius.0, false);
+                let transform = Transform2D::translation(origin.x, origin.y).then(self.transform);
+                (Cow::Owned(source), transform, false)
+            } else if matches!(self.shape, 3 | 8) {
+                (
+                    Cow::Borrowed(self.path.as_str()),
+                    self.transform,
+                    self.path_in_canvas_space,
+                )
+            } else {
+                return None;
+            };
             let pen = ProjectedCanvasPen::new(
                 self.stroke_width.0,
                 self.line_cap,
-                self.transform,
-                self.path_in_canvas_space,
+                transform,
+                path_in_canvas_space,
             )?;
-            let dash_tolerance = dashed
-                .then(|| {
-                    dash.iter()
-                        .copied()
-                        .filter(|length| *length > 0.0)
-                        .reduce(f64::min)
-                })
-                .flatten()
-                .map(|length| length * 1e-4);
-            let path = ProjectedCanvasPath::new(
-                &self.path,
-                pen,
-                self.line_join,
-                self.miter_limit,
-                dash_tolerance,
-            )?;
-            if self.shape == 3 {
-                let outline = if dashed {
-                    Value::ProjectedCanvasDash(Box::new(path.dashed(dash, self.dash_offset.0)))
+            let path = ProjectedCanvasPath::new(&source, pen, self.line_join, self.miter_limit)?;
+            let pattern = if dashed { dash } else { Vec::new() };
+            let outline = Box::new(path.deferred(pattern, self.dash_offset.0));
+            if has_fill {
+                let fill = if path_in_canvas_space {
+                    source.into_owned()
                 } else {
-                    path.solid_outline()?.into()
+                    crate::canvas_transform_path(&source, transform)
                 };
-                if !self.path_in_canvas_space {
-                    self.path = crate::canvas_transform_path(&self.path, self.transform);
-                }
-                self.transform = Transform2D::IDENTITY;
-                self.stroke_width = Length(0.0);
-                return Some(CanvasStrokeProjection::Outline(outline));
+                self.keep_projected_fill(fill);
+                return Some(CanvasStrokeProjection::Outline(Value::ProjectedCanvasDash(
+                    outline,
+                )));
             }
-            if dashed {
-                CanvasStrokeProjection::Dashed(Box::new(path.dashed(dash, self.dash_offset.0)))
-            } else {
-                CanvasStrokeProjection::Solid(path.solid_outline()?)
-            }
+            CanvasStrokeProjection::Deferred(outline)
         };
         self.shape = 3;
         self.even_odd = false;
@@ -1512,11 +1527,38 @@ impl CanvasCommandData {
         Some(projected)
     }
 
+    fn project_inset_rectangle(
+        &mut self,
+        rectangle: CanvasRectangle,
+    ) -> Option<CanvasStrokeProjection> {
+        let outer = rectangle.transformed_path(self.transform, self.radius.0, true);
+        if outer.is_empty() {
+            return None;
+        }
+        let mut ring = outer.clone();
+        if let Some((inner, radius)) = rectangle.border_inner(self.stroke_width.0, self.radius.0) {
+            let inner = inner.transformed_path(self.transform, radius, true);
+            if inner.is_empty() {
+                return None;
+            }
+            ring.push_str(&inner);
+            ring = projected_inset_border(ring);
+        }
+        self.keep_projected_fill(outer);
+        Some(CanvasStrokeProjection::InsetBorder(ring))
+    }
+
+    fn keep_projected_fill(&mut self, fill: String) {
+        self.path = fill;
+        self.shape = 3;
+        self.transform = Transform2D::IDENTITY;
+        self.stroke_width = Length(0.0);
+    }
+
     fn project_fill_with_unusable_transform(&mut self) -> bool {
         if !matches!(self.shape, 0 | 1 | 3)
             || self.stroke_width.0 > 0.0
-            || !can_project_path_paint(&self.fill, self.fill_paint.as_deref())
-            || (self.shadow_color.0 & 0xff != 0 && self.shadow_blur.0 > 0.0)
+            || !can_project_path_paint(self.fill_paint.as_deref())
         {
             return false;
         }
@@ -1681,15 +1723,11 @@ impl CanvasCommandData {
                     && self.stroke_width.0.is_finite()
                     && self.stroke_width.0 > 0.0
                 {
-                    let border = self.stroke_width.0.min(width.min(height));
                     let mut ring = path.clone();
-                    if width > 2.0 * border && height > 2.0 * border {
-                        let inside = rectangle.inset(border).path(
-                            origin,
-                            unit,
-                            (radius - border).max(0.0),
-                            true,
-                        );
+                    if let Some((inside, radius)) =
+                        rectangle.border_inner(self.stroke_width.0, radius)
+                    {
+                        let inside = inside.path(origin, unit, radius, true);
                         if inside.is_empty() {
                             return None;
                         }
@@ -1893,35 +1931,42 @@ impl CanvasCommandData {
     ) -> Node {
         let image_rect = self.stabilize_image_space(width, height);
         let authored_transform = self.transform;
-        let (projected, projected_dash, projected_outline) =
+        let brush_box = self.uses_inset_rectangle().then(|| self.rectangle());
+        let mut projected_border = None;
+        let (projected, projected_fill, projected_outline) =
             match self.project_stroke_with_unusable_transform() {
                 Some(CanvasStrokeProjection::Solid(path)) => {
                     self.path = path;
                     (true, None, None)
                 }
-                Some(CanvasStrokeProjection::Dashed(dash)) => {
+                Some(CanvasStrokeProjection::Deferred(outline)) => {
                     self.path.clear();
-                    (true, Some(dash), None)
+                    (true, Some(outline), None)
                 }
                 Some(CanvasStrokeProjection::Outline(outline)) => (
                     true,
                     None,
                     Some((outline, self.stroke.clone(), self.stroke_paint.take())),
                 ),
+                Some(CanvasStrokeProjection::InsetBorder(ring)) => {
+                    projected_border = Some((ring, self.stroke.clone()));
+                    (true, None, None)
+                }
                 None => (self.project_fill_with_unusable_transform(), None, None),
             };
-        let projected_positioned_paint = projected
-            && self
-                .fill_paint
-                .iter()
-                .chain(
-                    projected_outline
-                        .iter()
-                        .filter_map(|(_, _, paint)| paint.as_ref()),
-                )
-                .any(|paint| matches!(paint.mode, 1..=7));
+        let projected_paint = projected
+            && (needs_projected_canvas_paint(&self.fill, self.fill_paint.as_deref())
+                || projected_outline.as_ref().is_some_and(|(_, brush, paint)| {
+                    needs_projected_canvas_paint(brush, paint.as_deref())
+                })
+                || projected_border
+                    .as_ref()
+                    .is_some_and(|(_, brush)| needs_projected_canvas_paint(brush, None)));
         let paint_space = if projected {
-            None
+            projected_border.map(|border| CanvasPathSpace {
+                inset_border: Some(border),
+                ..Default::default()
+            })
         } else if self.path_in_canvas_space && matches!(self.shape, 3 | 8) {
             if self.transform == Transform2D::IDENTITY {
                 None
@@ -1947,10 +1992,12 @@ impl CanvasCommandData {
         };
         let sampling = self.sampling;
         let mut item = self.primitive(width, height, no_antialias);
-        if let Some(dash) = projected_dash {
+        if let Some(outline) = projected_fill {
             item.properties.insert("__canvas-effect", true.into());
-            item.properties
-                .insert("__canvas-projected-dash", Value::ProjectedCanvasDash(dash));
+            item.properties.insert(
+                "__canvas-projected-fill",
+                Value::ProjectedCanvasDash(outline),
+            );
         }
         if let Some((path, stroke, paint)) = projected_outline {
             item.properties.insert("__canvas-effect", true.into());
@@ -1962,9 +2009,21 @@ impl CanvasCommandData {
                     .insert("__canvas-stroke-paint", Value::CanvasPaint(paint));
             }
         }
-        if projected_positioned_paint {
+        if projected_paint {
+            let paint_transform = if let Some(rectangle) = brush_box {
+                let (transform, [width, height]) =
+                    rectangle.projected_brush_box(authored_transform);
+                item.properties
+                    .insert("__canvas-projected-box-width", width.into());
+                item.properties
+                    .insert("__canvas-projected-box-height", height.into());
+                transform
+            } else {
+                authored_transform
+            };
+            item.properties.insert("__canvas-effect", true.into());
             item.properties
-                .insert("__canvas-path-projected-paint", authored_transform.into());
+                .insert("__canvas-path-projected-paint", paint_transform.into());
         }
         if let Some(rect) = image_rect {
             item.properties.insert("__canvas-effect", true.into());
@@ -2283,12 +2342,14 @@ impl CanvasCommandData {
     }
 }
 
-fn can_project_path_paint(brush: &Brush, paint: Option<&CanvasPaintData>) -> bool {
+fn can_project_path_paint(paint: Option<&CanvasPaintData>) -> bool {
+    paint.is_none_or(|paint| matches!(paint.mode, 1..=8))
+}
+
+fn needs_projected_canvas_paint(brush: &Brush, paint: Option<&CanvasPaintData>) -> bool {
     match paint {
-        None => matches!(brush, Brush::Solid(_)),
-        Some(paint) => {
-            matches!(paint.mode, 1..=7) || paint.mode == 8 && matches!(paint.brush, Brush::Solid(_))
-        }
+        Some(paint) => paint.mode != 8 || !matches!(paint.brush, Brush::Solid(_)),
+        None => !matches!(brush, Brush::Solid(_)),
     }
 }
 

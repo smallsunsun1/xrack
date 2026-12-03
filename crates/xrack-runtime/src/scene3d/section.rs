@@ -4,7 +4,11 @@ use nalgebra::Vector3;
 
 use crate::{Color, Point3D, RecordList, Value, VecModel, Vector3D};
 
-use super::{Ray3D, bounds::Bounds3D, visibility::Plane};
+use super::{
+    Ray3D, SceneGeometry, SceneModel, bounds::Bounds3D, hierarchy::SceneNodeAttachment,
+    visibility::Plane,
+};
+use std::sync::Arc;
 
 #[doc(hidden)]
 pub const MAX_SECTION_PLANES: usize = 6;
@@ -14,7 +18,45 @@ pub const MAX_SECTION_PLANES: usize = 6;
 pub struct SectionPlanes {
     rows: [[f32; 4]; MAX_SECTION_PLANES],
     cap_colors: [Option<Color>; MAX_SECTION_PLANES],
+    sources: [SectionSource; MAX_SECTION_PLANES],
     count: u8,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum SectionSource {
+    #[default]
+    View,
+    Record(u8),
+    Node(u32),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct SpatialSectionPlane {
+    pub(super) anchor: Arc<SceneNodeAttachment>,
+    pub(super) row: u32,
+    pub(super) layers: u64,
+    pub(super) normal: Vector3D,
+    pub(super) color: Option<Color>,
+}
+
+impl SpatialSectionPlane {
+    fn world_equation(
+        &self,
+        part: &SceneModel,
+        selection: Option<&SceneGeometry>,
+        scope: u16,
+    ) -> Option<[f32; 4]> {
+        let frame = self
+            .anchor
+            .transform_for_view(Some(part), selection, scope)?;
+        let normal = frame.inverse.transpose().cast::<f64>()
+            * Vector3::new(self.normal.x, self.normal.y, self.normal.z);
+        let [x, y, z] = <[f32; 3]>::from(frame.origin).map(f64::from);
+        Some(equation(
+            Point3D::new(x, y, z),
+            Vector3D::new(normal.x, normal.y, normal.z),
+        ))
+    }
 }
 
 impl SectionPlanes {
@@ -25,7 +67,11 @@ impl SectionPlanes {
         let mut sections = Self::default();
         for row in 0..model.len().min(MAX_SECTION_PLANES) {
             if let Some((point, normal, color)) = model.row_at(row as i64).and_then(&read) {
-                sections.push_with_color(equation(point, normal), color);
+                sections.push_with_source(
+                    equation(point, normal),
+                    color,
+                    SectionSource::Record(row as u8),
+                );
             }
         }
         sections
@@ -48,22 +94,56 @@ impl SectionPlanes {
     }
 
     pub(super) fn push(&mut self, row: [f32; 4]) {
-        self.push_with_color(row, None);
+        self.push_with_source(row, None, SectionSource::View);
     }
 
-    pub(super) fn push_with_color(&mut self, row: [f32; 4], color: Option<Color>) {
+    pub(super) fn push_with_source(
+        &mut self,
+        row: [f32; 4],
+        color: Option<Color>,
+        source: SectionSource,
+    ) {
         if row != [0.0; 4]
             && usize::from(self.count) < MAX_SECTION_PLANES
             && !self.active().contains(&row)
         {
             self.rows[usize::from(self.count)] = row;
             self.cap_colors[usize::from(self.count)] = color;
+            self.sources[usize::from(self.count)] = source;
             self.count += 1;
         }
     }
 
     pub(super) fn cap_color(&self, plane: usize) -> Option<Color> {
         self.cap_colors.get(plane).copied().flatten()
+    }
+
+    pub(super) fn source(&self, plane: usize) -> SectionSource {
+        self.sources[plane]
+    }
+
+    pub(super) fn extend_spatial(
+        &mut self,
+        model: &SceneModel,
+        layers: u64,
+        selection: Option<&SceneGeometry>,
+    ) {
+        model.visit_spatial_sections(0, 0, &mut |part, row, scope, planes| {
+            for plane in planes {
+                if usize::from(self.count) == MAX_SECTION_PLANES {
+                    break;
+                }
+                if plane.layers & layers != 0
+                    && let Some(equation) = plane.world_equation(part, selection, scope)
+                {
+                    self.push_with_source(
+                        equation,
+                        plane.color,
+                        SectionSource::Node(row + plane.row),
+                    );
+                }
+            }
+        });
     }
 
     pub fn active(&self) -> &[[f32; 4]] {

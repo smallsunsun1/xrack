@@ -1,4 +1,6 @@
-use super::{canvas_coverage, canvas_solid_alpha, composite};
+use super::{
+    CanvasShadowReach, canvas_coverage, canvas_shadow_length, canvas_solid_alpha, composite,
+};
 use crate::{PaintFrame, Renderer, canvas_transform, retained_layers::device_bounds};
 use xrack_layout::{LayoutNode, Rect};
 use xrack_painter::{
@@ -28,19 +30,15 @@ pub(super) fn needs_target(node: &Node) -> bool {
     let shadow = node.color("__canvas-shadow-color").is_some();
     let alpha = canvas_solid_alpha(node);
     match blend {
-        10 => shadow && (alpha.is_none() || shadow_blur(node) > 0.0),
+        10 => {
+            shadow && (alpha.is_none() || canvas_shadow_length(node, "__canvas-shadow-blur") > 0.0)
+        }
         6 => shadow || alpha.is_none(),
         _ => {
             let opacity = node.float("__canvas-paint-alpha").unwrap_or(1.0);
             shadow || !alpha.is_some_and(|alpha| alpha * opacity == 1.0)
         }
     }
-}
-
-fn shadow_blur(node: &Node) -> f32 {
-    node.length("__canvas-shadow-blur")
-        .unwrap_or_default()
-        .max(0.0)
 }
 
 #[derive(Clone, Copy)]
@@ -53,12 +51,12 @@ struct Shadow {
 impl Shadow {
     fn for_node(node: &Node, transform: Transform2D) -> Option<Self> {
         let ink = crate::color(node.color("__canvas-shadow-color")?);
-        let [x, y] = ["__canvas-shadow-x", "__canvas-shadow-y"]
-            .map(|name| node.length(name).unwrap_or_default());
-        let [a, b, c, d, _, _] = transform.0;
-        let offset = [a * x + c * y, b * x + d * y];
-        let sigma = (shadow_blur(node) * 0.5 * a.hypot(b).max(c.hypot(d))).min(512.0);
-        (sigma > 0.0 || offset != [0.0, 0.0]).then_some(Self { ink, offset, sigma })
+        let reach = CanvasShadowReach::for_node(node, transform)?;
+        Some(Self {
+            ink,
+            offset: reach.offset,
+            sigma: reach.blur * 0.5,
+        })
     }
 
     fn source_filter(self) -> ImageFilter {

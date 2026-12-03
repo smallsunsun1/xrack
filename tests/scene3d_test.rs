@@ -19839,8 +19839,9 @@ fn particle_trails_follow_curves_rewind_and_fade_after_life_in_both_backends() -
             .iter()
             .enumerate()
         {
-            if blue(pixel) {
-                let x = i % width;
+            let x = i % width;
+            // The labels at the left of this demo overlap the viewport.
+            if x >= 100 && blue(pixel) {
                 min = min.min(x);
                 max = max.max(x);
             }

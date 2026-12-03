@@ -3119,7 +3119,7 @@ impl SceneRenderer {
                     self.stats.reflection_last_face_size = step.cube.size();
                 }
                 let particle_camera = (!step.faces.is_empty())
-                    .then(|| SceneCamera::reflection_face(step.cube.position, 0, layers))
+                    .then(|| step.camera(0, layers))
                     .flatten();
                 let lod = particle_camera.as_ref().and_then(|camera| {
                     match step.scene.properties.get("model") {
@@ -3172,8 +3172,7 @@ impl SceneRenderer {
                 let panels: Vec<_> = step.panels.iter().collect();
                 for face in step.faces.clone() {
                     let face_view = step.cube.face(face);
-                    let face_camera =
-                        SceneCamera::reflection_face(step.cube.position, face as usize, layers);
+                    let face_camera = step.camera(face as usize, layers);
                     let view =
                         face_camera
                             .zip(particle_batches.as_mut())

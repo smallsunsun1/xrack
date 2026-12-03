@@ -2674,6 +2674,7 @@ pub struct SceneModel {
     spatial_lights: Option<Arc<[SpatialLight]>>,
     spatial_reflections: Option<Arc<[ReflectionProbe]>>,
     spatial_fog: Option<Arc<[FogVolume3D]>>,
+    spatial_sections: Option<Arc<[super::section::SpatialSectionPlane]>>,
     source_rows: u32,
     row_keys: Arc<[Option<crate::RowKey>]>,
     node_namespace: Arc<str>,
@@ -2725,6 +2726,7 @@ impl PartialEq for SceneModel {
             && self.spatial_lights == other.spatial_lights
             && self.spatial_reflections == other.spatial_reflections
             && self.spatial_fog == other.spatial_fog
+            && self.spatial_sections == other.spatial_sections
             && self.scope_span == other.scope_span
             && self.source_geometry().objects() == other.source_geometry().objects()
             && self.subtree_lods == other.subtree_lods
@@ -3044,6 +3046,39 @@ impl SceneModel {
         }
     }
 
+    pub(super) fn set_spatial_sections(
+        model: &mut Arc<Self>,
+        planes: Vec<super::section::SpatialSectionPlane>,
+    ) {
+        if !planes.is_empty()
+            && let Some(model) = Arc::get_mut(model)
+        {
+            model.spatial_sections = Some(planes.into());
+        }
+    }
+
+    pub(super) fn has_spatial_sections(&self) -> bool {
+        self.spatial_sections.is_some()
+            || self
+                .composition()
+                .is_some_and(|parts| parts.has_spatial_sections)
+    }
+
+    pub(super) fn visit_spatial_sections(
+        &self,
+        row: u32,
+        scope: u16,
+        visit: &mut impl FnMut(&SceneModel, u32, u16, &[super::section::SpatialSectionPlane]),
+    ) {
+        if let Some(planes) = &self.spatial_sections {
+            visit(self, row, scope, planes);
+        } else if let Some(parts) = self.composition()
+            && parts.has_spatial_sections
+        {
+            parts.visit_spatial_sections(row, scope, visit);
+        }
+    }
+
     pub(super) fn set_spatial_fog(model: &mut Arc<Self>, volumes: Vec<FogVolume3D>) {
         if !volumes.is_empty()
             && let Some(model) = Arc::get_mut(model)
@@ -3252,6 +3287,7 @@ impl SceneModel {
         model.spatial_lights.clone_from(&self.spatial_lights);
         model.spatial_reflections.clone_from(&self.spatial_reflections);
         model.spatial_fog.clone_from(&self.spatial_fog);
+        model.spatial_sections.clone_from(&self.spatial_sections);
         model.row_keys = self.row_keys.clone();
         model.node_namespace = self.node_namespace.clone();
         model.fragment.clone_from(&self.fragment);
@@ -4040,6 +4076,7 @@ impl SceneModel {
         result.spatial_particles.clone_from(&self.spatial_particles);
         result.spatial_lights.clone_from(&self.spatial_lights);
         result.spatial_fog.clone_from(&self.spatial_fog);
+        result.spatial_sections.clone_from(&self.spatial_sections);
         result.row_keys = self.row_keys.clone();
         result.node_namespace = key.into();
         result.spatial_reflections = self.spatial_reflections.as_ref().map(|probes| {
@@ -5078,6 +5115,7 @@ fn prepare_nodes(
             spatial_lights: None,
             spatial_reflections: None,
             spatial_fog: None,
+            spatial_sections: None,
             source_rows,
             row_keys: Default::default(),
             node_namespace: Default::default(),
@@ -5511,6 +5549,7 @@ fn prepare_nodes(
         spatial_lights: None,
         spatial_reflections: None,
         spatial_fog: None,
+        spatial_sections: None,
         source_rows,
         row_keys: Default::default(),
         node_namespace: Default::default(),

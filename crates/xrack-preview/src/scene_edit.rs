@@ -8,7 +8,8 @@ use xrack_runtime::{
     ItemKind, Length, Node, Point2D, SceneFeature, Value,
     scene3d::{
         SceneInputView, SceneInspectionCollider, SceneInspectionSource, SceneInstanceInspection,
-        inspect_scene_instances, inspect_scene_transform, inspect_scene_view,
+        inspect_scene_instances, inspect_scene_section, inspect_scene_transform,
+        inspect_scene_view,
     },
 };
 
@@ -53,6 +54,8 @@ pub(super) struct InspectedSceneObject {
     properties: Vec<(&'static str, String)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     translation: Option<InspectedTranslation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    section: Option<InspectedSection>,
 }
 
 #[derive(Debug, Serialize)]
@@ -70,6 +73,16 @@ impl From<&SceneInstanceInspection> for InstanceOptions {
             index: inspection.instance.instance_index,
         }
     }
+}
+
+#[derive(Debug, Serialize)]
+struct InspectedSection {
+    index: i64,
+    source_row: Option<u8>,
+    source: Option<Source>,
+    equation: [f32; 4],
+    origin: [f32; 2],
+    axis: InspectedAxis,
 }
 
 #[derive(Debug, Serialize)]
@@ -313,6 +326,7 @@ pub(super) fn select(
             .map(Source::from),
         properties,
         translation: gizmo.map(|gizmo| window_transform(layout, gizmo)),
+        section: None,
     })
 }
 
@@ -496,6 +510,25 @@ pub(super) fn pick(
     } else {
         u32::try_from(hit.row_index).ok()
     };
+    let section = if !parent && hit.section_plane_index >= 0 {
+        inspect_scene_section(view, viewport_size(layout), &hit)
+    } else {
+        None
+    };
+    if let Some(row) = section.as_ref().and_then(|plane| plane.node_row)
+        && let Some(Value::SceneObjects(model)) = view.properties.get("model")
+        && let Some(plane) = model
+            .inspection_nodes()
+            .into_iter()
+            .find(|node| node.row == row)
+        && let Some(mut selected) = select(node, root_layout, &path, Some(row), &plane.id)
+    {
+        selected
+            .properties
+            .push(("section-plane-index", hit.section_plane_index.to_string()));
+        return Some(selected);
+    }
+
     let id = selected_parent.unwrap_or_else(|| hit.object_id.clone());
     let mut selected = mesh_selection(
         view,
@@ -509,6 +542,17 @@ pub(super) fn pick(
         selected
             .properties
             .push(("section-plane-index", hit.section_plane_index.to_string()));
+    }
+    if let Some(section) = section.filter(|plane| plane.node_row.is_none()) {
+        let (origin, axis) = window_axis(layout, section.origin, section.axis);
+        selected.section = Some(InspectedSection {
+            index: hit.section_plane_index,
+            source_row: section.source_row,
+            source: SceneInspectionSource::from_node(view).map(Source::from),
+            equation: section.equation,
+            origin,
+            axis,
+        });
     }
     selected.instance = hit.instance_index >= 0;
     if selected.instance
@@ -555,6 +599,7 @@ fn mesh_selection(
             .map(Source::from),
         properties: object_properties(view, details, row),
         translation: None,
+        section: None,
     }
 }
 
@@ -613,27 +658,43 @@ fn window_transform(
     layout: &LayoutNode,
     gizmo: xrack_runtime::scene3d::SceneTranslationGizmo,
 ) -> InspectedTranslation {
-    let local = Point {
-        x: layout.bounds.x + gizmo.origin.x.0 as f32,
-        y: layout.bounds.y + gizmo.origin.y.0 as f32,
-    };
-    let origin = layout.map_to_window(local);
-    let window_axis = |axis: xrack_runtime::scene3d::SceneTranslationAxis| {
-        let projected = layout.map_to_window(Point {
-            x: local.x + axis.screen_delta[0] as f32,
-            y: local.y + axis.screen_delta[1] as f32,
-        });
+    let projected = |axis| window_axis(layout, gizmo.origin, axis);
+    let origin = window_origin(layout, gizmo.origin);
+    InspectedTranslation {
+        origin: [origin.x, origin.y],
+        axes: gizmo.axes.map(|axis| projected(axis).1),
+        scale_axes: gizmo.scale_axes.map(|axis| projected(axis).1),
+        local_limit: gizmo.local_limit,
+    }
+}
+
+fn window_origin(layout: &LayoutNode, origin: Point2D) -> Point {
+    layout.map_to_window(Point {
+        x: layout.bounds.x + origin.x.0 as f32,
+        y: layout.bounds.y + origin.y.0 as f32,
+    })
+}
+
+fn window_axis(
+    layout: &LayoutNode,
+    point: Point2D,
+    axis: xrack_runtime::scene3d::SceneTranslationAxis,
+) -> ([f32; 2], InspectedAxis) {
+    let origin = window_origin(layout, point);
+    let projected = window_origin(
+        layout,
+        Point2D::new(
+            Length(point.x.0 + axis.screen_delta[0]),
+            Length(point.y.0 + axis.screen_delta[1]),
+        ),
+    );
+    (
+        [origin.x, origin.y],
         InspectedAxis {
             screen_delta: [projected.x - origin.x, projected.y - origin.y],
             perspective: axis.perspective,
-        }
-    };
-    InspectedTranslation {
-        origin: [origin.x, origin.y],
-        axes: gizmo.axes.map(window_axis),
-        scale_axes: gizmo.scale_axes.map(window_axis),
-        local_limit: gizmo.local_limit,
-    }
+        },
+    )
 }
 
 #[cfg(test)]
@@ -648,6 +709,58 @@ mod tests {
         fn measure(&mut self, text: &str, size: f32, max_width: f32) -> Size {
             Size::new((text.len() as f32 * size * 0.5).min(max_width), size)
         }
+    }
+
+    #[test]
+    fn cap_pick_keeps_plane_row_provenance_and_projects_the_normal()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let source = r#"
+struct Plane { point: point3d, normal: vector3d }
+export component Probe inherits Window {
+    width: 344px; height: 184px;
+    view := SceneView3D {
+        width: 344px; height: 184px; camera: "eye";
+        section-point: Point3D.new(0, 0, 0.4);
+        section-normal: Vector3D.new(0, 0, -1);
+        section-cap-color: #ffa550;
+        section-planes: [
+            Plane { point: Point3D.new(0, 0, 0), normal: Vector3D.new(0, 0, 0) },
+            Plane { point: Point3D.new(-0.2, 0, 0), normal: Vector3D.new(1, 0, 0) },
+        ];
+        aim := Node3D {}
+        eye := Camera3D { position: Point3D.new(-4, 3, 6); orthographic-height: 4; look-at: "aim"; }
+        body := Model3D { mesh: "primitive:box"; scale: Vector3D.new(3, 2.4, 1.6); }
+    }
+}
+"#;
+        let file = "/tmp/xrack-section-edit-probe.xr";
+        let preview = xrack_compiler::prepare_preview(source, file, Default::default())?;
+        let instance = xrack_interpreter::Program::from_module(&preview.module)?.create("Probe")?;
+        let root = instance.try_render()?;
+        let layout = xrack_layout::layout(&root, Size::new(344.0, 184.0), &mut Text);
+        let point = Point { x: 159.0, y: 96.0 };
+        let picked = pick(&root, &layout, point, false).ok_or("no side cap")?;
+        assert_eq!(picked.id, "body");
+        let section = picked.section.ok_or("no editable section")?;
+        assert_eq!(section.index, 1);
+        assert_eq!(section.source_row, Some(1));
+        assert_eq!(section.equation, [1.0, 0.0, 0.0, 0.2]);
+        assert_eq!(section.source.ok_or("missing viewport source")?.file, file);
+        assert!((section.origin[0] - point.x).abs() < 0.01);
+        assert!(section.axis.screen_delta[0] > 30.0);
+        assert!(
+            pick(&root, &layout, point, true)
+                .ok_or("no source object")?
+                .section
+                .is_none()
+        );
+
+        let front = pick(&root, &layout, Point { x: 203.0, y: 100.0 }, false)
+            .and_then(|selected| selected.section)
+            .ok_or("no front cap")?;
+        assert_eq!(front.index, 0);
+        assert_eq!(front.source_row, None);
+        Ok(())
     }
 
     #[test]

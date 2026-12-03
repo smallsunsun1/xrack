@@ -3174,6 +3174,26 @@ fn direct_model3d_completes_variants_camera_nodes_and_light_nodes() {
 }
 
 #[test]
+fn declared_section_plane_completes_scene_placement_and_properties() {
+    let items = complete_at("component Rig inherits SceneView3D { Node3D { SectionPl| } }");
+    assert!(items.iter().any(|item| item["label"] == "SectionPlane3D"));
+    let items = complete_at("component Rig inherits SceneView3D { SectionPlane3D { | } }");
+    for (name, ty) in [
+        ("normal", "vector3d"),
+        ("cap-color", "color"),
+        ("position", "point3d"),
+        ("layers", "int"),
+    ] {
+        assert!(
+            items
+                .iter()
+                .any(|item| item["label"] == name && item["detail"] == ty),
+            "{name}: {items:?}"
+        );
+    }
+}
+
+#[test]
 fn declared_fog_volume_completes_component_and_volume_settings() {
     let items = complete_at("component Rig inherits SceneView3D { FogVol| }");
     assert!(
@@ -13811,10 +13831,17 @@ fn capture_record_completes_render_target_fields() {
 
 #[test]
 fn reflection_probe_completes_debug_and_capture_background_fields() {
+    let declared =
+        complete_at("component Rig inherits SceneView3D { ReflectionProbe3D { capture-sec| } }");
+    assert!(
+        declared
+            .iter()
+            .any(|item| item["label"] == "capture-sections" && item["detail"] == "bool")
+    );
     let text = r#"
         struct Probe {
             position: point3d, box-size: vector3d, debug-view: bool,
-            clear-color: color, capture-skybox: bool, capture-size: int, texture: string,
+            clear-color: color, capture-skybox: bool, capture-sections: bool, capture-size: int, texture: string,
         }
         component App inherits Window {
             SceneView3D { reflection-probes: [Probe { PREFIX| }]; }
@@ -13825,6 +13852,7 @@ fn reflection_probe_completes_debug_and_capture_background_fields() {
         ("tex", "texture", "string"),
         ("clear-c", "clear-color", "color"),
         ("capture-sky", "capture-skybox", "bool"),
+        ("capture-sec", "capture-sections", "bool"),
         ("capture-si", "capture-size", "int"),
     ] {
         let items = complete_at(&text.replace("PREFIX", prefix));
@@ -14124,6 +14152,88 @@ fn scene_bounds_completes_fields_loader_output_and_camera_fit() {
                 .is_some_and(|text| text.contains("bounds3d"))
         }),
         "{diagnostics:?}"
+    );
+}
+
+#[test]
+fn scene_section_source_resolves_literal_rows_and_checks_the_live_plane() {
+    let text = r#"
+struct Plane { point: point3d, normal: vector3d }
+export component App inherits Window {
+    in-out property <[Plane]> cuts: [
+        Plane { point: Point3D.new(0, 0, 0), normal: Vector3D.new(0, 0, 0) },
+        Plane { point: Point3D.new(- 0.2, 3, 0), normal: Vector3D.new(5, 0, 0) },
+    ];
+    view := SceneView3D {
+        section-point: Point3D.new(0, 0, 0.4);
+        section-normal: Vector3D.new(0, 0, -1);
+        section-planes <- root.cuts;
+    }
+}
+"#;
+    let side = [1.0, 0.0, 0.0, f64::from(0.2_f32)];
+    let result =
+        completion::scene_section_source(text, Some("App"), Some("view"), None, Some(1), side)
+            .expect("authored side row");
+    assert_eq!(result["normal"], json!([1.0, 0.0, 0.0]));
+    assert_eq!(result["offset"], -0.2);
+    assert_eq!(result["fields"][0]["literal"], "- 0.2");
+    assert_eq!(result["fields"][1]["value"], 3.0);
+
+    let front = [0.0, 0.0, -1.0, f64::from(0.4_f32)];
+    let legacy =
+        completion::scene_section_source(text, Some("App"), Some("view"), None, None, front)
+            .expect("authored legacy plane");
+    assert_eq!(legacy["offset"], -0.4);
+    assert_eq!(legacy["fields"][2]["literal"], "0.4");
+
+    let location =
+        analysis::Source::new(text).coordinates(text.find("view :=").expect("viewport id"));
+    let foreign = completion::scene_section_source(
+        text,
+        Some("UnrelatedRoot"),
+        Some("view"),
+        Some((location.0 + 1, location.1 + 1)),
+        Some(1),
+        side,
+    )
+    .expect("source location selects the definition");
+    assert_eq!(foreign, result);
+
+    let changed = text.replace("- 0.2, 3, 0", "0.5, 3, 0");
+    let stale =
+        completion::scene_section_source(&changed, Some("App"), Some("view"), None, Some(1), side)
+            .expect("stale live value can still navigate");
+    assert_eq!(stale["fields"], json!([]));
+    assert!(stale.get("offset").is_none());
+
+    let computed = text.replace("- 0.2, 3, 0", "root.offset, 3, 0");
+    let read_only =
+        completion::scene_section_source(&computed, Some("App"), Some("view"), None, Some(1), side)
+            .expect("computed point can still navigate");
+    assert_eq!(read_only["fields"], json!([]));
+    assert!(
+        completion::scene_section_source(text, Some("App"), Some("view"), None, Some(0), side,)
+            .expect("zero normal declaration")
+            .get("offset")
+            .is_none()
+    );
+
+    let inline = text.replace(
+        "section-planes <- root.cuts;",
+        "section-planes: [Plane { point: Point3D.new(-0.2, 3, 0), normal: Vector3D.new(1, 0, 0) }];",
+    );
+    let inline_row =
+        completion::scene_section_source(&inline, Some("App"), Some("view"), None, Some(0), side)
+            .expect("inline plane");
+    assert_eq!(inline_row["fields"][0]["value"], -0.2);
+    let mixed = inline.replace(
+        "section-planes: [Plane",
+        "section-planes: [root.computed-plane, Plane",
+    );
+    assert!(
+        completion::scene_section_source(&mixed, Some("App"), Some("view"), None, Some(0), side,)
+            .is_none()
     );
 }
 

@@ -643,7 +643,51 @@ impl LodProjection {
     }
 }
 
+/// Resolved half-spaces shared by all faces of an in-flight reflection capture.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SceneSectionSnapshot {
+    planes: super::SectionPlanes,
+    cap: Option<crate::Color>,
+}
+
 impl SceneCamera {
+    #[doc(hidden)]
+    pub fn reflection_sections(
+        node: &Node,
+        position: [f32; 3],
+        layers: u64,
+    ) -> SceneSectionSnapshot {
+        let model = match node.properties.get("model") {
+            Some(Value::SceneObjects(model)) => Some(model.as_ref()),
+            _ => None,
+        };
+        if !node.properties.contains_key("section-normal")
+            && !node.properties.contains_key("section-planes")
+            && !model.is_some_and(SceneModel::has_spatial_sections)
+        {
+            return SceneSectionSnapshot::default();
+        }
+        let Some(camera) = Self::reflection_face(position, 0, layers) else {
+            return SceneSectionSnapshot::default();
+        };
+        let camera = camera.with_view_section(node, model);
+        if camera.sections.is_empty() {
+            return SceneSectionSnapshot::default();
+        }
+        SceneSectionSnapshot {
+            planes: camera.sections,
+            cap: camera.section_cap_color,
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn with_section_snapshot(mut self, sections: SceneSectionSnapshot) -> Self {
+        self.sections = sections.planes;
+        self.section_cap_color = sections.cap;
+        self
+    }
+
     #[doc(hidden)]
     pub fn for_view(node: &Node, viewport: [f64; 2]) -> Option<Self> {
         Self::resolve_view(node, viewport).map(|(camera, _)| camera)
@@ -651,10 +695,12 @@ impl SceneCamera {
 
     fn resolve_view(node: &Node, viewport: [f64; 2]) -> Option<(Self, Option<SelectedCamera<'_>>)> {
         let camera_id = node.text("camera").unwrap_or_default();
+        let model = match node.properties.get("model") {
+            Some(Value::SceneObjects(model)) => Some(model.as_ref()),
+            _ => None,
+        };
         let (camera, selection) = if !camera_id.is_empty() || node.boolean("auto-camera", false) {
-            let Some(Value::SceneObjects(model)) = node.properties.get("model") else {
-                return None;
-            };
+            let model = model?;
             let selected = if camera_id.is_empty() {
                 model.automatic_camera()
             } else {
@@ -690,7 +736,7 @@ impl SceneCamera {
         Some((
             camera
                 .with_layer_mask(node.int("layer-mask"))
-                .with_view_section(node),
+                .with_view_section(node, model),
             selection,
         ))
     }
@@ -869,7 +915,7 @@ impl SceneCamera {
         self
     }
 
-    pub(super) fn with_view_section(mut self, node: &Node) -> Self {
+    pub(super) fn with_view_section(mut self, node: &Node, model: Option<&SceneModel>) -> Self {
         self.sections = super::SectionPlanes::default();
         if let Some(Value::Vector3D(normal)) = node.properties.get("section-normal") {
             let point = match node.properties.get("section-point") {
@@ -880,8 +926,16 @@ impl SceneCamera {
         }
         if let Some(Value::SceneSectionPlanes(planes)) = node.properties.get("section-planes") {
             for (index, &row) in planes.active().iter().enumerate() {
-                self.sections.push_with_color(row, planes.cap_color(index));
+                self.sections
+                    .push_with_source(row, planes.cap_color(index), planes.source(index));
             }
+        }
+        if let Some(model) = model.filter(|model| model.has_spatial_sections())
+            && self.sections.active().len() < super::MAX_SECTION_PLANES
+        {
+            let selection = model.has_subtree_lods().then(|| model.base_geometry(&self));
+            self.sections
+                .extend_spatial(model, self.layers, selection.as_deref());
         }
         self.section_cap_color = node
             .color("section-cap-color")
@@ -2323,26 +2377,90 @@ pub fn inspect_scene_transform(
     translation_gizmo(&inspect_view_query(node, viewport), i64::from(row))
 }
 
-fn translation_gizmo(query: &SceneViewQuery, row: i64) -> Option<SceneTranslationGizmo> {
+/// A section plane and its normal handle, anchored at the visible hit.
+#[doc(hidden)]
+pub struct SceneSectionGizmo {
+    pub source_row: Option<u8>,
+    pub node_row: Option<u32>,
+    pub equation: [f32; 4],
+    pub origin: Point2D,
+    pub axis: SceneTranslationAxis,
+}
+
+#[doc(hidden)]
+pub fn inspect_scene_section(
+    node: &Node,
+    viewport: [f64; 2],
+    hit: &Hit3D,
+) -> Option<SceneSectionGizmo> {
+    if !hit.valid {
+        return None;
+    }
+    let index = usize::try_from(hit.section_plane_index).ok()?;
+    let query = inspect_view_query(node, viewport);
     let input = query.input.as_ref()?;
     let camera = &input.camera;
+    let &equation = camera.sections().active().get(index)?;
+    let [a, b, c, d] = equation.map(f64::from);
+    let normal = Vector3::new(a, b, c);
+    let hit = Vector3::new(hit.position.x, hit.position.y, hit.position.z);
+    // The generated cap is biased slightly inward. Place the handle on the
+    // actual section plane and use its normal in world units.
+    let anchor = hit - normal * ((normal.dot(&hit) + d) / normal.norm_squared());
+    let point = Point3D::new(anchor.x, anchor.y, anchor.z);
+    let (projected, project_axis) = edit_projection(camera, point)?;
+    if !input.contains(projected.point) {
+        return None;
+    }
+    Some(SceneSectionGizmo {
+        source_row: match camera.sections().source(index) {
+            super::section::SectionSource::Record(row) => Some(row),
+            _ => None,
+        },
+        node_row: match camera.sections().source(index) {
+            super::section::SectionSource::Node(row) => Some(row),
+            _ => None,
+        },
+        equation,
+        origin: projected.point,
+        axis: project_axis(normal.normalize().cast()),
+    })
+}
+
+fn translation_gizmo(query: &SceneViewQuery, row: i64) -> Option<SceneTranslationGizmo> {
+    let input = query.input.as_ref()?;
     let (origin, basis, local) = query.model.as_ref()?.translation_frame(row)?;
-    let point = Point3D::new(
-        f64::from(origin.x),
-        f64::from(origin.y),
-        f64::from(origin.z),
-    );
-    let projected = camera.project(point);
+    let [x, y, z] = <[f32; 3]>::from(origin).map(f64::from);
+    let (projected, project_axis) = edit_projection(&input.camera, Point3D::new(x, y, z))?;
     if !projected.inside || !input.contains(projected.point) {
         return None;
     }
-    let [x, y, _, w] = camera.clip_position(origin.into()).map(f64::from);
+    Some(SceneTranslationGizmo {
+        origin: projected.point,
+        axes: std::array::from_fn(|axis| project_axis(basis.column(axis).into_owned())),
+        scale_axes: std::array::from_fn(|axis| project_axis(local.column(axis).into_owned())),
+        local_limit: f64::from(super::hierarchy::MAX_AUTHORED_POSITION),
+    })
+}
+
+fn edit_projection(
+    camera: &SceneCamera,
+    point: Point3D,
+) -> Option<(
+    ProjectedPoint3D,
+    impl Fn(Vector3<f32>) -> SceneTranslationAxis + use<>,
+)> {
+    let projected = camera.project(point);
+    if !projected.valid {
+        return None;
+    }
+    let [x, y, _, w] = camera.clip_position(point.narrow()?).map(f64::from);
     if w <= 0.0 {
         return None;
     }
     let [_, _, width, height] = camera.content_rect();
     let [clip_x, clip_y, _, clip_w] = camera.clip_rows().map(|row| row.map(f64::from));
-    let project_axis = |delta: Vector3<f32>| {
+    let project_axis = move |delta: Vector3<f32>| {
         let delta = delta.cast::<f64>();
         let derivative = |[a, b, c, _]: [f64; 4]| a * delta.x + b * delta.y + c * delta.z;
         let perspective = derivative(clip_w) / w;
@@ -2354,12 +2472,7 @@ fn translation_gizmo(query: &SceneViewQuery, row: i64) -> Option<SceneTranslatio
             perspective,
         }
     };
-    Some(SceneTranslationGizmo {
-        origin: projected.point,
-        axes: std::array::from_fn(|axis| project_axis(basis.column(axis).into_owned())),
-        scale_axes: std::array::from_fn(|axis| project_axis(local.column(axis).into_owned())),
-        local_limit: f64::from(super::hierarchy::MAX_AUTHORED_POSITION),
-    })
+    Some((projected, project_axis))
 }
 
 fn pick_rect_rows(

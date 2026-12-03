@@ -1684,6 +1684,22 @@ SceneView3D {
 
 命中截面时，`hit3d.section-plane-index` 返回从 0 开始的有效平面编号。编号按启用顺序排列，单平面先于列表，零法向量和重复平面跳过。普通表面或无命中返回 `-1`。结果仍指向源模型及实例。VS Code 的场景检查器会显示命中的切面编号，Python 可以通过 `Hit3D.section_plane_index` 读取。 [独立颜色示例](../examples/puzzle3d/section_styles.xr)
 
+#### SectionPlane3D 跟随场景节点
+
+用 `SectionPlane3D` 声明跟随父节点的剖切面。平面经过自身的 `position`，`normal: vector3d` 指向局部空间中保留的一侧。父节点的位移、旋转和非均匀缩放都会影响世界平面。将其放到 `Loader3D` 的子场景中，可随整个装载实例移动和卸载。
+
+```xr
+Node3D {
+    position: Point3D.new(0.4, 0, 0);
+    cut := SectionPlane3D {
+        normal: Vector3D.new(1, 0, 0);
+        cap-color: #54d5fc;
+    }
+}
+```
+
+`visible: false` 或零法向量会停用平面。`layers: int` 默认关联所有相机图层。相机或具名捕获的掩码与平面有交集时，平面参与该次绘制和拾取。`cap-color` 省略时继承视口颜色。先处理视口的单平面及记录列表，再按声明顺序加入节点，最多使用六个有效平面。VS Code 预览可点击封口或场景树节点来检查声明和编辑已有的位姿字面量。 [装载式剖切示例](../examples/puzzle3d/declared_section.xr)
+
 #### 查询 glTF 节点
 
 `Scene3D.mesh-node(asset, selector)` 可以读取 glTF 节点。第一个参数可以是 `MeshLoader3D.asset`，也可以是 `@mesh-url` 返回的内嵌资产键。选择器支持唯一名称、完整路径、整数原始节点索引和 `"#2"` 这样的数字选择器。例如门叶名称是 `Door/Leaf` 时，路径可写成 `"/Workshop/Door~1Leaf/Pivot"`。路径段里的 `/` 和 `~` 分别写作 `~1` 和 `~0`，匿名节点使用 `#索引`。重名或找不到时，结果的 `valid` 为 false。
@@ -3580,6 +3596,9 @@ KTX 与 HDR 走相同的环境资源入口，可绑定到 `environment`、`skybo
 在 [探针背景示例](../examples/puzzle3d/probe_background.xr) 中开启 **Reflect card**，再把 `probe-size` 从 64 改为 512 或 2048，可观察左侧探针的尺寸变化。把 `face-budget` 设为 1 可以每帧捕获一个面，`texel-budget` 控制预滤波进度。
 
 探针记录可用 `clear-color: color` 自定义立方体的清屏色。颜色的 RGB 会转换为线性辐射值，立方体背景保持不透明。省略字段时沿用视口的 `scene-background`。`capture-skybox: bool` 默认开启，允许视口天空盒覆盖探针的清屏色。关掉它会把天空盒从探针捕获中移除，视口天空与环境光继续按各自的设置生效。文件全景直接使用自己的图像。有显式清屏色且没有天空、可反射几何或粒子时，渲染器只清理 6 个单像素面，按原有分帧规则发布结果，无需粗糙度预滤波。 [独立探针背景示例](../examples/puzzle3d/probe_background.xr)
+
+实时反射探针默认继承视口剖切，并按采集图层解析声明式 `SectionPlane3D`。被剖切模型的封口沿用该模型是否参与反射的设置。`ReflectionProbe3D.capture-sections: false` 或反射探针记录里的同名字段可独立关闭剖切。分帧采集的六个面使用同一份剖切状态。移动平面、改变封口颜色或切换捕获选项会让 `on-change` 探针重新采集。`first-frame` 探针沿用已发布的结果，可修改 `capture-revision` 刷新。 [反射剖切示例](../examples/puzzle3d/section_reflections.xr)
+
 
 `refresh-mode: "on-change"` 在捕获输入变化时刷新，且为默认模式。`"first-frame"` 保留初次捕获的内容，适合静态布景。`"every-frame"` 在视口绘制时更新。`capture-revision: int` 可显式请求刷新。改变探针位置或面尺寸也会更新捕获。仅移动观察相机时，按变化刷新的探针可以复用现有立方体贴图。`cache-rendering` 也会跟踪立方体贴图版本。Rust 可查询 `reflection_cubemap_updates`、`reflection_capture_faces` 和 `reflection_prefilter_passes`。 [实时场景反射示例](../examples/puzzle3d/live_reflections.xr)
 

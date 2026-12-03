@@ -300,7 +300,16 @@ impl Node {
         let mut nodes = Vec::new();
         let mut attachments = Vec::new();
         let owner = self.mounted_item().map(crate::MountedItem::id);
-        let has_items = collect(&mut self.children, "", owner, &imported, &mut nodes, &mut attachments);
+        let mut sections = Vec::new();
+        let has_items = collect(
+            &mut self.children,
+            "",
+            owner,
+            &imported,
+            &mut nodes,
+            &mut attachments,
+            &mut sections,
+        );
         if has_items {
             self.properties.insert("__xr-spatial-ui", Value::Bool(true));
         }
@@ -323,6 +332,7 @@ impl Node {
         SceneModel::set_spatial_lights(&mut spatial, lights);
         SceneModel::set_spatial_reflections(&mut spatial, probes);
         SceneModel::set_spatial_fog(&mut spatial, fog);
+        SceneModel::set_spatial_sections(&mut spatial, sections);
         let (mut model, spatial_offset) = match self.properties.get("model") {
             Some(Value::SceneObjects(authored)) => (
                 SceneModel::combine(authored, &spatial),
@@ -461,7 +471,8 @@ fn collect_lighting_and_fog(
                         .with_capture_background(
                             child.color("clear-color"),
                             child.boolean("capture-skybox", true),
-                        ),
+                        )
+                        .with_capture_sections(child.boolean("capture-sections", true)),
                 );
             }
         } else if child.kind == ItemKind::FogVolume3D {
@@ -513,6 +524,7 @@ fn collect(
     imported: &impl Fn(&str) -> Option<MeshAsset>,
     nodes: &mut Vec<SceneNode>,
     attachments: &mut Vec<SpatialAttachment>,
+    sections: &mut Vec<super::section::SpatialSectionPlane>,
 ) -> bool {
     let mut has_items = false;
     for (index, child) in children.iter_mut().enumerate() {
@@ -530,6 +542,22 @@ fn collect(
         let physics_id = matches!(child.kind, ItemKind::RigidBody3D | ItemKind::CharacterController3D | ItemKind::Trigger3D)
             .then(|| owner.map_or_else(|| name.clone(), |owner| scoped_id(owner, &name)));
         if let Some(node) = spatial_node(child, &name, parent, physics_id.as_deref(), imported) {
+            if child.kind == ItemKind::SectionPlane3D
+                && let Some(anchor) =
+                    super::hierarchy::SceneNodeAttachment::new(name.clone(), String::new())
+            {
+                let normal = match child.properties.get("normal") {
+                    Some(Value::Vector3D(normal)) => *normal,
+                    _ => Vector3D::default(),
+                };
+                sections.push(super::section::SpatialSectionPlane {
+                    anchor,
+                    row: nodes.len() as u32,
+                    layers: child.int("layers").unwrap_or(-1) as u64,
+                    normal,
+                    color: child.color("cap-color"),
+                });
+            }
             nodes.push(node);
             if matches!(child.kind, ItemKind::Node3D | ItemKind::Model3D)
                 && let Some(Value::SceneObjects(scene)) = child.properties.get("scene-model")
@@ -546,7 +574,15 @@ fn collect(
             if child.kind == ItemKind::Item2D {
                 has_items = true;
             } else {
-                has_items |= collect(&mut child.children, &name, owner, imported, nodes, attachments);
+                has_items |= collect(
+                    &mut child.children,
+                    &name,
+                    owner,
+                    imported,
+                    nodes,
+                    attachments,
+                    sections,
+                );
             }
         }
     }

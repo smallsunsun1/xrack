@@ -1255,6 +1255,35 @@ fn scene_component<'a>(tokens: &[Token<'a>], view: usize) -> Option<(usize, &'a 
     }
 }
 
+fn scene_source_viewport_id<'a>(tokens: &'a [Token<'a>], kind: usize) -> Option<&'a Token<'a>> {
+    let [id, separator] = tokens.get(kind.checked_sub(2)?..kind)? else {
+        return None;
+    };
+    (separator.text == ":=").then_some(id)
+}
+
+fn scene_source_view(
+    tokens: &[Token<'_>],
+    component: &str,
+    viewport: Option<&str>,
+) -> Option<usize> {
+    let mut views = tokens.windows(2).enumerate().filter_map(|(index, pair)| {
+        if pair[0].text != "SceneView3D"
+            || pair[1].text != "{"
+            || scene_component(tokens, index + 1)?.1 != component
+        {
+            return None;
+        }
+        let label = scene_source_viewport_id(tokens, index).map(|token| token.text);
+        (label == viewport).then_some(index + 1)
+    });
+    let view = views.next()?;
+    if views.next().is_some() {
+        return None;
+    }
+    Some(view)
+}
+
 pub(crate) fn scene_object_source(
     text: &str,
     component: &str,
@@ -1265,24 +1294,7 @@ pub(crate) fn scene_object_source(
         .into_iter()
         .filter(|token| token.code() || token.quoted())
         .collect();
-    let mut views = tokens.windows(2).enumerate().filter_map(|(index, pair)| {
-        if pair[0].text != "SceneView3D"
-            || pair[1].text != "{"
-            || scene_component(&tokens, index + 1)?.1 != component
-        {
-            return None;
-        }
-        let label = index
-            .checked_sub(2)
-            .and_then(|start| tokens.get(start..index))
-            .filter(|pair| pair[1].text == ":=")
-            .map(|pair| pair[0].text);
-        (label == viewport).then_some(index + 1)
-    });
-    let view = views.next()?;
-    if views.next().is_some() {
-        return None;
-    }
+    let view = scene_source_view(&tokens, component, viewport)?;
     if let Some((node, id)) = spatial_source_node(&tokens, view, object) {
         return Some(spatial_source_info(text, &tokens, view, node, id));
     }
@@ -1350,16 +1362,7 @@ pub(crate) fn scene_object_source_at(
     column: usize,
     object: &str,
 ) -> Option<Value> {
-    if line == 0 {
-        return None;
-    }
-    let mut lines = text.split_inclusive('\n');
-    let mut start = 0;
-    for _ in 1..line {
-        start += lines.next()?.len();
-    }
-    let column = lines.next()?.char_indices().nth(column.checked_sub(1)?)?.0;
-    let offset = start + column;
+    let offset = source_location_offset(text, line, column)?;
     let label = object.rsplit('/').next()?;
     let tokens: Vec<_> = editor_tokens::scan(text)
         .into_iter()
@@ -1378,6 +1381,166 @@ pub(crate) fn scene_object_source_at(
     let node = index + 3;
     delimited_expression_end(&tokens, node)?;
     Some(spatial_source_info(text, &tokens, node, node, id))
+}
+
+fn source_location_offset(text: &str, line: usize, column: usize) -> Option<usize> {
+    if line == 0 {
+        return None;
+    }
+    let mut lines = text.split_inclusive('\n');
+    let mut start = 0;
+    for _ in 1..line {
+        start += lines.next()?.len();
+    }
+    let column = lines.next()?.char_indices().nth(column.checked_sub(1)?)?.0;
+    Some(start + column)
+}
+
+/// Locate the plane that produced a cap, keeping computed sources read-only.
+pub(crate) fn scene_section_source(
+    text: &str,
+    component: Option<&str>,
+    viewport: Option<&str>,
+    location: Option<(usize, usize)>,
+    row: Option<usize>,
+    equation: [f64; 4],
+) -> Option<Value> {
+    let tokens: Vec<_> = editor_tokens::scan(text)
+        .into_iter()
+        .filter(|token| token.code() || token.quoted())
+        .collect();
+    let view = if let Some((line, column)) = location {
+        let offset = source_location_offset(text, line, column)?;
+        tokens.windows(2).enumerate().find_map(|(index, pair)| {
+            if pair[0].text != "SceneView3D" || pair[1].text != "{" {
+                return None;
+            }
+            let id = scene_source_viewport_id(&tokens, index);
+            (id.map(|id| id.text) == viewport
+                && (pair[0].range.start == offset || id.is_some_and(|id| id.range.start == offset)))
+            .then_some(index + 1)
+        })?
+    } else {
+        scene_source_view(&tokens, component?, viewport)?
+    };
+    let (owner, point_member, normal_member) = if let Some(row) = row {
+        (literal_section_row(&tokens, view, row)?, "point", "normal")
+    } else {
+        (view, "section-point", "section-normal")
+    };
+    let point_token = tokens.get(literal_field_value(&tokens, owner, point_member)?)?;
+    let source = Source::new(text);
+    let range = source.range(point_token.range.start, point_token.range.end);
+    let fields = spatial_literal_fields(
+        text,
+        &source,
+        &tokens,
+        owner,
+        point_member,
+        &["Point3D", ".", "new", "("],
+        ["x", "y", "z"],
+        &[")"],
+    );
+    let normal = spatial_literal_fields(
+        text,
+        &source,
+        &tokens,
+        owner,
+        normal_member,
+        &["Vector3D", ".", "new", "("],
+        ["x", "y", "z"],
+        &[")"],
+    );
+    let literal_values = |fields: &[Value]| {
+        let [x, y, z] = fields else { return None };
+        Some([
+            x["value"].as_f64()?,
+            y["value"].as_f64()?,
+            z["value"].as_f64()?,
+        ])
+    };
+    let Some(edit) = literal_values(&fields)
+        .zip(literal_values(&normal))
+        .and_then(|(point, normal)| {
+            let scale = normal.into_iter().map(f64::abs).fold(0.0, f64::max);
+            if scale == 0.0 {
+                return None;
+            }
+            let normal = normal.map(|value| value / scale);
+            let norm = normal
+                .into_iter()
+                .map(|value| value * value)
+                .sum::<f64>()
+                .sqrt();
+            let normal = normal.map(|value| value / norm);
+            let offset = point
+                .into_iter()
+                .zip(normal)
+                .map(|(p, n)| p * n)
+                .sum::<f64>();
+            let [a, b, c] = normal;
+            // Compare against the runtime plane to avoid editing a declaration
+            // whose underlying model row was changed by a running callback.
+            let matches = [a, b, c, -offset]
+                .into_iter()
+                .zip(equation)
+                .all(|(authored, live)| {
+                    (authored - live).abs()
+                        <= f64::from(f32::EPSILON) * 4.0 * authored.abs().max(1.0)
+                });
+            matches.then_some((normal, offset))
+        })
+    else {
+        return Some(json!({"range": range, "fields": []}));
+    };
+    let (normal, offset) = edit;
+    Some(json!({
+        "range": range,
+        "fields": fields,
+        "normal": normal,
+        "offset": offset,
+    }))
+}
+
+fn literal_section_row(tokens: &[Token<'_>], view: usize, row: usize) -> Option<usize> {
+    let mut array = literal_field_value(tokens, view, "section-planes")?;
+    if tokens.get(array)?.text == "root" {
+        let [dot, member, end] = tokens.get(array + 1..array + 4)? else {
+            return None;
+        };
+        if dot.text != "." || !name(member.text) || !matches!(end.text, ";" | "}") {
+            return None;
+        }
+        array = component_scene_field(tokens, view, member.text)?;
+    }
+    if tokens.get(array)?.text != "[" {
+        return None;
+    }
+    let end = delimited_expression_end(tokens, array)?;
+    if !matches!(tokens.get(end)?.text, ";" | "}") {
+        return None;
+    }
+    // A mixed array with conditionals or record references has no direct
+    // mapping from a live row to an authored record literal.
+    let mut at = array + 1;
+    let mut found = None;
+    let mut index = 0;
+    while at < end - 1 {
+        if !name(tokens.get(at)?.text) || tokens.get(at + 1)?.text != "{" {
+            return None;
+        }
+        if index == row {
+            found = Some(at + 1);
+        }
+        at = delimited_expression_end(tokens, at + 1)?;
+        if tokens.get(at)?.text == "," {
+            at += 1;
+        } else if at != end - 1 {
+            return None;
+        }
+        index += 1;
+    }
+    found
 }
 
 fn is_spatial_source_kind(kind: &str) -> bool {
@@ -1569,7 +1732,7 @@ fn spatial_literal_fields(
         .eq(suffix.iter().copied())
         && tokens
             .get(at + suffix.len())
-            .is_some_and(|token| matches!(token.text, ";" | "}"))
+            .is_some_and(|token| matches!(token.text, ";" | "}" | ","))
     {
         fields
     } else {

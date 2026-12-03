@@ -98,6 +98,7 @@ pub(super) struct SceneComposition {
     pub(super) has_spatial_lights: bool,
     pub(super) has_spatial_reflections: bool,
     pub(super) has_spatial_fog: bool,
+    pub(super) has_spatial_sections: bool,
     pub(super) has_spatial_live_reflections: bool,
     views: Mutex<VecDeque<ViewGeometry>>,
     physics: Mutex<Option<Arc<SceneModel>>>,
@@ -287,6 +288,21 @@ impl SceneComposition {
         for part in &self.parts {
             part.model
                 .visit_spatial_reflections(offset + part.scope_offset, visit);
+        }
+    }
+
+    pub(super) fn visit_spatial_sections(
+        &self,
+        row: u32,
+        scope: u16,
+        visit: &mut impl FnMut(&SceneModel, u32, u16, &[super::super::section::SpatialSectionPlane]),
+    ) {
+        for part in &self.parts {
+            part.model.visit_spatial_sections(
+                row + part.row_offset,
+                scope + part.scope_offset,
+                visit,
+            );
         }
     }
 
@@ -685,6 +701,7 @@ impl SceneModel {
         let has_spatial_lights = parts.iter().any(|part| part.model.has_spatial_lights());
         let has_spatial_reflections = parts.iter().any(|part| part.model.has_spatial_reflections());
         let has_spatial_live_reflections = parts.iter().any(|part| part.model.has_spatial_live_reflections());
+        let has_spatial_sections = parts.iter().any(|part| part.model.has_spatial_sections());
         let has_spatial_fog = parts.iter().any(|part| part.model.has_spatial_fog());
         let lod_group_count = parts
             .iter()
@@ -750,6 +767,7 @@ impl SceneModel {
                 has_spatial_lights,
                 has_spatial_reflections,
                 has_spatial_fog,
+                has_spatial_sections,
                 has_spatial_live_reflections,
                 views: Mutex::default(),
                 physics: Mutex::default(),
@@ -771,6 +789,7 @@ impl SceneModel {
             spatial_lights: None,
             spatial_reflections: None,
             spatial_fog: None,
+            spatial_sections: None,
             source_rows,
             row_keys: Default::default(),
             node_namespace: Default::default(),

@@ -499,22 +499,23 @@ function showSceneObject(selection, message) {
     }
     sceneTranslation.replaceChildren();
     translationHandles.length = 0;
+    const section = selection?.section;
     const availableModes = Object.entries(sceneAxisFields).filter(([, fields]) =>
         selection?.fields?.some(entry => fields.includes(entry.name)));
-    sceneModeLabel.hidden = !selection?.translation || !availableModes.length;
+    sceneModeLabel.hidden = Boolean(section) || !selection?.translation || !availableModes.length;
     for (const option of sceneMode.options) {
         option.disabled = !availableModes.some(([mode]) => mode === option.value);
     }
     if (sceneMode.selectedOptions[0]?.disabled && availableModes.length) {
         sceneMode.value = availableModes[0][0];
     }
-    const mode = sceneMode.value;
+    const mode = section ? 'move' : sceneMode.value;
     sceneTranslation.dataset.mode = mode;
     const basis = mode === 'scale'
         ? selection?.translation?.scale_axes : selection?.translation?.axes;
     for (const [index, projectedAxis] of (basis ?? []).entries()) {
-        const name = sceneAxisFields[mode][index];
-        const axisName = ['x', 'y', 'z'][index];
+        const name = section ? 'offset' : sceneAxisFields[mode][index];
+        const axisName = section ? 'z' : ['x', 'y', 'z'][index];
         const viewAxis = mode === 'rotate' && Math.hypot(...projectedAxis.screen_delta) < 1e-5
             ? { ...projectedAxis, screen_delta: [-0.71, 0.71] }
             : projectedAxis;
@@ -531,8 +532,10 @@ function showSceneObject(selection, message) {
         const handle = document.createElement('button');
         handle.type = 'button';
         handle.className = 'scene-axis scene-axis-' + axisName;
-        handle.textContent = (mode === 'rotate' ? '↻' : mode === 'scale' ? '◇' : '') + axisName.toUpperCase();
-        handle.title = mode === 'rotate' ? 'Rotate ' + name
+        handle.textContent = section ? 'N'
+            : (mode === 'rotate' ? '↻' : mode === 'scale' ? '◇' : '') + axisName.toUpperCase();
+        handle.title = section ? 'Drag section plane along its normal'
+            : mode === 'rotate' ? 'Rotate ' + name
             : mode === 'scale' ? 'Scale local ' + axisName.toUpperCase()
             : 'Drag along local ' + axisName.toUpperCase();
         handle.setAttribute('aria-label', handle.title);
@@ -1282,8 +1285,10 @@ function registerPreview(context, sceneObjectSource) {
                 return;
             }
             const version = active.sourceVersion;
-            const navigation = hit.source && path.isAbsolute(hit.source.file)
-                ? hit.source : undefined;
+            const section = hit.section;
+            const locationHint = section ? section.source : hit.source;
+            const navigation = locationHint && path.isAbsolute(locationHint.file)
+                ? locationHint : undefined;
             const foreign = navigation && canonical(navigation.file) !== canonical(document.uri.fsPath);
             const sourcePath = foreign ? canonical(navigation.file) : canonical(document.uri.fsPath);
             const target = foreign
@@ -1294,7 +1299,7 @@ function registerPreview(context, sceneObjectSource) {
             if (foreign && target && targetVersion === undefined && dependencies.has(sourcePath)) {
                 queue.refresh(0);
             }
-            const canResolveSource = (!hit.instance || !navigation) && active.window === null && version === document.version
+            const canResolveSource = (section || !hit.instance || !navigation) && active.window === null && version === document.version
                 && target && targetVersion !== undefined && target.version === targetVersion
                 && (!foreign || dependencies.has(sourcePath));
             let source;
@@ -1304,12 +1309,13 @@ function registerPreview(context, sceneObjectSource) {
                         textDocument: { uri: target.uri.toString() },
                         version: targetVersion, component: active.component, viewport: hit.viewport, object: hit.tree_id ?? hit.id,
                         ...(navigation && { sourceLocation: { line: navigation.line, column: navigation.column } }),
+                        ...(section && { section: { sourceRow: section.source_row ?? null, equation: section.equation } }),
                     });
                 } catch (error) {
                     appendLog('3D source lookup: ' + error.message + '\n');
                 }
             }
-            const resources = !hit.instance && source?.asset?.fromFile
+            const resources = !section && !hit.instance && source?.asset?.fromFile
                 ? await inspectGltfResources(path.resolve(path.dirname(target.uri.fsPath), source.asset.path))
                 : [];
             if (disposed || session !== active || message.frame !== frame) return;
@@ -1317,25 +1323,34 @@ function registerPreview(context, sceneObjectSource) {
             if ((source || navigation) && version === document.version) {
                 const current = source && !target.isClosed && target.version === targetVersion;
                 sceneSelection = { token, version, source: current ? source : undefined, navigation,
-                    target, targetVersion, readOnly: hit.instance };
+                    target, targetVersion, section: Boolean(section), readOnly: hit.instance && !section };
             }
             const location = hit.hit_position?.map(value => value.toFixed(2)).join(', ');
             const address = hit.instance && hit.instance_options;
             const title = hit.id + (hit.kind ? ' · ' + hit.kind : '')
                 + (address ? ' · Instance ' + address.index : '')
                 + (location ? ' · World (' + location + ')' : '');
+            const editable = !sceneSelection?.readOnly && sceneSelection?.source;
+            const fields = section
+                ? Number.isFinite(editable?.offset) ? [{ name: 'offset', value: editable.offset }] : []
+                : editable?.fields;
             const detail = !sceneSelection ? ' · Source unavailable'
-                : !hit.instance && !source?.fields.length ? ' · No editable transform literals' : '';
-            const anchor = message.type === 'select_scene_node'
+                : section && !fields.length ? ' · Read-only plane'
+                    : !section && !hit.instance && !fields?.length ? ' · No editable transform literals' : '';
+            const anchor = section ? section.origin : message.type === 'select_scene_node'
                 ? hit.translation?.origin : message.type === 'select_scene_instance'
                     ? hit.instance_anchor : [message.x, message.y];
-            const editable = !hit.instance && sceneSelection?.source;
-            await sceneEditMessage(title + detail, {
+            const translation = section
+                ? { origin: section.origin, axes: [section.axis], local_limit: Number.MAX_VALUE }
+                : hit.translation;
+            const selectedTitle = section ? 'Section plane ' + section.index + ' · ' + title : title;
+            await sceneEditMessage(selectedTitle + detail, {
                 token,
+                section: Boolean(section),
                 source: Boolean(sceneSelection),
-                fields: editable?.fields,
+                fields,
                 point: anchor && { x: anchor[0], y: anchor[1], frame: message.frame },
-                translation: editable ? hit.translation : undefined,
+                translation: editable && fields?.length ? translation : undefined,
                 properties: [
                     ...(hit.properties ?? []),
                     ...(editable ? resources : []),
@@ -1343,7 +1358,7 @@ function registerPreview(context, sceneObjectSource) {
                 ],
                 viewportPath: hit.viewport_path,
                 row: hit.row,
-                instances: hit.instance_options,
+                instances: section ? undefined : hit.instance_options,
                 treeKey: JSON.stringify([hit.viewport_path, hit.tree_id ?? hit.id, hit.row ?? null]),
                 asset: editable?.asset && {
                     path: source.asset.path, fromFile: source.asset.fromFile,
@@ -1419,6 +1434,22 @@ function registerPreview(context, sceneObjectSource) {
                 if (asset.fromFile && path.resolve(directory, asset.path) === path.resolve(chosen.fsPath)) return;
                 fields.push({ range: asset.range, literal: asset.literal,
                     replacement: asset.prefix + JSON.stringify(meshPath) + asset.suffix });
+            } else if (selected.section) {
+                const { source } = selected;
+                if (!Number.isFinite(source.offset) || source.fields.length !== 3) return;
+                const offset = message.values?.offset;
+                if (!Number.isFinite(offset) || !Number.isFinite(Math.fround(offset))) {
+                    throw Error('Enter a finite section offset.');
+                }
+                const delta = offset - source.offset;
+                for (const [index, { range, literal, value }] of source.fields.entries()) {
+                    const next = value + delta * source.normal[index];
+                    if (!Number.isFinite(Math.fround(next))) throw Error('Enter a finite section offset.');
+                    if (next === value) continue;
+                    const rounded = Number(next.toPrecision(15));
+                    const replacement = Math.fround(rounded) === Math.fround(next) ? rounded : next;
+                    fields.push({ range, literal, replacement: String(replacement) });
+                }
             } else {
                 for (const { name, literal, value, range } of selected.source.fields) {
                     if (!Object.hasOwn(message.values ?? {}, name)) continue;
@@ -1441,8 +1472,10 @@ function registerPreview(context, sceneObjectSource) {
             }
             sceneSelection = undefined;
             const applied = await vscode.workspace.applyEdit(edit);
-            await sceneEditMessage(applied ? 'Applied to the editor. Pick an object to keep editing.'
-                : 'VS Code could not apply the transform edit.');
+            await sceneEditMessage(applied
+                ? selected.section ? 'Applied to the editor. Pick the section cap to keep editing.'
+                    : 'Applied to the editor. Pick an object to keep editing.'
+                : 'VS Code could not apply the scene edit.');
         }
         const showFrame = (image, metadata = {}) => {
             void panel.webview.postMessage({

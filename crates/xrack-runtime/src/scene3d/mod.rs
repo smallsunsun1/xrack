@@ -43,11 +43,12 @@ pub(crate) mod visibility;
 
 pub use crate::scene3d::camera::{
     CAMERA_MATRIX_FIELDS, Point3D, ProjectedPoint3D, SceneCamera, SceneCameraSettings,
-    SceneInputView, SceneInstanceInspection, SceneTranslationAxis, SceneTranslationGizmo,
-    hit_all_camera, hit_all_objects, hit_camera, hit_instance, hit_instance_camera, hit_model,
-    hit_objects, hit_row, hit_row_camera, hit_subset, hit_subset_camera, inspect_scene_instances,
-    inspect_scene_transform, inspect_scene_view, pick_camera, pick_in_rect, pick_in_rect_camera,
-    pick_model, pick_objects, project, project_camera, unproject, unproject_camera,
+    SceneInputView, SceneInstanceInspection, SceneSectionGizmo, SceneSectionSnapshot,
+    SceneTranslationAxis, SceneTranslationGizmo, hit_all_camera, hit_all_objects, hit_camera,
+    hit_instance, hit_instance_camera, hit_model, hit_objects, hit_row, hit_row_camera, hit_subset,
+    hit_subset_camera, inspect_scene_instances, inspect_scene_section, inspect_scene_transform,
+    inspect_scene_view, pick_camera, pick_in_rect, pick_in_rect_camera, pick_model, pick_objects,
+    project, project_camera, unproject, unproject_camera,
 };
 pub use crate::scene3d::cast::{
     WalkOptions, WalkResult3D, capsule_cast, capsule_overlap, capsule_slide,

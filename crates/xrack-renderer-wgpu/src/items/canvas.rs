@@ -38,6 +38,49 @@ pub(crate) struct CanvasShadowReach {
     blur: f32,
 }
 
+impl CanvasShadowReach {
+    fn for_node(node: &Node, draw_transform: xrack_painter::Transform2D) -> Option<Self> {
+        let device = Transform2D::from_coefficients(draw_transform.0.map(f64::from));
+        let [x, y] =
+            ["__canvas-shadow-x", "__canvas-shadow-y"].map(|name| canvas_shadow_length(node, name));
+        let offset = device.map_vector(xrack_runtime::Vector2D::new(Length(x), Length(y)));
+        let offset = [offset.x.0 as f32, offset.y.0 as f32];
+        let authored = match node.properties.get("__canvas-shadow-transform") {
+            Some(Value::Transform2D(transform)) => *transform,
+            _ => Transform2D::IDENTITY,
+        };
+        let [a, b, c, d, _, _] = authored.coefficients();
+        let unit = a.abs().max(b.abs()).max(c.abs()).max(d.abs());
+        let blur = canvas_shadow_length(node, "__canvas-shadow-blur");
+        let blur = if blur > 0.0 && unit.is_finite() && unit > 0.0 {
+            let axis_length = |x, y| {
+                let axis = device.map_vector(xrack_runtime::Vector2D::new(
+                    Length(x / unit),
+                    Length(y / unit),
+                ));
+                axis.x.0.hypot(axis.y.0)
+            };
+            let scale = axis_length(a, b).max(axis_length(c, d));
+            // Multiply the smallest and largest factors first so a tiny
+            // authored radius can compensate for a large transform.
+            let mut factors = [blur, unit, scale];
+            factors.sort_by(f64::total_cmp);
+            (factors[0] * factors[2] * factors[1]).min(1024.0) as f32
+        } else {
+            0.0
+        };
+        (offset.iter().all(|value| value.is_finite()) && (blur > 0.0 || offset != [0.0, 0.0]))
+            .then_some(Self { offset, blur })
+    }
+}
+
+fn canvas_shadow_length(node: &Node, name: &str) -> f64 {
+    match node.properties.get(name) {
+        Some(Value::Length(Length(value))) if value.is_finite() => *value,
+        _ => 0.0,
+    }
+}
+
 enum DeviceCanvasBrush<'a> {
     Pattern {
         paint: DevicePattern,
@@ -2144,9 +2187,11 @@ impl Renderer {
     ) -> Result<(), String> {
         let blend = node.int("__canvas-blend").unwrap_or_default();
         let shadow = node.color("__canvas-shadow-color");
-        let sharp_source_over = blend <= 1
-            && shadow.is_some()
-            && node.length("__canvas-shadow-blur").unwrap_or_default() == 0.0;
+        let shadow_reach =
+            shadow.and_then(|_| CanvasShadowReach::for_node(node, self.canvas.transform()));
+        let shadow = shadow_reach.and(shadow);
+        let sharp_shadow = shadow_reach.is_some_and(|reach| reach.blur == 0.0);
+        let sharp_source_over = blend <= 1 && sharp_shadow;
         if ((2..23).contains(&blend)
             || node.properties.contains_key("__canvas-paint-alpha") && blend <= 1)
             && let Some([fill, stroke]) = split_canvas_paints(node)
@@ -2319,8 +2364,11 @@ impl Renderer {
             if node.properties.contains_key("__canvas-fill-paint")
                 || node.properties.contains_key("__canvas-stroke-paint")
                 || node.properties.contains_key("__canvas-path-paint-space")
-                || node.properties.contains_key("__canvas-projected-dash")
+                || node.properties.contains_key("__canvas-projected-fill")
                 || node.properties.contains_key("__canvas-projected-stroke")
+                || node
+                    .properties
+                    .contains_key("__canvas-path-projected-paint")
             {
                 return renderer.paint_canvas_path(node, bounds, content);
             }
@@ -2379,21 +2427,19 @@ impl Renderer {
                 }
             }
             if blend == 10 {
-                let sharp_shadow_alpha = if shadow.is_some()
-                    && node.length("__canvas-shadow-blur").unwrap_or_default() == 0.0
-                {
+                let sharp_shadow_alpha = if sharp_shadow {
                     canvas_solid_alpha(node)
                 } else {
                     None
                 };
                 if shadow.is_none() || sharp_shadow_alpha.is_some() {
-                    if let Some((shadow, alpha)) = shadow.zip(sharp_shadow_alpha) {
-                        let [x, y] = ["__canvas-shadow-x", "__canvas-shadow-y"]
-                            .map(|name| node.length(name).unwrap_or_default());
-                        if (x != 0.0 || y != 0.0) && alpha > 0.0 && opacity > 0.0 {
+                    if let Some(((shadow, reach), alpha)) =
+                        shadow.zip(shadow_reach).zip(sharp_shadow_alpha)
+                    {
+                        if alpha > 0.0 && opacity > 0.0 {
                             let shadow_node = canvas_geometry_paint(node, shadow);
                             renderer.canvas.save();
-                            renderer.canvas.translate(x, y);
+                            renderer.offset_canvas_shadow(reach.offset);
                             let coverage = canvas_coverage(&shadow_node);
                             let result = renderer.paint_canvas_copy(
                                 opacity * alpha,
@@ -2458,26 +2504,27 @@ impl Renderer {
             let isolated = advanced_blend.is_some() || node.boolean("__canvas-layer", false);
             let mut draw_source = |renderer: &mut Self| {
                 let previous_shadow = renderer.canvas_shadow;
-                if let Some(shadow) = shadow {
-                    let blur = node.length("__canvas-shadow-blur").unwrap_or_default();
-                    let offset = ["__canvas-shadow-x", "__canvas-shadow-y"]
-                        .map(|name| node.length(name).unwrap_or_default());
-                    let painted = if blur > 0.0 && blend <= 1 {
-                        renderer.paint_canvas_box_shadow(node, layout, blur, shadow)?
-                    } else {
-                        local_blend
-                            && blur == 0.0
+                if let Some((shadow, active)) = shadow.zip(shadow_reach) {
+                    let painted = if active.blur > 0.0 && blend <= 1 {
+                        let authored_blur =
+                            canvas_shadow_length(node, "__canvas-shadow-blur") as f32;
+                        authored_blur > 0.0
+                            && authored_blur.is_finite()
+                            && renderer.paint_canvas_box_shadow(
+                                node,
+                                layout,
+                                authored_blur,
+                                shadow,
+                            )?
+                    } else if local_blend && active.blur == 0.0 {
+                        let offset = ["__canvas-shadow-x", "__canvas-shadow-y"]
+                            .map(|name| canvas_shadow_length(node, name) as f32);
+                        offset.iter().all(|value| value.is_finite())
                             && renderer.paint_sharp_rectangle_shadow(node, layout, offset, shadow)
+                    } else {
+                        false
                     };
                     if !painted {
-                        // the painter takes device-space offsets. The Canvas command
-                        // has already mapped the offset through its own transform.
-                        let [a, b, c, d, _, _] = renderer.canvas.transform().0;
-                        let [x, y] = offset;
-                        let active = CanvasShadowReach {
-                            offset: [a * x + c * y, b * x + d * y],
-                            blur: blur * a.hypot(b).max(c.hypot(d)),
-                        };
                         renderer.canvas.set_shadow_color(color(shadow));
                         renderer.canvas.set_shadow_blur(active.blur);
                         renderer
@@ -2677,34 +2724,25 @@ impl Renderer {
         blend: Option<BlendMode>,
         clip: Option<composite::CommandClip<'_>>,
     ) -> Result<(), String> {
-        let [x, y] = ["__canvas-shadow-x", "__canvas-shadow-y"]
-            .map(|name| node.length(name).unwrap_or_default());
-        let blur = node.length("__canvas-shadow-blur").unwrap_or_default();
-        if (blur == 0.0 && x == 0.0 && y == 0.0) || opacity == 0.0 {
+        let Some(reach) = CanvasShadowReach::for_node(node, self.canvas.transform()) else {
+            return Ok(());
+        };
+        if opacity == 0.0 {
             return Ok(());
         }
-        let [a, b, c, d, _, _] = self.canvas.transform().0;
-        let sigma = (blur * 0.5 * a.hypot(b).max(c.hypot(d))).min(512.0);
+        let sigma = reach.blur * 0.5;
         let device_shift = (sigma > 0.0).then(|| {
-            let offset = [a * x + c * y, b * x + d * y];
-            let pixels = offset.map(f32::floor);
-            let remainder = [offset[0] - pixels[0], offset[1] - pixels[1]];
+            let pixels = reach.offset.map(f32::floor);
+            let remainder = [reach.offset[0] - pixels[0], reach.offset[1] - pixels[1]];
             (pixels, remainder)
         });
         let mut draw_at_offset = |renderer: &mut Renderer, source: &Node, alpha| {
             renderer.canvas.save();
             let mut draw = |renderer: &mut Renderer| {
-                if let Some((pixels, _)) = device_shift {
-                    // Whole pixels can move the caster before blurring.
-                    // Resample for the subpixel offset after blurring.
-                    let mut transform = renderer.canvas.transform();
-                    transform.0[4] += pixels[0];
-                    transform.0[5] += pixels[1];
-                    renderer.canvas.reset_transform();
-                    renderer.canvas.set_transform(&transform);
-                } else {
-                    renderer.canvas.translate(x, y);
-                }
+                // Shift the caster by whole pixels before blurring. The
+                // filter below handles the fractional part of the offset.
+                let offset = device_shift.map_or(reach.offset, |(pixels, _)| pixels);
+                renderer.offset_canvas_shadow(offset);
                 renderer.canvas.set_global_alpha(alpha);
                 renderer.paint_canvas_shadow_caster(source, layout, path, frame, in_layout)
             };
@@ -2716,7 +2754,7 @@ impl Renderer {
             renderer.canvas.restore();
             result
         };
-        if blur == 0.0
+        if reach.blur == 0.0
             && blend.is_none()
             && let Some(alpha) = canvas_solid_alpha(node)
         {
@@ -2759,23 +2797,21 @@ impl Renderer {
         if blend.is_some() && sigma == 0.0 {
             return draw(self);
         }
-        let Some(mut ink) = composite::ink_bounds(node, layout) else {
+        let Some(ink) = composite::ink_bounds(node, layout) else {
             return draw(self);
         };
-        ink.x += x;
-        ink.y += y;
+        let mut ink = crate::canvas_transform(&self.canvas).map_rect(ink);
+        ink.x += reach.offset[0];
+        ink.y += reach.offset[1];
         // Bound filtered stores by the displaced ink and enough margin for
         // the blur pyramid, even on a large Canvas with no authored clip.
         let reach = if sigma > 0.0 { 4.0 * sigma + 4.0 } else { 2.0 };
-        let target = crate::canvas_transform(&self.canvas)
-            .map_rect(ink)
-            .inset(-reach)
-            .intersect(Rect::new(
-                0.0,
-                0.0,
-                self.canvas.width() as f32,
-                self.canvas.height() as f32,
-            ));
+        let target = ink.inset(-reach).intersect(Rect::new(
+            0.0,
+            0.0,
+            self.canvas.width() as f32,
+            self.canvas.height() as f32,
+        ));
         // A crop or retained tile can miss the entire shadow. An empty
         // filter store in that case does not require an allocation.
         if target.width <= 0.0 || target.height <= 0.0 {
@@ -2783,6 +2819,14 @@ impl Renderer {
         }
         let bounds = crate::image::canvas_source_bounds(&self.canvas, target);
         self.paint_group(bounds, 1.0, draw)
+    }
+
+    fn offset_canvas_shadow(&mut self, [x, y]: [f32; 2]) {
+        let mut transform = self.canvas.transform();
+        transform.0[4] += x;
+        transform.0[5] += y;
+        self.canvas.reset_transform();
+        self.canvas.set_transform(&transform);
     }
 
     fn paint_canvas_shadow_caster(
@@ -3363,7 +3407,7 @@ impl Renderer {
         let Some(geometry) = super::vector::Geometry::for_node(node) else {
             return Ok(());
         };
-        let project = |dash: &xrack_runtime::ProjectedCanvasDash| {
+        let project = |outline: &xrack_runtime::ProjectedCanvasDash| {
             let view =
                 crate::image::canvas_source_bounds(&self.canvas, self.canvas_source_target());
             if view.width <= 0.0 || view.height <= 0.0 {
@@ -3371,17 +3415,17 @@ impl Renderer {
             }
             let x = f64::from(view.x) - f64::from(bounds.x);
             let y = f64::from(view.y) - f64::from(bounds.y);
-            dash.outline([x, y, x + f64::from(view.width), y + f64::from(view.height)])
+            outline.outline([x, y, x + f64::from(view.width), y + f64::from(view.height)])
         };
-        let projected = if let Some(Value::ProjectedCanvasDash(dash)) =
-            node.properties.get("__canvas-projected-dash")
+        let projected = if let Some(Value::ProjectedCanvasDash(outline)) =
+            node.properties.get("__canvas-projected-fill")
         {
-            Some(project(dash)?)
+            Some(project(outline)?)
         } else {
             None
         };
         let stroke_outline = match node.properties.get("__canvas-projected-stroke") {
-            Some(Value::ProjectedCanvasDash(dash)) => Some(Cow::Owned(project(dash)?)),
+            Some(Value::ProjectedCanvasDash(outline)) => Some(Cow::Owned(project(outline)?)),
             _ => node.text("__canvas-projected-stroke").map(Cow::Borrowed),
         };
         let override_geometry = projected
@@ -3413,7 +3457,7 @@ impl Renderer {
                 self.canvas_brush(node, bounds, content, spec)?
             } else {
                 self.canvas_path_brush(node, channel, bounds)
-                    .map(|paint| (CanvasBrush::Local(paint), content))
+                    .map(|paint| (paint, content))
             };
             let Some((brush, clip)) = paint else {
                 continue;
@@ -3453,7 +3497,7 @@ impl Renderer {
             })?;
         }
         if let Some(commands) = node.text("__canvas-rect-border-path")
-            && let Some(mut paint) = self.canvas_path_brush(node, "__canvas-rect-border", bounds)
+            && let Some(brush) = self.canvas_path_brush(node, "__canvas-rect-border", bounds)
         {
             // The original rectangle paints the border as an inset ring,
             // with the same brush bounds as its background.
@@ -3464,9 +3508,16 @@ impl Renderer {
             if let Some(geometry) = super::vector::Geometry::for_node(&border) {
                 let ink = self.resolve_canvas_path(&geometry, bounds)?;
                 if let Some(path) = ink.fill() {
-                    paint.set_fill_rule(FillRule::EvenOdd);
-                    paint.set_anti_alias(!node.boolean("__canvas-no-antialias", false));
                     self.paint_group(content, 1.0, |renderer| {
+                        let mut paint = match brush {
+                            CanvasBrush::Local(paint) => paint,
+                            CanvasBrush::Device(brush) => {
+                                return renderer
+                                    .paint_device_canvas_path(node, path, &brush, None, true);
+                            }
+                        };
+                        paint.set_fill_rule(FillRule::EvenOdd);
+                        paint.set_anti_alias(!node.boolean("__canvas-no-antialias", false));
                         renderer.canvas.fill_path(path, &paint);
                         Ok(())
                     })?;
@@ -3575,11 +3626,85 @@ impl Renderer {
         Ok(())
     }
 
-    fn canvas_path_brush(&self, node: &Node, channel: &str, bounds: Rect) -> Option<Paint> {
+    fn canvas_path_brush<'p>(
+        &self,
+        node: &'p Node,
+        channel: &str,
+        bounds: Rect,
+    ) -> Option<CanvasBrush<'p>> {
         match node.properties.get(channel)? {
-            Value::Color(value) => Some(Paint::color(color(*value))),
-            Value::Brush(brush) => Some(self.canvas_box_brush(node, brush, bounds)),
+            Value::Color(value) => Some(CanvasBrush::Local(Paint::color(color(*value)))),
+            Value::Brush(brush) => self.canvas_relative_brush(node, brush, bounds, false),
             _ => None,
+        }
+    }
+
+    fn canvas_relative_brush<'p>(
+        &self,
+        node: &Node,
+        brush: &'p Brush,
+        bounds: Rect,
+        premultiplied: bool,
+    ) -> Option<CanvasBrush<'p>> {
+        let projected = canvas_projected_paint_transform(node);
+        let Some(transform) = projected.filter(|_| !matches!(brush, Brush::Solid(_))) else {
+            return Some(CanvasBrush::Local(
+                self.canvas_box_brush(node, brush, bounds)
+                    .with_premultiplied_interpolation(premultiplied),
+            ));
+        };
+
+        // The shape has moved into canvas space. Its brush is still
+        // evaluated in the original rectangle before that projection.
+        let width = node
+            .number("__canvas-projected-box-width")
+            .unwrap_or(f64::from(bounds.width));
+        let height = node
+            .number("__canvas-projected-box-height")
+            .unwrap_or(f64::from(bounds.height));
+        let center = [width * 0.5, height * 0.5];
+        match brush {
+            Brush::Linear {
+                angle_degrees,
+                stops,
+            } => {
+                let [up, dx, _, _, _, _] = Transform2D::rotation(if angle_degrees.is_finite() {
+                    *angle_degrees
+                } else {
+                    0.0
+                })
+                .coefficients();
+                let dy = -up;
+                let half = dx.abs() * center[0] + dy.abs() * center[1];
+                let start = [
+                    (-dx).mul_add(half, center[0]),
+                    (-dy).mul_add(half, center[1]),
+                ];
+                let end = [dx.mul_add(half, center[0]), dy.mul_add(half, center[1])];
+                self.canvas_projected_linear_brush(
+                    transform,
+                    bounds,
+                    [start, end],
+                    crate::gradient_stops(stops),
+                    premultiplied,
+                )
+            }
+            Brush::Radial { stops } => {
+                let coordinates = DevicePaintCoordinates::new(
+                    transform,
+                    self.canvas.transform().0.map(f64::from),
+                    bounds,
+                    center,
+                )?;
+                let gradient = ProjectedGradient::centered_radial(
+                    coordinates,
+                    center[0].hypot(center[1]),
+                    crate::gradient_stops(stops),
+                    premultiplied,
+                );
+                Some(CanvasBrush::Device(DeviceCanvasBrush::Gradient(gradient)))
+            }
+            Brush::Solid(tint) => Some(CanvasBrush::Local(Paint::color(color(*tint)))),
         }
     }
 
@@ -3677,14 +3802,48 @@ impl Renderer {
         )
     }
 
+    fn canvas_projected_linear_brush<'p>(
+        &self,
+        transform: Transform2D,
+        bounds: Rect,
+        endpoints: [[f64; 2]; 2],
+        stops: &'p [GradientStop],
+        premultiplied: bool,
+    ) -> Option<CanvasBrush<'p>> {
+        if let Some(paint) = self.canvas_projected_linear_gradient(
+            transform,
+            bounds,
+            endpoints,
+            stops,
+            premultiplied,
+        ) {
+            return Some(CanvasBrush::Local(
+                paint.with_premultiplied_interpolation(premultiplied),
+            ));
+        }
+
+        // The geometry can be visible even when the forward projection
+        // of an endpoint or the entire ramp is larger than f64.
+        let coordinates = DevicePaintCoordinates::new(
+            transform,
+            self.canvas.transform().0.map(f64::from),
+            bounds,
+            [0.0; 2],
+        )?;
+        let gradient =
+            ProjectedGradient::linear(coordinates, transform, endpoints, stops, premultiplied)?;
+        Some(CanvasBrush::Device(DeviceCanvasBrush::Gradient(gradient)))
+    }
+
     fn canvas_projected_linear_gradient(
         &self,
         transform: Transform2D,
         bounds: Rect,
-        spec: &CanvasPaintData,
+        [[x, y], [end_x, end_y]]: [[f64; 2]; 2],
         stops: &[GradientStop],
+        premultiplied: bool,
     ) -> Option<Paint> {
-        let [delta_x, delta_y] = [spec.end_x.0 - spec.x.0, spec.end_y.0 - spec.y.0];
+        let [delta_x, delta_y] = [end_x - x, end_y - y];
         let length = delta_x.hypot(delta_y);
         if !length.is_finite() || length == 0.0 {
             return None;
@@ -3703,41 +3862,78 @@ impl Renderer {
         // The gradient axis is a normal to its color bands. Transform it
         // by the inverse transpose. Row scaling keeps the determinant in
         // range when the magnifications of the two axes are very different.
-        let [nx, ny] = [(d * ux - b * uy) / sx, (a * uy - c * ux) / sy];
-        let normal_length = nx.hypot(ny);
+        let [cofactor_x, cofactor_y] = [d * ux - b * uy, a * uy - c * ux];
+        let [mut nx, mut ny] = [cofactor_x / sx, cofactor_y / sy];
+        let mut normal_length = nx.hypot(ny);
+        let mut normal_scale = 1.0;
         if !normal_length.is_finite() || normal_length == 0.0 {
-            return None;
+            // A subnormal row scale can make the inverse-transpose
+            // unrepresentable even though its direction still fits.
+            normal_scale = match (cofactor_x == 0.0, cofactor_y == 0.0) {
+                (false, false) => sx.min(sy),
+                (false, true) => sx,
+                (true, false) => sy,
+                (true, true) => return None,
+            };
+            nx = if cofactor_x == 0.0 {
+                0.0
+            } else {
+                cofactor_x * (normal_scale / sx)
+            };
+            ny = if cofactor_y == 0.0 {
+                0.0
+            } else {
+                cofactor_y * (normal_scale / sy)
+            };
+            normal_length = nx.hypot(ny);
+            if normal_length == 0.0 {
+                return None;
+            }
         }
         let dx = (nx / normal_length) * determinant.signum();
         let dy = (ny / normal_length) * determinant.signum();
-        let gain = determinant.abs() / normal_length;
+        let gain = if normal_scale == 1.0 {
+            determinant.abs() / normal_length
+        } else {
+            let ratio = normal_scale / normal_length;
+            if ratio.is_finite() {
+                determinant.abs() * ratio
+            } else {
+                (determinant.abs() * normal_scale) / normal_length
+            }
+        };
         let span = length * gain;
 
         let view = crate::image::canvas_source_bounds(&self.canvas, self.canvas_source_target());
         let [vw, vh] = [f64::from(view.width), f64::from(view.height)];
         let [cx, cy] = [f64::from(view.x) + vw * 0.5, f64::from(view.y) + vh * 0.5];
         let [bx, by] = [f64::from(bounds.x) - cx, f64::from(bounds.y) - cy];
-        let axis = Transform2D::from_coefficients([dx, 0.0, dy, 0.0, dx.mul_add(bx, dy * by), 0.0]);
-        let authored_axis = Transform2D::from_coefficients([
-            ux * gain,
-            0.0,
-            uy * gain,
-            0.0,
-            dx.mul_add(tx + bx, dy * (ty + by)),
-            0.0,
-        ]);
+        let view_shift = dx.mul_add(bx, dy * by);
+        let axis = Transform2D::from_coefficients([dx, 0.0, dy, 0.0, view_shift, 0.0]);
+        let normal = Transform2D::from_coefficients([dx, 0.0, dy, 0.0, 0.0, 0.0]);
+        let translation = normal.map_point(Point2D::new(Length(tx), Length(ty))).x.0;
+        let authored_axis =
+            Transform2D::from_coefficients([ux * gain, 0.0, uy * gain, 0.0, translation, 0.0]);
         let position = |offset: f64| {
             let point = Point2D::new(
-                Length(delta_x.mul_add(offset, spec.x.0)),
-                Length(delta_y.mul_add(offset, spec.y.0)),
+                Length(delta_x.mul_add(offset, x)),
+                Length(delta_y.mul_add(offset, y)),
             );
             let mapped = transform.map_point(point);
-            if mapped.x.0.is_finite() && mapped.y.0.is_finite() {
-                axis.map_point(mapped).x.0
+            let direct = axis.map_point(mapped).x.0;
+            let roundoff = (dx * mapped.x.0).abs().max((dy * mapped.y.0).abs()) * f64::EPSILON;
+            if direct.is_finite() && roundoff <= 1e-4 {
+                return direct;
+            }
+
+            // A distant anchor along a color band can erase part of the
+            // normal coordinate during its affine map. Project in the
+            // authored space when cancellation can affect visible pixels.
+            let authored = authored_axis.map_point(point).x.0 + view_shift;
+            if authored.is_finite() {
+                authored
             } else {
-                // An anchor can overflow along a color band while its
-                // distance along the normal remains finite.
-                authored_axis.map_point(point).x.0
+                direct
             }
         };
         let [start, end] = [position(0.0), position(1.0)];
@@ -3791,7 +3987,7 @@ impl Renderer {
             ) {
                 (Some(&(left, left_color)), Some(&(right, right_color))) => {
                     let t = (sample - left) / (right - left);
-                    interpolate_canvas_gradient(left_color, right_color, t)
+                    interpolate_canvas_gradient(left_color, right_color, t, premultiplied)
                 }
                 (Some(&(_, color)), None) => color,
                 _ => color(first.color),
@@ -3820,13 +4016,9 @@ impl Renderer {
         spec: &'p CanvasPaintData,
     ) -> Result<Option<(CanvasBrush<'p>, Rect)>, String> {
         if spec.mode == 8 {
-            return Ok(Some((
-                CanvasBrush::Local(
-                    self.canvas_box_brush(node, &spec.brush, bounds)
-                        .with_premultiplied_interpolation(true),
-                ),
-                content,
-            )));
+            return Ok(self
+                .canvas_relative_brush(node, &spec.brush, bounds, true)
+                .map(|brush| (brush, content)));
         }
         let [unit, dx, dy] = canvas_path_paint_space(node);
         let authored = AuthoredCanvasPaint::for_node(node, unit);
@@ -3845,10 +4037,7 @@ impl Renderer {
             [x + offset[0], y + offset[1]]
         };
         let anchor = [spec.x.0, spec.y.0];
-        let projected = match node.properties.get("__canvas-path-projected-paint") {
-            Some(Value::Transform2D(transform)) => Some(*transform),
-            _ => None,
-        };
+        let projected = canvas_projected_paint_transform(node);
         let projected_coordinates = |transform| {
             DevicePaintCoordinates::new(
                 transform,
@@ -4029,12 +4218,15 @@ impl Renderer {
                     .map(|stop| ((1.0 - stop.offset) as f32, color(stop.color))),
             ),
             6 if let Some(transform) = projected => {
-                let Some(paint) =
-                    self.canvas_projected_linear_gradient(transform, bounds, spec, stops)
-                else {
-                    return Ok(None);
-                };
-                paint
+                return Ok(self
+                    .canvas_projected_linear_brush(
+                        transform,
+                        bounds,
+                        [anchor, [spec.end_x.0, spec.end_y.0]],
+                        stops,
+                        true,
+                    )
+                    .map(|brush| (brush, content)));
             }
             6 if (authored.is_some() || paint_origin != [0.0; 2])
                 && origin[0].abs().max(origin[1].abs()) >= 1_000_000.0 =>
@@ -4190,16 +4382,26 @@ fn canvas_linear_paint_on_axis(
     )
 }
 
+fn canvas_projected_paint_transform(node: &Node) -> Option<Transform2D> {
+    match node.properties.get("__canvas-path-projected-paint") {
+        Some(Value::Transform2D(transform)) => Some(*transform),
+        _ => None,
+    }
+}
+
 fn interpolate_canvas_gradient(
     left: xrack_painter::Color,
     right: xrack_painter::Color,
     fraction: f64,
+    premultiplied: bool,
 ) -> xrack_painter::Color {
     let t = fraction as f32;
     let mix = |a: f32, b: f32| (b - a).mul_add(t, a);
     let a = mix(left.a, right.a);
     let channel = |l: f32, r: f32| {
-        if a > 0.0 {
+        if !premultiplied {
+            mix(l, r)
+        } else if a > 0.0 {
             mix(l * left.a, r * right.a) / a
         } else {
             0.0
@@ -4422,7 +4624,7 @@ fn canvas_geometry_paint(node: &Node, tint: xrack_runtime::Color) -> Node {
     }
     if node.kind == ItemKind::Path
         && !node.properties.contains_key("__canvas-rect-border-path")
-        && !node.properties.contains_key("__canvas-projected-dash")
+        && !node.properties.contains_key("__canvas-projected-fill")
         && !node.properties.contains_key("__canvas-projected-stroke")
     {
         // The paint data was the reason for the leaf effect. Let the solid

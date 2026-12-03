@@ -204,6 +204,210 @@ fn extruded_svg_path_keeps_fill_walls_and_async_updates_in_both_backends() -> Te
 }
 
 #[test]
+fn reflection_captures_sections_and_freezes_planes_between_sliced_faces() -> TestResult {
+    use section_reflections_ui::SectionReflectionDemo;
+    use xrack_runtime::Color;
+    const SOURCE: &str = "examples/puzzle3d/section_reflections.xr";
+    let module = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let dynamic =
+        xrack_interpreter::Program::from_module(&module.module)?.create("SectionReflectionDemo")?;
+    let mut app = SectionReflectionDemo::new();
+    let mut aot = PreviewScene::new(Box::new(
+        app.as_weak()
+            .upgrade()
+            .ok_or("missing section reflection demo")?,
+    ));
+    let mut live = PreviewScene::new(Box::new(dynamic.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut live_gpu = Renderer::with_device(device)?;
+    let mut render = || -> TestResult<([[u8; 3]; 2], u64)> {
+        let a = xrack_assets::decode_png(aot.render(&mut gpu)?)?;
+        let b = xrack_assets::decode_png(live.render(&mut live_gpu)?)?;
+        assert_eq!(a.size, [384, 224]);
+        assert_eq!(a.size, b.size);
+        assert!(
+            a.rgba == b.rgba,
+            "AOT and interpreter reflection pixels differ"
+        );
+        let faces = gpu.scene_draw_stats().reflection_capture_faces;
+        assert_eq!(faces, live_gpu.scene_draw_stats().reflection_capture_faces);
+        let center = [96usize, 288].map(|x| {
+            let i = (80 * 384 + x) * 4;
+            [a.rgba[i], a.rgba[i + 1], a.rgba[i + 2]]
+        });
+        Ok((center, faces))
+    };
+    let (initial, faces) = render()?;
+    let [removed, uncut] = initial;
+    assert_ne!(removed, uncut);
+    assert!(
+        removed[2] > removed[0] && uncut[0] > uncut[2],
+        "{initial:?}"
+    );
+    assert_eq!(faces, 12);
+    assert_eq!(render()?, (initial, faces));
+
+    app.set_cut_depth(2.0);
+    dynamic.set("cut-depth", Value::Float(2.0))?;
+    let ([cap, right], faces) = render()?;
+    assert!(cap[1] > cap[0] && cap[2] > cap[0], "{cap:?}");
+    assert_ne!(cap, removed);
+    assert_eq!(right, uncut);
+    assert_eq!(faces, 18);
+
+    app.set_record_sections(true);
+    dynamic.set("record-sections", Value::Bool(true))?;
+    assert_eq!(render()?, ([cap, cap], 18));
+
+    app.set_seal(Color(0xea7cd0ff));
+    dynamic.set("seal", Value::Color(Color(0xea7cd0ff)))?;
+    let ([recolored, matching], faces) = render()?;
+    assert_ne!(recolored, cap);
+    assert_eq!(recolored, matching);
+    assert!([24, 30].contains(&faces));
+    assert_eq!(render()?, ([recolored, recolored], faces));
+
+    app.set_plane_layers(2);
+    dynamic.set("plane-layers", Value::Int(2))?;
+    let (unsectioned, clean_faces) = render()?;
+    assert_eq!(unsectioned, [uncut, uncut]);
+    app.set_cut_depth(1.0);
+    dynamic.set("cut-depth", Value::Float(1.0))?;
+    assert_eq!(render()?, ([uncut, uncut], clean_faces));
+
+    app.set_record_sections(false);
+    dynamic.set("record-sections", Value::Bool(false))?;
+    app.set_seal(Color(0x54d5fcff));
+    dynamic.set("seal", Value::Color(Color(0x54d5fcff)))?;
+    app.set_slicing("individual-faces".into());
+    dynamic.set("slicing", Value::String("individual-faces".into()))?;
+    app.set_plane_layers(-1);
+    dynamic.set("plane-layers", Value::Int(-1))?;
+    let (waiting, started) = render()?;
+    let previous = waiting[0];
+    assert!([uncut, recolored].contains(&previous));
+    assert_eq!(waiting[1], uncut);
+    assert_eq!(started, clean_faces + 1);
+
+    // Update after face 0. The capture must publish the frozen cut before the
+    // scheduler starts another six faces with the new resolved planes.
+    app.set_cut_depth(2.0);
+    dynamic.set("cut-depth", Value::Float(2.0))?;
+    let mut saw_frozen = false;
+    for _ in 0..24 {
+        let (sample, faces) = render()?;
+        if sample == [cap, uncut] {
+            assert!(
+                saw_frozen,
+                "the capture must publish all six old faces first"
+            );
+            assert_eq!(faces, started + 11);
+            assert!(dynamic.take_error().is_none());
+            return Ok(());
+        }
+        if sample == [removed, uncut] {
+            saw_frozen = true;
+        } else {
+            assert_eq!(
+                sample,
+                [uncut, uncut],
+                "a partially clipped cube was published"
+            );
+        }
+    }
+    Err("updated reflection did not publish".into())
+}
+
+#[test]
+fn declared_section_follows_mounted_transform_and_pass_layers() -> TestResult {
+    use declared_section_ui::DeclaredSectionDemo;
+    const SOURCE: &str = "examples/puzzle3d/declared_section.xr";
+    let module = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let dynamic =
+        xrack_interpreter::Program::from_module(&module.module)?.create("DeclaredSectionDemo")?;
+    let mut app = DeclaredSectionDemo::new();
+    let mut aot = PreviewScene::new(Box::new(
+        app.as_weak()
+            .upgrade()
+            .ok_or("missing declared section demo")?,
+    ));
+    let mut live = PreviewScene::new(Box::new(dynamic.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut live_gpu = Renderer::with_device(device)?;
+    let mut cap_pixels = || -> TestResult<usize> {
+        let a = xrack_assets::decode_png(aot.render(&mut gpu)?)?;
+        let b = xrack_assets::decode_png(live.render(&mut live_gpu)?)?;
+        assert_eq!(a.size, [344, 232]);
+        assert_eq!(a.size, b.size);
+        assert!(a.rgba == b.rgba, "declarative section rendering differs");
+        Ok(a.rgba
+            .chunks_exact(4)
+            .filter(|p| p[..3] == [84, 213, 252])
+            .count())
+    };
+    let check = |name: &str, hit: xrack_runtime::Hit3D, index: i64, x: f64| -> TestResult {
+        assert!(hit.valid);
+        assert_eq!(hit.section_plane_index, index);
+        assert!((hit.position.x - x).abs() < 0.0001);
+        assert_eq!(dynamic.get(name)?, Value::Hit3D(hit));
+        Ok(())
+    };
+
+    assert!(cap_pixels()? > 100);
+    let hit = app.get_near_hit();
+    // The outward cap normal is -normalize(inverse-transpose × (1, 1, 0)).
+    assert!((hit.normal.x + 1.0 / 5.0_f64.sqrt()).abs() < 0.0001);
+    assert!((hit.normal.y + 2.0 / 5.0_f64.sqrt()).abs() < 0.0001);
+    check("near-hit", hit, 0, -0.4)?;
+
+    app.set_show_capture(true);
+    dynamic.set("show-capture", Value::Bool(true))?;
+    assert_eq!(cap_pixels()?, 0);
+    app.set_plane_layers(2);
+    dynamic.set("plane-layers", Value::Int(2))?;
+    assert!(cap_pixels()? > 100);
+
+    app.set_slide(0.35);
+    dynamic.set("slide", Value::Float(0.35))?;
+    app.set_show_capture(false);
+    dynamic.set("show-capture", Value::Bool(false))?;
+    assert_eq!(cap_pixels()?, 0);
+    check("near-hit", app.get_near_hit(), -1, -1.2)?;
+    app.set_plane_layers(1);
+    dynamic.set("plane-layers", Value::Int(1))?;
+    assert!(cap_pixels()? > 100);
+    check("near-hit", app.get_near_hit(), 0, 0.35)?;
+
+    app.set_rotated(true);
+    dynamic.set("rotated", Value::Bool(true))?;
+    assert!(cap_pixels()? > 100);
+    check("far-hit", app.get_far_hit(), 0, 0.35)?;
+
+    app.set_mounted(false);
+    dynamic.set("mounted", Value::Bool(false))?;
+    assert_eq!(cap_pixels()?, 0);
+    check("far-hit", app.get_far_hit(), -1, 1.2)?;
+    assert!(dynamic.take_error().is_none());
+    Ok(())
+}
+
+#[test]
 fn section_planes_keep_individual_colors_and_report_the_face_identity() -> TestResult {
     use section_styles_ui::SectionStylesDemo;
     const SOURCE: &str = "examples/puzzle3d/section_styles.xr";

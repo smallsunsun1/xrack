@@ -1820,6 +1820,7 @@ fn project_reflections(model: &TokenStream, fields: &[Parameter]) -> TokenStream
         .then(|| quote!(::core::option::Option::Some(probe.clear_color)))
         .unwrap_or_else(|| quote!(::core::option::Option::None));
     let capture_skybox = field("capture-skybox", quote!(true));
+    let capture_sections = field("capture-sections", quote!(true));
     let visible = field("visible", quote!(true));
     let parent = field("parent", quote!(::std::string::String::new()));
     let parent_node = field("parent-node", quote!(::std::string::String::new()));
@@ -1851,7 +1852,8 @@ fn project_reflections(model: &TokenStream, fields: &[Parameter]) -> TokenStream
                 probe.position, probe.box_size, #offset, [#yaw, #pitch, #roll], #intensity, #parallax)
                 .map(|reflection| reflection.with_layers((#layers) as u64)
                     .with_debug_view(#debug_view).with_parent(#parent, #parent_node)
-                    .with_capture_background(#clear, #capture_skybox))
+                    .with_capture_background(#clear, #capture_skybox)
+                    .with_capture_sections(#capture_sections))
         })
     }
 }

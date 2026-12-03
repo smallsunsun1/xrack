@@ -1,0 +1,73 @@
+struct SectionPaint { unlit: bool, cull-mode: string, base-color: color }
+struct SectionCameraCapture { name: string, camera: string, layers: int, background: color }
+
+component CuttingRig inherits SceneView3D {
+    in property <bool> rotated: false;
+    in property <int> plane-layers: 1;
+
+    carrier := Node3D {
+        scale: Vector3D.new(2, 1, 1);
+        orientation <- Quaternion3D.from-axis-angle(Vector3D.new(0, 0, 1), root.rotated ? 90 : 0);
+        cut := SectionPlane3D {
+            position: Point3D.new(0, 0, 0);
+            normal: Vector3D.new(1, 1, 0);
+            cap-color: #54d5fc;
+            layers <- root.plane-layers;
+        }
+    }
+}
+
+export component DeclaredSectionDemo inherits Window {
+    title: "XRack · Mounted section plane";
+    width: 344px; height: 232px; resizable: false; background: #172538;
+    in-out property <bool> mounted: true;
+    in-out property <float> slide: -0.4;
+    in-out property <bool> rotated: false;
+    in-out property <bool> show-capture: false;
+    in-out property <int> plane-layers: 1;
+
+    cutter := Loader3D {
+        active <- root.mounted;
+        position <- Point3D.new(root.slide, 0, 0);
+        CuttingRig { rotated <- root.rotated; plane-layers <- root.plane-layers; }
+    }
+    out property <hit3d> near-hit <- view.ray-hit(Point3D.new(-5, 0, 0), Vector3D.new(1, 0, 0), 10);
+    out property <hit3d> far-hit <- view.ray-hit(Point3D.new(5, 0, 0), Vector3D.new(-1, 0, 0), 10);
+
+    view := SceneView3D {
+        width: 344px; height: 184px;
+        camera: "eye"; layer-mask: 1;
+        scene-background: #172538; scene-tone-map: none;
+        model <- cutter.scene-model;
+        scene-captures: [SectionCameraCapture {
+            name: "inspection", camera: "eye", layers: 2, background: #172538,
+        }];
+        render-overrides <- root.show-capture ? "disable-internal-passes" : "none";
+        scene-color-capture <- root.show-capture ? "inspection" : "";
+        input-capture <- root.show-capture ? "inspection" : "";
+        eye := Camera3D {
+            position <- Point3D.new(root.rotated ? 4 : -4, -3, 5);
+            look-at: "center"; orthographic-height: 3.7;
+        }
+        center := Node3D {}
+        body := Model3D {
+            mesh: "primitive:box"; scale: Vector3D.new(2.4, 1.8, 1.6); layers: 3;
+            material: SectionPaint { unlit: true, cull-mode: "none", base-color: #d69558 };
+        }
+    }
+    move-cut := Button {
+        x: 10px; y: 193px; width: 102px; height: 29px;
+        text: "Move section";
+        clicked => { root.slide = root.slide < 0 ? 0.35 : -0.4; }
+    }
+    turn-cut := Button {
+        x: 121px; y: 193px; width: 102px; height: 29px;
+        text: "Rotate section";
+        clicked => { root.rotated = !root.rotated; }
+    }
+    toggle-cut := Button {
+        x: 232px; y: 193px; width: 102px; height: 29px;
+        text <- root.mounted ? "Unload rig" : "Load rig";
+        clicked => { root.mounted = !root.mounted; }
+    }
+}

@@ -476,7 +476,11 @@ impl Capture {
         } else {
             model?.camera(&self.camera, size)?
         };
-        Some(camera.with_layer_mask(self.layers).with_view_section(view))
+        Some(
+            camera
+                .with_layer_mask(self.layers)
+                .with_view_section(view, model),
+        )
     }
 }
 

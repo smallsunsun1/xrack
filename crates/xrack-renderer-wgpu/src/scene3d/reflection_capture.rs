@@ -10,7 +10,7 @@ use xrack_runtime::{
     scene_effect::CaptureRead,
     scene3d::{
         ReflectionCapture, ReflectionProbe, ReflectionProbeId, ReflectionRefresh,
-        ReflectionSlicing, SceneCamera, SceneLodFade,
+        ReflectionSlicing, SceneCamera, SceneLodFade, SceneSectionSnapshot,
     },
 };
 
@@ -273,6 +273,7 @@ mod residency_tests {
                     slicing: ReflectionSlicing::None,
                 },
                 scene: ProbeScene {
+                    sections: SceneSectionSnapshot::default(),
                     node: Node::new("SceneView3D", None),
                     solid: false,
                 },
@@ -930,6 +931,7 @@ impl CaptureImage {
                         .map(|(name, image)| (name, image.revision)))
                     && self.items == ItemTextureVersions::select(sources.items, |_| true)
                     && self.scene.solid == sources.scene.solid
+                    && self.scene.sections == sources.scene.sections
                     && self
                         .panel_stamps
                         .iter()
@@ -960,6 +962,7 @@ pub(super) struct FrozenProbeInputs {
 pub(super) struct CaptureStep {
     pub cube: CapturedCube,
     pub scene: Node,
+    sections: SceneSectionSnapshot,
     pub panels: super::spatial_capture::Panels,
     pub faces: Range<u32>,
     pub capture_texels: u64,
@@ -973,6 +976,13 @@ pub(super) struct CaptureStep {
     pub complete: bool,
     pub use_feeds: bool,
     pub frozen_inputs: Option<Arc<FrozenProbeInputs>>,
+}
+
+impl CaptureStep {
+    pub(super) fn camera(&self, face: usize, layers: u64) -> Option<SceneCamera> {
+        SceneCamera::reflection_face(self.cube.position, face, layers)
+            .map(|camera| camera.with_section_snapshot(self.sections))
+    }
 }
 
 #[derive(Default)]
@@ -1057,6 +1067,7 @@ impl CaptureJob {
         Some(CaptureStep {
             cube: self.image.cube.clone(),
             scene: self.image.scene.node.clone(),
+            sections: self.image.scene.sections,
             panels: self.panels.clone(),
             faces,
             capture_texels: u64::from(face_count * texels_per_face),
@@ -1674,6 +1685,7 @@ fn same_probe_scene(a: &Node, b: &Node, position: [f32; 3], layers: u64) -> bool
 #[derive(Clone)]
 pub(super) struct ProbeScene {
     pub node: Node,
+    sections: SceneSectionSnapshot,
     pub solid: bool,
 }
 
@@ -1830,7 +1842,16 @@ pub(super) fn capture_node(
             .properties
             .retain(|name, _| *name == "scene-background");
     }
-    ProbeScene { node: scene, solid }
+    let sections = if !solid && probe.capture_sections {
+        SceneCamera::reflection_sections(view, probe.position, layers)
+    } else {
+        SceneSectionSnapshot::default()
+    };
+    ProbeScene {
+        node: scene,
+        sections,
+        solid,
+    }
 }
 
 struct Filter {

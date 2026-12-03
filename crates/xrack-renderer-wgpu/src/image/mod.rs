@@ -174,9 +174,28 @@ impl DevicePattern {
 pub(crate) struct DevicePaintCoordinates {
     target_to_canvas: xrack_runtime::Transform2D,
     inverse_linear: xrack_runtime::Transform2D,
-    projected_anchor: [f64; 2],
+    row_divisors: [f64; 2],
     translation: [f64; 2],
-    anchor: [f64; 2],
+    anchor: DevicePaintAnchor,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct DevicePaintAnchor {
+    authored: [f64; 2],
+    projected: [f64; 2],
+}
+
+impl DevicePaintAnchor {
+    pub(crate) fn new(transform: xrack_runtime::Transform2D, [x, y]: [f64; 2]) -> Self {
+        let point = transform.map_point(xrack_runtime::Point2D::new(
+            xrack_runtime::Length(x),
+            xrack_runtime::Length(y),
+        ));
+        Self {
+            authored: [x, y],
+            projected: [point.x.0, point.y.0],
+        }
+    }
 }
 
 impl DevicePaintCoordinates {
@@ -186,7 +205,7 @@ impl DevicePaintCoordinates {
         bounds: Rect,
         anchor: [f64; 2],
     ) -> Option<Self> {
-        use xrack_runtime::{Length, Point2D, Transform2D};
+        use xrack_runtime::{Length, Transform2D};
 
         let target_to_canvas =
             Transform2D::from_coefficients(target)
@@ -203,29 +222,35 @@ impl DevicePaintCoordinates {
             return None;
         }
         let normalized = Transform2D::from_coefficients([a / sx, b / sy, c / sx, d / sy, 0.0, 0.0]);
-        let inverse_linear = Transform2D::scale(sx.recip(), sy.recip()).then(normalized.inverse()?);
-        if !inverse_linear
-            .coefficients()
-            .into_iter()
-            .all(f64::is_finite)
-        {
-            return None;
-        }
-        let projected = authored.map_point(Point2D::new(Length(anchor[0]), Length(anchor[1])));
+        let inverse_normalized = normalized.inverse()?;
+        let [rx, ry] = [sx.recip(), sy.recip()];
+        let packed = (rx.is_finite() && ry.is_finite())
+            .then(|| Transform2D::scale(rx, ry).then(inverse_normalized))
+            .filter(|matrix| matrix.coefficients().into_iter().all(f64::is_finite));
+        // Dividing a small displacement by a subnormal scale can be
+        // representable even when the inverse coefficient is too large.
+        let (inverse_linear, row_divisors) = packed
+            .map_or((inverse_normalized, [sx, sy]), |matrix| {
+                (matrix, [1.0, 1.0])
+            });
         Some(Self {
             target_to_canvas,
             inverse_linear,
-            projected_anchor: [projected.x.0, projected.y.0],
+            row_divisors,
             translation: [tx, ty],
-            anchor,
+            anchor: DevicePaintAnchor::new(authored, anchor),
         })
     }
 
     pub(crate) fn relative_point(&self, target: [f64; 2]) -> [f64; 2] {
-        self.relative_canvas(self.canvas_point(target))
+        self.scaled_relative_point(target, 1.0)
     }
 
-    fn canvas_point(&self, [x, y]: [f64; 2]) -> [f64; 2] {
+    pub(crate) fn scaled_relative_point(&self, target: [f64; 2], scale: f64) -> [f64; 2] {
+        self.relative_to(self.canvas_point(target), self.anchor, scale)
+    }
+
+    pub(crate) fn canvas_point(&self, [x, y]: [f64; 2]) -> [f64; 2] {
         let point = self.target_to_canvas.map_point(xrack_runtime::Point2D::new(
             xrack_runtime::Length(x),
             xrack_runtime::Length(y),
@@ -234,21 +259,65 @@ impl DevicePaintCoordinates {
     }
 
     fn relative_canvas(&self, point: [f64; 2]) -> [f64; 2] {
-        let use_anchor = self.projected_anchor.into_iter().all(f64::is_finite);
+        self.relative_to(point, self.anchor, 1.0)
+    }
+
+    /// Recover a point relative to a particular paint anchor. A common
+    /// scale can keep distances to very distant anchors representable.
+    pub(crate) fn relative_to(
+        &self,
+        point: [f64; 2],
+        anchor: DevicePaintAnchor,
+        scale: f64,
+    ) -> [f64; 2] {
+        let use_anchor = anchor.projected.into_iter().all(f64::is_finite);
         let projected = if use_anchor {
-            self.projected_anchor
+            anchor.projected
         } else {
             self.translation
         };
-        let point = self.inverse_linear.map_point(xrack_runtime::Point2D::new(
-            xrack_runtime::Length(point[0] - projected[0]),
-            xrack_runtime::Length(point[1] - projected[1]),
-        ));
-        let [x, y] = [point.x.0, point.y.0];
+        let [dx, dy] = [
+            point[0] * scale - projected[0] * scale,
+            point[1] * scale - projected[1] * scale,
+        ];
+        let [sx, sy] = self.row_divisors;
+        let [x, y] = [dx / sx, dy / sy];
+        let [x, y] = if x.is_finite() && y.is_finite() {
+            let point = self.inverse_linear.map_point(xrack_runtime::Point2D::new(
+                xrack_runtime::Length(x),
+                xrack_runtime::Length(y),
+            ));
+            [point.x.0, point.y.0]
+        } else {
+            let [a, b, c, d, _, _] = self.inverse_linear.coefficients();
+            // An unrepresentable author coordinate need not affect the
+            // other axis. Apply small coefficients before dividing.
+            let term = |coefficient: f64, displacement: f64, divisor: f64, quotient: f64| {
+                if coefficient == 0.0 {
+                    0.0
+                } else if quotient.is_finite() {
+                    coefficient * quotient
+                } else {
+                    let packed = coefficient / divisor;
+                    if packed.is_finite() {
+                        packed * displacement
+                    } else {
+                        (coefficient * displacement) / divisor
+                    }
+                }
+            };
+            [
+                term(a, dx, sx, x) + term(c, dy, sy, y),
+                term(b, dx, sx, x) + term(d, dy, sy, y),
+            ]
+        };
         if use_anchor {
             [x, y]
         } else {
-            [x - self.anchor[0], y - self.anchor[1]]
+            [
+                x - anchor.authored[0] * scale,
+                y - anchor.authored[1] * scale,
+            ]
         }
     }
 
@@ -270,14 +339,11 @@ impl DevicePaintCoordinates {
                 } else {
                     // Reduce the products separately when a visible sample
                     // is many periods from the authored tile origin.
-                    let phase = |coefficient: f64, value: f64| {
-                        let product = coefficient * value;
-                        product % period + coefficient.mul_add(value, -product) % period
+                    let phase = |[x, y]: [f64; 2]| {
+                        paint_coordinate_phase(row[0], x, self.row_divisors[0], period)
+                            + paint_coordinate_phase(row[1], y, self.row_divisors[1], period)
                     };
-                    phase(row[0], canvas[0]) + phase(row[1], canvas[1])
-                        - (phase(row[0], self.translation[0])
-                            + phase(row[1], self.translation[1])
-                            + self.anchor[axis] % period)
+                    phase(canvas) - (phase(self.translation) + self.anchor.authored[axis] % period)
                 };
                 // Euclidean remainder can round a tiny negative phase to a
                 // whole period. Keep its sample on the preceding texel.
@@ -298,6 +364,23 @@ impl DevicePaintCoordinates {
         }
         Some(relative)
     }
+}
+
+fn paint_coordinate_phase(coefficient: f64, value: f64, divisor: f64, period: f64) -> f64 {
+    if coefficient == 0.0 {
+        return 0.0;
+    }
+    let packed = coefficient / divisor;
+    let product = packed * value;
+    if packed.is_finite() && product.is_finite() {
+        return product % period + packed.mul_add(value, -product) % period;
+    }
+
+    // Reduce in canvas units before dividing by the tiny source scale.
+    // The absolute source coordinate can exceed f64 while its phase fits.
+    let cycle = divisor * period;
+    let product = coefficient * value;
+    (product % cycle + coefficient.mul_add(value, -product) % cycle) / divisor
 }
 
 struct CanvasPatternAxis {

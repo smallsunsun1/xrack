@@ -1,0 +1,98 @@
+struct CutReflector { metalness: float, roughness: float, base-color: color }
+struct CutSurface { unlit: bool, base-color: color }
+struct MirrorSelection { include: [string] }
+struct CutProbe {
+    position: point3d, box-size: vector3d, clear-color: color, capture-size: int,
+    capture-sections: bool, refresh-mode: string, time-slicing: string, capture-revision: int,
+}
+
+component ReflectionRoom inherits SceneView3D {
+    in property <float> cut-depth: 1;
+    in property <color> seal: #54d5fc;
+    in property <int> plane-layers: -1;
+    cut := SectionPlane3D {
+        position <- Point3D.new(0, 0, root.cut-depth);
+        normal: Vector3D.new(0, 0, -1);
+        cap-color <- root.seal;
+        layers <- root.plane-layers;
+    }
+    mirror := Model3D {
+        mesh: "primitive:sphere"; scale: Vector3D.new(2, 2, 2);
+        casts-reflections: false;
+        material: CutReflector { metalness: 1, roughness: 0.08, base-color: #ffffff };
+    }
+    card := Model3D {
+        mesh: "primitive:box"; position: Point3D.new(0, 0, 2);
+        scale: Vector3D.new(9, 9, 0.65);
+        material: CutSurface { unlit: true, base-color: #ffbc39 };
+    }
+}
+
+export component SectionReflectionDemo inherits Window {
+    title: "XRack · Section planes in reflections";
+    width: 384px; height: 224px; resizable: false; background: #142239;
+    in-out property <float> cut-depth: 1;
+    in-out property <color> seal: #54d5fc;
+    in-out property <int> plane-layers: -1;
+    in-out property <bool> record-sections: false;
+    in-out property <string> refresh: "on-change";
+    in-out property <string> slicing: "none";
+    in-out property <int> revision: 0;
+
+    room := Loader3D {
+        ReflectionRoom {
+            cut-depth <- root.cut-depth;
+            seal <- root.seal;
+            plane-layers <- root.plane-layers;
+        }
+    }
+    left := SceneView3D {
+        width: 192px; height: 160px; camera: "eye"; layer-mask: 1;
+        model <- room.scene-model;
+        render-models: MirrorSelection { include: ["mirror"] };
+        scene-background: #142239; scene-tone-map: none;
+        eye := Camera3D {
+            position: Point3D.new(0, 0, -6);
+            look-at: "origin"; orthographic-height: 4;
+        }
+        origin := Node3D {}
+        probe := ReflectionProbe3D {
+            position: Point3D.new(0, 0, 4); box-size: Vector3D.new(16, 16, 16);
+            clear-color: #392d6b; capture-size: 32;
+            refresh-mode <- root.refresh;
+            time-slicing <- root.slicing;
+            capture-revision <- root.revision;
+        }
+    }
+    right := SceneView3D {
+        x: 192px; width: 192px; height: 160px; camera: "right-eye"; layer-mask: 1;
+        model <- room.scene-model;
+        render-models: MirrorSelection { include: ["mirror"] };
+        scene-background: #142239; scene-tone-map: none;
+        right-eye := Camera3D {
+            position: Point3D.new(0, 0, -6);
+            look-at: "right-origin"; orthographic-height: 4;
+        }
+        right-origin := Node3D {}
+        reflection-probes <- [CutProbe {
+            position: Point3D.new(0, 0, 4), box-size: Vector3D.new(16, 16, 16),
+            clear-color: #392d6b, capture-size: 32,
+            capture-sections: root.record-sections,
+            refresh-mode: root.refresh, time-slicing: "none", capture-revision: root.revision,
+        }];
+    }
+    Label { x: 16px; y: 162px; text: "Scene probe"; }
+    Label { x: 208px; y: 162px; text: "Record probe"; }
+    move := Button {
+        x: 10px; y: 188px; width: 110px; height: 28px; text: "Move cut";
+        clicked => { root.cut-depth = root.cut-depth == 1 ? 2 : root.cut-depth == 2 ? 3 : 1; }
+    }
+    recolor := Button {
+        x: 131px; y: 188px; width: 110px; height: 28px; text: "Recolor cap";
+        clicked => { root.seal = root.seal == #54d5fc ? #ea7cd0 : #54d5fc; }
+    }
+    sync := CheckBox {
+        x: 251px; y: 188px; text: "Clip right";
+        checked <-> root.record-sections;
+    }
+}
