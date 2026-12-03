@@ -990,7 +990,11 @@ fn repeated_components_with_named_slots_are_valid_in_layouts() {
     let report = analysis::analyze(URI, source, None);
     assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
     let items = complete_at(&source.replace("row.label;", "row.la|;"));
-    assert!(items.iter().any(|item| item["label"] == "label" && item["detail"] == "string"));
+    assert!(
+        items
+            .iter()
+            .any(|item| item["label"] == "label" && item["detail"] == "string")
+    );
 }
 
 #[test]
@@ -1591,11 +1595,19 @@ fn canvas_drawing_and_region_methods_complete_from_the_standard_module() {
         let (before, after) = marker.split_once('|').unwrap();
         let line = before.bytes().filter(|&byte| byte == b'\n').count();
         let character = before.rsplit('\n').next().unwrap().encode_utf16().count();
-        completion::complete(&format!("{before}{after}"), line, character, Some(&workspace))
+        completion::complete(
+            &format!("{before}{after}"),
+            line,
+            character,
+            Some(&workspace),
+        )
     };
     let path_space = complete(
         &source
-            .replace("Canvas, Canvas2D", "Canvas, CanvasCommand as DrawCommand, Canvas2D")
+            .replace(
+                "Canvas, Canvas2D",
+                "Canvas, CanvasCommand as DrawCommand, Canvas2D",
+            )
             .replace(
                 "drawing := Canvas {}",
                 "drawing := Canvas { commands: [DrawCommand { path-in-canvas-s| }]; }",
@@ -1608,32 +1620,89 @@ fn canvas_drawing_and_region_methods_complete_from_the_standard_module() {
         "{path_space:?}"
     );
     let pixels = complete(&source.replace("COMMAND", "drawing.get-image-d|"));
-    assert!(pixels.iter().any(|item| item["label"] == "get-image-data"
-        && item["detail"].as_str().is_some_and(|text| text.contains("width: float"))), "{pixels:?}");
-    let antialiasing = complete(&source.replace("drawing := Canvas {}", "drawing := Canvas { antial| }"));
-    assert!(antialiasing.iter().any(|item| item["label"] == "antialiasing"), "{antialiasing:?}");
-    let smooth = complete(&source.replace("drawing := Canvas {}", "drawing := Canvas { smoo| }"));
-    assert!(smooth.iter().any(|item| item["label"] == "smooth"
-        && item["detail"].as_str().is_some_and(|text| text.contains("bool"))), "{smooth:?}");
-    let viewport = complete(&source.replace("drawing := Canvas {}", "drawing := Canvas { view-| }"));
-    for axis in ["view-width", "view-height"] {
-        assert!(viewport.iter().any(|item| item["label"] == axis
-            && item["detail"].as_str().is_some_and(|text| text.contains("length"))), "{viewport:?}");
-    }
-    let lazy_context = complete(&source.replace("drawing := Canvas {}", "drawing := Canvas { auto-activate-con| }"));
-    assert!(lazy_context.iter().any(|item| item["label"] == "auto-activate-context"
-        && item["detail"].as_str().is_some_and(|text| text.contains("bool"))), "{lazy_context:?}");
-    let active_context = complete(&source.replace("COMMAND", "drawing.context-act|"));
-    assert!(active_context.iter().any(|item| item["label"] == "context-active"), "{active_context:?}");
-    let availability = complete(&source.replace("drawing := Canvas {}", "drawing := Canvas { avail| }"));
     assert!(
-        availability.iter().any(|item| item["label"] == "available-changed"),
+        pixels.iter().any(|item| item["label"] == "get-image-data"
+            && item["detail"]
+                .as_str()
+                .is_some_and(|text| text.contains("width: float"))),
+        "{pixels:?}"
+    );
+    let antialiasing =
+        complete(&source.replace("drawing := Canvas {}", "drawing := Canvas { antial| }"));
+    assert!(
+        antialiasing
+            .iter()
+            .any(|item| item["label"] == "antialiasing"),
+        "{antialiasing:?}"
+    );
+    let smooth = complete(&source.replace("drawing := Canvas {}", "drawing := Canvas { smoo| }"));
+    assert!(
+        smooth.iter().any(|item| item["label"] == "smooth"
+            && item["detail"]
+                .as_str()
+                .is_some_and(|text| text.contains("bool"))),
+        "{smooth:?}"
+    );
+    let viewport =
+        complete(&source.replace("drawing := Canvas {}", "drawing := Canvas { view-| }"));
+    for axis in ["view-width", "view-height"] {
+        assert!(
+            viewport.iter().any(|item| item["label"] == axis
+                && item["detail"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("length"))),
+            "{viewport:?}"
+        );
+    }
+    let lazy_context = complete(&source.replace(
+        "drawing := Canvas {}",
+        "drawing := Canvas { auto-activate-con| }",
+    ));
+    assert!(
+        lazy_context
+            .iter()
+            .any(|item| item["label"] == "auto-activate-context"
+                && item["detail"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("bool"))),
+        "{lazy_context:?}"
+    );
+    let active_context = complete(&source.replace("COMMAND", "drawing.context-act|"));
+    assert!(
+        active_context
+            .iter()
+            .any(|item| item["label"] == "context-active"),
+        "{active_context:?}"
+    );
+    let availability =
+        complete(&source.replace("drawing := Canvas {}", "drawing := Canvas { avail| }"));
+    assert!(
+        availability
+            .iter()
+            .any(|item| item["label"] == "available-changed"),
         "{availability:?}",
     );
-    let strategy = complete(&source.replace("drawing := Canvas {}", "drawing := Canvas { effective-render-strategy-ch| }"));
-    assert!(strategy.iter().any(|item| item["label"] == "effective-render-strategy-changed"), "{strategy:?}");
-    let imports = complete(&source.replacen("CanvasRenderStrategy as RenderMode", "CanvasRenderStrat|", 1));
-    assert!(imports.iter().any(|item| item["label"] == "CanvasRenderStrategy"), "{imports:?}");
+    let strategy = complete(&source.replace(
+        "drawing := Canvas {}",
+        "drawing := Canvas { effective-render-strategy-ch| }",
+    ));
+    assert!(
+        strategy
+            .iter()
+            .any(|item| item["label"] == "effective-render-strategy-changed"),
+        "{strategy:?}"
+    );
+    let imports = complete(&source.replacen(
+        "CanvasRenderStrategy as RenderMode",
+        "CanvasRenderStrat|",
+        1,
+    ));
+    assert!(
+        imports
+            .iter()
+            .any(|item| item["label"] == "CanvasRenderStrategy"),
+        "{imports:?}"
+    );
     for (input, expected) in [
         ("drawing.avai|", "available"),
         ("drawing.resource-direct|", "resource-directory"),
@@ -1643,7 +1712,10 @@ fn canvas_drawing_and_region_methods_complete_from_the_standard_module() {
         ("drawing.replace-image-r|", "replace-image-region"),
         ("drawing.compac|", "compact"),
         ("drawing.request-animation-fr|", "request-animation-frame"),
-        ("drawing.animation-timestamp-m|", "animation-timestamp-millis"),
+        (
+            "drawing.animation-timestamp-m|",
+            "animation-timestamp-millis",
+        ),
         ("CanvasFrames.timestamp-m|", "timestamp-millis"),
         ("CanvasFrames.next-ha|", "next-handle"),
         ("Canvas2D.with-bl|", "with-blend"),
@@ -1671,8 +1743,14 @@ fn canvas_drawing_and_region_methods_complete_from_the_standard_module() {
         ("CanvasPixels.read-v|", "read-viewport"),
         ("drawing.create-image-d|", "create-image-data"),
         ("drawing.create-image-data-l|", "create-image-data-like"),
-        ("drawing.create-image-data-from-im|", "create-image-data-from-image"),
-        ("drawing.create-image-data-from-u|", "create-image-data-from-url"),
+        (
+            "drawing.create-image-data-from-im|",
+            "create-image-data-from-image",
+        ),
+        (
+            "drawing.create-image-data-from-u|",
+            "create-image-data-from-url",
+        ),
         ("drawing.image-from-u|", "image-from-url"),
         ("TextureData2D.trans|", "transparent"),
         ("CanvasPixels.from-im|", "from-image"),
@@ -1734,7 +1812,10 @@ fn canvas_drawing_and_region_methods_complete_from_the_standard_module() {
         ("drawing.set-image-sam|", "set-image-sampling"),
         ("Canvas2D.image-a|", "image-at"),
         ("Canvas2D.image-data-a|", "image-data-at"),
-        ("drawing.is-point-in-current-pa|", "is-point-in-current-path"),
+        (
+            "drawing.is-point-in-current-pa|",
+            "is-point-in-current-path",
+        ),
         ("PathGeometry.last-po|", "last-point"),
         ("Transform2D.inverse-or-iden|", "inverse-or-identity"),
         ("Transform2D.is-non|", "is-nonsingular"),
@@ -1750,8 +1831,13 @@ fn canvas_drawing_and_region_methods_complete_from_the_standard_module() {
         );
     }
     let options = complete(&source.replace("COMMAND", "CanvasText.wid|"));
-    assert!(options.iter().any(|item| item["label"] == "width"
-        && item["detail"].as_str().is_some_and(|text| text.contains("small-caps?: bool"))), "{options:?}");
+    assert!(
+        options.iter().any(|item| item["label"] == "width"
+            && item["detail"]
+                .as_str()
+                .is_some_and(|text| text.contains("small-caps?: bool"))),
+        "{options:?}"
+    );
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -1765,18 +1851,54 @@ fn pdf_view_module_completes_properties_callbacks_and_methods() {
         .unwrap();
     let workspace = completion::Workspace::new(&uri, std::iter::empty()).unwrap();
     for (source, label) in [
-        ("import { Pdf| } from \"pdf.xr\"; component App inherits Window {}", "PdfView"),
-        ("import { PdfView } from \"pdf.xr\"; component App inherits Window { viewer := PdfView { page-c| } }", "page-count"),
-        ("import { PdfView } from \"pdf.xr\"; component App inherits Window { viewer := PdfView { page-r| } }", "page-requested"),
-        ("import { PdfView } from \"pdf.xr\"; component App inherits Window { viewer := PdfView {} go := Button { clicked => { viewer.next-pa| } } }", "next-page"),
-        ("import { PdfMulti| } from \"pdf.xr\"; component App inherits Window {}", "PdfMultiPageView"),
-        ("import { PdfMultiPageView } from \"pdf.xr\"; component App inherits Window { viewer := PdfMultiPageView { viewport-c| } }", "viewport-changed"),
-        (r#"import { PdfMultiPageView } from "pdf.xr"; component App inherits Window { viewer := PdfMultiPageView { page-po| } }"#, "page-pointer"),
-        (r#"import { PdfMultiPageView } from "pdf.xr"; component App inherits Window { viewer := PdfMultiPageView {} go := Button { clicked => { viewer.set-til| } } }"#, "set-tile"),
-        (r#"import { PdfMultiPageView } from "pdf.xr"; component App inherits Window { viewer := PdfMultiPageView {} go := Button { clicked => { viewer.remove-til| } } }"#, "remove-tile"),
-        (r#"import { PdfMultiPageView } from "pdf.xr"; component App inherits Window { viewer := PdfMultiPageView {} go := Button { clicked => { viewer.set-selection-bo| } } }"#, "set-selection-box"),
-        (r#"import { PdfMultiPageView } from "pdf.xr"; component App inherits Window { viewer := PdfMultiPageView {} go := Button { clicked => { viewer.remove-selection-bo| } } }"#, "remove-selection-box"),
-        (r#"import { PdfMultiPageView } from "pdf.xr"; component App inherits Window { viewer := PdfMultiPageView {} go := Button { clicked => { viewer.clear-sele| } } }"#, "clear-selection"),
+        (
+            "import { Pdf| } from \"pdf.xr\"; component App inherits Window {}",
+            "PdfView",
+        ),
+        (
+            "import { PdfView } from \"pdf.xr\"; component App inherits Window { viewer := PdfView { page-c| } }",
+            "page-count",
+        ),
+        (
+            "import { PdfView } from \"pdf.xr\"; component App inherits Window { viewer := PdfView { page-r| } }",
+            "page-requested",
+        ),
+        (
+            "import { PdfView } from \"pdf.xr\"; component App inherits Window { viewer := PdfView {} go := Button { clicked => { viewer.next-pa| } } }",
+            "next-page",
+        ),
+        (
+            "import { PdfMulti| } from \"pdf.xr\"; component App inherits Window {}",
+            "PdfMultiPageView",
+        ),
+        (
+            "import { PdfMultiPageView } from \"pdf.xr\"; component App inherits Window { viewer := PdfMultiPageView { viewport-c| } }",
+            "viewport-changed",
+        ),
+        (
+            r#"import { PdfMultiPageView } from "pdf.xr"; component App inherits Window { viewer := PdfMultiPageView { page-po| } }"#,
+            "page-pointer",
+        ),
+        (
+            r#"import { PdfMultiPageView } from "pdf.xr"; component App inherits Window { viewer := PdfMultiPageView {} go := Button { clicked => { viewer.set-til| } } }"#,
+            "set-tile",
+        ),
+        (
+            r#"import { PdfMultiPageView } from "pdf.xr"; component App inherits Window { viewer := PdfMultiPageView {} go := Button { clicked => { viewer.remove-til| } } }"#,
+            "remove-tile",
+        ),
+        (
+            r#"import { PdfMultiPageView } from "pdf.xr"; component App inherits Window { viewer := PdfMultiPageView {} go := Button { clicked => { viewer.set-selection-bo| } } }"#,
+            "set-selection-box",
+        ),
+        (
+            r#"import { PdfMultiPageView } from "pdf.xr"; component App inherits Window { viewer := PdfMultiPageView {} go := Button { clicked => { viewer.remove-selection-bo| } } }"#,
+            "remove-selection-box",
+        ),
+        (
+            r#"import { PdfMultiPageView } from "pdf.xr"; component App inherits Window { viewer := PdfMultiPageView {} go := Button { clicked => { viewer.clear-sele| } } }"#,
+            "clear-selection",
+        ),
     ] {
         let (before, after) = source.split_once('|').unwrap();
         let items = completion::complete(
@@ -1785,7 +1907,10 @@ fn pdf_view_module_completes_properties_callbacks_and_methods() {
             before.encode_utf16().count(),
             Some(&workspace),
         );
-        assert!(items.iter().any(|item| item["label"] == label), "{source}: {items:?}");
+        assert!(
+            items.iter().any(|item| item["label"] == label),
+            "{source}: {items:?}"
+        );
     }
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -1805,10 +1930,22 @@ fn charts3d_module_completes_imports_properties_and_methods() {
         .unwrap();
     let workspace = completion::Workspace::new(&uri, std::iter::empty()).unwrap();
     for (source, label) in [
-        ("import { Surf| } from \"charts3d.xr\"; component App inherits Window {}", "Surface3D"),
-        ("import { Bars3D } from \"charts3d.xr\"; component App inherits Window { Bars3D { seri| } }", "series"),
-        ("import { Scatter3D } from \"charts3d.xr\"; component App inherits Window { chart := Scatter3D {} go := Button { clicked => { chart.reset-ca| } } }", "reset-camera"),
-        ("component App inherits Window { property <[int]> indices <- Scene3D.grid-ind|", "grid-indices"),
+        (
+            "import { Surf| } from \"charts3d.xr\"; component App inherits Window {}",
+            "Surface3D",
+        ),
+        (
+            "import { Bars3D } from \"charts3d.xr\"; component App inherits Window { Bars3D { seri| } }",
+            "series",
+        ),
+        (
+            "import { Scatter3D } from \"charts3d.xr\"; component App inherits Window { chart := Scatter3D {} go := Button { clicked => { chart.reset-ca| } } }",
+            "reset-camera",
+        ),
+        (
+            "component App inherits Window { property <[int]> indices <- Scene3D.grid-ind|",
+            "grid-indices",
+        ),
     ] {
         let (before, after) = source.split_once('|').unwrap();
         let items = completion::complete(
@@ -1817,7 +1954,10 @@ fn charts3d_module_completes_imports_properties_and_methods() {
             before.encode_utf16().count(),
             Some(&workspace),
         );
-        assert!(items.iter().any(|item| item["label"] == label), "{source}: {items:?}");
+        assert!(
+            items.iter().any(|item| item["label"] == label),
+            "{source}: {items:?}"
+        );
     }
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -10725,8 +10865,13 @@ component Demo inherits Window {
 fn custom_render_completes_renderer_inputs() {
     let items = complete_at("component App inherits Window { CustomRender { | } }");
     for name in [
-        "renderer", "data", "revision", "fragment-shader", "texture-input",
-        "texture-inputs", "shader-uniforms",
+        "renderer",
+        "data",
+        "revision",
+        "fragment-shader",
+        "texture-input",
+        "texture-inputs",
+        "shader-uniforms",
     ] {
         assert!(items.iter().any(|item| item["label"] == name), "{items:?}");
     }
@@ -10739,22 +10884,32 @@ fn custom_render_completes_renderer_inputs() {
     }"#;
     let diagnostics = analysis::analyze(URI, source, None).diagnostics;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
-    let items = complete_at(r#"
+    let items = complete_at(
+        r#"
         import { Canvas } from "canvas.xr";
         component App inherits Window {
             Canvas { output-texture: "drawing"; }
             CustomRender { texture-input: "draw|"; }
         }
-    "#);
-    assert!(items.iter().any(|item| item["label"] == "drawing"), "{items:?}");
-    let items = complete_at(r#"
+    "#,
+    );
+    assert!(
+        items.iter().any(|item| item["label"] == "drawing"),
+        "{items:?}"
+    );
+    let items = complete_at(
+        r#"
         import { Canvas } from "canvas.xr";
         component App inherits Window {
             Canvas { output-texture: "drawing"; }
             CustomRender { texture-inputs: ["", "draw|"]; }
         }
-    "#);
-    assert!(items.iter().any(|item| item["label"] == "drawing"), "{items:?}");
+    "#,
+    );
+    assert!(
+        items.iter().any(|item| item["label"] == "drawing"),
+        "{items:?}"
+    );
 }
 
 #[test]
@@ -15782,12 +15937,17 @@ fn model_numeric_query_completions_include_parameter_types() {
 
 #[test]
 fn standard_table_completes_model_columns_and_the_field_lookup() {
-    let items = complete_at("component Report inherits Window { StandardTableView { columns-m| } }");
+    let items =
+        complete_at("component Report inherits Window { StandardTableView { columns-m| } }");
     assert!(items.iter().any(|item| item["label"] == "columns-model"));
     let items = complete_at(
         "component Report inherits Window { report := StandardTableView {} out property <int> column <- report.column-index-f|; }",
     );
-    assert!(items.iter().any(|item| item["label"] == "column-index-for-field"));
+    assert!(
+        items
+            .iter()
+            .any(|item| item["label"] == "column-index-for-field")
+    );
 }
 
 #[test]
@@ -15806,7 +15966,11 @@ fn imported_scene_node_source_requires_exact_authored_location() {
     assert_eq!(found["asset"]["path"], "relative.glb");
     assert_eq!(found["bindings"], serde_json::json!(["orientation"]));
     let fields = found["fields"].as_array().expect("editable fields");
-    assert!(fields.iter().any(|field| field["name"] == "x" && field["value"] == 1.0));
+    assert!(
+        fields
+            .iter()
+            .any(|field| field["name"] == "x" && field["value"] == 1.0)
+    );
     assert!(!fields.iter().any(|field| field["name"] == "yaw"));
     for (line, column, name) in [(3, 10, "object"), (4, 13, "object"), (3, 9, "other")] {
         assert!(completion::scene_object_source_at(source, line, column, name).is_none());

@@ -1,6 +1,9 @@
 //! Seal closed section contours on posed, opaque triangle meshes.
 
-use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use lyon_tessellation::{FillRule, math::point, path::Path};
 use nalgebra::{Vector2, Vector3};
@@ -36,12 +39,15 @@ impl SectionCap {
             fallback_color: camera.section_cap_color(),
             layers: camera.layer_mask(),
         };
-        (0..section.planes.active().len()).any(|index| section.color(index).is_some())
+        (0..section.planes.active().len())
+            .any(|index| section.color(index).is_some())
             .then_some(section)
     }
 
     fn color(&self, index: usize) -> Option<Color> {
-        self.planes.cap_color(index).or(self.fallback_color)
+        self.planes
+            .cap_color(index)
+            .or(self.fallback_color)
             .filter(|color| color.0 as u8 != 0)
     }
 }
@@ -95,7 +101,8 @@ impl SceneObject {
                     return None;
                 }
                 let color = section.color(index)?;
-                Plane::section(plane).is_some_and(|plane| plane.crosses(bounds))
+                Plane::section(plane)
+                    .is_some_and(|plane| plane.crosses(bounds))
                     .then_some((index, plane, color))
             });
         let work = triangles * cutting.clone().count();
@@ -117,7 +124,8 @@ impl SceneObject {
             ends[index..].fill(vertices.len());
         }
         let mesh = Mesh3D::prepare_section_cap(vertices)?;
-        let mut cap = Self::from_transform(self.id.clone(), mesh, self.transform, Color(0xffffffff));
+        let mut cap =
+            Self::from_transform(self.id.clone(), mesh, self.transform, Color(0xffffffff));
         cap.source_row = self.source_row;
         cap.lighting_index = self.lighting_index;
         cap.section_rank = self.section_rank;
@@ -154,7 +162,11 @@ impl SceneObject {
     }
 
     pub(in crate::scene3d) fn section_plane_index(&self, vertex: usize) -> Option<u8> {
-        self.section_source.as_ref()?.ends.iter().position(|&end| vertex < end)
+        self.section_source
+            .as_ref()?
+            .ends
+            .iter()
+            .position(|&end| vertex < end)
             .map(|index| index as u8)
     }
 

@@ -73,7 +73,11 @@ impl<'a> Workspace<'a> {
         &self,
         tokens: &[Token<'_>],
         record: Option<&str>,
-    ) -> (BTreeMap<String, Vec<Member>>, BTreeSet<String>, Option<Vec<Member>>) {
+    ) -> (
+        BTreeMap<String, Vec<Member>>,
+        BTreeSet<String>,
+        Option<Vec<Member>>,
+    ) {
         let imports = import_targets(&self.entry, tokens);
         let mut modules = BTreeMap::new();
         let members = self.interfaces(&imports, &mut modules);
@@ -138,7 +142,8 @@ impl<'a> Workspace<'a> {
                 .map(|text| Module::new(&file, &text))
         });
         Some(module.map_or_else(Vec::new, |module| {
-            module.symbols()
+            module
+                .symbols()
                 .filter(|(name, _, _, exported)| *exported && !used.contains(*name))
                 .map(|(name, kind, _, _)| (name.to_owned(), kind))
                 .collect()
@@ -326,7 +331,8 @@ impl Module {
                     .map(|(name, item)| (name.as_str(), STRUCT, &item.range, item.exported)),
             )
             .chain(
-                self.enums.iter()
+                self.enums
+                    .iter()
                     .map(|(name, item)| (name.as_str(), ENUM, &item.range, item.exported)),
             )
     }
@@ -337,14 +343,26 @@ impl Module {
 
     pub(super) fn from_tokens(path: &Path, tokens: &[Token<'_>], end: usize) -> Self {
         let code: Vec<_> = tokens.iter().filter(|t| t.code()).collect();
-        let enums = code.windows(3).enumerate()
+        let enums = code
+            .windows(3)
+            .enumerate()
             .filter(|(_, head)| head[0].text == "enum" && name(head[1].text) && head[2].text == "{")
             .map(|(index, head)| {
-                let exported = index.checked_sub(1)
+                let exported = index
+                    .checked_sub(1)
                     .is_some_and(|previous| code[previous].text == "export");
                 let variants = enum_members(&code[index + 3..])
-                    .into_iter().map(str::to_owned).collect();
-                (head[1].text.into(), Enum { exported, range: head[1].range.clone(), variants })
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect();
+                (
+                    head[1].text.into(),
+                    Enum {
+                        exported,
+                        range: head[1].range.clone(),
+                        variants,
+                    },
+                )
             })
             .collect();
         let index = Index::new(&code, end);
@@ -1368,16 +1386,17 @@ pub(crate) fn scene_object_source_at(
         .into_iter()
         .filter(|token| token.code() || token.quoted())
         .collect();
-    let (index, [id, _, _, _]) = tokens
-        .array_windows()
-        .enumerate()
-        .find(|(_, [id, separator, kind, open])| {
-            id.range.start == offset
-                && id.text == label
-                && separator.text == ":="
-                && is_spatial_source_kind(kind.text)
-                && open.text == "{"
-        })?;
+    let (index, [id, _, _, _]) =
+        tokens
+            .array_windows()
+            .enumerate()
+            .find(|(_, [id, separator, kind, open])| {
+                id.range.start == offset
+                    && id.text == label
+                    && separator.text == ":="
+                    && is_spatial_source_kind(kind.text)
+                    && open.text == "{"
+            })?;
     let node = index + 3;
     delimited_expression_end(&tokens, node)?;
     Some(spatial_source_info(text, &tokens, node, node, id))
@@ -2981,7 +3000,9 @@ fn input_capture_reference<'a>(
     tokens: &'a [Token<'a>],
     cursor: usize,
 ) -> Option<(usize, &'a Token<'a>)> {
-    let index = tokens.partition_point(|token| token.range.start < cursor).checked_sub(1)?;
+    let index = tokens
+        .partition_point(|token| token.range.start < cursor)
+        .checked_sub(1)?;
     let literal = tokens.get(index)?;
     if !literal.text.starts_with('"') || !literal.blocks_completion(cursor) {
         return None;
@@ -2991,7 +3012,11 @@ fn input_capture_reference<'a>(
         return None;
     }
     let value = literal_field_value(tokens, view, "input-capture")?;
-    (!tokens.get(value..index)?.iter().any(|token| token.text == ";")).then_some((view, literal))
+    (!tokens
+        .get(value..index)?
+        .iter()
+        .any(|token| token.text == ";"))
+    .then_some((view, literal))
 }
 
 pub(super) fn input_capture_definition(
@@ -3173,8 +3198,10 @@ pub(super) fn scene_item_texture_values(
     cursor: usize,
     text_len: usize,
 ) -> Option<Vec<Value>> {
-    let (field_index, field, literal) =
-        tokens.windows(3).enumerate().find_map(|(index, window)| {
+    let (field_index, field, literal) = tokens
+        .windows(3)
+        .enumerate()
+        .find_map(|(index, window)| {
             let [field, colon, literal] = window else {
                 return None;
             };
@@ -3200,7 +3227,8 @@ pub(super) fn scene_item_texture_values(
                 && literal.text.starts_with('"')
                 && literal.blocks_completion(cursor))
             .then_some((index, field, literal))
-        }).or_else(|| {
+        })
+        .or_else(|| {
             let (literal_index, literal) = tokens.iter().enumerate().find(|(_, token)| {
                 token.text.starts_with('"') && token.blocks_completion(cursor)
             })?;
@@ -3209,8 +3237,11 @@ pub(super) fn scene_item_texture_values(
             let [field, operator] = tokens.get(field_index..list)? else {
                 return None;
             };
-            (field.text == "texture-inputs" && matches!(operator.text, ":" | "<-"))
-                .then_some((field_index, field, literal))
+            (field.text == "texture-inputs" && matches!(operator.text, ":" | "<-")).then_some((
+                field_index,
+                field,
+                literal,
+            ))
         })?;
     let attachment = match field.text {
         "scene-color-capture" | "color-source" => Some("color"),
@@ -3246,9 +3277,21 @@ pub(super) fn scene_item_texture_values(
     let index = Index::new(&code, text_len);
     let role = &index.scopes[index.scope_at(cursor)].role;
     if field.text == "texture-input"
-        && !matches!(role, Role::Element { kind: "Image" | "CustomRender", .. })
+        && !matches!(
+            role,
+            Role::Element {
+                kind: "Image" | "CustomRender",
+                ..
+            }
+        )
         || field.text == "texture-inputs"
-            && !matches!(role, Role::Element { kind: "CustomRender", .. })
+            && !matches!(
+                role,
+                Role::Element {
+                    kind: "CustomRender",
+                    ..
+                }
+            )
     {
         return None;
     }
@@ -3372,8 +3415,13 @@ pub(super) fn scene_item_texture_values(
             if index.component(scope) != Some(component)
                 || !matches!(
                     (field.text, &index.scopes[scope].role),
-                    ("texture-source", Role::Element { kind: "Rectangle" | "SceneView3D", .. })
-                    | ("output-texture", Role::Element { kind: "Canvas", .. })
+                    (
+                        "texture-source",
+                        Role::Element {
+                            kind: "Rectangle" | "SceneView3D",
+                            ..
+                        }
+                    ) | ("output-texture", Role::Element { kind: "Canvas", .. })
                 )
             {
                 return None;
@@ -4095,8 +4143,13 @@ pub(super) fn scene_string_options(
     } else if matches!(field.text, "refresh-mode" | "time-slicing")
         && matches!(
             role,
-            Role::Element { kind: "ReflectionProbe3D", .. }
-                | Role::Component { base: "ReflectionProbe3D", .. }
+            Role::Element {
+                kind: "ReflectionProbe3D",
+                ..
+            } | Role::Component {
+                base: "ReflectionProbe3D",
+                ..
+            }
         )
     {
         true

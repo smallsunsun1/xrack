@@ -1,5 +1,6 @@
 """Prepare the host Cargo payloads from Bazel release artifacts."""
 
+from collections.abc import Iterable
 import gzip
 import hashlib
 import json
@@ -15,6 +16,7 @@ ROOT = Path(
     os.environ.get("XRACK_RELEASE_SOURCE_ROOT", Path(__file__).resolve().parents[1])
 ).resolve()
 COMPILER_HEAD_SIZE = 8_900_000
+CRATES_IO_SIZE_LIMIT = 10_000_000
 
 
 def hosts():
@@ -39,6 +41,19 @@ def compiler_tail_crate_name(host: str) -> str:
 def workspace_version(workspace: Path = ROOT) -> str:
     with (workspace / "Cargo.toml").open("rb") as manifest:
         return tomllib.load(manifest)["workspace"]["package"]["version"]
+
+
+def verify_package_sizes(directory: Path, version: str, packages: Iterable[str]) -> None:
+    oversized: list[str] = []
+    for name in packages:
+        artifact = directory / f"{name}-{version}.crate"
+        size = artifact.stat().st_size
+        remaining = CRATES_IO_SIZE_LIMIT - size
+        print(f"{artifact.name}: {size:,} / {CRATES_IO_SIZE_LIMIT:,} bytes", flush=True)
+        if remaining < 0:
+            oversized.append(f"{artifact.name} by {-remaining:,} bytes")
+    if oversized:
+        raise ValueError(f"Exceeds the crates.io limit of {CRATES_IO_SIZE_LIMIT:,} bytes: {', '.join(oversized)}")
 
 
 def stage_workspace(destination):

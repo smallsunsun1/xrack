@@ -1559,7 +1559,10 @@ fn canvas_pixel_reads_validate_scope_and_source_schema() {
         }
     "#;
     let error = compile(source, "canvas-pixels.xr").err().unwrap();
-    assert!(error.contains("Canvas snapshot source requires a length field named `width`"), "{error}");
+    assert!(
+        error.contains("Canvas snapshot source requires a length field named `width`"),
+        "{error}"
+    );
     let binding = r#"
         struct Incomplete { name: string }
         component CanvasPixelDemo inherits Window {
@@ -1569,7 +1572,10 @@ fn canvas_pixel_reads_validate_scope_and_source_schema() {
         }
     "#;
     let error = compile(binding, "canvas-pixels.xr").err().unwrap();
-    assert!(error.contains("Canvas pixel reads require an effectful callback"), "{error}");
+    assert!(
+        error.contains("Canvas pixel reads require an effectful callback"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -1590,7 +1596,10 @@ fn canvas_text_queries_require_an_effectful_callback() {
         }
     "#;
     let error = compile(binding, "canvas-text.xr").err().unwrap();
-    assert!(error.contains("Canvas text queries require an effectful callback"), "{error}");
+    assert!(
+        error.contains("Canvas text queries require an effectful callback"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -1610,10 +1619,17 @@ fn canvas_frame_operations_require_an_effectful_callback() {
     let compiled = compile(source, "canvas-frames.xr").unwrap();
     assert_eq!(compiled.mlir.matches("\"canvas-frame-handle\"").count(), 2);
     assert!(compiled.mlir.contains("\"canvas-frame-timestamp\""));
-    for expr in ["CanvasFrames.next-handle()", "CanvasFrames.timestamp-millis()"] {
-        let binding = format!("component App inherits Window {{ out property <int> invalid <- {expr}; }}");
+    for expr in [
+        "CanvasFrames.next-handle()",
+        "CanvasFrames.timestamp-millis()",
+    ] {
+        let binding =
+            format!("component App inherits Window {{ out property <int> invalid <- {expr}; }}");
         let error = compile(&binding, "canvas-frames.xr").err().unwrap();
-        assert!(error.contains("Canvas frame operations require an effectful callback"), "{error}");
+        assert!(
+            error.contains("Canvas frame operations require an effectful callback"),
+            "{error}"
+        );
     }
 }
 
@@ -10159,10 +10175,16 @@ fn repeated_components_in_layouts_are_anonymous_and_windowless() {
     let result = compile(source, "layout-repeat.xr").unwrap();
     assert!(result.mlir.contains("\"xr.repeat\""));
     assert!(result.rust.to_string().contains("ComponentRepeater"));
-    assert!(compile(
-        &source.replace("slot marker { Text { text <- \"Tile \" + row; } }", "Text {}"),
-        "layout-repeat.xr",
-    ).is_ok());
+    assert!(
+        compile(
+            &source.replace(
+                "slot marker { Text { text <- \"Tile \" + row; } }",
+                "Text {}"
+            ),
+            "layout-repeat.xr",
+        )
+        .is_ok()
+    );
     assert!(compile(
         "component Tile inherits Rectangle {} component App inherits Window { for row in 3 : Tile {} }",
         "layout-repeat.xr",
@@ -14746,12 +14768,18 @@ fn composed_input_bindings_keep_storage_protected_in_source_and_mlir() {
             callback act() => { other.maybe-rename("X"); }
         }"#;
     let invalid = source.replace("other.maybe-rename", "editor.maybe-rename");
-    let error = compile(&invalid, "composed-input.xr").err().unwrap().to_string();
+    let error = compile(&invalid, "composed-input.xr")
+        .err()
+        .unwrap()
+        .to_string();
     assert!(error.contains("may write read-only property"), "{error}");
     assert!(error.contains("one-way input"), "{error}");
 
     let invalid = source.replace(r#"other.maybe-rename("X");"#, r#"editor.alias = "X";"#);
-    let error = compile(&invalid, "composed-alias.xr").err().unwrap().to_string();
+    let error = compile(&invalid, "composed-alias.xr")
+        .err()
+        .unwrap()
+        .to_string();
     assert!(error.contains("cannot write read-only property"), "{error}");
 
     let raw = lower(source, "composed-input.xr");

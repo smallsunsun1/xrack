@@ -218,10 +218,7 @@ def main():
             # Verify the normalized package graph before providing the registry token.
             packages = [*payloads, *pending]
             cargo(workspace, stage / "build", ["package", "--no-verify", "--allow-dirty"], packages)
-            for name in packages:
-                artifact = stage / "build" / "package" / f"{name}-{args.version}.crate"
-                if artifact.stat().st_size > 10_000_000:
-                    raise RuntimeError(f"{artifact.name} exceeds the crates.io package size limit")
+            bundles.verify_package_sizes(stage / "build" / "package", args.version, packages)
             return
         if (payloads or pending) and not os.environ.get("CARGO_REGISTRY_TOKEN"):
             parser.error("configure CARGO_REGISTRY_TOKEN in the crates-io environment")

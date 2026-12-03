@@ -44,7 +44,7 @@ XRack 0.10.0 继续降低复杂界面的绘制开销，扩展可交互的 3D 视
 
 ## 准备发布包
 
-`python3 tools/package_xrackc.py` 用 Bazel 构建当前宿主平台的 `xrackc` 和原生 MLIR 静态库，在 `.tools/dist/` 生成压缩包和 SHA-256 校验文件。Linux 归档使用 `strip` 去除可执行文件的非运行时符号。压缩包也携带生成的 Rust 绑定、ANTLR 解析器源码和许可证。编译器和 MLIR 的 Cargo 包暂存模板分别在 `bundles/compiler` 和 `bundles/mlir`。
+`python3 tools/package_xrackc.py` 用 Bazel 构建当前宿主平台的 `xrackc` 和原生 MLIR 静态库，在 `.tools/dist/` 生成压缩包和 SHA-256 校验文件。Linux 和 macOS 归档会移除编译器内的非运行时符号，并运行归档用的可执行文件确认它能启动。压缩包也携带生成的 Rust 绑定、ANTLR 解析器源码和许可证。编译器和 MLIR 的 Cargo 包暂存模板分别在 `bundles/compiler` 和 `bundles/mlir`。
 
 将 macOS 或 Linux ARM64 的编译器归档暂存为 Cargo 包时，使用 XZ Utils 5.4 或更新版本的 ARM64 过滤器压缩可执行文件。Cargo 解压后获得归档中的原始二进制。
 

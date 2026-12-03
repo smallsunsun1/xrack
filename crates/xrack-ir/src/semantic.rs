@@ -1810,9 +1810,13 @@ pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
         {
             Type::Brush
         }
-        "renderer" | "fragment-shader" | "texture-input" if kind == ItemKind::CustomRender => Type::String,
+        "renderer" | "fragment-shader" | "texture-input" if kind == ItemKind::CustomRender => {
+            Type::String
+        }
         "texture-inputs" if kind == ItemKind::CustomRender => Type::StringList,
-        "shader-uniforms" if kind == ItemKind::CustomRender => Type::Record("EffectUniforms".into()),
+        "shader-uniforms" if kind == ItemKind::CustomRender => {
+            Type::Record("EffectUniforms".into())
+        }
         "implementation" if kind == ItemKind::CustomItem => Type::String,
         "data" if matches!(kind, ItemKind::CustomRender | ItemKind::CustomItem) => Type::String,
         "revision" if matches!(kind, ItemKind::CustomRender | ItemKind::CustomItem) => Type::Int,
@@ -2087,27 +2091,60 @@ pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
         "canvas-commands" | "canvas-request-commands" if kind == ItemKind::Rectangle => {
             Type::RecordList("CanvasCommand".into())
         }
-        "canvas-image-requests" if kind == ItemKind::Rectangle => Type::RecordList("CanvasImageRequest".into()),
-        "canvas-request-sources" if kind == ItemKind::Rectangle => Type::RecordList("CanvasSnapshotSource".into()),
+        "canvas-image-requests" if kind == ItemKind::Rectangle => {
+            Type::RecordList("CanvasImageRequest".into())
+        }
+        "canvas-request-sources" if kind == ItemKind::Rectangle => {
+            Type::RecordList("CanvasSnapshotSource".into())
+        }
         "canvas-viewport-w" | "canvas-viewport-h" | "canvas-content-w" | "canvas-content-h"
-        | "canvas-view-w" | "canvas-view-h"
-        | "canvas-offset-x" | "canvas-offset-y" | "canvas-tile-size"
-        | "canvas-tile-width" | "canvas-tile-height"
-            if kind == ItemKind::Rectangle => Type::Length,
-        "canvas-threaded" | "canvas-cooperative" | "canvas-context-idle"
-        | "canvas-no-antialias" | "canvas-smooth" | "canvas-request-no-antialias"
-        | "canvas-request-small-caps" | "canvas-request-oblique"
-            if kind == ItemKind::Rectangle => Type::Bool,
-        "canvas-paint-serial" | "canvas-request-id" | "canvas-request-kind"
-        | "canvas-request-x" | "canvas-request-y" | "canvas-request-w" | "canvas-request-h"
-            if kind == ItemKind::Rectangle => Type::Int,
-        "canvas-request-text" | "canvas-resource-directory" if kind == ItemKind::Rectangle => Type::String,
+        | "canvas-view-w" | "canvas-view-h" | "canvas-offset-x" | "canvas-offset-y"
+        | "canvas-tile-size" | "canvas-tile-width" | "canvas-tile-height"
+            if kind == ItemKind::Rectangle =>
+        {
+            Type::Length
+        }
+        "canvas-threaded"
+        | "canvas-cooperative"
+        | "canvas-context-idle"
+        | "canvas-no-antialias"
+        | "canvas-smooth"
+        | "canvas-request-no-antialias"
+        | "canvas-request-small-caps"
+        | "canvas-request-oblique"
+            if kind == ItemKind::Rectangle =>
+        {
+            Type::Bool
+        }
+        "canvas-paint-serial"
+        | "canvas-request-id"
+        | "canvas-request-kind"
+        | "canvas-request-x"
+        | "canvas-request-y"
+        | "canvas-request-w"
+        | "canvas-request-h"
+            if kind == ItemKind::Rectangle =>
+        {
+            Type::Int
+        }
+        "canvas-request-text" | "canvas-resource-directory" if kind == ItemKind::Rectangle => {
+            Type::String
+        }
         "canvas-request-font" if kind == ItemKind::Rectangle => Type::Font,
         "canvas-request-scale" if kind == ItemKind::Rectangle => Type::Float,
-        "canvas-request-exact-size" | "canvas-request-window-scale" if kind == ItemKind::Rectangle => Type::Bool,
-        "canvas-request-output-w" | "canvas-request-output-h" if kind == ItemKind::Rectangle => Type::Int,
+        "canvas-request-exact-size" | "canvas-request-window-scale"
+            if kind == ItemKind::Rectangle =>
+        {
+            Type::Bool
+        }
+        "canvas-request-output-w" | "canvas-request-output-h" if kind == ItemKind::Rectangle => {
+            Type::Int
+        }
         "canvas-request-content-w" | "canvas-request-content-h" | "canvas-request-radius"
-            if kind == ItemKind::Rectangle => Type::Length,
+            if kind == ItemKind::Rectangle =>
+        {
+            Type::Length
+        }
         "canvas-request-background" if kind == ItemKind::Rectangle => Type::Brush,
         "commands" if kind == ItemKind::Path => Type::String,
         "path" if kind == ItemKind::PathView => Type::String,
@@ -3072,9 +3109,14 @@ pub fn item_event_parameters<'a>(
         matches!(kind, ItemKind::FocusScope | ItemKind::CustomItem) && key_handler(event);
     Ok(match kind {
         kind if builtins::spatial_physics_event(kind, event) => &[Type::Int],
-        ItemKind::Rectangle if event == "canvas-frame-result" => {
-            &[Type::Int, Type::TextureData2D, Type::String, Type::Length, Type::String, Type::Image]
-        }
+        ItemKind::Rectangle if event == "canvas-frame-result" => &[
+            Type::Int,
+            Type::TextureData2D,
+            Type::String,
+            Type::Length,
+            Type::String,
+            Type::Image,
+        ],
         _ if scrolled => &[],
         _ if event == "editing-finished" => &[Type::String, Type::Bool],
         _ if event == "current-cell-changed" => &[Type::Int, Type::Int],
@@ -3951,7 +3993,8 @@ fn validate_scene_model(value: &ir::Expr, scope: &Scope<'_>) -> Result<()> {
     }
     let mut weighted_geometry = false;
     if let Some(ty) = record_field_type(&scope.records, record, "geometry") {
-        weighted_geometry = validate_scene_geometry_record(&ty, value.span, scope, joints.is_some())?;
+        weighted_geometry =
+            validate_scene_geometry_record(&ty, value.span, scope, joints.is_some())?;
     } else if record_field_type(&scope.records, record, "mesh").is_none()
         && record_field_type(&scope.records, record, "mesh-asset").is_none()
         && collision_shapes.is_none()
@@ -5902,9 +5945,14 @@ impl<'a> Scope<'a> {
                     }
                     let physics_parents = builtins::spatial_physics_parents(&e.ty);
                     if !physics_parents.is_empty() && !physics_parents.contains(&kind) {
-                        return fail(e.span, format!(
-                            "{} requires a direct {} parent", e.ty, physics_parents.join(" or ")
-                        ));
+                        return fail(
+                            e.span,
+                            format!(
+                                "{} requires a direct {} parent",
+                                e.ty,
+                                physics_parents.join(" or ")
+                            ),
+                        );
                     }
                     if matches!(kind, "CollisionShape3D" | "PhysicsJoint3D")
                         || (kind == "RigidBody3D"
@@ -9202,7 +9250,14 @@ fn component<'a>(c: &'a ast::Component, scope: Scope<'a>) -> Result<Vec<LoweredM
     }
     let physics_parents = builtins::spatial_physics_parents(&c.base);
     if !physics_parents.is_empty() {
-        return fail(c.span, format!("{} requires a direct {} parent", c.base, physics_parents.join(" or ")));
+        return fail(
+            c.span,
+            format!(
+                "{} requires a direct {} parent",
+                c.base,
+                physics_parents.join(" or ")
+            ),
+        );
     }
     let parents = control_part_parents(&c.base);
     if !parents.is_empty() {
@@ -9509,8 +9564,11 @@ fn element<'a>(
         key: owner.into(),
         span,
     });
-    if instance && named_binding(members, CANVAS_RESOURCE_DIRECTORY).is_none()
-        && scope.definitions.and_then(|definitions| definitions.get(kind))
+    if instance
+        && named_binding(members, CANVAS_RESOURCE_DIRECTORY).is_none()
+        && scope
+            .definitions
+            .and_then(|definitions| definitions.get(kind))
             .is_some_and(|definition| has_canvas_resource_directory(definition))
     {
         lowered.push(LoweredMember::Binding(ir::Binding {
@@ -10655,8 +10713,11 @@ fn element<'a>(
                 if kind == "Model3D"
                     && matches!(
                         b.name.as_str(),
-                        "animation-layers" | "animation-node-overrides" | "skin-joints"
-                            | "imported-camera-overrides" | "imported-light-overrides"
+                        "animation-layers"
+                            | "animation-node-overrides"
+                            | "skin-joints"
+                            | "imported-camera-overrides"
+                            | "imported-light-overrides"
                     )
                 {
                     let value = expression(&b.value, scope, owner)?;
@@ -10777,19 +10838,40 @@ fn element<'a>(
                 if kind == "SceneView3D" && b.name == "environment-settings" {
                     let value = expression(&b.value, scope, owner)?;
                     let Type::Record(record) = &value.ty else {
-                        return fail(value.span, "SceneView3D environment-settings requires a record");
+                        return fail(
+                            value.span,
+                            "SceneView3D environment-settings requires a record",
+                        );
                     };
-                    let Some(schema) = scope.records.get(record.as_ref()).filter(|schema| schema.variants.is_empty()) else {
-                        return fail(value.span, "SceneView3D environment-settings requires a record");
+                    let Some(schema) = scope
+                        .records
+                        .get(record.as_ref())
+                        .filter(|schema| schema.variants.is_empty())
+                    else {
+                        return fail(
+                            value.span,
+                            "SceneView3D environment-settings requires a record",
+                        );
                     };
                     for field in &schema.fields {
-                        let Some((_, expected)) = builtins::SCENE_ENVIRONMENT_FIELDS.iter()
+                        let Some((_, expected)) = builtins::SCENE_ENVIRONMENT_FIELDS
+                            .iter()
                             .find(|(name, _)| *name == field.name)
                         else {
-                            return fail(value.span, format!("unknown 3D environment field `{}`", field.name));
+                            return fail(
+                                value.span,
+                                format!("unknown 3D environment field `{}`", field.name),
+                            );
                         };
                         if &field.ty != expected {
-                            return fail(value.span, format!("3D environment field `{}` requires type {}", field.name, expected.name()));
+                            return fail(
+                                value.span,
+                                format!(
+                                    "3D environment field `{}` requires type {}",
+                                    field.name,
+                                    expected.name()
+                                ),
+                            );
                         }
                     }
                     lowered.push(LoweredMember::Binding(ir::Binding {
@@ -11273,17 +11355,23 @@ fn element<'a>(
                     let Type::Record(record) = &value.ty else {
                         return fail(b.span, "shader-uniforms requires a record");
                     };
-                    let Some(layout) = scope.records.get(record.as_ref())
+                    let Some(layout) = scope
+                        .records
+                        .get(record.as_ref())
                         .filter(|record| record.variants.is_empty())
                     else {
                         return fail(b.span, "shader-uniforms requires a struct record");
                     };
                     for uniform in &layout.fields {
                         if !builtins::SHADER_UNIFORM_TYPES.contains(&uniform.ty) {
-                            return fail(value.span, format!(
-                                "shader uniform `{}` has unsupported type {}",
-                                uniform.name, uniform.ty.name(),
-                            ));
+                            return fail(
+                                value.span,
+                                format!(
+                                    "shader uniform `{}` has unsupported type {}",
+                                    uniform.name,
+                                    uniform.ty.name(),
+                                ),
+                            );
                         }
                     }
                     lowered.push(LoweredMember::Binding(ir::Binding {
@@ -11294,11 +11382,20 @@ fn element<'a>(
                     }));
                     continue;
                 }
-                if kind == "Rectangle" && matches!(b.name.as_str(),
-                    "canvas-commands" | "canvas-request-commands" | "canvas-request-sources"
-                    | "canvas-image-requests") {
+                if kind == "Rectangle"
+                    && matches!(
+                        b.name.as_str(),
+                        "canvas-commands"
+                            | "canvas-request-commands"
+                            | "canvas-request-sources"
+                            | "canvas-image-requests"
+                    )
+                {
                     if b.two_way {
-                        return fail(b.span, format!("{} requires a one-way model binding", b.name));
+                        return fail(
+                            b.span,
+                            format!("{} requires a one-way model binding", b.name),
+                        );
                     }
                     let value = expression(&b.value, scope, owner)?;
                     let Type::RecordList(outer) = &value.ty else {
@@ -11307,14 +11404,22 @@ fn element<'a>(
                     match b.name.as_str() {
                         "canvas-image-requests" => {
                             for (field, ty) in builtins::CANVAS_IMAGE_REQUEST_FIELDS {
-                                if record_field_type(&scope.records, outer, field).as_ref() != Some(ty) {
-                                    return fail(b.span, format!(
-                                        "Canvas image request requires a {} field named `{field}`", ty.name()
-                                    ));
+                                if record_field_type(&scope.records, outer, field).as_ref()
+                                    != Some(ty)
+                                {
+                                    return fail(
+                                        b.span,
+                                        format!(
+                                            "Canvas image request requires a {} field named `{field}`",
+                                            ty.name()
+                                        ),
+                                    );
                                 }
                             }
                         }
-                        "canvas-request-sources" => validate_canvas_snapshot_source(scope, outer, b.span)?,
+                        "canvas-request-sources" => {
+                            validate_canvas_snapshot_source(scope, outer, b.span)?
+                        }
                         _ => validate_canvas_commands(scope, outer, b.span)?,
                     }
                     lowered.push(LoweredMember::Binding(ir::Binding {
@@ -14299,35 +14404,74 @@ fn expression(e: &ast::Expr, scope: &Scope<'_>, owner: &str) -> Result<ir::Expr>
                     FunctionKind::Format => format_call(call, scope, owner),
                     FunctionKind::Math(kind) => math_call(call, scope, owner, function, kind),
                     FunctionKind::Geometry(kind) => {
-                        if matches!(kind, builtins::GeometryFunction::CanvasTextWidth | builtins::GeometryFunction::CanvasTextOutline)
-                            && !scope.effects_allowed
+                        if matches!(
+                            kind,
+                            builtins::GeometryFunction::CanvasTextWidth
+                                | builtins::GeometryFunction::CanvasTextOutline
+                        ) && !scope.effects_allowed
                         {
                             return fail(span, "Canvas text queries require an effectful callback");
                         }
                         let args = builtin_arguments(call, scope, owner, function)?;
-                        if kind == builtins::GeometryFunction::CanvasImageData && !scope.effects_allowed {
-                            return fail(span, "Canvas image decoding requires an effectful callback");
+                        if kind == builtins::GeometryFunction::CanvasImageData
+                            && !scope.effects_allowed
+                        {
+                            return fail(
+                                span,
+                                "Canvas image decoding requires an effectful callback",
+                            );
                         }
-                        if matches!(kind, builtins::GeometryFunction::CanvasFrameHandle
-                            | builtins::GeometryFunction::CanvasFrameTimestamp) && !scope.effects_allowed {
-                            return fail(span, "Canvas frame operations require an effectful callback");
+                        if matches!(
+                            kind,
+                            builtins::GeometryFunction::CanvasFrameHandle
+                                | builtins::GeometryFunction::CanvasFrameTimestamp
+                        ) && !scope.effects_allowed
+                        {
+                            return fail(
+                                span,
+                                "Canvas frame operations require an effectful callback",
+                            );
                         }
-                        let canvas_read = matches!(kind, builtins::GeometryFunction::CanvasReadPixels
-                            | builtins::GeometryFunction::CanvasReadViewportPixels);
-                        if canvas_read || matches!(kind, builtins::GeometryFunction::CanvasDataUrl | builtins::GeometryFunction::CanvasSave) {
+                        let canvas_read = matches!(
+                            kind,
+                            builtins::GeometryFunction::CanvasReadPixels
+                                | builtins::GeometryFunction::CanvasReadViewportPixels
+                        );
+                        if canvas_read
+                            || matches!(
+                                kind,
+                                builtins::GeometryFunction::CanvasDataUrl
+                                    | builtins::GeometryFunction::CanvasSave
+                            )
+                        {
                             let action = if canvas_read {
                                 "Canvas pixel reads"
                             } else {
                                 "Canvas exports"
                             };
                             if !scope.effects_allowed {
-                                return fail(span, format!("{action} require an effectful callback"));
+                                return fail(
+                                    span,
+                                    format!("{action} require an effectful callback"),
+                                );
                             }
-                            let (Type::Record(drawing), Type::RecordList(sources)) = (&args[0].ty, &args[1].ty) else {
-                                return fail(span, format!("{action} require a snapshot source and a source model"));
+                            let (Type::Record(drawing), Type::RecordList(sources)) =
+                                (&args[0].ty, &args[1].ty)
+                            else {
+                                return fail(
+                                    span,
+                                    format!(
+                                        "{action} require a snapshot source and a source model"
+                                    ),
+                                );
                             };
                             if drawing != sources {
-                                return fail(span, format!("{action} must use the same record type for drawing and sources"));
+                                return fail(
+                                    span,
+                                    format!(
+                                        "{action} must use the same record type for drawing and sources"
+                                    ),
+                                );
                             }
                             validate_canvas_snapshot_source(scope, drawing, span)?;
                         }
@@ -15040,30 +15184,36 @@ fn validate_canvas_commands(scope: &Scope<'_>, record: &str, span: Span) -> Resu
         for (field, ty) in builtins::CANVAS_PAINT_FIELDS {
             let field = format!("{name}.{field}");
             if record_field_type(&scope.records, record, &field) != Some(ty.clone()) {
-                return fail(span, format!("canvas-commands requires a {} field named `{field}`", ty.name()));
+                return fail(
+                    span,
+                    format!(
+                        "canvas-commands requires a {} field named `{field}`",
+                        ty.name()
+                    ),
+                );
             }
         }
     }
     if !matches!(record_field_type(&scope.records, record, "dash-lengths"), Some(Type::RecordList(dashes))
         if record_field_type(&scope.records, &dashes, "length") == Some(Type::Length))
     {
-        return fail(span, "canvas-commands requires dash-lengths with a length field");
+        return fail(
+            span,
+            "canvas-commands requires dash-lengths with a length field",
+        );
     }
-    for (field, variants) in builtins::CANVAS_ENUM_FIELDS.iter().copied()
-        .chain([
-            ("fill-paint.mode", builtins::CANVAS_PAINT_MODES),
-            ("stroke-paint.mode", builtins::CANVAS_PAINT_MODES),
-            ("fill-paint.hatch", builtins::CANVAS_HATCH_MODES),
-            ("stroke-paint.hatch", builtins::CANVAS_HATCH_MODES),
-        ])
-    {
-        let schema = if let Some(Type::Record(name)) =
-            record_field_type(&scope.records, record, field)
-        {
-            scope.records.get(name.as_ref()).copied()
-        } else {
-            None
-        };
+    for (field, variants) in builtins::CANVAS_ENUM_FIELDS.iter().copied().chain([
+        ("fill-paint.mode", builtins::CANVAS_PAINT_MODES),
+        ("stroke-paint.mode", builtins::CANVAS_PAINT_MODES),
+        ("fill-paint.hatch", builtins::CANVAS_HATCH_MODES),
+        ("stroke-paint.hatch", builtins::CANVAS_HATCH_MODES),
+    ]) {
+        let schema =
+            if let Some(Type::Record(name)) = record_field_type(&scope.records, record, field) {
+                scope.records.get(name.as_ref()).copied()
+            } else {
+                None
+            };
         if !schema.is_some_and(|schema| {
             schema
                 .variants
@@ -15083,10 +15233,17 @@ fn validate_canvas_commands(scope: &Scope<'_>, record: &str, span: Span) -> Resu
 fn validate_canvas_snapshot_source(scope: &Scope<'_>, record: &str, span: Span) -> Result<()> {
     for (field, ty) in builtins::CANVAS_SNAPSHOT_SOURCE_FIELDS {
         if record_field_type(&scope.records, record, field).as_ref() != Some(ty) {
-            return fail(span, format!("Canvas snapshot source requires a {} field named `{field}`", ty.name()));
+            return fail(
+                span,
+                format!(
+                    "Canvas snapshot source requires a {} field named `{field}`",
+                    ty.name()
+                ),
+            );
         }
     }
-    let Some(Type::RecordList(commands)) = record_field_type(&scope.records, record, "commands") else {
+    let Some(Type::RecordList(commands)) = record_field_type(&scope.records, record, "commands")
+    else {
         return fail(span, "Canvas snapshot source requires a command model");
     };
     validate_canvas_commands(scope, &commands, span)
@@ -15827,7 +15984,7 @@ fn geometry_safe_binding(kind: Option<ItemKind>, property: &str, fixed_label: bo
             | "canvas-content-h"
     ) || kind == Some(ItemKind::FrameAnimation) && property == "running"
         || kind.is_some_and(item_scroll_control)
-        && matches!(property, "position" | "size" | "minimum-size" | "policy")
+            && matches!(property, "position" | "size" | "minimum-size" | "policy")
         || matches!(kind, Some(ItemKind::ProgressIndicator | ItemKind::Spinner))
             && property == "progress"
         || kind.is_some_and(item_is_window) && property == "title"
@@ -16576,7 +16733,10 @@ fn collect_bindings(
         if let LoweredMember::Property(property) = m
             && property.mode == ast::PropertyMode::BoundInput
         {
-            checks.ownership.inputs.insert(destination.clone(), property.init.span);
+            checks
+                .ownership
+                .inputs
+                .insert(destination.clone(), property.init.span);
         }
         if !instances.contains(owner)
             && matches!(m, LoweredMember::Binding(_) | LoweredMember::ControlLink(_))

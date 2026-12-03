@@ -270,10 +270,11 @@ impl PaintPath {
     pub fn in_layout(self, parent: &Node) -> bool {
         match self {
             Self::Child(_) => is_layout(parent.kind),
-            Self::RepeatItem([group, _]) => parent.child_at(group).is_some_and(|group| is_layout(group.kind)),
+            Self::RepeatItem([group, _]) => parent
+                .child_at(group)
+                .is_some_and(|group| is_layout(group.kind)),
         }
     }
-
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1259,7 +1260,8 @@ impl LayoutNode {
 
     #[doc(hidden)]
     pub fn paint_entry_count(&self) -> usize {
-        self.repeat_paint_order().map_or(self.children.len(), <[PaintPath]>::len)
+        self.repeat_paint_order()
+            .map_or(self.children.len(), <[PaintPath]>::len)
     }
 
     /// Back to front, keeping the full scene path for entries from a repeat.
@@ -1293,9 +1295,19 @@ impl LayoutNode {
             .into_iter()
             .flatten()
             .map(|(index, node, layout)| (PaintPath::Child([index]), node, layout))
-            .chain(repeats.into_iter().flatten().copied().filter_map(move |path| {
-                Some((path, node.at_path(path.as_slice())?, self.at_path(path.as_slice())?))
-            }))
+            .chain(
+                repeats
+                    .into_iter()
+                    .flatten()
+                    .copied()
+                    .filter_map(move |path| {
+                        Some((
+                            path,
+                            node.at_path(path.as_slice())?,
+                            self.at_path(path.as_slice())?,
+                        ))
+                    }),
+            )
     }
 
     pub(crate) fn children_in_scene_order<'a, 'b>(
@@ -1490,18 +1502,28 @@ impl SiblingStacking {
         } else {
             0
         };
-        (layer, child.z(), self.drawing_start.is_none_or(|start| index < start))
+        (
+            layer,
+            child.z(),
+            self.drawing_start.is_none_or(|start| index < start),
+        )
     }
 }
 
 fn compare_stacking(left: (i8, f64, bool), right: (i8, f64, bool)) -> std::cmp::Ordering {
-    left.0.cmp(&right.0)
+    left.0
+        .cmp(&right.0)
         .then_with(|| left.1.total_cmp(&right.1))
         .then_with(|| left.2.cmp(&right.2))
 }
 
 fn repeat_paint_order(node: &Node, children: &[LayoutNode]) -> Option<Rc<[PaintPath]>> {
-    if !node.children.iter().take(children.len()).any(Node::is_repeat_group) {
+    if !node
+        .children
+        .iter()
+        .take(children.len())
+        .any(Node::is_repeat_group)
+    {
         return None;
     }
     let stacking = SiblingStacking::new(node, children.len());
@@ -1509,9 +1531,16 @@ fn repeat_paint_order(node: &Node, children: &[LayoutNode]) -> Option<Rc<[PaintP
     for (dense, ((index, node), layout)) in node.materialized_children().zip(children).enumerate() {
         if node.is_repeat_group() {
             if layout.visible {
-                order.extend(node.materialized_children().take(layout.children.len()).map(
-                    |(child, node)| (stacking.key(node, dense), PaintPath::RepeatItem([index, child])),
-                ));
+                order.extend(
+                    node.materialized_children()
+                        .take(layout.children.len())
+                        .map(|(child, node)| {
+                            (
+                                stacking.key(node, dense),
+                                PaintPath::RepeatItem([index, child]),
+                            )
+                        }),
+                );
             }
         } else {
             order.push((stacking.key(node, dense), PaintPath::Child([index])));
@@ -1755,7 +1784,10 @@ pub fn inspection_scene_view<'a>(
         return None;
     }
     let local = layout.map_from_window(point)?;
-    layout.bounds.contains(local).then(|| (node, layout, local, path.clone()))
+    layout
+        .bounds
+        .contains(local)
+        .then(|| (node, layout, local, path.clone()))
 }
 
 /// Lay out a caller-provided scene using the same subtree cache as window
@@ -1783,8 +1815,14 @@ fn layout_with_current_input(
     input: &Interaction,
     cache: Option<&mut RowLayoutCache>,
 ) -> LayoutNode {
-    let mut layout =
-        layout_current_window(scene, viewport, text, input.scroll_offsets(), Some(input), cache);
+    let mut layout = layout_current_window(
+        scene,
+        viewport,
+        text,
+        input.scroll_offsets(),
+        Some(input),
+        cache,
+    );
     scroll_bar::attach(scene, &mut layout, text);
     layout
 }

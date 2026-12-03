@@ -864,31 +864,74 @@ pub const CANVAS_ENUM_FIELDS: &[(&str, &[&str])] = &[
     ("line-cap", &["Butt", "Round", "Square"]),
     ("line-join", &["Miter", "Round", "Bevel"]),
     ("text-align", &["Left", "Center", "Right", "Start", "End"]),
-    ("text-baseline", &["Top", "Middle", "Alphabetic", "Bottom", "Hanging"]),
+    (
+        "text-baseline",
+        &["Top", "Middle", "Alphabetic", "Bottom", "Hanging"],
+    ),
     (
         "blend",
         &[
-            "Inherit", "SourceOver", "SourceIn", "SourceOut", "SourceAtop", "DestinationOver",
-            "DestinationIn", "DestinationOut", "DestinationAtop", "Lighter", "Copy", "Xor",
-            "Multiply", "Screen", "Overlay", "Darken", "Lighten", "ColorDodge", "ColorBurn",
-            "HardLight", "SoftLight", "Difference", "Exclusion", "Clear", "Destination",
+            "Inherit",
+            "SourceOver",
+            "SourceIn",
+            "SourceOut",
+            "SourceAtop",
+            "DestinationOver",
+            "DestinationIn",
+            "DestinationOut",
+            "DestinationAtop",
+            "Lighter",
+            "Copy",
+            "Xor",
+            "Multiply",
+            "Screen",
+            "Overlay",
+            "Darken",
+            "Lighten",
+            "ColorDodge",
+            "ColorBurn",
+            "HardLight",
+            "SoftLight",
+            "Difference",
+            "Exclusion",
+            "Clear",
+            "Destination",
         ],
     ),
 ];
 
 pub const CANVAS_PAINT_FIELDS: &[(&str, Type)] = &[
     ("pixels", Type::TextureData2D),
-    ("brush", Type::Brush), ("source", Type::Image), ("x", Type::Length), ("y", Type::Length),
-    ("end-x", Type::Length), ("end-y", Type::Length), ("inner-radius", Type::Length),
-    ("outer-radius", Type::Length), ("angle", Type::Float),
+    ("brush", Type::Brush),
+    ("source", Type::Image),
+    ("x", Type::Length),
+    ("y", Type::Length),
+    ("end-x", Type::Length),
+    ("end-y", Type::Length),
+    ("inner-radius", Type::Length),
+    ("outer-radius", Type::Length),
+    ("angle", Type::Float),
 ];
 pub const CANVAS_PAINT_PROPERTIES: &[&str] = &["fill-paint", "stroke-paint"];
 pub const CANVAS_PAINT_MODES: &[&str] = &[
     "Regular", "Conic", "NoRepeat", "RepeatX", "RepeatY", "Repeat", "Linear", "Radial", "Brush",
 ];
 pub const CANVAS_HATCH_MODES: &[&str] = &[
-    "None", "Solid", "Horizontal", "Vertical", "Cross", "ForwardDiagonal", "BackwardDiagonal",
-    "DiagonalCross", "Dense1", "Dense2", "Dense3", "Dense4", "Dense5", "Dense6", "Dense7",
+    "None",
+    "Solid",
+    "Horizontal",
+    "Vertical",
+    "Cross",
+    "ForwardDiagonal",
+    "BackwardDiagonal",
+    "DiagonalCross",
+    "Dense1",
+    "Dense2",
+    "Dense3",
+    "Dense4",
+    "Dense5",
+    "Dense6",
+    "Dense7",
 ];
 
 pub const SCENE_REPEATER_MODEL_ACCESS: &str = "delegate-model-access";
@@ -3837,7 +3880,8 @@ pub fn spatial_property(kind: ItemKind, name: &str) -> Option<Type> {
                 "position" => Type::Point3D,
                 "movement" | "gravity" => Type::Vector3D,
                 "visible" | "mid-air-control" | "report-hits" => Type::Bool,
-                "radius" | "segment-height" | "step-height" | "snap-distance" | "max-slope" | "push-mass" => Type::Float,
+                "radius" | "segment-height" | "step-height" | "snap-distance" | "max-slope"
+                | "push-mass" => Type::Float,
                 _ => return None,
             });
         }
@@ -4353,8 +4397,14 @@ pub fn scene_primitive_slots(key: &str) -> Option<&'static [&'static str]> {
 
 pub const ITEM_2D_BILLBOARD_MODES: &[(&str, &str)] = &[
     ("none", "Use the authored 3D orientation"),
-    ("screen-aligned", "Face the drawing or picking camera and follow its roll"),
-    ("upright", "Face the camera around world Y and remain vertical"),
+    (
+        "screen-aligned",
+        "Face the drawing or picking camera and follow its roll",
+    ),
+    (
+        "upright",
+        "Face the camera around world Y and remain vertical",
+    ),
 ];
 
 pub const SCENE_CAMERA_KINDS: &[(&str, &str)] = &[
@@ -4573,9 +4623,13 @@ const fn geometry(
         GeometryFunction::CanvasGradientEmpty => ("CanvasGradient", "empty", "brush"),
         GeometryFunction::CanvasGradientStop => ("CanvasGradient", "with-stop", "brush"),
         GeometryFunction::Matrix2D => ("Transform2D", "matrix", "transform2d"),
-        GeometryFunction::CanvasPutImageRegion => ("CanvasPixels", "put-image-region", "texturedata2d"),
+        GeometryFunction::CanvasPutImageRegion => {
+            ("CanvasPixels", "put-image-region", "texturedata2d")
+        }
         GeometryFunction::CanvasReadPixels => ("CanvasPixels", "read", "texturedata2d"),
-        GeometryFunction::CanvasReadViewportPixels => ("CanvasPixels", "read-viewport", "texturedata2d"),
+        GeometryFunction::CanvasReadViewportPixels => {
+            ("CanvasPixels", "read-viewport", "texturedata2d")
+        }
         GeometryFunction::CanvasDataUrl => ("CanvasPixels", "data-url", "string"),
         GeometryFunction::CanvasSave => ("CanvasPixels", "save", "bool"),
         GeometryFunction::CanvasImageData => ("CanvasPixels", "from-image", "texturedata2d"),
@@ -6214,7 +6268,10 @@ pub const FUNCTIONS: &[Function] = &[
     ),
     geometry(
         GeometryFunction::TextureRgbaBytes,
-        &[Parameter::with_type("image: texturedata2d", &Type::TextureData2D)],
+        &[Parameter::with_type(
+            "image: texturedata2d",
+            &Type::TextureData2D,
+        )],
         "Creates an editable model over packed top-to-bottom straight-alpha RGBA8 bytes. Edits preserve the original texture snapshot.",
     ),
     geometry(

@@ -19,6 +19,22 @@ IDENTITY = {
 
 
 class RendererReleaseTests(unittest.TestCase):
+    def test_compiler_archive_limit_uses_compressed_package_bytes(self) -> None:
+        compiler = "xrackc-bin-x86_64-pc-windows-msvc"
+        tail = f"{compiler}-tail"
+        with tempfile.TemporaryDirectory(prefix="xrack-package-size-") as directory:
+            packages = Path(directory)
+            head_archive = packages / f"{compiler}-{VERSION}.crate"
+            tail_archive = packages / f"{tail}-{VERSION}.crate"
+            with head_archive.open("wb") as head:
+                head.truncate(release.bundles.CRATES_IO_SIZE_LIMIT)
+            tail_archive.write_bytes(b"tail")
+            release.bundles.verify_package_sizes(packages, VERSION, [compiler, tail])
+            with tail_archive.open("r+b") as payload:
+                payload.truncate(release.bundles.CRATES_IO_SIZE_LIMIT + 1)
+            with self.assertRaisesRegex(ValueError, rf"{tail}.*by 1 bytes"):
+                release.bundles.verify_package_sizes(packages, VERSION, [compiler, tail])
+
     def test_retry_checks_payload_digest_and_yank_state(self) -> None:
         name = "xrackc-bin-macos-aarch64"
         with (

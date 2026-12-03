@@ -298,10 +298,7 @@ def main():
                 for name in names:
                     packages.extend(("-p", name))
                 subprocess.run(packages, cwd=workspace, env=env, check=True)
-                for name in names:
-                    artifact = Path(env["CARGO_TARGET_DIR"]) / "package" / f"{name}-{version}.crate"
-                    if artifact.stat().st_size > 10_000_000:
-                        raise ValueError(f"{artifact.name} exceeds the crates.io package size limit")
+                bundles.verify_package_sizes(Path(env["CARGO_TARGET_DIR"]) / "package", version, names)
         if args.desktop_example:
             subprocess.run(["cargo", "test", *command[2:]], cwd=app, env=env, check=True)
             subprocess.run(["cargo", "build", *command[2:]], cwd=app, env=env, check=True)

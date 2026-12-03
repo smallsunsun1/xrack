@@ -9,8 +9,8 @@ use nalgebra::Rotation3;
 
 use super::{
     ExternalLodCameras, LodGroup, LodSceneNodes, MAX_NODES, MAX_SCENE_LIGHTS, ModelGeometry,
-    NodeFrame, SceneCamera, SceneGeometry, SceneInspectionNode, SceneLodFade, SceneModel,
-    SceneMeshCache, SceneObject, SceneTransform, SelectedCamera,
+    NodeFrame, SceneCamera, SceneGeometry, SceneInspectionNode, SceneLodFade, SceneMeshCache,
+    SceneModel, SceneObject, SceneTransform, SelectedCamera,
 };
 use crate::{MountedItemId, PhysicsWorld3D};
 
@@ -332,7 +332,8 @@ impl SceneComposition {
         visit: &mut impl FnMut(&SceneModel, u16, &super::SpatialParticleSystem),
     ) {
         for part in &self.parts {
-            part.model.visit_particle_systems(offset + part.scope_offset, visit);
+            part.model
+                .visit_particle_systems(offset + part.scope_offset, visit);
         }
     }
 
@@ -766,8 +767,12 @@ impl SceneModel {
         let has_loaded_physics = parts.iter().any(|part| part.model.has_loaded_physics());
         let has_spatial_particles = parts.iter().any(|part| part.model.has_spatial_particles());
         let has_spatial_lights = parts.iter().any(|part| part.model.has_spatial_lights());
-        let has_spatial_reflections = parts.iter().any(|part| part.model.has_spatial_reflections());
-        let has_spatial_live_reflections = parts.iter().any(|part| part.model.has_spatial_live_reflections());
+        let has_spatial_reflections = parts
+            .iter()
+            .any(|part| part.model.has_spatial_reflections());
+        let has_spatial_live_reflections = parts
+            .iter()
+            .any(|part| part.model.has_spatial_live_reflections());
         let has_spatial_sections = parts.iter().any(|part| part.model.has_spatial_sections());
         let has_parent_section = parts.iter().any(|part| part.model.has_parent_section());
         let has_spatial_fog = parts.iter().any(|part| part.model.has_spatial_fog());
@@ -879,7 +884,10 @@ impl SceneModel {
         let mut roots = Vec::new();
         for model in [shared, local] {
             if let Some(composition) = model.composition()
-                && composition.parts.iter().all(|part| part.inspection_parent.is_none())
+                && composition
+                    .parts
+                    .iter()
+                    .all(|part| part.inspection_parent.is_none())
             {
                 roots.extend(composition.parts.iter().map(|part| part.model.clone()));
             } else {

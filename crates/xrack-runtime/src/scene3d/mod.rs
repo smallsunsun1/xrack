@@ -57,12 +57,13 @@ pub use crate::scene3d::cast::{
 };
 pub use crate::scene3d::environment::{
     EnvironmentOrientation, EnvironmentProbe, EnvironmentSource, ReflectionCapture,
-    ReflectionProbe, ReflectionProbeId, ReflectionRefresh, ReflectionSlicing, ReflectionSource, ViewportEnvironment,
-    environment_resource_key, model_reflections, record_reflections, reflections_for_view, viewport_reflections,
+    ReflectionProbe, ReflectionProbeId, ReflectionRefresh, ReflectionSlicing, ReflectionSource,
+    ViewportEnvironment, environment_resource_key, model_reflections, record_reflections,
+    reflections_for_view, viewport_reflections,
 };
 pub use crate::scene3d::fog::{
-    FogNoise, FogVolume3D, FogVolumeDefinition, MAX_FOG_VOLUMES, model_fog_volumes,
-    has_viewport_fog_volumes, record_fog_volumes, viewport_fog_volumes, visible_fog_volumes,
+    FogNoise, FogVolume3D, FogVolumeDefinition, MAX_FOG_VOLUMES, has_viewport_fog_volumes,
+    model_fog_volumes, record_fog_volumes, viewport_fog_volumes, visible_fog_volumes,
 };
 pub use crate::scene3d::hierarchy::{
     FragmentPlacementRow, SceneCollisionShape, SceneGeometry, SceneGeometryInput,
@@ -155,13 +156,13 @@ pub use crate::scene3d::lightmap::{
     BakeRole, BakedLightmap, LightmapMode, LightmapResolution, LightmapTrace,
 };
 
+#[doc(hidden)]
+pub use crate::scene3d::mesh::authored::grid_indices;
 pub use crate::scene3d::mesh::authored::{
     SceneMeshIndices, SceneMeshInputs, SceneMeshSubset, SceneMeshVertex, SceneMorphDelta,
     SceneSkinWeight,
 };
 pub use crate::scene3d::mesh::parametric::SceneParametricGeometry;
-#[doc(hidden)]
-pub use crate::scene3d::mesh::authored::grid_indices;
 
 pub use mesh::data::{
     CaptureMaterial, MAX_IMPORTED_VERTICES, Mesh3D, MeshData, MeshGeometry, MeshHeightField,
@@ -1038,7 +1039,10 @@ impl<'a> SceneRay<'a> {
     }
 
     fn hit_triangle(&self, object: &SceneObject, max: f32) -> Option<SurfaceHit> {
-        object.is_pickable().then(|| self.surface_hit(object, max)).flatten()
+        object
+            .is_pickable()
+            .then(|| self.surface_hit(object, max))
+            .flatten()
     }
 
     fn interval_for(&self, rank: u16) -> Option<[f32; 2]> {
@@ -1087,24 +1091,24 @@ impl<'a> SceneRay<'a> {
             return;
         }
         if let Some([start, end]) = self.surface_interval {
-        let span = BoundsSegment {
-            origin: self.ray.origin.cast(),
-            direction: self.ray.direction.cast(),
-            min: f64::from(start),
-            max: f64::from(end),
-            expansion: Vector3::zeros(),
-        };
-        geometry.visit_ray(span, |index, limit| {
-            let object = &geometry[index];
-            if self.includes(index, object)
-                && rows.contains(object)
-                && let Some(hit) = intersect(object, limit as f32)
-            {
-                visit((index, hit), limit)
-            } else {
-                limit
-            }
-        });
+            let span = BoundsSegment {
+                origin: self.ray.origin.cast(),
+                direction: self.ray.direction.cast(),
+                min: f64::from(start),
+                max: f64::from(end),
+                expansion: Vector3::zeros(),
+            };
+            geometry.visit_ray(span, |index, limit| {
+                let object = &geometry[index];
+                if self.includes(index, object)
+                    && rows.contains(object)
+                    && let Some(hit) = intersect(object, limit as f32)
+                {
+                    visit((index, hit), limit)
+                } else {
+                    limit
+                }
+            });
         }
         if geometry.raster_size() > 0.0
             && let Some((view, cursor)) = self.raster

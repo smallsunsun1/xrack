@@ -221,6 +221,10 @@ jobs:
             brew install xz
             echo "$(brew --prefix xz)/bin" >> "$GITHUB_PATH"
           fi
+      - name: Check compiler and MLIR crate sizes and test the standalone interpreter
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/.tools/cargo-consumer
+        run: python tools/test_cargo_consumer.py .tools/dist ${{ matrix.target }} --interpreter
       - name: Run the standalone Cargo consumer with the bundled compiler
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/.tools/cargo-consumer
@@ -233,10 +237,6 @@ jobs:
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/.tools/cargo-consumer
         run: python tools/test_cargo_consumer.py .tools/dist ${{ matrix.target }} --inspection-workbench
-      - name: Compare interpreted MLIR and generated Rust in a standalone Cargo consumer
-        env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/.tools/cargo-consumer
-        run: python tools/test_cargo_consumer.py .tools/dist ${{ matrix.target }} --interpreter
       - name: Run the standalone Cargo media consumer
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/.tools/cargo-consumer

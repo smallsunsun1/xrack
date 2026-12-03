@@ -5,7 +5,9 @@
 pub const CODEGEN_ABI_VERSION: u32 = 96;
 
 #[doc(hidden)]
-pub use xrack_syntax::builtins::{CAPTURE_TEXTURE_PREFIX, NATIVE_TEXTURE_PREFIX, SHADER_EFFECT_TEXTURE_LIMIT};
+pub use xrack_syntax::builtins::{
+    CAPTURE_TEXTURE_PREFIX, NATIVE_TEXTURE_PREFIX, SHADER_EFFECT_TEXTURE_LIMIT,
+};
 
 mod component;
 mod controls;
@@ -14,29 +16,36 @@ mod host;
 mod input;
 mod scene;
 #[doc(hidden)]
+pub use scene::canvas::canvas_drawing_start;
+#[doc(hidden)]
 #[cfg(not(target_arch = "wasm32"))]
 pub use scene::canvas::canvas_image_file_path;
 #[doc(hidden)]
 pub use scene::canvas::canvas_text_single_line;
 #[doc(hidden)]
-pub use scene::canvas::canvas_drawing_start;
-#[doc(hidden)]
 pub use scene::canvas::canvas_viewport_override;
+#[doc(hidden)]
+pub use scene::canvas::{
+    CanvasCommandData, CanvasCommandInputs, CanvasExportTarget, CanvasFrameRegistration,
+    CanvasFrameResult, CanvasImageRequest, CanvasPaintData, CanvasPixelCoordinates,
+    CanvasPixelScope, CanvasRenderStrategy, CanvasSnapshotSource, CanvasTextProvider,
+    CanvasTextScope, append_canvas_commands, canvas_export, canvas_image_data, canvas_image_url,
+    canvas_put_image_region, canvas_read_pixels, canvas_read_viewport_pixels,
+    canvas_source_directory, canvas_text_outline, canvas_text_outline_styled,
+    canvas_text_outline_with_small_caps, canvas_text_width, canvas_text_width_styled,
+    canvas_text_width_with_small_caps, canvas_viewport_size,
+};
 #[doc(hidden)]
 pub use scene::canvas::{canvas_frame_timestamp_millis, canvas_next_frame_handle};
 #[doc(hidden)]
-pub use scene::canvas::{
-    CanvasCommandData, CanvasCommandInputs, CanvasExportTarget, CanvasFrameRegistration, CanvasFrameResult, CanvasImageRequest, CanvasPaintData,
-    CanvasPixelCoordinates, CanvasPixelScope, CanvasRenderStrategy, CanvasSnapshotSource, CanvasTextProvider, CanvasTextScope,
-    append_canvas_commands, canvas_export, canvas_image_data, canvas_image_url, canvas_put_image_region, canvas_read_pixels, canvas_read_viewport_pixels, canvas_source_directory, canvas_text_outline, canvas_text_outline_with_small_caps, canvas_text_outline_styled, canvas_text_width, canvas_text_width_with_small_caps, canvas_text_width_styled, canvas_viewport_size,
-};
-#[doc(hidden)]
 pub use scene::canvas_path::{
     ProjectedCanvasDash, canvas_clip_intersection, canvas_clip_line, canvas_curve_length_mod,
-    canvas_path_segments,
-    canvas_transform_path_continuation,
+    canvas_path_segments, canvas_transform_path_continuation,
 };
-pub use scene::canvas_path::{canvas_arc, canvas_path_contains, canvas_path_last_point, canvas_tangent_arc, canvas_transform_path};
+pub use scene::canvas_path::{
+    canvas_arc, canvas_path_contains, canvas_path_last_point, canvas_tangent_arc,
+    canvas_transform_path,
+};
 #[doc(hidden)]
 pub mod scene3d;
 #[doc(hidden)]
@@ -196,9 +205,9 @@ pub use hover::{CursorShape, HoverHandle};
 pub use image_animation::{ImageAnimation, ImageAnimationFrame};
 #[doc(hidden)]
 pub use image_animation::{ImagePlaybackQueue, ImagePlaybackRegistration, ImagePlaybackSlot};
-pub use image_asset::{ImageAsset, ImageIdentity, ImagePixels, LoadedAnimation, LoadedImage};
 #[doc(hidden)]
 pub use image_asset::WeakLoadedImage;
+pub use image_asset::{ImageAsset, ImageIdentity, ImagePixels, LoadedAnimation, LoadedImage};
 pub use input_mask::{InputMask, MaskDelete, MaskEdit};
 pub use input_pattern::InputValidity;
 #[doc(hidden)]
@@ -1722,7 +1731,10 @@ impl Brush {
             updated.into()
         };
         match self {
-            Self::Linear { angle_degrees, stops } => Self::Linear {
+            Self::Linear {
+                angle_degrees,
+                stops,
+            } => Self::Linear {
                 angle_degrees,
                 stops: stops_with_replacement(&stops),
             },
@@ -3391,8 +3403,10 @@ impl Node {
             "value" | "progress"
                 if self.children.is_empty()
                     && other.children.is_empty()
-                    && matches!((self.kind, name),
-                        (ItemKind::Slider, "value") | (ItemKind::ProgressIndicator, "progress")) =>
+                    && matches!(
+                        (self.kind, name),
+                        (ItemKind::Slider, "value") | (ItemKind::ProgressIndicator, "progress")
+                    ) =>
             {
                 false
             }
@@ -3466,7 +3480,9 @@ impl Node {
                 && self.media_frame == other.media_frame
                 && (self.properties == other.properties
                     || self.properties.contains_key("__canvas-version")
-                        && self.same_own_paint_where(other, |name| !matches!(name, "__canvas-model" | "__canvas-version")))
+                        && self.same_own_paint_where(other, |name| {
+                            !matches!(name, "__canvas-model" | "__canvas-version")
+                        }))
     }
 
     /// Compare this node's paint inputs after the renderer has resolved its position.
@@ -3741,7 +3757,10 @@ impl Node {
             let slot = owner.window.get_or_init(Box::default);
             let mut current = slot.borrow_mut();
             if current.as_deref() != Some(&registrations) {
-                if let (Some(next), Some(before)) = (&registrations.canvas, current.as_ref().and_then(|prev| prev.canvas.as_ref())) {
+                if let (Some(next), Some(before)) = (
+                    &registrations.canvas,
+                    current.as_ref().and_then(|prev| prev.canvas.as_ref()),
+                ) {
                     next.retain_progress(before);
                 }
                 *current = Some(Rc::new(registrations));
@@ -3931,7 +3950,10 @@ impl Node {
             ItemKind::Image => (&[][..], self.text("texture-input")),
             _ => (&[][..], None),
         };
-        textures.iter().map(String::as_str).chain(single.filter(|_| textures.is_empty()))
+        textures
+            .iter()
+            .map(String::as_str)
+            .chain(single.filter(|_| textures.is_empty()))
     }
 
     #[doc(hidden)]

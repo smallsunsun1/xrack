@@ -337,11 +337,14 @@ impl Module {
         mut map: impl FnMut(OperationRef<'_>) -> Result<String, String>,
     ) -> Result<Self, String> {
         self.visit_operations(|op| {
-            if op.name() == "xr.source_directory" || (op.name() == "xr.element"
-                && matches!(
-                    op.item_kind(),
-                    Some(ItemKind::MediaPlayer | ItemKind::SoundEffect | ItemKind::MeshLoader3D)
-                ))
+            if op.name() == "xr.source_directory"
+                || (op.name() == "xr.element"
+                    && matches!(
+                        op.item_kind(),
+                        Some(
+                            ItemKind::MediaPlayer | ItemKind::SoundEffect | ItemKind::MeshLoader3D
+                        )
+                    ))
             {
                 let path = map(op)?;
                 // The module owns the operation and string attribute.

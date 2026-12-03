@@ -586,7 +586,10 @@ impl ProjectedCanvasPen {
         let (to_canvas, to_metric) = if path_in_canvas_space {
             (Transform2D::IDENTITY, transform.scaled_linear_inverse()?)
         } else {
-            (transform, ScaledLinearInverse::Packed(Transform2D::IDENTITY))
+            (
+                transform,
+                ScaledLinearInverse::Packed(Transform2D::IDENTITY),
+            )
         };
         Some(Self {
             to_canvas,
@@ -652,26 +655,19 @@ impl ProjectedCanvasPen {
         })
     }
 
-    fn line(
-        self,
-        from: Point<f64>,
-        to: Point<f64>,
-        has_join: bool,
-    ) -> Option<ProjectedCanvasLine> {
+    fn line(self, from: Point<f64>, to: Point<f64>, has_join: bool) -> Option<ProjectedCanvasLine> {
         let (direction, length) = self.measure(to - from)?;
         let frame = self.frame(direction, has_join || self.cap != 0)?;
         let (start, end) = (self.position(from), self.position(to));
-        (start.is_finite() && end.is_finite()).then_some(
-            ProjectedCanvasLine {
-                start,
-                end,
-                frames: [frame; 2],
-                length,
-                metric_unit: self.metric_unit,
-                cap: self.cap,
-                smooth_start: false,
-            },
-        )
+        (start.is_finite() && end.is_finite()).then_some(ProjectedCanvasLine {
+            start,
+            end,
+            frames: [frame; 2],
+            length,
+            metric_unit: self.metric_unit,
+            cap: self.cap,
+            smooth_start: false,
+        })
     }
 }
 
@@ -1578,7 +1574,11 @@ impl ProjectedCanvasDash {
             geometry,
             period: lengths.iter().sum(),
             lengths: lengths.into_boxed_slice(),
-            offset: if offset.is_finite() { offset * unit } else { 0.0 },
+            offset: if offset.is_finite() {
+                offset * unit
+            } else {
+                0.0
+            },
         }
     }
 

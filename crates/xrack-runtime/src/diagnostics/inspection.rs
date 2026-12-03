@@ -618,7 +618,12 @@ impl WindowInspector {
     pub fn spatial_selection_path(&self) -> Option<(Vec<usize>, String)> {
         let state = self.0.borrow();
         let (viewport, object) = state.selected_spatial.as_ref()?;
-        let path = state.targets.iter().find(|(key, _)| key == viewport)?.1.clone();
+        let path = state
+            .targets
+            .iter()
+            .find(|(key, _)| key == viewport)?
+            .1
+            .clone();
         Some((path, object.clone()))
     }
 
@@ -627,8 +632,12 @@ impl WindowInspector {
         if !state.attached {
             return;
         }
-        let exists = state.targets.iter().find(|(key, _)| key == viewport)
-            .zip(state.scene.upgrade()).is_some_and(|((_, path), scene)| {
+        let exists = state
+            .targets
+            .iter()
+            .find(|(key, _)| key == viewport)
+            .zip(state.scene.upgrade())
+            .is_some_and(|((_, path), scene)| {
                 scene.at_path(path).is_some_and(|node| {
                     matches!(node.properties.get("model"), Some(crate::Value::SceneObjects(model))
                         if model.named_row(object).is_some())

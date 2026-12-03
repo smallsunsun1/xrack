@@ -193,9 +193,9 @@ impl Contour {
     fn is_upright_rect(&self, points: &[Point]) -> bool {
         self.point_count() == 4
             && !self.degenerate
-            && self.point_pairs(points).all(|(a, b)| {
-                (a.pos.x == b.pos.x) != (a.pos.y == b.pos.y)
-            })
+            && self
+                .point_pairs(points)
+                .all(|(a, b)| (a.pos.x == b.pos.x) != (a.pos.y == b.pos.y))
     }
 
     /// Reverses a contour whose points know the edge that leaves each one:
@@ -1461,9 +1461,9 @@ impl PathCache {
         self.contours.len() > 1
             && self.contours.iter().all(|contour| {
                 contour.is_upright_rect(&self.points)
-                    && self.points[contour.point_range.clone()].iter().all(|point| {
-                        point.pos.x.fract() == 0.0 && point.pos.y.fract() == 0.0
-                    })
+                    && self.points[contour.point_range.clone()]
+                        .iter()
+                        .all(|point| point.pos.x.fract() == 0.0 && point.pos.y.fract() == 0.0)
             })
     }
 
@@ -1523,7 +1523,9 @@ impl StrokeCaps {
     ) -> bool {
         let start_in_fringe = start_cap != LineCap::Round && start.len < -self.reach(start_cap);
         let end_in_fringe = end_cap != LineCap::Round
-            && middle.last().is_some_and(|end| end.len < -self.reach(end_cap));
+            && middle
+                .last()
+                .is_some_and(|end| end.len < -self.reach(end_cap));
         (start_in_fringe || end_in_fringe) && same_direction(start, middle)
     }
 

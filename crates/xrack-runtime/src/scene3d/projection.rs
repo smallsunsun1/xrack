@@ -9,8 +9,9 @@ use crate::{
     Quaternion3D, RecordList, RotationTrack3D, Value, VecModel,
     scene3d::camera::{CameraMatrixCache, SceneCameraSettings},
     scene3d::hierarchy::{
-        FragmentPlacementRow, RepeatProjectionCache, SceneAttachmentCache, SceneModel, SceneNode, ScenePreparation,
-        SceneRecordColumns, prepare_model, prepare_record_scene, rest_mesh_objects,
+        FragmentPlacementRow, RepeatProjectionCache, SceneAttachmentCache, SceneModel, SceneNode,
+        ScenePreparation, SceneRecordColumns, prepare_model, prepare_record_scene,
+        rest_mesh_objects,
     },
     scene3d::instance_table::{InstanceTable3D, InstanceTableRow},
     scene3d::mesh::animation::{AnimatedMesh, MeshAsset},

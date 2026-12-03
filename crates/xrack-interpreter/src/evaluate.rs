@@ -16,18 +16,24 @@ use xrack_runtime::{
 
 use xrack_syntax::ast::PropertyMode;
 
-fn read_canvas_source(row: &RecordValue) -> Option<xrack_runtime::CanvasSnapshotSource<RecordValue>> {
+fn read_canvas_source(
+    row: &RecordValue,
+) -> Option<xrack_runtime::CanvasSnapshotSource<RecordValue>> {
     let length = |name| match row.field(name)? {
         Value::Length(value) => Some(*value),
         _ => None,
     };
-    let (Value::String(name), Value::Brush(background), Value::RecordList(commands)) =
-        (row.field("name")?, row.field("background")?, row.field("commands")?)
-    else {
+    let (Value::String(name), Value::Brush(background), Value::RecordList(commands)) = (
+        row.field("name")?,
+        row.field("background")?,
+        row.field("commands")?,
+    ) else {
         return None;
     };
     Some(xrack_runtime::CanvasSnapshotSource {
-        name: name.clone(), width: length("width")?, height: length("height")?,
+        name: name.clone(),
+        width: length("width")?,
+        height: length("height")?,
         resource_directory: match row.field("resource-directory") {
             Some(Value::String(value)) => value.clone(),
             _ => String::new(),
@@ -36,8 +42,11 @@ fn read_canvas_source(row: &RecordValue) -> Option<xrack_runtime::CanvasSnapshot
             Some(Value::String(value)) => value.clone(),
             _ => String::new(),
         },
-        content_width: length("content-width")?, content_height: length("content-height")?,
-        view_x: length("view-x")?, view_y: length("view-y")?, background: background.clone(),
+        content_width: length("content-width")?,
+        content_height: length("content-height")?,
+        view_x: length("view-x")?,
+        view_y: length("view-y")?,
+        background: background.clone(),
         border_radius: length("border-radius")?,
         no_antialias: matches!(row.field("no-antialias"), Some(Value::Bool(true))),
         commands: commands.model().clone(),
@@ -60,10 +69,14 @@ fn read_canvas_command(row: &RecordValue) -> Option<xrack_runtime::CanvasCommand
         usize::try_from(crate::host::enum_index(value)?).ok()
     };
     let paint = |name| {
-        let Value::Record(paint) = row.field(name)? else { return None };
+        let Value::Record(paint) = row.field(name)? else {
+            return None;
+        };
         let tag = field!(paint, "mode", Record);
         let mode = usize::try_from(crate::host::enum_index(&tag)?).ok()?;
-        if mode == 0 { return Some(None); }
+        if mode == 0 {
+            return Some(None);
+        }
         let source = match paint.field("source")? {
             Value::Image(source) => source.clone(),
             Value::ImageAsset(source) => match source.frame(0) {
@@ -74,12 +87,18 @@ fn read_canvas_command(row: &RecordValue) -> Option<xrack_runtime::CanvasCommand
             _ => return None,
         };
         Some(Some(Box::new(xrack_runtime::CanvasPaintData {
-            mode, brush: field!(paint, "brush", Brush), source,
+            mode,
+            brush: field!(paint, "brush", Brush),
+            source,
             pixels: field!(paint, "pixels", TextureData2D),
-            hatch: usize::try_from(crate::host::enum_index(&field!(paint, "hatch", Record))?).ok()?,
-            x: field!(paint, "x", Length), y: field!(paint, "y", Length),
-            end_x: field!(paint, "end-x", Length), end_y: field!(paint, "end-y", Length),
-            inner_radius: field!(paint, "inner-radius", Length), outer_radius: field!(paint, "outer-radius", Length),
+            hatch: usize::try_from(crate::host::enum_index(&field!(paint, "hatch", Record))?)
+                .ok()?,
+            x: field!(paint, "x", Length),
+            y: field!(paint, "y", Length),
+            end_x: field!(paint, "end-x", Length),
+            end_y: field!(paint, "end-y", Length),
+            inner_radius: field!(paint, "inner-radius", Length),
+            outer_radius: field!(paint, "outer-radius", Length),
             angle: field!(paint, "angle", Float),
         })))
     };
@@ -87,8 +106,12 @@ fn read_canvas_command(row: &RecordValue) -> Option<xrack_runtime::CanvasCommand
     let source = field!(row, "source-region", Record);
     let sample = field!(row, "source-sample", Record);
     let source_sample = if field!(sample, "enabled", Bool) {
-        Some([field!(sample, "x", Float), field!(sample, "y", Float),
-            field!(sample, "width", Float), field!(sample, "height", Float)])
+        Some([
+            field!(sample, "x", Float),
+            field!(sample, "y", Float),
+            field!(sample, "width", Float),
+            field!(sample, "height", Float),
+        ])
     } else {
         None
     };
@@ -109,12 +132,19 @@ fn read_canvas_command(row: &RecordValue) -> Option<xrack_runtime::CanvasCommand
         }
         _ => return None,
     };
-    let Value::RecordList(dash_lengths) = row.field("dash-lengths")? else { return None };
+    let Value::RecordList(dash_lengths) = row.field("dash-lengths")? else {
+        return None;
+    };
     inputs.track(dash_lengths.model());
-    let dash_lengths = dash_lengths.model().snapshot().iter().map(|dash| match dash.field("length")? {
-        Value::Length(length) => Some(length.0),
-        _ => None,
-    }).collect::<Option<Vec<_>>>()?;
+    let dash_lengths = dash_lengths
+        .model()
+        .snapshot()
+        .iter()
+        .map(|dash| match dash.field("length")? {
+            Value::Length(length) => Some(length.0),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
     Some(xrack_runtime::CanvasCommandData {
         inputs,
         shape: tag("shape")?,
@@ -1857,7 +1887,10 @@ impl Instance {
         } else if let Some(owner) = self.row_owner() {
             owner.read(member)
         } else {
-            Err(evaluation(format!("unknown property {}.{}", member.owner, member.name)))
+            Err(evaluation(format!(
+                "unknown property {}.{}",
+                member.owner, member.name
+            )))
         }
     }
 
@@ -2076,7 +2109,9 @@ impl Instance {
                 matches!((left, right), (Ok(left), Ok(right)) if left.same_property_value(right))
             });
         } else {
-            binding.value.set_if_changed_by(value, Value::same_property_value);
+            binding
+                .value
+                .set_if_changed_by(value, Value::same_property_value);
         }
         Ok(())
     }
@@ -2769,7 +2804,8 @@ impl Instance {
             && binding.definition.ty == ValueType::String
             && let PropertySource::Initial(initial) = &binding.definition.source
         {
-            binding.value
+            binding
+                .value
                 .try_get_shared(|| self.evaluate(initial, &[]))
                 .map(Some)
         } else {
@@ -4689,8 +4725,13 @@ impl Instance {
             }
             xrack_runtime::update_profile::visual_binding(&element.id, name);
             let value = self.evaluate(&binding.expression, &[])?;
-            if matches!(name, "canvas-commands" | "canvas-request-commands"
-                | "canvas-request-sources" | "canvas-image-requests") {
+            if matches!(
+                name,
+                "canvas-commands"
+                    | "canvas-request-commands"
+                    | "canvas-request-sources"
+                    | "canvas-image-requests"
+            ) {
                 let Value::RecordList(commands) = value else {
                     return Err(evaluation("expected Canvas command model"));
                 };
@@ -4740,9 +4781,14 @@ impl Instance {
                     xrack_runtime::scene3d::SceneTextFonts::Loaded,
                 );
                 let geometry = xrack_runtime::scene3d::record_scene_geometry(
-                    &record, &xrack_runtime::scene3d::SceneMeshInputs::default(), true, fonts,
-                ).and_then(xrack_runtime::scene3d::SceneGeometryInput::into_spatial);
-                node.properties.insert(name, Value::SpatialGeometry(geometry));
+                    &record,
+                    &xrack_runtime::scene3d::SceneMeshInputs::default(),
+                    true,
+                    fonts,
+                )
+                .and_then(xrack_runtime::scene3d::SceneGeometryInput::into_spatial);
+                node.properties
+                    .insert(name, Value::SpatialGeometry(geometry));
             } else if node.kind == ItemKind::Model3D
                 && matches!(name, "material" | "material-slots")
             {
@@ -4791,7 +4837,11 @@ impl Instance {
                     name,
                     Value::SceneLights(xrack_runtime::scene3d::record_lights(&model)),
                 );
-            } else if matches!(node.kind, ItemKind::SceneView3D | ItemKind::ParticleSystem3D) && name == "particle-emitters" {
+            } else if matches!(
+                node.kind,
+                ItemKind::SceneView3D | ItemKind::ParticleSystem3D
+            ) && name == "particle-emitters"
+            {
                 let Value::RecordList(model) = value else {
                     return Err(evaluation("expected a particle emitter record list"));
                 };
@@ -4837,7 +4887,11 @@ impl Instance {
                             .record_particle_instance_models(&model),
                     ),
                 );
-            } else if matches!(node.kind, ItemKind::SceneView3D | ItemKind::ParticleSystem3D) && name == "particle-affectors" {
+            } else if matches!(
+                node.kind,
+                ItemKind::SceneView3D | ItemKind::ParticleSystem3D
+            ) && name == "particle-affectors"
+            {
                 let Value::RecordList(model) = value else {
                     return Err(evaluation("expected a particle affector record list"));
                 };
@@ -5106,7 +5160,8 @@ impl Instance {
             node.properties.insert("enabled", enabled.into());
         }
         let canvas_notifications = element.handlers.contains_key("canvas-frame-result");
-        let has_window_registrations = canvas_notifications || element.media_source_file.is_some()
+        let has_window_registrations = canvas_notifications
+            || element.media_source_file.is_some()
             || matches!(element.visual, Visual::Builtin(ItemKind::AnimatedImage))
             || !element.sound_effects.is_empty()
             || !element.timers.is_empty()
@@ -5115,26 +5170,52 @@ impl Instance {
         if canvas_notifications {
             let state = Rc::downgrade(&self.0);
             let key = element.key.clone();
-            registrations.canvas = xrack_runtime::CanvasFrameRegistration::new(&node, move |result| {
-                let Some(state) = state.upgrade() else { return false; };
-                let owner = Instance(state, None);
-                let Some(handler) = owner.definition().root.find_key(&key)
-                    .and_then(|element| element.handlers.get("canvas-frame-result")) else { return false; };
-                let args = [result.id.into(), result.pixels.into(), result.data_url.into(), result.width.into(), result.error.into(), result.image.into()];
-                owner.handle_result(owner.execute(handler, &args, None).map(|_| true))
-            });
+            registrations.canvas =
+                xrack_runtime::CanvasFrameRegistration::new(&node, move |result| {
+                    let Some(state) = state.upgrade() else {
+                        return false;
+                    };
+                    let owner = Instance(state, None);
+                    let Some(handler) = owner
+                        .definition()
+                        .root
+                        .find_key(&key)
+                        .and_then(|element| element.handlers.get("canvas-frame-result"))
+                    else {
+                        return false;
+                    };
+                    let args = [
+                        result.id.into(),
+                        result.pixels.into(),
+                        result.data_url.into(),
+                        result.width.into(),
+                        result.error.into(),
+                        result.image.into(),
+                    ];
+                    owner.handle_result(owner.execute(handler, &args, None).map(|_| true))
+                });
             if let Some(canvas) = &mut registrations.canvas
                 && let Some(requests) = canvas_image_requests
             {
                 for row in requests.model().snapshot() {
-                    let (Some(Value::Int(id)), Some(Value::String(source)),
-                        Some(Value::Int(width)), Some(Value::Int(height))) =
-                        (row.field("id"), row.field("source"), row.field("width"), row.field("height"))
+                    let (
+                        Some(Value::Int(id)),
+                        Some(Value::String(source)),
+                        Some(Value::Int(width)),
+                        Some(Value::Int(height)),
+                    ) = (
+                        row.field("id"),
+                        row.field("source"),
+                        row.field("width"),
+                        row.field("height"),
+                    )
                     else {
                         return Err(evaluation("invalid Canvas image request"));
                     };
                     canvas.add_image_request(xrack_runtime::CanvasImageRequest {
-                        id: *id, source: source.clone(), size: [*width, *height],
+                        id: *id,
+                        source: source.clone(),
+                        size: [*width, *height],
                     });
                 }
             }
@@ -5149,7 +5230,8 @@ impl Instance {
                 && let Some(sources) = canvas_request_sources
             {
                 for row in sources.model().snapshot() {
-                    let source = read_canvas_source(&row).ok_or_else(|| evaluation("invalid Canvas snapshot source"))?;
+                    let source = read_canvas_source(&row)
+                        .ok_or_else(|| evaluation("invalid Canvas snapshot source"))?;
                     canvas.add_source(source, read_canvas_command);
                 }
             }
@@ -9295,43 +9377,84 @@ fn geometry_function(
         (QuaternionSample, [Value::RotationTrack3D(track), Value::Float(time)]) => {
             track.sample(*time).into()
         }
-        (PathContains, [Value::String(path), Value::Point2D(point), Value::Bool(rule)]) => {
-            xrack_runtime::canvas_path_contains(path, *point, *rule).into()
-        }
+        (
+            PathContains,
+            [
+                Value::String(path),
+                Value::Point2D(point),
+                Value::Bool(rule),
+            ],
+        ) => xrack_runtime::canvas_path_contains(path, *point, *rule).into(),
         (
             kind @ (CanvasReadPixels | CanvasReadViewportPixels),
-            [Value::Record(drawing), Value::RecordList(sources), Value::Int(x), Value::Int(y),
-                Value::Int(width), Value::Int(height), extra @ ..],
+            [
+                Value::Record(drawing),
+                Value::RecordList(sources),
+                Value::Int(x),
+                Value::Int(y),
+                Value::Int(width),
+                Value::Int(height),
+                extra @ ..,
+            ],
         ) => {
-            let drawing = read_canvas_source(drawing).ok_or_else(|| evaluation("invalid Canvas pixel source"))?;
-            let sources = sources.model().snapshot().iter().map(read_canvas_source)
-                .collect::<Option<Vec<_>>>().ok_or_else(|| evaluation("invalid Canvas pixel source model"))?;
+            let drawing = read_canvas_source(drawing)
+                .ok_or_else(|| evaluation("invalid Canvas pixel source"))?;
+            let sources = sources
+                .model()
+                .snapshot()
+                .iter()
+                .map(read_canvas_source)
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| evaluation("invalid Canvas pixel source model"))?;
             let region = [*x, *y, *width, *height];
             match (kind, extra) {
                 (CanvasReadPixels, [Value::Bool(content)]) => xrack_runtime::canvas_read_pixels(
-                    drawing, sources, region, *content, read_canvas_command,
+                    drawing,
+                    sources,
+                    region,
+                    *content,
+                    read_canvas_command,
                 ),
                 (CanvasReadViewportPixels, []) => xrack_runtime::canvas_read_viewport_pixels(
-                    drawing, sources, region, read_canvas_command,
+                    drawing,
+                    sources,
+                    region,
+                    read_canvas_command,
                 ),
                 _ => return Err(evaluation("invalid Canvas pixel coordinates")),
-            }.into()
+            }
+            .into()
         }
-        (kind @ (CanvasDataUrl | CanvasSave),
-            [Value::Record(drawing), Value::RecordList(sources), Value::String(destination), extra @ ..],
+        (
+            kind @ (CanvasDataUrl | CanvasSave),
+            [
+                Value::Record(drawing),
+                Value::RecordList(sources),
+                Value::String(destination),
+                extra @ ..,
+            ],
         ) => {
             let drawing = read_canvas_source(drawing)
                 .ok_or_else(|| evaluation("invalid Canvas export source"))?;
-            let sources = sources.model().snapshot().iter().map(read_canvas_source)
-                .collect::<Option<Vec<_>>>().ok_or_else(|| evaluation("invalid Canvas export source model"))?;
+            let sources = sources
+                .model()
+                .snapshot()
+                .iter()
+                .map(read_canvas_source)
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| evaluation("invalid Canvas export source model"))?;
             let target = match (kind, extra) {
                 (CanvasDataUrl, []) => xrack_runtime::CanvasExportTarget::DataUrl(destination),
-                (CanvasSave, [Value::Int(width), Value::Int(height)]) => xrack_runtime::CanvasExportTarget::File {
-                    path: destination, size: [*width, *height],
-                },
+                (CanvasSave, [Value::Int(width), Value::Int(height)]) => {
+                    xrack_runtime::CanvasExportTarget::File {
+                        path: destination,
+                        size: [*width, *height],
+                    }
+                }
                 _ => return Err(evaluation("invalid Canvas export arguments")),
             };
-            let result = xrack_runtime::canvas_export(drawing, sources, target, read_canvas_command);
+            let result =
+                xrack_runtime::canvas_export(drawing, sources, target, read_canvas_command);
             if kind == CanvasSave {
                 result.is_some().into()
             } else {
@@ -9339,20 +9462,38 @@ fn geometry_function(
             }
         }
         (CanvasGradientEmpty, []) => Brush::canvas_gradient().into(),
-        (CanvasGradientStop, [Value::Brush(gradient), Value::Float(offset), Value::Color(color)]) => {
-            gradient.clone().with_canvas_stop(*offset, *color).into()
-        }
-        (Matrix2D, [Value::Float(a), Value::Float(b), Value::Float(c), Value::Float(d),
-            Value::Length(x), Value::Length(y)]) => {
-            xrack_runtime::Transform2D::from_coefficients([*a, *b, *c, *d, x.0, y.0]).into()
-        }
+        (
+            CanvasGradientStop,
+            [
+                Value::Brush(gradient),
+                Value::Float(offset),
+                Value::Color(color),
+            ],
+        ) => gradient.clone().with_canvas_stop(*offset, *color).into(),
+        (
+            Matrix2D,
+            [
+                Value::Float(a),
+                Value::Float(b),
+                Value::Float(c),
+                Value::Float(d),
+                Value::Length(x),
+                Value::Length(y),
+            ],
+        ) => xrack_runtime::Transform2D::from_coefficients([*a, *b, *c, *d, x.0, y.0]).into(),
         (TextureTransparent, [Value::Int(width), Value::Int(height)]) => {
             xrack_runtime::TextureData2D::transparent(*width, *height).into()
         }
-        (CanvasPutImageRegion, [Value::TextureData2D(pixels), Value::Float(x), Value::Float(y),
-            Value::Float(width), Value::Float(height)]) => {
-            xrack_runtime::canvas_put_image_region(pixels, [*x, *y, *width, *height]).into()
-        }
+        (
+            CanvasPutImageRegion,
+            [
+                Value::TextureData2D(pixels),
+                Value::Float(x),
+                Value::Float(y),
+                Value::Float(width),
+                Value::Float(height),
+            ],
+        ) => xrack_runtime::canvas_put_image_region(pixels, [*x, *y, *width, *height]).into(),
         (CanvasImageUrl, [Value::String(directory), Value::String(source)]) => {
             xrack_runtime::canvas_image_url(directory, source).into()
         }
@@ -9367,37 +9508,87 @@ fn geometry_function(
         (CanvasTextWidth, [Value::String(text), Value::Font(font)]) => {
             xrack_runtime::canvas_text_width(text, font).into()
         }
-        (CanvasTextWidth, [Value::String(text), Value::Font(font), Value::Bool(small_caps)]) => {
-            xrack_runtime::canvas_text_width_with_small_caps(text, font, *small_caps).into()
-        }
-        (CanvasTextWidth, [Value::String(text), Value::Font(font), Value::Bool(small_caps), Value::Bool(oblique)]) => {
-            xrack_runtime::canvas_text_width_styled(text, font, *small_caps, *oblique).into()
-        }
+        (
+            CanvasTextWidth,
+            [
+                Value::String(text),
+                Value::Font(font),
+                Value::Bool(small_caps),
+            ],
+        ) => xrack_runtime::canvas_text_width_with_small_caps(text, font, *small_caps).into(),
+        (
+            CanvasTextWidth,
+            [
+                Value::String(text),
+                Value::Font(font),
+                Value::Bool(small_caps),
+                Value::Bool(oblique),
+            ],
+        ) => xrack_runtime::canvas_text_width_styled(text, font, *small_caps, *oblique).into(),
         (CanvasTextOutline, [Value::String(text), Value::Font(font)]) => {
             xrack_runtime::canvas_text_outline(text, font).into()
         }
-        (CanvasTextOutline, [Value::String(text), Value::Font(font), Value::Bool(small_caps)]) => {
-            xrack_runtime::canvas_text_outline_with_small_caps(text, font, *small_caps).into()
-        }
-        (CanvasTextOutline, [Value::String(text), Value::Font(font), Value::Bool(small_caps), Value::Bool(oblique)]) => {
-            xrack_runtime::canvas_text_outline_styled(text, font, *small_caps, *oblique).into()
-        }
+        (
+            CanvasTextOutline,
+            [
+                Value::String(text),
+                Value::Font(font),
+                Value::Bool(small_caps),
+            ],
+        ) => xrack_runtime::canvas_text_outline_with_small_caps(text, font, *small_caps).into(),
+        (
+            CanvasTextOutline,
+            [
+                Value::String(text),
+                Value::Font(font),
+                Value::Bool(small_caps),
+                Value::Bool(oblique),
+            ],
+        ) => xrack_runtime::canvas_text_outline_styled(text, font, *small_caps, *oblique).into(),
         (PathTransform, [Value::String(path), Value::Transform2D(transform)])
-        | (PathTransform, [Value::String(path), Value::Transform2D(transform), Value::Bool(false)]) => {
-            xrack_runtime::canvas_transform_path(path, *transform).into()
+        | (
+            PathTransform,
+            [
+                Value::String(path),
+                Value::Transform2D(transform),
+                Value::Bool(false),
+            ],
+        ) => xrack_runtime::canvas_transform_path(path, *transform).into(),
+        (
+            PathTransform,
+            [
+                Value::String(path),
+                Value::Transform2D(transform),
+                Value::Bool(true),
+            ],
+        ) => xrack_runtime::canvas_transform_path_continuation(path, *transform).into(),
+        (
+            PathArc,
+            [
+                Value::Point2D(center),
+                Value::Length(radius),
+                Value::Float(start),
+                Value::Float(end),
+                Value::Bool(clockwise),
+                Value::Bool(join),
+            ],
+        ) => xrack_runtime::canvas_arc(*center, *radius, *start, *end, *clockwise, *join).into(),
+        (
+            PathTangentArc,
+            [
+                Value::Point2D(current),
+                Value::Point2D(corner),
+                Value::Point2D(next),
+                Value::Length(radius),
+            ],
+        ) => xrack_runtime::canvas_tangent_arc(*current, *corner, *next, *radius).into(),
+        (PathLastPoint, [Value::String(path)]) => {
+            xrack_runtime::canvas_path_last_point(path).into()
         }
-        (PathTransform, [Value::String(path), Value::Transform2D(transform), Value::Bool(true)]) => {
-            xrack_runtime::canvas_transform_path_continuation(path, *transform).into()
-        }
-        (PathArc, [Value::Point2D(center), Value::Length(radius), Value::Float(start), Value::Float(end), Value::Bool(clockwise), Value::Bool(join)]) => {
-            xrack_runtime::canvas_arc(*center, *radius, *start, *end, *clockwise, *join).into()
-        }
-        (PathTangentArc, [Value::Point2D(current), Value::Point2D(corner), Value::Point2D(next), Value::Length(radius)]) => {
-            xrack_runtime::canvas_tangent_arc(*current, *corner, *next, *radius).into()
-        }
-        (PathLastPoint, [Value::String(path)]) => xrack_runtime::canvas_path_last_point(path).into(),
         (TextureRgbaBytes, [Value::TextureData2D(data)]) => Value::IntModel(data.rgba_bytes()),
-        (TexturePixel, [Value::TextureData2D(data), Value::Int(x), Value::Int(y)]) => data.pixel(*x, *y).into(),
+        (TexturePixel, [Value::TextureData2D(data), Value::Int(x), Value::Int(y)]) => {
+            data.pixel(*x, *y).into()
+        }
         (
             TextureRgba8,
             [
@@ -9467,7 +9658,9 @@ fn geometry_function(
         (MapPoint, [Value::Transform2D(transform), Value::Point2D(point)]) => {
             transform.map_point(*point).into()
         }
-        (Inverse2D, [Value::Transform2D(transform)]) => transform.inverse().unwrap_or_default().into(),
+        (Inverse2D, [Value::Transform2D(transform)]) => {
+            transform.inverse().unwrap_or_default().into()
+        }
         (IsInvertible2D, [Value::Transform2D(transform)]) => transform.inverse().is_some().into(),
         (IsNonsingular2D, [Value::Transform2D(transform)]) => transform.is_nonsingular().into(),
         (MapVector, [Value::Transform2D(transform), Value::Vector2D(vector)]) => {

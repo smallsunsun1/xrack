@@ -174,8 +174,13 @@ pub(crate) fn verify_element_interfaces(module: &Module) -> Result<(), String> {
                     )
                     && matches!(actual, Type::RecordList(_))
                 || kind == ItemKind::Rectangle
-                    && matches!(name, "canvas-commands" | "canvas-request-commands"
-                        | "canvas-request-sources" | "canvas-image-requests")
+                    && matches!(
+                        name,
+                        "canvas-commands"
+                            | "canvas-request-commands"
+                            | "canvas-request-sources"
+                            | "canvas-image-requests"
+                    )
                     && matches!(actual, Type::RecordList(_))
                 || kind == ItemKind::CustomRender
                     && name == "shader-uniforms"
@@ -197,8 +202,11 @@ pub(crate) fn verify_element_interfaces(module: &Module) -> Result<(), String> {
                 || kind == ItemKind::Model3D
                     && matches!(
                         name,
-                        "animation-layers" | "animation-node-overrides" | "skin-joints"
-                            | "imported-camera-overrides" | "imported-light-overrides"
+                        "animation-layers"
+                            | "animation-node-overrides"
+                            | "skin-joints"
+                            | "imported-camera-overrides"
+                            | "imported-light-overrides"
                     )
                     && matches!(actual, Type::RecordList(_))
                 || kind == ItemKind::SceneView3D
@@ -212,7 +220,11 @@ pub(crate) fn verify_element_interfaces(module: &Module) -> Result<(), String> {
                 || kind == ItemKind::SceneView3D
                     && matches!(
                         name,
-                        "environment-settings" | "environment-sky" | "skybox-sky" | "scissor-rect" | "render-models"
+                        "environment-settings"
+                            | "environment-sky"
+                            | "skybox-sky"
+                            | "scissor-rect"
+                            | "render-models"
                     )
                     && matches!(actual, Type::Record(_))
                 || kind == ItemKind::SceneView3D
@@ -566,9 +578,10 @@ fn verify_property_and_callback_dependencies(module: &Module) -> Result<(), Stri
                     &bindings.callbacks,
                     |endpoint| endpoint,
                     |endpoint| {
-                        bindings.edges.get(endpoint).and_then(|(binding, _)| {
-                            is_one_way_input(*binding).then_some(*binding)
-                        })
+                        bindings
+                            .edges
+                            .get(endpoint)
+                            .and_then(|(binding, _)| is_one_way_input(*binding).then_some(*binding))
                     },
                 ) {
                     let action = if conditional { "may write" } else { "writes" };

@@ -24,10 +24,10 @@ use crate::{ChangeSignal, Point3D, Vector3D};
 mod authored;
 mod authored_controls;
 mod transitions;
+pub(in crate::scene3d) use authored_controls::{BodyControl, CharacterControl};
 pub(crate) use transitions::PhysicsTransitionRoute;
 pub(in crate::scene3d) use transitions::TransitionListener;
 use transitions::{Transition, TransitionEvents};
-pub(in crate::scene3d) use authored_controls::{BodyControl, CharacterControl};
 mod character;
 mod clock;
 mod contact_events;
@@ -42,8 +42,8 @@ mod mesh_shapes;
 mod query;
 mod settings;
 mod shapes;
-pub(in crate::scene3d) use authored::{PhysicsBodyBindings, SpatialPhysicsLease};
 use authored::{AuthoredBody, AuthoredJoint};
+pub(in crate::scene3d) use authored::{PhysicsBodyBindings, SpatialPhysicsLease};
 pub use authored::{PhysicsBodySpec, PhysicsJointSpec, PhysicsShapeSpec};
 use character::Character;
 use clock::PhysicsClock;
@@ -714,7 +714,15 @@ impl Triggers {
             if let Some(state) = self.states.get_mut(&trigger) {
                 if state.update_overlap(body, entered) {
                     state.report(trigger, body, entered, &mut self.reported);
-                    transitions.report(trigger, body, if entered { Transition::TriggerEntered } else { Transition::TriggerExited });
+                    transitions.report(
+                        trigger,
+                        body,
+                        if entered {
+                            Transition::TriggerEntered
+                        } else {
+                            Transition::TriggerExited
+                        },
+                    );
                 }
             }
         }

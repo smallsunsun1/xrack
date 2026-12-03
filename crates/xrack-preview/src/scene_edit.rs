@@ -742,11 +742,9 @@ export component Probe inherits Window {
     }
 }
 "#;
-        let preview = xrack_compiler::prepare_preview(
-            source,
-            "/tmp/xrack-root-scope.xr",
-            Default::default(),
-        )?;
+        let path = std::env::current_dir()?.join("xrack-root-scope.xr");
+        let file = path.to_str().ok_or("invalid preview test path")?;
+        let preview = xrack_compiler::prepare_preview(source, file, Default::default())?;
         let instance = xrack_interpreter::Program::from_module(&preview.module)?.create("Probe")?;
         let root = instance.try_render()?;
         let layout = xrack_layout::layout(&root, Size::new(368.0, 202.0), &mut Text);
@@ -787,7 +785,8 @@ export component Probe inherits Window {
     }
 }
 "#;
-        let file = "/tmp/xrack-section-edit-probe.xr";
+        let path = std::env::current_dir()?.join("xrack-section-edit-probe.xr");
+        let file = path.to_str().ok_or("invalid preview test path")?;
         let preview = xrack_compiler::prepare_preview(source, file, Default::default())?;
         let instance = xrack_interpreter::Program::from_module(&preview.module)?.create("Probe")?;
         let root = instance.try_render()?;
@@ -843,7 +842,8 @@ export component Workshop inherits Window {
     }
 }
 "#;
-        let filename = "/tmp/xrack-instance-inspector.xr";
+        let path = std::env::current_dir()?.join("xrack-instance-inspector.xr");
+        let filename = path.to_str().ok_or("invalid preview test path")?;
         let preview = xrack_compiler::prepare_preview(source, filename, Default::default())?;
         let instance =
             xrack_interpreter::Program::from_module(&preview.module)?.create("Workshop")?;
@@ -889,7 +889,7 @@ export component Workshop inherits Window {
                 item.properties
                     .contains(&("instance-color", color.to_owned()))
             );
-            assert!(item.source.is_some(), "missing model source");
+            assert_eq!(item.source.ok_or("missing model source")?.file, filename);
         }
         assert!(select_instance(&root, &layout, &view.path, row, [-1, 8]).is_none());
 

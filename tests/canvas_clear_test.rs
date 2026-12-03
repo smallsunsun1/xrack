@@ -1,21 +1,20 @@
 use canvas_clear_ui::{
     CanvasAffineStrokeProbe, CanvasBlurredShadowBlendProbe, CanvasBuiltPathPrecisionProbe,
     CanvasClearProbe, CanvasClippedCompositeProbe, CanvasCompoundPathProbe, CanvasCoverageProbe,
-    CanvasDashJoinProbe, CanvasDefaultFontProbe, CanvasDisplacedShadowProbe, CanvasGeometricClipProbe,
-    CanvasExportTypographyProbe, CanvasImageTransformProbe, CanvasMinifiedPhaseProbe,
-    CanvasMutableCommandInputsProbe, CanvasNarrowRectangleProbe, CanvasOffscreenCurveStrokeProbe,
-    CanvasOpenStrokeProbe, CanvasOverflowGradientProbe, CanvasOversizedInkProbe,
-    CanvasPaintBlendProbe, CanvasPathAuthoringProbe, CanvasPathDrawProbe, CanvasPathEditProbe,
-    CanvasPathRebaseProbe, CanvasPathStateProbe, CanvasPatternTransformProbe, CanvasPenProbe,
-    CanvasPorterDuffProbe, CanvasPrimitiveTransformProbe, CanvasProjectedBlurredShadowProbe,
-    CanvasProjectedBoxGradientProbe, CanvasProjectedCurveStrokeProbe, CanvasProjectedDashProbe,
-    CanvasProjectedGradientProbe, CanvasProjectedPaintProbe, CanvasProjectedPathProbe,
-    CanvasProjectedPolylineDashProbe, CanvasProjectedPolylineProbe,
-    CanvasProjectedPrimitiveBorderProbe, CanvasRasterizationProbe, CanvasRectangleTransformProbe,
-    CanvasShadowReadbackProbe, CanvasSharpShadowAuditProbe, CanvasSharpShadowProbe,
-    CanvasSharpShadowReference, CanvasShortFlatStrokeProbe, CanvasSmoothAlphaProbe,
-    CanvasSubnormalPaintProbe,
-    CanvasSubnormalRetainedPathProbe,
+    CanvasDashJoinProbe, CanvasDefaultFontProbe, CanvasDisplacedShadowProbe,
+    CanvasExportTypographyProbe, CanvasGeometricClipProbe, CanvasImageTransformProbe,
+    CanvasMinifiedPhaseProbe, CanvasMutableCommandInputsProbe, CanvasNarrowRectangleProbe,
+    CanvasOffscreenCurveStrokeProbe, CanvasOpenStrokeProbe, CanvasOverflowGradientProbe,
+    CanvasOversizedInkProbe, CanvasPaintBlendProbe, CanvasPathAuthoringProbe, CanvasPathDrawProbe,
+    CanvasPathEditProbe, CanvasPathRebaseProbe, CanvasPathStateProbe, CanvasPatternTransformProbe,
+    CanvasPenProbe, CanvasPorterDuffProbe, CanvasPrimitiveTransformProbe,
+    CanvasProjectedBlurredShadowProbe, CanvasProjectedBoxGradientProbe,
+    CanvasProjectedCurveStrokeProbe, CanvasProjectedDashProbe, CanvasProjectedGradientProbe,
+    CanvasProjectedPaintProbe, CanvasProjectedPathProbe, CanvasProjectedPolylineDashProbe,
+    CanvasProjectedPolylineProbe, CanvasProjectedPrimitiveBorderProbe, CanvasRasterizationProbe,
+    CanvasRectangleTransformProbe, CanvasShadowReadbackProbe, CanvasSharpShadowAuditProbe,
+    CanvasSharpShadowProbe, CanvasSharpShadowReference, CanvasShortFlatStrokeProbe,
+    CanvasSmoothAlphaProbe, CanvasSubnormalPaintProbe, CanvasSubnormalRetainedPathProbe,
     CanvasSvgArcScaleProbe, CanvasSvgPathPrecisionProbe, CanvasTextDirectionProbe,
     CanvasTextJoinProbe, CanvasTextRasterProbe, CanvasTextScaleProbe, CanvasTextTranslationProbe,
     CanvasTiledTextProbe, CanvasTransformedArcProbe, CanvasTransformedPaintProbe,
@@ -48,7 +47,8 @@ fn canvas_convex_clips_intersect_geometry_before_antialiasing()
         None,
     ))?;
     for scale in [1.0_f32, 1.25, 1.5, 2.0, 3.0] {
-        let frame = snapshot_canvas_raster(&mut renderer, &aot.render(), &dynamic, [80, 48], scale)?;
+        let frame =
+            snapshot_canvas_raster(&mut renderer, &aot.render(), &dynamic, [80, 48], scale)?;
         let scale = f64::from(scale);
         for y in 0..frame.height {
             for x in 0..frame.width {
@@ -131,7 +131,11 @@ fn canvas_fills_clips_and_short_strokes_match_device_pixel_coverage()
                 let size = ((80.0 * scale) as u32, (48.0 * scale) as u32, scale);
                 let native = renderer.snapshot(&aot.render(), size.0, size.1, size.2, &input)?;
                 let interpreted = renderer.snapshot(
-                    dynamic.try_render()?.as_ref(), size.0, size.1, size.2, &input,
+                    dynamic.try_render()?.as_ref(),
+                    size.0,
+                    size.1,
+                    size.2,
+                    &input,
                 )?;
                 assert_canvas_coverage_pixels(&native, &interpreted);
                 Ok(native)
@@ -155,7 +159,8 @@ fn canvas_fills_clips_and_short_strokes_match_device_pixel_coverage()
                             let pixel = [34.0, 170.0, 85.0, 255.0].map(|ink| {
                                 (ink * coverage + 255.0 * (1.0 - coverage)).round() as u8
                             });
-                            for (label, frame) in [("fill", &expected), ("stroke or clip", &actual)] {
+                            for (label, frame) in [("fill", &expected), ("stroke or clip", &actual)]
+                            {
                                 let rendered = frame.pixel(x, y).ok_or("missing coverage pixel")?;
                                 assert_pixel_close(rendered, pixel, label, x, y);
                             }

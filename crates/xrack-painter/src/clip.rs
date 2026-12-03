@@ -13,8 +13,8 @@ mod mask;
 mod shape;
 pub(crate) use fill::{FillMasks, THIN_FILL_SPAN, is_thin};
 use fill::{PlacedMask, Placement};
-use mask::{ConvexClip, MaskOutline};
 pub(crate) use mask::{ClipMasks, MaskImage};
+use mask::{ConvexClip, MaskOutline};
 pub(crate) use shape::{ClipCoverage, RectFill, RoundedBox};
 
 #[derive(Debug)]
@@ -950,7 +950,9 @@ where
             // Pixel-aligned boxes already take each pixel wholly in or
             // wholly out. They do not need a joint coverage mask on their own.
             cuts |= !clip.pixel_aligned_rect()
-                && !clip.coverage(fringe).is_some_and(|coverage| coverage.holds(&bounds));
+                && !clip
+                    .coverage(fringe)
+                    .is_some_and(|coverage| coverage.holds(&bounds));
         }
         let mut polygons = Vec::new();
         if mask.is_some() {
@@ -978,7 +980,8 @@ where
         paint: &PaintFlavor,
         rule: FillRule,
     ) -> bool {
-        let overlap = clips.boxes
+        let overlap = clips
+            .boxes
             .iter()
             .flatten()
             .fold(cache.bounds, |bounds, clip| bounds.intersect(clip.bounds()));

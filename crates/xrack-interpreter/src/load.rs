@@ -331,15 +331,35 @@ fn prepare_literal_properties(
             if binding.vector_path.is_some()
                 || !matches!(
                     binding.name,
-                    "x" | "y" | "z" | "width" | "height" | "min-width" | "max-width"
-                        | "min-height" | "max-height" | "background" | "border-color"
-                        | "border-width" | "border-radius" | "opacity" | "clip" | "visible"
-                        | "color" | "text" | "font-size" | "font-family" | "font-weight"
-                        | "horizontal-alignment" | "vertical-alignment" | "wrap" | "spacing"
+                    "x" | "y"
+                        | "z"
+                        | "width"
+                        | "height"
+                        | "min-width"
+                        | "max-width"
+                        | "min-height"
+                        | "max-height"
+                        | "background"
+                        | "border-color"
+                        | "border-width"
+                        | "border-radius"
+                        | "opacity"
+                        | "clip"
+                        | "visible"
+                        | "color"
+                        | "text"
+                        | "font-size"
+                        | "font-family"
+                        | "font-weight"
+                        | "horizontal-alignment"
+                        | "vertical-alignment"
+                        | "wrap"
+                        | "spacing"
                 )
-                || bindings.iter().enumerate().any(|(other, candidate)| {
-                    other != index && candidate.name == binding.name
-                })
+                || bindings
+                    .iter()
+                    .enumerate()
+                    .any(|(other, candidate)| other != index && candidate.name == binding.name)
             {
                 return None;
             }
@@ -849,7 +869,11 @@ impl<'m> Loader<'m> {
                     self.geometry_targets.insert(owner.clone());
                     body.push(Statement::SceneHitTouch(
                         owner,
-                        [expression(self, 0)?, expression(self, 1)?, expression(self, 2)?],
+                        [
+                            expression(self, 0)?,
+                            expression(self, 1)?,
+                            expression(self, 2)?,
+                        ],
                     ));
                 }
                 "xr.button_click" => {
@@ -2504,7 +2528,8 @@ impl<'m> Loader<'m> {
                 Expression::ColorFunction(kind, arguments(self)?)
             }
             "xr.source_directory" => {
-                let (source, absolute, web) = xrack_resources::visual::canvas_source_paths(op, &self.assets.entry_file);
+                let (source, absolute, web) =
+                    xrack_resources::visual::canvas_source_paths(op, &self.assets.entry_file);
                 let directory = if cfg!(all(target_arch = "wasm32", target_os = "unknown")) {
                     web
                 } else {

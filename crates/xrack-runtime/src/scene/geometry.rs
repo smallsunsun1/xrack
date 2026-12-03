@@ -405,7 +405,8 @@ impl GeometryHandle {
             let query = SceneViewQuery::for_view(node, viewport);
             if let Some(sources) = &view.texture_sources {
                 sources.set_if_changed(texture_sources());
-                view.query.set_if_changed(query.with_panels(spatial_panels()));
+                view.query
+                    .set_if_changed(query.with_panels(spatial_panels()));
             } else {
                 view.query.set_if_changed(query);
             }

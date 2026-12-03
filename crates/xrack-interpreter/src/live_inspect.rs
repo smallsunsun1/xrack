@@ -210,11 +210,15 @@ fn spatial_tree(scene: &Node, tree: &Tree<'_>, inspector: &WindowInspector) -> J
     let mut views = Vec::new();
     let mut detail = None;
     for viewport in &tree.nodes {
-        let Some(node) = scene.at_path(&viewport.path) else { continue };
+        let Some(node) = scene.at_path(&viewport.path) else {
+            continue;
+        };
         if node.kind != ItemKind::SceneView3D || !node.is_visible() {
             continue;
         }
-        let Some(Value::SceneObjects(model)) = node.properties.get("model") else { continue };
+        let Some(Value::SceneObjects(model)) = node.properties.get("model") else {
+            continue;
+        };
         let mut rows = model.inspection_nodes();
         truncated |= rows.len() > remaining;
         rows.truncate(remaining);

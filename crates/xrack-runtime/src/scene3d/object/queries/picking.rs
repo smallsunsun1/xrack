@@ -42,12 +42,18 @@ impl SceneObject {
         max: f32,
     ) -> Option<SurfaceHit> {
         self.surface_hit_filtered(ray, min, max, false, |material| {
-            material.is_none_or(|material| !material.is_blended() && material.transmission_blur().is_none())
+            material.is_none_or(|material| {
+                !material.is_blended() && material.transmission_blur().is_none()
+            })
         })
     }
 
     pub(in crate::scene3d) fn capture_surface(
-        &self, ray: Ray3D, min: f32, max: f32, renderables: CaptureRenderables,
+        &self,
+        ray: Ray3D,
+        min: f32,
+        max: f32,
+        renderables: CaptureRenderables,
     ) -> Option<SurfaceHit> {
         self.surface_hit_filtered(ray, min, max, false, |material| {
             renderables.includes(material.is_some_and(MeshMaterial::is_blended))
@@ -75,7 +81,8 @@ impl SceneObject {
         let moves_positions = pose.moves_positions();
         let mut best = None;
         let mut test = |vertex: usize, material: Option<&MeshMaterial>, closest| {
-            if !includes(material) || material.is_some_and(|material| bake && !bake_opaque(material))
+            if !includes(material)
+                || material.is_some_and(|material| bake && !bake_opaque(material))
             {
                 return closest;
             }

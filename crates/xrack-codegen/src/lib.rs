@@ -735,7 +735,8 @@ fn project_scene_objects(
     let geometry = scene_schema(fields, records, "geometry").map_or_else(
         || quote!(::core::option::Option::None),
         |schema| {
-            let geometry = project_scene_geometry(schema, records, !cameras_only, quote!(object.geometry));
+            let geometry =
+                project_scene_geometry(schema, records, !cameras_only, quote!(object.geometry));
             quote!(if (#instance_of).is_empty() { #geometry } else { ::core::option::Option::None })
         },
     );
@@ -4437,7 +4438,8 @@ impl<'a> Generator<'a> {
         Ok(match op.name() {
             "xr.literal" => literal(value, value_type(op)?)?,
             "xr.source_directory" => {
-                let (source, absolute, web) = xrack_resources::visual::canvas_source_paths(op, self.entry_file);
+                let (source, absolute, web) =
+                    xrack_resources::visual::canvas_source_paths(op, self.entry_file);
                 quote!({
                     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
                     let directory = #web.to_owned();
@@ -5704,11 +5706,16 @@ impl<'a> Generator<'a> {
                         quote!(::xrack_runtime::canvas_image_url(&(#directory), &(#source)))
                     }
                     (CanvasFrameHandle, []) => quote!(::xrack_runtime::canvas_next_frame_handle()),
-                    (CanvasFrameTimestamp, []) => quote!(::xrack_runtime::canvas_frame_timestamp_millis()),
+                    (CanvasFrameTimestamp, []) => {
+                        quote!(::xrack_runtime::canvas_frame_timestamp_millis())
+                    }
                     (CanvasImageData, [source]) => {
                         quote!(::xrack_runtime::canvas_image_data((#source).into()))
                     }
-                    (kind @ (CanvasReadPixels | CanvasReadViewportPixels), [drawing, sources, x, y, width, height, extra @ ..]) => {
+                    (
+                        kind @ (CanvasReadPixels | CanvasReadViewportPixels),
+                        [drawing, sources, x, y, width, height, extra @ ..],
+                    ) => {
                         let (setup, capture, coordinates) = match (kind, extra) {
                             (CanvasReadPixels, [content]) => (
                                 quote!(let __xr_content = #content;),
@@ -5738,14 +5745,19 @@ impl<'a> Generator<'a> {
                             )
                         })
                     }
-                    (kind @ (CanvasDataUrl | CanvasSave), [drawing, sources, destination, extra @ ..]) => {
+                    (
+                        kind @ (CanvasDataUrl | CanvasSave),
+                        [drawing, sources, destination, extra @ ..],
+                    ) => {
                         let Type::Record(record) = value_type(self.operand(op, 0)?)? else {
                             return Err("invalid Canvas export source".into());
                         };
                         let (convert, read) = self.canvas_snapshot_readers(record)?;
                         let (target, result) = match (kind, extra) {
                             (CanvasDataUrl, []) => (
-                                quote!(::xrack_runtime::CanvasExportTarget::DataUrl(&__xr_destination)),
+                                quote!(::xrack_runtime::CanvasExportTarget::DataUrl(
+                                    &__xr_destination
+                                )),
                                 quote!(unwrap_or_else(|| ::std::string::String::from("data:,"))),
                             ),
                             (CanvasSave, [width, height]) => (
@@ -7826,7 +7838,13 @@ impl<'a> Generator<'a> {
             });
         } else if let Some((page, model)) = repeated_navigation_page(element) {
             if !self.empty_repeat(page) {
-                self.repeated_component_delegate_arms(page, model, path, delegates, &quote!(false))?;
+                self.repeated_component_delegate_arms(
+                    page,
+                    model,
+                    path,
+                    delegates,
+                    &quote!(false),
+                )?;
             }
         } else if element.require_item_kind() == Ok(ItemKind::StandardTableView) {
             let editors = self.standard_table_editors(element)?;
@@ -11646,23 +11664,29 @@ impl<'a> Generator<'a> {
         Ok(name)
     }
 
-    fn canvas_snapshot_readers(&self, record: Box<str>) -> Result<(TokenStream, TokenStream), String> {
+    fn canvas_snapshot_readers(
+        &self,
+        record: Box<str>,
+    ) -> Result<(TokenStream, TokenStream), String> {
         let Type::RecordList(commands) = self.record_field_type(record.clone(), "commands")? else {
             return Err("invalid command model in Canvas snapshot source".into());
         };
-        let resource_directory = if self.record_field_type(record.clone(), "resource-directory") == Ok(Type::String) {
-            quote!(source.resource_directory)
-        } else {
-            quote!(::std::string::String::new())
-        };
-        let viewport_id = if self.record_field_type(record.clone(), "viewport-id") == Ok(Type::String) {
-            quote!(source.viewport_id)
-        } else {
-            quote!(::std::string::String::new())
-        };
+        let resource_directory =
+            if self.record_field_type(record.clone(), "resource-directory") == Ok(Type::String) {
+                quote!(source.resource_directory)
+            } else {
+                quote!(::std::string::String::new())
+            };
+        let viewport_id =
+            if self.record_field_type(record.clone(), "viewport-id") == Ok(Type::String) {
+                quote!(source.viewport_id)
+            } else {
+                quote!(::std::string::String::new())
+            };
         let record = ty(&Type::Record(record));
         let fields = xrack_syntax::builtins::CANVAS_SNAPSHOT_SOURCE_FIELDS
-            .iter().map(|(name, _)| ident(name));
+            .iter()
+            .map(|(name, _)| ident(name));
         let convert = quote!(|source: #record| ::xrack_runtime::CanvasSnapshotSource {
             #(#fields: source.#fields,)*
             resource_directory: #resource_directory,
@@ -11719,11 +11743,12 @@ impl<'a> Generator<'a> {
                 },
             })
         }).collect::<Result<Vec<_>, String>>()?;
-        let small_caps = if self.record_field_type(record.clone(), "font-small-caps") == Ok(Type::Bool) {
-            quote!(row.font_small_caps)
-        } else {
-            quote!(false)
-        };
+        let small_caps =
+            if self.record_field_type(record.clone(), "font-small-caps") == Ok(Type::Bool) {
+                quote!(row.font_small_caps)
+            } else {
+                quote!(false)
+            };
         let oblique = if self.record_field_type(record.clone(), "font-oblique") == Ok(Type::Bool) {
             quote!(row.font_oblique)
         } else {
@@ -11736,29 +11761,27 @@ impl<'a> Generator<'a> {
                 quote!(false)
             };
         let row_ty = ty(&Type::Record(record));
-        Ok(
-            quote!(|row: &#row_ty| {
-                let mut inputs = ::xrack_runtime::CanvasCommandInputs::default();
-                inputs.track(&row.dashes);
-                inputs.track(&row.dash_lengths);
-                inputs.track(&row.clip_paths);
-                ::core::option::Option::Some(::xrack_runtime::CanvasCommandData {
-                    inputs,
-                    #(#read)*
-                    #(#enums)*
-                    #(#paints)*
-                    font_small_caps: #small_caps,
-                    font_oblique: #oblique,
-                    path_in_canvas_space: #path_in_canvas_space,
-                    dash_lengths: row.dash_lengths.snapshot().iter().map(|dash| dash.length.0).collect(),
-                    source_region: [row.source_region.x, row.source_region.y, row.source_region.width, row.source_region.height],
-                    source_sample: row.source_sample.enabled.then_some([
-                        row.source_sample.x, row.source_sample.y, row.source_sample.width, row.source_sample.height,
-                    ]),
-                    clip: row.clip.enabled.then_some([row.clip.x, row.clip.y, row.clip.width, row.clip.height]),
-                })
-            }),
-        )
+        Ok(quote!(|row: &#row_ty| {
+            let mut inputs = ::xrack_runtime::CanvasCommandInputs::default();
+            inputs.track(&row.dashes);
+            inputs.track(&row.dash_lengths);
+            inputs.track(&row.clip_paths);
+            ::core::option::Option::Some(::xrack_runtime::CanvasCommandData {
+                inputs,
+                #(#read)*
+                #(#enums)*
+                #(#paints)*
+                font_small_caps: #small_caps,
+                font_oblique: #oblique,
+                path_in_canvas_space: #path_in_canvas_space,
+                dash_lengths: row.dash_lengths.snapshot().iter().map(|dash| dash.length.0).collect(),
+                source_region: [row.source_region.x, row.source_region.y, row.source_region.width, row.source_region.height],
+                source_sample: row.source_sample.enabled.then_some([
+                    row.source_sample.x, row.source_sample.y, row.source_sample.width, row.source_sample.height,
+                ]),
+                clip: row.clip.enabled.then_some([row.clip.x, row.clip.y, row.clip.width, row.clip.height]),
+            })
+        }))
     }
 
     fn render_element_body(
@@ -12050,8 +12073,11 @@ impl<'a> Generator<'a> {
                 }
                 (
                     Ok(ItemKind::Model3D),
-                    "animation-layers" | "animation-node-overrides" | "skin-joints"
-                        | "imported-camera-overrides" | "imported-light-overrides",
+                    "animation-layers"
+                    | "animation-node-overrides"
+                    | "skin-joints"
+                    | "imported-camera-overrides"
+                    | "imported-light-overrides",
                 ) => {
                     let ty = operand_type(binding)
                         .ok_or_else(|| format!("missing {key} record list"))?;
@@ -12332,7 +12358,9 @@ impl<'a> Generator<'a> {
                     let Some(Type::Record(record)) = operand_type(binding) else {
                         return Err("missing 2D shader uniform record type".into());
                     };
-                    let fields = self.records.get(record.as_ref())
+                    let fields = self
+                        .records
+                        .get(record.as_ref())
                         .ok_or("unknown 2D shader uniform record")?;
                     let fields = fields.iter().map(|field| {
                         let name = &field.name;
@@ -12464,18 +12492,19 @@ impl<'a> Generator<'a> {
         let has_window_registrations = matches!(
             element.item_kind(),
             Some(ItemKind::MediaPlayer | ItemKind::AnimatedImage)
-        ) || canvas_notifications || element_children(element).any(|child| {
-            matches!(
-                child.item_kind(),
-                Some(
-                    ItemKind::Timer
-                        | ItemKind::FrameAnimation
-                        | ItemKind::SoundEffect
-                        | ItemKind::FileDialog
-                        | ItemKind::MessageDialog
+        ) || canvas_notifications
+            || element_children(element).any(|child| {
+                matches!(
+                    child.item_kind(),
+                    Some(
+                        ItemKind::Timer
+                            | ItemKind::FrameAnimation
+                            | ItemKind::SoundEffect
+                            | ItemKind::FileDialog
+                            | ItemKind::MessageDialog
+                    )
                 )
-            )
-        });
+            });
         if has_window_registrations {
             out.extend(
                 quote!(let mut #registrations = ::xrack_runtime::WindowRegistrations::default();),
@@ -12483,11 +12512,17 @@ impl<'a> Generator<'a> {
         }
         if canvas_notifications {
             let handler = self.typed_event_values_in(
-                element, "canvas-frame-result",
+                element,
+                "canvas-frame-result",
                 &[
-                    quote!(result.id), quote!(result.pixels), quote!(result.data_url),
-                    quote!(result.width), quote!(result.error), quote!(result.image),
-                ], ExpressionContext::new(&quote!(ui)),
+                    quote!(result.id),
+                    quote!(result.pixels),
+                    quote!(result.data_url),
+                    quote!(result.width),
+                    quote!(result.error),
+                    quote!(result.image),
+                ],
+                ExpressionContext::new(&quote!(ui)),
             )?;
             out.extend(quote! {
                 let canvas_owner = self.as_weak();

@@ -1542,12 +1542,8 @@ impl SceneInputView {
         }
         let [width, height] = viewport;
         let content = camera.map_or([0.0, 0.0, width, height], |camera| camera.content_rect());
-        let capture_camera = feed.camera_for_view(
-            Some(model),
-            camera,
-            node,
-            [content[2], content[3]],
-        )?;
+        let capture_camera =
+            feed.camera_for_view(Some(model), camera, node, [content[2], content[3]])?;
         let rect = feed.raster.clip_rect();
         let scissor = SceneScissor::for_capture(node, content, rect);
         let mut camera = capture_camera;
@@ -1799,7 +1795,9 @@ impl SceneViewQuery {
             _ => None,
         };
         let (camera, selection) = SceneCamera::resolve_view(node, viewport)
-            .map_or((None, None), |(camera, selection)| (Some(camera), selection));
+            .map_or((None, None), |(camera, selection)| {
+                (Some(camera), selection)
+            });
         Self {
             camera,
             active_camera: selection.map(|selected| ActiveCamera {
@@ -2279,9 +2277,7 @@ pub fn inspect_scene_view(
 ) -> (Hit3D, Option<String>, Option<SceneTranslationGizmo>) {
     let query = inspect_view_query(node, viewport);
     let hit = query
-        .trace_input(point, |ray, geometry| {
-            ray.first(geometry, &RayRows::All)
-        })
+        .trace_input(point, |ray, geometry| ray.first(geometry, &RayRows::All))
         .unwrap_or_default();
     let parent = (select_parent && hit.valid && hit.instance_index < 0)
         .then(|| {
@@ -2579,9 +2575,11 @@ impl SceneCamera {
 
     fn scene_ray_with_scale(&self, point: Point2D, scale: [f64; 2]) -> Option<SceneRay<'_>> {
         let (ray, min, max) = self.pointer_ray(point)?;
-        Some(SceneRay::new(ray, min, max, self.layer_mask())
-            .with_viewport(self, point, scale)
-            .with_section(self))
+        Some(
+            SceneRay::new(ray, min, max, self.layer_mask())
+                .with_viewport(self, point, scale)
+                .with_section(self),
+        )
     }
 }
 

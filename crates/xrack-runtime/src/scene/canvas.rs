@@ -1992,7 +1992,8 @@ impl CanvasCommandData {
         };
         let sampling = self.sampling;
         let mut item = self.primitive(width, height, no_antialias);
-        item.properties.insert("__canvas-device-coverage", true.into());
+        item.properties
+            .insert("__canvas-device-coverage", true.into());
         if let Some(outline) = projected_fill {
             item.properties.insert("__canvas-effect", true.into());
             item.properties.insert(

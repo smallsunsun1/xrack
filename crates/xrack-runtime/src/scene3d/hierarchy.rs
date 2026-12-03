@@ -32,7 +32,9 @@ use crate::{
     },
     scene3d::effect::{CaptureModels, CaptureRenderables},
     scene3d::instance_table::{InstancePlacements, InstanceRange, InstanceTable3D},
-    scene3d::lighting::{ImportedLightOverride, MAX_SCENE_LIGHTS, SceneLight, SceneLightScope, SpatialLight},
+    scene3d::lighting::{
+        ImportedLightOverride, MAX_SCENE_LIGHTS, SceneLight, SceneLightScope, SpatialLight,
+    },
     scene3d::lightmap::{BakeRole, BakedLightmap, LightmapResolution},
     scene3d::mesh::animation::{
         AnimatedMesh, ImportedCameraOverride, MeshAnimationBlend, MeshAnimationLayer,
@@ -44,15 +46,15 @@ use crate::{
         SceneMeshIndices, SceneMeshInputs, SceneMeshSubset, SceneMeshVertex, SceneSkinWeight,
         record_morph_delta,
     },
+    scene3d::mesh::geometry::{GeometryStatus, PreparedGeometry},
     scene3d::mesh::nodes::{MeshNodeCatalog, prepare_imported_node_overrides},
     scene3d::mesh::skin::{JointPalette, SceneSkinJoint, joint_rows, prepare_scene_skin_joints},
-    scene3d::mesh::geometry::{GeometryStatus, PreparedGeometry},
     scene3d::pick::BoundsSegment,
     scene3d::random_instances::{InstancePlacement, SceneRandomInstances},
     scene3d::visibility::{Frustum, INDEX_THRESHOLD, SceneVisibility, VisibilityIndex},
     scene3d::{
-        CaptureMaterial, InstanceOrder, InstancingLodRange, MAIN_LAYER, Mesh3D, MeshAsset,
-        FogVolume3D, ReflectionProbe, SceneObject, SceneParametricGeometry,
+        CaptureMaterial, FogVolume3D, InstanceOrder, InstancingLodRange, MAIN_LAYER, Mesh3D,
+        MeshAsset, ReflectionProbe, SceneObject, SceneParametricGeometry,
     },
 };
 
@@ -247,7 +249,9 @@ impl SceneGeometryInput<'_> {
             Self::Authored(mesh) => SpatialGeometry::Mesh(mesh),
             Self::Outline(outline) => SpatialGeometry::Outline(outline),
             Self::Disabled => SpatialGeometry::Disabled,
-            Self::Parametric(geometry) if geometry.is_disabled_axis_grid() => SpatialGeometry::Disabled,
+            Self::Parametric(geometry) if geometry.is_disabled_axis_grid() => {
+                SpatialGeometry::Disabled
+            }
             Self::Parametric(geometry) if geometry.shape.is_empty() => return None,
             Self::Parametric(geometry) => SpatialGeometry::Mesh(geometry.mesh()),
         })
@@ -2502,7 +2506,8 @@ impl SceneLoaderCache {
             projected.visit_loaded_physics(&mut |loaded| {
                 active.insert(loaded.owner);
             });
-            self.physics_owners.retain(|_, owner| active.contains(owner));
+            self.physics_owners
+                .retain(|_, owner| active.contains(owner));
         }
         self.placement = Some((placement, projected.clone()));
         projected
@@ -3347,7 +3352,9 @@ impl SceneModel {
         model.placement_source = placement_source;
         model.spatial_particles.clone_from(&self.spatial_particles);
         model.spatial_lights.clone_from(&self.spatial_lights);
-        model.spatial_reflections.clone_from(&self.spatial_reflections);
+        model
+            .spatial_reflections
+            .clone_from(&self.spatial_reflections);
         model.spatial_fog.clone_from(&self.spatial_fog);
         model.spatial_sections.clone_from(&self.spatial_sections);
         model.row_keys = self.row_keys.clone();
@@ -3412,7 +3419,8 @@ impl SceneModel {
         }
         // An authored camera may rebuild a view's composition while its
         // mounted collision geometry is still shared.
-        let geometry = self.composition()
+        let geometry = self
+            .composition()
             .and_then(SceneComposition::single_collision_source)
             .unwrap_or_else(|| self.collision_geometry());
         let mut cache = geometry

@@ -22,9 +22,9 @@ use super::{
     camera::CameraMatrixCache,
     fog::{FogVolume3D, FogVolumeDefinition},
     hierarchy::{
-        MAX_NODES, SceneAttachmentCache, SceneCollisionShape, SceneInspectionCollider, SceneInspectionDetails,
-        SceneInspectionSource, SceneNode, SceneNodeDefinition, prepare_spatial_nodes,
-        record_instance_data,
+        MAX_NODES, SceneAttachmentCache, SceneCollisionShape, SceneInspectionCollider,
+        SceneInspectionDetails, SceneInspectionSource, SceneNode, SceneNodeDefinition,
+        prepare_spatial_nodes, record_instance_data,
     },
     lighting::{SceneLightDefinition, ShadowProjectionSettings, SpatialLight},
     lightmap::{BakedLightmap, LightmapResolution},
@@ -543,8 +543,11 @@ fn collect(
             child.properties.insert("__xr-spatial-name", name.into());
             continue;
         }
-        let physics_id = matches!(child.kind, ItemKind::RigidBody3D | ItemKind::CharacterController3D | ItemKind::Trigger3D)
-            .then(|| owner.map_or_else(|| name.clone(), |owner| scoped_id(owner, &name)));
+        let physics_id = matches!(
+            child.kind,
+            ItemKind::RigidBody3D | ItemKind::CharacterController3D | ItemKind::Trigger3D
+        )
+        .then(|| owner.map_or_else(|| name.clone(), |owner| scoped_id(owner, &name)));
         if let Some(node) = spatial_node(child, &name, parent, physics_id.as_deref(), imported) {
             let scope = child.text("scope").unwrap_or("scene");
             if child.kind == ItemKind::SectionPlane3D
@@ -573,7 +576,10 @@ fn collect(
                 attachments.push((name.clone(), scene.clone(), child.mounted_item().cloned()));
             }
             // A replacement contributes mesh data to its primary, rather than a scene subtree.
-            if child.text("lod-of").is_some_and(|target| !target.is_empty()) {
+            if child
+                .text("lod-of")
+                .is_some_and(|target| !target.is_empty())
+            {
                 continue;
             }
             child
@@ -663,10 +669,13 @@ fn spatial_node(
         looping: child.boolean(looping, false),
     };
     let morph_weights = match child.properties.get("morph-weights") {
-        Some(Value::Record(record)) => record.fields().filter_map(|(name, value)| match value {
-            Value::Float(weight) => Some((name, *weight)),
-            _ => None,
-        }).collect::<Vec<_>>(),
+        Some(Value::Record(record)) => record
+            .fields()
+            .filter_map(|(name, value)| match value {
+                Value::Float(weight) => Some((name, *weight)),
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
         _ => Vec::new(),
     };
     let mut colliders: Vec<_> = child

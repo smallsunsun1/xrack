@@ -71,11 +71,12 @@ def rust_library_licenses(workspace: Path) -> Iterator[tuple[Path, str]]:
         yield path, f"licenses/rust/{path.name}"
 
 
-def strip_linux_compiler(source: Path, destination: Path) -> None:
-    subprocess.run(("strip", "--strip-unneeded", "-o", destination, source), check=True)
+def strip_compiler(source: Path, destination: Path, host: str) -> None:
+    command = ("xcrun", "strip", "-x") if "darwin" in host else ("strip", "--strip-unneeded")
+    subprocess.run((*command, "-o", destination, source), check=True)
 
 
-def main():
+def main(dist: Path = ROOT / ".tools" / "dist") -> None:
     # Resolve the PATH entry explicitly so Windows can use a Bazelisk batch shim.
     bazel = shutil.which("bazel")
     if bazel is None:
@@ -101,7 +102,6 @@ def main():
     compiler = bin_dir / "crates" / "xrack-compiler" / exe
     version = output(compiler, "--version").split()[1]
     name = f"xrackc-{version}-{host}"
-    dist = ROOT / ".tools" / "dist"
     dist.mkdir(parents=True, exist_ok=True)
     media_bundles.source_archive(external, media_bin_dir, dist / media_bundles.source_asset(version, host))
 
@@ -122,10 +122,12 @@ def main():
     archive = dist / f"{name}.tar.gz"
     with tempfile.TemporaryDirectory(dir=dist) as staging:
         staging = Path(staging)
-        if "linux" in host:
-            # Strip the staged ELF so Cargo can bundle it within the registry limit.
+        if "linux" in host or "darwin" in host:
+            # Remove local symbols from the release copy before Cargo compresses it.
             stripped = staging / exe
-            strip_linux_compiler(compiler, stripped)
+            strip_compiler(compiler, stripped, host)
+            if output(stripped, "--version").split()[1] != version:
+                raise ValueError(f"{stripped}: incorrect stripped compiler version")
             compiler = stripped
         files.insert(0, (compiler, exe))
         files.extend(mlir_bundles.native_inputs(bazel, BAZEL_OPTIONS, bin_dir, host, staging))
