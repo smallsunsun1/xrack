@@ -1,0 +1,7 @@
+--- a/src/patchelf.cc
++++ b/src/patchelf.cc
+@@ -49,3 +49,3 @@
+ #ifndef PACKAGE_STRING
+-#define PACKAGE_STRING "patchelf"
++#define PACKAGE_STRING "patchelf 0.18.0"
+ #endif
