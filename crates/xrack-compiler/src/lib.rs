@@ -16,6 +16,7 @@ pub use xrack_codegen as codegen;
 pub use xrack_ir as ir;
 pub use xrack_ir::semantic;
 pub use xrack_mlir as mlir;
+pub use xrack_mlir::host_interface;
 pub use xrack_parser::{ast, parse};
 use xrack_resources::{
     PrepareMlirError, ResolvedTranslations, prepare_mlir, prepare_module, resolve_assets,

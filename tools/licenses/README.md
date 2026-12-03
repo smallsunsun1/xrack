@@ -14,3 +14,13 @@ These files cover dependencies of the compiler and native preview host whose cra
 - [zune-core 0.4.12](https://github.com/etemesi254/zune-image/tree/f8fbb123d5ed04441e8324a555bfcda0cb1bd28f) and zune-jpeg 0.4.21 ([license notice](https://github.com/etemesi254/zune-image/blob/fa2c767a01d7d9373911d0bf63e0588553d67e0e/LICENSE.md), [Zlib](https://github.com/etemesi254/zune-image/blob/fa2c767a01d7d9373911d0bf63e0588553d67e0e/LICENSE-ZLIB))
 
 The objc2 repository [identifies MIT as an available license for its crates](https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md). The package includes the MIT text and the original Cargo manifest for each affected crate. The SPIR-V and profiling crates supply an Apache-2.0 option and use the repository's standard Apache text alongside their original manifests.
+
+
+The macOS C++ SDK also includes the license for
+[alloc-stdlib 0.2.4](https://github.com/dropbox/rust-alloc-no-stdlib/blob/ae42d22078b98549e987d2f03d12df7b984fde47/LICENSE)
+and the shared Apache text for the pinned
+[AccessKit crates](https://github.com/AccessKit/accesskit/blob/f3026222559c7f5f46d8f25cb7404de68eb149f0/LICENSE-APACHE).
+[dispatch 0.2.0](https://github.com/SSheldon/rust-dispatch/blob/82d6c7a5b75dc0c71c3f46f87bb6c16a476f7748/Cargo.toml)
+declares MIT in its manifest and supplies no separate license file in that revision.
+The SDK preserves the manifest's author attribution and the standard
+[MIT license text](https://spdx.org/licenses/MIT.html).

@@ -33,6 +33,8 @@ pub use visual::{
     visual_cache_operand,
 };
 
+mod interface;
+pub use interface::{check_host_interface, host_interface};
 mod record;
 pub use record::{
     RecordComboRef, RecordDeclRef, RecordUpdateRef, StandardTableColumnRef, StandardTableRef,

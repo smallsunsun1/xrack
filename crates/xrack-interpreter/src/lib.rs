@@ -61,11 +61,23 @@ pub use xrack_runtime::Value as HostValue;
 
 /// Load XR dialect IR and resolve its resources relative to the MLIR file.
 pub fn load_mlir_file(path: impl AsRef<Path>) -> Result<Program> {
-    let path = path.as_ref();
+    load_mlir_file_inner(path.as_ref(), None)
+}
+
+/// Load a compiled module and check the generated host interface before instantiation.
+pub fn load_checked_mlir_file(path: impl AsRef<Path>, expected: &str) -> Result<Program> {
+    load_mlir_file_inner(path.as_ref(), Some(expected))
+}
+
+fn load_mlir_file_inner(path: &Path, expected: Option<&str>) -> Result<Program> {
     let source = std::fs::read_to_string(path)
         .map_err(|error| Error::Invalid(format!("{}: {error}", path.display())))?;
     let (module, translations) = xrack_resources::prepare_mlir(&source, path)
         .map_err(|error| Error::Invalid(error.to_string()))?;
+    if let Some(expected) = expected {
+        xrack_mlir::check_host_interface(&module, expected)
+            .map_err(|error| Error::Invalid(format!("{}: {error}", path.display())))?;
+    }
     Program::from_module_with_file_resources(&module, path, translations.catalog)
         .map(|(program, _)| program)
 }

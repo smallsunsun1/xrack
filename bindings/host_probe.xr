@@ -1,0 +1,42 @@
+export struct Place {
+    name: string,
+    tags: [string],
+}
+
+export enum State {
+    Idle,
+    Ready(Place),
+    Failed { message: string, retryable: bool },
+}
+
+export struct SearchRow {
+    label: string,
+    place: Place,
+    score: float,
+}
+
+export component HostProbe inherits Window {
+    title: "XRack C++20";
+    width: 420px;
+    height: 144px;
+    in-out property <[SearchRow]> rows: [];
+    in-out property <State> state: State::Idle;
+    out property <int> count <- Model.count(root.rows);
+    in-out property <bool> auto-search: false;
+    callback search(string);
+    pure callback echo(SearchRow) -> SearchRow;
+    echo(value) => { value }
+
+    startup := Timer {
+        interval: 1;
+        running <-> root.auto-search;
+        repeat: false;
+        triggered() => { root.search("XRack"); }
+    }
+
+    VerticalLayout {
+        padding: 16px;
+        search_button := Button { text: "Search"; clicked => { root.search("XRack"); } }
+        Text { text <- Strings.format("{} result(s)", root.count); }
+    }
+}

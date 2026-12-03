@@ -60,6 +60,13 @@ def cargo_licenses(host, roots=("xrack-compiler",)):
         if not files:
             bundled_licenses = ROOT / "tools" / "licenses" / name
             files.update(file for file in bundled_licenses.glob("LICENSE*") if file.is_file())
+        if not files and name in {
+            "accesskit-0.25.2",
+            "accesskit_consumer-0.39.2",
+            "accesskit_macos-0.27.2",
+            "accesskit_winit-0.34.2",
+        }:
+            files.add(ROOT / "tools/licenses/accesskit/LICENSE-APACHE")
         if not files:
             repository = package["repository"]
             if (

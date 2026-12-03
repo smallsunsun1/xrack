@@ -208,3 +208,11 @@ config_setting(
     name = "windows_x64",
     constraint_values = ["@platforms//os:windows", "@platforms//cpu:x86_64"],
 )
+
+py_test(
+    name = "typed_records_test",
+    srcs = ["typed_records_test.py"],
+    args = ["$(rootpath //bindings:host_probe.xr)"],
+    data = ["//bindings:host_probe.xr"],
+    deps = [":xrack"],
+)

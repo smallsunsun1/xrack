@@ -1,0 +1,123 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
+load("@rules_python//python:defs.bzl", "py_binary")
+load("@rules_rust//rust:defs.bzl", "rust_shared_library", "rust_static_library")
+
+_RUNTIME_DEPS = [
+    "//crates/xrack-interpreter:xrack_interpreter",
+    "//crates/xrack-platform-winit:xrack_platform_winit",
+    "//crates/xrack-runtime:xrack_runtime",
+]
+
+rust_static_library(
+    name = "native",
+    srcs = ["src/lib.rs"],
+    edition = "2024",
+    deps = _RUNTIME_DEPS,
+)
+
+rust_shared_library(
+    name = "xrack_cpp_runtime",
+    srcs = ["src/lib.rs"],
+    edition = "2024",
+    tags = ["manual"],
+    target_compatible_with = [
+        "@platforms//os:macos",
+        "@platforms//cpu:aarch64",
+    ],
+    deps = _RUNTIME_DEPS,
+)
+
+cc_library(
+    name = "headers",
+    hdrs = glob([
+        "include/xrack/*.h",
+        "include/xrack/*.hpp",
+    ]),
+    strip_include_prefix = "include",
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "xrack_cpp",
+    # The Rust archive does not propagate the framework attributes embedded in
+    # its Rust dependencies to C++ consumers.
+    linkopts = select({
+        "@platforms//os:macos": [
+            "-Wl,-framework,AppKit",
+            "-Wl,-framework,ApplicationServices",
+            "-Wl,-framework,Carbon",
+            "-Wl,-framework,ColorSync",
+            "-Wl,-framework,CoreFoundation",
+            "-Wl,-framework,CoreGraphics",
+            "-Wl,-framework,CoreServices",
+            "-Wl,-framework,CoreText",
+            "-Wl,-framework,CoreVideo",
+            "-Wl,-framework,Foundation",
+            "-Wl,-framework,ImageIO",
+            "-Wl,-framework,Metal",
+            "-Wl,-framework,QuartzCore",
+            "-Wl,-framework,UniformTypeIdentifiers",
+        ],
+        "//conditions:default": [],
+    }),
+    visibility = ["//visibility:public"],
+    deps = [
+        ":headers",
+        ":native",
+    ],
+)
+
+py_binary(
+    name = "generate",
+    srcs = ["generate.py"],
+    main = "generate.py",
+    visibility = ["//visibility:public"],
+)
+
+genrule(
+    name = "demo_interface",
+    srcs = ["//bindings:host_probe.xr"],
+    outs = [
+        "host_probe.json",
+        "host_probe.mlir",
+    ],
+    cmd = "$(location //crates/xrack-compiler:xrackc) --emit interface $(location //bindings:host_probe.xr) -o $(location host_probe.json) && " +
+          "$(location //crates/xrack-compiler:xrackc) --emit mlir $(location //bindings:host_probe.xr) -o $(location host_probe.mlir)",
+    tools = ["//crates/xrack-compiler:xrackc"],
+)
+
+genrule(
+    name = "demo_header",
+    srcs = ["host_probe.json"],
+    outs = ["host_probe.hpp"],
+    cmd = "$(location :generate) $(location host_probe.json) -o $@ --namespace probe",
+    tools = [":generate"],
+)
+
+cc_library(
+    name = "test_interface",
+    hdrs = [":demo_header"],
+    deps = [":xrack_cpp"],
+)
+
+cc_test(
+    name = "binding_test",
+    srcs = ["binding_test.cpp"],
+    args = ["$(rootpath host_probe.mlir)"],
+    data = ["host_probe.mlir"],
+    deps = [":test_interface"],
+)
+
+cc_test(
+    name = "coroutine_test",
+    srcs = ["coroutine_test.cpp"],
+    deps = [":headers"],
+)
+
+cc_binary(
+    name = "async_demo",
+    srcs = ["async_demo.cpp"],
+    args = ["$(rootpath host_probe.mlir)"],
+    data = ["host_probe.mlir"],
+    deps = [":test_interface"],
+)

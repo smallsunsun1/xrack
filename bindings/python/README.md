@@ -78,3 +78,14 @@ Run the binding tests with `bazel test //bindings/python:binding_test`. On a des
 The Python workflow builds CPython 3.11+ wheels for macOS ARM64, Linux ARM64 and x86-64, and Windows ARM64 and x86-64. The macOS wheel targets macOS 13 or later. Linux wheels are repaired and checked for the manylinux glibc 2.39 baseline. Each job installs its wheel into a clean virtual environment and runs the binding tests.
 
 A stable version tag on `main` publishes the five verified wheels. The tag must match the workspace version and the wheel version. For the first release, configure a PyPI pending publisher for the distribution `xrack` with owner `smallsunsun1`, repository `xrack`, workflow `python.yml`, and GitHub environment `pypi`.
+
+Generated modules also expose frozen dataclasses for custom `.xr` records and
+enum variants. A property declared as `[SearchRow]` appears as
+`list[SearchRow]` in the generated module. Getters return snapshots and setters
+convert the generated values into XRack records. The same typed values can be
+passed to generated callback wrappers. Existing void callback handlers can
+still return a coroutine. The explicit `ui.record_model("rows")` API provides
+live row-level updates through native records.
+
+Run `bazel test //bindings/python:typed_records_test` for the nested-record
+and enum-payload example shared with the C++ bindings.

@@ -1,0 +1,22 @@
+load("//bazel:xrack.bzl", "xr_ui_library")
+load("@rules_rust//rust:defs.bzl", "rust_test")
+
+exports_files(["host_probe.xr"])
+
+xr_ui_library(
+    name = "host_probe_aot",
+    src = "host_probe.xr",
+)
+
+rust_test(
+    name = "parity_test",
+    srcs = ["parity_test.rs"],
+    compile_data = ["host_probe.xr"],
+    edition = "2024",
+    deps = [
+        ":host_probe_aot",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-runtime:xrack_runtime",
+    ],
+)

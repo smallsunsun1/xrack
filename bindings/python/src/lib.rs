@@ -339,6 +339,18 @@ fn type_name(ty: ValueType) -> String {
 }
 
 #[pyfunction]
+fn interface_json(path: PathBuf) -> PyResult<String> {
+    let path = path.canonicalize()?;
+    let source = std::fs::read_to_string(&path)?;
+    let prepared =
+        xrack_compiler::prepare_preview(&source, &path.to_string_lossy(), BTreeMap::new())
+            .map_err(runtime_error)?;
+    xrack_compiler::host_interface(&prepared.module)
+        .map(|interface| interface.to_string())
+        .map_err(runtime_error)
+}
+
+#[pyfunction]
 #[pyo3(signature = (path, live = false, project = None))]
 fn load_file(path: PathBuf, live: bool, project: Option<PathBuf>) -> PyResult<PyProgram> {
     let path = path.canonicalize()?;

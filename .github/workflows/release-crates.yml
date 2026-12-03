@@ -152,12 +152,32 @@ jobs:
           path: .tools/release
       - name: Verify the Cargo release graph with all five compiler bundles
         run: python3 "$RELEASE_TOOLING" --archives .tools/release -- "${XRACK_RELEASE_VERSION#v}"
+      - name: Download the verified C++ SDK
+        if: needs.verify.outputs.ci-run != '' && hashFiles('tools/package_cpp_sdk.py') != ''
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.verify.outputs.ci-run }}
+          name: xrack-cpp-sdk-aarch64-apple-darwin
+          path: .tools/cpp-release
+      - name: Verify the C++ SDK release archive
+        if: needs.verify.outputs.ci-run != '' && hashFiles('tools/package_cpp_sdk.py') != ''
+        env:
+          SDK_RELEASE_TAG: ${{ needs.verify.outputs.tag }}
+          SDK_RELEASE_SHA: ${{ needs.verify.outputs.commit }}
+        run: >-
+          python3 tools/package_cpp_sdk.py verify --artifacts .tools/cpp-release
+          --tag "$SDK_RELEASE_TAG" --commit "$SDK_RELEASE_SHA"
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.verify.outputs.tag }}
         run: |
           files=(.tools/release/xrackc-*.tar.gz .tools/release/xrackc-*.tar.gz.sha256 .tools/release/xrack-media-source-*.tar.gz)
+          if [[ -d .tools/cpp-release ]]; then
+            sdk=".tools/cpp-release/xrack-cpp-sdk-${RELEASE_TAG#v}-aarch64-apple-darwin.tar.gz"
+            files+=("$sdk" "$sdk.sha256")
+          fi
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null; then
             gh release upload "$RELEASE_TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
           else

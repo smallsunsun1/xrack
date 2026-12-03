@@ -16,6 +16,8 @@ enum Emit {
     Rust,
     /// Generate the Rust API backed by the development interpreter and file watcher.
     RustLive,
+    /// Describe public host properties, callbacks, and custom types as JSON.
+    Interface,
     /// Print verified, optimized MLIR for loading at runtime.
     Mlir,
     /// Package the UI library, source inputs and runtime artifacts into a new directory.
@@ -270,6 +272,12 @@ fn run(args: Args) -> Result<(), CompilerError> {
         Emit::Rust => {
             let tokens = generate_document(&doc, &args.input, assets)?;
             rust_source(tokens)
+        }
+        Emit::Interface => {
+            let (module, _) = xrack_compiler::prepare_runtime_module(&doc, &args.input, assets)?;
+            let schema =
+                xrack_compiler::host_interface(&module).map_err(CompilerError::Resources)?;
+            serde_json::to_string_pretty(&schema)?
         }
         Emit::RustLive => rust_source(generate_live_document(&doc, &args.input, assets)?),
     };

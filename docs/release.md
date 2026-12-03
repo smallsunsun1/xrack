@@ -75,6 +75,16 @@ Bazel 和 Cargo 使用 `Cargo.lock` 锁定的上游 FemtoVG。应用通过 `xrac
 
 推送 `vX.Y.Z` 前，确认目标提交在 `main` 上的 **Python wheels** 工作流已经通过。稳定 tag 触发 [Python wheels](../.github/workflows/python.yml) 的发布任务，复用该提交的五个平台 wheel，校验版本和平台后通过 `pypi` 环境的 Trusted Publishing 上传。
 
+## C++ SDK
+
+macOS ARM64 的编译器任务用 `python3 tools/package_cpp_sdk.py build` 在
+`.tools/cpp-dist/` 生成 C++ SDK 压缩包和 SHA-256 校验文件。SDK 含
+`xrackc`、解释器动态库、头文件、CMake 配置、生成器和消费示例。
+打包脚本在仓库外解包，用 CMake 生成示例的 UI 头文件和 MLIR，链接动态库并运行测试。
+
+稳定 tag 的发布任务从同一提交通过的主线 CI 下载 SDK，核对版本、来源提交和校验值后，
+随现有 GitHub Release 上传。下游接入方式见 [C++ 绑定说明](../bindings/cpp/README.md)。
+
 ## GitHub Actions
 
 [CI](../.github/workflows/ci.yml) 在 macOS arm64、Linux x64 与 arm64、Windows x64 与 arm64 上测试 Cargo 桌面依赖栈与 Bazel 编译器。每个平台用暂存的发布产物运行仓库外的 AOT 和 MLIR 解释器示例，再上传归档与校验文件。Linux x64 任务额外上传通过 Cargo 验证的运行时包。真实 GPU 测试使用本地显式目标 `//tests:gpu_test`。
