@@ -14128,6 +14128,54 @@ fn scene_bounds_completes_fields_loader_output_and_camera_fit() {
 }
 
 #[test]
+fn scene_section_properties_complete_and_validate_their_types() {
+    let items = complete_at("component App inherits Window { SceneView3D { section-| } }");
+    for (name, detail) in [("section-point", "point3d"), ("section-normal", "vector3d")] {
+        assert!(
+            items
+                .iter()
+                .any(|item| item["label"] == name && item["detail"] == detail),
+            "{items:?}"
+        );
+    }
+    let valid = r#"
+export component App inherits Window {
+    property <float> offset: 0;
+    SceneView3D {
+        section-point <- Point3D.new(root.offset, 0, 0);
+        section-normal: Vector3D.new(0, 1, 0);
+    }
+}
+"#;
+    assert!(analysis::analyze(URI, valid, None).diagnostics.is_empty());
+    for (source, field, expected) in [
+        (
+            valid.replace("Point3D.new", "Vector3D.new"),
+            "section-point",
+            "point3d",
+        ),
+        (
+            valid.replace("Vector3D.new", "Point3D.new"),
+            "section-normal",
+            "vector3d",
+        ),
+    ] {
+        let diagnostics = analysis::analyze(URI, &source, None).diagnostics;
+        let line = source.lines().position(|line| line.contains(field));
+        assert!(
+            diagnostics.values().flatten().any(|item| {
+                let message = item["message"].as_str().unwrap_or_default();
+                let reported = item["range"]["start"]["line"]
+                    .as_u64()
+                    .map(|line| line as usize);
+                reported == line && message.contains(expected)
+            }),
+            "{diagnostics:?}"
+        );
+    }
+}
+
+#[test]
 fn scene_view_queries_complete_and_report_argument_types() {
     let items = complete_at(
         "component App inherits Window { view := SceneView3D {} out property <hit3d> result: view.|; }",
@@ -14176,6 +14224,29 @@ fn scene_view_queries_complete_and_report_argument_types() {
         result["signatures"][0]["label"],
         "unproject(point: point2d, depth: float, fallback: point3d) -> point3d"
     );
+    for (method, parameters) in [
+        ("closest-point", "origin: point3d, radius: float"),
+        (
+            "closest-point-row",
+            "origin: point3d, radius: float, row: int",
+        ),
+    ] {
+        let partial = format!(
+            "component App inherits Window {{ view := SceneView3D {{}} out property <hit3d> result: view.{method}("
+        );
+        let signature = completion::signature_help(&partial, (0, partial.len()), None);
+        let signature = &signature["signatures"][0];
+        assert_eq!(
+            signature["label"],
+            format!("{method}({parameters}) -> hit3d")
+        );
+        assert!(
+            signature["documentation"]["value"]
+                .as_str()
+                .is_some_and(|text| text.contains("section plane")),
+            "{signature:?}"
+        );
+    }
     let wrong = source.replace("Point2D.new(0px, 0px)", r#""bad""#);
     let diagnostics = analysis::analyze(URI, &wrong, None).diagnostics;
     assert!(

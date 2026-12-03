@@ -4135,6 +4135,19 @@ fn project_canvas_path(path: &Path, [a, b, c, d, tx, ty]: [f64; 6]) -> Path {
             Verb::Hole => projected.solidity(Solidity::Hole),
         }
     }
+    for dot in path.stroke_dots() {
+        let (x, y) = map(dot.position[0], dot.position[1]);
+        let [dx, dy] = dot.tangent.map(f64::from);
+        let tx = a.mul_add(dx, c * dy);
+        let ty = b.mul_add(dx, d * dy);
+        let length = tx.hypot(ty);
+        if length.is_finite() && length > 0.0 {
+            projected.add_stroke_dot(xrack_painter::StrokeDot {
+                position: [x, y],
+                tangent: [(tx / length) as f32, (ty / length) as f32],
+            });
+        }
+    }
     projected
 }
 

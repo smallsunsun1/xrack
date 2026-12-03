@@ -3021,6 +3021,28 @@ rust_binary(
     ],
 )
 
+exports_files(
+    ["scene_section.xr", "effects/scene_section_depth.wgsl"],
+    visibility = ["//tests:__pkg__"],
+)
+
+xr_ui_library(
+    name = "scene_section_ui",
+    src = "scene_section.xr",
+    assets = ["effects/scene_section_depth.wgsl"],
+    visibility = ["//tests:__pkg__"],
+)
+
+rust_binary(
+    name = "play_scene_section",
+    srcs = ["play_scene_section.rs"],
+    edition = "2024",
+    deps = [
+        ":scene_section_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
 exports_files(["path_geometry.xr"], visibility = ["//tests:__pkg__"])
 
 xr_ui_library(

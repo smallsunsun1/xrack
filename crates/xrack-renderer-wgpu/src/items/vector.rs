@@ -11,7 +11,8 @@ use xrack_assets::{
 };
 use xrack_layout::{Rect, Size, fitted_rect};
 use xrack_painter::{
-    Canvas, FillRule, LineCap, LineJoin, Paint, Path, Transform2D, Verb, renderer::WGPURenderer,
+    Canvas, ClippedDashSegment, FillRule, LineCap, LineJoin, Paint, Path, Transform2D, Verb,
+    renderer::WGPURenderer,
 };
 use xrack_runtime::{ImageFit, Node, Value, VectorSegment};
 
@@ -362,45 +363,81 @@ impl<'a> Geometry<'a> {
         } else {
             None
         };
-        let period = paint.line_dash().iter().sum::<f32>();
+        let period = paint
+            .line_dash()
+            .iter()
+            .map(|&length| f64::from(length))
+            .sum::<f64>();
         if !period.is_finite() {
             return Err("Canvas stroke dash period is outside the floating-point range".to_owned());
         }
-        let runs = clip_canvas_stroke(
+        let contours = clip_canvas_stroke(
             self.commands,
             clip.local_to_device,
             clip.device_bounds,
             placement,
-            f64::from(period),
+            period,
         )?;
-        let mut paths = Vec::with_capacity(runs.len());
+        let mut clipped_dashes = Vec::new();
         let mut outline = Path::new();
-        for run in runs {
-            if let Some(path) = map_segments(
-                bounds,
-                self.fit,
-                viewbox,
-                self.stroke,
-                Some(draw_transform),
-                vector_segments(&run.path),
-                || vector_bounds(&run.path),
-            )? {
+        for contour in contours {
+            let mut segments = Vec::new();
+            let mut previous = false;
+            let mut joins_seam = contour.joins_seam;
+            for run in contour.runs {
+                let Some(path) = map_segments(
+                    bounds,
+                    self.fit,
+                    viewbox,
+                    self.stroke,
+                    Some(draw_transform),
+                    vector_segments(&run.path),
+                    || vector_bounds(&run.path),
+                )?
+                else {
+                    previous = false;
+                    joins_seam = false;
+                    continue;
+                };
                 append_stroke_run(&mut outline, &path);
-                paths.push((path, run.phase));
+                if period > 0.0 {
+                    let mut vertices = path.verbs();
+                    if let (Some(Verb::MoveTo(x0, y0)), Some(Verb::LineTo(x1, y1))) =
+                        (vertices.next(), vertices.next())
+                    {
+                        segments.push(ClippedDashSegment {
+                            endpoints: [[x0, y0], [x1, y1]],
+                            length: run.metric_length,
+                            phase: run.phase,
+                            joins_previous: previous && run.joins_previous,
+                        });
+                        previous = true;
+                    } else {
+                        previous = false;
+                        joins_seam = false;
+                    }
+                }
+            }
+            if !segments.is_empty() {
+                clipped_dashes.push((segments, joins_seam));
             }
         }
         if outline.is_empty() {
             return Ok(CanvasPathInk::Clipped { fill, stroke: None });
         }
         check_rebased_dash_length(&outline, paint.line_dash())?;
-        let stroke = if paint.line_dash().is_empty() {
+        let stroke = if period == 0.0 {
             outline
         } else {
             let mut dashed = Path::new();
-            for (run, phase) in paths {
-                let offset = (f64::from(paint.line_dash_offset()) + phase)
-                    .rem_euclid(f64::from(period)) as f32;
-                append_stroke_run(&mut dashed, &run.dashed(paint.line_dash(), offset));
+            for (segments, joins_seam) in clipped_dashes {
+                let contour = Path::dashed_clipped_segments(
+                    segments,
+                    paint.line_dash(),
+                    paint.line_dash_offset(),
+                    joins_seam,
+                );
+                append_stroke_run(&mut dashed, &contour);
             }
             dashed
         };
@@ -823,6 +860,9 @@ fn append_stroke_run(output: &mut Path, path: &Path) {
             Verb::Solid | Verb::Hole => {}
         }
     }
+    for &dot in path.stroke_dots() {
+        output.add_stroke_dot(dot);
+    }
 }
 
 fn paint_rebased_path(
@@ -954,7 +994,34 @@ pub(super) fn canvas_stroke_outline(
     };
     let [a, b, c, d, _, _] = transform.0;
     let resolution = a.hypot(b).hypot(c.hypot(d)).max(1.0);
-    let outline = source.finish()?.stroke(&style, resolution)?;
+    let outline = source
+        .finish()
+        .and_then(|source| source.stroke(&style, resolution));
+    let outline = if path.stroke_dots().is_empty() || style.line_cap == skia::LineCap::Butt {
+        outline?
+    } else {
+        let mut with_dots = skia::PathBuilder::new();
+        if let Some(outline) = outline {
+            with_dots.push_path(&outline);
+        }
+        let radius = style.width * 0.5;
+        for dot in path.stroke_dots() {
+            let [x, y] = dot.position;
+            if style.line_cap == skia::LineCap::Round {
+                with_dots.push_circle(x, y, radius);
+            } else {
+                let [dx, dy] = dot.tangent.map(|component| component * radius);
+                // Wind the square like the stroked outlines, so overlapping
+                // dots and dashes add their coverage under the nonzero rule.
+                with_dots.move_to(x - dx + dy, y - dy - dx);
+                with_dots.line_to(x + dx + dy, y + dy - dx);
+                with_dots.line_to(x + dx - dy, y + dy + dx);
+                with_dots.line_to(x - dx - dy, y - dy + dx);
+                with_dots.close();
+            }
+        }
+        with_dots.finish()?
+    };
     let mut path = Path::new();
     for segment in vector_segments(&outline) {
         match segment {

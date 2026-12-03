@@ -1,0 +1,117 @@
+struct SectionFeed { name: string, camera: string, scale: float, background: color }
+struct SectionInput { capture: string, attachment: string, filter: string }
+struct SectionEffect { shader: string, buffers: [SectionInput] }
+struct SectionPaint { unlit: bool, cull-mode: string, alpha-mode: string, base-color: color }
+struct GuideVertex { position: point3d }
+struct GuideGeometry { vertices: [GuideVertex], topology: string }
+struct GuidePaint { unlit: bool, base-color: color, line-width: float, point-size: float }
+
+export component SceneSectionDemo inherits Window {
+    title: "XRack · World-space section";
+    width: 280px; height: 226px; background: #172437; resizable: false;
+
+    in-out property <bool> cutting: true;
+    in-out property <bool> show-capture: false;
+    in-out property <float> section-x: 0;
+    out property <int> presses: 0;
+    property <projectedpoint3d> left-projection <- view.project(Point3D.new(-1, 0.8, 0));
+    property <projectedpoint3d> right-projection <- view.project(Point3D.new(1, 0.8, 0));
+    out property <bool> left-visible <- root.left-projection.inside;
+    out property <bool> right-visible <- root.right-projection.inside;
+    out property <hit3d> left-hit <- view.hit(Point2D.new(102px, 48px));
+    out property <hit3d> right-hit <- view.hit(Point2D.new(174px, 48px));
+    out property <int> left-rows <- Model.count(view.pick-in-rect(Point2D.new(95px, 38px), Point2D.new(120px, 61px)));
+    out property <hit3d> onward-hit <- view.ray-hit(Point3D.new(-4, 0.8, 0.1), Vector3D.new(1, 0, 0), 10);
+    property <point3d> probe: Point3D.new(-0.65, 0.55, 0.9);
+    out property <hit3d> closest-section <- view.closest-point(root.probe, 2);
+    out property <hit3d> closest-row <- view.closest-point-row(root.probe, 2, root.right-hit.row-index);
+    property <point3d> nearby-band-probe: Point3D.new(-0.65, 0.8, 0.9);
+    out property <hit3d> closest-band <- view.closest-point(root.nearby-band-probe, 2);
+    out property <hit3d> closest-case-row <- view.closest-point-row(root.nearby-band-probe, 2, root.right-hit.row-index);
+    out property <hit3d> closest-tight <- view.closest-point(root.probe, 0.72);
+    out property <hit3d> closest-world <- Scene3D.closest-point(view.prepared-model(), root.probe, 2);
+    out property <hit3d> left-guide-hit <- view.hit(Point2D.new(105px, 142px));
+    out property <hit3d> right-guide-hit <- view.hit(Point2D.new(170px, 142px));
+    out property <hit3d> marker-edge-hit <- view.hit(Point2D.new(138px, 153px));
+    out property <hit3d> panel-left <- view.hit-item(Point2D.new(107px, 104px));
+    out property <hit3d> panel-right <- view.hit-item(Point2D.new(158px, 104px));
+    out property <hit3d> panel-ray-left <- view.ray-hit-item(Point3D.new(-0.65, -0.6, 4), Vector3D.new(0, 0, -1), 10);
+    out property <hit3d> panel-ray-right <- view.ray-hit-item(Point3D.new(0.65, -0.6, 4), Vector3D.new(0, 0, -1), 10);
+
+    view := SceneView3D {
+        width: 280px; height: 160px; camera: "eye";
+        scene-background: #172437; scene-tone-map: none; texture-input: true;
+        section-point <- Point3D.new(root.section-x, 0, 0);
+        section-normal <- root.cutting ? Vector3D.new(7, 0, 0) : Vector3D.new(0, 0, 0);
+        depth-prepass: true;
+        scene-color-capture <- root.show-capture ? "section-feed" : "";
+        input-capture <- root.show-capture ? "section-feed" : "";
+        scene-captures: [SectionFeed { name: "section-feed", camera: "alternate", scale: 0.5, background: #172437 }];
+        scene-effects: [SectionEffect {
+            shader: @shader-url("effects/scene_section_depth.wgsl"),
+            buffers: [SectionInput { capture: "section-feed", attachment: "depth", filter: "nearest" }],
+        }];
+        eye := Camera3D { position: Point3D.new(0, 0, 6); orthographic-height: 4; }
+        alternate := Camera3D { position: Point3D.new(0.4, 0, 6); orthographic-height: 4; }
+        case-model := Model3D {
+            position: Point3D.new(0, 0.8, 0);
+            mesh: "primitive:box"; scale: Vector3D.new(3, 1.1, 0.45);
+            material: SectionPaint { unlit: true, cull-mode: "none", alpha-mode: "opaque", base-color: #68c6f4 };
+        }
+        inspection-band := Model3D {
+            position: Point3D.new(0, 1.37, 0.45);
+            mesh: "primitive:rectangle"; scale: Vector3D.new(2.5, 0.3, 1);
+            material: SectionPaint { unlit: true, cull-mode: "none", alpha-mode: "blend", base-color: #ffd58ec8 };
+        }
+        guide := Model3D {
+            geometry: GuideGeometry {
+                vertices: [
+                    GuideVertex { position: Point3D.new(-1.5, -1.55, 0) },
+                    GuideVertex { position: Point3D.new(1.5, -1.55, 0) },
+                ],
+                topology: "lines",
+            };
+            material: GuidePaint { unlit: true, base-color: #41dd96, line-width: 5, point-size: 1 };
+        }
+        marker := Model3D {
+            geometry: GuideGeometry {
+                vertices: [GuideVertex { position: Point3D.new(0.025, -1.825, 0) }],
+                topology: "points",
+            };
+            material: GuidePaint { unlit: true, base-color: #fa8656, line-width: 1, point-size: 10 };
+        }
+        console := Item2D {
+            position: Point3D.new(-1.2, -0.25, 0);
+            width: 96px; height: 42px; units-per-pixel: 0.025;
+            controller-input: true;
+            panel := Rectangle {
+                width: 96px; height: 42px; background: #417576;
+                action := Button {
+                    x: 8px; y: 7px; width: 80px; height: 28px; text: "Inspect";
+                    clicked => { root.presses += 1; }
+                }
+            }
+        }
+    }
+    section-status := Rectangle {
+        x: 9px; y: 207px; width: 8px; height: 8px; border-radius: 4px;
+        background <- root.closest-section.valid && root.closest-section.position.x >= root.section-x - 0.001
+            ? #40de70 : #dc735f;
+    }
+    Text { x: 23px; y: 201px; text: "Snap in section"; color: #bfcee5; }
+    radius-status := Rectangle {
+        x: 150px; y: 207px; width: 8px; height: 8px; border-radius: 4px;
+        background <- root.closest-tight.valid ? #40de70 : #dc735f;
+    }
+    Text { x: 164px; y: 201px; text: "Within short radius"; color: #bfcee5; }
+    cut-toggle := Button {
+        x: 8px; y: 167px; width: 124px; height: 29px;
+        text <- root.cutting ? "Show whole" : "Show section";
+        clicked => { root.cutting = !root.cutting; }
+    }
+    camera-toggle := Button {
+        x: 142px; y: 167px; width: 130px; height: 29px;
+        text <- root.show-capture ? "Main camera" : "Alternate camera";
+        clicked => { root.show-capture = !root.show-capture; }
+    }
+}

@@ -1,20 +1,20 @@
 use canvas_clear_ui::{
     CanvasAffineStrokeProbe, CanvasBlurredShadowBlendProbe, CanvasBuiltPathPrecisionProbe,
     CanvasClearProbe, CanvasClippedCompositeProbe, CanvasCompoundPathProbe, CanvasCoverageProbe,
-    CanvasDefaultFontProbe, CanvasDisplacedShadowProbe, CanvasExportTypographyProbe,
-    CanvasImageTransformProbe, CanvasMinifiedPhaseProbe, CanvasMutableCommandInputsProbe,
-    CanvasNarrowRectangleProbe, CanvasOversizedInkProbe, CanvasPaintBlendProbe,
-    CanvasPathAuthoringProbe, CanvasPathDrawProbe, CanvasPathEditProbe, CanvasPathRebaseProbe,
-    CanvasPathStateProbe, CanvasPatternTransformProbe, CanvasPorterDuffProbe,
-    CanvasPrimitiveTransformProbe, CanvasProjectedDashProbe, CanvasProjectedGradientProbe,
-    CanvasProjectedPaintProbe, CanvasProjectedPathProbe, CanvasRasterizationProbe,
-    CanvasRectangleTransformProbe, CanvasShadowReadbackProbe, CanvasSharpShadowAuditProbe,
-    CanvasSharpShadowProbe, CanvasSharpShadowReference, CanvasSmoothAlphaProbe,
-    CanvasSvgArcScaleProbe, CanvasSvgPathPrecisionProbe, CanvasTextDirectionProbe,
-    CanvasTextJoinProbe, CanvasTextRasterProbe, CanvasTextScaleProbe, CanvasTextTranslationProbe,
-    CanvasTiledTextProbe, CanvasTransformedArcProbe, CanvasTransformedPaintProbe,
-    CanvasVariableCoverageProbe, CanvasViewportCompactionProbe, CanvasWideCurveProbe,
-    CanvasWideStrokeProbe,
+    CanvasDashJoinProbe, CanvasDefaultFontProbe, CanvasDisplacedShadowProbe,
+    CanvasExportTypographyProbe, CanvasImageTransformProbe, CanvasMinifiedPhaseProbe,
+    CanvasMutableCommandInputsProbe, CanvasNarrowRectangleProbe, CanvasOpenStrokeProbe,
+    CanvasOversizedInkProbe, CanvasPaintBlendProbe, CanvasPathAuthoringProbe, CanvasPathDrawProbe,
+    CanvasPathEditProbe, CanvasPathRebaseProbe, CanvasPathStateProbe, CanvasPatternTransformProbe,
+    CanvasPorterDuffProbe, CanvasPrimitiveTransformProbe, CanvasProjectedDashProbe,
+    CanvasProjectedGradientProbe, CanvasProjectedPaintProbe, CanvasProjectedPathProbe,
+    CanvasRasterizationProbe, CanvasRectangleTransformProbe, CanvasShadowReadbackProbe,
+    CanvasSharpShadowAuditProbe, CanvasSharpShadowProbe, CanvasSharpShadowReference,
+    CanvasSmoothAlphaProbe, CanvasSvgArcScaleProbe, CanvasSvgPathPrecisionProbe,
+    CanvasTextDirectionProbe, CanvasTextJoinProbe, CanvasTextRasterProbe, CanvasTextScaleProbe,
+    CanvasTextTranslationProbe, CanvasTiledTextProbe, CanvasTransformedArcProbe,
+    CanvasTransformedPaintProbe, CanvasVariableCoverageProbe, CanvasViewportCompactionProbe,
+    CanvasWideCurveProbe, CanvasWideStrokeProbe, CanvasZeroDashProbe,
 };
 use xrack_interpreter::{Instance, load_mlir};
 use xrack_layout::Interaction;
@@ -2266,6 +2266,200 @@ fn canvas_projected_linear_gradients_preserve_color_bands() -> Result<(), Box<dy
                 &actual,
                 &reference.rgba,
                 &format!("projected linear gradient mode {mode}, hard coverage {hard}"),
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn canvas_stroke_respects_open_subpaths_with_coincident_ends()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_interpreter::HostValue;
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    for mode in 0..7 {
+        for hard in [false, true] {
+            let mut render = |reference| -> Result<Snapshot, Box<dyn std::error::Error>> {
+                let mut aot = CanvasOpenStrokeProbe::new();
+                aot.set_mode(mode);
+                aot.set_hard(hard);
+                aot.set_reference(reference);
+                aot.invoke_exercise();
+                let dynamic = program.create("CanvasOpenStrokeProbe")?;
+                dynamic.set("mode", HostValue::Int(mode))?;
+                dynamic.set("hard", HostValue::Bool(hard))?;
+                dynamic.set("reference", HostValue::Bool(reference))?;
+                dynamic.invoke("exercise", &[])?;
+                let input = Interaction::default();
+                let aot = renderer.snapshot(&aot.render(), 96, 56, 1.0, &input)?;
+                let interpreted =
+                    renderer.snapshot(dynamic.try_render()?.as_ref(), 96, 56, 1.0, &input)?;
+                assert_canvas_coverage_pixels(&aot, &interpreted);
+                Ok(aot)
+            };
+            let reference = render(true)?;
+            let actual = render(false)?;
+            let green = Some([34, 170, 85, 255]);
+            let blue = Some([34, 68, 204, 255]);
+            let white = Some([255; 4]);
+            assert_eq!(
+                actual.pixel(21, 13),
+                if mode == 1 { green } else { white },
+                "cap mode {mode}"
+            );
+            assert_eq!(
+                actual.pixel(36, 28),
+                if mode == 3 || mode == 4 { blue } else { white },
+                "fill mode {mode}"
+            );
+            if hard || mode == 4 {
+                assert_canvas_pixels(
+                    &actual,
+                    &reference.rgba,
+                    &format!("open stroke mode {mode}"),
+                );
+            } else {
+                for (x, y) in [(21, 13), (25, 13), (21, 17), (36, 28), (25, 43)] {
+                    assert_eq!(
+                        actual.pixel(x, y),
+                        reference.pixel(x, y),
+                        "stroke mode {mode}, pixel {x},{y}"
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn zero_length_canvas_dashes_use_their_line_caps() -> Result<(), Box<dyn std::error::Error>> {
+    use xrack_interpreter::HostValue;
+
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    for mode in 0..7 {
+        for hard in [false, true] {
+            let mut render = |reference| -> Result<Snapshot, Box<dyn std::error::Error>> {
+                let mut aot = CanvasZeroDashProbe::new();
+                aot.set_mode(mode);
+                aot.set_hard(hard);
+                aot.set_reference(reference);
+                aot.invoke_exercise();
+                let dynamic = program.create("CanvasZeroDashProbe")?;
+                dynamic.set("mode", HostValue::Int(mode))?;
+                dynamic.set("hard", HostValue::Bool(hard))?;
+                dynamic.set("reference", HostValue::Bool(reference))?;
+                dynamic.invoke("exercise", &[])?;
+                let interaction = Interaction::default();
+                let aot = renderer.snapshot(&aot.render(), 96, 56, 1.0, &interaction)?;
+                let interpreted =
+                    renderer.snapshot(dynamic.try_render()?.as_ref(), 96, 56, 1.0, &interaction)?;
+                assert_canvas_coverage_pixels(&aot, &interpreted);
+                Ok(aot)
+            };
+            let reference = render(true)?;
+            let actual = render(false)?;
+            let positive = match mode {
+                1 => [24, 24],
+                4 => [32, 28],
+                6 => [20, 28],
+                _ => [16, 28],
+            };
+            let expected = if mode == 2 {
+                [255; 4]
+            } else {
+                [34, 170, 85, 255]
+            };
+            assert_eq!(
+                actual.pixel(positive[0], positive[1]),
+                Some(expected),
+                "dash cap mode {mode}"
+            );
+            if hard || mode == 2 {
+                assert_canvas_pixels(
+                    &actual,
+                    &reference.rgba,
+                    &format!("zero-length dash mode {mode}, hard coverage {hard}"),
+                );
+            } else {
+                // The fill and stroke round their fringes independently.
+                // Check the complete interior and exterior, away from the fringe.
+                for (i, pixel) in reference.rgba.chunks_exact(4).enumerate() {
+                    if pixel != [34, 170, 85, 255] && pixel != [255; 4] {
+                        continue;
+                    }
+                    let is_interior = i % 96 > 0
+                        && i % 96 < 95
+                        && (96..96 * 55).contains(&i)
+                        && [i - 1, i + 1, i - 96, i + 96]
+                            .into_iter()
+                            .all(|j| &reference.rgba[j * 4..j * 4 + 4] == pixel);
+                    if is_interior {
+                        assert_eq!(
+                            &actual.rgba[i * 4..i * 4 + 4],
+                            pixel,
+                            "dash cap mode {mode} at {i}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn canvas_dashes_keep_joins_and_closed_seams() -> Result<(), Box<dyn std::error::Error>> {
+    use xrack_interpreter::HostValue;
+
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    for mode in 0..6 {
+        for hard in [false, true] {
+            let mut render = |reference| -> Result<Snapshot, Box<dyn std::error::Error>> {
+                let mut aot = CanvasDashJoinProbe::new();
+                aot.set_mode(mode);
+                aot.set_hard(hard);
+                aot.set_reference(reference);
+                aot.invoke_exercise();
+                let interpreted = program.create("CanvasDashJoinProbe")?;
+                interpreted.set("mode", HostValue::Int(mode))?;
+                interpreted.set("hard", HostValue::Bool(hard))?;
+                interpreted.set("reference", HostValue::Bool(reference))?;
+                interpreted.invoke("exercise", &[])?;
+                let input = Interaction::default();
+                let aot = renderer.snapshot(&aot.render(), 96, 56, 1.0, &input)?;
+                let dynamic =
+                    renderer.snapshot(interpreted.try_render()?.as_ref(), 96, 56, 1.0, &input)?;
+                assert_canvas_coverage_pixels(&aot, &dynamic);
+                Ok(aot)
+            };
+            let reference = render(true)?;
+            let actual = render(false)?;
+            if mode != 5 {
+                assert_eq!(reference.pixel(21, 13), Some([34, 170, 85, 255]));
+            }
+            assert_canvas_pixels(
+                &actual,
+                &reference.rgba,
+                &format!("dash join mode={mode}, hard coverage={hard}"),
             );
         }
     }

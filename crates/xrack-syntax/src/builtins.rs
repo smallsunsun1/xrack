@@ -640,7 +640,7 @@ pub const SCENE_VIEW_METHODS: &[SceneViewMethod] = &[
         &[Type::Point3D, Type::Float],
         "hit3d",
         Type::Hit3D,
-        "Finds the nearest pickable surface within a world-space radius using this view's scene selection.",
+        "Finds the nearest pickable triangle within a world-space radius, respecting the view's section plane and retaining the closest point on a cut edge.",
     ),
     scene_view_method(
         "closest-point-row",
@@ -648,7 +648,7 @@ pub const SCENE_VIEW_METHODS: &[SceneViewMethod] = &[
         &[Type::Point3D, Type::Float, Type::Int],
         "hit3d",
         Type::Hit3D,
-        "Finds the nearest surface on the given scene row within a world-space radius.",
+        "Finds the nearest pickable triangle on the given scene row within a world-space radius, respecting the view's section plane.",
     ),
     scene_view_method(
         "pick-in-rect",

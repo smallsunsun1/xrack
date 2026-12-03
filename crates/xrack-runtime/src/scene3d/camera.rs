@@ -1995,11 +1995,18 @@ impl SceneViewQuery {
             return Hit3D::default();
         }
         let eye = camera.eye_position();
-        nearest_point_in(&model.geometry(&camera), origin, radius, |object| {
-            object.layers & layers != 0
-                && row.is_none_or(|row| object.scene_row() == Some(row))
-                && object.visible_at_distance(eye)
-        })
+        let section = super::visibility::Plane::section(camera.section());
+        nearest_point_in(
+            &model.geometry(&camera),
+            origin,
+            radius,
+            section.as_ref(),
+            |object| {
+                object.layers & layers != 0
+                    && row.is_none_or(|row| object.scene_row() == Some(row))
+                    && object.visible_at_distance(eye)
+            },
+        )
     }
 
     pub fn pick_in_rect(&self, start: Point2D, end: Point2D) -> VecModel<i64> {

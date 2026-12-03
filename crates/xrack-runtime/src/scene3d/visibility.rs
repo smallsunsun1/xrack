@@ -12,7 +12,7 @@ pub(crate) const INDEX_THRESHOLD: usize = 32;
 const LEAF_SIZE: usize = 8;
 const ALL_PLANES: u8 = 0b111_1111;
 
-struct Plane {
+pub(super) struct Plane {
     coefficients: [f64; 4],
     uncertainty: [f64; 4],
 }
@@ -28,6 +28,20 @@ impl Plane {
             coefficients,
             uncertainty,
         }
+    }
+
+    pub(super) fn section(equation: [f32; 4]) -> Option<Self> {
+        (equation != [0.0; 4]).then(|| Self::new(equation, [0.0; 4], 1.0))
+    }
+
+    pub(super) fn signed_distance(&self, point: Vector3<f64>) -> f64 {
+        let [x, y, z, offset] = self.coefficients;
+        x * point.x + y * point.y + z * point.z + offset
+    }
+
+    pub(super) fn excludes(&self, bounds: Bounds3D) -> bool {
+        let (_, maximum, padding) = self.extent(bounds);
+        maximum < -padding
     }
 
     fn extent(&self, bounds: Bounds3D) -> (f64, f64, f64) {

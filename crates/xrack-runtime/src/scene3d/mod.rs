@@ -545,15 +545,16 @@ fn nearest_point(
     if layers == 0 {
         return Hit3D::default();
     }
-    nearest_point_in(model.query_geometry(), origin, radius, |object| {
+    nearest_point_in(model.query_geometry(), origin, radius, None, |object| {
         object.layers & layers != 0 && object_id.is_none_or(|id| id == object.id)
     })
 }
 
-pub(crate) fn nearest_point_in(
+fn nearest_point_in(
     geometry: &SceneGeometry,
     origin: Point3D,
     radius: f64,
+    section: Option<&visibility::Plane>,
     includes: impl Fn(&SceneObject) -> bool,
 ) -> Hit3D {
     if radius < 0.0 || !(radius as f32).is_finite() || origin.narrow().is_none() {
@@ -565,7 +566,8 @@ pub(crate) fn nearest_point_in(
         let object = &geometry[index];
         if object.is_pickable()
             && includes(object)
-            && let Some(found) = object.closest_surface(point, limit)
+            && section.is_none_or(|plane| !plane.excludes(object.world_bounds()))
+            && let Some(found) = object.closest_surface(point, limit, section)
             && (found.distance_squared < limit || best.is_none_or(|(previous, _)| index < previous))
         {
             best = Some((index, found));

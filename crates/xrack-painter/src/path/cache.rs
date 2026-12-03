@@ -8,7 +8,7 @@ use crate::{
     renderer::Vertex,
 };
 
-use super::Verb;
+use super::{StrokeDot, Verb};
 
 bitflags! {
     #[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -106,6 +106,8 @@ pub struct Contour {
     /// the orientation the fringe extrusion assumes, so the triangles built
     /// from them have to be flipped back.
     reversed: bool,
+    /// An isolated dash uses two caps centered on its only point.
+    stroke_dot: bool,
     /// Set for the duration of a fill: the points lie on one line, so the
     /// contour encloses nothing and a fill of it draws nothing.
     degenerate: bool,
@@ -122,6 +124,7 @@ impl Default for Contour {
             bevel: Default::default(),
             solidity: None,
             reversed: false,
+            stroke_dot: false,
             degenerate: false,
             fill: Vec::new(),
             stroke: Vec::new(),
@@ -251,6 +254,8 @@ pub struct PathCache {
     straddle: f32,
     // The outline's mean width under a fill rule, once a fill has asked for it.
     mean_width: Option<(FillRule, OutlineWidth)>,
+    implicit_closure: bool,
+    stroke_outline: Option<Box<PathCache>>,
 }
 
 impl PathCache {
@@ -276,6 +281,16 @@ impl PathCache {
         transform: &Transform2D,
         tess_tol: f32,
         dist_tol: f32,
+    ) -> Self {
+        Self::with_closure(verbs, transform, tess_tol, dist_tol, true)
+    }
+
+    fn with_closure(
+        verbs: impl Iterator<Item = Verb>,
+        transform: &Transform2D,
+        tess_tol: f32,
+        dist_tol: f32,
+        close_coincident: bool,
     ) -> Self {
         let mut cache = Self::default();
 
@@ -346,17 +361,24 @@ impl PathCache {
 
         let all_points = &mut cache.points;
         let bounds = &mut cache.bounds;
+        let implicit_closure = &mut cache.implicit_closure;
 
         cache.contours.retain_mut(|contour| {
             let mut points = &mut all_points[contour.point_range.clone()];
 
-            // If the first and last points are the same, remove the last, mark as closed contour.
-            if let (Some(p0), Some(p1)) = (points.last(), points.first()) {
-                if p0.approx_eq(p1, dist_tol) {
-                    contour.point_range.end -= 1;
-                    contour.closed = true;
-                    points = &mut all_points[contour.point_range.clone()];
-                }
+            // Fills may fold coincident endpoints together. A stroke keeps
+            // both caps unless the contour was closed explicitly.
+            if (contour.closed || close_coincident)
+                && points.len() > 1
+                && points
+                    .first()
+                    .zip(points.last())
+                    .is_some_and(|(first, last)| first.approx_eq(last, dist_tol))
+            {
+                *implicit_closure |= !contour.closed;
+                contour.point_range.end -= 1;
+                contour.closed = true;
+                points = &mut all_points[contour.point_range.clone()];
             }
 
             if points.len() < 2 {
@@ -413,6 +435,26 @@ impl PathCache {
         }
 
         cache
+    }
+
+    /// Share the ordinary outline unless implicit fill closure changed the
+    /// topology. Keep a second outline only for those paths.
+    pub(super) fn stroke_outline(
+        &mut self,
+        verbs: impl Iterator<Item = Verb>,
+        dots: &[StrokeDot],
+        transform: &Transform2D,
+        tess_tol: f32,
+        dist_tol: f32,
+    ) -> &mut Self {
+        if !self.implicit_closure {
+            return self;
+        }
+        self.stroke_outline.get_or_insert_with(|| {
+            let mut outline = Self::with_closure(verbs, transform, tess_tol, dist_tol, false);
+            outline.add_stroke_dots(dots, transform);
+            Box::new(outline)
+        })
     }
 
     /// Emits independent triangle-list fans whose signed coverage can be
@@ -573,6 +615,40 @@ impl PathCache {
         self.points
             .iter()
             .map(move |point| ([point.pos.x, point.pos.y], between_chords(point)))
+    }
+
+    pub(super) fn add_stroke_dots(&mut self, dots: &[StrokeDot], transform: &Transform2D) {
+        let [a, b, c, d, _, _] = transform.0.map(f64::from);
+        for &dot in dots {
+            let (x, y) = transform.transform_point(dot.position[0], dot.position[1]);
+            let [dx, dy] = dot.tangent.map(f64::from);
+            let tx = a.mul_add(dx, c * dy);
+            let ty = b.mul_add(dx, d * dy);
+            let length = tx.hypot(ty);
+            if !x.is_finite() || !y.is_finite() || !length.is_finite() || length == 0.0 {
+                continue;
+            }
+            let index = self.points.len();
+            self.points.push(Point {
+                pos: Position { x, y },
+                dpos: Vector {
+                    x: (tx / length) as f32,
+                    y: (ty / length) as f32,
+                },
+                flags: PointFlags::CORNER,
+                ..Point::default()
+            });
+            self.contours.push(Contour {
+                point_range: index..index + 1,
+                stroke_dot: true,
+                degenerate: true,
+                ..Contour::default()
+            });
+            self.bounds.minx = self.bounds.minx.min(x);
+            self.bounds.miny = self.bounds.miny.min(y);
+            self.bounds.maxx = self.bounds.maxx.max(x);
+            self.bounds.maxy = self.bounds.maxy.max(y);
+        }
     }
 
     fn add_contour(&mut self) {
@@ -1114,43 +1190,29 @@ impl PathCache {
 
         self.calculate_joins(stroke_width, line_join, miter_limit);
 
+        let caps = StrokeCaps {
+            width: stroke_width,
+            fringe: fringe_width,
+            ncap: ncap as usize,
+            u0,
+            u1,
+        };
         for contour in &mut self.contours {
             contour.stroke.clear();
+            if contour.stroke_dot {
+                if (line_cap_start != LineCap::Butt || line_cap_end != LineCap::Butt)
+                    && let Some(point) = self.points.get(contour.point_range.start)
+                {
+                    caps.start(line_cap_start, &mut contour.stroke, point);
+                    caps.end(line_cap_end, &mut contour.stroke, point, point);
+                }
+                continue;
+            }
 
             for (i, (p0, p1)) in contour.point_pairs(&self.points).enumerate() {
                 // Add start cap
                 if !contour.closed && i == 1 {
-                    match line_cap_start {
-                        LineCap::Butt => butt_cap_start(
-                            &mut contour.stroke,
-                            p0,
-                            p0,
-                            stroke_width,
-                            -fringe_width * 0.5,
-                            fringe_width,
-                            u0,
-                            u1,
-                        ),
-                        LineCap::Square => butt_cap_start(
-                            &mut contour.stroke,
-                            p0,
-                            p0,
-                            stroke_width,
-                            stroke_width - fringe_width,
-                            fringe_width,
-                            u0,
-                            u1,
-                        ),
-                        LineCap::Round => round_cap_start(
-                            &mut contour.stroke,
-                            p0,
-                            p0,
-                            stroke_width,
-                            ncap as usize,
-                            u0,
-                            u1,
-                        ),
-                    }
+                    caps.start(line_cap_start, &mut contour.stroke, p0);
                 }
 
                 if (i > 0 && i < contour.point_count() - 1) || contour.closed {
@@ -1191,37 +1253,7 @@ impl PathCache {
 
                 // Add end cap
                 if !contour.closed && i == contour.point_count() - 1 {
-                    match line_cap_end {
-                        LineCap::Butt => butt_cap_end(
-                            &mut contour.stroke,
-                            p1,
-                            p0,
-                            stroke_width,
-                            -fringe_width * 0.5,
-                            fringe_width,
-                            u0,
-                            u1,
-                        ),
-                        LineCap::Square => butt_cap_end(
-                            &mut contour.stroke,
-                            p1,
-                            p0,
-                            stroke_width,
-                            stroke_width - fringe_width,
-                            fringe_width,
-                            u0,
-                            u1,
-                        ),
-                        LineCap::Round => round_cap_end(
-                            &mut contour.stroke,
-                            p1,
-                            p0,
-                            stroke_width,
-                            ncap as usize,
-                            u0,
-                            u1,
-                        ),
-                    }
+                    caps.end(line_cap_end, &mut contour.stroke, p1, p0);
                 }
             }
 
@@ -1254,6 +1286,9 @@ impl PathCache {
         };
 
         for contour in &mut self.contours {
+            if contour.stroke_dot {
+                continue;
+            }
             let points = &mut self.points[contour.point_range.clone()];
             let mut nleft = 0;
 
@@ -1369,6 +1404,60 @@ impl PathCache {
             ))
         } else {
             None
+        }
+    }
+}
+
+struct StrokeCaps {
+    width: f32,
+    fringe: f32,
+    ncap: usize,
+    u0: f32,
+    u1: f32,
+}
+
+impl StrokeCaps {
+    fn start(&self, cap: LineCap, verts: &mut Vec<Vertex>, point: &Point) {
+        match cap {
+            LineCap::Round => {
+                round_cap_start(verts, point, point, self.width, self.ncap, self.u0, self.u1)
+            }
+            LineCap::Butt | LineCap::Square => butt_cap_start(
+                verts,
+                point,
+                point,
+                self.width,
+                self.reach(cap),
+                self.fringe,
+                self.u0,
+                self.u1,
+            ),
+        }
+    }
+
+    fn end(&self, cap: LineCap, verts: &mut Vec<Vertex>, point: &Point, direction: &Point) {
+        match cap {
+            LineCap::Round => round_cap_end(
+                verts, point, direction, self.width, self.ncap, self.u0, self.u1,
+            ),
+            LineCap::Butt | LineCap::Square => butt_cap_end(
+                verts,
+                point,
+                direction,
+                self.width,
+                self.reach(cap),
+                self.fringe,
+                self.u0,
+                self.u1,
+            ),
+        }
+    }
+
+    fn reach(&self, cap: LineCap) -> f32 {
+        if cap == LineCap::Square {
+            self.width - self.fringe
+        } else {
+            -self.fringe * 0.5
         }
     }
 }

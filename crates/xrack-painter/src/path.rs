@@ -110,9 +110,18 @@ type CacheKey = (u64, u32, u32);
 pub struct Path {
     verbs: Vec<PackedVerb>,
     coords: Vec<Position>,
+    stroke_dots: Vec<StrokeDot>,
     last_pos: Position,
     dist_tol: f32,
     pub(crate) cache: RefCell<Option<(CacheKey, PathCache)>>,
+}
+
+/// The position and direction of a zero-length dash, before applying its caps.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug)]
+pub struct StrokeDot {
+    pub position: [f32; 2],
+    pub tangent: [f32; 2],
 }
 
 impl Path {
@@ -128,11 +137,23 @@ impl Path {
     pub fn size(&self) -> usize {
         std::mem::size_of::<PackedVerb>() * self.verbs.len()
             + std::mem::size_of::<f32>() * self.coords.len()
+            + std::mem::size_of_val(self.stroke_dots.as_slice())
     }
 
-    /// Checks if the path is empty (contains no verbs).
+    /// Checks if the path has neither outline verbs nor stroke points.
     pub fn is_empty(&self) -> bool {
-        self.verbs.is_empty()
+        self.verbs.is_empty() && self.stroke_dots.is_empty()
+    }
+
+    #[doc(hidden)]
+    pub fn stroke_dots(&self) -> &[StrokeDot] {
+        &self.stroke_dots
+    }
+
+    #[doc(hidden)]
+    pub fn add_stroke_dot(&mut self, dot: StrokeDot) {
+        self.stroke_dots.push(dot);
+        *self.cache.get_mut() = None;
     }
 
     /// How many verbs the path has.
@@ -196,7 +217,8 @@ impl Path {
         };
 
         if needs_rebuild {
-            let path_cache = PathCache::new(self.verbs(), transform, tess_tol, dist_tol);
+            let mut path_cache = PathCache::new(self.verbs(), transform, tess_tol, dist_tol);
+            path_cache.add_stroke_dots(&self.stroke_dots, transform);
             *self.cache.borrow_mut() = Some((key, path_cache));
         }
 
@@ -205,6 +227,23 @@ impl Path {
                 .as_mut()
                 .expect("The path cache is populated above before it is borrowed.")
                 .1
+        })
+    }
+
+    pub(crate) fn stroke_cache(
+        &self,
+        transform: &Transform2D,
+        tess_tol: f32,
+        dist_tol: f32,
+    ) -> RefMut<'_, PathCache> {
+        RefMut::map(self.cache(transform, tess_tol, dist_tol), |cache| {
+            cache.stroke_outline(
+                self.verbs(),
+                &self.stroke_dots,
+                transform,
+                tess_tol,
+                dist_tol,
+            )
         })
     }
 
@@ -218,48 +257,140 @@ impl Path {
         self.dashed_with_tolerance(dash, offset, self.dist_tol)
     }
 
-    #[expect(
-        clippy::expect_used,
-        reason = "A contour with fewer than two points was skipped before the last point lookup."
-    )]
     pub(crate) fn dashed_with_tolerance(&self, dash: &[f32], offset: f32, tess_tol: f32) -> Self {
         let dash = normalize_dash_pattern(dash);
         if dash.is_empty() {
             return self.clone();
         }
 
-        let contours = self.flattened_contours(tess_tol, self.dist_tol);
+        let initial = DashCursor::new(&dash, f64::from(offset));
+        // Keep the original curves when no dash can cut them. Replacing a
+        // complete curve with a polyline changes its antialiased coverage.
+        if initial.drawing() && self.fits_inside_dash(initial.remaining, initial.starts_at_cut) {
+            return self.clone();
+        }
+
         let mut dashed = Self::new();
         dashed.dist_tol = self.dist_tol;
-
-        for contour in contours {
-            if contour.points.len() < 2 {
-                continue;
-            }
-
-            let mut cursor = DashCursor::new(&dash, offset);
-            for segment in contour.points.windows(2) {
+        let mut ink = DashedContour::default();
+        for contour in self.flattened_contours(tess_tol, self.dist_tol) {
+            let mut cursor = initial.clone();
+            let closing = if contour.closed {
+                contour
+                    .points
+                    .last()
+                    .zip(contour.points.first())
+                    .filter(|(last, first)| last.x != first.x || last.y != first.y)
+                    .map(|(&last, &first)| [last, first])
+            } else {
+                None
+            };
+            let edge_count =
+                contour.points.len().saturating_sub(1) + usize::from(closing.is_some());
+            let edges = contour
+                .points
+                .windows(2)
+                .map(|edge| [edge[0], edge[1]])
+                .chain(closing);
+            for (index, [start, end]) in edges.enumerate() {
+                let length = dash_segment_length(start, end);
                 dash_line_segment(
-                    &mut dashed,
-                    segment[0],
-                    segment[1],
+                    &mut ink,
+                    [start, end],
+                    length,
                     &mut cursor,
-                    self.dist_tol,
+                    index == 0 && !initial.starts_at_cut,
+                    index + 1 == edge_count,
                 );
             }
+            ink.emit(&mut dashed, contour.closed);
+        }
+        dashed
+    }
 
-            if contour.closed {
+    /// Make a dashed outline from visible spans with precomputed metric phases.
+    #[doc(hidden)]
+    pub fn dashed_clipped_segments(
+        segments: impl IntoIterator<Item = ClippedDashSegment>,
+        dash: &[f32],
+        offset: f32,
+        joins_seam: bool,
+    ) -> Self {
+        let dash = normalize_dash_pattern(dash);
+        let mut ink = DashedContour::default();
+        let mut path = Self::new();
+        let mut segments = segments.into_iter().enumerate().peekable();
+        while let Some((index, segment)) = segments.next() {
+            let [[x0, y0], [x1, y1]] = segment.endpoints;
+            let (start, end) = (Position { x: x0, y: y0 }, Position { x: x1, y: y1 });
+            if !segment.joins_previous {
+                ink.open = false;
+            }
+            if dash.is_empty() {
+                ink.add(start, end, index == 0);
+            } else {
+                let mut cursor = DashCursor::new(&dash, f64::from(offset) + segment.phase);
+                let at_origin = index == 0 && !cursor.starts_at_cut;
+                let at_end = segments.peek().is_none_or(|(_, next)| !next.joins_previous);
                 dash_line_segment(
-                    &mut dashed,
-                    *contour.points.last().expect("A contour with fewer than two points was skipped before the last point lookup."),
-                    contour.points[0],
+                    &mut ink,
+                    [start, end],
+                    segment.length,
                     &mut cursor,
-                    self.dist_tol,
+                    at_origin,
+                    at_end,
                 );
             }
         }
+        ink.emit(&mut path, joins_seam);
+        path
+    }
 
-        dashed
+    fn fits_inside_dash(&self, dash_length: f64, starts_at_cut: bool) -> bool {
+        let mut start = Position::default();
+        let mut previous = start;
+        let mut remaining = dash_length;
+        for verb in self.verbs() {
+            let (next, length) = match verb {
+                Verb::MoveTo(x, y) => {
+                    start = Position { x, y };
+                    previous = start;
+                    remaining = dash_length;
+                    continue;
+                }
+                Verb::LineTo(x, y) => {
+                    let end = Position { x, y };
+                    (end, dash_segment_length(previous, end))
+                }
+                Verb::BezierTo(x1, y1, x2, y2, x, y) => {
+                    let [a, b, end] = [
+                        Position { x: x1, y: y1 },
+                        Position { x: x2, y: y2 },
+                        Position { x, y },
+                    ];
+                    // The control polygon bounds the length from above.
+                    (
+                        end,
+                        dash_segment_length(previous, a)
+                            + dash_segment_length(a, b)
+                            + dash_segment_length(b, end),
+                    )
+                }
+                Verb::Close => {
+                    if starts_at_cut {
+                        return false;
+                    }
+                    (start, dash_segment_length(previous, start))
+                }
+                Verb::Solid | Verb::Hole => continue,
+            };
+            remaining -= length;
+            if !remaining.is_finite() || remaining <= 0.0 {
+                return false;
+            }
+            previous = next;
+        }
+        true
     }
 
     fn flattened_contours(&self, tess_tol: f32, dist_tol: f32) -> Vec<FlattenedContour> {
@@ -975,62 +1106,137 @@ struct FlattenedContour {
     closed: bool,
 }
 
+/// An unbroken visible part of an authored stroke edge, in drawing coordinates.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct ClippedDashSegment {
+    pub endpoints: [[f32; 2]; 2],
+    pub length: f64,
+    pub phase: f64,
+    pub joins_previous: bool,
+}
+
+#[derive(Default)]
+struct DashedContour {
+    points: Vec<Position>,
+    dots: Vec<StrokeDot>,
+    starts: Vec<usize>,
+    open: bool,
+    starts_at_origin: bool,
+}
+
+impl DashedContour {
+    fn add(&mut self, start: Position, end: Position, at_origin: bool) {
+        if start.x == end.x && start.y == end.y {
+            return;
+        }
+        if !self.open {
+            if self.starts.is_empty() {
+                self.starts_at_origin = at_origin;
+            }
+            self.starts.push(self.points.len());
+            self.points.push(start);
+            self.open = true;
+        }
+        self.points.push(end);
+    }
+
+    fn emit(&mut self, path: &mut Path, closed: bool) {
+        let join_seam = closed && self.starts_at_origin && self.open;
+        let mut runs = 0..self.starts.len();
+        if join_seam && let Some(first) = runs.next() {
+            let first = self.run(first);
+            if let Some(last) = runs.next_back() {
+                let last = self.run(last);
+                // Reorder the two sides around the seam without duplicating
+                // the original start point or introducing two caps there.
+                let start = last[0];
+                path.move_to(start.x, start.y);
+                for point in last.iter().skip(1).chain(first.iter().skip(1)) {
+                    path.line_to(point.x, point.y);
+                }
+            } else if let Some((_, points)) = first.split_last() {
+                emit_dash_run(path, points);
+                path.close();
+            }
+        }
+        for index in runs {
+            emit_dash_run(path, self.run(index));
+        }
+        path.stroke_dots.append(&mut self.dots);
+        self.points.clear();
+        self.starts.clear();
+        self.open = false;
+        self.starts_at_origin = false;
+    }
+
+    fn run(&self, index: usize) -> &[Position] {
+        let end = self
+            .starts
+            .get(index + 1)
+            .copied()
+            .unwrap_or(self.points.len());
+        &self.points[self.starts[index]..end]
+    }
+}
+
+fn emit_dash_run(path: &mut Path, points: &[Position]) {
+    if let Some((first, rest)) = points.split_first() {
+        path.move_to(first.x, first.y);
+        for point in rest {
+            path.line_to(point.x, point.y);
+        }
+    }
+}
+
+#[derive(Clone)]
 struct DashCursor<'a> {
     dash: &'a [f32],
     index: usize,
-    remaining: f32,
-    drawing: bool,
+    remaining: f64,
+    starts_at_cut: bool,
 }
 
 impl<'a> DashCursor<'a> {
-    fn new(dash: &'a [f32], offset: f32) -> Self {
-        let total = dash.iter().sum::<f32>();
-        let mut normalized_offset = if offset.is_finite() {
-            offset % total
+    fn new(dash: &'a [f32], offset: f64) -> Self {
+        let total = dash.iter().map(|&length| f64::from(length)).sum::<f64>();
+        let mut phase = if offset.is_finite() {
+            offset.rem_euclid(total)
         } else {
             0.0
         };
-        if normalized_offset < 0.0 {
-            normalized_offset += total;
+        if phase == total {
+            phase = total.next_down();
         }
-
+        let within_pattern = phase > 0.0;
         let mut index = 0;
-        for (dash_index, interval) in dash.iter().copied().enumerate() {
-            if normalized_offset > interval || (normalized_offset == interval && interval > 0.0) {
-                normalized_offset -= interval;
-                index = (dash_index + 1) % dash.len();
-            } else {
-                index = dash_index;
+        for &interval in dash {
+            let interval = f64::from(interval);
+            if phase == 0.0 || phase < interval || index + 1 == dash.len() {
                 break;
             }
+            phase -= interval;
+            index += 1;
         }
-
-        let mut cursor = Self {
+        Self {
             dash,
             index,
-            remaining: (dash[index] - normalized_offset).max(0.0),
-            drawing: index % 2 == 0,
-        };
-        cursor.skip_empty_entries();
-        cursor
+            remaining: (f64::from(dash[index]) - phase).max(0.0),
+            starts_at_cut: within_pattern && phase == 0.0,
+        }
+    }
+
+    fn drawing(&self) -> bool {
+        self.index % 2 == 0
+    }
+
+    fn draws_dot(&self) -> bool {
+        self.drawing() && self.dash[self.index] == 0.0 && self.dash[self.index + 1] > 0.0
     }
 
     fn advance(&mut self) {
         self.index = (self.index + 1) % self.dash.len();
-        self.remaining = self.dash[self.index];
-        self.drawing = self.index % 2 == 0;
-        self.skip_empty_entries();
-    }
-
-    fn skip_empty_entries(&mut self) {
-        for _ in 0..self.dash.len() {
-            if self.remaining > f32::EPSILON {
-                break;
-            }
-            self.index = (self.index + 1) % self.dash.len();
-            self.remaining = self.dash[self.index];
-            self.drawing = self.index % 2 == 0;
-        }
+        self.remaining = f64::from(self.dash[self.index]);
     }
 }
 
@@ -1063,8 +1269,7 @@ fn normalize_dash_pattern(dash: &[f32]) -> Vec<f32> {
         return Vec::new();
     }
 
-    let sum = dash.iter().sum::<f32>();
-    if sum <= f32::EPSILON {
+    if dash.iter().map(|&length| f64::from(length)).sum::<f64>() <= f64::from(f32::EPSILON) {
         return Vec::new();
     }
 
@@ -1142,37 +1347,87 @@ fn flatten_bezier(
     flatten_bezier(points, p0123, p123, p23, p3, level + 1, tess_tol, dist_tol);
 }
 
+fn dash_segment_length(start: Position, end: Position) -> f64 {
+    (f64::from(end.x) - f64::from(start.x)).hypot(f64::from(end.y) - f64::from(start.y))
+}
+
 fn dash_line_segment(
-    path: &mut Path,
-    start: Position,
-    end: Position,
+    ink: &mut DashedContour,
+    [start, end]: [Position; 2],
+    length: f64,
     cursor: &mut DashCursor<'_>,
-    dist_tol: f32,
+    at_origin: bool,
+    include_end: bool,
 ) {
-    let delta = end - start;
-    let length = delta.mag2().sqrt();
-    if length <= dist_tol {
+    if !length.is_finite() || length <= 0.0 {
         return;
     }
-
-    let direction = delta * (1.0 / length);
+    let x = f64::from(start.x);
+    let y = f64::from(start.y);
+    let dx = f64::from(end.x) - x;
+    let dy = f64::from(end.y) - y;
+    let point_at = |distance| {
+        if distance == 0.0 {
+            start
+        } else if distance == length {
+            end
+        } else {
+            let t = distance / length;
+            Position {
+                x: dx.mul_add(t, x) as f32,
+                y: dy.mul_add(t, y) as f32,
+            }
+        }
+    };
+    let norm = dx.hypot(dy);
     let mut travelled = 0.0;
-    while travelled < length {
-        if cursor.remaining <= f32::EPSILON {
+    loop {
+        if travelled == length && (!include_end || cursor.remaining > 0.0) {
+            break;
+        }
+        if cursor.remaining == 0.0 {
+            if cursor.draws_dot() && norm > 0.0 && norm.is_finite() {
+                let position = point_at(travelled);
+                ink.dots.push(StrokeDot {
+                    position: [position.x, position.y],
+                    tangent: [(dx / norm) as f32, (dy / norm) as f32],
+                });
+            }
+            ink.open = false;
             cursor.advance();
             continue;
         }
-
-        let step = cursor.remaining.min(length - travelled);
-        if cursor.drawing && step > dist_tol {
-            let dash_start = start + direction * travelled;
-            let dash_end = start + direction * (travelled + step);
-            path.move_to(dash_start.x, dash_start.y);
-            path.line_to(dash_end.x, dash_end.y);
+        let left = length - travelled;
+        let step = cursor.remaining.min(left);
+        let next = if step == left {
+            length
+        } else {
+            travelled + step
+        };
+        if next <= travelled {
+            // This pattern is below the precision of the path position.
+            ink.open = false;
+            return;
         }
 
-        travelled += step;
-        cursor.remaining -= step;
+        if cursor.drawing() {
+            ink.add(
+                point_at(travelled),
+                point_at(next),
+                at_origin && travelled == 0.0,
+            );
+        } else {
+            ink.open = false;
+        }
+        if step == cursor.remaining {
+            // A dash ending exactly at a vertex still has a cap there, even
+            // when the following gap has zero length.
+            ink.open = false;
+            cursor.advance();
+        } else {
+            cursor.remaining -= step;
+        }
+        travelled = next;
     }
 }
 

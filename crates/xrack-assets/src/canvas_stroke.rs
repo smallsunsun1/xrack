@@ -5,12 +5,21 @@ use xrack_runtime::{Transform2D, canvas_clip_line};
 
 type Point = [f64; 2];
 
-/// A visible run and its distance from the original contour start, reduced
-/// modulo the dash period. Joins are retained for solid strokes.
+/// The visible pieces of an authored contour, retaining its dash seam.
+#[doc(hidden)]
+pub struct CanvasStrokeContour {
+    pub runs: Vec<CanvasStrokeRun>,
+    pub joins_seam: bool,
+}
+
+/// A visible stroke run. Dashed curves retain the metric of each flattened
+/// span separately from its clipped position in drawing space.
 #[doc(hidden)]
 pub struct CanvasStrokeRun {
     pub path: Path,
     pub phase: f64,
+    pub metric_length: f64,
+    pub joins_previous: bool,
 }
 
 /// Find visible runs before converting path geometry to f32. The device
@@ -22,7 +31,7 @@ pub fn clip_canvas_stroke(
     bounds: [f64; 4],
     local_to_stroke: Transform2D,
     period: f64,
-) -> Result<Vec<CanvasStrokeRun>, String> {
+) -> Result<Vec<CanvasStrokeContour>, String> {
     let inverse = local_to_device
         .inverse()
         .ok_or("cannot invert the Canvas stroke transform")?;
@@ -33,8 +42,8 @@ pub fn clip_canvas_stroke(
         bounds,
         period,
         phase: 0.0,
-        pending: Vec::new(),
-        pending_phase: 0.0,
+        at_origin: true,
+        pending: PendingStroke::default(),
         runs: Vec::new(),
         output: Vec::new(),
     };
@@ -84,10 +93,20 @@ struct StrokeClipper {
     bounds: [f64; 4],
     period: f64,
     phase: f64,
-    pending: Vec<Point>,
-    pending_phase: f64,
-    runs: Vec<(Vec<Point>, f64)>,
-    output: Vec<CanvasStrokeRun>,
+    at_origin: bool,
+    pending: PendingStroke,
+    runs: Vec<PendingStroke>,
+    output: Vec<CanvasStrokeContour>,
+}
+
+#[derive(Default)]
+struct PendingStroke {
+    points: Vec<Point>,
+    phase: f64,
+    metric_length: f64,
+    joins_previous: bool,
+    starts_at_origin: bool,
+    reaches_end: bool,
 }
 
 impl StrokeClipper {
@@ -113,6 +132,7 @@ impl StrokeClipper {
             }
             if outside_bounds(&device, self.bounds) {
                 self.flush();
+                self.at_origin = false;
                 if self.period > 0.0 {
                     self.advance(curve_length(metric, self.period)?);
                 }
@@ -156,31 +176,48 @@ impl StrokeClipper {
         {
             return Err("Canvas stroke coordinates must be finite in drawing space".to_owned());
         }
-        if let Some([a, b]) = canvas_clip_line(device, self.bounds)? {
-            let a = map_canvas_point(self.inverse, a);
-            let b = map_canvas_point(self.inverse, b);
-            if self.pending.last() != Some(&a) || self.period > 0.0 {
+        if let Some([first, last]) = canvas_clip_line(device, self.bounds)? {
+            let a = map_canvas_point(self.inverse, first);
+            let b = map_canvas_point(self.inverse, last);
+            let joins_previous = self.pending.reaches_end
+                && first == device[0]
+                && self.pending.points.last() == Some(&a);
+            if !joins_previous || self.period > 0.0 {
                 self.flush();
-                self.pending_phase = if self.period > 0.0 {
+                self.pending.joins_previous = joins_previous;
+                self.pending.starts_at_origin = self.at_origin && first == device[0];
+                self.pending.points.push(a);
+                if self.period > 0.0 {
+                    let chord = distance(metric[0], metric[1]);
                     let from = map_canvas_point(self.local_to_stroke, a);
-                    let [x, y] = [metric[1][0] - metric[0][0], metric[1][1] - metric[0][1]];
-                    let chord = x.hypot(y);
-                    // Reduce the endpoints separately to preserve short offsets
-                    // when a straight segment started far away from the viewport.
-                    let projected = |p: Point| {
-                        (p[0] * (x / chord)).rem_euclid(self.period)
-                            + (p[1] * (y / chord)).rem_euclid(self.period)
+                    let to = map_canvas_point(self.local_to_stroke, b);
+                    self.pending.phase = self.phase;
+                    self.pending.metric_length = if first == device[0] && last == device[1] {
+                        length
+                    } else if chord > 0.0 {
+                        length * (distance(from, to) / chord).min(1.0)
+                    } else {
+                        0.0
                     };
-                    (self.phase + projected(from) - projected(metric[0])).rem_euclid(self.period)
-                } else {
-                    0.0
-                };
-                self.pending.push(a);
+                    if first != device[0] && chord > 0.0 {
+                        let [x, y] = [metric[1][0] - metric[0][0], metric[1][1] - metric[0][1]];
+                        // Reduce the endpoints separately to retain the
+                        // visible offset after a distant offscreen prefix.
+                        let projected = |p: Point| {
+                            (p[0] * (x / chord)).rem_euclid(self.period)
+                                + (p[1] * (y / chord)).rem_euclid(self.period)
+                        };
+                        self.pending.phase = (self.phase + projected(from) - projected(metric[0]))
+                            .rem_euclid(self.period);
+                    }
+                }
             }
-            self.pending.push(b);
+            self.pending.points.push(b);
+            self.pending.reaches_end = last == device[1];
         } else if device[0] != device[1] {
             self.flush();
         }
+        self.at_origin &= length == 0.0 && device[0] == device[1];
         self.advance(length);
         Ok(())
     }
@@ -192,27 +229,36 @@ impl StrokeClipper {
     }
 
     fn flush(&mut self) {
-        if self.pending.len() >= 2 {
-            self.runs
-                .push((std::mem::take(&mut self.pending), self.pending_phase));
-        } else {
-            self.pending.clear();
+        let pending = std::mem::take(&mut self.pending);
+        if pending.points.len() >= 2 {
+            self.runs.push(pending);
         }
     }
 
     fn finish_contour(&mut self, closed: bool) -> Result<(), String> {
+        let reaches_end = self.pending.reaches_end;
         self.flush();
-        if closed
+        let joins_seam =
+            closed && reaches_end && self.runs.first().is_some_and(|run| run.starts_at_origin);
+        if joins_seam
             && self.period == 0.0
             && self.runs.len() > 1
-            && self.runs.last().and_then(|(p, _)| p.last()) == self.runs[0].0.first()
-            && let Some((mut last, _)) = self.runs.pop()
+            && let Some(mut last) = self.runs.pop()
         {
-            last.pop();
-            last.append(&mut self.runs[0].0);
-            self.runs[0].0 = last;
+            last.points.pop();
+            last.points.append(&mut self.runs[0].points);
+            self.runs[0].points = last.points;
         }
-        for (mut points, phase) in self.runs.drain(..) {
+        let mut runs = Vec::with_capacity(self.runs.len());
+        let mut previous = false;
+        for PendingStroke {
+            mut points,
+            phase,
+            metric_length,
+            joins_previous,
+            ..
+        } in self.runs.drain(..)
+        {
             let close = closed && self.period == 0.0 && points.first() == points.last();
             if close {
                 points.pop();
@@ -235,10 +281,25 @@ impl StrokeClipper {
                 path.close();
             }
             if let Some(path) = path.finish() {
-                self.output.push(CanvasStrokeRun { path, phase });
+                runs.push(CanvasStrokeRun {
+                    path,
+                    phase,
+                    metric_length,
+                    joins_previous: previous && joins_previous,
+                });
+                previous = true;
+            } else {
+                previous = false;
             }
         }
+        if !runs.is_empty() {
+            self.output.push(CanvasStrokeContour {
+                runs,
+                joins_seam: joins_seam && previous,
+            });
+        }
         self.phase = 0.0;
+        self.at_origin = true;
         Ok(())
     }
 }
@@ -340,7 +401,10 @@ mod tests {
                 16.0,
             )
             .unwrap();
-            let [run] = runs.as_slice() else {
+            let [contour] = runs.as_slice() else {
+                panic!("expected one clipped stroke contour");
+            };
+            let [run] = contour.runs.as_slice() else {
                 panic!("expected one clipped stroke run");
             };
             assert!((run.phase - phase).abs() < 1e-6);

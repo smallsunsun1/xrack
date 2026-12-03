@@ -71,6 +71,8 @@ use renderer::{BlendPass, Fused};
 
 mod path;
 use path::PathCache;
+#[doc(hidden)]
+pub use path::{ClippedDashSegment, StrokeDot};
 pub use path::{Path, PathIter, Solidity, Verb};
 
 mod gradient_store;
@@ -1650,7 +1652,7 @@ where
         // disables shadows in the state, so re-entering stroke does not recurse.
         if self.shadow_enabled() {
             let centerline = {
-                let cache = path.cache(&transform, self.tess_tol, self.dist_tol);
+                let cache = path.stroke_cache(&transform, self.tess_tol, self.dist_tol);
                 cache.bounds
             };
             let half = (stroke.line_width * transform.average_scale()).max(self.fringe_width) * 0.5;
@@ -1680,7 +1682,7 @@ where
         }
 
         // The path cache saves a flattened and transformed version of the path.
-        let mut path_cache = path.cache(&transform, self.tess_tol, self.dist_tol);
+        let mut path_cache = path.stroke_cache(&transform, self.tess_tol, self.dist_tol);
 
         // Early out if path is outside the canvas bounds
         if path_cache.bounds.maxx < 0.0

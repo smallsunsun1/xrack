@@ -1,7 +1,7 @@
 //! A lazy mesh-space BVH used by ray queries on immutable geometry.
 use crate::{
     scene3d::bounds::{Bounds3D, BoundsTree},
-    scene3d::visibility::Frustum,
+    scene3d::visibility::{Frustum, Plane},
     scene3d::{MeshPart, MeshTopology, MeshVertex},
 };
 use nalgebra::Vector3;
@@ -50,16 +50,24 @@ impl PickTree {
         span.visit(&self.0, |triangle, closest| visit(*triangle, closest));
     }
 
-    pub(crate) fn visit_nearest(
+    pub(super) fn visit_nearest(
         &self,
         point: Vector3<f64>,
         rows: [[f32; 4]; 3],
         limit: f64,
+        section: Option<&Plane>,
         mut visit: impl FnMut(usize, f64) -> f64,
     ) {
         self.0.visit_nearest(
             limit,
-            |bounds| bounds.transform(rows).distance_squared(point),
+            |bounds| {
+                let bounds = bounds.transform(rows);
+                if section.is_some_and(|plane| plane.excludes(bounds)) {
+                    f64::INFINITY
+                } else {
+                    bounds.distance_squared(point)
+                }
+            },
             |triangle, limit| visit(triangle.vertex as usize, limit),
         );
     }
@@ -283,7 +291,7 @@ mod tests {
         };
         let mut visited = 0;
         let mut best = None;
-        tree.visit_nearest(point, rows, 2.0_f64.powi(2), |vertex, limit| {
+        tree.visit_nearest(point, rows, 2.0_f64.powi(2), None, |vertex, limit| {
             visited += 1;
             let distance = world_distance(vertex);
             if distance < limit {
@@ -298,6 +306,10 @@ mod tests {
             .map(|vertex| (vertex, world_distance(vertex)))
             .min_by(|(_, a), (_, b)| a.total_cmp(b));
         assert_eq!(best, brute);
+        let section = Plane::section([0.0, 0.0, 1.0, -4.0]).expect("nonzero normal");
+        tree.visit_nearest(point, rows, 4.0, Some(&section), |_, _| {
+            panic!("the complete mesh is behind the section");
+        });
         assert!(
             visited <= 32,
             "searched {visited} of {} triangles",

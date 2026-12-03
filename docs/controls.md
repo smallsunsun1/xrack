@@ -1646,6 +1646,14 @@ importer := MeshLoader3D {
 
 在 `SceneView3D` 绑定 `camera-fit: Scene3D.bounds(root.world);`，绕视相机就会对准包围盒中心，根据画幅宽高比和当前绕视角度计算距离及近远裁剪面。 `camera-fit-margin` 默认 1.12，范围为 1 到 10。空包围盒沿用 `camera-distance`。显式选择具名相机时，使用该相机的投影。绘制和视口输入使用同一个构图结果。 [自动构图示例](../examples/puzzle3d/declarative_mesh.xr)
 
+#### 世界坐标剖切
+
+`SceneView3D.section-point: point3d` 指定剖切面经过的世界坐标，默认为原点。`section-normal: vector3d` 指向保留的一侧，默认零向量，显示完整场景。引擎会归一化法向量。比如 `section-point: Point3D.new(2, 0, 0)` 搭配 `section-normal: Vector3D.new(1, 0, 0)`，保留 `x >= 2` 的表面。反转法向量即可查看另一侧。平面固定在场景坐标里，可绑定到滑块或动画。
+
+主视口与具名捕获共用这个世界平面，换用捕获相机仍会切到同一位置。剖切应用于模型、场景内 `Item2D` 和对应的深度。截面显示开口，保留下来的表面保留原材质。视口的点击、屏幕框选、射线查询、最近点查询和 `project(...).inside` 沿用同一平面。 宽线按世界空间线段剖切。宽点以中心所在的一侧判定，中心保留时，屏幕宽度和可点击区域同时保留。单独调用 `Scene3D.ray-hit`、`Scene3D.closest-point` 或物理查询时，仍按源场景几何计算。
+
+运行 `bazel run //examples/puzzle3d:play_scene_section`，或用 VS Code 打开示例。切换相机和剖切开关，观察透明罩、可点击面板，以及用紫色和绿色标记无效和有效深度的顶栏。下方两个指示灯显示探针是否吸附在保留侧，以及最近点是否落在较短的搜索半径内。 [剖切示例](../examples/puzzle3d/scene_section.xr)
+
 #### 查询 glTF 节点
 
 `Scene3D.mesh-node(asset, selector)` 可以读取 glTF 节点。第一个参数可以是 `MeshLoader3D.asset`，也可以是 `@mesh-url` 返回的内嵌资产键。选择器支持唯一名称、完整路径、整数原始节点索引和 `"#2"` 这样的数字选择器。例如门叶名称是 `Door/Leaf` 时，路径可写成 `"/Workshop/Door~1Leaf/Pivot"`。路径段里的 `/` 和 `~` 分别写作 `~1` 和 `~0`，匿名节点使用 `#索引`。重名或找不到时，结果的 `valid` 为 false。
@@ -1719,7 +1727,7 @@ GPU 时间异步补入同一快照，使用 `gpu-supported`、`gpu-valid`、`gpu
 | `view.ray-hit-row(origin, direction, max-distance, row)` | 只检测指定的主场景记录行。 |
 | `view.ray-hit-subset(origin, direction, max-distance, rows)` | 只检测 `rows: [int]` 中的行，返回按距离排序的命中列表。 |
 | `view.ray-hit-instance(origin, direction, max-distance, row, mesh-node, instance)` | 只检测特定实例。地址可使用命中的 `row-index`、`mesh-node-index` 与 `instance-index`。 |
-| `view.closest-point(origin, radius)`、`view.closest-point-row(origin, radius, row)` | 在半径内找最近的可拾取三角面，返回包含法线、UV 和距离的 `hit3d`。 |
+| `view.closest-point(origin, radius)`、`view.closest-point-row(origin, radius, row)` | 在半径内找剖切后最近的可拾取三角面。切边上的结果按原三角面插值法线和 UV，距离以世界单位计。 |
 
 世界射线拾取贴图时，离射线起点最近的表面决定能否命中面板。它会处理遮挡、UV 变换、重名或隐藏的面板，视口裁剪矩形和相机近远剪裁面只限制屏幕坐标查询。运行 `bazel run //examples/puzzle3d:play_item_texture -- --ray`，可切换射线目标、遮挡和裁剪。 [射线面板示例](../examples/puzzle3d/item_texture.xr)
 

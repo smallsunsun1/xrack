@@ -1613,6 +1613,135 @@ export component CanvasProjectedPaintProbe inherits Window {
     }
 }
 
+export component CanvasOpenStrokeProbe inherits Window {
+    width: 96px; height: 56px; background: #ffffff;
+    in property <int> mode;
+    in property <bool> reference;
+    in property <bool> hard;
+    drawing := Canvas {
+        canvas-width: 96px; canvas-height: 56px;
+        antialiasing <- !root.hard;
+    }
+    callback exercise() => {
+        let green = #22aa55;
+        let blue = #2244cc;
+        let fill = "M24 16 H48 V40 H24 Z";
+        if root.mode == 4 {
+            let outline = root.reference ? fill : "M24 16 H48 V40 H24";
+            drawing.draw(Canvas2D.path(outline, blue, #00000000, 0px));
+        } else if root.reference {
+            if root.mode == 3 {
+                drawing.draw(Canvas2D.path(fill, blue, #00000000, 0px));
+            }
+            let outline = root.mode == 1 ? "M20 12 H52 V44 H20 Z M28 20 V36 H44 V20 Z"
+                : root.mode == 6 ? "M24 12 H56 V44 H16 V16 H24 Z M32 20 V36 H40 V20 Z"
+                : "M24 12 H52 V44 H20 V16 H24 Z M28 20 V36 H44 V20 Z";
+            let ink = Canvas2D.path(outline, green, #00000000, 0px);
+            drawing.draw(root.mode == 5 ? Canvas2D.clipped(ink, 0px, 0px, 40px, 56px) : ink);
+        } else {
+            let outline = root.mode == 1 ? fill
+                : root.mode == 2 ? "M24 16 H48 V40 H24 V16.005"
+                : root.mode == 5 ? "M24 16 H2000000 V40 H24 V16"
+                : root.mode == 6 ? "M12 16 H24 V40 H12 V16"
+                : "M24 16 H48 V40 H24 V16";
+            let path = root.mode == 3 ? Canvas2D.path(outline, blue, green, 8px)
+                : Canvas2D.stroke-path(outline, green, 8px);
+            let ink = Canvas2D.stroke-style(path, CanvasLineCap::Butt, CanvasLineJoin::Miter, 10);
+            if root.mode == 6 {
+                drawing.scale(2, 1);
+            }
+            drawing.draw(root.mode == 5 ? Canvas2D.clipped(ink, 0px, 0px, 40px, 56px) : ink);
+        }
+    }
+}
+
+export component CanvasZeroDashProbe inherits Window {
+    width: 96px; height: 56px; background: #ffffff;
+    in property <int> mode;
+    in property <bool> reference;
+    in property <bool> hard;
+    drawing := Canvas {
+        canvas-width: 96px; canvas-height: 56px;
+        antialiasing <- !root.hard;
+    }
+
+    callback exercise() => {
+        let green = #22aa55;
+        let cap = root.mode == 1 ? CanvasLineCap::Square
+            : root.mode == 2 ? CanvasLineCap::Butt : CanvasLineCap::Round;
+        if root.reference {
+            if root.mode == 1 {
+                for x in [16, 24, 32, 40] {
+                    let diamond = "M-2.828427 0 L0 -2.828427 L2.828427 0 L0 2.828427 Z";
+                    drawing.draw(Canvas2D.transformed(Canvas2D.path(diamond, green, #00000000, 0px),
+                        Transform2D.translation(x * 1px, x * 1px)));
+                }
+            } else if root.mode == 3 {
+                for x in [16, 24, 32, 40, 48, 56, 64, 72, 80, 88] {
+                    let dot = Canvas2D.ellipse(x * 1px - 2px, 26px, 4px, 4px, green);
+                    drawing.draw(Canvas2D.clipped(dot, 10px, 20px, 76px, 16px));
+                }
+            } else if root.mode == 4 {
+                for x in [32, 48, 64, 80, 96, 112, 128] {
+                    drawing.draw(Canvas2D.ellipse(x * 1px - 4px, 26px, 8px, 4px, green));
+                }
+            } else if root.mode == 6 {
+                for x in [20, 28, 36, 44, 52, 60] {
+                    drawing.draw(Canvas2D.ellipse(x * 1px - 2px, 26px, 4px, 4px, green));
+                }
+            } else if root.mode != 2 {
+                for x in [16, 24, 32, 40, 48, 56, 64] {
+                    drawing.draw(Canvas2D.ellipse(x * 1px - 2px, 26px, 4px, 4px, green));
+                }
+            }
+        } else {
+            let scale = root.mode == 5 ? 6.842277657836021e-49 : 1.0;
+            if root.mode == 5 {
+                drawing.scale(scale, scale);
+            } else if root.mode == 4 {
+                drawing.scale(2, 1);
+            }
+            let path = root.mode == 3 ? "M -1048600 28 H1048600" : "M16 16 L43 43";
+            let base = root.mode == 1 || root.mode == 3 ? Canvas2D.stroke-path(path, green, 4px)
+                : Canvas2D.line(16px / scale, 28px / scale, 64px / scale, 28px / scale, green, 4px / scale);
+            let ink = Canvas2D.stroke-style(base, cap, CanvasLineJoin::Miter, 10);
+            let step = root.mode == 1 ? 11.3137085px : 8px / scale;
+            let dash = Canvas2D.dashed-lengths(ink, [Canvas2D.dash(0px), Canvas2D.dash(step)],
+                root.mode == 6 ? 4px : 0px);
+            drawing.draw(root.mode == 3 ? Canvas2D.clipped(dash, 10px, 20px, 76px, 16px) : dash);
+        }
+    }
+}
+
+export component CanvasDashJoinProbe inherits Window {
+    width: 96px; height: 56px; background: #ffffff;
+    in property <int> mode;
+    in property <bool> reference;
+    in property <bool> hard;
+    drawing := Canvas {
+        canvas-width: 96px; canvas-height: 56px;
+        antialiasing <- !root.hard;
+    }
+    callback exercise() => {
+        let curve = "M20 38 C23 7 62 7 68 38";
+        let closed = "M24 16 H48 V40 H24 Z";
+        let path = root.mode <= 1
+            ? root.reference ? "M24 32 V16 H44"
+                : root.mode == 1 ? "M24 1441824 V16 H48" : "M24 32 V16 H48"
+            : root.mode == 5 ? curve
+            : root.mode == 3 ? closed
+            : root.reference ? "M32 40 H24 V16 H48 V32"
+                : root.mode == 4 ? "M24 16 H2097200 V40 H24 Z" : closed;
+        let ink = Canvas2D.stroke-style(Canvas2D.stroke-path(path, #22aa55, 8px),
+            CanvasLineCap::Butt, CanvasLineJoin::Miter, 10);
+        let pattern = root.mode <= 1 ? [36, 8] : root.mode == 3 ? [128, 12]
+            : root.mode == 5 ? [200, 12] : [40, 24];
+        let dash = root.reference ? ink : Canvas2D.dashed(ink, pattern, 0px);
+        drawing.draw(root.mode == 1 ? Canvas2D.clipped(dash, 0px, 0px, 96px, 32px)
+            : root.mode == 4 ? Canvas2D.clipped(dash, 0px, 0px, 40px, 56px) : dash);
+    }
+}
+
 export component CanvasProjectedDashProbe inherits Window {
     width: 96px; height: 56px; background: #ffffff;
     in property <int> mode;

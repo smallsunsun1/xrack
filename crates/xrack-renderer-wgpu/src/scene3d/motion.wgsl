@@ -70,7 +70,7 @@ struct RasterVertex {
     @location(4) @interpolate(flat) ids: vec2<u32>,
     @location(5) @interpolate(flat) scale: f32,
     @location(6) @interpolate(flat) metadata: u32,
-    @location(8) section: f32,
+    @location(7) section: f32,
     // XRack wireframe varying
 }
 

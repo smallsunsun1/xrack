@@ -749,7 +749,7 @@ impl ProjectedCanvasDash {
         }
         let mut index = 0;
         for &length in self.lengths.iter() {
-            if phase < length || index + 1 == self.lengths.len() {
+            if phase == 0.0 || phase < length || index + 1 == self.lengths.len() {
                 break;
             }
             phase -= length;
@@ -765,19 +765,35 @@ impl ProjectedCanvasDash {
         let mut travelled = 0.0;
         let mut remainder = (self.lengths[index] - phase).max(0.0);
         let mut segments = Vec::new();
-        for _ in 0..MAX_INTERVALS {
-            let end = travelled + remainder.min(visible_length - travelled);
-            if index % 2 == 0 && end > travelled {
-                line.push_outline(point_at(travelled), point_at(end), &mut segments);
+        let finish = |segments: Vec<_>| {
+            let has_ink = !segments.is_empty();
+            let outline = write_canvas_path(segments.into_iter().map(Ok));
+            if outline.is_empty() && has_ink {
+                Err(INVALID_RANGE)
+            } else {
+                Ok(outline)
             }
-            if end >= visible_length {
-                let has_ink = !segments.is_empty();
-                let outline = write_canvas_path(segments.into_iter().map(Ok));
-                return if outline.is_empty() && has_ink {
-                    Err(INVALID_RANGE)
-                } else {
-                    Ok(outline)
-                };
+        };
+        for _ in 0..MAX_INTERVALS {
+            let left = visible_length - travelled;
+            if left == 0.0 && remainder > 0.0 {
+                return finish(segments);
+            }
+            let step = remainder.min(left);
+            let end = if step == left {
+                visible_length
+            } else {
+                travelled + step
+            };
+            if index % 2 == 0 {
+                let dot =
+                    line.cap != 0 && self.lengths[index] == 0.0 && self.lengths[index + 1] > 0.0;
+                if end > travelled || dot {
+                    line.push_outline(point_at(travelled), point_at(end), &mut segments);
+                }
+            }
+            if step < remainder {
+                return finish(segments);
             }
             travelled = end;
             index = (index + 1) % self.lengths.len();

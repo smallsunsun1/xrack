@@ -204,6 +204,191 @@ fn extruded_svg_path_keeps_fill_walls_and_async_updates_in_both_backends() -> Te
 }
 
 #[test]
+fn world_section_agrees_across_main_geometry_capture_depth_and_input() -> TestResult {
+    use scene_section_ui::SceneSectionDemo;
+    const SOURCE: &str = "examples/puzzle3d/scene_section.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let (program, _) =
+        xrack_interpreter::Program::from_module_with_file_resources(&preview.module, SOURCE, None)?;
+    let dynamic = program.create("SceneSectionDemo")?;
+    let mut app = SceneSectionDemo::new();
+    let mut aot = PreviewScene::new(Box::new(
+        app.as_weak().upgrade().ok_or("missing section demo")?,
+    ));
+    let mut live = PreviewScene::new(Box::new(dynamic.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut live_gpu = Renderer::with_device(device)?;
+    let mut render = |aot: &mut PreviewScene, live: &mut PreviewScene| -> TestResult<_> {
+        let image = xrack_assets::decode_png(aot.render(&mut gpu)?)?;
+        let interpreted = xrack_assets::decode_png(live.render(&mut live_gpu)?)?;
+        assert_eq!(image.size, [280, 226]);
+        assert_eq!(image.size, interpreted.size);
+        assert!(
+            image.rgba == interpreted.rgba,
+            "AOT and interpreter frames differ"
+        );
+        Ok(image)
+    };
+    let pixel = |image: &xrack_assets::Raster, x: usize, y: usize| {
+        let offset = (y * image.size[0] as usize + x) * 4;
+        [
+            image.rgba[offset],
+            image.rgba[offset + 1],
+            image.rgba[offset + 2],
+        ]
+    };
+    let hit = |name| -> TestResult<xrack_runtime::Hit3D> {
+        match dynamic.get(name)? {
+            Value::Hit3D(hit) => Ok(hit),
+            _ => Err("expected hit3d".into()),
+        }
+    };
+    let click = |aot: &mut PreviewScene, live: &mut PreviewScene, x| {
+        aot.click(Point { x, y: 104.0 });
+        live.click(Point { x, y: 104.0 });
+    };
+
+    let initial = render(&mut aot, &mut live)?;
+    let sky = [23, 36, 55];
+    for point in [(102, 48), (107, 104), (108, 25), (105, 142)] {
+        assert_eq!(pixel(&initial, point.0, point.1), sky, "{point:?}");
+    }
+    let [r, g, b] = pixel(&initial, 174, 48);
+    assert!(b > 220 && g > r + 70, "{r}, {g}, {b}");
+    assert!(
+        pixel(&initial, 174, 25)[0] > 170,
+        "transparent geometry remains"
+    );
+    let [left, right] = [pixel(&initial, 109, 6), pixel(&initial, 174, 6)];
+    assert!(
+        left[0] > left[1] && right[1] > right[0],
+        "named depth: {left:?}, {right:?}"
+    );
+
+    assert!(!app.get_left_visible() && app.get_right_visible());
+    assert_eq!(dynamic.get("left-visible")?, Value::Bool(false));
+    assert_eq!(dynamic.get("right-visible")?, Value::Bool(true));
+    assert_eq!(app.get_left_rows(), 0);
+    assert_eq!(dynamic.get("left-rows")?, Value::Int(0));
+    assert!(!app.get_left_hit().valid && !hit("left-hit")?.valid);
+    assert_eq!(app.get_right_hit().object_id, "case-model");
+    assert_eq!(app.get_right_hit(), hit("right-hit")?);
+    assert!(pixel(&initial, 170, 142)[1] > 190, "wide line remains");
+    assert!(
+        pixel(&initial, 138, 153)[0] > 230,
+        "visible point crosses the section edge"
+    );
+    assert!(!app.get_left_guide_hit().valid && !hit("left-guide-hit")?.valid);
+    assert_eq!(app.get_right_guide_hit().object_id, "guide");
+    assert_eq!(app.get_right_guide_hit(), hit("right-guide-hit")?);
+    assert_eq!(app.get_marker_edge_hit().object_id, "marker");
+    assert_eq!(app.get_marker_edge_hit(), hit("marker-edge-hit")?);
+    let onward = app.get_onward_hit();
+    assert_eq!(onward.object_id, "case-model");
+    assert!((onward.position.x - 1.5).abs() < 1e-5);
+    assert_eq!(onward, hit("onward-hit")?);
+
+    let nearest = app.get_closest_section();
+    let original = app.get_closest_world();
+    assert_eq!(nearest.object_id, "case-model");
+    assert!(nearest.position.x.abs() < 1e-6);
+    assert!((nearest.position.y - 0.55).abs() < 1e-5);
+    assert!((nearest.position.z - 0.225).abs() < 1e-5);
+    assert!(nearest.normal.z > 0.99 && (nearest.u - 0.5).abs() < 1e-5);
+    assert!((nearest.distance - 0.65_f64.hypot(0.675)).abs() < 1e-5);
+    assert!((original.position.x + 0.65).abs() < 1e-5);
+    assert!((original.distance - 0.675).abs() < 1e-5);
+    assert_eq!(app.get_closest_row(), nearest);
+    assert_eq!(hit("closest-row")?, nearest);
+    assert_eq!(hit("closest-section")?, nearest);
+    assert_eq!(hit("closest-world")?, original);
+    let nearby = app.get_closest_band();
+    let case_only = app.get_closest_case_row();
+    assert_eq!(nearby.object_id, "inspection-band");
+    assert_eq!(case_only.object_id, "case-model");
+    assert!(nearby.position.x.abs() < 1e-6 && case_only.position.x.abs() < 1e-6);
+    assert!(nearby.distance < case_only.distance);
+    assert_eq!(hit("closest-band")?, nearby);
+    assert_eq!(hit("closest-case-row")?, case_only);
+    assert!(!app.get_closest_tight().valid && !hit("closest-tight")?.valid);
+    assert_eq!(pixel(&initial, 13, 211), [64, 222, 112]);
+    assert_eq!(pixel(&initial, 154, 211), [220, 115, 95]);
+    for (name, native, expected) in [
+        ("panel-left", app.get_panel_left(), false),
+        ("panel-right", app.get_panel_right(), true),
+        ("panel-ray-left", app.get_panel_ray_left(), false),
+        ("panel-ray-right", app.get_panel_ray_right(), true),
+    ] {
+        let interpreted = hit(name)?;
+        assert_eq!(native.valid, expected, "{name}");
+        assert_eq!(interpreted.valid, expected, "{name}");
+        assert_eq!(native.item_position(), interpreted.item_position());
+    }
+
+    for x in [107.0, 158.0] {
+        click(&mut aot, &mut live, x);
+    }
+    assert_eq!(app.get_presses(), 1);
+    assert_eq!(dynamic.get("presses")?, Value::Int(1));
+
+    app.set_show_capture(true);
+    dynamic.set("show-capture", Value::Bool(true))?;
+    let alternate = render(&mut aot, &mut live)?;
+    assert_eq!(pixel(&alternate, 107, 48), sky);
+    assert!(pixel(&alternate, 131, 48)[2] > 220);
+    assert_ne!(pixel(&alternate, 131, 48), pixel(&initial, 131, 48));
+    assert!(!hit("panel-left")?.valid && hit("panel-right")?.valid);
+    click(&mut aot, &mut live, 107.0);
+    click(&mut aot, &mut live, 151.0);
+    assert_eq!(app.get_presses(), 2);
+    assert_eq!(dynamic.get("presses")?, Value::Int(2));
+
+    app.set_section_x(0.8);
+    dynamic.set("section-x", Value::Float(0.8))?;
+    let moved = render(&mut aot, &mut live)?;
+    assert_eq!(pixel(&moved, 131, 48), sky);
+    let depth_strip = pixel(&moved, 137, 6);
+    assert!(
+        depth_strip[0] > depth_strip[1],
+        "moving section invalidated named depth"
+    );
+    let depth_strip = pixel(&moved, 167, 6);
+    assert!(
+        depth_strip[1] > depth_strip[0],
+        "retained geometry still writes depth"
+    );
+    assert!(!app.get_panel_ray_right().valid && !hit("panel-ray-right")?.valid);
+    let moved_nearest = app.get_closest_section();
+    assert!((moved_nearest.position.x - 0.8).abs() < 1e-5);
+    assert_eq!(hit("closest-section")?, moved_nearest);
+    assert_eq!(hit("closest-world")?, original);
+
+    app.set_cutting(false);
+    app.set_show_capture(false);
+    dynamic.set("cutting", Value::Bool(false))?;
+    dynamic.set("show-capture", Value::Bool(false))?;
+    let whole = render(&mut aot, &mut live)?;
+    assert!(pixel(&whole, 102, 48)[2] > 220);
+    assert!(app.get_left_visible() && app.get_left_hit().valid);
+    assert_eq!(app.get_left_rows(), 1);
+    assert_eq!(dynamic.get("left-rows")?, Value::Int(1));
+    assert!(app.get_panel_left().valid && hit("panel-left")?.valid);
+    assert_eq!(app.get_closest_section(), original);
+    assert_eq!(hit("closest-section")?, original);
+    assert!(app.get_closest_tight().valid && hit("closest-tight")?.valid);
+    assert!(dynamic.take_error().is_none());
+    Ok(())
+}
+
+#[test]
 fn named_capture_input_matches_its_camera_region_and_draw_selection() -> TestResult {
     use capture_input_ui::CaptureInputDemo;
 

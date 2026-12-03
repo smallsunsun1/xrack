@@ -1,7 +1,7 @@
 //! Image decoding and SVG path parsing shared by the compiler and renderer.
 mod canvas_stroke;
 #[doc(hidden)]
-pub use canvas_stroke::{CanvasStrokeRun, clip_canvas_stroke};
+pub use canvas_stroke::{CanvasStrokeContour, CanvasStrokeRun, clip_canvas_stroke};
 #[doc(hidden)]
 pub mod files;
 #[doc(hidden)]
