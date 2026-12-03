@@ -273,6 +273,9 @@ jobs:
         if: env.PACKAGE_VSIX == 'true'
         id: vsix
         shell: bash
+        env:
+          # Preserve Bazel labels when Git Bash launches the Windows executable.
+          MSYS2_ARG_CONV_EXCL: "//"
         run: |
           bazel test --config=vsix --lockfile_mode=error //tools:vscode_js_test //tools:vscode_vsix_test
           bin="$(bazel info --config=vsix --lockfile_mode=error bazel-bin | tr -d '\r')"

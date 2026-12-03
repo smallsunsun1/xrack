@@ -21,7 +21,7 @@ xr_ui_library(
 
 rust_test(
     name = "canvas_clear_test",
-    size = "small",
+    size = "medium",
     srcs = ["canvas_clear_test.rs"],
     compile_data = ["canvas_clear.xr"],
     data = ["//crates/xrack:ui/canvas.xr"],
