@@ -90,9 +90,10 @@ jobs:
           MSYS2_ARG_CONV_EXCL: "//"
         run: |
           bazel test --lockfile_mode=update --repo_env=CARGO_BAZEL_ISOLATED=false \
-            //bindings/python:binding_test //bindings/python:wheel_test
+            --remote_download_outputs=toplevel \
+            //bindings/python:binding_test //bindings/python:wheel_test //bindings/python:wheel.dist
           bazel_bin="$(bazel info --lockfile_mode=update --repo_env=CARGO_BAZEL_ISOLATED=false bazel-bin | tr -d '\r')"
-          printf 'path=%s/bindings/python/dist/*.whl\n' "$bazel_bin" >> "$GITHUB_OUTPUT"
+          printf 'path=%s/bindings/python/wheel_dist/*.whl\n' "$bazel_bin" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: xrack-python-${{ matrix.target }}

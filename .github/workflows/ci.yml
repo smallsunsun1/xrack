@@ -277,7 +277,8 @@ jobs:
           # Preserve Bazel labels when Git Bash launches the Windows executable.
           MSYS2_ARG_CONV_EXCL: "//"
         run: |
-          bazel test --config=vsix --lockfile_mode=error //tools:vscode_js_test //tools:vscode_vsix_test
+          bazel test --config=vsix --lockfile_mode=error --remote_download_outputs=toplevel \
+            //tools:vscode_js_test //tools:vscode_vsix_test //tools:vscode_vsix
           bin="$(bazel info --config=vsix --lockfile_mode=error bazel-bin | tr -d '\r')"
           echo "path=$bin/tools/xrack-*.vsix" >> "$GITHUB_OUTPUT"
       - name: Upload the native VSIX
