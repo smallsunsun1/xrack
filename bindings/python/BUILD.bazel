@@ -217,9 +217,9 @@ py_console_script_binary(
 )
 
 py_binary(
-    name = "wheel_packager",
-    srcs = ["package_wheel.py"],
-    main = "package_wheel.py",
+    name = "verify_wheel",
+    srcs = ["verify_wheel.py"],
+    main = "verify_wheel.py",
     python_version = "3.11",
     deps = select({
         "@platforms//os:linux": ["@xrack_wheel_tools//pyelftools"],

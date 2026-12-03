@@ -47,6 +47,13 @@ single_version_override(
     patch_strip = 1,
 )
 
+# auditwheel checks --version. The BCR build does not run configure.
+single_version_override(
+    module_name = "patchelf",
+    patches = ["//bazel:patchelf_version.patch"],
+    patch_strip = 1,
+)
+
 # Allow the Workbench app's LLVM toolchain to use C++ link variables with Bazel 9.
 single_version_override(
     module_name = "rules_apple",

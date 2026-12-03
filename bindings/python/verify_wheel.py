@@ -1,20 +1,16 @@
-"""Finalize and validate native XRack Python distributions."""
+"""Validate native XRack Python distributions."""
 
 from __future__ import annotations
 
 import argparse
 import io
-import os
 import shutil
-import subprocess
-import tempfile
 import tomllib
 import zipfile
 from email import policy
 from email.parser import BytesParser
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
 PLATFORMS = (
     "macosx_13_0_arm64",
     "manylinux_2_39_aarch64",
@@ -25,7 +21,7 @@ PLATFORMS = (
 ABI = "cp311-abi3"
 
 
-def version(manifest: Path = ROOT / "Cargo.toml") -> str:
+def version(manifest: Path) -> str:
     with manifest.open("rb") as source:
         return str(tomllib.load(source)["workspace"]["package"]["version"])
 
@@ -104,51 +100,21 @@ def verify_linux_cpp_runtime(wheel: Path) -> None:
         raise ValueError(f"{wheel.name} links shared C++ runtimes: {', '.join(shared_runtimes)}")
 
 
-def build(
+def verify_artifact(
     wheel: Path,
     output: Path,
     platform: str,
     manifest: Path,
-    auditwheel: Path | None,
-    patchelf: Path | None,
+    raw_wheel: Path | None,
 ) -> None:
+    if raw_wheel is not None:
+        verify_linux_cpp_runtime(raw_wheel)
+    verify_wheel(wheel, version(manifest), platform)
+    shutil.copyfile(wheel, output)
+
+
+def verify_release(directory: Path, tag: str, manifest: Path) -> None:
     release_version = version(manifest)
-    output.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="wheel-", dir=output.parent) as staging_dir:
-        staging = Path(staging_dir).absolute()
-        staged_wheel = staging / output.name
-        if platform.startswith("manylinux_"):
-            if auditwheel is None or patchelf is None:
-                raise ValueError("Linux wheel repair requires auditwheel and patchelf")
-            verify_linux_cpp_runtime(wheel)
-            env = {
-                **os.environ,
-                "PATH": os.pathsep.join((str(patchelf.absolute().parent), os.defpath)),
-            }
-            for key in ("RUNFILES_DIR", "RUNFILES_MANIFEST_FILE", "RUNFILES_MANIFEST_ONLY"):
-                env.pop(key, None)
-            subprocess.run(
-                [
-                    str(auditwheel.absolute()),
-                    "repair",
-                    "--plat",
-                    platform,
-                    "--only-plat",
-                    "--wheel-dir",
-                    str(staging),
-                    str(wheel.absolute()),
-                ],
-                env=env,
-                check=True,
-            )
-        else:
-            shutil.copyfile(wheel, staged_wheel)
-        verify_wheel(staged_wheel, release_version, platform)
-        staged_wheel.replace(output)
-
-
-def verify_release(directory: Path, tag: str) -> None:
-    release_version = version()
     if tag != f"v{release_version}":
         raise ValueError(f"Tag {tag!r} does not match XRack {release_version}")
     remaining = set(directory.glob("*.whl"))
@@ -168,21 +134,21 @@ def verify_release(directory: Path, tag: str) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    package = commands.add_parser("build")
+    package = commands.add_parser("verify")
     package.add_argument("--wheel", type=Path, required=True)
     package.add_argument("--output", type=Path, required=True)
     package.add_argument("--platform", choices=PLATFORMS, required=True)
     package.add_argument("--manifest", type=Path, required=True)
-    package.add_argument("--auditwheel", type=Path)
-    package.add_argument("--patchelf", type=Path)
+    package.add_argument("--raw-wheel", type=Path)
     release = commands.add_parser("verify-release")
     release.add_argument("--artifacts", type=Path, required=True)
     release.add_argument("--tag", required=True)
+    release.add_argument("--manifest", type=Path, required=True)
     args = parser.parse_args()
-    if args.command == "build":
-        build(args.wheel, args.output, args.platform, args.manifest, args.auditwheel, args.patchelf)
+    if args.command == "verify":
+        verify_artifact(args.wheel, args.output, args.platform, args.manifest, args.raw_wheel)
     else:
-        verify_release(args.artifacts, args.tag)
+        verify_release(args.artifacts, args.tag, args.manifest)
 
 
 if __name__ == "__main__":
