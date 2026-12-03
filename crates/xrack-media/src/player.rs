@@ -1307,6 +1307,7 @@ mod tests {
     #[test]
     fn audio_device_timeline_drives_video_and_seek_discards_old_audio() {
         let now = Instant::now();
+        let flash = MediaFrame::new([1, 1], vec![0, 255, 0, 255]).unwrap();
         let mut playback = Playback {
             state: MediaState {
                 ready: true,
@@ -1320,14 +1321,27 @@ mod tests {
                 start: 480,
                 samples: vec![1.0; 960],
             }]),
+            video: VecDeque::from([(0.02, flash.clone())]),
             ..Playback::default()
         };
         let mut output = vec![0.0; 1920];
         playback.fill_audio(&mut output, 480, now);
         assert!(output[..960].iter().all(|value| *value == 0.0));
         assert!(output[960..].iter().all(|value| *value == 0.25));
-        assert_eq!(playback.position(now), 0.0);
-        assert!((playback.position(now + Duration::from_millis(25)) - 0.015).abs() < 1e-5);
+        let mut session = Session(Arc::new(Shared {
+            state: Mutex::new(playback),
+            wake: Condvar::new(),
+            cancelled: Arc::default(),
+            audio_callback: Default::default(),
+            started: now,
+        }));
+        let early = session.sample(now + Duration::from_millis(5));
+        assert_eq!(early.position, 0.0);
+        assert!(early.frame.is_none());
+        let due = session.sample(now + Duration::from_millis(25));
+        assert!((due.position - 0.015).abs() < 1e-5);
+        assert_eq!(due.frame, Some(flash));
+        let mut playback = session.0.playback();
         playback.reset(1.5);
         assert!(playback.audio_blocks.is_empty());
         assert_eq!(playback.position(now), 1.5);
@@ -1407,13 +1421,14 @@ mod tests {
     #[test]
     fn audio_backend_advances_the_session_and_preserves_pause_and_seek() {
         let fixture = fixture_path("device");
-        let (mut session, worker) = start_session(&fixture, true, 0.0).unwrap();
+        let (mut session, worker) = start_session(&fixture, false, 0.0).unwrap();
         let wait = |session: &mut dyn MediaSession, condition: fn(&MediaState) -> bool| {
             let deadline = Instant::now() + Duration::from_secs(4);
             loop {
                 let now = Instant::now();
                 let state = session.sample(now);
                 assert!(state.error.is_empty(), "{}", state.error);
+                assert!(state.audio_error.is_empty(), "{}", state.audio_error);
                 if condition(&state) {
                     return state;
                 }
@@ -1421,8 +1436,16 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(10));
             }
         };
-        let before = wait(&mut session, |state| state.playing && state.position > 0.07);
-        assert!(before.frame.is_some());
+        let green =
+            |state: &MediaState| state.frame.as_ref().unwrap().rgba()[(45 * 160 + 80) * 4 + 1];
+        // The first flash lasts only 150 ms. Check its preview before starting
+        // the audio clock so a delayed poll cannot skip that short interval.
+        let initial = wait(&mut session, |state| state.ready);
+        assert!(initial.has_audio && !initial.playing);
+        assert_eq!(initial.position, 0.0);
+        assert!(green(&initial) > 180);
+        session.command(MediaCommand::Play);
+        wait(&mut session, |state| state.playing && state.position > 0.07);
         session.command(MediaCommand::Pause);
         let paused = wait(&mut session, |state| state.ready && !state.playing);
         std::thread::sleep(Duration::from_millis(50));
@@ -1430,16 +1453,11 @@ mod tests {
         session.command(MediaCommand::Seek(2.1));
         let sought = wait(&mut session, |state| state.ready && state.position == 2.1);
         assert!(!sought.playing);
+        assert!(green(&sought) > 180, "seek must present the flash at 2.1 s");
         session.command(MediaCommand::Play);
-        wait(&mut session, |state| state.position > 2.2);
         let after_flash = wait(&mut session, |state| state.position > 2.55);
-        let green = |frame: Option<MediaFrame>| frame.unwrap().rgba()[(45 * 160 + 80) * 4 + 1];
         assert!(
-            green(before.frame) > 180,
-            "flash must be presented against the audio clock"
-        );
-        assert!(
-            green(after_flash.frame) < 100,
+            green(&after_flash) < 100,
             "the post-seek clock must present the dark frame"
         );
         drop(session);
