@@ -8201,6 +8201,8 @@ impl ValueType {
                 | (Self::PhysicsHit3D, Value::PhysicsHit3D(_))
                 | (Self::PhysicsContact3DList, Value::PhysicsContact3DList(_))
                 | (Self::PhysicsHit3DList, Value::PhysicsHit3DList(_))
+                | (Self::Bounds2D, Value::Bounds2D(_))
+                | (Self::ViewRay3D, Value::ViewRay3D(_))
                 | (Self::ProjectedPoint3D, Value::ProjectedPoint3D(_))
                 | (Self::RenderStats3D, Value::RenderStats3D(_))
                 | (Self::Instance3D, Value::Instance3D(_))
@@ -9273,6 +9275,22 @@ fn geometry_function(
         }
         (Bounds3D, [model, layers @ ..]) => query_model(model, true)?
             .bounds(optional_layers(layers)?)
+            .into(),
+        (VectorDot3D, [Value::Vector3D(left), Value::Vector3D(right)]) => left.dot(*right).into(),
+        (VectorCross3D, [Value::Vector3D(left), Value::Vector3D(right)]) => {
+            left.cross(*right).into()
+        }
+        (VectorNormalized3D, [Value::Vector3D(vector)]) => vector.normalized().into(),
+        (
+            PlaneHit3D,
+            [
+                Value::ViewRay3D(ray),
+                Value::Point3D(point),
+                Value::Vector3D(normal),
+            ],
+        ) => ray.plane_hit(*point, *normal).into(),
+        (SubtreeBounds3D, [model, Value::String(target), layers @ ..]) => query_model(model, true)?
+            .subtree_bounds(target, optional_layers(layers)?)
             .into(),
         (Combine3D, [Value::SceneObjects(shared), Value::SceneObjects(local)]) => {
             Value::SceneObjects(program.scene_projections.combine_scenes(shared, local))

@@ -5,6 +5,712 @@ use xrack_runtime::Value;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 #[test]
+fn world_plane_drag_follows_primary_and_capture_rays_in_both_backends() -> TestResult {
+    use plane_drag_ui::PlaneDragDemo;
+    use xrack_renderer_wgpu::preview::PointerContact;
+    use xrack_runtime::{Length, Point2D, PointerButton, PointerEvent, Vector3D};
+
+    const SOURCE: &str = "examples/puzzle3d/plane_drag.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let live = xrack_interpreter::Program::from_module(&preview.module)?.create("PlaneDragDemo")?;
+    let mut app = PlaneDragDemo::new();
+    let mut aot = PreviewScene::new(Box::new(app.as_weak().upgrade().ok_or("missing example")?));
+    let mut interpreted = PreviewScene::new(Box::new(live.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    if std::env::var_os("XRACK_SPATIAL_REQUIRE_HARDWARE").is_some() {
+        let adapter = device.adapter_info();
+        assert!(
+            matches!(
+                adapter.device_type,
+                wgpu::DeviceType::IntegratedGpu | wgpu::DeviceType::DiscreteGpu
+            ),
+            "hardware GPU required: {adapter:?}"
+        );
+    }
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut live_gpu = Renderer::with_device(device)?;
+    let mut draw = |app: &PlaneDragDemo,
+                    aot: &mut PreviewScene,
+                    interpreted: &mut PreviewScene|
+     -> TestResult<_> {
+        let generated = aot.render(&mut gpu)?.to_vec();
+        let other = interpreted.render(&mut live_gpu)?;
+        assert!(
+            generated == other,
+            "the dragged marker differs across backends"
+        );
+        assert_eq!(live.get("primary")?, Value::ViewRay3D(app.get_primary()));
+        assert_eq!(live.get("input")?, Value::ViewRay3D(app.get_input()));
+        assert_eq!(live.get("ground")?, Value::Hit3D(app.get_ground()));
+        assert_eq!(
+            live.get("marker-position")?,
+            Value::Point3D(app.get_marker_position())
+        );
+        assert_eq!(live.get("dragging")?, Value::Bool(app.get_dragging()));
+        for (name, value) in [
+            ("starts", app.get_starts()),
+            ("ends", app.get_ends()),
+            ("moves", app.get_moves()),
+            ("cancels", app.get_cancels()),
+        ] {
+            assert_eq!(live.get(name)?, Value::Int(value));
+        }
+        Ok(generated)
+    };
+    draw(&app, &mut aot, &mut interpreted)?;
+    assert!(app.get_input().valid && app.get_ground().valid);
+    assert_eq!(app.get_primary(), app.get_input());
+    let initial = app.get_ground().position;
+
+    for lens in [1, 2] {
+        app.set_lens(lens);
+        live.set("lens", Value::Int(lens))?;
+        draw(&app, &mut aot, &mut interpreted)?;
+        assert!(app.get_input().valid && app.get_ground().valid);
+        assert!((app.get_ground().position.y).abs() < 1e-6);
+    }
+    app.set_relay(true);
+    live.set("relay", Value::Bool(true))?;
+    draw(&app, &mut aot, &mut interpreted)?;
+    assert!(app.get_input().valid && app.get_ground().valid);
+    assert_ne!(app.get_input().origin, app.get_primary().origin);
+    assert_ne!(app.get_ground().position, initial);
+
+    let pointer = PointerContact {
+        id: 0,
+        primary: true,
+        event: PointerEvent {
+            button: PointerButton::Primary,
+            ..Default::default()
+        },
+    };
+    let start = Point { x: 236.0, y: 132.0 };
+    let end = Point { x: 290.0, y: 159.0 };
+    let image = draw(&app, &mut aot, &mut interpreted)?;
+    let anchor = app.get_marker_position();
+    for scene in [&mut aot, &mut interpreted] {
+        scene.press_contact(pointer, start, false);
+    }
+    draw(&app, &mut aot, &mut interpreted)?;
+    assert!(app.get_dragging());
+    assert_eq!(app.get_starts(), 1);
+    assert_eq!(app.get_moves(), 0);
+    assert_eq!(app.get_marker_position(), anchor);
+    let grabbed = app.get_ground().position;
+
+    for scene in [&mut aot, &mut interpreted] {
+        scene.move_contact(pointer, end);
+        scene.finish_contact(pointer, end, false, false);
+    }
+    assert_ne!(draw(&app, &mut aot, &mut interpreted)?, image);
+    assert!(!app.get_dragging());
+    assert_eq!(
+        (app.get_moves(), app.get_ends(), app.get_cancels()),
+        (1, 1, 0)
+    );
+    let hit = app.get_ground().position;
+    let moved = app.get_marker_position();
+    assert!((moved.x - anchor.x - (hit.x - grabbed.x)).abs() < 1e-6);
+    assert!((moved.z - anchor.z - (hit.z - grabbed.z)).abs() < 1e-6);
+    assert!((moved.y - anchor.y).abs() < 1e-6);
+
+    app.set_grid_step(0.5);
+    live.set("grid-step", Value::Float(0.5))?;
+    let parallel_axis = Vector3D::new(0.0, 1.0, 0.0);
+    app.set_grid_axis(parallel_axis);
+    live.set("grid-axis", Value::Vector3D(parallel_axis))?;
+    draw(&app, &mut aot, &mut interpreted)?;
+    for scene in [&mut aot, &mut interpreted] {
+        scene.press_contact(pointer, start, false);
+        scene.move_contact(pointer, end);
+    }
+    draw(&app, &mut aot, &mut interpreted)?;
+    assert!(app.get_dragging());
+    let snapped = app.get_marker_position();
+    assert_ne!(snapped, moved);
+    for delta in [snapped.x - moved.x, snapped.z - moved.z] {
+        assert!((delta * 2.0 - (delta * 2.0).round()).abs() < 1e-6);
+    }
+    assert!((snapped.y - moved.y).abs() < 1e-6);
+    for scene in [&mut aot, &mut interpreted] {
+        scene.finish_contact(pointer, end, false, true);
+    }
+    draw(&app, &mut aot, &mut interpreted)?;
+    assert!(!app.get_dragging());
+    assert_eq!(
+        (app.get_starts(), app.get_ends(), app.get_cancels()),
+        (2, 1, 1)
+    );
+    assert_eq!(app.get_marker_position(), moved);
+
+    app.set_crop(true);
+    let outside = Point2D::new(Length(31.0), Length(28.0));
+    app.set_probe(outside);
+    live.set("crop", Value::Bool(true))?;
+    live.set("probe", Value::Point2D(outside))?;
+    draw(&app, &mut aot, &mut interpreted)?;
+    assert!(!app.get_primary().valid && !app.get_input().valid && !app.get_ground().valid);
+    Ok(())
+}
+
+#[test]
+fn named_camera_fit_is_shared_by_both_backends_and_inherited_captures() -> TestResult {
+    use named_camera_fit_ui::NamedCameraFitDemo;
+    use xrack_runtime::{Length, Point2D, scene3d::inspect_scene_view};
+
+    const SOURCE: &str = "examples/puzzle3d/named_camera_fit.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let live =
+        xrack_interpreter::Program::from_module(&preview.module)?.create("NamedCameraFitDemo")?;
+    let mut app = NamedCameraFitDemo::new();
+    let mut aot = PreviewScene::new(Box::new(app.as_weak().upgrade().ok_or("missing example")?));
+    let mut interpreted = PreviewScene::new(Box::new(live.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    if std::env::var_os("XRACK_SPATIAL_REQUIRE_HARDWARE").is_some() {
+        let adapter = device.adapter_info();
+        assert!(
+            matches!(
+                adapter.device_type,
+                wgpu::DeviceType::IntegratedGpu | wgpu::DeviceType::DiscreteGpu
+            ),
+            "hardware GPU required: {adapter:?}"
+        );
+    }
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut live_gpu = Renderer::with_device(device)?;
+    let mut draw = |app: &NamedCameraFitDemo,
+                    aot: &mut PreviewScene,
+                    interpreted: &mut PreviewScene,
+                    camera: &str,
+                    fitted|
+     -> TestResult<_> {
+        let generated = aot.render(&mut gpu)?;
+        let other = interpreted.render(&mut live_gpu)?;
+        assert!(generated == other, "{camera}: camera fit pixels differ");
+        let center = app.get_center();
+        assert_eq!(live.get("center")?, Value::ProjectedPoint3D(center));
+        assert_eq!(live.get("extent")?, Value::Bounds2D(app.get_extent()));
+        assert_eq!(app.get_camera_name(), camera);
+        assert_eq!(live.get("camera-name")?, Value::String(camera.into()));
+        let raster = xrack_assets::decode_png(generated)?;
+        let at = (127 * raster.size[0] as usize + 235) * 4;
+        let rgb = &raster.rgba[at..at + 3];
+        if fitted {
+            assert!(
+                center.inside && app.get_extent().valid(),
+                "{camera}: {center:?}"
+            );
+            assert!(
+                (center.point.x.0 - 219.0).abs() < 0.02,
+                "{camera}: {center:?}"
+            );
+            assert!(
+                (center.point.y.0 - 111.0).abs() < 0.02,
+                "{camera}: {center:?}"
+            );
+            assert_eq!(app.get_selected(), "signal");
+            assert_eq!(live.get("selected")?, Value::String("signal".into()));
+            assert!(
+                rgb[0] > 200 && rgb[1] > 130 && rgb[2] < 166,
+                "{camera}: {rgb:?}"
+            );
+        }
+        Ok(center)
+    };
+    draw(&app, &mut aot, &mut interpreted, "off-axis", true)?;
+    let first_width = app.get_extent().width().0;
+    app.set_margin(1.75);
+    live.set("margin", Value::Float(1.75))?;
+    draw(&app, &mut aot, &mut interpreted, "off-axis", true)?;
+    assert!(app.get_extent().width().0 < first_width);
+
+    for (mode, id) in [(1, "parallel"), (2, "matrix-eye")] {
+        app.set_lens_mode(mode);
+        live.set("lens-mode", Value::Int(mode))?;
+        draw(&app, &mut aot, &mut interpreted, id, true)?;
+    }
+    app.set_automatic(true);
+    live.set("automatic", Value::Bool(true))?;
+    draw(&app, &mut aot, &mut interpreted, "off-axis", true)?;
+    app.set_capture(true);
+    app.set_subject_x(-2.1);
+    live.set("capture", Value::Bool(true))?;
+    live.set("subject-x", Value::Float(-2.1))?;
+    draw(&app, &mut aot, &mut interpreted, "off-axis", true)?;
+    for scene in [&aot, &interpreted] {
+        let (scene, _, _) = scene.inspect_frame().ok_or("missing laid out scene")?;
+        let view = scene
+            .children
+            .iter()
+            .find(|child| child.element_id() == Some("view"))
+            .ok_or("missing scene viewport")?;
+        let (hit, _, _) = inspect_scene_view(
+            view,
+            [438.0, 222.0],
+            Point2D::new(Length(219.0), Length(111.0)),
+            false,
+        );
+        assert!(hit.valid && hit.object_id == "signal", "{hit:?}");
+    }
+    app.set_fit(false);
+    live.set("fit", Value::Bool(false))?;
+    let authored = draw(&app, &mut aot, &mut interpreted, "off-axis", false)?;
+    assert!((authored.point.x.0 - 219.0).abs() > 20.0 || !authored.inside);
+    Ok(())
+}
+
+#[test]
+fn subtree_bounds_frame_the_selected_branch_and_follow_stable_rows() -> TestResult {
+    use subtree_bounds_ui::SubtreeBoundsDemo;
+
+    const SOURCE: &str = "examples/puzzle3d/subtree_bounds.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let live =
+        xrack_interpreter::Program::from_module(&preview.module)?.create("SubtreeBoundsDemo")?;
+    let mut app = SubtreeBoundsDemo::new();
+    let mut aot = PreviewScene::new(Box::new(app.as_weak().upgrade().ok_or("missing example")?));
+    let mut interpreted = PreviewScene::new(Box::new(live.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    if std::env::var_os("XRACK_SPATIAL_REQUIRE_HARDWARE").is_some() {
+        let adapter = device.adapter_info();
+        assert!(
+            matches!(
+                adapter.device_type,
+                wgpu::DeviceType::IntegratedGpu | wgpu::DeviceType::DiscreteGpu
+            ),
+            "hardware GPU required: {adapter:?}"
+        );
+    }
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut live_gpu = Renderer::with_device(device)?;
+    let mut draw = |app: &SubtreeBoundsDemo| -> TestResult<_> {
+        let generated = aot.render(&mut gpu)?.to_vec();
+        let other = interpreted.render(&mut live_gpu)?;
+        assert!(generated == other, "branch framing differs across backends");
+        assert_eq!(live.get("branch")?, Value::Bounds3D(app.get_branch()));
+        assert_eq!(live.get("projected")?, Value::Bounds2D(app.get_projected()));
+        assert_eq!(live.get("from-list")?, Value::Bounds3D(app.get_from_list()));
+        Ok(generated)
+    };
+    let projected_center = |app: &SubtreeBoundsDemo| {
+        let b = app.get_projected();
+        assert!(b.valid());
+        (b.min().x.0 + b.max().x.0) * 0.5
+    };
+    let all = draw(&app)?;
+    let branch = app.get_branch();
+    let base = app.get_from_list();
+    assert!(branch.valid() && base.valid());
+    assert!(projected_center(&app) < 200.0);
+    assert!((branch.min().x + 3.85).abs() < 0.001);
+    assert!((branch.max().x + 0.65).abs() < 0.001);
+    assert!((branch.max().y - 2.175).abs() < 0.001);
+    assert!((base.max().x + 1.45).abs() < 0.001);
+
+    app.set_focus(true);
+    live.set("focus", Value::Bool(true))?;
+    let framed = draw(&app)?;
+    assert!(framed != all);
+    assert!((projected_center(&app) - 218.0).abs() < 0.01);
+
+    app.set_attached(false);
+    live.set("attached", Value::Bool(false))?;
+    draw(&app)?;
+    assert_eq!(app.get_branch(), base);
+    app.set_layers(1);
+    live.set("layers", Value::Int(1))?;
+    draw(&app)?;
+    assert!((app.get_branch().max().y - 0.4).abs() < 0.001);
+    assert_eq!(
+        app.get_branch(),
+        app.get_scene().subtree_bounds("rig", None)
+    );
+    assert!(!app.get_scene().subtree_bounds("rig", Some(0)).valid());
+
+    app.invoke_pin_first();
+    live.invoke("pin-first", &[])?;
+    assert_eq!(app.get_saved_row(), 0);
+    assert_eq!(app.get_saved_branch(), app.get_branch());
+    app.invoke_move_root_row();
+    live.invoke("move-root-row", &[])?;
+    draw(&app)?;
+    assert_eq!(app.get_saved_row(), 3);
+    assert_eq!(live.get("saved-row")?, Value::Int(3));
+    assert_eq!(app.get_saved_branch(), app.get_branch());
+    assert_eq!(
+        live.get("saved-branch")?,
+        Value::Bounds3D(app.get_saved_branch())
+    );
+    app.invoke_remove_root_row();
+    live.invoke("remove-root-row", &[])?;
+    draw(&app)?;
+    assert!(!app.get_saved_branch().valid());
+    assert_eq!(
+        live.get("saved-branch")?,
+        Value::Bounds3D(app.get_saved_branch())
+    );
+    assert_eq!(app.get_saved_row(), -1);
+    assert_eq!(live.get("saved-row")?, Value::Int(-1));
+    Ok(())
+}
+
+#[test]
+fn projected_bounds_clip_to_the_view_and_match_canvas_in_both_backends() -> TestResult {
+    use project_bounds_ui::ProjectBoundsDemo;
+
+    const SOURCE: &str = "examples/puzzle3d/project_bounds.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let live =
+        xrack_interpreter::Program::from_module(&preview.module)?.create("ProjectBoundsDemo")?;
+    let mut app = ProjectBoundsDemo::new();
+    let mut aot = PreviewScene::new(Box::new(app.as_weak().upgrade().ok_or("missing example")?));
+    let mut interpreted = PreviewScene::new(Box::new(live.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    if std::env::var_os("XRACK_SPATIAL_REQUIRE_HARDWARE").is_some() {
+        let adapter = device.adapter_info();
+        assert!(
+            matches!(
+                adapter.device_type,
+                wgpu::DeviceType::IntegratedGpu | wgpu::DeviceType::DiscreteGpu
+            ),
+            "hardware GPU required: {adapter:?}"
+        );
+    }
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut live_gpu = Renderer::with_device(device)?;
+    let mut draw = |app: &ProjectBoundsDemo| -> TestResult<_> {
+        let generated = aot.render(&mut gpu)?;
+        let image = interpreted.render(&mut live_gpu)?;
+        assert!(generated == image, "projected outline renders differently");
+        let bounds = app.get_outline();
+        assert_eq!(live.get("outline")?, Value::Bounds2D(bounds));
+        let raster = xrack_assets::decode_png(generated)?;
+        let warm = |pixel: &[u8]| pixel[0] > 210 && pixel[1] > 128 && pixel[2] < 135;
+        if bounds.valid() {
+            let x = (16.0 + (bounds.min().x.0 + bounds.max().x.0) * 0.5) as usize;
+            let y = (16.0 + bounds.min().y.0) as usize;
+            assert!(
+                ((y.saturating_sub(1))..=y + 1).any(|row| {
+                    let index = (row * raster.size[0] as usize + x) * 4;
+                    warm(&raster.rgba[index..index + 4])
+                }),
+                "outline did not reach the projected top edge: {bounds:?}"
+            );
+        } else {
+            assert!(!raster.rgba.chunks_exact(4).any(warm));
+        }
+        Ok(bounds)
+    };
+    let near = |actual: f64, target: f64, tolerance: f64| {
+        assert!((actual - target).abs() < tolerance, "{actual} != {target}");
+    };
+
+    let initial = draw(&app)?;
+    assert!(initial.valid());
+    near(initial.min().x.0 + initial.max().x.0, 416.0, 0.001);
+
+    app.set_pose(1);
+    live.set("pose", Value::Int(1))?;
+    let clipped = draw(&app)?;
+    assert!(clipped.valid());
+    let expected_at_near = 0.55 * 224.0 / (2.0 * (22.5_f64.to_radians()).tan());
+    near(clipped.width().0, expected_at_near, 0.01);
+
+    app.set_pose(2);
+    live.set("pose", Value::Int(2))?;
+    let inside = draw(&app)?;
+    near(inside.width().0, 416.0, 0.001);
+    near(inside.height().0, 224.0, 0.001);
+
+    app.set_scissor(true);
+    live.set("scissor", Value::Bool(true))?;
+    let scissor = draw(&app)?;
+    near(scissor.min().x.0, 84.0, 0.001);
+    near(scissor.min().y.0, 36.0, 0.001);
+    near(scissor.max().x.0, 332.0, 0.001);
+    near(scissor.max().y.0, 188.0, 0.001);
+
+    app.set_section(true);
+    live.set("section", Value::Bool(true))?;
+    let section = draw(&app)?;
+    near(section.min().x.0, 208.0, 0.001);
+    near(section.max().x.0, 332.0, 0.001);
+    near(section.height().0, 152.0, 0.001);
+
+    for pose in [3, 4] {
+        app.set_pose(pose);
+        live.set("pose", Value::Int(pose))?;
+        assert!(!draw(&app)?.valid());
+    }
+
+    app.set_pose(0);
+    app.set_section(false);
+    app.set_orthographic(true);
+    live.set("pose", Value::Int(0))?;
+    live.set("section", Value::Bool(false))?;
+    live.set("orthographic", Value::Bool(true))?;
+    let parallel = draw(&app)?;
+    assert!(parallel.valid());
+    near(parallel.width().0, 35.2, 0.01);
+    near(parallel.height().0, 35.2, 0.01);
+    Ok(())
+}
+
+#[test]
+fn screen_pixel_panels_share_draw_bounds_depth_and_input_in_both_backends() -> TestResult {
+    use item2d_screen_pixels_ui::Item2DScreenPixelsDemo;
+    use xrack_runtime::Point3D;
+
+    const SOURCE: &str = "examples/puzzle3d/item2d_screen_pixels.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let live = xrack_interpreter::Program::from_module(&preview.module)?
+        .create("Item2DScreenPixelsDemo")?;
+    let mut app = Item2DScreenPixelsDemo::new();
+    let mut aot = PreviewScene::new(Box::new(app.as_weak().upgrade().ok_or("missing example")?));
+    let mut interpreted = PreviewScene::new(Box::new(live.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    if std::env::var_os("XRACK_SPATIAL_REQUIRE_HARDWARE").is_some() {
+        let adapter = device.adapter_info();
+        assert!(
+            matches!(
+                adapter.device_type,
+                wgpu::DeviceType::IntegratedGpu | wgpu::DeviceType::DiscreteGpu
+            ),
+            "hardware GPU required: {adapter:?}"
+        );
+    }
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut live_gpu = Renderer::with_device(device)?;
+    let mut measure =
+        |aot: &mut PreviewScene, interpreted: &mut PreviewScene, scale: f32| -> TestResult<_> {
+            let generated = aot.render_scaled(&mut gpu, scale)?;
+            let other = interpreted.render_scaled(&mut live_gpu, scale)?;
+            assert!(generated == other, "panel differs across backends");
+            let image = xrack_assets::decode_png(generated)?;
+            let mut bounds: Option<[u32; 4]> = None;
+            for (index, pixel) in image.rgba.chunks_exact(4).enumerate() {
+                if pixel[0] > 217 && pixel[1] > 147 && pixel[2] < 130 {
+                    let x = index as u32 % image.size[0];
+                    let y = index as u32 / image.size[0];
+                    let [left, top, right, bottom] = bounds.unwrap_or([x, y, x, y]);
+                    bounds = Some([left.min(x), top.min(y), right.max(x), bottom.max(y)]);
+                }
+            }
+            Ok(bounds)
+        };
+    let size = |bounds: Option<[u32; 4]>, multiplier: u32, tolerance: u32| -> TestResult {
+        let [x, y, right, bottom] = bounds.ok_or("missing amber panel")?;
+        assert!(
+            (right - x + 1).abs_diff(86 * multiplier) <= tolerance,
+            "{bounds:?}"
+        );
+        assert!(
+            (bottom - y + 1).abs_diff(42 * multiplier) <= tolerance,
+            "{bounds:?}"
+        );
+        Ok(())
+    };
+    let click = |app: &Item2DScreenPixelsDemo, aot: &mut PreviewScene, other: &mut PreviewScene| {
+        let p = app.get_screen();
+        let point = Point {
+            x: 16.0 + p.x.0 as f32,
+            y: 16.0 + p.y.0 as f32,
+        };
+        aot.click(point);
+        other.click(point);
+    };
+    let check_contact = |app: &Item2DScreenPixelsDemo| -> TestResult {
+        let generated = app.get_contact();
+        let Value::Hit3D(interpreted) = live.get("contact")? else {
+            return Err("expected an interpreted panel hit".into());
+        };
+        for hit in [&generated, &interpreted] {
+            assert!(hit.valid);
+            assert_eq!(hit.object_id, "rig/beacon");
+            assert!(hit.item_source().starts_with("@xrack-panel/"));
+            let position = hit.item_position();
+            assert!((position.x.0 - 43.0).abs() < 0.001, "{position:?}");
+            assert!((position.y.0 - 21.0).abs() < 0.001, "{position:?}");
+        }
+        assert_eq!(generated.position, interpreted.position);
+        assert_eq!(generated.item_position(), interpreted.item_position());
+        Ok(())
+    };
+
+    let initial = measure(&mut aot, &mut interpreted, 1.0)?;
+    size(initial, 1, 1)?;
+    check_contact(&app)?;
+    click(&app, &mut aot, &mut interpreted);
+    assert_eq!(app.get_activations(), 1);
+    assert_eq!(live.get("activations")?, Value::Int(1));
+
+    let moved_anchor = Point3D::new(1.0, 0.35, -1.5);
+    app.set_anchor(moved_anchor);
+    app.set_eye_distance(4.5);
+    app.set_parent_scale(2.2);
+    app.set_narrow(true);
+    live.set("anchor", Value::Point3D(moved_anchor))?;
+    live.set("eye-distance", Value::Float(4.5))?;
+    live.set("parent-scale", Value::Float(2.2))?;
+    live.set("narrow", Value::Bool(true))?;
+    let moved = measure(&mut aot, &mut interpreted, 1.0)?;
+    size(moved, 1, 1)?;
+    assert_ne!(initial, moved);
+    check_contact(&app)?;
+    click(&app, &mut aot, &mut interpreted);
+    assert_eq!(app.get_activations(), 2);
+    assert_eq!(live.get("activations")?, Value::Int(2));
+
+    app.set_ortho(true);
+    live.set("ortho", Value::Bool(true))?;
+    size(measure(&mut aot, &mut interpreted, 2.0)?, 2, 2)?;
+
+    app.set_anchor(Point3D::default());
+    app.set_capture(true);
+    live.set("anchor", Value::Point3D(Point3D::default()))?;
+    live.set("capture", Value::Bool(true))?;
+    size(measure(&mut aot, &mut interpreted, 1.0)?, 1, 3)?;
+    check_contact(&app)?;
+    click(&app, &mut aot, &mut interpreted);
+    assert_eq!(app.get_activations(), 3);
+    assert_eq!(live.get("activations")?, Value::Int(3));
+
+    app.set_blocked(true);
+    live.set("blocked", Value::Bool(true))?;
+    assert!(measure(&mut aot, &mut interpreted, 1.0)?.is_none());
+    assert!(!app.get_contact().valid);
+    assert_eq!(live.get("contact")?, Value::Hit3D(app.get_contact()));
+    click(&app, &mut aot, &mut interpreted);
+    assert_eq!(app.get_activations(), 3);
+    assert_eq!(live.get("activations")?, Value::Int(3));
+    Ok(())
+}
+
+#[test]
+fn scene_point_visibility_shares_camera_and_opaque_depth_in_both_backends() -> TestResult {
+    use scene_point_visibility_ui::ScenePointVisibilityDemo;
+
+    const SOURCE: &str = "examples/puzzle3d/scene_point_visibility.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let dynamic = xrack_interpreter::Program::from_module(&preview.module)?
+        .create("ScenePointVisibilityDemo")?;
+    let mut app = ScenePointVisibilityDemo::new();
+    let mut aot = PreviewScene::new(Box::new(app.as_weak().upgrade().ok_or("missing example")?));
+    let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    if std::env::var_os("XRACK_SPATIAL_REQUIRE_HARDWARE").is_some() {
+        let adapter = device.adapter_info();
+        assert!(
+            matches!(
+                adapter.device_type,
+                wgpu::DeviceType::IntegratedGpu | wgpu::DeviceType::DiscreteGpu
+            ),
+            "hardware GPU required: {adapter:?}"
+        );
+    }
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut live_gpu = Renderer::with_device(device)?;
+    let mut frame = |app: &ScenePointVisibilityDemo, visible, state| -> TestResult {
+        let generated = aot.render(&mut gpu)?;
+        let live = interpreted.render(&mut live_gpu)?;
+        assert!(
+            generated == live,
+            "{state}: visibility marker renders differently"
+        );
+        assert_eq!(app.get_anchor_visible(), visible, "{state}");
+        assert_eq!(dynamic.get("anchor-visible")?, Value::Bool(visible));
+        assert!(!app.get_outside_visible());
+        assert_eq!(dynamic.get("outside-visible")?, Value::Bool(false));
+        let image = xrack_assets::decode_png(generated)?;
+        let offset = (108 * image.size[0] as usize + 158) * 4;
+        let rgb = &image.rgba[offset..offset + 3];
+        assert_eq!(rgb[0] > 220 && rgb[1] > 150, visible, "{state}: {rgb:?}");
+        Ok(())
+    };
+    frame(&app, false, "opaque wall")?;
+    assert!(app.get_front_visible());
+    assert_eq!(dynamic.get("front-visible")?, Value::Bool(true));
+    assert_eq!(app.get_picked(), "beacon");
+    assert_eq!(dynamic.get("picked")?, Value::String("beacon".into()));
+
+    app.set_glass(true);
+    dynamic.set("glass", Value::Bool(true))?;
+    frame(&app, true, "glass wall")?;
+    app.set_glass(false);
+    dynamic.set("glass", Value::Bool(false))?;
+    app.set_cut(true);
+    dynamic.set("cut", Value::Bool(true))?;
+    frame(&app, true, "clipped wall")?;
+    assert!(!app.get_front_visible());
+    assert_eq!(dynamic.get("front-visible")?, Value::Bool(false));
+
+    app.set_cut(false);
+    dynamic.set("cut", Value::Bool(false))?;
+    app.set_perspective(true);
+    dynamic.set("perspective", Value::Bool(true))?;
+    frame(&app, false, "perspective with opaque wall")?;
+    app.set_layers(1);
+    dynamic.set("layers", Value::Int(1))?;
+    frame(&app, true, "layer excludes wall")?;
+    app.set_layers(3);
+    dynamic.set("layers", Value::Int(3))?;
+    app.set_exclude_wall(true);
+    dynamic.set("exclude-wall", Value::Bool(true))?;
+    frame(&app, true, "render-models excludes wall")?;
+    app.set_exclude_wall(false);
+    dynamic.set("exclude-wall", Value::Bool(false))?;
+    app.set_bias(1.01);
+    dynamic.set("bias", Value::Float(1.01))?;
+    frame(&app, true, "positive bias")?;
+    app.set_bias(-0.01);
+    dynamic.set("bias", Value::Float(-0.01))?;
+    frame(&app, false, "invalid bias")?;
+    Ok(())
+}
+
+#[test]
 fn minimap_shares_layer_fit_projection_and_picking_in_both_backends() -> TestResult {
     use minimap_ui::MinimapDemo;
     use xrack_renderer_wgpu::preview::PointerContact;
@@ -2702,6 +3408,23 @@ fn declarative_scene_bindings_follow_gltf_and_resolved_physics_frames() -> TestR
         assert_eq!(cast.row_index, i64::from(beacon.row));
         let reference = scene.node_reference(i64::from(beacon.row));
         assert!(!reference.is_empty());
+        let bounds = scene.subtree_bounds(&parent_reference, None);
+        let attached = scene.subtree_bounds(&reference, None);
+        assert!(bounds.valid() && attached.valid());
+        let lower = bounds.min();
+        let upper = bounds.max();
+        let attached_min = attached.min();
+        let attached_max = attached.max();
+        for (outer, inner) in [
+            ([lower.x, upper.x], [attached_min.x, attached_max.x]),
+            ([lower.y, upper.y], [attached_min.y, attached_max.y]),
+            ([lower.z, upper.z], [attached_min.z, attached_max.z]),
+        ] {
+            assert!(
+                outer[0] <= inner[0] && outer[1] >= inner[1],
+                "{name}: {bounds:?}"
+            );
+        }
         Ok((reference, beacon.world_position))
     };
     let interpreted_scene = || -> TestResult<_> {
@@ -7053,7 +7776,7 @@ fn planar_reflections_project_and_clip_the_same_surfaces_in_both_backends() -> T
         let reflected = captures
             .get("mirror-color")
             .ok_or("missing mirror color")?
-            .camera_for_view(Some(model), Some(viewer), view, size)
+            .camera_for_view(Some(model), Some(viewer), view, "mirror-color", size)
             .ok_or("invalid reflection")?;
         assert_ne!(reflected.reverses_winding(), viewer.reverses_winding());
         Ok((image, reflected))

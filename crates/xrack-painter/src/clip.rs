@@ -16,6 +16,8 @@ mod mask;
 mod shape;
 pub(crate) use fill::{FillMasks, THIN_FILL_SPAN, is_thin};
 use fill::{PlacedMask, Placement};
+#[doc(hidden)]
+pub use mask::DeviceClipPath;
 pub(crate) use mask::{ClipMasks, MaskImage};
 use mask::{ConvexClip, MaskOutline};
 pub(crate) use shape::{ClipCoverage, RectFill, RoundedBox};
@@ -23,6 +25,11 @@ pub(crate) use shape::{ClipCoverage, RectFill, RoundedBox};
 #[derive(Debug)]
 pub(crate) struct ClipGeometry {
     pub(crate) vertices: Box<[Vertex]>,
+}
+
+struct MaskScope {
+    within: [i32; 4],
+    parent: Option<(Rc<MaskImage>, [i32; 2])>,
 }
 
 #[derive(Debug)]
@@ -125,6 +132,7 @@ pub(crate) struct MaskCoverage {
     pub(crate) size: [f32; 2],
     pub(crate) texel: [f32; 2],
     pub(crate) hard: bool,
+    pub(crate) normalize: bool,
 }
 
 impl MaskCoverage {
@@ -468,28 +476,7 @@ where
         // fill's tolerance, is not used.
         let tolerance = self.tess_tol * MASK_TESSELLATION;
         let target = self.current_render_target;
-        let (width, height) = self.render_target_size();
-        let mut within = [0, 0, width as i32, height as i32];
-        let parent = self
-            .clip_stack
-            .iter()
-            .rev()
-            .find_map(|entry| match &entry.kind {
-                ClipKind::Mask { mask, origin } if entry.target == target => {
-                    Some((mask.clone(), *origin))
-                }
-                _ => None,
-            });
-        if let Some((parent, at)) = &parent {
-            // Outside the mask in force nothing is left to clip.
-            let [parent_width, parent_height] = parent.size();
-            within = [
-                within[0].max(at[0]),
-                within[1].max(at[1]),
-                within[2].min(at[0] + parent_width as i32),
-                within[3].min(at[1] + parent_height as i32),
-            ];
-        }
+        let scope = self.mask_scope();
         // The clip bit for bit: asked for as before, it has its mask. It is
         // built where the last one was, so that one found again allocates
         // nothing.
@@ -503,8 +490,8 @@ where
         }
         request.extend(transform.0.map(f32::to_bits));
         request.extend([tolerance.to_bits(), self.dist_tol.to_bits()]);
-        request.extend(within.map(|side| side as u32));
-        if let Some((parent, at)) = &parent {
+        request.extend(scope.within.map(|side| side as u32));
+        if let Some((parent, at)) = &scope.parent {
             request.extend([
                 parent.id as u32,
                 (parent.id >> 32) as u32,
@@ -530,6 +517,79 @@ where
                 path::PathCache::new(path.verbs(), &transform, tolerance, self.dist_tol);
             outline.child(fill_rule, path_cache.outlines(fill_rule));
         }
+        self.record_clip_mask(&outline, scope, Some(remembered))
+    }
+
+    #[doc(hidden)]
+    pub fn has_device_clip_paths(&self) -> bool {
+        self.clip_stack.iter().any(|entry| {
+            entry.target == self.current_render_target
+                && matches!(entry.kind, ClipKind::Mask { .. })
+        })
+    }
+
+    /// Capture each path separately so target changes preserve the clip intersection.
+    #[doc(hidden)]
+    pub fn device_clip_paths(&self) -> Vec<DeviceClipPath> {
+        self.clip_stack
+            .iter()
+            .filter_map(|entry| match &entry.kind {
+                ClipKind::Mask { mask, origin } if entry.target == self.current_render_target => {
+                    Some(mask.key.device_clip_path(*origin))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Replay the outline without flattening its already quantized contours again.
+    #[doc(hidden)]
+    pub fn clip_device_path(&mut self, clip: &DeviceClipPath) -> bool {
+        if self.saturated() {
+            return true;
+        }
+        self.clip_masks.budget() != 0
+            && clip
+                .outline()
+                .is_some_and(|outline| self.record_clip_mask(&outline, self.mask_scope(), None))
+    }
+
+    fn mask_scope(&self) -> MaskScope {
+        let target = self.current_render_target;
+        let (width, height) = self.render_target_size();
+        let parent = self
+            .clip_stack
+            .iter()
+            .rev()
+            .find_map(|entry| match &entry.kind {
+                ClipKind::Mask { mask, origin } if entry.target == target => {
+                    Some((mask.clone(), *origin))
+                }
+                _ => None,
+            });
+        let within = parent
+            .as_ref()
+            .map_or([0, 0, width as i32, height as i32], |(mask, at)| {
+                let [mask_width, mask_height] = mask.size();
+                // Outside the mask in force nothing is left to clip.
+                [
+                    at[0].max(0),
+                    at[1].max(0),
+                    (at[0] + mask_width as i32).min(width as i32),
+                    (at[1] + mask_height as i32).min(height as i32),
+                ]
+            });
+        MaskScope { within, parent }
+    }
+
+    fn record_clip_mask(
+        &mut self,
+        outline: &MaskOutline,
+        scope: MaskScope,
+        request: Option<Vec<u32>>,
+    ) -> bool {
+        let target = self.current_render_target;
+        let MaskScope { within, parent } = scope;
         let rect = outline.rect(within);
         let origin = [rect[0], rect[1]];
         let inside = parent
@@ -617,8 +677,8 @@ where
                 (self.clip_masks.keep(key, image, pixels, cached), cached)
             }
         };
-        if cached {
-            self.clip_masks.remember(remembered, &mask, origin);
+        if cached && let Some(request) = request {
+            self.clip_masks.remember(request, &mask, origin);
         }
         self.clip_stack.push(ClipEntry {
             target,
@@ -1648,6 +1708,7 @@ where
                         size: [width as f32, height as f32],
                         texel: [1.0 / image_width as f32, 1.0 / image_height as f32],
                         hard: false,
+                        normalize: false,
                     });
                 }
                 _ => {}

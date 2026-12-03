@@ -1,5 +1,6 @@
 //! Send only immutable Canvas paint data to the worker. Its renderer, Nodes,
 //! layout and font context are all created on the worker thread.
+use super::canvas::CanvasViewportClip;
 use crate::{PaintFrame, RenderDevice, Renderer, text::CanvasFonts, theme::Palette};
 use std::sync::mpsc;
 use xrack_layout::{Interaction, Rect, Size};
@@ -94,6 +95,7 @@ pub(super) struct Work {
     pub(super) id: u64,
     pub(super) content: PaintNode,
     pub(super) area: Rect,
+    pub(super) viewport: Option<CanvasViewportClip>,
     pub(super) origin: [f32; 2],
     pub(super) scale: f32,
     pub(super) direction: Option<LayoutDirection>,
@@ -145,7 +147,9 @@ impl Work {
             (self.area.x * self.scale).round(),
             (self.area.y * self.scale).round(),
         ];
-        renderer.with_canvas_text_offset(origin, |renderer| {
+        let previous_viewport =
+            std::mem::replace(&mut renderer.canvas_surface_viewport, self.viewport);
+        let result = renderer.with_canvas_text_offset(origin, |renderer| {
             renderer.paint_frame(
                 &window,
                 &layout,
@@ -161,7 +165,9 @@ impl Work {
                     prepared_layout: None,
                 },
             )
-        })?;
+        });
+        renderer.canvas_surface_viewport = previous_viewport;
+        result?;
         // The same device queue will sample the texture in a later UI frame.
         // Its submission is already ordered after this worker's painting.
         Ok(texture)

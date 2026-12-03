@@ -292,7 +292,11 @@ impl UniformArray {
             self.0[2..4].copy_from_slice(&mask.origin);
             self.0[6..8].copy_from_slice(&mask.size);
             self.0[10..12].copy_from_slice(&mask.texel);
-            self.0[53] = f32::from(u8::from(mask.hard));
+            self.0[53] = if mask.normalize {
+                2.0
+            } else {
+                f32::from(u8::from(mask.hard))
+            };
         }
     }
 

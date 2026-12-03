@@ -313,6 +313,23 @@ body.vscode-high-contrast .canvas, body.vscode-high-contrast-light .canvas {
     cursor: crosshair;
 }
 
+#snapshot.camera-navigating {
+    cursor: grab;
+}
+
+#scene-outline {
+    position: absolute;
+    z-index: 2;
+    pointer-events: none;
+}
+
+#scene-outline polygon {
+    fill: none;
+    stroke: var(--vscode-focusBorder);
+    stroke-width: 1.5px;
+    vector-effect: non-scaling-stroke;
+}
+
 #scene-pick-point {
     position: absolute;
     z-index: 3;
@@ -323,6 +340,13 @@ body.vscode-high-contrast .canvas, body.vscode-high-contrast-light .canvas {
     border: 2px solid var(--vscode-focusBorder);
     box-shadow: 0 0 0 1px var(--vscode-editor-background);
     border-radius: 50%;
+}
+
+#scene-camera-controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 8px;
 }
 
 #scene-translation {

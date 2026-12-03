@@ -3,13 +3,13 @@
 use std::collections::BTreeMap;
 
 use serde::Serialize;
-use xrack_layout::{LayoutNode, Point};
+use xrack_layout::{LayoutNode, Point, Rect, input_panels};
 use xrack_runtime::{
     ItemKind, Length, Node, Point2D, SceneFeature, Value,
     scene3d::{
         SceneInputView, SceneInspectionCollider, SceneInspectionSource, SceneInstanceInspection,
-        inspect_scene_instances, inspect_scene_section, inspect_scene_transform,
-        inspect_scene_view,
+        SceneSelectionBounds, inspect_scene_instances, inspect_scene_section,
+        inspect_scene_transform, inspect_scene_view,
     },
 };
 
@@ -54,6 +54,10 @@ pub(super) struct InspectedSceneObject {
     properties: Vec<(&'static str, String)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     translation: Option<InspectedTranslation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    outline: Option<[[f32; 2]; 4]>,
+    #[serde(skip_serializing_if = "super::is_false")]
+    frameable: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     section: Option<InspectedSection>,
 }
@@ -313,6 +317,10 @@ pub(super) fn select(
         .and_then(|row| inspect_scene_instances(view, viewport_size(layout), row, None))
         .as_ref()
         .map(InstanceOptions::from);
+    let bounds = row
+        .filter(|_| selected.visible && selected.collider.is_none())
+        .and_then(|row| scene_selection_bounds(view, layout, row, None))
+        .unwrap_or_default();
     Some(InspectedSceneObject {
         id: selected.id,
         viewport: view.element_id().map(str::to_owned),
@@ -330,6 +338,8 @@ pub(super) fn select(
             .map(Source::from),
         properties,
         translation: gizmo.map(|gizmo| window_transform(layout, gizmo)),
+        outline: scene_outline(layout, bounds.projected),
+        frameable: bounds.world.valid(),
         section: None,
     })
 }
@@ -435,6 +445,15 @@ fn object_properties(
         if !slots.is_empty() {
             properties.push(("Material slots", slots.join(", ")));
         }
+        let bounds = model.subtree_bounds_at(row, Some(-1));
+        if bounds.valid() {
+            for (label, p) in [
+                ("Subtree bounds min", bounds.min()),
+                ("Subtree bounds max", bounds.max()),
+            ] {
+                properties.push((label, format!("{:.3}, {:.3}, {:.3}", p.x, p.y, p.z)));
+            }
+        }
     }
     properties
 }
@@ -489,7 +508,7 @@ pub(super) fn pick(
             .and_then(|row| u32::try_from(row).ok())
         && let Some(mut selected) = select(node, root_layout, &path, Some(row), panel.source_name)
     {
-        let [origin, right, down] = panel.plane.for_camera(&input.camera);
+        let [origin, right, down] = panel.plane.for_camera(&input.panel_camera());
         selected.hit_position = Some(std::array::from_fn(|axis| {
             f64::from(origin[axis] + right[axis] * x + down[axis] * y)
         }));
@@ -571,6 +590,12 @@ pub(super) fn pick(
     {
         return Some(with_instance(view, layout, selected, &inspection));
     }
+    if selected.section.is_none() && !selected.instance {
+        if let Some(bounds) = row.and_then(|row| scene_selection_bounds(view, layout, row, None)) {
+            selected.outline = scene_outline(layout, bounds.projected);
+            selected.frameable = bounds.world.valid();
+        }
+    }
     Some(selected)
 }
 
@@ -603,6 +628,8 @@ fn mesh_selection(
             .map(Source::from),
         properties: object_properties(view, details, row),
         translation: None,
+        outline: None,
+        frameable: false,
         section: None,
     }
 }
@@ -618,6 +645,17 @@ fn with_instance(
     selected.kind.get_or_insert("Model3D");
     selected.instance_options = Some(InstanceOptions::from(inspection));
     selected.translation = None;
+    if let Some(bounds) = selected.row.and_then(|row| {
+        scene_selection_bounds(
+            view,
+            layout,
+            row,
+            Some([instance.mesh_node_index, instance.instance_index]),
+        )
+    }) {
+        selected.outline = scene_outline(layout, bounds.projected);
+        selected.frameable = bounds.world.valid();
+    }
     if let (Some(row), Some(Value::SceneObjects(model))) =
         (selected.row, view.properties.get("model"))
     {
@@ -656,6 +694,77 @@ fn with_instance(
         ),
     ]);
     selected
+}
+
+pub(super) fn frame_selection(
+    scene: &Node,
+    layout: &LayoutNode,
+    path: &[usize],
+    row: u32,
+    instance: Option<[i64; 2]>,
+) -> Option<(xrack_layout::Target, xrack_runtime::Bounds3D)> {
+    let view = scene.at_path(path)?;
+    let placed = layout.at_path(path)?;
+    if !placed.visible || view.kind != ItemKind::SceneView3D {
+        return None;
+    }
+    let bounds = scene_selection_bounds(view, placed, row, instance)?.world;
+    let target =
+        xrack_layout::Target::from_node(path.to_vec(), view, false, scene.row_key_at(path));
+    bounds.valid().then_some((target, bounds))
+}
+
+fn scene_selection_bounds(
+    view: &Node,
+    layout: &LayoutNode,
+    row: u32,
+    instance: Option<[i64; 2]>,
+) -> Option<SceneSelectionBounds> {
+    let Value::SceneObjects(model) = view.properties.get("model")? else {
+        return None;
+    };
+    let input = SceneInputView::for_view(view, viewport_size(layout))?;
+    let panels = instance
+        .is_none()
+        .then(|| input_panels(view, layout, &input));
+    let camera = input.panel_camera();
+    Some(
+        input.selection_bounds(
+            model,
+            row,
+            instance,
+            panels
+                .into_iter()
+                .flatten()
+                .map(|panel| (panel.name, panel.bounds(&camera))),
+        ),
+    )
+}
+
+fn scene_outline(layout: &LayoutNode, bounds: xrack_runtime::Bounds2D) -> Option<[[f32; 2]; 4]> {
+    if !bounds.valid() {
+        return None;
+    }
+    let min = bounds.min();
+    let rect = layout.clip_rect(Rect::new(
+        layout.bounds.x + min.x.0 as f32,
+        layout.bounds.y + min.y.0 as f32,
+        bounds.width().0 as f32,
+        bounds.height().0 as f32,
+    ));
+    if rect.width <= 0.0 || rect.height <= 0.0 {
+        return None;
+    }
+    let [left, top, right, bottom] = [rect.x, rect.y, rect.x + rect.width, rect.y + rect.height];
+    let outline = [[left, top], [right, top], [right, bottom], [left, bottom]].map(|[x, y]| {
+        let point = layout.map_to_window(Point { x, y });
+        [point.x, point.y]
+    });
+    outline
+        .iter()
+        .flatten()
+        .all(|coord| coord.is_finite())
+        .then_some(outline)
 }
 
 fn window_transform(
@@ -717,6 +826,147 @@ mod tests {
         fn measure(&mut self, text: &str, size: f32, max_width: f32) -> Size {
             Size::new((text.len() as f32 * size * 0.5).min(max_width), size)
         }
+    }
+
+    #[test]
+    fn frame_selection_reaches_an_offscreen_branch_through_a_separate_capture_camera()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let source = r#"
+struct Feed { name: string, camera: string }
+export component Probe inherits Window {
+    width: 260px; height: 174px;
+    view := SceneView3D {
+        x: 20px; y: 16px; width: 220px; height: 140px;
+        camera: "main-eye"; input-capture: "relay"; scene-color-capture: "relay";
+        render-overrides: "disable-internal-passes";
+        scene-captures: [Feed { name: "relay", camera: "feed-eye" }];
+        main-eye := Camera3D { position: Point3D.new(-1, 0, 6); }
+        feed-eye := Camera3D { position: Point3D.new(0, 0, 6); orthographic-height: 3; }
+        rig := Node3D {
+            position: Point3D.new(7, 0, 0);
+            cube := Model3D { mesh: "primitive:box"; }
+        }
+    }
+}
+"#;
+        let path = std::env::current_dir()?.join("xrack-frame-selection-test.xr");
+        let filename = path.to_str().ok_or("invalid preview test path")?;
+        let module = xrack_compiler::prepare_preview(source, filename, Default::default())?;
+        let instance = xrack_interpreter::Program::from_module(&module.module)?.create("Probe")?;
+        let scene = instance.try_render()?;
+        let size = Size::new(260.0, 174.0);
+        let mut cache = xrack_layout::FrameCache::default();
+        let original = cache.prepare(scene, size, &Default::default(), |scene| {
+            let layout = xrack_layout::layout(&scene, size, &mut Text);
+            (scene, layout)
+        });
+        let tree = tree(original.scene(), original.layout());
+        let view = tree.viewports.first().ok_or("missing viewport")?;
+        let rig = view
+            .nodes
+            .iter()
+            .find(|node| node.id == "rig")
+            .ok_or("missing rig")?;
+        let row = rig.row.ok_or("missing rig row")?;
+        let selection = select(
+            original.scene(),
+            original.layout(),
+            &view.path,
+            Some(row),
+            "rig",
+        )
+        .ok_or("missing selection")?;
+        assert!(selection.frameable && selection.outline.is_none());
+        let (target, bounds) =
+            frame_selection(original.scene(), original.layout(), &view.path, row, None)
+                .ok_or("missing frame target")?;
+        assert!((bounds.center().x - 7.0).abs() < 0.001);
+        let mut framed = original.clone();
+        assert!(framed.apply_preview_camera_fit(&target, bounds, Default::default()));
+        let center = Point { x: 130.0, y: 86.0 };
+        let hit = pick(framed.scene(), framed.layout(), center, false)
+            .ok_or("capture did not frame the rig")?;
+        assert_eq!(hit.id, "rig/cube");
+        let outline = hit.outline.ok_or("missing framed outline")?;
+        assert!(((outline[0][0] + outline[1][0]) * 0.5 - center.x).abs() < 0.025);
+        assert!(((outline[0][1] + outline[3][1]) * 0.5 - center.y).abs() < 0.025);
+        assert!(pick(original.scene(), original.layout(), center, false).is_none());
+        let mut navigation = xrack_runtime::scene3d::PreviewCameraNavigation::default();
+        assert!(navigation.nudge([34.0, -19.0], [24.0, -16.0], -55.0));
+        let mut navigated = original.clone();
+        assert!(navigated.apply_preview_camera_fit(&target, bounds, navigation));
+        let point = Point {
+            x: center.x + 24.0,
+            y: center.y - 16.0,
+        };
+        let panned = pick(navigated.scene(), navigated.layout(), point, false)
+            .ok_or("navigation did not move the effective picking camera")?;
+        assert_eq!(panned.id, "rig/cube");
+        Ok(())
+    }
+
+    #[test]
+    fn panel_outline_follows_the_capture_scissor_and_window_transform()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let source = r#"
+struct Feed { name: string, camera: string }
+struct Scissor { x: length, y: length, width: length, height: length }
+export component Probe inherits Window {
+    width: 356px; height: 244px;
+    view := SceneView3D {
+        x: 45px; y: 42px; width: 240px; height: 120px;
+        transform: Transform2D.rotation(22);
+        camera: "main-eye"; input-capture: "relay";
+        scene-captures: [Feed { name: "relay", camera: "relay-eye" }];
+        scissor-rect: Scissor { x: 104px, y: 46px, width: 28px, height: 20px };
+        main-eye := Camera3D { position: Point3D.new(0, 0, 6); orthographic-height: 3; }
+        relay-eye := Camera3D { position: Point3D.new(1, 0, 6); orthographic-height: 3; }
+        rig := Node3D {
+            card := Item2D {
+                position: Point3D.new(1, 0, 0);
+                width: 60px; height: 40px;
+                panel-origin: Point2D.new(30px, 20px); billboard-mode: "screen-pixels";
+                Rectangle { width: 100%; height: 100%; background: #c4883f; }
+            }
+        }
+    }
+}
+"#;
+        let path = std::env::current_dir()?.join("xrack-transformed-panel-outline.xr");
+        let filename = path.to_str().ok_or("invalid preview test path")?;
+        let prepared = xrack_compiler::prepare_preview(source, filename, Default::default())?;
+        let instance =
+            xrack_interpreter::Program::from_module(&prepared.module)?.create("Probe")?;
+        let root = instance.try_render()?;
+        let layout = xrack_layout::layout(&root, Size::new(356.0, 244.0), &mut Text);
+        let tree = tree(&root, &layout);
+        let view = tree.viewports.first().ok_or("missing viewport")?;
+        let placed = layout
+            .at_path(&view.path)
+            .ok_or("missing viewport layout")?;
+        let expected = [[104.0, 46.0], [132.0, 46.0], [132.0, 66.0], [104.0, 66.0]]
+            .map(|[x, y]| window_origin(placed, Point2D::new(Length(x), Length(y))));
+        for id in ["rig", "rig/card"] {
+            let item = view
+                .nodes
+                .iter()
+                .find(|node| node.id == id)
+                .ok_or("missing node")?;
+            let outline = select(&root, &layout, &view.path, item.row, id)
+                .and_then(|selection| selection.outline)
+                .ok_or("missing outline")?;
+            for ([x, y], target) in outline.into_iter().zip(expected) {
+                assert!(
+                    (x - target.x).abs() < 0.025 && (y - target.y).abs() < 0.025,
+                    "{id}: {outline:?}"
+                );
+            }
+        }
+        let click = window_origin(placed, Point2D::new(Length(120.0), Length(55.0)));
+        let picked = pick(&root, &layout, click, false).ok_or("missing panel pick")?;
+        assert_eq!(picked.id, "rig/card");
+        assert!(picked.outline.is_some());
+        Ok(())
     }
 
     #[test]
@@ -953,6 +1203,9 @@ export component Workshop inherits Window {
         let batch =
             select(&root, &layout, &view.path, Some(row), "fleet").ok_or("missing batch")?;
         assert_eq!(batch.instance_options.ok_or("missing choices")?.count, 2);
+        let bounds = batch.outline.ok_or("missing batch outline")?;
+        assert!((bounds[0][0] - 60.0).abs() < 0.01);
+        assert!((bounds[1][0] - 180.0).abs() < 0.01);
         let first =
             pick(&root, &layout, Point { x: 80.0, y: 60.0 }, false).ok_or("missing first pick")?;
         let second = select_instance(&root, &layout, &view.path, row, [-1, 1])
@@ -974,6 +1227,9 @@ export component Workshop inherits Window {
                     .zip(anchor)
                     .all(|(x, y)| (x - y).abs() < 0.01)
             );
+            let bounds = item.outline.ok_or("missing instance outline")?;
+            assert!((bounds[0][0] - (anchor[0] - 20.0)).abs() < 0.01);
+            assert!((bounds[1][0] - (anchor[0] + 20.0)).abs() < 0.01);
             assert!(
                 item.properties
                     .contains(&("instance-color", color.to_owned()))
@@ -1182,6 +1438,7 @@ export component Rig inherits Node3D {
         assert_eq!(front.nodes[lamp.parent.unwrap()].id, "rig");
         let selected = select(&root, &layout, &front.path, lamp.row, &lamp.id).unwrap();
         assert!(selected.translation.is_none());
+        assert!(selected.outline.is_none());
         assert!(selected.source.is_some());
         assert!(selected.properties.contains(&("intensity", "1.5".into())));
         std::fs::remove_dir_all(directory).unwrap();

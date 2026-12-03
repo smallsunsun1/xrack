@@ -1,0 +1,69 @@
+import { Canvas, Canvas2D, CanvasCommand } from "../../crates/xrack/ui/canvas.xr";
+
+struct Target {
+    id: string, mesh: string, color: color,
+    x: float, y: float, z: float, yaw: float, pitch: float, roll: float,
+    scale-x: float, scale-y: float, scale-z: float,
+}
+struct SelectionScissor { enabled: bool, x: length, y: length, width: length, height: length }
+
+export component ProjectBoundsDemo inherits Window {
+    title: "XRack · Projected bounds";
+    width: 448px; height: 315px; background: #152334;
+    in-out property <int> pose: 0;
+    in-out property <bool> scissor: false;
+    in-out property <bool> section: false;
+    in-out property <bool> orthographic: false;
+    out property <bounds2d> outline <- view.project-bounds(Scene3D.bounds(root.target));
+    private property <[CanvasCommand]> empty-outline: [];
+    private property <float> scale <- root.pose == 2 ? 20 : 0.55;
+    private property <scenemodel3d> target <- Scene3D.prepare([Target {
+        id: "sample", mesh: "primitive:box", color: #537ca0,
+        x: root.pose == 4 ? 60 : 0, y: 0, z: root.pose == 1 ? 5.1 : root.pose == 3 ? 10 : 0,
+        yaw: 0, pitch: 0, roll: 0,
+        scale-x: root.scale, scale-y: root.scale, scale-z: root.scale,
+    }]);
+
+    view := SceneView3D {
+        x: 16px; y: 16px; width: 416px; height: 224px;
+        model <- root.target;
+        camera <- root.orthographic ? "parallel" : "eye";
+        scene-background: #1c3142;
+        scissor-rect <- SelectionScissor {
+            enabled: root.scissor, x: 84px, y: 36px, width: 248px, height: 152px,
+        };
+        section-normal <- root.section ? Vector3D.new(1, 0, 0) : Vector3D.new(0, 0, 0);
+        eye := Camera3D { position: Point3D.new(0, 0, 6); near-clip: 1; }
+        parallel := Camera3D {
+            position: Point3D.new(0, 0, 6); orthographic-height: 3.5; near-clip: 1;
+        }
+    }
+    annotation := Canvas {
+        x: 16px; y: 16px; width: 416px; height: 224px;
+        canvas-width: 416px; canvas-height: 224px;
+        commands <- root.outline.valid ? [
+            Canvas2D.stroke-rect(root.outline.min.x, root.outline.min.y,
+                root.outline.width, root.outline.height, #ffc267, 2px),
+        ] : root.empty-outline;
+    }
+    next := Button {
+        x: 16px; y: 255px; width: 96px; height: 42px;
+        text: "Move box";
+        clicked => { root.pose = (root.pose + 1) % 5; }
+    }
+    crop := Button {
+        x: 122px; y: 255px; width: 96px; height: 42px;
+        text: "Scissor";
+        clicked => { root.scissor = !root.scissor; }
+    }
+    slice := Button {
+        x: 228px; y: 255px; width: 96px; height: 42px;
+        text: "Section";
+        clicked => { root.section = !root.section; }
+    }
+    lens := Button {
+        x: 334px; y: 255px; width: 98px; height: 42px;
+        text: "Lens";
+        clicked => { root.orthographic = !root.orthographic; }
+    }
+}

@@ -840,6 +840,7 @@ fn collect_background_changes(
     damage: &mut DamageRegions,
 ) -> bool {
     if is_paint_viewport(item_paint(before))
+        || is_fractional_canvas_viewport(before, layout, frame.scale)
         || before.children.len() != after.children.len()
         || after.children.len() != layout.children.len()
     {
@@ -1395,7 +1396,8 @@ impl Geometry {
         if crate::items::canvas::has_effects(node) {
             return None;
         }
-        let viewport = is_paint_viewport(paint);
+        let viewport =
+            is_paint_viewport(paint) || is_fractional_canvas_viewport(node, layout, frame.scale);
         let island_work = if viewport {
             frame.prepared_layout?;
             // A frozen viewport can be skipped only if all its visible content
@@ -1673,6 +1675,19 @@ pub(crate) fn is_paint_viewport(paint: ItemPaint) -> bool {
         paint,
         ItemPaint::ScrollView | ItemPaint::Rows | ItemPaint::TableView
     )
+}
+
+pub(crate) fn is_fractional_canvas_viewport(node: &Node, layout: &LayoutNode, scale: f32) -> bool {
+    crate::items::canvas::immediate_canvas_drawing_start(node).is_some()
+        && (layout.world_transform().axis_scales().is_none()
+            || layout.has_ancestor_clip_chain()
+            || layout
+                .child_clip_shape()
+                .is_some_and(|clip| clip.radii != [0.0; 4])
+            || !crate::pixel_aligned(
+                layout.window_bounds(layout.bounds.intersect(layout.clip)),
+                scale,
+            ))
 }
 
 fn basic_painter(paint: ItemPaint) -> bool {
@@ -2277,6 +2292,7 @@ fn device_extent(
     let paint = item_paint(node);
     let raster = crate::retained_layers::device_bounds(bounds, scale);
     let grouped = is_paint_viewport(paint)
+        || is_fractional_canvas_viewport(node, layout, scale)
         || matches!(
             paint,
             ItemPaint::Pane

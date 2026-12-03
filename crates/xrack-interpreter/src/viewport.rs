@@ -231,6 +231,12 @@ impl Instance {
             ("active-camera-row", []) => view.active_camera_row().into(),
             ("active-camera-node", []) => view.active_camera_node().into(),
             ("project", [Value::Point3D(point)]) => view.project(*point).into(),
+            ("screen-ray", [Value::Point2D(point)]) => view.screen_ray(*point).into(),
+            ("input-ray", [Value::Point2D(point)]) => view.input_ray(*point).into(),
+            ("project-bounds", [Value::Bounds3D(bounds)]) => view.project_bounds(*bounds).into(),
+            ("point-visible", [Value::Point3D(point), Value::Float(bias)]) => {
+                view.point_visible(*point, *bias).into()
+            }
             (
                 "unproject",
                 [

@@ -1572,7 +1572,10 @@ export component Canvas inherits Rectangle {
 
     callback dispatch-paint(elapsed: float, delta: float, continuous: bool) => {
         if root.auto-activate-context { root.activate-context(); }
-        let dirty = continuous ? root.paint-bounds : root.pending-region;
+        let dirty = if continuous {
+            root.dirty-region-valid ? root.union-dirty-regions(root.paint-bounds, root.pending-region)
+                : root.paint-bounds
+        } else { root.pending-region };
         let region = root.tiled-paint-regions ? root.tiled-paint-region(dirty) : root.rounded-paint-region(dirty);
         root.cancel-paint();
         let previous-restriction = root.paint-write-restricted;
@@ -1629,6 +1632,12 @@ export component Canvas inherits Rectangle {
             root.polished-item-height = root.item-height;
         }
         root.paint-scheduled = false;
+        // A callback can scroll the viewport or change the tile grid. Record
+        // the grid used by this dispatch so the next one can retire its writes.
+        let virtual-canvas = root.virtual-canvas;
+        let tiles = root.raster-tiles;
+        let tile-width = root.raster-tile-width;
+        let tile-height = root.raster-tile-height;
         if allow-animations && Model.count(root.frame-requests) > 0 {
             let batch = root.frame-requests;
             root.frame-requests = [];
@@ -1639,10 +1648,10 @@ export component Canvas inherits Rectangle {
         } else if root.dirty-region-valid || (allow-animations && root.animating && root.paint-area-positive) {
             root.dispatch-paint(elapsed, delta, allow-animations && root.animating);
         }
-        if root.virtual-canvas {
-            root.previous-raster-tiles = root.raster-tiles;
-            root.previous-tile-width = root.raster-tile-width;
-            root.previous-tile-height = root.raster-tile-height;
+        if virtual-canvas {
+            root.previous-raster-tiles = tiles;
+            root.previous-tile-width = tile-width;
+            root.previous-tile-height = tile-height;
         }
     }
 

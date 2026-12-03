@@ -52,6 +52,7 @@ from ._native import (
     Point2D,
     Point3D,
     ProjectedPoint3D,
+    ViewRay3D,
     RenderStats3D,
     Instance3D,
     InstanceTable3D,
@@ -59,6 +60,7 @@ from ._native import (
     TextureData3D,
     MeshAsset3D,
     MeshNode3D,
+    Bounds2D,
     Bounds3D,
     WalkResult3D,
     PhysicsWorld3D,
@@ -148,6 +150,7 @@ __all__ = [
     "Point2D",
     "Point3D",
     "ProjectedPoint3D",
+    "ViewRay3D",
     "RenderStats3D",
     "Instance3D",
     "InstanceTable3D",
@@ -155,6 +158,7 @@ __all__ = [
     "TextureData3D",
     "MeshAsset3D",
     "MeshNode3D",
+    "Bounds2D",
     "Bounds3D",
     "WalkResult3D",
     "PhysicsWorld3D",
@@ -249,6 +253,7 @@ Value: TypeAlias = (
     | Point2D
     | Point3D
     | ProjectedPoint3D
+    | ViewRay3D
     | RenderStats3D
     | Instance3D
     | InstanceTable3D
@@ -256,6 +261,7 @@ Value: TypeAlias = (
     | TextureData3D
     | MeshAsset3D
     | MeshNode3D
+    | Bounds2D
     | Bounds3D
     | WalkResult3D
     | PhysicsWorld3D

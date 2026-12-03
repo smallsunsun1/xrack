@@ -2,6 +2,39 @@
 use nalgebra::Vector3;
 use std::ops::Range;
 
+/// An axis-aligned rectangle in logical pixels. The default is empty.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Bounds2D(Option<[crate::Point2D; 2]>);
+
+impl Bounds2D {
+    pub fn new(min: crate::Point2D, max: crate::Point2D) -> Self {
+        let ordered = [(min.x.0, max.x.0), (min.y.0, max.y.0)]
+            .into_iter()
+            .all(|(a, b)| a.is_finite() && b.is_finite() && a <= b && (b - a).is_finite());
+        Self(ordered.then_some([min, max]))
+    }
+
+    pub fn valid(self) -> bool {
+        self.0.is_some()
+    }
+
+    pub fn min(self) -> crate::Point2D {
+        self.0.map(|[min, _]| min).unwrap_or_default()
+    }
+
+    pub fn max(self) -> crate::Point2D {
+        self.0.map(|[_, max]| max).unwrap_or_default()
+    }
+
+    pub fn width(self) -> crate::Length {
+        crate::Length(self.max().x.0 - self.min().x.0)
+    }
+
+    pub fn height(self) -> crate::Length {
+        crate::Length(self.max().y.0 - self.min().y.0)
+    }
+}
+
 /// A finite axis-aligned box in scene units. The default represents an empty box.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SceneBounds3D(Option<[crate::Point3D; 2]>);

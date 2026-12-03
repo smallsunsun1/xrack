@@ -298,7 +298,8 @@ pub use scene_plan::{
     StaticVectorPath, VectorSegment,
 };
 pub use scene_tracking::{SceneChanges, SceneIndex, SceneNodeId};
-pub use scene3d::bounds::SceneBounds3D as Bounds3D;
+pub use scene3d::ViewRay3D;
+pub use scene3d::bounds::{Bounds2D, SceneBounds3D as Bounds3D};
 #[doc(hidden)]
 pub use scene3d::hierarchy::delegate_events::{SceneDelegateCommit, SceneDelegateEvent};
 pub use scene3d::mesh::loader::{
@@ -1875,6 +1876,8 @@ pub enum Value {
     PhysicsHit3D(PhysicsHit3D),
     PhysicsHit3DList(VecModel<PhysicsHit3D>),
     ProjectedPoint3D(ProjectedPoint3D),
+    ViewRay3D(ViewRay3D),
+    Bounds2D(Bounds2D),
     RenderStats3D(RenderStats3D),
     Instance3D(Instance3D),
     InstanceTable3D(InstanceTable3D),
@@ -2023,6 +2026,8 @@ value_from!(VecModel<PhysicsContact3D>, PhysicsContact3DList);
 value_from!(PhysicsHit3D, PhysicsHit3D);
 value_from!(VecModel<PhysicsHit3D>, PhysicsHit3DList);
 value_from!(ProjectedPoint3D, ProjectedPoint3D);
+value_from!(ViewRay3D, ViewRay3D);
+value_from!(Bounds2D, Bounds2D);
 value_from!(RenderStats3D, RenderStats3D);
 value_from!(Instance3D, Instance3D);
 value_from!(InstanceTable3D, InstanceTable3D);
@@ -3078,6 +3083,9 @@ impl Node {
                 | "camera-pitch"
                 | "camera-distance"
                 | "camera-fit"
+                | "__xr-preview-camera-fit"
+                | "__xr-preview-camera-orbit"
+                | "__xr-preview-camera-pan"
                 | "section-normal"
                 | "section-point"
                 | "section-planes"

@@ -9,6 +9,7 @@ use crate::{
 enum Billboard {
     None,
     ScreenAligned,
+    ScreenPixels,
     Upright,
 }
 
@@ -24,8 +25,21 @@ pub struct SpatialPanelPlane {
 
 impl SpatialPanelPlane {
     pub fn for_node(model: &SceneModel, node: &Node, name: &str) -> Option<Self> {
-        let axes =
-            model.spatial_plane(name, node.number("units-per-pixel").unwrap_or(0.01) as f32)?;
+        let billboard = match node.text("billboard-mode") {
+            Some("screen-aligned") => Billboard::ScreenAligned,
+            Some("screen-pixels") => Billboard::ScreenPixels,
+            Some("upright") => Billboard::Upright,
+            _ => Billboard::None,
+        };
+        let units_per_pixel = node.number("units-per-pixel").unwrap_or(0.01) as f32;
+        let fallback_scale = if billboard == Billboard::ScreenPixels
+            && (!units_per_pixel.is_finite() || units_per_pixel <= 0.0)
+        {
+            0.01
+        } else {
+            units_per_pixel
+        };
+        let axes = model.spatial_plane(name, fallback_scale)?;
         let anchor = match node.properties.get("panel-origin") {
             Some(Value::Point2D(point)) => [point.x.0 as f32, point.y.0 as f32],
             _ => [0.0; 2],
@@ -34,11 +48,6 @@ impl SpatialPanelPlane {
             anchor
         } else {
             [0.0; 2]
-        };
-        let billboard = match node.text("billboard-mode") {
-            Some("screen-aligned") => Billboard::ScreenAligned,
-            Some("upright") => Billboard::Upright,
-            _ => Billboard::None,
         };
         Some(Self {
             axes,
@@ -61,8 +70,14 @@ impl SpatialPanelPlane {
         let [right, down] = match self.billboard {
             Billboard::None => [right, down],
             mode => {
-                let [x, y] = camera.panel_billboard_axes(anchor, mode == Billboard::Upright);
-                [x * right.norm(), -y * down.norm()]
+                if mode == Billboard::ScreenPixels
+                    && let Some(axes) = camera.panel_pixel_axes(anchor)
+                {
+                    axes
+                } else {
+                    let [x, y] = camera.panel_billboard_axes(anchor, mode == Billboard::Upright);
+                    [x * right.norm(), -y * down.norm()]
+                }
             }
         };
         let corner = anchor - right * self.anchor[0] - down * self.anchor[1];
@@ -105,7 +120,11 @@ mod tests {
 
     #[test]
     fn reflection_faces_share_a_single_plane_even_above_the_anchor() -> Result<(), &'static str> {
-        for billboard in [Billboard::ScreenAligned, Billboard::Upright] {
+        for billboard in [
+            Billboard::ScreenAligned,
+            Billboard::ScreenPixels,
+            Billboard::Upright,
+        ] {
             let panel = SpatialPanelPlane {
                 axes: [[0.0; 3], [0.03, 0.0, 0.0], [0.0, -0.03, 0.0]],
                 anchor: [20.0, 10.0],

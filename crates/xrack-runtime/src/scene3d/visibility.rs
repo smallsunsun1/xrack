@@ -150,19 +150,102 @@ impl Frustum {
         ))
     }
 
+    /// Visit the vertices of the convex intersection with a finite world box.
+    pub(crate) fn clipped_box(&self, bounds: crate::Bounds3D, mut visit: impl FnMut(Vector3<f64>)) {
+        if !bounds.valid() {
+            return;
+        }
+        let point = |p: crate::Point3D| Vector3::new(p.x, p.y, p.z);
+        let (min, max) = (point(bounds.min()), point(bounds.max()));
+        let center = point(bounds.center());
+        let (lower, upper) = (center - min, max - center);
+        let half = lower.sup(&upper);
+        let mut planes = [(Vector3::zeros(), 0.0); MAX_PLANES + 6];
+        for axis in 0..3 {
+            let mut normal = Vector3::zeros();
+            normal[axis] = 1.0;
+            planes[axis * 2] = (normal, lower[axis]);
+            planes[axis * 2 + 1] = (-normal, upper[axis]);
+        }
+
+        let mut count = 6;
+        for plane in &self.planes[..self.count] {
+            let [x, y, z, w] = plane.coefficients;
+            let normal = Vector3::new(x, y, z);
+            let magnitude = normal.norm();
+            let offset = normal.dot(&center) + w;
+            let reach = normal.abs().dot(&half);
+            if offset < -reach {
+                return;
+            }
+            if offset < reach && magnitude > 0.0 {
+                planes[count] = (normal / magnitude, offset / magnitude);
+                count += 1;
+            }
+        }
+        if count == 6 {
+            for index in 0..8 {
+                visit(Vector3::from(std::array::from_fn(|axis| {
+                    if index & (1 << axis) == 0 {
+                        min[axis]
+                    } else {
+                        max[axis]
+                    }
+                })));
+            }
+            return;
+        }
+        let planes = &planes[..count];
+        let tolerance = 256.0 * f64::EPSILON * half.amax().max(1.0);
+        // The clipped volume can include frustum corners and face intersections
+        // that do not touch any of the original twelve box edges.
+        for (i, &(a, x)) in planes.iter().enumerate() {
+            for (j, &(b, y)) in planes.iter().enumerate().skip(i + 1) {
+                let ab = a.cross(&b);
+                for &(c, z) in &planes[j + 1..] {
+                    let determinant = ab.dot(&c);
+                    if determinant.abs() <= 32.0 * f64::EPSILON {
+                        continue;
+                    }
+                    let p = -(b.cross(&c) * x + c.cross(&a) * y + ab * z) / determinant;
+                    if p.iter().all(|coordinate| coordinate.is_finite())
+                        && planes
+                            .iter()
+                            .all(|(normal, offset)| normal.dot(&p) + offset >= -tolerance)
+                    {
+                        visit(center + p);
+                    }
+                }
+            }
+        }
+    }
+
     pub(crate) fn triangle_intersects(&self, points: [[f32; 3]; 3], planes: u16) -> bool {
-        // A convex triangle gains at most one vertex per clipping plane.
-        let mut polygon = [[0.0; 3]; 3 + MAX_PLANES];
-        let mut clipped = [[0.0; 3]; 3 + MAX_PLANES];
-        polygon[..3].copy_from_slice(&points.map(|p| p.map(f64::from)));
-        let mut count = 3;
+        self.clip_polygon(points, planes, |_| {})
+    }
+
+    pub(crate) fn clipped_quad(&self, points: [[f32; 3]; 4], visit: impl FnMut(Vector3<f64>)) {
+        self.clip_polygon(points, ALL_PLANES, visit);
+    }
+
+    fn clip_polygon<const N: usize>(
+        &self,
+        points: [[f32; 3]; N],
+        planes: u16,
+        mut visit: impl FnMut(Vector3<f64>),
+    ) -> bool {
+        // A convex triangle or quad gains at most one vertex per clipping plane.
+        let mut polygon = [[0.0; 3]; 4 + MAX_PLANES];
+        let mut clipped = [[0.0; 3]; 4 + MAX_PLANES];
+        polygon[..N].copy_from_slice(&points.map(|p| p.map(f64::from)));
+        let mut count = N;
         for (index, plane) in self.planes[..self.count].iter().enumerate() {
             if planes & (1 << index) == 0 {
                 continue;
             }
             let [a, b, c, d] = plane.coefficients;
             let distance = |[x, y, z]: [f64; 3]| a * x + b * y + c * z + d;
-            let mut values = [0.0; 3 + MAX_PLANES];
+            let mut values = [0.0; 4 + MAX_PLANES];
             for (value, &point) in values[..count].iter_mut().zip(&polygon[..count]) {
                 *value = distance(point);
             }
@@ -201,6 +284,9 @@ impl Frustum {
             }
             count = len;
             std::mem::swap(&mut polygon, &mut clipped);
+        }
+        for &point in &polygon[..count] {
+            visit(Vector3::from(point));
         }
         true
     }

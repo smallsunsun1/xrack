@@ -1979,6 +1979,8 @@ fn ty(t: &Type) -> TokenStream {
         Type::PhysicsHit3DList => {
             quote!(::xrack_runtime::VecModel<::xrack_runtime::PhysicsHit3D>)
         }
+        Type::Bounds2D => quote!(::xrack_runtime::Bounds2D),
+        Type::ViewRay3D => quote!(::xrack_runtime::ViewRay3D),
         Type::ProjectedPoint3D => quote!(::xrack_runtime::ProjectedPoint3D),
         Type::RenderStats3D => quote!(::xrack_runtime::RenderStats3D),
         Type::Instance3D => quote!(::xrack_runtime::Instance3D),
@@ -4670,6 +4672,8 @@ impl<'a> Generator<'a> {
             | "xr.bounds3d_field"
             | "xr.mesh_asset3d_field"
             | "xr.mesh_node3d_field"
+            | "xr.bounds2d_field"
+            | "xr.viewray3d_field"
             | "xr.projected_point3d_field"
             | "xr.render_stats3d_field"
             | "xr.instance3d_field"
@@ -4715,6 +4719,7 @@ impl<'a> Generator<'a> {
                         | "xr.rotation_track3d_field"
                         | "xr.texture_data2d_field"
                         | "xr.texture_data3d_field"
+                        | "xr.bounds2d_field"
                         | "xr.bounds3d_field"
                         | "xr.mesh_asset3d_field"
                 ) {
@@ -5610,6 +5615,15 @@ impl<'a> Generator<'a> {
                         let scene = query_model(model, false)?;
                         let layers = optional_layers(layers);
                         quote!((#scene).bounds(#layers))
+                    }
+                    (VectorDot3D, [left, right]) => quote!((#left).dot(#right)),
+                    (VectorCross3D, [left, right]) => quote!((#left).cross(#right)),
+                    (VectorNormalized3D, [vector]) => quote!((#vector).normalized()),
+                    (PlaneHit3D, [ray, point, normal]) => quote!((#ray).plane_hit(#point, #normal)),
+                    (SubtreeBounds3D, [model, target, layers @ ..]) => {
+                        let scene = query_model(model, false)?;
+                        let layers = optional_layers(layers);
+                        quote!((#scene).subtree_bounds(&(#target), #layers))
                     }
                     (Combine3D, [shared, local]) => quote!(
                         __XR_SCENE_PROJECTIONS.with(|cache| cache.combine_scenes(&(#shared), &(#local)))

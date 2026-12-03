@@ -135,6 +135,8 @@ fn value_variant(ty: &Type) -> Result<Ident, String> {
         Type::PhysicsHit3D => "PhysicsHit3D",
         Type::PhysicsContact3DList => "PhysicsContact3DList",
         Type::PhysicsHit3DList => "PhysicsHit3DList",
+        Type::Bounds2D => "Bounds2D",
+        Type::ViewRay3D => "ViewRay3D",
         Type::ProjectedPoint3D => "ProjectedPoint3D",
         Type::RenderStats3D => "RenderStats3D",
         Type::Instance3D => "Instance3D",

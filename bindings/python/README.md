@@ -67,6 +67,8 @@ For an orthographic minimap, copy `xrack/ui/minimap3d.xr` and import `SceneMinim
 
 To play glTF animation clips, copy `xrack/ui/animation3d.xr` and import `AnimationPlayer3D`. [3D animation API](../../docs/controls.md#animationplayer3d)
 
+To drag objects along a world-space plane, copy `xrack/ui/drag3d.xr` and import `PlaneDrag3D`. [3D drag API](../../docs/controls.md#planedrag3d)
+
 ### Typed bindings and live reload
 
 From an installed package, run `python -m xrack.stubgen ui/async.xr -o async_ui.pyi`. This writes `async_ui.py` and `async_ui.pyi` together. Import `AsyncDemo` from `async_ui` to use typed properties such as `ui.query` and typed callback registration such as `ui.on_search(handler)`. Re-run the generator after changing the component's public API.

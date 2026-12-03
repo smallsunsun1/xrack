@@ -489,6 +489,38 @@ pub const SCENE_VIEW_METHODS: &[SceneViewMethod] = &[
         "Projects a world point into this view's local logical pixels.",
     ),
     scene_view_method(
+        "project-bounds",
+        &["bounds: bounds3d"],
+        &[Type::Bounds3D],
+        "bounds2d",
+        Type::Bounds2D,
+        "Returns the logical-pixel rectangle of a world box clipped by the camera, viewport scissor and section planes.",
+    ),
+    scene_view_method(
+        "screen-ray",
+        &["point: point2d"],
+        &[Type::Point2D],
+        "viewray3d",
+        Type::ViewRay3D,
+        "Returns a world ray at a logical viewport pixel using the primary camera and its scissor.",
+    ),
+    scene_view_method(
+        "input-ray",
+        &["point: point2d"],
+        &[Type::Point2D],
+        "viewray3d",
+        Type::ViewRay3D,
+        "Returns a world ray using the camera and raster rectangle selected by input-capture.",
+    ),
+    scene_view_method(
+        "point-visible",
+        &["world: point3d", "bias: float"],
+        &[Type::Point3D, Type::Float],
+        "bool",
+        Type::Bool,
+        "Tests whether a world point is in view and unobstructed by opaque scene geometry. Bias is a nonnegative distance along the ray in world units.",
+    ),
+    scene_view_method(
         "unproject",
         &["point: point2d", "depth: float", "fallback: point3d"],
         &[Type::Point2D, Type::Float, Type::Point3D],
@@ -1478,6 +1510,8 @@ operations!(GeometryFunction {
     Repeat3D => "repeat-3d",
     RepeatRows3D => "repeat-rows-3d",
     Bounds3D => "bounds-3d",
+    PlaneHit3D => "plane-hit-3d",
+    SubtreeBounds3D => "subtree-bounds-3d",
     GeometryStatus3D => "geometry-status-3d",
     GeometryError3D => "geometry-error-3d",
     MeshNode3D => "mesh-node-3d",
@@ -1502,6 +1536,9 @@ operations!(GeometryFunction {
     PickInRectCamera3D => "pick-in-rect-camera-3d",
     Point3D => "point-3d",
     Vector3D => "vector-3d",
+    VectorDot3D => "vector-dot-3d",
+    VectorCross3D => "vector-cross-3d",
+    VectorNormalized3D => "vector-normalized-3d",
     QuaternionIdentity => "quaternion-identity",
     QuaternionNew => "quaternion-new",
     QuaternionAxisAngle => "quaternion-axis-angle",
@@ -1582,7 +1619,7 @@ impl GeometryFunction {
             | Self::Attach3D
             | Self::Repeat3D
             | Self::RepeatRows3D => Type::SceneModel3D,
-            Self::Bounds3D => Type::Bounds3D,
+            Self::Bounds3D | Self::SubtreeBounds3D => Type::Bounds3D,
             Self::GeometryStatus3D | Self::GeometryError3D | Self::NodeReference3D => Type::String,
             Self::ResolveNode3D | Self::CanvasFrameHandle | Self::CanvasFrameTimestamp => Type::Int,
             Self::MeshNode3D | Self::SceneNode3D => Type::MeshNode3D,
@@ -1590,7 +1627,7 @@ impl GeometryFunction {
             Self::MeshMaterialSlots3D
             | Self::MeshMaterialVariants3D
             | Self::MeshAnimationClips3D => Type::StringList,
-            Self::MeshAnimationDuration3D | Self::PathLength3D => Type::Float,
+            Self::MeshAnimationDuration3D | Self::PathLength3D | Self::VectorDot3D => Type::Float,
             Self::PrepareInstanceTable3D
             | Self::RandomInstanceTable3D
             | Self::SliceInstanceTable3D => Type::InstanceTable3D,
@@ -1620,7 +1657,11 @@ impl GeometryFunction {
             | Self::CapsuleWalk3D => Type::Point3D,
             Self::Project3D | Self::ProjectCamera3D => Type::ProjectedPoint3D,
             Self::CapsuleWalkResult3D | Self::CapsuleWalkWithContacts3D => Type::WalkResult3D,
-            Self::Vector3D | Self::MapDirection3D | Self::PathTangent3D => Type::Vector3D,
+            Self::Vector3D
+            | Self::MapDirection3D
+            | Self::PathTangent3D
+            | Self::VectorCross3D
+            | Self::VectorNormalized3D => Type::Vector3D,
             Self::QuaternionRotate => Type::Vector3D,
             Self::QuaternionIdentity
             | Self::QuaternionNew
@@ -1633,7 +1674,8 @@ impl GeometryFunction {
             | Self::QuaternionSlerp
             | Self::QuaternionSample => Type::Quaternion3D,
             Self::QuaternionTrack | Self::QuaternionTrackKeys => Type::RotationTrack3D,
-            Self::Hit3D
+            Self::PlaneHit3D
+            | Self::Hit3D
             | Self::HitCamera3D
             | Self::RayHit3D
             | Self::HitRow3D
@@ -1677,6 +1719,7 @@ impl GeometryFunction {
             Self::Prepare3D
                 | Self::Fragment3D
                 | Self::Bounds3D
+                | Self::SubtreeBounds3D
                 | Self::GeometryStatus3D
                 | Self::GeometryError3D
                 | Self::SceneNode3D
@@ -4475,6 +4518,10 @@ pub const ITEM_2D_BILLBOARD_MODES: &[(&str, &str)] = &[
         "Face the drawing or picking camera and follow its roll",
     ),
     (
+        "screen-pixels",
+        "Face the camera with a fixed size in logical viewport pixels",
+    ),
+    (
         "upright",
         "Face the camera around world Y and remain vertical",
     ),
@@ -4603,6 +4650,8 @@ const fn geometry(
         GeometryFunction::Repeat3D => ("Scene3D", "repeat", "scenemodel3d"),
         GeometryFunction::RepeatRows3D => ("Scene3D", "repeat-rows", "scenemodel3d"),
         GeometryFunction::Bounds3D => ("Scene3D", "bounds", "bounds3d"),
+        GeometryFunction::PlaneHit3D => ("Scene3D", "plane-hit", "hit3d"),
+        GeometryFunction::SubtreeBounds3D => ("Scene3D", "subtree-bounds", "bounds3d"),
         GeometryFunction::GeometryStatus3D => ("Scene3D", "geometry-status", "string"),
         GeometryFunction::GeometryError3D => ("Scene3D", "geometry-error", "string"),
         GeometryFunction::MeshNode3D => ("Scene3D", "mesh-node", "meshnode3d"),
@@ -4634,6 +4683,9 @@ const fn geometry(
         GeometryFunction::Point => ("Point2D", "new", "point2d"),
         GeometryFunction::Point3D => ("Point3D", "new", "point3d"),
         GeometryFunction::Vector3D => ("Vector3D", "new", "vector3d"),
+        GeometryFunction::VectorDot3D => ("Vector3D", "dot", "float"),
+        GeometryFunction::VectorCross3D => ("Vector3D", "cross", "vector3d"),
+        GeometryFunction::VectorNormalized3D => ("Vector3D", "normalized", "vector3d"),
         GeometryFunction::QuaternionIdentity => ("Quaternion3D", "identity", "quaternion3d"),
         GeometryFunction::QuaternionNew => ("Quaternion3D", "new", "quaternion3d"),
         GeometryFunction::QuaternionAxisAngle => {
@@ -5913,6 +5965,27 @@ pub const FUNCTIONS: &[Function] = &[
         "Creates a displacement or direction in 3D scene coordinates.",
     ),
     geometry(
+        GeometryFunction::VectorDot3D,
+        &[
+            Parameter::with_type("left: vector3d", &Type::Vector3D),
+            Parameter::with_type("right: vector3d", &Type::Vector3D),
+        ],
+        "Returns the dot product of two world vectors.",
+    ),
+    geometry(
+        GeometryFunction::VectorCross3D,
+        &[
+            Parameter::with_type("left: vector3d", &Type::Vector3D),
+            Parameter::with_type("right: vector3d", &Type::Vector3D),
+        ],
+        "Returns the right-handed cross product of two world vectors.",
+    ),
+    geometry(
+        GeometryFunction::VectorNormalized3D,
+        &[Parameter::with_type("vector: vector3d", &Type::Vector3D)],
+        "Returns a unit vector in the given direction. Zero or non-finite input returns the zero vector.",
+    ),
+    geometry(
         GeometryFunction::QuaternionIdentity,
         &[],
         "Returns the identity 3D rotation.",
@@ -6058,6 +6131,24 @@ pub const FUNCTIONS: &[Function] = &[
         GeometryFunction::Bounds3D,
         &[NAMED_VIEW[0], LAYER_MASK],
         "Returns world-space bounds for the current prepared scene pose, before camera-dependent culling or LOD. The default layer mask is 1. Empty results have valid false.",
+    ),
+    geometry(
+        GeometryFunction::PlaneHit3D,
+        &[
+            Parameter::with_type("ray: viewray3d", &Type::ViewRay3D),
+            Parameter::with_type("plane-point: point3d", &Type::Point3D),
+            Parameter::with_type("normal: vector3d", &Type::Vector3D),
+        ],
+        "Intersects a view ray with a world plane within its near and far distances. Parallel rays and intersections outside the segment return an invalid hit.",
+    ),
+    geometry(
+        GeometryFunction::SubtreeBounds3D,
+        &[
+            NAMED_VIEW[0],
+            Parameter::with_type("target: string", &Type::String),
+            LAYER_MASK,
+        ],
+        "Returns the posed world bounds of a scene node and its descendants, including attached branches. The target is a node ID or stable reference, and the default layer mask is 1.",
     ),
     geometry(
         GeometryFunction::GeometryStatus3D,

@@ -1,7 +1,10 @@
 mod gpu_readback;
 
 use std::rc::Rc;
-use window_damage_ui::{CanvasDamageDemo, DamageDemo, FixedCaptionDemo, MixedDamageDemo};
+use window_damage_ui::{
+    CanvasDamageDemo, CanvasFractionalDamageDemo, CanvasInheritedDamageDemo, DamageDemo,
+    FixedCaptionDemo, MixedDamageDemo,
+};
 use xrack_layout::{FrameCache, Interaction, Point, Size, StackTransitions, TextAreaMotion};
 use xrack_renderer_wgpu::{RenderDevice, Renderer, WindowDamage};
 use xrack_runtime::ItemKind;
@@ -1784,6 +1787,59 @@ fn prepared_geometry_reuse_keeps_disjoint_damage_out_of_idle_viewports() -> Test
             assert_eq!(harness.sample.window_image_transfers, 1);
         }
     }
+    Ok(())
+}
+
+#[test]
+fn fractional_canvas_replays_its_blends_together_during_window_damage() -> TestResult {
+    let mut aot = CanvasFractionalDamageDemo::new();
+    let gpu = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut harness = Harness {
+        incremental: Renderer::with_device(gpu.clone())?,
+        reference: Renderer::with_device(gpu)?,
+        scale: 1.0,
+        width: 320,
+        height: 200,
+        format: wgpu::TextureFormat::Bgra8Unorm,
+        sample: Default::default(),
+    };
+    harness.incremental.set_window_damage_forced(true);
+    let input = Interaction::default();
+    let point = (320 * 13 + 14) * 4;
+    let (_, before) = harness.compare(&aot.render(), &input, true)?;
+    aot.set_ink(xrack_runtime::Color(0x00ff0080));
+    let (work, after) = harness.compare(&aot.render(), &input, true)?;
+    assert_small(work, [320, 200]);
+    assert_eq!(&before[point..point + 4], &[239, 159, 175, 255]);
+    assert_eq!(&after[point..point + 4], &[239, 175, 159, 255]);
+    Ok(())
+}
+
+#[test]
+fn canvas_replays_inherited_corner_during_window_damage() -> TestResult {
+    let mut aot = CanvasInheritedDamageDemo::new();
+    let gpu = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut harness = Harness {
+        incremental: Renderer::with_device(gpu.clone())?,
+        reference: Renderer::with_device(gpu)?,
+        scale: 1.0,
+        width: 320,
+        height: 200,
+        format: wgpu::TextureFormat::Bgra8Unorm,
+        sample: Default::default(),
+    };
+    harness.incremental.set_window_damage_forced(true);
+    let input = Interaction::default();
+    harness.compare(&aot.render(), &input, true)?;
+    aot.set_ink(xrack_runtime::Color(0x00ff0080));
+    let (work, _) = harness.compare(&aot.render(), &input, true)?;
+    assert_small(work, [320, 200]);
     Ok(())
 }
 

@@ -2,10 +2,10 @@
 use std::{cell::RefCell, collections::VecDeque, sync::Arc};
 
 use crate::scene3d::visibility::Frustum;
-use nalgebra::{Matrix4, UnitQuaternion, Vector3, Vector4};
+use nalgebra::{Matrix3, Matrix4, Unit, UnitQuaternion, Vector3, Vector4};
 
 use crate::{
-    Length, Node, Point2D, RecordValue, Value, VecModel, Vector3D,
+    Bounds2D, Length, Node, Point2D, RecordValue, Value, VecModel, Vector3D,
     scene3d::bounds::Bounds3D,
     scene3d::effect::{CaptureModels, CaptureRenderables, SceneScissor, viewport_models},
     scene3d::hierarchy::{SceneGeometry, SceneModel, SelectedCamera},
@@ -20,6 +20,50 @@ use crate::{
 const NEAR: f32 = 0.1;
 const FAR: f32 = 100.0;
 const ORBIT_FOCAL: f32 = 2.414_213_7; // 45 degree vertical field of view
+
+/// A camera target injected into a prepared preview frame.
+#[doc(hidden)]
+pub const PREVIEW_CAMERA_FIT: &str = "__xr-preview-camera-fit";
+#[doc(hidden)]
+pub const PREVIEW_CAMERA_ORBIT: &str = "__xr-preview-camera-orbit";
+#[doc(hidden)]
+pub const PREVIEW_CAMERA_PAN: &str = "__xr-preview-camera-pan";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[doc(hidden)]
+pub struct PreviewCameraNavigation {
+    pub orbit: Vector3D,
+    pub pan: Point2D,
+}
+
+impl PreviewCameraNavigation {
+    /// Apply deltas measured in logical pixels, or wheel units for zoom.
+    pub fn nudge(&mut self, orbit: [f64; 2], pan: [f64; 2], zoom: f64) -> bool {
+        if orbit
+            .into_iter()
+            .chain(pan)
+            .chain([zoom])
+            .any(|v| !v.is_finite())
+        {
+            return false;
+        }
+        let bounded = |v: f64| v.clamp(-32000.0, 32000.0);
+        let next = Self {
+            orbit: Vector3D::new(
+                (self.orbit.x + bounded(orbit[0]) * 0.006).rem_euclid(std::f64::consts::TAU),
+                (self.orbit.y + bounded(orbit[1]) * 0.006).clamp(-1.48, 1.48),
+                (self.orbit.z + bounded(zoom) * 0.003).clamp(-3.5, 3.5),
+            ),
+            pan: Point2D::new(
+                Length(bounded(self.pan.x.0 + bounded(pan[0]))),
+                Length(bounded(self.pan.y.0 + bounded(pan[1]))),
+            ),
+        };
+        let changed = next != *self;
+        *self = next;
+        changed
+    }
+}
 
 #[doc(hidden)]
 pub const CAMERA_MATRIX_FIELDS: [[&str; 4]; 4] = [
@@ -55,6 +99,71 @@ pub struct ProjectedPoint3D {
     pub depth: f64,
     pub valid: bool,
     pub inside: bool,
+}
+
+/// A world-space view ray and the distances retained by its lens.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ViewRay3D {
+    pub origin: Point3D,
+    pub direction: Vector3D,
+    pub near_distance: f64,
+    pub far_distance: f64,
+    pub valid: bool,
+}
+
+impl ViewRay3D {
+    /// Intersect the retained segment with a world plane.
+    pub fn plane_hit(self, plane_point: Point3D, plane_normal: Vector3D) -> Hit3D {
+        let vector = |point: Point3D| Vector3::new(point.x, point.y, point.z);
+        let origin = vector(self.origin);
+        let point = vector(plane_point);
+        let ray_direction = self.direction.normalized();
+        let plane_normal = plane_normal.normalized();
+        let direction = Vector3::new(ray_direction.x, ray_direction.y, ray_direction.z);
+        let normal = Vector3::new(plane_normal.x, plane_normal.y, plane_normal.z);
+        if !self.valid
+            || !origin
+                .iter()
+                .chain(point.iter())
+                .chain(normal.iter())
+                .all(|v| v.is_finite())
+            || !self.near_distance.is_finite()
+            || self.near_distance < 0.0
+            || self.far_distance <= self.near_distance
+            || self.far_distance.is_nan()
+        {
+            return Hit3D::default();
+        }
+        let denominator = direction.dot(&normal);
+        if !denominator.is_finite() || denominator.abs() < 1e-8 {
+            return Hit3D::default();
+        }
+        let distance = (point - origin).dot(&normal) / denominator;
+        let position = origin + direction * distance;
+        if !(self.near_distance..=self.far_distance).contains(&distance)
+            || !position.iter().all(|coordinate| coordinate.is_finite())
+        {
+            return Hit3D::default();
+        }
+        let normal = Vector3D::new(normal.x, normal.y, normal.z);
+        Hit3D::from_data(super::Hit3DData {
+            valid: true,
+            entering: denominator < 0.0,
+            object_id: String::new(),
+            row_index: -1,
+            mesh_node_index: -1,
+            instance_index: -1,
+            section_plane_index: -1,
+            distance,
+            position: Point3D::new(position.x, position.y, position.z),
+            normal,
+            local_position: Point3D::default(),
+            local_normal: Vector3D::default(),
+            item: None,
+            u: 0.0,
+            v: 0.0,
+        })
+    }
 }
 
 /// Projection settings authored on a scene camera node.
@@ -691,7 +800,63 @@ impl SceneCamera {
 
     #[doc(hidden)]
     pub fn for_view(node: &Node, viewport: [f64; 2]) -> Option<Self> {
+        Self::authored_for_view(node, viewport).map(|camera| camera.with_preview_fit(node))
+    }
+
+    pub(super) fn authored_for_view(node: &Node, viewport: [f64; 2]) -> Option<Self> {
         Self::resolve_view(node, viewport).map(|(camera, _)| camera)
+    }
+
+    pub(super) fn with_preview_fit(self, node: &Node) -> Self {
+        match node.properties.get(PREVIEW_CAMERA_FIT) {
+            Some(Value::Bounds3D(bounds)) => {
+                let Some(fitted) = self.fit_named_lens(*bounds, 1.18) else {
+                    return self;
+                };
+                let orbit = match node.properties.get(PREVIEW_CAMERA_ORBIT) {
+                    Some(Value::Vector3D(orbit)) => *orbit,
+                    _ => Vector3D::default(),
+                };
+                let pan = match node.properties.get(PREVIEW_CAMERA_PAN) {
+                    Some(Value::Point2D(pan)) => *pan,
+                    _ => Point2D::default(),
+                };
+                fitted
+                    .navigate_preview(bounds.center(), PreviewCameraNavigation { orbit, pan })
+                    .unwrap_or(fitted)
+            }
+            _ => self,
+        }
+    }
+
+    fn navigate_preview(
+        mut self,
+        center: Point3D,
+        navigation: PreviewCameraNavigation,
+    ) -> Option<Self> {
+        if navigation == PreviewCameraNavigation::default() {
+            return Some(self);
+        }
+        let orbit = navigation.orbit;
+        let scale = orbit.z.exp();
+        let pivot = Vector3::new(center.x, center.y, center.z);
+        let yaw = UnitQuaternion::from_axis_angle(&Vector3::y_axis(), orbit.x);
+        let pitch =
+            UnitQuaternion::from_axis_angle(&Unit::new_normalize(self.right.cast()), orbit.y);
+        let rotation = yaw * pitch;
+        let eye = pivot + rotation * (self.eye.cast() - pivot) * scale;
+        self.right = (rotation * self.right.cast()).cast();
+        self.up = (rotation * self.up.cast()).cast();
+        self.forward = (rotation * self.forward.cast()).cast();
+        self = self.place_scaled_lens(eye, scale)?;
+        if navigation.pan != Point2D::default() {
+            let [right, down] = self.panel_pixel_axes(Vector3::from(center.narrow()?))?;
+            self.eye -= right * navigation.pan.x.0 as f32 + down * navigation.pan.y.0 as f32;
+        }
+        self.eye
+            .iter()
+            .all(|value| value.is_finite())
+            .then_some(self)
     }
 
     fn resolve_view(node: &Node, viewport: [f64; 2]) -> Option<(Self, Option<SelectedCamera<'_>>)> {
@@ -707,10 +872,14 @@ impl SceneCamera {
             } else {
                 model.named_camera(camera_id)
             }?;
-            (
-                Self::from_node(&selected.entry.pose, viewport)?,
-                Some(selected),
-            )
+            let camera = Self::from_node(&selected.entry.pose, viewport)?;
+            let camera = match node.properties.get("camera-fit") {
+                Some(Value::Bounds3D(bounds)) if bounds.valid() => camera
+                    .fit_named_lens(*bounds, node.number("camera-fit-margin").unwrap_or(1.12))
+                    .unwrap_or(camera),
+                _ => camera,
+            };
+            (camera, Some(selected))
         } else {
             (Self::orbit_view(node, viewport)?, None)
         };
@@ -755,6 +924,117 @@ impl SceneCamera {
         fitted
             .and_then(|bounds| Self::fitted(bounds, yaw, pitch, margin, viewport))
             .or_else(|| Self::new(yaw, pitch, distance, viewport))
+    }
+
+    /// Frame a box with the active lens using a similarity of its view volume.
+    fn fit_named_lens(self, bounds: crate::Bounds3D, margin: f64) -> Option<Self> {
+        if !bounds.valid() || !margin.is_finite() {
+            return None;
+        }
+        let basis = Matrix3::from_columns(&[self.right, self.up, self.forward]).cast::<f64>();
+        let local = Self {
+            eye: Vector3::zeros(),
+            right: Vector3::x(),
+            up: Vector3::y(),
+            forward: Vector3::z(),
+            ..self
+        };
+        let [x, y, z, w] = local
+            .clip_rows()
+            .map(|row| Vector4::from(row.map(f64::from)));
+        let inverse =
+            Matrix4::from_rows(&[x.transpose(), y.transpose(), z.transpose(), w.transpose()])
+                .try_inverse()?;
+        // Interior points give a finite center ray even when the far clip is infinite.
+        let sample = |depth| {
+            let p = inverse * Vector4::new(0.0, 0.0, depth, 1.0);
+            (p.w > 0.0).then(|| p.xyz() / p.w)
+        };
+        let (front, back) = (sample(0.05)?, sample(0.95)?);
+        let middle =
+            if !self.is_orthographic() && front.z > 0.0 && back.z > 0.0 && front.z != back.z {
+                let depth = front.z.sqrt() * back.z.sqrt();
+                let t = ((depth - front.z) / (back.z - front.z)).clamp(0.0, 1.0);
+                front.lerp(&back, t)
+            } else {
+                (front + back) * 0.5
+            };
+        let center = bounds.center();
+        let center = Vector3::new(center.x, center.y, center.z);
+        let size = bounds.size();
+        let half = Vector3::new(size.x, size.y, size.z) * (0.5 * margin.clamp(1.0, 10.0));
+        let padding = center.amax().max(half.amax()).max(1e-6) * f64::from(16.0 * f32::EPSILON);
+        let half = half.add_scalar(padding);
+        // Each half-space contributes a minimum scale for all eight box corners.
+        // The support distance is measured around the center ray sample.
+        let mut scale = 0.0_f64;
+        for plane in [w + x, w - x, w + y, w - y, z, w - z] {
+            let distance = plane.xyz().dot(&middle) + plane.w;
+            if !distance.is_finite() || distance <= 0.0 {
+                return None;
+            }
+            let extent = (basis * plane.xyz()).abs().dot(&half);
+            scale = scale.max(extent / distance);
+        }
+        self.place_scaled_lens(center - basis * middle * scale, scale)
+    }
+
+    fn place_scaled_lens(mut self, eye: Vector3<f64>, scale: f64) -> Option<Self> {
+        if !scale.is_finite() || scale <= 0.0 {
+            return None;
+        }
+        let eye = eye.cast::<f32>();
+        let scale_depth = |depth| (f64::from(depth) * scale) as f32;
+        let [min, max] = self.depth_range.map(scale_depth);
+        let near = scale_depth(self.settings.near);
+        let far = scale_depth(self.settings.far);
+        if !eye.iter().copied().all(f32::is_finite)
+            || !min.is_finite()
+            || !(0.0 < min && min < max)
+            || (self.depth_range[1].is_finite() && !max.is_finite())
+            || !(0.0 < near && near < far)
+            || (self.settings.far.is_finite() && !far.is_finite())
+        {
+            return None;
+        }
+        self.eye = eye;
+        self.depth_range = [min, max];
+        self.settings.near = near;
+        self.settings.far = far;
+        let rescale = |value| (f64::from(value) / scale) as f32;
+        if let Projection::Custom {
+            rows,
+            reverse_row,
+            viewer,
+            ..
+        } = &mut self.settings.projection
+        {
+            for row in rows.iter_mut().chain(std::iter::once(reverse_row)) {
+                for coefficient in &mut row[..3] {
+                    *coefficient = rescale(*coefficient);
+                }
+                if !row.iter().all(|value| value.is_finite()) {
+                    return None;
+                }
+            }
+            if viewer[3] != 0.0 {
+                for coordinate in &mut viewer[..3] {
+                    *coordinate = (f64::from(*coordinate) * scale) as f32;
+                }
+                if !viewer.iter().all(|value| value.is_finite()) {
+                    return None;
+                }
+            }
+            self.lens[0] = rescale(self.lens[0]);
+            self.lens[1] = rescale(self.lens[1]);
+        } else if self.is_orthographic() {
+            self.lens[0] = rescale(self.lens[0]);
+            self.lens[1] = rescale(self.lens[1]);
+        }
+        if !self.lens[..2].iter().all(|v| v.is_finite() && *v > 0.0) {
+            return None;
+        }
+        Some(self)
     }
 
     fn with_orthographic_frame(
@@ -1430,6 +1710,54 @@ impl SceneCamera {
         [right, up]
     }
 
+    /// World deltas for one logical pixel right and down at a panel anchor.
+    pub(super) fn panel_pixel_axes(&self, anchor: Vector3<f32>) -> Option<[Vector3<f32>; 2]> {
+        if !self.reflected_view && self.right.cross(&self.up).dot(&self.forward) > 0.0 {
+            // The six faces of an environment probe use a common world plane.
+            return None;
+        }
+        let [_, _, width, height] = self.content;
+        let [right, down] = if self.has_custom_projection() {
+            let [x, y, _, w] = self.clip_rows();
+            let clip_w = f64::from(self.clip_position(anchor.into())[3]);
+            if !clip_w.is_finite() || clip_w <= 0.0 {
+                return None;
+            }
+            let gradient = |[x, y, z, _]: [f32; 4]| Vector3::new(x, y, z).cast::<f64>();
+            let (x, y, w) = (gradient(x), gradient(y), gradient(w));
+            let normal = w
+                .try_normalize(0.0)
+                .or_else(|| x.cross(&y).try_normalize(0.0))?;
+            // Keep clip W constant so even a skewed projective lens maps
+            // the whole panel to a pixel-aligned rectangle, not just its center.
+            let inverse = Matrix3::from_rows(&[x.transpose(), y.transpose(), normal.transpose()])
+                .try_inverse()?;
+            [
+                (inverse.column(0) * (2.0 * clip_w / width)).cast::<f32>(),
+                (inverse.column(1) * (-2.0 * clip_w / height)).cast::<f32>(),
+            ]
+        } else {
+            let depth = self.forward.dot(&(anchor - self.eye));
+            if !depth.is_finite() || depth <= 0.0 {
+                return None;
+            }
+            let [sx, sy, ..] = self.clip_lens();
+            let w = if self.is_orthographic() {
+                1.0
+            } else {
+                f64::from(depth)
+            };
+            [
+                self.right * (2.0 * w / (width * f64::from(sx))) as f32,
+                self.up * (-2.0 * w / (height * f64::from(sy))) as f32,
+            ]
+        };
+        [right, down]
+            .iter()
+            .all(|axis| axis.iter().all(|value| value.is_finite()) && axis.norm_squared() > 0.0)
+            .then_some([right, down])
+    }
+
     pub(crate) fn lod_projection(&self) -> LodProjection {
         let [_, _, width, height] = self.content;
         if self.has_custom_projection() {
@@ -1585,6 +1913,24 @@ impl SceneCamera {
             (far - depth_at_origin) / depth_per_unit,
         ))
     }
+
+    fn view_ray(&self, point: Point2D) -> Option<ViewRay3D> {
+        let (ray, near, far) = self.pointer_ray(point)?;
+        if !near.is_finite() {
+            return None;
+        }
+        let origin = ray.origin().cast::<f64>();
+        let direction = ray.direction.cast::<f64>();
+        let near = near.max(0.0) as f64;
+        let far = f64::from(far);
+        (far > near).then_some(ViewRay3D {
+            origin: Point3D::new(origin.x, origin.y, origin.z),
+            direction: Vector3D::new(direction.x, direction.y, direction.z),
+            near_distance: near,
+            far_distance: far,
+            valid: true,
+        })
+    }
 }
 
 /// The scene draw selected for viewport input. Ordinary scene queries retain
@@ -1604,6 +1950,13 @@ struct InputCapture {
     camera: SceneCamera,
     material: Option<Arc<super::CaptureMaterial>>,
     scale: f64,
+}
+
+#[doc(hidden)]
+#[derive(Default)]
+pub struct SceneSelectionBounds {
+    pub projected: Bounds2D,
+    pub world: crate::Bounds3D,
 }
 
 impl SceneInputView {
@@ -1636,7 +1989,7 @@ impl SceneInputView {
         let [width, height] = viewport;
         let content = camera.map_or([0.0, 0.0, width, height], |camera| camera.content_rect());
         let capture_camera =
-            feed.camera_for_view(Some(model), camera, node, [content[2], content[3]])?;
+            feed.camera_for_view(Some(model), camera, node, name, [content[2], content[3]])?;
         let rect = feed.raster.clip_rect();
         let scissor = SceneScissor::for_capture(node, content, rect);
         let mut camera = capture_camera;
@@ -1673,6 +2026,107 @@ impl SceneInputView {
         self.capture
             .as_ref()
             .map_or(&self.camera, |capture| &capture.camera)
+    }
+
+    #[doc(hidden)]
+    pub fn panel_camera(&self) -> SceneCamera {
+        let mut camera = *self.lod_camera();
+        // Resolve the plane in the draw's logical extent. The input ray uses
+        // the same projection remapped into the rectangle showing the capture.
+        camera.clip_viewport = self.camera.clip_viewport;
+        camera
+    }
+
+    /// Bounds of the surfaces and mounted panels represented by a preview selection.
+    #[doc(hidden)]
+    pub fn selection_bounds<'a>(
+        &self,
+        model: &SceneModel,
+        row: u32,
+        instance: Option<[i64; 2]>,
+        panels: impl IntoIterator<Item = (&'a str, ScenePanelBounds)>,
+    ) -> SceneSelectionBounds {
+        let Some(branch) = model.subtree_roots_at(row) else {
+            return SceneSelectionBounds::default();
+        };
+        let geometry = self.base_geometry(model);
+        let models = self
+            .models
+            .as_ref()
+            .and_then(|models| geometry.model_visibility(model, models));
+        let eye = self.lod_camera().eye_position();
+        let layers = self.camera.layer_mask();
+        let sections = self.camera.sections();
+        let mut world: Option<Bounds3D> = None;
+        let mut include = |bounds: Bounds3D| {
+            if bounds.is_finite() {
+                world = Some(world.map_or(bounds, |outer| outer.union(bounds)));
+            }
+        };
+        let projected = project_clipped_bounds(&self.camera, self.scissor, |frustum, visit| {
+            let scoped = |rank| {
+                sections
+                    .has_scoped_planes()
+                    .then(|| frustum.with_scoped_planes(sections, rank))
+            };
+            for (index, object) in geometry.iter().enumerate() {
+                if object.layers & layers == 0
+                    || !object.visible_at_distance(eye)
+                    || models
+                        .as_ref()
+                        .is_some_and(|mask| !mask.contains(index as u32))
+                {
+                    continue;
+                }
+                let selected = match instance {
+                    None => branch.contains(object),
+                    Some([mesh, index]) => {
+                        object.instance_address() == Some([i64::from(row), mesh, index])
+                    }
+                };
+                if selected {
+                    let bounds = object.world_bounds();
+                    include(bounds);
+                    let local = scoped(object.section_rank());
+                    local
+                        .as_ref()
+                        .unwrap_or(frustum)
+                        .clipped_box(crate::Bounds3D::from_spatial(Some(bounds)), &mut *visit);
+                }
+            }
+            if instance.is_none() {
+                for (name, panel) in panels {
+                    let row = model
+                        .named_row(name)
+                        .and_then(|row| u32::try_from(row).ok());
+                    let rank = model.source_rank_for_node(name).unwrap_or(0);
+                    if !branch.contains_node(row, rank) {
+                        continue;
+                    }
+                    let [origin, right, down] = panel.plane.map(Vector3::from);
+                    let right = right * panel.size[0];
+                    let down = down * panel.size[1];
+                    let corners = [origin, origin + right, origin + right + down, origin + down]
+                        .map(Into::into);
+                    if let Some(bounds) = corners
+                        .into_iter()
+                        .map(Bounds3D::point)
+                        .reduce(Bounds3D::union)
+                    {
+                        include(bounds);
+                    }
+                    let local = scoped(panel.section_rank);
+                    local
+                        .as_ref()
+                        .unwrap_or(frustum)
+                        .clipped_quad(corners, &mut *visit);
+                }
+            }
+        });
+        SceneSelectionBounds {
+            projected,
+            world: crate::Bounds3D::from_spatial(world),
+        }
     }
 
     pub fn geometry(&self, model: &SceneModel) -> Arc<SceneGeometry> {
@@ -1852,6 +2306,7 @@ pub struct SceneViewQuery {
     model: Option<Arc<SceneModel>>,
     panels: Arc<[SceneQueryPanel]>,
     input: Option<SceneInputView>,
+    draw_models: Option<CaptureModels>,
     scissor: Option<SceneScissor>,
     viewport: [f64; 2],
     raster: Option<[u32; 2]>,
@@ -1870,6 +2325,7 @@ impl PartialEq for SceneViewQuery {
             && self.active_camera == other.active_camera
             && self.panels == other.panels
             && self.input == other.input
+            && self.draw_models == other.draw_models
             && self.scissor == other.scissor
             && self.viewport == other.viewport
             && self.raster == other.raster
@@ -1889,7 +2345,7 @@ impl SceneViewQuery {
         };
         let (camera, selection) = SceneCamera::resolve_view(node, viewport)
             .map_or((None, None), |(camera, selection)| {
-                (Some(camera), selection)
+                (Some(camera.with_preview_fit(node)), selection)
             });
         Self {
             camera,
@@ -1901,6 +2357,7 @@ impl SceneViewQuery {
             model,
             panels: Arc::default(),
             input: SceneInputView::resolve(node, viewport, camera),
+            draw_models: viewport_models(node).cloned(),
             scissor: SceneScissor::for_view(node),
             viewport,
             raster: None,
@@ -1965,6 +2422,60 @@ impl SceneViewQuery {
             .map_or_else(ProjectedPoint3D::default, |camera| camera.project(point));
         projected.inside &= self.contains(projected.point);
         projected
+    }
+
+    pub fn screen_ray(&self, point: Point2D) -> ViewRay3D {
+        self.camera
+            .as_ref()
+            .filter(|_| self.contains(point))
+            .and_then(|camera| camera.view_ray(point))
+            .unwrap_or_default()
+    }
+
+    pub fn input_ray(&self, point: Point2D) -> ViewRay3D {
+        self.input
+            .as_ref()
+            .filter(|input| input.contains(point))
+            .and_then(|input| input.camera.view_ray(point))
+            .unwrap_or_default()
+    }
+
+    /// Project the portion of a world box inside the viewport and its section planes.
+    pub fn project_bounds(&self, bounds: crate::Bounds3D) -> Bounds2D {
+        let Some(camera) = self.camera.as_ref().filter(|_| bounds.valid()) else {
+            return Bounds2D::default();
+        };
+        project_clipped_bounds(camera, self.scissor, |frustum, visit| {
+            frustum.clipped_box(bounds, visit);
+        })
+    }
+
+    /// Test visibility against the CPU geometry of the primary scene draw.
+    pub fn point_visible(&self, point: Point3D, bias: f64) -> bool {
+        let Some(camera) = &self.camera else {
+            return false;
+        };
+        let projected = camera.project(point);
+        if !projected.inside || !self.contains(projected.point) || !bias.is_finite() || bias < 0.0 {
+            return false;
+        }
+        let Some(model) = self.model.as_deref() else {
+            return true;
+        };
+        let Some((point, ray)) = point
+            .narrow()
+            .zip(camera.scene_ray_with_scale(projected.point, self.raster_scale()))
+        else {
+            return false;
+        };
+        let distance = (Vector3::from(point) - ray.ray.origin).dot(&ray.ray.direction);
+        let geometry = model.geometry(camera);
+        let visibility = self
+            .draw_models
+            .as_ref()
+            .and_then(|selection| geometry.model_visibility(model, selection));
+        !ray.with_visibility(visibility.as_deref())
+            .occluded_before(&geometry, distance - bias as f32)
     }
 
     pub fn unproject(&self, point: Point2D, depth: f64, fallback: Point3D) -> Point3D {
@@ -2222,6 +2733,42 @@ impl SceneViewQuery {
         self.trace(point, |ray, geometry| ray.all(geometry, rows))
             .unwrap_or_default()
     }
+}
+
+/// Project the clipped vertices of geometry in the current viewport.
+fn project_clipped_bounds(
+    camera: &SceneCamera,
+    scissor: Option<SceneScissor>,
+    collect: impl FnOnce(&Frustum, &mut dyn FnMut(Vector3<f64>)),
+) -> Bounds2D {
+    let [x, y, width, height] = camera.content_rect();
+    let point = |x, y| Point2D::new(Length(x), Length(y));
+    let viewport = [point(x, y), point(x + width, y + height)];
+    let Some(clip) = scissor.map_or(Some(viewport), |s| s.intersect_selection(viewport)) else {
+        return Bounds2D::default();
+    };
+    let Some(frustum) = Frustum::selection(camera, clip) else {
+        return Bounds2D::default();
+    };
+    let [clip_x, clip_y, _, clip_w] = camera.clip_rows().map(|row| row.map(f64::from));
+    let (mut min, mut max) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    collect(&frustum, &mut |p| {
+        let eval = |[a, b, c, d]: [f64; 4]| a * p.x + b * p.y + c * p.z + d;
+        let w = eval(clip_w);
+        if w <= 0.0 || !w.is_finite() {
+            return;
+        }
+        let sx = x + (eval(clip_x) / w * 0.5 + 0.5) * width;
+        let sy = y + (0.5 - eval(clip_y) / w * 0.5) * height;
+        if !sx.is_finite() || !sy.is_finite() {
+            return;
+        }
+        let sx = sx.clamp(clip[0].x.0, clip[1].x.0);
+        let sy = sy.clamp(clip[0].y.0, clip[1].y.0);
+        min = [min[0].min(sx), min[1].min(sy)];
+        max = [max[0].max(sx), max[1].max(sy)];
+    });
+    Bounds2D::new(point(min[0], min[1]), point(max[0], max[1]))
 }
 
 fn pick(geometry: &[SceneObject], camera: Option<SceneCamera>, point: Point2D) -> String {
@@ -2900,6 +3447,188 @@ pub fn unproject_camera(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn view_ray_plane_hits_retain_lens_depth_and_world_units() -> Result<(), &'static str> {
+        let settings = SceneCameraSettings::perspective(1.0, None, 0.4, None).ok_or("lens")?;
+        let node = CameraNode {
+            eye: Vector3::new(3.5, 1.2, 6.0),
+            rotation: UnitQuaternion::from_euler_angles(0.23, 0.18, -0.08),
+            settings,
+            lod_bias: 1.0,
+            layers: 1,
+        };
+        let camera = SceneCamera::from_node(&node, [460.0, 240.0]).ok_or("camera")?;
+        let pixel = Point2D::new(Length(145.0), Length(63.0));
+        let ray = camera.view_ray(pixel).ok_or("screen ray")?;
+        assert!(ray.valid && ray.near_distance > 0.0 && ray.far_distance.is_infinite());
+        let normal = Vector3D::new(
+            camera.forward.x.into(),
+            camera.forward.y.into(),
+            camera.forward.z.into(),
+        );
+        let expected = camera.unproject(pixel, 4.0).ok_or("unprojection")?;
+        let hit = ray.plane_hit(expected, normal);
+        assert!(hit.valid && hit.distance >= 4.0);
+        assert!((hit.position.x - expected.x).abs() < 0.0001);
+        assert!((hit.position.y - expected.y).abs() < 0.0001);
+        assert!((hit.position.z - expected.z).abs() < 0.0001);
+        let before_near = camera
+            .unproject(pixel, 0.2)
+            .ok_or("unprojection before near clip")?;
+        assert!(!ray.plane_hit(before_near, normal).valid);
+        assert!(!ray.plane_hit(expected, Vector3D::default()).valid);
+        let tangent = Vector3D::new(ray.direction.y, -ray.direction.x, 0.0);
+        assert!(!ray.plane_hit(expected, tangent).valid);
+        assert!(
+            camera
+                .view_ray(Point2D::new(Length(-1.0), Length(62.0)))
+                .is_none()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn preview_camera_orbit_pan_and_dolly_share_the_selected_pivot() -> Result<(), &'static str> {
+        let camera = SceneCamera::new(20.0, 14.0, 8.0, [420.0, 220.0]).ok_or("camera")?;
+        let center = Point3D::new(2.8, 1.1, -0.9);
+        let bounds =
+            crate::Bounds3D::new(Point3D::new(1.8, 0.1, -1.9), Point3D::new(3.8, 2.1, 0.1));
+        let base = camera.fit_named_lens(bounds, 1.18).ok_or("frame")?;
+        let mut navigation = PreviewCameraNavigation::default();
+        assert!(navigation.nudge([80.0, -35.0], [0.0, 0.0], 0.0));
+        let orbited = base.navigate_preview(center, navigation).ok_or("orbit")?;
+        assert_ne!(orbited.forward, base.forward);
+        assert!((orbited.project(center).point.x.0 - 210.0).abs() < 0.001);
+        let edge = Point3D::new(3.5, 1.1, -0.9);
+        let span = |camera: SceneCamera| {
+            (camera.project(edge).point.x.0 - camera.project(center).point.x.0).abs()
+        };
+        assert!(navigation.nudge([0.0, 0.0], [0.0, 0.0], -100.0));
+        let zoomed = base.navigate_preview(center, navigation).ok_or("dolly")?;
+        assert!(span(zoomed) > span(orbited) * 1.3);
+        assert!(navigation.nudge([0.0, 0.0], [29.0, -16.0], 0.0));
+        let panned = base.navigate_preview(center, navigation).ok_or("pan")?;
+        let projected = panned.project(center).point;
+        assert!((projected.x.0 - 239.0).abs() < 0.001, "{projected:?}");
+        assert!((projected.y.0 - 94.0).abs() < 0.001, "{projected:?}");
+        let before = navigation;
+        assert!(!navigation.nudge([f64::NAN, 0.0], [0.0, 0.0], 0.0));
+        assert_eq!(navigation, before);
+        Ok(())
+    }
+
+    #[test]
+    fn named_lenses_frame_a_box_in_both_aspect_ratios() -> Result<(), &'static str> {
+        let shifted = SceneCameraSettings::from_record(
+            "frustum",
+            40.0,
+            2.0,
+            0.5,
+            120.0,
+            [Some(-0.22), Some(0.44), Some(-0.24), Some(0.29)],
+            None,
+        )
+        .ok_or("off-axis lens")?;
+        let ortho = SceneCameraSettings::from_record(
+            "orthographic",
+            45.0,
+            2.5,
+            0.5,
+            120.0,
+            [Some(-1.0), None, None, Some(1.8)],
+            None,
+        )
+        .ok_or("orthographic lens")?
+        .with_clip_normal(Some(Vector3D::new(0.04, 0.03, -1.0)))
+        .ok_or("oblique depth")?;
+        let custom = SceneCameraSettings::custom(
+            [
+                [1.2, 0.14, 0.2, 0.0],
+                [0.05, 1.6, 0.1, 0.0],
+                [0.08, 0.02, -1.0, -0.2],
+                [0.08, 0.02, -1.0, 0.0],
+            ],
+            "webgpu",
+        )
+        .ok_or("custom lens")?
+        .with_reverse_depth(true);
+        let min = Point3D::new(-3125.0, -11.0, 52.0);
+        let max = Point3D::new(-3115.0, -5.0, 56.0);
+        let bounds = crate::Bounds3D::new(min, max);
+        for settings in [shifted, ortho, custom] {
+            for viewport in [[168.0, 310.0], [640.0, 240.0]] {
+                let node = CameraNode {
+                    eye: Vector3::new(0.0, 0.0, 6.0),
+                    rotation: UnitQuaternion::from_euler_angles(0.17, -0.38, 0.25),
+                    settings,
+                    lod_bias: 1.25,
+                    layers: 3,
+                };
+                let authored = SceneCamera::from_node(&node, viewport).ok_or("camera")?;
+                let fitted = authored.fit_named_lens(bounds, 1.2).ok_or("camera fit")?;
+                assert_eq!(fitted.forward, authored.forward);
+                assert_eq!(fitted.up, authored.up);
+                assert_eq!(fitted.reverse_depth(), authored.reverse_depth());
+                assert_eq!(fitted.content_rect(), authored.content_rect());
+                assert_eq!(fitted.layers, authored.layers);
+                let center = fitted.project(bounds.center());
+                assert!(center.inside);
+                assert!((center.point.x.0 - viewport[0] * 0.5).abs() < 0.03);
+                assert!((center.point.y.0 - viewport[1] * 0.5).abs() < 0.03);
+                for x in [min.x, max.x] {
+                    for y in [min.y, max.y] {
+                        for z in [min.z, max.z] {
+                            let corner = fitted.project(Point3D::new(x, y, z));
+                            assert!(corner.inside, "{corner:?}");
+                            let [xp, yp] = [corner.point.x.0, corner.point.y.0];
+                            assert!((xp - viewport[0] * 0.5).abs() < viewport[0] * 0.46);
+                            assert!((yp - viewport[1] * 0.5).abs() < viewport[1] * 0.46);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn panel_pixels_remain_linear_through_a_skewed_projective_lens() -> Result<(), &'static str> {
+        let projection = SceneCameraSettings::custom(
+            [
+                [1.2, 0.14, 0.2, 0.0],
+                [0.05, 1.6, 0.1, 0.0],
+                [0.08, 0.02, -1.0, -0.2],
+                [0.08, 0.02, -1.0, 0.0],
+            ],
+            "webgpu",
+        )
+        .ok_or("custom lens")?;
+        let node = CameraNode {
+            eye: Vector3::new(0.0, 0.0, 6.0),
+            rotation: UnitQuaternion::identity(),
+            settings: projection,
+            lod_bias: 1.0,
+            layers: 1,
+        };
+        let camera = SceneCamera::from_node(&node, [560.0, 320.0])
+            .ok_or("view")?
+            .with_clip_viewport([0.1, 0.15, 0.8, 0.9]);
+        let anchor = Vector3::new(0.3, 0.1, 0.0);
+        let [right, down] = camera.panel_pixel_axes(anchor).ok_or("panel axes")?;
+        let project = |p: Vector3<f32>| {
+            camera
+                .project(Point3D::new(p.x.into(), p.y.into(), p.z.into()))
+                .point
+        };
+        let center = project(anchor);
+        for [x, y] in [[-43.0, -21.0], [43.0, -21.0], [-43.0, 21.0], [43.0, 21.0]] {
+            let corner = project(anchor + right * x + down * y);
+            assert!((corner.x.0 - center.x.0 - f64::from(x)).abs() < 0.001);
+            assert!((corner.y.0 - center.y.0 - f64::from(y)).abs() < 0.001);
+        }
+        Ok(())
+    }
 
     #[test]
     fn fitted_camera_contains_translated_bounds_in_portrait_and_landscape() {

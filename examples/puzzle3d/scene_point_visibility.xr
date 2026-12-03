@@ -1,0 +1,75 @@
+struct WallMaterial { unlit: bool, alpha-mode: string, base-color: color }
+struct ViewSelection { exclude: [string], recursive: bool }
+
+export component ScenePointVisibilityDemo inherits Window {
+    title: "XRack · 3D label visibility";
+    width: 400px; height: 282px; background: #16232e;
+    in-out property <bool> glass: false;
+    in-out property <bool> cut: false;
+    in-out property <bool> perspective: false;
+    in-out property <bool> exclude-wall: false;
+    in-out property <int> layers: 3;
+    in-out property <float> bias: 0.001;
+
+    out property <bool> anchor-visible <- view.point-visible(Point3D.new(0, 0, 0), root.bias);
+    out property <bool> front-visible <- view.point-visible(Point3D.new(0, 0, 2), 0);
+    out property <bool> outside-visible <- view.point-visible(Point3D.new(40, 0, 0), 0);
+    out property <string> picked <- view.pick(Point2D.new(184px, 92px));
+
+    view := SceneView3D {
+        x: 16px; y: 16px; width: 368px; height: 184px;
+        camera <- root.perspective ? "perspective-eye" : "orthographic-eye";
+        layer-mask <- root.layers;
+        scene-background: #1e3040;
+        render-models <- ViewSelection {
+            exclude: root.exclude-wall ? ["bulkhead"] : [],
+            recursive: true,
+        };
+        section-point: Point3D.new(0, 0, 0.5);
+        section-normal <- root.cut ? Vector3D.new(0, 0, -1) : Vector3D.new(0, 0, 0);
+        orthographic-eye := Camera3D { position: Point3D.new(0, 0, 6); orthographic-height: 3.4; }
+        perspective-eye := Camera3D { position: Point3D.new(0, 0, 6); field-of-view: 33; }
+        bulkhead := Model3D {
+            mesh: "primitive:rectangle";
+            position: Point3D.new(0, 0, 1);
+            scale: Vector3D.new(1.5, 1, 1);
+            layers: 2;
+            pickable: false;
+            material <- WallMaterial {
+                unlit: true, alpha-mode: root.glass ? "blend" : "opaque",
+                base-color: root.glass ? #6297af66 : #41647b,
+            };
+        }
+        beacon := Model3D {
+            mesh: "primitive:rectangle";
+            position: Point3D.new(0, 0, -0.3);
+            scale: Vector3D.new(0.8, 0.65, 1);
+            material: WallMaterial { unlit: true, alpha-mode: "opaque", base-color: #4e9587 };
+        }
+    }
+    // The two on-axis cameras both place the anchor at the viewport center.
+    marker := Rectangle {
+        x: 148px; y: 96px; width: 104px; height: 24px;
+        opacity <- root.anchor-visible ? 1 : 0;
+        border-radius: 12px; background: #f6bd72;
+        Text {
+            width: 100%; height: 100%; text: "Beacon";
+            horizontal-alignment: center; vertical-alignment: center; color: #20222c;
+        }
+    }
+    material-toggle := Button {
+        x: 16px; y: 222px; width: 112px; height: 42px;
+        text <- root.glass ? "Opaque" : "Glass";
+        clicked => { root.glass = !root.glass; }
+    }
+    section-toggle := Button {
+        x: 144px; y: 222px; width: 112px; height: 42px;
+        text <- root.cut ? "Restore" : "Cut wall";
+        clicked => { root.cut = !root.cut; }
+    }
+    camera-toggle := Button {
+        x: 272px; y: 222px; width: 112px; height: 42px;
+        text <- root.perspective ? "Ortho" : "Perspective";
+        clicked => { root.perspective = !root.perspective; }
+    }
+}

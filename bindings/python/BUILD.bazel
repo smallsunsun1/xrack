@@ -103,6 +103,12 @@ copy_file(
 )
 
 copy_file(
+    name = "drag3d_module",
+    src = "//crates/xrack:ui/drag3d.xr",
+    out = "xrack/ui/drag3d.xr",
+)
+
+copy_file(
     name = "minimap3d_module",
     src = "//crates/xrack:ui/minimap3d.xr",
     out = "xrack/ui/minimap3d.xr",
@@ -116,6 +122,7 @@ filegroup(
         ":canvas_module",
         ":charts_module",
         ":charts3d_module",
+        ":drag3d_module",
         ":minimap3d_module",
     ],
 )

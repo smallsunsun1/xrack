@@ -63,6 +63,12 @@ enum ClipboardEdit {
     },
 }
 
+struct FramedViewport {
+    target: xrack_layout::Target,
+    bounds: xrack_runtime::Bounds3D,
+    navigation: xrack_runtime::scene3d::PreviewCameraNavigation,
+}
+
 pub struct PreviewScene {
     component: Box<dyn Component>,
     input: Interaction,
@@ -82,6 +88,7 @@ pub struct PreviewScene {
     ime_area: Option<Rect>,
     reveal_editor_caret: bool,
     frame: Option<PreparedFrame>,
+    viewport_camera_fit: Option<FramedViewport>,
     frame_cache: xrack_layout::FrameCache,
     png: Vec<u8>,
     target: Option<Rc<Node>>,
@@ -137,6 +144,7 @@ impl PreviewScene {
             ime_area: None,
             reveal_editor_caret: false,
             frame: None,
+            viewport_camera_fit: None,
             frame_cache: xrack_layout::FrameCache::default(),
             png: Vec::new(),
             target: None,
@@ -2665,6 +2673,36 @@ impl PreviewScene {
     }
 
     #[doc(hidden)]
+    pub fn set_viewport_camera_fit(
+        &mut self,
+        target: xrack_layout::Target,
+        bounds: xrack_runtime::Bounds3D,
+    ) {
+        self.viewport_camera_fit = Some(FramedViewport {
+            target,
+            bounds,
+            navigation: Default::default(),
+        });
+    }
+
+    #[doc(hidden)]
+    pub fn navigate_viewport_camera(&mut self, orbit: [f64; 2], pan: [f64; 2], zoom: f64) -> bool {
+        self.viewport_camera_fit
+            .as_mut()
+            .is_some_and(|frame| frame.navigation.nudge(orbit, pan, zoom))
+    }
+
+    #[doc(hidden)]
+    pub fn reset_viewport_camera(&mut self) -> bool {
+        self.viewport_camera_fit.take().is_some()
+    }
+
+    #[doc(hidden)]
+    pub fn is_viewport_framed(&self) -> bool {
+        self.viewport_camera_fit.is_some()
+    }
+
+    #[doc(hidden)]
     pub fn draw_prepared_scaled(
         &mut self,
         renderer: &mut Renderer,
@@ -2828,10 +2866,23 @@ impl PreviewScene {
         let size = Size::new(width as f32, height as f32);
         self.frame_cache
             .update_typography(renderer.text.typography_revision());
-        self.frame_cache
-            .prepare_reusing(scene, size, &self.input, |base, previous| {
-                renderer.prepare_scene_recycling(&self.component, base, size, &self.input, previous)
-            })
+        let mut frame =
+            self.frame_cache
+                .prepare_reusing(scene, size, &self.input, |base, previous| {
+                    renderer.prepare_scene_recycling(
+                        &self.component,
+                        base,
+                        size,
+                        &self.input,
+                        previous,
+                    )
+                });
+        if let Some(fit) = &self.viewport_camera_fit
+            && !frame.apply_preview_camera_fit(&fit.target, fit.bounds, fit.navigation)
+        {
+            self.viewport_camera_fit = None;
+        }
+        frame
     }
 
     fn settle_frame(&mut self, renderer: &mut Renderer, animated: bool) -> PreparedFrame {

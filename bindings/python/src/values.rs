@@ -248,6 +248,46 @@ impl InstanceTable3D {
     }
 }
 
+owned_value!(Bounds2D, rt::Bounds2D);
+
+#[pymethods]
+impl Bounds2D {
+    #[new]
+    fn new() -> Self {
+        Self(rt::Bounds2D::default())
+    }
+
+    #[staticmethod]
+    fn from_corners(min: Point2D, max: Point2D) -> Self {
+        Self(rt::Bounds2D::new(min.into(), max.into()))
+    }
+
+    #[getter]
+    fn valid(&self) -> bool {
+        self.0.valid()
+    }
+
+    #[getter]
+    fn min(&self) -> Point2D {
+        self.0.min().into()
+    }
+
+    #[getter]
+    fn max(&self) -> Point2D {
+        self.0.max().into()
+    }
+
+    #[getter]
+    fn width(&self) -> Length {
+        self.0.width().into()
+    }
+
+    #[getter]
+    fn height(&self) -> Length {
+        self.0.height().into()
+    }
+}
+
 owned_value!(Bounds3D, rt::Bounds3D);
 
 #[pymethods]
@@ -660,6 +700,11 @@ impl SceneModel3D {
     #[pyo3(signature = (layer_mask = None))]
     fn bounds(&self, layer_mask: Option<i64>) -> Bounds3D {
         self.0.bounds(layer_mask).into()
+    }
+
+    #[pyo3(signature = (target, layer_mask = None))]
+    fn subtree_bounds(&self, target: &str, layer_mask: Option<i64>) -> Bounds3D {
+        self.0.subtree_bounds(target, layer_mask).into()
     }
 
     #[new]
@@ -1605,6 +1650,45 @@ impl WalkResult3D {
     #[getter]
     fn hit_ceiling(&self) -> bool {
         self.0.hit_ceiling
+    }
+}
+
+owned_value!(ViewRay3D, rt::ViewRay3D);
+
+#[pymethods]
+impl ViewRay3D {
+    #[new]
+    fn new() -> Self {
+        Self(rt::ViewRay3D::default())
+    }
+
+    #[getter]
+    fn origin(&self) -> Point3D {
+        self.0.origin.into()
+    }
+
+    #[getter]
+    fn direction(&self) -> Vector3D {
+        self.0.direction.into()
+    }
+
+    #[getter]
+    fn near_distance(&self) -> f64 {
+        self.0.near_distance
+    }
+
+    #[getter]
+    fn far_distance(&self) -> f64 {
+        self.0.far_distance
+    }
+
+    #[getter]
+    fn valid(&self) -> bool {
+        self.0.valid
+    }
+
+    fn plane_hit(&self, plane_point: Point3D, normal: Vector3D) -> Hit3D {
+        self.0.plane_hit(plane_point.into(), normal.into()).into()
     }
 }
 
@@ -2624,7 +2708,9 @@ bridge_values! {
         MeshAsset3D => MeshAsset3D,
         MeshNode3D => MeshNode3D,
         Bounds3D => Bounds3D,
+        Bounds2D => Bounds2D,
         ProjectedPoint3D => ProjectedPoint3D,
+        ViewRay3D => ViewRay3D,
         RenderStats3D => RenderStats3D,
         WalkResult3D => WalkResult3D,
         PhysicsWorld3D => PhysicsWorld3D,

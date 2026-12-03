@@ -1,0 +1,124 @@
+import { PlaneDrag3D } from "../../crates/xrack/ui/drag3d.xr";
+
+struct LensMatrix {
+    m11: float, m12: float, m13: float, m14: float,
+    m21: float, m22: float, m23: float, m24: float,
+    m31: float, m32: float, m33: float, m34: float,
+    m41: float, m42: float, m43: float, m44: float,
+}
+struct Flat { unlit: bool }
+struct DragCapture { name: string, camera: string, enabled: bool, scale: float, background: color }
+struct DragScissor { enabled: bool, x: length, y: length, width: length, height: length }
+
+export component PlaneDragDemo inherits Window {
+    title: "XRack · Drag on a world plane";
+    width: 452px; height: 310px; background: #142332;
+    in-out property <int> lens: 0;
+    in-out property <bool> relay: false;
+    in-out property <bool> crop: false;
+    in-out property <point2d> probe: Point2D.new(240px, 124px);
+    private property <point3d> plane-point: Point3D.new(0, 0, 0);
+    private property <vector3d> plane-normal: Vector3D.new(0, 1, 0);
+    in-out property <bool> drag-enabled: true;
+    in-out property <float> grid-step: 0;
+    in-out property <vector3d> grid-axis: Vector3D.new(1, 0, 0);
+    out property <int> starts: 0;
+    out property <int> ends: 0;
+    out property <int> cancels: 0;
+    out property <bool> dragging <- drag-surface.dragging;
+    out property <int> moves: 0;
+    out property <point3d> marker-position: Point3D.new(0, 0, 0);
+    out property <viewray3d> primary <- view.screen-ray(root.probe);
+    out property <viewray3d> input <- view.input-ray(root.probe);
+    out property <hit3d> ground <- Scene3D.plane-hit(root.input, root.plane-point, root.plane-normal);
+
+    view := SceneView3D {
+        x: 16px; y: 16px; width: 420px; height: 222px;
+        camera <- root.lens == 1 ? "parallel-eye" : root.lens == 2 ? "matrix-eye" : "main-eye";
+        input-capture <- root.relay ? "secondary" : "";
+        scene-color-capture <- root.relay ? "secondary" : "";
+        render-overrides <- root.relay ? "disable-internal-passes" : "none";
+        scene-captures <- [DragCapture {
+            name: "secondary", camera: "relay-eye", enabled: root.relay, scale: 0.75, background: #213546,
+        }];
+        scissor-rect <- DragScissor { enabled: root.crop, x: 96px, y: 42px, width: 228px, height: 138px };
+        scene-background: #213546; scene-tone-map: none;
+        aim := Node3D {}
+        main-eye := Camera3D {
+            position: Point3D.new(0, 4.8, 6.5); look-at: "aim"; field-of-view: 47;
+            near-clip: 0.3; far-clip: 40;
+        }
+        parallel-eye := Camera3D {
+            position: Point3D.new(0, 4.8, 6.5); look-at: "aim"; orthographic-height: 4.8;
+            near-clip: 0.3; far-clip: 40;
+        }
+        matrix-eye := Camera3D {
+            position: Point3D.new(0, 4.8, 6.5); look-at: "aim"; camera-kind: "custom";
+            camera-projection: LensMatrix {
+                m11: 1.2, m12: 0.14, m13: 0.2, m14: 0,
+                m21: 0.05, m22: 1.6, m23: 0.1, m24: 0,
+                m31: 0.08, m32: 0.02, m33: -1, m34: -0.2,
+                m41: 0.08, m42: 0.02, m43: -1, m44: 0,
+            };
+        }
+        relay-eye := Camera3D {
+            position: Point3D.new(-5, 5.3, 4); look-at: "aim"; field-of-view: 50;
+            near-clip: 0.3; far-clip: 40;
+        }
+        surface := Model3D {
+            mesh: "primitive:box"; position: Point3D.new(0, -0.085, 0);
+            scale: Vector3D.new(8, 0.17, 7); color: #375269;
+            material: Flat { unlit: true };
+        }
+        marker := Model3D {
+            mesh: "primitive:box";
+            position <- Point3D.new(root.marker-position.x, 0.22, root.marker-position.z);
+            scale: Vector3D.new(0.5, 0.44, 0.5); color: #ffbe72;
+            material: Flat { unlit: true };
+        }
+    }
+    drag-surface := PlaneDrag3D {
+        x: 16px; y: 16px; width: 420px; height: 222px;
+        active <- root.drag-enabled;
+        target-position <- root.marker-position;
+        plane-point <- root.plane-point;
+        plane-normal <- root.plane-normal;
+        grid-step <- root.grid-step;
+        grid-axis <- root.grid-axis;
+        ray-at(point) => {
+            root.probe = point;
+            view.input-ray(point)
+        }
+        drag-started(position) => { root.starts += 1; }
+        drag-moved(position, delta) => {
+            root.marker-position = position;
+            root.moves += 1;
+        }
+        drag-ended(position) => { root.ends += 1; }
+        drag-canceled(original) => {
+            root.marker-position = original;
+            root.cancels += 1;
+        }
+    }
+    lens-switch := Button {
+        x: 16px; y: 254px; width: 98px; height: 40px;
+        text <- root.lens == 0 ? "Perspective" : root.lens == 1 ? "Orthographic" : "Custom matrix";
+        clicked => { root.lens = (root.lens + 1) % 3; }
+    }
+    relay-switch := Button {
+        x: 122px; y: 254px; width: 98px; height: 40px;
+        text <- root.relay ? "Main view" : "Relay";
+        clicked => { root.relay = !root.relay; }
+    }
+    crop-switch := Button {
+        x: 228px; y: 254px; width: 98px; height: 40px;
+        text <- root.crop ? "Clear crop" : "Scissor";
+        clicked => { root.crop = !root.crop; }
+    }
+    grid-switch := Button {
+        x: 336px; y: 254px; width: 100px; height: 40px;
+        text <- root.grid-step > 0 ? "Grid on" : "Grid off";
+        clicked => { root.grid-step = root.grid-step > 0 ? 0 : 0.5; }
+    }
+
+}

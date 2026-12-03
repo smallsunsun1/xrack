@@ -1,4 +1,4 @@
-import { Canvas } from "../crates/xrack/ui/canvas.xr";
+import { Canvas, Canvas2D } from "../crates/xrack/ui/canvas.xr";
 
 export component DamageDemo inherits Window {
     in property <length> tile-x: 34px;
@@ -141,6 +141,37 @@ export component MixedDamageDemo inherits Window {
             x <- 12px; y <- 10px; width <- 100px; height <- 24px;
             accept-files <- true;
             Label { x <- 4px; y <- 1px; width <- 92px; height <- 22px; text <- "Drop here"; }
+        }
+    }
+}
+
+export component CanvasFractionalDamageDemo inherits Window {
+    width: 320px; height: 200px; background: #ffffff;
+    in property <color> ink: #0000ff80;
+
+    Canvas {
+        x: 10px; y: 10px;
+        canvas-width: 4.375px; canvas-height: 6.625px;
+        commands <- [
+            Canvas2D.rectangle(0px, 0px, 12px, 10px, #ff0000),
+            Canvas2D.rectangle(4.25px, 1px, 0.5px, 6px, root.ink),
+        ];
+    }
+}
+
+export component CanvasInheritedDamageDemo inherits Window {
+    width: 320px; height: 200px; background: #ffffff;
+    in property <color> ink: #0000ff80;
+
+    Rectangle {
+        x: 10px; y: 10px; width: 16px; height: 12px;
+        border-radius: 4px; clip: true;
+        Canvas {
+            canvas-width: 12px; canvas-height: 8px;
+            commands <- [
+                Canvas2D.rectangle(0px, 0px, 12px, 8px, #ff0000),
+                Canvas2D.rectangle(0.75px, 1.625px, 0.5px, 0.5px, root.ink),
+            ];
         }
     }
 }

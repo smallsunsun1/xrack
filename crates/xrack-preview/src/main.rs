@@ -125,6 +125,17 @@ enum Request {
         mesh_node: i64,
         index: i64,
     },
+    FrameSceneSelection {
+        viewport_path: Vec<usize>,
+        row: u32,
+        instance: Option<[i64; 2]>,
+    },
+    NavigateSceneCamera {
+        orbit: [f64; 2],
+        pan: [f64; 2],
+        zoom: f64,
+    },
+    ResetSceneCamera,
     PickSceneObject {
         x: f32,
         y: f32,
@@ -300,6 +311,8 @@ struct Reply {
     inspection: Option<Inspection>,
     #[serde(skip_serializing_if = "is_false")]
     scene_editing: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    camera_framed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     scene_object: Option<scene_edit::InspectedSceneObject>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -790,6 +803,7 @@ impl Host {
                 cursor: Some(cursor_name(scene.cursor_shape())),
                 ime_area: ime_area(scene),
                 scene_editing: has_scene_viewport(scene),
+                camera_framed: scene.is_viewport_framed(),
                 split_navigation_enabled: scene.split_navigation_enabled(),
                 delay_keyboard_enabled: scene.delay_keyboard_enabled(),
                 viewport_statistics: renderer.viewport_statistics().map(viewport_statistics_json),
@@ -939,6 +953,38 @@ impl Host {
                     },
                     Vec::new(),
                 ))
+            }
+            Request::FrameSceneSelection {
+                viewport_path,
+                row,
+                instance,
+            } => {
+                let windows = self.active_windows()?;
+                let scene = windows.selected();
+                let (node, layout, _) = scene
+                    .inspect_frame()
+                    .ok_or_else(|| failure("no preview frame"))?;
+                let (target, bounds) =
+                    scene_edit::frame_selection(node, layout, &viewport_path, row, instance)
+                        .ok_or_else(|| failure("the selection has no frameable geometry"))?;
+                windows
+                    .selected_mut()
+                    .set_viewport_camera_fit(target, bounds);
+                self.render_active(true)
+            }
+            Request::ResetSceneCamera => {
+                let redraw = self
+                    .active_windows()?
+                    .selected_mut()
+                    .reset_viewport_camera();
+                self.render_active(redraw)
+            }
+            Request::NavigateSceneCamera { orbit, pan, zoom } => {
+                let redraw = self
+                    .active_windows()?
+                    .selected_mut()
+                    .navigate_viewport_camera(orbit, pan, zoom);
+                self.render_active(redraw)
             }
             Request::PickSceneObject { x, y, parent } => {
                 let scene = self.active_windows()?.selected();

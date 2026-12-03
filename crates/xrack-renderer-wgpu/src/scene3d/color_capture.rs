@@ -861,7 +861,6 @@ impl CapturePlan {
         let limits = device.limits();
         let default_augment_slots = augment_texture_slots(device, FULL_MATERIAL_TEXTURES);
         let mut capture_augment_limits = BTreeMap::new();
-        let viewport_camera = node.text("camera").unwrap_or_default();
         let capture_extensions: BTreeMap<_, _> = captures
             .iter()
             .filter(|(_, capture)| !capture.render_extensions.is_empty())
@@ -943,8 +942,8 @@ impl CapturePlan {
             } else {
                 size.map(f64::from)
             };
-            let camera = feed.camera_for_view(model, camera, node, extent)?;
-            if !feed.camera.is_empty() && feed.camera != viewport_camera {
+            let camera = feed.camera_for_view(model, camera, node, &read.name, extent)?;
+            if !feed.uses_view_camera(node, model) {
                 let [_, _, width, height] = camera.content_rect();
                 size = std::array::from_fn(|axis| {
                     ([width, height][axis] * (f64::from(size[axis]) / extent[axis]))

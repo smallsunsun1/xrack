@@ -54,7 +54,7 @@ bool isExpression(Operation &op) {
              ListRowSelectedOp, StringifyOp, BinaryOp, ConcatOp, SelectOp, SolidBrushOp, GradientStopOp,
              LinearGradientOp, RadialGradientOp, ImageUrlOp, MeshUrlOp, MeshLodUrlOp, MeshLightmapUrlOp, MeshLodLightmapUrlOp, TextureUrlOp, TextureMipUrlOp, ShaderUrlOp, MaterialShaderUrlOp, SkyShaderUrlOp, InstanceTableUrlOp, ParticleShapeUrlOp, EnvironmentUrlOp, ImageDimensionOp, NineSliceOp, MarkdownOp, TranslateOp, SourceDirectoryOp, LocaleOp, FormatNumberOp, ParseNumberOp, ArrayOp, IntArrayOp, DateArrayOp, Hit3DArrayOp, PointerButtonsOp, CallOp,
              RoundOp, MathFunctionOp, GeometryFunctionOp, PhysicsFunctionOp, Point2DFieldOp, Point3DFieldOp,
-             ProjectedPoint3DFieldOp, RenderStats3DFieldOp, Bounds3DFieldOp, MeshAsset3DFieldOp, MeshNode3DFieldOp, WalkResult3DOp, WalkResult3DFieldOp, Hit3DFieldOp, Instance3DFieldOp, InstanceTable3DFieldOp, TextureData2DFieldOp, TextureData3DFieldOp,
+             ProjectedPoint3DFieldOp, ViewRay3DFieldOp, Bounds2DFieldOp, RenderStats3DFieldOp, Bounds3DFieldOp, MeshAsset3DFieldOp, MeshNode3DFieldOp, WalkResult3DOp, WalkResult3DFieldOp, Hit3DFieldOp, Instance3DFieldOp, InstanceTable3DFieldOp, TextureData2DFieldOp, TextureData3DFieldOp,
              PhysicsContact3DFieldOp, PhysicsContact3DArrayOp, PhysicsHit3DFieldOp, PhysicsHit3DArrayOp,
              Vector3DFieldOp, Vector2DFieldOp, Quaternion3DFieldOp, RotationTrack3DFieldOp,
              StringFunctionOp, ColorFunctionOp, ModelCountOp, ModelIsEmptyOp, ModelAtOp, ModelSumPrefixOp, ModelNumericBoundOp, ModelNearestIndexOp, ModelIndexOfOp, FormatFixedOp, ToRatioOp, MakeRecordOp, UpdateRecordOp, DefaultRecordOp, RecordArrayOp,
@@ -305,6 +305,15 @@ LogicalResult SceneViewQueryOp::verify() {
   } else if (method == "project") {
     inputs = {world};
     output = ProjectedPoint3DType::get(context);
+  } else if (method == "project-bounds") {
+    inputs = {Bounds3DType::get(context)};
+    output = Bounds2DType::get(context);
+  } else if (method == "screen-ray" || method == "input-ray") {
+    inputs = {point};
+    output = ViewRay3DType::get(context);
+  } else if (method == "point-visible") {
+    inputs = {world, number};
+    output = BoolType::get(context);
   } else if (method == "unproject") {
     inputs = {point, number, world};
     output = world;
@@ -5306,6 +5315,15 @@ LogicalResult GeometryFunctionOp::verify() {
     auto integer = IntType::get(getContext());
     inputs = {integer, integer};
     output = IntListType::get(getContext());
+  } else if (operation == "vector-dot-3d" || operation == "vector-cross-3d") {
+    inputs = {worldVector, worldVector};
+    output = operation == "vector-dot-3d" ? number : worldVector;
+  } else if (operation == "vector-normalized-3d") {
+    inputs = {worldVector};
+    output = worldVector;
+  } else if (operation == "plane-hit-3d") {
+    inputs = {ViewRay3DType::get(getContext()), worldPoint, worldVector};
+    output = hit;
   } else if (operation == "scene-node-3d") {
     auto args = getInputs().getTypes();
     if (args.size() != 3 || !isa<RecordListType, SceneModel3DType>(args[0]) ||
@@ -5316,11 +5334,13 @@ LogicalResult GeometryFunctionOp::verify() {
   } else if (operation == "geometry-status-3d" || operation == "geometry-error-3d") {
     inputs = {SceneModel3DType::get(getContext()), StringType::get(getContext())};
     output = StringType::get(getContext());
-  } else if (operation == "bounds-3d") {
+  } else if (operation == "bounds-3d" || operation == "subtree-bounds-3d") {
     if (getInputs().empty() || !isa<RecordListType, SceneModel3DType>(getInputs().front().getType()))
       return emitOpError("bounds requires a scene or scene object record list");
     inputs = {getInputs().front().getType()};
-    if (getInputs().size() == 2)
+    if (operation == "subtree-bounds-3d")
+      inputs.push_back(StringType::get(getContext()));
+    if (getInputs().size() == inputs.size() + 1)
       inputs.push_back(IntType::get(getContext()));
     output = Bounds3DType::get(getContext());
   } else if (operation == "prepare-3d") {
@@ -5782,6 +5802,27 @@ LogicalResult MeshAsset3DFieldOp::verify() {
   return emitOpError("invalid meshasset3d field or result type");
 }
 
+LogicalResult ViewRay3DFieldOp::verify() {
+  auto type = getResult().getType();
+  auto field = getValue();
+  if ((field == "origin" && isa<Point3DType>(type)) ||
+      (field == "direction" && isa<Vector3DType>(type)) ||
+      ((field == "near-distance" || field == "far-distance") && isa<FloatType>(type)) ||
+      (field == "valid" && isa<BoolType>(type)))
+    return success();
+  return emitOpError("invalid viewray3d field or result type");
+}
+
+LogicalResult Bounds2DFieldOp::verify() {
+  auto type = getResult().getType();
+  auto field = getValue();
+  if (((field == "min" || field == "max") && isa<Point2DType>(type)) ||
+      ((field == "width" || field == "height") && isa<LengthType>(type)) ||
+      (field == "valid" && isa<BoolType>(type)))
+    return success();
+  return emitOpError("invalid bounds2d field or result type");
+}
+
 LogicalResult ProjectedPoint3DFieldOp::verify() {
   auto type = getResult().getType();
   auto field = getValue();
@@ -5970,7 +6011,7 @@ LogicalResult LiteralOp::verify() {
         hex.size() == 2 * bytes && llvm::all_of(hex, [](char c) { return llvm::isHexDigit(c); }));
   } else if (isa<RotationTrack3DType>(type)) {
     valid = parseRotationTrackLiteral(spelling).has_value();
-  } else if (isa<ProjectedPoint3DType, RenderStats3DType, Hit3DType, Instance3DType, InstanceTable3DType, MeshAsset3DType, MeshNode3DType, Bounds3DType, WalkResult3DType, PhysicsWorld3DType, SceneModel3DType, PhysicsContact3DType, PhysicsHit3DType>(type)) {
+  } else if (isa<ProjectedPoint3DType, ViewRay3DType, Bounds2DType, RenderStats3DType, Hit3DType, Instance3DType, InstanceTable3DType, MeshAsset3DType, MeshNode3DType, Bounds3DType, WalkResult3DType, PhysicsWorld3DType, SceneModel3DType, PhysicsContact3DType, PhysicsHit3DType>(type)) {
     valid = spelling.empty();
   } else if (isa<BoolType>(type)) {
     valid = spelling == "true" || spelling == "false";
@@ -7913,7 +7954,7 @@ static bool recordScalarType(llvm::StringRef type) {
       .Cases({"int", "float", "bool", "string", "styled-text", "length", "color", "brush",
               "point2d", "vector2d", "transform2d", "Point2D", "Vector2D", "Transform2D",
               "point3d", "Point3D", "vector3d", "Vector3D", "quaternion3d", "Quaternion3D", "rotationtrack3d", "RotationTrack3D", "hit3d", "Hit3D",
-              "projectedpoint3d", "ProjectedPoint3D", "renderstats3d", "RenderStats3D", "instance3d", "Instance3D", "instancetable3d", "InstanceTable3D", "texturedata2d", "TextureData2D", "texturedata3d", "TextureData3D", "meshasset3d", "MeshAsset3D", "meshnode3d", "MeshNode3D", "bounds3d", "Bounds3D", "walkresult3d", "WalkResult3D",
+              "projectedpoint3d", "ProjectedPoint3D", "viewray3d", "ViewRay3D", "bounds2d", "Bounds2D", "renderstats3d", "RenderStats3D", "instance3d", "Instance3D", "instancetable3d", "InstanceTable3D", "texturedata2d", "TextureData2D", "texturedata3d", "TextureData3D", "meshasset3d", "MeshAsset3D", "meshnode3d", "MeshNode3D", "bounds3d", "Bounds3D", "walkresult3d", "WalkResult3D",
               "physicsworld3d", "PhysicsWorld3D", "scenemodel3d", "SceneModel3D", "physicscontact3d", "PhysicsContact3D",
               "physicshit3d", "PhysicsHit3D",
               "image", "LogLevel", "ImageFit", "ImageTileMode", "ImageHorizontalAlignment", "ImageVerticalAlignment", "ImageRendering", "ButtonDisplay",
@@ -9426,7 +9467,8 @@ static LogicalResult verifyRecords(ModuleOp module, const Records &records,
         return WalkResult::interrupt();
     }
     if (auto picking = dyn_cast<GeometryFunctionOp>(op);
-        picking && (picking.getValue() == "scene-node-3d" || picking.getValue() == "bounds-3d" || picking.getValue() == "prepare-3d" || picking.getValue() == "pick-3d" || picking.getValue() == "pick-camera-3d" ||
+        picking && (picking.getValue() == "scene-node-3d" || picking.getValue() == "bounds-3d" ||
+                    picking.getValue() == "subtree-bounds-3d" || picking.getValue() == "prepare-3d" || picking.getValue() == "pick-3d" || picking.getValue() == "pick-camera-3d" ||
                     picking.getValue() == "project-camera-3d" ||
                     picking.getValue() == "unproject-camera-3d" ||
                     picking.getValue() == "map-position-3d" || picking.getValue() == "map-direction-3d" ||

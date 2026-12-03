@@ -252,6 +252,18 @@ pub fn decode(ty: &Type, spelling: &str) -> Result<Literal, String> {
             }
             Default(Value::Instance3D(runtime::Instance3D::default()))
         }
+        Type::Bounds2D => {
+            if !spelling.is_empty() {
+                return Err("invalid bounds2d literal".into());
+            }
+            Default(Value::Bounds2D(runtime::Bounds2D::default()))
+        }
+        Type::ViewRay3D => {
+            if !spelling.is_empty() {
+                return Err("invalid viewray3d literal".into());
+            }
+            Default(Value::ViewRay3D(runtime::ViewRay3D::default()))
+        }
         Type::ProjectedPoint3D => {
             if !spelling.is_empty() {
                 return Err("invalid projected point literal".into());

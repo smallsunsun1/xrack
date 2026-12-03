@@ -93,6 +93,8 @@ import { Canvas, Canvas2D } from "canvas.xr";
 
 播放 glTF 动画时，复制 `ui/animation3d.xr`，再导入 `AnimationPlayer3D`。 [动画播放器用法](controls.md#animationplayer3d)
 
+沿世界平面拖拽模型时，复制 `ui/drag3d.xr`，再导入 `PlaneDrag3D`。 [拖拽组件用法](controls.md#planedrag3d)
+
 ### 在 Cargo 项目中使用 PDF
 
 `xrack::pdf::PdfDocument` 提供 PDF 解析和按页栅格化接口。使用声明式预览时，将 crate 随包提供的 `ui/pdf.xr` 复制到应用的 `ui/` 目录，再导入 `PdfView` 并接上文档加载与页面渲染回调。[PDF 预览](controls.md#pdf-预览)

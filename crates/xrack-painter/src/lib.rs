@@ -44,6 +44,8 @@ pub use crate::image::{
 };
 use crate::transient::TransientPool;
 use budgets::*;
+#[doc(hidden)]
+pub use clip::DeviceClipPath;
 use clip::*;
 use filters::*;
 use layers::*;
@@ -62,6 +64,29 @@ use renderer::{Command, CommandType, Drawable, Params, ShaderType, SurfacelessRe
 pub(crate) mod geometry;
 pub use geometry::Transform2D;
 use geometry::*;
+
+/// An antialiased clip box positioned in device pixels.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DeviceClipBox(clip::RoundedBox);
+
+impl DeviceClipBox {
+    pub fn bounds(self) -> [f32; 4] {
+        let bounds = self.0.bounds();
+        [
+            bounds.minx,
+            bounds.miny,
+            bounds.maxx - bounds.minx,
+            bounds.maxy - bounds.miny,
+        ]
+    }
+
+    pub fn translated(mut self, offset: [f32; 2]) -> Self {
+        self.0.frame.0[4] += offset[0];
+        self.0.frame.0[5] += offset[1];
+        self
+    }
+}
 
 mod paint;
 pub use paint::Paint;
@@ -887,6 +912,55 @@ where
         self.state_mut().alpha = alpha;
     }
 
+    /// The active axis-aligned rectangular scissor in target pixels, as x, y, width and height.
+    #[doc(hidden)]
+    pub fn device_scissor_bounds(&self) -> Option<[f32; 4]> {
+        let scissor = self.state().scissor;
+        scissor.extent?;
+        let (width, height) = self.render_target_size();
+        let rect = scissor.device_bounds(width, height)?;
+        Some([rect.x, rect.y, rect.w, rect.h])
+    }
+
+    /// Device-space clips whose edges require coverage beyond an axis-aligned scissor.
+    #[doc(hidden)]
+    pub fn device_clip_boxes(&self) -> [Option<DeviceClipBox>; 3] {
+        let shape = self.clip_shape().map(|(shape, _)| shape);
+        let cut = self.clip_cut();
+        let scissor = self.state().scissor;
+        let scissor_bounds = self.device_scissor_bounds();
+        let transformed_scissor = if scissor_bounds.is_none() {
+            scissor.extent.map(|extent| clip::RoundedBox {
+                frame: scissor.transform,
+                extent,
+                radii: [scissor.radius; 2],
+            })
+        } else {
+            None
+        };
+        [shape, cut, transformed_scissor].map(|shape| {
+            let shape = shape?;
+            let Transform2D([_, b, c, ..]) = shape.frame;
+            let redundant = b == 0.0
+                && c == 0.0
+                && shape.radii == [0.0; 2]
+                && scissor_bounds.is_some_and(|[x, y, width, height]| {
+                    let bounds = shape.bounds();
+                    bounds.contains(x, y) && bounds.contains(x + width, y + height)
+                });
+            (!shape.pixel_aligned_rect() && !redundant).then_some(DeviceClipBox(shape))
+        })
+    }
+
+    /// Reapply a device-space clip on the current target without changing the draw transform.
+    #[doc(hidden)]
+    pub fn clip_device_box(&mut self, clip: DeviceClipBox) {
+        let previous = self.state().transform;
+        self.state_mut().transform = clip.0.frame;
+        self.clip_path(&clip.0.path(), FillRule::NonZero);
+        self.state_mut().transform = previous;
+    }
+
     /// Sets the composite operation.
     pub fn global_composite_operation(&mut self, op: CompositeOperation) {
         self.state_mut().composite_operation = CompositeOperationState::new(op);
@@ -1504,11 +1578,30 @@ where
         ) {
             if scissor_rect.contains_rect(&path_rect) {
                 self.render_unclipped_image_blit(&path_rect, &paint_transform, &paint_flavor);
-            } else if let Some(intersection) = path_rect.intersection(&scissor_rect) {
-                self.render_unclipped_image_blit(&intersection, &paint_transform, &paint_flavor);
+                return;
             }
 
-            return;
+            // A cropped blit rasterizes at pixel centers. Keep the scissor
+            // on the draw when its Canvas edges cover only part of a pixel.
+            if !self.device_pixel_coverage
+                || [
+                    scissor_rect.x,
+                    scissor_rect.y,
+                    scissor_rect.x + scissor_rect.w,
+                    scissor_rect.y + scissor_rect.h,
+                ]
+                .into_iter()
+                .all(|edge| edge.fract() == 0.0)
+            {
+                if let Some(intersection) = path_rect.intersection(&scissor_rect) {
+                    self.render_unclipped_image_blit(
+                        &intersection,
+                        &paint_transform,
+                        &paint_flavor,
+                    );
+                }
+                return;
+            }
         }
 
         self.emit_path_fill(
@@ -1838,6 +1931,7 @@ where
                 maxx: centerline.maxx + reach,
                 maxy: centerline.maxy + reach,
             });
+            let hairline = line_width < fringe_width;
             let outline = path_cache
                 .flat_stroke_outline(
                     line_width,
@@ -1847,13 +1941,15 @@ where
                 )
                 .map(|(outline, mask)| (outline, mask, false))
                 .or_else(|| {
-                    clips.as_ref()?;
+                    if clips.is_none() && !(hairline && self.fill_masks.enabled()) {
+                        return None;
+                    }
                     let outline = path_cache.stroke_triangles(
                         line_width,
                         stroke,
                         self.tess_tol * clip::MASK_TESSELLATION,
                     )?;
-                    Some((outline, false, true))
+                    Some((outline, hairline, true))
                 });
             if let Some((outline, needs_mask, union)) = outline
                 && (clips.is_some() || self.fill_masks.enabled())
@@ -1879,21 +1975,32 @@ where
                 {
                     return;
                 }
-                if needs_mask
-                    && self.fill_masks.enabled()
-                    && (bounds.maxx - bounds.minx) * (bounds.maxy - bounds.miny) <= THIN_FILL_SPAN
-                    && self.fill_through_mask(
-                        &outline,
-                        &mut cache,
-                        &device,
-                        &paint_transform,
-                        &mask_paint,
-                        rule,
-                        true,
-                        None,
-                    )
-                {
-                    return;
+                if needs_mask && self.fill_masks.enabled() {
+                    let area = (bounds.maxx - bounds.minx) * (bounds.maxy - bounds.miny);
+                    let drawn = if area <= THIN_FILL_SPAN {
+                        self.fill_through_mask(
+                            &outline,
+                            &mut cache,
+                            &device,
+                            &paint_transform,
+                            &mask_paint,
+                            rule,
+                            true,
+                            None,
+                        )
+                    } else {
+                        self.fill_through_tiled_masks(
+                            &mut cache,
+                            &paint_transform,
+                            &mask_paint,
+                            rule,
+                            true,
+                            None,
+                        )
+                    };
+                    if drawn {
+                        return;
+                    }
                 }
             }
         }
@@ -2891,6 +2998,56 @@ where
             None,
         );
         self.render_triangles_clipped(verts, transform, paint_flavor, glyph_texture, &clip);
+    }
+
+    /// Draw an image whose premultiplied pixels include the coverage in a rendered mask.
+    /// Divide out that coverage before blending into a layer clipped at presentation.
+    #[doc(hidden)]
+    pub fn draw_coverage_normalized_image(
+        &mut self,
+        image: ImageId,
+        bounds: [f32; 4],
+        placement: [f32; 4],
+        coverage: ImageId,
+        origin: [f32; 2],
+    ) {
+        let Some(info) = self.images.info(coverage) else {
+            return;
+        };
+        let size = [info.width() as f32, info.height() as f32];
+        let [x, y, width, height] = bounds;
+        let [px, py, pw, ph] = placement;
+        let bounds = Bounds {
+            minx: x,
+            miny: y,
+            maxx: x + width,
+            maxy: y + height,
+        };
+        let paint = Paint::image(image, px, py, pw, ph, 0.0, 1.0);
+        let verts = [
+            Vertex::new(x, y, 0.5, 1.0),
+            Vertex::new(x + width, y + height, 0.5, 1.0),
+            Vertex::new(x + width, y, 0.5, 1.0),
+            Vertex::new(x, y, 0.5, 1.0),
+            Vertex::new(x, y + height, 0.5, 1.0),
+            Vertex::new(x + width, y + height, 0.5, 1.0),
+        ];
+        let mut clip = self.draw_clip(|| bounds, None);
+        clip.mask = Some(MaskCoverage {
+            image: coverage,
+            origin,
+            size,
+            texel: size.map(f32::recip),
+            hard: false,
+            normalize: true,
+        });
+        self.render_triangles_clipped(
+            &verts,
+            &Transform2D::identity(),
+            &paint.flavor,
+            GlyphTexture::None,
+            &clip,
+        );
     }
 
     fn render_triangles_clipped(

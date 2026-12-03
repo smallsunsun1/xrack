@@ -169,6 +169,20 @@ macro_rules! builtin_value_fields {
                 "loaded" => is_loaded: Bool,
                 "bounds" => bounds: Bounds3D,
             }
+            Bounds2D, "bounds2d_field" {
+                "valid" => valid: Bool,
+                "min" => min: Point2D,
+                "max" => max: Point2D,
+                "width" => width: Length,
+                "height" => height: Length,
+            }
+            ViewRay3D, "viewray3d_field" {
+                "origin" => origin: Point3D,
+                "direction" => direction: Vector3D,
+                "near-distance" => near_distance: Float,
+                "far-distance" => far_distance: Float,
+                "valid" => valid: Bool,
+            }
             ProjectedPoint3D, "projected_point3d_field" {
                 "point" => point: Point2D,
                 "depth" => depth: Float,

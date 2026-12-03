@@ -46,13 +46,14 @@ pub use section::{MAX_SECTION_PLANES, SectionPlanes};
 pub(crate) mod visibility;
 
 pub use crate::scene3d::camera::{
-    CAMERA_MATRIX_FIELDS, Point3D, ProjectedPoint3D, SceneCamera, SceneCameraSettings,
-    SceneInputView, SceneInstanceInspection, SceneSectionGizmo, SceneSectionSnapshot,
-    SceneTranslationAxis, SceneTranslationGizmo, hit_all_camera, hit_all_objects, hit_camera,
-    hit_instance, hit_instance_camera, hit_model, hit_objects, hit_row, hit_row_camera, hit_subset,
-    hit_subset_camera, inspect_scene_instances, inspect_scene_section, inspect_scene_transform,
-    inspect_scene_view, pick_camera, pick_in_rect, pick_in_rect_camera, pick_model, pick_objects,
-    project, project_camera, unproject, unproject_camera,
+    CAMERA_MATRIX_FIELDS, PREVIEW_CAMERA_FIT, PREVIEW_CAMERA_ORBIT, PREVIEW_CAMERA_PAN, Point3D,
+    PreviewCameraNavigation, ProjectedPoint3D, SceneCamera, SceneCameraSettings, SceneInputView,
+    SceneInstanceInspection, SceneSectionGizmo, SceneSectionSnapshot, SceneSelectionBounds,
+    SceneTranslationAxis, SceneTranslationGizmo, ViewRay3D, hit_all_camera, hit_all_objects,
+    hit_camera, hit_instance, hit_instance_camera, hit_model, hit_objects, hit_row, hit_row_camera,
+    hit_subset, hit_subset_camera, inspect_scene_instances, inspect_scene_section,
+    inspect_scene_transform, inspect_scene_view, pick_camera, pick_in_rect, pick_in_rect_camera,
+    pick_model, pick_objects, project, project_camera, unproject, unproject_camera,
 };
 pub use crate::scene3d::cast::{
     WalkOptions, WalkResult3D, capsule_cast, capsule_overlap, capsule_slide,
@@ -194,6 +195,26 @@ pub struct Vector3D {
 impl Vector3D {
     pub const fn new(x: f64, y: f64, z: f64) -> Self {
         Self { x, y, z }
+    }
+
+    pub fn dot(self, other: Self) -> f64 {
+        Vector3::new(self.x, self.y, self.z).dot(&Vector3::new(other.x, other.y, other.z))
+    }
+
+    pub fn cross(self, other: Self) -> Self {
+        let v =
+            Vector3::new(self.x, self.y, self.z).cross(&Vector3::new(other.x, other.y, other.z));
+        Self::new(v.x, v.y, v.z)
+    }
+
+    pub fn normalized(self) -> Self {
+        let v = Vector3::new(self.x, self.y, self.z);
+        let scale = v.amax();
+        if !v.iter().all(|value| value.is_finite()) || scale == 0.0 {
+            return Self::default();
+        }
+        let v = (v / scale).normalize();
+        Self::new(v.x, v.y, v.z)
     }
 
     fn ray_direction(self) -> Option<[f32; 3]> {
@@ -1231,7 +1252,7 @@ impl<'a> SceneRay<'a> {
             .map_or(self.max, |texture| texture.hit.distance);
         if let Some((index, position, distance)) = self.nearest_panel(panels, limit)
             && (texture.as_ref().is_some_and(Option::is_some)
-                || !self.panel_occluded(geometry, distance))
+                || !self.occluded_before(geometry, distance))
         {
             return Some(UiSurface::Panel {
                 index,
@@ -1242,17 +1263,21 @@ impl<'a> SceneRay<'a> {
         texture.map(|surface| surface.map_or(UiSurface::Blocked, UiSurface::Texture))
     }
 
-    fn panel_occluded(self, geometry: &SceneGeometry, distance: f32) -> bool {
-        if !self.renderables.includes(false) {
+    fn occluded_before(self, geometry: &SceneGeometry, distance: f32) -> bool {
+        if !self.renderables.includes(false) || distance <= self.min {
             return false;
         }
         let ray = Self {
-            max: distance,
+            max: self.max.min(distance),
+            surface_interval: self
+                .surface_interval
+                .map(|[start, end]| [start, end.min(distance)]),
             renderables: effect::CaptureRenderables::Opaque,
             ..self
         };
         ray.nearest_matching(geometry, &RayRows::All, true, |object, max| {
-            object.spatial_occluder(ray.ray, ray.min, max)
+            let [start, end] = ray.interval_for(object.section_rank())?;
+            object.spatial_occluder(ray.ray, start, max.min(end))
         })
         .is_some_and(|(_, hit)| hit.distance < distance)
     }

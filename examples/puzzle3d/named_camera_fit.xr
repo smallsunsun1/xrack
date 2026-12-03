@@ -1,0 +1,109 @@
+struct LensMatrix {
+    m11: float, m12: float, m13: float, m14: float,
+    m21: float, m22: float, m23: float, m24: float,
+    m31: float, m32: float, m33: float, m34: float,
+    m41: float, m42: float, m43: float, m44: float,
+}
+struct Flat { unlit: bool }
+struct Actor {
+    id: string, mesh: string, x: float, y: float, z: float, color: color, material: Flat,
+    yaw: float, pitch: float, roll: float, scale-x: float, scale-y: float, scale-z: float,
+}
+struct FitCapture { name: string, camera: string, enabled: bool, scale: float, background: color }
+
+export component NamedCameraFitDemo inherits Window {
+    title: "XRack · Frame with a named lens";
+    width: 470px; height: 322px; background: #152536;
+    in-out property <bool> fit: true;
+    in-out property <bool> automatic: false;
+    in-out property <bool> capture: false;
+    in-out property <int> lens-mode: 0;
+    in-out property <float> subject-x: 4.2;
+    in-out property <float> margin: 1.18;
+    private property <string> lens-id <- root.lens-mode == 0 ? "off-axis"
+        : root.lens-mode == 1 ? "parallel" : "matrix-eye";
+    private property <bounds3d> empty-fit;
+    private property <bounds3d> subject <- Scene3D.subtree-bounds(root.world, "signal");
+    private property <point3d> subject-center <- root.subject.center;
+    out property <projectedpoint3d> center <- view.project(root.subject-center);
+    out property <bounds2d> extent <- view.project-bounds(root.subject);
+    out property <string> selected <- view.pick(root.center.point);
+    out property <string> camera-name <- view.active-camera();
+    private property <Actor> prop: Actor {
+        id: "", mesh: "primitive:box", x: 0, y: 0, z: 0, color: #6083a8,
+        material: Flat { unlit: true }, yaw: 0, pitch: 0, roll: 0,
+        scale-x: 1, scale-y: 1, scale-z: 0.7,
+    };
+    private property <scenemodel3d> world <- Scene3D.prepare([
+        Actor { id: "ground", x: 1.5, y: -1.5, scale-x: 9.5, scale-y: 0.25, color: #294356, ..root.prop },
+        Actor { id: "north", x: -1.6, y: 0.35, color: #5c93c1, scale-y: 2.6, ..root.prop },
+        Actor { id: "signal", x: root.subject-x, y: 0.25, color: #ffc06c,
+            yaw: -17, roll: 11, scale-x: 1.62, scale-y: 1.15, scale-z: 0.9, ..root.prop },
+    ]);
+    view := SceneView3D {
+        x: 16px; y: 16px; width: 438px; height: 222px;
+        model <- root.world;
+        camera <- root.automatic ? "" : root.lens-id;
+        auto-camera <- root.automatic;
+        camera-fit <- root.fit ? root.subject : root.empty-fit;
+        camera-fit-margin <- root.margin;
+        scene-background: #203749; scene-tone-map: none;
+        scene-captures <- [FitCapture {
+            name: "relay", camera: root.automatic ? "off-axis" : root.lens-id,
+            enabled: root.capture, scale: 0.65, background: #203749,
+        }];
+        render-overrides <- root.capture ? "disable-internal-passes" : "none";
+        scene-color-capture <- root.capture ? "relay" : "";
+        input-capture <- root.capture ? "relay" : "";
+        off-axis := Camera3D {
+            position: Point3D.new(0, 1.3, 8);
+            orientation: Quaternion3D.from-euler(Vector3D.new(4, -9, -5));
+            camera-kind: "frustum";
+            near-clip: 0.5; far-clip: 64;
+            camera-left: -0.22; camera-right: 0.44; camera-bottom: -0.24; camera-top: 0.29;
+        }
+        parallel := Camera3D {
+            position: Point3D.new(0.5, 0.6, 7);
+            orientation: Quaternion3D.from-euler(Vector3D.new(-3, 12, 8));
+            camera-kind: "orthographic";
+            orthographic-height: 3.1; camera-left: -1.35; camera-top: 1.7;
+            camera-reverse-depth: true;
+        }
+        matrix-eye := Camera3D {
+            position: Point3D.new(0, 0, 6);
+            camera-kind: "custom";
+            camera-projection: LensMatrix {
+                m11: 1.2, m12: 0.14, m13: 0.2, m14: 0,
+                m21: 0.05, m22: 1.6, m23: 0.1, m24: 0,
+                m31: 0.08, m32: 0.02, m33: -1, m34: -0.2,
+                m41: 0.08, m42: 0.02, m43: -1, m44: 0,
+            };
+            camera-reverse-depth: true;
+        }
+    }
+    mode-label := Text {
+        x: 16px; y: 244px; width: 438px; height: 22px;
+        text <- root.automatic ? "Automatic camera" : root.lens-id;
+        color: #cddfeb;
+    }
+    fit-toggle := Button {
+        x: 16px; y: 273px; width: 103px; height: 34px;
+        text <- root.fit ? "Authored pose" : "Frame signal";
+        clicked => { root.fit = !root.fit; }
+    }
+    next-lens := Button {
+        x: 129px; y: 273px; width: 102px; height: 34px;
+        text: "Next lens";
+        clicked => { root.lens-mode = (root.lens-mode + 1) % 3; }
+    }
+    auto-toggle := Button {
+        x: 241px; y: 273px; width: 101px; height: 34px;
+        text <- root.automatic ? "Use named" : "Use auto";
+        clicked => { root.automatic = !root.automatic; }
+    }
+    capture-toggle := Button {
+        x: 352px; y: 273px; width: 102px; height: 34px;
+        text <- root.capture ? "Main view" : "Relay";
+        clicked => { root.capture = !root.capture; }
+    }
+}

@@ -937,9 +937,9 @@ clicked => {
 
 只读属性 `available` 表示 Canvas 的绘制上下文已就绪。初始值为 `false`，窗口或预览准备好渲染器后变为 `true`，并调用一次 `available-changed()`。隐藏、零尺寸和后续调整大小都保留该状态。可在回调中提交绘制、读取像素或登记动画帧。
 
-Canvas 首次进入绘制帧时会为有效视口调用绘制回调，视口尺寸变化也会触发。显式固定视口宽高时，改变可见 Canvas 控件的布局尺寸仍会请求重绘当前视口。移动视口会处理已经登记的脏区域，只有偏移变化时会沿用画布里已有的绘制内容。`request-paint()` 将当前视口加入待重绘区域。`request-paint-region(x, y, width, height)` 在内容坐标中登记区域，交付前的请求合并成一个包围矩形。普通 Canvas 的回调接收按 Qt 规则取整后的矩形，包括超出视口的部分。零尺寸 Canvas 也能交付显式请求。绘制帧先调用 `paint-region(region, elapsed-seconds, delta-seconds)`，再调用 `paint(elapsed-seconds, delta-seconds)`。`cancel-paint()` 清掉待处理的显式请求。Canvas 或其祖先隐藏时，初次绘制和显式重绘请求仍能更新画布内容，可在回调中同步读取结果。开启 `animating` 可以每帧更新可见区域，隐藏期间暂停连续重绘。动画可用 `replace` 或更新既有命令来维持固定的命令数量。
+Canvas 首次进入绘制帧时会为有效视口调用绘制回调，视口尺寸变化也会触发。显式固定视口宽高时，改变可见 Canvas 控件的布局尺寸仍会请求重绘当前视口。移动视口会处理已经登记的脏区域，只有偏移变化时会沿用画布里已有的绘制内容。`request-paint()` 将当前视口加入待重绘区域。`request-paint-region(x, y, width, height)` 在内容坐标中登记区域，交付前的请求合并成一个包围矩形。普通 Canvas 的回调接收按 Qt 规则取整后的矩形，包括超出视口的部分。零尺寸 Canvas 也能交付显式请求。绘制帧先调用 `paint-region(region, elapsed-seconds, delta-seconds)`，再调用 `paint(elapsed-seconds, delta-seconds)`。`cancel-paint()` 清掉待处理的显式请求。Canvas 或其祖先隐藏时，初次绘制和显式重绘请求仍能更新画布内容，可在回调中同步读取结果。开启 `animating` 可以每帧更新可见区域，显式请求的脏区域也会合并处理。隐藏期间暂停连续重绘。动画可用 `replace` 或更新既有命令来维持固定的命令数量。
 
-用 `tile-width` 和 `tile-height` 分别设置瓦片的逻辑宽高。任意一轴省略或设为 0 时，该轴取 `tile-size` 的值，两个方向都至少为 1px 时启用瓦片。指定内容尺寸的瓦片 Canvas 在交付时按当前视口裁剪区域，再对齐到内容坐标中的整块瓦片。边缘瓦片可能延伸到视口之外，完全越界会交付空矩形。屏幕输出始终按可见视口裁剪。 虚拟 Canvas 在 `paint-region` 或 `paint` 中追加的绘制命令只更新命中的瓦片和本次进入视口的新瓦片。即使一条命令跨过瓦片边界，其他瓦片仍保留原内容。瓦片完全滚出时，画布释放绘制回调写入该瓦片的内容。滚回时，这些内容等到下一次绘制才会重新出现。未显式指定瓦片时，绘制按视口尺寸划分瓦片。直接设置 `commands` 或调用 `replace()` 仍用于替换整张画布的命令列表。
+用 `tile-width` 和 `tile-height` 分别设置瓦片的逻辑宽高。任意一轴省略或设为 0 时，该轴取 `tile-size` 的值，两个方向都至少为 1px 时启用瓦片。指定内容尺寸的瓦片 Canvas 在交付时按当前视口裁剪区域，再对齐到内容坐标中的整块瓦片。边缘瓦片可能延伸到视口之外，完全越界会交付空矩形。屏幕输出始终按可见视口裁剪。 虚拟 Canvas 在 `paint-region` 或 `paint` 中追加的绘制命令只更新命中的瓦片和本次进入视口的新瓦片。即使一条命令跨过瓦片边界，其他瓦片仍保留原内容。瓦片完全滚出时，画布释放绘制回调写入该瓦片的内容。滚回时，这些内容等到下一次绘制才会重新出现。未显式指定瓦片时，绘制按视口尺寸划分瓦片。绘制回调中变更视口或瓦片大小时，本次绘制仍使用回调开始时的瓦片范围。回调里请求的下一次重绘会使用更新后的视口和瓦片设置。直接设置 `commands` 或调用 `replace()` 仍用于替换整张画布的命令列表。
 
 `request-animation-frame(tag)` 返回进程内唯一的句柄，动画回调通过 `animation-frame(handle, tag, elapsed-seconds, delta-seconds)` 交付。隐藏期间保留待执行的请求。`cancel-animation-frame(handle)` 可以取消当前 Canvas 队列中的回调。已经进入当前批次的回调按原顺序执行。只读的 `animation-timestamp-millis` 是当前批次开始时距 Unix 纪元的毫秒数。同批次的回调读到相同时间戳，首次交付前值为 0。
 
@@ -1080,7 +1080,7 @@ drawing.draw-image(Canvas2D.image-at(drawing.image-from-url("sprite.png"), 8px, 
 
 `save-image(tag, path, x, y, width, height)` 根据文件后缀编码，并通过 `image-saved(tag, error)` 返回结果。`export-image(tag, mime-type, x, y, width, height)` 通过 `image-exported(tag, data-url, error)` 返回数据 URL。两者支持 PNG、JPEG、WebP、BMP、GIF、TIFF、ICO、PPM、PBM、PGM、XBM、WBMP 和 XPM。PBM、PGM、PPM 的数据 URL 分别使用 `image/x-portable-bitmap`、`image/x-portable-graymap`、`image/x-portable-pixmap`。XBM、WBMP、XPM 分别使用 `image/x-xbitmap`、`image/vnd.wap.wbmp`、`image/xpm`。 ICNS 文件使用 PNG 图标块，也支持 `image/x-icns` 数据 URL。非方形或非标准尺寸会按较短边选择图标尺寸。JP2 容器和 J2K 裸码流均使用无损编码。JP2 对应 `image/jp2`，J2K 对应 `image/j2c`，保存裸码流可用 `.j2k`、`.j2c` 或 `.jpc` 后缀。保存到 `.cur` 沿用 Qt 的行为，写出 ICO 格式的图标。Apple 宿主还可通过系统 Image I/O 保存 HEIC，异步数据 URL 对应 `image/heic`。HEIC 的可写尺寸取决于系统编码器。PBM、XBM 和 WBMP 输出经误差扩散的单色位图，PGM 输出 16 位灰度。JPEG 和 PPM 输出 RGB。XPM 保留全透明像素，半透明像素按预乘 Alpha 的颜色输出为不透明像素。区域使用画布内容坐标，可导出当前视口之外的内容。
 
-`save-image` 和 `export-image` 使用窗口的设备像素倍率。`save-image-scaled` 和 `export-image-scaled` 在区域参数之后接收显式 `scale`。用 `save-image-sized` 和 `export-image-sized` 可以分别指定输出宽高，例如把同一逻辑区域导出为 `600 × 300` 像素。取景坐标和范围仍按画布内容定义。GPU 读回分帧等待，原生宿主在后台编码文件或 data URL。同步和异步导出都支持分块渲染后编码为单张图片。例如，`20000 × 8` 可以保存为一个 PNG。分块时沿用同一源区域和输出倍率，单张图片遵循像素数据缓冲的容量限制。
+`save-image` 和 `export-image` 使用窗口的设备像素倍率。`save-image-scaled` 和 `export-image-scaled` 在区域参数之后接收显式 `scale`。输出宽高按倍率计算，保留实际的整像素尺寸，并将不足一像素的部分向上取整。用 `save-image-sized` 和 `export-image-sized` 可以分别指定输出宽高，例如把同一逻辑区域导出为 `600 × 300` 像素。取景坐标和范围仍按画布内容定义。GPU 读回分帧等待，原生宿主在后台编码文件或 data URL。同步和异步导出都支持分块渲染后编码为单张图片。例如，`20000 × 8` 可以保存为一个 PNG。分块时沿用同一源区域和输出倍率，单张图片遵循像素数据缓冲的容量限制。
 
 在窗口回调里，`to-data-url(mime-type)` 立即返回编码结果，`""` 使用 PNG。支持 PNG、BMP、JPEG、PPM（`image/x-portable-pixmap`）、TIFF 和 XPM，失败时返回 `data:,`。原生窗口的 `save-to-file(path)` 按后缀编码并写入文件，成功返回 `true`。同步与异步保存的相对文件路径都使用 Canvas 的资源目录。浏览器可用 `to-data-url`，`save-to-file` 返回 `false`。
 
@@ -1545,6 +1545,7 @@ Rust 应用可用 `xrack_scene_import::load_mesh_file(path, options)` 加载本�
 - `camera-reverse-depth: bool` 控制反向深度。内建镜头还可用 `camera-clip-normal: vector3d` 在相机局部空间倾斜裁剪平面。绘制、投影和拾取使用同一份镜头设置。显式镜头无效时，选择它的视口显示背景，拾取返回空字符串。 [声明式镜头示例](../examples/puzzle3d/spatial_camera_lenses.xr)
 - `Item2D` 接受常规 2D 控件，需指定正的 `width` 和 `height`。局部原点是左上角，`units-per-pixel` 默认 0.01。绘制继承父节点的变换，视口中的 3D 深度控制遮挡，鼠标位置映射回控件自己的像素坐标。
 - `Item2D.billboard-mode: string` 默认是 `"none"`，使用组件声明的 3D 朝向。`"screen-aligned"` 使面板平行于当前相机的成像平面，并跟随相机的滚转。`"upright"` 只绕场景的 Y 轴转动，让面板保持竖直。两种模式都沿用挂点位置和横纵缩放的大小。主视口和具名捕获各自按其相机确定朝向，反射探针的六个面共用朝向探针的平面。
+- `billboard-mode: "screen-pixels"` 让面板面向相机，并按 `width` 和 `height` 保持逻辑像素大小。挂点跟随父节点，尺寸独立于相机距离和父节点缩放。面板仍参与 3D 深度遮挡，内部控件使用原来的局部像素接收输入。绑定到视口的交互捕获沿用视口逻辑尺寸，即使捕获纹理采用较低的分辨率。反射探针六面共用按 `units-per-pixel` 构建的世界平面。 [固定大小面板示例](../examples/puzzle3d/item2d_screen_pixels.xr)
 - `Item2D.panel-origin: point2d` 指定落在 3D 挂点上的面板局部像素，默认是 `Point2D.new(0px, 0px)`。例如在 80 × 38 像素的面板上设置 `Point2D.new(40px, 19px)`，会围绕中心转动，面板内控件的坐标仍从左上角算起。鼠标与 3D 场景树的点选都使用绘制平面。 [相机朝向面板示例](../examples/puzzle3d/item2d_billboards.xr)
 - 在 `Item2D` 上设置 `controller-input: true`，并在视口上开启 `texture-input`，即可用 `hit-item` 或 `ray-hit-item` 获取面板的局部像素和来源标识。将 `item-source` 和 `item-position` 传给同一视口的 `set-touchpoint`。各挂点拥有独立的来源标识，`@xrack-panel/` 前缀由运行时保留。关闭控制器输入、隐藏面板或卸载挂点会取消进行中的触点。 [世界射线控制器示例](../examples/puzzle3d/spatial_controller.xr)
 - `Loader3D` 加载以 `SceneView3D` 为根的组件时，`scene-model` 会带上其中的 `Item2D`。可以直接交给视口，也可以挂在 `Node3D` 或 `Model3D` 下。同一个加载实例挂到多个位置时，每处独立计算变换、深度和捕获范围，控件状态和回调归属同一个源组件。 [挂接面板示例](../examples/puzzle3d/mounted_spatial_items.xr)
@@ -1644,7 +1645,11 @@ importer := MeshLoader3D {
 
 `Scene3D.bounds(objects, layer-mask?)` 查询准备后的世界空间包围盒，包含当前姿态、声明的模型变换和进入准备场景的可见物体。它沿用同一份绘制几何，在相机裁剪和 LOD 选择之前计算。默认图层掩码为 1，查询全部图层可传 `-1`。当前场景的重复查询复用包围盒。需要跟随物理姿态时，可以把带物理世界的 `Scene3D.prepare` 结果同时传给视口和包围盒查询。
 
-在 `SceneView3D` 绑定 `camera-fit: Scene3D.bounds(root.world);`，绕视相机就会对准包围盒中心，根据画幅宽高比和当前绕视角度计算距离及近远裁剪面。 `camera-fit-margin` 默认 1.12，范围为 1 到 10。空包围盒沿用 `camera-distance`。显式选择具名相机时，使用该相机的投影。绘制和视口输入使用同一个构图结果。 [自动构图示例](../examples/puzzle3d/declarative_mesh.xr)
+`Scene3D.subtree-bounds(objects, target: string, layer-mask?: int) -> bounds3d` 只汇总指定节点及其后代的世界包围盒。它包含附着到该分支的场景、当前姿态和选中图层。用完整节点 ID 指定目标，或用 `Scene3D.node-reference` 保存稳定引用，让选择跟随模型行重排。空目标、已删除引用和没有匹配可见几何的分支返回 `valid: false`。同名挂载场景可用稳定引用精确区分。将结果交给 `camera-fit` 可以对准单个分支，交给 `project-bounds` 可以生成屏幕选框。VS Code 场景检查面板显示所选分支的世界包围盒。 [分支构图示例](../examples/puzzle3d/subtree_bounds.xr)
+
+在 `SceneView3D` 绑定 `camera-fit: Scene3D.bounds(root.world);`，绕视相机就会对准包围盒中心，根据画幅宽高比和当前绕视角度计算距离及近远裁剪面。 `camera-fit-margin` 默认 1.12，范围为 1 到 10。空包围盒沿用 `camera-distance`。
+
+设置 `camera` 或 `auto-camera` 的视口也可以绑定 `camera-fit`。构图保留所选相机的朝向、成像偏移和投影形式，包括正交、偏轴、反向深度和自定义矩阵。框选包围盒时调整视口使用的相机位置和裁剪范围，空包围盒恢复声明的位置与镜头。使用当前视口相机的具名捕获沿用这份构图。 绘制和视口输入使用同一份构图。 [具名相机构图示例](../examples/puzzle3d/named_camera_fit.xr) · [自动构图示例](../examples/puzzle3d/declarative_mesh.xr)
 
 #### 世界坐标剖切
 
@@ -1824,6 +1829,35 @@ BlendActor {
 GPU 时间异步补入同一快照，使用 `gpu-supported`、`gpu-valid`、`gpu-nanos`、`gpu-passes` 和 `gpu-truncated` 读取。GPU 时间只覆盖该视口被采样的通道。可在预览中选择 `RenderStatsDemo`，或用 `bazel run //examples/puzzle3d:play_texture_size -- --render-stats` 打开双视口示例。 [统计示例](../examples/puzzle3d/texture_size.xr)
 
 为视口指定 ID 后，可以用 `view.project(world)` 将世界坐标映射为视口内的逻辑像素与相机深度。用 `view.unproject(point, depth, fallback)` 还原世界坐标。两者读取完成布局的相机，适用于具名相机、自动构图、当前宽高比和取景留白。投影结果的 `inside` 也考虑视口自己的裁剪矩形。
+
+`view.project-bounds(bounds: bounds3d) -> bounds2d` 将世界空间包围盒裁剪到相机视锥、视口 scissor 和全局剖切面后，再投影到视口内的逻辑像素。结果提供 `min`、`max`、`width`、`height` 和 `valid`。可以将描边命令绑定到结果，为模型绘制 2D 选框。结果覆盖包围盒在视口中的部分，实际网格轮廓和遮挡情况仍由场景绘制决定。 [投影包围盒示例](../examples/puzzle3d/project_bounds.xr)
+
+`view.screen-ray(point: point2d) -> viewray3d` 根据主视口相机生成世界射线。`view.input-ray(point: point2d)` 沿用 `input-capture` 的相机和裁剪区域，适合在带具名捕获的画面中处理输入。参数是相对于视口左上角的逻辑像素。结果提供 `origin`、单位向量 `direction`、`near-distance`、`far-distance` 和 `valid`。裁剪距离从射线原点起算，支持无限远裁剪面。画面外或被视口裁剪的点返回无效射线。
+
+`Scene3D.plane-hit(ray, plane-point, normal) -> hit3d` 计算射线与世界平面的交点。平行射线、零法向量和超出相机裁剪深度的交点返回无效命中。有效结果包含 `position`、单位法向量和 `distance`，对象 ID 为空，行号为 `-1`。它可以在没有网格的区域上拾取地面，也可以作为拖拽平面。 [地面拖拽示例](../examples/puzzle3d/plane_drag.xr)
+
+`Vector3D.dot(a, b) -> float` 计算点积，`Vector3D.cross(a, b) -> vector3d` 计算叉积。用 `Vector3D.normalized(v)` 获取单位方向。零向量或包含非有限分量的向量归一化后返回零向量。
+
+### PlaneDrag3D
+
+从 `crates/xrack/ui/drag3d.xr` 导入 `PlaneDrag3D`。将它覆盖在与 `SceneView3D` 相同的位置和尺寸上，让 `ray-at(point: point2d) -> viewray3d` 调用 `view.input-ray(point)`。需要先确认拖拽对象时，可在回调中按拾取结果返回有效射线或默认的无效射线。
+
+| 属性 | 类型 | 用途 |
+| --- | --- | --- |
+| `active` | `bool` | 启用组件，默认 `true` |
+| `target-position` | `point3d` | 按下时记录的对象位置 |
+| `plane-point` | `point3d` | 平面经过的世界点，默认原点 |
+| `plane-normal` | `vector3d` | 平面法向，默认 +Y |
+| `grid-step` | `float` | 世界单位的吸附步长，默认 `0`，连续移动 |
+| `grid-axis` | `vector3d` | 一个网格轴的方向提示，默认 +X |
+| `dragging` | `bool` | 当前是否正在拖拽 |
+| `position` | `point3d` | 拖拽中输出提议位置，空闲时输出 `target-position` |
+
+组件在按下时记录抓取点和世界平面，因此对象保持抓取偏移。吸附将相对位移沿平面内的两条垂直网格轴取整。显式的轴提示会先投影到平面上，与法向平行时自动选择备用轴。
+
+`drag-started(position)` 提供初始位置，`drag-moved(position, delta)` 提供变化的位置和相对初始位置的位移。释放时调用 `drag-ended(position)`，由应用决定是否提交。指针取消或调用 `cancel-drag()` 时，`drag-canceled(original)` 提供初始位置。如果应用已把中间位置写到自己的模型，可用该位置恢复。 [组件源码](../crates/xrack/ui/drag3d.xr) · [地面拖拽示例](../examples/puzzle3d/plane_drag.xr)
+
+`view.point-visible(world: point3d, bias: float) -> bool` 可用于控制 2D 标注的显示。查询使用主视口当前的相机、裁剪矩形、剖切面、图层和 `render-models`。视口外、被裁剪或被不透明几何挡住的点返回 `false`。设为 `pickable: false` 的墙面仍会遮挡，透明混合和透射材质按可透视处理。以世界单位传入非负的 `bias`，可忽略贴近标记的少量深度差。查询使用场景几何的 CPU 相交测试，GPU 自定义着色、面板和后处理的像素结果有独立的绘制规则。 [标注示例](../examples/puzzle3d/scene_point_visibility.xr)
 
 `view.pick(point)` 返回最近命中的对象 ID。 `view.hit(point)` 返回 `hit3d`，其中包含世界位置和行号。 `view.hit-all(point)` 返回按距离排序的命中列表。另有 `hit-row(point, row)`、`hit-subset(point, rows)`、`hit-instance(point, row, mesh-node, instance)`，以及返回行索引的 `pick-in-rect(start, end)`。拾取使用视口当前的图层掩码、裁剪面和 LOD。点和矩形的坐标相对于视口左上角。
 

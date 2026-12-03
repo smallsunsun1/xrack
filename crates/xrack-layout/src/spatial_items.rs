@@ -20,7 +20,8 @@ pub struct SpatialItem<'a> {
 }
 
 impl SpatialItem<'_> {
-    fn bounds(&self, camera: &SceneCamera) -> ScenePanelBounds {
+    #[doc(hidden)]
+    pub fn bounds(&self, camera: &SceneCamera) -> ScenePanelBounds {
         ScenePanelBounds {
             plane: self.plane.for_camera(camera),
             size: [self.layout.bounds.width, self.layout.bounds.height],
@@ -60,7 +61,8 @@ pub fn spatial_items<'a>(
     filtered_panels(view, layout, camera, viewport_models(view))
 }
 
-pub(crate) fn input_panels<'a>(
+#[doc(hidden)]
+pub fn input_panels<'a>(
     view: &'a Node,
     layout: &'a LayoutNode,
     input: &SceneInputView,
@@ -170,10 +172,11 @@ pub(crate) fn pick_viewport_ui<'a>(
     if !textures && panels.is_empty() {
         return None;
     }
+    let panel_camera = input.panel_camera();
     match input.viewport_ui_at(
         model,
         point,
-        panels.iter().map(|panel| panel.bounds(&input.camera)),
+        panels.iter().map(|panel| panel.bounds(&panel_camera)),
         textures,
     )? {
         SceneUiHit::Panel { index, position } => {
@@ -199,10 +202,11 @@ pub(crate) fn viewport_panel_bounds(view: &Node, layout: &LayoutNode) -> Vec<Sce
     else {
         return Vec::new();
     };
+    let panel_camera = input.panel_camera();
     input_panels(view, layout, &input)
         .iter()
         .map(|panel| SceneQueryPanel {
-            bounds: panel.bounds(&input.camera),
+            bounds: panel.bounds(&panel_camera),
             source: panel.controller_source(model),
         })
         .collect()

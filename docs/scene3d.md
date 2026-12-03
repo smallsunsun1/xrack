@@ -84,12 +84,18 @@ export component BoxDemo inherits Window {
 | KTX2 与六张独立面图驱动的反射探针 | [reflection_cubemap.xr](../examples/puzzle3d/reflection_cubemap.xr) | `play_reflection_cubemap` |
 | 2D / 3D 叠层 | [window_layers.xr](../examples/puzzle3d/window_layers.xr) | `play_window_layers` |
 | 视口输出作为纹理 | [viewport_texture.xr](../examples/puzzle3d/viewport_texture.xr) | `play_viewport_texture` |
+| 世界平面拖拽、网格吸附和手势取消 | [plane_drag.xr](../examples/puzzle3d/plane_drag.xr) | `play_plane_drag` |
+| 用具名、自动和自定义镜头对准目标 | [named_camera_fit.xr](../examples/puzzle3d/named_camera_fit.xr) | `play_named_camera_fit` |
+| 查询指定子树的世界包围盒并自动构图 | [subtree_bounds.xr](../examples/puzzle3d/subtree_bounds.xr) | `play_subtree_bounds` |
+| 按视锥、视口和剖切面裁剪 3D 包围盒，再绘制 2D 选框 | [project_bounds.xr](../examples/puzzle3d/project_bounds.xr) | `play_project_bounds` |
 | 共享主场景的正交小地图、图层取景和联动拾取 | [minimap.xr](../examples/puzzle3d/minimap.xr) | `play_minimap` |
+| 随主相机、模型遮挡和剖切变化的 3D 锚点标注 | [scene_point_visibility.xr](../examples/puzzle3d/scene_point_visibility.xr) | `play_scene_point_visibility` |
 | 每个材质独立的 HDR 环境探针 | [material_probe.xr](../examples/puzzle3d/material_probe.xr) | `play_material_probe` |
 | 将同一 SVG 路径绘制为 2D 图形和可拾取的 3D 网格 | [path_geometry.xr](../examples/puzzle3d/path_geometry.xr) | `play_path_geometry` |
 | 自定义 WGSL 材质 | [material_shader.xr](../examples/puzzle3d/material_shader.xr) | `play_material_shader` |
 | 声明式 3D 层级与交互式 Item2D | [spatial_items.xr](../examples/puzzle3d/spatial_items.xr) | `play_spatial_items` |
 | 朝向相机的 Item2D、中心锚点和副相机捕获 | [item2d_billboards.xr](../examples/puzzle3d/item2d_billboards.xr) | VS Code 预览 |
+| 跟随世界挂点、保持逻辑像素大小的交互式 Item2D | [item2d_screen_pixels.xr](../examples/puzzle3d/item2d_screen_pixels.xr) | `play_item2d_screen_pixels` |
 | 用世界射线向挂载的 Item2D 发送控制器触点 | [spatial_controller.xr](../examples/puzzle3d/spatial_controller.xr) | VS Code 预览 |
 | 世界坐标剖切与捕获深度、面板拾取 | [scene_section.xr](../examples/puzzle3d/scene_section.xr) | `play_scene_section` |
 | 给闭合剖切轮廓封口，并保留孔洞与实例拾取 | [section_caps.xr](../examples/puzzle3d/section_caps.xr) | `play_section_caps` |

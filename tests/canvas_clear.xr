@@ -22,6 +22,113 @@ export component CanvasClearProbe inherits Window {
     }
 }
 
+export component CanvasFractionalCompositeViewportProbe inherits Window {
+    width: 12px; height: 10px; background: #ffffff;
+    in property <int> mode;
+    in property <int> placement;
+    in property <int> policy;
+    in property <length> viewport-width: 4.375px;
+    in property <length> viewport-height: 6.625px;
+    in property <length> radius;
+    in property <bool> virtual-content: true;
+
+    drawing := Canvas {
+        canvas-width <- root.viewport-width;
+        canvas-height <- root.viewport-height;
+        canvas-border-radius <- root.radius;
+        content-width <- root.virtual-content ? 12px : root.viewport-width;
+        content-height <- root.virtual-content ? 10px : root.viewport-height;
+        tile-size <- root.policy == 1 || root.policy == 4 ? 2px : 0px;
+        render-strategy <- root.policy == 2 ? CanvasRenderStrategy::Cooperative
+            : root.policy >= 3 ? CanvasRenderStrategy::Threaded : CanvasRenderStrategy::Immediate;
+        commands <- [
+            Canvas2D.rectangle(0px, 0px, 12px, 10px, #ff0000),
+            Canvas2D.with-blend(root.placement == 1
+                ? Canvas2D.rectangle(4.625px, 1px, 0.25px, 6px, #0000ff80)
+                : root.placement == 2
+                ? Canvas2D.rectangle(4.25px, 1px, 0.5px, 6px, #0000ff80)
+                : root.placement == 3
+                ? Canvas2D.rectangle(4.25px, 6.25px, 0.5px, 0.5px, #0000ff80)
+                : root.placement == 4
+                ? Canvas2D.rectangle(0.125px, 1px, 0.5px, 0.25px, #0000ff80)
+                : root.placement == 5
+                ? Canvas2D.rectangle(0.75px, 1.625px, 0.5px, 0.5px, #0000ff80)
+                : Canvas2D.rectangle(1px, 1px, 2px, 2px, #0000ff80),
+                root.mode == 1 ? CanvasBlend::Copy
+                : root.mode == 2 ? CanvasBlend::SourceIn
+                : root.mode == 3 ? CanvasBlend::Clear
+                : root.mode == 4 ? CanvasBlend::SourceOut
+                : root.mode == 5 ? CanvasBlend::DestinationIn
+                : root.mode == 6 ? CanvasBlend::DestinationAtop : CanvasBlend::SourceOver),
+        ];
+    }
+}
+
+export component CanvasTransformedViewportProbe inherits Window {
+    width: 26px; height: 22px; background: #ffffff;
+    in property <int> pose;
+    in property <length> radius;
+    in property <int> policy;
+    in property <int> mode;
+    in property <bool> overlaps;
+    in property <bool> nested;
+
+    Rectangle {
+        width <- root.nested ? 19px : 26px;
+        height <- root.nested ? 16px : 22px;
+        clip <- root.nested;
+        border-radius <- root.nested ? 5px : 0px;
+        Canvas {
+            x: 7px; y: 4px;
+            canvas-width: 12px; canvas-height: 8px;
+            canvas-border-radius <- root.radius;
+            transform <- root.pose == 0
+                ? Transform2D.matrix(0.866025404, 0.5, -0.5, 0.866025404, 0px, 0px)
+                : root.pose == 1 ? Transform2D.matrix(1, 0.125, 0.3125, 1, 0.25px, 0.125px)
+                : Transform2D.translation(1px, 2px);
+            tile-size <- root.policy == 1 ? 2px : 0px;
+            render-strategy <- root.policy == 2 ? CanvasRenderStrategy::Cooperative
+                : root.policy == 3 ? CanvasRenderStrategy::Threaded : CanvasRenderStrategy::Immediate;
+            commands <- [
+                Canvas2D.rectangle(0px, 0px, 12px, 8px, #ff0000),
+                root.mode == 0 ? Canvas2D.rectangle(0px, 0px, 0px, 0px, #00000000)
+                    : Canvas2D.with-blend(root.overlaps
+                        ? Canvas2D.rectangle(11.75px, 1px, 0.5px, 5px, #0000ff80)
+                        : root.radius > 0px
+                            ? Canvas2D.rectangle(0.125px, 1px, 0.5px, 0.25px, #0000ff80)
+                            : Canvas2D.rectangle(12.125px, 1px, 0.25px, 5px, #0000ff80),
+                        root.mode == 1 ? CanvasBlend::Copy
+                        : root.mode == 2 ? CanvasBlend::SourceIn
+                        : root.mode == 3 ? CanvasBlend::Clear : CanvasBlend::SourceOver),
+            ];
+        }
+    }
+}
+
+export component CanvasLongHairlineProbe inherits Window {
+    width: 516px; height: 516px;
+    in property <bool> reference;
+
+    drawing := Canvas {
+        canvas-width: 516px; canvas-height: 516px;
+        canvas-background: #ffffff;
+        // A 0.25px butt-cap stroke at 45 degrees has an offset of 0.125 / sqrt(2) on each axis.
+        commands <- root.reference
+            ? [Canvas2D.path("M 4.088388348 3.911611652 L 512.088388348 511.911611652 L 511.911611652 512.088388348 L 3.911611652 4.088388348 Z", #000000, #00000000, 0px)]
+            : [Canvas2D.stroke-path("M 4 4 L 512 512", #000000, 0.25px)];
+    }
+}
+
+export component CanvasRoundHairlineProbe inherits Window {
+    width: 8px; height: 8px;
+    Canvas {
+        canvas-width: 8px; canvas-height: 8px;
+        canvas-background: #ffffff;
+        commands: [CanvasCommand { line-cap: CanvasLineCap::Round,
+            ..Canvas2D.stroke-path("M 4.5 6.5 H 4.75", #000000, 0.25px) }];
+    }
+}
+
 export component CanvasShortFlatStrokeProbe inherits Window {
     width: 80px; height: 48px; background: #ffffff;
     in property <bool> reference;
@@ -839,6 +946,66 @@ export component CanvasExportTypographyProbe inherits Window {
             root.failure = error;
             root.result = pixels;
             root.completed += 1;
+        }
+    }
+}
+
+export component CanvasReentrantTileProbe inherits Window {
+    width: 24px; height: 8px; background: #ffffff;
+    in property <bool> retile;
+    out property <color> old-pixel: #ffffff;
+    private property <int> phase;
+    private property <length> scroll;
+    private property <length> tile-width: 8px;
+
+    callback repaint() => {
+        root.phase = 1;
+        drawing.request-paint-region(1px, 1px, 1px, 1px);
+    }
+    callback sample-old() => {
+        root.old-pixel = TextureData2D.pixel(drawing.get-content-image-data(1, 1, 1, 1), 0, 0);
+    }
+
+    drawing := Canvas {
+        canvas-width: 24px; canvas-height: 8px;
+        content-width: 64px; content-height: 32px;
+        tile-width <- root.tile-width; tile-height: 8px;
+        view-x <- root.scroll;
+        paint-region(region, elapsed, delta) => {
+            if root.phase == 1 {
+                root.phase = 2;
+                if root.retile {
+                    root.tile-width = 12px;
+                    drawing.request-paint-region(1px, 1px, 1px, 1px);
+                } else {
+                    root.scroll = 24px;
+                    drawing.request-paint-region(25px, 1px, 1px, 1px);
+                }
+            }
+        }
+        paint(elapsed, delta) => {
+            let ink = root.phase == 0 ? #ff0000 : #0000ff;
+            drawing.draw(Canvas2D.rectangle(0px, 0px, 64px, 32px, ink));
+        }
+    }
+}
+
+export component CanvasContinuousDirtyProbe inherits Window {
+    width: 24px; height: 8px;
+    out property <length> widest-region;
+    private property <bool> repaint-from-callback;
+
+    callback request-from-paint() => { root.repaint-from-callback = true; }
+
+    drawing := Canvas {
+        canvas-width: 16px; canvas-height: 8px;
+        animating: true;
+        paint-region(region, elapsed, delta) => {
+            root.widest-region = Math.max(root.widest-region, region.width);
+            if root.repaint-from-callback {
+                root.repaint-from-callback = false;
+                drawing.request-paint-region(18px, 2px, 2px, 2px);
+            }
         }
     }
 }

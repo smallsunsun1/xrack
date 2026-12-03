@@ -1,3 +1,4 @@
+use super::canvas::CanvasViewportClip;
 use super::canvas_worker::{PaintNode, Work, Worker};
 use crate::{PaintFrame, RenderDevice, Renderer, retained_layers, theme::Palette};
 use std::{
@@ -23,6 +24,7 @@ pub struct CanvasTileStats {
 #[derive(Clone)]
 struct TileKey {
     region: [u32; 4],
+    viewport: Option<CanvasViewportClip>,
     scale: u32,
     nodes: Vec<SharedNodeIdentity>,
     theme: Palette,
@@ -48,6 +50,7 @@ impl PartialEq for TileKey {
 impl TileKey {
     fn same_destination(&self, other: &Self) -> bool {
         self.region == other.region
+            && self.viewport == other.viewport
             && self.scale == other.scale
             && self.surface == other.surface
             && self.owner == other.owner
@@ -230,6 +233,7 @@ impl Renderer {
                 area.height,
             ]
             .map(f32::to_bits),
+            viewport: None,
             scale: frame.scale.to_bits(),
             nodes,
             theme: frame.theme,
@@ -278,9 +282,14 @@ impl Renderer {
         frame: PaintFrame<'_>,
         in_layout: bool,
     ) -> Result<bool, String> {
+        let [a, b, c, d, x, y] = self.canvas.transform().0;
+        // A whole-pixel translation preserves the worker's sampling grid.
         if self.using_capture_canvas()
             || self.canvas_tiles.synchronous
             || frame.damage.is_some()
+            || [a, b, c, d] != [frame.scale, 0.0, 0.0, frame.scale]
+            || x.fract() != 0.0
+            || y.fract() != 0.0
             || node.contains_scene_feature(xrack_runtime::SceneFeature::SceneImageTexture)
         {
             return Ok(false);
@@ -296,6 +305,19 @@ impl Renderer {
         if physical.width * physical.height * 8.0 > BYTE_LIMIT as f32 {
             return Ok(false);
         }
+        let device_clip = clip.scaled(frame.scale);
+        let clip_with_mask = self
+            .canvas_viewport_clip()
+            .filter(|clip| clip.uses_mask())
+            .map(|clip| clip.translated([-x, -y]));
+        let viewport = if clip_with_mask.is_some() || !crate::pixel_aligned(clip, frame.scale) {
+            let mut viewport =
+                clip_with_mask.unwrap_or_else(|| CanvasViewportClip::rect(device_clip));
+            viewport.scissor = viewport.scissor.intersect(device_clip);
+            Some(viewport.translated([-physical.x, -physical.y]))
+        } else {
+            None
+        };
         let area = retained_layers::logical_bounds(physical, frame.scale);
         let mut key = self.canvas_tile_key(
             node,
@@ -305,6 +327,7 @@ impl Renderer {
             node.children.iter().map(Node::snapshot_identity).collect(),
         );
         key.surface = true;
+        key.viewport = viewport.clone();
         self.collect_canvas_tiles();
         if let Some((image, strategy)) = self.cached_canvas_tile(&key) {
             self.paint_group(clip, 1.0, |renderer| {
@@ -320,7 +343,15 @@ impl Renderer {
                 frame.scale,
                 wgpu::TextureFormat::Rgba16Float,
                 ImageFlags::NEAREST,
-                |renderer| renderer.paint_canvas_effects(node, layout, path, frame, in_layout),
+                |renderer| {
+                    if let Some(viewport) = viewport {
+                        renderer.paint_canvas_surface_viewport(
+                            node, layout, path, frame, in_layout, viewport,
+                        )
+                    } else {
+                        renderer.paint_canvas_effects(node, layout, path, frame, in_layout)
+                    }
+                },
             )?
             else {
                 return Ok(false);
@@ -371,7 +402,10 @@ impl Renderer {
         let mut path = Path::new();
         path.rect(bounds.x, bounds.y, bounds.width, bounds.height);
         let mut paint = Paint::image(image, area.x, area.y, area.width, area.height, 0.0, 1.0);
-        paint.set_anti_alias(false);
+        paint.set_anti_alias(
+            self.canvas.has_device_clip_paths()
+                || self.canvas.device_clip_boxes().iter().any(Option::is_some),
+        );
         self.canvas.fill_path(&path, &paint);
     }
 
@@ -415,7 +449,8 @@ impl Renderer {
             return Ok(false);
         }
         let mut painters = Vec::new();
-        let mut composite = node.boolean("__canvas-layer", false);
+        let viewport = self.canvas_viewport_clip().filter(|clip| clip.uses_mask());
+        let mut composite = node.boolean("__canvas-layer", false) || viewport.is_some();
         for (index, child, item) in layout.children_in_paint_order(node) {
             if !item.visible {
                 continue;
@@ -485,6 +520,10 @@ impl Renderer {
                 };
                 let mut key = self.canvas_tile_key(node, layout, area, frame, nodes);
                 key.surface = composite;
+                let tile_viewport = viewport
+                    .clone()
+                    .map(|clip| clip.translated([-device_area.x, -device_area.y]));
+                key.viewport = tile_viewport.clone();
                 let mut producers = BTreeSet::new();
                 for &&(_, child, _, _) in &selected {
                     canvas_texture_names(child, &mut producers);
@@ -522,6 +561,11 @@ impl Renderer {
                     wgpu::TextureFormat::Rgba16Float,
                     ImageFlags::NEAREST,
                     |renderer| {
+                        if let Some(viewport) = tile_viewport {
+                            return renderer.paint_canvas_surface_viewport(
+                                node, layout, path, frame, false, viewport,
+                            );
+                        }
                         if composite {
                             return renderer.paint_canvas_effects(node, layout, path, frame, false);
                         }
@@ -635,6 +679,7 @@ impl Renderer {
             id,
             content,
             area,
+            viewport: key.viewport.clone(),
             origin: [layout.bounds.x, layout.bounds.y],
             scale: frame.scale,
             direction: layout.layout_direction_override(),

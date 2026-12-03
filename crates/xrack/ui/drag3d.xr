@@ -1,0 +1,118 @@
+export component PlaneDrag3D inherits TouchArea {
+    in property <bool> active: true;
+    in property <point3d> target-position: Point3D.new(0, 0, 0);
+    in property <point3d> plane-point: Point3D.new(0, 0, 0);
+    in property <vector3d> plane-normal: Vector3D.new(0, 1, 0);
+    in property <float> grid-step: 0;
+    in property <vector3d> grid-axis: Vector3D.new(1, 0, 0);
+
+    out property <bool> dragging: false;
+    out property <point3d> position <- root.dragging ? root.current : root.target-position;
+    callback ray-at(point: point2d) -> viewray3d;
+    callback drag-started(position: point3d);
+    callback drag-moved(position: point3d, delta: vector3d);
+    callback drag-ended(position: point3d);
+    callback drag-canceled(original: point3d);
+    callback cancel-drag();
+
+    private property <bool> touch: false;
+    private property <int> contact: 0;
+    private property <point3d> grabbed;
+    private property <point3d> original;
+    private property <point3d> current;
+    private property <point3d> active-plane-point;
+    private property <vector3d> active-normal;
+    private property <float> active-step: 0;
+    private property <vector3d> grid-u;
+    private property <vector3d> grid-v;
+
+    pure function finite(point: point3d) -> bool {
+        Math.is-finite(point.x) && Math.is-finite(point.y) && Math.is-finite(point.z)
+    }
+
+    pure function snapped_coordinate(value: float) -> float {
+        let steps = value / root.active-step;
+        Math.is-finite(steps) && Math.abs(steps) < 9007199254740992
+            ? Math.round(steps) * root.active-step : value
+    }
+
+    pure function drag_delta(hit: point3d) -> vector3d {
+        let delta = Vector3D.new(hit.x - root.grabbed.x, hit.y - root.grabbed.y, hit.z - root.grabbed.z);
+        root.active-step > 0 ? root.snapped_delta(delta) : delta
+    }
+
+    pure function snapped_delta(delta: vector3d) -> vector3d {
+        let u = root.snapped_coordinate(Vector3D.dot(delta, root.grid-u));
+        let v = root.snapped_coordinate(Vector3D.dot(delta, root.grid-v));
+        Vector3D.new(
+            u * root.grid-u.x + v * root.grid-v.x,
+            u * root.grid-u.y + v * root.grid-v.y,
+            u * root.grid-u.z + v * root.grid-v.z)
+    }
+
+    callback update-drag(point: point2d);
+    update-drag(point) => {
+        let ray = root.ray-at(point);
+        let hit = Scene3D.plane-hit(ray, root.active-plane-point, root.active-normal);
+        if root.dragging && hit.valid {
+            let delta = root.drag_delta(hit.position);
+            let position = Point3D.new(root.original.x + delta.x,
+                root.original.y + delta.y, root.original.z + delta.z);
+            if root.finite(position) && position != root.current {
+                root.current = position;
+                root.drag-moved(position, delta);
+            }
+        }
+    }
+
+    cancel-drag => {
+        if root.dragging {
+            let original = root.original;
+            root.dragging = false;
+            root.drag-canceled(original);
+        }
+    }
+
+    accepted-buttons: [primary];
+    cursor-shape: crosshair;
+    enabled <- root.active;
+    pointer-event(event) => {
+        let point = Point2D.new(event.x, event.y);
+        if event.kind == PointerEventKind.down && !root.dragging && root.active {
+            let ray = root.ray-at(point);
+            let hit = Scene3D.plane-hit(ray, root.plane-point, root.plane-normal);
+            if hit.valid && root.finite(root.target-position) {
+                root.touch = event.is-touch;
+                root.contact = event.touch-finger-id;
+                root.original = root.target-position;
+                root.current = root.original;
+                root.grabbed = hit.position;
+                root.active-plane-point = root.plane-point;
+                root.active-normal = hit.normal;
+                root.active-step = Math.is-finite(root.grid-step) ? Math.max(0, root.grid-step) : 0;
+                let hint = Vector3D.normalized(root.grid-axis);
+                let candidate = Vector3D.cross(hit.normal, hint);
+                let fallback = Math.abs(hit.normal.x) < 0.9 ? Vector3D.new(1, 0, 0) : Vector3D.new(0, 1, 0);
+                root.grid-v = Vector3D.dot(candidate, candidate) > 0.000001
+                    ? Vector3D.normalized(candidate)
+                    : Vector3D.normalized(Vector3D.cross(hit.normal, fallback));
+                root.grid-u = Vector3D.cross(root.grid-v, hit.normal);
+                root.dragging = true;
+                root.drag-started(root.original);
+            }
+        } else if root.dragging && event.is-touch == root.touch && event.touch-finger-id == root.contact {
+            if !root.active || event.kind == PointerEventKind.cancel {
+                root.cancel-drag();
+            } else if event.kind == PointerEventKind.move {
+                root.update-drag(point);
+            } else if event.kind == PointerEventKind.up {
+                root.update-drag(point);
+                if root.dragging {
+                    let position = root.current;
+                    root.dragging = false;
+                    root.drag-ended(position);
+                }
+            }
+        }
+    }
+}

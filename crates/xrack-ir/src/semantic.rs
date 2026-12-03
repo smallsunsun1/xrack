@@ -13454,7 +13454,9 @@ fn default(ty: Type, span: Span) -> ir::Expr {
         Type::Point2D | Type::Vector2D => "0 0",
         Type::Point3D | Type::Vector3D => "0 0 0",
         Type::Quaternion3D => "0 0 0 1",
-        Type::ProjectedPoint3D
+        Type::Bounds2D
+        | Type::ViewRay3D
+        | Type::ProjectedPoint3D
         | Type::RenderStats3D
         | Type::Hit3D
         | Type::WalkResult3D
@@ -14855,6 +14857,8 @@ fn expression(e: &ast::Expr, scope: &Scope<'_>, owner: &str) -> Result<ir::Expr>
                                 | Type::Hit3D
                                 | Type::PhysicsContact3D
                                 | Type::PhysicsHit3D
+                                | Type::Bounds2D
+                                | Type::ViewRay3D
                                 | Type::ProjectedPoint3D
                                 | Type::RenderStats3D
                                 | Type::Instance3D
@@ -16001,7 +16005,8 @@ fn geometry_safe_binding(kind: Option<ItemKind>, property: &str, fixed_label: bo
             | "opacity"
             | "cache-rendering-hint"
             | "z"
-            // Canvas backing extents affect drawing, not Rectangle measurement.
+            // Canvas painting and backing extents are separate from Rectangle measurement.
+            | "canvas-commands"
             | "canvas-viewport-w"
             | "canvas-viewport-h"
             | "canvas-view-w"

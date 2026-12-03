@@ -711,6 +711,26 @@ fn describe(value: &Value, property: &mut Json, depth: usize, remaining: &mut us
                 "data-z": value.data_z, "data-w": value.data_w,
             }),
         ),
+        Value::Bounds2D(value) => (
+            "Bounds2D",
+            json!({
+                "valid": value.valid(),
+                "min": {"x": value.min().x.0, "y": value.min().y.0},
+                "max": {"x": value.max().x.0, "y": value.max().y.0},
+                "width": value.width().0,
+                "height": value.height().0,
+            }),
+        ),
+        Value::ViewRay3D(value) => (
+            "ViewRay3D",
+            json!({
+                "origin": {"x": value.origin.x, "y": value.origin.y, "z": value.origin.z},
+                "direction": {"x": value.direction.x, "y": value.direction.y, "z": value.direction.z},
+                "near-distance": value.near_distance,
+                "far-distance": value.far_distance,
+                "valid": value.valid,
+            }),
+        ),
         Value::ProjectedPoint3D(value) => (
             "ProjectedPoint3D",
             json!({

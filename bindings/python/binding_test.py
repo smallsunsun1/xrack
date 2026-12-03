@@ -23,6 +23,8 @@ export component HostValues inherits Window {
     in-out property <brush> fill: #234567;
     in-out property <length> offset: 12px;
     in-out property <point3d> world: Point3D.new(1, 2, 0);
+    in-out property <bounds2d> screen-box;
+    in-out property <viewray3d> cursor-ray;
     out property <projectedpoint3d> projection <- Scene3D.project(
         0, 0, 8, Point2D.new(200px, 200px), root.world);
     property <[BoxActor]> scene: [BoxActor {
@@ -310,6 +312,7 @@ class BindingTest(unittest.TestCase):
                         color: #ffffff },
                 ]);
                 out property <instance3d> selected <- Scene3D.instance(root.scene, 0, -1, -1);
+                out property <bounds3d> selected-bounds <- Scene3D.subtree-bounds(root.scene, "cube");
                 SceneView3D { model <- root.scene; }
             }
         """
@@ -326,6 +329,10 @@ class BindingTest(unittest.TestCase):
         placement = scene.instance(0, -1, -1)
         self.assertIsInstance(placement, xrack.Instance3D)
         self.assertEqual(placement, ui.get("selected"))
+        self.assertEqual(scene.subtree_bounds("cube"), ui.get("selected-bounds"))
+        self.assertEqual(scene.subtree_bounds("cube"), scene.bounds())
+        self.assertFalse(scene.subtree_bounds("missing").valid)
+        self.assertFalse(scene.subtree_bounds("cube", 0).valid)
         self.assertTrue(placement.valid)
         self.assertEqual(placement.object_id, "cube")
         self.assertEqual(placement.origin, xrack.Point3D(2.0, 1.0, -3.0))
@@ -1055,6 +1062,27 @@ class BindingTest(unittest.TestCase):
             world = xrack.Point3D(0.0, 0.0, 0.0)
             ui.set("world", world)
             self.assertEqual(ui.get("world"), world)
+            empty = ui.get("screen-box")
+            assert isinstance(empty, xrack.Bounds2D)
+            self.assertFalse(empty.valid)
+            start = xrack.Point2D(xrack.Length(3), xrack.Length(5))
+            end = xrack.Point2D(xrack.Length(23), xrack.Length(19))
+            bounds = xrack.Bounds2D.from_corners(start, end)
+            ui.set("screen-box", bounds)
+            restored = ui.get("screen-box")
+            assert isinstance(restored, xrack.Bounds2D)
+            self.assertTrue(restored.valid)
+            self.assertEqual(restored.min, start)
+            self.assertEqual(restored.max, end)
+            self.assertEqual(restored.width, xrack.Length(20))
+            self.assertEqual(restored.height, xrack.Length(14))
+            ray = ui.get("cursor-ray")
+            assert isinstance(ray, xrack.ViewRay3D)
+            self.assertFalse(ray.valid)
+            self.assertEqual(ray.near_distance, 0.0)
+            self.assertFalse(ray.plane_hit(xrack.Point3D(0, 0, 0), xrack.Vector3D(0, 1, 0)).valid)
+            ui.set("cursor-ray", xrack.ViewRay3D())
+            self.assertEqual(ui.get("cursor-ray"), ray)
             projected = ui.get("projection")
             self.assertEqual(
                 projected,

@@ -21,12 +21,12 @@ struct Params {
     // is frag[13].x in the flat uniform array written from Rust.
     scissor_radius: f32,
     conic_start_angle: f32,
-    // Whether the coverage mask of a draw under one takes a pixel whole or
-    // not at all (see clipMaskCoverage). Where the mask's corner lies and
+    // Whether the mask supplies ordinary, hard or inverse coverage
+    // (see clipMaskCoverage). Where the mask's corner lies and
     // the pixels it spans are scissor_mat[0].zw and scissor_mat[1].zw, which
     // the scissor does not read; scissor_mat[2].zw is one of them as a share
     // of the mask's image, for a backend that cannot read a texel by index.
-    clip_mask_hard: f32,
+    clip_mask_mode: f32,
     // The clip shape of a draw under one (see clipMask): where its corners'
     // ellipses are centered, the rows of the map from device pixels to its
     // frame, and that map's offset with the half extents plus half a fringe.
@@ -417,8 +417,16 @@ fn clipMask(p: vec2<f32>) -> f32 {
 fn clipMaskCoverage(p: vec2<f32>) -> f32 {
     let size = params.scissor_mat[1].zw;
     let at = clamp(p - params.scissor_mat[0].zw, vec2<f32>(0.5, 0.5), size - vec2<f32>(0.5, 0.5));
+    if (params.clip_mask_mode == 2.0) {
+        // This mask was rendered into an image, so its rows run in reverse.
+        let coverage = textureLoad(clip_mask_texture, vec2<i32>(i32(at.x), i32(size.y - at.y)), 0).r;
+        if (coverage <= 0.0) {
+            return 0.0;
+        }
+        return 1.0 / coverage;
+    }
     let coverage = textureLoad(clip_mask_texture, vec2<i32>(at), 0).r;
-    if (params.clip_mask_hard != 0.0) {
+    if (params.clip_mask_mode == 1.0) {
         if (coverage < 0.5) {
             discard;
         }

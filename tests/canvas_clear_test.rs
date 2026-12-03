@@ -1,9 +1,10 @@
 use canvas_clear_ui::{
     CanvasAffineStrokeProbe, CanvasBlurredShadowBlendProbe, CanvasBuiltPathPrecisionProbe,
     CanvasClearProbe, CanvasClipPressureProbe, CanvasClippedCompositeProbe,
-    CanvasCompoundPathProbe, CanvasCoverageProbe, CanvasDashJoinProbe, CanvasDefaultFontProbe,
-    CanvasDensePathProbe, CanvasDisplacedShadowProbe, CanvasExportTypographyProbe,
-    CanvasGeometricClipProbe, CanvasGlyphClipProbe, CanvasImageTransformProbe,
+    CanvasCompoundPathProbe, CanvasContinuousDirtyProbe, CanvasCoverageProbe, CanvasDashJoinProbe,
+    CanvasDefaultFontProbe, CanvasDensePathProbe, CanvasDisplacedShadowProbe,
+    CanvasExportTypographyProbe, CanvasFractionalCompositeViewportProbe, CanvasGeometricClipProbe,
+    CanvasGlyphClipProbe, CanvasImageTransformProbe, CanvasLongHairlineProbe,
     CanvasMaskPressureProbe, CanvasMinifiedPhaseProbe, CanvasMutableCommandInputsProbe,
     CanvasNarrowRectangleProbe, CanvasNestedClipProbe, CanvasOffscreenCurveStrokeProbe,
     CanvasOpenStrokeProbe, CanvasOverflowGradientProbe, CanvasOversizedInkProbe,
@@ -14,13 +15,14 @@ use canvas_clear_ui::{
     CanvasProjectedGradientProbe, CanvasProjectedPaintProbe, CanvasProjectedPathProbe,
     CanvasProjectedPolylineDashProbe, CanvasProjectedPolylineProbe,
     CanvasProjectedPrimitiveBorderProbe, CanvasRasterizationProbe, CanvasRectangleTransformProbe,
-    CanvasRetainedOutlineProbe, CanvasShadowReadbackProbe, CanvasSharpShadowAuditProbe,
-    CanvasSharpShadowProbe, CanvasSharpShadowReference, CanvasShortFlatStrokeProbe,
-    CanvasSmoothAlphaProbe, CanvasSparseClipProbe, CanvasStrokedClipProbe,
-    CanvasSubnormalPaintProbe, CanvasSubnormalRetainedPathProbe, CanvasSvgArcScaleProbe,
-    CanvasSvgPathPrecisionProbe, CanvasTextDirectionProbe, CanvasTextJoinProbe,
-    CanvasTextRasterProbe, CanvasTextScaleProbe, CanvasTextTranslationProbe, CanvasTiledTextProbe,
-    CanvasTransformedArcProbe, CanvasTransformedPaintProbe, CanvasVariableCoverageProbe,
+    CanvasReentrantTileProbe, CanvasRetainedOutlineProbe, CanvasRoundHairlineProbe,
+    CanvasShadowReadbackProbe, CanvasSharpShadowAuditProbe, CanvasSharpShadowProbe,
+    CanvasSharpShadowReference, CanvasShortFlatStrokeProbe, CanvasSmoothAlphaProbe,
+    CanvasSparseClipProbe, CanvasStrokedClipProbe, CanvasSubnormalPaintProbe,
+    CanvasSubnormalRetainedPathProbe, CanvasSvgArcScaleProbe, CanvasSvgPathPrecisionProbe,
+    CanvasTextDirectionProbe, CanvasTextJoinProbe, CanvasTextRasterProbe, CanvasTextScaleProbe,
+    CanvasTextTranslationProbe, CanvasTiledTextProbe, CanvasTransformedArcProbe,
+    CanvasTransformedPaintProbe, CanvasTransformedViewportProbe, CanvasVariableCoverageProbe,
     CanvasViewportCompactionProbe, CanvasViewportFontProbe, CanvasWideCurveProbe,
     CanvasWideStrokeProbe, CanvasWindingPixelProbe, CanvasZeroDashProbe,
 };
@@ -28,6 +30,552 @@ use xrack_interpreter::{Instance, load_mlir};
 use xrack_layout::Interaction;
 use xrack_renderer_wgpu::{Renderer, Snapshot};
 use xrack_runtime::Node;
+
+#[test]
+fn canvas_composite_layers_keep_fractional_viewport_coverage()
+-> Result<(), Box<dyn std::error::Error>> {
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let dynamic = load_mlir(&compiled.mlir)?.create("CanvasFractionalCompositeViewportProbe")?;
+    let mut aot = CanvasFractionalCompositeViewportProbe::new();
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    for scale in [1.0_f32, 1.25, 2.0] {
+        let right = 4.375 * scale;
+        let bottom = 6.625 * scale;
+        aot.set_placement(0);
+        dynamic.set("placement", xrack_interpreter::HostValue::Int(0))?;
+        for mode in 0..4 {
+            aot.set_mode(mode);
+            dynamic.set("mode", xrack_interpreter::HostValue::Int(mode))?;
+            let frame =
+                snapshot_canvas_raster(&mut renderer, &aot.render(), &dynamic, [12, 10], scale)?;
+            for (x, y) in [
+                (right.floor() as u32, 0),
+                (0, bottom.floor() as u32),
+                (right.floor() as u32, bottom.floor() as u32),
+            ] {
+                let coverage =
+                    (right - x as f32).clamp(0.0, 1.0) * (bottom - y as f32).clamp(0.0, 1.0);
+                let uncovered = ((1.0 - coverage) * 255.0).round() as u8;
+                let pixel = frame
+                    .pixel(x, y)
+                    .ok_or("missing fractional viewport edge")?;
+                assert_pixel_close(
+                    pixel,
+                    [255, uncovered, uncovered, 255],
+                    &format!("Canvas viewport edge at {scale}x, blend {mode}"),
+                    x,
+                    y,
+                );
+            }
+            let center = (1.75 * scale).floor() as u32;
+            let expected = match mode {
+                0 => [127, 0, 128, 255],
+                1 | 2 => [127, 127, 255, 255],
+                _ => [255; 4],
+            };
+            let pixel = frame
+                .pixel(center, center)
+                .ok_or("missing blended interior pixel")?;
+            assert_pixel_close(
+                pixel,
+                expected,
+                &format!("Canvas viewport interior at {scale}x, blend {mode}"),
+                center,
+                center,
+            );
+        }
+        aot.set_placement(1);
+        dynamic.set("placement", xrack_interpreter::HostValue::Int(1))?;
+        aot.set_mode(0);
+        dynamic.set("mode", xrack_interpreter::HostValue::Int(0))?;
+        let baseline =
+            snapshot_canvas_raster(&mut renderer, &aot.render(), &dynamic, [12, 10], scale)?;
+        for mode in 1..=6 {
+            aot.set_mode(mode);
+            dynamic.set("mode", xrack_interpreter::HostValue::Int(mode))?;
+            let frame =
+                snapshot_canvas_raster(&mut renderer, &aot.render(), &dynamic, [12, 10], scale)?;
+            assert_canvas_pixels(
+                &frame,
+                &baseline.rgba,
+                &format!("draw outside the Canvas viewport at {scale}x, blend {mode}"),
+            );
+        }
+
+        for (placement, y) in [(2, (3.0 * scale) as u32), (3, bottom.floor() as u32)] {
+            aot.set_placement(placement);
+            dynamic.set("placement", xrack_interpreter::HostValue::Int(placement))?;
+            let x = right.floor() as u32;
+            let viewport = right.fract() * (bottom - y as f32).clamp(0.0, 1.0);
+            let intersection = (right - (4.25 * scale).max(x as f32))
+                * if placement == 3 {
+                    bottom - (6.25 * scale).max(y as f32)
+                } else {
+                    1.0
+                };
+            let source_alpha = 128.0 / 255.0;
+            for mode in 1..=6 {
+                aot.set_mode(mode);
+                dynamic.set("mode", xrack_interpreter::HostValue::Int(mode))?;
+                let frame = snapshot_canvas_raster(
+                    &mut renderer,
+                    &aot.render(),
+                    &dynamic,
+                    [12, 10],
+                    scale,
+                )?;
+                let (red, blue) = match mode {
+                    1 | 2 => (viewport - intersection, intersection * source_alpha),
+                    3 | 4 => (viewport - intersection, 0.0),
+                    _ => (viewport - intersection * (1.0 - source_alpha), 0.0),
+                };
+                let backdrop = 1.0 - red - blue;
+                let expected = [red + backdrop, backdrop, blue + backdrop, 1.0]
+                    .map(|value| (value * 255.0).round() as u8);
+                let pixel = frame.pixel(x, y).ok_or("missing blended viewport edge")?;
+                assert_pixel_close(
+                    pixel,
+                    expected,
+                    &format!("Canvas viewport overlap at {scale}x, blend {mode}"),
+                    x,
+                    y,
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn canvas_source_over_keeps_alpha_within_fractional_viewport_edges()
+-> Result<(), Box<dyn std::error::Error>> {
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let dynamic = load_mlir(&compiled.mlir)?.create("CanvasFractionalCompositeViewportProbe")?;
+    let mut aot = CanvasFractionalCompositeViewportProbe::new();
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+
+    for virtual_content in [false, true] {
+        aot.set_virtual_content(virtual_content);
+        dynamic.set(
+            "virtual-content",
+            xrack_interpreter::HostValue::Bool(virtual_content),
+        )?;
+        for scale in [1.0_f32, 1.25, 2.0] {
+            let right = 4.375 * scale;
+            let bottom = 6.625 * scale;
+            let x = right.floor() as u32;
+            for (placement, y) in [(2, (3.0 * scale) as u32), (3, bottom.floor() as u32)] {
+                aot.set_placement(placement);
+                dynamic.set("placement", xrack_interpreter::HostValue::Int(placement))?;
+                let frame = snapshot_canvas_raster(
+                    &mut renderer,
+                    &aot.render(),
+                    &dynamic,
+                    [12, 10],
+                    scale,
+                )?;
+                let visible = right.fract() * (bottom - y as f32).clamp(0.0, 1.0);
+                let overlap = (right - (4.25 * scale).max(x as f32))
+                    * if placement == 3 {
+                        bottom - (6.25 * scale).max(y as f32)
+                    } else {
+                        1.0
+                    };
+                let blue = overlap * (128.0 / 255.0);
+                let expected = [1.0 - blue, 1.0 - visible, 1.0 - visible + blue, 1.0]
+                    .map(|value| (value * 255.0).round() as u8);
+                let pixel = frame.pixel(x, y).ok_or("missing SourceOver edge pixel")?;
+                assert_pixel_close(
+                    pixel,
+                    expected,
+                    &format!("Canvas SourceOver at {scale}x, virtual content {virtual_content}"),
+                    x,
+                    y,
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn canvas_fractional_viewport_matches_across_rasterization_strategies()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_interpreter::HostValue;
+    use xrack_runtime::Length;
+
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+
+    for mode in [0, 1] {
+        // Both widths allocate the same number of pixels; the cache must
+        // still use their different fractional edge coverage.
+        let widths = [Length(4.375), Length(4.625)];
+        let mut baseline = CanvasFractionalCompositeViewportProbe::new();
+        baseline.set_placement(2);
+        baseline.set_mode(mode);
+        let mut expected = Vec::new();
+        for width in widths {
+            baseline.set_viewport_width(width);
+            expected.push(snapshot_with_canvas_strategy(
+                &mut renderer,
+                &baseline.render(),
+                [12, 10],
+                0,
+            )?);
+        }
+        for policy in 1..=4 {
+            let mut aot = CanvasFractionalCompositeViewportProbe::new();
+            aot.set_placement(2);
+            aot.set_mode(mode);
+            aot.set_policy(policy);
+            let dynamic = program.create("CanvasFractionalCompositeViewportProbe")?;
+            dynamic.set("placement", HostValue::Int(2))?;
+            dynamic.set("mode", HostValue::Int(mode))?;
+            dynamic.set("policy", HostValue::Int(policy))?;
+            for (width, expected) in widths.into_iter().zip(&expected) {
+                aot.set_viewport_width(width);
+                dynamic.set("viewport-width", HostValue::Length(width))?;
+                renderer.prepare_canvas_frame(&aot.render());
+                renderer.prepare_canvas_frame(dynamic.try_render()?.as_ref());
+                let dynamic_scene = dynamic.try_render()?;
+                for scene in [&aot.render(), dynamic_scene.as_ref()] {
+                    let actual =
+                        snapshot_with_canvas_strategy(&mut renderer, scene, [12, 10], policy)?;
+                    assert_canvas_pixels(
+                        &actual,
+                        &expected.rgba,
+                        &format!(
+                            "fractional Canvas width {}, policy {policy}, blend {mode}",
+                            width.0
+                        ),
+                    );
+                    if policy == 3 {
+                        let readback =
+                            renderer.snapshot_canvas(scene, "drawing", [0, 0], [6, 8], 1.0)?;
+                        let [red, green, blue, alpha] = readback
+                            .pixel(4, 3)
+                            .ok_or("missing Canvas readback pixel")?;
+                        let white = |channel: u8| {
+                            (255 - u16::from(alpha)
+                                + (u16::from(channel) * u16::from(alpha) + 127) / 255)
+                                as u8
+                        };
+                        assert_pixel_close(
+                            [white(red), white(green), white(blue), 255],
+                            expected
+                                .pixel(4, 3)
+                                .ok_or("missing Canvas viewport pixel")?,
+                            "Canvas viewport readback composited on white",
+                            4,
+                            3,
+                        );
+                        assert_eq!(readback.pixel(5, 3), Some([0; 4]));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn canvas_rounded_viewport_clips_ink_before_mixing_on_every_strategy()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_interpreter::HostValue;
+    use xrack_runtime::Length;
+
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let viewport = [0.0, 0.0, 12.0, 8.0];
+    let outline = |y: f64| {
+        let edge = 4.0 - (16.0 - (y - 4.0).powi(2)).max(0.0).sqrt();
+        [edge, 12.0 - edge]
+    };
+    for policy in 0..=4 {
+        for mode in 0..4 {
+            let mut aot = CanvasFractionalCompositeViewportProbe::new();
+            aot.set_policy(policy);
+            aot.set_mode(mode);
+            aot.set_viewport_width(Length(12.0));
+            aot.set_viewport_height(Length(8.0));
+            aot.set_radius(Length(4.0));
+            let dynamic = program.create("CanvasFractionalCompositeViewportProbe")?;
+            dynamic.set("policy", HostValue::Int(policy))?;
+            dynamic.set("mode", HostValue::Int(mode))?;
+            dynamic.set("viewport-width", HostValue::Length(Length(12.0)))?;
+            dynamic.set("viewport-height", HostValue::Length(Length(8.0)))?;
+            dynamic.set("radius", HostValue::Length(Length(4.0)))?;
+            for (placement, ink) in [
+                (4, [0.125, 1.0, 0.625, 1.25]),
+                (5, [0.75, 1.625, 1.25, 2.125]),
+            ] {
+                aot.set_placement(placement);
+                dynamic.set("placement", HostValue::Int(placement))?;
+                renderer.prepare_canvas_frame(&aot.render());
+                renderer.prepare_canvas_frame(dynamic.try_render()?.as_ref());
+                let dynamic_scene = dynamic.try_render()?;
+                let aot =
+                    snapshot_with_canvas_strategy(&mut renderer, &aot.render(), [12, 10], policy)?;
+                let interpreted = snapshot_with_canvas_strategy(
+                    &mut renderer,
+                    dynamic_scene.as_ref(),
+                    [12, 10],
+                    policy,
+                )?;
+                assert_canvas_pixels(
+                    &aot,
+                    &interpreted.rgba,
+                    &format!(
+                        "rounded Canvas AOT and interpreter, policy {policy}, blend {mode}, placement {placement}"
+                    ),
+                );
+                for y in 0..4 {
+                    for x in 0..4 {
+                        let pixel = [f64::from(x), f64::from(y)];
+                        let visible = integrate_stroke_clip(pixel, 1.0, viewport, outline);
+                        let overlap = integrate_stroke_clip(pixel, 1.0, ink, outline);
+                        let blue = overlap * (128.0 / 255.0);
+                        let (red, blue) = match mode {
+                            0 => (visible - blue, blue),
+                            1 | 2 => (visible - overlap, blue),
+                            _ => (visible - overlap, 0.0),
+                        };
+                        let white = 1.0 - red - blue;
+                        let expected = [red + white, white, blue + white, 1.0]
+                            .map(|channel| (channel * 255.0).round() as u8);
+                        let actual = aot.pixel(x, y).ok_or("missing Canvas corner pixel")?;
+                        assert_pixel_close(
+                            actual,
+                            expected,
+                            &format!(
+                                "rounded Canvas placement {placement}, policy {policy}, blend {mode}"
+                            ),
+                            x,
+                            y,
+                        );
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn transformed_canvas_viewports_preserve_pixels_outside_the_clip()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_interpreter::HostValue;
+    use xrack_runtime::Length;
+
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+
+    for (pose, nested) in [(0, false), (1, false), (2, false), (0, true), (1, true)] {
+        for radius in [Length(0.0), Length(4.0)] {
+            let mut baseline = CanvasTransformedViewportProbe::new();
+            baseline.set_pose(pose);
+            baseline.set_nested(nested);
+            baseline.set_radius(radius);
+            let expected =
+                renderer.snapshot(&baseline.render(), 26, 22, 1.0, &Interaction::default())?;
+            assert!(
+                expected
+                    .rgba
+                    .chunks_exact(4)
+                    .any(|pixel| pixel == [255, 0, 0, 255])
+            );
+            for policy in 0..4 {
+                let mut aot = CanvasTransformedViewportProbe::new();
+                let dynamic = program.create("CanvasTransformedViewportProbe")?;
+                aot.set_pose(pose);
+                aot.set_nested(nested);
+                aot.set_radius(radius);
+                aot.set_policy(policy);
+                dynamic.set("pose", HostValue::Int(pose))?;
+                dynamic.set("nested", HostValue::Bool(nested))?;
+                dynamic.set("radius", HostValue::Length(radius))?;
+                dynamic.set("policy", HostValue::Int(policy))?;
+                for mode in 1..=4 {
+                    aot.set_mode(mode);
+                    dynamic.set("mode", HostValue::Int(mode))?;
+                    renderer.prepare_canvas_frame(&aot.render());
+                    renderer.prepare_canvas_frame(dynamic.try_render()?.as_ref());
+                    let dynamic_scene = dynamic.try_render()?;
+                    let surface_policy = if pose == 2 { policy } else { 0 };
+                    for scene in [&aot.render(), dynamic_scene.as_ref()] {
+                        let pixels = snapshot_with_canvas_strategy(
+                            &mut renderer,
+                            scene,
+                            [26, 22],
+                            surface_policy,
+                        )?;
+                        assert_canvas_pixels(
+                            &pixels,
+                            &expected.rgba,
+                            &format!(
+                                "outside transformed Canvas, pose {pose}, nested {nested}, radius {}, policy {policy}, mode {mode}",
+                                radius.0
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn transformed_canvas_blending_uses_the_visible_area_of_each_pixel()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_interpreter::HostValue;
+    use xrack_layout::{Point, Size};
+
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let dynamic = load_mlir(&compiled.mlir)?.create("CanvasTransformedViewportProbe")?;
+    let mut aot = CanvasTransformedViewportProbe::new();
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    aot.set_overlaps(true);
+    aot.set_mode(1);
+    dynamic.set("overlaps", HostValue::Bool(true))?;
+    dynamic.set("mode", HostValue::Int(1))?;
+    for (pose, nested) in [(0, false), (1, false), (0, true)] {
+        aot.set_pose(pose);
+        aot.set_nested(nested);
+        dynamic.set("pose", HostValue::Int(pose))?;
+        dynamic.set("nested", HostValue::Bool(nested))?;
+        let scene = aot.render();
+        let layout = renderer.layout(&scene, Size::new(26.0, 22.0));
+        let drawing = layout
+            .child_at(0)
+            .and_then(|parent| parent.child_at(0))
+            .ok_or("missing transformed Canvas layout")?;
+        let quad = |[x0, y0, x1, y1]: [f32; 4]| {
+            [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map(|[x, y]| {
+                let point = drawing.map_to_window(Point {
+                    x: drawing.bounds.x + x,
+                    y: drawing.bounds.y + y,
+                });
+                [f64::from(point.x), f64::from(point.y)]
+            })
+        };
+        let viewport = quad([0.0, 0.0, 12.0, 8.0]);
+        let overlap = quad([11.75, 1.0, 12.0, 6.0]);
+        let clipped_span = |shape, y| {
+            let [left, right] = quad_span(shape, y);
+            if !nested {
+                return [left, right];
+            }
+            if !(0.0..16.0).contains(&y) {
+                return [0.0, 0.0];
+            }
+            let edge_distance = y - y.clamp(5.0_f64, 11.0);
+            let edge = 5.0 - (25.0 - edge_distance.powi(2)).sqrt();
+            [left.max(edge), right.min(19.0 - edge)]
+        };
+        let pixels = snapshot_canvas_raster(&mut renderer, &scene, &dynamic, [26, 22], 1.0)?;
+        let mut partial_pixels = 0;
+        for y in 0..pixels.height {
+            for x in 0..pixels.width {
+                let pixel = [f64::from(x), f64::from(y)];
+                let bounds = [pixel[0], pixel[1], pixel[0] + 1.0, pixel[1] + 1.0];
+                let visible =
+                    integrate_stroke_clip(pixel, 1.0, bounds, |y| clipped_span(viewport, y));
+                let ink = integrate_stroke_clip(pixel, 1.0, bounds, |y| clipped_span(overlap, y));
+                partial_pixels += usize::from(visible < 0.99 && ink > 0.025);
+                let blue = ink * (128.0 / 255.0);
+                let red = visible - ink;
+                let white = 1.0 - red - blue;
+                let expected = [red + white, white, blue + white, 1.0]
+                    .map(|channel| (channel * 255.0).round() as u8);
+                let actual = pixels
+                    .pixel(x, y)
+                    .ok_or("missing transformed Canvas pixel")?;
+                assert_pixel_close(
+                    actual,
+                    expected,
+                    &format!("transformed Canvas pixel area, pose {pose}, nested {nested}"),
+                    x,
+                    y,
+                );
+            }
+        }
+        assert!(
+            partial_pixels > 3,
+            "missing partially covered pixels for pose {pose}, nested {nested}"
+        );
+    }
+    Ok(())
+}
+
+fn quad_span(quad: [[f64; 2]; 4], y: f64) -> [f64; 2] {
+    let mut span = [f64::INFINITY, f64::NEG_INFINITY];
+    for ([x0, y0], [x1, y1]) in quad.into_iter().zip(quad.into_iter().cycle().skip(1)) {
+        if y >= y0.min(y1) && y < y0.max(y1) {
+            let x = x0 + (x1 - x0) * (y - y0) / (y1 - y0);
+            span = [span[0].min(x), span[1].max(x)];
+        }
+    }
+    span
+}
+
+fn snapshot_with_canvas_strategy(
+    renderer: &mut Renderer,
+    node: &Node,
+    [width, height]: [u32; 2],
+    policy: i64,
+) -> Result<Snapshot, String> {
+    let input = Interaction::default();
+    let before = renderer.canvas_tile_stats();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let image = renderer.snapshot(node, width, height, 1.0, &input)?;
+        renderer.finish_canvas_frame(node, &image.layout);
+        let stats = renderer.canvas_tile_stats();
+        if policy < 3
+            || !renderer.needs_redraw()
+                && (stats.background > before.background || stats.reused > before.reused)
+        {
+            if policy == 2 {
+                assert!(stats.rasterized > before.rasterized || stats.reused > before.reused);
+            }
+            return Ok(image);
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "fractional Canvas worker did not finish"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
 
 #[test]
 fn canvas_glyphs_at_fractional_clips_match_their_outlines() -> Result<(), Box<dyn std::error::Error>>
@@ -952,6 +1500,88 @@ fn clipped_circle_pixel_area(x: f64, y: f64, scale: f64) -> f64 {
             (right.min(edge) - left).max(0.0) * step
         })
         .sum()
+}
+
+#[test]
+fn canvas_long_hairlines_preserve_coverage_across_mask_tiles_and_readback()
+-> Result<(), Box<dyn std::error::Error>> {
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let dynamic = load_mlir(&compiled.mlir)?.create("CanvasLongHairlineProbe")?;
+    let mut aot = CanvasLongHairlineProbe::new();
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let size = [516, 516];
+    let origin = [240, 240];
+    for scale in [1.0_f32, 1.25, 2.0] {
+        aot.set_reference(true);
+        dynamic.set("reference", xrack_interpreter::HostValue::Bool(true))?;
+        let expected = snapshot_canvas_raster(&mut renderer, &aot.render(), &dynamic, size, scale)?;
+        if scale == 1.0 {
+            assert_pixel_close(
+                expected.pixel(256, 256).ok_or("missing center pixel")?,
+                [172, 172, 172, 255],
+                "reference hairline",
+                256,
+                256,
+            );
+        }
+
+        aot.set_reference(false);
+        dynamic.set("reference", xrack_interpreter::HostValue::Bool(false))?;
+        let scene = aot.render();
+        let actual = snapshot_canvas_raster(&mut renderer, &scene, &dynamic, size, scale)?;
+        assert_canvas_pixels(&actual, &expected.rgba, "long hairline and equivalent fill");
+
+        let dynamic_scene = dynamic.try_render()?;
+        let captured = renderer.snapshot_canvas(&scene, "drawing", origin, [48, 48], scale)?;
+        let interpreted =
+            renderer.snapshot_canvas(&dynamic_scene, "drawing", origin, [48, 48], scale)?;
+        assert_canvas_coverage_pixels(&captured, &interpreted);
+        let offset = (origin[0] as f32 * scale).round() as u32;
+        for y in 0..captured.height {
+            for x in 0..captured.width {
+                let pixel = captured
+                    .pixel(x, y)
+                    .ok_or("missing captured hairline pixel")?;
+                let reference = expected
+                    .pixel(x + offset, y + offset)
+                    .ok_or("missing window pixel")?;
+                assert_pixel_close(pixel, reference, "cropped hairline", x, y);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn canvas_round_hairline_covers_only_the_capsule_pixels() -> Result<(), Box<dyn std::error::Error>>
+{
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let dynamic = load_mlir(&compiled.mlir)?.create("CanvasRoundHairlineProbe")?;
+    let aot = CanvasRoundHairlineProbe::new();
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let frame = snapshot_canvas_raster(&mut renderer, &aot.render(), &dynamic, [8, 8], 1.0)?;
+    // The short stroke and its two semicircular caps lie in the same pixel.
+    let coverage = 0.25 * 0.25 + std::f64::consts::PI * 0.125_f64.powi(2);
+    let gray = ((1.0 - coverage) * 255.0).round() as u8;
+    for y in 0..frame.height {
+        for x in 0..frame.width {
+            let actual = frame.pixel(x, y).ok_or("missing round hairline pixel")?;
+            if (x, y) == (4, 6) {
+                assert_pixel_close(actual, [gray, gray, gray, 255], "round hairline", x, y);
+            } else {
+                assert_eq!(actual, [255; 4], "round hairline ink leaked at ({x}, {y})");
+            }
+        }
+    }
+    Ok(())
 }
 
 #[test]
@@ -1957,6 +2587,99 @@ fn canvas_tiled_readback_freezes_typography_and_texture_sources()
             );
         }
     }
+    Ok(())
+}
+
+#[test]
+fn canvas_reentrant_paint_preserves_viewport_tiles_and_dirty_requests()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_interpreter::HostValue;
+    use xrack_layout::{Size, WindowEffects};
+    use xrack_runtime::{Color, Length, TimerQueue};
+
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let tick = |renderer: &mut Renderer, node: &Node| {
+        let layout = renderer.layout(node, Size::new(24.0, 8.0));
+        let now = std::time::Instant::now();
+        let mut timers = TimerQueue::default();
+        let effects = WindowEffects::collect(node, &layout);
+        timers.sync(now, effects.timers());
+        let deliveries = timers.frame_deliveries(now);
+        assert_eq!(deliveries.len(), 1);
+        for delivery in deliveries {
+            assert!(delivery.fire());
+        }
+    };
+
+    for retile in [false, true] {
+        let mut aot = CanvasReentrantTileProbe::new();
+        let dynamic = program.create("CanvasReentrantTileProbe")?;
+        aot.set_retile(retile);
+        dynamic.set("retile", HostValue::Bool(retile))?;
+        renderer.prepare_canvas_frame(&aot.render());
+        renderer.prepare_canvas_frame(dynamic.try_render()?.as_ref());
+        tick(&mut renderer, &aot.render());
+        tick(&mut renderer, dynamic.try_render()?.as_ref());
+        let initial = snapshot_canvas_raster(&mut renderer, &aot.render(), &dynamic, [24, 8], 1.0)?;
+        assert!(
+            initial
+                .rgba
+                .chunks_exact(4)
+                .all(|pixel| pixel == [255, 0, 0, 255])
+        );
+
+        aot.invoke_repaint();
+        dynamic.invoke("repaint", &[])?;
+        tick(&mut renderer, &aot.render());
+        tick(&mut renderer, dynamic.try_render()?.as_ref());
+        let repainted =
+            snapshot_canvas_raster(&mut renderer, &aot.render(), &dynamic, [24, 8], 1.0)?;
+        assert!(
+            repainted
+                .rgba
+                .chunks_exact(4)
+                .all(|pixel| pixel == [0, 0, 255, 255]),
+            "the new grid must be painted in full after a paint callback changes the viewport, retile={retile}"
+        );
+        if !retile {
+            {
+                let _scope = renderer.canvas_callback_scope(std::rc::Rc::new(aot.render()));
+                aot.invoke_sample_old();
+            }
+            {
+                let _scope = renderer.canvas_callback_scope(dynamic.try_render()?);
+                dynamic.invoke("sample-old", &[])?;
+            }
+            assert_eq!(aot.get_old_pixel(), Color(0));
+            assert_eq!(dynamic.get("old-pixel")?, HostValue::Color(Color(0)));
+        }
+    }
+    let mut aot = CanvasContinuousDirtyProbe::new();
+    let dynamic = program.create("CanvasContinuousDirtyProbe")?;
+    renderer.prepare_canvas_frame(&aot.render());
+    renderer.prepare_canvas_frame(dynamic.try_render()?.as_ref());
+    tick(&mut renderer, &aot.render());
+    tick(&mut renderer, dynamic.try_render()?.as_ref());
+    assert_eq!(aot.get_widest_region(), Length(16.0));
+    assert_eq!(
+        dynamic.get("widest-region")?,
+        HostValue::Length(Length(16.0))
+    );
+    aot.invoke_request_from_paint();
+    dynamic.invoke("request-from-paint", &[])?;
+    tick(&mut renderer, &aot.render());
+    tick(&mut renderer, dynamic.try_render()?.as_ref());
+    assert_eq!(aot.get_widest_region(), Length(20.0));
+    assert_eq!(
+        dynamic.get("widest-region")?,
+        HostValue::Length(Length(20.0))
+    );
     Ok(())
 }
 

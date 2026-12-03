@@ -381,6 +381,8 @@ pub struct Renderer {
     // Device origin of the current target on the uncropped Canvas pixel grid.
     canvas_text_origin: [f32; 2],
     canvas_shadow: Option<items::canvas::CanvasShadowReach>,
+    canvas_layer_capture: bool,
+    canvas_surface_viewport: Option<items::canvas::CanvasViewportClip>,
     canvas_composite_target: Option<items::canvas::CanvasCompositeTarget>,
     canvas_images: items::canvas_images::CanvasImageLoader,
     #[cfg(any(not(target_arch = "wasm32"), target_os = "unknown"))]
@@ -771,6 +773,8 @@ impl Renderer {
             canvas_frame_scale: 1.0,
             canvas_text_origin: [0.0; 2],
             canvas_shadow: None,
+            canvas_layer_capture: false,
+            canvas_surface_viewport: None,
             canvas_composite_target: None,
             canvas_images: Default::default(),
             canvas_readbacks: Default::default(),
@@ -1926,7 +1930,9 @@ impl Renderer {
     ) -> Result<(), String> {
         // The damage plan expands to a viewport's complete paint extent.
         // Replay that viewport with its usual clips and batch boundaries.
-        let frame = if frame.damage.is_some() && window_damage::is_paint_viewport(item_paint(node))
+        let frame = if frame.damage.is_some()
+            && (window_damage::is_paint_viewport(item_paint(node))
+                || window_damage::is_fractional_canvas_viewport(node, layout, frame.scale))
         {
             PaintFrame {
                 damage: None,
@@ -2010,6 +2016,16 @@ impl Renderer {
         if items::canvas::has_effects(node) {
             return self.paint_canvas_effects(node, layout, path, frame, in_layout);
         }
+        if node.boolean("__canvas-device-coverage", false)
+            && self.canvas_source_touches_fractional_edge(node, layout)
+        {
+            return self.paint_canvas_effects(node, layout, path, frame, in_layout);
+        }
+        if self.canvas_layer_capture && node.boolean("__canvas-content", false) {
+            // The outer Canvas viewport applies at composition. Any clip
+            // owned by this content still applies when painting its children.
+            return self.paint_element(node, layout, path, frame, in_layout);
+        }
         if node.boolean("__canvas-path", false) {
             // Path items have a layout frame for their coordinate mapping, but
             // the enclosing Canvas establishes their actual clip.
@@ -2018,7 +2034,12 @@ impl Renderer {
         if items::canvas::uses_ancestor_clip(node) {
             // A Canvas command can carry geometry outside the transformed
             // layout frame, for example after rebasing an existing path.
-            return self.paint_group(layout.clip, opacity, |renderer| {
+            let clip = if self.canvas_layer_capture {
+                self.canvas_target_bounds()
+            } else {
+                layout.clip
+            };
+            return self.paint_group(clip, opacity, |renderer| {
                 renderer.paint_element(node, layout, path, frame, in_layout)
             });
         }
@@ -3386,6 +3407,17 @@ impl Renderer {
         frame: PaintFrame<'_>,
         child_range: std::ops::Range<usize>,
     ) -> Result<(), String> {
+        if frame.damage.is_none()
+            && let Some(drawing) =
+                self.fractional_canvas_drawing_range(node, layout, child_range.clone())
+        {
+            self.paint_children(node, layout, path, frame, child_range.start..drawing.start)?;
+            let end = drawing.end;
+            self.paint_canvas_composite_group(|renderer| {
+                renderer.paint_children(node, layout, path, frame, drawing)
+            })?;
+            return self.paint_children(node, layout, path, frame, end..child_range.end);
+        }
         let paint = item_paint(node);
         if matches!(paint, ItemPaint::RangeSlider)
             && Node::RANGE_HANDLE_PARTS
@@ -3551,7 +3583,12 @@ impl Renderer {
                 }));
         // The color-atlas shader does not inherit the canvas's global alpha.
         let transform = canvas_transform(&self.canvas);
-        let axis_aligned = offset.is_none()
+        let fractional_canvas_capture = self
+            .canvas_composite_target
+            .as_ref()
+            .is_some_and(|target| target.has_fractional_viewport());
+        let axis_aligned = !fractional_canvas_capture
+            && offset.is_none()
             && (self.can_cache_on_main_canvas() || self.using_capture_canvas())
             && !self.retained_layers.vectors.opacity_passthrough
             && has_pixel_aligned_scale(transform, scale);
@@ -3560,7 +3597,8 @@ impl Renderer {
         let rounded_batch = axis_aligned && !self.rectangle_batches.disabled;
         let square_batch = plain_canvas && rounded_batch;
         let mut prepare_opacity_for = plain_canvas.then_some((node, layout));
-        let batch_images = self.display_batching
+        let batch_images = !fractional_canvas_capture
+            && self.display_batching
             && offset.is_none()
             && self.can_cache_on_main_canvas()
             && !self.retained_layers.vectors.opacity_passthrough

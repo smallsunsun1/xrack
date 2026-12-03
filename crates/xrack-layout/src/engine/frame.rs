@@ -129,6 +129,47 @@ pub struct PreparedFrame {
 }
 
 impl PreparedFrame {
+    /// Change only the camera used to draw and inspect this prepared preview frame.
+    #[doc(hidden)]
+    pub fn apply_preview_camera_fit(
+        &mut self,
+        target: &Target,
+        bounds: xrack_runtime::Bounds3D,
+        navigation: xrack_runtime::scene3d::PreviewCameraNavigation,
+    ) -> bool {
+        let Some(item) = self.resolve_target(target) else {
+            return false;
+        };
+        if item.node.kind != xrack_runtime::ItemKind::SceneView3D || !bounds.valid() {
+            return false;
+        }
+        let path = item.path.into_owned();
+        let Some(view) = path
+            .iter()
+            .try_fold(Rc::make_mut(&mut self.scene), |node, &index| {
+                node.child_at_mut(index)
+            })
+        else {
+            return false;
+        };
+        view.set_instance_layout_property(
+            xrack_runtime::scene3d::PREVIEW_CAMERA_FIT,
+            bounds.into(),
+        );
+        if navigation != xrack_runtime::scene3d::PreviewCameraNavigation::default() {
+            view.set_instance_layout_property(
+                xrack_runtime::scene3d::PREVIEW_CAMERA_ORBIT,
+                navigation.orbit.into(),
+            );
+            view.set_instance_layout_property(
+                xrack_runtime::scene3d::PREVIEW_CAMERA_PAN,
+                navigation.pan.into(),
+            );
+        }
+        self.uses_base_scene = false;
+        true
+    }
+
     pub fn scene(&self) -> &Rc<Node> {
         &self.scene
     }

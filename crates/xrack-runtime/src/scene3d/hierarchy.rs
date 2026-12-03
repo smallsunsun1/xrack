@@ -1452,7 +1452,7 @@ pub struct SceneGeometry {
     model_blends: Vec<u32>,
     material_probe_rows: Vec<u32>,
     visibility: OnceLock<Option<VisibilityIndex>>,
-    bounds: Mutex<VecDeque<(u64, crate::Bounds3D)>>,
+    bounds: Mutex<VecDeque<(BoundsQuery, crate::Bounds3D)>>,
     instance_addresses: OnceLock<HashMap<[i64; 3], usize>>,
     shared_layers: u64,
     raster_size: f32,
@@ -1546,18 +1546,36 @@ enum VisibilityFilter {
     Models(CaptureModels),
 }
 
-#[derive(Default)]
-struct CaptureRoots {
+#[derive(Debug, PartialEq, Eq)]
+struct BoundsQuery {
+    layers: u64,
+    roots: Option<CaptureRoots>,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct CaptureRoots {
     rows: Vec<u32>,
     subtrees: Vec<[u16; 2]>,
 }
 
 impl CaptureRoots {
-    fn contains(&self, object: &SceneObject) -> bool {
+    fn normalize(&mut self) {
+        self.rows.sort_unstable();
+        self.subtrees.sort_unstable();
+        // A range ending inside an enclosing range inherits its end, so
+        // the last range starting before a rank also covers nested selections.
+        let mut end = 0;
+        for [_, last] in &mut self.subtrees {
+            end = end.max(*last);
+            *last = end;
+        }
+    }
+
+    pub(super) fn contains(&self, object: &SceneObject) -> bool {
         self.contains_node(object.scene_row(), object.lighting_index)
     }
 
-    fn contains_node(&self, row: Option<u32>, rank: u16) -> bool {
+    pub(super) fn contains_node(&self, row: Option<u32>, rank: u16) -> bool {
         if row.is_some_and(|row| self.rows.binary_search(&row).is_ok()) {
             return true;
         }
@@ -3338,15 +3356,7 @@ impl SceneModel {
         if recursive {
             self.include_attached_subtrees(0, &mut roots.subtrees);
         }
-        roots.rows.sort_unstable();
-        roots.subtrees.sort_unstable();
-        // The last interval starting before a rank also covers the end
-        // of any enclosing intervals. This keeps nested selections cheap.
-        let mut end = 0;
-        for [_, last] in &mut roots.subtrees {
-            end = end.max(*last);
-            *last = end;
-        }
+        roots.normalize();
         roots
     }
 
@@ -3683,25 +3693,81 @@ impl SceneModel {
 
     /// Bounds of the prepared scene pose, before camera-dependent LOD selection.
     pub fn bounds(&self, layer_mask: Option<i64>) -> crate::Bounds3D {
-        let layers = layer_mask.map_or(super::MAIN_LAYER, |mask| mask as u64);
-        let mut cached = self
-            .primary_geometry()
+        self.query_bounds(BoundsQuery {
+            layers: layer_mask.map_or(super::MAIN_LAYER, |mask| mask as u64),
+            roots: None,
+        })
+    }
+
+    /// Bounds of the current posed geometry in a named branch or stable node reference.
+    pub fn subtree_bounds(&self, target: &str, layer_mask: Option<i64>) -> crate::Bounds3D {
+        if target.is_empty() {
+            return crate::Bounds3D::default();
+        }
+        self.named_row(target)
+            .and_then(|row| u32::try_from(row).ok())
+            .map_or_else(crate::Bounds3D::default, |row| {
+                self.subtree_bounds_at(row, layer_mask)
+            })
+    }
+
+    #[doc(hidden)]
+    pub fn subtree_bounds_at(&self, row: u32, layer_mask: Option<i64>) -> crate::Bounds3D {
+        let Some(roots) = self.subtree_roots_at(row) else {
+            return crate::Bounds3D::default();
+        };
+        self.query_bounds(BoundsQuery {
+            layers: layer_mask.map_or(super::MAIN_LAYER, |mask| mask as u64),
+            roots: Some(roots),
+        })
+    }
+
+    pub(super) fn subtree_roots_at(&self, row: u32) -> Option<CaptureRoots> {
+        let (_, frame, offset) = self.frame_at_row(row)?;
+        if !frame.visible {
+            return None;
+        }
+        let mut roots = CaptureRoots {
+            rows: vec![row],
+            subtrees: Vec::new(),
+        };
+        if frame.subtree[0] != 0 {
+            roots.subtrees.push(frame.subtree.map(|rank| rank + offset));
+            self.include_attached_subtrees(0, &mut roots.subtrees);
+        }
+        roots.normalize();
+        Some(roots)
+    }
+
+    fn query_bounds(&self, query: BoundsQuery) -> crate::Bounds3D {
+        if query.layers == 0 {
+            return crate::Bounds3D::default();
+        }
+        let geometry = self.primary_geometry();
+        let mut cached = geometry
             .bounds
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some((_, bounds)) = cached.iter().find(|(mask, _)| *mask == layers) {
+        if let Some((_, bounds)) = cached.iter().find(|(key, _)| *key == query) {
             return *bounds;
         }
         let result = crate::Bounds3D::from_spatial(
-            self.objects()
+            geometry
+                .objects()
                 .iter()
-                .filter(|object| object.layers & layers != 0)
+                .filter(|object| {
+                    object.layers & query.layers != 0
+                        && query
+                            .roots
+                            .as_ref()
+                            .is_none_or(|roots| roots.contains(object))
+                })
                 .map(SceneObject::world_bounds)
                 .filter(|bounds| bounds.is_finite())
                 .reduce(Bounds3D::union),
         );
         cached.truncate(3);
-        cached.push_front((layers, result));
+        cached.push_front((query, result));
         result
     }
 

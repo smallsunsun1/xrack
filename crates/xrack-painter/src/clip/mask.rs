@@ -11,6 +11,7 @@ use std::{
     collections::HashMap,
     hash::{BuildHasherDefault, Hasher},
     rc::{Rc, Weak},
+    sync::Arc,
 };
 
 use super::coverage::{self, Coverage, SUBPIXELS};
@@ -73,10 +74,42 @@ impl Hasher for WordHasher {
 pub(crate) struct MaskKey {
     size: [u32; 2],
     parent: Option<(u64, [i32; 2])>,
-    outline: Vec<i32>,
+    outline: Arc<[i32]>,
     intersections: Vec<Vec<i32>>,
     resolve_winding: bool,
     transposed: bool,
+}
+
+/// A path clip's quantized device outline, independent of its mask texture.
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceClipPath {
+    outline: Arc<[i32]>,
+    origin: [i32; 2],
+    size: [u32; 2],
+}
+
+impl DeviceClipPath {
+    pub fn bounds(&self) -> [f32; 4] {
+        [
+            self.origin[0] as f32,
+            self.origin[1] as f32,
+            self.size[0] as f32,
+            self.size[1] as f32,
+        ]
+    }
+
+    pub fn translated(mut self, offset: [f32; 2]) -> Self {
+        self.origin = [
+            self.origin[0].saturating_add(offset[0].round() as i32),
+            self.origin[1].saturating_add(offset[1].round() as i32),
+        ];
+        self
+    }
+
+    pub(super) fn outline(&self) -> Option<MaskOutline> {
+        MaskKey::decode_outline(&self.outline, self.origin)
+    }
 }
 
 /// A single convex contour retained by a clip mask, in device coordinates.
@@ -213,7 +246,7 @@ impl MaskOutline {
         MaskKey {
             size,
             parent,
-            outline: self.words([rect[0], rect[1]], transposed),
+            outline: self.words([rect[0], rect[1]], transposed).into(),
             intersections: Vec::new(),
             resolve_winding,
             transposed,
@@ -277,6 +310,14 @@ fn subpixel(v: f32) -> i32 {
 }
 
 impl MaskKey {
+    pub(super) fn device_clip_path(&self, origin: [i32; 2]) -> DeviceClipPath {
+        DeviceClipPath {
+            outline: self.outline.clone(),
+            origin,
+            size: self.size,
+        }
+    }
+
     pub(super) fn with_intersections(mut self, clips: &[MaskOutline], origin: [i32; 2]) -> Self {
         self.intersections = clips
             .iter()
@@ -325,7 +366,7 @@ impl MaskKey {
     /// Recover the one contour of a convex mask. The key is already
     /// quantized on the same subpixel grid as its rasterization.
     pub(crate) fn convex_clip(&self, origin: [i32; 2]) -> Option<ConvexClip> {
-        let [_, 1, count, coords @ ..] = self.outline.as_slice() else {
+        let [_, 1, count, coords @ ..] = self.outline.as_ref() else {
             return None;
         };
         let count = usize::try_from(*count).ok()?;
@@ -443,8 +484,8 @@ impl MaskKey {
     fn rasterize_onto(&self, coverage: &mut Coverage, mask: &mut [u8]) -> bool {
         let [width, height] = self.size();
         if !self.intersections.is_empty() {
-            let outlines = std::iter::once(&self.outline)
-                .chain(&self.intersections)
+            let outlines = std::iter::once(self.outline.as_ref())
+                .chain(self.intersections.iter().map(Vec::as_slice))
                 .map(|words| Self::decode_outline(words, [0, 0]))
                 .collect::<Option<Vec<_>>>();
             return outlines.is_some_and(|outlines| {

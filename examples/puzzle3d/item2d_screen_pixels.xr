@@ -1,0 +1,87 @@
+struct PanelCapture { name: string, camera: string, enabled: bool, scale: float, background: color }
+
+export component Item2DScreenPixelsDemo inherits Window {
+    title: "XRack · Fixed-size 3D panels";
+    width: 466px; height: 286px; background: #172332;
+    in-out property <point3d> anchor: Point3D.new(0, 0, 0);
+    in-out property <float> eye-distance: 8;
+    in-out property <bool> narrow: false;
+    in-out property <bool> ortho: false;
+    in-out property <bool> capture: false;
+    in-out property <bool> blocked: false;
+    in-out property <float> parent-scale: 1;
+    out property <int> activations: 0;
+    private property <projectedpoint3d> projected <- view.project(root.anchor);
+    out property <point2d> screen <- root.projected.point;
+    out property <hit3d> contact <- view.hit-item(root.screen);
+
+    view := SceneView3D {
+        x: 16px; y: 16px;
+        width <- root.narrow ? 332px : 434px;
+        height <- root.narrow ? 170px : 204px;
+        camera <- root.ortho ? "parallel-eye" : "perspective-eye";
+        scene-background: #182732; scene-tone-map: none;
+        texture-input: true;
+        scene-captures <- [PanelCapture {
+            name: "relay", camera: "relay-eye", enabled: root.capture,
+            scale: 0.5, background: #182732,
+        }];
+        render-overrides <- root.capture ? "disable-internal-passes" : "none";
+        scene-color-capture <- root.capture ? "relay" : "";
+        input-capture <- root.capture ? "relay" : "";
+        perspective-eye := Camera3D { position <- Point3D.new(0, 0, root.eye-distance); }
+        parallel-eye := Camera3D { position: Point3D.new(0, 0, 8); orthographic-height: 4.4; }
+        relay-eye := Camera3D { position: Point3D.new(0, 0, 6); field-of-view: 54; }
+
+        bulkhead := Model3D {
+            mesh: "primitive:rectangle";
+            position: Point3D.new(0, 0, 2);
+            scale: Vector3D.new(4, 4, 1);
+            color: #49657c;
+            visible <- root.blocked;
+            pickable: false;
+        }
+        rig := Node3D {
+            position <- root.anchor;
+            scale <- Vector3D.new(root.parent-scale, root.parent-scale * 0.6, 1);
+            beacon := Item2D {
+                width: 86px; height: 42px;
+                billboard-mode: "screen-pixels";
+                panel-origin: Point2D.new(43px, 21px);
+                controller-input: true;
+                Rectangle {
+                    width: 86px; height: 42px; background: #efb960; border-radius: 5px;
+                    inspect := Button {
+                        x: 5px; y: 5px; width: 76px; height: 32px; text: "Beacon";
+                        clicked => { root.activations += 1; }
+                    }
+                }
+            }
+        }
+    }
+    move := Button {
+        x: 16px; y: 235px; width: 97px; height: 37px;
+        text: "Move";
+        clicked => {
+            root.anchor = root.anchor.x == 0 ? Point3D.new(1.2, 0.4, -2) : Point3D.new(0, 0, 0);
+        }
+    }
+    zoom := Button {
+        x: 123px; y: 235px; width: 97px; height: 37px;
+        text: "Zoom";
+        clicked => { root.eye-distance = root.eye-distance == 8 ? 4.5 : 8; }
+    }
+    hide := Button {
+        x: 230px; y: 235px; width: 105px; height: 37px;
+        text: "Occluder";
+        clicked => { root.blocked = !root.blocked; }
+    }
+    relay := Button {
+        x: 345px; y: 235px; width: 105px; height: 37px;
+        text: "Relay";
+        clicked => {
+            root.anchor = Point3D.new(0, 0, 0);
+            root.capture = !root.capture;
+        }
+    }
+}

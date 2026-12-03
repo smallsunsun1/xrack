@@ -186,6 +186,34 @@ export component CanvasTiledExportSnapshot inherits Window {
     }
 }
 
+export component CanvasExportExtentProbe inherits Window {
+    width: 32px; height: 32px;
+    out property <int> saved;
+    out property <string> data-url;
+    out property <string> failure;
+
+    callback queue(prefix: string) => {
+        drawing.save-image-scaled(1, prefix + "-wide.png", 0, 0, 4100, 20, 1.1);
+        drawing.save-image-scaled(2, prefix + "-tiny.png", 0, 0, 50, 50, 0.14);
+        drawing.export-image-scaled(3, "image/png", 0, 0, 10, 20, 1.1001);
+        drawing.save-image(4, prefix + "-window.png", 0, 0, 10, 20);
+    }
+
+    drawing := Canvas {
+        canvas-width: 32px; canvas-height: 32px;
+        content-width: 4100px; content-height: 64px;
+        commands: [Canvas2D.rectangle(0px, 0px, 4100px, 64px, #c02748)];
+        image-saved(tag, error) => {
+            if error != "" { root.failure = error; }
+            root.saved += 1;
+        }
+        image-exported(tag, data-url, error) => {
+            if error != "" { root.failure = error; }
+            root.data-url = data-url;
+        }
+    }
+}
+
 export component CanvasCompaction inherits Window {
     width: 16px; height: 16px;
     background: #ffffff;

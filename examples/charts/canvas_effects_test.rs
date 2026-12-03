@@ -1,10 +1,10 @@
 use base64::Engine;
 use canvas_effects_ui::{
     CanvasBitmapExport, CanvasBrushes, CanvasCompaction, CanvasCropAndState, CanvasEffects,
-    CanvasFiles, CanvasFineDrawing, CanvasImageSources, CanvasJobs, CanvasOutputSizing,
-    CanvasPathGallery, CanvasPatternPrecision, CanvasQtCompositing, CanvasRequestVersions,
-    CanvasSharedFiles, CanvasSnapshotSources, CanvasTileDemo, CanvasTiledExportSnapshot,
-    CanvasViewport, CanvasWidePixels,
+    CanvasExportExtentProbe, CanvasFiles, CanvasFineDrawing, CanvasImageSources, CanvasJobs,
+    CanvasOutputSizing, CanvasPathGallery, CanvasPatternPrecision, CanvasQtCompositing,
+    CanvasRequestVersions, CanvasSharedFiles, CanvasSnapshotSources, CanvasTileDemo,
+    CanvasTiledExportSnapshot, CanvasViewport, CanvasWidePixels,
 };
 use runfiles::Runfiles;
 use std::io::{Read, Write};
@@ -110,6 +110,7 @@ fn canvas_effects_match_pixels_in_aot_and_interpreter() -> Result<(), Box<dyn st
     exercise_canvas_jobs(&mut renderer, &program)?;
     exercise_canvas_request_versions(&mut renderer, &program)?;
     exercise_tiled_export_snapshot(&mut renderer, &program)?;
+    exercise_canvas_export_extent(&mut renderer, &program)?;
     exercise_canvas_compaction(&mut renderer, &program)?;
     exercise_snapshot_sources(&mut renderer, &program)?;
     exercise_staged_readback(&mut renderer, &program)?;
@@ -318,6 +319,80 @@ fn exercise_tiled_export_snapshot(
             assert_eq!(pixel(x + 3, 12), [0; 4], "{name}, x={x}");
         }
     }
+    Ok(())
+}
+
+fn exercise_canvas_export_extent(
+    renderer: &mut Renderer,
+    program: &Program,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut aot = CanvasExportExtentProbe::new();
+    let dynamic = program.create("CanvasExportExtentProbe")?;
+    let directory = tempfile::tempdir()?;
+    aot.invoke_queue(directory.path().join("aot").to_string_lossy().into_owned());
+    dynamic.invoke(
+        "queue",
+        &[HostValue::String(
+            directory
+                .path()
+                .join("dynamic")
+                .to_string_lossy()
+                .into_owned(),
+        )],
+    )?;
+    let input = Interaction::default();
+    wait_for_file(|| {
+        for scene in [&aot.render(), dynamic.try_render()?.as_ref()] {
+            let frame = renderer.snapshot(scene, 36, 36, 1.1, &input)?;
+            renderer.finish_canvas_frame(scene, &frame.layout);
+        }
+        assert_eq!(aot.get_failure(), "");
+        assert_eq!(dynamic.get("failure")?, HostValue::String(String::new()));
+        Ok(aot.get_saved() == 3 && dynamic.get("saved")? == HostValue::Int(3))
+    })?;
+
+    let url = aot.get_data_url();
+    assert_eq!(dynamic.get("data-url")?, HostValue::String(url.clone()));
+    let encoded = url
+        .strip_prefix("data:image/png;base64,")
+        .ok_or("missing scaled PNG data URL")?;
+    let png =
+        xrack_assets::decode_png(&base64::engine::general_purpose::STANDARD.decode(encoded)?)?;
+    assert_eq!(
+        png.size,
+        [12, 23],
+        "genuinely fractional pixels must round up"
+    );
+
+    for mode in ["aot", "dynamic"] {
+        for (name, [width, height]) in
+            [("wide", [4510, 22]), ("tiny", [7, 7]), ("window", [11, 22])]
+        {
+            let file = std::io::BufReader::new(std::fs::File::open(
+                directory.path().join(format!("{mode}-{name}.png")),
+            )?);
+            let mut reader = png::Decoder::new(file).read_info()?;
+            assert_eq!(
+                [reader.info().width, reader.info().height],
+                [width, height],
+                "{mode} {name}"
+            );
+            let mut bytes = vec![
+                0;
+                reader
+                    .output_buffer_size()
+                    .ok_or("invalid exported extent")?
+            ];
+            let frame = reader.next_frame(&mut bytes)?;
+            assert_eq!(frame.color_type, png::ColorType::Rgba);
+            assert_eq!(
+                &bytes[frame.buffer_size() - 4..frame.buffer_size()],
+                &[192, 39, 72, 255],
+                "{mode} {name} last pixel"
+            );
+        }
+    }
+    renderer.set_canvas_device_scale(1.0);
     Ok(())
 }
 

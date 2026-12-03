@@ -4218,6 +4218,116 @@ exports_files(["camera_controls.xr"], visibility = ["//tests:__pkg__"])
 
 exports_files(["minimap.xr"], visibility = ["//tests:__pkg__"])
 
+exports_files(["scene_point_visibility.xr"], visibility = ["//tests:__pkg__"])
+
+exports_files(["item2d_screen_pixels.xr"], visibility = ["//tests:__pkg__"])
+
+exports_files(["project_bounds.xr"], visibility = ["//tests:__pkg__"])
+
+exports_files(["subtree_bounds.xr"], visibility = ["//tests:__pkg__"])
+
+exports_files(["named_camera_fit.xr"], visibility = ["//tests:__pkg__"])
+
+exports_files(["plane_drag.xr"], visibility = ["//tests:__pkg__"])
+
+xr_ui_library(
+    name = "plane_drag_ui",
+    src = "plane_drag.xr",
+    sources = ["//crates/xrack:ui/drag3d.xr"],
+    visibility = ["//tests:__pkg__"],
+)
+
+rust_binary(
+    name = "play_plane_drag",
+    srcs = ["play_plane_drag.rs"],
+    edition = "2024",
+    deps = [
+        ":plane_drag_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+xr_ui_library(
+    name = "named_camera_fit_ui",
+    src = "named_camera_fit.xr",
+    visibility = ["//tests:__pkg__"],
+)
+
+rust_binary(
+    name = "play_named_camera_fit",
+    srcs = ["play_named_camera_fit.rs"],
+    edition = "2024",
+    deps = [
+        ":named_camera_fit_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+xr_ui_library(
+    name = "subtree_bounds_ui",
+    src = "subtree_bounds.xr",
+    visibility = ["//tests:__pkg__"],
+)
+
+rust_binary(
+    name = "play_subtree_bounds",
+    srcs = ["play_subtree_bounds.rs"],
+    edition = "2024",
+    deps = [
+        ":subtree_bounds_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+xr_ui_library(
+    name = "project_bounds_ui",
+    src = "project_bounds.xr",
+    sources = ["//crates/xrack:ui/canvas.xr"],
+    visibility = ["//tests:__pkg__"],
+)
+
+rust_binary(
+    name = "play_project_bounds",
+    srcs = ["play_project_bounds.rs"],
+    edition = "2024",
+    deps = [
+        ":project_bounds_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+xr_ui_library(
+    name = "item2d_screen_pixels_ui",
+    src = "item2d_screen_pixels.xr",
+    visibility = ["//tests:__pkg__"],
+)
+
+rust_binary(
+    name = "play_item2d_screen_pixels",
+    srcs = ["play_item2d_screen_pixels.rs"],
+    edition = "2024",
+    deps = [
+        ":item2d_screen_pixels_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+xr_ui_library(
+    name = "scene_point_visibility_ui",
+    src = "scene_point_visibility.xr",
+    visibility = ["//tests:__pkg__"],
+)
+
+rust_binary(
+    name = "play_scene_point_visibility",
+    srcs = ["play_scene_point_visibility.rs"],
+    edition = "2024",
+    deps = [
+        ":scene_point_visibility_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
 xr_ui_library(
     name = "minimap_ui",
     src = "minimap.xr",

@@ -229,6 +229,8 @@ fn kind(op: Op<'_>, ty: &Type) -> Result<ValueType> {
         Type::PhysicsHit3D => ValueType::PhysicsHit3D,
         Type::PhysicsContact3DList => ValueType::PhysicsContact3DList,
         Type::PhysicsHit3DList => ValueType::PhysicsHit3DList,
+        Type::Bounds2D => ValueType::Bounds2D,
+        Type::ViewRay3D => ValueType::ViewRay3D,
         Type::ProjectedPoint3D => ValueType::ProjectedPoint3D,
         Type::RenderStats3D => ValueType::RenderStats3D,
         Type::Instance3D => ValueType::Instance3D,
@@ -2672,6 +2674,8 @@ impl<'m> Loader<'m> {
             | "xr.bounds3d_field"
             | "xr.mesh_asset3d_field"
             | "xr.mesh_node3d_field"
+            | "xr.bounds2d_field"
+            | "xr.viewray3d_field"
             | "xr.projected_point3d_field"
             | "xr.render_stats3d_field"
             | "xr.instance3d_field"
@@ -2828,6 +2832,8 @@ fn runtime_default(kind: &ValueType) -> Option<Value> {
         PhysicsHit3D,
         PhysicsContact3DList,
         PhysicsHit3DList,
+        Bounds2D,
+        ViewRay3D,
         ProjectedPoint3D,
         RenderStats3D,
         Instance3D,

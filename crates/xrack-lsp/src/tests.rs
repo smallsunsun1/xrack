@@ -2064,6 +2064,62 @@ fn scene_minimap_editor_supports_aliased_imports_and_orthographic_view_settings(
 }
 
 #[test]
+fn plane_drag_editor_completes_aliased_components_and_vector_operations() {
+    const MODULE: &str = include_str!("../../xrack/ui/drag3d.xr");
+    let uri = fixture_uri("drag_app.xr");
+    let module = fixture_uri("drag3d.xr");
+    let workspace =
+        completion::Workspace::new(&uri, [(module.as_str(), MODULE)].into_iter()).unwrap();
+    let import = "import { PlaneDrag3D as GroundDrag } from \"drag3d.xr\";\n";
+    for (line, expected) in [
+        (
+            "component App inherits Window { GroundDrag { grid-st| } }",
+            "grid-step",
+        ),
+        (
+            "component App inherits Window { GroundDrag { ray-a| } }",
+            "ray-at",
+        ),
+        (
+            "component App inherits Window { GroundDrag { drag-ca| } }",
+            "drag-canceled",
+        ),
+        (
+            "component App inherits Window { drag := GroundDrag {} out property <point3d> at <- drag.pos|; }",
+            "position",
+        ),
+    ] {
+        let (before, after) = line.split_once('|').unwrap();
+        let items = completion::complete(
+            &format!("{import}{before}{after}"),
+            1,
+            before.encode_utf16().count(),
+            Some(&workspace),
+        );
+        assert!(
+            items.iter().any(|item| item["label"] == expected),
+            "{items:?}"
+        );
+    }
+    let source = format!("{import}component App inherits Window {{ Ground|Drag {{}} }}");
+    assert_eq!(
+        request_at("textDocument/definition", &uri, &source, Some(&workspace)),
+        location_at(
+            &module,
+            &MODULE.replace("component PlaneDrag3D", "component |PlaneDrag3D"),
+            "PlaneDrag3D"
+        )
+    );
+    for name in ["dot", "cross", "normalized"] {
+        let items = complete_at(&format!(
+            "component App inherits Window {{ property <vector3d> axis: Vector3D.{}|",
+            &name[..2]
+        ));
+        assert!(items.iter().any(|item| item["label"] == name), "{items:?}");
+    }
+}
+
+#[test]
 fn animation_player_completes_named_clips_in_play_and_crossfade_calls() {
     let root = workspace_fixture("animation3d-clip-completion");
     std::fs::write(
@@ -14668,7 +14724,9 @@ fn scene_bounds_completes_fields_loader_output_and_camera_fit() {
         "component App inherits Window { property <meshasset3d> file; out property <bounds3d> result: root.file.bo|; }",
     );
     assert!(members.iter().any(|item| item["label"] == "bounds"));
-    let fields = complete_at("component App inherits Window { SceneView3D { camera-fi| } }");
+    let fields = complete_at(
+        "component App inherits Window { SceneView3D { camera: \"eye\"; camera-fi| Camera3D {} } }",
+    );
     for name in ["camera-fit", "camera-fit-margin"] {
         assert!(
             fields.iter().any(|item| item["label"] == name),
@@ -14874,6 +14932,10 @@ fn scene_view_queries_complete_and_report_argument_types() {
     );
     for method in [
         "project",
+        "project-bounds",
+        "point-visible",
+        "screen-ray",
+        "input-ray",
         "unproject",
         "pick",
         "hit",
@@ -14948,6 +15010,119 @@ fn scene_view_queries_complete_and_report_argument_types() {
                 .is_some_and(|message| message.contains("point2d"))
         }),
         "{diagnostics:?}"
+    );
+}
+
+#[test]
+fn point_visibility_query_has_a_typed_editor_signature() {
+    let source = "component App inherits Window { view := SceneView3D {} out property <bool> lit <- view.point-visible(Point3D.new(0,0,0), 0.01); }";
+    assert!(analysis::analyze(URI, source, None).diagnostics.is_empty());
+    let (start, _) = source.split_once(", 0.01").unwrap();
+    let partial = format!("{start}, ");
+    let signature = completion::signature_help(&partial, (0, partial.len()), None);
+    assert_eq!(signature["activeParameter"], 1);
+    assert_eq!(
+        signature["signatures"][0]["label"],
+        "point-visible(world: point3d, bias: float) -> bool"
+    );
+    let wrong = source.replace("0.01", "5px");
+    assert!(
+        analysis::analyze(URI, &wrong, None)
+            .diagnostics
+            .values()
+            .flatten()
+            .any(|d| {
+                d["message"]
+                    .as_str()
+                    .is_some_and(|message| message.contains("float"))
+            })
+    );
+}
+
+#[test]
+fn projected_bounds_expose_typed_fields_and_signature() {
+    let code = "component App inherits Window { view := SceneView3D {} property <bounds3d> box; out property <bounds2d> overlay <- view.project-bounds(root.box); out property <length> width-px <- root.overlay.width; }";
+    assert!(analysis::analyze(URI, code, None).diagnostics.is_empty());
+    let opening = code.find("view.project-bounds(").unwrap() + "view.project-bounds(".len();
+    let signature = completion::signature_help(code, (0, opening), None);
+    assert_eq!(
+        signature["signatures"][0]["label"],
+        "project-bounds(bounds: bounds3d) -> bounds2d"
+    );
+    let bounds_type = complete_at("component App inherits Window { property <bounds2|> overlay; }");
+    assert!(bounds_type.iter().any(|item| item["label"] == "bounds2d"));
+    let fields = complete_at(
+        "component App inherits Window { property <bounds2d> overlay; property <length> width-px <- root.overlay.wid|; }",
+    );
+    assert!(
+        fields
+            .iter()
+            .any(|item| item["label"] == "width" && item["detail"] == "length")
+    );
+    let feedback = code.replace(
+        "SceneView3D {}",
+        "SceneView3D { width <- root.overlay.width; }",
+    );
+    assert!(
+        analysis::analyze(URI, &feedback, None)
+            .diagnostics
+            .values()
+            .flatten()
+            .any(|d| {
+                d["message"]
+                    .as_str()
+                    .is_some_and(|message| message.contains("layout feedback"))
+            })
+    );
+}
+
+#[test]
+fn view_rays_expose_fields_and_an_analytic_plane_hit_signature() {
+    let code = "component App inherits Window { view := SceneView3D {} property <viewray3d> ray <- view.input-ray(Point2D.new(10px, 20px)); out property <hit3d> ground <- Scene3D.plane-hit(root.ray, Point3D.new(0,0,0), Vector3D.new(0,1,0)); }";
+    assert!(analysis::analyze(URI, code, None).diagnostics.is_empty());
+    let start = code.find("root.ray,").unwrap();
+    let signature = completion::signature_help(code, (0, start), None);
+    assert_eq!(
+        signature["signatures"][0]["label"],
+        "Scene3D.plane-hit(ray: viewray3d, plane-point: point3d, normal: vector3d) -> hit3d"
+    );
+    let fields = complete_at(
+        "component App inherits Window { property <viewray3d> ray; property <float> far <- root.ray.far-dis|; }",
+    );
+    assert!(
+        fields
+            .iter()
+            .any(|item| item["label"] == "far-distance" && item["detail"] == "float")
+    );
+    let ty = complete_at("component App inherits Window { property <viewray|> ray; }");
+    assert!(ty.iter().any(|item| item["label"] == "viewray3d"));
+}
+
+#[test]
+fn subtree_bounds_completes_and_reports_scene_target_types() {
+    let partial = "component App inherits Window { property <scenemodel3d> model; property <bounds3d> output <- Scene3D.subtree-bo|; }";
+    let items = complete_at(partial);
+    assert!(items.iter().any(|item| item["label"] == "subtree-bounds"));
+    let code = "component App inherits Window { property <scenemodel3d> model; property <bounds3d> output <- Scene3D.subtree-bounds(root.model, \"rig\", 3); }";
+    assert!(analysis::analyze(URI, code, None).diagnostics.is_empty());
+    let start = code.find("\"rig\"").unwrap();
+    let signature = completion::signature_help(code, (0, start), None);
+    assert_eq!(signature["activeParameter"], 1);
+    assert_eq!(
+        signature["signatures"][0]["label"],
+        "Scene3D.subtree-bounds(objects: [record] | scenemodel3d, target: string, layer-mask?: int) -> bounds3d"
+    );
+    let wrong = code.replace("\"rig\"", "8px");
+    assert!(
+        analysis::analyze(URI, &wrong, None)
+            .diagnostics
+            .values()
+            .flatten()
+            .any(|d| {
+                d["message"]
+                    .as_str()
+                    .is_some_and(|message| message.contains("string"))
+            })
     );
 }
 
@@ -16216,6 +16391,10 @@ fn item2d_billboard_completes_properties_and_values() {
         (
             r#"component App inherits SceneView3D { Item2D { billboard-mode <- "upr|"#,
             "upright",
+        ),
+        (
+            r#"component App inherits SceneView3D { Item2D { billboard-mode: "screen-pi|"; } }"#,
+            "screen-pixels",
         ),
     ] {
         let items = complete_at(source);

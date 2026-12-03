@@ -489,6 +489,26 @@ pub struct Capture {
 }
 
 impl Capture {
+    #[doc(hidden)]
+    pub fn uses_view_camera(
+        &self,
+        view: &Node,
+        model: Option<&crate::scene3d::SceneModel>,
+    ) -> bool {
+        if self.camera.is_empty() {
+            return true;
+        }
+        let configured = view.text("camera").unwrap_or_default();
+        if !configured.is_empty() {
+            return configured == self.camera;
+        }
+        view.boolean("auto-camera", false)
+            && model
+                .and_then(crate::scene3d::SceneModel::automatic_camera)
+                .and_then(|camera| camera.name)
+                .is_some_and(|name| name.as_ref() == self.camera)
+    }
+
     /// The configured camera before applying the capture's raster rectangle.
     #[doc(hidden)]
     pub fn camera_for_view(
@@ -496,22 +516,37 @@ impl Capture {
         model: Option<&crate::scene3d::SceneModel>,
         view_camera: Option<crate::scene3d::SceneCamera>,
         view: &Node,
+        name: &str,
         size: [f64; 2],
     ) -> Option<crate::scene3d::SceneCamera> {
-        let camera = if self.camera.is_empty() || view.text("camera") == Some(&self.camera) {
-            view_camera?
+        let inherit = self.uses_view_camera(view, model);
+        let mirror = !self.reflection_plane.is_empty();
+        let frame_capture = view.properties.contains_key(super::PREVIEW_CAMERA_FIT)
+            && (view.text("input-capture") == Some(name)
+                || view.text("scene-color-capture") == Some(name));
+        let camera = if inherit {
+            if frame_capture && mirror {
+                super::SceneCamera::authored_for_view(view, size)?
+            } else {
+                view_camera?
+            }
         } else {
             model?.camera(&self.camera, size)?
         };
         let camera = camera
             .with_layer_mask(self.layers)
             .with_view_section(view, model);
-        if self.reflection_plane.is_empty() {
-            Some(camera)
-        } else {
+        let camera = if mirror {
             let plane = model?.planar_reflection(&self.reflection_plane, &camera)?;
-            camera.reflected(plane)
-        }
+            camera.reflected(plane)?
+        } else {
+            camera
+        };
+        Some(if frame_capture && (!inherit || mirror) {
+            camera.with_preview_fit(view)
+        } else {
+            camera
+        })
     }
 }
 

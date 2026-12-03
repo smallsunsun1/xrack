@@ -1,9 +1,9 @@
 mod composite;
 mod projected_paint;
-pub(crate) use composite::CanvasCompositeTarget;
+pub(crate) use composite::{CanvasCompositeTarget, CanvasViewportClip};
 
 use crate::{
-    PaintFrame, Palette, PixelReadback, Renderer, Snapshot, color,
+    PaintFrame, Palette, PixelReadback, Renderer, Snapshot, canvas_transform, color,
     image::{CanvasPattern, DevicePaintCoordinates, DevicePattern},
     scene3d::item_textures::FrozenItemTextures,
     text::CanvasFonts,
@@ -624,6 +624,7 @@ impl CanvasTransfer {
 #[derive(Clone, Copy)]
 enum CanvasResolution {
     Scale(f32),
+    ExplicitScale(f64),
     DevicePixels(f32),
     Exact([u32; 2]),
 }
@@ -646,9 +647,27 @@ struct CanvasSnapshotTile {
 impl CanvasSnapshotRegion {
     fn output_size(self) -> [u32; 2] {
         match self.resolution {
-            CanvasResolution::Scale(scale) => self
-                .size
-                .map(|side| (f64::from(side) * f64::from(scale)).ceil() as u32),
+            CanvasResolution::Scale(scale) => self.size.map(|side| {
+                let pixels = f64::from(side) * f64::from(scale);
+                // Match device-space coordinate precision while it still
+                // distinguishes consecutive pixel indices.
+                if pixels <= f64::from(1_u32 << f32::MANTISSA_DIGITS) {
+                    (pixels as f32).ceil() as u32
+                } else {
+                    pixels.ceil() as u32
+                }
+            }),
+            CanvasResolution::ExplicitScale(scale) => self.size.map(|side| {
+                let pixels = f64::from(side) * scale;
+                let nearest = pixels.round();
+                // A decimal product can land one floating-point step above
+                // a whole pixel, as with 50 times 0.14.
+                if (pixels - nearest).abs() <= f64::EPSILON * pixels {
+                    nearest as u32
+                } else {
+                    pixels.ceil() as u32
+                }
+            }),
             CanvasResolution::DevicePixels(_) => self.size,
             CanvasResolution::Exact(size) => size,
         }
@@ -811,7 +830,72 @@ pub(crate) fn uses_ancestor_clip(node: &Node) -> bool {
                 || node.boolean("__canvas-device-coverage", false)))
 }
 
+pub(crate) fn immediate_canvas_drawing_start(node: &Node) -> Option<usize> {
+    let start = xrack_runtime::canvas_drawing_start(node)?;
+    let first = node.children.get(start)?;
+    // Tiled, threaded and explicitly isolated drawings own a separate paint pass.
+    (!(first.boolean("__canvas-effect", false) && first.boolean("__canvas-content", false)))
+        .then_some(start)
+}
+
 impl Renderer {
+    pub(crate) fn canvas_target_bounds(&self) -> Rect {
+        let target = Rect::new(
+            0.0,
+            0.0,
+            self.canvas.width() as f32,
+            self.canvas.height() as f32,
+        );
+        crate::image::canvas_source_bounds(&self.canvas, target)
+    }
+
+    fn with_canvas_layer_capture<T>(&mut self, paint: impl FnOnce(&mut Self) -> T) -> T {
+        let previous = std::mem::replace(&mut self.canvas_layer_capture, true);
+        let result = paint(self);
+        self.canvas_layer_capture = previous;
+        result
+    }
+
+    pub(crate) fn fractional_canvas_drawing_range(
+        &self,
+        node: &Node,
+        layout: &LayoutNode,
+        children: std::ops::Range<usize>,
+    ) -> Option<std::ops::Range<usize>> {
+        let start = immediate_canvas_drawing_start(node)?;
+        if self.canvas_layer_capture || self.canvas_viewport_clip().is_none() {
+            return None;
+        }
+        // Layout orders generated Canvas drawings in one consecutive run
+        // between the authored children beneath and above the drawing.
+        let mut indices = layout
+            .paint_entries(node)
+            .enumerate()
+            .take(children.end)
+            .skip(children.start)
+            .filter_map(|(index, (path, _, _))| {
+                path.direct_index()
+                    .is_some_and(|index| index >= start)
+                    .then_some(index)
+            });
+        let first = indices.next()?;
+        Some(first..indices.last().unwrap_or(first) + 1)
+    }
+
+    pub(crate) fn canvas_source_touches_fractional_edge(
+        &self,
+        node: &Node,
+        layout: &LayoutNode,
+    ) -> bool {
+        self.canvas_composite_target.as_ref().is_some_and(|target| {
+            target.has_fractional_viewport()
+                && target.crosses_fractional_edge(
+                    composite::ink_bounds(node, layout)
+                        .map(|bounds| canvas_transform(&self.canvas).map_rect(bounds)),
+                )
+        })
+    }
+
     /// Set the drawable scale before servicing callbacks in a new window.
     #[doc(hidden)]
     pub fn set_canvas_device_scale(&mut self, scale: f32) {
@@ -1244,6 +1328,7 @@ impl Renderer {
         let full = region.output_size();
         let scale = match resolution {
             CanvasResolution::Scale(scale) | CanvasResolution::DevicePixels(scale) => scale,
+            CanvasResolution::ExplicitScale(scale) => scale as f32,
             CanvasResolution::Exact(_) => 1.0,
         };
         let [width, height] = tile.map_or(full, |tile| {
@@ -1263,7 +1348,7 @@ impl Renderer {
             [width, height].map(|side| f64::from(side) / f64::from(scale))
         } else {
             let extent = match resolution {
-                CanvasResolution::Scale(_) => size,
+                CanvasResolution::Scale(_) | CanvasResolution::ExplicitScale(_) => size,
                 CanvasResolution::Exact(_) | CanvasResolution::DevicePixels(_) => full,
             };
             extent.map(|side| f64::from(side) / divisor)
@@ -2229,16 +2314,34 @@ impl Renderer {
         } else if node.boolean("canvas-request-window-scale", false) {
             CanvasResolution::Scale(self.canvas_frame_scale)
         } else if matches!(kind, 6 | 7) {
-            CanvasResolution::Scale(
+            CanvasResolution::ExplicitScale(
                 node.number("canvas-request-scale")
-                    .map(|scale| scale as f32)
-                    .filter(|scale| scale.is_finite() && *scale > 0.0)
+                    .filter(|&scale| {
+                        let raster_scale = scale as f32;
+                        raster_scale.is_finite() && raster_scale > 0.0
+                    })
                     .ok_or("invalid Canvas export scale")?,
             )
         } else {
             CanvasResolution::Scale(1.0)
         };
         Ok(resolution)
+    }
+
+    pub(super) fn paint_canvas_surface_viewport(
+        &mut self,
+        node: &Node,
+        layout: &LayoutNode,
+        path: &mut Vec<usize>,
+        frame: PaintFrame<'_>,
+        in_layout: bool,
+        viewport: CanvasViewportClip,
+    ) -> Result<(), String> {
+        // The cache stores coverage within the visible part of each pixel.
+        // The window applies the viewport when it composites this texture.
+        self.paint_canvas_composite_group_with_viewport(Some(viewport), |renderer| {
+            renderer.paint_canvas_element(node, layout, path, frame, in_layout)
+        })
     }
 
     pub(crate) fn paint_canvas_effects(
@@ -2270,8 +2373,12 @@ impl Renderer {
         let shadow = shadow_reach.and(shadow);
         let sharp_shadow = shadow_reach.is_some_and(|reach| reach.blur == 0.0);
         let sharp_source_over = blend <= 1 && sharp_shadow;
+        let viewport_blend = blend <= 11
+            && !node.properties.contains_key("__canvas-pixels")
+            && self.canvas_source_touches_fractional_edge(node, layout);
         if ((2..23).contains(&blend)
-            || node.properties.contains_key("__canvas-paint-alpha") && blend <= 1)
+            || blend <= 1
+                && (viewport_blend || node.properties.contains_key("__canvas-paint-alpha")))
             && let Some([fill, stroke]) = split_canvas_paints(node)
         {
             self.paint_canvas_effects(&fill, layout, path, frame, in_layout)?;
@@ -2302,6 +2409,12 @@ impl Renderer {
             }
             return Ok(());
         }
+        if node.boolean("__canvas-content", false)
+            && let Some(viewport) = self.canvas_surface_viewport.take()
+        {
+            return self
+                .paint_canvas_surface_viewport(node, layout, path, frame, in_layout, viewport);
+        }
         if let Some((width, height)) = node
             .length("__canvas-tile-width")
             .zip(node.length("__canvas-tile-height"))
@@ -2316,18 +2429,28 @@ impl Renderer {
         }
         self.record_canvas_strategy(node, CanvasRenderStrategy::Immediate);
         let bounds = layout.bounds;
+        // A draw wholly outside the viewport must not alter the visible
+        // fraction of a pixel when the layer is clipped at composition.
+        if self.canvas_layer_capture
+            && shadow.is_none()
+            && composite::blend_cuts_destination(blend)
+            && composite::ink_bounds(node, layout).is_some_and(|ink| {
+                let visible = ink.intersect(layout.clip);
+                visible.width <= 0.0 || visible.height <= 0.0
+            })
+        {
+            return Ok(());
+        }
         let image_rect = canvas_image_rect(node, bounds);
         let text = node.boolean("__canvas-text", false);
-        let mut content = if text || image_rect.is_some() || node.boolean("__canvas-path", false) {
+        let mut content = if self.canvas_layer_capture
+            || text
+            || image_rect.is_some()
+            || node.boolean("__canvas-path", false)
+        {
             // The GPU carries the Canvas and authored path clips. The
-            // layout frame only supplies the coordinate origin for the ink.
-            let target = Rect::new(
-                0.0,
-                0.0,
-                self.canvas.width() as f32,
-                self.canvas.height() as f32,
-            );
-            crate::image::canvas_source_bounds(&self.canvas, target)
+            // viewport clip of an isolated Canvas applies at composition.
+            self.canvas_target_bounds()
         } else if uses_ancestor_clip(node) {
             layout.clip
         } else {
@@ -2345,7 +2468,11 @@ impl Renderer {
             .float("__canvas-paint-alpha")
             .unwrap_or(1.0)
             .clamp(0.0, 1.0);
-        if composite::needs_target(node) && self.canvas_composite_target.is_some() {
+        if self.canvas_composite_target.as_ref().is_some_and(|target| {
+            composite::needs_target(node)
+                || target.has_fractional_viewport() && composite::blend_cuts_destination(blend)
+                || viewport_blend
+        }) {
             return self.paint_group(content, 1.0, |renderer| {
                 renderer.paint_canvas_local_composite(
                     node,
@@ -2390,74 +2517,24 @@ impl Renderer {
             content = content.intersect(clip);
         }
         self.paint_group(content, 1.0, |renderer| {
-            if let Some(Value::TextureData2D(data)) = node.properties.get("__canvas-bitmap")
-                && let Some(pixels) = data.pixel_image()
+            if let Some(result) =
+                renderer.paint_canvas_primitive(node, layout, frame, in_layout, content)
             {
-                let target = renderer.canvas_source_target();
-                let presentation = ImagePresentation::for_node(node, pixels.size(), in_layout);
-                let (bounds, presentation) = if let Some(rect) = image_rect {
-                    let clip = crate::image::canvas_source_bounds(&renderer.canvas, target);
-                    (
-                        canvas_image_draw_bounds(rect),
-                        presentation.with_canvas_sampling(rect, clip),
-                    )
-                } else {
-                    (bounds, presentation)
-                };
-                if node.boolean("__canvas-image-coverage", false) {
-                    crate::image::draw_canvas_image_coverage(
-                        &mut renderer.canvas,
-                        bounds,
-                        presentation,
-                    );
-                    return Ok(());
-                }
-                let texture_limit = renderer.device.limits().max_texture_dimension_2d;
-                return renderer.images.draw_canvas_bitmap(
-                    &mut renderer.canvas,
-                    pixels,
-                    bounds,
-                    presentation,
-                    texture_limit,
-                    target,
-                );
-            }
-            if let Some(rect) = image_rect {
-                return renderer.paint_canvas_projected_image(
-                    node,
-                    rect,
-                    frame.scale * layout.world_transform().max_scale(),
-                );
-            }
-            if let Some(Value::TextureData2D(data)) = node.properties.get("__canvas-pixels")
-                && let Some(pixels) = data.pixel_image()
-            {
-                let source = ["__canvas-pixels-x", "__canvas-pixels-y"]
-                    .map(|name| node.int(name).unwrap_or_default() as u32);
-                return renderer.replace_canvas_pixels(pixels, source, bounds, content);
-            }
-            if text {
-                return renderer.paint_canvas_text(node, layout, content);
-            }
-            if node.properties.contains_key("__canvas-fill-paint")
-                || node.properties.contains_key("__canvas-stroke-paint")
-                || node.properties.contains_key("__canvas-path-paint-space")
-                || node.properties.contains_key("__canvas-projected-fill")
-                || node.properties.contains_key("__canvas-projected-stroke")
-                || node
-                    .properties
-                    .contains_key("__canvas-path-projected-paint")
-            {
-                return renderer.paint_canvas_path(node, bounds, content);
+                return result;
             }
             if !renderer.clip_canvas_paths(node, bounds)? {
                 return Ok(());
             }
 
-            if node.boolean("__canvas-layer", false)
-                && node.children.iter().any(composite::needs_target)
+            if (!renderer.canvas_layer_capture
+                && node.boolean("__canvas-content", false)
+                && renderer.canvas_viewport_clip().is_some())
+                || (node.boolean("__canvas-layer", false)
+                    && node.children.iter().any(composite::needs_target))
             {
-                return renderer.paint_canvas_composite_layer(node, layout, path, frame, in_layout);
+                return renderer.paint_canvas_composite_group(|renderer| {
+                    renderer.paint_canvas_element(node, layout, path, frame, in_layout)
+                });
             }
             let local_blend = node.boolean("__canvas-local-blend", false);
             let advanced_blend = blend_mode(blend);
@@ -2579,7 +2656,8 @@ impl Renderer {
             // The direct Porter-Duff operators retain the destination
             // when coverage is zero. Use the same coverage path with or
             // without a shadow, including at fractional rectangular clips.
-            let isolated = advanced_blend.is_some() || node.boolean("__canvas-layer", false);
+            let canvas_layer = node.boolean("__canvas-layer", false);
+            let isolated = advanced_blend.is_some() || canvas_layer;
             let mut draw_source = |renderer: &mut Self| {
                 let previous_shadow = renderer.canvas_shadow;
                 if let Some((shadow, active)) = shadow.zip(shadow_reach) {
@@ -2628,7 +2706,9 @@ impl Renderer {
                     effects = effects.with_blend(mode);
                 }
                 renderer.with_paint_layer(&effects, |renderer, captured| {
-                    if captured {
+                    if captured && canvas_layer {
+                        renderer.with_canvas_layer_capture(draw_source)
+                    } else if captured {
                         draw_source(renderer)
                     } else {
                         Err("Canvas composition exceeds the offscreen layer budget".into())
@@ -2638,6 +2718,75 @@ impl Renderer {
                 draw_source(renderer)
             }
         })
+    }
+
+    fn paint_canvas_primitive(
+        &mut self,
+        node: &Node,
+        layout: &LayoutNode,
+        frame: PaintFrame<'_>,
+        in_layout: bool,
+        content: Rect,
+    ) -> Option<Result<(), String>> {
+        let bounds = layout.bounds;
+        let image_rect = canvas_image_rect(node, bounds);
+        if let Some(Value::TextureData2D(data)) = node.properties.get("__canvas-bitmap")
+            && let Some(pixels) = data.pixel_image()
+        {
+            let target = self.canvas_source_target();
+            let presentation = ImagePresentation::for_node(node, pixels.size(), in_layout);
+            let (bounds, presentation) = if let Some(rect) = image_rect {
+                let clip = crate::image::canvas_source_bounds(&self.canvas, target);
+                (
+                    canvas_image_draw_bounds(rect),
+                    presentation.with_canvas_sampling(rect, clip),
+                )
+            } else {
+                (bounds, presentation)
+            };
+            if node.boolean("__canvas-image-coverage", false) {
+                crate::image::draw_canvas_image_coverage(&mut self.canvas, bounds, presentation);
+                return Some(Ok(()));
+            }
+            let texture_limit = self.device.limits().max_texture_dimension_2d;
+            return Some(self.images.draw_canvas_bitmap(
+                &mut self.canvas,
+                pixels,
+                bounds,
+                presentation,
+                texture_limit,
+                target,
+            ));
+        }
+        if let Some(rect) = image_rect {
+            return Some(self.paint_canvas_projected_image(
+                node,
+                rect,
+                frame.scale * layout.world_transform().max_scale(),
+            ));
+        }
+        if let Some(Value::TextureData2D(data)) = node.properties.get("__canvas-pixels")
+            && let Some(pixels) = data.pixel_image()
+        {
+            let source = ["__canvas-pixels-x", "__canvas-pixels-y"]
+                .map(|name| node.int(name).unwrap_or_default() as u32);
+            return Some(self.replace_canvas_pixels(pixels, source, bounds, content));
+        }
+        if node.boolean("__canvas-text", false) {
+            return Some(self.paint_canvas_text(node, layout, content));
+        }
+        if node.properties.contains_key("__canvas-fill-paint")
+            || node.properties.contains_key("__canvas-stroke-paint")
+            || node.properties.contains_key("__canvas-path-paint-space")
+            || node.properties.contains_key("__canvas-projected-fill")
+            || node.properties.contains_key("__canvas-projected-stroke")
+            || node
+                .properties
+                .contains_key("__canvas-path-projected-paint")
+        {
+            return Some(self.paint_canvas_path(node, bounds, content));
+        }
+        None
     }
 
     fn paint_canvas_projected_image(
