@@ -1,6 +1,6 @@
 use puzzle_ui::Puzzle3D;
 use xrack_layout::{LayoutNode, Point};
-use xrack_renderer_femtovg::{
+use xrack_renderer_wgpu::{
     Renderer,
     preview::{PointerContact, PreviewScene},
 };
@@ -611,7 +611,7 @@ fn shadow_guides_use_cached_projections_and_frozen_cascade_selection() -> TestRe
     let weak = generated.as_weak();
     let mut aot = PreviewScene::new(Box::new(generated));
     let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
-    let device = pollster::block_on(xrack_renderer_femtovg::RenderDevice::request(
+    let device = pollster::block_on(xrack_renderer_wgpu::RenderDevice::request(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
         None,
     ))?;
@@ -778,7 +778,7 @@ fn sheen_layers_and_gltf_maps_match_between_aot_and_interpreter() -> TestResult 
     let mut app = generated.as_weak().upgrade().ok_or("missing fabric demo")?;
     let mut aot = PreviewScene::new(Box::new(generated));
     let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
-    let device = pollster::block_on(xrack_renderer_femtovg::RenderDevice::request(
+    let device = pollster::block_on(xrack_renderer_wgpu::RenderDevice::request(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
         None,
     ))?;
@@ -907,7 +907,7 @@ fn material_debug_views_use_resolved_channels_and_reuse_scene_resources() -> Tes
     let weak = app.as_weak();
     let mut aot = PreviewScene::new(Box::new(app));
     let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
-    let device = pollster::block_on(xrack_renderer_femtovg::RenderDevice::request(
+    let device = pollster::block_on(xrack_renderer_wgpu::RenderDevice::request(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
         None,
     ))?;
@@ -1298,7 +1298,7 @@ fn viewport_wireframe_preserves_materials_and_reuses_geometry() -> TestResult {
     let weak = app.as_weak();
     let mut aot = PreviewScene::new(Box::new(app));
     let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
-    let device = pollster::block_on(xrack_renderer_femtovg::RenderDevice::request(
+    let device = pollster::block_on(xrack_renderer_wgpu::RenderDevice::request(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
         None,
     ))?;
@@ -1423,7 +1423,7 @@ fn mixed_shadow_sizes_share_tiles_and_native_depth16_halves_storage() -> TestRes
     let weak = generated.as_weak();
     let mut aot = PreviewScene::new(Box::new(generated));
     let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
-    let device = pollster::block_on(xrack_renderer_femtovg::RenderDevice::request(
+    let device = pollster::block_on(xrack_renderer_wgpu::RenderDevice::request(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
         None,
     ))?;
@@ -1597,7 +1597,7 @@ fn per_light_shadow_projections_match_and_preserve_other_atlas_layers() -> TestR
     let weak = generated.as_weak();
     let mut aot = PreviewScene::new(Box::new(generated));
     let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
-    let device = pollster::block_on(xrack_renderer_femtovg::RenderDevice::request(
+    let device = pollster::block_on(xrack_renderer_wgpu::RenderDevice::request(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
         None,
     ))?;
@@ -2235,7 +2235,7 @@ fn independent_skybox_uses_hardware_cube_mips_without_changing_surface_lighting(
         ..base
     };
     let (direct, work, stats) = draw(authored)?;
-    let texture_work = |stats: xrack_renderer_femtovg::SceneDrawStats| {
+    let texture_work = |stats: xrack_renderer_wgpu::SceneDrawStats| {
         [
             stats.scene_image_uploads,
             stats.material_mip_levels_uploaded,
@@ -2338,7 +2338,7 @@ fn sky_named_uniform_edits_share_uploads_and_preserve_pipelines() -> TestResult 
         .ok_or("missing sky shader demo")?;
     let mut aot = PreviewScene::new(Box::new(generated));
     let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
-    let device = pollster::block_on(xrack_renderer_femtovg::RenderDevice::request(
+    let device = pollster::block_on(xrack_renderer_wgpu::RenderDevice::request(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
         None,
     ))?;
@@ -2427,7 +2427,7 @@ fn sky_texture_inputs_share_uploads_and_invalidate_radiance() -> TestResult {
         .ok_or("missing sky shader demo")?;
     let mut aot = PreviewScene::new(Box::new(generated));
     let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
-    let device = pollster::block_on(xrack_renderer_femtovg::RenderDevice::request(
+    let device = pollster::block_on(xrack_renderer_wgpu::RenderDevice::request(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
         None,
     ))?;
@@ -2534,7 +2534,7 @@ fn screen_sky_scales_radiance_work_independently_from_ibl() -> TestResult {
         .ok_or("missing sky shader demo")?;
     let mut aot = PreviewScene::new(Box::new(generated));
     let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
-    let device = pollster::block_on(xrack_renderer_femtovg::RenderDevice::request(
+    let device = pollster::block_on(xrack_renderer_wgpu::RenderDevice::request(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
         None,
     ))?;
@@ -2641,7 +2641,7 @@ fn sky_prefilter_slices_keep_previous_lighting_and_publish_atomically() -> TestR
         .ok_or("missing sky shader demo")?;
     let mut aot = PreviewScene::new(Box::new(generated));
     let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
-    let device = pollster::block_on(xrack_renderer_femtovg::RenderDevice::request(
+    let device = pollster::block_on(xrack_renderer_wgpu::RenderDevice::request(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
         None,
     ))?;
@@ -2768,7 +2768,7 @@ fn programmable_sky_shares_background_and_ibl_and_reuses_gpu_work() -> TestResul
         .ok_or("missing sky shader demo")?;
     let mut aot = PreviewScene::new(Box::new(generated));
     let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
-    let device = pollster::block_on(xrack_renderer_femtovg::RenderDevice::request(
+    let device = pollster::block_on(xrack_renderer_wgpu::RenderDevice::request(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
         None,
     ))?;
@@ -5776,7 +5776,7 @@ fn failed_probe_slice_preserves_the_published_cube_and_restarts_capture() -> Tes
     assert!(started.rgba[..viewport_bytes] == warm.rgba[..viewport_bytes]);
 
     let registration =
-        xrack_renderer_femtovg::register_gpu("abort-probe-slice", |_| Err("bad slice".into()))?;
+        xrack_renderer_wgpu::register_gpu("abort-probe-slice", |_| Err("bad slice".into()))?;
     let mut broken = Node::new("CustomRender", Some("abort"));
     broken
         .properties
@@ -5821,7 +5821,7 @@ fn failed_probe_slice_preserves_the_published_cube_and_restarts_capture() -> Tes
 #[test]
 fn sliced_probe_updates_publish_coherent_cubes_without_starving_animated_inputs() -> TestResult {
     use live_reflections_ui::LiveReflectionsDemo;
-    use xrack_renderer_femtovg::SceneDrawStats;
+    use xrack_renderer_wgpu::SceneDrawStats;
 
     const NAME: &str = "examples/puzzle3d/live_reflections.xr";
     let source = std::fs::read_to_string(NAME)?;
@@ -5949,7 +5949,7 @@ fn sliced_probe_updates_publish_coherent_cubes_without_starving_animated_inputs(
 #[test]
 fn live_probe_captures_scene_color_and_reuses_completed_cubemaps() -> TestResult {
     use live_reflections_ui::LiveReflectionsDemo;
-    use xrack_renderer_femtovg::SceneDrawStats;
+    use xrack_renderer_wgpu::SceneDrawStats;
 
     const NAME: &str = "examples/puzzle3d/live_reflections.xr";
     let source = std::fs::read_to_string(NAME)?;
@@ -6310,9 +6310,8 @@ fn a_failed_frame_preserves_only_completed_viewport_content() -> TestResult {
     use xrack_layout::Interaction;
     use xrack_runtime::Length;
 
-    let source = xrack_renderer_femtovg::register_gpu("viewport-cache-abort", |_| {
-        Err("frame failure".into())
-    })?;
+    let source =
+        xrack_renderer_wgpu::register_gpu("viewport-cache-abort", |_| Err("frame failure".into()))?;
     let mut broken = Node::new("CustomRender", Some("abort"));
     broken
         .properties
@@ -6370,7 +6369,7 @@ fn combined_scene_keeps_source_rows_and_mounts_in_both_backends() -> TestResult 
     let weak = app.as_weak();
     let mut aot = PreviewScene::new(Box::new(app));
     let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
-    let device = pollster::block_on(xrack_renderer_femtovg::RenderDevice::request(
+    let device = pollster::block_on(xrack_renderer_wgpu::RenderDevice::request(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
         None,
     ))?;
@@ -7039,7 +7038,7 @@ fn particle_budget_limits_submission_and_reports_only_new_viewport_work() -> Tes
     let weak = app.as_weak();
     let mut aot = PreviewScene::new(Box::new(app));
     let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
-    let device = pollster::block_on(xrack_renderer_femtovg::RenderDevice::request(
+    let device = pollster::block_on(xrack_renderer_wgpu::RenderDevice::request(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
         None,
     ))?;
@@ -7283,7 +7282,7 @@ fn automatic_view_camera_follows_visible_authored_and_imported_cameras_in_both_b
     let weak = app.as_weak();
     let mut aot = PreviewScene::new(Box::new(app));
     let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
-    let device = pollster::block_on(xrack_renderer_femtovg::RenderDevice::request(
+    let device = pollster::block_on(xrack_renderer_wgpu::RenderDevice::request(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
         None,
     ))?;
@@ -7866,7 +7865,7 @@ fn aborted_progressive_reflection_keeps_the_last_complete_capture() -> TestResul
     use xrack_layout::Interaction;
     use xrack_runtime::{Color, Length};
 
-    let _failure = xrack_renderer_femtovg::register_gpu("progressive-probe-abort", |_| {
+    let _failure = xrack_renderer_wgpu::register_gpu("progressive-probe-abort", |_| {
         Err("abort progressive reflection frame".into())
     })?;
     let mut app = ProbeBackgroundDemo::new();
@@ -10597,7 +10596,7 @@ fn imported_node_overrides_reach_skinning_picking_and_mounted_children() -> Test
     assert_eq!(base.2, missing.2);
     assert_eq!(base.3, missing.3);
 
-    use xrack_renderer_femtovg::{
+    use xrack_renderer_wgpu::{
         SceneExtensionPrepare, SceneRenderExtension, register_scene_extension,
     };
     struct RedrawPanel;
@@ -10785,7 +10784,7 @@ fn animation_layers_share_masked_transforms_skin_morph_and_picking() -> TestResu
 #[test]
 fn particle_birth_tracks_preserve_birth_poses_and_reuse_gpu_keys() -> TestResult {
     use particle_trails_ui::ParticleBirthTrackDemo;
-    use xrack_renderer_femtovg::{RenderDevice, SceneDrawStats};
+    use xrack_renderer_wgpu::{RenderDevice, SceneDrawStats};
     use xrack_runtime::Point3D;
 
     const PATH: &str = "examples/puzzle3d/particle_trails.xr";
@@ -10925,7 +10924,7 @@ fn particle_birth_tracks_preserve_birth_poses_and_reuse_gpu_keys() -> TestResult
 #[test]
 fn particle_birth_animation_bakes_ancestors_and_preserves_exact_step_keys() -> TestResult {
     use animation_blend_ui::ParticleClipDemo;
-    use xrack_renderer_femtovg::{RenderDevice, SceneDrawStats};
+    use xrack_renderer_wgpu::{RenderDevice, SceneDrawStats};
     use xrack_runtime::scene3d::ParticleEmissionTrack;
 
     const NAME: &str = "examples/puzzle3d/animation_blend.xr";
@@ -11138,7 +11137,7 @@ fn particle_birth_animation_bakes_ancestors_and_preserves_exact_step_keys() -> T
 #[test]
 fn gltf_parent_places_sprite_trails_and_model_particles_in_both_backends() -> TestResult {
     use animation_blend_ui::AnimationBlendDemo;
-    use xrack_renderer_femtovg::{RenderDevice, SceneDrawStats};
+    use xrack_renderer_wgpu::{RenderDevice, SceneDrawStats};
     use xrack_runtime::Point3D;
 
     const NAME: &str = "examples/puzzle3d/animation_blend.xr";
@@ -11559,7 +11558,7 @@ fn node_look_at_moves_geometry_children_and_mounted_lights_in_both_backends() ->
 fn camera_controllers_share_input_and_geometry_in_both_backends() -> TestResult {
     use camera_controls_ui::CameraControlsDemo;
     use std::time::{Duration, Instant};
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{KeyEvent, Length, PointerButton, PointerEvent, WheelEvent};
 
     const SOURCE: &str = "examples/puzzle3d/camera_controls.xr";
@@ -13194,7 +13193,7 @@ fn viewport_statistics_report_two_views_and_distinguish_retained_work() -> TestR
     let weak = app.as_weak();
     let mut aot = PreviewScene::new(Box::new(app));
     let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
-    let device = pollster::block_on(xrack_renderer_femtovg::RenderDevice::request(
+    let device = pollster::block_on(xrack_renderer_wgpu::RenderDevice::request(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
         None,
     ))?;
@@ -13405,7 +13404,7 @@ fn viewport_scissor_preserves_projection_clear_and_cached_meshes() -> TestResult
     let weak = app.as_weak();
     let mut aot = PreviewScene::new(Box::new(app));
     let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
-    let device = pollster::block_on(xrack_renderer_femtovg::RenderDevice::request(
+    let device = pollster::block_on(xrack_renderer_wgpu::RenderDevice::request(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
         None,
     ))?;
@@ -13507,7 +13506,7 @@ fn viewport_scissor_preserves_projection_clear_and_cached_meshes() -> TestResult
 #[test]
 fn world_distance_lod_switches_orthographic_geometry_and_fades_in_captures() -> TestResult {
     use lod_fade_ui::DistanceLodDemo;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::scene3d::SceneLodFade;
 
     const NAME: &str = "examples/puzzle3d/lod_fade.xr";
@@ -16287,7 +16286,7 @@ fn gpu_sprites_scrub_batch_and_share_opaque_depth_in_both_backends() -> TestResu
 #[test]
 fn oriented_sprites_and_models_share_world_alignment_in_both_backends() -> TestResult {
     use sprite_particles_ui::ParticleOrientationDemo;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Point3D, Vector3D};
 
     const NAME: &str = "examples/puzzle3d/sprite_particles.xr";
@@ -16440,7 +16439,7 @@ fn oriented_sprites_and_models_share_world_alignment_in_both_backends() -> TestR
 #[test]
 fn sprite_pivots_and_world_ribbons_match_in_both_backends() -> TestResult {
     use sprite_particles_ui::ParticlePivotDemo;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
 
     const NAME: &str = "examples/puzzle3d/sprite_particles.xr";
     let preview =
@@ -16607,7 +16606,7 @@ fn sprite_pivots_and_world_ribbons_match_in_both_backends() -> TestResult {
 #[test]
 fn soft_particles_share_scene_depth_and_preserve_occlusion_in_both_backends() -> TestResult {
     use sprite_particles_ui::SoftParticlesDemo;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
 
     const NAME: &str = "examples/puzzle3d/sprite_particles.xr";
     let source = std::fs::read_to_string(NAME)?;
@@ -16804,7 +16803,7 @@ fn soft_particles_share_scene_depth_and_preserve_occlusion_in_both_backends() ->
 #[test]
 fn trail_mapping_tracks_world_distance_and_clips_gpu_paths_in_both_backends() -> TestResult {
     use particle_trails_ui::TrailMappingDemo;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
 
     const NAME: &str = "examples/puzzle3d/particle_trails.xr";
     let preview =
@@ -17056,7 +17055,7 @@ fn trail_mapping_tracks_world_distance_and_clips_gpu_paths_in_both_backends() ->
 fn reversed_particle_life_preserves_birth_events_and_replays_curves_in_both_backends() -> TestResult
 {
     use sprite_particles_ui::ParticleReversedLifeDemo;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
 
     const NAME: &str = "examples/puzzle3d/sprite_particles.xr";
     let source = std::fs::read_to_string(NAME)?;
@@ -17283,7 +17282,7 @@ fn reversed_particle_life_preserves_birth_events_and_replays_curves_in_both_back
 #[test]
 fn particle_birth_variation_uses_independent_lifetimes_and_shared_renderer_paths() -> TestResult {
     use sprite_particles_ui::ParticleBirthVariationsDemo;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
 
     const NAME: &str = "examples/puzzle3d/sprite_particles.xr";
     let source = std::fs::read_to_string(NAME)?;
@@ -18070,7 +18069,7 @@ fn particle_emission_geometry_and_directions_replay_in_both_backends() -> TestRe
 #[test]
 fn surface_particles_reflect_in_world_space_and_sample_procedural_surfaces() -> TestResult {
     use particle_mesh_emitters_ui::ParticleSurfaceBounceDemo;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::Vector3D;
 
     const NAME: &str = "examples/puzzle3d/particle_mesh_emitters.xr";
@@ -18562,7 +18561,7 @@ fn particle_affectors_follow_age_layers_and_row_order_in_both_backends() -> Test
 #[test]
 fn transparent_particle_batches_sort_on_gpu_in_both_backends() -> TestResult {
     use particle_affectors_ui::ParticleOrderDemo;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
 
     const NAME: &str = "examples/puzzle3d/particle_affectors.xr";
     let source = std::fs::read_to_string(NAME)?;
@@ -18678,7 +18677,7 @@ fn transparent_particle_batches_sort_on_gpu_in_both_backends() -> TestResult {
 #[test]
 fn particle_fades_and_rgba_variation_match_both_backends() -> TestResult {
     use particle_affectors_ui::ParticleAppearanceDemo;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::Color;
 
     const NAME: &str = "examples/puzzle3d/particle_affectors.xr";
@@ -18822,7 +18821,7 @@ fn particle_fades_and_rgba_variation_match_both_backends() -> TestResult {
 #[test]
 fn particle_waves_and_size_use_the_same_timeline_in_both_backends() -> TestResult {
     use particle_affectors_ui::ParticleWavesDemo;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
 
     const NAME: &str = "examples/puzzle3d/particle_affectors.xr";
     let source = std::fs::read_to_string(NAME)?;
@@ -18992,7 +18991,7 @@ fn particle_waves_and_size_use_the_same_timeline_in_both_backends() -> TestResul
 #[test]
 fn tracked_click_bursts_keep_world_pose_and_retained_row_seeds_in_both_backends() -> TestResult {
     use particle_trails_ui::ParticleImpactDemo;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
 
     const NAME: &str = "examples/puzzle3d/particle_trails.xr";
     let text = std::fs::read_to_string(NAME)?;
@@ -19340,7 +19339,7 @@ fn shaped_particle_attractors_reuse_mesh_targets_in_both_backends() -> TestResul
 #[test]
 fn follower_uses_source_surface_and_world_birth_direction_in_both_backends() -> TestResult {
     use particle_trails_ui::ParticleSurfaceFollowDemo;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
 
     const NAME: &str = "examples/puzzle3d/particle_trails.xr";
     let source = std::fs::read_to_string(NAME)?;
@@ -20569,7 +20568,7 @@ fn authored_textures_share_mips_geometry_and_alpha_picking_in_both_backends() ->
 #[test]
 fn authored_pbr_materials_share_geometry_and_match_the_interpreter() -> TestResult {
     use authored_material_ui::AuthoredMaterialDemo;
-    use xrack_renderer_femtovg::SceneDrawStats;
+    use xrack_renderer_wgpu::SceneDrawStats;
 
     const NAME: &str = "examples/puzzle3d/authored_material.xr";
     let source = std::fs::read_to_string(NAME)?;
@@ -21964,7 +21963,7 @@ fn model_blend_renders_picks_and_rewinds_in_both_backends() -> TestResult {
 #[test]
 fn model_particle_shadows_and_sliced_reflections_match_in_both_backends() -> TestResult {
     use particle_lighting_ui::ParticleLightingDemo;
-    use xrack_renderer_femtovg::SceneDrawStats;
+    use xrack_renderer_wgpu::SceneDrawStats;
 
     const NAME: &str = "examples/puzzle3d/particle_lighting.xr";
     let source = std::fs::read_to_string(NAME)?;
@@ -22122,7 +22121,7 @@ fn model_particle_shadows_and_sliced_reflections_match_in_both_backends() -> Tes
 #[test]
 fn sprite_and_ribbon_reflections_share_batches_and_freeze_sliced_capture_time() -> TestResult {
     use particle_lighting_ui::ParticleLightingDemo;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
 
     const NAME: &str = "examples/puzzle3d/particle_lighting.xr";
     let preview =
@@ -22283,7 +22282,7 @@ fn sprite_and_ribbon_reflections_share_batches_and_freeze_sliced_capture_time() 
 #[test]
 fn sprite_and_ribbon_lights_match_both_backends_and_reuse_uniforms() -> TestResult {
     use particle_lighting_ui::SpriteLightDemo;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::Color;
 
     const NAME: &str = "examples/puzzle3d/particle_lighting.xr";
@@ -25454,7 +25453,7 @@ fn failed_viewport_sample_restarts_without_partial_history() -> TestResult {
     assert!(gpu.needs_redraw());
 
     let registration =
-        xrack_renderer_femtovg::register_gpu("abort-progressive-aa", |_| Err("bad sample".into()))?;
+        xrack_renderer_wgpu::register_gpu("abort-progressive-aa", |_| Err("bad sample".into()))?;
     let mut broken = Node::new("CustomRender", Some("abort"));
     for (name, value) in [
         ("renderer", Value::String("abort-progressive-aa".into())),
@@ -25716,7 +25715,7 @@ fn meshopt_buffer_views_preserve_geometry_lines_and_animation_in_both_backends()
     let dynamic = program.create("MeshoptAssetsDemo")?;
     let mut aot = PreviewScene::new(Box::new(app));
     let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
-    let device = pollster::block_on(xrack_renderer_femtovg::RenderDevice::request(
+    let device = pollster::block_on(xrack_renderer_wgpu::RenderDevice::request(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
         None,
     ))?;
@@ -25762,7 +25761,7 @@ fn meshopt_buffer_views_preserve_geometry_lines_and_animation_in_both_backends()
 #[test]
 fn draco_triangle_meshes_preserve_skin_morph_and_picking_in_both_backends() -> TestResult {
     use draco_assets_ui::DracoAssetsDemo;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
 
     const SOURCE: &str = "examples/puzzle3d/draco_assets.xr";
     let source = std::fs::read_to_string(SOURCE)?;
@@ -25856,7 +25855,7 @@ fn gltf_webp_and_direct_texture_match_png_with_alpha_and_mips() -> TestResult {
     let dynamic = program.create("WebpTexturesDemo")?;
     let mut aot = PreviewScene::new(Box::new(app));
     let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
-    let device = pollster::block_on(xrack_renderer_femtovg::RenderDevice::request(
+    let device = pollster::block_on(xrack_renderer_wgpu::RenderDevice::request(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
         None,
     ))?;
@@ -25899,7 +25898,7 @@ fn gltf_webp_and_direct_texture_match_png_with_alpha_and_mips() -> TestResult {
 fn ktx2_material_blocks_keep_the_authored_mips_in_both_backends() -> TestResult {
     use block_textures_ui::BlockTextureDemo;
     use wgpu::Features;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
 
     const SOURCE: &str = "examples/puzzle3d/block_textures.xr";
     let source = std::fs::read_to_string(SOURCE)?;
@@ -25991,7 +25990,7 @@ fn ktx2_material_blocks_keep_the_authored_mips_in_both_backends() -> TestResult 
 fn basis_material_textures_preserve_mips_alpha_and_backend_parity() -> TestResult {
     use basis_textures_ui::BasisTexturesDemo;
     use wgpu::Features;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::scene3d::{MeshBlockFormat, MeshImage, TextureColorSpace};
 
     const SOURCE: &str = "examples/puzzle3d/basis_textures.xr";
@@ -26136,7 +26135,7 @@ fn quantized_gltf_matches_float_geometry_skinning_and_uv_morphs() -> TestResult 
     let dynamic = program.create("QuantizedMeshDemo")?;
     let mut aot = PreviewScene::new(Box::new(app));
     let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
-    let device = pollster::block_on(xrack_renderer_femtovg::RenderDevice::request(
+    let device = pollster::block_on(xrack_renderer_wgpu::RenderDevice::request(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
         None,
     ))?;
@@ -26202,7 +26201,7 @@ fn screen_picking_uses_drawn_points_and_lines_in_both_backends() -> TestResult {
     let dynamic = program.create("RasterPickingDemo")?;
     let mut aot = PreviewScene::new(Box::new(app));
     let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
-    let device = pollster::block_on(xrack_renderer_femtovg::RenderDevice::request(
+    let device = pollster::block_on(xrack_renderer_wgpu::RenderDevice::request(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
         None,
     ))?;
@@ -26327,7 +26326,7 @@ fn line_width_updates_clipped_and_deformed_endpoints_in_both_backends() -> TestR
     let dynamic = program.create("WideLinesDemo")?;
     let mut aot = PreviewScene::new(Box::new(app));
     let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
-    let device = pollster::block_on(xrack_renderer_femtovg::RenderDevice::request(
+    let device = pollster::block_on(xrack_renderer_wgpu::RenderDevice::request(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
         None,
     ))?;
@@ -26438,7 +26437,7 @@ fn point_size_changes_coverage_and_shares_geometry_in_both_backends() -> TestRes
     let dynamic = program.create("WidePointsDemo")?;
     let mut aot = PreviewScene::new(Box::new(app));
     let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
-    let device = pollster::block_on(xrack_renderer_femtovg::RenderDevice::request(
+    let device = pollster::block_on(xrack_renderer_wgpu::RenderDevice::request(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
         None,
     ))?;
@@ -26536,7 +26535,7 @@ fn gltf_point_line_shading_uses_the_available_normal_frame_in_both_backends() ->
     let dynamic = program.create("PointLineLightingDemo")?;
     let mut generated = PreviewScene::new(Box::new(app));
     let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
-    let device = pollster::block_on(xrack_renderer_femtovg::RenderDevice::request(
+    let device = pollster::block_on(xrack_renderer_wgpu::RenderDevice::request(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
         None,
     ))?;
@@ -28293,7 +28292,7 @@ fn temporal_history_clears_after_aborted_hdr_supersampled_frame() -> TestResult 
     assert_eq!(stats.temporal_aa_samples, 1);
     assert_eq!(stats.temporal_aa_blends, 0);
 
-    let registration = xrack_renderer_femtovg::register_gpu("abort-temporal-aa", |_| {
+    let registration = xrack_renderer_wgpu::register_gpu("abort-temporal-aa", |_| {
         Err("interrupted temporal frame".into())
     })?;
     let mut broken = Node::new("CustomRender", Some("abort"));
@@ -28457,7 +28456,7 @@ fn puzzle_preview_pixels_orbit_and_depth_pick_match_both_backends() -> TestResul
     let packed = packed.rust.to_string();
     assert_eq!(packed.matches("Mesh3D :: from_packed").count(), 3);
     assert_eq!(packed.matches("MeshImage :: from_packed").count(), 3);
-    let gpu = pollster::block_on(xrack_renderer_femtovg::RenderDevice::request(
+    let gpu = pollster::block_on(xrack_renderer_wgpu::RenderDevice::request(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
         None,
     ))?;
@@ -31006,7 +31005,7 @@ fn viewport_world_queries_share_the_view_lod_and_visibility_in_both_backends() -
     let mut generated = PreviewScene::new(Box::new(app));
     let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
     let mut app = weak.upgrade().ok_or("missing viewport query example")?;
-    let device = pollster::block_on(xrack_renderer_femtovg::RenderDevice::request(
+    let device = pollster::block_on(xrack_renderer_wgpu::RenderDevice::request(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
         None,
     ))?;
@@ -32180,7 +32179,7 @@ fn gltf_material_variants_keep_rendering_and_picking_in_sync() -> TestResult {
 fn mesh_catalog_drives_variants_and_animation_in_both_backends() -> TestResult {
     use gpu_instancing_ui::MeshCatalogDemo;
     use std::time::{Duration, Instant};
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
 
     const NAME: &str = "examples/puzzle3d/gpu_instancing.xr";
     let preview =
@@ -37765,7 +37764,7 @@ fn authored_topology_updates_draw_ranges_and_queries_in_both_backends() -> TestR
     let weak = app.as_weak();
     let mut generated = PreviewScene::new(Box::new(app));
     let mut interpreted = PreviewScene::new(Box::new(dynamic.clone()));
-    let device = pollster::block_on(xrack_renderer_femtovg::RenderDevice::request(
+    let device = pollster::block_on(xrack_renderer_wgpu::RenderDevice::request(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
         None,
     ))?;
@@ -38321,7 +38320,7 @@ fn large_rounded_view_keeps_the_underlay_when_its_output_becomes_transparent() -
 #[test]
 fn transparent_view_composites_over_two_dimensional_content_across_passes() -> TestResult {
     use transparent_view_ui::TransparentViewDemo;
-    use xrack_renderer_femtovg::SceneDrawStats;
+    use xrack_renderer_wgpu::SceneDrawStats;
 
     const NAME: &str = "examples/puzzle3d/transparent_view.xr";
     let source = std::fs::read_to_string(NAME)?;
@@ -38550,7 +38549,7 @@ fn transparent_view_composites_over_two_dimensional_content_across_passes() -> T
 #[test]
 fn scene_item_textures_refresh_in_place_and_reuse_gpu_meshes() -> TestResult {
     use item_texture_ui::ItemTextureDemo;
-    use xrack_renderer_femtovg::SceneDrawStats;
+    use xrack_renderer_wgpu::SceneDrawStats;
     use xrack_runtime::Length;
 
     const NAME: &str = "examples/puzzle3d/item_texture.xr";
@@ -38756,7 +38755,7 @@ fn texture_input_routes_buttons_ranges_and_touch_by_surface() -> TestResult {
         interpreted: &mut PreviewScene,
         gpu: &mut Renderer,
         preview_gpu: &mut Renderer,
-    ) -> TestResult<(Vec<u8>, xrack_renderer_femtovg::SceneDrawStats)> {
+    ) -> TestResult<(Vec<u8>, xrack_renderer_wgpu::SceneDrawStats)> {
         let before = aot.render(gpu)?.to_vec();
         assert!(before == interpreted.render(preview_gpu)?);
         Ok((before, gpu.scene_draw_stats()))
@@ -39124,7 +39123,7 @@ fn live_item_mipmaps_filter_alpha_coverage_and_keep_warm_gpu_textures() -> TestR
 #[test]
 fn scale_rotate_gesture_stays_on_one_texture_surface_and_uses_panel_pixels() -> TestResult {
     use item_texture_ui::ItemTextureDemo;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Length, Point2D, PointerButton, PointerEvent};
 
     const NAME: &str = "examples/puzzle3d/item_texture.xr";
@@ -39412,7 +39411,7 @@ fn scale_rotate_gesture_stays_on_one_texture_surface_and_uses_panel_pixels() -> 
 fn controller_touchpoints_route_to_live_panels_with_stable_contacts_and_ordered_handoff()
 -> TestResult {
     use item_texture_ui::ControllerTouchDemo;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{
         CheckState, DialInputMode, Length, ListModel, Point2D, PointerButton, PointerEvent,
     };
@@ -40026,7 +40025,7 @@ fn controller_touchpoints_route_to_live_panels_with_stable_contacts_and_ordered_
 #[test]
 fn world_ray_hits_interactive_texture_pixels_with_view_layers_and_opaque_blockers() -> TestResult {
     use item_texture_ui::RayItemTextureDemo;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Length, Point3D, Vector3D};
 
     const NAME: &str = "examples/puzzle3d/item_texture.xr";
@@ -40186,7 +40185,7 @@ fn world_ray_hits_interactive_texture_pixels_with_view_layers_and_opaque_blocker
 #[test]
 fn viewport_item_hit_reports_the_same_local_pixels_as_texture_input() -> TestResult {
     use item_texture_ui::ItemTextureDemo;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Length, Point2D, PointerButton, PointerEvent};
 
     const NAME: &str = "examples/puzzle3d/item_texture.xr";
@@ -40590,7 +40589,7 @@ fn scene_texture_scroll_preserves_local_positions_and_nested_routes() -> TestRes
 fn custom_scene_effect_reads_depth_and_reuses_pipelines_in_both_backends() -> TestResult {
     use custom_effect_ui::CustomEffectDemo;
     use xrack_assets::{Raster, decode_png};
-    use xrack_renderer_femtovg::SceneDrawStats;
+    use xrack_renderer_wgpu::SceneDrawStats;
 
     const NAME: &str = "examples/puzzle3d/custom_effect.xr";
     let source = std::fs::read_to_string(NAME)?;
@@ -40697,7 +40696,7 @@ fn custom_scene_effect_reads_depth_and_reuses_pipelines_in_both_backends() -> Te
 #[test]
 fn scene_effect_chain_reuses_half_resolution_targets_and_composites_the_original() -> TestResult {
     use effect_chain_ui::EffectChainDemo;
-    use xrack_renderer_femtovg::SceneDrawStats;
+    use xrack_renderer_wgpu::SceneDrawStats;
 
     const NAME: &str = "examples/puzzle3d/effect_chain.xr";
     let source = std::fs::read_to_string(NAME)?;
@@ -40818,7 +40817,7 @@ fn scene_effect_chain_reuses_half_resolution_targets_and_composites_the_original
 #[test]
 fn named_effect_buffers_survive_intervening_passes_and_release_after_the_last_read() -> TestResult {
     use named_effect_buffers_ui::NamedEffectBuffersDemo;
-    use xrack_renderer_femtovg::SceneDrawStats;
+    use xrack_renderer_wgpu::SceneDrawStats;
 
     const NAME: &str = "examples/puzzle3d/named_effect_buffers.xr";
     let source = std::fs::read_to_string(NAME)?;
@@ -41053,7 +41052,7 @@ fn aborted_effect_frame_and_other_viewport_generations_do_not_publish_history() 
     gpu.snapshot(&app.render(), 480, 310, 1.0, &interaction)?;
 
     app.set_object_x(1.4);
-    let registration = xrack_renderer_femtovg::register_gpu("abort-effect-history", |_| {
+    let registration = xrack_renderer_wgpu::register_gpu("abort-effect-history", |_| {
         Err("failed after recording history output".into())
     })?;
     let mut failed = app.render();
@@ -41094,7 +41093,7 @@ fn aborted_effect_frame_and_other_viewport_generations_do_not_publish_history() 
 #[test]
 fn scene_effect_data_formats_and_independent_sampling_match_between_backends() -> TestResult {
     use effect_buffer_formats_ui::EffectBufferFormatsDemo;
-    use xrack_renderer_femtovg::SceneDrawStats;
+    use xrack_renderer_wgpu::SceneDrawStats;
 
     const NAME: &str = "examples/puzzle3d/effect_buffer_formats.xr";
     const FIELD_PIXELS: u64 = 120 * 60;
@@ -41267,7 +41266,7 @@ fn effect_file_and_live_inputs_share_images_and_decode_alpha_correctly() -> Test
         ))
     };
     let (mut gpu, mut preview_gpu) = (renderer()?, renderer()?);
-    let mut draw = || -> TestResult<([[u8; 4]; 4], xrack_renderer_femtovg::SceneDrawStats)> {
+    let mut draw = || -> TestResult<([[u8; 4]; 4], xrack_renderer_wgpu::SceneDrawStats)> {
         let png = aot.render(&mut gpu)?;
         assert!(png == interpreted.render(&mut preview_gpu)?);
         let stats = gpu.scene_draw_stats();
@@ -45026,7 +45025,7 @@ fn capture_mrt_schedules_upstream_reads_without_merging_dependent_outputs() -> T
 fn loader_subscene_follows_component_lifetime_and_input_bindings() -> TestResult {
     use loader_subscene_ui::LoaderSubsceneDemo;
     use std::time::{Duration, Instant};
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
 
     const SOURCE: &str = "examples/puzzle3d/loader_subscene.xr";
     let source = std::fs::read_to_string(SOURCE)?;
@@ -45167,7 +45166,7 @@ fn loader_subscene_follows_component_lifetime_and_input_bindings() -> TestResult
 fn loader3d_mounts_scene_sources_without_rendering_candidate_controls() -> TestResult {
     use loader3d_ui::Loader3DDemo;
     use std::time::{Duration, Instant};
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
 
     const SOURCE: &str = "examples/puzzle3d/loader3d.xr";
     let source = std::fs::read_to_string(SOURCE)?;
@@ -45540,7 +45539,7 @@ fn fragment_keys_survive_reorder_and_keep_repeated_subtrees_separate() -> TestRe
 #[test]
 fn repeated_placement_rows_keep_selection_and_render_in_both_backends() -> TestResult {
     use scene3d_model_ui::{FragmentPlacement, RepeatedPlacementScene};
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Point3D, RecordValue};
 
     const SOURCE: &str = "tests/scene3d_model.xr";
@@ -45657,7 +45656,7 @@ fn repeated_placement_rows_keep_selection_and_render_in_both_backends() -> TestR
 #[test]
 fn window_texture_preloads_share_the_render_cache_in_both_backends() -> TestResult {
     use resource_preload_ui::TexturePreloadDemo;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
 
     const NAME: &str = "examples/puzzle3d/resource_preload.xr";
     let source = std::fs::read_to_string(NAME)?;
@@ -46085,7 +46084,7 @@ fn instance_table_delegates_match_gpu_placements_and_keep_cached_scenes() -> Tes
     let weak = app.as_weak();
     let mut native = PreviewScene::new(Box::new(app));
     let mut dynamic = PreviewScene::new(Box::new(interpreted.clone()));
-    let device = pollster::block_on(xrack_renderer_femtovg::RenderDevice::request(
+    let device = pollster::block_on(xrack_renderer_wgpu::RenderDevice::request(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
         None,
     ))?;
@@ -46199,7 +46198,7 @@ fn instance_table_delegates_match_gpu_placements_and_keep_cached_scenes() -> Tes
 #[test]
 fn capture_subpasses_share_color_depth_and_stencil_in_order() -> TestResult {
     use capture_subpasses_ui::CaptureSubpassesDemo;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
 
     const SOURCE: &str = "examples/puzzle3d/capture_subpasses.xr";
     let preview = xrack_compiler::prepare_preview(
@@ -46365,7 +46364,7 @@ fn capture_subpasses_share_color_depth_and_stencil_in_order() -> TestResult {
 #[test]
 fn named_capture_loads_selected_attachments_across_frames() -> TestResult {
     use capture_subpasses_ui::CaptureSubpassesDemo;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
 
     const SOURCE: &str = "examples/puzzle3d/capture_subpasses.xr";
     let preview = xrack_compiler::prepare_preview(
@@ -46453,7 +46452,7 @@ fn named_capture_loads_selected_attachments_across_frames() -> TestResult {
 #[test]
 fn capture_attachment_blends_are_independent_in_mrt_and_subpasses() -> TestResult {
     use capture_attachment_blends_ui::CaptureAttachmentBlendDemo;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
 
     const SOURCE: &str = "examples/puzzle3d/capture_attachment_blends.xr";
     let preview = xrack_compiler::prepare_preview(
@@ -46539,7 +46538,7 @@ fn capture_attachment_blends_are_independent_in_mrt_and_subpasses() -> TestResul
 #[test]
 fn capture_model_selection_reuses_geometry_for_stencil_outlines() -> TestResult {
     use capture_model_outline_ui::CaptureModelOutlineDemo;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
 
     const SOURCE: &str = "examples/puzzle3d/capture_model_outline.xr";
     let preview = xrack_compiler::prepare_preview(
@@ -46670,7 +46669,7 @@ fn capture_model_selection_reuses_geometry_for_stencil_outlines() -> TestResult 
 #[test]
 fn viewport_model_selection_routes_one_branch_without_reuploading_main_instances() -> TestResult {
     use capture_model_outline_ui::ViewportModelRoutingDemo;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
 
     const SOURCE: &str = "examples/puzzle3d/capture_model_outline.xr";
     let preview = xrack_compiler::prepare_preview(

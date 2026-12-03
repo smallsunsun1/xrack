@@ -32,7 +32,7 @@ rust_binary(
         "//crates/xrack-compiler:xrack_compiler",
         "//crates/xrack-interpreter:xrack_interpreter",
         "//crates/xrack-layout:xrack_layout",
-        "//crates/xrack-renderer-femtovg:xrack_renderer_femtovg",
+        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
         "//crates/xrack-runtime:xrack_runtime",
         "@crates//:serde",
         "@crates//:serde_json",

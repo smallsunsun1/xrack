@@ -1,0 +1,30 @@
+[package]
+name = "xrack-painter"
+version.workspace = true
+edition.workspace = true
+license = "MIT"
+rust-version.workspace = true
+repository.workspace = true
+description = "2D path, text and image rasterization for XRack's wgpu renderer"
+
+[dependencies]
+bitflags = "2.6"
+bytemuck = { version = "1.16", features = ["derive"] }
+fnv = "1.0.7"
+imgref.workspace = true
+itertools = "0.15"
+log = "0.4"
+lru = { version = "0.19", default-features = false }
+rgb.workspace = true
+rustybuzz.workspace = true
+slotmap = "1.0.7"
+swash = "0.2.6"
+ttf-parser.workspace = true
+unicode-bidi.workspace = true
+unicode-segmentation.workspace = true
+wgpu = { version = "=30.0.0", default-features = false, features = ["std", "wgsl"] }
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+wasm-bindgen = "0.2"
+web-sys = { version = "0.3", features = ["CanvasRenderingContext2d", "Document", "HtmlCanvasElement", "HtmlImageElement", "WebGlTexture", "Window"] }
+wgpu = { version = "=30.0.0", default-features = false, features = ["web"] }

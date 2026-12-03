@@ -52,14 +52,14 @@ Linux x64、Windows x64 和 Windows ARM64 的编译器 Cargo 包依赖同版本�
 
 ```sh
 cargo package --locked -p xrack-syntax -p xrack-runtime -p xrack-assets \
-  -p xrack-layout -p xrack-testing -p xrack-renderer-femtovg
+ -p xrack-layout -p xrack-testing -p xrack-pdf -p xrack-painter -p xrack-renderer-wgpu
 ```
 
 这条命令和 CI 使用同一组 crate。Cargo 在同一批次打包并验证它们，以当前检出中的 `xrack-syntax` 验证运行时。Cargo 版桌面宿主使用上游 AccessKit，Bazel 版带有 macOS 三态复选框无障碍值修补。
 
-Bazel 和 Cargo 使用 `Cargo.lock` 锁定的上游 FemtoVG。应用通过 `xrack` 使用渲染器，可从 `xrack::renderer::femtovg` 导入底层类型。已发布的 0.11.0 使用内含补丁的 `xrack-femtovg`，历史标签补发时仍按该标签的配置打包。
+Bazel 和 Cargo 都从工作区构建 `xrack-painter` 和 `xrack-renderer-wgpu`。应用可从 `xrack::renderer::painter` 导入底层绘制类型。历史标签补发按该标签的渲染器配置打包。
 
-手动运行 [Release XRack](../.github/workflows/release-crates.yml) 并输入 workspace 版本号，可以预检运行时包。正式发布时，给 `main` 上已合并的提交推送与 workspace 版本一致的 tag。发布流程跑各平台 CI，并从五份 Bazel 归档生成宿主编译器包、目标平台 MLIR 包和解析器包。发布依次上传运行时和语法基础包、补丁版 FemtoVG 和渲染器、Bazel 产物对应的包，以及 `xrack-interpreter`、`xrack` 和 `xrack-build` 等上层包。GitHub Release 提供归档及校验文件。
+手动运行 [Release XRack](../.github/workflows/release-crates.yml) 并输入 workspace 版本号，可以预检运行时包。正式发布时，给 `main` 上已合并的提交推送与 workspace 版本一致的 tag。发布流程跑各平台 CI，并从五份 Bazel 归档生成宿主编译器包、目标平台 MLIR 包和解析器包。发布依次上传运行时和语法基础包、绘制核心和渲染器、Bazel 产物对应的包，以及 `xrack-interpreter`、`xrack` 和 `xrack-build` 等上层包。GitHub Release 提供归档及校验文件。
 
 在 GitHub 的 `crates-io` 环境配置 `CARGO_REGISTRY_TOKEN` secret，并允许发布 tag 使用该环境。首次发布使用允许发布新 crate 的 token。上传中断后，可从同一次 workflow 重试，脚本会校验已发布的版本及对应的源码提交。暂存的渲染包还会校验上游源码与补丁摘要。升版本时同步 workspace 版本、内部 crate 依赖、宿主包版本、Bazel 目标版本和 Cargo 消费示例。
 

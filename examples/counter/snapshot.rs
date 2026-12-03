@@ -1,7 +1,7 @@
 use counter_ui::Counter;
 use std::path::PathBuf;
 use xrack_layout::{Interaction, LayoutNode, Point};
-use xrack_renderer_femtovg::Renderer;
+use xrack_renderer_wgpu::Renderer;
 
 fn render() -> Result<(), String> {
     let path = PathBuf::from(std::env::args().nth(1).unwrap_or("counter.png".into()));

@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use xrack_renderer_femtovg::{
+use xrack_renderer_wgpu::{
     SceneExtensionAttachment, SceneExtensionCaptureInput, SceneExtensionMaterial,
     SceneExtensionPrepare, SceneRenderExtension, register_scene_extension,
 };

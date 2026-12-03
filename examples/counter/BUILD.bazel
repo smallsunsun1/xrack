@@ -34,7 +34,7 @@ rust_binary(
     deps = [
         ":counter_ui",
         "//crates/xrack-layout:xrack_layout",
-        "//crates/xrack-renderer-femtovg:xrack_renderer_femtovg",
+        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
         "@crates//:pollster",
         "@crates//:wgpu",
     ],

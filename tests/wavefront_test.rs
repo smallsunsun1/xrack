@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use xrack_runtime::ItemKind;
 
 use wavefront_ui::WavefrontDemo;
-use xrack_renderer_femtovg::{RenderDevice, Renderer, preview::PreviewScene};
+use xrack_renderer_wgpu::{RenderDevice, Renderer, preview::PreviewScene};
 use xrack_runtime::{Value, scene3d::MeshAsset};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -368,7 +368,7 @@ fn declarative_loader_updates_the_scene_and_ignores_replaced_requests() -> TestR
     );
 
     let pointer = xrack_layout::Point { x: 164.0, y: 122.0 };
-    let contact = xrack_renderer_femtovg::preview::PointerContact {
+    let contact = xrack_renderer_wgpu::preview::PointerContact {
         id: 1,
         primary: true,
         event: xrack_runtime::PointerEvent {

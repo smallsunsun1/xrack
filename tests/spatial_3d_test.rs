@@ -1,5 +1,5 @@
 use xrack_layout::Point;
-use xrack_renderer_femtovg::{Renderer, preview::PreviewScene};
+use xrack_renderer_wgpu::{Renderer, preview::PreviewScene};
 use xrack_runtime::Value;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -7,7 +7,7 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 #[test]
 fn viewport_selection_keeps_pointer_texture_queries_and_contacts_in_sync() -> TestResult {
     use filtered_viewport_input_ui::FilteredViewportInputDemo;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
 
     const SOURCE: &str = "examples/puzzle3d/filtered_viewport_input.xr";
     let preview = xrack_compiler::prepare_preview(
@@ -114,7 +114,7 @@ fn viewport_selection_keeps_pointer_texture_queries_and_contacts_in_sync() -> Te
 #[test]
 fn item2d_billboards_anchor_render_and_pick_with_each_camera() -> TestResult {
     use item2d_billboards_ui::Item2DBillboardsDemo;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
 
     const SOURCE: &str = "examples/puzzle3d/item2d_billboards.xr";
     let preview = xrack_compiler::prepare_preview(
@@ -199,7 +199,7 @@ fn item2d_billboards_anchor_render_and_pick_with_each_camera() -> TestResult {
 #[test]
 fn mounted_item2d_planes_share_live_controls_and_resolve_per_mount() -> TestResult {
     use mounted_spatial_items_ui::MountedSpatialItemsDemo;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
 
     const SOURCE: &str = "examples/puzzle3d/mounted_spatial_items.xr";
     let preview = xrack_compiler::prepare_preview(
@@ -299,7 +299,7 @@ fn mounted_item2d_planes_share_live_controls_and_resolve_per_mount() -> TestResu
 #[test]
 fn spatial_nodes_draw_and_pick_live_2d_content() -> TestResult {
     use spatial_items_ui::SpatialItemsDemo;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
 
     const SOURCE: &str = "examples/puzzle3d/spatial_items.xr";
     let preview = xrack_compiler::prepare_preview(
@@ -376,7 +376,7 @@ fn spatial_nodes_draw_and_pick_live_2d_content() -> TestResult {
 #[test]
 fn spatial_items_reach_named_captures_and_reflection_faces() -> TestResult {
     use spatial_items_ui::SpatialItemsDemo;
-    use xrack_renderer_femtovg::{RenderDevice, SceneDrawStats};
+    use xrack_renderer_wgpu::{RenderDevice, SceneDrawStats};
 
     const SOURCE: &str = "examples/puzzle3d/spatial_items.xr";
     let preview = xrack_compiler::prepare_preview(
@@ -507,7 +507,7 @@ fn spatial_items_reach_named_captures_and_reflection_faces() -> TestResult {
 fn glass_composites_with_spatial_controls_in_both_backends() -> TestResult {
     use spatial_items_ui::SpatialItemsDemo;
     use std::time::{Duration, Instant};
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
 
     const SOURCE: &str = "examples/puzzle3d/spatial_items.xr";
     let prepared = xrack_compiler::prepare_preview(
@@ -665,7 +665,7 @@ fn glass_composites_with_spatial_controls_in_both_backends() -> TestResult {
 #[test]
 fn mounted_attachments_inherit_lod_fades_and_recursive_capture_selection() -> TestResult {
     use attachment_lod_capture_ui::AttachmentLodCaptureDemo;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::scene3d::{SceneCamera, SceneLodFade, effect::CaptureModels};
 
     const SOURCE: &str = "examples/puzzle3d/attachment_lod_capture.xr";
@@ -843,7 +843,7 @@ fn mounted_attachments_inherit_lod_fades_and_recursive_capture_selection() -> Te
 #[test]
 fn declarative_scene_bindings_follow_gltf_and_resolved_physics_frames() -> TestResult {
     use node_scene_attachment_ui::NodeSceneAttachmentDemo;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{
         Point3D, Vector3D,
         scene3d::{SceneModel, sphere_cast},
@@ -1029,7 +1029,7 @@ fn declarative_scene_bindings_follow_gltf_and_resolved_physics_frames() -> TestR
 fn live_scene_attachments_follow_the_parent_and_preserve_loader_identity() -> TestResult {
     use dynamic_scene_attachment_ui::DynamicSceneAttachmentDemo;
     use std::sync::Arc;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{
         Point3D, Vector3D,
         scene3d::{SceneModel, sphere_cast},
@@ -1212,7 +1212,7 @@ fn live_scene_attachments_follow_the_parent_and_preserve_loader_identity() -> Te
 #[test]
 fn model3d_controls_sorted_transparency_and_motion_history_after_mounting() -> TestResult {
     use spatial_render_controls_ui::SpatialRenderControlsDemo;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
 
     const SOURCE: &str = "examples/puzzle3d/spatial_render_controls.xr";
     let preview = xrack_compiler::prepare_preview(
@@ -1387,7 +1387,7 @@ fn model3d_controls_sorted_transparency_and_motion_history_after_mounting() -> T
 fn collision_debug_draws_published_proxies_and_reuses_the_outline_on_camera_changes() -> TestResult
 {
     use spatial_colliders_ui::SpatialCollidersDemo;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
 
     const SOURCE: &str = "examples/puzzle3d/spatial_colliders.xr";
     let preview = xrack_compiler::prepare_preview(
@@ -1491,7 +1491,7 @@ fn collision_debug_draws_published_proxies_and_reuses_the_outline_on_camera_chan
 #[test]
 fn spatial_collision_proxies_follow_loaded_transforms_and_published_views() -> TestResult {
     use spatial_colliders_ui::SpatialCollidersDemo;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::scene3d::SceneModel;
 
     const SOURCE: &str = "examples/puzzle3d/spatial_colliders.xr";
@@ -1664,7 +1664,7 @@ fn spatial_collision_proxies_follow_loaded_transforms_and_published_views() -> T
 #[test]
 fn declarative_lightmaps_survive_spatial_mounts_and_keep_atlas_uploads() -> TestResult {
     use spatial_lightmaps_ui::SpatialLightmapsDemo;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::scene3d::{BakeRole, LightmapResolution, SceneModel};
 
     const SOURCE: &str = "examples/puzzle3d/spatial_lightmaps.xr";
@@ -1827,7 +1827,7 @@ fn declarative_lightmaps_survive_spatial_mounts_and_keep_atlas_uploads() -> Test
 #[test]
 fn sliced_instance_tables_retain_delegate_state_and_gpu_source_indices() -> TestResult {
     use spatial_instance_windows_ui::SpatialInstanceWindowsDemo;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{
         Point2D,
         scene3d::{SceneCamera, SceneModel},
@@ -1974,7 +1974,7 @@ fn sliced_instance_tables_retain_delegate_state_and_gpu_source_indices() -> Test
 #[test]
 fn declared_random_instances_preserve_sample_indices_in_loaded_scenes() -> TestResult {
     use spatial_random_instances_ui::SpatialRandomInstancesDemo;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{
         Node, Point2D, Point3D,
         scene3d::{SceneCamera, SceneModel},
@@ -2169,7 +2169,7 @@ fn declared_random_instance_settings_validate_nested_channels() -> TestResult {
 #[test]
 fn mounted_model3d_prototypes_share_meshes_and_keep_instance_data_and_picks() -> TestResult {
     use spatial_instancing_ui::SpatialInstancingDemo;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Length, Point2D, Point3D, scene3d::SceneModel};
 
     const SOURCE: &str = "examples/puzzle3d/spatial_instancing.xr";
@@ -2332,7 +2332,7 @@ fn declared_instance_data_requires_all_four_float_channels() -> TestResult {
 #[test]
 fn mounted_spatial_lod_applies_to_views_captures_picking_and_fog() -> TestResult {
     use spatial_lod_ui::SpatialLodDemo;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::scene3d::{SceneCamera, SceneLodFade};
 
     const SOURCE: &str = "examples/puzzle3d/spatial_lod.xr";
@@ -2460,7 +2460,7 @@ fn mounted_spatial_lod_applies_to_views_captures_picking_and_fog() -> TestResult
 #[test]
 fn loaded_model3d_uses_gltf_variants_and_imported_node_overrides() -> TestResult {
     use model3d_asset_controls_ui::Model3DAssetControls;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::scene3d::{SceneCamera, SceneLightSource};
 
     const SOURCE: &str = "examples/puzzle3d/model3d_asset_controls.xr";
@@ -2605,7 +2605,7 @@ fn model3d_imported_overrides_validate_the_record_shape() -> TestResult {
 #[test]
 fn loaded_fog_follows_transforms_and_each_pass_layer_mask() -> TestResult {
     use spatial_fog_ui::SpatialFogDemo;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::scene3d::{FogVolume3D, SceneCamera, viewport_fog_volumes};
 
     const SOURCE: &str = "examples/puzzle3d/spatial_fog.xr";
@@ -2725,7 +2725,7 @@ fn loaded_fog_follows_transforms_and_each_pass_layer_mask() -> TestResult {
 #[test]
 fn mounted_reflection_probes_reuse_surviving_cubemaps_and_refresh_independently() -> TestResult {
     use spatial_reflections_ui::SpatialReflectionsDemo;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, scene3d::viewport_reflections};
 
     const SOURCE: &str = "examples/puzzle3d/spatial_reflections.xr";
@@ -2842,7 +2842,7 @@ fn mounted_reflection_probes_reuse_surviving_cubemaps_and_refresh_independently(
 fn spatial_lights_keep_shadows_and_local_scopes_across_scene_mounts() -> TestResult {
     use spatial_lights_ui::SpatialLightsDemo;
     use std::sync::Arc;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::scene3d::{
         LightBakeMode, SceneLight, ShadowFilter, ShadowMapPrecision, ShadowRadius,
         viewport_lighting,
@@ -2975,7 +2975,7 @@ fn spatial_lights_keep_shadows_and_local_scopes_across_scene_mounts() -> TestRes
 #[test]
 fn declarative_camera_lenses_share_render_projection_and_pick() -> TestResult {
     use spatial_camera_lenses_ui::SpatialCameraLenses;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Point2D, scene3d::SceneCamera};
 
     const SOURCE: &str = "examples/puzzle3d/spatial_camera_lenses.xr";
@@ -3121,7 +3121,7 @@ fn declarative_camera_matrix_requires_all_sixteen_float_fields() -> TestResult {
 #[test]
 fn declared_look_at_tracks_an_animated_socket_for_cameras_lights_and_children() -> TestResult {
     use spatial_look_at_ui::SpatialLookAtDemo;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Node, Point3D, Vector3D, scene3d};
 
     const SOURCE: &str = "examples/puzzle3d/spatial_look_at.xr";
@@ -3265,7 +3265,7 @@ fn declared_look_at_tracks_an_animated_socket_for_cameras_lights_and_children() 
 #[test]
 fn model3d_attachments_follow_the_same_pose_for_drawing_and_input() -> TestResult {
     use model3d_attachments_ui::Model3DAttachments;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Point3D, Vector3D, scene3d};
 
     const SOURCE: &str = "examples/puzzle3d/model3d_attachments.xr";
@@ -3427,7 +3427,7 @@ fn spatial_mesh_attachment_requires_a_string_and_a_direct_model_parent() -> Test
 #[test]
 fn model3d_deformation_uses_the_same_pose_for_rendering_and_picking() -> TestResult {
     use model3d_deformation_ui::Model3DDeformation;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Point3D, Vector3D, scene3d};
 
     const SOURCE: &str = "examples/puzzle3d/model3d_deformation.xr";
@@ -3547,7 +3547,7 @@ fn model3d_deformation_rejects_invalid_layer_and_joint_schemas() -> TestResult {
 #[test]
 fn declared_models_share_geometry_instancing_and_environment_across_backends() -> TestResult {
     use model3d_features_ui::Model3DFeatures;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, Node, scene3d::SceneModel};
 
     const SOURCE: &str = "examples/puzzle3d/model3d_features.xr";
@@ -3661,7 +3661,7 @@ fn declared_models_share_geometry_instancing_and_environment_across_backends() -
 #[test]
 fn declared_physics_reconciles_displayed_bodies_and_joints_across_backends() -> TestResult {
     use spatial_physics_ui::SpatialPhysicsDemo;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{PhysicsBodySpec, PhysicsShapeSpec, PhysicsWorld3D, Point3D, Vector3D};
 
     const SOURCE: &str = "examples/puzzle3d/spatial_physics.xr";
@@ -3792,7 +3792,7 @@ fn declared_physics_reconciles_displayed_bodies_and_joints_across_backends() -> 
 fn loader3d_moves_physics_with_each_mount_and_retires_only_the_removed_instance() -> TestResult {
     use loader_physics_ui::LoaderPhysicsDemo;
     use std::time::{Duration, Instant};
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{PhysicsWorld3D, Point3D, Vector3D};
 
     const SOURCE: &str = "examples/puzzle3d/loader_physics.xr";
@@ -4009,7 +4009,7 @@ fn loader3d_moves_physics_with_each_mount_and_retires_only_the_removed_instance(
 fn spatial_particle_systems_keep_local_clocks_and_followers_when_loaded() -> TestResult {
     use particle_systems_ui::ParticleSystemsDemo;
     use std::time::{Duration, Instant};
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::scene3d::{ParticleAffector, ParticleEmitter};
 
     fn inputs(preview: &PreviewScene) -> Option<(&[ParticleEmitter], &[ParticleAffector])> {
@@ -4175,7 +4175,7 @@ fn spatial_particle_systems_keep_local_clocks_and_followers_when_loaded() -> Tes
 fn declared_character_rides_a_kinematic_target_through_loader3d() -> TestResult {
     use character_controller_ui::CharacterControllerDemo;
     use std::time::{Duration, Instant};
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::Point3D;
 
     const SOURCE: &str = "examples/puzzle3d/character_controller.xr";
@@ -4319,7 +4319,7 @@ fn declared_character_rides_a_kinematic_target_through_loader3d() -> TestResult 
 fn declared_physics_transitions_keep_order_and_retire_with_loader_mounts() -> TestResult {
     use physics_transitions_ui::PhysicsTransitionsDemo;
     use std::time::{Duration, Instant};
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Point3D, Vector3D};
 
     const SOURCE: &str = "examples/puzzle3d/physics_transitions.xr";

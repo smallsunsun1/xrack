@@ -19,7 +19,7 @@ rust_library(
         "//crates/xrack-scene-import:xrack_scene_import",
         "//crates/xrack-assets:xrack_assets",
         "//crates/xrack-layout:xrack_layout",
-        "//crates/xrack-renderer-femtovg:xrack_renderer_femtovg",
+        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
     ] + all_crate_deps(normal = True) + select({
         "//crates/xrack-media:enabled_config": ["//crates/xrack-media:xrack_media"],
         "//conditions:default": [],

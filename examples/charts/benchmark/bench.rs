@@ -7,7 +7,7 @@ use std::{
 };
 use xrack_interpreter::{HostValue, Program};
 use xrack_layout::{Size, StackTransitions};
-use xrack_renderer_femtovg::{RenderDevice, Renderer, WindowDamage};
+use xrack_renderer_wgpu::{RenderDevice, Renderer, WindowDamage};
 use xrack_runtime::Component;
 use xrack_testing::UiDriver;
 

@@ -1,6 +1,6 @@
 # Pocket Tasks · Android
 
-此示例通过 `XRackActivity` 进入 Rust 的 `android_main`。`run_android` 直接处理 `android-activity` 的窗口、输入和配置事件，并使用 FemtoVG 和 wgpu/Vulkan 绘制。Activity 的 Java 桥负责系统输入法、无障碍、原生对话框和分享的框架回调。Android 与 iOS 使用同一个 `touch_ui` 目标，界面和任务模型来自 [touch.xr](../ios/touch.xr)。
+此示例通过 `XRackActivity` 进入 Rust 的 `android_main`。`run_android` 直接处理 `android-activity` 的窗口、输入和配置事件，并使用 XRack 的 wgpu/Vulkan 后端绘制。Activity 的 Java 桥负责系统输入法、无障碍、原生对话框和分享的框架回调。Android 与 iOS 使用同一个 `touch_ui` 目标，界面和任务模型来自 [touch.xr](../ios/touch.xr)。
 
 ## 构建与启动
 
@@ -86,7 +86,7 @@ bazel test --repo_env=CARGO_BAZEL_ISOLATED=false \
 
 用 Pocket Tasks 和探测 APK 运行 `//examples/android:text_traversal_accessibility_ui_test`。系统辅助功能可以按字素和词前后移动，也可以从原锚点扩展或收缩选区。测试核对组合重音、ZWJ emoji、换行、词间空格和只读备注中的遍历事件与光标位置。
 
-Android 12 及以上版本可通过系统 Canvas 绘制 Noto Color Emoji。普通文字、彩色字形和编辑选区共享 FemtoVG 的排版。用 `//examples/android:emoji_ui_test` 检查备注编辑器和新建任务标签上的彩色像素，输出 `emoji-notes.png` 和 `emoji-task-label.png`。
+Android 12 及以上版本可通过系统 Canvas 绘制 Noto Color Emoji。普通文字、彩色字形和编辑选区共享 XRack 的文字排版。用 `//examples/android:emoji_ui_test` 检查备注编辑器和新建任务标签上的彩色像素，输出 `emoji-notes.png` 和 `emoji-task-label.png`。
 
 用同样的 APK 和参数运行 `//examples/android:contact_ime_ui_test`，可检查 **Readings → Contact details**。测试输入法读出 Android `EditorInfo` 里的邮件、电话、网址键盘及 Next／Done 动作。无效提交保留当前焦点，有效提交移动到下一项或收起键盘，旧输入连接的提交会被丢弃。截图为 `contact-telephone-next.png` 和 `contact-website-done.png`。
 

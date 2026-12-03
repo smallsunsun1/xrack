@@ -3,7 +3,7 @@ mod gpu_readback;
 use std::rc::Rc;
 use window_damage_ui::{CanvasDamageDemo, DamageDemo, FixedCaptionDemo, MixedDamageDemo};
 use xrack_layout::{FrameCache, Interaction, Point, Size, StackTransitions, TextAreaMotion};
-use xrack_renderer_femtovg::{RenderDevice, Renderer, WindowDamage};
+use xrack_renderer_wgpu::{RenderDevice, Renderer, WindowDamage};
 use xrack_runtime::ItemKind;
 use xrack_runtime::{Component, Length, Node};
 

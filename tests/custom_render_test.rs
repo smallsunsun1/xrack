@@ -7,7 +7,7 @@ use std::{
 };
 use xrack_interpreter::Program;
 use xrack_layout::{Interaction, Rect};
-use xrack_renderer_femtovg::{Geometry, Renderer, Snapshot, register_geometry, register_gpu};
+use xrack_renderer_wgpu::{Geometry, Renderer, Snapshot, register_geometry, register_gpu};
 use xrack_runtime::{Color, Component};
 
 fn color_pipelines(
@@ -68,7 +68,7 @@ fn retained_visual_group_reuses_translated_image_and_text_and_repaints_edits()
     use custom_render_ui::RetainedSceneProbe;
     use xrack_runtime::{Image, ImageFormat, Length, LoadedImage, Value};
 
-    let gpu = pollster::block_on(xrack_renderer_femtovg::RenderDevice::request(
+    let gpu = pollster::block_on(xrack_renderer_wgpu::RenderDevice::request(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
         None,
     ))?;
@@ -110,7 +110,7 @@ fn retained_visual_group_reuses_translated_image_and_text_and_repaints_edits()
 #[test]
 fn custom_pass_and_shader_effect_share_the_aot_and_interpreter_frame()
 -> Result<(), Box<dyn std::error::Error>> {
-    use xrack_renderer_femtovg::{register_gpu_pass, register_shader_effect};
+    use xrack_renderer_wgpu::{register_gpu_pass, register_shader_effect};
 
     let mut renderer = pollster::block_on(Renderer::new(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
@@ -174,7 +174,7 @@ fn native_scene_extensions_share_depth_order_and_retention_in_both_backends()
 -> Result<(), Box<dyn std::error::Error>> {
     use custom_render_ui::SceneExtensionProbe;
     use std::cell::RefCell;
-    use xrack_renderer_femtovg::{
+    use xrack_renderer_wgpu::{
         RenderDevice, SceneExtensionPrepare, SceneExtensionRender, SceneRenderExtension,
         register_scene_extension,
     };
@@ -428,7 +428,7 @@ fn pre_color_extensions_share_native_depth_and_samples_with_builtin_geometry()
 -> Result<(), Box<dyn std::error::Error>> {
     use custom_render_ui::SceneExtensionProbe;
     use std::cell::RefCell;
-    use xrack_renderer_femtovg::{
+    use xrack_renderer_wgpu::{
         RenderDevice, SceneExtensionPreColor, SceneExtensionPrepare, SceneExtensionRender,
         SceneExtensionStage, SceneRenderExtension, register_scene_extension,
     };
@@ -665,7 +665,7 @@ fn native_extension_redraws_continue_only_the_requesting_viewports()
     use custom_render_ui::SceneExtensionAnimationProbe;
     use std::cell::RefCell;
     use xrack_layout::{Size, StackTransitions};
-    use xrack_renderer_femtovg::{
+    use xrack_renderer_wgpu::{
         RenderDevice, SceneExtensionPrepare, SceneExtensionRender, SceneRenderExtension,
         WindowDamage, register_scene_extension,
     };
@@ -856,7 +856,7 @@ fn invalidating_one_extension_wakes_its_consumer_and_keeps_other_views_cached()
     use custom_render_ui::SceneExtensionInvalidationProbe;
     use std::sync::mpsc;
     use xrack_layout::{Size, StackTransitions};
-    use xrack_renderer_femtovg::{
+    use xrack_renderer_wgpu::{
         RenderDevice, SceneExtensionRender, SceneRenderExtension, WindowDamage,
         register_scene_extension,
     };
@@ -1045,7 +1045,7 @@ fn invalidating_one_extension_wakes_its_consumer_and_keeps_other_views_cached()
 fn native_texture_providers_feed_two_dimensional_and_scene_consumers_on_demand()
 -> Result<(), Box<dyn std::error::Error>> {
     use custom_render_ui::NativeTextureProbe;
-    use xrack_renderer_femtovg::{
+    use xrack_renderer_wgpu::{
         RenderDevice, SceneTextureContext, SceneTextureDescriptor, SceneTextureFormat,
         SceneTextureProvider, register_scene_texture,
     };
@@ -1230,7 +1230,7 @@ fn native_texture_providers_feed_two_dimensional_and_scene_consumers_on_demand()
 fn published_capture_attachments_share_a_pass_and_keep_the_source_camera()
 -> Result<(), Box<dyn std::error::Error>> {
     use published_capture_ui::PublishedCaptureProbe;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::Value;
 
     let gpu = pollster::block_on(RenderDevice::request(
@@ -1326,7 +1326,7 @@ fn published_capture_attachments_share_a_pass_and_keep_the_source_camera()
 fn shared_capture_depth_occludes_separate_and_combined_attachments()
 -> Result<(), Box<dyn std::error::Error>> {
     use published_capture_ui::CaptureDepthChainProbe;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::Value;
 
     let device = pollster::block_on(RenderDevice::request(
@@ -1451,7 +1451,7 @@ fn shared_capture_depth_occludes_separate_and_combined_attachments()
 fn published_color_and_depth_seed_a_viewport_and_a_forward_capture()
 -> Result<(), Box<dyn std::error::Error>> {
     use published_capture_ui::CrossViewCompositeProbe;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::Value;
 
     let device = pollster::block_on(RenderDevice::request(
@@ -1569,7 +1569,7 @@ fn published_color_and_depth_seed_a_viewport_and_a_forward_capture()
 fn published_stencil_is_reused_for_reads_and_copied_for_writes()
 -> Result<(), Box<dyn std::error::Error>> {
     use published_capture_ui::CrossViewStencilProbe;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::Value;
 
     let device = pollster::block_on(RenderDevice::request(
@@ -1677,7 +1677,7 @@ fn published_stencil_is_reused_for_reads_and_copied_for_writes()
 fn named_capture_effects_chain_dependencies_and_write_the_terminal_target()
 -> Result<(), Box<dyn std::error::Error>> {
     use published_capture_ui::NamedCaptureEffectsProbe;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::Value;
 
     let device = pollster::block_on(RenderDevice::request(
@@ -1771,7 +1771,7 @@ fn named_color_captures_run_native_stages_before_effects_and_keep_independent_ca
 -> Result<(), Box<dyn std::error::Error>> {
     use published_capture_ui::NativeCaptureExtensionProbe;
     use std::cell::RefCell;
-    use xrack_renderer_femtovg::{
+    use xrack_renderer_wgpu::{
         RenderDevice, SceneExtensionPreColor, SceneExtensionRender, SceneExtensionStage,
         SceneRenderExtension, register_scene_extension,
     };
@@ -1957,7 +1957,7 @@ fn native_extensions_sample_named_attachments_with_transitive_invalidation()
 -> Result<(), Box<dyn std::error::Error>> {
     use published_capture_ui::NativeCaptureInputProbe;
     use xrack_layout::{Size, StackTransitions};
-    use xrack_renderer_femtovg::{
+    use xrack_renderer_wgpu::{
         RenderDevice, SceneExtensionAttachment as Attachment, SceneExtensionCaptureInput as Input,
         SceneExtensionPrepare, SceneExtensionRender, SceneRenderExtension,
         register_scene_extension,
@@ -2211,7 +2211,7 @@ fn native_extensions_sample_named_attachments_with_transitive_invalidation()
 fn native_model_takeover_commits_with_compatible_captures_and_restores_on_failure()
 -> Result<(), Box<dyn std::error::Error>> {
     use capture_model_outline_ui::ViewportModelRoutingDemo;
-    use xrack_renderer_femtovg::{
+    use xrack_renderer_wgpu::{
         RenderDevice, SceneExtensionAttachment as Attachment, SceneExtensionCaptureInput as Input,
         SceneExtensionPrepare, SceneRenderExtension, register_scene_extension,
     };
@@ -2371,7 +2371,7 @@ fn native_model_takeover_commits_with_compatible_captures_and_restores_on_failur
 fn native_mesh_redraw_shares_geometry_and_depth_without_a_capture()
 -> Result<(), Box<dyn std::error::Error>> {
     use capture_model_outline_ui::ViewportModelRoutingDemo;
-    use xrack_renderer_femtovg::{
+    use xrack_renderer_wgpu::{
         RenderDevice, SceneExtensionPrepare, SceneRenderExtension, register_scene_extension,
     };
     use xrack_runtime::{Value, scene_effect::CapturePipelineState};
@@ -2470,7 +2470,7 @@ fn native_material_redraw_rebinds_shading_without_rebuilding_geometry()
 -> Result<(), Box<dyn std::error::Error>> {
     use capture_model_outline_ui::ViewportModelRoutingDemo;
     use std::sync::Arc;
-    use xrack_renderer_femtovg::{
+    use xrack_renderer_wgpu::{
         RenderDevice, SceneExtensionAttachment as Attachment, SceneExtensionCaptureInput as Input,
         SceneExtensionMaterial, SceneExtensionPrepare, SceneRenderExtension,
         register_scene_extension,
@@ -2636,7 +2636,7 @@ fn native_capture_draws_share_geometry_and_alternate_camera_across_outputs()
 -> Result<(), Box<dyn std::error::Error>> {
     use native_capture_replay_ui::NativeCaptureReplayDemo;
     use std::sync::Arc;
-    use xrack_renderer_femtovg::{
+    use xrack_renderer_wgpu::{
         RenderDevice, SceneExtensionMaterial, SceneExtensionPrepare, SceneExtensionRender,
         SceneRenderExtension, register_scene_extension,
     };
@@ -2892,7 +2892,7 @@ fn native_capture_draws_share_geometry_and_alternate_camera_across_outputs()
 fn live_texture_alpha_updates_only_the_shadow_tiles_that_sample_it()
 -> Result<(), Box<dyn std::error::Error>> {
     use published_capture_ui::IndependentDepthInputsProbe;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::Value;
 
     let device = pollster::block_on(RenderDevice::request(
@@ -2978,7 +2978,7 @@ fn live_texture_alpha_updates_only_the_shadow_tiles_that_sample_it()
 fn changing_one_texture_keeps_unrelated_viewports_and_named_material_passes_cached()
 -> Result<(), Box<dyn std::error::Error>> {
     use published_capture_ui::IndependentCaptureInputsProbe;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::Value;
 
     let device = pollster::block_on(RenderDevice::request(
@@ -3061,7 +3061,7 @@ fn named_capture_history_advances_once_per_frame_and_only_on_demand()
 -> Result<(), Box<dyn std::error::Error>> {
     use published_capture_ui::CaptureFeedbackProbe;
     use xrack_layout::{Size, StackTransitions};
-    use xrack_renderer_femtovg::{RenderDevice, WindowDamage};
+    use xrack_renderer_wgpu::{RenderDevice, WindowDamage};
     use xrack_runtime::Value;
 
     let device = pollster::block_on(RenderDevice::request(
@@ -3447,7 +3447,7 @@ fn display_list_batches_images_and_glyphs_with_pixel_parity()
     aot.set_loaded_fonts(Some(fonts.clone()));
     interpreted.set_loaded_fonts(Some(fonts));
 
-    let gpu = pollster::block_on(xrack_renderer_femtovg::RenderDevice::request(
+    let gpu = pollster::block_on(xrack_renderer_wgpu::RenderDevice::request(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
         None,
     ))?;
@@ -3596,7 +3596,7 @@ fn opaque_geometry_reuses_its_gpu_buffer_after_translation()
     use xrack_runtime::Length;
 
     let mut component = RetainedGeometryProbe::new();
-    let gpu = pollster::block_on(xrack_renderer_femtovg::RenderDevice::request(
+    let gpu = pollster::block_on(xrack_renderer_wgpu::RenderDevice::request(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
         None,
     ))?;

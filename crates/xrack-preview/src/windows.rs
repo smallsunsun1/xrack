@@ -4,7 +4,7 @@ use std::{
     hash::{DefaultHasher, Hash, Hasher},
     time::Duration,
 };
-use xrack_renderer_femtovg::{
+use xrack_renderer_wgpu::{
     Renderer,
     preview::{ClipboardRequest, PreviewScene},
 };

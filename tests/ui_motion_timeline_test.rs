@@ -8,7 +8,7 @@ use trace_capture::{Capture, events_json};
 use tracing_subscriber::{filter::filter_fn, prelude::*};
 use xrack_interpreter::Program;
 use xrack_layout::{Interaction, Size, layout};
-use xrack_renderer_femtovg::Renderer;
+use xrack_renderer_wgpu::Renderer;
 use xrack_runtime::{
     Component, Node, SceneTransition,
     ui_trace::{Buffer, TARGET},

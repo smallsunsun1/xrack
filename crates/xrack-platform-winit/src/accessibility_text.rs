@@ -7,7 +7,7 @@ use xrack_layout::{
     TextAreaLayout, TextEdit, TextPosition, Transform2D, VisualTextLine, WindowSpace, font_size,
     text_editor_line_bounds, text_editor_viewport,
 };
-use xrack_renderer_femtovg::TextSystem;
+use xrack_renderer_wgpu::TextSystem;
 use xrack_runtime::ItemKind;
 use xrack_runtime::{
     LayoutDirection, Node, TextCommand, TextCommandAvailability, TextWrap, combo_editable,

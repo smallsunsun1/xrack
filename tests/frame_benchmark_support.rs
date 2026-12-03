@@ -1,6 +1,6 @@
 use std::time::Duration;
 use xrack_layout::Size;
-use xrack_renderer_femtovg::Renderer;
+use xrack_renderer_wgpu::Renderer;
 
 pub(super) const SCALE: u32 = 2;
 

@@ -9,7 +9,7 @@ use runfiles::Runfiles;
 use std::io::{Read, Write};
 use xrack_interpreter::{HostValue, Program};
 use xrack_layout::{Interaction, LayoutObservers, Size, WindowEffects};
-use xrack_renderer_femtovg::{
+use xrack_renderer_wgpu::{
     CanvasImageRequest, RenderDevice, Renderer, Snapshot, register_canvas_image_provider,
 };
 use xrack_runtime::{Color, Component, Font, Length, Node, TextureData2D, TimerQueue};
@@ -745,7 +745,7 @@ fn exercise_sync_gpu_canvas(
     renderer: &mut Renderer,
     program: &Program,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use xrack_renderer_femtovg::{
+    use xrack_renderer_wgpu::{
         SceneTextureContext, SceneTextureDescriptor, SceneTextureFormat, SceneTextureProvider,
         register_scene_texture,
     };
@@ -3017,7 +3017,7 @@ fn exercise_sync_canvas_text(renderer: &mut Renderer) -> Result<(), Box<dyn std:
     assert_eq!(xrack_runtime::canvas_text_width("O", &font), Length(0.0));
     {
         let _scope = renderer.text.canvas_text_scope(&compiled.render());
-        let mut fontless = xrack_renderer_femtovg::TextSystem::bundled_only();
+        let mut fontless = xrack_renderer_wgpu::TextSystem::bundled_only();
         {
             let _nested =
                 fontless.canvas_text_scope(&Node::new(xrack_runtime::ItemKind::Window, None));

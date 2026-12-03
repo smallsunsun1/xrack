@@ -5,7 +5,7 @@ mod ui {
 
 use std::io::{self, BufRead, Write};
 use xrack_layout::Point;
-use xrack_renderer_femtovg::{Renderer, preview::PreviewScene};
+use xrack_renderer_wgpu::{Renderer, preview::PreviewScene};
 use xrack_runtime::Component;
 
 fn send_frame(

@@ -43,7 +43,7 @@ class RendererReleaseTests(unittest.TestCase):
                 release.pending_staged_package(name, VERSION, IDENTITY)
 
     def publish_plan(
-        self, *, optimized: bool, existing: set[str]
+        self, *, optimized: bool, existing: set[str], legacy: bool = True
     ) -> tuple[list[list[str]], bool]:
         def output(*args: str) -> str:
             if args[0] == "cargo":
@@ -51,7 +51,7 @@ class RendererReleaseTests(unittest.TestCase):
                     {
                         "packages": [
                             {"name": name, "version": VERSION, "publish": None}
-                            for name in release.CRATES
+                            for name in (release.LEGACY_CRATES if legacy else release.CRATES)
                         ]
                     }
                 )
@@ -121,6 +121,12 @@ class RendererReleaseTests(unittest.TestCase):
         self.assertFalse(staged)
         self.assertIn(femtovg_bundle.RENDERER, plan[0])
         self.assertEqual(plan[1], [])
+
+    def test_owned_painter_publishes_before_its_renderer(self) -> None:
+        plan, staged = self.publish_plan(optimized=False, existing=set(), legacy=False)
+        self.assertFalse(staged)
+        self.assertLess(plan[0].index("xrack-painter"), plan[0].index("xrack-renderer-wgpu"))
+        self.assertNotIn(femtovg_bundle.RENDERER, plan[0])
 
 
 if __name__ == "__main__":

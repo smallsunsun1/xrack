@@ -25,7 +25,9 @@ CRATES = (
     "xrack-assets",
     "xrack-layout",
     "xrack-testing",
-    "xrack-renderer-femtovg",
+    "xrack-pdf",
+    "xrack-painter",
+    "xrack-renderer-wgpu",
     "xrack-media",
     "xrack-platform-winit",
     "xrack-scene-import",
@@ -38,7 +40,13 @@ CRATES = (
 )
 BOOTSTRAP_CRATES = (
     "xrack-syntax", "xrack-runtime", "xrack-assets", "xrack-layout",
-    "xrack-testing", "xrack-renderer-femtovg", "xrack-scene-import",
+    "xrack-testing", "xrack-pdf", "xrack-painter", "xrack-renderer-wgpu", "xrack-scene-import",
+    femtovg_bundle.RENDERER,
+)
+
+LEGACY_CRATES = tuple(
+    femtovg_bundle.RENDERER if name == "xrack-renderer-wgpu" else name
+    for name in CRATES if name not in ("xrack-painter", "xrack-pdf")
 )
 
 
@@ -100,11 +108,12 @@ def pending_crates(
     metadata = json.loads(output("cargo", "metadata", "--locked", "--format-version", "1", "--no-deps"))
     versions = {package["name"]: package["version"] for package in metadata["packages"]
                 if package["publish"] != []}
-    for name in CRATES:
+    crates: tuple[str, ...] = CRATES if "xrack-renderer-wgpu" in versions else LEGACY_CRATES
+    for name in crates:
         if versions.get(name) != version:
             raise RuntimeError(f"{name}: release version {version} does not match the manifest")
     pending = []
-    for name in CRATES:
+    for name in crates:
         if name == femtovg_bundle.RENDERER and renderer_identity is not None:
             if pending_staged_package(name, version, renderer_identity):
                 pending.append(name)

@@ -153,7 +153,7 @@ fn grid_indices_are_wound_up_and_reject_incomplete_or_oversized_grids() {
 #[test]
 fn charts_render_and_change_pixels_in_both_backends() {
     use xrack_layout::Interaction;
-    use xrack_renderer_femtovg::{RenderDevice, Renderer};
+    use xrack_renderer_wgpu::{RenderDevice, Renderer};
 
     let size = Size::new(1080.0, 454.0);
     let mut aot = UiDriver::headless(Charts3DGallery::new(), size);

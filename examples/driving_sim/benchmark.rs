@@ -19,7 +19,7 @@ use replay_scene::{
 };
 use serde_json::{Value as Json, json};
 use xrack_layout::Interaction;
-use xrack_renderer_femtovg::{HeadlessRendererStartup, Renderer};
+use xrack_renderer_wgpu::{HeadlessRendererStartup, Renderer};
 use xrack_runtime::{
     ItemKind, Length, Node, Point3D, Value,
     scene3d::{Mesh3D, SceneCamera},
@@ -686,7 +686,7 @@ fn draw_frame(
     target: &wgpu::Texture,
     input: &Interaction,
     args: &Args,
-) -> Result<Option<xrack_renderer_femtovg::OffscreenFrame>, String> {
+) -> Result<Option<xrack_renderer_wgpu::OffscreenFrame>, String> {
     let scale = args.pixel_ratio as f32;
     if args.reuse_viewport_texture {
         Ok(Some(

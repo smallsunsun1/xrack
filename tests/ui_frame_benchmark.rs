@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 use table_workload::{GRID, ROW_COUNT, VIEWPORT, aot, interpreted, scroll, update_visible};
-use xrack_renderer_femtovg::{RenderDevice, Renderer};
+use xrack_renderer_wgpu::{RenderDevice, Renderer};
 use xrack_runtime::{Component, VecModel, update_profile};
 use xrack_testing::UiDriver;
 

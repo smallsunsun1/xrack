@@ -14,5 +14,5 @@ tracing-subscriber.workspace = true
 xrack-compiler = { path = "../xrack-compiler" }
 xrack-interpreter = { workspace = true, features = ["live-reload"] }
 xrack-layout.workspace = true
-xrack-renderer-femtovg.workspace = true
+xrack-renderer-wgpu.workspace = true
 xrack-runtime.workspace = true

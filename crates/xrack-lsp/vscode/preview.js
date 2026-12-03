@@ -61,7 +61,7 @@ async function presentNativeDialog(panel, cwd) {
 function findCheckout(directory) {
     while (directory) {
         if (fs.existsSync(path.join(directory, 'crates/xrack-runtime/Cargo.toml'))
-            && fs.existsSync(path.join(directory, 'crates/xrack-renderer-femtovg/Cargo.toml'))) {
+            && fs.existsSync(path.join(directory, 'crates/xrack-renderer-wgpu/Cargo.toml'))) {
             return directory;
         }
         const parent = path.dirname(directory);
@@ -175,7 +175,7 @@ debug = 0
 [dependencies]
 xrack-runtime = ${dependency('xrack-runtime')}
 xrack-layout = ${dependency('xrack-layout')}
-xrack-renderer-femtovg = ${dependency('xrack-renderer-femtovg')}
+xrack-renderer-wgpu = ${dependency('xrack-renderer-wgpu')}
 pollster = "1.0"
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt"] }

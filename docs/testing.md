@@ -160,7 +160,7 @@ bazel test //tests:transcript_layout_benchmark -c opt --nocache_test_results --t
 
 加上 `--test_env=XRACK_PEER_SELECTABLE=1` 可为流式回复开启文字选择，测量装载和追加时准备选区几何的成本。
 
-Bazel 与 Cargo 消费测试使用相同版本的上游 FemtoVG。比较构建之间的渲染性能时，固定 GPU 后端、字体和基准参数。
+Bazel 与 Cargo 消费测试使用同一套 XRack 绘制核心。比较构建之间的渲染性能时，固定 GPU 后端、字体和基准参数。
 
 富文本交互基准预先布局 10,000 段文档并滚到末尾，分别测链接矩形枚举、鼠标命中、Tab 导航、选区命中和水平光标移动。输出包含普通和旋转视口的 CPU 耗时。
 
@@ -187,7 +187,7 @@ bazel test //tests:gpu_test -c opt --nocache_test_results --test_output=all \
 设 `XRACK_TABLE_BENCH_PIXELS` 为已有的输出目录，可以在计时结束后从最后绘制的目标读回包含混合文字和居中单元格的 RGBA 帧。加 `XRACK_TABLE_BENCH_RTL=1` 可保存右向左布局的对照帧。
 
 
-帧报告的渲染计数包含图元分发、四边形和字形批次、渲染器队列提交、已观测的图像上传字节与保留几何的上传和命中。四边形顶点字节按实际提交的 XYUV 顶点计算。FemtoVG 内部展开的全部 GPU draw call 和上传需要使用后端追踪。CPU 准备计数另含模型扫描行和投影创建时的行克隆。实时附加快照的 `renderSamples` 还报告输入批次到调用 `present` 的耗时。真正显示到屏幕的时间需要平台呈现时间戳。离屏基准报告准备、提交和等待完成的耗时。
+帧报告的渲染计数包含图元分发、四边形和字形批次、渲染器队列提交、已观测的图像上传字节与保留几何的上传和命中。四边形顶点字节按实际提交的 XYUV 顶点计算。绘制核心内部展开的全部 GPU draw call 和上传需要使用后端追踪。CPU 准备计数另含模型扫描行和投影创建时的行克隆。实时附加快照的 `renderSamples` 还报告输入批次到调用 `present` 的耗时。真正显示到屏幕的时间需要平台呈现时间戳。离屏基准报告准备、提交和等待完成的耗时。
 
 
 ### GPU 命令与屏幕呈现
@@ -195,14 +195,14 @@ bazel test //tests:gpu_test -c opt --nocache_test_results --test_output=all \
 需要验证 3D 渲染在每个着色阶段最多绑定 16 个采样纹理时的行为，可在有图形适配器的机器上运行以下测试。它会实际绘制材质、捕获和阴影通道。
 
 ```sh
-cargo test --release --locked -p xrack-renderer-femtovg \
+cargo test --release --locked -p xrack-renderer-wgpu \
   a_sixteen_texture_device_uses_only_the_current_material_budget -- --ignored
 ```
 
 令 `XRACK_GPU_TRACE_DIR` 指向本地目录，设备会记录提交给 wgpu 的完整命令。正常退出进程后，用分析器读取设备子目录中的 `trace.ron`。
 
 ```sh
-bazel run //crates/xrack-renderer-femtovg:xrack-gpu-trace -- /path/to/capture/trace.ron
+bazel run //crates/xrack-renderer-wgpu:xrack-gpu-trace -- /path/to/capture/trace.ron
 ```
 
 报告按提交统计绘制命令，并展开 render bundle 中实际执行的命令。标准交换链的 `Present` 和 Metal 的呈现标记会划分统计区间。GPU 决定数量的间接多绘制单独计数，避免把上限当作实际数量。驱动内部的命令拆分由平台 GPU 捕获验证。追踪文件可能包含上传的资源，仅应在需要诊断时开启。

@@ -200,7 +200,7 @@ pub fn texture_upload(bytes: usize) {
 
 #[doc(hidden)]
 pub fn quad_batch(quads: usize) {
-    // Six XYUV vertices per quad in FemtoVG's triangle command.
+    // Six XYUV vertices per quad in the painter's triangle command.
     quad_batch_upload(quads * 6 * 4 * std::mem::size_of::<f32>());
 }
 

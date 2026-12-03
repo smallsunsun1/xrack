@@ -164,7 +164,8 @@ py_wheel(
     extra_distinfo_files = {
         "//:LICENSE-APACHE": "licenses/LICENSE-APACHE",
         "//:LICENSE-MIT": "licenses/LICENSE-MIT",
-        "//crates/xrack-renderer-femtovg:src/items/LICENSE-X11-RGB": "licenses/LICENSE-X11-RGB",
+        "//crates/xrack-painter:LICENSE-MIT": "licenses/LICENSE-XRACK-PAINTER",
+        "//crates/xrack-renderer-wgpu:src/items/LICENSE-X11-RGB": "licenses/LICENSE-X11-RGB",
         "//crates/xrack-pdf:LICENSE-PDF-ASSETS": "licenses/LICENSE-PDF-ASSETS",
     },
     license = "MIT OR Apache-2.0",

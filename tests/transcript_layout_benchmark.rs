@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 use xrack_layout::{FrameCache, Interaction, LayoutNode, Size, StackTransitions};
-use xrack_renderer_femtovg::Renderer;
+use xrack_renderer_wgpu::Renderer;
 use xrack_runtime::{
     Color, Component, Length, MarkdownStream, Node, Orientation, Property, ScrollAction,
     ScrollBarPolicy, ScrollRequest, StyledText, ViewportHandle,

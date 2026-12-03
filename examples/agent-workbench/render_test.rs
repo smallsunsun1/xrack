@@ -8,7 +8,7 @@ use workbench_ui::{
     TranscriptEntry, TranscriptSection, TurnActivity, WorkspaceFile, WorkspacePreviewTab,
 };
 use xrack_layout::{Interaction, Point, Size, ViewportObservers};
-use xrack_renderer_femtovg::Renderer;
+use xrack_renderer_wgpu::Renderer;
 use xrack_runtime::{
     Color, ColorScheme, Component, Image, ImageFormat, Length, LoadedImage, LocaleContext,
     StyledLink, StyledRun, StyledText, TextStyle, TreeCommand,
@@ -116,7 +116,7 @@ fn transcript_gpu_benchmark() -> Result<(), Box<dyn std::error::Error>> {
         time::{Duration, Instant},
     };
     use xrack_layout::{FrameCache, StackTransitions};
-    use xrack_renderer_femtovg::{RenderDevice, WindowDamage};
+    use xrack_renderer_wgpu::{RenderDevice, WindowDamage};
     use xrack_runtime::Orientation;
 
     let follow_latest = std::env::var_os("XRACK_TRANSCRIPT_BENCH_LATEST").is_some();

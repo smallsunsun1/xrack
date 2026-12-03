@@ -30,10 +30,13 @@ TARGETS = {
     "x86_64-pc-windows-msvc": "win32-x64",
 }
 RUNTIME_CRATES = (
+    "xrack-syntax",
     "xrack-runtime",
     "xrack-assets",
     "xrack-layout",
-    "xrack-renderer-femtovg",
+    "xrack-pdf",
+    "xrack-painter",
+    "xrack-renderer-wgpu",
 )
 EXTENSION_FILES = (
     "README.md",
@@ -102,7 +105,10 @@ def stage_preview_sdk(destination):
         shutil.copytree(ROOT / member / "src", crate / "src")
         shutil.copyfile(ROOT / member / "Cargo.toml", crate / "Cargo.toml")
         for license_name in ("LICENSE-APACHE", "LICENSE-MIT"):
-            shutil.copyfile(ROOT / license_name, crate / license_name)
+            notice: Path = ROOT / member / license_name
+            shutil.copyfile(notice if notice.is_file() else ROOT / license_name, crate / license_name)
+        if member == "crates/xrack-pdf":
+            shutil.copyfile(ROOT / member / "LICENSE-PDF-ASSETS", crate / "LICENSE-PDF-ASSETS")
 
 
 def stage_servers(destination, archives, host, suffix):
@@ -121,7 +127,7 @@ def stage_servers(destination, archives, host, suffix):
         raise ValueError(f"{archive}: missing {compiler}")
     executable.chmod(0o755)
     media_bundles.install_library(archive, host, destination)
-    x11_notice: Path = ROOT / "crates/xrack-renderer-femtovg/src/items/LICENSE-X11-RGB"
+    x11_notice: Path = ROOT / "crates/xrack-renderer-wgpu/src/items/LICENSE-X11-RGB"
     pdf_notice: Path = ROOT / "crates/xrack-pdf/LICENSE-PDF-ASSETS"
     license_directory: Path = destination / "licenses"
     license_directory.mkdir(exist_ok=True)

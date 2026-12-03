@@ -47,7 +47,7 @@ def copy_licenses(sdk: Path, external: Path) -> None:
         (ROOT / "LICENSE-APACHE", "LICENSE-APACHE"),
         (ROOT / "LICENSE-MIT", "LICENSE-MIT"),
         (
-            ROOT / "crates/xrack-renderer-femtovg/src/items/LICENSE-X11-RGB",
+            ROOT / "crates/xrack-renderer-wgpu/src/items/LICENSE-X11-RGB",
             "licenses/LICENSE-X11-RGB",
         ),
         (ROOT / "crates/xrack-pdf/LICENSE-PDF-ASSETS", "licenses/LICENSE-PDF-ASSETS"),

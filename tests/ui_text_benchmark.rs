@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 use xrack_layout::{FrameCache, Interaction, Size};
-use xrack_renderer_femtovg::Renderer;
+use xrack_renderer_wgpu::Renderer;
 use xrack_runtime::{Color, Component, Length, Node, TextVerticalAlignment, TextWrap};
 
 struct Document;
@@ -68,7 +68,7 @@ fn wrapped_document_scrolls_at_fixed_width() -> Result<(), Box<dyn std::error::E
 #[cfg(target_os = "macos")]
 #[test]
 fn missing_glyph_uses_the_first_registered_font() -> Result<(), Box<dyn std::error::Error>> {
-    use xrack_renderer_femtovg::femtovg::{Color, Paint, TextContext};
+    use xrack_renderer_wgpu::painter::{Color, Paint, TextContext};
 
     let context = TextContext::default();
     let font = fs::read("/System/Library/Fonts/Menlo.ttc")?;
@@ -90,7 +90,7 @@ fn missing_glyph_uses_the_first_registered_font() -> Result<(), Box<dyn std::err
 #[test]
 fn prepared_ideographs_preserve_missing_glyph_fallback() -> Result<(), Box<dyn std::error::Error>> {
     use std::num::NonZeroUsize;
-    use xrack_renderer_femtovg::femtovg::{Color, Paint, TextContext};
+    use xrack_renderer_wgpu::painter::{Color, Paint, TextContext};
 
     let data = fs::read("/System/Library/Fonts/Menlo.ttc")?;
     let context = TextContext::default();
@@ -146,7 +146,7 @@ fn prepared_ideographs_preserve_missing_glyph_fallback() -> Result<(), Box<dyn s
 #[cfg(target_os = "macos")]
 #[test]
 fn width_probe_keeps_full_ink_metrics_available() -> Result<(), Box<dyn std::error::Error>> {
-    use xrack_renderer_femtovg::femtovg::{Color, Paint, TextContext};
+    use xrack_renderer_wgpu::painter::{Color, Paint, TextContext};
 
     let font = fs::read("/System/Library/Fonts/Menlo.ttc")?;
     let make_context = || -> Result<_, Box<dyn std::error::Error>> {

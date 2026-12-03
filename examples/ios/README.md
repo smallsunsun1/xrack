@@ -1,6 +1,6 @@
 # Pocket Tasks
 
-XRack 的 iOS 巡检任务看板。巡检进度、待处理和已完成列表、任务录入与切换都写在 `touch.xr`。竖屏上下排列，横屏用同一份界面和模型切换成双栏。构建时，macOS 上的 `xrackc` 生成 Rust，Bazel 用 `rules_rust` 交叉编译静态库，再用 `rules_apple` 打包 iOS 应用。winit 的 UIKit 后端处理窗口和输入，FemtoVG 通过 wgpu/Metal 绘制。
+XRack 的 iOS 巡检任务看板。巡检进度、待处理和已完成列表、任务录入与切换都写在 `touch.xr`。竖屏上下排列，横屏用同一份界面和模型切换成双栏。构建时，macOS 上的 `xrackc` 生成 Rust，Bazel 用 `rules_rust` 交叉编译静态库，再用 `rules_apple` 打包 iOS 应用。winit 的 UIKit 后端处理窗口和输入，XRack 通过 wgpu/Metal 绘制。
 
 iOS 无障碍树会逐项公开可见任务的标题、位置和当前状态。辅助功能可以激活待办项来完成任务，也可以在已完成列表激活它来重新打开。向某个可见任务发送滚动命令时，任务列表会滚动并公开新出现的任务。
 

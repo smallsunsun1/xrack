@@ -2,7 +2,7 @@ use super::{assert_same_pixels, interpret_example};
 use bundled_ui::BundledFontsDemo;
 use menu_ui::MenuDemo;
 use xrack_layout::{Interaction, Rect, Size, TextPosition};
-use xrack_renderer_femtovg::{Renderer, Snapshot, TextSystem};
+use xrack_renderer_wgpu::{Renderer, Snapshot, TextSystem};
 use xrack_runtime::{Component, Length, Node};
 use xrack_testing::UiDriver;
 

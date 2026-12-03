@@ -1,7 +1,7 @@
 use transform2d_ui::{TransformComboProbe, TransformProbe};
 use xrack_interpreter::{Program, load_mlir};
 use xrack_layout::{ComboGeometry, Interaction, Point, Rect, Size, item::ItemRef};
-use xrack_renderer_femtovg::Renderer;
+use xrack_renderer_wgpu::Renderer;
 use xrack_runtime::{Component, Length, Point2D, Transform2D, Value, Vector2D};
 
 const SOURCE: &str = include_str!("transform2d.xr");

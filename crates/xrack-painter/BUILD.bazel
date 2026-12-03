@@ -1,0 +1,15 @@
+load("@crates//:defs.bzl", "aliases", "all_crate_deps")
+load("@rules_rust//rust:defs.bzl", "rust_library")
+
+exports_files(["LICENSE-MIT"])
+
+rust_library(
+    name = "xrack_painter",
+    srcs = glob(["src/**/*.rs"]),
+    aliases = aliases(),
+    compile_data = glob(["src/**/*.wgsl"]),
+    edition = "2024",
+    version = "0.11.0",
+    visibility = ["//visibility:public"],
+    deps = all_crate_deps(normal = True),
+)

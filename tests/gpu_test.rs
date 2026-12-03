@@ -79,7 +79,6 @@ use xrack_layout::{
     RangeInput, Size, SliderGeometry, SliderKey, SpinGeometry, TextAreaMotion, TextEdit,
     TextMeasurer, TextPosition, font_size,
 };
-use xrack_renderer_femtovg::FEMTOVG_PATCH_OPTIMIZATIONS;
 use xrack_runtime::ItemKind;
 pub use xrack_testing as ui_driver;
 
@@ -100,7 +99,7 @@ fn interpret_example(file: &str) -> xrack_interpreter::Program {
 fn retained_button_hint_draws_live_pointer_focus_and_synthetic_states() -> Result<(), String> {
     use std::rc::Rc;
     use xrack_layout::Target;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{ButtonPressHandle, Color, Length, Node};
 
     let device = pollster::block_on(RenderDevice::request(
@@ -175,7 +174,7 @@ fn retained_button_hint_draws_live_pointer_focus_and_synthetic_states() -> Resul
 
 #[test]
 fn clipped_hinted_layer_reuses_a_previous_paint_state() -> Result<(), String> {
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, Length, Node};
 
     let device = pollster::block_on(RenderDevice::request(
@@ -230,8 +229,8 @@ fn clipped_hinted_layer_reuses_a_previous_paint_state() -> Result<(), String> {
 }
 
 fn assert_same_pixels(
-    actual: &xrack_renderer_femtovg::Snapshot,
-    expected: &xrack_renderer_femtovg::Snapshot,
+    actual: &xrack_renderer_wgpu::Snapshot,
+    expected: &xrack_renderer_wgpu::Snapshot,
 ) {
     assert_eq!(
         (actual.width, actual.height),
@@ -297,7 +296,7 @@ fn custom_spin_indicators_paint_identically_and_keep_the_other_default_arrow() {
     let interpreter = interpret_example("examples/slots/slots.xr")
         .create("SpinIndicatorDemo")
         .unwrap();
-    let text = xrack_renderer_femtovg::TextSystem::system().unwrap();
+    let text = xrack_renderer_wgpu::TextSystem::system().unwrap();
 
     for rtl in [false, true] {
         aot.set_rtl(rtl);
@@ -337,7 +336,7 @@ fn custom_spin_indicators_paint_identically_and_keep_the_other_default_arrow() {
             y: geometry.up.y + 4.0,
         };
         assert!(
-            xrack_renderer_femtovg::PointerCaret::new(
+            xrack_renderer_wgpu::PointerCaret::new(
                 &input, &scene, &layout, &target, button, button, false
             )
             .is_none()
@@ -346,7 +345,7 @@ fn custom_spin_indicators_paint_identically_and_keep_the_other_default_arrow() {
             x: caret.x,
             y: caret.y + caret.height * 0.5,
         };
-        let caret_hit = xrack_renderer_femtovg::PointerCaret::new(
+        let caret_hit = xrack_renderer_wgpu::PointerCaret::new(
             &input, &scene, &layout, &target, entry, entry, false,
         )
         .unwrap();
@@ -843,7 +842,7 @@ fn flickable_mouse_pan_moves_pixels_and_preserves_wheel_and_child_taps() {
     .unwrap();
     let mut ui = UiDriver::new(
         FlickableDemo::new(),
-        xrack_renderer_femtovg::TextSystem::system().unwrap(),
+        xrack_renderer_wgpu::TextSystem::system().unwrap(),
         Size::new(360.0, 280.0),
     );
     let before = renderer
@@ -892,7 +891,7 @@ fn swipe_handler_moves_the_card_during_preview_and_commits_on_release() {
     let viewport = Size::new(360.0, 280.0);
     let mut ui = UiDriver::new(
         SwipeGestureDemo::new(),
-        xrack_renderer_femtovg::TextSystem::system().unwrap(),
+        xrack_renderer_wgpu::TextSystem::system().unwrap(),
         viewport,
     );
     let before = renderer
@@ -977,7 +976,7 @@ fn scale_rotate_callbacks_drive_the_rendered_transform_and_reset_live_metrics() 
     .unwrap();
     let mut ui = UiDriver::new(
         ScaleRotateDemo::new(),
-        xrack_renderer_femtovg::TextSystem::system().unwrap(),
+        xrack_renderer_wgpu::TextSystem::system().unwrap(),
         Size::new(360.0, 280.0),
     );
     let before = renderer
@@ -1031,7 +1030,7 @@ fn standalone_scroll_controls_repaint_clipped_content_before_and_after_snap() {
     .unwrap();
     let mut ui = UiDriver::new(
         StandaloneScrollDemo::new(),
-        xrack_renderer_femtovg::TextSystem::system().unwrap(),
+        xrack_renderer_wgpu::TextSystem::system().unwrap(),
         Size::new(352.0, 272.0),
     );
     let before = renderer
@@ -1065,7 +1064,7 @@ fn external_scroll_bar_and_indicator_repaint_with_the_canvas() {
     .unwrap();
     let mut ui = UiDriver::new(
         ScrollBarsDemo::new(),
-        xrack_renderer_femtovg::TextSystem::system().unwrap(),
+        xrack_renderer_wgpu::TextSystem::system().unwrap(),
         Size::new(352.0, 272.0),
     );
     ui.update(|_| {});
@@ -1096,7 +1095,7 @@ fn scroll_position_repaints_the_requested_content_and_virtual_rows() {
     .unwrap();
     let mut driver = UiDriver::new(
         ScrollPositionDemo::new(),
-        xrack_renderer_femtovg::TextSystem::system().unwrap(),
+        xrack_renderer_wgpu::TextSystem::system().unwrap(),
         Size::new(540.0, 300.0),
     );
     let first = renderer
@@ -1144,7 +1143,7 @@ fn prepending_rows_preserves_anchored_pixels_and_virtualizes_the_rest() {
     .unwrap();
     let mut driver = UiDriver::new(
         ui,
-        xrack_renderer_femtovg::TextSystem::system().unwrap(),
+        xrack_renderer_wgpu::TextSystem::system().unwrap(),
         Size::new(560.0, 274.0),
     );
     driver.update(|ui| ui.invoke_position(500));
@@ -1181,7 +1180,7 @@ fn linked_scroll_repaints_both_viewports_from_one_gesture() {
     .unwrap();
     let mut driver = UiDriver::new(
         LinkedScrollDemo::new(),
-        xrack_renderer_femtovg::TextSystem::system().unwrap(),
+        xrack_renderer_wgpu::TextSystem::system().unwrap(),
         Size::new(540.0, 270.0),
     );
     let before = renderer
@@ -1232,7 +1231,7 @@ fn focus_observation_repaints_the_active_scope_and_clears_on_window_blur() {
 
 #[test]
 fn preview_window_commands_update_bindings_and_restore_a_minimized_window() {
-    use xrack_renderer_femtovg::preview::PreviewScene;
+    use xrack_renderer_wgpu::preview::PreviewScene;
     use xrack_runtime::{Component, WindowCommand, WindowLifecycle, WindowMetric, WindowStatus};
 
     #[derive(Clone, Default)]
@@ -1292,7 +1291,7 @@ fn preview_window_commands_update_bindings_and_restore_a_minimized_window() {
 #[test]
 fn preview_retries_cancelled_visible_rows_when_the_base_scene_is_clean() {
     use std::{cell::Cell, rc::Rc};
-    use xrack_renderer_femtovg::preview::PreviewScene;
+    use xrack_renderer_wgpu::preview::PreviewScene;
     use xrack_runtime::{
         Component, Length, ListMetrics, ListRowRenderer, Node, Repeater, VecModel,
     };
@@ -1360,7 +1359,7 @@ fn preview_retries_cancelled_visible_rows_when_the_base_scene_is_clean() {
 
 #[test]
 fn preview_renders_at_display_density_and_keeps_logical_hit_testing() {
-    use xrack_renderer_femtovg::preview::PreviewScene;
+    use xrack_renderer_wgpu::preview::PreviewScene;
 
     let mut renderer = pollster::block_on(Renderer::new(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
@@ -1398,7 +1397,7 @@ fn preview_renders_at_display_density_and_keeps_logical_hit_testing() {
 #[test]
 fn preview_keyboard_capture_and_clipboard_results_share_the_focused_editor() {
     use layout_ui::ScopedKeysDemo;
-    use xrack_renderer_femtovg::preview::PreviewScene;
+    use xrack_renderer_wgpu::preview::PreviewScene;
     use xrack_runtime::{KeyEvent, KeyModifiers};
 
     let mut renderer = pollster::block_on(Renderer::new(
@@ -1453,7 +1452,7 @@ fn preview_keyboard_capture_and_clipboard_results_share_the_focused_editor() {
 #[test]
 fn preview_context_menu_selects_and_copies_text_from_the_focused_editor() {
     use form_ui::EditorMenuDemo;
-    use xrack_renderer_femtovg::preview::PreviewScene;
+    use xrack_renderer_wgpu::preview::PreviewScene;
     use xrack_runtime::{KeyEvent, KeyModifiers};
 
     let mut renderer = pollster::block_on(Renderer::new(
@@ -1492,7 +1491,7 @@ fn preview_context_menu_selects_and_copies_text_from_the_focused_editor() {
 #[test]
 fn preview_native_close_guard_waits_for_the_current_dialog_result() {
     use form_ui::CloseGuardDemo;
-    use xrack_renderer_femtovg::preview::PreviewScene;
+    use xrack_renderer_wgpu::preview::PreviewScene;
     use xrack_runtime::{NativeDialogOptions, NativeDialogResult, StandardButtonKind};
 
     let mut renderer = pollster::block_on(Renderer::new(
@@ -1538,7 +1537,7 @@ fn preview_native_close_guard_waits_for_the_current_dialog_result() {
 
 #[test]
 fn preview_calendar_keyboard_commits_only_the_accepted_popup_draft() {
-    use xrack_renderer_femtovg::preview::PreviewScene;
+    use xrack_renderer_wgpu::preview::PreviewScene;
     use xrack_runtime::{Date, KeyEvent};
 
     let mut renderer = pollster::block_on(Renderer::new(
@@ -1581,7 +1580,7 @@ fn preview_calendar_keyboard_commits_only_the_accepted_popup_draft() {
 #[test]
 fn expander_reflows_the_group_preserves_drafts_and_rejects_stale_child_input() {
     use controls_ui::ExpanderDemo;
-    use xrack_renderer_femtovg::preview::PreviewScene;
+    use xrack_renderer_wgpu::preview::PreviewScene;
     use xrack_runtime::KeyEvent;
 
     fn exercise(
@@ -1716,7 +1715,7 @@ fn expander_reflows_the_group_preserves_drafts_and_rejects_stale_child_input() {
 fn calendar_browser_virtualizes_months_and_keeps_each_grid_fixed() {
     use controls_ui::CalendarBrowserDemo;
     use xrack_layout::{CalendarGeometry, LayoutNode};
-    use xrack_renderer_femtovg::preview::PreviewScene;
+    use xrack_renderer_wgpu::preview::PreviewScene;
     use xrack_runtime::{Date, Node};
 
     fn visible_months(node: &Node, layout: &LayoutNode) -> Vec<Date> {
@@ -1912,7 +1911,7 @@ fn calendar_browser_virtualizes_months_and_keeps_each_grid_fixed() {
 #[test]
 fn date_exclusions_guard_live_calendar_and_picker_routes_in_both_backends() {
     use xrack_layout::CalendarGeometry;
-    use xrack_renderer_femtovg::preview::PreviewScene;
+    use xrack_renderer_wgpu::preview::PreviewScene;
     use xrack_runtime::{CalendarAction, Date, KeyEvent, VecModel};
 
     fn exercise(
@@ -2049,7 +2048,7 @@ fn date_exclusions_guard_live_calendar_and_picker_routes_in_both_backends() {
 #[test]
 fn preview_color_hex_blocks_confirmation_until_the_draft_is_valid() {
     use xrack_layout::EditAction;
-    use xrack_renderer_femtovg::preview::PreviewScene;
+    use xrack_renderer_wgpu::preview::PreviewScene;
     use xrack_runtime::KeyEvent;
 
     let mut renderer = pollster::block_on(Renderer::new(
@@ -2087,7 +2086,7 @@ fn preview_color_hex_blocks_confirmation_until_the_draft_is_valid() {
 #[test]
 fn preview_double_press_selects_a_word_and_drag_extends_to_whole_words() {
     use form_ui::EditorSelectionDemo;
-    use xrack_renderer_femtovg::preview::{PointerContact, PreviewScene};
+    use xrack_renderer_wgpu::preview::{PointerContact, PreviewScene};
     use xrack_runtime::{KeyEvent, KeyModifiers, PointerButton, PointerEvent};
 
     let mut renderer = pollster::block_on(Renderer::new(
@@ -2168,7 +2167,7 @@ fn triple_click_and_paragraph_drag_match_both_backends() {
     use form_ui::LongTextSelectionDemo;
     use std::time::{Duration, Instant};
     use xrack_layout::{FocusObservers, Interaction, TextPosition, layout};
-    use xrack_renderer_femtovg::{PointerCaret, TextSystem};
+    use xrack_renderer_wgpu::{PointerCaret, TextSystem};
 
     const DOCUMENT: &str = "First row\nSecond row 🚰\nLast row";
 
@@ -2255,7 +2254,7 @@ fn triple_click_and_paragraph_drag_match_both_backends() {
 #[test]
 fn touch_handles_use_the_active_edits_line_geometry_and_selection() {
     use xrack_layout::{Interaction, TextPosition, layout};
-    use xrack_renderer_femtovg::TextSystem;
+    use xrack_renderer_wgpu::TextSystem;
     use xrack_runtime::{Length, Node};
 
     let mut text = TextSystem::system().unwrap();
@@ -2308,7 +2307,7 @@ fn touch_handles_use_the_active_edits_line_geometry_and_selection() {
 #[test]
 fn preview_mouse_selection_modes_match_between_interpreter_and_aot() {
     use form_ui::EditorSelectionDemo;
-    use xrack_renderer_femtovg::preview::{PointerContact, PreviewScene};
+    use xrack_renderer_wgpu::preview::{PointerContact, PreviewScene};
     use xrack_runtime::{KeyEvent, KeyModifiers, MouseSelectionMode, PointerButton, PointerEvent};
 
     fn selected(preview: &PreviewScene) -> &str {
@@ -2466,7 +2465,7 @@ fn preview_mouse_selection_modes_match_between_interpreter_and_aot() {
 #[test]
 fn persistent_text_selection_survives_toolbar_focus_in_both_backends() {
     use form_ui::PersistentSelectionDemo;
-    use xrack_renderer_femtovg::preview::PreviewScene;
+    use xrack_renderer_wgpu::preview::PreviewScene;
 
     fn description(preview: &PreviewScene) -> &str {
         preview
@@ -2581,7 +2580,7 @@ fn retained_selection_is_painted_after_editor_focus_moves() {
 fn long_text_drag_autoscrolls_without_more_pointer_events_in_both_backends() {
     use form_ui::LongTextSelectionDemo;
     use std::time::{Duration, Instant};
-    use xrack_renderer_femtovg::preview::{PointerContact, PreviewScene};
+    use xrack_renderer_wgpu::preview::{PointerContact, PreviewScene};
     use xrack_runtime::{MouseSelectionMode, PointerButton, PointerEvent};
 
     fn exercise(
@@ -2717,7 +2716,7 @@ fn touch_selection_handles_autoscroll_until_the_finger_leaves_or_lifts() {
     use form_ui::LongTextSelectionDemo;
     use std::time::{Duration, Instant};
     use xrack_layout::{FocusObservers, Rect, TextPosition, layout};
-    use xrack_renderer_femtovg::{PointerCaret, TextSystem};
+    use xrack_renderer_wgpu::{PointerCaret, TextSystem};
     use xrack_runtime::{MouseSelectionMode, text_input_value};
 
     fn exercise(app: impl Component, selected: impl Fn(bool) -> String) {
@@ -2833,7 +2832,7 @@ fn touch_selection_handles_autoscroll_until_the_finger_leaves_or_lifts() {
 fn native_edit_menu_tracks_visible_selection_after_relayout_in_both_backends() {
     use form_ui::LongTextSelectionDemo;
     use xrack_layout::{Rect, TextPosition, layout};
-    use xrack_renderer_femtovg::TextSystem;
+    use xrack_renderer_wgpu::TextSystem;
     use xrack_runtime::{Length, text_input_value};
 
     fn exercise(component: impl Component) {
@@ -2923,7 +2922,7 @@ fn native_edit_menu_tracks_visible_selection_after_relayout_in_both_backends() {
 fn single_line_drag_scrolls_ltr_and_rtl_in_both_backends() {
     use form_ui::LongTextSelectionDemo;
     use std::time::{Duration, Instant};
-    use xrack_renderer_femtovg::preview::{PointerContact, PreviewScene};
+    use xrack_renderer_wgpu::preview::{PointerContact, PreviewScene};
     use xrack_runtime::{KeyEvent, MouseSelectionMode, PointerButton, PointerEvent};
 
     fn exercise(
@@ -3043,7 +3042,7 @@ fn single_line_drag_scrolls_ltr_and_rtl_in_both_backends() {
 #[test]
 fn pattern_validation_preserves_prefixes_and_rechecks_dynamic_rules_in_both_backends() {
     use form_ui::PatternValidationDemo;
-    use xrack_renderer_femtovg::preview::PreviewScene;
+    use xrack_renderer_wgpu::preview::PreviewScene;
     use xrack_runtime::{InputValidity, InputValidity::*, KeyEvent};
 
     fn exercise(
@@ -3146,7 +3145,7 @@ fn pattern_validation_preserves_prefixes_and_rechecks_dynamic_rules_in_both_back
 #[test]
 fn text_commands_edit_unfocused_fields_in_order_and_undo_in_both_backends() {
     use form_ui::TextOperationsDemo;
-    use xrack_renderer_femtovg::preview::PreviewScene;
+    use xrack_renderer_wgpu::preview::PreviewScene;
 
     fn exercise(
         renderer: &mut Renderer,
@@ -3211,7 +3210,7 @@ fn text_commands_edit_unfocused_fields_in_order_and_undo_in_both_backends() {
 #[test]
 fn preview_overwrite_and_select_word_match_between_interpreter_and_aot() {
     use form_ui::EditorSelectionDemo;
-    use xrack_renderer_femtovg::preview::PreviewScene;
+    use xrack_renderer_wgpu::preview::PreviewScene;
 
     const ORIGINAL: &str = "e\u{301}👩‍💻 cat";
     fn value(preview: &PreviewScene) -> &str {
@@ -3310,7 +3309,7 @@ fn preview_overwrite_and_select_word_match_between_interpreter_and_aot() {
 #[test]
 fn preview_word_shortcuts_preserve_unicode_and_use_the_clients_platform() {
     use form_ui::EditorSelectionDemo;
-    use xrack_renderer_femtovg::preview::PreviewScene;
+    use xrack_renderer_wgpu::preview::PreviewScene;
     use xrack_runtime::{KeyEvent, KeyModifiers};
 
     let mut renderer = pollster::block_on(Renderer::new(
@@ -3395,7 +3394,7 @@ fn preview_word_shortcuts_preserve_unicode_and_use_the_clients_platform() {
 #[test]
 fn preview_links_keyboard_tabs_and_middle_button_swipe_pages() {
     use navigation_ui::TabBarDemo;
-    use xrack_renderer_femtovg::preview::PreviewScene;
+    use xrack_renderer_wgpu::preview::PreviewScene;
     use xrack_runtime::KeyEvent;
 
     let mut renderer = pollster::block_on(Renderer::new(
@@ -3430,7 +3429,7 @@ fn preview_links_keyboard_tabs_and_middle_button_swipe_pages() {
 #[test]
 fn preview_stack_renders_slides_and_routes_keyboard_back_to_the_current_stack() {
     use navigation_ui::StackDemo;
-    use xrack_renderer_femtovg::preview::PreviewScene;
+    use xrack_renderer_wgpu::preview::PreviewScene;
     use xrack_runtime::{Component, KeyEvent, KeyModifiers};
 
     let mut renderer = pollster::block_on(Renderer::new(
@@ -3481,7 +3480,7 @@ fn preview_stack_renders_slides_and_routes_keyboard_back_to_the_current_stack() 
 #[test]
 fn preview_selects_a_table_delegate_cell_before_clicking_its_button() {
     use records_ui::DelegateTableDemo;
-    use xrack_renderer_femtovg::preview::PreviewScene;
+    use xrack_renderer_wgpu::preview::PreviewScene;
     use xrack_runtime::Component;
 
     let ui = DelegateTableDemo::new();
@@ -3513,7 +3512,7 @@ fn preview_selects_a_table_delegate_cell_before_clicking_its_button() {
 #[test]
 fn preview_touch_scroll_cancels_the_captured_area_before_release() {
     use layout_ui::PointerDemo;
-    use xrack_renderer_femtovg::preview::{PointerContact, PreviewScene};
+    use xrack_renderer_wgpu::preview::{PointerContact, PreviewScene};
     use xrack_runtime::{PointerEvent, PointerEventKind};
 
     let ui = PointerDemo::new();
@@ -3783,7 +3782,7 @@ fn file_drag_highlight_tracks_the_accepting_area() {
 
 #[test]
 fn bundled_font_collection_shapes_and_paints_without_system_fonts() {
-    let text = xrack_renderer_femtovg::TextSystem::bundled_only();
+    let text = xrack_renderer_wgpu::TextSystem::bundled_only();
     let mut renderer = pollster::block_on(Renderer::with_text(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
         None,
@@ -3935,12 +3934,12 @@ fn window_fonts_update_layout_gpu_paint_and_editor_geometry_together() {
     let overridden = [0, 1];
     let entry = [0, 2];
     let area = [0, 3];
-    let bounds = |frame: &xrack_renderer_femtovg::Snapshot, path: &[usize]| {
+    let bounds = |frame: &xrack_renderer_wgpu::Snapshot, path: &[usize]| {
         frame.layout.at_path(path).unwrap().bounds
     };
     let edit = TextEdit::at_end("WWWWiiii");
     let caret =
-        |text: &xrack_renderer_femtovg::TextSystem, scene: &xrack_runtime::Node, entry_bounds| {
+        |text: &xrack_renderer_wgpu::TextSystem, scene: &xrack_runtime::Node, entry_bounds| {
             text.single_line_caret_x(
                 scene.at_path(&entry).unwrap(),
                 entry_bounds,
@@ -3949,7 +3948,7 @@ fn window_fonts_update_layout_gpu_paint_and_editor_geometry_together() {
             )
         };
     let paragraph =
-        |text: &xrack_renderer_femtovg::TextSystem, scene: &xrack_runtime::Node, bounds| {
+        |text: &xrack_renderer_wgpu::TextSystem, scene: &xrack_runtime::Node, bounds| {
             let node = scene.at_path(&area).unwrap();
             text.text_area_layout(node, bounds, node.text("text").unwrap())
         };
@@ -4101,7 +4100,7 @@ fn item_delegates_paint_selection_and_trailing_check_indicators() {
     .unwrap();
     let mut ui = UiDriver::new(
         ItemDelegatesDemo::new(),
-        xrack_renderer_femtovg::TextSystem::system().unwrap(),
+        xrack_renderer_wgpu::TextSystem::system().unwrap(),
         Size::new(644.0, 398.0),
     );
     let before = renderer
@@ -4272,7 +4271,7 @@ fn custom_progress_artwork_mirrors_and_uses_the_indicator_clock() {
 #[test]
 fn indicators_use_explicit_snapshot_time_and_stop_requesting_frames_when_static() {
     use std::time::Duration;
-    use xrack_renderer_femtovg::Snapshot;
+    use xrack_renderer_wgpu::Snapshot;
 
     let mut renderer = pollster::block_on(Renderer::new(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
@@ -4410,7 +4409,7 @@ fn increased_contrast_strengthens_default_editor_edges_focus_and_scroll_thumb() 
             high_ring > normal_ring,
             "{scheme:?} focus: {normal_ring} -> {high_ring}"
         );
-        let heading_ink = |frame: &xrack_renderer_femtovg::Snapshot| {
+        let heading_ink = |frame: &xrack_renderer_wgpu::Snapshot| {
             (16..43)
                 .flat_map(|y| (20..176).map(move |x| (x, y)))
                 .map(|(x, y)| contrast(background, frame.pixel(x, y).unwrap()))
@@ -4430,7 +4429,7 @@ fn increased_contrast_strengthens_default_editor_edges_focus_and_scroll_thumb() 
     let normal = renderer.snapshot(&scroll, 352, 272, 1.0, &input).unwrap();
     assert!(renderer.set_system_increased_contrast(true));
     let high = renderer.snapshot(&scroll, 352, 272, 1.0, &input).unwrap();
-    let thumb = |frame: &xrack_renderer_femtovg::Snapshot| {
+    let thumb = |frame: &xrack_renderer_wgpu::Snapshot| {
         contrast(
             frame.pixel(295, 35).unwrap(),
             frame.pixel(295, 190).unwrap(),
@@ -4528,7 +4527,7 @@ fn color_picker_paints_channel_gradients_and_alpha_over_checkerboard() {
     let input = Interaction::default();
     let scene = ui.render_shared();
     let translucent = renderer.snapshot(&scene, 478, 384, 1.0, &input).unwrap();
-    let swatch = |snapshot: &xrack_renderer_femtovg::Snapshot, column: f32| {
+    let swatch = |snapshot: &xrack_renderer_wgpu::Snapshot, column: f32| {
         let bounds = snapshot.layout.at_path(&[5, 0, 0, 0, 0]).unwrap().bounds;
         let x = bounds.x + bounds.width * (column + 0.5) / 8.0;
         let y = bounds.y + bounds.height * 0.25;
@@ -4576,7 +4575,7 @@ fn hsv_color_picker_paints_its_plane_and_synchronizes_hex() {
     let scene = ui.render_shared();
     let before = renderer.snapshot(&scene, 478, 540, 1.0, &input).unwrap();
     let geometry = ColorPlaneGeometry::new(before.layout.at_path(&plane).unwrap().bounds);
-    let pixel = |snapshot: &xrack_renderer_femtovg::Snapshot, s, v| {
+    let pixel = |snapshot: &xrack_renderer_wgpu::Snapshot, s, v| {
         let point = geometry.point(s, v);
         snapshot.pixel(point.x as u32, point.y as u32).unwrap()
     };
@@ -4756,8 +4755,7 @@ fn checkbox_paints_distinct_unchecked_partial_and_checked_marks() {
     let checked = renderer
         .snapshot(&ui.render(), 452, 350, 1.0, &input)
         .unwrap();
-    let different_mark = |a: &xrack_renderer_femtovg::Snapshot,
-                          b: &xrack_renderer_femtovg::Snapshot| {
+    let different_mark = |a: &xrack_renderer_wgpu::Snapshot, b: &xrack_renderer_wgpu::Snapshot| {
         (174..192).any(|y| (30..48).any(|x| a.pixel(x, y) != b.pixel(x, y)))
     };
     assert!(different_mark(&unchecked, &partial));
@@ -4981,12 +4979,12 @@ fn custom_tumbler_artwork_paints_visible_rows_and_follows_drag_displacement() {
 #[test]
 fn editor_insets_share_geometry_and_keep_placeholder_ink_separate() {
     use form_ui::EditorInsetsDemo;
-    use xrack_renderer_femtovg::preview::PreviewScene;
+    use xrack_renderer_wgpu::preview::PreviewScene;
     use xrack_runtime::Color;
 
     fn crop_diff(
-        a: &xrack_renderer_femtovg::Snapshot,
-        b: &xrack_renderer_femtovg::Snapshot,
+        a: &xrack_renderer_wgpu::Snapshot,
+        b: &xrack_renderer_wgpu::Snapshot,
         mut y: std::ops::Range<u32>,
     ) -> bool {
         y.any(|y| (24..408).any(|x| a.pixel(x, y) != b.pixel(x, y)))
@@ -5183,7 +5181,7 @@ fn password_rendering_and_hit_testing_use_the_same_grapheme_mask() {
 #[test]
 fn time_field_preserves_hidden_seconds_and_rechecks_the_open_popup_range() {
     use form_ui::TimeFieldDemo;
-    use xrack_renderer_femtovg::preview::PreviewScene;
+    use xrack_renderer_wgpu::preview::PreviewScene;
     use xrack_runtime::{KeyEvent, Time};
 
     fn exercise(
@@ -5311,7 +5309,7 @@ fn time_field_preserves_hidden_seconds_and_rechecks_the_open_popup_range() {
 #[test]
 fn date_field_keeps_drafts_separate_and_shares_keyboard_and_picker_rules() {
     use form_ui::DateFieldDemo;
-    use xrack_renderer_femtovg::preview::PreviewScene;
+    use xrack_renderer_wgpu::preview::PreviewScene;
     use xrack_runtime::{Date, KeyEvent, VecModel};
 
     fn exercise(renderer: &mut Renderer, component: Box<dyn Component>, closed: VecModel<Date>) {
@@ -5429,7 +5427,7 @@ fn date_field_keeps_drafts_separate_and_shares_keyboard_and_picker_rules() {
 #[test]
 fn password_echo_uses_the_preview_deadline_in_both_backends() {
     use std::time::{Duration, Instant};
-    use xrack_renderer_femtovg::preview::PreviewScene;
+    use xrack_renderer_wgpu::preview::PreviewScene;
 
     fn exercise(renderer: &mut Renderer, component: Box<dyn Component>) {
         let mut preview = PreviewScene::new(component);
@@ -6017,7 +6015,7 @@ fn table_cells_batch_around_clipped_text_with_matching_pixels() {
     let mut renderer = pollster::block_on(Renderer::with_text(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
         None,
-        xrack_renderer_femtovg::TextSystem::bundled_only(),
+        xrack_renderer_wgpu::TextSystem::bundled_only(),
     ))
     .unwrap();
     let ui = WideTableDemo::new();
@@ -6632,7 +6630,7 @@ fn list_view_only_builds_visible_rows_and_selects_absolute_indices() {
     assert_eq!(records.list.unwrap().first_row, 0);
     assert_eq!(records.children.len(), 4);
 }
-use xrack_renderer_femtovg::Renderer;
+use xrack_renderer_wgpu::Renderer;
 use xrack_runtime::{
     Color, Component, ControlAction, DialInputMode, DialogRole, Length, Node, Orientation,
     RangeAction, RowSelection, SceneTransition, SelectionTarget, SpinAction, TableSelectionAction,
@@ -6713,7 +6711,7 @@ fn editable_combo_clips_completion_and_ime_preedit_to_its_entry() {
         .set_preedit("中文预览".into(), Some((6, 6)));
     let composing = renderer.snapshot(&scene, 470, 278, 1.0, &input).unwrap();
     assert!(renderer.take_painted_combo_completion().is_none());
-    let changed_pixels = |rect: xrack_layout::Rect, frame: &xrack_renderer_femtovg::Snapshot| {
+    let changed_pixels = |rect: xrack_layout::Rect, frame: &xrack_renderer_wgpu::Snapshot| {
         let left = rect.x as u32;
         let right = (rect.x + rect.width) as u32;
         let top = rect.y as u32;
@@ -6762,7 +6760,7 @@ fn check_group_master_repaints_mixed_and_checked_marks() {
     .unwrap();
     let mut ui = UiDriver::new(
         CheckGroupDemo::new(),
-        xrack_renderer_femtovg::TextSystem::system().unwrap(),
+        xrack_renderer_wgpu::TextSystem::system().unwrap(),
         Size::new(520.0, 266.0),
     );
     let mixed = renderer
@@ -6797,7 +6795,7 @@ fn radio_selection_paints_across_independent_layout_columns() {
     .unwrap();
     let mut ui = UiDriver::new(
         GroupedRadiosDemo::new(),
-        xrack_renderer_femtovg::TextSystem::system().unwrap(),
+        xrack_renderer_wgpu::TextSystem::system().unwrap(),
         Size::new(540.0, 280.0),
     );
     let balanced = renderer
@@ -6834,14 +6832,14 @@ fn styled_combo_popup_paints_the_panel_border_and_scroll_indicator() {
     let viewport = Size::new(420.0, 304.0);
     let mut generated = UiDriver::new(
         selection_ui::ComboPopupStyleDemo::new(),
-        xrack_renderer_femtovg::TextSystem::system().unwrap(),
+        xrack_renderer_wgpu::TextSystem::system().unwrap(),
         viewport,
     );
     let mut interpreted = UiDriver::new(
         interpret_example("examples/selection/selection.xr")
             .create("ComboPopupStyleDemo")
             .unwrap(),
-        xrack_renderer_femtovg::TextSystem::system().unwrap(),
+        xrack_renderer_wgpu::TextSystem::system().unwrap(),
         viewport,
     );
     generated.click("popup-choice");
@@ -6896,7 +6894,7 @@ fn styled_combo_popup_paints_the_panel_border_and_scroll_indicator() {
     assert_eq!(large_menu.bounds.width, normal_width);
     assert!(large_menu.bounds.height <= 120.0);
     assert!(large_menu.rows.len() < normal_rows);
-    let ink = |frame: &xrack_renderer_femtovg::Snapshot, row: xrack_layout::Rect| {
+    let ink = |frame: &xrack_renderer_wgpu::Snapshot, row: xrack_layout::Rect| {
         let left = row.x as u32;
         ((row.y + 4.0) as u32..(row.y + row.height - 4.0) as u32)
             .filter(|&y| {
@@ -6985,14 +6983,14 @@ fn combo_option_artwork_matches_between_backends_and_reflects_popup_state() {
     .unwrap();
     let mut ui = UiDriver::new(
         RecordComboDemo::new(),
-        xrack_renderer_femtovg::TextSystem::system().unwrap(),
+        xrack_renderer_wgpu::TextSystem::system().unwrap(),
         Size::new(472.0, 296.0),
     );
     let mut interpreted = UiDriver::new(
         interpret_example("examples/selection/selection.xr")
             .create("RecordComboDemo")
             .unwrap(),
-        xrack_renderer_femtovg::TextSystem::system().unwrap(),
+        xrack_renderer_wgpu::TextSystem::system().unwrap(),
         Size::new(472.0, 296.0),
     );
     ui.click("choice");
@@ -7154,7 +7152,7 @@ fn editor_context_menu_is_drawn_over_the_form_and_clears_on_escape() {
     .unwrap();
     let mut ui = UiDriver::new(
         EditorMenuDemo::new(),
-        xrack_renderer_femtovg::TextSystem::system().unwrap(),
+        xrack_renderer_wgpu::TextSystem::system().unwrap(),
         Size::new(540.0, 420.0),
     );
     assert!(ui.context_menu("entry"));
@@ -7183,7 +7181,7 @@ fn exclusive_action_group_repaints_both_toolbar_choices_after_a_shortcut() {
     .unwrap();
     let mut ui = UiDriver::new(
         ActionGroupDemo::new(),
-        xrack_renderer_femtovg::TextSystem::system().unwrap(),
+        xrack_renderer_wgpu::TextSystem::system().unwrap(),
         Size::new(620.0, 300.0),
     );
     let before = renderer
@@ -7218,7 +7216,7 @@ fn cascaded_menu_panels_render_and_stay_inside_the_viewport() {
     .unwrap();
     let mut ui = UiDriver::new(
         MenuDemo::new(),
-        xrack_renderer_femtovg::TextSystem::system().unwrap(),
+        xrack_renderer_wgpu::TextSystem::system().unwrap(),
         Size::new(620.0, 366.0),
     );
     let before = renderer
@@ -7262,7 +7260,7 @@ fn cascaded_menu_panels_render_and_stay_inside_the_viewport() {
         before.pixel(sample.0, sample.1),
         checked.pixel(sample.0, sample.1)
     );
-    let has_icon = |frame: &xrack_renderer_femtovg::Snapshot, rect: xrack_layout::Rect| {
+    let has_icon = |frame: &xrack_renderer_wgpu::Snapshot, rect: xrack_layout::Rect| {
         let x = rect.x as u32..(rect.x + rect.width) as u32;
         let y = rect.y as u32..(rect.y + rect.height) as u32;
         y.flat_map(|y| x.clone().map(move |x| (x, y)))
@@ -8084,7 +8082,7 @@ fn record_height_changes_move_the_painted_boundary_of_a_virtual_list() {
     .unwrap();
     let mut driver = UiDriver::new(
         ui,
-        xrack_renderer_femtovg::TextSystem::system().unwrap(),
+        xrack_renderer_wgpu::TextSystem::system().unwrap(),
         Size::new(660.0, 310.0),
     );
     let before = renderer
@@ -9248,7 +9246,7 @@ fn counter_click_updates_both_bindings_and_the_frame() {
     .unwrap();
     let mut ui = UiDriver::new(
         Counter::new(),
-        xrack_renderer_femtovg::TextSystem::system().unwrap(),
+        xrack_renderer_wgpu::TextSystem::system().unwrap(),
         Size::new(320.0, 180.0),
     );
     assert_eq!(ui.node("label").text("text"), Some("计数：0"));
@@ -10284,7 +10282,7 @@ fn page_indicator_and_swipe_view_share_the_current_page() {
         .unwrap()
     };
     let markers: Vec<_> = geometry(&scene, &initial.layout).markers().collect();
-    let pixel = |frame: &xrack_renderer_femtovg::Snapshot, point: Point| {
+    let pixel = |frame: &xrack_renderer_wgpu::Snapshot, point: Point| {
         frame.pixel(point.x as u32, point.y as u32)
     };
     assert_eq!(
@@ -10653,7 +10651,7 @@ fn stack_slide_rebases_on_the_presented_frame_and_preserves_keyboard_navigation(
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn renderers_share_live_pipelines_only_within_one_device() -> Result<(), Box<dyn std::error::Error>>
 {
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, Length, Node};
 
     let instance =
@@ -10715,9 +10713,6 @@ fn renderers_share_live_pipelines_only_within_one_device() -> Result<(), Box<dyn
     assert_eq!(recolored.pixel(8, 8), Some([0x34, 0x7c, 0x51, 0xff]));
     assert_eq!(recolored.rgba[label_start..], expected.rgba[label_start..]);
     let shared_pipelines = pipelines()?;
-    if FEMTOVG_PATCH_OPTIMIZATIONS {
-        assert_eq!(shared_pipelines, first_pipelines);
-    }
     drop(first);
     let remaining_pipelines = pipelines()?;
     assert!(remaining_pipelines > 0);
@@ -10830,7 +10825,7 @@ fn repeated_vector_contours_match_an_unshared_outline() -> Result<(), Box<dyn st
 #[test]
 fn retained_vector_paths_follow_paint_and_geometry_changes()
 -> Result<(), Box<dyn std::error::Error>> {
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, Length, Node, StaticVectorPath, VectorSegment};
 
     const COMMANDS: &str = "M2 2 H22 V22 H2 Z";
@@ -10897,7 +10892,7 @@ fn retained_vector_paths_follow_paint_and_geometry_changes()
 
 #[test]
 fn vector_masks_match_translucent_paint_and_clipping() -> Result<(), Box<dyn std::error::Error>> {
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Brush, Color, GradientStop, Length, Node};
 
     let gpu = pollster::block_on(RenderDevice::request(
@@ -10935,8 +10930,8 @@ fn vector_masks_match_translucent_paint_and_clipping() -> Result<(), Box<dyn std
     scene.children.push(parent);
 
     let assert_close = |case: &str,
-                        before: &xrack_renderer_femtovg::Snapshot,
-                        after: &xrack_renderer_femtovg::Snapshot| {
+                        before: &xrack_renderer_wgpu::Snapshot,
+                        after: &xrack_renderer_wgpu::Snapshot| {
         assert_eq!(before.rgba.len(), after.rgba.len());
         let max_diff = before
             .rgba
@@ -11149,7 +11144,7 @@ fn vector_masks_match_translucent_paint_and_clipping() -> Result<(), Box<dyn std
 #[test]
 fn changing_vector_contours_only_cache_masks_when_they_settle()
 -> Result<(), Box<dyn std::error::Error>> {
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, Length, Node};
 
     let gpu = pollster::block_on(RenderDevice::request(
@@ -11416,7 +11411,7 @@ fn long_styled_text_scene(
 #[test]
 fn clipped_long_styled_text_preserves_selection_ink_through_transforms()
 -> Result<(), Box<dyn std::error::Error>> {
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Length, Orientation, TextCommand};
 
     let size = Size::new(480.0, 320.0);
@@ -11510,7 +11505,7 @@ fn clipped_long_styled_text_preserves_selection_ink_through_transforms()
 fn batched_rectangles_preserve_clipping_and_paint_order() -> Result<(), Box<dyn std::error::Error>>
 {
     use rectangle_animation_ui::RectangleAnimation;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Component, Length};
 
     let gpu = pollster::block_on(RenderDevice::request(
@@ -11553,7 +11548,7 @@ fn batched_rectangles_preserve_clipping_and_paint_order() -> Result<(), Box<dyn 
         };
         let before = batch_draws(&optimized);
         let actual = optimized.snapshot(&window, 192, 144, 2.0, &input)?;
-        if !rounded || FEMTOVG_PATCH_OPTIMIZATIONS {
+        if !rounded {
             assert_eq!(
                 batch_draws(&optimized) - before,
                 2,
@@ -11562,7 +11557,7 @@ fn batched_rectangles_preserve_clipping_and_paint_order() -> Result<(), Box<dyn 
         }
         assert_eq!(actual.layout, expected.layout);
         let interpreted = optimized.snapshot(&interpreter.render(), 192, 144, 2.0, &input)?;
-        if !rounded || FEMTOVG_PATCH_OPTIMIZATIONS {
+        if !rounded {
             assert_eq!(batch_draws(&optimized) - before, 4);
         }
         assert_same_pixels(&actual, &interpreted);
@@ -11591,7 +11586,7 @@ fn batched_rectangles_preserve_clipping_and_paint_order() -> Result<(), Box<dyn 
 #[test]
 fn fractional_window_rectangles_batch_inside_unpainted_groups()
 -> Result<(), Box<dyn std::error::Error>> {
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, Length, Node, update_profile};
 
     let device = pollster::block_on(RenderDevice::request(
@@ -11667,7 +11662,7 @@ fn fractional_window_rectangles_batch_inside_unpainted_groups()
 #[test]
 fn window_rectangle_instances_grow_and_keep_the_unchanged_prefix()
 -> Result<(), Box<dyn std::error::Error>> {
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, Length, Node, update_profile};
 
     let gpu = pollster::block_on(RenderDevice::request(
@@ -11739,7 +11734,7 @@ fn window_rectangle_instances_grow_and_keep_the_unchanged_prefix()
 #[test]
 fn rounded_atlas_reuses_fractional_tiles_across_frames() -> Result<(), Box<dyn std::error::Error>> {
     use rectangle_animation_ui::RectangleAnimation;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Component, Length};
 
     let gpu = pollster::block_on(RenderDevice::request(
@@ -11769,7 +11764,7 @@ fn rounded_atlas_reuses_fractional_tiles_across_frames() -> Result<(), Box<dyn s
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn uncached_fractional_rounded_rectangles_share_an_opacity_atlas()
 -> Result<(), Box<dyn std::error::Error>> {
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, Length, Node};
 
     let gpu = pollster::block_on(RenderDevice::request(
@@ -11825,18 +11820,9 @@ fn uncached_fractional_rounded_rectangles_share_an_opacity_atlas()
         .ok_or("missing rectangle profile")?;
         let actual = actual.ok_or("missing rounded frame")??;
         assert_eq!(actual.layout, expected.layout);
-        if FEMTOVG_PATCH_OPTIMIZATIONS {
-            assert!(profile.quad_batches > renderer.rounded_rectangle_batch_draws() as usize);
-            assert!(renderer.rounded_rectangle_batch_draws() > 0);
-            assert!(renderer.opacity_atlas_stats().groups > 32);
-            assert_eq!(renderer.opacity_atlas_stats().submissions, 1);
-        }
         let mut direct = Renderer::with_device(gpu.clone())?;
         let output = direct.snapshot(&scene, width, height, scale, &input)?;
         assert_eq!(output.layout, actual.layout);
-        if FEMTOVG_PATCH_OPTIMIZATIONS {
-            assert!(direct.opacity_atlas_stats().groups < renderer.opacity_atlas_stats().groups);
-        }
         compare_direct_opacity_pixels(&output.rgba, &actual.rgba, width, scale);
 
         for (index, (&actual, &expected)) in actual.rgba.iter().zip(&expected.rgba).enumerate() {
@@ -11874,14 +11860,6 @@ fn uncached_fractional_rounded_rectangles_share_an_opacity_atlas()
     let actual = renderer.snapshot(&scene, 724, 508, 2.0, &input)?;
     let expected = isolated.snapshot(&scene, 724, 508, 2.0, &input)?;
     assert_eq!(actual.layout, expected.layout);
-    if FEMTOVG_PATCH_OPTIMIZATIONS {
-        assert_eq!(renderer.rounded_tile_rasterizations(), 0);
-        assert_eq!(
-            renderer.opacity_atlas_stats().groups,
-            scene.children.len() as u64
-        );
-        assert_eq!(renderer.opacity_atlas_stats().submissions, 1);
-    }
     assert!(
         actual
             .rgba
@@ -11892,10 +11870,6 @@ fn uncached_fractional_rounded_rectangles_share_an_opacity_atlas()
     );
     let output = direct.snapshot(&scene, 724, 508, 2.0, &input)?;
     assert_eq!(output.layout, actual.layout);
-    if FEMTOVG_PATCH_OPTIMIZATIONS {
-        assert_eq!(direct.opacity_atlas_stats().groups, 0);
-        assert_eq!(direct.opacity_atlas_extent(), None);
-    }
     compare_direct_opacity_pixels(&output.rgba, &actual.rgba, 724, 2.0);
 
     // Distinct colors exceed the rounded atlas capacity and exercise direct
@@ -11915,9 +11889,6 @@ fn uncached_fractional_rounded_rectangles_share_an_opacity_atlas()
         let output = direct.snapshot(&scene, width, height, scale, &input)?;
         let expected = painter.snapshot(&scene, width, height, scale, &input)?;
         assert_eq!(output.layout, expected.layout);
-        if FEMTOVG_PATCH_OPTIMIZATIONS && scale == 2.0 {
-            assert_eq!(direct.rounded_tile_rasterizations(), 0);
-        }
         compare_direct_opacity_pixels(&output.rgba, &expected.rgba, width, scale);
     }
     Ok(())
@@ -11941,7 +11912,7 @@ fn compare_direct_opacity_pixels(actual: &[u8], expected: &[u8], width: u32, sca
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn instanced_rounded_fills_keep_overlapping_colors_in_paint_order()
 -> Result<(), Box<dyn std::error::Error>> {
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, Length, Node};
 
     let gpu = pollster::block_on(RenderDevice::request(
@@ -11996,11 +11967,6 @@ fn instanced_rounded_fills_keep_overlapping_colors_in_paint_order()
             let output = output.ok_or("missing instance frame")??;
             let expected = painter.snapshot(&scene, width, height, scale, &input)?;
             assert_eq!(output.layout, expected.layout);
-            if FEMTOVG_PATCH_OPTIMIZATIONS {
-                let byte_limit = if with_opacity { 24 } else { 16 } * 1024;
-                assert!((1..byte_limit).contains(&profile.geometry_upload_bytes));
-                assert_eq!(renderer.rounded_tile_rasterizations(), 0);
-            }
             compare_direct_opacity_pixels(&output.rgba, &expected.rgba, width, scale);
         }
     }
@@ -12011,7 +11977,7 @@ fn instanced_rounded_fills_keep_overlapping_colors_in_paint_order()
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn mixed_instanced_rounded_fills_preserve_overlapping_siblings()
 -> Result<(), Box<dyn std::error::Error>> {
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, Length, Node};
 
     let gpu = pollster::block_on(RenderDevice::request(
@@ -12092,15 +12058,6 @@ fn mixed_instanced_rounded_fills_preserve_overlapping_siblings()
             let reference = painter.snapshot(&scene, width, height, 2.0, &input)?;
             assert_eq!(output.layout, reference.layout);
             assert_eq!(output.rgba.len(), reference.rgba.len());
-            if FEMTOVG_PATCH_OPTIMIZATIONS
-                && !fading
-                && renderer.device.adapter_info().backend == wgpu::Backend::Metal
-            {
-                assert!(
-                    profile.geometry_upload_bytes >= 600 * 32,
-                    "spacing={spacing}"
-                );
-            }
             for (index, (&actual, &expected)) in output.rgba.iter().zip(&reference.rgba).enumerate()
             {
                 assert!(
@@ -12285,10 +12242,7 @@ fn opaque_window_background_clear_matches_the_regular_painter() {
         let reference = renderer
             .snapshot_prepared(&scene, layout, 160, 96, 2.0, &input)
             .unwrap();
-        let backdrop = xrack_renderer_femtovg::Theme::default()
-            .window
-            .0
-            .to_be_bytes();
+        let backdrop = xrack_renderer_wgpu::Theme::default().window.0.to_be_bytes();
         assert_eq!(reference.pixel(159, 50), Some(backdrop));
         for (actual, expected) in solid
             .rgba
@@ -12380,7 +12334,7 @@ fn fractional_label_bands_keep_their_scissor_coverage() {
     let mut renderer = pollster::block_on(Renderer::with_text(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
         None,
-        xrack_renderer_femtovg::TextSystem::bundled_only(),
+        xrack_renderer_wgpu::TextSystem::bundled_only(),
     ))
     .unwrap();
     let input = Interaction::default();
@@ -12441,7 +12395,7 @@ fn label_bands_with_hard_pixel_coverage_share_a_draw() {
     let mut renderer = pollster::block_on(Renderer::with_text(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
         None,
-        xrack_renderer_femtovg::TextSystem::bundled_only(),
+        xrack_renderer_wgpu::TextSystem::bundled_only(),
     ))
     .unwrap();
     let input = Interaction::default();
@@ -12494,7 +12448,7 @@ fn mixed_label_styles_batch_in_paint_order() {
     let mut renderer = pollster::block_on(Renderer::with_text(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
         None,
-        xrack_renderer_femtovg::TextSystem::bundled_only(),
+        xrack_renderer_wgpu::TextSystem::bundled_only(),
     ))
     .unwrap();
     let input = Interaction::default();
@@ -12560,7 +12514,7 @@ fn outline_labels_batch_around_clipped_labels_with_matching_pixels() {
     let mut renderer = pollster::block_on(Renderer::with_text(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
         None,
-        xrack_renderer_femtovg::TextSystem::bundled_only(),
+        xrack_renderer_wgpu::TextSystem::bundled_only(),
     ))
     .unwrap();
     let mut scene = Node::new("Window", None);
@@ -12630,7 +12584,7 @@ fn outline_labels_batch_around_clipped_labels_with_matching_pixels() {
 
 #[test]
 fn long_wrapped_label_measurements_follow_font_changes() {
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Length, Node, TextWrap};
 
     let gpu = pollster::block_on(RenderDevice::request(
@@ -12680,7 +12634,7 @@ fn long_wrapped_label_measurements_follow_font_changes() {
 #[test]
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn multiline_label_keeps_visible_glyphs_when_culling_outside_the_target() {
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, Length, Node, TextVerticalAlignment, TextWrap};
 
     let gpu = pollster::block_on(RenderDevice::request(
@@ -12744,7 +12698,7 @@ fn multiline_label_keeps_visible_glyphs_when_culling_outside_the_target() {
 #[test]
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn positioned_unicode_labels_preserve_bidi_and_fallback_font_order() {
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, Length, Node, TextHorizontalAlignment, TextWrap};
 
     let device = pollster::block_on(RenderDevice::request(
@@ -12837,7 +12791,7 @@ fn positioned_unicode_labels_preserve_bidi_and_fallback_font_order() {
 
 #[test]
 fn shared_label_reuses_layout_until_its_window_font_changes() {
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, Length, Node};
 
     let gpu = pollster::block_on(RenderDevice::request(
@@ -12902,7 +12856,7 @@ fn shared_label_reuses_layout_until_its_window_font_changes() {
 
 #[test]
 fn retained_label_layout_matches_fresh_rendering_after_text_style_and_size_changes() {
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, LayoutDirection, Length, Node, TextOverflow, TextWrap};
 
     let gpu = pollster::block_on(RenderDevice::request(
@@ -13011,13 +12965,103 @@ const ALPHA_TEST_BLUE_PNG: &[u8] = &[
 ];
 
 #[test]
+fn window_batches_opaque_rectangles_and_pngs_in_paint_order() {
+    use xrack_runtime::{Color, Image, ImageFormat, Length, LoadedImage, Node};
+
+    let gpu = pollster::block_on(xrack_renderer_wgpu::RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))
+    .unwrap();
+    let mut native = Renderer::with_device(gpu.clone()).unwrap();
+    let mut canvas = Renderer::with_device(gpu).unwrap();
+    canvas.set_cached_layer_compositing_enabled(false);
+    let input = Interaction::default();
+    let mut scene = Node::new("Window", None);
+    scene
+        .properties
+        .insert("background", Color(0x241e_34ff).into());
+    let mut grid = Node::new("Rectangle", None);
+    grid.properties.insert("width", Length(76.0).into());
+    grid.properties.insert("height", Length(96.0).into());
+    grid.properties.insert("clip", true.into());
+    let sources = [ALPHA_TEST_RED_PNG, ALPHA_TEST_BLUE_PNG]
+        .map(|bytes| Image::Loaded(LoadedImage::new(ImageFormat::Png, bytes.into(), [3, 5])));
+    for index in 0..80 {
+        let mut cell = Node::new("Rectangle", None);
+        for (property, value) in [
+            ("x", (index % 8 * 9) as f64 - 3.0),
+            ("y", (index / 8 * 9) as f64),
+            ("width", 13.0),
+            ("height", 15.0),
+        ] {
+            cell.properties.insert(property, Length(value).into());
+        }
+        cell.properties.insert("z", ((index % 3) as i64).into());
+        let mut solid = Node::new("Rectangle", None);
+        let mut image = Node::new("Image", None);
+        for node in [&mut solid, &mut image] {
+            node.properties.insert("width", Length(9.0).into());
+            node.properties.insert("height", Length(15.0).into());
+        }
+        solid
+            .properties
+            .insert("background", Color(0x7092_b4ff).into());
+        image.properties.insert("x", Length(4.0).into());
+        image
+            .properties
+            .insert("source", sources[index % 2].clone().into());
+        cell.children.extend([solid, image]);
+        grid.children.push(cell);
+    }
+    scene.children.push(grid);
+
+    for (scale, y, image_y) in [(1.0, 0.0, 0.0), (2.0, -4.0, 0.0), (2.0, 0.0, 0.25)] {
+        scene.children[0].properties.insert("y", Length(y).into());
+        scene.children[0].children[0].children[1]
+            .properties
+            .insert("y", Length(image_y).into());
+        let [width, height] = [90, 108].map(|extent| (extent as f32 * scale) as u32);
+        let before = native.display_batch_stats();
+        let mut actual = None;
+        let work = xrack_runtime::update_profile::measure(|| {
+            actual = Some(
+                native
+                    .snapshot(&scene, width, height, scale, &input)
+                    .unwrap(),
+            );
+        })
+        .unwrap();
+        let after = native.display_batch_stats();
+        if image_y == 0.0 {
+            assert_eq!(after.image_batches - before.image_batches, 1);
+            assert_eq!(after.images - before.images, 80);
+            assert_eq!(work.vertex_bytes, 160 * 9 * size_of::<f32>());
+        } else {
+            assert_ne!(work.vertex_bytes, 160 * 9 * size_of::<f32>());
+        }
+        let expected = canvas
+            .snapshot(&scene, width, height, scale, &input)
+            .unwrap();
+        let actual = actual.unwrap();
+        assert_eq!(actual.layout, expected.layout);
+        for (offset, (&actual, &expected)) in actual.rgba.iter().zip(&expected.rgba).enumerate() {
+            assert!(
+                actual.abs_diff(expected) <= 1,
+                "scale={scale}, channel {offset}: {actual} vs {expected}"
+            );
+        }
+    }
+}
+
+#[test]
 fn distinct_pngs_share_an_image_batch_without_changing_pixels() {
     use xrack_runtime::{
         Color, Image, ImageFit, ImageFormat, ImageHorizontalAlignment, ImageRendering,
         ImageVerticalAlignment, Length, LoadedImage, Node, Orientation,
     };
 
-    let gpu = pollster::block_on(xrack_renderer_femtovg::RenderDevice::request(
+    let gpu = pollster::block_on(xrack_renderer_wgpu::RenderDevice::request(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
         None,
     ))
@@ -13846,7 +13890,7 @@ fn distinct_pngs_share_an_image_batch_without_changing_pixels() {
 fn faded_pngs_share_mixed_display_lists_in_paint_order() {
     use xrack_runtime::{Color, Image, ImageFormat, Length, LoadedImage, Node};
 
-    let gpu = pollster::block_on(xrack_renderer_femtovg::RenderDevice::request(
+    let gpu = pollster::block_on(xrack_renderer_wgpu::RenderDevice::request(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
         None,
     ))
@@ -13980,7 +14024,7 @@ fn check_image_atlas_recycling([x_offset, y_offset]: [f64; 2]) {
     ];
     const SIDE: usize = 15;
     const TILES: usize = SIDE * SIDE;
-    let gpu = pollster::block_on(xrack_renderer_femtovg::RenderDevice::request(
+    let gpu = pollster::block_on(xrack_renderer_wgpu::RenderDevice::request(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
         None,
     ))
@@ -14040,7 +14084,7 @@ fn check_image_atlas_recycling([x_offset, y_offset]: [f64; 2]) {
 fn opacity_groups_share_a_capture_atlas_in_paint_order() {
     use xrack_runtime::{Color, Image, ImageFormat, LayoutDirection, Length, LoadedImage, Node};
 
-    let gpu = pollster::block_on(xrack_renderer_femtovg::RenderDevice::request(
+    let gpu = pollster::block_on(xrack_renderer_wgpu::RenderDevice::request(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
         None,
     ))
@@ -14221,38 +14265,6 @@ fn opacity_groups_share_a_capture_atlas_in_paint_order() {
             .snapshot(&scene, width, height, scale, &input)
             .unwrap();
         let after = renderer.display_batch_stats();
-        if FEMTOVG_PATCH_OPTIMIZATIONS {
-            if all_clipped {
-                // No unclipped image batch can upload this batch's PNGs for it.
-                if scale == 1.0 {
-                    assert_eq!(after.images - before.images, 80);
-                    assert!(after.clipped_text_runs > before.clipped_text_runs);
-                } else {
-                    // Each image is 75 device pixels tall, so any batching here
-                    // requires the direct path. The pixel check covers fallbacks too.
-                    assert!(after.images > before.images);
-                }
-            } else if clip_shape && scale == 2.0 {
-                // The 27 unclipped cards contribute at most two labels each.
-                assert!(after.text_runs - before.text_runs > 54);
-                assert!(after.images - before.images > 27);
-            } else if !clip_shape {
-                assert_eq!(
-                    after.images - before.images,
-                    80,
-                    "scale={scale}, shift={shift}, rounded={rounded}"
-                );
-                assert!(
-                    after.image_batches - before.image_batches < if nested { 8 } else { 4 },
-                    "scale={scale}, shift={shift}, rounded={rounded}"
-                );
-            }
-            if nested {
-                let atlas_after = renderer.opacity_atlas_stats();
-                assert_eq!(atlas_after.groups - atlas_before.groups, 80);
-                assert_eq!(atlas_after.submissions - atlas_before.submissions, 1);
-            }
-        }
         let expected = direct
             .snapshot(&scene, width, height, scale, &input)
             .unwrap();
@@ -14339,7 +14351,9 @@ fn benchmark_moving_image_grid() -> Result<(), Box<dyn std::error::Error>> {
     let continuous = subpixel.as_deref().is_some_and(|mode| mode == "continuous");
     let subpixel = subpixel.is_some();
     let labels_only = labeled && std::env::var_os("XRACK_IMAGE_BENCH_LABELS_ONLY").is_some();
-    let mixed = labeled || std::env::var_os("XRACK_IMAGE_BENCH_MIXED").is_some();
+    let opaque_backgrounds = std::env::var_os("XRACK_IMAGE_BENCH_MIXED_OPAQUE").is_some();
+    let mixed =
+        labeled || opaque_backgrounds || std::env::var_os("XRACK_IMAGE_BENCH_MIXED").is_some();
     let grouped = mixed || std::env::var_os("XRACK_IMAGE_BENCH_GROUPED").is_some();
     let fade_images =
         grouped && !labels_only && std::env::var_os("XRACK_IMAGE_BENCH_FADE_IMAGES").is_some();
@@ -14370,6 +14384,14 @@ fn benchmark_moving_image_grid() -> Result<(), Box<dyn std::error::Error>> {
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
         None,
     ))?;
+    if std::env::var_os("XRACK_IMAGE_BENCH_FORCE_CANVAS").is_some() {
+        renderer.set_cached_layer_compositing_enabled(false);
+    }
+    let adapter = renderer.adapter.get_info();
+    println!(
+        "moving images adapter: {} ({:?})",
+        adapter.name, adapter.backend
+    );
     let mut input = Interaction::default();
     let target = renderer.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("Moving image grid benchmark"),
@@ -14438,9 +14460,14 @@ fn benchmark_moving_image_grid() -> Result<(), Box<dyn std::error::Error>> {
                 background
                     .properties
                     .insert("height", Length(16.0 / factor).into());
+                let tint = if opaque_backgrounds {
+                    0x2038_62ff
+                } else {
+                    0x2038_6266
+                };
                 background
                     .properties
-                    .insert("background", Color(0x2038_6266).into());
+                    .insert("background", Color(tint).into());
                 cell.children.push(background);
             }
             if !labels_only {
@@ -14704,7 +14731,7 @@ fn benchmark_moving_image_grid() -> Result<(), Box<dyn std::error::Error>> {
 fn moving_opacity_layers_match_fresh_rasters_and_refresh_after_changes()
 -> Result<(), Box<dyn std::error::Error>> {
     use rectangle_animation_ui::LayerMotion;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Component, Length};
 
     let gpu = pollster::block_on(RenderDevice::request(
@@ -14788,7 +14815,7 @@ fn moving_opacity_layers_match_fresh_rasters_and_refresh_after_changes()
 fn groups_with_changing_pixel_phases_share_a_capture_and_retain_after_settling()
 -> Result<(), Box<dyn std::error::Error>> {
     use rectangle_animation_ui::LayerMotion;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Component, Length, Node};
 
     let gpu = pollster::block_on(RenderDevice::request(
@@ -14859,7 +14886,7 @@ fn groups_with_changing_pixel_phases_share_a_capture_and_retain_after_settling()
 fn hinted_layer_reuses_fractional_translation_and_refreshes_content()
 -> Result<(), Box<dyn std::error::Error>> {
     use rectangle_animation_ui::LayerMotion;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Component, Length};
 
     let gpu = pollster::block_on(RenderDevice::request(
@@ -14924,7 +14951,7 @@ fn hinted_layer_reuses_fractional_translation_and_refreshes_content()
 fn hinted_layers_share_textures_without_sharing_placement_or_lifetime()
 -> Result<(), Box<dyn std::error::Error>> {
     use rectangle_animation_ui::LayerMotion;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, Length, Node};
 
     let gpu = pollster::block_on(RenderDevice::request(
@@ -14988,7 +15015,7 @@ fn hinted_layers_share_textures_without_sharing_placement_or_lifetime()
 #[test]
 fn opaque_rectangle_composition_matches_the_palette_without_uploading_it()
 -> Result<(), Box<dyn std::error::Error>> {
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, Length, Node, update_profile};
 
     let device = pollster::block_on(RenderDevice::request(
@@ -15050,7 +15077,7 @@ fn opaque_rectangle_composition_matches_the_palette_without_uploading_it()
 #[test]
 fn compositor_culls_clear_color_and_fully_occluded_layers() -> Result<(), Box<dyn std::error::Error>>
 {
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, Length, Node, update_profile};
 
     let gpu = pollster::block_on(RenderDevice::request(
@@ -15156,7 +15183,7 @@ fn compositor_culls_clear_color_and_fully_occluded_layers() -> Result<(), Box<dy
 #[test]
 fn compositor_batches_pixel_aligned_opacity_groups_without_cache_hints()
 -> Result<(), Box<dyn std::error::Error>> {
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, Length, Node, update_profile};
 
     let gpu = pollster::block_on(RenderDevice::request(
@@ -15244,7 +15271,7 @@ fn compositor_batches_pixel_aligned_opacity_groups_without_cache_hints()
 fn cached_layer_compositor_preserves_order_across_mixed_display_lists()
 -> Result<(), Box<dyn std::error::Error>> {
     use xrack_layout::Rect;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{
         Color, Image, ImageFit, ImageFormat, Length, LoadedImage, Node, update_profile,
     };
@@ -15474,7 +15501,7 @@ fn cached_layer_compositor_preserves_order_across_mixed_display_lists()
 #[test]
 fn changing_solid_and_capsule_layers_batch_in_paint_order() -> Result<(), Box<dyn std::error::Error>>
 {
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, Length, Node, update_profile};
 
     let gpu = pollster::block_on(RenderDevice::request(
@@ -15775,7 +15802,7 @@ fn changing_solid_and_capsule_layers_batch_in_paint_order() -> Result<(), Box<dy
 #[test]
 fn translated_rounded_viewport_reuses_mask_and_subtree_rasters()
 -> Result<(), Box<dyn std::error::Error>> {
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, Length, Node, update_profile};
 
     let gpu = pollster::block_on(RenderDevice::request(
@@ -15851,14 +15878,6 @@ fn translated_rounded_viewport_reuses_mask_and_subtree_rasters()
         let actual = actual.ok_or("missing viewport frame")??;
         let expected = direct.snapshot(&scene, 240, 180, 2.0, &input)?;
         assert_eq!(actual.layout, expected.layout);
-        if FEMTOVG_PATCH_OPTIMIZATIONS {
-            assert!(sample.quad_batches > 0);
-            assert_eq!(
-                sample.gpu_submissions, 1,
-                "position={x},{y} inner={inner_x}"
-            );
-            assert_eq!(retained.opacity_layer_stats().rasterized, before.rasterized);
-        }
         for (index, (actual, expected)) in actual.rgba.iter().zip(&expected.rgba).enumerate() {
             assert!(
                 actual.abs_diff(*expected) <= 1,
@@ -15900,10 +15919,6 @@ fn translated_rounded_viewport_reuses_mask_and_subtree_rasters()
     .ok_or("missing shared-mask profile")?;
     let actual = actual.ok_or("missing shared-mask frame")??;
     let expected = direct.snapshot(&scene, 480, 180, 2.0, &input)?;
-    if FEMTOVG_PATCH_OPTIMIZATIONS {
-        assert_eq!(sample.gpu_submissions, 1);
-        assert_eq!(sample.quad_batches, 1);
-    }
     for (index, (actual, expected)) in actual.rgba.iter().zip(&expected.rgba).enumerate() {
         assert!(
             actual.abs_diff(*expected) <= 1,
@@ -15955,12 +15970,6 @@ fn translated_rounded_viewport_reuses_mask_and_subtree_rasters()
                 "painted viewport frame={frame} byte={index}: {actual} vs {expected}"
             );
         }
-        if FEMTOVG_PATCH_OPTIMIZATIONS && matches!(frame, 4..=8 | 11 | 12 | 16) {
-            assert!(sample.quad_batches >= 2, "frame={frame}");
-            assert_eq!(sample.gpu_submissions, 1, "frame={frame}");
-            assert_eq!(painted.opacity_layer_stats().rasterized, before.rasterized);
-            assert_eq!(painted.rounded_tile_rasterizations(), 0, "frame={frame}");
-        }
     }
 
     // Keep all edges on whole device pixels at both additional scales.
@@ -16009,29 +16018,6 @@ fn translated_rounded_viewport_reuses_mask_and_subtree_rasters()
             .ok_or("missing scaled viewport profile")?;
             let actual = actual.ok_or("missing scaled viewport frame")??;
             let expected = direct.snapshot(&scene, width, height, scale, &input)?;
-            if FEMTOVG_PATCH_OPTIMIZATIONS {
-                assert!(sample.quad_batches >= 2, "scale={scale}");
-                assert_eq!(sample.gpu_submissions, 1, "scale={scale}");
-                if changed
-                    && painted
-                        .device
-                        .features()
-                        .contains(wgpu::Features::MAPPABLE_PRIMARY_BUFFERS)
-                {
-                    assert!(sample.vertex_bytes >= 48 && sample.vertex_bytes.is_multiple_of(48));
-                } else {
-                    assert_eq!(
-                        sample.vertex_bytes,
-                        if changed { 48 } else { 0 },
-                        "scale={scale}"
-                    );
-                }
-                assert_eq!(
-                    painted.rectangle_batch_draws(),
-                    rectangle_draws,
-                    "scale={scale}"
-                );
-            }
             assert_eq!(actual.layout, expected.layout);
             for (index, (actual, expected)) in actual.rgba.iter().zip(&expected.rgba).enumerate() {
                 assert!(
@@ -16047,7 +16033,7 @@ fn translated_rounded_viewport_reuses_mask_and_subtree_rasters()
 
 #[test]
 fn cached_layers_flatten_nested_panels_in_paint_order() -> Result<(), Box<dyn std::error::Error>> {
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, Length, Node, update_profile};
 
     let gpu = pollster::block_on(RenderDevice::request(
@@ -16210,7 +16196,7 @@ fn cached_layers_flatten_nested_panels_in_paint_order() -> Result<(), Box<dyn st
 #[test]
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn moving_opacity_tiles_require_equal_paint_and_pixel_phase() {
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, Length, Node};
 
     let gpu = pollster::block_on(RenderDevice::request(
@@ -16284,7 +16270,7 @@ fn moving_opacity_tiles_require_equal_paint_and_pixel_phase() {
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn transient_shadow_tiles_share_identical_captures_without_sharing_different_content()
 -> Result<(), Box<dyn std::error::Error>> {
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, Length, Node};
 
     let gpu = pollster::block_on(RenderDevice::request(
@@ -16368,7 +16354,7 @@ fn transient_shadow_tiles_share_identical_captures_without_sharing_different_con
 fn shadowed_groups_reuse_filtered_pixels_and_track_visible_changes()
 -> Result<(), Box<dyn std::error::Error>> {
     use rectangle_animation_ui::LayerMotion;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, Component, Length};
 
     let gpu = pollster::block_on(RenderDevice::request(
@@ -16526,8 +16512,8 @@ fn fractional_rectangles_share_the_transient_opacity_atlas() {
             .unwrap();
         assert_eq!(renderer.rectangle_batch_draws() - before, 1);
         assert_eq!(renderer.opacity_atlas_stats().groups, groups);
-        let check = |actual: &xrack_renderer_femtovg::Snapshot,
-                     expected: &xrack_renderer_femtovg::Snapshot| {
+        let check = |actual: &xrack_renderer_wgpu::Snapshot,
+                     expected: &xrack_renderer_wgpu::Snapshot| {
             assert_eq!(actual.layout, expected.layout);
             for (index, (actual, expected)) in actual.rgba.iter().zip(&expected.rgba).enumerate() {
                 assert!(
@@ -16639,7 +16625,7 @@ fn fractional_square_backgrounds_batch_without_reusing_pixel_phases() {
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn initial_shadow_masks_match_individual_captures() -> Result<(), Box<dyn std::error::Error>> {
     use rectangle_animation_ui::InitialShadowBatch;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, Component};
 
     let gpu = pollster::block_on(RenderDevice::request(
@@ -16689,7 +16675,7 @@ fn initial_shadow_masks_match_individual_captures() -> Result<(), Box<dyn std::e
 fn shadow_masks_preserve_fractional_coverage_across_device_scales()
 -> Result<(), Box<dyn std::error::Error>> {
     use rectangle_animation_ui::LayerMotion;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, Component, Length};
 
     let gpu = pollster::block_on(RenderDevice::request(
@@ -16759,7 +16745,7 @@ fn shadow_masks_preserve_fractional_coverage_across_device_scales()
 fn transient_opacity_atlas_preserves_order_across_an_interleaved_capture()
 -> Result<(), Box<dyn std::error::Error>> {
     use rectangle_animation_ui::TransientOpacityAtlasDemo;
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Component, Length, Node, update_profile};
 
     let gpu = pollster::block_on(RenderDevice::request(
@@ -16831,7 +16817,7 @@ fn transient_opacity_atlas_preserves_order_across_an_interleaved_capture()
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn moving_groups_share_an_opacity_atlas_under_a_rounded_viewport()
 -> Result<(), Box<dyn std::error::Error>> {
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, Length, Node, Orientation};
 
     let gpu = pollster::block_on(RenderDevice::request(
@@ -16969,9 +16955,6 @@ fn moving_groups_share_an_opacity_atlas_under_a_rounded_viewport()
         layout = actual.layout;
     }
     assert!(batched);
-    if FEMTOVG_PATCH_OPTIMIZATIONS {
-        assert!(used_mesh);
-    }
 
     // The text input keeps the window on the normal painter. Its cards still
     // use the retained atlas while the ancestor's shape is applied live.
@@ -16986,11 +16969,6 @@ fn moving_groups_share_an_opacity_atlas_under_a_rounded_viewport()
         let captures = optimized.opacity_layer_stats().rasterized;
         let actual = optimized.snapshot(&scene, 344, 224, 2.0, &input)?;
         let expected = reference.snapshot(&scene, 344, 224, 2.0, &input)?;
-        if FEMTOVG_PATCH_OPTIMIZATIONS && frame == 2 * offsets.len() + 1 {
-            // Reenter the same half-device-pixel crop after the first row
-            // was fully visible. Its earlier isolated capture is reusable.
-            assert_eq!(optimized.opacity_layer_stats().rasterized, captures);
-        }
         assert_eq!(actual.layout, expected.layout);
         for (byte, (&a, &b)) in actual.rgba.iter().zip(&expected.rgba).enumerate() {
             assert!(
@@ -16999,9 +16977,6 @@ fn moving_groups_share_an_opacity_atlas_under_a_rounded_viewport()
             );
         }
         layout = actual.layout;
-    }
-    if FEMTOVG_PATCH_OPTIMIZATIONS {
-        assert!(optimized.opacity_atlas_stats().retained_hits > retained);
     }
 
     // Changing every card's paint invalidates the retained captures. The
@@ -17047,12 +17022,6 @@ fn moving_groups_share_an_opacity_atlas_under_a_rounded_viewport()
             }
             layout = actual.layout;
         }
-        if FEMTOVG_PATCH_OPTIMIZATIONS {
-            assert!(
-                live_batches >= 5,
-                "hinted={hinted}: live paint batched on {live_batches} frames"
-            );
-        }
     }
     Ok(())
 }
@@ -17060,7 +17029,7 @@ fn moving_groups_share_an_opacity_atlas_under_a_rounded_viewport()
 #[test]
 fn window_compositor_combines_retained_and_clipped_opacity_groups()
 -> Result<(), Box<dyn std::error::Error>> {
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, Length, Node, Orientation, update_profile};
 
     let gpu = pollster::block_on(RenderDevice::request(
@@ -17951,7 +17920,7 @@ fn benchmark_long_styled_text_paint() -> Result<(), Box<dyn std::error::Error>> 
 #[test]
 fn styled_text_incremental_layout_matches_fresh_renders_after_edits()
 -> Result<(), Box<dyn std::error::Error>> {
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{MarkdownStream, Orientation, StyledText};
 
     let size = Size::new(640.0, 480.0);
@@ -18116,7 +18085,7 @@ fn styled_text_reuses_a_layout_across_certified_widths() -> Result<(), Box<dyn s
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn large_styled_text_keeps_culling_and_selection_after_reflow_and_append()
 -> Result<(), Box<dyn std::error::Error>> {
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Length, Orientation, StyledText, TextCommand, ViewportHandle};
 
     let size = Size::new(480.0, 320.0);
@@ -18582,7 +18551,7 @@ fn benchmark_stack_compositing() {
 fn benchmark_scroll_row_layout() {
     use std::time::Instant;
     use xrack_layout::{RowLayoutCache, prepare_scene_with_input, prepare_scene_with_row_cache};
-    use xrack_renderer_femtovg::TextSystem;
+    use xrack_renderer_wgpu::TextSystem;
     use xrack_runtime::{
         Component, Length, ListMetrics, ListRowRenderer, Node, Orientation, VecModel,
     };
@@ -18950,7 +18919,7 @@ fn profile_frames(
     use std::rc::Rc;
     use std::time::{Duration, Instant};
     use xrack_layout::StackTransitions;
-    use xrack_renderer_femtovg::WindowDamage;
+    use xrack_renderer_wgpu::WindowDamage;
 
     let mut renderer = pollster::block_on(Renderer::new(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
@@ -19507,7 +19476,7 @@ fn range_controls_share_pointer_keyboard_and_rendering() {
 #[test]
 fn preview_drag_commits_deferred_numeric_values_only_on_release() {
     use controls_ui::SnapSlidersDemo;
-    use xrack_renderer_femtovg::preview::PreviewScene;
+    use xrack_renderer_wgpu::preview::PreviewScene;
     use xrack_runtime::{Component, Orientation};
 
     let ui = SnapSlidersDemo::new();
@@ -19605,7 +19574,7 @@ fn range_slider_keeps_order_and_lets_overlapping_handles_separate() {
         before.layout.at_path(&path).unwrap().bounds,
         Orientation::Horizontal,
     );
-    let sample = |frame: &xrack_renderer_femtovg::Snapshot, fraction| {
+    let sample = |frame: &xrack_renderer_wgpu::Snapshot, fraction| {
         let p = geometry.position(fraction);
         frame.pixel(p.x as u32, p.y as u32)
     };
@@ -20495,7 +20464,7 @@ fn media_renders_embedded_images_and_vector_paths() {
 fn styled_text_shapes_bidi_spans_and_elides_without_losing_the_source_text() {
     use layout_ui::StyledTextDemo;
     use xrack_layout::Rect;
-    use xrack_renderer_femtovg::Snapshot;
+    use xrack_renderer_wgpu::Snapshot;
     use xrack_runtime::{Color, StyledRun, StyledText, TextStyle};
 
     let mut renderer = pollster::block_on(Renderer::new(
@@ -20567,7 +20536,7 @@ fn styled_text_shapes_bidi_spans_and_elides_without_losing_the_source_text() {
 fn text_selection_colors_keep_shaping_and_match_between_backends() {
     use form_ui::SelectionColorsDemo;
     use xrack_layout::Rect;
-    use xrack_renderer_femtovg::Snapshot;
+    use xrack_renderer_wgpu::Snapshot;
     use xrack_runtime::{Color, Node, TextCommand};
 
     const HIGHLIGHT: [u8; 4] = [0x70, 0x46, 0xbf, 0xff];
@@ -20658,7 +20627,7 @@ fn text_selection_colors_keep_shaping_and_match_between_backends() {
 #[test]
 fn selectable_styled_text_keeps_link_activation_and_copies_plain_text_in_both_backends() {
     use layout_ui::StyledTextDemo;
-    use xrack_renderer_femtovg::preview::{PointerContact, PreviewScene};
+    use xrack_renderer_wgpu::preview::{PointerContact, PreviewScene};
     use xrack_runtime::{KeyEvent, KeyModifiers, PointerButton, PointerEvent, StyledText};
 
     fn exercise(
@@ -20905,7 +20874,7 @@ fn retained_styled_text_paints_selection_and_replays_a_prepared_frame()
 #[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
 fn retained_styled_text_reuses_prefix_and_replays_an_edited_tail()
 -> Result<(), Box<dyn std::error::Error>> {
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Length, MarkdownStream, Orientation, ViewportHandle};
 
     let viewport = Size::new(640.0, 480.0);
@@ -22088,7 +22057,7 @@ fn table_cell_positioning_draws_the_last_virtual_row_beside_a_frozen_column() {
 #[test]
 fn preview_routes_swipe_and_two_finger_transforms_without_an_extra_click() {
     use layout_ui::{ScaleRotateDemo, SwipeGestureDemo};
-    use xrack_renderer_femtovg::preview::{PointerContact, PreviewScene};
+    use xrack_renderer_wgpu::preview::{PointerContact, PreviewScene};
     use xrack_runtime::{Length, PointerEvent};
 
     let mut renderer = pollster::block_on(Renderer::new(
@@ -22156,7 +22125,7 @@ fn preview_routes_swipe_and_two_finger_transforms_without_an_extra_click() {
 
 #[test]
 fn preview_uses_shared_internal_and_file_drop_routing() {
-    use xrack_renderer_femtovg::preview::{PointerContact, PreviewScene};
+    use xrack_renderer_wgpu::preview::{PointerContact, PreviewScene};
     use xrack_runtime::{DragAction, KeyModifiers, PointerEvent};
 
     let mut renderer = pollster::block_on(Renderer::new(
@@ -22207,7 +22176,7 @@ fn preview_uses_shared_internal_and_file_drop_routing() {
 
 #[test]
 fn preview_table_range_drag_supports_copy_and_followup_keyboard_selection() {
-    use xrack_renderer_femtovg::preview::{PointerContact, PreviewScene};
+    use xrack_renderer_wgpu::preview::{PointerContact, PreviewScene};
     use xrack_runtime::{Component, KeyEvent, KeyModifiers, PointerEvent, SelectionTarget};
 
     let mut ui = TableDemo::new();
@@ -22282,7 +22251,7 @@ fn preview_table_range_drag_supports_copy_and_followup_keyboard_selection() {
 #[test]
 fn preview_scrollbar_keeps_capture_until_release_and_uses_keyboard_focus() {
     use list_ui::StandaloneScrollDemo;
-    use xrack_renderer_femtovg::preview::{PointerContact, PreviewScene};
+    use xrack_renderer_wgpu::preview::{PointerContact, PreviewScene};
     use xrack_runtime::{KeyEvent, PointerEvent};
 
     let mut ui = StandaloneScrollDemo::new();
@@ -22324,7 +22293,7 @@ fn preview_scrollbar_keeps_capture_until_release_and_uses_keyboard_focus() {
 
 #[test]
 fn preview_table_column_resize_updates_the_live_layout_after_pointer_capture() {
-    use xrack_renderer_femtovg::preview::{PointerContact, PreviewScene};
+    use xrack_renderer_wgpu::preview::{PointerContact, PreviewScene};
     use xrack_runtime::{Component, PointerEvent};
 
     let mut ui = TableDemo::new();
@@ -22375,7 +22344,7 @@ fn preview_table_column_resize_updates_the_live_layout_after_pointer_capture() {
 #[test]
 fn preview_table_header_reorder_keeps_unclaimed_clicks_and_alt_sort() {
     use std::{cell::RefCell, rc::Rc};
-    use xrack_renderer_femtovg::preview::{PointerContact, PreviewScene};
+    use xrack_renderer_wgpu::preview::{PointerContact, PreviewScene};
     use xrack_runtime::{Component, KeyModifiers, PointerEvent, SelectionTarget};
 
     let mut ui = TableDemo::new();
@@ -22455,7 +22424,7 @@ fn preview_table_header_reorder_keeps_unclaimed_clicks_and_alt_sort() {
 #[test]
 fn preview_table_row_reorder_keeps_the_moved_key_and_cancels_without_reordering() {
     use table_ui::{InventoryRow, StandardTableDemo};
-    use xrack_renderer_femtovg::preview::{PointerContact, PreviewScene};
+    use xrack_renderer_wgpu::preview::{PointerContact, PreviewScene};
     use xrack_runtime::{Component, KeyEvent, KeyModifiers, Length, PointerEvent};
 
     let mut ui = StandardTableDemo::new();
@@ -22548,7 +22517,7 @@ fn preview_table_row_reorder_keeps_the_moved_key_and_cancels_without_reordering(
 
 #[test]
 fn preview_composition_paints_without_writing_and_commits_once_to_the_original_editor() {
-    use xrack_renderer_femtovg::preview::PreviewScene;
+    use xrack_renderer_wgpu::preview::PreviewScene;
     use xrack_runtime::Component;
 
     let mut ui = BidiEditorDemo::new();
@@ -22630,7 +22599,7 @@ fn preview_composition_paints_without_writing_and_commits_once_to_the_original_e
 #[test]
 fn preview_places_the_text_caret_and_preserves_drag_and_shift_anchors() {
     use xrack_layout::{Interaction, TextEdit, TextPosition};
-    use xrack_renderer_femtovg::preview::{PointerContact, PreviewScene};
+    use xrack_renderer_wgpu::preview::{PointerContact, PreviewScene};
     use xrack_runtime::{Component, KeyEvent, KeyModifiers, PointerEvent};
 
     let mut ui = BidiEditorDemo::new();
@@ -22762,7 +22731,7 @@ fn preview_places_the_text_caret_and_preserves_drag_and_shift_anchors() {
 
 #[test]
 fn preview_multiline_editor_uses_shaped_vertical_navigation_and_wheel_scroll() {
-    use xrack_renderer_femtovg::preview::PreviewScene;
+    use xrack_renderer_wgpu::preview::PreviewScene;
     use xrack_runtime::{Component, KeyEvent, KeyModifiers, Length, WheelEvent};
 
     let mut ui = BidiEditorDemo::new();
@@ -22885,7 +22854,7 @@ fn media_texture_updates_pixels_without_affecting_layout() {
 #[test]
 fn inherited_text_alignment_keeps_drawn_text_links_and_editor_hits_in_sync() {
     use xrack_layout::{Interaction, Point, Size};
-    use xrack_renderer_femtovg::PointerCaret;
+    use xrack_renderer_wgpu::PointerCaret;
     use xrack_runtime::Component;
 
     let mut renderer = pollster::block_on(Renderer::new(
@@ -23535,7 +23504,7 @@ fn rtl_menus_paint_mirrored_icons_and_cascades_in_both_backends() {
     ))
     .unwrap();
     let size = Size::new(620.0, 366.0);
-    let text = xrack_renderer_femtovg::TextSystem::system().unwrap();
+    let text = xrack_renderer_wgpu::TextSystem::system().unwrap();
     let mut native = MenuDemo::new();
     native.set_rtl(true);
     native.set_show_grid(true);
@@ -23546,7 +23515,7 @@ fn rtl_menus_paint_mirrored_icons_and_cascades_in_both_backends() {
     interpreted.set("show-grid", true.into()).unwrap();
     let mut aot = UiDriver::new(
         native,
-        xrack_renderer_femtovg::TextSystem::system().unwrap(),
+        xrack_renderer_wgpu::TextSystem::system().unwrap(),
         size,
     );
     let mut interpreter = UiDriver::new(interpreted, text, size);
@@ -23698,7 +23667,7 @@ fn animated_button_press_paints_in_the_absence_of_pointer_input() {
     fn render(
         renderer: &mut Renderer,
         ui: &impl Component,
-    ) -> (xrack_renderer_femtovg::Snapshot, (u32, u32)) {
+    ) -> (xrack_renderer_wgpu::Snapshot, (u32, u32)) {
         let input = Interaction::default();
         let (scene, layout) =
             renderer.prepare_scene(ui, ui.render_shared(), Size::new(466.0, 261.0), &input);
@@ -23747,7 +23716,7 @@ fn button_appearance_uses_accent_neutral_and_flat_surfaces_in_both_backends() {
         renderer: &mut Renderer,
         ui: &impl Component,
         input: &Interaction,
-    ) -> xrack_renderer_femtovg::Snapshot {
+    ) -> xrack_renderer_wgpu::Snapshot {
         let size = Size::new(440.0, 250.0);
         let (scene, layout) = renderer.prepare_scene(ui, ui.render_shared(), size, input);
         renderer
@@ -23924,7 +23893,7 @@ fn radio_group_title_paints_at_the_logical_start_edge() {
 
 #[test]
 fn rtl_tree_paints_the_collapsed_arrow_toward_its_children() {
-    fn snapshot(renderer: &mut Renderer, ui: &impl Component) -> xrack_renderer_femtovg::Snapshot {
+    fn snapshot(renderer: &mut Renderer, ui: &impl Component) -> xrack_renderer_wgpu::Snapshot {
         let input = Interaction::default();
         let size = Size::new(380.0, 220.0);
         let (scene, layout) = renderer.prepare_scene(ui, ui.render_shared(), size, &input);
@@ -23966,7 +23935,7 @@ fn rtl_tree_paints_the_collapsed_arrow_toward_its_children() {
 
 #[test]
 fn preview_renames_the_selected_rtl_tree_record_with_f2() {
-    use xrack_renderer_femtovg::preview::PreviewScene;
+    use xrack_renderer_wgpu::preview::PreviewScene;
     use xrack_runtime::KeyEvent;
 
     let mut renderer = pollster::block_on(Renderer::new(
@@ -24008,7 +23977,7 @@ fn preview_plays_nonvisual_sound_effect_from_click_and_shortcut() {
         thread,
         time::{Duration, Instant},
     };
-    use xrack_renderer_femtovg::preview::PreviewScene;
+    use xrack_renderer_wgpu::preview::PreviewScene;
     use xrack_runtime::KeyEvent;
 
     xrack_media::install();
@@ -24075,7 +24044,7 @@ fn tree_disclosure_replaces_the_native_triangle_and_repaints_on_expansion() {
         renderer: &mut Renderer,
         ui: &impl Component,
         expected: [u8; 4],
-    ) -> (std::rc::Rc<Node>, xrack_renderer_femtovg::Snapshot) {
+    ) -> (std::rc::Rc<Node>, xrack_renderer_wgpu::Snapshot) {
         let input = Interaction::default();
         let size = Size::new(360.0, 214.0);
         let (scene, layout) = renderer.prepare_scene(ui, ui.render_shared(), size, &input);
@@ -24123,7 +24092,7 @@ fn tree_disclosure_replaces_the_native_triangle_and_repaints_on_expansion() {
 
 #[test]
 fn preview_grid_keeps_modifier_selection_separate_from_item_activation() {
-    use xrack_renderer_femtovg::preview::{PointerContact, PreviewScene};
+    use xrack_renderer_wgpu::preview::{PointerContact, PreviewScene};
     use xrack_runtime::{KeyEvent, KeyModifiers, PointerButton, PointerEvent};
 
     let mut renderer = pollster::block_on(Renderer::new(
@@ -24186,7 +24155,7 @@ fn preview_grid_keeps_modifier_selection_separate_from_item_activation() {
 
 #[test]
 fn preview_list_typeahead_accepts_committed_text_and_cancels_an_old_focus_session() {
-    use xrack_renderer_femtovg::preview::PreviewScene;
+    use xrack_renderer_wgpu::preview::PreviewScene;
     use xrack_runtime::KeyEvent;
 
     let mut renderer = pollster::block_on(Renderer::new(
@@ -24238,7 +24207,7 @@ fn preview_list_typeahead_accepts_committed_text_and_cancels_an_old_focus_sessio
 
 #[test]
 fn sectioned_list_paints_a_pinned_heading_above_virtual_rows_in_both_backends() {
-    fn snapshot(renderer: &mut Renderer, ui: &impl Component) -> xrack_renderer_femtovg::Snapshot {
+    fn snapshot(renderer: &mut Renderer, ui: &impl Component) -> xrack_renderer_wgpu::Snapshot {
         let size = Size::new(530.0, 246.0);
         let mut input = Interaction::default();
         let (scene, frame) = renderer.prepare_scene(ui, ui.render_shared(), size, &input);
@@ -24278,7 +24247,7 @@ fn rtl_scroll_canvas_starts_at_its_right_edge_and_grid_paints_on_the_same_side()
         renderer: &mut Renderer,
         ui: &impl Component,
         rtl: bool,
-    ) -> xrack_renderer_femtovg::Snapshot {
+    ) -> xrack_renderer_wgpu::Snapshot {
         let input = Interaction::default();
         let size = Size::new(510.0, 238.0);
         let (scene, layout) = renderer.prepare_scene(ui, ui.render_shared(), size, &input);
@@ -24426,7 +24395,7 @@ fn custom_scroll_thumb_repaints_while_captured() {
     .unwrap();
     let mut ui = UiDriver::new(
         list_ui::ScrollVisualMetricsDemo::new(),
-        xrack_renderer_femtovg::TextSystem::system().unwrap(),
+        xrack_renderer_wgpu::TextSystem::system().unwrap(),
         Size::new(332.0, 180.0),
     );
     let thumb_pixel = |renderer: &mut Renderer, ui: &UiDriver<_, _>| {
@@ -24458,7 +24427,7 @@ fn custom_scroll_thumb_repaints_while_captured() {
 fn long_scroll_viewports_preserve_shadows_and_returning_layers()
 -> Result<(), Box<dyn std::error::Error>> {
     use std::{cell::Cell, rc::Rc};
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, Length, Node, Orientation, ScrollBarPolicy, ViewportHandle};
 
     let gpu = pollster::block_on(RenderDevice::request(
@@ -24631,7 +24600,7 @@ fn native_custom_item_paints_identically_in_both_backends() {
 #[test]
 fn fullscreen_viewport_blit_matches_canvas_and_preserves_transparent_fallback()
 -> Result<(), Box<dyn std::error::Error>> {
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, Length, Node};
 
     let device = pollster::block_on(RenderDevice::request(
@@ -24694,7 +24663,7 @@ fn fullscreen_viewport_blit_matches_canvas_and_preserves_transparent_fallback()
 #[test]
 fn offscreen_viewport_frames_keep_their_color_until_readers_release_them()
 -> Result<(), Box<dyn std::error::Error>> {
-    use xrack_renderer_femtovg::RenderDevice;
+    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, Length, Node};
 
     let device = pollster::block_on(RenderDevice::request(

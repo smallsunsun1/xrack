@@ -9,7 +9,7 @@ use std::{
     cell::RefCell,
     path::{Path, PathBuf},
 };
-use xrack_renderer_femtovg::{AndroidGlyphBitmap, TextSystem};
+use xrack_renderer_wgpu::{AndroidGlyphBitmap, TextSystem};
 
 struct Font {
     file: PathBuf,

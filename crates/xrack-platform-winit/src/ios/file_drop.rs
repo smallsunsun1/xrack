@@ -35,7 +35,7 @@ use xrack_layout::{
     EditAction, EditSource, FileDragInput, FileDropScope, Point, PreparedFrame, Rect, Target,
     TextDrop, TextEditContext,
 };
-use xrack_renderer_femtovg::PointerCaret;
+use xrack_renderer_wgpu::PointerCaret;
 use xrack_runtime::{Component as UiComponent, TextCommand};
 
 type Session = ProtocolObject<dyn UIDropSession>;

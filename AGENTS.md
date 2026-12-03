@@ -22,7 +22,7 @@
 | MLIR 降低与验证 | `crates/xrack-mlir/src/lowering.rs`、`mlir/Xrack.td`、`mlir/xrack_dialect.cc` |
 | MLIR 优化 | `mlir/XrackPasses.td`、`mlir/xrack_passes.cc`、`mlir/xrack_visual_cache.cc`、`mlir/xrack_scene_plan.cc` |
 | Rust AOT、解释器 | `crates/xrack-codegen/src/lib.rs`、`crates/xrack-interpreter/src/{load,evaluate}.rs` |
-| 状态、布局、绘制、原生宿主 | `xrack-runtime`、`xrack-layout`、`xrack-renderer-femtovg`、`xrack-platform-winit` |
+| 状态、布局、绘制、原生宿主 | `xrack-runtime`、`xrack-layout`、`xrack-renderer-wgpu`、`xrack-platform-winit` |
 | `.xr` LSP、预览、MLIR LSP | `crates/xrack-lsp/`、`crates/xrack-preview/`、`mlir/xrack_lsp_document.cc`、`.vscode/` |
 
 ## 构建与代码约定

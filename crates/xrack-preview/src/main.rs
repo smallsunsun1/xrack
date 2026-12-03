@@ -15,7 +15,7 @@ use xrack_compiler::PreviewModule;
 use xrack_interpreter::debugger::{Action as DebugAction, Breakpoints, Debugger, Stop};
 use xrack_interpreter::{Error, Instance, Program};
 use xrack_layout::{ActivationKey, EditAction, NavigationKey, Point};
-use xrack_renderer_femtovg::{
+use xrack_renderer_wgpu::{
     HeadlessRendererStartup, Renderer,
     preview::{PointerContact, PreviewScene},
 };

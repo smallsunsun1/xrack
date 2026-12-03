@@ -18,7 +18,7 @@ use winit::{
     window::Window,
 };
 use winit::{event::WindowEvent, event_loop::ControlFlow, window::WindowId};
-use xrack_renderer_femtovg::{RenderDevice, Renderer};
+use xrack_renderer_wgpu::{RenderDevice, Renderer};
 use xrack_runtime::{
     Component, EventLoopError, EventLoopRegistration, LocaleContext, LocaleId,
     SecondaryWindowRegistration,

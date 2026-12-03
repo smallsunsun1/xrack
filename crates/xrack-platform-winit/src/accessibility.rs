@@ -15,7 +15,7 @@ use xrack_layout::{
     CalendarGeometry, Interaction, LayoutNode, MenuEntry, MenuPanel, NavigationKey, Rect,
     SearchGeometry, SplitHandleRange, Target, TextPosition, swipe_view_selection, tooltip_text,
 };
-use xrack_renderer_femtovg::TextSystem;
+use xrack_renderer_wgpu::TextSystem;
 use xrack_runtime::ItemKind;
 use xrack_runtime::{
     AccessibleLive, CalendarAction, CalendarState, CheckState, ControlAction, DecimalSpinRange,
@@ -7264,7 +7264,7 @@ mod tests {
     #[test]
     fn text_run_bounds_follow_the_editors_asymmetric_insets() {
         use xrack_runtime::Length;
-        let text_system = xrack_renderer_femtovg::TextSystem::bundled_only();
+        let text_system = xrack_renderer_wgpu::TextSystem::bundled_only();
         let mut editor = Node::new("LineEdit", Some("entry"));
         editor.properties.insert("text", "WW".to_owned().into());
         let text_bounds = |node: Node| {

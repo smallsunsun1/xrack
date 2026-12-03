@@ -8,7 +8,7 @@ use runfiles::Runfiles;
 use xrack_interpreter::{HostValue, Program};
 use xrack_layout::{Interaction, Point, Size, WindowEffects};
 use xrack_pdf::PdfDocument;
-use xrack_renderer_femtovg::{RenderDevice, Renderer};
+use xrack_renderer_wgpu::{RenderDevice, Renderer};
 use xrack_runtime::{
     Component, Image, ImageFormat, Length, LoadedImage, Node, PointerEvent, PointerEventKind,
     TimerQueue,

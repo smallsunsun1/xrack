@@ -17,7 +17,7 @@ use canvas_clear_ui::{
 };
 use xrack_interpreter::{Instance, load_mlir};
 use xrack_layout::Interaction;
-use xrack_renderer_femtovg::{Renderer, Snapshot};
+use xrack_renderer_wgpu::{Renderer, Snapshot};
 use xrack_runtime::Node;
 
 #[test]

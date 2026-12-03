@@ -43,7 +43,7 @@ def cargo_licenses(host, roots=("xrack-compiler",)):
             if any(kind["kind"] is None for kind in dep["dep_kinds"])
         )
         package = packages[key]
-        if package["source"] is None:
+        if package["source"] is None and package["name"] != "xrack-painter":
             continue
         directory = Path(package["manifest_path"]).parent
         files = {

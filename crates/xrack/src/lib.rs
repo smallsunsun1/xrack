@@ -27,7 +27,7 @@ pub fn run_desktop(setup: impl FnOnce(&Desktop) -> Result<(), String>) -> Result
     xrack_platform_winit::run_desktop(setup)
 }
 
-pub use xrack_renderer_femtovg as renderer;
+pub use xrack_renderer_wgpu as renderer;
 pub use xrack_runtime as runtime;
 pub use xrack_runtime::*;
 

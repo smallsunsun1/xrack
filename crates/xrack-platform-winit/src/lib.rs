@@ -93,7 +93,7 @@ use xrack_layout::{
 };
 #[cfg(any(not(target_os = "android"), test))]
 use xrack_layout::{ComboGeometry, SpinGeometry};
-use xrack_renderer_femtovg::{PointerCaret, Renderer};
+use xrack_renderer_wgpu::{PointerCaret, Renderer};
 #[cfg(any(not(target_os = "android"), test))]
 use xrack_runtime::CursorShape;
 use xrack_runtime::{
@@ -368,7 +368,7 @@ impl WindowState {
             .get_default_config(&renderer.adapter, size.width.max(1), size.height.max(1))
             .ok_or("no supported surface configuration")?;
         let caps = surface.get_capabilities(&renderer.adapter);
-        // FemtoVG produces display-encoded colors; prefer a non-sRGB attachment,
+        // The painter produces display-encoded colors; prefer a non-sRGB attachment,
         // matching the upstream WGPU integration, to avoid a second conversion.
         config.format = caps
             .formats
@@ -8114,7 +8114,10 @@ impl<C: Component> Application<C> {
             let texture = state.surface.get_current_texture();
             #[cfg(target_os = "macos")]
             if let Some(acquiring) = acquiring {
-                eprintln!("xrack_metal event=surface_acquire elapsed_us={}", acquiring.elapsed().as_micros());
+                eprintln!(
+                    "xrack_metal event=surface_acquire elapsed_us={}",
+                    acquiring.elapsed().as_micros()
+                );
             }
             match texture {
                 wgpu::CurrentSurfaceTexture::Success(frame) => (Some(frame), false),
@@ -8193,18 +8196,26 @@ impl<C: Component> Application<C> {
             if let Some((path, object)) = inspector.spatial_selection_path() {
                 let node = scene.at_path(&path)?;
                 let item = layout.at_path(&path).filter(|item| item.visible)?;
-                let Some(xrack_runtime::Value::SceneObjects(model)) = node.properties.get("model") else {
+                let Some(xrack_runtime::Value::SceneObjects(model)) = node.properties.get("model")
+                else {
                     return None;
                 };
                 let row = u32::try_from(model.named_row(&object)?).ok()?;
                 let gizmo = xrack_runtime::scene3d::inspect_scene_transform(
-                    node, [item.bounds.width.into(), item.bounds.height.into()], row,
+                    node,
+                    [item.bounds.width.into(), item.bounds.height.into()],
+                    row,
                 )?;
                 let point = item.map_to_window(Point {
                     x: item.bounds.x + gizmo.origin.x.0 as f32,
                     y: item.bounds.y + gizmo.origin.y.0 as f32,
                 });
-                return Some(xrack_layout::Rect::new(point.x - 9.0, point.y - 9.0, 18.0, 18.0));
+                return Some(xrack_layout::Rect::new(
+                    point.x - 9.0,
+                    point.y - 9.0,
+                    18.0,
+                    18.0,
+                ));
             }
             let path = inspector.selected_path()?;
             let item = layout.at_path(&path).filter(|item| item.visible)?;
@@ -8873,7 +8884,7 @@ impl<C: Component> HostedWindow for Application<C> {
 }
 
 impl<C: Component> Application<C> {
-    fn canvas_callback_scope(&mut self) -> Option<xrack_renderer_femtovg::CanvasCallbackScope> {
+    fn canvas_callback_scope(&mut self) -> Option<xrack_renderer_wgpu::CanvasCallbackScope> {
         self.state.as_mut().map(|state| {
             state
                 .renderer
@@ -8941,17 +8952,21 @@ impl<C: Component> Application<C> {
                 && (inspector.picking() || self.modifiers.alt_key())
             {
                 let scene = self.frame.scene();
-                let picked = xrack_layout::inspection_scene_view(scene, layout, point, &mut Vec::new())
-                    .is_some_and(|(view, item, local, path)| {
-                        let point = xrack_runtime::Point2D::new(
-                            xrack_runtime::Length((local.x - item.bounds.x).into()),
-                            xrack_runtime::Length((local.y - item.bounds.y).into()),
-                        );
-                        let (hit, _, _) = xrack_runtime::scene3d::inspect_scene_view(
-                            view, [item.bounds.width.into(), item.bounds.height.into()], point, false,
-                        );
-                        hit.valid && inspector.pick_spatial(&path, &hit.object_id)
-                    });
+                let picked =
+                    xrack_layout::inspection_scene_view(scene, layout, point, &mut Vec::new())
+                        .is_some_and(|(view, item, local, path)| {
+                            let point = xrack_runtime::Point2D::new(
+                                xrack_runtime::Length((local.x - item.bounds.x).into()),
+                                xrack_runtime::Length((local.y - item.bounds.y).into()),
+                            );
+                            let (hit, _, _) = xrack_runtime::scene3d::inspect_scene_view(
+                                view,
+                                [item.bounds.width.into(), item.bounds.height.into()],
+                                point,
+                                false,
+                            );
+                            hit.valid && inspector.pick_spatial(&path, &hit.object_id)
+                        });
                 if !picked {
                     let path = self.input.inspection_path(scene, layout, point);
                     inspector.pick(path.as_deref());

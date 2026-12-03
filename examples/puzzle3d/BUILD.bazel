@@ -4079,7 +4079,7 @@ rust_binary(
         ":capture_model_outline_ui",
         ":native_capture_replay_ui",
         "//crates/xrack-platform-winit:xrack_platform_winit",
-        "//crates/xrack-renderer-femtovg:xrack_renderer_femtovg",
+        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
         "//crates/xrack-runtime:xrack_runtime",
     ],
 )

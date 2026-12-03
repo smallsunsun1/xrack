@@ -1,4 +1,4 @@
-use xrack_renderer_femtovg::Renderer;
+use xrack_renderer_wgpu::Renderer;
 
 pub fn read_texture(
     renderer: &Renderer,

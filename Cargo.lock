@@ -1209,33 +1209,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6a7107516a8be9a4ffe92495f3dbfe04348be0ad18f17c67a1d846511f99e599"
 
 [[package]]
-name = "femtovg"
-version = "0.28.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bdd6dfbb6f827356c8a284b9b7ab83828d6d630fe5457aa59f56092ee49f407a"
-dependencies = [
- "bitflags 2.13.2",
- "bytemuck",
- "cfg_aliases",
- "fnv",
- "glow 0.18.0",
- "imgref",
- "itertools",
- "log",
- "lru",
- "rgb",
- "rustybuzz",
- "slotmap",
- "swash",
- "ttf-parser",
- "unicode-bidi",
- "unicode-segmentation",
- "wasm-bindgen",
- "web-sys",
- "wgpu",
-]
-
-[[package]]
 name = "find-msvc-tools"
 version = "0.1.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1632,18 +1605,6 @@ name = "glow"
 version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29038e1c483364cc6bb3cf78feee1816002e127c331a1eec55a4d202b9e1adb5"
-dependencies = [
- "js-sys",
- "slotmap",
- "wasm-bindgen",
- "web-sys",
-]
-
-[[package]]
-name = "glow"
-version = "0.18.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "263218b0ba2b0715c3370fb04674f5f8aa331594b521c94ff0a8e4a8472d1386"
 dependencies = [
  "js-sys",
  "slotmap",
@@ -5707,7 +5668,7 @@ dependencies = [
  "bytemuck",
  "cfg-if",
  "cfg_aliases",
- "glow 0.17.0",
+ "glow",
  "glutin_wgl_sys",
  "gpu-allocator",
  "hashbrown 0.17.1",
@@ -6158,7 +6119,7 @@ dependencies = [
  "xrack-layout",
  "xrack-pdf",
  "xrack-platform-winit",
- "xrack-renderer-femtovg",
+ "xrack-renderer-wgpu",
  "xrack-runtime",
 ]
 
@@ -6357,6 +6318,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "xrack-painter"
+version = "0.11.0"
+dependencies = [
+ "bitflags 2.13.2",
+ "bytemuck",
+ "fnv",
+ "imgref",
+ "itertools",
+ "log",
+ "lru",
+ "rgb",
+ "rustybuzz",
+ "slotmap",
+ "swash",
+ "ttf-parser",
+ "unicode-bidi",
+ "unicode-segmentation",
+ "wasm-bindgen",
+ "web-sys",
+ "wgpu",
+]
+
+[[package]]
 name = "xrack-parser"
 version = "0.11.0"
 dependencies = [
@@ -6406,7 +6390,7 @@ dependencies = [
  "xrack-assets",
  "xrack-layout",
  "xrack-media",
- "xrack-renderer-femtovg",
+ "xrack-renderer-wgpu",
  "xrack-runtime",
  "xrack-scene-import",
  "zbus",
@@ -6423,7 +6407,7 @@ dependencies = [
  "xrack-compiler",
  "xrack-interpreter",
  "xrack-layout",
- "xrack-renderer-femtovg",
+ "xrack-renderer-wgpu",
  "xrack-runtime",
 ]
 
@@ -6444,11 +6428,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "xrack-renderer-femtovg"
+name = "xrack-renderer-wgpu"
 version = "0.11.0"
 dependencies = [
  "base64",
- "femtovg",
  "flate2",
  "fontdb",
  "icns",
@@ -6487,6 +6470,7 @@ dependencies = [
  "wgpu-core",
  "xrack-assets",
  "xrack-layout",
+ "xrack-painter",
  "xrack-pdf",
  "xrack-runtime",
 ]

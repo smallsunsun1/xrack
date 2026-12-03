@@ -1,6 +1,6 @@
 use driving_sim_ui::DrivingSimulator;
 use xrack_layout::{LayoutNode, Point};
-use xrack_renderer_femtovg::{
+use xrack_renderer_wgpu::{
     RenderDevice, Renderer,
     preview::{PointerContact, PreviewScene},
 };
@@ -908,18 +908,25 @@ fn recorded_playback_and_reload_share_track_identity() -> Result<(), Box<dyn std
         let preview = xrack_compiler::prepare_preview(text, SOURCE, Default::default())?;
         Ok(Program::from_module_with_file_resources(&preview.module, SOURCE, None)?.0)
     };
-    let recording = recording::Recording::open(Path::new("examples/driving_sim/recording_sample.json"))?;
+    let recording =
+        recording::Recording::open(Path::new("examples/driving_sim/recording_sample.json"))?;
     let mut app = DrivingSimulator::new();
     let live = ReloadableInstance::new(build(text)?.create("DrivingSimulator")?);
     let frames = recording.prepare(&app.get_replay_assets())?;
-    app.set_recording(recording::aot_frames(recording.prepare(&app.get_replay_assets())?));
-    live.current().set("recording", recording::interpreter_frames(frames))?;
+    app.set_recording(recording::aot_frames(
+        recording.prepare(&app.get_replay_assets())?,
+    ));
+    live.current()
+        .set("recording", recording::interpreter_frames(frames))?;
     app.set_selected("track-C01".into());
-    live.current().set("selected", Value::from("track-C01".to_owned()))?;
+    live.current()
+        .set("selected", Value::from("track-C01".to_owned()))?;
 
     let scene = |node: &Node| -> Result<std::sync::Arc<SceneModel>, String> {
         let Some(Value::SceneObjects(model)) = node
-            .children.iter().flat_map(|panel| &panel.children)
+            .children
+            .iter()
+            .flat_map(|panel| &panel.children)
             .find(|node| node.element_id() == Some("viewport"))
             .and_then(|node| node.properties.get("model"))
         else {
@@ -927,23 +934,42 @@ fn recorded_playback_and_reload_share_track_identity() -> Result<(), Box<dyn std
         };
         Ok(model.clone())
     };
-    for (tick, visible) in [(0, true), (3, true), (5, true), (15, true), (30, false), (40, true), (3, true)] {
+    for (tick, visible) in [
+        (0, true),
+        (3, true),
+        (5, true),
+        (15, true),
+        (30, false),
+        (40, true),
+        (3, true),
+    ] {
         app.invoke_seek_recording(tick);
-        live.current().invoke("seek-recording", &[Value::Int(tick)])?;
-        assert_eq!(Value::Int(app.get_recorded_time_ms()), live.current().get("recorded-time-ms")?);
+        live.current()
+            .invoke("seek-recording", &[Value::Int(tick)])?;
+        assert_eq!(
+            Value::Int(app.get_recorded_time_ms()),
+            live.current().get("recorded-time-ms")?
+        );
         assert_eq!(Value::Int(app.get_speed()), live.current().get("speed")?);
         let aot = scene(&app.render())?;
         let interpreted = scene(live.current().try_render()?.as_ref())?;
-        let position = |scene: &SceneModel| scene.map_position("track-C01", "", Point3D::new(0.0, 0.0, 0.0));
+        let position =
+            |scene: &SceneModel| scene.map_position("track-C01", "", Point3D::new(0.0, 0.0, 0.0));
         assert_eq!(position(&aot), position(&interpreted));
         assert_eq!(position(&aot).is_some(), visible);
-        assert_eq!(live.current().get("selected")?, Value::from("track-C01".to_owned()));
+        assert_eq!(
+            live.current().get("selected")?,
+            Value::from("track-C01".to_owned())
+        );
         if tick == 3 {
             let map = position(&aot).ok_or("Missing interpolated track")?;
             assert!((map.x - (3.56 + (3.2 - 3.56) * 0.60)).abs() < 0.0001);
         }
         if tick == 15 {
-            assert_eq!(position(&aot).ok_or("Missing held track")?.x as f32, 2.6_f32);
+            assert_eq!(
+                position(&aot).ok_or("Missing held track")?.x as f32,
+                2.6_f32
+            );
         }
     }
     let device = pollster::block_on(RenderDevice::request(
@@ -953,7 +979,10 @@ fn recorded_playback_and_reload_share_track_identity() -> Result<(), Box<dyn std
     let adapter = device.adapter_info();
     if std::env::var_os("XRACK_SPATIAL_REQUIRE_HARDWARE").is_some_and(|value| value == "1") {
         assert!(
-            matches!(adapter.device_type, wgpu::DeviceType::IntegratedGpu | wgpu::DeviceType::DiscreteGpu),
+            matches!(
+                adapter.device_type,
+                wgpu::DeviceType::IntegratedGpu | wgpu::DeviceType::DiscreteGpu
+            ),
             "Pilot recording requires a hardware adapter, got {adapter:?}",
         );
     }
@@ -970,7 +999,14 @@ fn recorded_playback_and_reload_share_track_identity() -> Result<(), Box<dyn std
     let edited = text.replace("height: 736px;", "height: 740px;");
     live.reload(&build(&edited)?)?;
     assert_eq!(live.current().get("recorded-time-ms")?, Value::Int(150));
-    assert_eq!(live.current().get("selected")?, Value::from("track-C01".to_owned()));
-    assert!(scene(live.current().try_render()?.as_ref())?.named_row("track-C01").is_some());
+    assert_eq!(
+        live.current().get("selected")?,
+        Value::from("track-C01".to_owned())
+    );
+    assert!(
+        scene(live.current().try_render()?.as_ref())?
+            .named_row("track-C01")
+            .is_some()
+    );
     Ok(())
 }
