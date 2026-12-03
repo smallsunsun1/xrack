@@ -61,6 +61,15 @@ impl SceneObject {
     }
 
     #[doc(hidden)]
+    pub fn section_rank(&self) -> u16 {
+        if self.section_rank == 0 {
+            self.lighting_index
+        } else {
+            self.section_rank
+        }
+    }
+
+    #[doc(hidden)]
     pub fn lighting_index(&self) -> u16 {
         self.lighting_index
     }

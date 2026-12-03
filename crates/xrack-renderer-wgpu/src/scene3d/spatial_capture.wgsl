@@ -4,6 +4,7 @@ struct Projection {
     origin: vec4f,
     sections: array<vec4f, 6>,
     section_meta: vec4u,
+    section_ranges: array<vec4<u32>, 2>,
 }
 
 @group(0) @binding(0) var<uniform> projection: Projection;

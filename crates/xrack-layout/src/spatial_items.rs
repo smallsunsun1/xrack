@@ -24,6 +24,7 @@ impl SpatialItem<'_> {
         ScenePanelBounds {
             plane: self.plane.for_camera(camera),
             size: [self.layout.bounds.width, self.layout.bounds.height],
+            section_rank: self.plane.section_rank(),
         }
     }
 

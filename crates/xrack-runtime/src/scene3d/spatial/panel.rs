@@ -19,6 +19,7 @@ pub struct SpatialPanelPlane {
     axes: [[f32; 3]; 3],
     anchor: [f32; 2],
     billboard: Billboard,
+    section_rank: u16,
 }
 
 impl SpatialPanelPlane {
@@ -43,7 +44,12 @@ impl SpatialPanelPlane {
             axes,
             anchor,
             billboard,
+            section_rank: model.section_rank_for_node(name),
         })
+    }
+
+    pub fn section_rank(self) -> u16 {
+        self.section_rank
     }
 
     /// Resolve top-left, right and down in world space, per logical pixel.
@@ -79,6 +85,7 @@ mod tests {
             axes: [[1.0, 2.0, 3.0], [0.0, 0.0, -0.04], [0.0, -0.02, 0.0]],
             anchor: [40.0, 19.0],
             billboard: Billboard::ScreenAligned,
+            section_rank: 0,
         };
         let camera = SceneCamera::new(65.0, 35.0, 8.0, [300.0, 160.0]).ok_or("camera")?;
         let [corner, x, y] = plane.for_camera(&camera).map(Vector3::from);
@@ -103,6 +110,7 @@ mod tests {
                 axes: [[0.0; 3], [0.03, 0.0, 0.0], [0.0, -0.03, 0.0]],
                 anchor: [20.0, 10.0],
                 billboard,
+                section_rank: 0,
             };
             for eye in [[1.0, 3.0, 4.0], [0.0, 3.0, 0.0], [0.0; 3]] {
                 let first =

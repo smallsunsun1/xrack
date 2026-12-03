@@ -954,7 +954,7 @@ impl SceneCamera {
     }
 
     pub(crate) fn section_interval(&self, ray: Ray3D, interval: [f32; 2]) -> Option<[f32; 2]> {
-        self.sections.ray_interval(ray, interval)
+        self.sections.ray_interval(ray, interval, 0)
     }
 
     /// Compare the world-space frustum independently of the viewport's logical size.
@@ -968,7 +968,7 @@ impl SceneCamera {
             && self.settings == other.settings
             && self.clip_offset == other.clip_offset
             && self.clip_viewport == other.clip_viewport
-            && self.sections.active() == other.sections.active()
+            && self.sections.same_clip(&other.sections)
     }
 
     /// Offset a raster sample in NDC, leaving the camera pose and depth range intact.
@@ -1294,6 +1294,12 @@ impl SceneCamera {
         self.eye.into()
     }
 
+    /// World axes used for screen-aligned particle quads on this draw's camera.
+    #[doc(hidden)]
+    pub fn particle_billboard_axes(&self) -> [[f32; 3]; 2] {
+        [self.right.into(), self.up.into()]
+    }
+
     pub(super) fn panel_billboard_axes(
         &self,
         anchor: Vector3<f32>,
@@ -1362,7 +1368,9 @@ impl SceneCamera {
         let Some(point) = point.narrow() else {
             return ProjectedPoint3D::default();
         };
-        let retained = self.sections.contains(Vector3::from(point.map(f64::from)));
+        let retained = self
+            .sections
+            .contains(Vector3::from(point.map(f64::from)), 0);
         let [x, y, z, w] = self.clip_position(point);
         let depth = self.view_depth(point);
         if depth <= 0.0 || w <= 0.0 || ![x, y, w, depth].into_iter().all(f32::is_finite) {
@@ -2492,10 +2500,22 @@ fn pick_rect_rows(
     let mut rows = Vec::new();
     geometry.visit_selection(&region, |index, planes| {
         let object = &geometry[index];
+        let scoped = camera
+            .sections()
+            .has_scoped_planes()
+            .then(|| region.with_scoped_planes(camera.sections(), object.section_rank()));
+        let (region, planes) = if let Some(scoped) = &scoped {
+            let Some(planes) = scoped.bounds_planes(object.world_bounds()) else {
+                return;
+            };
+            (scoped, planes)
+        } else {
+            (&region, planes)
+        };
         if object.layers & camera.layer_mask() != 0
             && object.visible_at_distance(eye)
             && let Some(row) = object.scene_row()
-            && object.intersects_selection(&camera, &region, planes)
+            && object.intersects_selection(&camera, region, planes)
         {
             rows.push(i64::from(row));
         }

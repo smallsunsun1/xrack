@@ -13,7 +13,7 @@ mod mask;
 mod shape;
 pub(crate) use fill::{FillMasks, THIN_FILL_SPAN, is_thin};
 use fill::{PlacedMask, Placement};
-use mask::MaskOutline;
+use mask::{ConvexClip, MaskOutline};
 pub(crate) use mask::{ClipMasks, MaskImage};
 pub(crate) use shape::{ClipCoverage, RectFill, RoundedBox};
 
@@ -100,6 +100,11 @@ pub(crate) struct DrawClip {
     pub(crate) shape: Option<ClipCoverage>,
     pub(crate) scissor: Scissor,
     pub(crate) mask: Option<MaskCoverage>,
+}
+
+pub(crate) struct DeviceClips {
+    boxes: [Option<RoundedBox>; 3],
+    polygons: Vec<ConvexClip>,
 }
 
 /// The boxes a draw meets: the clip shape - with the scissor, where the two
@@ -537,6 +542,7 @@ where
     /// fringe. `transform` places the path and `paint_transform` the paint,
     /// as in `fill_path_internal`: a glyph drawn as an outline is placed by
     /// its own transform and painted by the run's.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn fill_through_mask(
         &mut self,
         path: &Path,
@@ -545,6 +551,7 @@ where
         paint_transform: &Transform2D,
         paint_flavor: &PaintFlavor,
         fill_rule: FillRule,
+        clip: Option<&DrawClip>,
     ) -> bool {
         let (width, height) = self.render_target_size();
         let within = [0, 0, width as i32, height as i32];
@@ -599,12 +606,12 @@ where
             Vertex::new(x0, y1, s_below, t_below),
             Vertex::new(x1, y1, s1, t1),
         ];
-        self.render_triangles(
-            &verts,
-            paint_transform,
-            paint_flavor,
-            GlyphTexture::AlphaMask(image),
-        );
+        let glyph = GlyphTexture::AlphaMask(image);
+        if let Some(clip) = clip {
+            self.render_triangles_clipped(&verts, paint_transform, paint_flavor, glyph, clip);
+        } else {
+            self.render_triangles(&verts, paint_transform, paint_flavor, glyph);
+        }
         true
     }
 
@@ -730,7 +737,7 @@ where
         let transform = self.state().transform;
         let mut shape = shape.transformed(&transform);
         let mut cut = cut.map(|cut| cut.transformed(&transform));
-        let Some(mut coverage) = shape.coverage(self.fringe_width) else {
+        let Some(mut coverage) = shape.coverage(self.coverage_fringe()) else {
             return false;
         };
         // A unit of the path is no longer on the target than the longer of
@@ -738,15 +745,15 @@ where
         let scale = transform[0]
             .hypot(transform[1])
             .max(transform[2].hypot(transform[3]));
-        coverage = coverage.straying(strays * scale / self.fringe_width);
+        coverage = coverage.straying(strays * scale / self.coverage_fringe());
         let in_force = self.clip_shape();
         if let Some((current, current_coverage)) = in_force {
-            if let Some(both) = current.intersection(&shape, self.fringe_width) {
+            if let Some(both) = current.intersection(&shape, self.coverage_fringe()) {
                 if both == current {
                     // The shape in force already clips to less.
                     (shape, coverage) = (current, current_coverage);
                 } else {
-                    let Some(both_coverage) = both.coverage(self.fringe_width) else {
+                    let Some(both_coverage) = both.coverage(self.coverage_fringe()) else {
                         return false;
                     };
                     // Each corner of what the two leave is a corner of one
@@ -782,7 +789,7 @@ where
             // A cut thinner than a pixel is for the stencil, as such a
             // shape is; one the shape lies within cuts nothing; one has to
             // be parallel to the cuts in force to clip with them as a box.
-            let Some(this_coverage) = this.coverage(self.fringe_width) else {
+            let Some(this_coverage) = this.coverage(self.coverage_fringe()) else {
                 return false;
             };
             if this_coverage.contains(&shape) {
@@ -856,7 +863,7 @@ where
                     0.0
                 };
                 shape
-                    .with_scissor(&scissor_box, self.fringe_width)
+                    .with_scissor(&scissor_box, self.coverage_fringe())
                     .map(|(both, both_coverage)| (both, both_coverage.straying(strays)))
             }
             _ => None,
@@ -871,7 +878,7 @@ where
             None => {
                 let scissor_box = match (shape, scissor_box) {
                     (Some((shape, _)), Some(scissor_box)) => {
-                        shape.trimmed_scissor(&scissor_box, self.fringe_width)
+                        shape.trimmed_scissor(&scissor_box, self.coverage_fringe())
                     }
                     (_, scissor_box) => scissor_box,
                 };
@@ -884,7 +891,7 @@ where
                         radius: scissor_box.radii[0],
                     }),
                     scissor_box: scissor_box.and_then(|scissor_box| {
-                        Some((scissor_box, scissor_box.coverage(self.fringe_width)?))
+                        Some((scissor_box, scissor_box.coverage(self.coverage_fringe())?))
                     }),
                 }
             }
@@ -902,6 +909,136 @@ where
         outline: Option<(&PathCache, f32)>,
     ) -> DrawClip {
         self.fill_clip(bounds, outline, None).0
+    }
+
+    /// Convex clips that can be applied to the outline before resolving
+    /// coverage. Other clips keep their existing shader or stencil path.
+    pub(crate) fn device_outline_clips(&self, bounds: Bounds) -> Option<DeviceClips> {
+        if !self.device_pixel_coverage
+            || !self.state().composite_operation.takes_coverage()
+            || self.clip_active()
+        {
+            return None;
+        }
+        let (shape, mask) = self.clips_in_force();
+        let scissor = self.state().scissor;
+        let boxes = [
+            scissor.extent.map(|extent| RoundedBox {
+                frame: scissor.transform,
+                extent,
+                radii: [scissor.radius; 2],
+            }),
+            shape.map(|(shape, _)| shape),
+            self.clip_cut(),
+        ];
+        let fringe = self.coverage_fringe();
+        let bounds = Bounds {
+            minx: bounds.minx - fringe,
+            miny: bounds.miny - fringe,
+            maxx: bounds.maxx + fringe,
+            maxy: bounds.maxy + fringe,
+        };
+        let mut cuts = false;
+        for clip in boxes.iter().flatten() {
+            let Transform2D([a, b, c, d, ..]) = clip.frame;
+            if clip.radii != [0.0; 2]
+                || !clip.frame.0.into_iter().all(f32::is_finite)
+                || (a * d - b * c).abs() < 1e-6
+            {
+                return None;
+            }
+            // Pixel-aligned boxes already take each pixel wholly in or
+            // wholly out. They do not need a joint coverage mask on their own.
+            cuts |= !clip.pixel_aligned_rect()
+                && !clip.coverage(fringe).is_some_and(|coverage| coverage.holds(&bounds));
+        }
+        let mut polygons = Vec::new();
+        if mask.is_some() {
+            for entry in &self.clip_stack {
+                if entry.target == self.current_render_target
+                    && let ClipKind::Mask { mask, origin } = &entry.kind
+                {
+                    let polygon = mask.key.convex_clip(*origin)?;
+                    cuts |= !polygon.holds(bounds);
+                    polygons.push(polygon);
+                }
+            }
+        }
+        cuts.then_some(DeviceClips { boxes, polygons })
+    }
+
+    /// Paint the intersection in device coordinates. Rasterizing the shape
+    /// and the clip independently would let disjoint subpixel pieces share
+    /// coverage, or attenuate a shared edge twice.
+    pub(crate) fn fill_clipped_device_outline(
+        &mut self,
+        cache: &mut PathCache,
+        clips: &DeviceClips,
+        paint_transform: &Transform2D,
+        paint: &PaintFlavor,
+        rule: FillRule,
+    ) -> bool {
+        let overlap = clips.boxes
+            .iter()
+            .flatten()
+            .fold(cache.bounds, |bounds, clip| bounds.intersect(clip.bounds()));
+        let overlap = clips
+            .polygons
+            .iter()
+            .fold(overlap, |bounds, clip| bounds.intersect(clip.bounds));
+        if overlap.minx >= overlap.maxx || overlap.miny >= overlap.maxy {
+            return true;
+        }
+        if (overlap.maxx - overlap.minx) * (overlap.maxy - overlap.miny) > THIN_FILL_SPAN {
+            return false;
+        }
+        let mut outline = Path::new();
+        for mut contour in cache.outlines(rule) {
+            for clip in clips.boxes.iter().flatten() {
+                contour = clip.cut_outline(contour.into_iter());
+                if contour.len() < 3 {
+                    break;
+                }
+            }
+            for clip in &clips.polygons {
+                if contour.len() < 3 {
+                    break;
+                }
+                contour = clip.cut_outline(contour);
+            }
+            if let [[x, y], rest @ ..] = contour.as_slice()
+                && rest.len() >= 2
+            {
+                outline.move_to(*x, *y);
+                for &[x, y] in rest {
+                    outline.line_to(x, y);
+                }
+                outline.close();
+            }
+        }
+        if outline.is_empty() {
+            return true;
+        }
+        if !self.fill_masks.enabled() {
+            return false;
+        }
+        let device = Transform2D::identity();
+        let mut clipped = outline.cache(&device, self.tess_tol, self.dist_tol);
+        let b = clipped.bounds;
+        let clip = DrawClip {
+            shape: self.shape_carried.then_some(ClipCoverage::EVERYWHERE),
+            ..DrawClip::default()
+        };
+        (b.maxx - b.minx) * (b.maxy - b.miny) <= THIN_FILL_SPAN
+            && self.fill_through_mask(
+                &outline,
+                &mut clipped,
+                &device,
+                paint_transform,
+                paint,
+                rule,
+                Some(&clip),
+            )
     }
 
     /// What clips a draw over `bounds`, and for an antialiased fill -
@@ -949,7 +1086,7 @@ where
             return (clip, None);
         }
         let bounds = bounds();
-        let fringe_width = self.fringe_width;
+        let fringe_width = self.coverage_fringe();
         let holds = |coverage: &ClipCoverage| {
             coverage.holds(&bounds)
                 || outline.is_some_and(|(path, spread)| {
@@ -975,7 +1112,7 @@ where
                 scissor = Scissor::default();
             } else {
                 match fill_rect(&mut upright)
-                    .and_then(|fill| scissor_box.rect_fill(&fill, self.fringe_width))
+                    .and_then(|fill| scissor_box.rect_fill(&fill, self.coverage_fringe()))
                 {
                     // The rect the fill shares with the scissor, which then
                     // clips no more; a shape still clips it.
@@ -1007,7 +1144,7 @@ where
         let shared = if held {
             None
         } else {
-            fill_rect(&mut upright).and_then(|fill| shape.rect_fill(&fill, self.fringe_width))
+            fill_rect(&mut upright).and_then(|fill| shape.rect_fill(&fill, self.coverage_fringe()))
         };
         let rect = shared.or(rect);
         if held || matches!(shared, Some(RectFill::Shared(_))) {

@@ -9469,8 +9469,12 @@ fn geometry_function(
         }
         (Inverse2D, [Value::Transform2D(transform)]) => transform.inverse().unwrap_or_default().into(),
         (IsInvertible2D, [Value::Transform2D(transform)]) => transform.inverse().is_some().into(),
+        (IsNonsingular2D, [Value::Transform2D(transform)]) => transform.is_nonsingular().into(),
         (MapVector, [Value::Transform2D(transform), Value::Vector2D(vector)]) => {
             transform.map_vector(*vector).into()
+        }
+        (UnmapDirection2D, [Value::Transform2D(transform), Value::Vector2D(vector)]) => {
+            transform.unmap_direction(*vector).into()
         }
         (Point3D, [Value::Float(x), Value::Float(y), Value::Float(z)]) => {
             xrack_runtime::Point3D::new(*x, *y, *z).into()

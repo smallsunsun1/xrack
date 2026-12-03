@@ -1737,6 +1737,8 @@ fn canvas_drawing_and_region_methods_complete_from_the_standard_module() {
         ("drawing.is-point-in-current-pa|", "is-point-in-current-path"),
         ("PathGeometry.last-po|", "last-point"),
         ("Transform2D.inverse-or-iden|", "inverse-or-identity"),
+        ("Transform2D.is-non|", "is-nonsingular"),
+        ("Transform2D.unmap-d|", "unmap-direction"),
         ("RenderMode::Coo|", "Cooperative"),
         ("TextureData2D.pix|", "pixel"),
         ("TextureData2D.rgba-by|", "rgba-bytes"),
@@ -3177,10 +3179,17 @@ fn direct_model3d_completes_variants_camera_nodes_and_light_nodes() {
 fn declared_section_plane_completes_scene_placement_and_properties() {
     let items = complete_at("component Rig inherits SceneView3D { Node3D { SectionPl| } }");
     assert!(items.iter().any(|item| item["label"] == "SectionPlane3D"));
+    let scopes =
+        complete_at(r#"component Rig inherits SceneView3D { SectionPlane3D { scope: "pa|"; } }"#);
+    assert!(
+        scopes.iter().any(|item| item["label"] == "parent"),
+        "{scopes:?}"
+    );
     let items = complete_at("component Rig inherits SceneView3D { SectionPlane3D { | } }");
     for (name, ty) in [
         ("normal", "vector3d"),
         ("cap-color", "color"),
+        ("scope", "string"),
         ("position", "point3d"),
         ("layers", "int"),
     ] {

@@ -3048,13 +3048,75 @@ impl SceneModel {
 
     pub(super) fn set_spatial_sections(
         model: &mut Arc<Self>,
-        planes: Vec<super::section::SpatialSectionPlane>,
+        mut planes: Vec<super::section::SpatialSectionPlane>,
+        model_prefix: u16,
     ) {
         if !planes.is_empty()
             && let Some(model) = Arc::get_mut(model)
         {
+            if model_prefix != 0 {
+                for plane in &mut planes {
+                    if plane.parent_scope
+                        && model
+                            .frame_at_row(plane.row)
+                            .is_some_and(|(_, frame, _)| frame.inspection_parent.is_none())
+                    {
+                        // The viewport inserts its authored model before declarative
+                        // nodes. A root plane owns both parts of that scene.
+                        plane.root_prefix = model_prefix;
+                    }
+                }
+            }
             model.spatial_sections = Some(planes.into());
         }
+    }
+
+    pub(super) fn section_rank_span(&self) -> u16 {
+        self.scope_span
+    }
+
+    pub(super) fn has_parent_section(&self) -> bool {
+        self.spatial_sections
+            .as_ref()
+            .is_some_and(|planes| planes.iter().any(|plane| plane.parent_scope))
+            || self
+                .composition()
+                .is_some_and(|parts| parts.has_parent_section)
+    }
+
+    pub(super) fn section_rank_range(&self, [first, last]: [u16; 2]) -> [u16; 2] {
+        let Some(parts) = self.composition() else {
+            return [first, last];
+        };
+        let ranks = parts.section_ranks(self.scope_span);
+        [ranks[usize::from(first)][0], ranks[usize::from(last)][1]]
+    }
+
+    pub(super) fn section_branch(&self, row: u32) -> [u16; 2] {
+        self.frame_at_row(row)
+            .and_then(|(_, frame, _)| self.frame_at_row(frame.inspection_parent?))
+            .map_or([1, self.scope_span], |(_, frame, _)| frame.subtree)
+    }
+
+    pub(super) fn source_rank_for_node(&self, reference: &str) -> Option<u16> {
+        let (_, frame, offset) = self.find_frame(reference)?;
+        (frame.subtree[0] != 0).then(|| frame.subtree[0] + offset)
+    }
+
+    pub(super) fn section_rank_for_source_rank(&self, rank: u16) -> u16 {
+        if rank != 0 && self.has_parent_section() {
+            self.section_rank_range([rank, rank])[0]
+        } else {
+            0
+        }
+    }
+
+    pub(super) fn section_rank_for_node(&self, reference: &str) -> u16 {
+        if !self.has_parent_section() {
+            return 0;
+        }
+        self.source_rank_for_node(reference)
+            .map_or(0, |rank| self.section_rank_for_source_rank(rank))
     }
 
     pub(super) fn has_spatial_sections(&self) -> bool {

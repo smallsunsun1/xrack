@@ -20,6 +20,7 @@ struct Globals {
     clip3: vec4<f32>,
     sections: array<vec4<f32>, 6>,
     section_meta: vec4<u32>,
+    section_ranges: array<vec4<u32>, 2>,
     eye: vec4<f32>,
     view_depth: vec4<f32>,
     // Linear fog RGB and overall density.
@@ -53,10 +54,13 @@ struct Globals {
     augment_texture_flags: vec4<u32>,
 }
 
-fn mesh_section_distance(world: vec3<f32>) -> f32 {
+fn mesh_section_distance(world: vec3<f32>, rank: u32) -> f32 {
     var distance = 0.0;
     for (var index = 0u; index < globals.section_meta.x; index++) {
-        distance = min(distance, dot(globals.sections[index], vec4<f32>(world, 1.0)));
+        let range = globals.section_ranges[index / 4u][index % 4u];
+        if range == 0u || (rank >= (range & 65535u) && rank <= range >> 16u) {
+            distance = min(distance, dot(globals.sections[index], vec4<f32>(world, 1.0)));
+        }
     }
     return distance;
 }

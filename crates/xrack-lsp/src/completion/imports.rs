@@ -3972,6 +3972,7 @@ pub(super) fn scene_string_options(
         "bake-mode" => xrack_parser::builtins::SCENE_LIGHT_BAKE_MODES,
         "lightmap-mode" => xrack_parser::builtins::LIGHTMAP_MODES,
         "bake-role" => xrack_parser::builtins::SCENE_BAKE_ROLES,
+        "scope" => xrack_parser::builtins::SECTION_PLANE_SCOPES,
         "fog-shape" => xrack_parser::builtins::FOG_VOLUME_SHAPES,
         "sprite-playback" => xrack_parser::builtins::PARTICLE_SPRITE_PLAYBACK,
         "particle-blend-mode" => xrack_parser::builtins::PARTICLE_BLEND_MODES,
@@ -4099,6 +4100,17 @@ pub(super) fn scene_string_options(
         )
     {
         true
+    } else if field.text == "scope" {
+        matches!(
+            role,
+            Role::Element {
+                kind: "SectionPlane3D",
+                ..
+            } | Role::Component {
+                base: "SectionPlane3D",
+                ..
+            }
+        )
     } else if field.text == "fog-shape"
         && matches!(
             role,

@@ -1985,7 +1985,8 @@ LogicalResult ElementOp::verify() {
         return child.emitOpError("ReflectionProbe3D capture-sections requires bool");
       if (kind == ItemKind::SectionPlane3D &&
           ((name == "normal" && !isa<Vector3DType>(type)) ||
-           (name == "cap-color" && !isa<ColorType>(type))))
+           (name == "cap-color" && !isa<ColorType>(type)) ||
+           (name == "scope" && !isa<StringType>(type))))
         return child.emitOpError("invalid SectionPlane3D binding type");
       if (kind == ItemKind::FogVolume3D &&
           ((name == "fog-shape" && !isa<StringType>(type)) ||
@@ -5181,10 +5182,11 @@ LogicalResult GeometryFunctionOp::verify() {
   } else if (operation == "inverse-2d") {
     inputs = {transform};
     output = transform;
-  } else if (operation == "is-invertible-2d") {
+  } else if (operation == "is-invertible-2d" ||
+             operation == "is-nonsingular-2d") {
     inputs = {transform};
     output = BoolType::get(getContext());
-  } else if (operation == "map-vector") {
+  } else if (operation == "map-vector" || operation == "unmap-direction-2d") {
     inputs = {transform, vector};
     output = vector;
   } else if (operation == "point-3d" || operation == "vector-3d") {

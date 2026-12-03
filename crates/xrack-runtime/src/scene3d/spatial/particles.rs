@@ -102,15 +102,25 @@ impl Node {
                     .emitters
                     .iter()
                     .flat_map(|(path, values)| {
-                        values.iter().filter_map(|emitter| {
-                            emitter.clone().in_system(
-                                part,
-                                path,
-                                &scope,
-                                system.time,
-                                system.seed,
-                                (system.layers, offset),
-                            )
+                        let rank = if model.has_parent_section() {
+                            part.source_rank_for_node(path)
+                                .map_or(0, |rank| model.section_rank_for_source_rank(offset + rank))
+                        } else {
+                            0
+                        };
+                        let scope = &scope;
+                        values.iter().filter_map(move |emitter| {
+                            emitter
+                                .clone()
+                                .in_system(
+                                    part,
+                                    path,
+                                    scope,
+                                    system.time,
+                                    system.seed,
+                                    (system.layers, offset),
+                                )
+                                .map(|emitter| emitter.with_section_rank(rank))
                         })
                     })
                     .take(available),

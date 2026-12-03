@@ -4509,7 +4509,12 @@ impl SceneRenderer {
                         .filter(|_| accumulation)
                         .map(|frame| (frame, depth)),
                 ),
-                (view, particles.affectors.as_ref(), scene_depth),
+                (
+                    view,
+                    particles.affectors.as_ref(),
+                    scene_depth,
+                    !sections.is_empty(),
+                ),
             );
         };
         append_floats(
@@ -7101,7 +7106,7 @@ fn draw_part(
     mesh.draw_elements(pass, index, vertices.clone(), instances);
 }
 
-const SECTION_UNIFORM_BYTES: usize = 16 * (xrack_runtime::scene3d::MAX_SECTION_PLANES + 1);
+const SECTION_UNIFORM_BYTES: usize = 16 * (xrack_runtime::scene3d::MAX_SECTION_PLANES + 3);
 
 fn append_section_planes(
     bytes: &mut Vec<u8>,
@@ -7111,6 +7116,13 @@ fn append_section_planes(
     append_floats(bytes, sections.padded().iter().copied().flat_map(transform));
     let count = sections.active().len() as u32;
     bytes.extend([count, 0, 0, 0].into_iter().flat_map(u32::to_ne_bytes));
+    bytes.extend(
+        sections
+            .packed_ranges()
+            .into_iter()
+            .chain([0, 0])
+            .flat_map(u32::to_ne_bytes),
+    );
 }
 
 fn append_floats(bytes: &mut Vec<u8>, values: impl IntoIterator<Item = f32>) {

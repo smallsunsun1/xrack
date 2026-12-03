@@ -560,7 +560,7 @@ export component Canvas inherits Rectangle {
     private property <[CanvasState]> saved: [];
     private property <[string]> clip-build: [];
     private property <string> path-data: "";
-    private property <bool> path-transform-valid <- Transform2D.is-invertible(root.state.transform);
+    private property <bool> path-transform-valid <- Transform2D.is-nonsingular(root.state.transform);
     out property <CanvasStyle> drawing-style <- root.state.style;
     private property <[CanvasLineDash]> dash-copy: [];
     private property <[CanvasDash]> stroke-dashes: [];
@@ -701,7 +701,7 @@ export component Canvas inherits Rectangle {
                 let transform = Transform2D.compose(Transform2D.translation(x1, y1), root.state.transform);
                 let corner = Transform2D.map-point(transform, Point2D.new(0px, 0px));
                 let current = PathGeometry.last-point(root.path-data);
-                let relative = Transform2D.map-vector(Transform2D.inverse-or-identity(root.state.transform),
+                let relative = Transform2D.unmap-direction(root.state.transform,
                     Vector2D.new(current.x - corner.x, current.y - corner.y));
                 let arc = PathGeometry.tangent-arc(Point2D.new(relative.x, relative.y), Point2D.new(0px, 0px),
                     Point2D.new(x2 - x1, y2 - y1), radius);

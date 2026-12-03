@@ -64,7 +64,8 @@ impl SceneObject {
             return None;
         }
         let bounds = self.world_bounds();
-        if !bounds.is_finite() || section.planes.excludes(bounds) {
+        let rank = self.section_rank();
+        if !bounds.is_finite() || section.planes.excludes(bounds, rank) {
             return None;
         }
         let mut triangles = 0;
@@ -84,11 +85,15 @@ impl SceneObject {
         }
         let cutting = section
             .planes
-            .active()
-            .iter()
-            .copied()
-            .enumerate()
+            .indexed_for_rank(rank)
             .filter_map(|(index, plane)| {
+                if section.planes.active()[..index]
+                    .iter()
+                    .enumerate()
+                    .any(|(prior, &row)| row == plane && section.planes.matches_rank(prior, rank))
+                {
+                    return None;
+                }
                 let color = section.color(index)?;
                 Plane::section(plane).is_some_and(|plane| plane.crosses(bounds))
                     .then_some((index, plane, color))
@@ -115,19 +120,37 @@ impl SceneObject {
         let mut cap = Self::from_transform(self.id.clone(), mesh, self.transform, Color(0xffffffff));
         cap.source_row = self.source_row;
         cap.lighting_index = self.lighting_index;
+        cap.section_rank = self.section_rank;
         cap.layers = self.layers;
         cap.pickable = self.pickable;
         cap.imported_placement = self.imported_placement;
         cap.instancing_lod = self.instancing_lod;
         cap.lod_coverage = self.lod_coverage;
-        cap.section_source = Some(Arc::new(SectionSource { object_index: source_index, ends }));
-        cap.casts_shadow = false;
+        cap.section_source = Some(Arc::new(SectionSource {
+            object_index: source_index,
+            ends,
+        }));
+        cap.casts_shadow = self.casts_shadow;
         cap.receives_shadow = false;
         cap.casts_reflections = self.casts_reflections;
         cap.receives_reflections = false;
         cap.collidable = false;
         cap.motion_vector_enabled = false;
         Some(cap)
+    }
+
+    /// Cap colors are vertex attributes and leave their opaque depth coverage unchanged.
+    #[doc(hidden)]
+    pub fn same_shadow_caster_mesh(&self, other: &Self) -> bool {
+        self.mesh.same_shadow_mesh(&other.mesh)
+            || (self.section_source.is_some()
+                && other.section_source.is_some()
+                && self
+                    .mesh
+                    .vertices()
+                    .iter()
+                    .map(|vertex| vertex.position)
+                    .eq(other.mesh.vertices().iter().map(|vertex| vertex.position)))
     }
 
     pub(in crate::scene3d) fn section_plane_index(&self, vertex: usize) -> Option<u8> {
@@ -221,7 +244,7 @@ impl SceneObject {
             };
             let triangle = if area > 0.0 { [a, b, c] } else { [a, c, b] };
             let mut clipped = SectionPolygon::triangle(triangle.map(world));
-            for &other in sections.active() {
+            for (_, other) in sections.indexed_for_rank(self.section_rank()) {
                 if other != plane {
                     clipped.clip(other);
                 }
@@ -373,7 +396,13 @@ mod tests {
             .section_cap(section, 0, &mut budget)
             .expect("closed loop");
         assert_eq!(cap.scene_row(), Some(7));
-        assert!(!cap.collidable && !cap.casts_shadow);
+        assert!(!cap.collidable);
+        assert!(cap.casts_shadow);
+        let noncaster = cube.clone().with_shadows(false, false);
+        let unshadowed = noncaster
+            .section_cap(section, 0, &mut budget)
+            .expect("closed loop");
+        assert!(!unshadowed.casts_shadow);
         let mut cap_area = 0.0;
         for triangle in cap.posed_triangles() {
             assert!(triangle.iter().all(|vertex| (vertex[2] - 0.2).abs() < 1e-5));

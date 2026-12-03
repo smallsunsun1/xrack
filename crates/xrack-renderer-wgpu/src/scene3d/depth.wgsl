@@ -9,6 +9,7 @@ struct Projection {
     w: vec4<f32>,
     sections: array<vec4<f32>, 6>,
     section_meta: vec4<u32>,
+    section_ranges: array<vec4<u32>, 2>,
 }
 
 struct Material {
@@ -73,14 +74,14 @@ struct MaskVertex {
     @builtin(position) position: vec4<f32>,
     @location(0) uv: vec4<f32>,
     @location(1) alpha: vec2<f32>,
-    @location(2) @interpolate(flat) metadata: u32,
+    @location(2) @interpolate(flat) metadata: vec2<u32>,
     @location(3) world: vec3<f32>,
 }
 
 fn mask_vertex(vertex: Geometry, uv: vec4<f32>, alpha: f32) -> MaskVertex {
     let world = geometry_world(vertex, vertex.position);
     return MaskVertex(project_world(vertex, world), uv, vec2<f32>(alpha, vertex.tint.a),
-        vertex.metadata.x, world.xyz);
+        vertex.metadata, world.xyz);
 }
 
 @vertex
@@ -90,22 +91,24 @@ fn vertex_mask(vertex: Geometry, @location(2) uv: vec2<f32>, @location(3) color:
 }
 
 // Instance alpha also covers particles hidden by an affector or lifetime fade.
-fn particle_shadow_position(vertex: Geometry, alpha: f32) -> vec4<f32> {
-    if alpha < 0.5 {
+fn particle_shadow_position(vertex: Geometry, world: vec4<f32>) -> vec4<f32> {
+    if vertex.tint.a < 0.5 {
         return vec4<f32>(0.0, 0.0, 2.0, 1.0);
     }
-    return project(vertex);
+    return project_world(vertex, world);
 }
 
 @vertex
 fn vertex_particle_opaque(vertex: Geometry) -> @builtin(position) vec4<f32> {
-    return particle_shadow_position(vertex, vertex.tint.a);
+    return particle_shadow_position(vertex, geometry_world(vertex, vertex.position));
 }
 
 @vertex
 fn vertex_particle_mask(vertex: Geometry, @location(2) uv: vec2<f32>, @location(3) color: vec4<f32>,
     @location(9) uv1: vec2<f32>) -> MaskVertex {
-    return MaskVertex(particle_shadow_position(vertex, vertex.tint.a), vec4(uv, uv1), vec2<f32>(color.a, 1.0), vertex.metadata.x, vec3<f32>(0.0));
+    let world = geometry_world(vertex, vertex.position);
+    return MaskVertex(particle_shadow_position(vertex, world), vec4(uv, uv1),
+        vec2<f32>(color.a, 1.0), vertex.metadata, world.xyz);
 }
 
 @vertex
@@ -179,15 +182,18 @@ fn rejects_material_depth(vertex: MaskVertex) -> bool {
 
 @fragment
 fn fragment_mask(vertex: MaskVertex) {
+    let rank = vertex.metadata.y >> 16u;
     for (var index = 0u; index < clip.section_meta.x; index++) {
-        if dot(clip.sections[index], vec4<f32>(vertex.world, 1.0)) < 0.0 {
+        let range = clip.section_ranges[index / 4u][index % 4u];
+        if (range == 0u || (rank >= (range & 65535u) && rank <= range >> 16u))
+            && dot(clip.sections[index], vec4<f32>(vertex.world, 1.0)) < 0.0 {
             discard;
         }
     }
     if DEPTH_TEST_MATERIAL && rejects_material_depth(vertex) {
         discard;
     }
-    if DEPTH_LOD_FADE && !xr_lod_covered(vertex.metadata, vertex.position.xy) {
+    if DEPTH_LOD_FADE && !xr_lod_covered(vertex.metadata.x, vertex.position.xy) {
         discard;
     }
 }

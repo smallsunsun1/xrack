@@ -99,6 +99,8 @@ pub(super) struct SceneComposition {
     pub(super) has_spatial_reflections: bool,
     pub(super) has_spatial_fog: bool,
     pub(super) has_spatial_sections: bool,
+    pub(super) has_parent_section: bool,
+    section_ranks: OnceLock<Box<[[u16; 2]]>>,
     pub(super) has_spatial_live_reflections: bool,
     views: Mutex<VecDeque<ViewGeometry>>,
     physics: Mutex<Option<Arc<SceneModel>>>,
@@ -148,6 +150,61 @@ impl SceneComposition {
         selections
     }
 
+    // Insert each mounted part after its owning node. The resulting ranges
+    // are contiguous even though the geometry streams remain in part order.
+    pub(super) fn section_ranks(&self, scope_span: u16) -> &[[u16; 2]] {
+        self.section_ranks.get_or_init(|| {
+            let length = usize::from(scope_span) + 1;
+            let mut ordered = vec![[0, 0]; length];
+            let mut attachments: BTreeMap<u16, Vec<(u16, u16)>> = BTreeMap::new();
+            for part in &self.parts {
+                if part.model.scope_span == 0 {
+                    continue;
+                }
+                let start = part.scope_offset + 1;
+                let end = part.scope_offset + part.model.scope_span;
+                let rank = part
+                    .inspection_parent
+                    .and_then(|row| self.frame_at_row(row))
+                    .map(|(_, frame, offset)| frame.subtree[0] + offset)
+                    .filter(|rank| *rank < start)
+                    .map_or(0, |rank| ordered[usize::from(rank)][0]);
+                attachments.entry(rank).or_default().push((start, end));
+                for rank in 1..=part.model.scope_span {
+                    ordered[usize::from(part.scope_offset + rank)] = part
+                        .model
+                        .section_rank_range([rank, rank])
+                        .map(|ordered_rank| ordered_rank + part.scope_offset);
+                }
+            }
+            let mut ranges = vec![[0, 0]; length];
+            let mut stack = Vec::new();
+            if let Some(roots) = attachments.remove(&0) {
+                stack.extend(roots.into_iter().rev());
+            }
+            let mut rank = 0;
+            while let Some((first, last)) = stack.pop() {
+                if last == 0 {
+                    ranges[usize::from(first)][1] = rank;
+                    continue;
+                }
+                rank += 1;
+                ranges[usize::from(first)][0] = rank;
+                if first < last {
+                    stack.push((first + 1, last));
+                }
+                stack.push((first, 0));
+                if let Some(children) = attachments.remove(&first) {
+                    stack.extend(children.into_iter().rev());
+                }
+            }
+            ordered
+                .into_iter()
+                .map(|[first, last]| [ranges[usize::from(first)][0], ranges[usize::from(last)][1]])
+                .collect()
+        })
+    }
+
     fn combined_geometry(
         &self,
         geometries: &[PartGeometry],
@@ -164,6 +221,13 @@ impl SceneComposition {
                 }
                 LodSceneNodes::new(coverage)
             });
+        let ranks = self.has_parent_section.then(|| {
+            let scope_span = self
+                .parts
+                .last()
+                .map_or(0, |part| part.scope_offset + part.model.scope_span);
+            self.section_ranks(scope_span)
+        });
         let objects = self
             .parts
             .iter()
@@ -171,6 +235,9 @@ impl SceneComposition {
             .flat_map(|(part, selected)| {
                 selected.inherited.into_iter().flat_map(move |coverage| {
                     part.objects(&selected.geometry).map(move |mut object| {
+                        if let Some(ranks) = ranks {
+                            object.section_rank = ranks[usize::from(object.lighting_index)][0];
+                        }
                         if coverage != 0 {
                             object.lod_coverage = coverage;
                         }
@@ -702,6 +769,7 @@ impl SceneModel {
         let has_spatial_reflections = parts.iter().any(|part| part.model.has_spatial_reflections());
         let has_spatial_live_reflections = parts.iter().any(|part| part.model.has_spatial_live_reflections());
         let has_spatial_sections = parts.iter().any(|part| part.model.has_spatial_sections());
+        let has_parent_section = parts.iter().any(|part| part.model.has_parent_section());
         let has_spatial_fog = parts.iter().any(|part| part.model.has_spatial_fog());
         let lod_group_count = parts
             .iter()
@@ -768,6 +836,8 @@ impl SceneModel {
                 has_spatial_reflections,
                 has_spatial_fog,
                 has_spatial_sections,
+                has_parent_section,
+                section_ranks: OnceLock::new(),
                 has_spatial_live_reflections,
                 views: Mutex::default(),
                 physics: Mutex::default(),

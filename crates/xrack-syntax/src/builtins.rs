@@ -1391,6 +1391,8 @@ operations!(GeometryFunction {
     MapPoint => "map-point",
     Inverse2D => "inverse-2d",
     IsInvertible2D => "is-invertible-2d",
+    IsNonsingular2D => "is-nonsingular-2d",
+    UnmapDirection2D => "unmap-direction-2d",
     PathContains => "path-contains",
     PathTransform => "path-transform",
     PathArc => "path-arc",
@@ -1502,11 +1504,19 @@ impl GeometryFunction {
     pub const fn result(self) -> Type {
         match self {
             Self::Point | Self::MapPoint | Self::PathLastPoint => Type::Point2D,
-            Self::PathContains | Self::IsInvertible2D | Self::CanvasSave => Type::Bool,
+            Self::PathContains
+            | Self::IsInvertible2D
+            | Self::IsNonsingular2D
+            | Self::CanvasSave => Type::Bool,
             Self::CanvasGradientEmpty | Self::CanvasGradientStop => Type::Brush,
             Self::CanvasTextWidth => Type::Length,
-            Self::PathTransform | Self::PathArc | Self::PathTangentArc | Self::CanvasTextOutline | Self::CanvasDataUrl | Self::CanvasImageUrl => Type::String,
-            Self::Vector | Self::MapVector => Type::Vector2D,
+            Self::PathTransform
+            | Self::PathArc
+            | Self::PathTangentArc
+            | Self::CanvasTextOutline
+            | Self::CanvasDataUrl
+            | Self::CanvasImageUrl => Type::String,
+            Self::Vector | Self::MapVector | Self::UnmapDirection2D => Type::Vector2D,
             Self::Prepare3D
             | Self::Combine3D
             | Self::Fragment3D
@@ -3439,6 +3449,11 @@ pub const PARTICLE_SPRITE_PLAYBACK: &[(&str, &str)] = &[
     ),
 ];
 
+pub const SECTION_PLANE_SCOPES: &[(&str, &str)] = &[
+    ("scene", "Clip the entire scene."),
+    ("parent", "Clip the parent branch and its attached scenes."),
+];
+
 pub const SCENE_SECTION_PLANE_FIELDS: &[(&str, Type)] =
     &[("point", Type::Point3D), ("normal", Type::Vector3D)];
 pub const SCENE_SECTION_PLANE_OPTIONAL_FIELDS: &[(&str, Type)] = &[("cap-color", Type::Color)];
@@ -3975,6 +3990,7 @@ pub fn spatial_property(kind: ItemKind, name: &str) -> Option<Type> {
         "camera-projection" if kind == ItemKind::Camera3D => {
             Type::Record("CameraProjection3D".into())
         }
+        "scope" if kind == ItemKind::SectionPlane3D => Type::String,
         "normal" if kind == ItemKind::SectionPlane3D => Type::Vector3D,
         "cap-color" if kind == ItemKind::SectionPlane3D => Type::Color,
         "size" if kind == ItemKind::FogVolume3D => Type::Vector3D,
@@ -4550,6 +4566,8 @@ const fn geometry(
         GeometryFunction::MapPoint => ("Transform2D", kind.name(), "point2d"),
         GeometryFunction::Inverse2D => ("Transform2D", "inverse-or-identity", "transform2d"),
         GeometryFunction::IsInvertible2D => ("Transform2D", "is-invertible", "bool"),
+        GeometryFunction::IsNonsingular2D => ("Transform2D", "is-nonsingular", "bool"),
+        GeometryFunction::UnmapDirection2D => ("Transform2D", "unmap-direction", "vector2d"),
         GeometryFunction::PathContains => ("PathGeometry", "contains", "bool"),
         GeometryFunction::PathTransform => ("PathGeometry", "transform", "string"),
         GeometryFunction::CanvasGradientEmpty => ("CanvasGradient", "empty", "brush"),
@@ -6547,6 +6565,16 @@ pub const FUNCTIONS: &[Function] = &[
         GeometryFunction::IsInvertible2D,
         &[TRANSFORM],
         "Returns whether the affine map has a finite inverse.",
+    ),
+    geometry(
+        GeometryFunction::IsNonsingular2D,
+        &[TRANSFORM],
+        "Returns whether a finite affine map preserves both dimensions, even when its inverse matrix would overflow.",
+    ),
+    geometry(
+        GeometryFunction::UnmapDirection2D,
+        &[TRANSFORM, VECTOR],
+        "Returns a unit local direction for a displacement, including when the local magnitude would overflow. A zero displacement stays zero.",
     ),
     geometry(
         GeometryFunction::MapVector,

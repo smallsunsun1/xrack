@@ -688,10 +688,11 @@ impl RoundedBox {
         self.alongside(other).is_some()
     }
 
-    /// The part of an outline - `points` in order around a convex region,
+    /// The part of an outline - `points` in winding order,
     /// in the space this box's frame maps to - that lies inside this box
     /// with square corners: each side drops what lies beyond it, which
-    /// leaves one convex outline (Sutherland and Hodgman).
+    /// leaves the resulting outline (Sutherland and Hodgman). For a concave
+    /// outline, any edges bridging separate pieces cancel on the clip sides.
     pub(crate) fn cut_outline(&self, points: impl Iterator<Item = [f32; 2]>) -> Vec<[f32; 2]> {
         let inverse = self.frame.inverse();
         let mut outline: Vec<([f32; 2], [f32; 2])> = points
@@ -733,6 +734,19 @@ impl RoundedBox {
                     .transform_point(x * self.extent[0], y * self.extent[1])
             }),
         )
+    }
+
+    pub(crate) fn pixel_aligned_rect(&self) -> bool {
+        let Transform2D([a, b, c, d, ..]) = self.frame;
+        if self.radii != [0.0, 0.0] || !((b == 0.0 && c == 0.0) || (a == 0.0 && d == 0.0)) {
+            return false;
+        }
+        let b = self.bounds();
+        // Device-aligned capture bounds pass through logical coordinates.
+        // Ignore rounding below a quarter of the coverage mask's grid step.
+        [b.minx, b.miny, b.maxx, b.maxy]
+            .into_iter()
+            .all(|edge| (edge - edge.round()).abs() <= 1.0 / 1024.0)
     }
 
     /// The box as a path in its own frame, for the stencil.

@@ -396,6 +396,9 @@ const MAX_FAN: usize = 65_535;
 // points nearer each other than DIST_TOL pixels may be taken as one.
 const TESS_TOL: f32 = 0.125;
 const DIST_TOL: f32 = 0.01;
+// Path and clip geometry has already been transformed into framebuffer
+// coordinates when the rasterizer expands its coverage.
+const ANTIALIAS_FRINGE: f32 = 1.0;
 
 /// Main 2D drawing context.
 #[derive(Debug)]
@@ -422,7 +425,7 @@ pub struct Canvas<T: Renderer> {
     verts: Vec<Vertex>,
     images: ImageStore<T::Image>,
     pending_image_deletions: HashSet<ImageId>,
-    fringe_width: f32,
+    device_pixel_coverage: bool,
     device_px_ratio: f32,
     tess_tol: f32,
     dist_tol: f32,
@@ -531,7 +534,7 @@ where
             verts: Vec::new(),
             images: ImageStore::new(),
             pending_image_deletions: HashSet::new(),
-            fringe_width: 1.0,
+            device_pixel_coverage: false,
             device_px_ratio: 1.0,
             tess_tol: TESS_TOL,
             dist_tol: DIST_TOL,
@@ -579,7 +582,7 @@ where
             verts: Vec::new(),
             images: ImageStore::new(),
             pending_image_deletions: HashSet::new(),
-            fringe_width: 1.0,
+            device_pixel_coverage: false,
             device_px_ratio: 1.0,
             tess_tol: TESS_TOL,
             dist_tol: DIST_TOL,
@@ -608,7 +611,6 @@ where
         let resized = width != self.width || height != self.height || dpi != self.device_px_ratio;
         self.width = width;
         self.height = height;
-        self.fringe_width = 1.0 / dpi;
         self.tess_tol = TESS_TOL / dpi;
         self.dist_tol = DIST_TOL / dpi;
         self.device_px_ratio = dpi;
@@ -651,6 +653,24 @@ where
                 None => (self.width as f32, self.height as f32),
             },
             RenderTarget::Screen => (self.width as f32, self.height as f32),
+        }
+    }
+
+    /// Draw Canvas 2D paths and clips with framebuffer-pixel coverage.
+    /// Returns the previous setting so the caller can restore its drawing scope.
+    pub fn set_device_pixel_coverage(&mut self, enabled: bool) -> bool {
+        let previous = std::mem::replace(&mut self.device_pixel_coverage, enabled);
+        if enabled != previous {
+            self.last_clip_boxes = None;
+        }
+        previous
+    }
+
+    fn coverage_fringe(&self) -> f32 {
+        if self.device_pixel_coverage {
+            ANTIALIAS_FRINGE
+        } else {
+            ANTIALIAS_FRINGE / self.device_px_ratio
         }
     }
 
@@ -1374,12 +1394,22 @@ where
         // A thin fill, which the fringe would over-ink, is drawn through a
         // coverage mask instead, unless its operation changes
         // what coverage does not reach: it would change the whole quad.
-        if anti_alias
-            && self.fill_masks.enabled()
-            && self.state().composite_operation.takes_coverage()
-        {
+        if anti_alias && self.state().composite_operation.takes_coverage() {
             let mut path_cache = path.cache(&transform, self.tess_tol, self.dist_tol);
-            if (bounds.maxx - bounds.minx) * (bounds.maxy - bounds.miny) <= THIN_FILL_SPAN
+            if let Some(clips) = self.device_outline_clips(bounds)
+                && self.fill_clipped_device_outline(
+                    &mut path_cache,
+                    &clips,
+                    &paint_transform,
+                    &paint_flavor,
+                    fill_rule,
+                )
+            {
+                return;
+            }
+            if self.fill_masks.enabled()
+                && (bounds.maxx - bounds.minx) * (bounds.maxy - bounds.miny) <= THIN_FILL_SPAN
+                && !(self.device_pixel_coverage && path_cache.is_upright_rect())
                 && clip::is_thin(path_cache.mean_width(fill_rule))
                 && self.fill_through_mask(
                     path,
@@ -1388,6 +1418,7 @@ where
                     &paint_transform,
                     &paint_flavor,
                     fill_rule,
+                    None,
                 )
             {
                 return;
@@ -1397,6 +1428,40 @@ where
         let mut shared = None;
         let (clip, path_cache, fringe_width) =
             self.fill_outline(path, &transform, anti_alias, fill_rule, &mut shared);
+
+        // The outline already includes any shared edge with a rectangular
+        // clip. Mask its actual rectangle so corner coverage is the area of
+        // the rectangle in the pixel, including when both edges are partial.
+        if self.device_pixel_coverage
+            && fringe_width > 0.0
+            && self.fill_masks.enabled()
+            && self.state().composite_operation.takes_coverage()
+            && path_cache.is_upright_rect()
+        {
+            let b = path_cache.bounds;
+            let (width, height) = (b.maxx - b.minx, b.maxy - b.miny);
+            let partial_x = b.minx.fract() != 0.0 || b.maxx.fract() != 0.0;
+            let partial_y = b.miny.fract() != 0.0 || b.maxy.fract() != 0.0;
+            if width * height <= THIN_FILL_SPAN
+                && (width.min(height) < ANTIALIAS_FRINGE || partial_x && partial_y)
+            {
+                let mut rect = Path::new();
+                rect.rect(b.minx, b.miny, width, height);
+                let device = Transform2D::identity();
+                let mut cache = rect.cache(&device, self.tess_tol, self.dist_tol);
+                if self.fill_through_mask(
+                    &rect,
+                    &mut cache,
+                    &device,
+                    &paint_transform,
+                    &paint_flavor,
+                    fill_rule,
+                    Some(&clip),
+                ) {
+                    return;
+                }
+            }
+        }
 
         // Detect if this path fill is in fact just an unclipped image copy
 
@@ -1427,8 +1492,8 @@ where
                 &paint_flavor,
                 &GlyphTexture::default(),
                 &clip.scissor,
-                self.fringe_width,
-                self.fringe_width,
+                self.coverage_fringe(),
+                self.coverage_fringe(),
                 -1.0,
             )
             .with_clip(&clip);
@@ -1443,8 +1508,8 @@ where
                 &paint_flavor,
                 &GlyphTexture::default(),
                 &clip.scissor,
-                self.fringe_width,
-                self.fringe_width,
+                self.coverage_fringe(),
+                self.coverage_fringe(),
                 -1.0,
             )
             .with_clip(&clip);
@@ -1515,7 +1580,7 @@ where
             && path_cache.pixel_aligned_rectangles()
             && !path.verbs().any(|verb| matches!(verb, Verb::BezierTo(..)));
         let fringe_width = if fringed && !pixel_aligned {
-            self.fringe_width
+            self.coverage_fringe()
         } else {
             0.0
         };
@@ -1630,6 +1695,11 @@ where
         let mut paint_flavor = paint_flavor.clone();
         let paint_transform = self.state().transform;
         let transform = path_transform.map_or(paint_transform, |t| *t * paint_transform);
+        let fringe_width = if anti_alias {
+            ANTIALIAS_FRINGE
+        } else {
+            self.coverage_fringe()
+        };
 
         if !stroke.line_dash.is_empty() {
             let dashed_path = path.dashed_with_tolerance(
@@ -1665,7 +1735,7 @@ where
                 let cache = path.stroke_cache(&transform, self.tess_tol, self.dist_tol);
                 cache.bounds
             };
-            let half = (stroke.line_width * transform.average_scale()).max(self.fringe_width) * 0.5;
+            let half = (stroke.line_width * transform.average_scale()).max(fringe_width) * 0.5;
             let mut bounds = centerline;
             bounds.minx -= half;
             bounds.miny -= half;
@@ -1710,7 +1780,61 @@ where
         //paint.set_stroke_width((paint.stroke_width() * transform.average_scale()).max(0.0).min(200.0));
         let mut line_width = (stroke.line_width * transform.average_scale()).max(0.0);
 
-        if line_width < self.fringe_width {
+        if self.device_pixel_coverage
+            && anti_alias
+            && self.state().composite_operation.takes_coverage()
+        {
+            let centerline = path_cache.bounds;
+            let reach = line_width * (0.5 * std::f32::consts::SQRT_2);
+            let clips = self.device_outline_clips(Bounds {
+                minx: centerline.minx - reach,
+                miny: centerline.miny - reach,
+                maxx: centerline.maxx + reach,
+                maxy: centerline.maxy + reach,
+            });
+            if let Some((outline, needs_mask)) = path_cache.flat_stroke_outline(
+                line_width,
+                [stroke.line_cap_start, stroke.line_cap_end],
+                stroke.stencil_strokes,
+                clips.is_some(),
+            ) && (clips.is_some() || self.fill_masks.enabled())
+            {
+                let device = Transform2D::identity();
+                let mut cache = outline.cache(&device, self.tess_tol, self.dist_tol);
+                let bounds = cache.bounds;
+                let rule = FillRule::NonZero;
+                let mut mask_paint = paint_flavor.clone();
+                mask_paint.mul_alpha(self.state().alpha);
+                if let Some(clips) = &clips
+                    && self.fill_clipped_device_outline(
+                        &mut cache,
+                        clips,
+                        &paint_transform,
+                        &mask_paint,
+                        rule,
+                    )
+                {
+                    return;
+                }
+                if needs_mask
+                    && self.fill_masks.enabled()
+                    && (bounds.maxx - bounds.minx) * (bounds.maxy - bounds.miny) <= THIN_FILL_SPAN
+                    && self.fill_through_mask(
+                        &outline,
+                        &mut cache,
+                        &device,
+                        &paint_transform,
+                        &mask_paint,
+                        rule,
+                        None,
+                    )
+                {
+                    return;
+                }
+            }
+        }
+
+        if (anti_alias || !self.device_pixel_coverage) && line_width < fringe_width {
             // A stroke thinner than the fringe is drawn at fringe width with its
             // alpha scaled by the ratio, so it puts down the ink its area calls
             // for: a fringe-wide stroke integrates to one pixel per unit length,
@@ -1718,13 +1842,12 @@ where
             // hairline path applies (SkDrawTreatAAStrokeAsHairline scales the
             // paint alpha by the device width); nanovg squared the ratio, which
             // left a 0.5 px line at a quarter of its coverage.
-            let alpha = (line_width / self.fringe_width).clamp(0.0, 1.0);
+            let alpha = (line_width / fringe_width).clamp(0.0, 1.0);
 
             paint_flavor.mul_alpha(alpha);
-            line_width = self.fringe_width;
+            line_width = fringe_width;
         }
 
-        // Apply global alpha
         paint_flavor.mul_alpha(self.state().alpha);
 
         let reach = stroke.reach(line_width);
@@ -1740,10 +1863,9 @@ where
 
         // Calculate stroke vertices.
         // expand_stroke will fill path_cache.contours[].stroke with vertex data for the GPU
-        let fringe_with = if anti_alias { self.fringe_width } else { 0.0 };
         path_cache.expand_stroke(
             line_width * 0.5,
-            fringe_with,
+            if anti_alias { fringe_width } else { 0.0 },
             stroke.line_cap_start,
             stroke.line_cap_end,
             stroke.line_join,
@@ -1751,15 +1873,17 @@ where
             self.tess_tol,
         );
 
-        // GPU uniforms
+        // Hard strokes use a constant coverage coordinate. Keep the shader
+        // multiplier at least one without widening their geometry.
+        let coverage_width = line_width.max(fringe_width);
         let params = Params::new(
             &self.images,
             &paint_transform,
             &paint_flavor,
             &GlyphTexture::default(),
             &clip.scissor,
-            line_width,
-            self.fringe_width,
+            coverage_width,
+            fringe_width,
             -1.0,
         )
         .with_clip(&clip);
@@ -1771,8 +1895,8 @@ where
                 &paint_flavor,
                 &GlyphTexture::default(),
                 &clip.scissor,
-                line_width,
-                self.fringe_width,
+                coverage_width,
+                fringe_width,
                 1.0 - 0.5 / 255.0,
             )
             .with_clip(&clip);
@@ -2683,7 +2807,17 @@ where
             },
             None,
         );
+        self.render_triangles_clipped(verts, transform, paint_flavor, glyph_texture, &clip);
+    }
 
+    fn render_triangles_clipped(
+        &mut self,
+        verts: &[Vertex],
+        transform: &Transform2D,
+        paint_flavor: &PaintFlavor,
+        glyph_texture: GlyphTexture,
+        clip: &DrawClip,
+    ) {
         let params = Params::new(
             &self.images,
             transform,
@@ -2691,10 +2825,10 @@ where
             &glyph_texture,
             &clip.scissor,
             1.0,
-            self.fringe_width,
+            self.coverage_fringe(),
             -1.0,
         )
-        .with_clip(&clip);
+        .with_clip(clip);
 
         let mut cmd = Command::new(CommandType::Triangles { params });
         cmd.composite_operation = self.state().composite_operation;

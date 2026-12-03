@@ -1,0 +1,67 @@
+struct ShadowFaces { cull-mode: string }
+struct ShadowCapture { name: string, camera: string, background: color }
+
+export component SectionShadowDemo inherits Window {
+    title: "XRack · Scoped section shadows";
+    width: 400px; height: 280px; resizable: false; background: #142239;
+    in-out property <float> cut-height: 0.98;
+    in-out property <color> seal: #54d5fc;
+    in-out property <bool> debug: false;
+    in-out property <bool> capture: false;
+
+    view := SceneView3D {
+        width: 400px; height: 236px; camera: "eye";
+        scene-background: #142239; scene-tone-map: none;
+        material-debug <- root.debug ? "shadow-occlusion" : "none";
+        shadows: true; shadow-map-size: 512;
+        light-yaw: 0; light-elevation: 90; ambient-intensity: 0.33;
+        scene-captures: [ShadowCapture { name: "lit", camera: "eye", background: #142239 }];
+        render-overrides <- root.capture ? "disable-internal-passes" : "none";
+        scene-color-capture <- root.capture ? "lit" : "";
+        eye := Camera3D {
+            position: Point3D.new(0, 4.5, 6);
+            orthographic-height: 5; look-at: "origin";
+        }
+        origin := Node3D { }
+        ground := Model3D {
+            mesh: "primitive:box"; position: Point3D.new(0, -0.02, 0);
+            scale: Vector3D.new(6, 0.04, 5.2); color: #b3b9c4;
+        }
+        left-block := Model3D {
+            mesh: "primitive:box"; position: Point3D.new(-1.15, 1.05, 0);
+            scale: Vector3D.new(0.9, 1, 0.95); color: #8599b7;
+            receives-shadow: false;
+            material: ShadowFaces { cull-mode: "back" };
+            cut := SectionPlane3D {
+                scope: "parent";
+                position <- Point3D.new(0, root.cut-height - 1.05, 0);
+                normal: Vector3D.new(0, -1, 0);
+                cap-color <- root.seal;
+            }
+        }
+        right-block := Model3D {
+            mesh: "primitive:box"; position: Point3D.new(1.15, 1.05, 0);
+            scale: Vector3D.new(0.9, 1, 0.95); color: #e6ae78;
+            receives-shadow: false;
+        }
+    }
+
+    cap-toggle := Button {
+        x: 10px; y: 246px; width: 90px; height: 25px;
+        text <- root.seal == #00000000 ? "Seal left" : "Open left";
+        clicked => { root.seal = root.seal == #00000000 ? #54d5fc : #00000000; }
+    }
+    move-cut := Button {
+        x: 105px; y: 246px; width: 89px; height: 25px; text: "Move cut";
+        clicked => { root.cut-height = root.cut-height == 0.98 ? 0.25 : 0.98; }
+    }
+    mask-toggle := Button {
+        x: 199px; y: 246px; width: 95px; height: 25px;
+        text <- root.debug ? "Show color" : "Shadow mask";
+        clicked => { root.debug = !root.debug; }
+    }
+    capture-toggle := Button {
+        x: 299px; y: 246px; width: 91px; height: 25px; text: "Capture";
+        clicked => { root.capture = !root.capture; }
+    }
+}

@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
 use xrack_syntax::{
-    ast::{Component, Diagnostic, Member},
-    builtins::ItemKind,
+    ast::{Component, Diagnostic, ExprKind, Member, Type},
+    builtins::{ItemKind, SECTION_PLANE_SCOPES},
 };
 
 pub(crate) fn verify(
@@ -57,17 +57,38 @@ pub(crate) fn verify(
                     message: message.into(),
                 });
             }
-            verify_attachment(&element.members, kind, parent)?;
+            verify_spatial_bindings(&element.members, kind, parent)?;
             visit(&element.members, kind, definitions)?;
         }
         Ok(())
     }
 
-    fn verify_attachment(
+    fn verify_spatial_bindings(
         members: &[Member],
         kind: Option<ItemKind>,
         parent: Option<ItemKind>,
     ) -> Result<(), Diagnostic> {
+        if kind == Some(ItemKind::SectionPlane3D) {
+            for member in members {
+                if let Member::Binding(binding) = member
+                    && binding.name == "scope"
+                    && let ExprKind::Literal {
+                        value,
+                        ty: Type::String,
+                    } = &binding.value.kind
+                    && serde_json::from_str::<String>(value)
+                        .as_deref()
+                        .is_ok_and(|scope| {
+                            !SECTION_PLANE_SCOPES.iter().any(|(name, _)| *name == scope)
+                        })
+                {
+                    return Err(Diagnostic {
+                        span: binding.value.span,
+                        message: "SectionPlane3D.scope requires scene or parent".into(),
+                    });
+                }
+            }
+        }
         if kind.is_some_and(ItemKind::is_spatial_visual)
             && parent != Some(ItemKind::Model3D)
             && let Some(binding) = members.iter().find_map(|member| match member {
@@ -84,6 +105,6 @@ pub(crate) fn verify(
     }
 
     let root = base(&component.base, definitions);
-    verify_attachment(&component.members, root, None)?;
+    verify_spatial_bindings(&component.members, root, None)?;
     visit(&component.members, root, definitions)
 }

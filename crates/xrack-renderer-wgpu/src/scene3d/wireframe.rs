@@ -93,7 +93,7 @@ pub(super) fn particles(source: &str) -> String {
         .replace("// XRack wireframe ribbon", "sprite.wire,")
         .replace(
             "// XRack wireframe discard",
-            "xr_wire_discard(xr_wire_distance(sprite.wire));",
+            "if xr_wire_distance(sprite.wire) > 0.75 { discard; }",
         );
     format!("{EDGE_FUNCTIONS}\n{stage}")
 }

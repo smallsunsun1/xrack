@@ -82,7 +82,7 @@ impl MotionPass {
             frame.size == size
                 && frame.raster == raster
                 && frame.region == region
-                && frame.camera.sections().active() == camera.sections().active()
+                && frame.camera.sections().same_clip(camera.sections())
         });
         let ids = history.spare.take().unwrap_or_else(|| {
             attachment_view(

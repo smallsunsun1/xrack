@@ -887,7 +887,8 @@ impl InstanceVertex {
             metadata: (u32::from(object.lod_coverage()) << 16)
                 | (object.shader_instance_index() << 3)
                 | flags(object, selected),
-            lighting_index: u32::from(object.lighting_index()),
+            lighting_index: u32::from(object.lighting_index())
+                | (u32::from(object.section_rank()) << 16),
         }
     }
 }

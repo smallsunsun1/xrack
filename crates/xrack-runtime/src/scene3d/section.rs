@@ -19,6 +19,7 @@ pub struct SectionPlanes {
     rows: [[f32; 4]; MAX_SECTION_PLANES],
     cap_colors: [Option<Color>; MAX_SECTION_PLANES],
     sources: [SectionSource; MAX_SECTION_PLANES],
+    ranges: [[u16; 2]; MAX_SECTION_PLANES],
     count: u8,
 }
 
@@ -37,6 +38,8 @@ pub(super) struct SpatialSectionPlane {
     pub(super) layers: u64,
     pub(super) normal: Vector3D,
     pub(super) color: Option<Color>,
+    pub(super) parent_scope: bool,
+    pub(super) root_prefix: u16,
 }
 
 impl SpatialSectionPlane {
@@ -103,13 +106,28 @@ impl SectionPlanes {
         color: Option<Color>,
         source: SectionSource,
     ) {
+        self.push_scoped(row, color, source, [0, 0]);
+    }
+
+    fn push_scoped(
+        &mut self,
+        row: [f32; 4],
+        color: Option<Color>,
+        source: SectionSource,
+        range: [u16; 2],
+    ) {
         if row != [0.0; 4]
             && usize::from(self.count) < MAX_SECTION_PLANES
-            && !self.active().contains(&row)
+            && !self
+                .active()
+                .iter()
+                .enumerate()
+                .any(|(index, active)| *active == row && self.ranges[index] == range)
         {
             self.rows[usize::from(self.count)] = row;
             self.cap_colors[usize::from(self.count)] = color;
             self.sources[usize::from(self.count)] = source;
+            self.ranges[usize::from(self.count)] = range;
             self.count += 1;
         }
     }
@@ -136,14 +154,108 @@ impl SectionPlanes {
                 if plane.layers & layers != 0
                     && let Some(equation) = plane.world_equation(part, selection, scope)
                 {
-                    self.push_with_source(
+                    let range = if plane.parent_scope {
+                        let [first, last] = part.section_branch(plane.row).map(|rank| rank + scope);
+                        let Some(first) = first
+                            .checked_sub(plane.root_prefix)
+                            .filter(|&rank| rank != 0)
+                        else {
+                            continue;
+                        };
+                        model.section_rank_range([first, last])
+                    } else {
+                        [0, 0]
+                    };
+                    self.push_scoped(
                         equation,
                         plane.color,
                         SectionSource::Node(row + plane.row),
+                        range,
                     );
                 }
             }
         });
+    }
+
+    pub(super) fn matches_rank(&self, index: usize, rank: u16) -> bool {
+        let [first, last] = self.ranges[index];
+        first == 0 || (first..=last).contains(&rank)
+    }
+
+    pub(super) fn indexed_for_rank(
+        &self,
+        rank: u16,
+    ) -> impl Iterator<Item = (usize, [f32; 4])> + Clone + '_ {
+        self.active()
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(move |(index, _)| self.matches_rank(*index, rank))
+    }
+
+    #[doc(hidden)]
+    pub fn for_rank(&self, rank: u16) -> Self {
+        if !self.has_scoped_planes() {
+            return *self;
+        }
+        let mut filtered = Self::default();
+        for (index, row) in self.indexed_for_rank(rank) {
+            filtered.push_with_source(row, self.cap_colors[index], self.sources[index]);
+        }
+        filtered
+    }
+
+    /// Retain the plane equations that can affect at least one caster.
+    #[doc(hidden)]
+    pub fn for_caster_ranks(&self, ranks: impl Iterator<Item = u16>) -> Self {
+        if self.is_empty() {
+            return Self::default();
+        }
+        let all = (1u8 << self.count) - 1;
+        let mut mask = 0;
+        for rank in ranks {
+            for index in 0..self.active().len() {
+                if self.matches_rank(index, rank) {
+                    mask |= 1u8 << index;
+                }
+            }
+            if mask == all {
+                return *self;
+            }
+        }
+        let mut filtered = Self::default();
+        for (index, &row) in self.active().iter().enumerate() {
+            if mask & (1u8 << index) != 0 {
+                filtered.push_scoped(
+                    row,
+                    self.cap_colors[index],
+                    self.sources[index],
+                    self.ranges[index],
+                );
+            }
+        }
+        filtered
+    }
+
+    #[doc(hidden)]
+    pub fn same_clip(&self, other: &Self) -> bool {
+        self.active() == other.active() && self.ranges == other.ranges
+    }
+
+    #[doc(hidden)]
+    pub fn excludes_object(&self, object: &super::SceneObject) -> bool {
+        !self.is_empty() && self.excludes(object.world_bounds(), object.section_rank())
+    }
+
+    #[doc(hidden)]
+    pub fn has_scoped_planes(&self) -> bool {
+        self.ranges.iter().any(|range| range[0] != 0)
+    }
+
+    #[doc(hidden)]
+    pub fn packed_ranges(&self) -> [u32; MAX_SECTION_PLANES] {
+        self.ranges
+            .map(|[first, last]| (u32::from(last) << 16) | u32::from(first))
     }
 
     pub fn active(&self) -> &[[f32; 4]] {
@@ -158,21 +270,23 @@ impl SectionPlanes {
         self.count == 0
     }
 
-    pub(super) fn contains(&self, position: Vector3<f64>) -> bool {
-        self.active()
-            .iter()
-            .all(|&row| signed(row, position) >= 0.0)
+    pub(super) fn contains(&self, position: Vector3<f64>, rank: u16) -> bool {
+        self.indexed_for_rank(rank)
+            .all(|(_, row)| signed(row, position) >= 0.0)
     }
 
-    pub(super) fn excludes(&self, bounds: Bounds3D) -> bool {
-        self.active()
-            .iter()
-            .copied()
-            .any(|row| Plane::section(row).is_some_and(|plane| plane.excludes(bounds)))
+    pub(super) fn excludes(&self, bounds: Bounds3D, rank: u16) -> bool {
+        self.indexed_for_rank(rank)
+            .any(|(_, row)| Plane::section(row).is_some_and(|plane| plane.excludes(bounds)))
     }
 
-    pub(super) fn ray_interval(&self, ray: Ray3D, mut limits: [f32; 2]) -> Option<[f32; 2]> {
-        for &row in self.active() {
+    pub(super) fn ray_interval(
+        &self,
+        ray: Ray3D,
+        mut limits: [f32; 2],
+        rank: u16,
+    ) -> Option<[f32; 2]> {
+        for (_, row) in self.indexed_for_rank(rank) {
             let [a, b, c, _] = row.map(f64::from);
             let rate = Vector3::new(a, b, c).dot(&ray.direction.cast());
             let start = signed(row, ray.origin().cast());

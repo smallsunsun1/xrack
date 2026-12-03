@@ -1700,6 +1700,10 @@ Node3D {
 
 `visible: false` 或零法向量会停用平面。`layers: int` 默认关联所有相机图层。相机或具名捕获的掩码与平面有交集时，平面参与该次绘制和拾取。`cap-color` 省略时继承视口颜色。先处理视口的单平面及记录列表，再按声明顺序加入节点，最多使用六个有效平面。VS Code 预览可点击封口或场景树节点来检查声明和编辑已有的位姿字面量。 [装载式剖切示例](../examples/puzzle3d/declared_section.xr)
 
+`scope: "scene"` 默认裁切整个视口。设为 `scope: "parent"` 后，平面只裁切父节点分支及其挂接场景。视口直属的局部剖切面覆盖本次装载实例，包括该视口通过 `model` 提供的记录模型。多个复用同一组件的装载实例相互独立。相同方程可以分别用于不同分支。主视口、具名捕获、实时反射和视口拾取沿用同一个范围。独立点投影的 `inside` 仍按视口边界和全局剖切面判定。 [局部剖切示例](../examples/puzzle3d/scoped_sections.xr)
+
+主视口和具名捕获的阴影深度也使用当前剖切平面。可投影模型的封口继承投影设置。移动切面会更新受影响的阴影图，修改封口的 RGB 可以复用原有深度。试试点击示例中的 **Open left** 和 **Move cut**，观察右侧实例的阴影。 [剖切阴影示例](../examples/puzzle3d/section_shadows.xr)
+
 #### 查询 glTF 节点
 
 `Scene3D.mesh-node(asset, selector)` 可以读取 glTF 节点。第一个参数可以是 `MeshLoader3D.asset`，也可以是 `@mesh-url` 返回的内嵌资产键。选择器支持唯一名称、完整路径、整数原始节点索引和 `"#2"` 这样的数字选择器。例如门叶名称是 `Door/Leaf` 时，路径可写成 `"/Workshop/Door~1Leaf/Pivot"`。路径段里的 `/` 和 `~` 分别写作 `~1` 和 `~0`，匿名节点使用 `#索引`。重名或找不到时，结果的 `valid` 为 false。
@@ -3901,6 +3905,9 @@ glTF 碰撞体读取静止姿态的主几何，包含资源内部的节点变换
 `Physics3D.joint-position(world, joint)` 可绑定界面，读取旋转角度、滑动行程或锚点距离。其他类型或失效句柄返回 0。用 `Physics3D.remove-joint(world, joint)` 单独解除约束。删除任一端刚体或清空世界也会清理相应关节。 [刚体关节示例](../examples/puzzle3d/physics_joints.xr)
 
 #### 3D 粒子
+
+精灵、拖尾和模型粒子沿用各自视口的剖切面。声明式发射器和附着到节点的记录发射器可随所属分支局部裁切，独立记录发射器沿用场景级切面。剖切作用于渲染中的粒子表面，发射时钟和轨迹继续推进。主视口、具名捕获、实时反射以及模型粒子的实时阴影共用该次绘制的平面。 [粒子剖切示例](../examples/puzzle3d/particle_sections.xr)
+
 
 ##### 声明式粒子组件
 

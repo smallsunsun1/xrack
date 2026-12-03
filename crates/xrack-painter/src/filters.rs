@@ -1088,7 +1088,7 @@ where
             &sample_transform,
             alpha,
             &clip,
-            self.fringe_width,
+            self.coverage_fringe(),
         );
         // Without a fringe, alpha or a clip that ramps, the fill covers every
         // pixel it draws whole, and the blur replaces it.
@@ -1120,7 +1120,7 @@ where
     /// rounded out to whole pixels; `None` for no pixel.
     fn fill_region(&self, bounds: Bounds, clip: &DrawClip) -> Option<[u32; 4]> {
         let reach = [
-            clip.scissor.reach(self.fringe_width),
+            clip.scissor.reach(self.coverage_fringe()),
             clip.shape.and_then(|shape| shape.reach()),
             clip.mask.map(|mask| mask.reach()),
             self.stencil_clip_reach(),

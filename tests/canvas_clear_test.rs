@@ -1,7 +1,7 @@
 use canvas_clear_ui::{
     CanvasAffineStrokeProbe, CanvasBlurredShadowBlendProbe, CanvasBuiltPathPrecisionProbe,
     CanvasClearProbe, CanvasClippedCompositeProbe, CanvasCompoundPathProbe, CanvasCoverageProbe,
-    CanvasDashJoinProbe, CanvasDefaultFontProbe, CanvasDisplacedShadowProbe,
+    CanvasDashJoinProbe, CanvasDefaultFontProbe, CanvasDisplacedShadowProbe, CanvasGeometricClipProbe,
     CanvasExportTypographyProbe, CanvasImageTransformProbe, CanvasMinifiedPhaseProbe,
     CanvasMutableCommandInputsProbe, CanvasNarrowRectangleProbe, CanvasOffscreenCurveStrokeProbe,
     CanvasOpenStrokeProbe, CanvasOverflowGradientProbe, CanvasOversizedInkProbe,
@@ -13,7 +13,9 @@ use canvas_clear_ui::{
     CanvasProjectedPolylineDashProbe, CanvasProjectedPolylineProbe,
     CanvasProjectedPrimitiveBorderProbe, CanvasRasterizationProbe, CanvasRectangleTransformProbe,
     CanvasShadowReadbackProbe, CanvasSharpShadowAuditProbe, CanvasSharpShadowProbe,
-    CanvasSharpShadowReference, CanvasSmoothAlphaProbe, CanvasSubnormalPaintProbe,
+    CanvasSharpShadowReference, CanvasShortFlatStrokeProbe, CanvasSmoothAlphaProbe,
+    CanvasSubnormalPaintProbe,
+    CanvasSubnormalRetainedPathProbe,
     CanvasSvgArcScaleProbe, CanvasSvgPathPrecisionProbe, CanvasTextDirectionProbe,
     CanvasTextJoinProbe, CanvasTextRasterProbe, CanvasTextScaleProbe, CanvasTextTranslationProbe,
     CanvasTiledTextProbe, CanvasTransformedArcProbe, CanvasTransformedPaintProbe,
@@ -24,6 +26,152 @@ use xrack_interpreter::{Instance, load_mlir};
 use xrack_layout::Interaction;
 use xrack_renderer_wgpu::{Renderer, Snapshot};
 use xrack_runtime::Node;
+
+#[test]
+fn canvas_convex_clips_intersect_geometry_before_antialiasing()
+-> Result<(), Box<dyn std::error::Error>> {
+    const RECTANGLES: [[f64; 4]; 5] = [
+        [20.25, 22.0, 20.5, 26.0],
+        [20.25, 30.0, 20.5, 34.0],
+        [62.375, 12.75, 64.625, 16.75],
+        [55.375, 31.25, 59.625, 33.5],
+        [55.375, 39.5, 59.625, 41.75],
+    ];
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let dynamic = load_mlir(&compiled.mlir)?.create("CanvasGeometricClipProbe")?;
+    dynamic.invoke("exercise", &[])?;
+    let mut aot = CanvasGeometricClipProbe::new();
+    aot.invoke_exercise();
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    for scale in [1.0_f32, 1.25, 1.5, 2.0, 3.0] {
+        let frame = snapshot_canvas_raster(&mut renderer, &aot.render(), &dynamic, [80, 48], scale)?;
+        let scale = f64::from(scale);
+        for y in 0..frame.height {
+            for x in 0..frame.width {
+                let (px, py) = (f64::from(x), f64::from(y));
+                let area = RECTANGLES
+                    .iter()
+                    .map(|[l, t, r, b]| {
+                        let w = ((r * scale).min(px + 1.0) - (l * scale).max(px)).max(0.0);
+                        let h = ((b * scale).min(py + 1.0) - (t * scale).max(py)).max(0.0);
+                        w * h
+                    })
+                    .sum::<f64>()
+                    + clipped_trapezoid_pixel_area(px, py, scale)
+                    + clipped_triangle_pixel_area(px, py, scale);
+                let expected = [34.0, 170.0, 85.0, 255.0]
+                    .map(|ink| (ink * area + 255.0 * (1.0 - area)).round() as u8);
+                let pixel = frame.pixel(x, y).ok_or("missing Canvas pixel")?;
+                assert_pixel_close(pixel, expected, &format!("geometry clip at {scale}x"), x, y);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn clipped_trapezoid_pixel_area(x: f64, y: f64, scale: f64) -> f64 {
+    let left = x.max(40.25 * scale);
+    let top = y.max(14.0 * scale);
+    let bottom = (y + 1.0).min(18.0 * scale);
+    let width = x + 1.0 - left;
+    if width <= 0.0 || bottom <= top {
+        return 0.0;
+    }
+    // The slanted right edge is x = y + 28 in logical pixels. Integrate
+    // the width it leaves inside this device pixel over the covered rows.
+    ramp_integral(bottom + 28.0 * scale - left, width)
+        - ramp_integral(top + 28.0 * scale - left, width)
+}
+
+fn clipped_triangle_pixel_area(x: f64, y: f64, scale: f64) -> f64 {
+    let left = x.max(15.5 * scale);
+    let top = y.max(10.25 * scale);
+    let bottom = (y + 1.0).min(13.25 * scale);
+    let width = (x + 1.0).min(18.5 * scale) - left;
+    if width <= 0.0 || bottom <= top {
+        return 0.0;
+    }
+    // The triangle's right edge is x = 28 - y.
+    ramp_integral(28.0 * scale - top - left, width)
+        - ramp_integral(28.0 * scale - bottom - left, width)
+}
+
+fn ramp_integral(end: f64, width: f64) -> f64 {
+    (end.max(0.0).powi(2) - (end - width).max(0.0).powi(2)) * 0.5
+}
+
+#[test]
+fn canvas_fills_clips_and_short_strokes_match_device_pixel_coverage()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_interpreter::HostValue;
+
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    for scale in [1.0_f32, 1.25, 1.5, 2.0, 3.0] {
+        for hard in [false, true] {
+            let mut render = |reference| -> Result<Snapshot, Box<dyn std::error::Error>> {
+                let mut aot = CanvasShortFlatStrokeProbe::new();
+                aot.set_hard(hard);
+                aot.set_reference(reference);
+                aot.invoke_exercise();
+                let dynamic = program.create("CanvasShortFlatStrokeProbe")?;
+                dynamic.set("hard", HostValue::Bool(hard))?;
+                dynamic.set("reference", HostValue::Bool(reference))?;
+                dynamic.invoke("exercise", &[])?;
+                let input = Interaction::default();
+                let size = ((80.0 * scale) as u32, (48.0 * scale) as u32, scale);
+                let native = renderer.snapshot(&aot.render(), size.0, size.1, size.2, &input)?;
+                let interpreted = renderer.snapshot(
+                    dynamic.try_render()?.as_ref(), size.0, size.1, size.2, &input,
+                )?;
+                assert_canvas_coverage_pixels(&native, &interpreted);
+                Ok(native)
+            };
+            let expected = render(true)?;
+            let actual = render(false)?;
+            if !hard {
+                assert_ne!(
+                    actual.pixel((20.8 * scale) as u32, (8.0 * scale) as u32),
+                    Some([255; 4]),
+                );
+                // Check partial pixels at the two sides and at a corner of
+                // each rectangle against their geometric overlap.
+                for bounds in [[47.125, 53.375, 30.0, 34.0], [7.125, 13.375, 12.0, 20.0]] {
+                    let [left, right, top, bottom] = bounds.map(|edge| edge * scale);
+                    for x in [left as u32, right as u32] {
+                        for y in [top as u32, ((top + bottom) * 0.5) as u32, bottom as u32] {
+                            let x_coverage = right.min(x as f32 + 1.0) - left.max(x as f32);
+                            let y_coverage = bottom.min(y as f32 + 1.0) - top.max(y as f32);
+                            let coverage = x_coverage * y_coverage;
+                            let pixel = [34.0, 170.0, 85.0, 255.0].map(|ink| {
+                                (ink * coverage + 255.0 * (1.0 - coverage)).round() as u8
+                            });
+                            for (label, frame) in [("fill", &expected), ("stroke or clip", &actual)] {
+                                let rendered = frame.pixel(x, y).ok_or("missing coverage pixel")?;
+                                assert_pixel_close(rendered, pixel, label, x, y);
+                            }
+                        }
+                    }
+                }
+            }
+            assert_canvas_pixels(
+                &actual,
+                &expected.rgba,
+                &format!("Canvas coverage at {scale}x, hard coverage {hard}"),
+            );
+        }
+    }
+    Ok(())
+}
 
 #[test]
 fn clear_uses_geometry_for_transparent_canvas_paths() -> Result<(), Box<dyn std::error::Error>> {
@@ -2830,6 +2978,56 @@ fn canvas_samples_paint_with_subnormal_axis_scales() -> Result<(), Box<dyn std::
                 &actual,
                 &expected.rgba,
                 &format!("subnormal paint mode {mode}, hard coverage {hard}"),
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn canvas_draws_retained_paths_when_the_pen_inverse_overflows()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_interpreter::HostValue;
+
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    for mode in 0..9 {
+        for hard in [false, true] {
+            let mut render = |reference| -> Result<Snapshot, Box<dyn std::error::Error>> {
+                let mut aot = CanvasSubnormalRetainedPathProbe::new();
+                aot.set_mode(mode);
+                aot.set_hard(hard);
+                aot.set_reference(reference);
+                aot.invoke_exercise();
+                let dynamic = program.create("CanvasSubnormalRetainedPathProbe")?;
+                dynamic.set("mode", HostValue::Int(mode))?;
+                dynamic.set("hard", HostValue::Bool(hard))?;
+                dynamic.set("reference", HostValue::Bool(reference))?;
+                dynamic.invoke("exercise", &[])?;
+                let input = Interaction::default();
+                let native = renderer.snapshot(&aot.render(), 96, 56, 1.0, &input)?;
+                let interpreted =
+                    renderer.snapshot(dynamic.try_render()?.as_ref(), 96, 56, 1.0, &input)?;
+                assert_canvas_coverage_pixels(&native, &interpreted);
+                Ok(native)
+            };
+            let expected = render(true)?;
+            let actual = render(false)?;
+            let (x, y) = if mode == 6 { (32, 34) } else { (32, 24) };
+            assert_eq!(
+                actual.pixel(x, y) == Some([255; 4]),
+                mode == 7,
+                "subnormal path mode {mode}, hard coverage {hard}",
+            );
+            assert_canvas_pixels(
+                &actual,
+                &expected.rgba,
+                &format!("subnormal path mode {mode}, hard coverage {hard}"),
             );
         }
     }

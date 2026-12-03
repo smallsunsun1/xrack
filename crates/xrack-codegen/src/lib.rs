@@ -6152,7 +6152,11 @@ impl<'a> Generator<'a> {
                     (MapPoint, [transform, point]) => quote!((#transform).map_point(#point)),
                     (Inverse2D, [transform]) => quote!((#transform).inverse().unwrap_or_default()),
                     (IsInvertible2D, [transform]) => quote!((#transform).inverse().is_some()),
+                    (IsNonsingular2D, [transform]) => quote!((#transform).is_nonsingular()),
                     (MapVector, [transform, vector]) => quote!((#transform).map_vector(#vector)),
+                    (UnmapDirection2D, [transform, vector]) => {
+                        quote!((#transform).unmap_direction(#vector))
+                    }
                     (
                         PickCamera3D | HitCamera3D | HitAllCamera3D,
                         [model, camera, viewport, pointer, layers @ ..],

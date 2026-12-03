@@ -23,7 +23,9 @@ pub(super) enum DepthPass {
         reverse_depth: bool,
         lod_fade: bool,
     },
-    Particles,
+    Particles {
+        section: bool,
+    },
     Material {
         section: bool,
         transmission: bool,
@@ -187,11 +189,12 @@ impl DepthPipelines {
             DepthPass::Auxiliary { renderables, .. } | DepthPass::Material { renderables, .. } => {
                 renderables
             }
-            DepthPass::Particles => CaptureRenderables::All,
+            DepthPass::Particles { .. } => CaptureRenderables::All,
         };
         let section = match stage {
-            DepthPass::Auxiliary { section, .. } | DepthPass::Material { section, .. } => section,
-            DepthPass::Particles => false,
+            DepthPass::Auxiliary { section, .. }
+            | DepthPass::Material { section, .. }
+            | DepthPass::Particles { section } => section,
         };
         let mut draws = 0;
         for part in &mesh.parts {
@@ -249,7 +252,7 @@ impl DepthPipelines {
                         lod_fade,
                         false,
                     ),
-                    DepthPass::Particles => (
+                    DepthPass::Particles { .. } => (
                         SampleCount::Single,
                         false,
                         false,
@@ -265,7 +268,7 @@ impl DepthPipelines {
                 coverage,
                 cull,
                 mode,
-                particle: matches!(stage, DepthPass::Particles),
+                particle: matches!(stage, DepthPass::Particles { .. }),
                 sample_count,
                 reverse_winding: reverse_winding ^ reflected,
                 reverse_depth,

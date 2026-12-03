@@ -1,6 +1,7 @@
 use super::canvas_path_number::{
     may_need_exact_coordinates, path_number_remainder, write_path_number,
 };
+use super::visual_transform::ScaledLinearInverse;
 use crate::{Length, Point2D, Transform2D, Vector2D};
 use lyon_tessellation::{
     FillOptions, FillRule, FillTessellator,
@@ -568,8 +569,9 @@ pub(super) fn canvas_straight_path(commands: &str) -> Option<[Point2D; 2]> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct ProjectedCanvasPen {
     to_canvas: Transform2D,
-    to_metric: Transform2D,
+    to_metric: ScaledLinearInverse,
     transform: Transform2D,
+    metric_unit: f64,
     half_width: f64,
     cap: usize,
 }
@@ -582,16 +584,15 @@ impl ProjectedCanvasPen {
         path_in_canvas_space: bool,
     ) -> Option<Self> {
         let (to_canvas, to_metric) = if path_in_canvas_space {
-            let [a, b, c, d, _, _] = transform.coefficients();
-            let linear = Transform2D::from_coefficients([a, b, c, d, 0.0, 0.0]);
-            (Transform2D::IDENTITY, linear.inverse()?)
+            (Transform2D::IDENTITY, transform.scaled_linear_inverse()?)
         } else {
-            (transform, Transform2D::IDENTITY)
+            (transform, ScaledLinearInverse::Packed(Transform2D::IDENTITY))
         };
         Some(Self {
             to_canvas,
             to_metric,
             transform,
+            metric_unit: to_metric.unit(),
             half_width: width * 0.5,
             cap,
         })
@@ -605,11 +606,41 @@ impl ProjectedCanvasPen {
     }
 
     fn metric(self, delta: Vector<f64>) -> Vector<f64> {
-        project_pen_vector(self.to_metric, delta)
+        let local = self
+            .to_metric
+            .map_vector(Vector2D::new(Length(delta.x), Length(delta.y)));
+        vector(local.x.0, local.y.0)
     }
 
-    fn frame(self, direction: Vector<f64>) -> Option<ProjectedPenFrame> {
-        let tangent = project_pen_vector(self.transform, direction * self.half_width);
+    fn measure(self, delta: Vector<f64>) -> Option<(Vector<f64>, f64)> {
+        let local = self.metric(delta);
+        let length = local.x.hypot(local.y);
+        if !length.is_finite() {
+            return None;
+        }
+        if length.is_normal() {
+            return Some((local / length, length));
+        }
+        // A fixed metric unit can underflow on the well-conditioned axis
+        // of a highly anisotropic pen. Preserve its direction for outlining.
+        if let Some(direction) = self
+            .to_metric
+            .direction(Vector2D::new(Length(delta.x), Length(delta.y)))
+        {
+            return Some((
+                vector(direction.x.0, direction.y.0),
+                length.max(f64::from_bits(1)),
+            ));
+        }
+        Some((vector(1.0, 0.0), 0.0))
+    }
+
+    fn frame(self, direction: Vector<f64>, use_tangent: bool) -> Option<ProjectedPenFrame> {
+        let tangent = if use_tangent {
+            project_pen_vector(self.transform, direction * self.half_width)
+        } else {
+            vector(0.0, 0.0)
+        };
         let normal = project_pen_vector(
             self.transform,
             vector(-direction.y, direction.x) * self.half_width,
@@ -621,22 +652,22 @@ impl ProjectedCanvasPen {
         })
     }
 
-    fn line(self, from: Point<f64>, to: Point<f64>) -> Option<ProjectedCanvasLine> {
-        let delta = self.metric(to - from);
-        let length = delta.x.hypot(delta.y);
-        let direction = if length == 0.0 {
-            vector(1.0, 0.0)
-        } else {
-            delta / length
-        };
-        let frame = self.frame(direction)?;
+    fn line(
+        self,
+        from: Point<f64>,
+        to: Point<f64>,
+        has_join: bool,
+    ) -> Option<ProjectedCanvasLine> {
+        let (direction, length) = self.measure(to - from)?;
+        let frame = self.frame(direction, has_join || self.cap != 0)?;
         let (start, end) = (self.position(from), self.position(to));
-        (length.is_finite() && start.is_finite() && end.is_finite()).then_some(
+        (start.is_finite() && end.is_finite()).then_some(
             ProjectedCanvasLine {
                 start,
                 end,
                 frames: [frame; 2],
                 length,
+                metric_unit: self.metric_unit,
                 cap: self.cap,
                 smooth_start: false,
             },
@@ -662,6 +693,7 @@ pub(super) struct ProjectedCanvasLine {
     end: Point<f64>,
     frames: [ProjectedPenFrame; 2],
     length: f64,
+    metric_unit: f64,
     cap: usize,
     smooth_start: bool,
 }
@@ -676,7 +708,7 @@ impl ProjectedCanvasLine {
         path_in_canvas_space: bool,
     ) -> Option<Self> {
         let pen = ProjectedCanvasPen::new(width, cap, transform, path_in_canvas_space)?;
-        pen.line(point(from.x.0, from.y.0), point(to.x.0, to.y.0))
+        pen.line(point(from.x.0, from.y.0), point(to.x.0, to.y.0), false)
     }
 
     fn frame_at(&self, center: Point<f64>) -> ProjectedPenFrame {
@@ -864,7 +896,7 @@ impl ProjectedCanvasPath {
                 }
                 SimplePathSegment::LineTo { x, y } => {
                     let end = point(x, y);
-                    edges.push(ProjectedCanvasEdge::Line(pen.line(current, end)?));
+                    edges.push(ProjectedCanvasEdge::Line(pen.line(current, end, true)?));
                     current = end;
                     continue;
                 }
@@ -898,7 +930,7 @@ impl ProjectedCanvasPath {
                 }
                 SimplePathSegment::ClosePath => {
                     if current != start {
-                        edges.push(ProjectedCanvasEdge::Line(pen.line(current, start)?));
+                        edges.push(ProjectedCanvasEdge::Line(pen.line(current, start, true)?));
                     }
                     current = start;
                     true
@@ -1027,16 +1059,13 @@ fn append_projected_curve<const N: usize>(
         let [start, end] = [positions[0], positions[N - 1]];
         let edge = end - start;
         let extent = edge.x.hypot(edge.y);
-        let metric = std::array::from_fn::<_, N, _>(|index| {
-            curve
-                .get(index + 1)
-                .map_or(vector(0.0, 0.0), |next| pen.metric(*next - curve[index]))
-        });
-        let lengths = metric.map(|edge| edge.x.hypot(edge.y));
-        let upper: f64 = lengths.iter().sum();
-        let edge_in_pen = pen.metric(curve[N - 1] - curve[0]);
-        let length = edge_in_pen.x.hypot(edge_in_pen.y);
-        if !upper.is_finite() || !length.is_finite() || !extent.is_finite() {
+        let mut metric = [(vector(0.0, 0.0), 0.0); N];
+        for (metric, edge) in metric.iter_mut().zip(curve.windows(2)) {
+            *metric = pen.measure(edge[1] - edge[0])?;
+        }
+        let upper: f64 = metric.iter().map(|(_, length)| length).sum();
+        let (_, length) = pen.measure(curve[N - 1] - curve[0])?;
+        if !upper.is_finite() || !extent.is_finite() {
             return None;
         }
         if upper == 0.0 {
@@ -1045,10 +1074,9 @@ fn append_projected_curve<const N: usize>(
 
         let directions = metric
             .into_iter()
-            .zip(lengths)
-            .filter_map(|(edge, length)| (length > 0.0).then(|| edge / length));
-        let from = pen.frame(directions.clone().next()?)?;
-        let to = pen.frame(directions.clone().next_back()?)?;
+            .filter_map(|(direction, length)| (length > 0.0).then_some(direction));
+        let from = pen.frame(directions.clone().next()?, true)?;
+        let to = pen.frame(directions.clone().next_back()?, true)?;
         let small = positions.iter().all(|point| {
             let delta = *point - start;
             delta.x.hypot(delta.y) <= DEVICE_TOLERANCE
@@ -1065,7 +1093,7 @@ fn append_projected_curve<const N: usize>(
                 }));
         let pen_flat = small
             || directions.clone().all(|direction| {
-                pen.frame(direction).is_some_and(|frame| {
+                pen.frame(direction, true).is_some_and(|frame| {
                     [
                         frame.normal - from.normal,
                         frame.normal - to.normal,
@@ -1086,6 +1114,7 @@ fn append_projected_curve<const N: usize>(
                 end,
                 frames: [from, to],
                 length,
+                metric_unit: pen.metric_unit,
                 cap: pen.cap,
                 smooth_start: spans.len() != first,
             }));
@@ -1536,11 +1565,20 @@ impl ProjectedCanvasDash {
         if lengths.len() % 2 != 0 {
             lengths.extend_from_within(..);
         }
+        let unit = match &geometry {
+            ProjectedDashGeometry::Line(line) => line.metric_unit,
+            ProjectedDashGeometry::Path(path) => path.pen.metric_unit,
+        };
+        if unit != 1.0 {
+            for length in &mut lengths {
+                *length *= unit;
+            }
+        }
         Self {
             geometry,
             period: lengths.iter().sum(),
             lengths: lengths.into_boxed_slice(),
-            offset: if offset.is_finite() { offset } else { 0.0 },
+            offset: if offset.is_finite() { offset * unit } else { 0.0 },
         }
     }
 

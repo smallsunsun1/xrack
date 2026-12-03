@@ -95,6 +95,9 @@ export component BoxDemo inherits Window {
 | 多平面剖切、相交封口和动态编辑剖切行 | [section_volume.xr](../examples/puzzle3d/section_volume.xr) | `play_section_volume` |
 | 给各切面独立上色并检查拾取编号 | [section_styles.xr](../examples/puzzle3d/section_styles.xr) | `play_section_styles` |
 | 装载、移动和旋转声明式剖切面 | [declared_section.xr](../examples/puzzle3d/declared_section.xr) | `play_declared_section` |
+| 在两个装载实例中独立裁切模型、挂载分支和 Item2D | [scoped_sections.xr](../examples/puzzle3d/scoped_sections.xr) | `play_scoped_sections` |
+| 检查局部切面、封口与阴影深度 | [section_shadows.xr](../examples/puzzle3d/section_shadows.xr) | `play_section_shadows` |
+| 独立裁切精灵、拖尾和模型粒子 | [particle_sections.xr](../examples/puzzle3d/particle_sections.xr) | `play_particle_sections` |
 | 给反射探针独立启用剖切与封口 | [section_reflections.xr](../examples/puzzle3d/section_reflections.xr) | `play_section_reflections` |
 | 在具名副相机画面中操作 Item2D 与交互贴图 | [capture_input.xr](../examples/puzzle3d/capture_input.xr) | VS Code 预览 |
 | 筛选前景模型后点击 Item2D 与交互贴图 | [filtered_viewport_input.xr](../examples/puzzle3d/filtered_viewport_input.xr) | VS Code 预览 |

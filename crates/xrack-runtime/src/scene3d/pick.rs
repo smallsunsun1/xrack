@@ -62,7 +62,7 @@ impl PickTree {
             limit,
             |bounds| {
                 let bounds = bounds.transform(rows);
-                if sections.excludes(bounds) {
+                if sections.excludes(bounds, 0) {
                     f64::INFINITY
                 } else {
                     bounds.distance_squared(point)

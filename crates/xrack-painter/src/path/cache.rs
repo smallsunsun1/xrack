@@ -3,12 +3,12 @@ use std::{f32::consts::PI, ops::Range};
 use bitflags::bitflags;
 
 use crate::{
-    FillRule, LineCap, LineJoin, Solidity,
+    ANTIALIAS_FRINGE, FillRule, LineCap, LineJoin, Solidity,
     geometry::{Bounds, Position, Transform2D, Vector},
     renderer::Vertex,
 };
 
-use super::{StrokeDot, Verb};
+use super::{Path, StrokeDot, Verb};
 
 bitflags! {
     #[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -188,6 +188,14 @@ impl Contour {
 
     fn point_count(&self) -> usize {
         self.point_range.end - self.point_range.start
+    }
+
+    fn is_upright_rect(&self, points: &[Point]) -> bool {
+        self.point_count() == 4
+            && !self.degenerate
+            && self.point_pairs(points).all(|(a, b)| {
+                (a.pos.x == b.pos.x) != (a.pos.y == b.pos.y)
+            })
     }
 
     /// Reverses a contour whose points know the edge that leaves each one:
@@ -1166,6 +1174,71 @@ impl PathCache {
         }
     }
 
+    /// A flat stroke's device-space outline for exact per-pixel coverage.
+    /// Use the mask for hairlines, angled short spans, and short spans that
+    /// may share a pixel with another span. The regular fringe suffices for
+    /// an isolated, pixel-axis-aligned flat span at least one pixel thick.
+    pub(crate) fn flat_stroke_outline(
+        &self,
+        width: f32,
+        [start_cap, end_cap]: [LineCap; 2],
+        union: bool,
+        for_clip: bool,
+    ) -> Option<(Path, bool)> {
+        if !width.is_finite()
+            || width <= 0.0
+            || start_cap == LineCap::Round
+            || end_cap == LineCap::Round
+            || self.contours.is_empty()
+            || (!union && self.contours.len() > 1)
+        {
+            return None;
+        }
+        let needs_mask = width < ANTIALIAS_FRINGE
+            || self.contours.iter().any(|contour| {
+                let points = &self.points[contour.point_range.clone()];
+                let [start, .., end] = points else {
+                    return false;
+                };
+                let delta = end.pos - start.pos;
+                delta.mag2() < ANTIALIAS_FRINGE * ANTIALIAS_FRINGE
+                    && ((delta.x != 0.0 && delta.y != 0.0) || self.contours.len() > 1)
+            });
+        if !needs_mask && !for_clip {
+            return None;
+        }
+
+        let half = width * 0.5;
+        let mut outline = Path::new();
+        for contour in &self.contours {
+            let [start, middle @ .., end] = &self.points[contour.point_range.clone()] else {
+                return None;
+            };
+            if contour.closed || !same_direction(start, middle) {
+                return None;
+            }
+            let axis = start.dpos;
+            let side = axis.orthogonal() * half;
+            let from = if start_cap == LineCap::Square {
+                start.pos - axis * half
+            } else {
+                start.pos
+            };
+            let to = if end_cap == LineCap::Square {
+                end.pos + axis * half
+            } else {
+                end.pos
+            };
+            let [a, b, c, d] = [from + side, from - side, to - side, to + side];
+            outline.move_to(a.x, a.y);
+            outline.line_to(b.x, b.y);
+            outline.line_to(c.x, c.y);
+            outline.line_to(d.x, d.y);
+            outline.close();
+        }
+        Some((outline, needs_mask))
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn expand_stroke(
         &mut self,
@@ -1205,6 +1278,17 @@ impl PathCache {
                 {
                     caps.start(line_cap_start, &mut contour.stroke, point);
                     caps.end(line_cap_end, &mut contour.stroke, point, point);
+                }
+                continue;
+            }
+            let line_caps = [line_cap_start, line_cap_end];
+            if !contour.closed
+                && let [start, middle @ .., end] = &self.points[contour.point_range.clone()]
+                && (middle.is_empty() || caps.overlapping_collinear_join(line_caps, start, middle))
+            {
+                if !caps.short_flat_span(line_caps, &mut contour.stroke, start, end) {
+                    caps.start(line_cap_start, &mut contour.stroke, start);
+                    caps.end(line_cap_end, &mut contour.stroke, end, start);
                 }
                 continue;
             }
@@ -1376,12 +1460,15 @@ impl PathCache {
     pub(crate) fn pixel_aligned_rectangles(&self) -> bool {
         self.contours.len() > 1
             && self.contours.iter().all(|contour| {
-                contour.point_count() == 4
-                    && contour.point_pairs(&self.points).all(|(a, b)| {
-                        let [x, y] = [a.pos.x, a.pos.y];
-                        x.fract() == 0.0 && y.fract() == 0.0 && ((x == b.pos.x) != (y == b.pos.y))
+                contour.is_upright_rect(&self.points)
+                    && self.points[contour.point_range.clone()].iter().all(|point| {
+                        point.pos.x.fract() == 0.0 && point.pos.y.fract() == 0.0
                     })
             })
+    }
+
+    pub(crate) fn is_upright_rect(&self) -> bool {
+        matches!(&self.contours[..], [contour] if contour.is_upright_rect(&self.points))
     }
 
     /// If this path is merely a rectangle, return it
@@ -1428,6 +1515,57 @@ struct StrokeCaps {
 }
 
 impl StrokeCaps {
+    fn overlapping_collinear_join(
+        &self,
+        [start_cap, end_cap]: [LineCap; 2],
+        start: &Point,
+        middle: &[Point],
+    ) -> bool {
+        let start_in_fringe = start_cap != LineCap::Round && start.len < -self.reach(start_cap);
+        let end_in_fringe = end_cap != LineCap::Round
+            && middle.last().is_some_and(|end| end.len < -self.reach(end_cap));
+        (start_in_fringe || end_in_fringe) && same_direction(start, middle)
+    }
+
+    fn short_flat_span(
+        &self,
+        [start_cap, end_cap]: [LineCap; 2],
+        verts: &mut Vec<Vertex>,
+        start: &Point,
+        end: &Point,
+    ) -> bool {
+        if self.fringe == 0.0 || start_cap == LineCap::Round || end_cap == LineCap::Round {
+            return false;
+        }
+        let half_fringe = self.fringe * 0.5;
+        let start_extension = self.reach(start_cap) + half_fringe;
+        let end_extension = self.reach(end_cap) + half_fringe;
+        let length = (end.pos - start.pos).dot(start.dpos) + start_extension + end_extension;
+        if !(0.0..self.fringe).contains(&length) {
+            return false;
+        }
+
+        // Separate one-pixel cap ramps cross when the inner edges of the
+        // fringes meet. Integrate the short span against one pixel instead:
+        // the full-coverage section becomes a plateau of length / fringe.
+        let axis = start.dpos;
+        let side = axis.orthogonal() * self.width;
+        let from = start.pos - axis * start_extension;
+        let to = end.pos + axis * end_extension;
+        let fringe = axis * half_fringe;
+        let coverage = length / self.fringe;
+        for (center, coverage) in [
+            (from - fringe, 0.0),
+            (to - fringe, coverage),
+            (from + fringe, coverage),
+            (to + fringe, 0.0),
+        ] {
+            verts.push(Vertex::pos(center + side, self.u0, coverage));
+            verts.push(Vertex::pos(center - side, self.u1, coverage));
+        }
+        true
+    }
+
     fn start(&self, cap: LineCap, verts: &mut Vec<Vertex>, point: &Point) {
         match cap {
             LineCap::Round => {
@@ -1471,6 +1609,12 @@ impl StrokeCaps {
             -self.fringe * 0.5
         }
     }
+}
+
+fn same_direction(start: &Point, middle: &[Point]) -> bool {
+    middle
+        .iter()
+        .all(|point| start.dpos.cross(point.dpos) == 0.0 && start.dpos.dot(point.dpos) > 0.0)
 }
 
 fn curve_divisions(radius: f32, arc: f32, tol: f32) -> u32 {

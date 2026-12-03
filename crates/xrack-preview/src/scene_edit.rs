@@ -712,6 +712,60 @@ mod tests {
     }
 
     #[test]
+    fn a_root_scoped_plane_includes_its_record_model_but_not_other_mounts()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let source = r#"
+struct Part {
+    id: string, mesh: string, color: color, x: float, y: float, z: float,
+    scale-x: float, scale-y: float, scale-z: float, yaw: float, pitch: float, roll: float,
+}
+component Direct inherits SceneView3D {
+    model: [Part {
+        id: "payload", mesh: "primitive:box", color: #ec883b,
+        x: 0, y: 0, z: 0, scale-x: 1, scale-y: 1, scale-z: 1, yaw: 0, pitch: 0, roll: 0,
+    }];
+    cut := SectionPlane3D {
+        scope: "parent"; normal: Vector3D.new(0, 0, -1); cap-color: #54d5fc;
+    }
+}
+component Separate inherits SceneView3D {
+    neighbor := Model3D { mesh: "primitive:box"; }
+}
+export component Probe inherits Window {
+    width: 368px; height: 202px;
+    sibling := Loader3D { position: Point3D.new(-1.25, 0, 0); Separate {} }
+    rig := Loader3D { Direct {} }
+    view := SceneView3D {
+        width: 368px; height: 202px; camera: "eye";
+        model <- Scene3D.combine(sibling.scene-model, rig.scene-model);
+        eye := Camera3D { position: Point3D.new(0, 0, 6); orthographic-height: 3; }
+    }
+}
+"#;
+        let preview = xrack_compiler::prepare_preview(
+            source,
+            "/tmp/xrack-root-scope.xr",
+            Default::default(),
+        )?;
+        let instance = xrack_interpreter::Program::from_module(&preview.module)?.create("Probe")?;
+        let root = instance.try_render()?;
+        let layout = xrack_layout::layout(&root, Size::new(368.0, 202.0), &mut Text);
+        let cap = pick(&root, &layout, Point { x: 184.0, y: 101.0 }, false)
+            .ok_or("missing record model cap")?;
+        assert_eq!(cap.kind, Some("SectionPlane3D"));
+        assert!(
+            cap.properties
+                .contains(&("section-plane-index", "0".into()))
+        );
+        let sibling = pick(&root, &layout, Point { x: 100.0, y: 101.0 }, false)
+            .ok_or("missing separate mount")?;
+        assert_eq!(sibling.id, "neighbor");
+        let hit = sibling.hit_position.ok_or("missing position")?;
+        assert!((hit[2] - 0.5).abs() < 1e-4);
+        Ok(())
+    }
+
+    #[test]
     fn cap_pick_keeps_plane_row_provenance_and_projects_the_normal()
     -> Result<(), Box<dyn std::error::Error>> {
         let source = r#"

@@ -32,7 +32,8 @@ pub use scene::canvas::{
 };
 #[doc(hidden)]
 pub use scene::canvas_path::{
-    ProjectedCanvasDash, canvas_clip_intersection, canvas_clip_line, canvas_curve_length_mod, canvas_path_segments,
+    ProjectedCanvasDash, canvas_clip_intersection, canvas_clip_line, canvas_curve_length_mod,
+    canvas_path_segments,
     canvas_transform_path_continuation,
 };
 pub use scene::canvas_path::{canvas_arc, canvas_path_contains, canvas_path_last_point, canvas_tangent_arc, canvas_transform_path};

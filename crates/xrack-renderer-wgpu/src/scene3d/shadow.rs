@@ -9,15 +9,15 @@ use xrack_runtime::{
     scene_effect::CaptureRenderables,
     scene3d::{
         DirectionalShadowSpace, MAX_SCENE_LIGHTS, Mesh3D, PointShadowProjection, SceneCamera,
-        SceneLight, SceneObject, SceneVisibility, ShadowLight, ShadowMapPrecision as Precision,
-        shadow_clip_corners,
+        SceneLight, SceneObject, SceneVisibility, SectionPlanes, ShadowLight,
+        ShadowMapPrecision as Precision, shadow_clip_corners,
     },
 };
 
 use crate::GpuPaintContext;
 
 use super::{
-    DEPTH_FORMAT, MeshCache, append_floats, buffer,
+    DEPTH_FORMAT, MeshCache, append_floats, append_section_planes, buffer,
     cascade::{CascadeRequest, CascadeSplits, MAX_CASCADES},
     deform::{DeformationLayouts, GeometryBindings, bind_instance_streams},
     depth::{DepthPass, DepthPipelines},
@@ -128,6 +128,7 @@ struct CachedAtlas {
     particles: Option<ParticleShadowKey>,
     layer_filter: Option<Arc<SceneVisibility>>,
     fog_receiver: Option<[[f32; 3]; 8]>,
+    sections: SectionPlanes,
     items: ItemTextureVersions,
     gpu: Option<RenderedAtlas>,
     cascade_depths: [[f32; 4]; MAX_SHADOW_MAPS],
@@ -148,6 +149,7 @@ struct LayerContents {
     rows: ClipRows,
     instances: Vec<Range<u32>>,
     particle_batches: Vec<usize>,
+    sections: SectionPlanes,
     items: ItemTextureVersions,
 }
 
@@ -156,6 +158,7 @@ impl LayerContents {
         self.rows == other.rows
             && self.instances == other.instances
             && self.particle_batches == other.particle_batches
+            && self.sections.same_clip(&other.sections)
             && self.items == other.items
     }
 }
@@ -323,6 +326,7 @@ pub(super) struct ShadowRequest<'a> {
     model_batches: &'a [ModelParticleBatch],
     layer_filter: Option<&'a Arc<SceneVisibility>>,
     fog_receiver: Option<[[f32; 3]; 8]>,
+    sections: SectionPlanes,
     debug: DebugSettings,
 }
 
@@ -394,6 +398,7 @@ impl<'a> ShadowRequest<'a> {
             model_batches,
             layer_filter,
             fog_receiver,
+            sections: *camera.sections(),
             debug,
         })
     }
@@ -601,6 +606,7 @@ impl Shadows {
             model_batches,
             layer_filter,
             fog_receiver,
+            sections,
             debug,
         }) = request
         else {
@@ -633,12 +639,14 @@ impl Shadows {
             cached.items == items
                 && cached.lights == lights
                 && cached.fog_receiver == fog_receiver
+                && cached.sections.same_clip(&sections)
                 && cached.layer_filter.as_ref() == layer_filter
                 && cached.particles == particles
                 && same_objects(
                     cached.objects.as_ref(),
                     objects,
                     layer_filter.map(Arc::as_ref),
+                    sections.has_scoped_planes(),
                 )
         }) {
             self.cache.rotate_left(index);
@@ -662,6 +670,7 @@ impl Shadows {
             lights,
             sizes,
             fog_receiver.as_ref(),
+            sections,
         );
         self.fit_bounds = self.fit_bounds.saturating_add(plan.fit_bounds);
         let cascade_depths = plan.parameters;
@@ -673,7 +682,13 @@ impl Shadows {
                 plan.sizes = sizes;
             }
             let retain = self.cache.iter().position(|cached| {
-                cached.path == path && same_objects(cached.objects.as_ref(), objects, None)
+                cached.path == path
+                    && same_objects(
+                        cached.objects.as_ref(),
+                        objects,
+                        None,
+                        sections.has_scoped_planes() || cached.sections.has_scoped_planes(),
+                    )
             });
             let previous = if let Some(index) = retain {
                 self.cache.remove(index)
@@ -710,6 +725,7 @@ impl Shadows {
             particles,
             layer_filter: layer_filter.cloned(),
             fog_receiver,
+            sections,
             items,
             gpu,
             cascade_depths,
@@ -806,7 +822,19 @@ impl Shadows {
             );
             let items =
                 depth_item_versions(&meshes.materials.items, sources, CaptureRenderables::All);
-            let contents = shadow.contents(address, items);
+            let mesh_ranks = shadow.draws.iter().flat_map(|(_, range)| {
+                plan.objects[range.start as usize..range.end as usize]
+                    .iter()
+                    .map(SceneObject::section_rank)
+            });
+            let particle_ranks = shadow
+                .particle_batches
+                .iter()
+                .flat_map(|&index| particles[index].shadow_ranks.iter().copied());
+            let sections = plan
+                .sections
+                .for_caster_ranks(mesh_ranks.chain(particle_ranks));
+            let contents = shadow.contents(address, items, sections);
             let previous = prior[index].as_ref();
             let unchanged = (same_particles || shadow.particle_batches.is_empty())
                 && previous.is_some_and(|old| old.same_draw(&contents));
@@ -890,7 +918,7 @@ impl Shadows {
             });
             let mut bytes = Vec::with_capacity(64 + super::SECTION_UNIFORM_BYTES);
             append_floats(&mut bytes, shadow.rows.into_iter().flatten());
-            bytes.resize(64 + super::SECTION_UNIFORM_BYTES, 0);
+            append_section_planes(&mut bytes, &sections, |plane| plane);
             let camera = buffer(
                 ctx.device,
                 "XRack 3D light camera",
@@ -945,7 +973,7 @@ impl Shadows {
                             deformation,
                             object.is_reflected(),
                             DepthPass::Auxiliary {
-                                section: false,
+                                section: !sections.is_empty(),
                                 renderables: xrack_runtime::scene_effect::CaptureRenderables::All,
                                 reverse_winding: false,
                                 reverse_depth: false,
@@ -965,7 +993,14 @@ impl Shadows {
                         &mut pass,
                         &mut active,
                         mesh,
-                        (0..batch.count, None, false, DepthPass::Particles),
+                        (
+                            0..batch.count,
+                            None,
+                            false,
+                            DepthPass::Particles {
+                                section: !sections.is_empty(),
+                            },
+                        ),
                     );
                 }
             }
@@ -1012,12 +1047,18 @@ impl ShadowView<'_> {
         self.slot * CUBE_FACES + self.face
     }
 
-    fn contents(&self, address: Address, items: ItemTextureVersions) -> LayerContents {
+    fn contents(
+        &self,
+        address: Address,
+        items: ItemTextureVersions,
+        sections: SectionPlanes,
+    ) -> LayerContents {
         LayerContents {
             address,
             rows: self.rows,
             instances: self.draws.iter().map(|(_, range)| range.clone()).collect(),
             particle_batches: self.particle_batches.clone(),
+            sections,
             items,
         }
     }
@@ -1055,7 +1096,10 @@ struct ShadowFit<'a> {
 }
 
 impl<'a> ShadowFit<'a> {
-    fn new(objects: impl Iterator<Item = (usize, &'a SceneObject)>) -> Self {
+    fn new(
+        objects: impl Iterator<Item = (usize, &'a SceneObject)>,
+        sections: &SectionPlanes,
+    ) -> Self {
         let mut fit = Self::default();
         let mut shared = HashMap::new();
         for (index, object) in objects {
@@ -1066,7 +1110,10 @@ impl<'a> ShadowFit<'a> {
             } else {
                 fit.add(object.bounds_corners())
             };
-            if object.casts_shadow && object.mesh.has_auxiliary_depth() {
+            if object.casts_shadow
+                && object.mesh.has_auxiliary_depth()
+                && !sections.excludes_object(object)
+            {
                 fit.casting[group] = true;
                 fit.casters.push(ShadowCaster {
                     instance: (index, object),
@@ -1101,6 +1148,8 @@ struct ParticleCaster {
 
 #[derive(Default)]
 struct ShadowPlan<'a> {
+    objects: &'a [SceneObject],
+    sections: SectionPlanes,
     views: Vec<ShadowView<'a>>,
     slots: [u8; MAX_SCENE_LIGHTS],
     sizes: [u32; MAX_SHADOW_MAPS],
@@ -1117,6 +1166,7 @@ impl<'a> ShadowPlan<'a> {
         lights: LightSlots,
         sizes: [u32; MAX_SHADOW_MAPS],
         fog_receiver: Option<&[[f32; 3]; 8]>,
+        sections: SectionPlanes,
     ) -> Self {
         let included = || {
             objects.iter().enumerate().filter(|(index, _)| {
@@ -1142,7 +1192,7 @@ impl<'a> ShadowPlan<'a> {
         {
             return Self::default();
         }
-        let mut fit = ShadowFit::new(included());
+        let mut fit = ShadowFit::new(included(), &sections);
         fit.points
             .extend(particles.iter().flat_map(|particle| particle.corners));
         fit.points
@@ -1175,6 +1225,8 @@ impl<'a> ShadowPlan<'a> {
             Vec::new()
         };
         let mut plan = Self {
+            objects,
+            sections,
             fit_bounds: fit.casting.len() as u64,
             sizes,
             ..Self::default()
@@ -1477,15 +1529,21 @@ fn same_objects(
     a: Option<&Arc<[SceneObject]>>,
     b: Option<&Arc<[SceneObject]>>,
     layers: Option<&SceneVisibility>,
+    scoped: bool,
 ) -> bool {
     match (a, b) {
-        (Some(a), Some(b)) => Arc::ptr_eq(a, b) || same_geometry(a, b, layers),
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b) || same_geometry(a, b, layers, scoped),
         (None, None) => true,
         _ => false,
     }
 }
 
-fn same_geometry(a: &[SceneObject], b: &[SceneObject], layers: Option<&SceneVisibility>) -> bool {
+fn same_geometry(
+    a: &[SceneObject],
+    b: &[SceneObject],
+    layers: Option<&SceneVisibility>,
+    scoped: bool,
+) -> bool {
     a.len() == b.len()
         && a.iter().zip(b).enumerate().all(|(index, (a, b))| {
             if layers.is_some_and(|layers| !layers.contains(index as u32)) {
@@ -1493,7 +1551,7 @@ fn same_geometry(a: &[SceneObject], b: &[SceneObject], layers: Option<&SceneVisi
             }
             // Noncasters contribute only their bounds to projection fitting.
             let same_mesh = if a.casts_shadow {
-                a.mesh.same_shadow_mesh(&b.mesh)
+                a.same_shadow_caster_mesh(b)
             } else {
                 match (&a.mesh, &b.mesh) {
                     (Mesh3D::Imported(left), Mesh3D::Imported(right)) => {
@@ -1510,6 +1568,7 @@ fn same_geometry(a: &[SceneObject], b: &[SceneObject], layers: Option<&SceneVisi
                 && a.morph_weights() == b.morph_weights()
                 && a.casts_shadow == b.casts_shadow
                 && (!a.casts_shadow || a.lod_coverage() == b.lod_coverage())
+                && (!scoped || !a.casts_shadow || a.section_rank() == b.section_rank())
                 && (!a.casts_shadow || a.same_vertex_program_instance(b))
                 && (!a.casts_shadow
                     || a.color.0 as u8 == b.color.0 as u8

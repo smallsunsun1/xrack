@@ -308,6 +308,7 @@ pub struct ParticleEmitter {
     model_shadows: [bool; 2],
     parent: Option<Arc<SceneNodeAttachment>>,
     node_rank: u16,
+    section_rank: u16,
     pub(super) group: Option<Arc<str>>,
     start_time: f64,
     rate: f64,
@@ -706,6 +707,7 @@ impl ParticleEmitterDefinition {
             system: None,
             system_time: None,
             node_rank: 0,
+            section_rank: 0,
             position: position.map(|value| value as f32),
             emitter_id: self.emitter_id.as_str().into(),
             follow_emitter: self.follow_emitter.as_str().into(),
@@ -895,6 +897,16 @@ impl ParticleEmitter {
             placed.node_rank += offset;
         }
         Some(placed)
+    }
+
+    #[doc(hidden)]
+    pub fn section_rank(&self) -> u16 {
+        self.section_rank
+    }
+
+    pub(super) fn with_section_rank(mut self, rank: u16) -> Self {
+        self.section_rank = rank;
+        self
     }
 
     pub fn follow_source<'a>(&self, emitters: &'a [Self]) -> Option<&'a Self> {
@@ -1453,6 +1465,7 @@ impl ParticleEmitter {
             return self.bursts.has_fixed_placement().then_some(self);
         };
         self.node_rank = rank;
+        self.section_rank = scene.map_or(0, |scene| scene.section_rank_for_source_rank(rank));
         self.motion
             .get_or_insert_with(ParticleMotion::default)
             .placement = Some(rows);

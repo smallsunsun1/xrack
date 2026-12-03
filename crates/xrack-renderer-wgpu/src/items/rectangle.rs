@@ -118,6 +118,7 @@ fn surface_property(name: &str) -> bool {
             | "preferred-height"
             | "horizontal-stretch"
             | "vertical-stretch"
+            | "__canvas-device-coverage"
     )
 }
 
@@ -241,7 +242,7 @@ impl Solid {
         } else {
             [0.0; 4]
         };
-        Self::from_shape(
+        let solid = Self::from_shape(
             layout.bounds,
             layout.clip,
             color(background?),
@@ -249,7 +250,10 @@ impl Solid {
             radii,
             layout.visible,
             scale,
-        )
+        )?;
+        // Fractional Canvas fills and their displaced shadows share the
+        // same coverage path. Grid-aligned squares can still be batched.
+        (!node.boolean("__canvas-device-coverage", false) || !solid.uses_mask()).then_some(solid)
     }
 
     pub(crate) fn capture_background(

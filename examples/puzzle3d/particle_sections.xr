@@ -1,0 +1,83 @@
+struct ParticleSectionFeed { name: string, camera: string, background: color }
+
+component EffectBay inherits SceneView3D {
+    in property <bool> trimmed: false;
+    in property <bool> oriented: false;
+    in property <float> clock: 1.95;
+    bay := Node3D {
+        cut := SectionPlane3D {
+            scope: "parent"; visible <- root.trimmed;
+            normal: Vector3D.new(1, 0, 0);
+        }
+        sparks := ParticleSystem3D {
+            time <- root.clock;
+            sprite := ParticleEmitter3D {
+                position: Point3D.new(0, 0.9, 0);
+                color: #f69a57; size: 0.8; lifetime: 2;
+                rate: 1; max-particles: 1;
+                sprite-billboard <- !root.oriented;
+                particle-rotation: Vector3D.new(0, 17, 0);
+            }
+            ribbon := ParticleEmitter3D {
+                position: Point3D.new(-0.55, 0, 0);
+                color: #65dcf8; size: 0.2; lifetime: 2;
+                velocity: Vector3D.new(0.96, 0, 0);
+                trail-segments: 12; trail-duration: 1;
+                rate: 1; max-particles: 1;
+                sprite-billboard <- !root.oriented;
+            }
+            blocks := ParticleEmitter3D {
+                position: Point3D.new(0, -0.9, 0);
+                color: #d5b3fd; size: 0.8; lifetime: 2;
+                particle-model: "primitive:box"; particle-casts-shadow: true;
+                rate: 1; max-particles: 1;
+            }
+        }
+    }
+}
+
+export component ParticleSectionDemo inherits Window {
+    title: "XRack · Local particle clipping";
+    width: 400px; height: 264px; resizable: false; background: #142239;
+    in-out property <bool> trimmed: true;
+    in-out property <bool> oriented: false;
+    in-out property <bool> use-capture: false;
+    in-out property <bool> global-clip: false;
+    in-out property <float> clock: 1.95;
+
+    left := Loader3D {
+        position: Point3D.new(-1.2, 0, 0);
+        EffectBay { trimmed <- root.trimmed; oriented <- root.oriented; clock <- root.clock; }
+    }
+    right := Loader3D {
+        position: Point3D.new(1.2, 0, 0);
+        EffectBay { oriented <- root.oriented; clock <- root.clock; }
+    }
+    view := SceneView3D {
+        width: 400px; height: 220px; camera: "eye";
+        model <- Scene3D.combine(left.scene-model, right.scene-model);
+        scene-tone-map: none; scene-background: #142239;
+        order-independent-transparency: true;
+        section-normal <- root.global-clip ? Vector3D.new(-1, 0, 0) : Vector3D.new(0, 0, 0);
+        eye := Camera3D { position: Point3D.new(0, 0, 7); orthographic-height: 3.3; }
+        scene-captures: [ParticleSectionFeed { name: "same", camera: "eye", background: #142239 }];
+        render-overrides <- root.use-capture ? "disable-internal-passes" : "none";
+        scene-color-capture <- root.use-capture ? "same" : "";
+    }
+    local-toggle := Button {
+        x: 10px; y: 231px; width: 86px; height: 24px; text: "Local cut";
+        clicked => { root.trimmed = !root.trimmed; }
+    }
+    oriented-toggle := Button {
+        x: 108px; y: 231px; width: 86px; height: 24px; text: "Align quads";
+        clicked => { root.oriented = !root.oriented; }
+    }
+    capture-toggle := Button {
+        x: 206px; y: 231px; width: 86px; height: 24px; text: "Capture";
+        clicked => { root.use-capture = !root.use-capture; }
+    }
+    global-toggle := Button {
+        x: 304px; y: 231px; width: 86px; height: 24px; text: "Global cut";
+        clicked => { root.global-clip = !root.global-clip; }
+    }
+}

@@ -3138,6 +3138,60 @@ rust_binary(
     ],
 )
 
+exports_files(["scoped_sections.xr"], visibility = ["//tests:__pkg__"])
+
+xr_ui_library(
+    name = "scoped_sections_ui",
+    src = "scoped_sections.xr",
+    visibility = ["//tests:__pkg__"],
+)
+
+rust_binary(
+    name = "play_scoped_sections",
+    srcs = ["play_scoped_sections.rs"],
+    edition = "2024",
+    deps = [
+        ":scoped_sections_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+exports_files(["section_shadows.xr"], visibility = ["//tests:__pkg__"])
+
+xr_ui_library(
+    name = "section_shadows_ui",
+    src = "section_shadows.xr",
+    visibility = ["//tests:__pkg__"],
+)
+
+rust_binary(
+    name = "play_section_shadows",
+    srcs = ["play_section_shadows.rs"],
+    edition = "2024",
+    deps = [
+        ":section_shadows_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+exports_files(["particle_sections.xr"], visibility = ["//tests:__pkg__"])
+
+xr_ui_library(
+    name = "particle_sections_ui",
+    src = "particle_sections.xr",
+    visibility = ["//tests:__pkg__"],
+)
+
+rust_binary(
+    name = "play_particle_sections",
+    srcs = ["play_particle_sections.rs"],
+    edition = "2024",
+    deps = [
+        ":particle_sections_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
 exports_files(["path_geometry.xr"], visibility = ["//tests:__pkg__"])
 
 xr_ui_library(

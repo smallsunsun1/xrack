@@ -34,7 +34,7 @@ use super::{
     pipeline::ColorOutput,
 };
 
-const VIEW_BYTES: usize = 128;
+const VIEW_BYTES: usize = 160 + super::SECTION_UNIFORM_BYTES;
 const VIEW_CACHE_CAPACITY: usize = 32;
 // Every emitter occupies fourteen aligned vec4 slots in the shader.
 const EMITTER_BYTES: usize = 224;
@@ -534,6 +534,7 @@ struct Batch {
     affected: bool,
     depth_fade: bool,
     shadow_bounds: Option<[[f32; 3]; 2]>,
+    shadow_ranks: Vec<u16>,
 }
 
 impl Batch {
@@ -549,6 +550,7 @@ impl Batch {
             affected: false,
             depth_fade: false,
             shadow_bounds: None,
+            shadow_ranks: Vec::new(),
         }
     }
 
@@ -559,6 +561,9 @@ impl Batch {
         self.instances += sample.count;
         self.affected |= mask != 0;
         self.depth_fade |= emitter.depth_fade_distance > 0.0;
+        if self.material.casts_shadow && !self.shadow_ranks.contains(&emitter.section_rank()) {
+            self.shadow_ranks.push(emitter.section_rank());
+        }
         let world_oriented = emitter.model.is_none() && !emitter.sprite_billboard;
         if emitter.model.is_some() || world_oriented {
             self.pose_settings.resize(self.slots * POSE_BYTES, 0);
@@ -682,7 +687,8 @@ impl Batch {
             flags
                 | (u32::from(sample.continuous) << 6)
                 | (u32::from(emitter.reversed) << 7)
-                | (u32::from(sample.follow_offset.is_some() && emitter.follows_surface()) << 8),
+                | (u32::from(sample.follow_offset.is_some() && emitter.follows_surface()) << 8)
+                | (u32::from(emitter.section_rank()) << 16),
             emitter.seed ^ sample.seed_salt,
         ] {
             bytes.extend_from_slice(&value.to_ne_bytes());
@@ -794,6 +800,7 @@ impl Batch {
             affected: self.affected,
             depth_fade: self.depth_fade,
             shadow_bounds: self.shadow_bounds,
+            shadow_ranks: self.shadow_ranks,
         }
     }
 }
@@ -810,6 +817,7 @@ pub(super) struct GpuParticleBatch {
     affected: bool,
     depth_fade: bool,
     shadow_bounds: Option<[[f32; 3]; 2]>,
+    shadow_ranks: Vec<u16>,
 }
 
 impl GpuParticleBatch {
@@ -892,6 +900,7 @@ pub(super) struct ModelParticleBatch {
     pub instances: wgpu::Buffer,
     pub count: u32,
     pub shadow_bounds: Option<[[f32; 3]; 2]>,
+    pub shadow_ranks: Vec<u16>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -964,7 +973,7 @@ pub(super) struct ParticlePipelines {
     shaders: [[[[Option<wgpu::ShaderModule>; 6]; 32]; 3]; 4],
     variants: HashMap<
         (
-            [bool; 19],
+            [bool; 20],
             SampleCount,
             Composite,
             CapturePipelineState,
@@ -1015,6 +1024,14 @@ impl ParticlePipelines {
             &mut header,
             lateral.unwrap_or([[0.0; 4]; 2]).into_iter().flatten(),
         );
+        append_floats(
+            &mut header,
+            camera
+                .particle_billboard_axes()
+                .into_iter()
+                .flat_map(|[x, y, z]| [x, y, z, 0.0]),
+        );
+        super::append_section_planes(&mut header, camera.sections(), |plane| plane);
         let entry = self
             .views
             .iter()
@@ -1400,6 +1417,7 @@ impl ParticlePipelines {
                     instances,
                     count: batch.instances,
                     shadow_bounds: batch.shadow_bounds,
+                    shadow_ranks: batch.shadow_ranks,
                 });
             }
         }
@@ -1504,10 +1522,11 @@ impl ParticlePipelines {
                 &wgpu::TextureView,
             )>,
         ),
-        (view, affectors, scene_depth): (
+        (view, affectors, scene_depth, section): (
             &wgpu::Buffer,
             Option<&AffectorBindings>,
             Option<&ParticleDepth>,
+            bool,
         ),
     ) {
         if batches.is_empty() {
@@ -1636,6 +1655,7 @@ fn particle_irradiance(world: vec3<f32>) -> vec3<f32> {
                     repeat,
                     follow.is_some(),
                     mesh_targets,
+                    section,
                 ],
                 output.sample_count,
                 composite,
@@ -1648,8 +1668,10 @@ fn particle_irradiance(world: vec3<f32>) -> vec3<f32> {
                 },
             );
             let pipeline = self.variants.entry(key).or_insert_with(|| {
-                let linked_constants =
-                    [("XR_LINKED_REVERSE_DEPTH", f64::from(output.reverse_depth))];
+                let fragment_constants = [
+                    ("PARTICLE_SECTION", f64::from(section)),
+                    ("XR_LINKED_REVERSE_DEPTH", f64::from(output.reverse_depth)),
+                ];
                 let ordinary = [Some(wgpu::ColorTargetState {
                     format: output.format(),
                     blend: output.pipeline_state.blend.map_or_else(
@@ -1673,7 +1695,10 @@ fn particle_irradiance(world: vec3<f32>) -> vec3<f32> {
                             vertex_entry(mesh, spatial, tinted, affectors.is_some(), trail)
                         }),
                         compilation_options: wgpu::PipelineCompilationOptions {
-                            constants: &[("TEXTURED", if textured { 1.0 } else { 0.0 })],
+                            constants: &[
+                                ("TEXTURED", f64::from(textured)),
+                                ("PARTICLE_SECTION", f64::from(section)),
+                            ],
                             ..Default::default()
                         },
                         buffers: &[],
@@ -1682,11 +1707,7 @@ fn particle_irradiance(world: vec3<f32>) -> vec3<f32> {
                         module: shader,
                         entry_point: Some(composite.fragment(textured, trail)),
                         compilation_options: wgpu::PipelineCompilationOptions {
-                            constants: if linked.is_some() {
-                                &linked_constants
-                            } else {
-                                &[]
-                            },
+                            constants: &fragment_constants[..1 + usize::from(linked.is_some())],
                             ..Default::default()
                         },
                         targets: if weighted {

@@ -15,6 +15,7 @@ use super::{
 pub(super) struct RasterView<'a> {
     camera: &'a SceneCamera,
     scale: Vector2<f64>,
+    section_rank: u16,
 }
 
 impl<'a> RasterView<'a> {
@@ -22,7 +23,13 @@ impl<'a> RasterView<'a> {
         Self {
             camera,
             scale: scale.into(),
+            section_rank: 0,
         }
+    }
+
+    pub(super) fn with_section_rank(mut self, rank: u16) -> Self {
+        self.section_rank = rank;
+        self
     }
 
     fn pixels(self, point: Point2D) -> Vector2<f64> {
@@ -90,7 +97,7 @@ impl<'a> RasterView<'a> {
         if !self
             .camera
             .sections()
-            .contains(Vector3::from(world.map(f64::from)))
+            .contains(Vector3::from(world.map(f64::from)), self.section_rank)
         {
             return None;
         }
@@ -123,10 +130,14 @@ impl<'a> RasterView<'a> {
         // Lateral clipping clips the expanded quad, so retain the projected
         // centerline there. Trim only the near/far planes before dividing by W.
         let [mut start, mut end] = [0.0_f64, 1.0];
-        let sections = self.camera.sections().active().iter().map(|&row| {
-            let [a, b] = points.map(|point| super::section::signed(row, point));
-            (a, b)
-        });
+        let sections = self
+            .camera
+            .sections()
+            .indexed_for_rank(self.section_rank)
+            .map(|(_, row)| {
+                let [a, b] = points.map(|point| super::section::signed(row, point));
+                (a, b)
+            });
         for (a, b) in fa[4..]
             .iter()
             .copied()

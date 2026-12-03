@@ -332,7 +332,11 @@ impl Node {
         SceneModel::set_spatial_lights(&mut spatial, lights);
         SceneModel::set_spatial_reflections(&mut spatial, probes);
         SceneModel::set_spatial_fog(&mut spatial, fog);
-        SceneModel::set_spatial_sections(&mut spatial, sections);
+        let model_prefix = match self.properties.get("model") {
+            Some(Value::SceneObjects(model)) => model.section_rank_span(),
+            _ => 0,
+        };
+        SceneModel::set_spatial_sections(&mut spatial, sections, model_prefix);
         let (mut model, spatial_offset) = match self.properties.get("model") {
             Some(Value::SceneObjects(authored)) => (
                 SceneModel::combine(authored, &spatial),
@@ -542,7 +546,9 @@ fn collect(
         let physics_id = matches!(child.kind, ItemKind::RigidBody3D | ItemKind::CharacterController3D | ItemKind::Trigger3D)
             .then(|| owner.map_or_else(|| name.clone(), |owner| scoped_id(owner, &name)));
         if let Some(node) = spatial_node(child, &name, parent, physics_id.as_deref(), imported) {
+            let scope = child.text("scope").unwrap_or("scene");
             if child.kind == ItemKind::SectionPlane3D
+                && matches!(scope, "scene" | "parent")
                 && let Some(anchor) =
                     super::hierarchy::SceneNodeAttachment::new(name.clone(), String::new())
             {
@@ -556,6 +562,8 @@ fn collect(
                     layers: child.int("layers").unwrap_or(-1) as u64,
                     normal,
                     color: child.color("cap-color"),
+                    parent_scope: scope == "parent",
+                    root_prefix: 0,
                 });
             }
             nodes.push(node);

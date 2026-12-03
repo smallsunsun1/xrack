@@ -1,0 +1,99 @@
+struct ScopedFinish { unlit: bool }
+struct ScopedPiece {
+    id: string, mesh: string, color: color,
+    x: float, y: float, z: float, yaw: float, pitch: float, roll: float,
+    scale-x: float, scale-y: float, scale-z: float, material: ScopedFinish,
+}
+struct ScopedCapture { name: string, camera: string, background: color }
+
+component CutAssembly inherits SceneView3D {
+    in property <float> cut-depth: 0;
+    in property <color> cap: #54d5fc;
+
+    property <[ScopedPiece]> pieces: [ScopedPiece {
+        id: "attached", mesh: "primitive:box", color: #d69558,
+        x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0,
+        scale-x: 0.65, scale-y: 0.62, scale-z: 1, material: ScopedFinish { unlit: true },
+    }];
+    frame := Node3D {
+        cut := SectionPlane3D {
+            scope: "parent";
+            position <- Point3D.new(0, 0, root.cut-depth);
+            normal: Vector3D.new(0, 0, -1);
+            cap-color <- root.cap;
+        }
+        body := Model3D {
+            mesh: "primitive:box";
+            position: Point3D.new(-0.4, 0, 0); scale: Vector3D.new(0.65, 0.62, 1);
+            color: #d69558; material: ScopedFinish { unlit: true };
+        }
+        inside-panel := Item2D {
+            position: Point3D.new(-0.25, -0.53, 0.35);
+            units-per-pixel: 0.01; width: 50px; height: 24px;
+            Rectangle { width: 50px; height: 24px; background: #b283e8; }
+        }
+        mount := Node3D {
+            position: Point3D.new(0.4, 0, 0);
+            scene-model <- Scene3D.fragment(root.pieces);
+        }
+    }
+    outside-panel := Item2D {
+        position: Point3D.new(-0.25, -1, 0.35);
+        units-per-pixel: 0.01; width: 50px; height: 24px;
+        Rectangle { width: 50px; height: 24px; background: #90c7a5; }
+    }
+    label-block := Model3D {
+        mesh: "primitive:box";
+        position: Point3D.new(0, 0.82, 0.25); scale: Vector3D.new(0.76, 0.32, 0.5);
+        color: #90c7a5; material: ScopedFinish { unlit: true };
+    }
+}
+
+export component ScopedSectionDemo inherits Window {
+    title: "XRack · Section planes scoped to a branch";
+    width: 368px; height: 248px; resizable: false; background: #152438;
+    in-out property <float> left-depth: 0;
+    in-out property <bool> left-active: true;
+    in-out property <bool> use-capture: false;
+
+    left-rig := Loader3D {
+        active <- root.left-active;
+        position: Point3D.new(-1.05, 0, 0);
+        CutAssembly { cut-depth <- root.left-depth; }
+    }
+    right-rig := Loader3D {
+        position: Point3D.new(1.05, 0, 0);
+        CutAssembly { cap: #efa46b; }
+    }
+    view := SceneView3D {
+        width: 368px; height: 202px; camera: "eye";
+        layer-mask: 1; scene-background: #152438;
+        scene-tone-map: none; depth-prepass: true;
+        model <- Scene3D.combine(left-rig.scene-model, right-rig.scene-model);
+        eye := Camera3D { position: Point3D.new(0, 0, 6); orthographic-height: 3; }
+        scene-captures: [ScopedCapture { name: "same", camera: "eye", background: #152438 }];
+        render-overrides <- root.use-capture ? "disable-internal-passes" : "none";
+        scene-color-capture <- root.use-capture ? "same" : "";
+        input-capture <- root.use-capture ? "same" : "";
+    }
+    out property <hit3d> left-body <- view.ray-hit(Point3D.new(-1.45, 0, 5), Vector3D.new(0, 0, -1), 10);
+    out property <hit3d> left-attachment <- view.ray-hit(Point3D.new(-0.65, 0, 5), Vector3D.new(0, 0, -1), 10);
+    out property <hit3d> right-body <- view.ray-hit(Point3D.new(0.65, 0, 5), Vector3D.new(0, 0, -1), 10);
+    out property <hit3d> left-label <- view.ray-hit(Point3D.new(-1.05, 0.82, 5), Vector3D.new(0, 0, -1), 10);
+    out property <hit3d> nearest <- view.closest-point(Point3D.new(-0.65, 0, 0.12), 1);
+    out property <int> left-selection <- Model.count(view.pick-in-rect(Point2D.new(52px, 70px), Point2D.new(162px, 131px)));
+
+    move-cut := Button {
+        x: 10px; y: 212px; width: 108px; height: 27px; text: "Move left cut";
+        clicked => { root.left-depth = root.left-depth == 0 ? -1 : 0; }
+    }
+    toggle-left := Button {
+        x: 131px; y: 212px; width: 108px; height: 27px;
+        text <- root.left-active ? "Unload left" : "Load left";
+        clicked => { root.left-active = !root.left-active; }
+    }
+    toggle-capture := Button {
+        x: 250px; y: 212px; width: 108px; height: 27px; text: "Toggle capture";
+        clicked => { root.use-capture = !root.use-capture; }
+    }
+}

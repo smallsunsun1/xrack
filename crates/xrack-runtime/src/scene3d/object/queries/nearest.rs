@@ -15,6 +15,10 @@ impl SceneObject {
         limit: f64,
         sections: &SectionPlanes,
     ) -> Option<ClosestSurface> {
+        let filtered = sections
+            .has_scoped_planes()
+            .then(|| sections.for_rank(self.section_rank()));
+        let sections = filtered.as_ref().unwrap_or(sections);
         let pose = self.vertex_deformation();
         let origin = self.transform.origin.cast::<f64>();
         let linear = self.transform.linear.cast::<f64>();
@@ -76,7 +80,7 @@ fn nearest_on_section(
         return Some(nearest);
     }
     let [a, b, c] = nearest.0;
-    if sections.contains(triangle[0] * a + triangle[1] * b + triangle[2] * c) {
+    if sections.contains(triangle[0] * a + triangle[1] * b + triangle[2] * c, 0) {
         return Some(nearest);
     }
     let mut polygon = SectionPolygon::triangle(triangle);

@@ -14,7 +14,7 @@ use std::{
 };
 
 use super::coverage::{self, Coverage, SUBPIXELS};
-use crate::{FillRule, ImageId};
+use crate::{FillRule, ImageId, geometry::Bounds};
 
 /// A map keyed by a mask's outline or a request for one: words, a few
 /// kilobytes of them, hashed eight bytes at a time as rustc's FxHasher does.
@@ -73,6 +73,71 @@ pub(crate) struct MaskKey {
     size: [u32; 2],
     parent: Option<(u64, [i32; 2])>,
     outline: Vec<i32>,
+}
+
+/// A single convex contour retained by a clip mask, in device coordinates.
+pub(crate) struct ConvexClip {
+    points: Vec<[f64; 2]>,
+    pub(crate) bounds: Bounds,
+    winding: f64,
+}
+
+impl ConvexClip {
+    fn sides(&self) -> impl Iterator<Item = ([f64; 2], [f64; 2])> + '_ {
+        self.points
+            .iter()
+            .copied()
+            .zip(self.points.iter().copied().cycle().skip(1))
+    }
+
+    fn distance(&self, from: [f64; 2], to: [f64; 2], [x, y]: [f32; 2]) -> f64 {
+        self.winding
+            * ((to[0] - from[0]) * (f64::from(y) - from[1])
+                - (to[1] - from[1]) * (f64::from(x) - from[0]))
+    }
+
+    pub(crate) fn holds(&self, b: Bounds) -> bool {
+        let corners = [
+            [b.minx, b.miny],
+            [b.maxx, b.miny],
+            [b.maxx, b.maxy],
+            [b.minx, b.maxy],
+        ];
+        self.sides().all(|(from, to)| {
+            corners
+                .into_iter()
+                .all(|point| self.distance(from, to, point) >= 0.0)
+        })
+    }
+
+    pub(crate) fn cut_outline(&self, mut contour: Vec<[f32; 2]>) -> Vec<[f32; 2]> {
+        let mut kept = Vec::with_capacity(contour.len() + 1);
+        for (from, to) in self.sides() {
+            let Some(&last) = contour.last() else {
+                break;
+            };
+            kept.clear();
+            let mut prev = last;
+            let mut prev_distance = self.distance(from, to, prev);
+            for &point in &contour {
+                let distance = self.distance(from, to, point);
+                if (prev_distance >= 0.0) != (distance >= 0.0) {
+                    let fraction = prev_distance / (prev_distance - distance);
+                    kept.push(std::array::from_fn(|axis| {
+                        let a = f64::from(prev[axis]);
+                        ((f64::from(point[axis]) - a).mul_add(fraction, a)) as f32
+                    }));
+                }
+                if distance >= 0.0 {
+                    kept.push(point);
+                }
+                prev = point;
+                prev_distance = distance;
+            }
+            std::mem::swap(&mut contour, &mut kept);
+        }
+        contour
+    }
 }
 
 /// The outlines of a clip in the making: every child's contours in device
@@ -188,6 +253,75 @@ fn subpixel(v: f32) -> i32 {
 }
 
 impl MaskKey {
+    /// Recover the one contour of a convex mask. The key is already
+    /// quantized on the same subpixel grid as its rasterization.
+    pub(crate) fn convex_clip(&self, origin: [i32; 2]) -> Option<ConvexClip> {
+        let [_, 1, count, coords @ ..] = self.outline.as_slice() else {
+            return None;
+        };
+        let count = usize::try_from(*count).ok()?;
+        if count < 3 || coords.len() != count * 2 {
+            return None;
+        }
+        let mut points: Vec<_> = coords
+            .chunks_exact(2)
+            .map(|pair| [i64::from(pair[0]), i64::from(pair[1])])
+            .collect();
+        points.dedup();
+        if points.first() == points.last() {
+            points.pop();
+        }
+        if points.len() < 3 {
+            return None;
+        }
+
+        // Uniform turns alone admit winding twice around a star. Limit
+        // the direction changes along one axis to one full revolution.
+        let edge = |a: [i64; 2], b: [i64; 2]| [b[0] - a[0], b[1] - a[1]];
+        let mut before = edge(*points.last()?, points[0]);
+        let (mut winding, mut first_x, mut previous_x, mut changes) = (0, 0, 0, 0);
+        for (&a, &b) in points.iter().zip(points.iter().cycle().skip(1)) {
+            let after = edge(a, b);
+            let turn = (before[0] * after[1] - before[1] * after[0]).signum();
+            if turn != 0 {
+                if winding != 0 && winding != turn {
+                    return None;
+                }
+                winding = turn;
+            } else if before[0] * after[0] + before[1] * after[1] < 0 {
+                return None;
+            }
+            let x = after[0].signum();
+            if x != 0 {
+                if first_x == 0 {
+                    first_x = x;
+                } else if previous_x != x {
+                    changes += 1;
+                }
+                previous_x = x;
+            }
+            before = after;
+        }
+        if winding == 0 || changes + usize::from(previous_x != first_x) != 2 {
+            return None;
+        }
+        let points: Vec<_> = points
+            .into_iter()
+            .map(|[x, y]| {
+                [
+                    f64::from(origin[0]) + x as f64 / f64::from(SUBPIXELS),
+                    f64::from(origin[1]) + y as f64 / f64::from(SUBPIXELS),
+                ]
+            })
+            .collect();
+        let bounds = Bounds::from_points(points.iter().map(|&[x, y]| (x as f32, y as f32)));
+        Some(ConvexClip {
+            points,
+            bounds,
+            winding: winding as f64,
+        })
+    }
+
     pub(crate) fn size(&self) -> [usize; 2] {
         [self.size[0] as usize, self.size[1] as usize]
     }

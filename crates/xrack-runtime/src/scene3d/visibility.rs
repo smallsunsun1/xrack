@@ -14,6 +14,7 @@ const FRUSTUM_PLANES: usize = 6;
 const MAX_PLANES: usize = FRUSTUM_PLANES + super::MAX_SECTION_PLANES;
 const ALL_PLANES: u16 = (1 << MAX_PLANES) - 1;
 
+#[derive(Clone, Copy)]
 pub(super) struct Plane {
     coefficients: [f64; 4],
     uncertainty: [f64; 4],
@@ -69,21 +70,35 @@ pub(crate) struct Frustum {
 }
 
 impl Frustum {
+    pub(crate) fn with_scoped_planes(&self, sections: &super::SectionPlanes, rank: u16) -> Self {
+        let mut result = Self {
+            planes: self.planes,
+            count: self.count,
+        };
+        for (index, row) in sections.indexed_for_rank(rank) {
+            if !sections.matches_rank(index, 0)
+                && let Some(plane) = Plane::section(row)
+            {
+                result.planes[result.count] = plane;
+                result.count += 1;
+            }
+        }
+        result
+    }
+
     fn with_sections(camera: &SceneCamera, base: [Plane; FRUSTUM_PLANES]) -> Self {
         let mut base = base.into_iter();
         let mut sections = camera
             .sections()
-            .active()
-            .iter()
-            .copied()
-            .filter_map(Plane::section);
+            .indexed_for_rank(0)
+            .filter_map(|(_, plane)| Plane::section(plane));
         Self {
             planes: std::array::from_fn(|_| {
                 base.next()
                     .or_else(|| sections.next())
                     .unwrap_or_else(|| Plane::new([0.0; 4], [0.0; 4], 1.0))
             }),
-            count: FRUSTUM_PLANES + camera.sections().active().len(),
+            count: FRUSTUM_PLANES + camera.sections().indexed_for_rank(0).count(),
         }
     }
 

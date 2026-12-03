@@ -1945,7 +1945,13 @@ impl Renderer {
         let previous_mount = self.effect_mount;
         self.geometry_row = node.routing_row_key().or(previous_row);
         self.effect_mount = node.dynamic_mount_key().or(previous_mount);
+        let coverage = node
+            .boolean("__canvas-device-coverage", false)
+            .then(|| self.canvas.set_device_pixel_coverage(true));
         let result = paint(self);
+        if let Some(previous) = coverage {
+            self.canvas.set_device_pixel_coverage(previous);
+        }
         self.geometry_row = previous_row;
         self.effect_mount = previous_mount;
         result

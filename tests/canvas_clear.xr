@@ -22,6 +22,99 @@ export component CanvasClearProbe inherits Window {
     }
 }
 
+export component CanvasShortFlatStrokeProbe inherits Window {
+    width: 80px; height: 48px; background: #ffffff;
+    in property <bool> reference;
+    in property <bool> hard;
+
+    drawing := Canvas {
+        canvas-width: 80px; canvas-height: 48px;
+        antialiasing <- !root.hard;
+    }
+
+    callback exercise() => {
+        let ink = #22aa55;
+        if root.reference {
+            drawing.draw(Canvas2D.path("M20.75 6 H20.875 V10 H20.75 Z", ink, #00000000, 0px));
+            drawing.draw(Canvas2D.path("M63.75 6 H63.875 V10 H63.75 Z", ink, #00000000, 0px));
+            drawing.draw(Canvas2D.path("M27.875 14 H28.125 V18 H27.875 Z", ink, #00000000, 0px));
+            drawing.draw(Canvas2D.path("M38 23.875 H42 V24.25 H38 Z", ink, #00000000, 0px));
+            drawing.draw(Canvas2D.path("M61.857645 17.029218 L61.970782 17.142355"
+                + " L59.142355 19.970782 L59.029218 19.857645 Z", ink, #00000000, 0px));
+            drawing.draw(Canvas2D.path("M26.125 27.125 H30.375 V33.375 H26.125 Z", ink, #00000000, 0px));
+            drawing.draw(Canvas2D.path("M47.125 30 H53.375 V34 H47.125 Z", ink, #00000000, 0px));
+            drawing.draw(Canvas2D.path("M51 40.4375 H74 V40.5625 H51 Z", ink, #00000000, 0px));
+            drawing.draw(Canvas2D.path("M24.4375 38 H24.6875 V42 H24.4375 Z"
+                + " M28.4375 38 H28.6875 V42 H28.4375 Z"
+                + " M32.4375 38 H32.6875 V42 H32.4375 Z"
+                + " M36.4375 38 H36.6875 V42 H36.4375 Z", ink, #00000000, 0px));
+        } else {
+            drawing.draw(Canvas2D.stroke-path("M20.75 8 H20.875", ink, 4px));
+            drawing.draw(Canvas2D.stroke-path("M63.75 8 H63.8125 H63.875", ink, 4px));
+            drawing.draw(Canvas2D.stroke-path("M28.125 16 H27.875", ink, 4px));
+            drawing.draw(Canvas2D.stroke-path("M40 24.25 V23.875", ink, 4px));
+            drawing.draw(Canvas2D.stroke-path("M60.443431 18.443431 L60.556569 18.556569", ink, 4px));
+            drawing.draw(Canvas2D.rectangle(26.125px, 27.125px, 4.25px, 6.25px, ink));
+            drawing.draw(Canvas2D.stroke-path("M47.125 32 H47.1875 H53.25 H53.375", ink, 4px));
+            drawing.draw(Canvas2D.stroke-path("M51 40.5 H74", ink, 0.125px));
+            let stroke = Canvas2D.stroke-path("M24.4375 40 H40.4375", ink, 4px);
+            drawing.draw(Canvas2D.dashed-lengths(stroke,
+                [Canvas2D.dash(0.25px), Canvas2D.dash(3.75px)], 0px));
+        }
+        if !root.hard {
+            let clip = "M7.125 12 H13.375 V20 H7.125 Z";
+            let box = Canvas2D.path("M5 10 H15 V22 H5 Z", ink, #00000000, 0px);
+            drawing.draw(root.reference
+                ? Canvas2D.path(clip, ink, #00000000, 0px)
+                : Canvas2D.clipped-path(box, clip, false));
+        }
+    }
+}
+
+export component CanvasGeometricClipProbe inherits Window {
+    width: 80px; height: 48px; background: #ffffff;
+    drawing := Canvas { canvas-width: 80px; canvas-height: 48px; }
+
+    callback exercise() => {
+        let ink = #22aa55;
+        let separated = "M0 0 H20.375 V44 H0 Z";
+        let fill = Canvas2D.path("M20.625 6 H20.875 V10 H20.625 Z", ink, #00000000, 0px);
+        drawing.draw(Canvas2D.clipped-path(fill, separated, false));
+        drawing.draw(Canvas2D.clipped-path(
+            Canvas2D.stroke-path("M20.625 16 H20.875", ink, 4px), separated, false));
+        let triangle = "M0 0 H28 L0 28 Z";
+        let outside = Canvas2D.path("M25.625 2.5 H25.875 V3.5 H25.625 Z", ink, #00000000, 0px);
+        drawing.draw(Canvas2D.clipped-path(outside, triangle, false));
+        drawing.draw(Canvas2D.clipped-path(
+            Canvas2D.stroke-path("M20.625 8 H20.875", ink, 1px), triangle, false));
+
+        drawing.save();
+        drawing.clip-path(triangle, false);
+        let across = Canvas2D.path("M15.5 10.25 H18.5 V13.25 H15.5 Z", ink, #00000000, 0px);
+        drawing.draw(Canvas2D.clipped-path(across, "M0 0 L0 28 L28 0 Z", false));
+        drawing.restore();
+
+        let overlap = "M0 0 H20.5 V44 H0 Z";
+        let partial = Canvas2D.path("M20.25 22 H20.625 V26 H20.25 Z", ink, #00000000, 0px);
+        drawing.draw(Canvas2D.clipped-path(partial, overlap, false));
+        drawing.draw(Canvas2D.clipped-path(
+            Canvas2D.stroke-path("M20.25 32 H20.625", ink, 4px), overlap, false));
+        drawing.draw(Canvas2D.clipped-path(
+            Canvas2D.stroke-path("M40.25 16 H48", ink, 4px),
+            "M40 12 L48 20 V26 L40 18 Z", false));
+
+        drawing.save();
+        drawing.clip-path("M56 5 H64.625 V25 H56 Z", false);
+        drawing.clip-path("M62.375 6.25 H70 V23.75 H62.375 Z", false);
+        drawing.draw(Canvas2D.stroke-path("M61 14.75 H68", ink, 4px));
+        drawing.restore();
+
+        let hole = Canvas2D.even-odd(Canvas2D.path("M49.25 31.25 H63.75 V41.75 H49.25 Z"
+            + " M51.75 33.5 H61.25 V39.5 H51.75 Z", ink, #00000000, 0px));
+        drawing.draw(Canvas2D.clipped-path(hole, "M55.375 31 H59.625 V44 H55.375 Z", false));
+    }
+}
+
 export component CanvasCoverageProbe inherits Window {
     width: 112px;
     height: 40px;
@@ -1995,6 +2088,93 @@ export component CanvasSubnormalPaintProbe inherits Window {
             let matrix = root.mode == 0 ? Transform2D.matrix(scale, 0, 0, 1, 32.5px, 0px)
                 : Transform2D.matrix(0, -scale, 1, 0, 0px, 32.5px);
             drawing.draw(Canvas2D.transformed(command, matrix));
+        }
+    }
+}
+
+export component CanvasSubnormalRetainedPathProbe inherits Window {
+    width: 96px; height: 56px; background: #ffffff;
+    in property <int> mode;
+    in property <bool> reference;
+    in property <bool> hard;
+    drawing := Canvas {
+        canvas-width: 96px; canvas-height: 56px;
+        antialiasing <- !root.hard;
+    }
+
+    callback exercise() => {
+        let ink = #22aa55;
+        let scale = 5.562684646268003e-309;
+        let tiny = Transform2D.scale(scale, 1);
+        let narrow = Canvas2D.stroke-path("M32.42 24 H32.58", ink, 4px);
+        let retained = CanvasCommand { path-in-canvas-space: true, ..narrow };
+        drawing.set-stroke-style(ink);
+        drawing.set-line-width(4px);
+        drawing.set-fill-style(ink);
+        if root.mode == 0 {
+            if root.reference {
+                drawing.draw(Canvas2D.path("M32.42 22 H32.58 V26 H32.42 Z", ink, #00000000, 0px));
+            } else {
+                drawing.draw(Canvas2D.transformed(retained, tiny));
+            }
+        } else if root.mode == 1 {
+            drawing.append-path("M16 24 H80");
+            if !root.reference { drawing.set-transform(tiny); }
+            drawing.stroke();
+        } else if root.mode == 2 {
+            if root.reference {
+                drawing.append-path("M32 12 V44");
+            } else {
+                drawing.append-path("M32 12 Q32 24 32 44");
+                drawing.set-transform(Transform2D.matrix(0, -scale, 1, 0, 0px, 0px));
+            }
+            drawing.stroke();
+        } else if root.mode == 3 {
+            let stroke = Canvas2D.stroke-path("M32 24 H39", ink, 4px);
+            let command = CanvasCommand { path-in-canvas-space: true, ..stroke };
+            let dash = root.reference
+                ? Canvas2D.dashed-lengths(command, [Canvas2D.dash(0.75px), Canvas2D.dash(0.75px)], 0.125px)
+                : Canvas2D.dashed-lengths(command, [Canvas2D.dash(1.348269851146737e308px),
+                    Canvas2D.dash(1.348269851146737e308px)], 2.247116418577895e307px);
+            drawing.draw(root.reference ? dash : Canvas2D.transformed(dash, tiny));
+        } else if root.mode == 4 {
+            if root.reference {
+                drawing.draw(Canvas2D.path("M32.42 22 H32.58 V26 H32.42 Z", ink, #00000000, 0px));
+            } else {
+                drawing.set-transform(Transform2D.matrix(1e-309, 0, 0, 1, 32.5px, 0px));
+                drawing.move-to(-8e307px, 24px);
+                drawing.line-to(8e307px, 24px);
+                drawing.reset-transform();
+                drawing.stroke();
+            }
+        } else if root.mode == 5 {
+            drawing.rect(24px, 18px, 18px, 14px);
+            if !root.reference { drawing.set-transform(tiny); }
+            drawing.fill();
+        } else if root.mode == 6 {
+            drawing.move-to(30px, 32px);
+            if root.reference {
+                drawing.line-to(32.5px, 32px);
+                drawing.line-to(32.5px, 36px);
+            } else {
+                drawing.set-transform(Transform2D.matrix(1e-309, 0, 0, 1, 32.5px, 0px));
+                drawing.arc-to(0px, 32px, 0px, 40px, 4px);
+                drawing.reset-transform();
+            }
+            drawing.stroke();
+        } else if root.mode == 8 {
+            if root.reference {
+                drawing.draw(Canvas2D.path("M32.125 16 H32.875 V40 H32.125 Z", ink, #00000000, 0px));
+            } else {
+                let stroke = Canvas2D.stroke-path("M32.5 16 V40", ink, 1.348269851146737e308px);
+                let command = CanvasCommand { path-in-canvas-space: true, ..stroke };
+                drawing.draw(Canvas2D.transformed(command, Transform2D.scale(scale, 1e100)));
+            }
+        } else if !root.reference {
+            drawing.rect(24px, 18px, 18px, 14px);
+            drawing.scale(0, 1);
+            drawing.fill();
+            drawing.stroke();
         }
     }
 }

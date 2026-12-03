@@ -793,8 +793,12 @@ pub(crate) fn has_effects(node: &Node) -> bool {
 }
 
 pub(crate) fn uses_ancestor_clip(node: &Node) -> bool {
+    // Clipping a command to its own layout frame would apply its fractional
+    // edge coverage a second time. The Canvas and its authored clips own it.
     node.boolean("__canvas-local-blend", false)
-        || (node.kind == ItemKind::Rectangle && node.boolean("__canvas-command-state", false))
+        || (node.kind == ItemKind::Rectangle
+            && (node.boolean("__canvas-command-state", false)
+                || node.boolean("__canvas-device-coverage", false)))
 }
 
 impl Renderer {
@@ -2178,6 +2182,20 @@ impl Renderer {
     }
 
     pub(crate) fn paint_canvas_effects(
+        &mut self,
+        node: &Node,
+        layout: &LayoutNode,
+        path: &mut Vec<usize>,
+        frame: PaintFrame<'_>,
+        in_layout: bool,
+    ) -> Result<(), String> {
+        let previous = self.canvas.set_device_pixel_coverage(true);
+        let result = self.paint_canvas_command(node, layout, path, frame, in_layout);
+        self.canvas.set_device_pixel_coverage(previous);
+        result
+    }
+
+    fn paint_canvas_command(
         &mut self,
         node: &Node,
         layout: &LayoutNode,

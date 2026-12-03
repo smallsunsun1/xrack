@@ -288,6 +288,9 @@ export component ResultsDemo inherits Window {
 | `Transform2D.around(transform, point)` | 绕给定点应用变换 |
 | `Transform2D.map-point(transform, point)` | 映射位置，包含平移 |
 | `Transform2D.map-vector(transform, vector)` | 映射位移，使用线性部分 |
+| `Transform2D.unmap-direction(transform, vector)` | 求位移在局部坐标中的单位方向，忽略平移。零位移返回零，方向无法求出时返回非有限值 |
+| `Transform2D.is-invertible(transform)` | 检查完整逆矩阵及其平移量能否用有限值表示 |
+| `Transform2D.is-nonsingular(transform)` | 检查有限变换是否保留两个维度，允许逆矩阵的系数超出浮点范围 |
 
 ```xr
 export component TransformExample inherits Window {

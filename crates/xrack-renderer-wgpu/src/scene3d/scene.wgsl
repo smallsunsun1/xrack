@@ -1701,7 +1701,7 @@ fn debug_shadow(vertex: VertexOut, normal: vec3<f32>) -> vec3<f32> {
     var visibility = 1.0;
     for (var index = 0u; index < scene_light_count(); index += 1u) {
         let light = lighting.lights[index];
-        if light.radiance.w <= 0.0 || !light_reaches(light, vertex.instance_metadata.z) {
+        if light.radiance.w <= 0.0 || !light_reaches(light, vertex.instance_metadata.z & 65535u) {
             continue;
         }
         let incident = scene_incident_light(light, vertex.world_and_lightmap_v.xyz);
@@ -1951,7 +1951,7 @@ fn shade_pbr(
     var direct = vec3<f32>(0.0);
     for (var index = 0u; index < scene_light_count(); index += 1u) {
         let light = lighting.lights[index];
-        if !light_reaches(light, vertex.instance_metadata.z)
+        if !light_reaches(light, vertex.instance_metadata.z & 65535u)
             || (BAKED_LIGHTMAP && mixed_bake && light.cone.z > 0.5) {
             continue;
         }
@@ -2067,7 +2067,7 @@ fn shade_builtin(vertex: VertexOut, normal: vec3<f32>) -> vec3<f32> {
     }
     for (var index = 0u; index < scene_light_count(); index += 1u) {
         let light = lighting.lights[index];
-        if !light_reaches(light, vertex.instance_metadata.z) {
+        if !light_reaches(light, vertex.instance_metadata.z & 65535u) {
             continue;
         }
         let incident = scene_incident_light(light, vertex.world_and_lightmap_v.xyz);
@@ -2086,7 +2086,7 @@ const REJECTED_SURFACE: vec4<f32> = vec4<f32>(0.0, 0.0, 0.0, -1.0);
 
 @fragment
 fn fragment_main(vertex: VertexOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
-    if mesh_section_distance(vertex.world_and_lightmap_v.xyz) < 0.0 {
+    if mesh_section_distance(vertex.world_and_lightmap_v.xyz, vertex.instance_metadata.z >> 16u) < 0.0 {
         discard;
     }
     let color = plain_surface(vertex, front_facing);
@@ -2098,7 +2098,7 @@ fn fragment_main(vertex: VertexOut, @builtin(front_facing) front_facing: bool) -
 
 @fragment
 fn fragment_coated(vertex: VertexOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
-    if mesh_section_distance(vertex.world_and_lightmap_v.xyz) < 0.0 {
+    if mesh_section_distance(vertex.world_and_lightmap_v.xyz, vertex.instance_metadata.z >> 16u) < 0.0 {
         discard;
     }
     let color = coated_surface(vertex, front_facing);
@@ -2110,7 +2110,7 @@ fn fragment_coated(vertex: VertexOut, @builtin(front_facing) front_facing: bool)
 
 @fragment
 fn fragment_weighted(vertex: VertexOut, @builtin(front_facing) front_facing: bool /* XRack linked sample */) -> WeightedColor {
-    if mesh_section_distance(vertex.world_and_lightmap_v.xyz) < 0.0 {
+    if mesh_section_distance(vertex.world_and_lightmap_v.xyz, vertex.instance_metadata.z >> 16u) < 0.0 {
         discard;
     }
     let color = plain_surface(vertex, front_facing);
@@ -2123,7 +2123,7 @@ fn fragment_weighted(vertex: VertexOut, @builtin(front_facing) front_facing: boo
 
 @fragment
 fn fragment_weighted_coated(vertex: VertexOut, @builtin(front_facing) front_facing: bool /* XRack linked sample */) -> WeightedColor {
-    if mesh_section_distance(vertex.world_and_lightmap_v.xyz) < 0.0 {
+    if mesh_section_distance(vertex.world_and_lightmap_v.xyz, vertex.instance_metadata.z >> 16u) < 0.0 {
         discard;
     }
     let color = coated_surface(vertex, front_facing);
@@ -2148,7 +2148,7 @@ fn with_surfaces(color: vec4<f32>) -> ReflectedColor {
 
 @fragment
 fn fragment_screen(vertex: VertexOut, @builtin(front_facing) front_facing: bool) -> ReflectedColor {
-    if mesh_section_distance(vertex.world_and_lightmap_v.xyz) < 0.0 {
+    if mesh_section_distance(vertex.world_and_lightmap_v.xyz, vertex.instance_metadata.z >> 16u) < 0.0 {
         discard;
     }
     let color = plain_surface(vertex, front_facing);
@@ -2160,7 +2160,7 @@ fn fragment_screen(vertex: VertexOut, @builtin(front_facing) front_facing: bool)
 
 @fragment
 fn fragment_screen_coat(vertex: VertexOut, @builtin(front_facing) front_facing: bool) -> ReflectedColor {
-    if mesh_section_distance(vertex.world_and_lightmap_v.xyz) < 0.0 {
+    if mesh_section_distance(vertex.world_and_lightmap_v.xyz, vertex.instance_metadata.z >> 16u) < 0.0 {
         discard;
     }
     let color = coated_surface(vertex, front_facing);
@@ -2199,7 +2199,7 @@ fn with_indirect(color: vec4<f32>) -> IndirectColor {
 
 @fragment
 fn fragment_indirect(vertex: VertexOut, @builtin(front_facing) front_facing: bool) -> IndirectColor {
-    if mesh_section_distance(vertex.world_and_lightmap_v.xyz) < 0.0 {
+    if mesh_section_distance(vertex.world_and_lightmap_v.xyz, vertex.instance_metadata.z >> 16u) < 0.0 {
         discard;
     }
     let color = plain_surface(vertex, front_facing);
@@ -2211,7 +2211,7 @@ fn fragment_indirect(vertex: VertexOut, @builtin(front_facing) front_facing: boo
 
 @fragment
 fn fragment_indirect_coat(vertex: VertexOut, @builtin(front_facing) front_facing: bool) -> IndirectColor {
-    if mesh_section_distance(vertex.world_and_lightmap_v.xyz) < 0.0 {
+    if mesh_section_distance(vertex.world_and_lightmap_v.xyz, vertex.instance_metadata.z >> 16u) < 0.0 {
         discard;
     }
     let color = coated_surface(vertex, front_facing);
@@ -2341,7 +2341,7 @@ struct CaptureGeometry {
 
 @fragment
 fn fragment_capture_geometry(vertex: VertexOut, @builtin(front_facing) front_facing: bool) -> CaptureGeometry {
-    if mesh_section_distance(vertex.world_and_lightmap_v.xyz) < 0.0 {
+    if mesh_section_distance(vertex.world_and_lightmap_v.xyz, vertex.instance_metadata.z >> 16u) < 0.0 {
         discard;
     }
     let color = plain_surface(vertex, front_facing);
@@ -2366,7 +2366,7 @@ fn lit_capture(vertex: VertexOut, color: vec4<f32>) -> LitCapture {
 
 @fragment
 fn fragment_capture_lit(vertex: VertexOut, @builtin(front_facing) front_facing: bool) -> LitCapture {
-    if mesh_section_distance(vertex.world_and_lightmap_v.xyz) < 0.0 {
+    if mesh_section_distance(vertex.world_and_lightmap_v.xyz, vertex.instance_metadata.z >> 16u) < 0.0 {
         discard;
     }
     let color = plain_surface(vertex, front_facing);
@@ -2378,7 +2378,7 @@ fn fragment_capture_lit(vertex: VertexOut, @builtin(front_facing) front_facing: 
 
 @fragment
 fn fragment_capture_lit_coat(vertex: VertexOut, @builtin(front_facing) front_facing: bool) -> LitCapture {
-    if mesh_section_distance(vertex.world_and_lightmap_v.xyz) < 0.0 {
+    if mesh_section_distance(vertex.world_and_lightmap_v.xyz, vertex.instance_metadata.z >> 16u) < 0.0 {
         discard;
     }
     let color = coated_surface(vertex, front_facing);
@@ -2407,7 +2407,7 @@ fn lit_data_capture(vertex: VertexOut, color: vec4<f32>) -> LitDataCapture {
 
 @fragment
 fn fragment_capture_lit_data(vertex: VertexOut, @builtin(front_facing) front_facing: bool) -> LitDataCapture {
-    if mesh_section_distance(vertex.world_and_lightmap_v.xyz) < 0.0 {
+    if mesh_section_distance(vertex.world_and_lightmap_v.xyz, vertex.instance_metadata.z >> 16u) < 0.0 {
         discard;
     }
     let color = plain_surface(vertex, front_facing);
@@ -2419,7 +2419,7 @@ fn fragment_capture_lit_data(vertex: VertexOut, @builtin(front_facing) front_fac
 
 @fragment
 fn fragment_capture_lit_data_coat(vertex: VertexOut, @builtin(front_facing) front_facing: bool) -> LitDataCapture {
-    if mesh_section_distance(vertex.world_and_lightmap_v.xyz) < 0.0 {
+    if mesh_section_distance(vertex.world_and_lightmap_v.xyz, vertex.instance_metadata.z >> 16u) < 0.0 {
         discard;
     }
     let color = coated_surface(vertex, front_facing);
@@ -2437,7 +2437,7 @@ struct DataCapture {
 
 @fragment
 fn fragment_capture_data(vertex: VertexOut, @builtin(front_facing) front_facing: bool) -> DataCapture {
-    if mesh_section_distance(vertex.world_and_lightmap_v.xyz) < 0.0 {
+    if mesh_section_distance(vertex.world_and_lightmap_v.xyz, vertex.instance_metadata.z >> 16u) < 0.0 {
         discard;
     }
     let color = plain_surface(vertex, front_facing);
@@ -2449,7 +2449,7 @@ fn fragment_capture_data(vertex: VertexOut, @builtin(front_facing) front_facing:
 
 @fragment
 fn fragment_capture_depth(vertex: VertexOut, @builtin(front_facing) front_facing: bool) -> @location(3) f32 {
-    if mesh_section_distance(vertex.world_and_lightmap_v.xyz) < 0.0 {
+    if mesh_section_distance(vertex.world_and_lightmap_v.xyz, vertex.instance_metadata.z >> 16u) < 0.0 {
         discard;
     }
     // Run the same fragment coverage test as a normal MRT capture. The

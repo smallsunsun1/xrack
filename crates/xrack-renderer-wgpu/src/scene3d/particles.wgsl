@@ -6,7 +6,7 @@ struct Emitter {
     gravity: vec4<f32>,
     color: vec4<f32>,
     timing: vec4<f32>,
-    // Exclusive end in the instance range, latest birth ID, flags, seed.
+    // Exclusive end in the instance range, latest birth ID, flags and section rank, seed.
     indices: vec4<u32>,
     // Frame count, duration, duration variation, and initial offset.
     sequence: vec4<f32>,
@@ -32,6 +32,11 @@ struct View {
     lens: vec4<f32>,
     lateral_x: vec4<f32>,
     lateral_y: vec4<f32>,
+    world_right: vec4<f32>,
+    world_up: vec4<f32>,
+    sections: array<vec4<f32>, 6>,
+    section_meta: vec4<u32>,
+    section_ranges: array<vec4<u32>, 2>,
 }
 
 struct ParticleShape {
@@ -134,6 +139,22 @@ struct ParticlePoses {
 @group(0) @binding(9) var<uniform> poses: ParticlePoses;
 
 override TEXTURED: bool = false;
+override PARTICLE_SECTION: bool = false;
+
+fn rejected_particle_section(world: vec3<f32>, rank: u32) -> bool {
+    if !PARTICLE_SECTION {
+        return false;
+    }
+    for (var index = 0u; index < view.section_meta.x; index++) {
+        let range = view.section_ranges[index / 4u][index % 4u];
+        if (range == 0u || (rank >= (range & 65535u) && rank <= range >> 16u))
+            && dot(view.sections[index], vec4<f32>(world, 1.0)) < 0.0 {
+            return true;
+        }
+    }
+    return false;
+}
+
 
 struct Sprite {
     @builtin(position) position: vec4<f32>,
@@ -143,6 +164,8 @@ struct Sprite {
     // Frame sampling parameters (xyz), intersection fade distance (w).
     @location(3) @interpolate(flat) sheet: vec4<f32>,
     @location(4) @interpolate(flat) frames: vec3<f32>,
+    @location(6) section_world: vec3<f32>,
+    @location(7) @interpolate(flat) section_rank: u32,
     // XRack wireframe varying
     // XRack linked sample varying
 }
@@ -564,6 +587,13 @@ fn billboard_offset(offset: vec2<f32>) -> vec4<f32> {
     return vec4<f32>(offset * view.lens.xy, 0.0, 0.0);
 }
 
+fn billboard_section_position(center: vec3<f32>, offset: vec2<f32>) -> vec3<f32> {
+    if PARTICLE_SECTION {
+        return center + view.world_right.xyz * offset.x + view.world_up.xyz * offset.y;
+    }
+    return center;
+}
+
 fn particle_light_color(color: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
     return color; // XRack particle lighting
 }
@@ -603,8 +633,13 @@ fn sprite_vertex(vertex: u32, source: ParticleCenter, in_field: bool) -> SpriteV
         dot(view.clip_z, world), dot(view.clip_w, world)) + offset;
     let alpha = select(0.0, fade.x, visible);
     let lit = particle_light_color(emitter.color.rgb, center);
+    var section_world = world.xyz;
+    if (emitter.indices.z & 1u) == 0u {
+        section_world = billboard_section_position(center, coordinates);
+    }
     let sprite = Sprite(clip, uv, vec4<f32>(lit * alpha, alpha),
         dot(view.view_depth, world), vec4<f32>(emitter.sheet.xyz, emitter.appearance.x), frames,
+        section_world, emitter.indices.z >> 16u,
         // XRack wireframe corner
         // XRack linked clip depth
     );
@@ -1003,12 +1038,15 @@ struct Ribbon {
     @location(2) depth: f32,
     @location(3) @interpolate(flat) sheet: vec4<f32>,
     @location(4) @interpolate(flat) frames: vec3<f32>,
+    @location(6) section_world: vec3<f32>,
+    @location(7) @interpolate(flat) section_rank: u32,
     // XRack wireframe varying
     // XRack linked sample varying
 }
 
 fn ribbon(sprite: Sprite) -> Ribbon {
     return Ribbon(sprite.position, sprite.uv, sprite.color, sprite.depth, sprite.sheet, sprite.frames,
+        sprite.section_world, sprite.section_rank,
         // XRack wireframe ribbon
         // XRack linked ribbon depth
     );
@@ -1093,6 +1131,7 @@ fn trail_segment_factor(factor: f32, segment: u32) -> f32 {
 struct TrailProjection {
     clip: vec4<f32>,
     depth: f32,
+    world: vec3<f32>,
 }
 
 fn world_trail_projection(particle: Particle, point: TrailPoint, younger: vec3<f32>,
@@ -1122,7 +1161,7 @@ fn world_trail_projection(particle: Particle, point: TrailPoint, younger: vec3<f
         }
         vertex += normalized_or(edge, vec3<f32>(0.0)) * (side * point.style.x);
     }
-    return TrailProjection(trail_clip(vertex), dot(view.view_depth, vec4<f32>(vertex, 1.0)));
+    return TrailProjection(trail_clip(vertex), dot(view.view_depth, vec4<f32>(vertex, 1.0)), vertex);
 }
 
 fn trail_projection(particle: Particle, point: TrailPoint, younger: vec3<f32>, older: vec3<f32>,
@@ -1152,8 +1191,10 @@ fn trail_projection(particle: Particle, point: TrailPoint, younger: vec3<f32>, o
         let direction = normalize(tangent / magnitude);
         edge = vec2<f32>(-direction.y, direction.x);
     }
-    let offset_clip = clip + billboard_offset(edge * side * point.style.x);
-    return TrailProjection(offset_clip, dot(view.view_depth, vec4<f32>(center, 1.0)));
+    let lateral = edge * side * point.style.x;
+    let offset_clip = clip + billboard_offset(lateral);
+    return TrailProjection(offset_clip, dot(view.view_depth, vec4<f32>(center, 1.0)),
+        billboard_section_position(center, lateral));
 }
 
 fn trail_point_vertex(vertex: u32, particle: Particle, head: f32, point: TrailPoint,
@@ -1172,6 +1213,7 @@ fn trail_point_vertex(vertex: u32, particle: Particle, head: f32, point: TrailPo
     let sprite = Sprite(offset_clip, vec2<f32>(side, 1.0 - 2.0 * point.style.z),
         vec4<f32>(particle_light_color(emitter.color.rgb, center) * alpha, alpha), projection.depth,
         vec4<f32>(emitter.sheet.xyz, emitter.appearance.x), frames,
+        projection.world, emitter.indices.z >> 16u,
         // XRack wireframe corner
         // XRack linked offset clip depth
     );
@@ -1291,23 +1333,34 @@ fn intersection_fade(position: vec4<f32>, distance: f32) -> f32 {
 }
 
 fn trail_color(sprite: Ribbon) -> vec4<f32> {
-    // XRack wireframe discard
     let coverage = 1.0 - smoothstep(0.35, 1.0, abs(sprite.uv.x));
     return sprite.color * (coverage * intersection_fade(sprite.position, sprite.sheet.w));
 }
 
 @fragment
 fn fragment_trail(sprite: Ribbon) -> @location(0) vec4<f32> {
+    // XRack wireframe discard
+    if rejected_particle_section(sprite.section_world, sprite.section_rank) {
+        discard;
+    }
     return trail_color(sprite);
 }
 
 @fragment
 fn fragment_trail_bounded(sprite: Ribbon) -> @location(0) vec4<f32> {
+    // XRack wireframe discard
+    if rejected_particle_section(sprite.section_world, sprite.section_rank) {
+        discard;
+    }
     return bounded(trail_color(sprite));
 }
 
 @fragment
 fn fragment_trail_weighted(sprite: Ribbon /* XRack linked sample */) -> WeightedColor {
+    // XRack wireframe discard
+    if rejected_particle_section(sprite.section_world, sprite.section_rank) {
+        discard;
+    }
     let color = trail_color(sprite);
     // XRack linked fragment sprite.position
     return weighted_color(color, sprite.depth);
@@ -1315,11 +1368,14 @@ fn fragment_trail_weighted(sprite: Ribbon /* XRack linked sample */) -> Weighted
 
 @fragment
 fn fragment_sprite(sprite: Sprite) -> @location(0) vec4<f32> {
+    // XRack wireframe discard
+    if rejected_particle_section(sprite.section_world, sprite.section_rank) {
+        discard;
+    }
     return sprite_color(sprite);
 }
 
 fn sprite_color(sprite: Sprite) -> vec4<f32> {
-    // XRack wireframe discard
     let coverage = 1.0 - smoothstep(0.15, 1.0, length(sprite.uv));
     return sprite.color * (coverage * intersection_fade(sprite.position, sprite.sheet.w));
 }
@@ -1341,29 +1397,39 @@ fn sprite_sample(coordinates: vec2<f32>, sheet: vec4<f32>, frames: vec3<f32>) ->
 }
 
 fn texture_color(sprite: Sprite) -> vec4<f32> {
-    // XRack wireframe discard
     return sprite_sample(sprite.uv, sprite.sheet, sprite.frames) * sprite.color
         * intersection_fade(sprite.position, sprite.sheet.w);
 }
 
 fn ribbon_texture(sprite: Ribbon) -> vec4<f32> {
-    // XRack wireframe discard
     return sprite_sample(sprite.uv, sprite.sheet, sprite.frames) * sprite.color
         * intersection_fade(sprite.position, sprite.sheet.w);
 }
 
 @fragment
 fn fragment_trail_texture(sprite: Ribbon) -> @location(0) vec4<f32> {
+    // XRack wireframe discard
+    if rejected_particle_section(sprite.section_world, sprite.section_rank) {
+        discard;
+    }
     return ribbon_texture(sprite);
 }
 
 @fragment
 fn fragment_trail_texture_bounded(sprite: Ribbon) -> @location(0) vec4<f32> {
+    // XRack wireframe discard
+    if rejected_particle_section(sprite.section_world, sprite.section_rank) {
+        discard;
+    }
     return bounded(ribbon_texture(sprite));
 }
 
 @fragment
 fn fragment_trail_texture_weighted(sprite: Ribbon /* XRack linked sample */) -> WeightedColor {
+    // XRack wireframe discard
+    if rejected_particle_section(sprite.section_world, sprite.section_rank) {
+        discard;
+    }
     let color = ribbon_texture(sprite);
     // XRack linked fragment sprite.position
     return weighted_color(color, sprite.depth);
@@ -1371,6 +1437,10 @@ fn fragment_trail_texture_weighted(sprite: Ribbon /* XRack linked sample */) -> 
 
 @fragment
 fn fragment_texture(sprite: Sprite) -> @location(0) vec4<f32> {
+    // XRack wireframe discard
+    if rejected_particle_section(sprite.section_world, sprite.section_rank) {
+        discard;
+    }
     return texture_color(sprite);
 }
 
@@ -1382,11 +1452,19 @@ fn bounded(color: vec4<f32>) -> vec4<f32> {
 
 @fragment
 fn fragment_bounded(sprite: Sprite) -> @location(0) vec4<f32> {
+    // XRack wireframe discard
+    if rejected_particle_section(sprite.section_world, sprite.section_rank) {
+        discard;
+    }
     return bounded(sprite_color(sprite));
 }
 
 @fragment
 fn fragment_texture_bounded(sprite: Sprite) -> @location(0) vec4<f32> {
+    // XRack wireframe discard
+    if rejected_particle_section(sprite.section_world, sprite.section_rank) {
+        discard;
+    }
     return bounded(texture_color(sprite));
 }
 
@@ -1397,6 +1475,10 @@ struct WeightedColor {
 
 @fragment
 fn fragment_weighted(sprite: Sprite /* XRack linked sample */) -> WeightedColor {
+    // XRack wireframe discard
+    if rejected_particle_section(sprite.section_world, sprite.section_rank) {
+        discard;
+    }
     let color = sprite_color(sprite);
     // XRack linked fragment sprite.position
     return weighted_color(color, sprite.depth);
@@ -1404,6 +1486,10 @@ fn fragment_weighted(sprite: Sprite /* XRack linked sample */) -> WeightedColor 
 
 @fragment
 fn fragment_texture_weighted(sprite: Sprite /* XRack linked sample */) -> WeightedColor {
+    // XRack wireframe discard
+    if rejected_particle_section(sprite.section_world, sprite.section_rank) {
+        discard;
+    }
     let color = texture_color(sprite);
     // XRack linked fragment sprite.position
     return weighted_color(color, sprite.depth);

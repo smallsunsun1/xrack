@@ -44,6 +44,7 @@ struct CompactVertexOut {
     @location(2) @interpolate(flat) flags: u32,
     @location(4) color: vec4<f32>,
     @location(6) world: vec3<f32>,
+    @location(7) @interpolate(flat) section_rank: u32,
 }
 
 fn transform(vertex: CompactVertex) -> CompactVertexOut {
@@ -68,7 +69,7 @@ fn transform(vertex: CompactVertex) -> CompactVertexOut {
         tint = vec4(tint.rgb * material.base.rgb, tint.a);
     }
     var output = CompactVertexOut(mesh_clip_from_world(world), normal, tint,
-        vertex.metadata.x, vertex.color, select(world.xyz, vec3(0.0), ORTHOGRAPHIC_PROJECTION && globals.section_meta.x == 0u));
+        vertex.metadata.x, vertex.color, select(world.xyz, vec3(0.0), ORTHOGRAPHIC_PROJECTION && globals.section_meta.x == 0u), vertex.metadata.y >> 16u);
     // Equal vertex colors and normals per triangle make illumination uniform
     // over the face under directional lights and a parallel view.
     if VERTEX_ILLUMINATION {
@@ -189,7 +190,7 @@ fn shade(vertex: CompactVertexOut, front: bool, alpha: f32) -> vec4<f32> {
 
 @fragment
 fn fragment_opaque(vertex: CompactVertexOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
-    if mesh_section_distance(vertex.world) < 0.0 {
+    if mesh_section_distance(vertex.world, vertex.section_rank) < 0.0 {
         discard;
     }
     if VERTEX_ILLUMINATION {
@@ -218,7 +219,7 @@ fn surface_alpha(vertex: CompactVertexOut) -> f32 {
 
 @fragment
 fn fragment_main(vertex: CompactVertexOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
-    if mesh_section_distance(vertex.world) < 0.0 {
+    if mesh_section_distance(vertex.world, vertex.section_rank) < 0.0 {
         discard;
     }
     if VERTEX_ILLUMINATION {

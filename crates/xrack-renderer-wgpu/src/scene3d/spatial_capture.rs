@@ -429,7 +429,8 @@ impl PanelGpu {
                 }),
             );
         }
-        super::append_section_planes(&mut bytes, camera.sections(), |[sx, sy, sz, offset]| {
+        let sections = camera.sections().for_rank(panel.stamp.plane.section_rank());
+        super::append_section_planes(&mut bytes, &sections, |[sx, sy, sz, offset]| {
             let dot = |axis: [f32; 3]| sx * axis[0] + sy * axis[1] + sz * axis[2];
             [dot(x) * width, dot(y) * height, dot(origin) + offset, 0.0]
         });

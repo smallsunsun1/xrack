@@ -44,6 +44,7 @@ impl SceneObject {
             return false;
         }
         let parts = self.mesh.parts();
+        let view = view.with_section_rank(self.section_rank());
         let mut test = |RasterPrimitive { vertex, part }: RasterPrimitive| {
             let MeshPart {
                 topology, material, ..

@@ -204,6 +204,254 @@ fn extruded_svg_path_keeps_fill_walls_and_async_updates_in_both_backends() -> Te
 }
 
 #[test]
+fn scoped_sections_clip_particle_quads_ribbons_and_models_in_both_backends() -> TestResult {
+    use particle_sections_ui::ParticleSectionDemo;
+    const SOURCE: &str = "examples/puzzle3d/particle_sections.xr";
+    let module = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let dynamic =
+        xrack_interpreter::Program::from_module(&module.module)?.create("ParticleSectionDemo")?;
+    let mut app = ParticleSectionDemo::new();
+    let mut aot = PreviewScene::new(Box::new(app.as_weak().upgrade().ok_or("missing demo")?));
+    let mut live = PreviewScene::new(Box::new(dynamic.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut live_gpu = Renderer::with_device(device)?;
+    let mut render = || -> TestResult<_> {
+        let a = xrack_assets::decode_png(aot.render(&mut gpu)?)?;
+        let b = xrack_assets::decode_png(live.render(&mut live_gpu)?)?;
+        assert_eq!(a.size, [400, 264]);
+        assert_eq!(a.size, b.size);
+        assert!(a.rgba == b.rgba, "particle sections differ across backends");
+        let rgb = |x: usize, y: usize| {
+            let i = (y * 400 + x) * 4;
+            [a.rgba[i], a.rgba[i + 1], a.rgba[i + 2]]
+        };
+        let background = rgb(5, 4);
+        Ok([50, 110, 170].map(|y| {
+            [109, 131, 269, 291].map(|x| {
+                rgb(x, y)
+                    .into_iter()
+                    .zip(background)
+                    .map(|(channel, background)| u32::from(channel.abs_diff(background)))
+                    .sum::<u32>()
+                    > 45
+            })
+        }))
+    };
+
+    let local = [[false, true, true, true]; 3];
+    assert_eq!(render()?, local);
+    app.set_trimmed(false);
+    dynamic.set("trimmed", Value::Bool(false))?;
+    assert_eq!(render()?, [[true; 4]; 3]);
+
+    app.set_trimmed(true);
+    dynamic.set("trimmed", Value::Bool(true))?;
+    app.set_oriented(true);
+    dynamic.set("oriented", Value::Bool(true))?;
+    assert_eq!(render()?, local);
+
+    app.set_use_capture(true);
+    dynamic.set("use-capture", Value::Bool(true))?;
+    assert_eq!(render()?, local);
+
+    app.set_global_clip(true);
+    dynamic.set("global-clip", Value::Bool(true))?;
+    assert_eq!(render()?, [[false, true, false, false]; 3]);
+    assert!(dynamic.take_error().is_none());
+    Ok(())
+}
+
+#[test]
+fn shadow_depth_tracks_scoped_sections_and_ignores_cap_recoloring() -> TestResult {
+    use section_shadows_ui::SectionShadowDemo;
+    use xrack_runtime::Color;
+
+    const SOURCE: &str = "examples/puzzle3d/section_shadows.xr";
+    let module = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let dynamic =
+        xrack_interpreter::Program::from_module(&module.module)?.create("SectionShadowDemo")?;
+    let mut app = SectionShadowDemo::new();
+    app.set_debug(true);
+    dynamic.set("debug", Value::Bool(true))?;
+    let mut aot = PreviewScene::new(Box::new(app.as_weak().upgrade().ok_or("missing demo")?));
+    let mut live = PreviewScene::new(Box::new(dynamic.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut live_gpu = Renderer::with_device(device)?;
+
+    let mut render = || -> TestResult<_> {
+        let a = xrack_assets::decode_png(aot.render(&mut gpu)?)?;
+        let b = xrack_assets::decode_png(live.render(&mut live_gpu)?)?;
+        assert_eq!(a.size, [400, 280]);
+        assert_eq!(a.size, b.size);
+        assert!(a.rgba == b.rgba, "section shadows differ across backends");
+        let passes = gpu.scene_shadow_passes();
+        assert_eq!(passes, live_gpu.scene_shadow_passes());
+        // Ground points centered under the two blocks at world Z=0.
+        let mask = [146, 254].map(|x| a.rgba[(118 * 400 + x) * 4]);
+        Ok((mask, passes))
+    };
+    let dark = |value| value < 32;
+    let light = |value| value > 224;
+
+    let (sealed, first) = render()?;
+    assert!(sealed.into_iter().all(dark), "{sealed:?}");
+    assert_eq!(render()?, (sealed, first));
+
+    app.set_seal(Color(0xef90dfff));
+    dynamic.set("seal", Value::Color(Color(0xef90dfff)))?;
+    assert_eq!(
+        render()?,
+        (sealed, first),
+        "cap color does not change its shadow"
+    );
+
+    app.set_seal(Color(0));
+    dynamic.set("seal", Value::Color(Color(0)))?;
+    let (open, opened) = render()?;
+    assert!(light(open[0]) && dark(open[1]), "{open:?}");
+    assert!(opened > first);
+
+    // With an open cut, changing the equation leaves the meshes and their
+    // instance order unchanged. The shadow cache must still update.
+    app.set_cut_height(1.7);
+    dynamic.set("cut-height", Value::Float(1.7))?;
+    let (restored, moved) = render()?;
+    assert_eq!(restored, sealed);
+    assert!(moved > opened);
+
+    app.set_cut_height(0.25);
+    dynamic.set("cut-height", Value::Float(0.25))?;
+    let (removed, cut) = render()?;
+    assert_eq!(removed, open);
+    assert!(cut > moved);
+    assert_eq!(render()?, (removed, cut));
+
+    app.set_capture(true);
+    dynamic.set("capture", Value::Bool(true))?;
+    let (captured, _) = render()?;
+    assert!(captured[0] > captured[1] + 80, "{captured:?}");
+    assert!(dynamic.take_error().is_none());
+    Ok(())
+}
+
+#[test]
+fn section_plane_scopes_its_parent_across_loaded_scenes_and_attachments() -> TestResult {
+    use scoped_sections_ui::ScopedSectionDemo;
+    const SOURCE: &str = "examples/puzzle3d/scoped_sections.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let dynamic =
+        xrack_interpreter::Program::from_module(&preview.module)?.create("ScopedSectionDemo")?;
+    let mut app = ScopedSectionDemo::new();
+    let mut aot = PreviewScene::new(Box::new(app.as_weak().upgrade().ok_or("missing demo")?));
+    let mut live = PreviewScene::new(Box::new(dynamic.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut live_gpu = Renderer::with_device(device)?;
+    let mut render = || -> TestResult<_> {
+        let a = xrack_assets::decode_png(aot.render(&mut gpu)?)?;
+        let b = xrack_assets::decode_png(live.render(&mut live_gpu)?)?;
+        assert_eq!(a.size, [368, 248]);
+        assert_eq!(a.size, b.size);
+        assert!(a.rgba == b.rgba, "scoped sections differ across backends");
+        Ok(a)
+    };
+    let color = |image: &xrack_assets::Raster, x: usize, y: usize| {
+        let i = (y * image.size[0] as usize + x) * 4;
+        [image.rgba[i], image.rgba[i + 1], image.rgba[i + 2]]
+    };
+    let check = |name, hit: xrack_runtime::Hit3D, index, z: f64| -> TestResult {
+        assert!(hit.valid, "{name}");
+        assert_eq!(hit.section_plane_index, index, "{name}");
+        assert!((hit.position.z - z).abs() < 1e-4, "{name}: {hit:?}");
+        assert_eq!(dynamic.get(name)?, Value::Hit3D(hit));
+        Ok(())
+    };
+    const CYAN: [u8; 3] = [84, 213, 252];
+    const AMBER: [u8; 3] = [239, 164, 107];
+    const GREEN: [u8; 3] = [144, 199, 165];
+    const VIOLET: [u8; 3] = [178, 131, 232];
+    const BACKGROUND: [u8; 3] = [21, 36, 56];
+
+    let initial = render()?;
+    for x in [86, 140] {
+        assert_eq!(color(&initial, x, 101), CYAN);
+    }
+    for x in [228, 282] {
+        assert_eq!(color(&initial, x, 101), AMBER);
+    }
+    assert_eq!(color(&initial, 113, 46), GREEN);
+    assert_eq!(color(&initial, 113, 145), BACKGROUND);
+    assert_eq!(color(&initial, 113, 175), GREEN);
+    check("left-body", app.get_left_body(), 0, 0.0)?;
+    check("left-attachment", app.get_left_attachment(), 0, 0.0)?;
+    check("right-body", app.get_right_body(), 1, 0.0)?;
+    check("left-label", app.get_left_label(), -1, 0.5)?;
+    check("nearest", app.get_nearest(), 0, 0.0)?;
+    assert_eq!(app.get_left_selection(), 2);
+    assert_eq!(dynamic.get("left-selection")?, Value::Int(2));
+
+    app.set_use_capture(true);
+    dynamic.set("use-capture", Value::Bool(true))?;
+    let captured = render()?;
+    assert_eq!(
+        &captured.rgba[..368 * 202 * 4],
+        &initial.rgba[..368 * 202 * 4]
+    );
+
+    app.set_left_depth(0.45);
+    dynamic.set("left-depth", Value::Float(0.45))?;
+    let panel = render()?;
+    assert_eq!(color(&panel, 113, 145), VIOLET);
+    assert_eq!(color(&panel, 255, 145), BACKGROUND);
+    check("left-attachment", app.get_left_attachment(), 0, 0.45)?;
+
+    app.set_left_depth(-1.0);
+    dynamic.set("left-depth", Value::Float(-1.0))?;
+    let cleared = render()?;
+    assert_eq!(color(&cleared, 86, 101), BACKGROUND);
+    assert_eq!(color(&cleared, 140, 101), BACKGROUND);
+    assert_eq!(color(&cleared, 228, 101), AMBER);
+    assert_eq!(color(&cleared, 113, 46), GREEN);
+    assert!(!app.get_left_body().valid && !app.get_left_attachment().valid);
+    assert_eq!(app.get_left_selection(), 0);
+    assert_eq!(dynamic.get("left-selection")?, Value::Int(0));
+    check("right-body", app.get_right_body(), 1, 0.0)?;
+
+    app.set_left_active(false);
+    dynamic.set("left-active", Value::Bool(false))?;
+    let unloaded = render()?;
+    assert_eq!(color(&unloaded, 113, 46), BACKGROUND);
+    assert_eq!(color(&unloaded, 228, 101), AMBER);
+    assert_eq!(color(&unloaded, 282, 101), AMBER);
+    check("right-body", app.get_right_body(), 0, 0.0)?;
+    assert!(dynamic.take_error().is_none());
+    Ok(())
+}
+
+#[test]
 fn reflection_captures_sections_and_freezes_planes_between_sliced_faces() -> TestResult {
     use section_reflections_ui::SectionReflectionDemo;
     use xrack_runtime::Color;

@@ -49,7 +49,7 @@ fn write_model(index: u32, source: ParticleCenter, visible: bool, tint: vec4<f32
     instances[address + 14u] = bitcast<u32>(color.z);
     instances[address + 15u] = bitcast<u32>(alpha);
     instances[address + 16u] = (particle_source_index(index) << 3u) | u32(settings.spin.w);
-    instances[address + 17u] = 0u;
+    instances[address + 17u] = emitter.indices.z & 0xffff0000u;
 }
 
 @compute @workgroup_size(64)

@@ -96,6 +96,7 @@ impl SceneObject {
             source_row: None,
             section_source: None,
             lighting_index: 0,
+            section_rank: 0,
             imported_placement: None,
             instance_order: None,
             texture_instances: None,

@@ -575,7 +575,8 @@ fn nearest_point_in(
         let object = &geometry[index];
         if object.is_pickable()
             && includes(object)
-            && (sections.is_empty() || !sections.excludes(object.world_bounds()))
+            && (sections.is_empty()
+                || !sections.excludes(object.world_bounds(), object.section_rank()))
             && let Some(found) = object.closest_surface(point, limit, sections)
             && (found.distance_squared < limit || best.is_none_or(|(previous, _)| index < previous))
         {
@@ -736,6 +737,7 @@ pub(crate) struct SceneRay<'a> {
     eye: Option<[f32; 3]>,
     raster: Option<(screen_pick::RasterView<'a>, crate::Point2D)>,
     surface_interval: Option<[f32; 2]>,
+    scoped_sections: Option<&'a SectionPlanes>,
     visibility: Option<&'a SceneVisibility>,
     renderables: effect::CaptureRenderables,
 }
@@ -877,6 +879,7 @@ impl SceneTextureSurface {
 pub struct ScenePanelBounds {
     pub plane: [[f32; 3]; 3],
     pub size: [f32; 2],
+    pub section_rank: u16,
 }
 
 /// Prefix reserved for viewport-local Item2D controller sources.
@@ -976,6 +979,7 @@ impl<'a> SceneRay<'a> {
             eye: None,
             raster: None,
             surface_interval: Some([min, max]),
+            scoped_sections: None,
             visibility: None,
             renderables: effect::CaptureRenderables::All,
         }
@@ -1007,8 +1011,12 @@ impl<'a> SceneRay<'a> {
         self
     }
 
-    pub(crate) fn with_section(mut self, camera: &SceneCamera) -> Self {
+    pub(crate) fn with_section(mut self, camera: &'a SceneCamera) -> Self {
         self.surface_interval = camera.section_interval(self.ray, [self.min, self.max]);
+        self.scoped_sections = camera
+            .sections()
+            .has_scoped_planes()
+            .then_some(camera.sections());
         self
     }
 
@@ -1033,8 +1041,16 @@ impl<'a> SceneRay<'a> {
         object.is_pickable().then(|| self.surface_hit(object, max)).flatten()
     }
 
+    fn interval_for(&self, rank: u16) -> Option<[f32; 2]> {
+        let interval = self.surface_interval?;
+        match self.scoped_sections {
+            Some(sections) => sections.ray_interval(self.ray, interval, rank),
+            None => Some(interval),
+        }
+    }
+
     fn surface_hit(&self, object: &SceneObject, max: f32) -> Option<SurfaceHit> {
-        let [start, end] = self.surface_interval?;
+        let [start, end] = self.interval_for(object.section_rank())?;
         object.capture_surface(self.ray, start, max.min(end), self.renderables)
     }
 
@@ -1155,14 +1171,15 @@ impl<'a> SceneRay<'a> {
         if self.layers == 0 {
             return None;
         }
-        let [start, end] = self.surface_interval?;
-        limit = limit.min(end);
         for (index, panel) in panels.enumerate() {
+            let Some([start, end]) = self.interval_for(panel.section_rank) else {
+                continue;
+            };
             let [origin, right, down] = panel.plane.map(Vector3::from);
             let normal = right.cross(&down);
             let distance =
                 (origin - self.ray.origin).dot(&normal) / self.ray.direction.dot(&normal);
-            if !distance.is_finite() || distance < start || distance > limit {
+            if !distance.is_finite() || distance < start || distance > limit.min(end) {
                 continue;
             }
             let delta = self.ray.origin + self.ray.direction * distance - origin;
@@ -1361,7 +1378,7 @@ impl<'a> SceneRay<'a> {
             rows,
             false,
             |object, max| {
-                let [start, end] = self.surface_interval?;
+                let [start, end] = self.interval_for(object.section_rank())?;
                 object.hit(self.ray, start, max.min(end))
             },
             |hit, limit| {
