@@ -14,7 +14,6 @@ from urllib.error import HTTPError
 from urllib.request import urlopen
 
 import compiler_bundles as bundles
-import femtovg_bundle
 import mlir_bundles
 import media_bundles
 
@@ -41,12 +40,6 @@ CRATES = (
 BOOTSTRAP_CRATES = (
     "xrack-syntax", "xrack-runtime", "xrack-assets", "xrack-layout",
     "xrack-testing", "xrack-pdf", "xrack-painter", "xrack-renderer-wgpu", "xrack-scene-import",
-    femtovg_bundle.RENDERER,
-)
-
-LEGACY_CRATES = tuple(
-    femtovg_bundle.RENDERER if name == "xrack-renderer-wgpu" else name
-    for name in CRATES if name not in ("xrack-painter", "xrack-pdf")
 )
 
 
@@ -102,22 +95,15 @@ def pending_staged_package(name: str, version: str, identity: dict[str, object])
     return False
 
 
-def pending_crates(
-    version: str, commit: str, renderer_identity: dict[str, object] | None = None
-) -> list[str]:
+def pending_crates(version: str, commit: str) -> list[str]:
     metadata = json.loads(output("cargo", "metadata", "--locked", "--format-version", "1", "--no-deps"))
     versions = {package["name"]: package["version"] for package in metadata["packages"]
                 if package["publish"] != []}
-    crates: tuple[str, ...] = CRATES if "xrack-renderer-wgpu" in versions else LEGACY_CRATES
-    for name in crates:
+    for name in CRATES:
         if versions.get(name) != version:
             raise RuntimeError(f"{name}: release version {version} does not match the manifest")
     pending = []
-    for name in crates:
-        if name == femtovg_bundle.RENDERER and renderer_identity is not None:
-            if pending_staged_package(name, version, renderer_identity):
-                pending.append(name)
-            continue
+    for name in CRATES:
         published = published_version(name, version)
         if published is None:
             pending.append(name)
@@ -208,43 +194,21 @@ def main():
     if args.publish and args.archives is None:
         parser.error("--publish requires --archives")
     commit = output("git", "rev-parse", "HEAD")
-    # Manual retries can publish the renderer used by the tagged source.
-    optimized_renderer = femtovg_bundle.has_patches(ROOT)
     # Cargo's temporary package registry caches by crate version and target directory.
     # A fresh directory keeps a previous dry-run of the same version out of this release.
     with tempfile.TemporaryDirectory(prefix="xrack-release-") as directory:
         stage = Path(directory)
         workspace = stage / "workspace"
-        if optimized_renderer or args.archives is not None:
+        if args.archives is not None:
             bundles.stage_workspace(workspace)
 
-        renderer_identity: dict[str, object] | None = None
-        companion = []
-        if optimized_renderer:
-            package = femtovg_bundle.stage_renderer(workspace, source_commit=commit)
-            renderer_identity = json.loads((package / "release.json").read_text(encoding="utf-8"))
-            if pending_staged_package(femtovg_bundle.PACKAGE, args.version, renderer_identity):
-                companion.append(femtovg_bundle.PACKAGE)
-            femtovg_bundle.update_lock(workspace)
-
-        pending = pending_crates(args.version, commit, renderer_identity)
-        renderer = [
-            name for name in pending if optimized_renderer and name == femtovg_bundle.RENDERER
-        ]
-        bootstrap = [name for name in pending if name in BOOTSTRAP_CRATES and name not in renderer]
-        sources = [name for name in pending if name not in bootstrap and name not in renderer]
+        pending = pending_crates(args.version, commit)
+        bootstrap = [name for name in pending if name in BOOTSTRAP_CRATES]
+        sources = [name for name in pending if name not in BOOTSTRAP_CRATES]
 
         if args.archives is None:
             # Before the compiler build, verify the packages that have no host payload dependency.
-            verification = ["publish", "--dry-run"]
-            if optimized_renderer:
-                verification.append("--allow-dirty")
-            cargo(
-                workspace if optimized_renderer else ROOT,
-                stage / "build",
-                verification,
-                [*bootstrap, *companion, *renderer],
-            )
+            cargo(ROOT, stage / "build", ["publish", "--dry-run"], bootstrap)
             return
         archives = args.archives.resolve()
         verify_media_sources(archives, args.version)
@@ -252,22 +216,16 @@ def main():
         if not args.publish:
             # The platform matrix has already built and run the Cargo consumer.
             # Verify the normalized package graph before providing the registry token.
-            packages = [*payloads, *companion, *pending]
+            packages = [*payloads, *pending]
             cargo(workspace, stage / "build", ["package", "--no-verify", "--allow-dirty"], packages)
             for name in packages:
                 artifact = stage / "build" / "package" / f"{name}-{args.version}.crate"
                 if artifact.stat().st_size > 10_000_000:
                     raise RuntimeError(f"{artifact.name} exceeds the crates.io package size limit")
             return
-        if (payloads or companion or pending) and not os.environ.get("CARGO_REGISTRY_TOKEN"):
+        if (payloads or pending) and not os.environ.get("CARGO_REGISTRY_TOKEN"):
             parser.error("configure CARGO_REGISTRY_TOKEN in the crates-io environment")
         cargo(ROOT, stage / "bootstrap", ["publish", "--no-verify"], bootstrap)
-        cargo(
-            workspace,
-            stage / "renderer",
-            ["publish", "--no-verify", "--allow-dirty"],
-            [*companion, *renderer],
-        )
         cargo(workspace, stage / "bundles", ["publish", "--no-verify", "--allow-dirty"], payloads)
         # Source crates are packaged from the clean tag and resolve published payloads.
         cargo(ROOT, stage / "source", ["publish", "--no-verify"], sources)

@@ -15,7 +15,6 @@ from threading import Thread
 import tomllib
 
 import compiler_bundles as bundles
-import femtovg_bundle
 import mlir_bundles
 import media_bundles
 
@@ -199,22 +198,19 @@ def stage_media(workspace, archives, version, host):
     media_bundles.stage_bundle(workspace, archive, host)
 
 
-def check_renderer_dependency(app: Path, expected: str) -> None:
+def check_renderer_dependency(app: Path) -> None:
     with (app / "Cargo.lock").open("rb") as lock:
         packages = tomllib.load(lock)["package"]
-    renderer: str = "xrack-renderer-wgpu" if expected == "xrack-painter" else femtovg_bundle.RENDERER
     if not any(
-        package["name"] == renderer
+        package["name"] == "xrack-renderer-wgpu"
         and any(
-            dependency.split()[0] == expected
+            dependency.split()[0] == "xrack-painter"
             for dependency in package.get("dependencies", ())
         )
         for package in packages
     ):
-        raise ValueError(f"Cargo consumer did not resolve {expected} for the renderer")
-    if expected == "xrack-painter" and any(
-        package["name"] in ("femtovg", femtovg_bundle.PACKAGE) for package in packages
-    ):
+        raise ValueError("Cargo consumer did not resolve xrack-painter for xrack-renderer-wgpu")
+    if any(package["name"] in ("femtovg", "xrack-femtovg") for package in packages):
         raise ValueError("Cargo consumer still resolves an external 2D renderer")
 
 
@@ -252,19 +248,8 @@ def main():
         }
         for key in ("XRACKC", "XRACK_ANTLR_DIR", "XRACK_MLIR_BINDINGS", "XRACK_MEDIA_LIBRARY", "OUT_DIR"):
             env.pop(key, None)
-        renderer_package: Path | None = None
         if not args.published:
             bundles.stage_workspace(workspace)
-            if femtovg_bundle.has_patches(root):
-                renderer_package = femtovg_bundle.stage_renderer(workspace)
-                femtovg_bundle.update_lock(workspace, env=env)
-        renderer_dependency: str
-        if renderer_package:
-            renderer_dependency = femtovg_bundle.PACKAGE
-        elif (root / "crates/xrack-painter/Cargo.toml").is_file():
-            renderer_dependency = "xrack-painter"
-        else:
-            renderer_dependency = "femtovg"
         if args.interpreter:
             archive, _ = bundles.verified_archive(archives, version, args.host)
             commit = subprocess.check_output(("git", "rev-parse", "HEAD"), cwd=root, text=True).strip()
@@ -290,8 +275,6 @@ def main():
             # Patch the standalone registry graph to the exact staged release sources.
             patches = {path.parent.name: path.parent for path in (workspace / "crates").glob("*/Cargo.toml")
                        if path.parent.name not in ("xrack-compiler", "xrack-codegen", "xrack-lsp", "xrack-preview")}
-            if renderer_package is not None:
-                patches[femtovg_bundle.PACKAGE] = renderer_package
             if args.interpreter:
                 patches.pop("xrack-build")
             for host in bundles.hosts():
@@ -322,7 +305,7 @@ def main():
         if args.desktop_example:
             subprocess.run(["cargo", "test", *command[2:]], cwd=app, env=env, check=True)
             subprocess.run(["cargo", "build", *command[2:]], cwd=app, env=env, check=True)
-            check_renderer_dependency(app, renderer_dependency)
+            check_renderer_dependency(app)
             return
         with media_server(app / "hls") if args.media else nullcontext() as url:
             if url:
@@ -332,7 +315,7 @@ def main():
         if result.stdout.strip() != expected:
             raise SystemExit("unexpected Cargo consumer output")
         if not args.published:
-            check_renderer_dependency(app, renderer_dependency)
+            check_renderer_dependency(app)
         if not (args.interpreter or args.media):
             subprocess.run(["cargo", "test", *command[2:]], cwd=app, env=env, check=True)
 
