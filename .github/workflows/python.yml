@@ -72,10 +72,6 @@ jobs:
       - name: Select native Rust on Windows ARM64
         if: matrix.os == 'windows-11-arm'
         run: rustup set default-host aarch64-pc-windows-msvc
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
-        with:
-          python-version: '3.12'
-          architecture: ${{ runner.arch == 'ARM64' && 'arm64' || 'x64' }}
       - uses: bazel-contrib/setup-bazel@c5acdfb288317d0b5c0bbd7a396a3dc868bb0f86 # 0.19.0
         with:
           bazelisk-cache: true
@@ -87,27 +83,20 @@ jobs:
           cache-save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
           bazelrc: |
             build --jobs=${{ runner.os == 'macOS' && '3' || '4' }}
-      - name: Install Linux wheel repair tools
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y binutils patchelf
-          python -m pip install auditwheel==6.8.2
       - name: Test the Python bindings and build the wheel
+        id: wheel
         shell: bash
+        env:
+          MSYS2_ARG_CONV_EXCL: "//"
         run: |
           bazel test --lockfile_mode=update --repo_env=CARGO_BAZEL_ISOLATED=false \
-            //bindings/python:binding_test //bindings/python:wheel
-      - name: Smoke-test the installed wheel
-        shell: bash
-        run: |
+            //bindings/python:binding_test //bindings/python:wheel_test
           bazel_bin="$(bazel info --lockfile_mode=update --repo_env=CARGO_BAZEL_ISOLATED=false bazel-bin | tr -d '\r')"
-          python bindings/python/package_wheel.py build --target "${{ matrix.target }}" \
-            --bazel-bin "$bazel_bin" --output .tools/python-dist
+          printf 'path=%s/bindings/python/dist/*.whl\n' "$bazel_bin" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: xrack-python-${{ matrix.target }}
-          path: .tools/python-dist/*.whl
+          path: ${{ steps.wheel.outputs.path }}
           include-hidden-files: true
           if-no-files-found: error
           compression-level: 0

@@ -75,6 +75,8 @@ Bazel 和 Cargo 都从工作区构建 `xrack-painter` 和 `xrack-renderer-wgpu`�
 
 ## PyPI
 
+运行 `bazel build //bindings/python:wheel` 生成最终 wheel，产物位于 `bazel-bin/bindings/python/dist/`。Bazel 使用锁定的 auditwheel 和 patchelf 修复 Linux wheel。CI 通过 `//bindings/python:wheel_test` 在隔离目录中安装并测试最终产物。
+
 推送 `vX.Y.Z` 前，确认目标提交在 `main` 上的 **Python wheels** 工作流已经通过。稳定 tag 触发 [Python wheels](../.github/workflows/python.yml) 的发布任务，复用该提交的五个平台 wheel，校验版本和平台后通过 `pypi` 环境的 Trusted Publishing 上传。
 
 ## C++ SDK
