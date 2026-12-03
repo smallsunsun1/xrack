@@ -214,6 +214,15 @@ crate.annotation(
     patches = ["//bazel:accesskit_macos_mixed_state.patch"],
 )
 
+# Backport ring's Windows ARM64 clang-cl selection (upstream e6aa40296900).
+crate.annotation(
+    repositories = ["crates"],
+    crate = "ring",
+    version = "0.17.14",
+    patch_args = ["-p1"],
+    patches = ["//bazel:ring_windows_arm64_clang_cl.patch"],
+)
+
 # Link the Linux font backend through Bazel's C toolchain.
 crate.annotation(
     repositories = ["crates"],
