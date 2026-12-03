@@ -31,24 +31,29 @@ fn colored_marks(node: &Node, color: Color) -> usize {
     count
 }
 
-fn chart_program(source_variable: &str) -> Program {
-    let runfiles = Runfiles::create().unwrap();
-    let path = runfiles
-        .rlocation(std::env::var(source_variable).unwrap())
-        .unwrap();
-    let source = std::fs::read_to_string(&path).unwrap();
-    let mut preview =
-        xrack_compiler::prepare_preview(&source, path.to_str().unwrap(), Default::default())
-            .unwrap();
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+fn chart_program(source_variable: &str) -> TestResult<Program> {
+    let path = Runfiles::create()?
+        .rlocation(std::env::var(source_variable)?)
+        .ok_or_else(|| format!("missing chart runfile for {source_variable}"))?;
+    let source = std::fs::read_to_string(&path)?;
+    let filename = path.to_str().ok_or("chart path must be UTF-8")?;
+    let mut preview = xrack_compiler::prepare_preview(&source, filename, Default::default())?;
     let translations = preview.take_translation_catalog();
-    Program::from_module_with_file_resources(&preview.module, &path, translations)
-        .unwrap()
-        .0
+    let (program, _) =
+        Program::from_module_with_file_resources(&preview.module, &path, translations)?;
+    Ok(program)
+}
+
+fn chart_node<'a>(root: &'a Node, id: &str) -> TestResult<&'a Node> {
+    root.find(id)
+        .ok_or_else(|| format!("missing chart node {id}").into())
 }
 
 #[test]
-fn chart_projection_and_canvas_edits_match_in_both_backends() {
-    let program = chart_program("XRACK_CHARTS_SOURCE");
+fn chart_projection_and_canvas_edits_match_in_both_backends() -> TestResult {
+    let program = chart_program("XRACK_CHARTS_SOURCE")?;
     let interpreted = program.create("ChartsDemo").unwrap();
     let mut compiled = ChartsDemo::new();
     let snapshot = |aot: &Node, dynamic: &Node| {
@@ -87,6 +92,7 @@ fn chart_projection_and_canvas_edits_match_in_both_backends() {
         has_caption |= node.text("text") == Some("从 .xr 回调绘制");
     });
     assert!(has_caption);
+    Ok(())
 }
 
 const BLUE: Color = Color(0x2563ebff);
@@ -117,18 +123,18 @@ fn approx(left: f32, right: f32) {
     assert!((left - right).abs() < 0.001, "{left} vs {right}");
 }
 
-fn check_expanded_charts(compiled: &Node, interpreted: &Node, amount: f32) {
+fn check_expanded_charts(compiled: &Node, interpreted: &Node, amount: f32) -> TestResult {
     for id in ["spline", "donut", "polar"] {
-        let paths = paths(compiled.find(id).unwrap());
-        assert_eq!(paths, self::paths(interpreted.find(id).unwrap()), "{id}");
+        let compiled_paths = paths(chart_node(compiled, id)?);
+        assert_eq!(compiled_paths, paths(chart_node(interpreted, id)?), "{id}");
     }
-    let spline = paths(compiled.find("spline").unwrap());
+    let spline = paths(chart_node(compiled, "spline")?);
     assert_eq!(spline.len(), 6);
     assert!(spline.iter().all(|path| path.contains(" C ")));
-    let donut = paths(compiled.find("donut").unwrap());
+    let donut = paths(chart_node(compiled, "donut")?);
     assert_eq!(donut.len(), 3);
     assert!(donut.iter().all(|path| path.contains(" 0 0 0 ")));
-    let polar = compiled.find("polar").unwrap();
+    let polar = chart_node(compiled, "polar")?;
     assert_eq!(paths(polar).len(), 12);
     assert_eq!(colored_marks(polar, Color(0x7c3aedff)), 6);
 
@@ -139,8 +145,8 @@ fn check_expanded_charts(compiled: &Node, interpreted: &Node, amount: f32) {
         "horizontal-stacked",
         "horizontal-percent",
     ] {
-        let chart = compiled.find(id).unwrap();
-        let dynamic = interpreted.find(id).unwrap();
+        let chart = chart_node(compiled, id)?;
+        let dynamic = chart_node(interpreted, id)?;
         for color in [BLUE, GREEN, RED] {
             let marks = bars(chart, color);
             assert_eq!(marks.len(), 3, "{id}: {marks:?}");
@@ -180,31 +186,33 @@ fn check_expanded_charts(compiled: &Node, interpreted: &Node, amount: f32) {
         ("candles", GREEN, 6),
         ("candles", Color(0xdc2626ff), 2),
     ] {
-        let marks = rectangles(compiled.find(id).unwrap(), color);
+        let marks = rectangles(chart_node(compiled, id)?, color);
         assert_eq!(marks.len(), count, "{id}: {marks:?}");
-        assert_eq!(marks, rectangles(interpreted.find(id).unwrap(), color));
+        assert_eq!(marks, rectangles(chart_node(interpreted, id)?, color));
     }
+    Ok(())
 }
 
 #[test]
-fn expanded_charts_match_and_react_to_data_in_both_backends() {
-    let program = chart_program("XRACK_CHARTS_SOURCE");
+fn expanded_charts_match_and_react_to_data_in_both_backends() -> TestResult {
+    let program = chart_program("XRACK_CHARTS_SOURCE")?;
     let interpreted = program.create("ExpandedChartsDemo").unwrap();
     let mut compiled = ExpandedChartsDemo::new();
 
     let before = compiled.render();
-    check_expanded_charts(&before, &interpreted.try_render().unwrap(), 40.0);
+    check_expanded_charts(&before, interpreted.try_render()?.as_ref(), 40.0)?;
     compiled.set_amount(70.0);
     interpreted.set("amount", HostValue::Float(70.0)).unwrap();
 
     let updated = compiled.render();
-    check_expanded_charts(&updated, &interpreted.try_render().unwrap(), 70.0);
+    check_expanded_charts(&updated, interpreted.try_render()?.as_ref(), 70.0)?;
     for id in ["spline", "donut"] {
         assert_ne!(
             paths(before.find(id).unwrap()),
             paths(updated.find(id).unwrap())
         );
     }
+    Ok(())
 }
 
 #[test]
@@ -248,7 +256,7 @@ fn text_values(node: &Node) -> Vec<String> {
     labels
 }
 
-fn chart_snapshot(compiled: &Node, interpreted: &Node) {
+fn chart_snapshot(compiled: &Node, interpreted: &Node) -> TestResult {
     for id in [
         "trend",
         "conversion-trend",
@@ -258,20 +266,21 @@ fn chart_snapshot(compiled: &Node, interpreted: &Node) {
         "treemap",
         "sankey",
     ] {
-        let aot = compiled.find(id).unwrap();
-        let dynamic = interpreted.find(id).unwrap();
+        let aot = chart_node(compiled, id)?;
+        let dynamic = chart_node(interpreted, id)?;
         assert_eq!(paths(aot), paths(dynamic), "{id}");
         assert_eq!(text_values(aot), text_values(dynamic), "{id}");
     }
+    Ok(())
 }
 
 #[test]
-fn dashboard_geometry_and_shared_state_match_in_both_backends() {
-    let program = chart_program("XRACK_DASHBOARD_SOURCE");
+fn dashboard_geometry_and_shared_state_match_in_both_backends() -> TestResult {
+    let program = chart_program("XRACK_DASHBOARD_SOURCE")?;
     let interpreted = program.create("ChartsDashboard").unwrap();
     let mut compiled = ChartsDashboard::new();
     let scene = compiled.render();
-    chart_snapshot(&scene, &interpreted.try_render().unwrap());
+    chart_snapshot(&scene, interpreted.try_render()?.as_ref())?;
     assert!(
         !interpreted.scene_dirty(),
         "render should reach a stable cached scene"
@@ -310,7 +319,7 @@ fn dashboard_geometry_and_shared_state_match_in_both_backends() {
     assert_eq!(compiled.get_cursor_date().as_str(), "2026-11-30");
     assert_eq!(compiled.get_linked_date().as_str(), "2026-11-30");
     let hovered = compiled.render();
-    chart_snapshot(&hovered, &interpreted.try_render().unwrap());
+    chart_snapshot(&hovered, interpreted.try_render()?.as_ref())?;
     let labels = text_values(hovered.find("trend").unwrap());
     assert!(
         labels.iter().any(|label| label == "订单｜24 单"),
@@ -326,7 +335,7 @@ fn dashboard_geometry_and_shared_state_match_in_both_backends() {
     compiled.set_latest(37.0);
     interpreted.set("latest", HostValue::Float(37.0)).unwrap();
     let updated = compiled.render();
-    chart_snapshot(&updated, &interpreted.try_render().unwrap());
+    chart_snapshot(&updated, interpreted.try_render()?.as_ref())?;
     assert_eq!(compiled.get_hidden_count(), 1);
     assert!(
         !text_values(updated.find("trend").unwrap())
@@ -346,10 +355,10 @@ fn dashboard_geometry_and_shared_state_match_in_both_backends() {
     assert_eq!(compiled.get_linked_start(), 0.0);
     assert_eq!(compiled.get_linked_end(), 5.0);
     assert!(compiled.get_linked_date().is_empty());
-    chart_snapshot(&compiled.render(), &interpreted.try_render().unwrap());
+    chart_snapshot(&compiled.render(), interpreted.try_render()?.as_ref())
 }
 
-fn use_dashboard_pointer<C: Component>(ui: &mut C) {
+fn use_dashboard_pointer<C: Component>(ui: &mut C) -> TestResult {
     let mut observers = HoverObservers::default();
     let input = Interaction::default();
     let prepare = |ui: &C| {
@@ -369,7 +378,7 @@ fn use_dashboard_pointer<C: Component>(ui: &mut C) {
 
     let (scene, layout) = prepare(ui);
     assert!(
-        text_values(scene.find("conversion-trend").unwrap())
+        text_values(chart_node(&scene, "conversion-trend")?)
             .iter()
             .any(|label| label == "查看 2026-11-30")
     );
@@ -383,24 +392,25 @@ fn use_dashboard_pointer<C: Component>(ui: &mut C) {
             PointerEvent::default(),
             std::time::Instant::now(),
         )
-        .expect("range track accepts the pointer");
+        .ok_or("range track rejected the pointer")?;
     assert!(down.apply(ui, &scene));
     for kind in [PointerEventKind::Move, PointerEventKind::Up] {
         let (scene, layout) = prepare(ui);
         let delivery = sequence
             .sample(&input, &scene, &layout, end, kind, Default::default())
-            .unwrap();
+            .ok_or("missing range track pointer delivery")?;
         assert!(delivery.apply(ui, &scene));
     }
+    Ok(())
 }
 
 #[test]
-fn dashboard_pointer_hover_and_brush_follow_the_same_path() {
-    let program = chart_program("XRACK_DASHBOARD_SOURCE");
+fn dashboard_pointer_hover_and_brush_follow_the_same_path() -> TestResult {
+    let program = chart_program("XRACK_DASHBOARD_SOURCE")?;
     let mut interpreted = program.create("ChartsDashboard").unwrap();
     let mut compiled = ChartsDashboard::new();
-    use_dashboard_pointer(&mut compiled);
-    use_dashboard_pointer(&mut interpreted);
+    use_dashboard_pointer(&mut compiled)?;
+    use_dashboard_pointer(&mut interpreted)?;
     approx(compiled.get_view_start() as f32, 1.0);
     approx(compiled.get_view_end() as f32, 4.0);
     assert_eq!(
@@ -411,4 +421,5 @@ fn dashboard_pointer_hover_and_brush_follow_the_same_path() {
         interpreted.get("linked-end").unwrap(),
         HostValue::Float(compiled.get_linked_end())
     );
+    Ok(())
 }

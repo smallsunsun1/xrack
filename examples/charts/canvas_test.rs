@@ -5,6 +5,8 @@ use xrack_layout::{FrameCache, Interaction, Size, prepare_scene_with_input};
 use xrack_runtime::{Component, ItemKind, Length, Node, TimerQueue, Value};
 use xrack_testing::FixedText;
 
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
 fn shapes(node: &Node) -> Vec<&Node> {
     let mut nodes = vec![node];
     for child in &node.children {
@@ -21,11 +23,13 @@ fn dashes(node: &Node) -> Vec<i64> {
     }
 }
 
-fn canvas_node(scene: &Node) -> &Node {
-    scene.find("drawing").unwrap()
+fn canvas_node(scene: &Node) -> TestResult<&Node> {
+    scene
+        .find("drawing")
+        .ok_or_else(|| "missing Canvas drawing".into())
 }
 
-fn paint_on_next_frame(component: &impl Component) {
+fn paint_on_next_frame(component: &impl Component) -> TestResult {
     let time = std::time::Instant::now();
     let input = Interaction::default();
     let size = Size::new(590.0, 330.0);
@@ -38,15 +42,19 @@ fn paint_on_next_frame(component: &impl Component) {
     };
     let mut timers = TimerQueue::default();
     sync(&mut timers);
-    let deliveries = timers.frame_deliveries(time);
-    assert_eq!(deliveries.len(), 1);
-    assert!(deliveries.into_iter().next().unwrap().fire());
+    let mut deliveries = timers.frame_deliveries(time).into_iter();
+    let delivery = deliveries
+        .next()
+        .ok_or("expected a Canvas frame delivery")?;
+    assert!(deliveries.next().is_none());
+    assert!(delivery.fire());
     sync(&mut timers);
     assert!(!timers.has_frame_animations());
+    Ok(())
 }
 
 #[test]
-fn canvas_styles_images_and_saved_state_match_in_aot_and_interpreter() {
+fn canvas_styles_images_and_saved_state_match_in_aot_and_interpreter() -> TestResult {
     let path = Runfiles::create()
         .unwrap()
         .rlocation(std::env::var("XRACK_CANVAS_SOURCE").unwrap())
@@ -71,9 +79,9 @@ fn canvas_styles_images_and_saved_state_match_in_aot_and_interpreter() {
         assert_eq!(interpreted.get(name).unwrap(), HostValue::Bool(expected));
     }
 
-    let compare = |aot: &Node, dynamic: &Node| {
-        let a = shapes(canvas_node(aot));
-        let b = shapes(canvas_node(dynamic));
+    let compare = |aot: &Node, dynamic: &Node| -> TestResult {
+        let a = shapes(canvas_node(aot)?);
+        let b = shapes(canvas_node(dynamic)?);
         assert_eq!(a.len(), b.len());
         for (a, b) in a.iter().zip(b.iter()) {
             assert_eq!(a.kind, b.kind);
@@ -95,10 +103,11 @@ fn canvas_styles_images_and_saved_state_match_in_aot_and_interpreter() {
             }
             assert_eq!(dashes(a), dashes(b));
         }
+        Ok(())
     };
     let initial = compiled.render();
-    compare(&initial, &interpreted.try_render().unwrap());
-    let initial_shapes = shapes(canvas_node(&initial));
+    compare(&initial, interpreted.try_render()?.as_ref())?;
+    let initial_shapes = shapes(canvas_node(&initial)?);
     let image = initial_shapes
         .iter()
         .find(|node| node.kind == ItemKind::Image)
@@ -123,7 +132,7 @@ fn canvas_styles_images_and_saved_state_match_in_aot_and_interpreter() {
     assert_eq!(interpreted.get("command-count").unwrap(), HostValue::Int(7));
     let updated = compiled.render();
     assert!(
-        shapes(canvas_node(&updated)).iter().any(|node| {
+        shapes(canvas_node(&updated)?).iter().any(|node| {
             node.length("__canvas-clip-x") == Some(350.0)
                 && node.length("__canvas-clip-y") == Some(26.0)
                 && node.length("__canvas-clip-w") == Some(150.0)
@@ -134,23 +143,23 @@ fn canvas_styles_images_and_saved_state_match_in_aot_and_interpreter() {
         }),
         "the stamp lost its clip or per-paint opacity"
     );
-    compare(&updated, &interpreted.try_render().unwrap());
+    compare(&updated, interpreted.try_render()?.as_ref())?;
 
     compiled.invoke_request();
     compiled.invoke_request();
     interpreted.invoke("request", &[]).unwrap();
     interpreted.invoke("request", &[]).unwrap();
-    paint_on_next_frame(&compiled);
-    paint_on_next_frame(&interpreted);
+    paint_on_next_frame(&compiled)?;
+    paint_on_next_frame(&interpreted)?;
     assert_eq!(compiled.get_paint_count(), 1);
     assert_eq!(interpreted.get("paint-count").unwrap(), HostValue::Int(1));
     assert_eq!(compiled.get_paint_width().0, 558.0);
-    compare(&compiled.render(), &interpreted.try_render().unwrap());
+    compare(&compiled.render(), interpreted.try_render()?.as_ref())?;
 
     compiled.invoke_request_tiles();
     interpreted.invoke("request-tiles", &[]).unwrap();
-    paint_on_next_frame(&compiled);
-    paint_on_next_frame(&interpreted);
+    paint_on_next_frame(&compiled)?;
+    paint_on_next_frame(&interpreted)?;
     assert_eq!(compiled.get_paint_count(), 2);
     assert_eq!(compiled.get_paint_x().0, -5.0);
     assert_eq!(compiled.get_paint_width().0, 585.0);
@@ -161,14 +170,14 @@ fn canvas_styles_images_and_saved_state_match_in_aot_and_interpreter() {
     let moved = xrack_runtime::Length(17.0);
     compiled.set_pan_x(moved);
     interpreted.set("pan-x", HostValue::Length(moved)).unwrap();
-    paint_on_next_frame(&compiled);
-    paint_on_next_frame(&interpreted);
+    paint_on_next_frame(&compiled)?;
+    paint_on_next_frame(&interpreted)?;
     assert_eq!(compiled.get_paint_count(), 2);
     assert_eq!(interpreted.get("paint-count").unwrap(), HostValue::Int(2));
     compiled.invoke_request();
     interpreted.invoke("request", &[]).unwrap();
-    paint_on_next_frame(&compiled);
-    paint_on_next_frame(&interpreted);
+    paint_on_next_frame(&compiled)?;
+    paint_on_next_frame(&interpreted)?;
     assert_eq!(compiled.get_paint_count(), 3);
     assert_eq!(compiled.get_paint_x(), moved);
     assert_eq!(compiled.get_paint_width().0, 558.0);
@@ -177,20 +186,17 @@ fn canvas_styles_images_and_saved_state_match_in_aot_and_interpreter() {
         interpreted.get("paint-x").unwrap(),
         HostValue::Length(moved)
     );
-    exercise_paint_lifecycle(&program);
+    exercise_paint_lifecycle(&program)
 }
 
-fn exercise_paint_lifecycle(program: &Program) {
+fn exercise_paint_lifecycle(program: &Program) -> TestResult {
     let mut compiled = CanvasPaintLifecycle::new();
-    let interpreted = program.create("CanvasPaintLifecycle").unwrap();
-    let check = |compiled: &CanvasPaintLifecycle, count, region: [i64; 4]| {
-        paint_on_next_frame(compiled);
-        paint_on_next_frame(&interpreted);
+    let interpreted = program.create("CanvasPaintLifecycle")?;
+    let check = |compiled: &CanvasPaintLifecycle, count, region: [i64; 4]| -> TestResult {
+        paint_on_next_frame(compiled)?;
+        paint_on_next_frame(&interpreted)?;
         assert_eq!(compiled.get_paint_count(), count);
-        assert_eq!(
-            interpreted.get("paint-count").unwrap(),
-            HostValue::Int(count)
-        );
+        assert_eq!(interpreted.get("paint-count")?, HostValue::Int(count));
         assert_eq!(
             [
                 compiled.get_paint_x(),
@@ -204,60 +210,46 @@ fn exercise_paint_lifecycle(program: &Program) {
             .into_iter()
             .zip(region)
         {
-            assert_eq!(
-                interpreted.get(field).unwrap(),
-                HostValue::Int(expected),
-                "{field}"
-            );
+            assert_eq!(interpreted.get(field)?, HostValue::Int(expected), "{field}");
         }
+        Ok(())
     };
 
     compiled.set_viewport_width(Length(0.0));
-    interpreted
-        .set("viewport-width", HostValue::Length(Length(0.0)))
-        .unwrap();
-    for scene in [&compiled.render(), &interpreted.try_render().unwrap()] {
+    interpreted.set("viewport-width", HostValue::Length(Length(0.0)))?;
+    for scene in [&compiled.render(), interpreted.try_render()?.as_ref()] {
         assert!(scene.timers().is_empty());
     }
     compiled.set_viewport_width(Length(16.0));
-    interpreted
-        .set("viewport-width", HostValue::Length(Length(16.0)))
-        .unwrap();
+    interpreted.set("viewport-width", HostValue::Length(Length(16.0)))?;
 
     // Qt Quick 6.11.3 expands the first visible region and a sparse redraw
     // to the tile grid of the logical canvas, including offscreen tile edges.
-    check(&compiled, 1, [0, 0, 24, 24]);
-    let dirty = |compiled: &mut CanvasPaintLifecycle, rect: [f64; 4]| {
+    check(&compiled, 1, [0, 0, 24, 24])?;
+    let dirty = |compiled: &mut CanvasPaintLifecycle, rect: [f64; 4]| -> TestResult {
         let [x, y, width, height] = rect.map(Length);
         compiled.invoke_request_region(x, y, width, height);
-        interpreted
-            .invoke(
-                "request-region",
-                &rect.map(|value| HostValue::Length(Length(value))),
-            )
-            .unwrap();
+        interpreted.invoke(
+            "request-region",
+            &rect.map(|value| HostValue::Length(Length(value))),
+        )?;
+        Ok(())
     };
-    dirty(&mut compiled, [6.0, 5.0, 2.0, 2.0]);
-    check(&compiled, 2, [0, 0, 8, 8]);
-    dirty(&mut compiled, [10.0, 9.0, 1.0, 1.0]);
-    dirty(&mut compiled, [17.0, 12.0, 1.0, 1.0]);
-    dirty(&mut compiled, [40.0, 21.0, 5.0, 5.0]);
-    check(&compiled, 3, [8, 8, 16, 16]);
+    dirty(&mut compiled, [6.0, 5.0, 2.0, 2.0])?;
+    check(&compiled, 2, [0, 0, 8, 8])?;
+    dirty(&mut compiled, [10.0, 9.0, 1.0, 1.0])?;
+    dirty(&mut compiled, [17.0, 12.0, 1.0, 1.0])?;
+    dirty(&mut compiled, [40.0, 21.0, 5.0, 5.0])?;
+    check(&compiled, 3, [8, 8, 16, 16])?;
 
     compiled.set_origin_x(Length(13.0));
-    interpreted
-        .set("origin-x", HostValue::Length(Length(13.0)))
-        .unwrap();
-    check(&compiled, 3, [8, 8, 16, 16]);
+    interpreted.set("origin-x", HostValue::Length(Length(13.0)))?;
+    check(&compiled, 3, [8, 8, 16, 16])?;
 
     compiled.set_tile_width(Length(6.0));
     compiled.set_tile_height(Length(4.0));
-    interpreted
-        .set("tile-width", HostValue::Length(Length(6.0)))
-        .unwrap();
-    interpreted
-        .set("tile-height", HostValue::Length(Length(4.0)))
-        .unwrap();
-    dirty(&mut compiled, [14.0, 5.0, 2.0, 2.0]);
-    check(&compiled, 4, [12, 4, 6, 4]);
+    interpreted.set("tile-width", HostValue::Length(Length(6.0)))?;
+    interpreted.set("tile-height", HostValue::Length(Length(4.0)))?;
+    dirty(&mut compiled, [14.0, 5.0, 2.0, 2.0])?;
+    check(&compiled, 4, [12, 4, 6, 4])
 }

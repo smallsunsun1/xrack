@@ -7,19 +7,19 @@ use xrack_runtime::{
 };
 use xrack_testing::{Size, UiDriver};
 
-fn interpreted() -> Instance {
-    let path = Runfiles::create()
-        .unwrap()
-        .rlocation(std::env::var("XRACK_CHARTS3D_SOURCE").unwrap())
-        .unwrap();
-    let source = std::fs::read_to_string(&path).unwrap();
-    let mut prepared =
-        xrack_compiler::prepare_preview(&source, path.to_str().unwrap(), Default::default())
-            .unwrap();
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+fn interpreted() -> TestResult<Instance> {
+    let path = Runfiles::create()?
+        .rlocation(std::env::var("XRACK_CHARTS3D_SOURCE")?)
+        .ok_or("missing charts3d.xr runfile")?;
+    let source = std::fs::read_to_string(&path)?;
+    let filename = path.to_str().ok_or("charts3d.xr path must be UTF-8")?;
+    let mut prepared = xrack_compiler::prepare_preview(&source, filename, Default::default())?;
     let translations = prepared.take_translation_catalog();
     let (program, _) =
-        Program::from_module_with_file_resources(&prepared.module, &path, translations).unwrap();
-    program.create("Charts3DGallery").unwrap()
+        Program::from_module_with_file_resources(&prepared.module, &path, translations)?;
+    Ok(program.create("Charts3DGallery")?)
 }
 
 fn viewport_models(scene: &Node) -> Vec<&SceneModel> {
@@ -60,10 +60,10 @@ fn surface_height(model: &SceneModel) -> f64 {
 }
 
 #[test]
-fn bars_scatter_and_indexed_surface_update_in_both_backends() {
+fn bars_scatter_and_indexed_surface_update_in_both_backends() -> TestResult {
     let size = Size::new(1080.0, 454.0);
     let mut aot = UiDriver::headless(Charts3DGallery::new(), size);
-    let mut interpreter = UiDriver::headless(interpreted(), size);
+    let mut interpreter = UiDriver::headless(interpreted()?, size);
 
     let check = |first: &Node, second: &Node| {
         let snapshots = [first, second].map(viewport_models);
@@ -138,6 +138,7 @@ fn bars_scatter_and_indexed_surface_update_in_both_backends() {
         interpreter.component().get("selection").unwrap(),
         Value::String(selected)
     );
+    Ok(())
 }
 
 #[test]
@@ -151,13 +152,13 @@ fn grid_indices_are_wound_up_and_reject_incomplete_or_oversized_grids() {
 
 #[cfg(feature = "gpu")]
 #[test]
-fn charts_render_and_change_pixels_in_both_backends() {
+fn charts_render_and_change_pixels_in_both_backends() -> TestResult {
     use xrack_layout::Interaction;
     use xrack_renderer_wgpu::{RenderDevice, Renderer};
 
     let size = Size::new(1080.0, 454.0);
     let mut aot = UiDriver::headless(Charts3DGallery::new(), size);
-    let mut interpreter = UiDriver::headless(interpreted(), size);
+    let mut interpreter = UiDriver::headless(interpreted()?, size);
     let gpu = pollster::block_on(RenderDevice::request(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
         None,
@@ -180,4 +181,5 @@ fn charts_render_and_change_pixels_in_both_backends() {
             (90..405).any(|y| (left..right).any(|x| initial.pixel(x, y) != updated.pixel(x, y)))
         );
     }
+    Ok(())
 }

@@ -6,29 +6,34 @@ use xrack_testing::UiDriver;
 
 const SOURCE: &str = include_str!("dynamic_columns.xr");
 
-fn headers(scene: &Node) -> Vec<&str> {
-    let table = scene.find("report").unwrap();
-    let columns = &table.table_header.as_ref().unwrap().columns;
+fn headers(scene: &Node) -> Result<Vec<&str>, &'static str> {
+    let table = scene.find("report").ok_or("missing report table")?;
+    let columns = &table
+        .table_header
+        .as_ref()
+        .ok_or("missing table header")?
+        .columns;
     table
         .table_column_order
         .iter(columns.len())
         .map(|index| &columns[index])
         .filter(|column| column.is_visible())
-        .map(|column| column.text("title").unwrap())
+        .map(|column| column.text("title").ok_or("missing table column title"))
         .collect()
 }
 
 #[test]
-fn model_controls_columns_without_changing_edit_and_selection_identity() {
+fn model_controls_columns_without_changing_edit_and_selection_identity() -> Result<(), &'static str>
+{
     let prepared =
         xrack_compiler::prepare_preview(SOURCE, "dynamic_columns.xr", Default::default()).unwrap();
     let program = Program::from_module(&prepared.module).unwrap();
     let interpreted = program.create("DynamicColumnsDemo").unwrap();
     let mut compiled = DynamicColumnsDemo::new();
 
-    assert_eq!(headers(&compiled.render_shared()), ["地区", "订单数量"]);
+    assert_eq!(headers(&compiled.render_shared())?, ["地区", "订单数量"]);
     assert_eq!(
-        headers(&interpreted.try_render().unwrap()),
+        headers(&interpreted.try_render().unwrap())?,
         ["地区", "订单数量"]
     );
 
@@ -40,11 +45,11 @@ fn model_controls_columns_without_changing_edit_and_selection_identity() {
     compiled.invoke_financial_view();
     interpreted.invoke("financial-view", &[]).unwrap();
     assert_eq!(
-        headers(&compiled.render_shared()),
+        headers(&compiled.render_shared())?,
         ["金额", "销售地区", "已付款", "订单数"]
     );
     assert_eq!(
-        headers(&interpreted.try_render().unwrap()),
+        headers(&interpreted.try_render().unwrap())?,
         ["金额", "销售地区", "已付款", "订单数"]
     );
     assert_eq!(
@@ -86,30 +91,31 @@ fn model_controls_columns_without_changing_edit_and_selection_identity() {
         ui.invoke("move-first", &[]).unwrap();
     });
     assert_eq!(
-        headers(compiled.scene()),
+        headers(compiled.scene())?,
         ["销售地区", "已付款", "订单数", "金额"]
     );
-    assert_eq!(headers(compiled.scene()), headers(interpreted.scene()));
+    assert_eq!(headers(compiled.scene())?, headers(interpreted.scene())?);
     compiled.update(|ui| ui.invoke_hide_quantity());
     interpreted.update(|ui| {
         ui.invoke("hide-quantity", &[]).unwrap();
     });
-    assert_eq!(headers(compiled.scene()), ["销售地区", "已付款", "金额"]);
-    assert_eq!(headers(compiled.scene()), headers(interpreted.scene()));
+    assert_eq!(headers(compiled.scene())?, ["销售地区", "已付款", "金额"]);
+    assert_eq!(headers(compiled.scene())?, headers(interpreted.scene())?);
 
     compiled.update(|ui| ui.model_columns().clear());
     interpreted.update(|ui| ui.record_model("columns").unwrap().model().clear());
-    assert!(headers(compiled.scene()).is_empty());
-    assert!(headers(interpreted.scene()).is_empty());
+    assert!(headers(compiled.scene())?.is_empty());
+    assert!(headers(interpreted.scene())?.is_empty());
     compiled.update(|ui| ui.invoke_financial_view());
     interpreted.update(|ui| {
         ui.invoke("financial-view", &[]).unwrap();
     });
     assert_eq!(
-        headers(compiled.scene()),
+        headers(compiled.scene())?,
         ["金额", "销售地区", "已付款", "订单数"]
     );
-    assert_eq!(headers(compiled.scene()), headers(interpreted.scene()));
+    assert_eq!(headers(compiled.scene())?, headers(interpreted.scene())?);
+    Ok(())
 }
 
 #[test]
