@@ -128,6 +128,20 @@ def package_environment(directory: Path, stage: Path) -> dict[str, str]:
             "RUNFILES_MANIFEST_FILE",
         }
     }
+    if os.name == "nt":
+        import ctypes
+
+        # vsce runs npm through cmd.exe. rules_js supplies npm.bat on PATH,
+        # while the Bazel action deliberately starts without a host PATH.
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        system_directory = ctypes.create_unicode_buffer(32768)
+        length = kernel32.GetSystemDirectoryW(system_directory, len(system_directory))
+        if length == 0:
+            raise ctypes.WinError(ctypes.get_last_error())
+        system_path = Path(system_directory.value)
+        environment["COMSPEC"] = str(system_path / "cmd.exe")
+        environment["SYSTEMROOT"] = str(system_path.parent)
+        environment["PATHEXT"] = ".COM;.EXE;.BAT;.CMD"
     return {
         **environment,
         "JS_BINARY__CHDIR": str(stage),
