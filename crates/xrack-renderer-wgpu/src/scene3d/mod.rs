@@ -3511,13 +3511,9 @@ impl SceneRenderer {
                     let material = (source_filter != CaptureRenderables::None)
                         .then_some(override_material)
                         .flatten();
-                    geometry.for_capture(
-                        model,
-                        camera.layer_mask(),
-                        source_filter,
-                        material,
-                        models,
-                    )
+                    geometry
+                        .for_capture(model, camera.layer_mask(), source_filter, material, models)
+                        .with_section_caps(camera, source_filter)
                 })
         };
         let lod_geometry = model
@@ -4411,13 +4407,14 @@ impl SceneRenderer {
         let instance_buffer = instances
             .as_ref()
             .map_or(&scene.instances.empty, |set| &set.buffer);
-        let mut uniforms = Vec::with_capacity(352 + volumetric_fog::VOLUME_UNIFORM_BYTES);
+        let mut uniforms =
+            Vec::with_capacity(336 + SECTION_UNIFORM_BYTES + volumetric_fog::VOLUME_UNIFORM_BYTES);
         append_floats(
             &mut uniforms,
             raster_camera.clip_rows().into_iter().flatten(),
         );
-        let section = raster_camera.section();
-        append_floats(&mut uniforms, section);
+        let sections = raster_camera.sections();
+        append_section_planes(&mut uniforms, sections, |plane| plane);
         let [x, y, z] = camera.eye_position();
         append_floats(
             &mut uniforms,
@@ -4807,7 +4804,7 @@ impl SceneRenderer {
                     &uniform_buffer,
                     (
                         DepthPass::Auxiliary {
-                            section: section != [0.0; 4],
+                            section: !sections.is_empty(),
                             renderables,
                             reverse_winding: raster_camera.reverses_winding(),
                             reverse_depth,
@@ -5286,7 +5283,7 @@ impl SceneRenderer {
             })
         });
         let material_stage = |transmission| DepthPass::Material {
-            section: section != [0.0; 4],
+            section: !sections.is_empty(),
             transmission,
             scene_opaque: scene_depth_prepass && !transmission,
             explicit: prepasses[usize::from(transmission)],
@@ -7105,6 +7102,18 @@ fn draw_part(
     mesh.draw_elements(pass, index, vertices.clone(), instances);
 }
 
+const SECTION_UNIFORM_BYTES: usize = 16 * (xrack_runtime::scene3d::MAX_SECTION_PLANES + 1);
+
+fn append_section_planes(
+    bytes: &mut Vec<u8>,
+    sections: &xrack_runtime::scene3d::SectionPlanes,
+    transform: impl Fn([f32; 4]) -> [f32; 4],
+) {
+    append_floats(bytes, sections.padded().iter().copied().flat_map(transform));
+    let count = sections.active().len() as u32;
+    bytes.extend([count, 0, 0, 0].into_iter().flat_map(u32::to_ne_bytes));
+}
+
 fn append_floats(bytes: &mut Vec<u8>, values: impl IntoIterator<Item = f32>) {
     for value in values {
         bytes.extend_from_slice(&value.to_ne_bytes());
@@ -7427,10 +7436,12 @@ pub(super) fn prepare_inline_geometry(
     let Some(Value::SceneObjects(model)) = node.properties.get("model") else {
         return None;
     };
-    let geometry = model.render_geometry(
-        camera,
-        xrack_runtime::scene3d::SceneLodFade::from_node(node),
-    );
+    let geometry = model
+        .render_geometry(
+            camera,
+            xrack_runtime::scene3d::SceneLodFade::from_node(node),
+        )
+        .with_section_caps(camera, CaptureRenderables::All);
     (!geometry.lod_fade
         && geometry.material_probe_rows().is_empty()
         && geometry.objects().iter().all(|object| {

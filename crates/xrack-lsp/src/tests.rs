@@ -14130,7 +14130,12 @@ fn scene_bounds_completes_fields_loader_output_and_camera_fit() {
 #[test]
 fn scene_section_properties_complete_and_validate_their_types() {
     let items = complete_at("component App inherits Window { SceneView3D { section-| } }");
-    for (name, detail) in [("section-point", "point3d"), ("section-normal", "vector3d")] {
+    for (name, detail) in [
+        ("section-point", "point3d"),
+        ("section-normal", "vector3d"),
+        ("section-cap-color", "color"),
+        ("section-planes", r#"recordlist<"SectionPlane3D">"#),
+    ] {
         assert!(
             items
                 .iter()
@@ -14139,16 +14144,54 @@ fn scene_section_properties_complete_and_validate_their_types() {
         );
     }
     let valid = r#"
+struct ClipPlane { point: point3d, normal: vector3d, cap-color: color }
 export component App inherits Window {
     property <float> offset: 0;
     SceneView3D {
         section-point <- Point3D.new(root.offset, 0, 0);
         section-normal: Vector3D.new(0, 1, 0);
+        section-cap-color: #ffa550;
+        section-planes: [ClipPlane { point: Point3D.new(0, 1, 0), normal: Vector3D.new(0, -1, 0), cap-color: #64c9ef }];
     }
 }
 "#;
     assert!(analysis::analyze(URI, valid, None).diagnostics.is_empty());
+    let fields = complete_at(&valid.replace("cap-color: #64c9ef", "cap-co|"));
+    assert!(
+        fields
+            .iter()
+            .any(|item| item["label"] == "cap-color" && item["detail"] == "color")
+    );
+    let hits = complete_at(
+        "component App inherits Window { in property <hit3d> sample; out property <int> plane: root.sample.section-plane-|; }",
+    );
+    assert!(
+        hits.iter()
+            .any(|item| item["label"] == "section-plane-index" && item["detail"] == "int")
+    );
+    let wrong_row = valid
+        .replace("normal: vector3d,", "normal: point3d,")
+        .replace(
+            "normal: Vector3D.new(0, -1, 0)",
+            "normal: Point3D.new(0, -1, 0)",
+        );
+    let diagnostics = analysis::analyze(URI, &wrong_row, None).diagnostics;
+    assert!(
+        diagnostics.values().flatten().any(|item| {
+            item["message"].as_str().is_some_and(|message| {
+                message.contains("section planes")
+                    && message.contains("normal")
+                    && message.contains("vector3d")
+            })
+        }),
+        "{diagnostics:?}"
+    );
     for (source, field, expected) in [
+        (
+            valid.replace("#ffa550", "true"),
+            "section-cap-color",
+            "color",
+        ),
         (
             valid.replace("Point3D.new", "Vector3D.new"),
             "section-point",

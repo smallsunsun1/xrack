@@ -38,7 +38,9 @@ thread_local! {
 /// conservative ink extent when choosing damage, even though the layout item
 /// intentionally spans the entire canvas.
 pub(crate) fn canvas_path_extent(node: &Node, bounds: Rect) -> Option<Rect> {
-    if !node.boolean("__canvas-path", false) {
+    if !node.boolean("__canvas-path", false)
+        || node.properties.contains_key("__canvas-projected-stroke")
+    {
         return None;
     }
     let geometry = Geometry::for_node(node)?;

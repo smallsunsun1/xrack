@@ -1,8 +1,8 @@
 //! A lazy mesh-space BVH used by ray queries on immutable geometry.
 use crate::{
     scene3d::bounds::{Bounds3D, BoundsTree},
-    scene3d::visibility::{Frustum, Plane},
-    scene3d::{MeshPart, MeshTopology, MeshVertex},
+    scene3d::visibility::Frustum,
+    scene3d::{MeshPart, MeshTopology, MeshVertex, SectionPlanes},
 };
 use nalgebra::Vector3;
 
@@ -55,14 +55,14 @@ impl PickTree {
         point: Vector3<f64>,
         rows: [[f32; 4]; 3],
         limit: f64,
-        section: Option<&Plane>,
+        sections: &SectionPlanes,
         mut visit: impl FnMut(usize, f64) -> f64,
     ) {
         self.0.visit_nearest(
             limit,
             |bounds| {
                 let bounds = bounds.transform(rows);
-                if section.is_some_and(|plane| plane.excludes(bounds)) {
+                if sections.excludes(bounds) {
                     f64::INFINITY
                 } else {
                     bounds.distance_squared(point)
@@ -76,9 +76,9 @@ impl PickTree {
         &self,
         region: &Frustum,
         rows: [[f32; 4]; 3],
-        planes: u8,
+        planes: u16,
         test_faces: bool,
-        mut visit: impl FnMut(PickTriangle, u8) -> bool,
+        mut visit: impl FnMut(PickTriangle, u16) -> bool,
     ) -> bool {
         !self.0.nodes.is_empty()
             && visit_selection(&self.0, 0, region, rows, planes, test_faces, &mut visit)
@@ -104,9 +104,9 @@ pub(super) fn visit_selection<T: Copy>(
     index: usize,
     region: &Frustum,
     rows: [[f32; 4]; 3],
-    planes: u8,
+    planes: u16,
     test_faces: bool,
-    visit: &mut impl FnMut(T, u8) -> bool,
+    visit: &mut impl FnMut(T, u16) -> bool,
 ) -> bool {
     let node = &tree.nodes[index];
     let Some(planes) = region.intersecting_planes(node.bounds.transform(rows), planes) else {
@@ -291,23 +291,30 @@ mod tests {
         };
         let mut visited = 0;
         let mut best = None;
-        tree.visit_nearest(point, rows, 2.0_f64.powi(2), None, |vertex, limit| {
-            visited += 1;
-            let distance = world_distance(vertex);
-            if distance < limit {
-                best = Some((vertex, distance));
-                distance
-            } else {
-                limit
-            }
-        });
+        tree.visit_nearest(
+            point,
+            rows,
+            2.0_f64.powi(2),
+            &SectionPlanes::default(),
+            |vertex, limit| {
+                visited += 1;
+                let distance = world_distance(vertex);
+                if distance < limit {
+                    best = Some((vertex, distance));
+                    distance
+                } else {
+                    limit
+                }
+            },
+        );
         let brute = (0..vertices.len())
             .step_by(3)
             .map(|vertex| (vertex, world_distance(vertex)))
             .min_by(|(_, a), (_, b)| a.total_cmp(b));
         assert_eq!(best, brute);
-        let section = Plane::section([0.0, 0.0, 1.0, -4.0]).expect("nonzero normal");
-        tree.visit_nearest(point, rows, 4.0, Some(&section), |_, _| {
+        let mut section = SectionPlanes::default();
+        section.push([0.0, 0.0, 1.0, -4.0]);
+        tree.visit_nearest(point, rows, 4.0, &section, |_, _| {
             panic!("the complete mesh is behind the section");
         });
         assert!(

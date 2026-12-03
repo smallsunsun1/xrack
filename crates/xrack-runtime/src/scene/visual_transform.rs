@@ -101,7 +101,31 @@ impl Transform2D {
     }
 
     pub fn inverse(self) -> Option<Self> {
-        let linear = self.linear.try_inverse()?;
+        let linear = if self.linear.determinant().is_normal() {
+            self.linear.try_inverse()?
+        } else {
+            let magnitude = self.linear.amax();
+            if magnitude == 0.0 || !magnitude.is_finite() {
+                return None;
+            }
+            // Scale by a power of two so forming the determinant does not
+            // underflow or overflow, without rounding normal coefficients.
+            let exponent = magnitude.max(f64::MIN_POSITIVE).to_bits() & f64::INFINITY.to_bits();
+            let unit = f64::from_bits(exponent);
+            let scaled = self.linear / unit;
+            let determinant = scaled.determinant();
+            let divisor = determinant * unit;
+            if divisor.is_normal() {
+                Matrix2::new(
+                    scaled[(1, 1)],
+                    -scaled[(0, 1)],
+                    -scaled[(1, 0)],
+                    scaled[(0, 0)],
+                ) / divisor
+            } else {
+                scaled.try_inverse()? / unit
+            }
+        };
         let inverse = Self {
             linear,
             offset: -map_coordinates(linear, self.offset, Vector2::zeros()),
@@ -166,4 +190,45 @@ fn affine_coordinate(a: f64, x: f64, b: f64, y: f64, offset: f64) -> f64 {
         (offset - sum) + product
     };
     a.mul_add(x, sum) + (b.mul_add(y, -product) + sum_error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn affine_inverse_handles_extreme_finite_scales() {
+        let position = Point2D::new(Length(2.0), Length(-3.0));
+        for scale in [1e-300, 1e-200, 1e-160, 1.0, 1e160, 1e300] {
+            let transform = Transform2D::from_coefficients([
+                0.0,
+                scale,
+                scale * 0.5,
+                0.0,
+                6.0 * scale,
+                -2.0 * scale,
+            ]);
+            let inverse = transform.inverse().expect("finite inverse");
+            let actual = inverse.map_point(transform.map_point(position));
+            assert!((actual.x.0 - position.x.0).abs() < 1e-12, "{scale}");
+            assert!((actual.y.0 - position.y.0).abs() < 1e-12, "{scale}");
+        }
+    }
+
+    #[test]
+    fn affine_inverse_rejects_singular_and_unrepresentable_matrices() {
+        for coefficients in [
+            [1e200, 1e200, 1e200, 1e200, 0.0, 0.0],
+            [1e-200, 1e-200, 1e-200, 1e-200, 0.0, 0.0],
+            [0.0; 6],
+            [1e-309, 0.0, 0.0, 1e-309, 0.0, 0.0],
+            [1e-200, 0.0, 0.0, 1e-200, 1e200, 0.0],
+        ] {
+            assert!(
+                Transform2D::from_coefficients(coefficients)
+                    .inverse()
+                    .is_none()
+            );
+        }
+    }
 }

@@ -6,15 +6,17 @@ use canvas_clear_ui::{
     CanvasMutableCommandInputsProbe, CanvasNarrowRectangleProbe, CanvasOpenStrokeProbe,
     CanvasOversizedInkProbe, CanvasPaintBlendProbe, CanvasPathAuthoringProbe, CanvasPathDrawProbe,
     CanvasPathEditProbe, CanvasPathRebaseProbe, CanvasPathStateProbe, CanvasPatternTransformProbe,
-    CanvasPorterDuffProbe, CanvasPrimitiveTransformProbe, CanvasProjectedDashProbe,
-    CanvasProjectedGradientProbe, CanvasProjectedPaintProbe, CanvasProjectedPathProbe,
-    CanvasRasterizationProbe, CanvasRectangleTransformProbe, CanvasShadowReadbackProbe,
-    CanvasSharpShadowAuditProbe, CanvasSharpShadowProbe, CanvasSharpShadowReference,
-    CanvasSmoothAlphaProbe, CanvasSvgArcScaleProbe, CanvasSvgPathPrecisionProbe,
-    CanvasTextDirectionProbe, CanvasTextJoinProbe, CanvasTextRasterProbe, CanvasTextScaleProbe,
-    CanvasTextTranslationProbe, CanvasTiledTextProbe, CanvasTransformedArcProbe,
-    CanvasTransformedPaintProbe, CanvasVariableCoverageProbe, CanvasViewportCompactionProbe,
-    CanvasWideCurveProbe, CanvasWideStrokeProbe, CanvasZeroDashProbe,
+    CanvasPenProbe, CanvasPorterDuffProbe, CanvasPrimitiveTransformProbe,
+    CanvasProjectedCurveStrokeProbe, CanvasProjectedDashProbe, CanvasProjectedGradientProbe,
+    CanvasProjectedPaintProbe, CanvasProjectedPathProbe, CanvasProjectedPolylineDashProbe,
+    CanvasProjectedPolylineProbe, CanvasRasterizationProbe, CanvasRectangleTransformProbe,
+    CanvasShadowReadbackProbe, CanvasSharpShadowAuditProbe, CanvasSharpShadowProbe,
+    CanvasSharpShadowReference, CanvasSmoothAlphaProbe, CanvasSvgArcScaleProbe,
+    CanvasSvgPathPrecisionProbe, CanvasTextDirectionProbe, CanvasTextJoinProbe,
+    CanvasTextRasterProbe, CanvasTextScaleProbe, CanvasTextTranslationProbe, CanvasTiledTextProbe,
+    CanvasTransformedArcProbe, CanvasTransformedPaintProbe, CanvasVariableCoverageProbe,
+    CanvasViewportCompactionProbe, CanvasWideCurveProbe, CanvasWideStrokeProbe,
+    CanvasZeroDashProbe,
 };
 use xrack_interpreter::{Instance, load_mlir};
 use xrack_layout::Interaction;
@@ -2460,6 +2462,241 @@ fn canvas_dashes_keep_joins_and_closed_seams() -> Result<(), Box<dyn std::error:
                 &actual,
                 &reference.rgba,
                 &format!("dash join mode={mode}, hard coverage={hard}"),
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn canvas_rebases_multi_segment_strokes_under_tiny_transforms()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_interpreter::HostValue;
+
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    for mode in 0..6 {
+        for hard in [false, true] {
+            let mut render = |reference| -> Result<Snapshot, Box<dyn std::error::Error>> {
+                let mut aot = CanvasPenProbe::new();
+                aot.set_mode(mode);
+                aot.set_hard(hard);
+                aot.set_reference(reference);
+                aot.invoke_exercise();
+                let dynamic = program.create("CanvasPenProbe")?;
+                dynamic.set("mode", HostValue::Int(mode))?;
+                dynamic.set("hard", HostValue::Bool(hard))?;
+                dynamic.set("reference", HostValue::Bool(reference))?;
+                dynamic.invoke("exercise", &[])?;
+                let input = Interaction::default();
+                let native = renderer.snapshot(&aot.render(), 96, 56, 1.0, &input)?;
+                let interpreted =
+                    renderer.snapshot(dynamic.try_render()?.as_ref(), 96, 56, 1.0, &input)?;
+                assert_canvas_coverage_pixels(&native, &interpreted);
+                Ok(native)
+            };
+            let expected = render(true)?;
+            assert!(
+                expected.rgba.chunks_exact(4).any(|pixel| pixel != [255; 4]),
+                "empty reference for mode {mode}"
+            );
+            let actual = render(false)?;
+            assert_canvas_pixels(
+                &actual,
+                &expected.rgba,
+                &format!("rebased pen mode {mode}, hard coverage {hard}"),
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn canvas_projects_polyline_strokes_under_unbalanced_transforms()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_interpreter::HostValue;
+
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    for mode in 0..6 {
+        for hard in [false, true] {
+            let mut render = |reference| -> Result<Snapshot, Box<dyn std::error::Error>> {
+                let mut aot = CanvasProjectedPolylineProbe::new();
+                aot.set_mode(mode);
+                aot.set_hard(hard);
+                aot.set_reference(reference);
+                aot.invoke_exercise();
+                let dynamic = program.create("CanvasProjectedPolylineProbe")?;
+                dynamic.set("mode", HostValue::Int(mode))?;
+                dynamic.set("hard", HostValue::Bool(hard))?;
+                dynamic.set("reference", HostValue::Bool(reference))?;
+                dynamic.invoke("exercise", &[])?;
+                let input = Interaction::default();
+                let native = renderer.snapshot(&aot.render(), 96, 56, 1.0, &input)?;
+                let interpreted =
+                    renderer.snapshot(dynamic.try_render()?.as_ref(), 96, 56, 1.0, &input)?;
+                assert_canvas_coverage_pixels(&native, &interpreted);
+                Ok(native)
+            };
+            let expected = render(true)?;
+            assert!(
+                expected.rgba.chunks_exact(4).any(|pixel| pixel != [255; 4]),
+                "empty reference for mode {mode}"
+            );
+            let actual = render(false)?;
+            assert_canvas_pixels(
+                &actual,
+                &expected.rgba,
+                &format!("projected polyline mode {mode}, hard coverage {hard}"),
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn canvas_projects_polyline_dash_phase_in_visible_regions() -> Result<(), Box<dyn std::error::Error>>
+{
+    use xrack_interpreter::HostValue;
+
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    for mode in 0..6 {
+        for hard in [false, true] {
+            let mut render = |reference| -> Result<Snapshot, Box<dyn std::error::Error>> {
+                let mut aot = CanvasProjectedPolylineDashProbe::new();
+                aot.set_mode(mode);
+                aot.set_hard(hard);
+                aot.set_reference(reference);
+                aot.invoke_exercise();
+                let dynamic = program.create("CanvasProjectedPolylineDashProbe")?;
+                dynamic.set("mode", HostValue::Int(mode))?;
+                dynamic.set("hard", HostValue::Bool(hard))?;
+                dynamic.set("reference", HostValue::Bool(reference))?;
+                dynamic.invoke("exercise", &[])?;
+                let input = Interaction::default();
+                let native = renderer.snapshot(&aot.render(), 96, 56, 1.0, &input)?;
+                let interpreted =
+                    renderer.snapshot(dynamic.try_render()?.as_ref(), 96, 56, 1.0, &input)?;
+                assert_canvas_coverage_pixels(&native, &interpreted);
+                Ok(native)
+            };
+            let expected = render(true)?;
+            assert!(
+                expected.rgba.chunks_exact(4).any(|pixel| pixel != [255; 4]),
+                "empty reference for mode {mode}"
+            );
+            let actual = render(false)?;
+            assert_canvas_pixels(
+                &actual,
+                &expected.rgba,
+                &format!("projected dash phase mode {mode}, hard coverage {hard}"),
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn canvas_projects_curved_strokes_under_unbalanced_transforms()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_interpreter::HostValue;
+
+    let compiled =
+        xrack_compiler::compile(include_str!("canvas_clear.xr"), "tests/canvas_clear.xr")?;
+    let program = load_mlir(&compiled.mlir)?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    for mode in 0..5 {
+        for hard in [false, true] {
+            let mut render = |reference| -> Result<Snapshot, Box<dyn std::error::Error>> {
+                let mut aot = CanvasProjectedCurveStrokeProbe::new();
+                aot.set_mode(mode);
+                aot.set_hard(hard);
+                aot.set_reference(reference);
+                aot.invoke_exercise();
+                let dynamic = program.create("CanvasProjectedCurveStrokeProbe")?;
+                dynamic.set("mode", HostValue::Int(mode))?;
+                dynamic.set("hard", HostValue::Bool(hard))?;
+                dynamic.set("reference", HostValue::Bool(reference))?;
+                dynamic.invoke("exercise", &[])?;
+                let input = Interaction::default();
+                let native = renderer.snapshot(&aot.render(), 96, 56, 1.0, &input)?;
+                let interpreted =
+                    renderer.snapshot(dynamic.try_render()?.as_ref(), 96, 56, 1.0, &input)?;
+                assert_canvas_coverage_pixels(&native, &interpreted);
+                Ok(native)
+            };
+            let expected = render(true)?;
+            let actual = render(false)?;
+            let largest_contrast = expected
+                .rgba
+                .chunks_exact(4)
+                .map(|pixel| {
+                    pixel
+                        .iter()
+                        .map(|&channel| usize::from(255 - channel))
+                        .sum::<usize>()
+                })
+                .max()
+                .unwrap_or(0);
+            assert!(
+                largest_contrast > 0,
+                "empty reference for curve mode {mode}"
+            );
+
+            // The renderer flattens the reference Bézier outline separately.
+            // Allow at most two pixels' worth of coverage difference, confined
+            // to the edge. Keep the stricter interpreter/AOT comparison.
+            let mut total_error = 0;
+            for (index, (pixel, reference)) in actual
+                .rgba
+                .chunks_exact(4)
+                .zip(expected.rgba.chunks_exact(4))
+                .enumerate()
+            {
+                let errors = pixel.iter().zip(reference).map(|(a, b)| a.abs_diff(*b));
+                total_error += errors.clone().map(usize::from).sum::<usize>();
+                let largest_error = errors.max().unwrap_or(0);
+                if largest_error <= 3 {
+                    continue;
+                }
+                let (x, y) = ((index % 96) as u32, (index / 96) as u32);
+                let touches_edge = (y.saturating_sub(1)..=(y + 1).min(55)).any(|y| {
+                    (x.saturating_sub(1)..=(x + 1).min(95)).any(|x| {
+                        expected.pixel(x, y).is_some_and(|neighbor| {
+                            neighbor
+                                .iter()
+                                .zip(reference)
+                                .any(|(a, b)| a.abs_diff(*b) > 3)
+                        })
+                    })
+                });
+                assert!(
+                    touches_edge,
+                    "curve mode {mode}, hard coverage {hard}, pixel {x},{y}"
+                );
+            }
+            assert!(
+                total_error <= 2 * largest_contrast,
+                "curve mode {mode}, hard coverage {hard}, error {total_error}, peak {largest_contrast}"
             );
         }
     }

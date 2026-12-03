@@ -2071,6 +2071,7 @@ LogicalResult ElementOp::verify() {
            (name == "camera-fit" && !isa<Bounds3DType>(type)) ||
            (name == "section-normal" && !isa<Vector3DType>(type)) ||
            (name == "section-point" && !isa<Point3DType>(type)) ||
+           (name == "section-cap-color" && !isa<ColorType>(type)) ||
            ((name == "environment-settings" || name == "environment-sky" ||
              name == "skybox-sky" || name == "scissor-rect" || name == "render-models") &&
             !isa<RecordType>(type)) ||
@@ -2078,7 +2079,7 @@ LogicalResult ElementOp::verify() {
              name == "fog-volumes" || name == "particle-emitters" ||
              name == "particle-instance-models" ||
              name == "particle-affectors" || name == "scene-effects" ||
-             name == "scene-captures") &&
+             name == "scene-captures" || name == "section-planes") &&
             !isa<RecordListType>(type)) ||
            ((name == "selected-object" || name == "environment" ||
              name == "skybox-source" || name == "skybox-texture" || name == "camera" ||
@@ -5659,7 +5660,8 @@ LogicalResult Hit3DFieldOp::verify() {
   if (((field == "valid" || field == "entering") && isa<BoolType>(type)) ||
       ((field == "object-id" || field == "item-source") && isa<StringType>(type)) ||
       (field == "item-position" && isa<Point2DType>(type)) ||
-      ((field == "row-index" || field == "mesh-node-index" || field == "instance-index") &&
+      ((field == "row-index" || field == "mesh-node-index" || field == "instance-index" ||
+        field == "section-plane-index") &&
        isa<IntType>(type)) ||
       ((field == "distance" || field == "u" || field == "v") && isa<FloatType>(type)) ||
       ((field == "position" || field == "local-position") && isa<Point3DType>(type)) ||
@@ -9073,6 +9075,13 @@ static LogicalResult verifyParticleAffectors(BindOp affectors, const Records &re
        {"seed", "int"}, {"layers", "int"}, {"enabled", "bool"}});
 }
 
+static LogicalResult verifySectionPlanes(BindOp planes, const Records &records,
+                                         const EnumLayouts &enums) {
+  return verifySceneRecords(
+      planes, planes.getInput().getType(), records, enums, "3D section planes",
+      {{"point", "point3d"}, {"normal", "vector3d"}}, {{"cap-color", "color"}});
+}
+
 static LogicalResult verifyFogVolumes(BindOp volumes, const Records &records,
                                       const EnumLayouts &enums) {
   return verifySceneRecords(
@@ -9477,6 +9486,7 @@ static LogicalResult verifyRecords(ModuleOp module, const Records &records,
             (binding.getName() == "particle-emitters" && failed(verifyParticleEmitters(binding, records, enums))) ||
             (binding.getName() == "particle-affectors" && failed(verifyParticleAffectors(binding, records, enums))) ||
             (binding.getName() == "fog-volumes" && failed(verifyFogVolumes(binding, records, enums))) ||
+            (binding.getName() == "section-planes" && failed(verifySectionPlanes(binding, records, enums))) ||
             (binding.getName() == "scene-captures" && failed(verifySceneCaptures(binding, records, enums))) ||
             (binding.getName() == "scene-effects" && failed(verifySceneEffects(binding, records, enums))) ||
             (binding.getName() == "reflection-probes" && failed(verifySceneReflections(binding, records, enums))))

@@ -1126,6 +1126,7 @@ class BindingTest(unittest.TestCase):
             self.assertEqual(ui.get("saved-hits"), [])
             miss: xrack.Hit3D = xrack.Hit3D.miss()
             self.assertFalse(miss.valid)
+            self.assertEqual(miss.section_plane_index, -1)
             self.assertEqual(miss.item_source, "")
             self.assertEqual(miss.item_position.x, xrack.Length(0))
             self.assertEqual(miss.item_position.y, xrack.Length(0))

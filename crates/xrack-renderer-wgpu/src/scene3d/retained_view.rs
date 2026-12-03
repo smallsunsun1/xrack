@@ -514,6 +514,8 @@ impl Entry {
                 "input-capture",
                 "section-normal",
                 "section-point",
+                "section-planes",
+                "section-cap-color",
                 "particle-emitters",
                 "particle-time",
                 "particle-affectors",

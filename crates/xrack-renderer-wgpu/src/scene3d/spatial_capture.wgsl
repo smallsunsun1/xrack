@@ -2,7 +2,8 @@ struct Projection {
     right: vec4f,
     down: vec4f,
     origin: vec4f,
-    section: vec4f,
+    sections: array<vec4f, 6>,
+    section_meta: vec4u,
 }
 
 @group(0) @binding(0) var<uniform> projection: Projection;
@@ -12,20 +13,27 @@ struct Projection {
 struct Vertex {
     @builtin(position) position: vec4f,
     @location(0) uv: vec2f,
-    @location(1) section: f32,
 }
 
 @vertex
 fn vertex(@builtin(vertex_index) index: u32) -> Vertex {
     let uv = array(vec2f(0, 0), vec2f(1, 0), vec2f(0, 1),
                    vec2f(0, 1), vec2f(1, 0), vec2f(1, 1))[index];
-    return Vertex(projection.origin + uv.x * projection.right + uv.y * projection.down, uv,
-        dot(projection.section.xyz, vec3f(uv, 1.0)));
+    return Vertex(projection.origin + uv.x * projection.right + uv.y * projection.down, uv);
+}
+
+fn outside_section(uv: vec2f) -> bool {
+    for (var index = 0u; index < projection.section_meta.x; index++) {
+        if dot(projection.sections[index].xyz, vec3f(uv, 1.0)) < 0.0 {
+            return true;
+        }
+    }
+    return false;
 }
 
 @fragment
 fn fragment(in: Vertex) -> @location(0) vec4f {
-    if in.section < 0.0 {
+    if outside_section(in.uv) {
         discard;
     }
     let color = textureSampleLevel(panel, panel_sampler, in.uv, 0.0);
@@ -37,7 +45,7 @@ fn fragment(in: Vertex) -> @location(0) vec4f {
 
 @fragment
 fn coverage(in: Vertex) -> @location(0) vec4f {
-    if in.section < 0.0 || textureSampleLevel(panel, panel_sampler, in.uv, 0.0).a < 0.996 {
+    if outside_section(in.uv) || textureSampleLevel(panel, panel_sampler, in.uv, 0.0).a < 0.996 {
         discard;
     }
     return vec4f(0);

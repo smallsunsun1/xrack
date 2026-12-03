@@ -4866,6 +4866,16 @@ impl Instance {
                         ),
                     ),
                 );
+            } else if node.kind == ItemKind::SceneView3D && name == "section-planes" {
+                let Value::RecordList(model) = value else {
+                    return Err(evaluation("expected a section plane record list"));
+                };
+                node.properties.insert(
+                    name,
+                    Value::SceneSectionPlanes(Arc::new(
+                        xrack_runtime::scene3d::SectionPlanes::from_records(&model),
+                    )),
+                );
             } else if node.kind == ItemKind::SceneView3D && name == "fog-volumes" {
                 let Value::RecordList(model) = value else {
                     return Err(evaluation("expected a fog volume record list"));

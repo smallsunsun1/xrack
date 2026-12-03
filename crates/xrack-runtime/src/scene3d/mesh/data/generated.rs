@@ -76,6 +76,19 @@ impl Mesh3D {
         )
     }
 
+    pub(in crate::scene3d) fn prepare_section_cap(vertices: Vec<MeshVertex>) -> Option<Self> {
+        Self::prepare_parts(
+            None,
+            MeshTopology::Triangles,
+            vec![("section", vertices)],
+            Vec::new(),
+            |name| MeshMaterial {
+                pbr: None,
+                ..surface_material(name)
+            },
+        )
+    }
+
     pub(crate) fn prepare_authored_mesh(
         topology: MeshTopology,
         vertices: Vec<MeshVertex>,

@@ -476,10 +476,7 @@ impl Capture {
         } else {
             model?.camera(&self.camera, size)?
         };
-        Some(
-            camera.with_layer_mask(self.layers)
-                .with_section(crate::scene3d::SceneCamera::view_section(view)),
-        )
+        Some(camera.with_layer_mask(self.layers).with_view_section(view))
     }
 }
 

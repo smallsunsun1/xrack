@@ -2,7 +2,9 @@
 
 use nalgebra::Vector3;
 
-use crate::scene3d::{ClosestSurface, surface::closest_triangle_point, visibility::Plane};
+use crate::scene3d::{
+    ClosestSurface, SectionPlanes, section::SectionPolygon, surface::closest_triangle_point,
+};
 
 use super::super::SceneObject;
 
@@ -11,7 +13,7 @@ impl SceneObject {
         &self,
         point: Vector3<f64>,
         limit: f64,
-        section: Option<&Plane>,
+        sections: &SectionPlanes,
     ) -> Option<ClosestSurface> {
         let pose = self.vertex_deformation();
         let origin = self.transform.origin.cast::<f64>();
@@ -25,13 +27,9 @@ impl SceneObject {
                 return limit;
             }
             let triangle = [a, b, c];
-            let (weights, distance_squared) = if let Some(plane) = section {
-                let Some(hit) = nearest_on_section(point, triangle, plane) else {
-                    return limit;
-                };
-                hit
-            } else {
-                closest_triangle_point(point, triangle)
+            let Some((weights, distance_squared)) = nearest_on_section(point, triangle, sections)
+            else {
+                return limit;
             };
             if distance_squared <= limit
                 && (distance_squared < limit || best.is_none_or(|old| vertex < old.vertex))
@@ -53,7 +51,7 @@ impl SceneObject {
         if !pose.moves_positions()
             && let Some(tree) = self.mesh.pick_tree()
         {
-            tree.visit_nearest(point, self.transform_rows(), limit, section, inspect);
+            tree.visit_nearest(point, self.transform_rows(), limit, sections, inspect);
         } else {
             let mut limit = limit;
             for vertex in self
@@ -71,54 +69,36 @@ impl SceneObject {
 fn nearest_on_section(
     point: Vector3<f64>,
     triangle: [Vector3<f64>; 3],
-    plane: &Plane,
+    sections: &SectionPlanes,
 ) -> Option<([f64; 3], f64)> {
-    let distances = triangle.map(|vertex| plane.signed_distance(vertex));
-    let retained = distances.into_iter().filter(|value| *value >= 0.0).count();
-    if retained == 0 {
-        return None;
-    }
     let nearest = closest_triangle_point(point, triangle);
-    if retained == 3 {
+    if sections.is_empty() {
         return Some(nearest);
     }
-    let signed = nearest
-        .0
-        .into_iter()
-        .zip(distances)
-        .map(|(w, d)| w * d)
-        .sum::<f64>();
-    if signed >= 0.0 {
+    let [a, b, c] = nearest.0;
+    if sections.contains(triangle[0] * a + triangle[1] * b + triangle[2] * c) {
         return Some(nearest);
     }
+    let mut polygon = SectionPolygon::triangle(triangle);
+    for &row in sections.active() {
+        polygon.clip(row);
+    }
+    let vertices = polygon.vertices();
+    let first = *vertices.first()?;
 
-    // When the unconstrained nearest point is discarded, the closest
-    // remaining point lies on the intersection of the triangle and plane.
-    let mut crossings = [(0, 1), (1, 2), (2, 0)].into_iter().filter_map(|(a, b)| {
-        let da = distances[a];
-        let db = distances[b];
-        if (da < 0.0) == (db < 0.0) {
-            return None;
-        }
-        let t = da / (da - db);
-        let mut weights = [0.0; 3];
-        weights[a] = 1.0 - t;
-        weights[b] = t;
-        Some((triangle[a] + (triangle[b] - triangle[a]) * t, weights))
-    });
-    let (from, from_weights) = crossings.next()?;
-    let (to, to_weights) = crossings.next()?;
-    let edge = to - from;
-    let length = edge.norm_squared();
-    let t = if length > 0.0 {
-        ((point - from).dot(&edge) / length).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let weights = std::array::from_fn(|index| {
-        (to_weights[index] - from_weights[index]).mul_add(t, from_weights[index])
-    });
-    Some((weights, (point - from - edge * t).norm_squared()))
+    // Point and segment tangencies are valid retained surfaces. Evaluate
+    // these as degenerate triangles through the same weight interpolation.
+    let vertex_at = |index: usize| vertices[index.min(vertices.len() - 1)];
+    (1..vertices.len().saturating_sub(1).max(2))
+        .map(|i| {
+            let face = [first, vertex_at(i), vertex_at(i + 1)];
+            let (weights, distance) =
+                closest_triangle_point(point, face.map(|vertex| vertex.position));
+            let [a, b, c] = weights;
+            let original = face[0].weights * a + face[1].weights * b + face[2].weights * c;
+            (original.into(), distance)
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
 }
 
 #[cfg(test)]
@@ -139,7 +119,8 @@ mod tests {
             ([1.0, 0.0, 0.0, -3.0], None),
             ([0.0, -1.0, 0.0, 0.0], Some(([0.625, 0.375, 0.0], 9.25))),
         ] {
-            let section = Plane::section(equation).expect("nonzero normal");
+            let mut section = SectionPlanes::default();
+            section.push(equation);
             let actual = nearest_on_section(source, triangle, &section);
             if let (Some((weights, distance)), Some((expected_weights, expected_distance))) =
                 (actual, expected)
@@ -155,5 +136,24 @@ mod tests {
                 assert_eq!(actual, expected);
             }
         }
+    }
+
+    #[test]
+    fn section_nearest_reaches_the_joint_edge_of_two_planes() {
+        let triangle = [
+            Vector3::new(-2.0, 0.0, 0.0),
+            Vector3::new(2.0, 0.0, 0.0),
+            Vector3::new(0.0, 2.0, 0.0),
+        ];
+        let mut sections = SectionPlanes::default();
+        sections.push([1.0, 0.0, 0.0, -0.5]);
+        sections.push([0.0, -1.0, 0.0, 0.25]);
+        let (weights, distance) =
+            nearest_on_section(Vector3::new(-0.5, 0.5, 3.0), triangle, &sections)
+                .expect("two planes leave a corner");
+        for (a, b) in weights.into_iter().zip([0.3125, 0.5625, 0.125]) {
+            assert!((a - b).abs() < 1e-12);
+        }
+        assert!((distance - 10.0625).abs() < 1e-12);
     }
 }

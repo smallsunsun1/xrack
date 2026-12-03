@@ -204,6 +204,428 @@ fn extruded_svg_path_keeps_fill_walls_and_async_updates_in_both_backends() -> Te
 }
 
 #[test]
+fn section_planes_keep_individual_colors_and_report_the_face_identity() -> TestResult {
+    use section_styles_ui::SectionStylesDemo;
+    const SOURCE: &str = "examples/puzzle3d/section_styles.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let dynamic =
+        xrack_interpreter::Program::from_module(&preview.module)?.create("SectionStylesDemo")?;
+    let app = SectionStylesDemo::new();
+    let mut aot = PreviewScene::new(Box::new(
+        app.as_weak()
+            .upgrade()
+            .ok_or("missing section styles demo")?,
+    ));
+    let mut live = PreviewScene::new(Box::new(dynamic.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut live_gpu = Renderer::with_device(device)?;
+    let mut render = |aot: &mut PreviewScene, live: &mut PreviewScene| -> TestResult<_> {
+        let image = xrack_assets::decode_png(aot.render(&mut gpu)?)?;
+        let interpreted = xrack_assets::decode_png(live.render(&mut live_gpu)?)?;
+        assert_eq!(image.size, [344, 232]);
+        assert_eq!(image.size, interpreted.size);
+        assert!(
+            image.rgba == interpreted.rgba,
+            "AOT and interpreter cap colors differ"
+        );
+        Ok(image)
+    };
+    let pixel = |image: &xrack_assets::Raster, position: xrack_runtime::ProjectedPoint3D| {
+        assert!(position.valid && position.inside);
+        let x = position.point.x.0.round() as usize;
+        let y = position.point.y.0.round() as usize;
+        let offset = (y * image.size[0] as usize + x) * 4;
+        [
+            image.rgba[offset],
+            image.rgba[offset + 1],
+            image.rgba[offset + 2],
+        ]
+    };
+    let hit = |name| -> TestResult<xrack_runtime::Hit3D> {
+        match dynamic.get(name)? {
+            Value::Hit3D(hit) => Ok(hit),
+            _ => Err("expected hit3d".into()),
+        }
+    };
+    let click = |aot: &mut PreviewScene, live: &mut PreviewScene, x| {
+        let point = Point { x, y: 207.0 };
+        aot.click(point);
+        live.click(point);
+    };
+
+    let colored = render(&mut aot, &mut live)?;
+    let orange = [255, 165, 80];
+    let cyan = [100, 201, 239];
+    let pink = [232, 148, 226];
+    assert_eq!(pixel(&colored, app.get_front_sample()), orange);
+    assert_eq!(pixel(&colored, app.get_side_sample()), cyan);
+    assert_eq!(pixel(&colored, app.get_top_sample()), pink);
+
+    for (name, native, index) in [
+        ("front-ray", app.get_front_ray(), 0),
+        ("side-ray", app.get_side_ray(), 1),
+        ("top-ray", app.get_top_ray(), 2),
+        ("front-hit", app.get_front_hit(), 0),
+        ("side-hit", app.get_side_hit(), 1),
+        ("top-hit", app.get_top_hit(), 2),
+        ("nearest-side", app.get_nearest_side(), 1),
+        ("source-hit", app.get_source_hit(), -1),
+    ] {
+        assert!(native.valid, "{name}");
+        assert_eq!(native.object_id, "body");
+        assert_eq!(native.section_plane_index, index, "{name}");
+        assert_eq!(native, hit(name)?);
+    }
+    for (name, native, expected) in [
+        ("front-index", app.get_front_index(), 0),
+        ("side-index", app.get_side_index(), 1),
+        ("top-index", app.get_top_index(), 2),
+        ("nearest-index", app.get_nearest_index(), 1),
+        ("source-index", app.get_source_index(), -1),
+    ] {
+        assert_eq!(native, expected, "{name}");
+        assert_eq!(dynamic.get(name)?, Value::Int(expected));
+    }
+
+    click(&mut aot, &mut live, 58.0);
+    let opened_side = render(&mut aot, &mut live)?;
+    assert_ne!(pixel(&opened_side, app.get_side_sample()), cyan);
+    assert_eq!(pixel(&opened_side, app.get_front_sample()), orange);
+    assert_eq!(pixel(&opened_side, app.get_top_sample()), pink);
+    assert_eq!(app.get_side_index(), -1);
+    assert_eq!(dynamic.get("side-index")?, Value::Int(-1));
+    assert!((app.get_side_ray().position.x - 1.5).abs() < 1e-6);
+    assert_eq!(app.get_side_ray(), hit("side-ray")?);
+
+    click(&mut aot, &mut live, 169.0);
+    let only_top = render(&mut aot, &mut live)?;
+    assert_ne!(pixel(&only_top, app.get_front_sample()), orange);
+    assert_eq!(app.get_front_index(), -1);
+    assert_eq!(dynamic.get("front-index")?, Value::Int(-1));
+    assert_eq!(pixel(&only_top, app.get_top_sample()), pink);
+    assert_eq!(app.get_top_index(), 2);
+
+    click(&mut aot, &mut live, 58.0);
+    click(&mut aot, &mut live, 280.0);
+    let alternate = render(&mut aot, &mut live)?;
+    let pictured = |color: [u8; 3]| {
+        alternate
+            .rgba
+            .chunks_exact(4)
+            .filter(|pixel| pixel[..3] == color)
+            .count()
+    };
+    assert!(pictured(cyan) > 80 && pictured(pink) > 80);
+    assert_eq!(pictured(orange), 0);
+    assert_eq!(app.get_side_index(), 1);
+    assert_eq!(app.get_top_index(), 2);
+    assert!(dynamic.take_error().is_none());
+    Ok(())
+}
+
+#[test]
+fn section_planes_intersect_for_caps_depth_and_mutable_queries() -> TestResult {
+    use section_volume_ui::SectionVolumeDemo;
+    const SOURCE: &str = "examples/puzzle3d/section_volume.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let (program, _) =
+        xrack_interpreter::Program::from_module_with_file_resources(&preview.module, SOURCE, None)?;
+    let dynamic = program.create("SectionVolumeDemo")?;
+    let mut app = SectionVolumeDemo::new();
+    let mut aot = PreviewScene::new(Box::new(
+        app.as_weak()
+            .upgrade()
+            .ok_or("missing section volume demo")?,
+    ));
+    let mut live = PreviewScene::new(Box::new(dynamic.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut live_gpu = Renderer::with_device(device)?;
+    let mut render = |aot: &mut PreviewScene, live: &mut PreviewScene| -> TestResult<_> {
+        let image = xrack_assets::decode_png(aot.render(&mut gpu)?)?;
+        let interpreted = xrack_assets::decode_png(live.render(&mut live_gpu)?)?;
+        assert_eq!(image.size, [320, 222]);
+        assert_eq!(image.size, interpreted.size);
+        assert!(
+            image.rgba == interpreted.rgba,
+            "AOT and interpreter section volumes differ"
+        );
+        Ok(image)
+    };
+    let pixel = |image: &xrack_assets::Raster, x: usize, y: usize| {
+        let offset = (y * image.size[0] as usize + x) * 4;
+        [
+            image.rgba[offset],
+            image.rgba[offset + 1],
+            image.rgba[offset + 2],
+        ]
+    };
+    let hit = |name| -> TestResult<xrack_runtime::Hit3D> {
+        match dynamic.get(name)? {
+            Value::Hit3D(hit) => Ok(hit),
+            _ => Err("expected hit3d".into()),
+        }
+    };
+    let click = |aot: &mut PreviewScene, live: &mut PreviewScene, x| {
+        let point = Point { x, y: 197.0 };
+        aot.click(point);
+        live.click(point);
+    };
+    let sky = [20, 35, 55];
+    let orange = |pixel: [u8; 3]| pixel[0] > 235 && pixel[2] < 110;
+    let green = |pixel: [u8; 3]| pixel[1] > pixel[0] && pixel[1] > pixel[2];
+
+    let capped = render(&mut aot, &mut live)?;
+    assert_eq!(pixel(&capped, 120, 90), sky);
+    assert_eq!(pixel(&capped, 190, 48), sky);
+    assert!(orange(pixel(&capped, 200, 90)));
+    assert!(green(pixel(&capped, 211, 5)));
+    assert!(!green(pixel(&capped, 120, 5)));
+    for (name, aot_hit) in [
+        ("left-miss", app.get_left_miss()),
+        ("top-miss", app.get_top_miss()),
+        ("above-miss", app.get_above_miss()),
+    ] {
+        assert!(!aot_hit.valid && !hit(name)?.valid, "{name}");
+    }
+    assert_eq!(app.get_left_rows(), 0);
+    assert_eq!(app.get_top_rows(), 0);
+    assert_eq!(dynamic.get("left-rows")?, Value::Int(0));
+    assert_eq!(dynamic.get("top-rows")?, Value::Int(0));
+    let front = app.get_front_cap();
+    let side = app.get_side_cap();
+    let top = app.get_top_cap();
+    for (name, sample) in [
+        ("front-cap", &front),
+        ("side-cap", &side),
+        ("top-cap", &top),
+    ] {
+        assert_eq!(sample.object_id, "body", "{name}");
+        assert_eq!(&hit(name)?, sample);
+    }
+    assert!((front.position.z - 0.4).abs() < 2e-5 && front.normal.z > 0.99);
+    assert!((side.position.x + 0.2).abs() < 2e-5 && side.normal.x < -0.99);
+    assert!((top.position.y - 0.6).abs() < 2e-5 && top.normal.y > 0.99);
+    let corner = app.get_corner();
+    assert!(corner.valid && (corner.position.x + 0.2).abs() < 2e-5);
+    assert!((corner.position.y - 0.6).abs() < 2e-5 && (corner.position.z - 0.4).abs() < 2e-5);
+    assert_eq!(corner, hit("corner")?);
+    let solid = app.get_solid();
+    assert!(solid.valid && (solid.position.z - 0.8).abs() < 1e-5);
+    assert_eq!(solid, hit("solid")?);
+
+    assert!(app.get_narrow_hit().valid && hit("narrow-hit")?.valid);
+    click(&mut aot, &mut live, 156.0);
+    let narrowed = render(&mut aot, &mut live)?;
+    assert_eq!(pixel(&narrowed, 165, 90), sky);
+    assert!(!app.get_narrow_hit().valid && !hit("narrow-hit")?.valid);
+    let first = app
+        .get_cuts()
+        .into_iter()
+        .next()
+        .ok_or("missing side plane")?;
+    assert!((first.point.x - 0.35).abs() < 1e-6);
+    assert!((app.get_side_cap().position.x - 0.35).abs() < 2e-5);
+    assert_eq!(hit("side-cap")?, app.get_side_cap());
+
+    click(&mut aot, &mut live, 256.0);
+    let alternate = render(&mut aot, &mut live)?;
+    assert_eq!(pixel(&alternate, 152, 90), sky);
+    assert!(
+        orange(pixel(&alternate, 165, 90)),
+        "alternate camera must share the narrower volume"
+    );
+    click(&mut aot, &mut live, 58.0);
+    let open = render(&mut aot, &mut live)?;
+    assert!(!orange(pixel(&open, 165, 90)) && !green(pixel(&open, 211, 5)));
+    assert_eq!(hit("solid")?, solid);
+    assert!(dynamic.take_error().is_none());
+    Ok(())
+}
+
+#[test]
+fn section_caps_close_opaque_contours_and_preserve_source_hits() -> TestResult {
+    use section_caps_ui::SectionCapsDemo;
+    const SOURCE: &str = "examples/puzzle3d/section_caps.xr";
+    let preview = xrack_compiler::prepare_preview(
+        &std::fs::read_to_string(SOURCE)?,
+        SOURCE,
+        Default::default(),
+    )?;
+    let (program, _) =
+        xrack_interpreter::Program::from_module_with_file_resources(&preview.module, SOURCE, None)?;
+    let dynamic = program.create("SectionCapsDemo")?;
+    let mut app = SectionCapsDemo::new();
+    let mut aot = PreviewScene::new(Box::new(
+        app.as_weak().upgrade().ok_or("missing section cap demo")?,
+    ));
+    let mut live = PreviewScene::new(Box::new(dynamic.clone()));
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut gpu = Renderer::with_device(device.clone())?;
+    let mut live_gpu = Renderer::with_device(device)?;
+    let mut render = |aot: &mut PreviewScene, live: &mut PreviewScene| -> TestResult<_> {
+        let image = xrack_assets::decode_png(aot.render(&mut gpu)?)?;
+        let interpreted = xrack_assets::decode_png(live.render(&mut live_gpu)?)?;
+        assert_eq!(image.size, [320, 222]);
+        assert_eq!(image.size, interpreted.size);
+        assert!(
+            image.rgba == interpreted.rgba,
+            "AOT and interpreter caps differ"
+        );
+        Ok(image)
+    };
+    let pixel = |image: &xrack_assets::Raster, x: usize, y: usize| {
+        let offset = (y * image.size[0] as usize + x) * 4;
+        [
+            image.rgba[offset],
+            image.rgba[offset + 1],
+            image.rgba[offset + 2],
+        ]
+    };
+    let hit = |name| -> TestResult<xrack_runtime::Hit3D> {
+        match dynamic.get(name)? {
+            Value::Hit3D(hit) => Ok(hit),
+            _ => Err("expected hit3d".into()),
+        }
+    };
+    let cap_color = |pixel: [u8; 3]| pixel[0] > 235 && pixel[2] < 110;
+    let capped = render(&mut aot, &mut live)?;
+    assert!(
+        cap_color(pixel(&capped, 82, 87)),
+        "ring did not receive a cap"
+    );
+    assert!(
+        cap_color(pixel(&capped, 211, 76)),
+        "instanced box did not receive a cap"
+    );
+    assert_eq!(
+        pixel(&capped, 110, 87),
+        [20, 35, 55],
+        "ring hole was filled"
+    );
+    assert!(!app.get_hole_hit().valid && !hit("hole-hit")?.valid);
+    let ring = app.get_ring_hit();
+    let ring_ray = app.get_ring_ray();
+    let nearest = app.get_ring_near();
+    let box_hit = app.get_box_hit();
+    assert_eq!(ring.object_id, "ring");
+    assert_eq!(box_hit.object_id, "blocks");
+    assert_eq!(box_hit.instance_index, 0);
+    assert_eq!(app.get_box_instance(), box_hit);
+    let root = dynamic.try_render()?;
+    let view = root
+        .children
+        .iter()
+        .find(|node| node.kind == xrack_runtime::ItemKind::SceneView3D)
+        .ok_or("missing section viewport")?;
+    let inspection = xrack_runtime::scene3d::inspect_scene_instances(
+        view,
+        [320.0, 174.0],
+        u32::try_from(box_hit.row_index)?,
+        Some([box_hit.mesh_node_index, box_hit.instance_index]),
+    )
+    .ok_or("missing source instance for cap")?;
+    assert_eq!(inspection.count, 1);
+    assert_eq!(inspection.instance.instance_index, 0);
+    for (name, sample) in [
+        ("ring-hit", &ring),
+        ("ring-ray", &ring_ray),
+        ("ring-near", &nearest),
+        ("box-hit", &box_hit),
+        ("box-instance", &box_hit),
+    ] {
+        assert_eq!(&hit(name)?, sample, "{name}");
+        assert!(
+            (sample.position.z - 0.35).abs() < 2e-5,
+            "{name}: {sample:?}"
+        );
+        assert!(sample.normal.z > 0.99, "{name}: {sample:?}");
+        assert!(
+            (sample.local_position.z
+                - if sample.object_id == "ring" {
+                    0.35
+                } else {
+                    0.25
+                })
+            .abs()
+                < 2e-5
+        );
+    }
+    let original = app.get_physical_ring();
+    assert!((original.position.z - 0.9).abs() < 1e-5);
+    assert_eq!(hit("physical-ring")?, original);
+    let depth = pixel(&capped, 68, 5);
+    assert!(
+        depth[1] > depth[0] && depth[1] > depth[2],
+        "named depth misses cap: {depth:?}"
+    );
+    let open_sheet = pixel(&capped, 248, 145);
+    assert!(open_sheet[1] > 170 && open_sheet[0] < 150, "{open_sheet:?}");
+
+    app.set_alternate(true);
+    dynamic.set("alternate", Value::Bool(true))?;
+    let alternate = render(&mut aot, &mut live)?;
+    assert!(
+        cap_color(pixel(&alternate, 68, 87)),
+        "alternate view dropped cap"
+    );
+    assert_eq!(
+        pixel(&alternate, 96, 87),
+        [20, 35, 55],
+        "alternate filled the hole"
+    );
+
+    app.set_height_of_cut(0.08);
+    dynamic.set("height-of-cut", Value::Float(0.08))?;
+    let moved = render(&mut aot, &mut live)?;
+    assert!(cap_color(pixel(&moved, 68, 87)));
+    let depth = pixel(&moved, 68, 5);
+    assert!(
+        depth[2] > depth[1],
+        "named depth did not move with cap: {depth:?}"
+    );
+    assert!((app.get_ring_ray().position.z - 0.08).abs() < 2e-5);
+    assert_eq!(hit("ring-ray")?, app.get_ring_ray());
+
+    app.set_height_of_cut(0.35);
+    dynamic.set("height-of-cut", Value::Float(0.35))?;
+    app.set_caps(false);
+    app.set_alternate(false);
+    dynamic.set("caps", Value::Bool(false))?;
+    dynamic.set("alternate", Value::Bool(false))?;
+    let open = render(&mut aot, &mut live)?;
+    assert!(!cap_color(pixel(&open, 82, 87)));
+    assert_eq!(
+        pixel(&open, 248, 145),
+        open_sheet,
+        "open sheet changed when sealing"
+    );
+    assert!(app.get_ring_hit().position.z.abs() < 1e-5);
+    assert_eq!(hit("ring-hit")?, app.get_ring_hit());
+    assert_eq!(hit("physical-ring")?, original);
+    assert!(dynamic.take_error().is_none());
+    Ok(())
+}
+
+#[test]
 fn world_section_agrees_across_main_geometry_capture_depth_and_input() -> TestResult {
     use scene_section_ui::SceneSectionDemo;
     const SOURCE: &str = "examples/puzzle3d/scene_section.xr";

@@ -1654,6 +1654,36 @@ importer := MeshLoader3D {
 
 运行 `bazel run //examples/puzzle3d:play_scene_section`，或用 VS Code 打开示例。切换相机和剖切开关，观察透明罩、可点击面板，以及用紫色和绿色标记无效和有效深度的顶栏。下方两个指示灯显示探针是否吸附在保留侧，以及最近点是否落在较短的搜索半径内。 [剖切示例](../examples/puzzle3d/scene_section.xr)
 
+#### 多平面剖切
+
+`SceneView3D.section-planes` 接受记录列表，每行包含 `point: point3d` 和 `normal: vector3d`。视口保留所有启用平面共同围成的部分。启用的 `section-point` / `section-normal` 平面先计入，随后读取列表前六行，最多使用六个有效平面。零法向量的行会忽略，重复平面合并。可直接修改列表中的一行，交互更新剖切范围。
+
+```xr
+struct ClipPlane { point: point3d, normal: vector3d }
+
+SceneView3D {
+    section-planes: [
+        ClipPlane { point: Point3D.new(0, 0, 0), normal: Vector3D.new(1, 0, 0) },
+        ClipPlane { point: Point3D.new(0, 1, 0), normal: Vector3D.new(0, -1, 0) },
+    ];
+    section-cap-color: #ffa550;
+}
+```
+
+封口会被其余平面裁剪，多个切面在交线上对齐。视口的深度、框选、射线和最近点查询都使用同一个交集。运行 `bazel run //examples/puzzle3d:play_section_volume`，或打开 VS Code 预览，试着移动侧面的剖切行，再切换副相机。 [多平面剖切示例](../examples/puzzle3d/section_volume.xr)
+
+#### 给剖切面封口
+
+给 `SceneView3D.section-cap-color: color` 一个可见颜色，视口会用不透明填色封闭实体切口。颜色默认为透明，透明值显示开口。封口从当前姿态的不透明三角网格提取闭合交线，保留轮廓里的孔和分离的岛。开口、分叉的交线，以及透明网格和程序顶点位移材质沿用原有剖切显示。交线或源网格超过交互预算时，相关对象显示开口。
+
+截面参与主视口和具名捕获的颜色及深度。点击、射线、最近点和按实例拾取会返回原模型及实例的身份，命中带有朝向切除侧的法线。截面为视口几何，场景级物理查询沿用源模型。运行 `bazel run //examples/puzzle3d:play_section_caps`，或在 VS Code 里打开示例，切换封口与副相机，观察带通孔的实体、实例化方块和开口表面。 [剖切封口示例](../examples/puzzle3d/section_caps.xr)
+
+#### 独立的截面颜色与拾取
+
+给 `section-planes` 的记录加入 `cap-color: color`，可为该平面覆盖视口的 `section-cap-color`。省略字段时继承视口颜色，透明值让该切面显示开口。各平面的裁剪依然共同生效。即使视口的统一封口是透明色，带有可见颜色的记录仍会生成自己的截面。重复平面采用先启用的记录。
+
+命中截面时，`hit3d.section-plane-index` 返回从 0 开始的有效平面编号。编号按启用顺序排列，单平面先于列表，零法向量和重复平面跳过。普通表面或无命中返回 `-1`。结果仍指向源模型及实例。VS Code 的场景检查器会显示命中的切面编号，Python 可以通过 `Hit3D.section_plane_index` 读取。 [独立颜色示例](../examples/puzzle3d/section_styles.xr)
+
 #### 查询 glTF 节点
 
 `Scene3D.mesh-node(asset, selector)` 可以读取 glTF 节点。第一个参数可以是 `MeshLoader3D.asset`，也可以是 `@mesh-url` 返回的内嵌资产键。选择器支持唯一名称、完整路径、整数原始节点索引和 `"#2"` 这样的数字选择器。例如门叶名称是 `Door/Leaf` 时，路径可写成 `"/Workshop/Door~1Leaf/Pivot"`。路径段里的 `/` 和 `~` 分别写作 `~1` 和 `~0`，匿名节点使用 `#索引`。重名或找不到时，结果的 `valid` 为 false。

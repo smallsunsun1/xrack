@@ -1,7 +1,7 @@
 use super::{canvas_point_near_chord, map_canvas_point, split_canvas_curve};
 use resvg::tiny_skia::{Path, PathBuilder};
 use svgtypes::SimplePathSegment;
-use xrack_runtime::{Transform2D, canvas_clip_line};
+use xrack_runtime::{Transform2D, canvas_clip_line, canvas_curve_length_mod};
 
 type Point = [f64; 2];
 
@@ -134,7 +134,7 @@ impl StrokeClipper {
                 self.flush();
                 self.at_origin = false;
                 if self.period > 0.0 {
-                    self.advance(curve_length(metric, self.period)?);
+                    self.advance(canvas_curve_length_mod(metric, self.period)?);
                 }
                 continue;
             }
@@ -317,66 +317,6 @@ fn distance(a: Point, b: Point) -> f64 {
 
 fn control_length(points: &[Point]) -> f64 {
     points.windows(2).map(|p| distance(p[0], p[1])).sum()
-}
-
-// Integrate the speed of an offscreen curve without emitting every dash or
-// flattening millions of pixels. Compare two subdivisions at each step.
-fn curve_length<const N: usize>(points: [Point; N], period: f64) -> Result<f64, String> {
-    let estimate = gauss_length(&points);
-    let mut stack = vec![(points, estimate, period * 0.000001)];
-    let mut total = 0.0;
-    while let Some((points, whole, tolerance)) = stack.pop() {
-        let (left, right) = split_canvas_curve(points);
-        let a = gauss_length(&left);
-        let b = gauss_length(&right);
-        let sum = a + b;
-        if !sum.is_finite() {
-            return Err("Canvas stroke arc length is outside the floating-point range".to_owned());
-        }
-        if (sum - whole).abs() <= tolerance.max(sum * 16.0 * f64::EPSILON)
-            || left == points
-            || right == points
-        {
-            // Only the phase is needed for offscreen geometry.
-            total = (total + sum.rem_euclid(period)).rem_euclid(period);
-        } else {
-            stack.push((right, b, tolerance * 0.5));
-            stack.push((left, a, tolerance * 0.5));
-        }
-    }
-    Ok(total)
-}
-
-fn gauss_length<const N: usize>(points: &[Point; N]) -> f64 {
-    const SAMPLES: [(f64, f64); 5] = [
-        (0.046910077030668, 0.118463442528095),
-        (0.230765344947158, 0.239314335249683),
-        (0.5, 0.284444444444444),
-        (0.769234655052842, 0.239314335249683),
-        (0.953089922969332, 0.118463442528095),
-    ];
-    let mut derivative = [[0.0; 2]; N];
-    for i in 0..N - 1 {
-        derivative[i] = [
-            points[i + 1][0] - points[i][0],
-            points[i + 1][1] - points[i][1],
-        ];
-    }
-    SAMPLES
-        .into_iter()
-        .map(|(t, weight)| {
-            let mut d = derivative;
-            for level in 1..N - 1 {
-                for i in 0..N - 1 - level {
-                    d[i] = [
-                        d[i + 1][0].mul_add(t, d[i][0] * (1.0 - t)),
-                        d[i + 1][1].mul_add(t, d[i][1] * (1.0 - t)),
-                    ];
-                }
-            }
-            d[0][0].hypot(d[0][1]) * (weight * (N - 1) as f64)
-        })
-        .sum()
 }
 
 #[cfg(test)]

@@ -3436,6 +3436,10 @@ pub const PARTICLE_SPRITE_PLAYBACK: &[(&str, &str)] = &[
     ),
 ];
 
+pub const SCENE_SECTION_PLANE_FIELDS: &[(&str, Type)] =
+    &[("point", Type::Point3D), ("normal", Type::Vector3D)];
+pub const SCENE_SECTION_PLANE_OPTIONAL_FIELDS: &[(&str, Type)] = &[("cap-color", Type::Color)];
+
 pub const SCENE_FOG_VOLUME_FIELDS: &[(&str, Type)] = &[
     ("position", Type::Point3D),
     ("size", Type::Vector3D),

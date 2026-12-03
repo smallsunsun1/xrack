@@ -68,6 +68,7 @@ macro_rules! builtin_value_fields {
                 "row-index" => row_index: Int,
                 "mesh-node-index" => mesh_node_index: Int,
                 "instance-index" => instance_index: Int,
+                "section-plane-index" => section_plane_index: Int,
                 "distance" => distance: Float,
                 "position" => position: Point3D,
                 "normal" => normal: Vector3D,

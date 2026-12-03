@@ -87,7 +87,11 @@ impl<'a> RasterView<'a> {
     }
 
     pub fn point(self, world: [f32; 3], size: f32) -> Option<RasterShape> {
-        if self.camera.section_distance(world) < 0.0 {
+        if !self
+            .camera
+            .sections()
+            .contains(Vector3::from(world.map(f64::from)))
+        {
             return None;
         }
         let clip = self.clip(world);
@@ -104,17 +108,14 @@ impl<'a> RasterView<'a> {
     }
 
     pub fn line(self, [a, b]: [[f32; 3]; 2], width: f32) -> Option<RasterShape> {
-        let [section_a, section_b] = [a, b].map(|point| self.camera.section_distance(point));
+        let points = [a, b].map(|point| Vector3::from(point.map(f64::from)));
         let a = self.clip(a);
         let b = self.clip(b);
         if !a.into_iter().chain(b).all(f64::is_finite) {
             return None;
         }
         let plane = |[x, y, z, w]: [f64; 4]| [w + x, w - x, w + y, w - y, z, w - z];
-        let [fa, fb] = [(a, section_a), (b, section_b)].map(|(clip, section)| {
-            let [a, b, c, d, e, f] = plane(clip);
-            [a, b, c, d, e, f, section]
-        });
+        let [fa, fb] = [a, b].map(plane);
         // The shader rejects a shared outside clip plane before widening.
         if fa.into_iter().zip(fb).any(|(a, b)| a < 0.0 && b < 0.0) {
             return None;
@@ -122,11 +123,23 @@ impl<'a> RasterView<'a> {
         // Lateral clipping clips the expanded quad, so retain the projected
         // centerline there. Trim only the near/far planes before dividing by W.
         let [mut start, mut end] = [0.0_f64, 1.0];
-        for i in 4..fa.len() {
-            if fa[i] < 0.0 {
-                start = start.max(fa[i] / (fa[i] - fb[i]));
-            } else if fb[i] < 0.0 {
-                end = end.min(fa[i] / (fa[i] - fb[i]));
+        let sections = self.camera.sections().active().iter().map(|&row| {
+            let [a, b] = points.map(|point| super::section::signed(row, point));
+            (a, b)
+        });
+        for (a, b) in fa[4..]
+            .iter()
+            .copied()
+            .zip(fb[4..].iter().copied())
+            .chain(sections)
+        {
+            if a < 0.0 && b < 0.0 {
+                return None;
+            }
+            if a < 0.0 {
+                start = start.max(a / (a - b));
+            } else if b < 0.0 {
+                end = end.min(a / (a - b));
             }
         }
         if start >= end {

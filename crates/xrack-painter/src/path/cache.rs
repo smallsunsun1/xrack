@@ -1373,6 +1373,17 @@ impl PathCache {
         }
     }
 
+    pub(crate) fn pixel_aligned_rectangles(&self) -> bool {
+        self.contours.len() > 1
+            && self.contours.iter().all(|contour| {
+                contour.point_count() == 4
+                    && contour.point_pairs(&self.points).all(|(a, b)| {
+                        let [x, y] = [a.pos.x, a.pos.y];
+                        x.fract() == 0.0 && y.fract() == 0.0 && ((x == b.pos.x) != (y == b.pos.y))
+                    })
+            })
+    }
+
     /// If this path is merely a rectangle, return it
     pub(crate) fn path_fill_is_rect(&self) -> Option<crate::Rect> {
         if self.contours.len() != 1 {

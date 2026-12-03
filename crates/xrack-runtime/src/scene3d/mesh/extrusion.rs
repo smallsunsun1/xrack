@@ -11,9 +11,9 @@ use super::primitives::{PrimitiveParts, vertex};
 
 const MAX_VERTICES: usize = 180_000;
 
-pub(super) type FilledOutline = VertexBuffers<Point, u16>;
+pub(in crate::scene3d) type FilledOutline = VertexBuffers<Point, u16>;
 
-pub(super) fn fill_outline(
+pub(in crate::scene3d) fn fill_outline(
     events: impl IntoIterator<Item = PathEvent>,
     rule: FillRule,
 ) -> Option<FilledOutline> {

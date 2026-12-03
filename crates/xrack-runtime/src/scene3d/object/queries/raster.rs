@@ -198,6 +198,7 @@ impl SceneObject {
             object_id: &self.id,
             row_index: self.source_row.map(|row| row.get() - 1),
             imported_placement: self.imported_placement,
+            section_plane_index: None,
             distance: hit.distance,
             position: (self.transform.origin + self.transform.linear * local).into(),
             normal: (self.transform.inverse.transpose() * normal)

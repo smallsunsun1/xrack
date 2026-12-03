@@ -94,6 +94,7 @@ impl SceneObject {
             bake_role: BakeRole::Auto,
             lightmap_resolution: LightmapResolution::Inherit,
             source_row: None,
+            section_source: None,
             lighting_index: 0,
             imported_placement: None,
             instance_order: None,

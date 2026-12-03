@@ -1445,6 +1445,13 @@ pub struct SceneGeometry {
     visibility_selections: Mutex<VecDeque<(VisibilityFilter, Arc<SceneVisibility>)>>,
     reflection_casters: OnceLock<Option<Arc<SceneVisibility>>>,
     capture_geometry: Mutex<VecDeque<CaptureGeometry>>,
+    section_caps: Mutex<
+        VecDeque<(
+            super::object::section_cap::SectionCap,
+            Option<Arc<SceneGeometry>>,
+        )>,
+    >,
+    pub(super) has_section_caps: bool,
     lod_nodes: Option<Arc<LodSceneNodes>>,
     pub lod_objects: usize,
     pub lod_fade: bool,
@@ -1553,10 +1560,12 @@ impl SceneGeometry {
         let mut model_blends = Vec::new();
         let mut material_probe_rows = Vec::new();
         let mut lod_fade = false;
+        let mut has_section_caps = false;
         for (index, object) in objects.iter().enumerate() {
             shared_layers &= object.layers;
             raster_size = raster_size.max(object.mesh.raster_size());
             lod_fade |= object.lod_coverage != 0;
+            has_section_caps |= object.section_source.is_some();
             if object.has_instancing_lod_range() {
                 distance_lods.push(index);
             }
@@ -1583,10 +1592,51 @@ impl SceneGeometry {
             visibility_selections: Mutex::default(),
             reflection_casters: OnceLock::new(),
             capture_geometry: Mutex::default(),
+            section_caps: Mutex::default(),
+            has_section_caps,
             lod_nodes,
             lod_objects,
             lod_fade,
         })
+    }
+
+    #[doc(hidden)]
+    pub fn with_section_caps(
+        self: Arc<Self>,
+        camera: &SceneCamera,
+        renderables: CaptureRenderables,
+    ) -> Arc<Self> {
+        use super::object::section_cap::SectionCap;
+
+        if !renderables.includes(false) || self.has_section_caps {
+            return self;
+        }
+        let Some(section) = SectionCap::for_camera(camera) else {
+            return self;
+        };
+        let mut cache = self
+            .section_caps
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((_, geometry)) = cache.iter().find(|(key, _)| *key == section) {
+            return geometry.clone().unwrap_or_else(|| self.clone());
+        }
+        let mut budget = 192_000;
+        let caps: Vec<_> = self
+            .objects
+            .iter()
+            .enumerate()
+            .filter_map(|(index, object)| object.section_cap(section, index, &mut budget))
+            .collect();
+        let geometry = (!caps.is_empty()).then(|| {
+            let mut objects = Vec::with_capacity(self.objects.len() + caps.len());
+            objects.extend(self.objects.iter().cloned());
+            objects.extend(caps);
+            Self::with_lod_nodes(objects.into(), self.lod_objects, self.lod_nodes.clone())
+        });
+        cache.truncate(1);
+        cache.push_front((section, geometry.clone()));
+        geometry.unwrap_or_else(|| self.clone())
     }
 
     #[doc(hidden)]
@@ -1681,6 +1731,7 @@ impl SceneGeometry {
                 self.objects
                     .iter()
                     .enumerate()
+                    .filter(|(_, object)| object.section_source.is_none())
                     .filter_map(|(index, object)| Some((object.instance_address()?, index)))
                     .collect()
             })
@@ -1743,7 +1794,7 @@ impl SceneGeometry {
         }
     }
 
-    pub(crate) fn visit_selection(&self, frustum: &Frustum, mut visit: impl FnMut(usize, u8)) {
+    pub(crate) fn visit_selection(&self, frustum: &Frustum, mut visit: impl FnMut(usize, u16)) {
         if let Some(index) = self
             .visibility
             .get_or_init(|| VisibilityIndex::new(&self.objects))
@@ -3087,7 +3138,7 @@ impl SceneModel {
         camera: &SceneCamera,
         models: Option<&'a CaptureModels>,
     ) -> impl Fn(&str, &str) -> bool + use<'a> {
-        let geometry = self.has_subtree_lods().then(|| self.geometry(camera));
+        let geometry = self.has_subtree_lods().then(|| self.base_geometry(camera));
         let models = models.filter(|models| !models.is_default()).map(|models| {
             let (include, exclude, recursive) = models.roots();
             (
@@ -3499,6 +3550,11 @@ impl SceneModel {
 
     #[doc(hidden)]
     pub fn geometry(&self, camera: &SceneCamera) -> Arc<SceneGeometry> {
+        self.base_geometry(camera)
+            .with_section_caps(camera, CaptureRenderables::All)
+    }
+
+    pub(super) fn base_geometry(&self, camera: &SceneCamera) -> Arc<SceneGeometry> {
         // Spatial queries use a single level even when the render group has a fade.
         self.render_geometry_with_references(camera, SceneLodFade::default(), None, false)
     }
@@ -4227,7 +4283,7 @@ impl SceneModel {
 
     #[doc(hidden)]
     pub fn inspection_nodes_for_camera(&self, camera: &SceneCamera) -> Vec<SceneInspectionNode> {
-        self.inspection_with_visibility(Some((&self.geometry(camera), 0)))
+        self.inspection_with_visibility(Some((&self.base_geometry(camera), 0)))
     }
 
     fn inspection_with_visibility(

@@ -3043,6 +3043,65 @@ rust_binary(
     ],
 )
 
+exports_files(
+    ["section_caps.xr", "effects/section_caps_depth.wgsl"],
+    visibility = ["//tests:__pkg__"],
+)
+
+xr_ui_library(
+    name = "section_caps_ui",
+    src = "section_caps.xr",
+    assets = ["effects/section_caps_depth.wgsl"],
+    visibility = ["//tests:__pkg__"],
+)
+
+rust_binary(
+    name = "play_section_caps",
+    srcs = ["play_section_caps.rs"],
+    edition = "2024",
+    deps = [
+        ":section_caps_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+exports_files(["section_volume.xr"], visibility = ["//tests:__pkg__"])
+
+xr_ui_library(
+    name = "section_volume_ui",
+    src = "section_volume.xr",
+    assets = ["effects/section_caps_depth.wgsl"],
+    visibility = ["//tests:__pkg__"],
+)
+
+rust_binary(
+    name = "play_section_volume",
+    srcs = ["play_section_volume.rs"],
+    edition = "2024",
+    deps = [
+        ":section_volume_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+exports_files(["section_styles.xr"], visibility = ["//tests:__pkg__"])
+
+xr_ui_library(
+    name = "section_styles_ui",
+    src = "section_styles.xr",
+    visibility = ["//tests:__pkg__"],
+)
+
+rust_binary(
+    name = "play_section_styles",
+    srcs = ["play_section_styles.rs"],
+    edition = "2024",
+    deps = [
+        ":section_styles_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
 exports_files(["path_geometry.xr"], visibility = ["//tests:__pkg__"])
 
 xr_ui_library(

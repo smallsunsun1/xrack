@@ -888,9 +888,9 @@ impl Shadows {
                 array_layer_count: Some(1),
                 ..Default::default()
             });
-            let mut bytes = Vec::with_capacity(80);
+            let mut bytes = Vec::with_capacity(64 + super::SECTION_UNIFORM_BYTES);
             append_floats(&mut bytes, shadow.rows.into_iter().flatten());
-            append_floats(&mut bytes, [0.0; 4]);
+            bytes.resize(64 + super::SECTION_UNIFORM_BYTES, 0);
             let camera = buffer(
                 ctx.device,
                 "XRack 3D light camera",

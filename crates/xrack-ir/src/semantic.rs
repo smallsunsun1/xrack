@@ -1834,6 +1834,7 @@ pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
         "auto-camera" if kind == ItemKind::SceneView3D => Type::Bool,
         "section-normal" if kind == ItemKind::SceneView3D => Type::Vector3D,
         "section-point" if kind == ItemKind::SceneView3D => Type::Point3D,
+        "section-cap-color" if kind == ItemKind::SceneView3D => Type::Color,
         "physics-world" if kind == ItemKind::SceneView3D => Type::PhysicsWorld3D,
         "physics-debug" if kind == ItemKind::SceneView3D => Type::Bool,
         "physics-debug-body" if kind == ItemKind::SceneView3D => Type::Int,
@@ -1852,6 +1853,9 @@ pub fn item_builtin_property(kind: ItemKind, name: &str) -> Option<Type> {
         }
         "particle-affectors" if kind == ItemKind::SceneView3D => {
             Type::RecordList("ParticleAffector3D".into())
+        }
+        "section-planes" if kind == ItemKind::SceneView3D => {
+            Type::RecordList("SectionPlane3D".into())
         }
         "fog-volumes" if kind == ItemKind::SceneView3D => Type::RecordList("FogVolume3D".into()),
         "reflection-probes" if kind == ItemKind::SceneView3D => {
@@ -10825,6 +10829,7 @@ fn element<'a>(
                             | "skybox-sky"
                             | "reflection-probes"
                             | "fog-volumes"
+                            | "section-planes"
                             | "scene-effects"
                             | "scene-captures"
                             | "particle-emitters"
@@ -11130,6 +11135,14 @@ fn element<'a>(
                             "3D particle affectors",
                             builtins::SCENE_PARTICLE_AFFECTOR_FIELDS,
                             builtins::SCENE_PARTICLE_AFFECTOR_OPTIONAL_FIELDS,
+                        )?;
+                    } else if b.name == "section-planes" {
+                        validate_scene_records(
+                            &value,
+                            scope,
+                            "3D section planes",
+                            builtins::SCENE_SECTION_PLANE_FIELDS,
+                            builtins::SCENE_SECTION_PLANE_OPTIONAL_FIELDS,
                         )?;
                     } else if b.name == "fog-volumes" {
                         validate_scene_records(

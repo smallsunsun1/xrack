@@ -1,0 +1,76 @@
+struct ClipPlane { point: point3d, normal: vector3d }
+struct SectionFeed { name: string, camera: string, scale: float, background: color }
+struct SectionInput { capture: string, attachment: string, filter: string }
+struct SectionEffect { shader: string, buffers: [SectionInput] }
+struct SurfacePaint { unlit: bool, cull-mode: string, base-color: color }
+
+export component SectionVolumeDemo inherits Window {
+    title: "XRack · Section volume";
+    width: 320px; height: 222px; background: #142337; resizable: false;
+
+    in-out property <bool> caps: true;
+    in-out property <bool> alternate: false;
+    in-out property <bool> shifted: false;
+    in-out property <[ClipPlane]> cuts: [
+        ClipPlane { point: Point3D.new(-0.2, 0, 0), normal: Vector3D.new(1, 0, 0) },
+        ClipPlane { point: Point3D.new(0, 0.6, 0), normal: Vector3D.new(0, -1, 0) },
+    ];
+    callback move-side(float);
+    move-side(x) => {
+        Model.set(root.cuts, 0, ClipPlane { point: Point3D.new(x, 0, 0), normal: Vector3D.new(1, 0, 0) });
+    }
+
+    out property <hit3d> center-hit <- view.hit(Point2D.new(200px, 90px));
+    out property <hit3d> narrow-hit <- view.hit(Point2D.new(165px, 90px));
+    out property <hit3d> left-miss <- view.hit(Point2D.new(120px, 90px));
+    out property <hit3d> top-miss <- view.hit(Point2D.new(190px, 48px));
+    out property <int> left-rows <- Model.count(view.pick-in-rect(Point2D.new(116px, 72px), Point2D.new(141px, 108px)));
+    out property <int> top-rows <- Model.count(view.pick-in-rect(Point2D.new(180px, 40px), Point2D.new(211px, 53px)));
+    out property <hit3d> front-cap <- view.ray-hit(Point3D.new(0.5, 0, 4), Vector3D.new(0, 0, -1), 8);
+    out property <hit3d> side-cap <- view.ray-hit(Point3D.new(-4, 0, 0), Vector3D.new(1, 0, 0), 8);
+    out property <hit3d> top-cap <- view.ray-hit(Point3D.new(0.5, 4, 0), Vector3D.new(0, -1, 0), 8);
+    out property <hit3d> above-miss <- view.ray-hit(Point3D.new(-4, 0.9, 0), Vector3D.new(1, 0, 0), 8);
+    out property <hit3d> corner <- view.closest-point(Point3D.new(-0.55, 0.9, 0.82), 2);
+    out property <hit3d> solid <- Scene3D.ray-hit(
+        view.prepared-model(), Point3D.new(0.5, 0, 4), Vector3D.new(0, 0, -1), 8);
+
+    view := SceneView3D {
+        width: 320px; height: 174px; camera: "main-eye";
+        scene-background: #142337; scene-tone-map: none; depth-prepass: true;
+        section-point: Point3D.new(0, 0, 0.4);
+        section-normal: Vector3D.new(0, 0, -1);
+        section-planes <- root.cuts;
+        section-cap-color <- root.caps ? #ffa550 : #00000000;
+        scene-color-capture <- root.alternate ? "section" : "";
+        input-capture <- root.alternate ? "section" : "";
+        scene-captures: [SectionFeed { name: "section", camera: "side-eye", scale: 0.5, background: #142337 }];
+        scene-effects: [SectionEffect {
+            shader: @shader-url("effects/section_caps_depth.wgsl"),
+            buffers: [SectionInput { capture: "section", attachment: "depth", filter: "nearest" }],
+        }];
+        main-eye := Camera3D { position: Point3D.new(0, 0, 6); orthographic-height: 4; }
+        side-eye := Camera3D { position: Point3D.new(0.32, 0, 6); orthographic-height: 4; }
+        body := Model3D {
+            mesh: "primitive:box"; scale: Vector3D.new(3, 2.4, 1.6);
+            material: SurfacePaint { unlit: true, cull-mode: "none", base-color: #4786c3 };
+        }
+    }
+    cap-toggle := Button {
+        x: 10px; y: 183px; width: 95px; height: 29px;
+        text <- root.caps ? "Open" : "Seal";
+        clicked => { root.caps = !root.caps; }
+    }
+    move-toggle := Button {
+        x: 112px; y: 183px; width: 96px; height: 29px;
+        text <- root.shifted ? "Widen" : "Narrow";
+        clicked => {
+            root.shifted = !root.shifted;
+            root.move-side(root.shifted ? 0.35 : -0.2);
+        }
+    }
+    camera-toggle := Button {
+        x: 214px; y: 183px; width: 96px; height: 29px;
+        text <- root.alternate ? "Main" : "Alternate";
+        clicked => { root.alternate = !root.alternate; }
+    }
+}

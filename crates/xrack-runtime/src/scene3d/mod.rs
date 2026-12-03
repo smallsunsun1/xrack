@@ -33,11 +33,12 @@ mod sky_textures;
 mod sky_uniforms;
 mod spatial;
 #[doc(hidden)]
-pub use spatial::{SpatialPanelPlane, prepare_spatial_model_list};
+pub use spatial::{SpatialPanelPlane, SpatialPhysicsFrame, prepare_spatial_model_list};
 pub(crate) use spatial::{SpatialPanelSource, SpatialPhysicsPlan, unregister_spatial_panel};
+pub(crate) mod section;
+mod surface;
 #[doc(hidden)]
-pub use spatial::SpatialPhysicsFrame;
-pub(crate) mod surface;
+pub use section::{MAX_SECTION_PLANES, SectionPlanes};
 pub(crate) mod visibility;
 
 pub use crate::scene3d::camera::{
@@ -309,6 +310,7 @@ impl std::ops::Deref for Hit3D {
             row_index: -1,
             mesh_node_index: -1,
             instance_index: -1,
+            section_plane_index: -1,
             distance: 0.0,
             position: Point3D::new(0.0, 0.0, 0.0),
             normal: Vector3D::new(0.0, 0.0, 0.0),
@@ -331,6 +333,7 @@ pub struct Hit3DData {
     pub row_index: i64,
     pub mesh_node_index: i64,
     pub instance_index: i64,
+    pub section_plane_index: i64,
     pub distance: f64,
     pub position: Point3D,
     pub normal: Vector3D,
@@ -399,6 +402,7 @@ impl Hit3D {
                 .imported_placement
                 .and_then(|(_, instance)| instance)
                 .map_or(-1, i64::from),
+            section_plane_index: hit.section_plane_index.map_or(-1, i64::from),
             distance: f64::from(hit.distance),
             position: Point3D::new(x, y, z),
             normal: Vector3D::new(nx, ny, nz),
@@ -545,16 +549,20 @@ fn nearest_point(
     if layers == 0 {
         return Hit3D::default();
     }
-    nearest_point_in(model.query_geometry(), origin, radius, None, |object| {
-        object.layers & layers != 0 && object_id.is_none_or(|id| id == object.id)
-    })
+    nearest_point_in(
+        model.query_geometry(),
+        origin,
+        radius,
+        &SectionPlanes::default(),
+        |object| object.layers & layers != 0 && object_id.is_none_or(|id| id == object.id),
+    )
 }
 
 fn nearest_point_in(
     geometry: &SceneGeometry,
     origin: Point3D,
     radius: f64,
-    section: Option<&visibility::Plane>,
+    sections: &SectionPlanes,
     includes: impl Fn(&SceneObject) -> bool,
 ) -> Hit3D {
     if radius < 0.0 || !(radius as f32).is_finite() || origin.narrow().is_none() {
@@ -566,8 +574,8 @@ fn nearest_point_in(
         let object = &geometry[index];
         if object.is_pickable()
             && includes(object)
-            && section.is_none_or(|plane| !plane.excludes(object.world_bounds()))
-            && let Some(found) = object.closest_surface(point, limit, section)
+            && (sections.is_empty() || !sections.excludes(object.world_bounds()))
+            && let Some(found) = object.closest_surface(point, limit, sections)
             && (found.distance_squared < limit || best.is_none_or(|(previous, _)| index < previous))
         {
             best = Some((index, found));
@@ -655,6 +663,7 @@ pub struct RayHit<'a> {
     pub object_id: &'a str,
     pub row_index: Option<u32>,
     pub imported_placement: Option<(u32, Option<u32>)>,
+    pub section_plane_index: Option<u8>,
     pub distance: f32,
     pub position: [f32; 3],
     pub normal: [f32; 3],
@@ -1098,7 +1107,9 @@ impl<'a> SceneRay<'a> {
     }
 
     fn nearest(self, geometry: &SceneGeometry, rows: &RayRows) -> Option<(usize, SurfaceHit)> {
-        if let RayRows::Instance(address) = rows {
+        if let RayRows::Instance(address) = rows
+            && !geometry.has_section_caps
+        {
             if self.layers == 0 {
                 return None;
             }
@@ -1276,6 +1287,7 @@ impl<'a> SceneRay<'a> {
             row_index: source.row,
             mesh_node_index: -1,
             instance_index: -1,
+            section_plane_index: -1,
             distance: f64::from(distance),
             position: Point3D::new(wx, wy, wz),
             normal: Vector3D::new(nx, ny, nz),
@@ -1369,8 +1381,17 @@ impl<'a> SceneRay<'a> {
                 let placement = object
                     .imported_placement()
                     .and_then(|(node, instance)| instance.map(|index| (node, index)));
-                seen.insert((row, placement, row.is_none().then_some(index)))
-                    .then(|| Hit3D::from(object.describe_hit(self.ray, hit)))
+                seen.insert((
+                    row,
+                    placement,
+                    row.is_none().then_some(
+                        object
+                            .section_source
+                            .as_ref()
+                            .map_or(index, |source| source.object_index),
+                    ),
+                ))
+                .then(|| Hit3D::from(object.describe_hit(self.ray, hit)))
             })
             .collect();
         hits.into()

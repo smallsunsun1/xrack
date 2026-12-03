@@ -302,7 +302,7 @@ impl PanelGpu {
             entries: &[
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
@@ -419,12 +419,8 @@ impl PanelGpu {
     ) -> wgpu::BindGroup {
         let rows = camera.clip_rows();
         let [width, height] = panel.stamp.extent;
-        let mut bytes = Vec::with_capacity(64);
-        let mut section = [0.0; 4];
-        let [sx, sy, sz, offset] = camera.section();
-        for (index, (axis, extent, point)) in
-            [(x, width, false), (y, height, false), (origin, 1.0, true)].into_iter().enumerate()
-        {
+        let mut bytes = Vec::with_capacity(48 + super::SECTION_UNIFORM_BYTES);
+        for (axis, extent, point) in [(x, width, false), (y, height, false), (origin, 1.0, true)] {
             append_floats(
                 &mut bytes,
                 rows.map(|row| {
@@ -432,10 +428,11 @@ impl PanelGpu {
                     value + if point { row[3] } else { 0.0 }
                 }),
             );
-            section[index] = (sx * axis[0] + sy * axis[1] + sz * axis[2]) * extent
-                + if point { offset } else { 0.0 };
         }
-        append_floats(&mut bytes, section);
+        super::append_section_planes(&mut bytes, camera.sections(), |[sx, sy, sz, offset]| {
+            let dot = |axis: [f32; 3]| sx * axis[0] + sy * axis[1] + sz * axis[2];
+            [dot(x) * width, dot(y) * height, dot(origin) + offset, 0.0]
+        });
         let uniforms = buffer(
             device,
             "XRack spatial 2D capture projection",

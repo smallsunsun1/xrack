@@ -10,7 +10,7 @@ impl SceneObject {
         &self,
         camera: &SceneCamera,
         region: &Frustum,
-        planes: u8,
+        planes: u16,
     ) -> bool {
         if !self.pickable
             || !self.mesh.has_triangle_surface()

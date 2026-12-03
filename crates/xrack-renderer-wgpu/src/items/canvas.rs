@@ -2320,6 +2320,7 @@ impl Renderer {
                 || node.properties.contains_key("__canvas-stroke-paint")
                 || node.properties.contains_key("__canvas-path-paint-space")
                 || node.properties.contains_key("__canvas-projected-dash")
+                || node.properties.contains_key("__canvas-projected-stroke")
             {
                 return renderer.paint_canvas_path(node, bounds, content);
             }
@@ -3290,6 +3291,7 @@ impl Renderer {
                                 path,
                                 brush,
                                 stroke.then_some((outline, false)),
+                                false,
                             );
                         }
                         if stroke {
@@ -3361,31 +3363,46 @@ impl Renderer {
         let Some(geometry) = super::vector::Geometry::for_node(node) else {
             return Ok(());
         };
-        let projected = if let Some(Value::ProjectedCanvasDash(dash)) =
-            node.properties.get("__canvas-projected-dash")
-        {
+        let project = |dash: &xrack_runtime::ProjectedCanvasDash| {
             let view =
                 crate::image::canvas_source_bounds(&self.canvas, self.canvas_source_target());
             if view.width <= 0.0 || view.height <= 0.0 {
-                return Ok(());
+                return Ok(String::new());
             }
             let x = f64::from(view.x) - f64::from(bounds.x);
             let y = f64::from(view.y) - f64::from(bounds.y);
-            Some(dash.outline([x, y, x + f64::from(view.width), y + f64::from(view.height)])?)
+            dash.outline([x, y, x + f64::from(view.width), y + f64::from(view.height)])
+        };
+        let projected = if let Some(Value::ProjectedCanvasDash(dash)) =
+            node.properties.get("__canvas-projected-dash")
+        {
+            Some(project(dash)?)
         } else {
             None
+        };
+        let stroke_outline = match node.properties.get("__canvas-projected-stroke") {
+            Some(Value::ProjectedCanvasDash(dash)) => Some(Cow::Owned(project(dash)?)),
+            _ => node.text("__canvas-projected-stroke").map(Cow::Borrowed),
         };
         let override_geometry = projected
             .as_deref()
             .map(|path| geometry.with_commands(path));
         let geometry = override_geometry.as_ref().unwrap_or(&geometry);
         let ink = self.resolve_canvas_path(geometry, bounds)?;
+        let outline = stroke_outline
+            .as_deref()
+            .map(|commands| self.resolve_canvas_path(&geometry.with_commands(commands), bounds))
+            .transpose()?;
         for (channel, key) in [
             ("fill", "__canvas-fill-paint"),
             ("stroke", "__canvas-stroke-paint"),
         ] {
-            let path = if channel == "fill" {
+            let is_fill = channel == "fill";
+            let use_outline = !is_fill && outline.is_some();
+            let path = if is_fill {
                 ink.fill()
+            } else if let Some(outline) = &outline {
+                outline.fill()
             } else if geometry.stroke > 0.0 {
                 ink.stroke()
             } else {
@@ -3405,14 +3422,20 @@ impl Renderer {
                 let mut paint = match brush {
                     CanvasBrush::Local(paint) => paint,
                     CanvasBrush::Device(brush) => {
-                        let stroke = (channel == "stroke")
+                        let stroke = (!is_fill && !use_outline)
                             .then_some((geometry.stroke, ink.has_prepared_dashes()));
-                        return renderer.paint_device_canvas_path(node, path, &brush, stroke);
+                        return renderer.paint_device_canvas_path(
+                            node,
+                            path,
+                            &brush,
+                            stroke,
+                            is_fill && node.boolean("fill-even-odd", false),
+                        );
                     }
                 };
                 paint.set_anti_alias(!node.boolean("__canvas-no-antialias", false));
-                if channel == "fill" {
-                    if node.boolean("fill-even-odd", false) {
+                if is_fill || use_outline {
+                    if is_fill && node.boolean("fill-even-odd", false) {
                         paint.set_fill_rule(FillRule::EvenOdd);
                     }
                     renderer.canvas.fill_path(path, &paint);
@@ -3478,6 +3501,7 @@ impl Renderer {
         path: &Path,
         brush: &DeviceCanvasBrush<'_>,
         stroke: Option<(f32, bool)>,
+        even_odd: bool,
     ) -> Result<(), String> {
         let transform = self.canvas.transform();
         let stroke_style = stroke.map(|(width, prepared)| {
@@ -3541,7 +3565,7 @@ impl Renderer {
             paint.set_line_dash(&[]);
             self.canvas.stroke_path(&device_path, &paint);
         } else {
-            if !affine_outline && node.boolean("fill-even-odd", false) {
+            if !affine_outline && even_odd {
                 paint.set_fill_rule(FillRule::EvenOdd);
             }
             self.canvas.fill_path(&device_path, &paint);
@@ -4399,6 +4423,7 @@ fn canvas_geometry_paint(node: &Node, tint: xrack_runtime::Color) -> Node {
     if node.kind == ItemKind::Path
         && !node.properties.contains_key("__canvas-rect-border-path")
         && !node.properties.contains_key("__canvas-projected-dash")
+        && !node.properties.contains_key("__canvas-projected-stroke")
     {
         // The paint data was the reason for the leaf effect. Let the solid
         // mask use the caller's blend instead of opening another effect.
@@ -4441,6 +4466,7 @@ fn canvas_solid_alpha(node: &Node) -> Option<f32> {
     if node.properties.contains_key("__canvas-fill-paint")
         || node.properties.contains_key("__canvas-stroke-paint")
         || node.properties.contains_key("__canvas-rect-border-path")
+        || node.properties.contains_key("__canvas-projected-stroke")
     {
         return None;
     }
@@ -4486,6 +4512,8 @@ fn split_canvas_paints(node: &Node) -> Option<[Node; 2]> {
     } else if node.kind == ItemKind::Path && node.boolean("__canvas-path", false) {
         if node.properties.contains_key("__canvas-rect-border-path") {
             Some(("fill", "__canvas-rect-border", "__canvas-rect-border-path"))
+        } else if node.properties.contains_key("__canvas-projected-stroke") {
+            Some(("fill", "stroke", "__canvas-projected-stroke"))
         } else {
             Some(("fill", "stroke", "stroke-width"))
         }

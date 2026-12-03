@@ -3265,6 +3265,8 @@ const PROPERTIES: &[&str] = &[
     "camera-fit",
     "section-normal",
     "section-point",
+    "section-planes",
+    "section-cap-color",
     "camera-fit-margin",
     "light-yaw",
     "light-elevation",

@@ -552,7 +552,8 @@ pub struct SceneCamera {
     depth_range: [f32; 2],
     clip_offset: [f32; 2],
     clip_viewport: Option<[f32; 4]>,
-    section: [f32; 4],
+    sections: super::SectionPlanes,
+    section_cap_color: Option<crate::Color>,
 }
 
 /// The inputs to screen-space LOD. In particular, orthographic sizing
@@ -687,7 +688,9 @@ impl SceneCamera {
             (camera, None)
         };
         Some((
-            camera.with_layer_mask(node.int("layer-mask")).with_section(Self::view_section(node)),
+            camera
+                .with_layer_mask(node.int("layer-mask"))
+                .with_view_section(node),
             selection,
         ))
     }
@@ -717,7 +720,8 @@ impl SceneCamera {
             layers,
             clip_offset: [0.0; 2],
             clip_viewport: None,
-            section: [0.0; 4],
+            sections: super::SectionPlanes::default(),
+            section_cap_color: None,
             depth_range: [0.05, FAR],
             settings: SceneCameraSettings {
                 projection: Projection::Perspective(1.0),
@@ -761,7 +765,8 @@ impl SceneCamera {
             depth_range: [NEAR, FAR],
             clip_offset: [0.0; 2],
             clip_viewport: None,
-            section: [0.0; 4],
+            sections: super::SectionPlanes::default(),
+            section_cap_color: None,
         })
     }
 
@@ -840,7 +845,8 @@ impl SceneCamera {
             depth_range,
             clip_offset: [0.0; 2],
             clip_viewport: None,
-            section: [0.0; 4],
+            sections: super::SectionPlanes::default(),
+            section_cap_color: None,
         })
     }
 
@@ -856,62 +862,45 @@ impl SceneCamera {
         self.layers
     }
 
-    /// Build the world-space section equation. A zero normal disables it.
-    #[doc(hidden)]
-    pub fn view_section(node: &Node) -> [f32; 4] {
-        let Some(Value::Vector3D(normal)) = node.properties.get("section-normal") else {
-            return [0.0; 4];
-        };
-        let normal = Vector3::new(normal.x, normal.y, normal.z);
-        let scale = normal.abs().max();
-        if !scale.is_finite() || scale <= 0.0 {
-            return [0.0; 4];
-        }
-        let normal = (normal / scale).normalize();
-        let point = match node.properties.get("section-point") {
-            Some(Value::Point3D(point)) => Vector3::new(point.x, point.y, point.z),
-            _ => Vector3::zeros(),
-        };
-        let [x, y, z] = <[f64; 3]>::from(normal);
-        let equation = [x, y, z, -normal.dot(&point)].map(|value| value as f32);
-        if equation.into_iter().all(f32::is_finite) {
-            equation
-        } else {
-            [0.0; 4]
-        }
-    }
-
     #[doc(hidden)]
     pub fn with_section(mut self, equation: [f32; 4]) -> Self {
-        self.section = equation;
+        self.sections = super::SectionPlanes::default();
+        self.sections.push(equation);
         self
     }
 
+    pub(super) fn with_view_section(mut self, node: &Node) -> Self {
+        self.sections = super::SectionPlanes::default();
+        if let Some(Value::Vector3D(normal)) = node.properties.get("section-normal") {
+            let point = match node.properties.get("section-point") {
+                Some(Value::Point3D(point)) => *point,
+                _ => Point3D::default(),
+            };
+            self.sections.push(super::section::equation(point, *normal));
+        }
+        if let Some(Value::SceneSectionPlanes(planes)) = node.properties.get("section-planes") {
+            for (index, &row) in planes.active().iter().enumerate() {
+                self.sections.push_with_color(row, planes.cap_color(index));
+            }
+        }
+        self.section_cap_color = node
+            .color("section-cap-color")
+            .filter(|color| color.0 as u8 != 0)
+            .map(|color| crate::Color(color.0 | 0xff));
+        self
+    }
+
+    pub(super) fn section_cap_color(&self) -> Option<crate::Color> {
+        self.section_cap_color
+    }
+
     #[doc(hidden)]
-    pub fn section(&self) -> [f32; 4] {
-        self.section
+    pub fn sections(&self) -> &super::SectionPlanes {
+        &self.sections
     }
 
-    pub(crate) fn section_distance(&self, [x, y, z]: [f32; 3]) -> f64 {
-        let [a, b, c, d] = self.section.map(f64::from);
-        a * f64::from(x) + b * f64::from(y) + c * f64::from(z) + d
-    }
-
-    pub(crate) fn section_interval(&self, ray: Ray3D, mut interval: [f32; 2]) -> Option<[f32; 2]> {
-        if self.section == [0.0; 4] {
-            return Some(interval);
-        }
-        let [a, b, c, _] = self.section.map(f64::from);
-        let rate = Vector3::new(a, b, c).dot(&ray.direction.cast());
-        let start = self.section_distance(ray.origin.into());
-        if rate > 0.0 {
-            interval[0] = interval[0].max((-start / rate) as f32);
-        } else if rate < 0.0 {
-            interval[1] = interval[1].min((-start / rate) as f32);
-        } else if start < 0.0 {
-            return None;
-        }
-        (interval[0] <= interval[1]).then_some(interval)
+    pub(crate) fn section_interval(&self, ray: Ray3D, interval: [f32; 2]) -> Option<[f32; 2]> {
+        self.sections.ray_interval(ray, interval)
     }
 
     /// Compare the world-space frustum independently of the viewport's logical size.
@@ -925,7 +914,7 @@ impl SceneCamera {
             && self.settings == other.settings
             && self.clip_offset == other.clip_offset
             && self.clip_viewport == other.clip_viewport
-            && self.section == other.section
+            && self.sections.active() == other.sections.active()
     }
 
     /// Offset a raster sample in NDC, leaving the camera pose and depth range intact.
@@ -1319,7 +1308,7 @@ impl SceneCamera {
         let Some(point) = point.narrow() else {
             return ProjectedPoint3D::default();
         };
-        let retained = self.section_distance(point) >= 0.0;
+        let retained = self.sections.contains(Vector3::from(point.map(f64::from)));
         let [x, y, z, w] = self.clip_position(point);
         let depth = self.view_depth(point);
         if depth <= 0.0 || w <= 0.0 || ![x, y, w, depth].into_iter().all(f32::is_finite) {
@@ -1536,7 +1525,12 @@ impl SceneInputView {
     }
 
     pub fn geometry(&self, model: &SceneModel) -> Arc<SceneGeometry> {
-        let geometry = model.geometry(self.lod_camera());
+        self.base_geometry(model)
+            .with_section_caps(&self.camera, self.renderables)
+    }
+
+    fn base_geometry(&self, model: &SceneModel) -> Arc<SceneGeometry> {
+        let geometry = model.base_geometry(self.lod_camera());
         if let Some(capture) = &self.capture
             && let Some(models) = &self.models
         {
@@ -1995,12 +1989,11 @@ impl SceneViewQuery {
             return Hit3D::default();
         }
         let eye = camera.eye_position();
-        let section = super::visibility::Plane::section(camera.section());
         nearest_point_in(
             &model.geometry(&camera),
             origin,
             radius,
-            section.as_ref(),
+            camera.sections(),
             |object| {
                 object.layers & layers != 0
                     && row.is_none_or(|row| object.scene_row() == Some(row))
@@ -2269,7 +2262,7 @@ pub fn inspect_scene_instances(
     let input = query.input.as_ref()?;
     let camera = input.lod_camera();
     let model = query.model.as_ref()?;
-    let geometry = input.geometry(model);
+    let geometry = input.base_geometry(model);
     let models = input
         .models
         .as_ref()

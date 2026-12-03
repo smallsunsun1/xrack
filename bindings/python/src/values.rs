@@ -498,6 +498,7 @@ impl Hit3D {
             row_index,
             mesh_node_index,
             instance_index,
+            section_plane_index: -1,
             distance,
             position: position.0,
             normal: normal.0,
@@ -537,6 +538,10 @@ impl Hit3D {
     #[getter]
     fn instance_index(&self) -> i64 {
         self.0.instance_index
+    }
+    #[getter]
+    fn section_plane_index(&self) -> i64 {
+        self.0.section_plane_index
     }
     #[getter]
     fn distance(&self) -> f64 {
@@ -2554,6 +2559,7 @@ macro_rules! bridge_values {
                 // The combo projection is renderer data and has no public ValueType.
                 HostValue::ComboModel(_) => Err(PyTypeError::new_err("invalid public XRack combo projection")),
                 HostValue::CanvasPaint(_) | HostValue::CanvasDashPattern(_) | HostValue::SceneLights(_)
+                | HostValue::ProjectedCanvasDash(_)
                 | HostValue::SpatialMaterial(_)
                 | HostValue::SpatialGeometry(_)
                 | HostValue::SpatialAnimationLayers(_)
@@ -2568,6 +2574,7 @@ macro_rules! bridge_values {
                 | HostValue::SceneReflections(_)
                 | HostValue::PhysicsDebugLines(_)
                 | HostValue::SceneFogVolumes(_)
+                | HostValue::SceneSectionPlanes(_)
                 | HostValue::SceneEffects(_)
                 | HostValue::ScenePreloadTextures(_)
                 | HostValue::SceneCaptures(_)

@@ -9,7 +9,7 @@ pub(super) mod blocks;
 mod catalog;
 pub(super) mod cubemap;
 pub(super) mod data;
-mod extrusion;
+pub(super) mod extrusion;
 pub(super) mod geometry;
 pub(crate) mod indices;
 pub(crate) mod loader;

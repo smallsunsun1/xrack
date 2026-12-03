@@ -6,6 +6,7 @@ mod construction;
 mod instances;
 mod pose;
 mod queries;
+pub(super) mod section_cap;
 mod spatial;
 
 use crate::Color;
@@ -42,6 +43,7 @@ pub struct SceneObject {
     pub bake_role: BakeRole,
     pub lightmap_resolution: LightmapResolution,
     source_row: Option<NonZeroU32>,
+    pub(super) section_source: Option<Arc<section_cap::SectionSource>>,
     pub(crate) lighting_index: u16,
     pub(crate) imported_placement: Option<(u32, Option<u32>)>,
     pub(crate) instance_order: Option<InstanceOrder>,

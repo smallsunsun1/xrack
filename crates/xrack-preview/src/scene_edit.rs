@@ -505,6 +505,11 @@ pub(super) fn pick(
         [hit.position.x, hit.position.y, hit.position.z],
     );
     selected.translation = gizmo.map(|gizmo| window_transform(layout, gizmo));
+    if hit.section_plane_index >= 0 {
+        selected
+            .properties
+            .push(("section-plane-index", hit.section_plane_index.to_string()));
+    }
     selected.instance = hit.instance_index >= 0;
     if selected.instance
         && let Some(inspection) = row.and_then(|row| {

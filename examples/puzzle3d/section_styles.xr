@@ -1,0 +1,81 @@
+struct StyledCut { point: point3d, normal: vector3d, cap-color: color }
+struct SurfacePaint { unlit: bool, cull-mode: string, base-color: color }
+struct SectionFeed { name: string, camera: string, scale: float, background: color }
+
+export component SectionStylesDemo inherits Window {
+    title: "XRack · Section face colors";
+    width: 344px; height: 232px; background: #142337; resizable: false;
+
+    in-out property <bool> side-cap: true;
+    in-out property <bool> front-cap: true;
+    in-out property <bool> alternate: false;
+    in-out property <[StyledCut]> cuts: [
+        StyledCut { point: Point3D.new(-0.2, 0, 0), normal: Vector3D.new(1, 0, 0), cap-color: #64c9ef },
+        StyledCut { point: Point3D.new(0, 0.6, 0), normal: Vector3D.new(0, -1, 0), cap-color: #e894e2 },
+    ];
+
+    out property <projectedpoint3d> front-sample <- view.project(Point3D.new(0.55, -0.18, 0.4));
+    out property <projectedpoint3d> side-sample <- view.project(Point3D.new(-0.2, -0.12, -0.2));
+    out property <projectedpoint3d> top-sample <- view.project(Point3D.new(0.55, 0.6, -0.2));
+    out property <hit3d> front-hit <- view.hit(root.front-sample.point);
+    out property <hit3d> side-hit <- view.hit(root.side-sample.point);
+    out property <hit3d> top-hit <- view.hit(root.top-sample.point);
+    out property <hit3d> front-ray <- view.ray-hit(Point3D.new(0.55, -0.18, 4), Vector3D.new(0, 0, -1), 8);
+    out property <hit3d> side-ray <- view.ray-hit(Point3D.new(-4, -0.12, -0.2), Vector3D.new(1, 0, 0), 8);
+    out property <hit3d> top-ray <- view.ray-hit(Point3D.new(0.55, 4, -0.2), Vector3D.new(0, -1, 0), 8);
+    out property <hit3d> nearest-side <- view.closest-point(Point3D.new(-0.34, -0.12, -0.2), 2);
+    out property <hit3d> source-hit <- Scene3D.ray-hit(
+        view.prepared-model(), Point3D.new(0.55, -0.18, 4), Vector3D.new(0, 0, -1), 8);
+    out property <int> front-index <- root.front-ray.section-plane-index;
+    out property <int> side-index <- root.side-ray.section-plane-index;
+    out property <int> top-index <- root.top-ray.section-plane-index;
+    out property <int> nearest-index <- root.nearest-side.section-plane-index;
+    out property <int> source-index <- root.source-hit.section-plane-index;
+
+    view := SceneView3D {
+        width: 344px; height: 184px; camera: "main-eye";
+        scene-background: #142337; scene-tone-map: none; depth-prepass: true;
+        section-point: Point3D.new(0, 0, 0.4);
+        section-normal: Vector3D.new(0, 0, -1);
+        section-planes <- root.cuts;
+        section-cap-color <- root.front-cap ? #ffa550 : #00000000;
+        scene-color-capture <- root.alternate ? "section" : "";
+        input-capture <- root.alternate ? "section" : "";
+        scene-captures: [SectionFeed {
+            name: "section", camera: "alternate-eye", scale: 0.5, background: #142337,
+        }];
+        aim := Node3D { }
+        main-eye := Camera3D {
+            position: Point3D.new(-4, 3, 6); orthographic-height: 4; look-at: "aim";
+        }
+        alternate-eye := Camera3D {
+            position: Point3D.new(-3.2, 3, 6); orthographic-height: 4; look-at: "aim";
+        }
+        body := Model3D {
+            mesh: "primitive:box"; scale: Vector3D.new(3, 2.4, 1.6);
+            material: SurfacePaint { unlit: true, cull-mode: "none", base-color: #386492 };
+        }
+    }
+    side-toggle := Button {
+        x: 10px; y: 193px; width: 102px; height: 29px;
+        text <- root.side-cap ? "Open side" : "Seal side";
+        clicked => {
+            root.side-cap = !root.side-cap;
+            Model.set(root.cuts, 0, StyledCut {
+                point: Point3D.new(-0.2, 0, 0),
+                normal: Vector3D.new(1, 0, 0),
+                cap-color: root.side-cap ? #64c9ef : #00000000,
+            });
+        }
+    }
+    front-toggle := Button {
+        x: 120px; y: 193px; width: 102px; height: 29px;
+        text <- root.front-cap ? "Open front" : "Seal front";
+        clicked => { root.front-cap = !root.front-cap; }
+    }
+    view-toggle := Button {
+        x: 230px; y: 193px; width: 104px; height: 29px;
+        text <- root.alternate ? "Main camera" : "Alternate view";
+        clicked => { root.alternate = !root.alternate; }
+    }
+}

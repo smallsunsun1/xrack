@@ -223,6 +223,7 @@ pub(crate) fn verify_element_interfaces(module: &Module) -> Result<(), String> {
                             | "fog-volumes"
                             | "scene-effects"
                             | "scene-captures"
+                            | "section-planes"
                             | "particle-emitters"
                             | "particle-instance-models"
                             | "particle-affectors"

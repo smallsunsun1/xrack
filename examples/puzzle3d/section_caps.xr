@@ -1,0 +1,73 @@
+struct SectionFeed { name: string, camera: string, scale: float, background: color }
+struct SectionInput { capture: string, attachment: string, filter: string }
+struct SectionEffect { shader: string, buffers: [SectionInput] }
+struct SurfacePaint { unlit: bool, base-color: color }
+struct Outline { shape: string, path: string, path-scale: float, depth: float, even-odd: bool }
+struct Location { position: point3d }
+
+export component SectionCapsDemo inherits Window {
+    title: "XRack · Section caps";
+    width: 320px; height: 222px; background: #142337; resizable: false;
+
+    in-out property <bool> caps: true;
+    in-out property <bool> alternate: false;
+    in-out property <float> height-of-cut: 0.35;
+    out property <hit3d> ring-hit <- view.hit(Point2D.new(82px, 87px));
+    out property <hit3d> hole-hit <- view.hit(Point2D.new(110px, 87px));
+    out property <hit3d> box-hit <- view.hit(Point2D.new(211px, 76px));
+    out property <hit3d> box-instance <- view.hit-instance(
+        Point2D.new(211px, 76px), root.box-hit.row-index, root.box-hit.mesh-node-index, root.box-hit.instance-index);
+    out property <hit3d> ring-ray <- view.ray-hit(Point3D.new(-1.79, 0, 3), Vector3D.new(0, 0, -1), 8);
+    out property <hit3d> ring-near <- view.closest-point(Point3D.new(-1.79, 0, 0.52), 1);
+    out property <hit3d> physical-ring <- Scene3D.ray-hit(
+        view.prepared-model(), Point3D.new(-1.79, 0, 3), Vector3D.new(0, 0, -1), 8);
+
+    view := SceneView3D {
+        width: 320px; height: 174px; camera: "main-eye";
+        scene-background: #142337; scene-tone-map: none; depth-prepass: true;
+        section-point <- Point3D.new(0, 0, root.height-of-cut);
+        section-normal: Vector3D.new(0, 0, -1);
+        section-cap-color <- root.caps ? #ffa550 : #00000000;
+        scene-color-capture <- root.alternate ? "section" : "";
+        input-capture <- root.alternate ? "section" : "";
+        scene-captures: [SectionFeed { name: "section", camera: "side-eye", scale: 0.5, background: #142337 }];
+        scene-effects: [SectionEffect {
+            shader: @shader-url("effects/section_caps_depth.wgsl"),
+            buffers: [SectionInput { capture: "section", attachment: "depth", filter: "nearest" }],
+        }];
+        main-eye := Camera3D { position: Point3D.new(0, 0, 6); orthographic-height: 4; }
+        side-eye := Camera3D { position: Point3D.new(0.32, 0, 6); orthographic-height: 4; }
+        ring := Model3D {
+            position: Point3D.new(-1.15, 0, 0);
+            geometry: Outline {
+                shape: "path", path: "M 90 0 A 90 90 0 1 1 -90 0 A 90 90 0 1 1 90 0 Z M 41 0 A 41 41 0 1 1 -41 0 A 41 41 0 1 1 41 0 Z",
+                path-scale: 0.01, depth: 0.9, even-odd: true,
+            };
+            material: SurfacePaint { unlit: true, base-color: #4584c8 };
+        }
+        blocks := Model3D {
+            mesh: "primitive:box";
+            scale: Vector3D.new(1.05, 1.02, 1.4);
+            instance-table: Scene3D.instance-table([
+                Location { position: Point3D.new(1.17, 0.25, 0) },
+            ]);
+            material: SurfacePaint { unlit: true, base-color: #538fa7 };
+        }
+        open-sheet := Model3D {
+            position: Point3D.new(2.08, -1.11, 0.35);
+            mesh: "primitive:rectangle"; scale: Vector3D.new(0.92, 1.15, 1);
+            orientation: Quaternion3D.from-euler(Vector3D.new(33, 0, 0));
+            material: SurfacePaint { unlit: true, base-color: #50c996 };
+        }
+    }
+    cap-toggle := Button {
+        x: 10px; y: 183px; width: 142px; height: 29px;
+        text <- root.caps ? "Open section" : "Seal section";
+        clicked => { root.caps = !root.caps; }
+    }
+    camera-toggle := Button {
+        x: 166px; y: 183px; width: 142px; height: 29px;
+        text <- root.alternate ? "Main camera" : "Alternate camera";
+        clicked => { root.alternate = !root.alternate; }
+    }
+}

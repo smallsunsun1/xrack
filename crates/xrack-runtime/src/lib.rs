@@ -2,7 +2,7 @@
 
 /// Compatibility level expected by the Rust code emitted by xrackc.
 #[doc(hidden)]
-pub const CODEGEN_ABI_VERSION: u32 = 95;
+pub const CODEGEN_ABI_VERSION: u32 = 96;
 
 #[doc(hidden)]
 pub use xrack_syntax::builtins::{CAPTURE_TEXTURE_PREFIX, NATIVE_TEXTURE_PREFIX, SHADER_EFFECT_TEXTURE_LIMIT};
@@ -32,7 +32,7 @@ pub use scene::canvas::{
 };
 #[doc(hidden)]
 pub use scene::canvas_path::{
-    ProjectedCanvasDash, canvas_clip_intersection, canvas_clip_line, canvas_path_segments,
+    ProjectedCanvasDash, canvas_clip_intersection, canvas_clip_line, canvas_curve_length_mod, canvas_path_segments,
     canvas_transform_path_continuation,
 };
 pub use scene::canvas_path::{canvas_arc, canvas_path_contains, canvas_path_last_point, canvas_tangent_arc, canvas_transform_path};
@@ -1834,6 +1834,8 @@ pub enum Value {
     PhysicsDebugLines(PhysicsDebugLines),
     SceneFogVolumes(Arc<[scene3d::FogVolume3D]>),
     #[doc(hidden)]
+    SceneSectionPlanes(Arc<scene3d::SectionPlanes>),
+    #[doc(hidden)]
     SceneEffects(Arc<scene3d::effect::Chain>),
     ScenePreloadTextures(Arc<scene3d::effect::PreloadTextures>),
     SceneCaptures(Arc<scene3d::effect::Captures>),
@@ -3063,6 +3065,8 @@ impl Node {
                 | "camera-fit"
                 | "section-normal"
                 | "section-point"
+                | "section-planes"
+                | "section-cap-color"
                 | "camera-fit-margin"
                 | "selected-object"
                 | "environment"

@@ -7,7 +7,8 @@ struct Projection {
     y: vec4<f32>,
     z: vec4<f32>,
     w: vec4<f32>,
-    section: vec4<f32>,
+    sections: array<vec4<f32>, 6>,
+    section_meta: vec4<u32>,
 }
 
 struct Material {
@@ -73,13 +74,13 @@ struct MaskVertex {
     @location(0) uv: vec4<f32>,
     @location(1) alpha: vec2<f32>,
     @location(2) @interpolate(flat) metadata: u32,
-    @location(3) section: f32,
+    @location(3) world: vec3<f32>,
 }
 
 fn mask_vertex(vertex: Geometry, uv: vec4<f32>, alpha: f32) -> MaskVertex {
     let world = geometry_world(vertex, vertex.position);
     return MaskVertex(project_world(vertex, world), uv, vec2<f32>(alpha, vertex.tint.a),
-        vertex.metadata.x, dot(clip.section, world));
+        vertex.metadata.x, world.xyz);
 }
 
 @vertex
@@ -104,7 +105,7 @@ fn vertex_particle_opaque(vertex: Geometry) -> @builtin(position) vec4<f32> {
 @vertex
 fn vertex_particle_mask(vertex: Geometry, @location(2) uv: vec2<f32>, @location(3) color: vec4<f32>,
     @location(9) uv1: vec2<f32>) -> MaskVertex {
-    return MaskVertex(particle_shadow_position(vertex, vertex.tint.a), vec4(uv, uv1), vec2<f32>(color.a, 1.0), vertex.metadata.x, 0.0);
+    return MaskVertex(particle_shadow_position(vertex, vertex.tint.a), vec4(uv, uv1), vec2<f32>(color.a, 1.0), vertex.metadata.x, vec3<f32>(0.0));
 }
 
 @vertex
@@ -187,8 +188,10 @@ fn test_material_depth(vertex: MaskVertex) {
 
 @fragment
 fn fragment_mask(vertex: MaskVertex) {
-    if vertex.section < 0.0 {
-        discard;
+    for (var index = 0u; index < clip.section_meta.x; index++) {
+        if dot(clip.sections[index], vec4<f32>(vertex.world, 1.0)) < 0.0 {
+            discard;
+        }
     }
     if DEPTH_TEST_MATERIAL {
         test_material_depth(vertex);

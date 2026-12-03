@@ -10,7 +10,9 @@ use std::{ops::Range, sync::OnceLock};
 
 pub(crate) const INDEX_THRESHOLD: usize = 32;
 const LEAF_SIZE: usize = 8;
-const ALL_PLANES: u8 = 0b111_1111;
+const FRUSTUM_PLANES: usize = 6;
+const MAX_PLANES: usize = FRUSTUM_PLANES + super::MAX_SECTION_PLANES;
+const ALL_PLANES: u16 = (1 << MAX_PLANES) - 1;
 
 pub(super) struct Plane {
     coefficients: [f64; 4],
@@ -34,9 +36,9 @@ impl Plane {
         (equation != [0.0; 4]).then(|| Self::new(equation, [0.0; 4], 1.0))
     }
 
-    pub(super) fn signed_distance(&self, point: Vector3<f64>) -> f64 {
-        let [x, y, z, offset] = self.coefficients;
-        x * point.x + y * point.y + z * point.z + offset
+    pub(super) fn crosses(&self, bounds: Bounds3D) -> bool {
+        let (minimum, maximum, _) = self.extent(bounds);
+        minimum < 0.0 && maximum > 0.0
     }
 
     pub(super) fn excludes(&self, bounds: Bounds3D) -> bool {
@@ -61,20 +63,43 @@ impl Plane {
     }
 }
 
-pub(crate) struct Frustum([Plane; 7]);
+pub(crate) struct Frustum {
+    planes: [Plane; MAX_PLANES],
+    count: usize,
+}
 
 impl Frustum {
+    fn with_sections(camera: &SceneCamera, base: [Plane; FRUSTUM_PLANES]) -> Self {
+        let mut base = base.into_iter();
+        let mut sections = camera
+            .sections()
+            .active()
+            .iter()
+            .copied()
+            .filter_map(Plane::section);
+        Self {
+            planes: std::array::from_fn(|_| {
+                base.next()
+                    .or_else(|| sections.next())
+                    .unwrap_or_else(|| Plane::new([0.0; 4], [0.0; 4], 1.0))
+            }),
+            count: FRUSTUM_PLANES + camera.sections().active().len(),
+        }
+    }
+
     pub(crate) fn new(camera: &SceneCamera) -> Self {
         let [x, y, z, w] = camera.clip_rows();
-        Self([
-            Plane::new(w, x, 1.0),
-            Plane::new(w, x, -1.0),
-            Plane::new(w, y, 1.0),
-            Plane::new(w, y, -1.0),
-            Plane::new(z, [0.0; 4], 1.0),
-            Plane::new(w, z, -1.0),
-            Plane::new(camera.section(), [0.0; 4], 1.0),
-        ])
+        Self::with_sections(
+            camera,
+            [
+                Plane::new(w, x, 1.0),
+                Plane::new(w, x, -1.0),
+                Plane::new(w, y, 1.0),
+                Plane::new(w, y, -1.0),
+                Plane::new(z, [0.0; 4], 1.0),
+                Plane::new(w, z, -1.0),
+            ],
+        )
     }
 
     pub(crate) fn selection(camera: &SceneCamera, [start, end]: [Point2D; 2]) -> Option<Self> {
@@ -97,30 +122,32 @@ impl Frustum {
         let [left, right] = [left, right].map(|v| 2.0 * (v / width) - 1.0);
         let [top, bottom] = [top, bottom].map(|v| 1.0 - 2.0 * (v / height));
         let [x, y, z, w] = camera.clip_rows();
-        Some(Self([
-            Plane::new(x, w, -left),
-            Plane::new(x.map(|v| -v), w, right),
-            Plane::new(y, w, -bottom),
-            Plane::new(y.map(|v| -v), w, top),
-            Plane::new(z, [0.0; 4], 1.0),
-            Plane::new(w, z, -1.0),
-            Plane::new(camera.section(), [0.0; 4], 1.0),
-        ]))
+        Some(Self::with_sections(
+            camera,
+            [
+                Plane::new(x, w, -left),
+                Plane::new(x.map(|v| -v), w, right),
+                Plane::new(y, w, -bottom),
+                Plane::new(y.map(|v| -v), w, top),
+                Plane::new(z, [0.0; 4], 1.0),
+                Plane::new(w, z, -1.0),
+            ],
+        ))
     }
 
-    pub(crate) fn triangle_intersects(&self, points: [[f32; 3]; 3], planes: u8) -> bool {
+    pub(crate) fn triangle_intersects(&self, points: [[f32; 3]; 3], planes: u16) -> bool {
         // A convex triangle gains at most one vertex per clipping plane.
-        let mut polygon = [[0.0; 3]; 10];
-        let mut clipped = [[0.0; 3]; 10];
+        let mut polygon = [[0.0; 3]; 3 + MAX_PLANES];
+        let mut clipped = [[0.0; 3]; 3 + MAX_PLANES];
         polygon[..3].copy_from_slice(&points.map(|p| p.map(f64::from)));
         let mut count = 3;
-        for (index, plane) in self.0.iter().enumerate() {
+        for (index, plane) in self.planes[..self.count].iter().enumerate() {
             if planes & (1 << index) == 0 {
                 continue;
             }
             let [a, b, c, d] = plane.coefficients;
             let distance = |[x, y, z]: [f64; 3]| a * x + b * y + c * z + d;
-            let mut values = [0.0; 10];
+            let mut values = [0.0; 3 + MAX_PLANES];
             for (value, &point) in values[..count].iter_mut().zip(&polygon[..count]) {
                 *value = distance(point);
             }
@@ -163,7 +190,7 @@ impl Frustum {
         true
     }
 
-    pub(crate) fn bounds_planes(&self, bounds: Bounds3D) -> Option<u8> {
+    pub(crate) fn bounds_planes(&self, bounds: Bounds3D) -> Option<u16> {
         self.intersecting_planes(bounds, ALL_PLANES)
     }
 
@@ -172,15 +199,11 @@ impl Frustum {
     }
 
     /// Return the planes that still intersect the bounds, or reject the bounds.
-    pub(crate) fn intersecting_planes(&self, bounds: Bounds3D, active: u8) -> Option<u8> {
-        let mut remaining = active;
-        for (index, plane) in self.0.iter().enumerate() {
+    pub(crate) fn intersecting_planes(&self, bounds: Bounds3D, active: u16) -> Option<u16> {
+        let mut remaining = active & ((1 << self.count) - 1);
+        for (index, plane) in self.planes[..self.count].iter().enumerate() {
             let bit = 1 << index;
             if active & bit == 0 {
-                continue;
-            }
-            if index == 6 && plane.coefficients == [0.0; 4] {
-                remaining &= !bit;
                 continue;
             }
             let (low, high, padding) = plane.extent(bounds);
@@ -319,13 +342,13 @@ impl VisibilityIndex {
         }
     }
 
-    pub(crate) fn visit_selection(&self, frustum: &Frustum, mut visit: impl FnMut(usize, u8)) {
+    pub(crate) fn visit_selection(&self, frustum: &Frustum, mut visit: impl FnMut(usize, u16)) {
         if let Some(planes) = frustum.bounds_planes(self.union) {
             self.visit_visible(frustum, planes, &mut visit);
         }
     }
 
-    fn visit_visible(&self, frustum: &Frustum, planes: u8, visit: &mut impl FnMut(usize, u8)) {
+    fn visit_visible(&self, frustum: &Frustum, planes: u16, visit: &mut impl FnMut(usize, u16)) {
         if planes == 0 {
             for index in 0..self.objects.len() {
                 visit(index, 0);
@@ -408,8 +431,8 @@ impl VisibilityIndex {
         tree: &BoundsTree<usize>,
         index: usize,
         frustum: &Frustum,
-        planes: u8,
-        mark: &mut impl FnMut(usize, u8),
+        planes: u16,
+        mark: &mut impl FnMut(usize, u16),
     ) {
         let node = &tree.nodes[index];
         let Some(planes) = frustum.intersecting_planes(node.bounds, planes) else {

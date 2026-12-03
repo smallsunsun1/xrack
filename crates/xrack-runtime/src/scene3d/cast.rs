@@ -97,6 +97,7 @@ impl MeshContact {
                 .imported_placement()
                 .and_then(|(_, instance)| instance)
                 .map_or(-1, i64::from),
+            section_plane_index: -1,
             distance: self.contact.distance,
             position: Point3D::new(x, y, z),
             normal: Vector3D::new(nx, ny, nz),

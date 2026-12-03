@@ -12291,6 +12291,26 @@ impl<'a> Generator<'a> {
                         project_particle_affectors(&value, self.scene_record_fields(&ty));
                     quote!(::xrack_runtime::Value::SceneParticleAffectors(#affectors))
                 }
+                (Ok(ItemKind::SceneView3D), "section-planes") => {
+                    let ty = operand_type(binding).ok_or("missing section plane list type")?;
+                    let color = if self
+                        .scene_record_fields(&ty)
+                        .iter()
+                        .any(|field| field.name == "cap-color")
+                    {
+                        quote!(::core::option::Option::Some(plane.cap_color))
+                    } else {
+                        quote!(::core::option::Option::None)
+                    };
+                    quote!({
+                        ::xrack_runtime::Value::SceneSectionPlanes(
+                            ::std::sync::Arc::new(::xrack_runtime::scene3d::SectionPlanes::from_model(
+                                &(#value),
+                                |plane| ::core::option::Option::Some((plane.point, plane.normal, #color)),
+                            )),
+                        )
+                    })
+                }
                 (Ok(ItemKind::SceneView3D), "fog-volumes") => {
                     let ty = operand_type(binding).ok_or("missing fog volume model type")?;
                     let volumes = project_fog_volumes(&value, self.scene_record_fields(&ty));
@@ -20411,7 +20431,7 @@ fn generate_with_resources(
     let with_locale = translations.is_some() || module.operations().any(uses_locale);
     let mut out = quote! {
         const _: () = assert!(
-            ::xrack_runtime::CODEGEN_ABI_VERSION == 95,
+            ::xrack_runtime::CODEGEN_ABI_VERSION == 96,
             "xrackc and xrack-runtime have incompatible code generation interfaces"
         );
     };

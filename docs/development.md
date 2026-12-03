@@ -112,7 +112,7 @@ xr_ui_library(
 
 内建控件在 XR dialect 中使用 `#xr.item_kind<ComboBox>` 这样的枚举属性。控件编号和名称来自同一份 Rust 清单，生成 TableGen 定义供 MLIR 优化和验证使用。读入旧模块时，`kind = "ComboBox"` 会转换成对应的枚举属性。用户组件实例继续引用模块中的组件符号。
 
-生成的 Rust 源码带有 `CODEGEN_ABI_VERSION` 断言，编译器和运行时需要来自兼容的构建。索引模型投影、融合字符串拼接和 3D 球体查询使用对应的运行时入口，场景材质、贴图和槽位覆盖使用配套的运行时类型。场景投影按值接收模型。运行时节点类型使用 `ItemKind`，生成代码 ABI 为 93。Bazel 会重新生成受影响的 UI。复用外部 AOT 源码的项目需要同步更新运行时，并使用配套 `xrackc` 重新生成源码。
+生成的 Rust 源码带有 `CODEGEN_ABI_VERSION` 断言，编译器和运行时需要来自兼容的构建。索引模型投影、融合字符串拼接和 3D 球体查询使用对应的运行时入口，场景材质、贴图和槽位覆盖使用配套的运行时类型。场景投影按值接收模型。运行时节点类型使用 `ItemKind`，生成代码 ABI 为 96。Bazel 会重新生成受影响的 UI。复用外部 AOT 源码的项目需要同步更新运行时，并使用配套 `xrackc` 重新生成源码。
 
 嵌入式浏览器宿主可从 `WindowEffects::collect` 取得经过可见性筛选的计时器注册。收到浏览器帧通知后，用宿主的时钟构造 `FrameTick`，调用 `TimerRegistration::frame_delivery` 收集这一帧的交付，再逐个触发。Canvas 和 `FrameAnimation` 的回调沿用运行时的实例与注册版本检查。在 Canvas 回调中同步读取像素或测量文字时，用 `Renderer::canvas_callback_scope` 为交付绑定窗口上下文。
 

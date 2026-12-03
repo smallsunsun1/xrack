@@ -1508,7 +1508,17 @@ where
                     .cache(&rect.frame, self.tess_tol, self.dist_tol);
         }
 
-        let fringe_width = if fringed { self.fringe_width } else { 0.0 };
+        // Every covered pixel of grid-aligned rectangles has full
+        // coverage. Fringes of a compound path can overlap its stencil
+        // edges at a one-pixel corner, even though no pixel is partial.
+        let pixel_aligned = fringed
+            && path_cache.pixel_aligned_rectangles()
+            && !path.verbs().any(|verb| matches!(verb, Verb::BezierTo(..)));
+        let fringe_width = if fringed && !pixel_aligned {
+            self.fringe_width
+        } else {
+            0.0
+        };
         path_cache.expand_fill(fringe_width, LineJoin::Miter, 2.4, fill_rule);
         (clip, path_cache, fringe_width)
     }
