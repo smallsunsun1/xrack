@@ -86,6 +86,8 @@ Bazel 和 Cargo 都从工作区构建 `xrack-painter` 和 `xrack-renderer-wgpu`�
 
 推送 `vX.Y.Z` 前，确认目标提交在 `main` 上的 **Python wheels** 工作流已经通过。稳定 tag 触发 [Python wheels](../.github/workflows/python.yml) 的发布任务，复用该提交的五个平台 wheel，校验版本和平台后通过 `pypi` 环境的 Trusted Publishing 上传。
 
+稳定 tag 的 PyPI 发布需要补跑时，可以在 `main` 上手动运行 **Python wheels**，在 `release-tag` 中填写原 tag。发布任务会使用该 tag 指向的提交及其通过主干验证的 wheel。
+
 ## C++ SDK
 
 macOS ARM64、Linux x64/ARM64 和 Windows MSVC x64/ARM64 的编译器任务用 `python tools/package_cpp_sdk.py build` 在
